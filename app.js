@@ -259,6 +259,19 @@ app.get('/', async (req, res) => {
   let allPlayersQuizBypass = false;
   let quizBypassEnabled = false;
   try {
+    if (req.session.formbarRefreshToken) {
+      try {
+        const live = await fetchLiveFormbarActiveClass(req.session.formbarRefreshToken);
+        if (live.ok) {
+          req.session.activeClass = live.activeClass;
+          if (live.refreshToken) {
+            req.session.formbarRefreshToken = live.refreshToken;
+          }
+        }
+      } catch {
+        // Fall back to cached session activeClass
+      }
+    }
     const classSettings = await getEffectiveClassSettings(req.session.activeClass ?? null);
     onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
     complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
