@@ -54,7 +54,29 @@ const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
 
 const canvas = document.getElementById('game-canvas');
 const uiCanvas = document.getElementById('ui-canvas');
-const currentUser = window.FULL_SEND_USER || { username: 'GUEST', isTeacher: false };
+
+function generateGuestName() {
+  const adjs = [
+    'TURBO', 'DUST', 'CANYON', 'DRIFT', 'RALLY', 'NITRO', 'TRAIL', 'MUD',
+    'APEX', 'BAJA', 'GRAVEL', 'ROCKET', 'STORM', 'BLAZE', 'SHADOW', 'CHROME',
+  ];
+  const nouns = [
+    'FOX', 'WOLF', 'HAWK', 'VIPER', 'BEAR', 'FALCON', 'COBRA', 'LYNX',
+    'BISON', 'COYOTE', 'EAGLE', 'STAG', 'PUMA', 'BADGER', 'SHARK', 'TIGER',
+  ];
+  const adj = adjs[Math.floor(Math.random() * adjs.length)];
+  const noun = nouns[Math.floor(Math.random() * nouns.length)];
+  const num = String(Math.floor(10 + Math.random() * 90));
+  return `${adj} ${noun} ${num}`;
+}
+
+const rawUser = window.FULL_SEND_USER || { isLoggedIn: false, username: null, isTeacher: false };
+const isLoggedIn = Boolean(rawUser.isLoggedIn);
+const currentUser = {
+  ...rawUser,
+  isLoggedIn,
+  username: isLoggedIn ? (rawUser.username || 'PLAYER') : (rawUser.username || generateGuestName()),
+};
 
 // Core Controllers
 const playerStore = new PlayerStore();
@@ -200,6 +222,9 @@ const menuUI = new CanvasMenuUI(uiCanvas, {
 const onlineClient = new OnlineClient({
   onMatchStart: (msg) => {
     startOnlineMatch(msg);
+  },
+  onPlayerDisconnected: (racerId) => {
+    handleOnlinePlayerDisconnected(racerId);
   },
   onRoundFinished: (msg) => {
     showOnlineRoundFinished(msg);
@@ -526,6 +551,25 @@ function acceptConfirmModal() {
   if (cb) cb();
 }
 
+function openLoginRequiredModal() {
+  openConfirmModal({
+    badge: 'LOGIN REQUIRED',
+    title: 'FORMBAR LOGIN',
+    desc: 'You need to log in with Formbar to unlocks all features',
+    confirmLabel: 'LOG IN',
+    confirmVariant: 'gold',
+    onConfirm: () => {
+      window.location.href = '/login';
+    },
+  });
+}
+
+function requireLoggedIn() {
+  if (isLoggedIn) return true;
+  openLoginRequiredModal();
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // Screen Transitions
 // ---------------------------------------------------------------------------
@@ -653,6 +697,7 @@ function getOnlineModeOptions() {
 }
 
 function openOnlineModeModal({ preserveIdx = false } = {}) {
+  if (!requireLoggedIn()) return;
   const options = getOnlineModeOptions();
   onlineModeModal = { options };
   if (!preserveIdx || onlineModeIdx >= options.length) {
@@ -902,6 +947,7 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, onS
 }
 
 function promptPracticeVehicle() {
+  if (!requireLoggedIn()) return;
   promptRaceVehicles({
     title: 'PRACTICE • CANYON RALLYCROSS',
     subtitle: 'FREE RUN  •  NO ENTRY FEE  •  SELECT A RACE-READY VEHICLE',
@@ -912,6 +958,10 @@ function promptPracticeVehicle() {
 function promptTimeTrialVehicle(mapIdx = gameState.selectedTTMapIdx) {
   const cupMaps = getMapsByCup(gameState.selectedTTCupId);
   const clampedIdx = Math.max(0, Math.min(cupMaps.length - 1, mapIdx));
+  if (!isLoggedIn) {
+    startTimeTrial(clampedIdx);
+    return;
+  }
   const mapDef = cupMaps[clampedIdx] || cupMaps[0];
   promptRaceVehicles({
     title: `TIME TRIAL • ${mapDef.name}`,
@@ -1004,6 +1054,7 @@ function promptTournamentBackupVehicle(t, nextRoundIdx) {
 }
 
 function openOnlineLobby({ mode = 'single', cupId = 'blue-square', classId = 'STANDARD', scope = 'global', anyEligible = false } = {}) {
+  if (!requireLoggedIn()) return;
   audio.unlock();
   stopOnlineLobbiesPolling();
   gameState.player2Active = false;
@@ -1146,6 +1197,7 @@ function openOnlineLobby({ mode = 'single', cupId = 'blue-square', classId = 'ST
 }
 
 function openBuildMenu() {
+  if (!requireLoggedIn()) return;
   menuUI.commitBuildNameEdit();
   gameState.tournament = null;
   gameState.mode = 'BUILD_MENU';
@@ -1154,6 +1206,7 @@ function openBuildMenu() {
 }
 
 function openGarage(fromMode) {
+  if (!requireLoggedIn()) return;
   returnModeFromGarage = fromMode;
   const viewOnly = fromMode === 'PAUSED' || Boolean(gameState.tournament);
   gameState.mode = 'GARAGE';
@@ -1192,6 +1245,7 @@ function closeGarage() {
 }
 
 function openFacePlace(fromMode) {
+  if (!requireLoggedIn()) return;
   if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
   menuUI.commitBuildNameEdit();
   returnModeFromShop = fromMode;
@@ -1204,6 +1258,7 @@ function openFacePlace(fromMode) {
 }
 
 function openRainforest(fromMode) {
+  if (!requireLoggedIn()) return;
   if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
   menuUI.commitBuildNameEdit();
   returnModeFromShop = fromMode;
@@ -1228,6 +1283,7 @@ function openTimeTrialMenu() {
 }
 
 function openTournamentMenu() {
+  if (!requireLoggedIn()) return;
   gameState.mode = 'TOURNAMENT_MENU';
   menuNav.tournRow = 0;
   syncUICanvasVisibility();
@@ -1567,6 +1623,51 @@ async function startOnlineMatch(msg) {
   syncUICanvasVisibility();
 }
 
+function handleOnlinePlayerDisconnected(racerId) {
+  if (!racerId || racerId === onlineClient.yourRacerId) return;
+
+  for (const r of gameState.racers) {
+    if (r.id === racerId) {
+      r.disconnected = true;
+      if (!r.finished && !r.exploded) {
+        r.exploded = true;
+        r.dnfReason = DNF_REASONS.QUIT;
+        r.explodeTimer = 1.2;
+        r.finished = true;
+        r.totalProgress = -100;
+      }
+    }
+  }
+
+  if (gameState.onlineTournament && Array.isArray(gameState.onlineTournament.standings)) {
+    for (const entry of gameState.onlineTournament.standings) {
+      if (entry.id === racerId) {
+        entry.disconnected = true;
+      }
+    }
+  }
+
+  const markRowsDisconnected = (rows) => {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (row && row.id === racerId && row.rowClass !== 'player-row') {
+        row.disconnected = true;
+        row.rowClass = 'disconnected-row';
+        if (typeof row.right === 'string' && !row.right.includes('LEFT')) {
+          row.right = `${row.right} (LEFT)`;
+        }
+      }
+    }
+  };
+
+  if (finishData) {
+    markRowsDisconnected(finishData.rows);
+    if (finishData._nextStepData) {
+      markRowsDisconnected(finishData._nextStepData.rows);
+    }
+  }
+}
+
 function formatRaceResultRight(r) {
   const pts = Number(r.roundPoints) || 0;
   const isDisconnected = Boolean(r.disconnected || r.dnfReason === DNF_REASONS.QUIT);
@@ -1652,6 +1753,7 @@ function showOnlineRoundFinished(msg) {
       : (s.exploded ? `DNF (${getDnfShortLabel(s.dnfReason)})` : `+${s.roundPoints || 0}`);
     const rObj = racerById.get(s.id);
     return {
+      id: s.id,
       left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
       right: `${roundTag} | ${s.points || 0} PTS`,
       rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
@@ -1697,6 +1799,7 @@ function showOnlineRoundFinished(msg) {
     const tag = isMe ? ' (YOU)' : (s.isHuman ? '' : ' [BOT]');
     const rObj = racerById.get(s.id);
     return {
+      id: s.id,
       left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
       right: formatRaceResultRight(s),
       rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
@@ -1723,6 +1826,7 @@ function showOnlineRoundFinished(msg) {
     rows: raceRows,
     primaryLabel: 'NEXT',
     onPrimary: () => showTournamentStandingsStep(tournamentStandingsData),
+    _nextStepData: tournamentStandingsData,
     showSecondary: false,
     secondaryLabel: '',
     onSecondary: null,
@@ -1784,6 +1888,7 @@ function showOnlineFinishScreen(msg) {
       const payTxt = s.payout > 0 ? ` • +$${Number(s.payout).toLocaleString()}` : '';
       const rObj = racerById.get(s.id);
       return {
+        id: s.id,
         left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
         right: `${dnfTag}${s.points || 0} PTS${payTxt}`,
         rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
@@ -1820,6 +1925,7 @@ function showOnlineFinishScreen(msg) {
       const tag = isMe ? ' (YOU)' : (s.isHuman ? '' : ' [BOT]');
       const rObj = racerById.get(s.id);
       return {
+        id: s.id,
         left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
         right: formatRaceResultRight(s),
         rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
@@ -1841,6 +1947,7 @@ function showOnlineFinishScreen(msg) {
       rows: raceRows,
       primaryLabel: 'NEXT',
       onPrimary: () => showTournamentStandingsStep(tournamentStandingsData, { playCashSound: payout > 0 }),
+      _nextStepData: tournamentStandingsData,
       showSecondary: false,
       secondaryLabel: '',
       onSecondary: null,
@@ -1868,6 +1975,7 @@ function showOnlineFinishScreen(msg) {
       }
       const rObj = racerById.get(s.id);
       return {
+        id: s.id,
         left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
         right: timeTxt,
         rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
@@ -1919,6 +2027,20 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
   gameState.tournament = null;
   const cupMaps = getMapsByCup(gameState.selectedTTCupId);
   const mapDef = cupMaps[mapIdx] || cupMaps[0];
+  if (!isLoggedIn) {
+    const seed = Math.floor(Math.random() * 0x7fffffff);
+    const isRain = Math.random() < RAIN_CHANCE;
+    resetRaceInputLog(null);
+    await launchSession({
+      sessionMode: 'TIME_TRIAL',
+      mapDef,
+      includeAI: false,
+      totalLaps: mapDef.laps || TOTAL_LAPS,
+      seed,
+      isRain,
+    });
+    return;
+  }
   const p2Active = Boolean(gameState.player2Active);
   const p2Info = p2Active ? getPlayer2BuildInfo() : null;
   try {
@@ -2300,7 +2422,9 @@ async function showFinishScreen(sortedRacers) {
     } else {
       const rank = serverTTRes ? serverTTRes.rank : null;
       rankTitle = rank ? `NEW #${rank} RECORD!` : 'RUN COMPLETE!';
-      subtitle = `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}`;
+      subtitle = isLoggedIn
+        ? `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}`
+        : `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}  •  GUEST (NOT SAVED)`;
     }
 
     const board = leaderboards.getBoard(mapDef.id);
@@ -2737,6 +2861,9 @@ function handleBuyRfTool(tool) {
 // Canvas UI Actions & ViewModel Builder
 // ---------------------------------------------------------------------------
 const uiActions = {
+  login: () => {
+    window.location.href = '/login';
+  },
   logout: () => {
     window.location.href = '/logout';
   },
@@ -3586,7 +3713,8 @@ function handleGamepadMenuActions(pads) {
         menuNav.titleIdx = menuNav.titleTopIdx;
       } else if (jp.a || jp.start) {
         if (menuNav.titleTopIdx === 0) uiActions.openAudioSettings();
-        else uiActions.logout();
+        else if (isLoggedIn) uiActions.logout();
+        else uiActions.login();
       } else if (jp.b) {
         handleMenuBack();
       }
@@ -4745,7 +4873,7 @@ async function boot() {
     setupRacers(true);
     openMainMenu();
     window.addEventListener('focus', () => {
-      if (gameState.mode === 'TITLE' || gameState.mode === 'GARAGE') {
+      if (isLoggedIn && (gameState.mode === 'TITLE' || gameState.mode === 'GARAGE')) {
         playerStore.loadFromServer();
       }
     });

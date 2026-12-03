@@ -16,6 +16,7 @@
 
   <script>
     window.FULL_SEND_USER = <%- JSON.stringify({
+      isLoggedIn: Boolean(isLoggedIn),
       userId: userId,
       username: user,
       formbarId: formbarId,

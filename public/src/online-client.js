@@ -351,6 +351,13 @@ export class OnlineClient {
       return;
     }
 
+    if (msg.type === 'player_disconnected') {
+      if (this.callbacks.onPlayerDisconnected) {
+        this.callbacks.onPlayerDisconnected(msg.racerId);
+      }
+      return;
+    }
+
     if (msg.type === 'round_finished') {
       this.latestPhase = 'INTERMISSION';
       if (this.callbacks.onRoundFinished) this.callbacks.onRoundFinished(msg);

@@ -200,7 +200,7 @@ app.get('/login', async (req, res) => {
 
 app.get('/logout', (req, res) => {
   req.session.destroy(() => {
-    res.redirect('/login');
+    res.redirect('/');
   });
 });
 
@@ -221,8 +221,38 @@ app.get('/teacher', isAuthenticated, (req, res) => {
   });
 });
 
-// Main game view
-app.get('/', isAuthenticated, async (req, res) => {
+// Main game view (accessible without login in limited guest Time Trial mode)
+app.get('/', async (req, res) => {
+  const isLoggedIn = Boolean(req.session && req.session.user && req.session.verifiedAuth);
+  if (!isLoggedIn) {
+    return res.render('index', {
+      isLoggedIn: false,
+      user: null,
+      userId: null,
+      formbarId: null,
+      isTeacher: false,
+      onlineClassOnly: false,
+      complexityMultiplier: 1,
+      jobReward: 100,
+      allPlayersQuizBypass: false,
+      quizBypassEnabled: false,
+    });
+  }
+
+  if (req.session.userId == null) {
+    try {
+      const row = await get('SELECT id, formbar_id FROM users WHERE username = ?', [req.session.user]);
+      if (row) {
+        req.session.userId = row.id;
+        if (req.session.formbarId == null && row.formbar_id != null) {
+          req.session.formbarId = row.formbar_id;
+        }
+      }
+    } catch {
+      // ignore lookup error; API routes will still guard userId
+    }
+  }
+
   let onlineClassOnly = false;
   let complexityMultiplier = 1;
   let jobReward = 100;
@@ -248,6 +278,7 @@ app.get('/', isAuthenticated, async (req, res) => {
     }
   }
   res.render('index', {
+    isLoggedIn: true,
     user: req.session.user,
     userId: req.session.userId ?? null,
     formbarId: req.session.formbarId ?? null,

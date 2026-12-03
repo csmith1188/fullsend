@@ -39,7 +39,6 @@ const MIN_PLAYERS = 2;
 const WAIT_FOR_MORE_MS = 15000;
 const FIXED_DT = 1 / 60;
 const SNAPSHOT_EVERY_TICKS = 2; // 30 Hz snapshots from 60 Hz sim for tight position & collision sync
-const FINISH_GRACE_SEC = 15.0;
 const MAX_INPUT_QUEUE = 4; // Keep server-side input latency minimal while absorbing jitter
 const MAX_INPUTS_PER_SEC = 90;
 const WS_MAX_PAYLOAD_BYTES = 16 * 1024;
@@ -169,7 +168,6 @@ class OnlineRaceRoom {
     this.phase = 'COUNTDOWN'; // COUNTDOWN | RACING | INTERMISSION | FINISHED
     this.countdownTimer = 3.0;
     this.raceTime = 0;
-    this.finishGraceTimer = null;
     this.intermissionTimer = null;
     this.tickCount = 0;
     this.closed = false;
@@ -536,6 +534,16 @@ class OnlineRaceRoom {
       return;
     }
 
+    // Notify all remaining connected clients so the departed player is greyed out immediately in all menus
+    for (const c of this.clients.values()) {
+      if (c.connected && c.ws && c.ws.readyState === WebSocket.OPEN) {
+        sendJson(c.ws, {
+          type: 'player_disconnected',
+          racerId,
+        });
+      }
+    }
+
     if (this.phase === 'COUNTDOWN' || this.phase === 'RACING') {
       this._broadcastSnapshot();
     }
@@ -618,23 +626,17 @@ class OnlineRaceRoom {
       const sorted = [...this.racers].sort((a, b) => b.totalProgress - a.totalProgress);
       sorted.forEach((r, idx) => { r.rank = idx + 1; });
 
-      // Check finish condition for connected humans (disconnected players never end the race)
+      // Check finish condition for connected humans:
+      // Online races NEVER end early — even if someone leaves or only 1 player remains,
+      // wait until every remaining connected human finishes or wrecks.
       const connectedHumans = Array.from(this.clients.values()).filter((c) => c.connected);
       if (connectedHumans.length === 0) {
         this.close();
         return;
       }
-      const anyHumanDone = connectedHumans.some((c) => isRacerDone(c.racer));
       const allHumansDone = connectedHumans.every((c) => isRacerDone(c.racer));
 
-      if (anyHumanDone && this.finishGraceTimer == null) {
-        this.finishGraceTimer = FINISH_GRACE_SEC;
-      }
-      if (this.finishGraceTimer != null) {
-        this.finishGraceTimer -= dt;
-      }
-
-      if (allHumansDone || (this.finishGraceTimer != null && this.finishGraceTimer <= 0)) {
+      if (allHumansDone) {
         this._finishMatch(sorted);
         return;
       }
@@ -1129,7 +1131,6 @@ class OnlineRaceRoom {
     this.phase = 'COUNTDOWN';
     this.countdownTimer = 3.0;
     this.raceTime = 0;
-    this.finishGraceTimer = null;
     this.boulders = spawnTrackBoulders(this.track);
     this._resetRacersForNextRound();
     this._broadcastMatchStart();

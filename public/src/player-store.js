@@ -4,6 +4,8 @@
 
 import {
   PARTS_CATALOG,
+  REQUIRED_SLOTS,
+  getPartsForSlot,
   getChassisColorIdx,
   isBuildBare,
   GARAGE_BAY_CAPACITY,
@@ -42,13 +44,29 @@ async function apiJson(url, options = {}) {
 }
 
 function makeFallbackStarterBuild() {
+  const parts = {};
+  for (const slot of REQUIRED_SLOTS) {
+    const candidates = getPartsForSlot(slot.key);
+    if (candidates.length === 0) continue;
+    const cheapest = candidates.reduce(
+      (best, p) => (p.baseCost < best.baseCost ? p : best),
+      candidates[0]
+    );
+    parts[slot.key] = {
+      uid: `guest_${slot.key}`,
+      partId: cheapest.id,
+      quality: 'LOW',
+      broken: false,
+    };
+  }
   return {
     id: 'starter_placeholder',
     name: 'FORD EXPLORER',
     chassisId: 'suv_4dr',
     chassisQuality: 'LOW',
     colorIdx: getChassisColorIdx('suv_4dr'),
-    parts: {},
+    drivetrainMigrated: true,
+    parts,
   };
 }
 
@@ -91,6 +109,17 @@ export class PlayerStore {
   }
 
   async loadFromServer() {
+    if (typeof window !== 'undefined' && window.FULL_SEND_USER && !window.FULL_SEND_USER.isLoggedIn) {
+      this.money = 0;
+      this.garageBays = STARTING_GARAGE_BAYS;
+      this.builds = [makeFallbackStarterBuild()];
+      this.activeBuildIdx = 0;
+      this.inventory = [];
+      this.cupClears = {};
+      this._hydrated = true;
+      if (this.onChange) this.onChange();
+      return;
+    }
     try {
       const data = await apiJson('/api/player', { method: 'GET' });
       this.applyServerState(data);

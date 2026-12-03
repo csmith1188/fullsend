@@ -443,12 +443,24 @@
           <label class="field-label" for="teacher-money">Teacher Cash ($)</label>
           <div class="input-row">
             <input type="number" id="teacher-money" min="0" max="999999999" step="1" value="0" />
+            <input
+              type="number"
+              id="teacher-money-formbar-id"
+              min="1"
+              step="1"
+              value=""
+              placeholder="Formbar ID (blank = you)"
+              aria-label="Target Formbar ID for Cash"
+            />
           </div>
           <div class="quick-row">
             <button type="button" class="quick" data-money="2500">$2,500</button>
             <button type="button" class="quick" data-money="25000">$25,000</button>
             <button type="button" class="quick" data-money="100000">$100,000</button>
             <button type="button" class="quick" data-money="1000000">$1,000,000</button>
+          </div>
+          <div class="hint" style="margin-top:6px;">
+            Leave Formbar ID blank to set your own cash, or enter a user's Formbar ID to set their cash instead on Save.
           </div>
         </div>
 
@@ -458,9 +470,18 @@
             <button type="button" id="unlock-test-garage-btn" class="secondary">
               Unlock All 5 Garages &amp; Fill Test Builds
             </button>
+            <input
+              type="number"
+              id="test-garage-formbar-id"
+              min="1"
+              step="1"
+              value=""
+              placeholder="Formbar ID (blank = you)"
+              aria-label="Target Formbar ID for Test Garage Unlock"
+            />
           </div>
           <div class="hint" style="margin-top:6px;">
-            Unlocks all 5 garage bays on your teacher account and replaces your current vehicles with the starter Ford Explorer plus the 4 test builds (Street Car, Rally Compact, Trail SUV, Lifted Truck).
+            Unlocks all 5 garage bays and replaces current vehicles with the starter Ford Explorer plus the 4 test builds (Street Car, Rally Compact, Trail SUV, Lifted Truck). Leave Formbar ID blank for your account, or enter a Formbar ID to apply it to that user instead.
           </div>
           <div id="test-garage-status" class="status-box" role="status" aria-live="polite"></div>
         </div>
@@ -492,7 +513,9 @@
     const allPlayersQuizBypassEl = document.getElementById('all-players-quiz-bypass');
     const quizBypassEnabledEl = document.getElementById('quiz-bypass-enabled');
     const teacherMoneyEl = document.getElementById('teacher-money');
+    const teacherMoneyFormbarIdEl = document.getElementById('teacher-money-formbar-id');
     const unlockTestGarageBtn = document.getElementById('unlock-test-garage-btn');
+    const testGarageFormbarIdEl = document.getElementById('test-garage-formbar-id');
     const testGarageStatusEl = document.getElementById('test-garage-status');
     const testUrlBtn = document.getElementById('test-url-btn');
     const testResultEl = document.getElementById('test-result');
@@ -661,8 +684,12 @@
     });
 
     unlockTestGarageBtn.addEventListener('click', async () => {
+      const targetFormbarId = testGarageFormbarIdEl.value.trim();
+      const targetLabel = targetFormbarId
+        ? ('Formbar ID #' + targetFormbarId + "'s current vehicles")
+        : 'your current vehicles';
       const confirmed = window.confirm(
-        'Unlock all 5 garage bays and replace your current vehicles with the starter Ford Explorer and all 4 test builds?'
+        'Unlock all 5 garage bays and replace ' + targetLabel + ' with the starter Ford Explorer and all 4 test builds?'
       );
       if (!confirmed) return;
 
@@ -673,6 +700,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
+          body: JSON.stringify({ targetFormbarId }),
         });
         if (resp.status === 401) {
           window.location.href = '/login';
@@ -683,10 +711,13 @@
           throw new Error(data.error || 'Failed to unlock test garage');
         }
         const names = (data.builds || []).map((b) => b.name).join(', ');
+        const who = data.target && !data.target.isSelf
+          ? (data.target.username + ' (Formbar ID #' + data.target.formbarId + ')')
+          : 'your account';
         setBox(
           testGarageStatusEl,
           'ok',
-          'Unlocked all ' + data.garageBays + ' garage bays and loaded ' +
+          'Unlocked all ' + data.garageBays + ' garage bays for ' + who + ' and loaded ' +
           (data.builds || []).length + ' builds: ' + names +
           '. Reload the game tab if it is already open.'
         );
@@ -702,6 +733,7 @@
       saveBtn.disabled = true;
       clearBox(saveStatusEl);
       try {
+        const moneyTargetFormbarId = teacherMoneyFormbarIdEl.value.trim();
         const resp = await fetch('/api/teacher/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -715,6 +747,7 @@
             allPlayersQuizBypass: allPlayersQuizBypassEl.checked,
             quizBypassEnabled: quizBypassEnabledEl.checked,
             money: teacherMoneyEl.value,
+            moneyTargetFormbarId,
           }),
         });
         const data = await resp.json();
@@ -725,12 +758,18 @@
         setComplexitySliderByValue(data.complexityMultiplier ?? 1);
         jobRewardEl.value = data.jobReward ?? 100;
         teacherMoneyEl.value = data.money;
+        let cashSummary = 'Cash $' + Number(data.money || 0).toLocaleString();
+        if (data.moneyTarget && !data.moneyTarget.isSelf) {
+          cashSummary = 'Cash set to $' + Number(data.moneyTarget.money || 0).toLocaleString() +
+            ' for ' + data.moneyTarget.username + ' (Formbar ID #' + data.moneyTarget.formbarId + ')';
+          teacherMoneyFormbarIdEl.value = '';
+        }
         setBox(
           saveStatusEl,
           'ok',
           'Settings saved for ' + (data.activeClass ? ('Formbar Class #' + data.activeClass) : 'Server Default') +
           ' (Complexity ' + data.complexityMultiplier + 'x, Job $' + Number(data.jobReward || 0).toLocaleString() +
-          '/Q, Cash $' + Number(data.money || 0).toLocaleString() + ').'
+          '/Q, ' + cashSummary + ').'
         );
       } catch (err) {
         setBox(saveStatusEl, 'err', err.message || 'Could not save settings.');

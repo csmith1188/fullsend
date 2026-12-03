@@ -167,10 +167,24 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
         );
       }
     }
-    return fetchStudentMasteryQuestions({
-      formbarId: req.session.formbarId,
-      count,
-    });
+    try {
+      return await fetchStudentMasteryQuestions({
+        formbarId: req.session.formbarId,
+        classId: activeClass,
+        count,
+      });
+    } catch (err) {
+      if (
+        config.defaultUrlPick &&
+        (err.code === 'STUDENT_NOT_ENROLLED' || err.code === 'NO_MASTERY_QUESTIONS')
+      ) {
+        console.warn(
+          `[API] QuizBank mastery unavailable for user ${req.session.formbarId} in class ${activeClass} (${err.code}); falling back to DEFAULT_URL_PICK.`
+        );
+        return fetchDefaultPickQuestions({ count });
+      }
+      throw err;
+    }
   }
 
   return fetchDefaultPickQuestions({ count });
@@ -1448,6 +1462,41 @@ router.post('/teacher/test-quiz-url', requireTeacher, async (req, res) => {
   }
 });
 
+async function resolveTeacherTargetUser(rawFormbarId, teacherUserId, teacherUsername) {
+  const trimmed = rawFormbarId === undefined || rawFormbarId === null ? '' : String(rawFormbarId).trim();
+  if (!trimmed) {
+    return {
+      ok: true,
+      userId: teacherUserId,
+      username: teacherUsername || 'Teacher',
+      formbarId: null,
+      isSelf: true,
+    };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    return { ok: false, status: 400, error: 'Formbar ID must be a positive whole number.' };
+  }
+  const row = await get(
+    'SELECT id, username, formbar_id FROM users WHERE formbar_id = ?',
+    [parsed]
+  );
+  if (!row) {
+    return {
+      ok: false,
+      status: 404,
+      error: `No player found with Formbar ID ${parsed}. They must log in at least once first.`,
+    };
+  }
+  return {
+    ok: true,
+    userId: row.id,
+    username: row.username,
+    formbarId: row.formbar_id,
+    isSelf: row.id === teacherUserId,
+  };
+}
+
 router.post('/teacher/settings', requireTeacher, async (req, res) => {
   try {
     const userId = req.session.userId;
@@ -1480,6 +1529,20 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
       return res.status(400).json({ error: 'Please paste a QuizBank question pick API URL before enabling override.' });
     }
 
+    const hasMoneyUpdate = body.money !== undefined && body.money !== null && body.money !== '';
+    let parsedMoney = null;
+    let moneyTarget = null;
+    if (hasMoneyUpdate) {
+      parsedMoney = Math.floor(Number(body.money));
+      if (!Number.isFinite(parsedMoney) || parsedMoney < 0 || parsedMoney > 999999999) {
+        return res.status(400).json({ error: 'Money must be a whole number between 0 and 999,999,999.' });
+      }
+      moneyTarget = await resolveTeacherTargetUser(body.moneyTargetFormbarId, userId, req.session.user);
+      if (!moneyTarget.ok) {
+        return res.status(moneyTarget.status).json({ error: moneyTarget.error });
+      }
+    }
+
     const activeClass = await resolveSessionActiveClass(req);
     const savedClass = await saveClassSettings({
       activeClass,
@@ -1494,19 +1557,27 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
     const savedBypass = await setTeacherQuizBypass(userId, quizBypassEnabled);
 
     const { playerService } = await loadEsmModules();
-    const playerState = await playerService.loadPlayerSave(db, userId);
-    let updatedMoney = playerState ? Number(playerState.money) || 0 : 0;
+    const teacherState = await playerService.loadPlayerSave(db, userId);
+    let teacherMoney = teacherState ? Number(teacherState.money) || 0 : 0;
+    let moneyApplied = null;
 
-    if (body.money !== undefined && body.money !== null && body.money !== '') {
-      const parsedMoney = Math.floor(Number(body.money));
-      if (!Number.isFinite(parsedMoney) || parsedMoney < 0 || parsedMoney > 999999999) {
-        return res.status(400).json({ error: 'Money must be a whole number between 0 and 999,999,999.' });
+    if (hasMoneyUpdate && moneyTarget) {
+      if (!moneyTarget.isSelf) {
+        await playerService.loadPlayerSave(db, moneyTarget.userId);
       }
       await run(
         'UPDATE player_saves SET money = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
-        [parsedMoney, userId]
+        [parsedMoney, moneyTarget.userId]
       );
-      updatedMoney = parsedMoney;
+      if (moneyTarget.isSelf) {
+        teacherMoney = parsedMoney;
+      }
+      moneyApplied = {
+        username: moneyTarget.username,
+        formbarId: moneyTarget.formbarId,
+        isSelf: moneyTarget.isSelf,
+        money: parsedMoney,
+      };
     }
 
     return res.json({
@@ -1520,7 +1591,8 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
       jobReward: savedClass.jobReward,
       allPlayersQuizBypass: Boolean(savedClass.allPlayersQuizBypass),
       quizBypassEnabled: Boolean(savedBypass),
-      money: updatedMoney,
+      money: teacherMoney,
+      moneyTarget: moneyApplied,
     });
   } catch (err) {
     console.error('[API] POST /api/teacher/settings error:', err);
@@ -1531,12 +1603,21 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
 router.post('/teacher/unlock-test-garage', requireTeacher, async (req, res) => {
   try {
     const userId = req.session.userId;
+    const target = await resolveTeacherTargetUser(req.body?.targetFormbarId, userId, req.session.user);
+    if (!target.ok) {
+      return res.status(target.status).json({ error: target.error });
+    }
     const { playerService } = await loadEsmModules();
-    const result = await playerService.unlockTeacherTestGarage(db, userId);
+    const result = await playerService.unlockTeacherTestGarage(db, target.userId);
     const player = result.player;
     return res.json({
       ok: true,
       garageBays: player.garageBays,
+      target: {
+        username: target.username,
+        formbarId: target.formbarId,
+        isSelf: target.isSelf,
+      },
       builds: player.builds.map((b) => ({
         name: b.name,
         chassisId: b.chassisId,

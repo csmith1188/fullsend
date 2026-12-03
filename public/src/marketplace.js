@@ -37,6 +37,10 @@ export class MarketplaceManager {
   }
 
   async loadFacePlaceFromServer() {
+    if (typeof window !== 'undefined' && window.FULL_SEND_USER && !window.FULL_SEND_USER.isLoggedIn) {
+      this.facePlaceListings = [];
+      return;
+    }
     try {
       const resp = await fetch('/api/shop/faceplace', { credentials: 'same-origin' });
       if (resp.status === 401) {

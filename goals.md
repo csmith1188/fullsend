@@ -1,4 +1,5 @@
 # Bugs
+- Question prompts cut off
 - Fang switchback isn't fast like it was :(
 - timetrails Scoreboards aren't the correct build image
 - Moving backwards should not put you in reverse

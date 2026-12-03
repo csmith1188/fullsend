@@ -1405,18 +1405,19 @@ export class CanvasMenuUI {
       });
     }
 
-    // Cash pill + SFX + Logout on right of status bar
+    // Cash pill (or Guest Mode pill) + SFX + Logout/Log In on right of status bar
+    const isLoggedIn = Boolean(vm.user && vm.user.isLoggedIn);
     this._drawButton(ctx, {
       id: 'title-logout-btn',
       x: barX + barW - 108,
       y: barY + 5,
       w: 100,
       h: DIM.TAB_H,
-      label: 'LOGOUT',
-      variant: 'danger',
+      label: isLoggedIn ? 'LOGOUT' : 'LOG IN',
+      variant: isLoggedIn ? 'danger' : 'gold',
       font: FONT.SMALL,
       focusId,
-      onClick: vm.actions.logout,
+      onClick: isLoggedIn ? vm.actions.logout : vm.actions.login,
     });
 
     this._drawButton(ctx, {
@@ -1432,12 +1433,21 @@ export class CanvasMenuUI {
       onClick: vm.actions.openAudioSettings,
     });
 
-    this._drawPill(ctx, barX + barW - 372, barY + 5, 140, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
-      bg: '#0c2616',
-      border: '#38d86b',
-      color: COL.green,
-      font: FONT.BODY,
-    });
+    if (isLoggedIn) {
+      this._drawPill(ctx, barX + barW - 372, barY + 5, 140, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+        bg: '#0c2616',
+        border: '#38d86b',
+        color: COL.green,
+        font: FONT.BODY,
+      });
+    } else {
+      this._drawPill(ctx, barX + barW - 372, barY + 5, 140, DIM.TAB_H, 'GUEST MODE', {
+        bg: '#1c1808',
+        border: COL.gold,
+        color: COL.gold,
+        font: FONT.SMALL,
+      });
+    }
 
     // Hero Logo + SNES Racing Stripe
     const heroY = fy + 132;
@@ -2567,12 +2577,21 @@ export class CanvasMenuUI {
       font: FONT.HEAD,
     });
 
-    this._drawPill(ctx, fx + fw - 18 - 168, topBarY, 168, 40, `$${vm.money.toLocaleString()}`, {
-      bg: '#0c2616',
-      border: '#38d86b',
-      color: COL.green,
-      font: FONT.BODY,
-    });
+    if (vm.user && vm.user.isLoggedIn) {
+      this._drawPill(ctx, fx + fw - 18 - 168, topBarY, 168, 40, `$${vm.money.toLocaleString()}`, {
+        bg: '#0c2616',
+        border: '#38d86b',
+        color: COL.green,
+        font: FONT.BODY,
+      });
+    } else {
+      this._drawPill(ctx, fx + fw - 18 - 168, topBarY, 168, 40, 'GUEST MODE', {
+        bg: '#1c1808',
+        border: COL.gold,
+        color: COL.gold,
+        font: FONT.SMALL,
+      });
+    }
 
     const leftX = innerX;
     const leftW = 380;
@@ -6075,7 +6094,7 @@ export class CanvasMenuUI {
       w: btnW,
       h: DIM.BTN_H,
       label: c.confirmLabel || 'CONFIRM',
-      variant: c.confirmVariant === 'danger' ? 'danger' : 'secondary',
+      variant: c.confirmVariant === 'danger' ? 'danger' : (c.confirmVariant === 'gold' ? 'gold' : 'secondary'),
       font: FONT.BODY,
       focusId,
       onClick: vm.actions.acceptConfirm,

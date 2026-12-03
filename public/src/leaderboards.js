@@ -23,6 +23,9 @@ export class LeaderboardStore {
   }
 
   async loadFromServer() {
+    if (typeof window !== 'undefined' && window.FULL_SEND_USER && !window.FULL_SEND_USER.isLoggedIn) {
+      return;
+    }
     try {
       const resp = await fetch('/api/leaderboards', { credentials: 'same-origin' });
       if (resp.status === 401) {
