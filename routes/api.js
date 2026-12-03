@@ -6,9 +6,10 @@ const { get, all, run } = db;
 const {
   fetchStudentMasteryQuestions,
   fetchQuestionsFromOverrideUrl,
+  fetchDefaultPickQuestions,
   validateQuizOverrideUrl,
 } = require('../lib/quizbank-client');
-const { fetchLiveFormbarActiveClass } = require('../lib/formbar-auth');
+const { fetchLiveFormbarActiveClass, normalizeActiveClass } = require('../lib/formbar-auth');
 const {
   COMPLEXITY_MULTIPLIER_STEPS,
   DEFAULT_JOB_REWARD,
@@ -17,7 +18,6 @@ const {
   getEffectiveClassSettings,
   saveClassSettings,
   hasAnyOnlineClassOnlyEnabled,
-  hasAnyQuizOverrideEnabled,
   getTeacherQuizBypass,
   setTeacherQuizBypass,
   scopeKeyForClass,
@@ -136,25 +136,44 @@ async function resolveSessionActiveClass(req) {
       // Fall back to cached session activeClass
     }
   }
-  return req.session.activeClass ?? null;
+  return normalizeActiveClass(req.session.activeClass);
 }
 
-async function fetchQuestionsForRequest(req, count = 1, preloadedClassSettings = null) {
-  let settings = preloadedClassSettings;
-  if (!settings && (await hasAnyQuizOverrideEnabled())) {
-    const activeClass = await resolveSessionActiveClass(req);
-    settings = await getEffectiveClassSettings(activeClass);
-  }
-  if (settings && settings.quizOverrideEnabled && settings.quizOverrideUrl) {
-    return fetchQuestionsFromOverrideUrl({
-      url: settings.quizOverrideUrl,
+/**
+ * Pick quiz questions in strict priority order:
+ * 1. If in a class and teacher has set a valid override, use that override.
+ * 2. If in a class, use the QuizBank mastery API as normal.
+ * 3. If not currently in a class, draw from DEFAULT_URL_PICK in .env.
+ */
+async function fetchQuestionsForRequest(req, count = 1, options = {}) {
+  const hasPreloadedClass = Object.prototype.hasOwnProperty.call(options, 'activeClass');
+  const rawActiveClass = hasPreloadedClass
+    ? options.activeClass
+    : await resolveSessionActiveClass(req);
+  const activeClass = normalizeActiveClass(rawActiveClass);
+
+  if (activeClass) {
+    const settings = options.classSettings || (await getEffectiveClassSettings(activeClass));
+    if (settings && settings.quizOverrideEnabled && settings.quizOverrideUrl) {
+      try {
+        return await fetchQuestionsFromOverrideUrl({
+          url: settings.quizOverrideUrl,
+          count,
+        });
+      } catch (err) {
+        console.warn(
+          `[API] Quiz override URL invalid or unreachable for class ${activeClass}; falling back to mastery API:`,
+          err.message || err
+        );
+      }
+    }
+    return fetchStudentMasteryQuestions({
+      formbarId: req.session.formbarId,
       count,
     });
   }
-  return fetchStudentMasteryQuestions({
-    formbarId: req.session.formbarId,
-    count,
-  });
+
+  return fetchDefaultPickQuestions({ count });
 }
 
 async function ensureMapRivalsSeeded(mapId) {
@@ -515,7 +534,10 @@ router.post('/garage/action/start', async (req, res) => {
 
     const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
     const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
-    const { scope, questions } = await fetchQuestionsForRequest(req, requiredStreak, classSettings);
+    const { scope, questions } = await fetchQuestionsForRequest(req, requiredStreak, {
+      activeClass,
+      classSettings,
+    });
 
     const prepared = [];
     for (let i = 0; i < requiredStreak; i++) {
@@ -713,7 +735,10 @@ router.post('/quiz/job/start', async (req, res) => {
       });
     }
 
-    const { scope, questions } = await fetchQuestionsForRequest(req, 10, classSettings);
+    const { scope, questions } = await fetchQuestionsForRequest(req, 10, {
+      activeClass,
+      classSettings,
+    });
 
     const prepared = questions.map(prepareServerQuestion);
     const sessionId = crypto.randomBytes(12).toString('hex');
