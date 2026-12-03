@@ -479,21 +479,9 @@ router.post('/shop/faceplace/cancel-build', async (req, res) => {
 // ---------------------------------------------------------------------------
 
 router.post('/garage/breakdown', async (req, res) => {
-  try {
-    const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
-    if (isUserLockedInOnlineMatch(req, userId)) {
-      return res.status(409).json({ error: 'Cannot break down a vehicle while in an active online match.' });
-    }
-
-    const { playerService } = await loadEsmModules();
-    const result = await playerService.breakDownBuild(db, userId, req.body?.buildId || null);
-    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
-    return res.json(result);
-  } catch (err) {
-    console.error('[API] POST /api/garage/breakdown error:', err);
-    return res.status(500).json({ error: 'Failed to break down build' });
-  }
+  return res.status(400).json({
+    error: 'Break down requires a 5-question mechanic skill check via /api/garage/action/start.',
+  });
 });
 
 router.post('/garage/action/start', async (req, res) => {
@@ -546,6 +534,7 @@ router.post('/garage/action/start', async (req, res) => {
           done: true,
           passed: true,
           brokeItem: false,
+          count: execRes.count ?? null,
           player: execRes.player,
         })
       );
@@ -640,6 +629,7 @@ router.post('/quiz/answer', async (req, res) => {
         req.session.activeQuiz = null;
 
         let player = null;
+        let count = null;
         if (pendingAction) {
           const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
           if (!execRes.ok) {
@@ -648,6 +638,7 @@ router.post('/quiz/answer', async (req, res) => {
             );
           }
           player = execRes.player;
+          count = execRes.count ?? null;
         }
 
         const result = {
@@ -657,6 +648,7 @@ router.post('/quiz/answer', async (req, res) => {
           brokeItem: false,
           correctStreak: active.correctStreak,
           requiredStreak: active.requiredStreak,
+          count,
           player,
         };
         return req.session.save(() => res.json(result));
@@ -685,6 +677,7 @@ router.post('/quiz/answer', async (req, res) => {
       done: true,
       passed: false,
       brokeItem: Boolean(failRes.brokeItem),
+      brokenPartName: failRes.brokenPartName || null,
       correctStreak: active.correctStreak,
       requiredStreak: active.requiredStreak,
       player: failRes.player || null,

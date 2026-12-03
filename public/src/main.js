@@ -323,7 +323,7 @@ function formatQuizScope(scope, question) {
   return parts.join(' • ');
 }
 
-async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLabel, partName, complexity, quality, isRepair, inPlace = false, onResult }) {
+async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLabel, partName, complexity, requiredStreak = null, quality, isRepair, inPlace = false, onResult }) {
   const session = new MechanicQuizSession({
     action,
     buildId,
@@ -332,6 +332,7 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
     actionLabel,
     partName,
     complexity,
+    requiredStreak,
     quality,
     isRepair,
     inPlace,
@@ -365,7 +366,7 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
     quizState.busy = false;
     if (startRes.skipped) {
       closeSkillCheckQuiz();
-      if (onResult) onResult({ passed: true, brokeItem: false, skipped: true, player: startRes.player || null });
+      if (onResult) onResult({ passed: true, brokeItem: false, skipped: true, count: startRes.count ?? null, player: startRes.player || null });
       notices.garage = `Teacher mode: skill check skipped for ${partName}.`;
       return;
     }
@@ -508,10 +509,14 @@ async function handleQuizAnswer(choiceIdx) {
       quizState.resultNotice = `SKILL CHECK PASSED! ${session.actionLabel} succeeded!`;
     } else if (res.brokeItem) {
       audio.playMenuError();
-      quizState.resultNotice = `FAILED! ${session.partName} BROKE and was sent to inventory (needs repair)!`;
+      quizState.resultNotice = session.action === 'breakdown'
+        ? `FAILED! ${res.brokenPartName || 'A part on the rig'} BROKE on the rig (needs repair)!`
+        : `FAILED! ${session.partName} BROKE and was sent to inventory (needs repair)!`;
     } else {
       audio.playMenuError();
-      quizState.resultNotice = `FAILED! ${session.actionLabel} failed (part survived intact).`;
+      quizState.resultNotice = session.action === 'breakdown'
+        ? 'FAILED! Break down aborted (all parts survived intact).'
+        : `FAILED! ${session.actionLabel} failed (part survived intact).`;
     }
 
     if (activeQuizCallback) activeQuizCallback(res);
@@ -3096,12 +3101,14 @@ const uiActions = {
       audio.playMenuError();
       return;
     }
+    const mult = (currentUser && Number(currentUser.complexityMultiplier)) || 1;
+    const reqQ = Math.max(1, Math.ceil(5 * mult));
     openConfirmModal({
       badge: 'CONFIRM BREAK DOWN',
-      rightPill: `${installedCount} PART${installedCount === 1 ? '' : 'S'}`,
+      rightPill: `${installedCount} PART${installedCount === 1 ? '' : 'S'} • ${reqQ}Q`,
       title: `BREAK DOWN ${info.build.name}?`,
       desc: `Strips all ${installedCount} installed part(s) and returns them to your inventory, leaving a bare chassis.`,
-      balanceText: 'Reinstalling parts later requires mechanic checks.',
+      balanceText: `Requires ${reqQ} question${reqQ === 1 ? '' : 's'}. Failure checks 1 random part on the rig for breakage.`,
       confirmLabel: 'BREAK DOWN',
       confirmVariant: 'danger',
       onConfirm: () => {

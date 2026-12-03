@@ -252,7 +252,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
   - For Install/Remove, the part rolls its quality's **Break Chance** (`50%` Low / `35%` Standard / `20%` High). If it breaks during Install, it is marked **Broken** in inventory; if it breaks during Remove, it is marked **Broken** and stays attached to the vehicle until removed to inventory for repair.
   - Failed Repairs leave the part broken (it is not destroyed).
 - **Teacher Mode**: Accounts flagged as teachers automatically skip all skill checks.
-- **Break Down Build**: Strips **all** installed parts off the active build back to inventory in one action (no skill check), leaving a bare chassis.
+- **Break Down Build**: Strips **all** installed parts off the active build back to inventory in one action, requiring a **5-question** mechanic skill check. On failure, the breakdown is aborted and **1 random intact installed part** on the rig rolls its quality's Break Chance.
 
 ---
 

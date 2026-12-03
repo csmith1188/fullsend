@@ -133,15 +133,15 @@ export class GarageController {
     }
   }
 
-  async breakDownActiveBuild() {
-    if (this.viewOnly) return 0;
+  breakDownActiveBuild() {
+    if (this.viewOnly) return;
     const build = this.store.getActiveBuild();
     const installedCount = build ? getAllInstalledParts(build).length : 0;
     if (installedCount === 0) {
       if (this.callbacks.onNotice) {
         this.callbacks.onNotice('No installed parts to strip from this chassis.');
       }
-      return 0;
+      return;
     }
     if (!this.store.hasGarageSpace(installedCount * PART_GARAGE_SPACE)) {
       const sp = this.store.getGarageSpaceInfo();
@@ -150,18 +150,37 @@ export class GarageController {
           `Need ${installedCount} free garage space (${sp.free} free). Sell parts or buy a Bay in Rainforest > Tools!`
         );
       }
-      return 0;
+      return;
     }
-    const res = await this.store.breakDownBuild(build.id);
-    if (this.callbacks.onNotice) {
-      if (res.ok && res.count > 0) {
-        this.callbacks.onNotice(`Broke down build — returned ${res.count} part(s) to inventory!`);
-      } else {
-        this.callbacks.onNotice(res.reason || 'No installed parts to strip from this chassis.');
-      }
-    }
-    this.syncUI();
-    return res.count || 0;
+    if (!this.callbacks.onRequestSkillCheck) return;
+
+    this.callbacks.onRequestSkillCheck({
+      action: 'breakdown',
+      buildId: build.id,
+      slotKey: null,
+      partUid: null,
+      actionLabel: 'BREAK DOWN BUILD',
+      partName: build.name || 'VEHICLE',
+      complexity: 4,
+      requiredStreak: 5,
+      quality: '',
+      isRepair: false,
+      onResult: (res) => {
+        if (res && res.player) this.store.applyServerState(res.player);
+        if (this.callbacks.onNotice) {
+          if (res && res.passed) {
+            const count = res.count ?? installedCount;
+            this.callbacks.onNotice(`Broke down build — returned ${count} part(s) to inventory!`);
+          } else if (res && res.brokeItem) {
+            const brokenLabel = res.brokenPartName || 'A part on the rig';
+            this.callbacks.onNotice(`Break down failed! ${brokenLabel} BROKE on the rig.`);
+          } else {
+            this.callbacks.onNotice('Break down failed — all parts survived intact.');
+          }
+        }
+        this.syncUI();
+      },
+    });
   }
 
   requestRemovePart(slotKey, partUid = null) {

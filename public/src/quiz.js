@@ -14,6 +14,7 @@ export class MechanicQuizSession {
     actionLabel,
     partName,
     complexity,
+    requiredStreak = null,
     quality = 'STANDARD',
     isRepair = false,
     inPlace = false,
@@ -28,7 +29,9 @@ export class MechanicQuizSession {
     this.isRepair = isRepair;
     this.inPlace = Boolean(inPlace);
     const mult = (typeof window !== 'undefined' && window.FULL_SEND_USER && Number(window.FULL_SEND_USER.complexityMultiplier)) || 1;
-    this.requiredStreak = getRequiredQuestions(complexity, isRepair, this.inPlace, mult);
+    this.requiredStreak = Number.isFinite(Number(requiredStreak)) && Number(requiredStreak) > 0
+      ? Math.max(1, Math.ceil(Number(requiredStreak) * mult))
+      : getRequiredQuestions(complexity, isRepair, this.inPlace, mult);
     this.correctStreak = 0;
 
     this.sessionId = null;
@@ -84,6 +87,7 @@ export class MechanicQuizSession {
         done: true,
         passed: true,
         brokeItem: false,
+        count: payload.count ?? null,
         player: payload.player || null,
       };
     }
@@ -148,6 +152,7 @@ export class MechanicQuizSession {
           done: true,
           passed: true,
           brokeItem: false,
+          count: payload.count ?? null,
           player: payload.player || null,
         };
       }
@@ -164,6 +169,7 @@ export class MechanicQuizSession {
       done: true,
       passed: false,
       brokeItem: this.brokeItem,
+      brokenPartName: payload.brokenPartName || null,
       player: payload.player || null,
     };
   }

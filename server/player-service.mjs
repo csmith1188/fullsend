@@ -762,7 +762,7 @@ export async function resolveFacePlaceSales(db, userId) {
 // ---------------------------------------------------------------------------
 
 export function validateGarageActionOnState(state, { action, buildId, slotKey, partUid }) {
-  const validActions = new Set(['install', 'remove', 'repair_installed', 'repair_inventory']);
+  const validActions = new Set(['install', 'remove', 'repair_installed', 'repair_inventory', 'breakdown']);
   if (!validActions.has(action)) {
     return { ok: false, status: 400, error: 'Invalid garage action.' };
   }
@@ -796,6 +796,34 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
   if (!build || build.listedForSale) {
     return { ok: false, status: 400, error: 'Target build not found or listed for sale.' };
   }
+
+  if (action === 'breakdown') {
+    const totalInstalled = getAllInstalledParts(build).length;
+    if (totalInstalled === 0) {
+      return { ok: false, status: 400, error: 'No installed parts to strip from this chassis.' };
+    }
+    if (!hasGarageSpace(state, totalInstalled * PART_GARAGE_SPACE)) {
+      const sp = getGarageSpaceInfo(state);
+      return {
+        ok: false,
+        status: 400,
+        error: `Need ${totalInstalled} free garage space (${sp.free} free). Sell parts or buy a Bay in Rainforest > Tools!`,
+      };
+    }
+    return {
+      ok: true,
+      action: 'breakdown',
+      buildId: build.id,
+      slotKey: null,
+      partUid: null,
+      partName: build.name || 'VEHICLE',
+      quality: '',
+      isRepair: false,
+      inPlace: false,
+      requiredStreak: 5,
+    };
+  }
+
   if (!ALL_SLOTS.some((s) => s.key === slotKey)) {
     return { ok: false, status: 400, error: 'Invalid slot key.' };
   }
@@ -934,6 +962,28 @@ export async function executeGarageAction(db, userId, pendingAction) {
       const target = installed.find((p) => p.uid === partUid);
       if (!target) return { ok: false, status: 400, error: 'Installed part no longer present.' };
       target.broken = false;
+    } else if (action === 'breakdown') {
+      const build = state.builds.find((b) => b.id === buildId);
+      if (!build || !build.parts) return { ok: false, status: 400, error: 'Build not found.' };
+      let count = 0;
+      for (const slot of ALL_SLOTS) {
+        const val = build.parts[slot.key];
+        if (!val) continue;
+        if (Array.isArray(val)) {
+          for (const item of val) {
+            if (item) {
+              state.inventory.push(item);
+              count++;
+            }
+          }
+        } else {
+          state.inventory.push(val);
+          count++;
+        }
+        delete build.parts[slot.key];
+      }
+      const saved = await savePlayerStateRaw(db, userId, state);
+      return { ok: true, count, player: saved };
     }
 
     const saved = await savePlayerStateRaw(db, userId, state);
@@ -946,6 +996,32 @@ export async function applyFailedGarageAction(db, userId, pendingAction) {
     const state = await loadPlayerStateRaw(db, userId);
     if (!pendingAction || pendingAction.isRepair) {
       return { ok: true, brokeItem: false, player: state };
+    }
+
+    if (pendingAction.action === 'breakdown') {
+      const build = state.builds.find((b) => b.id === pendingAction.buildId);
+      if (!build || !build.parts) {
+        return { ok: true, brokeItem: false, player: state };
+      }
+      const intactParts = getAllInstalledParts(build).filter((p) => p && !p.broken);
+      if (intactParts.length === 0) {
+        return { ok: true, brokeItem: false, player: state };
+      }
+      const target = intactParts[Math.floor(Math.random() * intactParts.length)];
+      const qCfg = QUALITIES[target.quality] || QUALITIES.STANDARD;
+      const brokeItem = Math.random() < qCfg.breakChance;
+      if (!brokeItem) {
+        return { ok: true, brokeItem: false, player: state };
+      }
+      target.broken = true;
+      const def = PARTS_CATALOG[target.partId];
+      const saved = await savePlayerStateRaw(db, userId, state);
+      return {
+        ok: true,
+        brokeItem: true,
+        brokenPartName: (def && def.name) || target.partId,
+        player: saved,
+      };
     }
 
     const qCfg = QUALITIES[pendingAction.quality] || QUALITIES.STANDARD;

@@ -7,6 +7,7 @@
 - Is 7 laps too many?
 
 # Features
+- Aspect Ratio settings
 - Finalize Torque/Power/Transmission rules
 - Faceplace sells named stock with all standard parts but one part missing
 - combine front/rear items into one. combine categories in rainforest

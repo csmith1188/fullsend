@@ -5867,7 +5867,7 @@ export class CanvasMenuUI {
     ctx.textBaseline = 'top';
     const titleLine = q.isJob
       ? (q.partName || 'QUESTIONS CORRECT: 0')
-      : `${q.partName} (${q.quality})`;
+      : (q.quality ? `${q.partName} (${q.quality})` : q.partName);
     ctx.fillText(this._fitText(ctx, titleLine, fw - marginX * 2), fx + marginX, fy + 62);
 
     if (q.scopeText) {
