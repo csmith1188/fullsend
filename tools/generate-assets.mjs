@@ -22,7 +22,7 @@ import {
   buildBranchSpline,
   sampleSplineAtT,
   isTInDirtRanges,
-} from '../../../../Documents/GitHub/fullsend/public/src/track-data.js';
+} from '../public/src/track-data.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const ASSETS_DIR = path.join(ROOT, 'public', 'assets');

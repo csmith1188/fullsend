@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import sqlite3 from 'sqlite3';
-import { addCupClear, getHighestClearedClassId, CLASS_TROPHY_METAL } from '../../../../Documents/GitHub/fullsend/public/src/track-data.js';
+import { addCupClear, getHighestClearedClassId, CLASS_TROPHY_METAL } from '../public/src/track-data.js';
 import { recordTournamentWin, loadPlayerSave } from '../server/player-service.mjs';
 
 let clears = {};

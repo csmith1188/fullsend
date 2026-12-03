@@ -19,16 +19,16 @@ import {
 } from '../server/player-service.mjs';
 import { replaySinglePlayerRace } from '../server/replay-verifier.mjs';
 import { loadServerTrack } from '../server/track-loader.mjs';
-import { MAPS } from '../../../../Documents/GitHub/fullsend/public/src/track-data.js';
-import { VEHICLES, TOTAL_LAPS, applyBuildToSpec } from '../../../../Documents/GitHub/fullsend/public/src/config.js';
-import { computeBuildStats } from '../../../../Documents/GitHub/fullsend/public/src/parts-data.js';
-import { createRacer, stepRacerPhysics } from '../../../../Documents/GitHub/fullsend/public/src/physics.js';
-import { initAIProfile, computeAIInput } from '../../../../Documents/GitHub/fullsend/public/src/ai.js';
+import { MAPS } from '../public/src/track-data.js';
+import { VEHICLES, TOTAL_LAPS, applyBuildToSpec } from '../public/src/config.js';
+import { computeBuildStats } from '../public/src/parts-data.js';
+import { createRacer, stepRacerPhysics } from '../public/src/physics.js';
+import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 
 const require = createRequire(import.meta.url);
 const jwt = require('jsonwebtoken');
 const { verifyFormbarToken } = require('../lib/formbar-auth');
-const apiRouter = require('../../../../Documents/GitHub/fullsend/routes/api.js');
+const apiRouter = require('../routes/api.js');
 
 function makeInMemoryDb() {
   const rawDb = new sqlite3.Database(':memory:');

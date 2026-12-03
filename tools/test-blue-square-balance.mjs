@@ -6,12 +6,12 @@ import path from 'path';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 
-import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '../../../../Documents/GitHub/fullsend/public/src/config.js';
-import { getMapsByCup, MAX_TERRAIN_HEIGHT, SURFACE_TYPES } from '../../../../Documents/GitHub/fullsend/public/src/track-data.js';
-import { Track } from '../../../../Documents/GitHub/fullsend/public/src/track.js';
-import { computeBuildStats } from '../../../../Documents/GitHub/fullsend/public/src/parts-data.js';
-import { createRacer, stepRacerPhysics } from '../../../../Documents/GitHub/fullsend/public/src/physics.js';
-import { initAIProfile, computeAIInput } from '../../../../Documents/GitHub/fullsend/public/src/ai.js';
+import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '../public/src/config.js';
+import { getMapsByCup, MAX_TERRAIN_HEIGHT, SURFACE_TYPES } from '../public/src/track-data.js';
+import { Track } from '../public/src/track.js';
+import { computeBuildStats } from '../public/src/parts-data.js';
+import { createRacer, stepRacerPhysics } from '../public/src/physics.js';
+import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');

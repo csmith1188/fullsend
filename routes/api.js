@@ -57,9 +57,9 @@ function loadEsmModules() {
     _esmPromise = Promise.all([
       import('../server/player-service.mjs'),
       import('../server/replay-verifier.mjs'),
-      import('../../../../Documents/GitHub/fullsend/public/src/parts-data.js'),
-      import('../../../../Documents/GitHub/fullsend/public/src/track-data.js'),
-      import('../../../../Documents/GitHub/fullsend/public/src/config.js'),
+      import('../public/src/parts-data.js'),
+      import('../public/src/track-data.js'),
+      import('../public/src/config.js'),
     ]).then(([playerService, replayVerifier, partsData, trackData, gameConfig]) => ({
       playerService,
       replayVerifier,

@@ -205,7 +205,7 @@ app.get('/logout', (req, res) => {
 });
 
 // Authenticated API routes
-const apiRouter = require('../../../Documents/GitHub/fullsend/routes/api');
+const apiRouter = require('./routes/api');
 app.use('/api', isAuthenticated, apiRouter);
 
 // Teacher settings panel (pure HTML page, teacher-only)

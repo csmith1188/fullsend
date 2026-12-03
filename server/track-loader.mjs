@@ -2,8 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { PNG } from 'pngjs';
-import { MAPS, MAX_TERRAIN_HEIGHT } from '../../../../Documents/GitHub/fullsend/public/src/track-data.js';
-import { Track } from '../../../../Documents/GitHub/fullsend/public/src/track.js';
+import { MAPS, MAX_TERRAIN_HEIGHT } from '../public/src/track-data.js';
+import { Track } from '../public/src/track.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
