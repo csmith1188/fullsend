@@ -1,0 +1,24 @@
+{
+  "name": "full-send",
+  "version": "1.0.0",
+  "private": true,
+  "main": "app.js",
+  "description": "Full Send - Mode 7 F-Zero-style fantasy arcade rallycross racer (Formbar + QuizBank auxiliary app)",
+  "scripts": {
+    "start": "node app.js",
+    "init-db": "node db/init-db.js",
+    "migrate": "node db/migrate-all.js",
+    "generate-assets": "node tools/generate-assets.mjs"
+  },
+  "dependencies": {
+    "connect-sqlite3": "^0.9.16",
+    "dotenv": "^17.3.1",
+    "ejs": "^5.0.1",
+    "express": "^5.2.1",
+    "express-session": "^1.19.0",
+    "jsonwebtoken": "^9.0.3",
+    "pngjs": "^7.0.0",
+    "sqlite3": "^5.1.7",
+    "ws": "^8.23.1"
+  }
+}

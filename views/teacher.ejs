@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Full Send — Teacher Panel</title>
+  <style>
+    :root {
+      --bg: #070d1f;
+      --panel: #0e1836;
+      --sub: #091129;
+      --border: #2a4278;
+      --accent: #44c8ff;
+      --gold: #ffd836;
+      --green: #38d86b;
+      --red: #ff5c5c;
+      --text: #eef4ff;
+      --muted: #93a7d1;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 18px 20px;
+      background: var(--panel);
+      border: 2px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 18px;
+    }
+
+    header h1 {
+      margin: 0;
+      font-size: 1.4rem;
+      letter-spacing: 0.04em;
+      color: var(--gold);
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      background: #10254a;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+    }
+
+    .badge.warn {
+      background: #2b2108;
+      border-color: var(--gold);
+      color: var(--gold);
+    }
+
+    .card {
+      background: var(--panel);
+      border: 2px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 1.05rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 10px 12px;
+      background: var(--sub);
+      border: 1px solid #20345e;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .toggle-row input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      margin-top: 2px;
+      accent-color: var(--gold);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .toggle-title {
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .toggle-desc {
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .field-group {
+      margin-bottom: 14px;
+    }
+
+    .field-group:last-child {
+      margin-bottom: 0;
+    }
+
+    label.field-label {
+      display: block;
+      font-size: 0.88rem;
+      font-weight: 700;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    input[type="url"],
+    input[type="text"],
+    input[type="number"] {
+      flex: 1;
+      min-width: 220px;
+      padding: 10px 12px;
+      background: var(--sub);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.95rem;
+    }
+
+    input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    button {
+      padding: 10px 16px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #162a58;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      filter: brightness(1.15);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: #1f7a3e;
+      border-color: var(--green);
+      color: #ffffff;
+    }
+
+    button.secondary {
+      background: #133054;
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    button.quick {
+      padding: 6px 10px;
+      font-size: 0.8rem;
+      background: var(--sub);
+      color: var(--gold);
+      border-color: #4d431b;
+    }
+
+    .quick-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .slider-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    .slider-value {
+      font-weight: 800;
+      font-size: 1rem;
+      color: var(--gold);
+      background: #241e09;
+      border: 1px solid #6b581a;
+      border-radius: 6px;
+      padding: 2px 10px;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--gold);
+      cursor: pointer;
+    }
+
+    .slider-ticks {
+      display: grid;
+      grid-template-columns: repeat(11, 1fr);
+      gap: 2px;
+      margin-top: 6px;
+      text-align: center;
+    }
+
+    .slider-tick {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 3px 2px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .slider-tick.active {
+      color: var(--gold);
+      background: #241e09;
+      border-color: #6b581a;
+    }
+
+    .slider-preview {
+      margin-top: 8px;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+
+    .status-box {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      display: none;
+    }
+
+    .status-box.show {
+      display: block;
+    }
+
+    .status-box.ok {
+      background: #0c2918;
+      border: 1px solid var(--green);
+      color: #c8f7d8;
+    }
+
+    .status-box.err {
+      background: #361015;
+      border: 1px solid var(--red);
+      color: #ffc2c2;
+    }
+
+    .preview-prompt {
+      font-weight: 700;
+      margin: 6px 0;
+      color: #ffffff;
+    }
+
+    .preview-answers {
+      margin: 6px 0 0;
+      padding-left: 20px;
+    }
+
+    .preview-answers li.correct {
+      color: var(--green);
+      font-weight: 700;
+    }
+
+    .footer-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 18px;
+    }
+
+    .hint {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>FULL SEND — TEACHER PANEL</h1>
+        <div class="meta-row">
+          <span>Signed in as <strong id="teacher-name"><%= user %></strong></span>
+          <span id="class-badge" class="badge">Loading Formbar class...</span>
+        </div>
+      </div>
+      <div>
+        <button type="button" id="refresh-btn" class="secondary">Refresh</button>
+      </div>
+    </header>
+
+    <form id="teacher-settings-form">
+      <section class="card">
+        <h2>Online Matchmaking</h2>
+        <label class="toggle-row" for="online-class-only">
+          <input type="checkbox" id="online-class-only" />
+          <div>
+            <div class="toggle-title">Play Online With Same Formbar Class Only</div>
+            <div class="toggle-desc">
+              When enabled, students in this class can only match online with other students currently in the same active Formbar class. When off, global online matchmaking is allowed.
+            </div>
+          </div>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>QuizBank Question Override</h2>
+        <div class="field-group">
+          <label class="field-label" for="quiz-override-url">QuizBank Question Pick API URL</label>
+          <div class="input-row">
+            <input
+              type="url"
+              id="quiz-override-url"
+              placeholder="https://quizbank.yorktechapps.com/api/..."
+              autocomplete="off"
+            />
+            <button type="button" id="test-url-btn" class="secondary">Test URL</button>
+          </div>
+          <div id="test-result" class="status-box" role="status" aria-live="polite"></div>
+        </div>
+
+        <label class="toggle-row" for="quiz-override-enabled">
+          <input type="checkbox" id="quiz-override-enabled" />
+          <div>
+            <div class="toggle-title">Override Normal Mastery With This Link</div>
+            <div class="toggle-desc">
+              When enabled, Garage skill checks and Mechanic Job questions pull from the URL above instead of the student's default QuizBank mastery endpoint.
+            </div>
+          </div>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>Questions &amp; Job Payout</h2>
+
+        <div class="field-group">
+          <div class="slider-header">
+            <label class="field-label" for="complexity-multiplier" style="margin-bottom:0;">
+              Complexity Multiplier (Garage Actions)
+            </label>
+            <span id="complexity-multiplier-value" class="slider-value">1x</span>
+          </div>
+          <input type="range" id="complexity-multiplier" min="0" max="10" step="1" value="3" />
+          <div id="complexity-ticks" class="slider-ticks"></div>
+          <div id="complexity-preview" class="slider-preview"></div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="job-reward">Money Per Job Question ($)</label>
+          <div class="input-row">
+            <input type="number" id="job-reward" min="0" max="1000000" step="1" value="100" />
+          </div>
+          <div class="quick-row">
+            <button type="button" class="quick" data-job-reward="50">$50</button>
+            <button type="button" class="quick" data-job-reward="100">$100 (Default)</button>
+            <button type="button" class="quick" data-job-reward="250">$250</button>
+            <button type="button" class="quick" data-job-reward="500">$500</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Teacher Account Controls</h2>
+
+        <div class="field-group">
+          <label class="toggle-row" for="all-players-quiz-bypass">
+            <input type="checkbox" id="all-players-quiz-bypass" />
+            <div>
+              <div class="toggle-title">All Players Question Bypass</div>
+              <div class="toggle-desc">
+                When checked, all players in this class skip Garage skill checks and use quick-confirm in Mechanic Job without answering QuizBank questions.
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <div class="field-group">
+          <label class="toggle-row" for="quiz-bypass-enabled">
+            <input type="checkbox" id="quiz-bypass-enabled" checked />
+            <div>
+              <div class="toggle-title">Teacher Question Bypass</div>
+              <div class="toggle-desc">
+                Keep checked to skip Garage skill checks and use quick-confirm in Mechanic Job. Uncheck to answer quiz questions like a student.
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="teacher-money">Teacher Cash ($)</label>
+          <div class="input-row">
+            <input type="number" id="teacher-money" min="0" max="999999999" step="1" value="0" />
+          </div>
+          <div class="quick-row">
+            <button type="button" class="quick" data-money="2500">$2,500</button>
+            <button type="button" class="quick" data-money="25000">$25,000</button>
+            <button type="button" class="quick" data-money="100000">$100,000</button>
+            <button type="button" class="quick" data-money="1000000">$1,000,000</button>
+          </div>
+        </div>
+      </section>
+
+      <div class="footer-actions">
+        <span class="hint">Changes take effect immediately for this class and your teacher account.</span>
+        <button type="submit" id="save-btn" class="primary">Save Settings</button>
+      </div>
+
+      <div id="save-status" class="status-box" role="status" aria-live="polite"></div>
+    </form>
+  </div>
+
+  <script>
+    const COMPLEXITY_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+
+    const classBadge = document.getElementById('class-badge');
+    const refreshBtn = document.getElementById('refresh-btn');
+    const form = document.getElementById('teacher-settings-form');
+    const onlineClassOnlyEl = document.getElementById('online-class-only');
+    const quizOverrideUrlEl = document.getElementById('quiz-override-url');
+    const quizOverrideEnabledEl = document.getElementById('quiz-override-enabled');
+    const complexitySliderEl = document.getElementById('complexity-multiplier');
+    const complexityValueEl = document.getElementById('complexity-multiplier-value');
+    const complexityTicksEl = document.getElementById('complexity-ticks');
+    const complexityPreviewEl = document.getElementById('complexity-preview');
+    const jobRewardEl = document.getElementById('job-reward');
+    const allPlayersQuizBypassEl = document.getElementById('all-players-quiz-bypass');
+    const quizBypassEnabledEl = document.getElementById('quiz-bypass-enabled');
+    const teacherMoneyEl = document.getElementById('teacher-money');
+    const testUrlBtn = document.getElementById('test-url-btn');
+    const testResultEl = document.getElementById('test-result');
+    const saveBtn = document.getElementById('save-btn');
+    const saveStatusEl = document.getElementById('save-status');
+
+    function getSelectedComplexityMultiplier() {
+      const idx = Math.max(0, Math.min(COMPLEXITY_STEPS.length - 1, Number(complexitySliderEl.value) || 0));
+      return COMPLEXITY_STEPS[idx];
+    }
+
+    function setComplexitySliderByValue(mult) {
+      let bestIdx = 3; // 1x default
+      let bestDiff = Infinity;
+      const target = Number(mult);
+      if (Number.isFinite(target)) {
+        COMPLEXITY_STEPS.forEach((step, idx) => {
+          const diff = Math.abs(step - target);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = idx;
+          }
+        });
+      }
+      complexitySliderEl.value = String(bestIdx);
+      updateComplexityUI();
+    }
+
+    function updateComplexityUI() {
+      const mult = getSelectedComplexityMultiplier();
+      complexityValueEl.textContent = mult === 1 ? '1x (Default)' : (mult + 'x');
+      const ex2 = Math.max(1, Math.ceil(2 * mult));
+      const ex3 = Math.max(1, Math.ceil(3 * mult));
+      const ex4 = Math.max(1, Math.ceil(4 * mult));
+      complexityPreviewEl.textContent =
+        'Multiplies required questions on garage actions (rounded up): 2Q -> ' + ex2 + 'Q, 3Q -> ' + ex3 + 'Q, 4Q -> ' + ex4 + 'Q (does not affect Job).';
+      Array.from(complexityTicksEl.children).forEach((btn, idx) => {
+        btn.classList.toggle('active', idx === Number(complexitySliderEl.value));
+      });
+    }
+
+    COMPLEXITY_STEPS.forEach((step, idx) => {
+      const tickBtn = document.createElement('button');
+      tickBtn.type = 'button';
+      tickBtn.className = 'slider-tick';
+      tickBtn.textContent = String(step);
+      tickBtn.addEventListener('click', () => {
+        complexitySliderEl.value = String(idx);
+        updateComplexityUI();
+      });
+      complexityTicksEl.appendChild(tickBtn);
+    });
+    complexitySliderEl.addEventListener('input', updateComplexityUI);
+    updateComplexityUI();
+
+    function setBox(el, type, htmlOrText, isHtml = false) {
+      el.className = 'status-box show ' + type;
+      if (isHtml) el.innerHTML = htmlOrText;
+      else el.textContent = htmlOrText;
+    }
+
+    function clearBox(el) {
+      el.className = 'status-box';
+      el.textContent = '';
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function updateScopeBadge(activeClass) {
+      if (activeClass) {
+        classBadge.textContent = 'Formbar Class #' + activeClass;
+        classBadge.className = 'badge';
+      } else {
+        classBadge.textContent = 'No active Formbar class (editing Server Default)';
+        classBadge.className = 'badge warn';
+      }
+    }
+
+    async function loadSettings() {
+      refreshBtn.disabled = true;
+      clearBox(saveStatusEl);
+      try {
+        const resp = await fetch('/api/teacher/settings', { credentials: 'same-origin' });
+        if (resp.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data.error || 'Failed to load settings');
+        }
+        updateScopeBadge(data.activeClass);
+        onlineClassOnlyEl.checked = Boolean(data.onlineClassOnly);
+        quizOverrideUrlEl.value = data.quizOverrideUrl || '';
+        quizOverrideEnabledEl.checked = Boolean(data.quizOverrideEnabled);
+        setComplexitySliderByValue(data.complexityMultiplier ?? 1);
+        jobRewardEl.value = Number.isFinite(Number(data.jobReward)) ? Math.floor(Number(data.jobReward)) : 100;
+        allPlayersQuizBypassEl.checked = Boolean(data.allPlayersQuizBypass);
+        quizBypassEnabledEl.checked = Boolean(data.quizBypassEnabled);
+        teacherMoneyEl.value = Number.isFinite(Number(data.money)) ? Math.floor(Number(data.money)) : 0;
+      } catch (err) {
+        setBox(saveStatusEl, 'err', err.message || 'Could not load teacher settings.');
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    }
+
+    testUrlBtn.addEventListener('click', async () => {
+      const url = quizOverrideUrlEl.value.trim();
+      if (!url) {
+        setBox(testResultEl, 'err', 'Please paste a QuizBank question pick API URL first.');
+        return;
+      }
+      testUrlBtn.disabled = true;
+      setBox(testResultEl, 'ok', 'Testing URL...');
+      try {
+        const resp = await fetch('/api/teacher/test-quiz-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ url }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'URL did not return a valid quiz poll.');
+        }
+        const q = data.sampleQuestion;
+        const answersHtml = (q.answers || [])
+          .map((ans, idx) => {
+            const isCorrect = idx === q.correctIndex;
+            return '<li class="' + (isCorrect ? 'correct' : '') + '">' +
+              escapeHtml(ans) + (isCorrect ? ' (Correct)' : '') + '</li>';
+          })
+          .join('');
+        setBox(
+          testResultEl,
+          'ok',
+          '<div><strong>Valid quiz poll retrieved</strong> (' + escapeHtml(data.count) + ' question' + (data.count === 1 ? '' : 's') + ')</div>' +
+          '<div class="preview-prompt">' + escapeHtml(q.prompt) + '</div>' +
+          '<ul class="preview-answers">' + answersHtml + '</ul>',
+          true
+        );
+      } catch (err) {
+        setBox(testResultEl, 'err', err.message || 'Failed to retrieve a valid quiz poll.');
+      } finally {
+        testUrlBtn.disabled = false;
+      }
+    });
+
+    document.querySelectorAll('button.quick[data-money]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        teacherMoneyEl.value = btn.getAttribute('data-money') || '0';
+      });
+    });
+
+    document.querySelectorAll('button.quick[data-job-reward]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        jobRewardEl.value = btn.getAttribute('data-job-reward') || '100';
+      });
+    });
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      saveBtn.disabled = true;
+      clearBox(saveStatusEl);
+      try {
+        const resp = await fetch('/api/teacher/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            onlineClassOnly: onlineClassOnlyEl.checked,
+            quizOverrideEnabled: quizOverrideEnabledEl.checked,
+            quizOverrideUrl: quizOverrideUrlEl.value.trim(),
+            complexityMultiplier: getSelectedComplexityMultiplier(),
+            jobReward: jobRewardEl.value,
+            allPlayersQuizBypass: allPlayersQuizBypassEl.checked,
+            quizBypassEnabled: quizBypassEnabledEl.checked,
+            money: teacherMoneyEl.value,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'Failed to save settings');
+        }
+        updateScopeBadge(data.activeClass);
+        setComplexitySliderByValue(data.complexityMultiplier ?? 1);
+        jobRewardEl.value = data.jobReward ?? 100;
+        teacherMoneyEl.value = data.money;
+        setBox(
+          saveStatusEl,
+          'ok',
+          'Settings saved for ' + (data.activeClass ? ('Formbar Class #' + data.activeClass) : 'Server Default') +
+          ' (Complexity ' + data.complexityMultiplier + 'x, Job $' + Number(data.jobReward || 0).toLocaleString() +
+          '/Q, Cash $' + Number(data.money || 0).toLocaleString() + ').'
+        );
+      } catch (err) {
+        setBox(saveStatusEl, 'err', err.message || 'Could not save settings.');
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    refreshBtn.addEventListener('click', loadSettings);
+    loadSettings();
+  </script>
+</body>
+</html>

@@ -1,0 +1,684 @@
+// WebSocket Online Multiplayer Client:
+// - Matchmaking queue & lobby state sync
+// - Server-authoritative state reconciliation with client-side prediction & visual smoothing
+// - Remote entity interpolation (100ms jitter buffer + short extrapolation fallback)
+
+import { stepRacerPhysics, resolveBoulderCollisions, stepBoulders, spawnParticle } from './physics.js';
+
+const FIXED_DT = 1 / 60;
+const INTERP_DELAY_MS = 50; // 1.5x the 30Hz snapshot interval for tight position & collision alignment
+const MAX_EXTRAPOLATION_SEC = 0.08;
+const SNAP_ERROR_THRESHOLD = 25;
+const MAX_SNAPSHOTS = 24;
+const MAX_PENDING_INPUTS = 90;
+const RACER_COLLISION_DIST = 9.5; // Matches resolveRacerCollisions in physics.js
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function wrapAngle(a) {
+  let out = a;
+  while (out > Math.PI) out -= Math.PI * 2;
+  while (out < -Math.PI) out += Math.PI * 2;
+  return out;
+}
+
+function lerpAngle(a, b, t) {
+  return a + wrapAngle(b - a) * t;
+}
+
+function applySnapshotToRacer(r, s) {
+  r.x = s.x;
+  r.y = s.y;
+  r.z = s.z;
+  r.groundZ = s.groundZ;
+  r.vx = s.vx;
+  r.vy = s.vy;
+  r.vz = s.vz;
+  r.heading = s.heading;
+  r.speed = s.speed;
+  r.visualYaw = s.visualYaw;
+  r.bounceOffset = s.bounceOffset;
+  r.bouncePhase = s.bouncePhase;
+  r.airborne = s.airborne;
+  r.airTime = s.airTime;
+  r.recentClimbVz = s.recentClimbVz;
+  r.landingBoostFlash = s.landingBoostFlash;
+  r.prevFwdSlope = s.prevFwdSlope;
+  r.inclineDamageCooldown = s.inclineDamageCooldown;
+  r.collisionDamageCooldown = s.collisionDamageCooldown;
+  r.exploded = s.exploded;
+  r.explodeTimer = s.explodeTimer;
+  r.dnfReason = s.dnfReason || null;
+  r.disconnected = Boolean(s.disconnected || s.dnfReason === 'quit');
+  r.surface = s.surface;
+  r.integrity = s.integrity;
+  r.recharging = s.recharging;
+  r.boostTimer = s.boostTimer;
+  r.boostPadCooldown = s.boostPadCooldown;
+  r.manualBoosting = s.manualBoosting;
+  r.wasDrifting = s.wasDrifting;
+  r.driftExitTimer = s.driftExitTimer;
+  r.rumble = s.rumble;
+  r.gear = s.gear;
+  r.rpm = s.rpm;
+  r.shiftCooldown = s.shiftCooldown;
+  r.splineIdx = s.splineIdx;
+  r.trackT = s.trackT;
+  r.lap = s.lap;
+  r.sectorPassed = s.sectorPassed;
+  r.totalProgress = s.totalProgress;
+  r.startedRace = s.startedRace;
+  r.finished = s.finished;
+  r.finishTime = s.finishTime;
+  r.lapStartTime = s.lapStartTime;
+  r.bestLapTime = s.bestLapTime == null ? Infinity : s.bestLapTime;
+  r.wrongWay = s.wrongWay;
+  r.rank = s.rank;
+}
+
+export class OnlineClient {
+  constructor(callbacks = {}) {
+    this.callbacks = callbacks;
+    this.ws = null;
+    this.connected = false;
+    this.pingInterval = null;
+
+    this.rttMs = 0;
+    this.clockOffsetMs = 0; // serverTime - clientTime
+    this.hasClockSync = false;
+    this.hasRttSync = false;
+
+    this.queueConfig = { mode: 'single', cupId: 'blue-square', classId: 'STANDARD', scope: 'global', anyEligible: false };
+    this.lobbyState = {
+      status: 'CONNECTING',
+      message: 'CONNECTING TO SERVER...',
+      mode: 'single',
+      anyEligible: false,
+      scope: 'global',
+      cupId: 'blue-square',
+      cupName: '',
+      classId: 'STANDARD',
+      classLabel: 'STD CLASS',
+      onlineClassOnly: false,
+      entryFee: 0,
+      playerCount: 0,
+      maxPlayers: 6,
+      waitDeadline: null,
+      remainingMs: null,
+      serverTime: Date.now(),
+      players: [],
+      error: '',
+    };
+
+    this.yourRacerId = null;
+    this.latestPhase = 'COUNTDOWN';
+    this.latestCountdownTimer = 3.0;
+    this.latestRaceTime = 0;
+
+    this.inputSeq = 0;
+    this.pendingInputs = [];
+    this.snapshots = [];
+    this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
+    this.dummyParticles = [];
+    this.pendingReconcile = null;
+    this.pendingBoulderUpdates = null;
+  }
+
+  _resetMatchBuffers() {
+    this.inputSeq = 0;
+    this.pendingInputs = [];
+    this.snapshots = [];
+    this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
+    this.pendingReconcile = null;
+    this.pendingBoulderUpdates = null;
+    this.latestPhase = 'COUNTDOWN';
+    this.latestCountdownTimer = 3.0;
+    this.latestRaceTime = 0;
+  }
+
+  connectAndQueue({ mode = 'single', cupId = 'blue-square', classId = 'STANDARD', scope = 'global', anyEligible = false } = {}) {
+    this.disconnect();
+    this._resetMatchBuffers();
+    const normMode = mode === 'tournament' ? 'tournament' : 'single';
+    const normCupId = cupId || 'blue-square';
+    const normClassId = classId || 'STANDARD';
+    const normScope = scope === 'local' ? 'local' : 'global';
+    const normAny = Boolean(anyEligible && normMode === 'tournament');
+    this.queueConfig = { mode: normMode, cupId: normCupId, classId: normClassId, scope: normScope, anyEligible: normAny };
+    this.lobbyState = {
+      status: 'CONNECTING',
+      message: 'CONNECTING TO SERVER...',
+      mode: normMode,
+      anyEligible: normAny,
+      scope: normScope,
+      cupId: normAny ? null : normCupId,
+      cupName: normAny ? 'ANY ELIGIBLE CUP' : '',
+      classId: normAny ? null : normClassId,
+      classLabel: normAny ? 'ANY ELIGIBLE CLASS' : '',
+      onlineClassOnly: normScope === 'local',
+      entryFee: 0,
+      playerCount: 0,
+      maxPlayers: 6,
+      waitDeadline: null,
+      remainingMs: null,
+      serverTime: Date.now(),
+      players: [],
+      error: '',
+    };
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws/online`;
+    const ws = new WebSocket(wsUrl);
+    this.ws = ws;
+
+    ws.addEventListener('open', () => {
+      if (this.ws !== ws) return;
+      this.connected = true;
+      this._sendPing();
+      this.pingInterval = setInterval(() => this._sendPing(), 2000);
+      if (normAny) {
+        this._send({ type: 'join_any_tournament', scope: normScope });
+      } else {
+        this._send({ type: 'join_queue', mode: normMode, cupId: normCupId, classId: normClassId, scope: normScope });
+      }
+    });
+
+    ws.addEventListener('message', (ev) => {
+      if (this.ws !== ws) return;
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      this._handleMessage(msg);
+    });
+
+    ws.addEventListener('close', () => {
+      if (this.ws !== ws) return;
+      this.connected = false;
+      if (this.pingInterval) {
+        clearInterval(this.pingInterval);
+        this.pingInterval = null;
+      }
+      if (this.callbacks.onDisconnect) {
+        this.callbacks.onDisconnect();
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      if (this.ws !== ws) return;
+      this.lobbyState.error = 'Connection error. Please try again.';
+    });
+  }
+
+  disconnect() {
+    if (this.pingInterval) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      try {
+        if (old.readyState === WebSocket.OPEN) {
+          old.send(JSON.stringify({ type: 'leave_queue' }));
+        }
+        old.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    this.connected = false;
+    this.yourRacerId = null;
+    this._resetMatchBuffers();
+  }
+
+  selectTournamentBuild(buildIdx) {
+    this._send({ type: 'select_tournament_build', buildIdx });
+  }
+
+  _send(payload) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  _sendPing() {
+    this._send({ type: 'ping', t: Date.now() });
+  }
+
+  _updateClockSync(serverTime, rttMs = 0, fromPong = false) {
+    const estimatedOffset = serverTime - (Date.now() - rttMs * 0.5);
+    if (!this.hasClockSync || (fromPong && !this.hasRttSync)) {
+      this.clockOffsetMs = estimatedOffset;
+      this.hasClockSync = true;
+      if (fromPong) this.hasRttSync = true;
+    } else if (fromPong) {
+      this.clockOffsetMs = lerp(this.clockOffsetMs, estimatedOffset, 0.15);
+    }
+  }
+
+  _handleMessage(msg) {
+    if (!msg || typeof msg.type !== 'string') return;
+
+    if (msg.type === 'pong') {
+      const rtt = Math.max(0, Date.now() - Number(msg.t || 0));
+      this.rttMs = this.rttMs === 0 ? rtt : Math.round(lerp(this.rttMs, rtt, 0.25));
+      this._updateClockSync(msg.serverTime, rtt, true);
+      return;
+    }
+
+    if (msg.type === 'lobby_state') {
+      this._updateClockSync(msg.serverTime, this.rttMs);
+      this.lobbyState = {
+        status: msg.status,
+        message: msg.message,
+        mode: msg.mode || this.queueConfig.mode,
+        anyEligible: Boolean(msg.anyEligible),
+        scope: msg.scope || this.queueConfig.scope || 'global',
+        cupId: msg.cupId || (msg.anyEligible ? null : this.queueConfig.cupId),
+        cupName: msg.cupName || '',
+        classId: msg.classId || (msg.anyEligible ? null : (this.queueConfig.classId || 'STANDARD')),
+        classLabel: msg.classLabel || '',
+        onlineClassOnly: Boolean(msg.onlineClassOnly),
+        entryFee: Number(msg.entryFee) || 0,
+        playerCount: msg.playerCount,
+        maxPlayers: msg.maxPlayers,
+        waitDeadline: msg.waitDeadline,
+        remainingMs: msg.remainingMs,
+        serverTime: msg.serverTime,
+        players: msg.players || [],
+        error: '',
+      };
+      if (this.callbacks.onLobbyState) this.callbacks.onLobbyState(this.lobbyState);
+      return;
+    }
+
+    if (msg.type === 'queue_error') {
+      this.lobbyState = {
+        ...this.lobbyState,
+        status: 'ERROR',
+        message: 'CANNOT JOIN QUEUE',
+        error: msg.error || 'Unable to join online queue.',
+      };
+      if (this.callbacks.onError) this.callbacks.onError(this.lobbyState.error);
+      return;
+    }
+
+    if (msg.type === 'match_start') {
+      this._resetMatchBuffers();
+      this._updateClockSync(msg.serverTime, this.rttMs);
+      this.yourRacerId = msg.yourRacerId;
+      this.latestCountdownTimer = msg.countdownTimer;
+      this.latestPhase = 'COUNTDOWN';
+      if (this.callbacks.onMatchStart) this.callbacks.onMatchStart(msg);
+      return;
+    }
+
+    if (msg.type === 'state_snapshot') {
+      if (!this.hasClockSync) {
+        this._updateClockSync(msg.serverTime, this.rttMs);
+      }
+      this.latestPhase = msg.phase;
+      this.latestCountdownTimer = msg.countdownTimer;
+      this.latestRaceTime = msg.raceTime;
+
+      const byId = new Map();
+      for (const r of msg.racers || []) {
+        byId.set(r.id, r);
+      }
+
+      const snap = {
+        serverTime: msg.serverTime,
+        receivedAt: Date.now(),
+        phase: msg.phase,
+        countdownTimer: msg.countdownTimer,
+        raceTime: msg.raceTime,
+        acks: msg.acks || {},
+        byId,
+      };
+      this.snapshots.push(snap);
+      if (this.snapshots.length > MAX_SNAPSHOTS) {
+        this.snapshots.shift();
+      }
+      this.pendingReconcile = snap;
+      if (Array.isArray(msg.boulders)) {
+        this.pendingBoulderUpdates = msg.boulders;
+      }
+      return;
+    }
+
+    if (msg.type === 'round_finished') {
+      this.latestPhase = 'INTERMISSION';
+      if (this.callbacks.onRoundFinished) this.callbacks.onRoundFinished(msg);
+      return;
+    }
+
+    if (msg.type === 'match_finished') {
+      this.latestPhase = 'FINISHED';
+      if (this.callbacks.onMatchFinished) this.callbacks.onMatchFinished(msg);
+    }
+  }
+
+  getLobbyRemainingSec() {
+    if (!this.lobbyState || !this.lobbyState.waitDeadline) return null;
+    const estServerNow = Date.now() + this.clockOffsetMs;
+    return Math.max(0, (this.lobbyState.waitDeadline - estServerNow) / 1000);
+  }
+
+  /**
+   * Reconcile local player with latest authoritative snapshot and replay unacknowledged inputs.
+   */
+  reconcileLocalPlayer(localRacer, track, totalLaps) {
+    if (!this.pendingReconcile || !localRacer || !track) return;
+    const snap = this.pendingReconcile;
+    this.pendingReconcile = null;
+
+    const auth = snap.byId.get(this.yourRacerId);
+    if (!auth) return;
+
+    const ackSeq = Number(snap.acks[this.yourRacerId] || 0);
+    while (this.pendingInputs.length > 0 && this.pendingInputs[0].seq <= ackSeq) {
+      this.pendingInputs.shift();
+    }
+
+    // Capture current smooth visual pose before resetting to authoritative state
+    const prevVisX = localRacer.x;
+    const prevVisY = localRacer.y;
+    const prevVisZ = localRacer.z;
+    const prevVisHeading = localRacer.heading;
+
+    // Reset to authoritative server state
+    applySnapshotToRacer(localRacer, auth);
+
+    // Replay unacknowledged local inputs only while racing and not finished
+    if (snap.phase === 'RACING' && !localRacer.finished && !localRacer.exploded) {
+      this.dummyParticles.length = 0;
+      for (let i = 0; i < this.pendingInputs.length; i++) {
+        const item = this.pendingInputs[i];
+        stepRacerPhysics(
+          localRacer,
+          item.input,
+          track,
+          FIXED_DT,
+          snap.raceTime + (i + 1) * FIXED_DT,
+          this.dummyParticles,
+          totalLaps
+        );
+      }
+    } else {
+      this.pendingInputs.length = 0;
+    }
+
+    // Smooth visual error offset so minor corrections don't jitter
+    const dx = prevVisX - localRacer.x;
+    const dy = prevVisY - localRacer.y;
+    const dz = prevVisZ - localRacer.z;
+    const dHeading = wrapAngle(prevVisHeading - localRacer.heading);
+
+    if (Math.hypot(dx, dy) > SNAP_ERROR_THRESHOLD || localRacer.exploded) {
+      this.visualErr.x = 0;
+      this.visualErr.y = 0;
+      this.visualErr.z = 0;
+      this.visualErr.heading = 0;
+    } else {
+      this.visualErr.x = dx;
+      this.visualErr.y = dy;
+      this.visualErr.z = dz;
+      this.visualErr.heading = dHeading;
+      localRacer.x += dx;
+      localRacer.y += dy;
+      localRacer.z += dz;
+      localRacer.heading += dHeading;
+    }
+  }
+
+  /**
+   * Lightweight client-side collision prediction against remote racers' estimated
+   * server-now positions so the local player feels immediate bounce & sparks on contact
+   * without ghosting through opponents. Server remains 100% authoritative on integrity/wrecks.
+   */
+  _predictLocalCollisions(localRacer, racers, particles) {
+    if (!racers || racers.length < 2 || this.snapshots.length === 0) return;
+    if (localRacer.exploded || localRacer.finished) return;
+
+    const latest = this.snapshots[this.snapshots.length - 1];
+    const estServerNow = Date.now() + this.clockOffsetMs;
+    const leadSec = Math.max(0, Math.min(MAX_EXTRAPOLATION_SEC, (estServerNow - latest.serverTime) / 1000));
+    const minDist = RACER_COLLISION_DIST;
+    const minDist2 = minDist * minDist;
+
+    for (const other of racers) {
+      if (other.id === this.yourRacerId || other.exploded) continue;
+      const s = latest.byId.get(other.id);
+      if (!s || s.exploded) continue;
+
+      const ox = s.x + s.vx * leadSec;
+      const oy = s.y + s.vy * leadSec;
+      const oz = Math.max(s.groundZ, s.z + s.vz * leadSec);
+
+      if (Math.abs(localRacer.z - oz) > 10) continue;
+      const dx = ox - localRacer.x;
+      const dy = oy - localRacer.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > 0.0001 && d2 < minDist2) {
+        const d = Math.sqrt(d2);
+        const nx = dx / d;
+        const ny = dy / d;
+        const overlap = (minDist - d) * 0.52;
+
+        localRacer.x -= nx * overlap;
+        localRacer.y -= ny * overlap;
+
+        const rvx = s.vx - localRacer.vx;
+        const rvy = s.vy - localRacer.vy;
+        const relNorm = rvx * nx + rvy * ny;
+        if (relNorm < 0) {
+          const impactSpeed = -relNorm;
+          const impulse = impactSpeed * 0.65 + 14;
+          localRacer.vx -= nx * impulse;
+          localRacer.vy -= ny * impulse;
+          localRacer.speed = Math.hypot(localRacer.vx, localRacer.vy);
+          localRacer.rumble = Math.max(localRacer.rumble, Math.min(2.8, 1.0 + impactSpeed * 0.02));
+
+          if (particles) {
+            const mx = (localRacer.x + ox) * 0.5;
+            const my = (localRacer.y + oy) * 0.5;
+            const sparkCount = impactSpeed > 45 ? 5 : 2;
+            for (let k = 0; k < sparkCount; k++) {
+              spawnParticle(
+                particles,
+                mx,
+                my,
+                (localRacer.z + oz) * 0.5 + 4,
+                (Math.random() - 0.5) * 55,
+                (Math.random() - 0.5) * 55,
+                12,
+                2.2,
+                '#fff07a',
+                0.24
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Predict local player physics for one 60Hz fixed tick and transmit stamped input to server.
+   */
+  stepLocalPrediction(localRacer, input, track, dt, raceTime, particles, totalLaps, racers = null, boulders = null) {
+    if (!localRacer || !track) return;
+
+    // Strip visual error so physics runs strictly on pure predicted state
+    localRacer.x -= this.visualErr.x;
+    localRacer.y -= this.visualErr.y;
+    localRacer.z -= this.visualErr.z;
+    localRacer.heading -= this.visualErr.heading;
+
+    if (this.latestPhase === 'RACING' && !localRacer.finished && !localRacer.exploded) {
+      this.inputSeq++;
+      const cleanInput = {
+        throttle: input.throttle,
+        brake: input.brake,
+        steer: input.steer,
+        lean: 0,
+        drift: Boolean(input.drift),
+        boost: Boolean(input.boost),
+        clutch: Boolean(input.clutch),
+        shiftUp: Boolean(input.shiftUp),
+        shiftDown: Boolean(input.shiftDown),
+      };
+
+      this._send({
+        type: 'input',
+        seq: this.inputSeq,
+        input: cleanInput,
+      });
+
+      this.pendingInputs.push({ seq: this.inputSeq, input: cleanInput, raceTime });
+      if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
+        this.pendingInputs.shift();
+      }
+
+      stepRacerPhysics(localRacer, cleanInput, track, dt, raceTime, particles, totalLaps);
+      this._predictLocalCollisions(localRacer, racers, particles);
+      if (boulders && boulders.length > 0) {
+        resolveBoulderCollisions([localRacer], boulders, particles);
+      }
+    }
+
+    // Exponentially decay visual smoothing offset
+    const decay = Math.exp(-14 * dt);
+    this.visualErr.x *= decay;
+    this.visualErr.y *= decay;
+    this.visualErr.z *= decay;
+    this.visualErr.heading *= decay;
+    if (Math.abs(this.visualErr.x) < 0.01) this.visualErr.x = 0;
+    if (Math.abs(this.visualErr.y) < 0.01) this.visualErr.y = 0;
+    if (Math.abs(this.visualErr.z) < 0.01) this.visualErr.z = 0;
+    if (Math.abs(this.visualErr.heading) < 0.001) this.visualErr.heading = 0;
+
+    // Re-apply smooth visual offset for rendering & camera
+    localRacer.x += this.visualErr.x;
+    localRacer.y += this.visualErr.y;
+    localRacer.z += this.visualErr.z;
+    localRacer.heading += this.visualErr.heading;
+  }
+
+  /**
+   * Interpolate all remote racers (other humans & server bots) from the snapshot buffer.
+   */
+  applyRemoteInterpolation(racers) {
+    if (this.snapshots.length === 0) return;
+
+    const latest = this.snapshots[this.snapshots.length - 1];
+    const renderServerTime = Date.now() + this.clockOffsetMs - INTERP_DELAY_MS;
+
+    // Find bracketing snapshots s0 <= renderServerTime <= s1
+    let s0 = this.snapshots[0];
+    let s1 = latest;
+    let foundBracket = false;
+
+    for (let i = this.snapshots.length - 1; i >= 1; i--) {
+      if (this.snapshots[i - 1].serverTime <= renderServerTime && renderServerTime <= this.snapshots[i].serverTime) {
+        s0 = this.snapshots[i - 1];
+        s1 = this.snapshots[i];
+        foundBracket = true;
+        break;
+      }
+    }
+
+    for (const r of racers) {
+      if (r.id === this.yourRacerId) continue;
+
+      const latestState = latest.byId.get(r.id);
+      if (!latestState) continue;
+
+      // Sync discrete / HUD / status fields from latest authoritative snapshot
+      applySnapshotToRacer(r, latestState);
+
+      if (foundBracket) {
+        const a = s0.byId.get(r.id);
+        const b = s1.byId.get(r.id);
+        if (a && b) {
+          const span = Math.max(1, s1.serverTime - s0.serverTime);
+          const t = Math.max(0, Math.min(1, (renderServerTime - s0.serverTime) / span));
+          r.x = lerp(a.x, b.x, t);
+          r.y = lerp(a.y, b.y, t);
+          r.z = lerp(a.z, b.z, t);
+          r.groundZ = lerp(a.groundZ, b.groundZ, t);
+          r.vx = lerp(a.vx, b.vx, t);
+          r.vy = lerp(a.vy, b.vy, t);
+          r.vz = lerp(a.vz, b.vz, t);
+          r.heading = lerpAngle(a.heading, b.heading, t);
+          r.speed = lerp(a.speed, b.speed, t);
+          r.visualYaw = lerp(a.visualYaw, b.visualYaw, t);
+          r.bounceOffset = lerp(a.bounceOffset, b.bounceOffset, t);
+          r.rpm = lerp(a.rpm, b.rpm, t);
+        }
+      } else if (renderServerTime > latest.serverTime && !latestState.exploded) {
+        // Short velocity extrapolation if a packet is slightly late
+        const extrapSec = Math.min(MAX_EXTRAPOLATION_SEC, (renderServerTime - latest.serverTime) / 1000);
+        r.x = latestState.x + latestState.vx * extrapSec;
+        r.y = latestState.y + latestState.vy * extrapSec;
+        r.z = Math.max(latestState.groundZ, latestState.z + latestState.vz * extrapSec);
+      } else if (renderServerTime < this.snapshots[0].serverTime) {
+        // Clamp to earliest buffered snapshot instead of jumping forward to latestState
+        const earliest = this.snapshots[0].byId.get(r.id);
+        if (earliest) {
+          r.x = earliest.x;
+          r.y = earliest.y;
+          r.z = earliest.z;
+          r.groundZ = earliest.groundZ;
+          r.heading = earliest.heading;
+          r.speed = earliest.speed;
+          r.visualYaw = earliest.visualYaw;
+          r.bounceOffset = earliest.bounceOffset;
+          r.rpm = earliest.rpm;
+        }
+      }
+    }
+  }
+
+  /**
+   * Sync authoritative hit/despawned boulder updates from the server and step hit boulders smoothly at 60Hz.
+   */
+  applyBoulderSync(boulders, dt, track, particles) {
+    if (!boulders || boulders.length === 0) return;
+
+    if (this.pendingBoulderUpdates) {
+      const updates = this.pendingBoulderUpdates;
+      this.pendingBoulderUpdates = null;
+      for (let i = 0; i < updates.length; i++) {
+        const u = updates[i];
+        const b = boulders[u.id];
+        if (!b) continue;
+        if (u.despawned) {
+          b.hit = true;
+          b.despawned = true;
+          b.vx = 0;
+          b.vy = 0;
+          b.vz = 0;
+        } else {
+          b.hit = true;
+          b.despawned = false;
+          b.x = u.x;
+          b.y = u.y;
+          b.z = u.z;
+          b.groundZ = u.groundZ;
+          b.vx = u.vx;
+          b.vy = u.vy;
+          b.vz = u.vz;
+          b.stoppedTimer = u.stoppedTimer;
+        }
+      }
+    }
+
+    stepBoulders(boulders, track, dt, particles);
+  }
+}

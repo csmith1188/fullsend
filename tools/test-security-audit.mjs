@@ -1,0 +1,260 @@
+// Automated Security & Server-Authority Verification Suite
+// Tests JWT verification, server-authoritative economy/garage/locks,
+// removed legacy write routes, and deterministic single-player replay verification.
+
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import sqlite3 from 'sqlite3';
+import {
+  loadPlayerSave,
+  buyRainforestPart,
+  buyRainforestTool,
+  getOrCreateFacePlaceListings,
+  buyFacePlaceListing,
+  validateGarageAction,
+  executeGarageAction,
+  deductMoney,
+  creditMoney,
+  makeDefaultPlayerSave,
+} from '../server/player-service.mjs';
+import { replaySinglePlayerRace } from '../server/replay-verifier.mjs';
+import { loadServerTrack } from '../server/track-loader.mjs';
+import { MAPS } from '../../../../Documents/GitHub/fullsend/public/src/track-data.js';
+import { VEHICLES, TOTAL_LAPS, applyBuildToSpec } from '../../../../Documents/GitHub/fullsend/public/src/config.js';
+import { computeBuildStats } from '../../../../Documents/GitHub/fullsend/public/src/parts-data.js';
+import { createRacer, stepRacerPhysics } from '../../../../Documents/GitHub/fullsend/public/src/physics.js';
+import { initAIProfile, computeAIInput } from '../../../../Documents/GitHub/fullsend/public/src/ai.js';
+
+const require = createRequire(import.meta.url);
+const jwt = require('jsonwebtoken');
+const { verifyFormbarToken } = require('../lib/formbar-auth');
+const apiRouter = require('../../../../Documents/GitHub/fullsend/routes/api.js');
+
+function makeInMemoryDb() {
+  const rawDb = new sqlite3.Database(':memory:');
+  const run = (sql, params = []) =>
+    new Promise((resolve, reject) => {
+      rawDb.run(sql, params, function (err) {
+        if (err) reject(err);
+        else resolve(this);
+      });
+    });
+  const get = (sql, params = []) =>
+    new Promise((resolve, reject) => {
+      rawDb.get(sql, params, (err, row) => {
+        if (err) reject(err);
+        else resolve(row);
+      });
+    });
+  const close = () => new Promise((resolve) => rawDb.close(() => resolve()));
+  return { rawDb, run, get, close };
+}
+
+async function testJwtVerification() {
+  const testSecret = 'unit_test_formbar_secret_12345';
+
+  // 1. Unsigned/forged JWT claiming teacher permissions must be rejected
+  const forgedHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const forgedPayload = Buffer.from(JSON.stringify({ id: 99, displayName: 'EvilStudent', permissions: 5 })).toString('base64url');
+  const unsignedToken = `${forgedHeader}.${forgedPayload}.`;
+  const resUnsigned = await verifyFormbarToken(unsignedToken, { secret: testSecret });
+  assert.equal(resUnsigned.ok, false, 'Unsigned JWT must be rejected');
+
+  // 2. Wrong-secret signed JWT must be rejected
+  const wrongSigned = jwt.sign({ id: 99, displayName: 'FakeTeacher', permissions: 5 }, 'wrong_secret');
+  const resWrong = await verifyFormbarToken(wrongSigned, { secret: testSecret });
+  assert.equal(resWrong.ok, false, 'JWT signed with wrong secret must be rejected');
+
+  // 3. Valid student JWT accepted with permissions < 4
+  const validStudent = jwt.sign({ id: 42, displayName: 'StudentOne', permissions: 2 }, testSecret);
+  const resStudent = await verifyFormbarToken(validStudent, { secret: testSecret });
+  assert.equal(resStudent.ok, true, 'Valid student JWT must succeed');
+  assert.equal(resStudent.user.displayName, 'StudentOne');
+  assert.equal(resStudent.user.formbarId, 42);
+  assert.equal(resStudent.user.permissions, 2);
+
+  // 4. Valid teacher JWT accepted with permissions >= 4
+  const validTeacher = jwt.sign({ id: 7, displayName: 'TeacherOne', permissions: 4 }, testSecret);
+  const resTeacher = await verifyFormbarToken(validTeacher, { secret: testSecret });
+  assert.equal(resTeacher.ok, true, 'Valid teacher JWT must succeed');
+  assert.equal(resTeacher.user.permissions, 4);
+
+  console.log('[PASS] JWT cryptographic verification');
+}
+
+async function testRemovedInsecureRoutes() {
+  const routes = apiRouter.stack
+    .filter((layer) => layer.route)
+    .map((layer) => ({
+      path: layer.route.path,
+      methods: Object.keys(layer.route.methods),
+    }));
+
+  const hasPutPlayer = routes.some((r) => r.path === '/player' && r.methods.includes('put'));
+  assert.equal(hasPutPlayer, false, 'PUT /api/player must be removed');
+
+  const hasPostLeaderboard = routes.some((r) => r.path === '/leaderboards/:mapId' && r.methods.includes('post'));
+  assert.equal(hasPostLeaderboard, false, 'Direct POST /api/leaderboards/:mapId must be removed');
+
+  console.log('[PASS] Legacy client-authoritative write routes removed');
+}
+
+async function testServerEconomyAndGarage() {
+  const db = makeInMemoryDb();
+  await db.run(`
+    CREATE TABLE player_saves (
+      user_id INTEGER PRIMARY KEY,
+      money INTEGER NOT NULL DEFAULT 2500,
+      garage_bays INTEGER NOT NULL DEFAULT 1,
+      active_build_idx INTEGER NOT NULL DEFAULT 0,
+      builds_json TEXT NOT NULL,
+      inventory_json TEXT NOT NULL,
+      cup_clears_json TEXT NOT NULL DEFAULT '{}',
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  const userId = 101;
+  const initial = await loadPlayerSave(db, userId);
+  assert.equal(initial.money, 2500);
+  assert.equal(initial.garageBays, 1);
+
+  // Cannot buy $10,000 garage bay with $2,500
+  const bayFail = await buyRainforestTool(db, userId, { toolId: 'garage_bay' });
+  assert.equal(bayFail.ok, false, 'Should reject unaffordable garage bay');
+
+  // Cannot buy invalid part or quality
+  const badPart = await buyRainforestPart(db, userId, { partId: 'hacked_jet_engine', qualityId: 'HIGH' });
+  assert.equal(badPart.ok, false, 'Should reject unknown partId');
+
+  // Concurrent deductMoney race test (user has $2,500; two concurrent $2,000 deductions -> only 1 succeeds)
+  const [d1, d2] = await Promise.all([
+    deductMoney(db, userId, 2000),
+    deductMoney(db, userId, 2000),
+  ]);
+  assert.equal([d1.ok, d2.ok].filter(Boolean).length, 1, 'Mutex must prevent double-spend');
+
+  // Credit cash and verify valid Rainforest purchase + server-side garage action
+  await creditMoney(db, userId, 5000);
+  const buyRes = await buyRainforestPart(db, userId, { partId: 'tires_36', qualityId: 'STANDARD' });
+  assert.equal(buyRes.ok, true, 'Valid Rainforest part purchase should succeed');
+
+  // Validate removing existing tires computes server-side requiredStreak
+  const activeBuild = buyRes.player.builds[0];
+  const checkRemove = await validateGarageAction(db, userId, {
+    action: 'remove',
+    buildId: activeBuild.id,
+    slotKey: 'tires',
+    partUid: activeBuild.parts.tires.uid,
+  });
+  assert.equal(checkRemove.ok, true);
+  assert.ok(checkRemove.requiredStreak >= 1, 'Server must compute requiredStreak');
+
+  const execRemove = await executeGarageAction(db, userId, checkRemove);
+  assert.equal(execRemove.ok, true);
+  assert.equal(execRemove.player.builds[0].parts.tires, undefined, 'Tires should be removed from build');
+
+  // FacePlace listing purchase cannot exceed garage space (1 bay = 12 spaces; 1 chassis=8 + 2 parts=2 -> 10 used, 2 free < 8)
+  const listings = getOrCreateFacePlaceListings(userId);
+  assert.equal(listings.length, 6);
+  const fpFail = await buyFacePlaceListing(db, userId, listings[0].listingId);
+  assert.equal(fpFail.ok, false, 'Should reject FacePlace purchase when garage space is insufficient');
+
+  await db.close();
+  console.log('[PASS] Server-authoritative economy, mutex lock, and garage mutations');
+}
+
+async function testDeterministicReplayVerification() {
+  const mapDef = MAPS[0]; // canyon-rally
+  const build = makeDefaultPlayerSave().builds[0];
+  const stats = computeBuildStats(build);
+
+  // 1. Empty input log must be rejected
+  const emptyRes = replaySinglePlayerRace({
+    mapId: mapDef.id,
+    build,
+    includeAI: false,
+    player2Active: false,
+    seed: 12345,
+    p1InputsRLE: [],
+  });
+  assert.equal(emptyRes.ok, false, 'Unfinished/empty replay must be rejected');
+
+  // 2. Simulate a real client Time Trial run driven by AI inputs, record RLE, and verify exact match
+  const track = loadServerTrack(mapDef);
+  const totalLaps = mapDef.laps || TOTAL_LAPS;
+  const grid = track.getStartGrid(1);
+  const spec = applyBuildToSpec({ ...VEHICLES[0], name: build.name }, stats);
+  const simRacer = createRacer(spec, grid[0], true, 0, track.getHeightAt(grid[0].x, grid[0].y), stats.transmissionMode);
+  initAIProfile(simRacer, 0, 1.0, 777);
+
+  const p1RLE = [];
+  const particles = [];
+  let raceTime = 0;
+  const FIXED_DT = 1 / 60;
+
+  for (let tick = 0; tick < 60 * 180; tick++) {
+    raceTime += FIXED_DT;
+    particles.length = 0;
+    const raw = computeAIInput(simRacer, track, [simRacer], simRacer, FIXED_DT);
+    const input = {
+      throttle: Math.max(0, Math.min(1, raw.throttle || 0)),
+      brake: Math.max(0, Math.min(1, raw.brake || 0)),
+      steer: Math.max(-1, Math.min(1, raw.steer || 0)),
+      lean: 0,
+      drift: Boolean(raw.drift),
+      boost: Boolean(raw.boost),
+      shiftUp: false,
+      shiftDown: false,
+    };
+    if (!simRacer.finished) {
+      const flags = (input.drift ? 1 : 0) | (input.boost ? 2 : 0);
+      const last = p1RLE[p1RLE.length - 1];
+      if (last && last[1] === input.throttle && last[2] === input.brake && last[3] === input.steer && last[4] === flags) {
+        last[0] += 1;
+      } else {
+        p1RLE.push([1, input.throttle, input.brake, input.steer, flags]);
+      }
+    }
+    stepRacerPhysics(simRacer, input, track, FIXED_DT, raceTime, particles, totalLaps);
+    if (simRacer.finished && (!simRacer.exploded || simRacer.explodeTimer >= 1.15)) {
+      break;
+    }
+  }
+
+  assert.equal(simRacer.finished, true, 'Simulated client run should finish');
+
+  const verified = replaySinglePlayerRace({
+    mapId: mapDef.id,
+    build,
+    includeAI: false,
+    player2Active: false,
+    seed: 777,
+    p1InputsRLE: p1RLE,
+  });
+
+  assert.equal(verified.ok, true, `Replay verification failed: ${verified.error}`);
+  assert.equal(verified.p1.exploded, simRacer.exploded);
+  if (!simRacer.exploded) {
+    assert.ok(
+      Math.abs(verified.p1.finishTime - simRacer.finishTime) < 0.0001,
+      `Finish time mismatch: server=${verified.p1.finishTime} client=${simRacer.finishTime}`
+    );
+  }
+  console.log(
+    `[PASS] Deterministic Time Trial replay verified (RLE entries: ${p1RLE.length}, time: ${verified.p1.finishTime?.toFixed(2) ?? 'WRECKED'}s)`
+  );
+}
+
+async function main() {
+  await testJwtVerification();
+  await testRemovedInsecureRoutes();
+  await testServerEconomyAndGarage();
+  await testDeterministicReplayVerification();
+  console.log('\nAll security & server-authority checks passed.');
+}
+
+main().catch((err) => {
+  console.error('\nSecurity audit test failed:', err);
+  process.exit(1);
+});

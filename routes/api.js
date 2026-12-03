@@ -1,0 +1,1480 @@
+const crypto = require('crypto');
+const express = require('express');
+const config = require('../lib/config');
+const db = require('../lib/db');
+const { get, all, run } = db;
+const {
+  fetchStudentMasteryQuestions,
+  fetchQuestionsFromOverrideUrl,
+  validateQuizOverrideUrl,
+} = require('../lib/quizbank-client');
+const { fetchLiveFormbarActiveClass } = require('../lib/formbar-auth');
+const {
+  COMPLEXITY_MULTIPLIER_STEPS,
+  DEFAULT_JOB_REWARD,
+  normalizeComplexityMultiplier,
+  normalizeJobReward,
+  getEffectiveClassSettings,
+  saveClassSettings,
+  hasAnyOnlineClassOnlyEnabled,
+  hasAnyQuizOverrideEnabled,
+  getTeacherQuizBypass,
+  setTeacherQuizBypass,
+  scopeKeyForClass,
+} = require('../lib/teacher-settings');
+
+const router = express.Router();
+
+const LEADERBOARD_LIMIT = 6;
+const JOB_REWARD_PER_CORRECT = DEFAULT_JOB_REWARD;
+const JOB_ANSWER_MIN_INTERVAL_MS = 350;
+
+const MAP_PAR_TIMES = {
+  'canyon-rally': 68,
+  'shortcut-circuit': 65,
+  'baja-bypass': 62,
+  'switchback-gorge': 84,
+  'velocity-flats': 64,
+  'endurance-ring': 112,
+  'razor-shortcuts': 102,
+  'diablo-bypass': 98,
+  'serpent-gorge': 132,
+  'velocity-ridge': 100,
+  'hourglass-pass': 112,
+  'titan-endurance': 175,
+  'obsidian-basin': 152,
+  'dagger-cut': 86,
+  'cinder-bypass': 88,
+  'fang-switchbacks': 202,
+  'mach-canyon': 146,
+  'abyss-marathon': 262,
+};
+
+// Cached ESM module imports (shared isomorphic simulation + server services)
+let _esmPromise = null;
+function loadEsmModules() {
+  if (!_esmPromise) {
+    _esmPromise = Promise.all([
+      import('../server/player-service.mjs'),
+      import('../server/replay-verifier.mjs'),
+      import('../../../../Documents/GitHub/fullsend/public/src/parts-data.js'),
+      import('../../../../Documents/GitHub/fullsend/public/src/track-data.js'),
+      import('../../../../Documents/GitHub/fullsend/public/src/config.js'),
+    ]).then(([playerService, replayVerifier, partsData, trackData, gameConfig]) => ({
+      playerService,
+      replayVerifier,
+      partsData,
+      trackData,
+      gameConfig,
+    }));
+  }
+  return _esmPromise;
+}
+
+// Server-side in-memory active race sessions (keyed by userId)
+const activeTimeTrials = new Map();
+const activeTournaments = new Map();
+
+function randomSeed32() {
+  return crypto.randomBytes(4).readUInt32BE(0) || 1;
+}
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function prepareServerQuestion(q) {
+  const rawAnswers = Array.isArray(q.answers) ? q.answers : [];
+  let correctIdx = Number.isInteger(q.correctIndex) ? q.correctIndex : -1;
+  if ((correctIdx < 0 || correctIdx >= rawAnswers.length) && q.correctAnswer != null) {
+    correctIdx = rawAnswers.indexOf(String(q.correctAnswer));
+  }
+  if (correctIdx < 0) correctIdx = 0;
+
+  const indexed = rawAnswers.map((text, idx) => ({
+    text: String(text),
+    isCorrect: idx === correctIdx,
+  }));
+  const shuffled = shuffleArray(indexed);
+  const newCorrectIdx = shuffled.findIndex((item) => item.isCorrect);
+
+  return {
+    id: q.id ?? null,
+    prompt: String(q.prompt || ''),
+    choices: shuffled.map((item) => item.text),
+    correctIndex: newCorrectIdx >= 0 ? newCorrectIdx : 0,
+    hierarchy: q.hierarchy || null,
+  };
+}
+
+function sanitizeQuestionForClient(q) {
+  return {
+    id: q.id,
+    prompt: q.prompt,
+    choices: q.choices,
+    hierarchy: q.hierarchy,
+  };
+}
+
+async function resolveSessionActiveClass(req) {
+  if (!req || !req.session) return null;
+  if (req.session.formbarRefreshToken) {
+    try {
+      const live = await fetchLiveFormbarActiveClass(req.session.formbarRefreshToken);
+      if (live.ok) {
+        req.session.activeClass = live.activeClass;
+        if (live.refreshToken) {
+          req.session.formbarRefreshToken = live.refreshToken;
+        }
+      }
+    } catch {
+      // Fall back to cached session activeClass
+    }
+  }
+  return req.session.activeClass ?? null;
+}
+
+async function fetchQuestionsForRequest(req, count = 1, preloadedClassSettings = null) {
+  let settings = preloadedClassSettings;
+  if (!settings && (await hasAnyQuizOverrideEnabled())) {
+    const activeClass = await resolveSessionActiveClass(req);
+    settings = await getEffectiveClassSettings(activeClass);
+  }
+  if (settings && settings.quizOverrideEnabled && settings.quizOverrideUrl) {
+    return fetchQuestionsFromOverrideUrl({
+      url: settings.quizOverrideUrl,
+      count,
+    });
+  }
+  return fetchStudentMasteryQuestions({
+    formbarId: req.session.formbarId,
+    count,
+  });
+}
+
+async function ensureMapRivalsSeeded(mapId) {
+  const existing = await get('SELECT id FROM leaderboard_entries WHERE map_id = ? LIMIT 1', [mapId]);
+  if (existing) return;
+
+  const par = MAP_PAR_TIMES[mapId] || 68;
+  const rivals = [
+    { name: 'APEX GHOST', build: 'PRO SPEC', time: par * 0.94 },
+    { name: 'RALLY ACE', build: 'BAJA PRO', time: par * 1.00 },
+    { name: 'CANYON KING', build: 'TRAIL RIG', time: par * 1.07 },
+    { name: 'DRIFT WOLF', build: 'STREET 4X4', time: par * 1.15 },
+    { name: 'ROOKIE SUV', build: 'STOCK 4X4', time: par * 1.24 },
+  ];
+
+  for (const r of rivals) {
+    await run(
+      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival)
+       VALUES (?, NULL, ?, ?, ?, ?, 1)`,
+      [mapId, r.name, r.build, r.time, r.time / 3]
+    );
+  }
+}
+
+async function getBoardForMap(mapId, currentUserId) {
+  await ensureMapRivalsSeeded(mapId);
+  const rows = await all(
+    `SELECT id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet
+     FROM leaderboard_entries
+     WHERE map_id = ?
+     ORDER BY total_time ASC, id ASC
+     LIMIT ?`,
+    [mapId, LEADERBOARD_LIMIT]
+  );
+
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.player_name,
+    build: row.build_name,
+    time: Number(row.total_time),
+    bestLap: Number(row.best_lap),
+    isRival: Boolean(row.is_rival),
+    isWet: Boolean(row.is_wet),
+    isPlayer: currentUserId != null && Number(row.user_id) === Number(currentUserId),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Player State Endpoints (Server-Authoritative; no PUT /api/player)
+// ---------------------------------------------------------------------------
+
+router.get('/player', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const state = await playerService.loadPlayerSave(db, userId);
+    let onlineClassOnly = false;
+    let complexityMultiplier = 1;
+    let jobReward = JOB_REWARD_PER_CORRECT;
+    let allPlayersQuizBypass = false;
+    try {
+      const classSettings = await getEffectiveClassSettings(req.session.activeClass ?? null);
+      onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
+      complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
+      jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward))
+        ? Number(classSettings.jobReward)
+        : JOB_REWARD_PER_CORRECT;
+      allPlayersQuizBypass = Boolean(classSettings && classSettings.allPlayersQuizBypass);
+    } catch {
+      onlineClassOnly = false;
+      complexityMultiplier = 1;
+      jobReward = JOB_REWARD_PER_CORRECT;
+      allPlayersQuizBypass = false;
+    }
+    const quizBypassEnabled = res.locals.isTeacher
+      ? await getTeacherQuizBypass(userId)
+      : false;
+    return res.json({
+      ...state,
+      onlineClassOnly,
+      complexityMultiplier,
+      jobReward,
+      allPlayersQuizBypass,
+      quizBypassEnabled,
+    });
+  } catch (err) {
+    console.error('[API] GET /api/player error:', err);
+    return res.status(500).json({ error: 'Failed to load player save' });
+  }
+});
+
+router.patch('/player/active-build', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.selectActiveBuild(db, userId, req.body?.activeBuildIdx);
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    return res.json({ ok: true, player: result.player });
+  } catch (err) {
+    console.error('[API] PATCH /api/player/active-build error:', err);
+    return res.status(500).json({ error: 'Failed to select active build' });
+  }
+});
+
+router.patch('/player/builds/:buildId', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.updateBuildCosmetics(db, userId, String(req.params.buildId || ''), {
+      name: req.body?.name,
+      colorIdx: req.body?.colorIdx,
+    });
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    return res.json({ ok: true, player: result.player });
+  } catch (err) {
+    console.error('[API] PATCH /api/player/builds/:buildId error:', err);
+    return res.status(500).json({ error: 'Failed to update build cosmetics' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Server-Authoritative Rainforest.com & FacePlace Marketplaces
+// ---------------------------------------------------------------------------
+
+router.post('/shop/rainforest/part', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.buyRainforestPart(db, userId, {
+      partId: req.body?.partId,
+      qualityId: req.body?.qualityId,
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/rainforest/part error:', err);
+    return res.status(500).json({ error: 'Failed to purchase part' });
+  }
+});
+
+router.post('/shop/rainforest/chassis', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.buyRainforestChassis(db, userId, {
+      chassisId: req.body?.chassisId,
+      qualityId: req.body?.qualityId,
+      colorIdx: req.body?.colorIdx,
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/rainforest/chassis error:', err);
+    return res.status(500).json({ error: 'Failed to purchase chassis' });
+  }
+});
+
+router.post('/shop/rainforest/tool', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.buyRainforestTool(db, userId, {
+      toolId: req.body?.toolId,
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/rainforest/tool error:', err);
+    return res.status(500).json({ error: 'Failed to purchase tool' });
+  }
+});
+
+router.get('/shop/faceplace', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const listings = playerService.getOrCreateFacePlaceListings(userId);
+    return res.json({ listings });
+  } catch (err) {
+    console.error('[API] GET /api/shop/faceplace error:', err);
+    return res.status(500).json({ error: 'Failed to load FacePlace listings' });
+  }
+});
+
+router.post('/shop/faceplace/buy', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.buyFacePlaceListing(db, userId, String(req.body?.listingId || ''));
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/faceplace/buy error:', err);
+    return res.status(500).json({ error: 'Failed to buy FacePlace listing' });
+  }
+});
+
+router.post('/shop/faceplace/list-part', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.queuePartForSale(db, userId, String(req.body?.partUid || ''));
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/faceplace/list-part error:', err);
+    return res.status(500).json({ error: 'Failed to list part' });
+  }
+});
+
+router.post('/shop/faceplace/cancel-part', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.cancelPartSale(db, userId, String(req.body?.partUid || ''));
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/faceplace/cancel-part error:', err);
+    return res.status(500).json({ error: 'Failed to cancel part listing' });
+  }
+});
+
+function isUserLockedInOnlineMatch(req, userId) {
+  const fn = req.app && req.app.locals && req.app.locals.isUserInActiveOnlineMatch;
+  return typeof fn === 'function' ? Boolean(fn(userId)) : false;
+}
+
+router.post('/shop/faceplace/list-build', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (isUserLockedInOnlineMatch(req, userId)) {
+      return res.status(409).json({ error: 'Cannot list a vehicle while in an active online match.' });
+    }
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.queueBuildForSale(db, userId, String(req.body?.buildId || ''));
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/faceplace/list-build error:', err);
+    return res.status(500).json({ error: 'Failed to list chassis' });
+  }
+});
+
+router.post('/shop/faceplace/cancel-build', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.cancelBuildSale(db, userId, String(req.body?.buildId || ''));
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/faceplace/cancel-build error:', err);
+    return res.status(500).json({ error: 'Failed to cancel chassis listing' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Server-Authoritative Garage Actions & Bound Mechanic Skill Checks
+// ---------------------------------------------------------------------------
+
+router.post('/garage/breakdown', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (isUserLockedInOnlineMatch(req, userId)) {
+      return res.status(409).json({ error: 'Cannot break down a vehicle while in an active online match.' });
+    }
+
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.breakDownBuild(db, userId, req.body?.buildId || null);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/garage/breakdown error:', err);
+    return res.status(500).json({ error: 'Failed to break down build' });
+  }
+});
+
+router.post('/garage/action/start', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (isUserLockedInOnlineMatch(req, userId)) {
+      return res.status(409).json({ error: 'Cannot modify vehicles while in an active online match.' });
+    }
+
+    const { playerService } = await loadEsmModules();
+    const check = await playerService.validateGarageAction(db, userId, {
+      action: req.body?.action,
+      buildId: req.body?.buildId || null,
+      slotKey: req.body?.slotKey || null,
+      partUid: req.body?.partUid || null,
+    });
+    if (!check.ok) {
+      return res.status(check.status || 400).json({ error: check.error, code: 'GARAGE_ACTION_INVALID' });
+    }
+
+    const pendingAction = {
+      action: check.action,
+      buildId: check.buildId,
+      slotKey: check.slotKey,
+      partUid: check.partUid,
+      partName: check.partName,
+      quality: check.quality,
+      isRepair: check.isRepair,
+      inPlace: check.inPlace,
+    };
+
+    const activeClass = await resolveSessionActiveClass(req);
+    const classSettings = await getEffectiveClassSettings(activeClass);
+
+    // Skip quizzes if All Players Question Bypass is enabled for this class,
+    // or if server-verified teacher has Teacher Question Bypass enabled.
+    const shouldBypassQuiz =
+      Boolean(classSettings && classSettings.allPlayersQuizBypass) ||
+      (res.locals.isTeacher && (await getTeacherQuizBypass(userId)));
+    if (shouldBypassQuiz) {
+      req.session.activeQuiz = null;
+      const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
+      if (!execRes.ok) {
+        return res.status(execRes.status || 400).json({ error: execRes.error });
+      }
+      return req.session.save(() =>
+        res.json({
+          skipped: true,
+          done: true,
+          passed: true,
+          brokeItem: false,
+          player: execRes.player,
+        })
+      );
+    }
+
+    const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
+    const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
+    const { scope, questions } = await fetchQuestionsForRequest(req, requiredStreak, classSettings);
+
+    const prepared = [];
+    for (let i = 0; i < requiredStreak; i++) {
+      const sourceQ = questions[i % questions.length];
+      prepared.push(prepareServerQuestion(sourceQ));
+    }
+
+    const sessionId = crypto.randomBytes(12).toString('hex');
+    req.session.activeQuiz = {
+      sessionId,
+      requiredStreak,
+      correctStreak: 0,
+      currentIndex: 0,
+      scope,
+      questions: prepared,
+      pendingAction,
+    };
+
+    req.session.save((saveErr) => {
+      if (saveErr) {
+        console.error('[API] Quiz session save error:', saveErr);
+        return res.status(500).json({ error: 'Failed to initialize quiz session' });
+      }
+      return res.json({
+        skipped: false,
+        sessionId,
+        requiredStreak,
+        correctStreak: 0,
+        scope,
+        question: sanitizeQuestionForClient(prepared[0]),
+      });
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    if (status >= 500) console.error('[API] POST /api/garage/action/start error:', err);
+    return res.status(status).json({
+      error: err.message || 'Unable to load QuizBank mastery questions',
+      code: err.code || 'QUIZBANK_ERROR',
+    });
+  }
+});
+
+router.post('/quiz/answer', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (isUserLockedInOnlineMatch(req, userId)) {
+      return res.status(409).json({ error: 'Cannot complete garage actions while in an active online match.' });
+    }
+
+    const active = req.session && req.session.activeQuiz;
+    if (!active) {
+      return res.status(400).json({ error: 'No active quiz session' });
+    }
+
+    const body = req.body || {};
+    if (!body.sessionId || body.sessionId !== active.sessionId) {
+      return res.status(400).json({ error: 'Quiz session mismatch' });
+    }
+
+    const choiceIdx = parseInt(body.choiceIdx, 10);
+    if (!Number.isFinite(choiceIdx) || choiceIdx < 0) {
+      return res.status(400).json({ error: 'Valid choiceIdx required' });
+    }
+
+    const currentQ = active.questions[active.currentIndex];
+    if (!currentQ) {
+      req.session.activeQuiz = null;
+      return res.status(400).json({ error: 'Quiz session already completed' });
+    }
+
+    const { playerService } = await loadEsmModules();
+    const isCorrect = choiceIdx === currentQ.correctIndex;
+
+    if (isCorrect) {
+      active.correctStreak += 1;
+      active.currentIndex += 1;
+
+      if (active.correctStreak >= active.requiredStreak) {
+        const pendingAction = active.pendingAction;
+        req.session.activeQuiz = null;
+
+        let player = null;
+        if (pendingAction) {
+          const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
+          if (!execRes.ok) {
+            return req.session.save(() =>
+              res.status(execRes.status || 400).json({ error: execRes.error })
+            );
+          }
+          player = execRes.player;
+        }
+
+        const result = {
+          correct: true,
+          done: true,
+          passed: true,
+          brokeItem: false,
+          correctStreak: active.correctStreak,
+          requiredStreak: active.requiredStreak,
+          player,
+        };
+        return req.session.save(() => res.json(result));
+      }
+
+      const nextQ = active.questions[active.currentIndex];
+      const result = {
+        correct: true,
+        done: false,
+        passed: false,
+        brokeItem: false,
+        correctStreak: active.correctStreak,
+        requiredStreak: active.requiredStreak,
+        nextQuestion: sanitizeQuestionForClient(nextQ),
+      };
+      return req.session.save(() => res.json(result));
+    }
+
+    // Wrong answer -> server rolls part breakage and updates SQLite if broken
+    const pendingAction = active.pendingAction;
+    req.session.activeQuiz = null;
+    const failRes = await playerService.applyFailedGarageAction(db, userId, pendingAction);
+
+    const result = {
+      correct: false,
+      done: true,
+      passed: false,
+      brokeItem: Boolean(failRes.brokeItem),
+      correctStreak: active.correctStreak,
+      requiredStreak: active.requiredStreak,
+      player: failRes.player || null,
+    };
+    return req.session.save(() => res.json(result));
+  } catch (err) {
+    console.error('[API] POST /api/quiz/answer error:', err);
+    return res.status(500).json({ error: 'Failed to process quiz answer' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Mechanic Job Quiz Endpoints (Endless Shift: $50 credited directly in SQLite)
+// ---------------------------------------------------------------------------
+
+function makeTeacherJobQuestion(rewardPerCorrect = JOB_REWARD_PER_CORRECT, isTeacher = true) {
+  const amt = Math.max(0, Math.floor(Number(rewardPerCorrect) || 0));
+  const prefix = isTeacher ? 'Teacher Mode' : 'Question Bypass';
+  return {
+    id: 'teacher-confirm',
+    prompt: `${prefix}: Confirm to collect $${amt.toLocaleString()} for this Mechanic Job shift.`,
+    choices: [`CONFIRM (+$${amt.toLocaleString()})`],
+    correctIndex: 0,
+    hierarchy: null,
+  };
+}
+
+router.post('/quiz/job/start', async (req, res) => {
+  try {
+    const activeClass = await resolveSessionActiveClass(req);
+    const classSettings = await getEffectiveClassSettings(activeClass);
+    const rewardPerCorrect = classSettings && Number.isFinite(Number(classSettings.jobReward))
+      ? Number(classSettings.jobReward)
+      : JOB_REWARD_PER_CORRECT;
+
+    const shouldBypassQuiz =
+      Boolean(classSettings && classSettings.allPlayersQuizBypass) ||
+      (res.locals.isTeacher && (await getTeacherQuizBypass(req.session.userId)));
+    if (shouldBypassQuiz) {
+      const teacherQ = makeTeacherJobQuestion(rewardPerCorrect, res.locals.isTeacher);
+      const sessionId = crypto.randomBytes(12).toString('hex');
+      req.session.activeJobQuiz = {
+        sessionId,
+        teacherMode: true,
+        isTeacherPrompt: Boolean(res.locals.isTeacher),
+        rewardPerCorrect,
+        scope: null,
+        questions: [teacherQ],
+        currentIndex: 0,
+        correctCount: 0,
+        earnedCash: 0,
+        lastAnswerAt: 0,
+      };
+      return req.session.save((saveErr) => {
+        if (saveErr) {
+          console.error('[API] Job quiz session save error:', saveErr);
+          return res.status(500).json({ error: 'Failed to initialize job quiz session' });
+        }
+        return res.json({
+          sessionId,
+          rewardPerCorrect,
+          correctCount: 0,
+          earnedCash: 0,
+          scope: null,
+          question: sanitizeQuestionForClient(teacherQ),
+        });
+      });
+    }
+
+    const { scope, questions } = await fetchQuestionsForRequest(req, 10, classSettings);
+
+    const prepared = questions.map(prepareServerQuestion);
+    const sessionId = crypto.randomBytes(12).toString('hex');
+    req.session.activeJobQuiz = {
+      sessionId,
+      teacherMode: false,
+      rewardPerCorrect,
+      scope,
+      questions: prepared,
+      currentIndex: 0,
+      correctCount: 0,
+      earnedCash: 0,
+      lastAnswerAt: 0,
+    };
+
+    req.session.save((saveErr) => {
+      if (saveErr) {
+        console.error('[API] Job quiz session save error:', saveErr);
+        return res.status(500).json({ error: 'Failed to initialize job quiz session' });
+      }
+      return res.json({
+        sessionId,
+        rewardPerCorrect,
+        correctCount: 0,
+        earnedCash: 0,
+        scope,
+        question: sanitizeQuestionForClient(prepared[0]),
+      });
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    if (status >= 500) console.error('[API] POST /api/quiz/job/start error:', err);
+    return res.status(status).json({
+      error: err.message || 'Unable to load QuizBank mastery questions',
+      code: err.code || 'QUIZBANK_ERROR',
+    });
+  }
+});
+
+router.post('/quiz/job/answer', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const active = req.session && req.session.activeJobQuiz;
+    if (!active) {
+      return res.status(400).json({ error: 'No active job quiz session' });
+    }
+
+    const body = req.body || {};
+    if (!body.sessionId || body.sessionId !== active.sessionId) {
+      return res.status(400).json({ error: 'Job quiz session mismatch' });
+    }
+
+    const now = Date.now();
+    if (active.lastAnswerAt && now - active.lastAnswerAt < JOB_ANSWER_MIN_INTERVAL_MS) {
+      return res.status(429).json({ error: 'Answering too fast; please wait a moment.' });
+    }
+    active.lastAnswerAt = now;
+
+    const choiceIdx = parseInt(body.choiceIdx, 10);
+    if (!Number.isFinite(choiceIdx) || choiceIdx < 0) {
+      return res.status(400).json({ error: 'Valid choiceIdx required' });
+    }
+
+    const currentQ = active.questions[active.currentIndex];
+    if (!currentQ) {
+      return res.status(400).json({ error: 'Job quiz question unavailable' });
+    }
+
+    const isCorrect = choiceIdx === currentQ.correctIndex;
+    const correctAnswerText = currentQ.choices[currentQ.correctIndex] || '';
+    const rewardPerCorrect = Number.isFinite(Number(active.rewardPerCorrect))
+      ? Number(active.rewardPerCorrect)
+      : JOB_REWARD_PER_CORRECT;
+    const reward = isCorrect ? rewardPerCorrect : 0;
+
+    let playerMoney = null;
+    if (isCorrect) {
+      active.correctCount += 1;
+      active.earnedCash += reward;
+      const { playerService } = await loadEsmModules();
+      const creditRes = await playerService.creditMoney(db, userId, reward);
+      playerMoney = creditRes.money;
+    }
+
+    active.currentIndex += 1;
+
+    if (active.currentIndex >= active.questions.length) {
+      if (active.teacherMode) {
+        active.questions = [makeTeacherJobQuestion(rewardPerCorrect, active.isTeacherPrompt !== false)];
+        active.currentIndex = 0;
+      } else {
+        try {
+          const fresh = await fetchQuestionsForRequest(req, 10);
+          active.scope = fresh.scope || active.scope;
+          active.questions = fresh.questions.map(prepareServerQuestion);
+          active.currentIndex = 0;
+        } catch {
+          active.questions = shuffleArray(active.questions).map((q) => ({
+            ...q,
+            ...prepareServerQuestion({
+              id: q.id,
+              prompt: q.prompt,
+              answers: q.choices,
+              correctIndex: q.correctIndex,
+              hierarchy: q.hierarchy,
+            }),
+          }));
+          active.currentIndex = 0;
+        }
+      }
+    }
+
+    const nextQ = active.questions[active.currentIndex];
+    const result = {
+      correct: isCorrect,
+      reward,
+      correctAnswerText: isCorrect ? null : correctAnswerText,
+      correctCount: active.correctCount,
+      earnedCash: active.earnedCash,
+      playerMoney,
+      nextQuestion: sanitizeQuestionForClient(nextQ),
+    };
+
+    return req.session.save(() => res.json(result));
+  } catch (err) {
+    console.error('[API] POST /api/quiz/job/answer error:', err);
+    return res.status(500).json({ error: 'Failed to verify job quiz answer' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Shared Time Trial Leaderboards (Read-only; writes only via verified replay)
+// ---------------------------------------------------------------------------
+
+router.get('/leaderboards', async (req, res) => {
+  try {
+    const boards = {};
+    for (const mapId of Object.keys(MAP_PAR_TIMES)) {
+      boards[mapId] = await getBoardForMap(mapId, req.session.userId);
+    }
+    return res.json({ boards });
+  } catch (err) {
+    console.error('[API] GET /api/leaderboards error:', err);
+    return res.status(500).json({ error: 'Failed to load leaderboards' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Server-Verified Single-Player Time Trials & Offline Tournaments
+// ---------------------------------------------------------------------------
+
+router.post('/races/time-trial/start', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const mapId = String(req.body?.mapId || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(MAP_PAR_TIMES, mapId)) {
+      return res.status(400).json({ error: 'Unknown mapId' });
+    }
+
+    const { playerService, partsData } = await loadEsmModules();
+    const state = await playerService.loadPlayerSave(db, userId);
+    const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
+    const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
+    if (!activeBuild || !stats || !stats.isRaceReady) {
+      return res.status(400).json({ error: 'Active build is not race-ready.' });
+    }
+
+    const raceId = crypto.randomBytes(12).toString('hex');
+    const seed = randomSeed32();
+    const isRain = crypto.randomInt(5) === 0; // 1-in-5 chance of rain
+    const player2Active = Boolean(req.body?.player2Active);
+
+    activeTimeTrials.set(String(userId), {
+      raceId,
+      mapId,
+      buildId: activeBuild.id,
+      buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
+      player2Active,
+      seed,
+      isRain,
+      startedAt: Date.now(),
+    });
+
+    return res.json({ raceId, seed, mapId, isRain });
+  } catch (err) {
+    console.error('[API] POST /api/races/time-trial/start error:', err);
+    return res.status(500).json({ error: 'Failed to start Time Trial session' });
+  }
+});
+
+router.post('/races/time-trial/finish', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const session = activeTimeTrials.get(String(userId));
+    if (!session || !req.body?.raceId || req.body.raceId !== session.raceId) {
+      return res.status(400).json({ error: 'Invalid or expired Time Trial session.' });
+    }
+    // Consume session immediately so it cannot be submitted twice
+    activeTimeTrials.delete(String(userId));
+
+    const { playerService, replayVerifier } = await loadEsmModules();
+    const replay = replayVerifier.replaySinglePlayerRace({
+      mapId: session.mapId,
+      build: session.buildSnapshot,
+      includeAI: false,
+      player2Active: session.player2Active,
+      seed: session.seed,
+      isRain: Boolean(session.isRain),
+      p1InputsRLE: req.body?.p1Inputs,
+      p2InputsRLE: req.body?.p2Inputs,
+      checkpoints: req.body?.checkpoints,
+    });
+
+    if (!replay.ok) {
+      return res.status(400).json({ error: replay.error || 'Time Trial replay verification failed.' });
+    }
+
+    let brokenParts = [];
+    if (replay.p1.exploded && !(replay.p1.finishTime > 0)) {
+      const brk = await playerService.breakRandomPartsOnExplosion(db, userId, session.buildId);
+      brokenParts = brk.brokenParts;
+    }
+
+    await ensureMapRivalsSeeded(session.mapId);
+    const buildNameBase = String(session.buildSnapshot.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
+    const playerName = String(req.session.user || 'PLAYER').slice(0, 32);
+    const isWet = session.isRain ? 1 : 0;
+
+    let rank = null;
+    let bestRank = null;
+
+    if (session.player2Active) {
+      const insertedIds = [];
+      if (replay.p1.finished && !replay.p1.exploded && replay.p1.finishTime > 0) {
+        const bestLap = Number.isFinite(replay.p1.bestLapTime) ? replay.p1.bestLapTime : replay.p1.finishTime / 3;
+        const ins = await run(
+          `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+          [session.mapId, userId, playerName, `${buildNameBase} (P1)`.slice(0, 32), replay.p1.finishTime, bestLap, isWet]
+        );
+        insertedIds.push(ins.lastID);
+      }
+      if (replay.p2 && replay.p2.finished && !replay.p2.exploded && replay.p2.finishTime > 0) {
+        const bestLap = Number.isFinite(replay.p2.bestLapTime) ? replay.p2.bestLapTime : replay.p2.finishTime / 3;
+        const ins = await run(
+          `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+          [session.mapId, userId, playerName, `${buildNameBase} (P2)`.slice(0, 32), replay.p2.finishTime, bestLap, isWet]
+        );
+        insertedIds.push(ins.lastID);
+      }
+      const board = await getBoardForMap(session.mapId, userId);
+      for (const id of insertedIds) {
+        const idx = board.findIndex((e) => e.id === id);
+        if (idx >= 0 && (bestRank == null || idx + 1 < bestRank)) {
+          bestRank = idx + 1;
+        }
+      }
+      rank = bestRank;
+
+      const saleRes = await playerService.resolveFacePlaceSales(db, userId);
+      const listings = playerService.refreshFacePlaceListings(userId);
+      return res.json({
+        verified: true,
+        p1: replay.p1,
+        p2: replay.p2,
+        rank,
+        bestRank,
+        board,
+        brokenParts,
+        facePlaceSales: {
+          sold: saleRes.sold,
+          soldBuilds: saleRes.soldBuilds,
+          totalEarned: saleRes.totalEarned,
+          remainingListed: saleRes.remainingListed,
+        },
+        listings,
+        player: saleRes.player,
+      });
+    }
+
+    if (replay.p1.finished && !replay.p1.exploded && replay.p1.finishTime > 0) {
+      const bestLap = Number.isFinite(replay.p1.bestLapTime) ? replay.p1.bestLapTime : replay.p1.finishTime / 3;
+      const ins = await run(
+        `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+        [session.mapId, userId, playerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet]
+      );
+      const board = await getBoardForMap(session.mapId, userId);
+      const rankIdx = board.findIndex((e) => e.id === ins.lastID);
+      rank = rankIdx >= 0 ? rankIdx + 1 : null;
+      bestRank = rank;
+
+      const saleRes = await playerService.resolveFacePlaceSales(db, userId);
+      const listings = playerService.refreshFacePlaceListings(userId);
+      return res.json({
+        verified: true,
+        p1: replay.p1,
+        p2: null,
+        rank,
+        bestRank,
+        board,
+        brokenParts,
+        facePlaceSales: {
+          sold: saleRes.sold,
+          soldBuilds: saleRes.soldBuilds,
+          totalEarned: saleRes.totalEarned,
+          remainingListed: saleRes.remainingListed,
+        },
+        listings,
+        player: saleRes.player,
+      });
+    }
+
+    const board = await getBoardForMap(session.mapId, userId);
+    const saleRes = await playerService.resolveFacePlaceSales(db, userId);
+    const listings = playerService.refreshFacePlaceListings(userId);
+    return res.json({
+      verified: true,
+      p1: replay.p1,
+      p2: null,
+      rank: null,
+      bestRank: null,
+      board,
+      brokenParts,
+      facePlaceSales: {
+        sold: saleRes.sold,
+        soldBuilds: saleRes.soldBuilds,
+        totalEarned: saleRes.totalEarned,
+        remainingListed: saleRes.remainingListed,
+      },
+      listings,
+      player: saleRes.player,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/races/time-trial/finish error:', err);
+    return res.status(500).json({ error: 'Failed to verify Time Trial run' });
+  }
+});
+
+router.post('/races/tournament/start', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService, partsData, trackData, gameConfig, replayVerifier } = await loadEsmModules();
+    const cup = trackData.getCupById(req.body?.cupId || 'blue-square');
+    if (!cup) return res.status(400).json({ error: 'Unknown cupId' });
+    const cupClass = trackData.getCupClassById(req.body?.classId || 'STANDARD');
+
+    const state = await playerService.loadPlayerSave(db, userId);
+    const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
+    const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
+    if (!activeBuild || !stats || !stats.isRaceReady) {
+      return res.status(400).json({ error: 'Active build is not race-ready.' });
+    }
+
+    const entryFee = trackData.getCupEntryFee(cup, cupClass.id);
+    const deductRes = await playerService.deductMoney(db, userId, entryFee);
+    if (!deductRes.ok) {
+      return res.status(400).json({ error: deductRes.error });
+    }
+
+    const cupMaps = trackData.getMapsByCup(cup.id);
+    const player2Active = Boolean(req.body?.player2Active);
+    const standings = new Map();
+    standings.set(gameConfig.VEHICLES[0].id, {
+      id: gameConfig.VEHICLES[0].id,
+      name: player2Active ? `${activeBuild.name} (P1)` : activeBuild.name,
+      isPlayer: true,
+      playerNum: 1,
+      points: 0,
+    });
+    if (player2Active) {
+      standings.set(replayVerifier.PLAYER2_VEHICLE_ID, {
+        id: replayVerifier.PLAYER2_VEHICLE_ID,
+        name: `${activeBuild.name} (P2)`,
+        isPlayer: true,
+        playerNum: 2,
+        points: 0,
+      });
+    }
+    const aiCount = player2Active ? gameConfig.VEHICLES.length - 2 : gameConfig.VEHICLES.length - 1;
+    for (let i = 1; i <= aiCount; i++) {
+      standings.set(gameConfig.VEHICLES[i].id, {
+        id: gameConfig.VEHICLES[i].id,
+        name: gameConfig.VEHICLES[i].name,
+        isPlayer: false,
+        playerNum: 0,
+        points: 0,
+      });
+    }
+
+    const tournamentId = crypto.randomBytes(12).toString('hex');
+    const seed = randomSeed32();
+    const isRain = crypto.randomInt(5) === 0; // 1-in-5 chance of rain
+
+    activeTournaments.set(String(userId), {
+      tournamentId,
+      cupId: cup.id,
+      cup,
+      classId: cupClass.id,
+      entryFee,
+      maps: cupMaps.map((m) => m.id),
+      round: 0,
+      totalRounds: cupMaps.length,
+      player2Active,
+      buildId: activeBuild.id,
+      buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
+      standings,
+      seed,
+      isRain,
+      startedAt: Date.now(),
+    });
+
+    return res.json({
+      tournamentId,
+      cupId: cup.id,
+      classId: cupClass.id,
+      entryFee,
+      round: 0,
+      seed,
+      isRain,
+      player: deductRes.player,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/races/tournament/start error:', err);
+    return res.status(500).json({ error: 'Failed to start Tournament' });
+  }
+});
+
+router.post('/races/tournament/select-build', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const t = activeTournaments.get(String(userId));
+    if (!t || !req.body?.tournamentId || req.body.tournamentId !== t.tournamentId) {
+      return res.status(400).json({ error: 'Invalid or expired Tournament session.' });
+    }
+
+    const { playerService, partsData } = await loadEsmModules();
+    const selRes = await playerService.selectActiveBuild(db, userId, req.body?.buildIdx);
+    if (!selRes.ok) return res.status(400).json({ error: selRes.error });
+
+    const activeBuild = selRes.player.builds[selRes.player.activeBuildIdx];
+    const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
+    if (!activeBuild || !stats || !stats.isRaceReady) {
+      return res.status(400).json({ error: 'Selected backup build is not race-ready.' });
+    }
+
+    t.buildId = activeBuild.id;
+    t.buildSnapshot = JSON.parse(JSON.stringify(activeBuild));
+    return res.json({ ok: true, player: selRes.player });
+  } catch (err) {
+    console.error('[API] POST /api/races/tournament/select-build error:', err);
+    return res.status(500).json({ error: 'Failed to switch tournament build' });
+  }
+});
+
+router.post('/races/tournament/round-finish', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const t = activeTournaments.get(String(userId));
+    if (!t || !req.body?.tournamentId || req.body.tournamentId !== t.tournamentId) {
+      return res.status(400).json({ error: 'Invalid or expired Tournament session.' });
+    }
+
+    const reqRound = parseInt(req.body?.round, 10);
+    if (reqRound !== t.round) {
+      return res.status(400).json({ error: 'Tournament round mismatch.' });
+    }
+
+    const { playerService, replayVerifier, trackData } = await loadEsmModules();
+    const mapId = t.maps[t.round];
+    const mapDef = trackData.MAPS.find((m) => m.id === mapId) || null;
+    const replay = replayVerifier.replaySinglePlayerRace({
+      mapId,
+      build: t.buildSnapshot,
+      includeAI: true,
+      player2Active: t.player2Active,
+      classId: t.classId || 'STANDARD',
+      seed: t.seed,
+      isRain: Boolean(t.isRain),
+      totalLaps: trackData.getTournamentLaps(t.cup || t.cupId, mapDef),
+      p1InputsRLE: req.body?.p1Inputs,
+      p2InputsRLE: req.body?.p2Inputs,
+      checkpoints: req.body?.checkpoints,
+    });
+
+    if (!replay.ok) {
+      return res.status(400).json({ error: replay.error || 'Tournament round replay verification failed.' });
+    }
+
+    const roundPoints = {};
+    for (const r of replay.standings) {
+      roundPoints[r.id] = r.roundPoints;
+      const entry = t.standings.get(r.id);
+      if (entry) entry.points += r.roundPoints;
+    }
+
+    const champTable = Array.from(t.standings.values()).sort((a, b) => b.points - a.points);
+    const isFinalRound = t.round >= t.totalRounds - 1;
+
+    let brokenParts = [];
+    if (replay.p1.exploded && !(replay.p1.finishTime > 0)) {
+      const brk = await playerService.breakRandomPartsOnExplosion(db, userId, t.buildId);
+      brokenParts = brk.brokenParts;
+    }
+
+    const saleRes = await playerService.resolveFacePlaceSales(db, userId);
+    let latestPlayer = saleRes.player;
+    const updatedBuild = latestPlayer && Array.isArray(latestPlayer.builds)
+      ? latestPlayer.builds.find((b) => b.id === t.buildId)
+      : null;
+    if (updatedBuild) {
+      t.buildSnapshot = JSON.parse(JSON.stringify(updatedBuild));
+    }
+    let finalPayout = 0;
+    let nextSeed = null;
+    let nextIsRain = false;
+
+    if (isFinalRound) {
+      activeTournaments.delete(String(userId));
+      const p1ChampRank = champTable.findIndex((e) => e.playerNum === 1 || (e.isPlayer && !e.playerNum)) + 1;
+      const p2ChampRank = t.player2Active ? champTable.findIndex((e) => e.playerNum === 2) + 1 : Infinity;
+      const bestChampRank = Math.min(p1ChampRank, p2ChampRank);
+      const p1Won = p1ChampRank === 1;
+      const p2Won = p2ChampRank === 1;
+      finalPayout = trackData.getTournamentPayout(t.cup, bestChampRank, t.classId || 'STANDARD');
+      if (finalPayout > 0) {
+        const creditRes = await playerService.creditMoney(db, userId, finalPayout);
+        latestPlayer = creditRes.player;
+      }
+      if (p1Won || p2Won) {
+        const winRes = await playerService.recordTournamentWin(
+          db,
+          userId,
+          (t.cup && t.cup.id) || t.cupId,
+          t.classId || 'STANDARD'
+        );
+        if (winRes && winRes.player) latestPlayer = winRes.player;
+      }
+    } else {
+      t.round += 1;
+      t.seed = randomSeed32();
+      t.isRain = crypto.randomInt(5) === 0; // 1-in-5 chance of rain for next round
+      nextSeed = t.seed;
+      nextIsRain = t.isRain;
+    }
+
+    const listings = playerService.refreshFacePlaceListings(userId);
+    return res.json({
+      verified: true,
+      isFinalRound,
+      round: reqRound,
+      p1: replay.p1,
+      p2: replay.p2,
+      roundStandings: replay.standings,
+      roundPoints,
+      champTable,
+      finalPayout,
+      brokenParts,
+      facePlaceSales: {
+        sold: saleRes.sold,
+        soldBuilds: saleRes.soldBuilds,
+        totalEarned: saleRes.totalEarned,
+        remainingListed: saleRes.remainingListed,
+      },
+      listings,
+      nextSeed,
+      nextIsRain,
+      player: latestPlayer,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/races/tournament/round-finish error:', err);
+    return res.status(500).json({ error: 'Failed to verify Tournament round' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Online Open Tournament Lobbies (for Join Any Eligible browser)
+// ---------------------------------------------------------------------------
+router.get('/online/lobbies', async (req, res) => {
+  try {
+    const getter = req.app && req.app.locals && req.app.locals.getOpenTournamentLobbies;
+    const requestedScope = req.query.scope === 'local' ? 'local' : 'global';
+    const anyClassOnly = await hasAnyOnlineClassOnlyEnabled();
+    const activeClass = (requestedScope === 'local' || anyClassOnly)
+      ? await resolveSessionActiveClass(req)
+      : (req.session ? req.session.activeClass ?? null : null);
+    const classSettings = await getEffectiveClassSettings(activeClass);
+    const onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
+    const effectiveScope = (onlineClassOnly || requestedScope === 'local') ? 'local' : 'global';
+    const formbarClassId = effectiveScope === 'local' ? activeClass : null;
+    const lobbies = typeof getter === 'function'
+      ? getter({ scope: effectiveScope, formbarClassId })
+      : [];
+    return res.json({
+      scope: effectiveScope,
+      onlineClassOnly,
+      lobbies,
+    });
+  } catch (err) {
+    console.error('[API] GET /api/online/lobbies error:', err);
+    return res.status(500).json({ error: 'Failed to load open lobbies' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Teacher Panel Settings & QuizBank Override Verification
+// ---------------------------------------------------------------------------
+function requireTeacher(req, res, next) {
+  if (!res.locals.isTeacher) {
+    return res.status(403).json({ error: 'Teacher permissions required' });
+  }
+  return next();
+}
+
+router.get('/teacher/settings', requireTeacher, async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    const activeClass = await resolveSessionActiveClass(req);
+    const scopeKey = scopeKeyForClass(activeClass);
+    const classSettings = await getEffectiveClassSettings(activeClass);
+    const quizBypassEnabled = await getTeacherQuizBypass(userId);
+    const { playerService } = await loadEsmModules();
+    const playerState = await playerService.loadPlayerSave(db, userId);
+
+    return res.json({
+      user: req.session.user,
+      activeClass,
+      scopeKey,
+      onlineClassOnly: Boolean(classSettings.onlineClassOnly),
+      quizOverrideEnabled: Boolean(classSettings.quizOverrideEnabled),
+      quizOverrideUrl: classSettings.quizOverrideUrl || '',
+      complexityMultiplier: classSettings.complexityMultiplier,
+      complexitySteps: COMPLEXITY_MULTIPLIER_STEPS,
+      jobReward: classSettings.jobReward,
+      allPlayersQuizBypass: Boolean(classSettings.allPlayersQuizBypass),
+      quizBypassEnabled: Boolean(quizBypassEnabled),
+      money: playerState ? Number(playerState.money) || 0 : 0,
+    });
+  } catch (err) {
+    console.error('[API] GET /api/teacher/settings error:', err);
+    return res.status(500).json({ error: 'Failed to load teacher settings' });
+  }
+});
+
+router.post('/teacher/test-quiz-url', requireTeacher, async (req, res) => {
+  try {
+    const url = String(req.body?.url || '').trim();
+    const result = await fetchQuestionsFromOverrideUrl({ url, count: 1, testOnly: true });
+    const sample = result.questions[0];
+    return res.json({
+      ok: true,
+      count: result.questions.length,
+      scope: result.scope || null,
+      sampleQuestion: {
+        prompt: sample.prompt,
+        answers: sample.answers,
+        correctIndex: sample.correctIndex,
+        correctAnswer: sample.correctAnswer,
+      },
+    });
+  } catch (err) {
+    const status = err.status || 400;
+    return res.status(status).json({
+      ok: false,
+      error: err.message || 'Failed to verify QuizBank URL',
+      code: err.code || 'QUIZ_URL_TEST_FAILED',
+    });
+  }
+});
+
+router.post('/teacher/settings', requireTeacher, async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    const body = req.body || {};
+
+    const onlineClassOnly = Boolean(body.onlineClassOnly);
+    const quizOverrideEnabled = Boolean(body.quizOverrideEnabled);
+    const quizOverrideUrl = String(body.quizOverrideUrl || '').trim();
+    const complexityMultiplier = normalizeComplexityMultiplier(body.complexityMultiplier);
+    const allPlayersQuizBypass = Boolean(body.allPlayersQuizBypass);
+    const quizBypassEnabled = body.quizBypassEnabled !== undefined ? Boolean(body.quizBypassEnabled) : true;
+
+    let jobReward = JOB_REWARD_PER_CORRECT;
+    if (body.jobReward !== undefined && body.jobReward !== null && body.jobReward !== '') {
+      const parsedJobReward = Math.floor(Number(body.jobReward));
+      if (!Number.isFinite(parsedJobReward) || parsedJobReward < 0 || parsedJobReward > 1000000) {
+        return res.status(400).json({ error: 'Job reward per question must be a whole number between 0 and 1,000,000.' });
+      }
+      jobReward = normalizeJobReward(parsedJobReward);
+    }
+
+    if (quizOverrideUrl) {
+      try {
+        validateQuizOverrideUrl(quizOverrideUrl);
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+    }
+    if (quizOverrideEnabled && !quizOverrideUrl) {
+      return res.status(400).json({ error: 'Please paste a QuizBank question pick API URL before enabling override.' });
+    }
+
+    const activeClass = await resolveSessionActiveClass(req);
+    const savedClass = await saveClassSettings({
+      activeClass,
+      onlineClassOnly,
+      quizOverrideEnabled,
+      quizOverrideUrl,
+      complexityMultiplier,
+      jobReward,
+      allPlayersQuizBypass,
+      updatedBy: userId,
+    });
+    const savedBypass = await setTeacherQuizBypass(userId, quizBypassEnabled);
+
+    const { playerService } = await loadEsmModules();
+    const playerState = await playerService.loadPlayerSave(db, userId);
+    let updatedMoney = playerState ? Number(playerState.money) || 0 : 0;
+
+    if (body.money !== undefined && body.money !== null && body.money !== '') {
+      const parsedMoney = Math.floor(Number(body.money));
+      if (!Number.isFinite(parsedMoney) || parsedMoney < 0 || parsedMoney > 999999999) {
+        return res.status(400).json({ error: 'Money must be a whole number between 0 and 999,999,999.' });
+      }
+      await run(
+        'UPDATE player_saves SET money = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
+        [parsedMoney, userId]
+      );
+      updatedMoney = parsedMoney;
+    }
+
+    return res.json({
+      ok: true,
+      activeClass,
+      scopeKey: savedClass.scopeKey,
+      onlineClassOnly: Boolean(savedClass.onlineClassOnly),
+      quizOverrideEnabled: Boolean(savedClass.quizOverrideEnabled),
+      quizOverrideUrl: savedClass.quizOverrideUrl || '',
+      complexityMultiplier: savedClass.complexityMultiplier,
+      jobReward: savedClass.jobReward,
+      allPlayersQuizBypass: Boolean(savedClass.allPlayersQuizBypass),
+      quizBypassEnabled: Boolean(savedBypass),
+      money: updatedMoney,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/teacher/settings error:', err);
+    return res.status(500).json({ error: 'Failed to save teacher settings' });
+  }
+});
+
+module.exports = router;

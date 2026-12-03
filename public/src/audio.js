@@ -1,0 +1,1824 @@
+// 16-Bit SNES/Genesis-inspired Web Audio synthesizer for Full Send.
+// Synthesizes RPM-driven player engine audio, spatial/Doppler nearby car engines,
+// race SFX (gear shifts, countdown, impact bangs/crashes, explosion), and 16-bit menu chimes.
+
+import { SURFACE_TYPES } from './track-data.js';
+
+const STORAGE_MUTE_KEY = 'fullsend_muted_v1';
+const STORAGE_VOLUMES_KEY = 'fullsend_volumes_v1';
+const BGM_TRACK_URL = 'assets/bgm/billy.mp3';
+const BGM_VOLUME_SCALE = 0.4;
+const DEFAULT_VOLUMES = Object.freeze({
+  bgm: 0.5,
+  sfx: 1.0,
+  radio: 1.0,
+  engine: 1.0,
+});
+const MAX_NEARBY_VOICES = 3;
+const MAX_HEAR_DIST = 195;
+
+const RADIO_CLIP_IDS = [
+  'racer-is-out',
+  'final-lap',
+  'full-send',
+  'drive-home',
+  'use-it-or-lose-it',
+  'two-more-laps',
+  'hold-it-together',
+  'slow-it-down',
+  'bring-it-in-to-the-pit',
+  'get-aggressive',
+  'give-em-hell',
+  'watch-yourself',
+  'falling-apart',
+  'dont-break-it-yet',
+  'get-to-the-pit',
+  'topped-off',
+  'get-back-out-there',
+  'good-to-go',
+  'got-turned-around',
+  'turn-it-around-champ',
+  'goin-the-wrong-way',
+  'youve-been-overtaken',
+  'youre-in-the-lead',
+  'youre-dead-last',
+  'you-need-to-shift-up',
+  'you-need-to-shift-down',
+];
+
+const RADIO_CLIP_TEXT = Object.freeze({
+  'racer-is-out': 'Racer is out!',
+  'final-lap': 'Final lap...',
+  'full-send': 'Full send!',
+  'drive-home': "Hit it like you don't have to drive home!",
+  'use-it-or-lose-it': 'Use it or lose it.',
+  'two-more-laps': 'Two more laps...',
+  'hold-it-together': 'Hold it together!',
+  'slow-it-down': 'Slow it down out there.',
+  'bring-it-in-to-the-pit': 'Bring it in to the pit.',
+  'get-aggressive': 'Get aggressive!',
+  'give-em-hell': "Give 'em hell!",
+  'watch-yourself': 'Watch yourself!',
+  'falling-apart': "You're falling apart out there!",
+  'dont-break-it-yet': "Don't break it, yet!",
+  'get-to-the-pit': 'Get to the pit!',
+  'topped-off': "You're topped off!",
+  'get-back-out-there': 'Get back out there!',
+  'good-to-go': "You're good to go!",
+  'got-turned-around': 'You got turned around',
+  'turn-it-around-champ': 'Turn it around, champ',
+  'goin-the-wrong-way': "Goin' the wrong way",
+  'youve-been-overtaken': "You've been overtaken",
+  'youre-in-the-lead': "You're in the lead",
+  'youre-dead-last': "You're dead last. Hurry up!",
+  'you-need-to-shift-up': 'You need to shift up!',
+  'you-need-to-shift-down': 'You need to shift down',
+});
+
+const RADIO_POOLS = {
+  finalLapFollowup: ['full-send', 'drive-home', 'use-it-or-lose-it'],
+  finishLowIntegrity: ['hold-it-together', 'slow-it-down', 'bring-it-in-to-the-pit'],
+  finishHighIntegrity: ['get-aggressive', 'give-em-hell'],
+  lowIntegrity: ['watch-yourself', 'falling-apart', 'dont-break-it-yet', 'get-to-the-pit'],
+  pitTopped: ['topped-off', 'get-back-out-there', 'good-to-go'],
+  wrongWay: ['got-turned-around', 'turn-it-around-champ', 'goin-the-wrong-way'],
+};
+
+function createPlayerRadioState() {
+  return {
+    prevLap: null,
+    prevRank: null,
+    lowIntegrityCooldown: 10,
+    pitToppedCooldown: 10,
+    wrongWayCooldown: 10,
+    wrongWayTimer: 0,
+    loseFirstCooldown: 10,
+    gainFirstCooldown: 10,
+    lastPlaceCooldown: 10,
+    shiftUpCooldown: 10,
+    shiftDownCooldown: 10,
+    redlineTimer: 0,
+    lugTimer: 0,
+  };
+}
+
+// Distinct harmonic/pitch multipliers so rival cars sound subtly different
+const RIVAL_PITCH_MULTS = [1.0, 0.90, 1.07, 0.95, 1.13, 0.86];
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function createPulseWave(ctx, dutyCycle = 0.25, harmonics = 28) {
+  const real = new Float32Array(harmonics + 1);
+  const imag = new Float32Array(harmonics + 1);
+  for (let n = 1; n <= harmonics; n++) {
+    // Fourier series for pulse wave with given duty cycle
+    real[n] = (2 / (n * Math.PI)) * Math.sin(n * Math.PI * dutyCycle);
+    imag[n] = 0;
+  }
+  return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
+}
+
+function createNoiseBuffer(ctx, durationSec = 1.0, stepSamples = 3) {
+  // Stepped 16-bit-style LFSR-like white noise buffer
+  const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  let held = 0;
+  for (let i = 0; i < length; i++) {
+    if (i % stepSamples === 0) {
+      held = Math.random() * 2 - 1;
+    }
+    data[i] = held;
+  }
+  return buffer;
+}
+
+class EngineVoice {
+  constructor(ctx, destination, { isPlayer = false, waveform = 'sawtooth' } = {}) {
+    this.ctx = ctx;
+    this.isPlayer = isPlayer;
+    this.active = false;
+
+    // Output gain + stereo panner
+    this.gain = ctx.createGain();
+    this.gain.gain.value = 0;
+
+    if (typeof ctx.createStereoPanner === 'function') {
+      this.panner = ctx.createStereoPanner();
+      this.panner.pan.value = 0;
+      this.gain.connect(this.panner);
+      this.panner.connect(destination);
+    } else {
+      this.panner = null;
+      this.gain.connect(destination);
+    }
+
+    // 16-bit lowpass filter (warm SPC700-style timbre)
+    this.filter = ctx.createBiquadFilter();
+    this.filter.type = 'lowpass';
+    this.filter.frequency.value = 420;
+    this.filter.Q.value = isPlayer ? 2.2 : 1.3;
+    this.filter.connect(this.gain);
+
+    // Primary engine oscillator
+    this.mainOsc = ctx.createOscillator();
+    this.mainOsc.type = waveform;
+    this.mainOsc.frequency.value = 55;
+
+    this.mainMix = ctx.createGain();
+    this.mainMix.gain.value = 0.62;
+    this.mainOsc.connect(this.mainMix);
+    this.mainMix.connect(this.filter);
+
+    // Sub-harmonic growl oscillator (0.5x fundamental)
+    this.subOsc = ctx.createOscillator();
+    this.subOsc.type = 'triangle';
+    this.subOsc.frequency.value = 27.5;
+
+    this.subMix = ctx.createGain();
+    this.subMix.gain.value = isPlayer ? 0.55 : 0.40;
+    this.subOsc.connect(this.subMix);
+    this.subMix.connect(this.filter);
+
+    // YM2612-style FM grit modulator for 16-bit cylinder chug
+    this.fmOsc = ctx.createOscillator();
+    this.fmOsc.type = isPlayer ? 'square' : 'sine';
+    this.fmOsc.frequency.value = 82.5;
+
+    this.fmGain = ctx.createGain();
+    this.fmGain.gain.value = 10;
+    this.fmOsc.connect(this.fmGain);
+    this.fmGain.connect(this.mainOsc.frequency);
+
+    // Optional turbo/boost whine for player vehicles
+    this.boostOsc = null;
+    this.boostGain = null;
+    if (isPlayer) {
+      this.boostOsc = ctx.createOscillator();
+      this.boostOsc.type = 'triangle';
+      this.boostOsc.frequency.value = 240;
+
+      this.boostGain = ctx.createGain();
+      this.boostGain.gain.value = 0;
+      this.boostOsc.connect(this.boostGain);
+      this.boostGain.connect(this.filter);
+    }
+
+    const now = ctx.currentTime;
+    this.mainOsc.start(now);
+    this.subOsc.start(now);
+    this.fmOsc.start(now);
+    if (this.boostOsc) this.boostOsc.start(now);
+  }
+
+  update({
+    rpm = 0.14,
+    gear = 1,
+    isBoosting = false,
+    throttle = 0,
+    volume = 0,
+    pan = 0,
+    doppler = 1.0,
+    pitchMult = 1.0,
+    distMuffle = 1.0,
+  }, now) {
+    const clampedRpm = clamp(rpm, 0.10, 1.08);
+    const gearOffset = (clamp(gear, 1, 5) - 1) * 4.5;
+    const baseFreq = clamp(
+      (40 + Math.pow(clampedRpm, 1.28) * 145 + gearOffset) * pitchMult * doppler,
+      26,
+      520
+    );
+
+    const tc = 0.028;
+    this.mainOsc.frequency.setTargetAtTime(baseFreq, now, tc);
+    this.subOsc.frequency.setTargetAtTime(baseFreq * 0.5, now, tc);
+    this.fmOsc.frequency.setTargetAtTime(baseFreq * (this.isPlayer ? 1.5 : 2.0), now, tc);
+
+    // Stronger FM rasp at low-mid RPM, tighter whine near redline
+    const fmDepth = baseFreq * (0.12 + (1 - clamp(clampedRpm, 0, 1)) * 0.11 + (isBoosting ? 0.07 : 0));
+    this.fmGain.gain.setTargetAtTime(fmDepth, now, tc);
+
+    // Filter opens with RPM, throttle load, and boost; muffles with distance
+    const rawCutoff = 200 + clampedRpm * 1750 + (throttle > 0.1 ? 260 : 0) + (isBoosting ? 800 : 0);
+    const cutoff = clamp(rawCutoff * distMuffle, 150, 3800);
+    this.filter.frequency.setTargetAtTime(cutoff, now, 0.032);
+
+    if (this.boostOsc && this.boostGain) {
+      this.boostOsc.frequency.setTargetAtTime(baseFreq * 3.0 + 90, now, tc);
+      this.boostGain.gain.setTargetAtTime(isBoosting ? 0.18 : 0, now, 0.04);
+    }
+
+    if (this.panner) {
+      this.panner.pan.setTargetAtTime(clamp(pan, -1, 1), now, 0.035);
+    }
+
+    this.gain.gain.setTargetAtTime(Math.max(0, volume), now, 0.04);
+    this.active = volume > 0.001;
+  }
+
+  silence(now, timeConst = 0.05) {
+    this.gain.gain.setTargetAtTime(0, now, timeConst);
+    if (this.boostGain) {
+      this.boostGain.gain.setTargetAtTime(0, now, timeConst);
+    }
+    this.active = false;
+  }
+}
+
+class SurfaceVoice {
+  constructor(ctx, destination, noiseBuffer, pulse25) {
+    this.ctx = ctx;
+    this.noiseBuffer = noiseBuffer;
+    this.rockTimer = 0;
+
+    // Shared stereo panner for this player's tires/surface
+    if (typeof ctx.createStereoPanner === 'function') {
+      this.panner = ctx.createStereoPanner();
+      this.panner.pan.value = 0;
+      this.panner.connect(destination);
+      this.outNode = this.panner;
+    } else {
+      this.panner = null;
+      this.outNode = destination;
+    }
+
+    // 1. Continuous terrain texture layer (dirt / rock / grass / offroad)
+    this.terrainNoise = ctx.createBufferSource();
+    this.terrainNoise.buffer = noiseBuffer;
+    this.terrainNoise.loop = true;
+
+    this.terrainFilter = ctx.createBiquadFilter();
+    this.terrainFilter.type = 'bandpass';
+    this.terrainFilter.frequency.value = 500;
+    this.terrainFilter.Q.value = 1.1;
+
+    this.terrainGain = ctx.createGain();
+    this.terrainGain.gain.value = 0;
+
+    this.terrainNoise.connect(this.terrainFilter);
+    this.terrainFilter.connect(this.terrainGain);
+    this.terrainGain.connect(this.outNode);
+
+    // 2. Drift / skid noise layer (asphalt hiss, dirt/rock gravel spray, grass slide)
+    this.skidNoise = ctx.createBufferSource();
+    this.skidNoise.buffer = noiseBuffer;
+    this.skidNoise.loop = true;
+
+    this.skidFilter = ctx.createBiquadFilter();
+    this.skidFilter.type = 'bandpass';
+    this.skidFilter.frequency.value = 1800;
+    this.skidFilter.Q.value = 2.5;
+
+    this.skidNoiseGain = ctx.createGain();
+    this.skidNoiseGain.gain.value = 0;
+
+    this.skidNoise.connect(this.skidFilter);
+    this.skidFilter.connect(this.skidNoiseGain);
+    this.skidNoiseGain.connect(this.outNode);
+
+    // 3. 16-bit asphalt tire screech oscillator with retro vibrato warble
+    this.screechOsc = ctx.createOscillator();
+    if (pulse25) this.screechOsc.setPeriodicWave(pulse25);
+    else this.screechOsc.type = 'square';
+    this.screechOsc.frequency.value = 880;
+
+    this.screechLfo = ctx.createOscillator();
+    this.screechLfo.type = 'triangle';
+    this.screechLfo.frequency.value = 26;
+
+    this.screechLfoGain = ctx.createGain();
+    this.screechLfoGain.gain.value = 24;
+    this.screechLfo.connect(this.screechLfoGain);
+    this.screechLfoGain.connect(this.screechOsc.frequency);
+
+    this.screechFilter = ctx.createBiquadFilter();
+    this.screechFilter.type = 'bandpass';
+    this.screechFilter.frequency.value = 1350;
+    this.screechFilter.Q.value = 1.8;
+
+    this.screechGain = ctx.createGain();
+    this.screechGain.gain.value = 0;
+
+    this.screechOsc.connect(this.screechFilter);
+    this.screechFilter.connect(this.screechGain);
+    this.screechGain.connect(this.outNode);
+
+    const now = ctx.currentTime;
+    this.terrainNoise.start(now);
+    this.skidNoise.start(now);
+    this.screechOsc.start(now);
+    this.screechLfo.start(now);
+  }
+
+  _triggerRockClatter(now, intensity, isHeavyRock) {
+    // Short 16-bit pebble / rock impact knock
+    const dur = isHeavyRock ? 0.036 : 0.024;
+    const baseFreq = isHeavyRock
+      ? 115 + Math.random() * 135
+      : 210 + Math.random() * 190;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = isHeavyRock ? 'triangle' : 'square';
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(45, baseFreq * 0.52), now + dur);
+
+    const oscGain = this.ctx.createGain();
+    const vol = clamp(intensity * (isHeavyRock ? 0.15 : 0.065), 0.01, 0.18);
+    oscGain.gain.setValueAtTime(0.0001, now);
+    oscGain.gain.linearRampToValueAtTime(vol, now + 0.003);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    osc.connect(oscGain);
+    oscGain.connect(this.outNode);
+    osc.start(now);
+    osc.stop(now + dur + 0.01);
+
+    // Crisp stepped-noise gravel snap
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(isHeavyRock ? (950 + Math.random() * 650) : (1300 + Math.random() * 700), now);
+    filter.Q.value = 2.2;
+
+    const nGain = this.ctx.createGain();
+    const nVol = clamp(intensity * (isHeavyRock ? 0.13 : 0.07), 0.01, 0.16);
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.linearRampToValueAtTime(nVol, now + 0.002);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.9);
+
+    src.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(this.outNode);
+    src.start(now, Math.random() * 0.6, dur + 0.01);
+  }
+
+  update(racer, pan, dt, now) {
+    if (!racer || racer.exploded || racer.airborne || racer.speed < 12.5) {
+      this.silence(now, 0.045);
+      return;
+    }
+
+    if (this.panner) {
+      this.panner.pan.setTargetAtTime(clamp(pan, -1, 1), now, 0.035);
+    }
+
+    const speed = racer.speed || 0;
+    const speedNorm = clamp((speed - 12.5) / 180, 0, 1);
+    const surf = racer.surface;
+
+    // Lateral slip speed perpendicular to car heading
+    const rx = -Math.sin(racer.heading || 0);
+    const ry = Math.cos(racer.heading || 0);
+    const latSpeed = Math.abs((racer.vx || 0) * rx + (racer.vy || 0) * ry);
+
+    const driftThreshold = racer.wasDrifting ? 14 : 22;
+    const speedGate = clamp((speed - 34) / 53, 0, 1);
+    const rawSlip = clamp((latSpeed - driftThreshold) / 53, 0, 1);
+    const slip = rawSlip * speedGate;
+
+    // --- Terrain texture (DIRT, ROCKS, GRASS, OFFROAD) ---
+    let terrainVol = 0;
+    let terrainFreq = 500;
+    let terrainQ = 1.1;
+    let terrainRate = 0.8 + speedNorm * 0.6;
+
+    if (surf === SURFACE_TYPES.DIRT) {
+      terrainVol = speedNorm * 0.17;
+      terrainFreq = 420 + speedNorm * 380;
+      terrainQ = 1.1;
+      terrainRate = 0.72 + speedNorm * 0.65;
+    } else if (surf === SURFACE_TYPES.OFFROAD) {
+      terrainVol = speedNorm * 0.20;
+      terrainFreq = 340 + speedNorm * 320;
+      terrainQ = 1.25;
+      terrainRate = 0.64 + speedNorm * 0.60;
+    } else if (surf === SURFACE_TYPES.ROCKS) {
+      terrainVol = speedNorm * 0.21;
+      terrainFreq = 640 + speedNorm * 480;
+      terrainQ = 1.65;
+      terrainRate = 0.78 + speedNorm * 0.72;
+    } else if (surf === SURFACE_TYPES.GRASS) {
+      terrainVol = speedNorm * 0.14;
+      terrainFreq = 1420 + speedNorm * 920;
+      terrainQ = 0.82;
+      terrainRate = 0.96 + speedNorm * 0.65;
+    } else if (surf === SURFACE_TYPES.MUD) {
+      terrainVol = speedNorm * 0.19;
+      terrainFreq = 260 + speedNorm * 220;
+      terrainQ = 1.9;
+      terrainRate = 0.52 + speedNorm * 0.45;
+    }
+
+    this.terrainFilter.frequency.setTargetAtTime(terrainFreq, now, 0.04);
+    this.terrainFilter.Q.setTargetAtTime(terrainQ, now, 0.04);
+    this.terrainNoise.playbackRate.setTargetAtTime(terrainRate, now, 0.05);
+    this.terrainGain.gain.setTargetAtTime(terrainVol, now, 0.045);
+
+    // --- Procedural 16-bit rock clatter / gravel ticks ---
+    this.rockTimer -= dt;
+    if (surf === SURFACE_TYPES.ROCKS && speedNorm > 0.08 && this.rockTimer <= 0) {
+      this._triggerRockClatter(now, 0.4 + speedNorm * 0.6 + slip * 0.35, true);
+      const rate = 5.5 + speedNorm * 9.5 + slip * 4;
+      this.rockTimer = (1 / rate) * (0.65 + Math.random() * 0.7);
+    } else if (
+      (surf === SURFACE_TYPES.DIRT || surf === SURFACE_TYPES.OFFROAD) &&
+      (slip > 0.22 || (surf === SURFACE_TYPES.OFFROAD && speedNorm > 0.35)) &&
+      this.rockTimer <= 0
+    ) {
+      this._triggerRockClatter(now, 0.35 + slip * 0.65, false);
+      const rate = 4.5 + slip * 9.0 + speedNorm * 3.0;
+      this.rockTimer = (1 / rate) * (0.7 + Math.random() * 0.6);
+    }
+
+    // --- Drift / Tire Skid (asphalt screech vs loose-surface slide) ---
+    const isLooseSurface =
+      surf === SURFACE_TYPES.DIRT ||
+      surf === SURFACE_TYPES.ROCKS ||
+      surf === SURFACE_TYPES.OFFROAD ||
+      surf === SURFACE_TYPES.GRASS ||
+      surf === SURFACE_TYPES.MUD;
+
+    if (slip > 0.02) {
+      if (!isLooseSurface) {
+        // Classic 16-bit asphalt tire screech + filtered rubber hiss
+        const screechFreq = 760 + slip * 310 + speedNorm * 115;
+        this.screechOsc.frequency.setTargetAtTime(screechFreq, now, 0.03);
+        this.screechFilter.frequency.setTargetAtTime(screechFreq * 1.35, now, 0.035);
+        this.screechGain.gain.setTargetAtTime(slip * 0.095, now, 0.035);
+
+        this.skidFilter.frequency.setTargetAtTime(1850 + slip * 480, now, 0.035);
+        this.skidFilter.Q.setTargetAtTime(3.6, now, 0.04);
+        this.skidNoise.playbackRate.setTargetAtTime(1.1 + slip * 0.4, now, 0.04);
+        this.skidNoiseGain.gain.setTargetAtTime(slip * 0.095, now, 0.035);
+      } else if (surf === SURFACE_TYPES.GRASS) {
+        // Slippery grass turf slide swish
+        this.screechGain.gain.setTargetAtTime(0, now, 0.03);
+        this.skidFilter.frequency.setTargetAtTime(2050 + slip * 600, now, 0.035);
+        this.skidFilter.Q.setTargetAtTime(1.05, now, 0.04);
+        this.skidNoise.playbackRate.setTargetAtTime(1.15 + slip * 0.45, now, 0.04);
+        this.skidNoiseGain.gain.setTargetAtTime(slip * 0.16, now, 0.035);
+      } else if (surf === SURFACE_TYPES.MUD) {
+        // Thick wet mud squelch/slush slide
+        this.screechGain.gain.setTargetAtTime(0, now, 0.03);
+        this.skidFilter.frequency.setTargetAtTime(420 + slip * 280, now, 0.035);
+        this.skidFilter.Q.setTargetAtTime(2.2, now, 0.04);
+        this.skidNoise.playbackRate.setTargetAtTime(0.62 + slip * 0.35, now, 0.04);
+        this.skidNoiseGain.gain.setTargetAtTime(slip * 0.22, now, 0.035);
+      } else {
+        // Heavy dirt / rock / offroad gravel slide scrape
+        this.screechGain.gain.setTargetAtTime(0, now, 0.03);
+        this.skidFilter.frequency.setTargetAtTime(860 + slip * 460, now, 0.035);
+        this.skidFilter.Q.setTargetAtTime(1.45, now, 0.04);
+        this.skidNoise.playbackRate.setTargetAtTime(0.95 + slip * 0.55, now, 0.04);
+        this.skidNoiseGain.gain.setTargetAtTime(slip * 0.21, now, 0.035);
+      }
+    } else {
+      this.screechGain.gain.setTargetAtTime(0, now, 0.04);
+      this.skidNoiseGain.gain.setTargetAtTime(0, now, 0.04);
+    }
+  }
+
+  silence(now, timeConst = 0.05) {
+    this.terrainGain.gain.setTargetAtTime(0, now, timeConst);
+    this.skidNoiseGain.gain.setTargetAtTime(0, now, timeConst);
+    this.screechGain.gain.setTargetAtTime(0, now, timeConst);
+  }
+}
+
+export class RetroAudioEngine {
+  constructor() {
+    this.ctx = null;
+    this.masterGain = null;
+    this.engineBus = null;
+    this.sfxBus = null;
+    this.radioBus = null;
+    this.dacFilter = null;
+    this.compressor = null;
+    this.pulse25 = null;
+    this.pulse12 = null;
+    this.noiseBuffer = null;
+
+    this.p1Voice = null;
+    this.p2Voice = null;
+    this.p1Surface = null;
+    this.p2Surface = null;
+    this.nearbyVoices = [];
+
+    this.muted = false;
+    try {
+      this.muted = localStorage.getItem(STORAGE_MUTE_KEY) === '1';
+    } catch {
+      this.muted = false;
+    }
+
+    this.volumes = this._loadVolumes();
+    this.bgmEl = null;
+    this.bgmPlayPending = false;
+    this.audioPreviewActive = false;
+
+    this.lastMoveSoundAt = 0;
+    this.p1PrevGear = 1;
+    this.p2PrevGear = 1;
+    this.p1WasExploded = false;
+    this.p2WasExploded = false;
+    this.p1PrevIntegrity = null;
+    this.p2PrevIntegrity = null;
+    this.p1ImpactCooldown = 0;
+    this.p2ImpactCooldown = 0;
+    this.p1Radio = createPlayerRadioState();
+    this.p2Radio = createPlayerRadioState();
+    this.radioBuffers = new Map();
+    this.radioPreloadStarted = false;
+    this.radioQueue = [];
+    this.radioSource = null;
+    this.radioGapTimeout = null;
+    this.radioSubtitles = {
+      p1: null,
+      p2: null,
+    };
+    this.lastPickedByPool = new Map();
+    this.lastCountdownStep = null;
+    this.p1RevHold = 0.14;
+    this.p2RevHold = 0.14;
+    this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        this.pageHidden = document.hidden;
+        if (this.pageHidden) {
+          if (this.ctx) this.silenceEngines(0.02);
+          this.stopRadio();
+          this._pauseBgm(false);
+        }
+      });
+    }
+  }
+
+  _loadVolumes() {
+    const out = { ...DEFAULT_VOLUMES };
+    try {
+      const raw = localStorage.getItem(STORAGE_VOLUMES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          for (const key of Object.keys(DEFAULT_VOLUMES)) {
+            const v = Number(parsed[key]);
+            if (Number.isFinite(v)) {
+              out[key] = clamp(Math.round(v * 100) / 100, 0, 1);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return out;
+  }
+
+  _saveVolumes() {
+    try {
+      localStorage.setItem(STORAGE_VOLUMES_KEY, JSON.stringify(this.volumes));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  _applyBusGains() {
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.engineBus) this.engineBus.gain.setTargetAtTime(this.volumes.engine, now, 0.02);
+      if (this.sfxBus) this.sfxBus.gain.setTargetAtTime(this.volumes.sfx, now, 0.02);
+      if (this.radioBus) this.radioBus.gain.setTargetAtTime(this.volumes.radio, now, 0.02);
+    }
+    this._syncBgmVolume();
+  }
+
+  getVolumes() {
+    return { ...this.volumes };
+  }
+
+  getVolume(channel) {
+    if (!(channel in DEFAULT_VOLUMES)) return 1;
+    return this.volumes[channel];
+  }
+
+  setVolume(channel, value) {
+    if (!(channel in DEFAULT_VOLUMES)) return this.getVolumes();
+    const next = clamp(Math.round(Number(value) * 100) / 100, 0, 1);
+    if (!Number.isFinite(next)) return this.getVolumes();
+    this.volumes[channel] = next;
+    if (this.muted && next > 0) {
+      this.setMuted(false);
+    }
+    this._saveVolumes();
+    this._applyBusGains();
+    if (channel === 'radio' && next <= 0.001) {
+      this.stopRadio();
+    }
+    return this.getVolumes();
+  }
+
+  adjustVolume(channel, delta) {
+    return this.setVolume(channel, this.getVolume(channel) + delta);
+  }
+
+  resetVolumes() {
+    this.volumes = { ...DEFAULT_VOLUMES };
+    if (this.muted) {
+      this.setMuted(false);
+    }
+    this._saveVolumes();
+    this._applyBusGains();
+    return this.getVolumes();
+  }
+
+  setAudioPreviewActive(active) {
+    this.audioPreviewActive = Boolean(active);
+  }
+
+  _ensureBgmElement() {
+    if (this.bgmEl || typeof Audio === 'undefined') return this.bgmEl;
+    try {
+      const el = new Audio(BGM_TRACK_URL);
+      el.loop = true;
+      el.preload = 'auto';
+      el.volume = this._getEffectiveBgmVolume();
+      this.bgmEl = el;
+    } catch {
+      this.bgmEl = null;
+    }
+    return this.bgmEl;
+  }
+
+  _getEffectiveBgmVolume() {
+    if (this.muted || this.pageHidden) return 0;
+    return clamp(this.volumes.bgm, 0, 1) * BGM_VOLUME_SCALE;
+  }
+
+  _syncBgmVolume() {
+    if (!this.bgmEl) return;
+    const vol = this._getEffectiveBgmVolume();
+    this.bgmEl.volume = vol;
+    if (vol <= 0.001 && !this.bgmEl.paused) {
+      this.bgmEl.pause();
+    }
+  }
+
+  _pauseBgm(resetTime = false) {
+    if (!this.bgmEl) return;
+    if (!this.bgmEl.paused) {
+      this.bgmEl.pause();
+    }
+    if (resetTime && this.bgmEl.currentTime !== 0) {
+      try {
+        this.bgmEl.currentTime = 0;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
+    }
+  }
+
+  _updateRaceBgm(gameState) {
+    if (!gameState) return;
+    const mode = gameState.mode;
+    const isRacing = mode === 'RACING';
+    const inPausedPreview = mode === 'PAUSED' && this.audioPreviewActive;
+    const shouldPlay =
+      !this.muted &&
+      !this.pageHidden &&
+      this.volumes.bgm > 0.001 &&
+      (isRacing || inPausedPreview);
+
+    if (shouldPlay) {
+      const el = this._ensureBgmElement();
+      if (!el) return;
+      el.volume = this._getEffectiveBgmVolume();
+      if (el.paused && !this.bgmPlayPending) {
+        this.bgmPlayPending = true;
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            this.bgmPlayPending = false;
+          }).catch(() => {
+            this.bgmPlayPending = false;
+          });
+        } else {
+          this.bgmPlayPending = false;
+        }
+      }
+      return;
+    }
+
+    const inRaceContext =
+      isRacing ||
+      mode === 'PAUSED' ||
+      (mode === 'GARAGE' && Array.isArray(gameState.racers) && gameState.racers.length > 0);
+    this._pauseBgm(!inRaceContext);
+  }
+
+  isMuted() {
+    return this.muted;
+  }
+
+  setMuted(flag) {
+    this.muted = Boolean(flag);
+    try {
+      localStorage.setItem(STORAGE_MUTE_KEY, this.muted ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    if (this.muted) {
+      this.stopRadio();
+    }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.42, this.ctx.currentTime, 0.02);
+    }
+    this._syncBgmVolume();
+  }
+
+  toggleMute() {
+    this.setMuted(!this.muted);
+    if (!this.muted) {
+      this.unlock();
+      this.playMenuSelect();
+    }
+    return this.muted;
+  }
+
+  unlock() {
+    if (typeof window === 'undefined') return false;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return false;
+      try {
+        this.ctx = new AudioCtx();
+      } catch {
+        return false;
+      }
+
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.value = -14;
+      this.compressor.knee.value = 12;
+      this.compressor.ratio.value = 4;
+      this.compressor.attack.value = 0.005;
+      this.compressor.release.value = 0.12;
+
+      // Emulate warm 16-bit SNES DAC rolloff
+      this.dacFilter = this.ctx.createBiquadFilter();
+      this.dacFilter.type = 'lowpass';
+      this.dacFilter.frequency.value = 7200;
+      this.dacFilter.Q.value = 0.7;
+
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.muted ? 0 : 0.42;
+
+      this.engineBus = this.ctx.createGain();
+      this.engineBus.gain.value = this.volumes.engine;
+      this.engineBus.connect(this.masterGain);
+
+      this.sfxBus = this.ctx.createGain();
+      this.sfxBus.gain.value = this.volumes.sfx;
+      this.sfxBus.connect(this.masterGain);
+
+      this.radioBus = this.ctx.createGain();
+      this.radioBus.gain.value = this.volumes.radio;
+      this.radioBus.connect(this.masterGain);
+
+      this.masterGain.connect(this.dacFilter);
+      this.dacFilter.connect(this.compressor);
+      this.compressor.connect(this.ctx.destination);
+
+      this.pulse25 = createPulseWave(this.ctx, 0.25, 28);
+      this.pulse12 = createPulseWave(this.ctx, 0.125, 28);
+      this.noiseBuffer = createNoiseBuffer(this.ctx, 2.0, 3);
+
+      // Persistent engine & surface voice pool
+      this.p1Voice = new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' });
+      this.p2Voice = new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' });
+      this.p1Surface = new SurfaceVoice(this.ctx, this.sfxBus, this.noiseBuffer, this.pulse25);
+      this.p2Surface = new SurfaceVoice(this.ctx, this.sfxBus, this.noiseBuffer, this.pulse25);
+      this.nearbyVoices = [];
+      for (let i = 0; i < MAX_NEARBY_VOICES; i++) {
+        this.nearbyVoices.push(
+          new EngineVoice(this.ctx, this.engineBus, {
+            isPlayer: false,
+            waveform: i % 2 === 0 ? 'square' : 'sawtooth',
+          })
+        );
+      }
+    }
+
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    this._ensureBgmElement();
+    this._preloadRadioClips();
+    return true;
+  }
+
+  _canPlay() {
+    if (this.muted || this.pageHidden) return false;
+    return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
+  // -------------------------------------------------------------------------
+  // 16-Bit Pulse/Chiptune Tone Primitive
+  // -------------------------------------------------------------------------
+  _playTone({
+    freq = 440,
+    endFreq = null,
+    startOffset = 0,
+    duration = 0.07,
+    volume = 0.16,
+    wave = 'pulse25',
+  }) {
+    if (!this._canPlay()) return;
+    const now = this.ctx.currentTime + startOffset;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    if (wave === 'pulse25' && this.pulse25) osc.setPeriodicWave(this.pulse25);
+    else if (wave === 'pulse12' && this.pulse12) osc.setPeriodicWave(this.pulse12);
+    else osc.type = wave;
+
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq !== null && endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+    }
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    osc.connect(gain);
+    gain.connect(this.sfxBus || this.masterGain);
+
+    osc.start(now);
+    osc.stop(now + duration + 0.015);
+  }
+
+  // -------------------------------------------------------------------------
+  // 16-Bit Menu Sounds
+  // -------------------------------------------------------------------------
+  playMenuMove() {
+    const nowMs = performance.now();
+    if (nowMs - this.lastMoveSoundAt < 45) return;
+    this.lastMoveSoundAt = nowMs;
+    this._playTone({ freq: 587.33, endFreq: 783.99, duration: 0.032, volume: 0.11, wave: 'pulse25' });
+  }
+
+  playMenuSelect() {
+    this._playTone({ freq: 523.25, duration: 0.048, volume: 0.15, wave: 'pulse25' });
+    this._playTone({ freq: 783.99, startOffset: 0.044, duration: 0.085, volume: 0.15, wave: 'pulse25' });
+  }
+
+  playMenuBack() {
+    this._playTone({ freq: 440.0, duration: 0.048, volume: 0.14, wave: 'pulse25' });
+    this._playTone({ freq: 293.66, startOffset: 0.044, duration: 0.08, volume: 0.13, wave: 'pulse25' });
+  }
+
+  playMenuCash() {
+    this._playTone({ freq: 987.77, duration: 0.055, volume: 0.14, wave: 'pulse12' });
+    this._playTone({ freq: 1318.51, startOffset: 0.052, duration: 0.13, volume: 0.15, wave: 'pulse12' });
+  }
+
+  playMenuError() {
+    this._playTone({ freq: 185.0, duration: 0.075, volume: 0.16, wave: 'square' });
+    this._playTone({ freq: 146.83, startOffset: 0.072, duration: 0.11, volume: 0.16, wave: 'square' });
+  }
+
+  playMenuSuccess() {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, i) => {
+      this._playTone({
+        freq: f,
+        startOffset: i * 0.058,
+        duration: i === notes.length - 1 ? 0.18 : 0.065,
+        volume: 0.14,
+        wave: 'pulse25',
+      });
+    });
+  }
+
+  playPause(isPaused) {
+    if (isPaused) {
+      this._playTone({ freq: 659.25, duration: 0.05, volume: 0.15, wave: 'pulse25' });
+      this._playTone({ freq: 493.88, startOffset: 0.05, duration: 0.05, volume: 0.14, wave: 'pulse25' });
+      this._playTone({ freq: 659.25, startOffset: 0.10, duration: 0.09, volume: 0.15, wave: 'pulse25' });
+    } else {
+      this._playTone({ freq: 493.88, duration: 0.05, volume: 0.14, wave: 'pulse25' });
+      this._playTone({ freq: 783.99, startOffset: 0.05, duration: 0.09, volume: 0.15, wave: 'pulse25' });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 16-Bit Race SFX (Countdown, Gear Shift, Explosion)
+  // -------------------------------------------------------------------------
+  playCountdown(step) {
+    if (step > 0) {
+      this._playTone({ freq: 440, duration: 0.12, volume: 0.18, wave: 'pulse25' });
+    } else {
+      // GO! chord
+      this._playTone({ freq: 880, duration: 0.28, volume: 0.20, wave: 'pulse25' });
+      this._playTone({ freq: 659.25, duration: 0.28, volume: 0.14, wave: 'pulse12' });
+    }
+  }
+
+  playShift(isUpshift = true) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    // Brief 16-bit exhaust pop / gear clunk
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(isUpshift ? 650 : 920, now);
+    filter.Q.value = 2.0;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxBus || this.masterGain);
+    src.start(now);
+    src.stop(now + 0.065);
+  }
+
+  playExplosion() {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    // Crunchy 16-bit stepped noise blast
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1500, now);
+    filter.frequency.exponentialRampToValueAtTime(85, now + 0.62);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.36, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxBus || this.masterGain);
+    src.start(now);
+    src.stop(now + 0.68);
+
+    // Sub boom drop
+    this._playTone({ freq: 130, endFreq: 32, duration: 0.42, volume: 0.26, wave: 'square' });
+  }
+
+  playImpact(damageLost = 5, pan = 0) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const dmg = Math.max(0, damageLost);
+    const isHeavyCrash = dmg >= 9.5;
+    const intensity = clamp((dmg - 1.2) / 22, 0.12, 1.0);
+
+    // Route all layers through an optional stereo panner (useful in 2P split-screen)
+    const sfxTarget = this.sfxBus || this.masterGain;
+    let outNode = sfxTarget;
+    if (pan !== 0 && typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.setValueAtTime(clamp(pan, -1, 1), now);
+      panner.connect(sfxTarget);
+      outNode = panner;
+    }
+
+    // 1. Chassis body thud / slam (low pitch-dropping impact punch)
+    const thudDur = isHeavyCrash ? (0.20 + intensity * 0.12) : (0.095 + intensity * 0.065);
+    const thudOsc = this.ctx.createOscillator();
+    thudOsc.type = isHeavyCrash ? 'sawtooth' : 'triangle';
+    const thudStartFreq = isHeavyCrash
+      ? (128 - intensity * 24 + (Math.random() - 0.5) * 14)
+      : (172 - intensity * 30 + (Math.random() - 0.5) * 20);
+    const thudEndFreq = isHeavyCrash ? 28 : 44;
+    thudOsc.frequency.setValueAtTime(Math.max(40, thudStartFreq), now);
+    thudOsc.frequency.exponentialRampToValueAtTime(thudEndFreq, now + thudDur);
+
+    const thudFilter = this.ctx.createBiquadFilter();
+    thudFilter.type = 'lowpass';
+    thudFilter.frequency.setValueAtTime(isHeavyCrash ? 520 : 680, now);
+    thudFilter.frequency.exponentialRampToValueAtTime(110, now + thudDur);
+
+    const thudGain = this.ctx.createGain();
+    const thudVol = isHeavyCrash ? (0.24 + intensity * 0.10) : (0.16 + intensity * 0.10);
+    thudGain.gain.setValueAtTime(0.0001, now);
+    thudGain.gain.linearRampToValueAtTime(thudVol, now + 0.003);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + thudDur);
+
+    thudOsc.connect(thudFilter);
+    thudFilter.connect(thudGain);
+    thudGain.connect(outNode);
+    thudOsc.start(now);
+    thudOsc.stop(now + thudDur + 0.02);
+
+    // 2. Metallic panel bang / clang (inharmonic 16-bit pulse pair)
+    const clangDur = isHeavyCrash ? (0.15 + intensity * 0.08) : (0.075 + intensity * 0.045);
+    const clangBase = (isHeavyCrash ? 290 : 370) + (Math.random() - 0.5) * 75;
+    const clangFreqs = isHeavyCrash
+      ? [clangBase, clangBase * 1.63, clangBase * 2.41]
+      : [clangBase, clangBase * 1.57];
+
+    for (let i = 0; i < clangFreqs.length; i++) {
+      const osc = this.ctx.createOscillator();
+      if (i === 0 && this.pulse25) osc.setPeriodicWave(this.pulse25);
+      else if (this.pulse12) osc.setPeriodicWave(this.pulse12);
+      else osc.type = 'square';
+
+      const f0 = clangFreqs[i];
+      osc.frequency.setValueAtTime(f0, now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(70, f0 * 0.62), now + clangDur);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(f0 * 1.15, now);
+      bp.Q.value = isHeavyCrash ? 2.4 : 3.2;
+
+      const g = this.ctx.createGain();
+      const vol = (isHeavyCrash ? 0.12 : 0.085) * (0.65 + intensity * 0.5) / (1 + i * 0.35);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + clangDur);
+
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(outNode);
+      osc.start(now);
+      osc.stop(now + clangDur + 0.015);
+    }
+
+    // 3. Stepped 16-bit crunch / crumpling metal noise burst
+    const noiseDur = isHeavyCrash ? (0.24 + intensity * 0.15) : (0.085 + intensity * 0.06);
+    const noiseSrc = this.ctx.createBufferSource();
+    noiseSrc.buffer = this.noiseBuffer;
+    noiseSrc.playbackRate.setValueAtTime(isHeavyCrash ? 0.85 : 1.12, now);
+
+    const noiseFilter = this.ctx.createBiquadFilter();
+    noiseFilter.type = isHeavyCrash ? 'lowpass' : 'bandpass';
+    noiseFilter.frequency.setValueAtTime(isHeavyCrash ? 2700 : (1150 + intensity * 650), now);
+    noiseFilter.frequency.exponentialRampToValueAtTime(isHeavyCrash ? 210 : 420, now + noiseDur);
+    noiseFilter.Q.value = isHeavyCrash ? 1.1 : 1.6;
+
+    const noiseGain = this.ctx.createGain();
+    const noiseVol = isHeavyCrash ? (0.25 + intensity * 0.11) : (0.14 + intensity * 0.10);
+    noiseGain.gain.setValueAtTime(0.0001, now);
+    noiseGain.gain.linearRampToValueAtTime(noiseVol, now + 0.003);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + noiseDur);
+
+    noiseSrc.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(outNode);
+    noiseSrc.start(now, Math.random() * 0.5, noiseDur + 0.02);
+
+    // 4. Heavy crash extra layer: staggered metal debris clatter & crunch bursts
+    if (isHeavyCrash) {
+      const debrisOffsets = intensity > 0.65 ? [0.038, 0.088, 0.15] : [0.042, 0.105];
+      for (let i = 0; i < debrisOffsets.length; i++) {
+        const t0 = now + debrisOffsets[i] + Math.random() * 0.012;
+        const dDur = 0.05 + Math.random() * 0.035;
+
+        // Sharp metallic shard ping
+        const dOsc = this.ctx.createOscillator();
+        dOsc.type = 'square';
+        const dFreq = 680 + Math.random() * 980;
+        dOsc.frequency.setValueAtTime(dFreq, t0);
+        dOsc.frequency.exponentialRampToValueAtTime(dFreq * 0.58, t0 + dDur);
+
+        const dGain = this.ctx.createGain();
+        const dVol = (0.075 + intensity * 0.045) * (1 - i * 0.22);
+        dGain.gain.setValueAtTime(0.0001, t0);
+        dGain.gain.linearRampToValueAtTime(dVol, t0 + 0.002);
+        dGain.gain.exponentialRampToValueAtTime(0.0001, t0 + dDur);
+
+        dOsc.connect(dGain);
+        dGain.connect(outNode);
+        dOsc.start(t0);
+        dOsc.stop(t0 + dDur + 0.01);
+
+        // Secondary crunch snap
+        const sSrc = this.ctx.createBufferSource();
+        sSrc.buffer = this.noiseBuffer;
+        const sFilter = this.ctx.createBiquadFilter();
+        sFilter.type = 'bandpass';
+        sFilter.frequency.setValueAtTime(1400 + Math.random() * 900, t0);
+        sFilter.Q.value = 1.9;
+
+        const sGain = this.ctx.createGain();
+        const sVol = (0.11 + intensity * 0.06) * (1 - i * 0.22);
+        sGain.gain.setValueAtTime(0.0001, t0);
+        sGain.gain.linearRampToValueAtTime(sVol, t0 + 0.002);
+        sGain.gain.exponentialRampToValueAtTime(0.0001, t0 + dDur * 1.15);
+
+        sSrc.connect(sFilter);
+        sFilter.connect(sGain);
+        sGain.connect(outNode);
+        sSrc.start(t0, Math.random() * 0.6, dDur * 1.2 + 0.01);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 16-Bit Lo-Fi Radio Voice Callouts
+  // -------------------------------------------------------------------------
+  _preloadRadioClips() {
+    if (this.radioPreloadStarted || !this.ctx || typeof fetch !== 'function') return;
+    this.radioPreloadStarted = true;
+    for (const id of RADIO_CLIP_IDS) {
+      fetch(`assets/radio/${id}.wav`)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .then((arr) => (arr && this.ctx ? this.ctx.decodeAudioData(arr) : null))
+        .then((buf) => {
+          if (buf) this.radioBuffers.set(id, buf);
+        })
+        .catch(() => {
+          // Ignore missing/failed radio clip loads
+        });
+    }
+  }
+
+  _pickRandom(poolKey, list) {
+    if (!list || list.length === 0) return null;
+    if (list.length === 1) return list[0];
+    const last = this.lastPickedByPool.get(poolKey);
+    let pick = list[Math.floor(Math.random() * list.length)];
+    if (pick === last) {
+      const alt = list.filter((x) => x !== last);
+      pick = alt[Math.floor(Math.random() * alt.length)];
+    }
+    this.lastPickedByPool.set(poolKey, pick);
+    return pick;
+  }
+
+  _setRadioSubtitle(target, text, durationSec = 2.4) {
+    if (!text) return;
+    const key = target === 'p2' ? 'p2' : 'p1';
+    this.radioSubtitles[key] = {
+      text,
+      remaining: Math.max(0.8, durationSec),
+      fadeSec: 0.3,
+    };
+  }
+
+  _clearRadioSubtitles() {
+    this.radioSubtitles.p1 = null;
+    this.radioSubtitles.p2 = null;
+  }
+
+  _tickRadioSubtitles(dt) {
+    for (const key of ['p1', 'p2']) {
+      const sub = this.radioSubtitles[key];
+      if (!sub) continue;
+      sub.remaining -= dt;
+      if (sub.remaining <= 0) {
+        this.radioSubtitles[key] = null;
+      }
+    }
+  }
+
+  _syncRadioSubtitles(gameState) {
+    if (!gameState) return;
+    const toView = (sub) => {
+      if (!sub || sub.remaining <= 0) return null;
+      const alpha = sub.remaining < sub.fadeSec ? clamp(sub.remaining / sub.fadeSec, 0, 1) : 1;
+      return { text: sub.text, alpha };
+    };
+    gameState.radioSubtitles = {
+      p1: toView(this.radioSubtitles.p1),
+      p2: toView(this.radioSubtitles.p2),
+    };
+  }
+
+  stopRadio({ clearSubtitles = false } = {}) {
+    this.radioQueue.length = 0;
+    if (this.radioGapTimeout !== null) {
+      clearTimeout(this.radioGapTimeout);
+      this.radioGapTimeout = null;
+    }
+    if (this.radioSource) {
+      try {
+        this.radioSource.onended = null;
+        this.radioSource.stop();
+      } catch {
+        // Ignore already-stopped source
+      }
+      this.radioSource = null;
+    }
+    if (clearSubtitles) {
+      this._clearRadioSubtitles();
+    }
+  }
+
+  queueRadioClips(clipIds, pan = 0, { interrupt = false, target = 'p1' } = {}) {
+    if (!clipIds || clipIds.length === 0) return;
+    const cleanIds = clipIds.filter(Boolean);
+    if (cleanIds.length === 0) return;
+
+    const canPlayAudio = this._canPlay() && this.volumes.radio > 0.001;
+    const valid = canPlayAudio ? cleanIds.filter((id) => this.radioBuffers.has(id)) : [];
+
+    if (valid.length === 0) {
+      // Still show subtitles even when radio audio is muted or buffers aren't loaded yet
+      const key = target === 'p2' ? 'p2' : 'p1';
+      if (!interrupt && this.radioSubtitles[key]) return;
+      const text = cleanIds.map((id) => RADIO_CLIP_TEXT[id]).filter(Boolean).join(' ');
+      if (text) {
+        this._setRadioSubtitle(target, text, Math.max(2.2, cleanIds.length * 1.6));
+      }
+      return;
+    }
+
+    if (interrupt) {
+      this.stopRadio();
+    } else if (this.radioSource || this.radioQueue.length > 0) {
+      // Avoid piling up stale chatter while a transmission is already playing
+      return;
+    }
+
+    for (let i = 0; i < valid.length; i++) {
+      this.radioQueue.push({
+        id: valid[i],
+        pan,
+        target,
+        gapMs: i < valid.length - 1 ? 75 : 0,
+      });
+    }
+    if (!this.radioSource && this.radioGapTimeout === null) {
+      this._playNextRadioClip();
+    }
+  }
+
+  _playNextRadioClip() {
+    if (!this._canPlay() || this.radioQueue.length === 0) {
+      this.radioQueue.length = 0;
+      this.radioSource = null;
+      return;
+    }
+
+    const item = this.radioQueue.shift();
+    const buffer = this.radioBuffers.get(item.id);
+    if (!buffer) {
+      this._playNextRadioClip();
+      return;
+    }
+
+    const subtitleText = RADIO_CLIP_TEXT[item.id];
+    if (subtitleText) {
+      this._setRadioSubtitle(item.target, subtitleText, Math.max(buffer.duration + 0.75, 1.8));
+    }
+
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.82, now);
+
+    const radioTarget = this.radioBus || this.masterGain;
+    src.connect(gain);
+    if (item.pan !== 0 && typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.setValueAtTime(clamp(item.pan, -1, 1), now);
+      gain.connect(panner);
+      panner.connect(radioTarget);
+    } else {
+      gain.connect(radioTarget);
+    }
+
+    this.radioSource = src;
+    src.onended = () => {
+      if (this.radioSource !== src) return;
+      this.radioSource = null;
+      if (this.radioQueue.length > 0) {
+        if (item.gapMs > 0) {
+          this.radioGapTimeout = setTimeout(() => {
+            this.radioGapTimeout = null;
+            this._playNextRadioClip();
+          }, item.gapMs);
+        } else {
+          this._playNextRadioClip();
+        }
+      }
+    };
+    src.start(now);
+  }
+
+  _updatePlayerRadio(
+    racer,
+    radioState,
+    prevIntegrity,
+    expectedBoostDrain,
+    totalLaps,
+    throttle,
+    currentRank,
+    remainingCount,
+    isRankedRace,
+    pan,
+    dt,
+    target = 'p1'
+  ) {
+    radioState.lowIntegrityCooldown = Math.max(0, radioState.lowIntegrityCooldown - dt);
+    radioState.pitToppedCooldown = Math.max(0, radioState.pitToppedCooldown - dt);
+    radioState.wrongWayCooldown = Math.max(0, radioState.wrongWayCooldown - dt);
+    radioState.loseFirstCooldown = Math.max(0, radioState.loseFirstCooldown - dt);
+    radioState.gainFirstCooldown = Math.max(0, radioState.gainFirstCooldown - dt);
+    radioState.lastPlaceCooldown = Math.max(0, radioState.lastPlaceCooldown - dt);
+    radioState.shiftUpCooldown = Math.max(0, radioState.shiftUpCooldown - dt);
+    radioState.shiftDownCooldown = Math.max(0, radioState.shiftDownCooldown - dt);
+
+    // 1. Cross finish line (new lap started)
+    if (radioState.prevLap !== null && racer.lap > radioState.prevLap && !racer.finished) {
+      const lapsLeft = Number.isFinite(totalLaps) ? (totalLaps - racer.lap + 1) : Infinity;
+      const seq = [];
+      if (lapsLeft === 1) {
+        // Final lap starting -> "Final lap..." then one of the final-lap hype lines
+        seq.push('final-lap');
+        seq.push(this._pickRandom('finalLapFollowup', RADIO_POOLS.finalLapFollowup));
+      } else {
+        if (lapsLeft === 2) {
+          seq.push('two-more-laps');
+        }
+        if (racer.integrity < 30) {
+          seq.push(this._pickRandom('finishLowIntegrity', RADIO_POOLS.finishLowIntegrity));
+        } else if (racer.integrity > 85) {
+          seq.push(this._pickRandom('finishHighIntegrity', RADIO_POOLS.finishHighIntegrity));
+        }
+      }
+      if (seq.length > 0) {
+        this.queueRadioClips(seq, pan, { interrupt: true, target });
+      }
+    }
+    radioState.prevLap = racer.lap;
+
+    if (racer.finished) {
+      radioState.wrongWayTimer = 0;
+      radioState.redlineTimer = 0;
+      radioState.lugTimer = 0;
+      radioState.prevRank = currentRank;
+      return;
+    }
+
+    // 2. Position change callouts (10s repeat cooldown each)
+    if (isRankedRace && remainingCount > 1 && currentRank != null) {
+      if (radioState.prevRank !== null) {
+        if (radioState.prevRank === 1 && currentRank > 1) {
+          // Lost first place
+          if (radioState.loseFirstCooldown <= 0) {
+            this.queueRadioClips(['youve-been-overtaken'], pan, { target });
+            radioState.loseFirstCooldown = 10;
+          }
+        } else if (radioState.prevRank > 1 && currentRank === 1) {
+          // Gained first place
+          if (radioState.gainFirstCooldown <= 0) {
+            this.queueRadioClips(['youre-in-the-lead'], pan, { target });
+            radioState.gainFirstCooldown = 10;
+          }
+        } else if (radioState.prevRank < remainingCount && currentRank === remainingCount) {
+          // Dropped into last place
+          if (radioState.lastPlaceCooldown <= 0) {
+            this.queueRadioClips(['youre-dead-last'], pan, { target });
+            radioState.lastPlaceCooldown = 10;
+          }
+        }
+      }
+      radioState.prevRank = currentRank;
+    } else {
+      radioState.prevRank = null;
+    }
+
+    // 3. Taking damage to below 25 integrity (no more than once every 10s)
+    if (prevIntegrity !== null && typeof racer.integrity === 'number') {
+      const rawDrop = prevIntegrity - racer.integrity;
+      const takingDamage = (rawDrop - expectedBoostDrain) > 0.001;
+      if (
+        takingDamage &&
+        racer.integrity < 25 &&
+        racer.integrity > 0 &&
+        radioState.lowIntegrityCooldown <= 0
+      ) {
+        const clip = this._pickRandom('lowIntegrity', RADIO_POOLS.lowIntegrity);
+        this.queueRadioClips([clip], pan, { target });
+        radioState.lowIntegrityCooldown = 10;
+      }
+
+      // 4. Brought up to 90 integrity in a pit strip (no more than once every 10s)
+      const inPitRecharge =
+        racer.recharging ||
+        (racer.surface === SURFACE_TYPES.PIT_STRIP && racer.integrity > prevIntegrity);
+      if (
+        inPitRecharge &&
+        prevIntegrity < 90 &&
+        racer.integrity >= 90 &&
+        radioState.pitToppedCooldown <= 0
+      ) {
+        const clip = this._pickRandom('pitTopped', RADIO_POOLS.pitTopped);
+        this.queueRadioClips([clip], pan, { target });
+        radioState.pitToppedCooldown = 10;
+      }
+    }
+
+    // 5. Going wrong way (no more than once every 10s)
+    if (racer.wrongWay) {
+      radioState.wrongWayTimer += dt;
+      if (radioState.wrongWayTimer >= 0.2 && radioState.wrongWayCooldown <= 0) {
+        const clip = this._pickRandom('wrongWay', RADIO_POOLS.wrongWay);
+        this.queueRadioClips([clip], pan, { target });
+        radioState.wrongWayCooldown = 10;
+      }
+    } else {
+      radioState.wrongWayTimer = 0;
+    }
+
+    // 6. Manual transmission shift reminders (10s repeat cooldown each)
+    const isManual = racer.transmission === 'MANUAL';
+    const rpm = clamp(racer.rpm ?? 0.14, 0, 1);
+    const gear = racer.gear || 1;
+    const clutchOn = Boolean(racer.clutch);
+
+    // Redlining for more than 3 seconds (in gears 1-4)
+    if (isManual && gear < 5 && !clutchOn && rpm > 0.86) {
+      radioState.redlineTimer += dt;
+      if (radioState.redlineTimer > 3 && radioState.shiftUpCooldown <= 0) {
+        this.queueRadioClips(['you-need-to-shift-up'], pan, { target });
+        radioState.shiftUpCooldown = 10;
+      }
+    } else {
+      radioState.redlineTimer = 0;
+    }
+
+    // Below 4k RPM while accelerator is pressed for 3 seconds (in gears 2-5)
+    const rpmK = 1 + rpm * 7;
+    if (isManual && gear > 1 && !clutchOn && throttle > 0.1 && rpmK < 4.0) {
+      radioState.lugTimer += dt;
+      if (radioState.lugTimer >= 3 && radioState.shiftDownCooldown <= 0) {
+        this.queueRadioClips(['you-need-to-shift-down'], pan, { target });
+        radioState.shiftDownCooldown = 10;
+      }
+    } else {
+      radioState.lugTimer = 0;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Live Engine & Nearby Cars Update (called every frame)
+  // -------------------------------------------------------------------------
+  resetRaceTracking() {
+    this.p1PrevGear = 1;
+    this.p2PrevGear = 1;
+    this.p1WasExploded = false;
+    this.p2WasExploded = false;
+    this.p1PrevIntegrity = null;
+    this.p2PrevIntegrity = null;
+    this.p1ImpactCooldown = 0;
+    this.p2ImpactCooldown = 0;
+    this.p1Radio = createPlayerRadioState();
+    this.p2Radio = createPlayerRadioState();
+    this.stopRadio({ clearSubtitles: true });
+    this.lastCountdownStep = null;
+    this.p1RevHold = 0.14;
+    this.p2RevHold = 0.14;
+    this._pauseBgm(true);
+  }
+
+  silenceEngines(timeConst = 0.05) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.p1Voice) this.p1Voice.silence(now, timeConst);
+    if (this.p2Voice) this.p2Voice.silence(now, timeConst);
+    if (this.p1Surface) this.p1Surface.silence(now, timeConst);
+    if (this.p2Surface) this.p2Surface.silence(now, timeConst);
+    for (const v of this.nearbyVoices) {
+      v.silence(now, timeConst);
+    }
+  }
+
+  updateRaceAudio(gameState, p1Throttle = 0, p2Throttle = 0, dt = 1 / 60) {
+    this._updateRaceBgm(gameState);
+    if (!this.ctx || !this.p1Voice) return;
+    const now = this.ctx.currentTime;
+
+    const isRaceActive =
+      !this.muted &&
+      !this.pageHidden &&
+      this.ctx.state === 'running' &&
+      (gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN');
+
+    if (!isRaceActive) {
+      this.silenceEngines(0.06);
+      this.stopRadio({ clearSubtitles: gameState.mode !== 'PAUSED' });
+      if (gameState.mode !== 'PAUSED') {
+        this.lastCountdownStep = null;
+        this.p1PrevIntegrity = null;
+        this.p2PrevIntegrity = null;
+        this.p1ImpactCooldown = 0;
+        this.p2ImpactCooldown = 0;
+        this.p1Radio = createPlayerRadioState();
+        this.p2Radio = createPlayerRadioState();
+      }
+      this._syncRadioSubtitles(gameState);
+      return;
+    }
+
+    this._tickRadioSubtitles(dt);
+
+    // Countdown 16-bit beeps (3, 2, 1, GO!)
+    if (gameState.mode === 'COUNTDOWN') {
+      const step = gameState.countdownTimer > 0 ? Math.ceil(gameState.countdownTimer) : 0;
+      if (step !== this.lastCountdownStep) {
+        this.lastCountdownStep = step;
+        this.playCountdown(step);
+      }
+    } else {
+      this.lastCountdownStep = null;
+    }
+
+    const p1 = gameState.player;
+    const p2 = gameState.player2Active ? gameState.player2 : null;
+    const isCountdown = gameState.mode === 'COUNTDOWN';
+    const totalLaps = gameState.totalLaps;
+    const racers = gameState.racers || [];
+    const remainingCount = racers.reduce((acc, r) => acc + (r && !r.exploded ? 1 : 0), 0);
+    const isRankedRace = gameState.sessionMode !== 'TIME_TRIAL' && remainingCount > 1;
+    const getDisplayRank = (r) => (
+      remainingCount > 0 ? Math.min(r.rank || 1, remainingCount) : (r.rank || 1)
+    );
+
+    // --- Player 1 Engine ---
+    if (p1 && !p1.exploded) {
+      this.p1ImpactCooldown = Math.max(0, this.p1ImpactCooldown - dt);
+      const p1Pan = p2 ? -0.35 : 0;
+      const p1Rank = getDisplayRank(p1);
+      if (isCountdown) {
+        const targetRev = p1Throttle > 0.1 ? 0.56 : 0.14;
+        this.p1RevHold += (targetRev - this.p1RevHold) * Math.min(1, 10 * dt);
+        this.p1PrevIntegrity = p1.integrity;
+        this.p1Radio.prevLap = p1.lap;
+        this.p1Radio.prevRank = isRankedRace ? p1Rank : null;
+      } else {
+        this.p1RevHold = p1.rpm ?? 0.14;
+        if (p1.gear !== this.p1PrevGear) {
+          this.playShift(p1.gear > this.p1PrevGear);
+          this.p1PrevGear = p1.gear;
+        }
+        const prevP1Integrity = this.p1PrevIntegrity;
+        const p1WearMit = 1.0 - clamp(p1.spec?.wearArmor ?? 0, 0, 0.70);
+        const expectedBoostDrain = p1.manualBoosting ? 51 * p1WearMit * dt : 0;
+        if (prevP1Integrity !== null && typeof p1.integrity === 'number') {
+          const rawDrop = prevP1Integrity - p1.integrity;
+          const suddenLoss = rawDrop - expectedBoostDrain;
+          const impactThreshold = Math.max(1.4, 24 * dt);
+          if (suddenLoss >= impactThreshold && this.p1ImpactCooldown <= 0) {
+            this.playImpact(suddenLoss, p1Pan);
+            this.p1ImpactCooldown = 0.08;
+          }
+        }
+        this._updatePlayerRadio(
+          p1,
+          this.p1Radio,
+          prevP1Integrity,
+          expectedBoostDrain,
+          totalLaps,
+          p1Throttle,
+          p1Rank,
+          remainingCount,
+          isRankedRace,
+          p1Pan,
+          dt,
+          'p1'
+        );
+        this.p1PrevIntegrity = p1.integrity;
+      }
+
+      const p1Boosting = !isCountdown && (p1.boostTimer > 0 || p1.manualBoosting);
+      const p1Vol = isCountdown ? (0.14 + (this.p1RevHold - 0.14) * 0.16) : (0.19 + clamp(this.p1RevHold, 0, 1) * 0.14);
+      this.p1Voice.update({
+        rpm: this.p1RevHold,
+        gear: p1.gear || 1,
+        isBoosting: p1Boosting,
+        throttle: p1Throttle,
+        volume: p1Vol,
+        pan: p1Pan,
+        doppler: 1.0,
+        pitchMult: 1.0,
+        distMuffle: 1.0,
+      }, now);
+      if (this.p1Surface) {
+        if (isCountdown) this.p1Surface.silence(now, 0.04);
+        else this.p1Surface.update(p1, p1Pan, dt, now);
+      }
+      this.p1WasExploded = false;
+    } else {
+      if (p1 && p1.exploded && !this.p1WasExploded) {
+        this.p1WasExploded = true;
+        this.playExplosion();
+      }
+      this.p1PrevIntegrity = p1 ? p1.integrity : null;
+      this.p1Voice.silence(now, 0.04);
+      if (this.p1Surface) this.p1Surface.silence(now, 0.04);
+    }
+
+    // --- Player 2 Engine (Split-Screen) ---
+    if (p2 && !p2.exploded) {
+      this.p2ImpactCooldown = Math.max(0, this.p2ImpactCooldown - dt);
+      const p2Rank = getDisplayRank(p2);
+      if (isCountdown) {
+        const targetRev = p2Throttle > 0.1 ? 0.56 : 0.14;
+        this.p2RevHold += (targetRev - this.p2RevHold) * Math.min(1, 10 * dt);
+        this.p2PrevIntegrity = p2.integrity;
+        this.p2Radio.prevLap = p2.lap;
+        this.p2Radio.prevRank = isRankedRace ? p2Rank : null;
+      } else {
+        this.p2RevHold = p2.rpm ?? 0.14;
+        if (p2.gear !== this.p2PrevGear) {
+          this.playShift(p2.gear > this.p2PrevGear);
+          this.p2PrevGear = p2.gear;
+        }
+        const prevP2Integrity = this.p2PrevIntegrity;
+        const p2WearMit = 1.0 - clamp(p2.spec?.wearArmor ?? 0, 0, 0.70);
+        const expectedBoostDrain = p2.manualBoosting ? 51 * p2WearMit * dt : 0;
+        if (prevP2Integrity !== null && typeof p2.integrity === 'number') {
+          const rawDrop = prevP2Integrity - p2.integrity;
+          const suddenLoss = rawDrop - expectedBoostDrain;
+          const impactThreshold = Math.max(1.4, 24 * dt);
+          if (suddenLoss >= impactThreshold && this.p2ImpactCooldown <= 0) {
+            this.playImpact(suddenLoss, 0.35);
+            this.p2ImpactCooldown = 0.08;
+          }
+        }
+        this._updatePlayerRadio(
+          p2,
+          this.p2Radio,
+          prevP2Integrity,
+          expectedBoostDrain,
+          totalLaps,
+          p2Throttle,
+          p2Rank,
+          remainingCount,
+          isRankedRace,
+          0.35,
+          dt,
+          'p2'
+        );
+        this.p2PrevIntegrity = p2.integrity;
+      }
+
+      const p2Boosting = !isCountdown && (p2.boostTimer > 0 || p2.manualBoosting);
+      const p2Vol = isCountdown ? (0.13 + (this.p2RevHold - 0.14) * 0.14) : (0.18 + clamp(this.p2RevHold, 0, 1) * 0.13);
+      this.p2Voice.update({
+        rpm: this.p2RevHold,
+        gear: p2.gear || 1,
+        isBoosting: p2Boosting,
+        throttle: p2Throttle,
+        volume: p2Vol,
+        pan: 0.35,
+        doppler: 1.0,
+        pitchMult: 1.06,
+        distMuffle: 1.0,
+      }, now);
+      if (this.p2Surface) {
+        if (isCountdown) this.p2Surface.silence(now, 0.04);
+        else this.p2Surface.update(p2, 0.35, dt, now);
+      }
+      this.p2WasExploded = false;
+    } else {
+      if (p2 && p2.exploded && !this.p2WasExploded) {
+        this.p2WasExploded = true;
+        this.playExplosion();
+      }
+      this.p2PrevIntegrity = p2 ? p2.integrity : null;
+      this.p2Voice.silence(now, 0.04);
+      if (this.p2Surface) this.p2Surface.silence(now, 0.04);
+    }
+
+    // --- Nearby Cars (Spatial Stereo + Doppler + Distance Attenuation) ---
+    const nearbyCandidates = [];
+
+    for (let i = 0; i < racers.length; i++) {
+      const other = racers[i];
+      if (!other || other === p1 || other === p2 || other.exploded) continue;
+
+      // Pick nearest active human listener
+      let listener = p1;
+      let camAngle = gameState.camera ? gameState.camera.angle : (p1 ? p1.heading : 0);
+      if (p2 && (!p1 || p1.exploded)) {
+        listener = p2;
+        camAngle = gameState.camera2 ? gameState.camera2.angle : p2.heading;
+      } else if (p1 && p2) {
+        const d1 = Math.hypot(other.x - p1.x, other.y - p1.y);
+        const d2 = Math.hypot(other.x - p2.x, other.y - p2.y);
+        if (d2 < d1) {
+          listener = p2;
+          camAngle = gameState.camera2 ? gameState.camera2.angle : p2.heading;
+        }
+      }
+      if (!listener) continue;
+
+      const dx = other.x - listener.x;
+      const dy = other.y - listener.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= MAX_HEAR_DIST) continue;
+
+      nearbyCandidates.push({ other, listener, camAngle, dx, dy, dist });
+    }
+
+    nearbyCandidates.sort((a, b) => a.dist - b.dist);
+
+    for (let i = 0; i < this.nearbyVoices.length; i++) {
+      const voice = this.nearbyVoices[i];
+      const item = nearbyCandidates[i];
+      if (!item) {
+        voice.silence(now, 0.06);
+        continue;
+      }
+
+      const { other, listener, camAngle, dx, dy, dist } = item;
+      const normDist = clamp(dist / MAX_HEAR_DIST, 0, 1);
+      const proximity = Math.pow(1 - normDist, 1.8);
+      const baseVol = isCountdown ? 0.11 : 0.24;
+      const vol = proximity * baseVol;
+
+      // Stereo pan relative to listener camera facing
+      const rx = -Math.sin(camAngle);
+      const ry = Math.cos(camAngle);
+      const pan = clamp(((dx * rx + dy * ry) / Math.max(16, dist)) * 0.85, -0.85, 0.85);
+
+      // 16-bit Doppler shift based on relative radial speed
+      let doppler = 1.0;
+      if (!isCountdown && dist > 1) {
+        const ux = dx / dist;
+        const uy = dy / dist;
+        const relVel = (other.vx - listener.vx) * ux + (other.vy - listener.vy) * uy;
+        doppler = clamp(1.0 - relVel / 340, 0.78, 1.24);
+      }
+
+      const pitchMult = RIVAL_PITCH_MULTS[(other.index || 0) % RIVAL_PITCH_MULTS.length];
+      const distMuffle = 0.35 + proximity * 0.65;
+
+      voice.update({
+        rpm: isCountdown ? 0.16 : (other.rpm ?? 0.2),
+        gear: other.gear || 1,
+        isBoosting: !isCountdown && (other.boostTimer > 0 || other.manualBoosting),
+        throttle: isCountdown ? 0 : 0.8,
+        volume: vol,
+        pan,
+        doppler,
+        pitchMult,
+        distMuffle,
+      }, now);
+    }
+
+    this._syncRadioSubtitles(gameState);
+  }
+}

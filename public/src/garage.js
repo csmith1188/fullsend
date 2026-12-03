@@ -1,0 +1,416 @@
+// Parts-Driven Garage Workshop controller (pure state + canvas sprite/turntable renderer).
+// Supports up to 5 owned builds, live 16-angle spinning chassis turntable,
+// 8 Required + 7 Optional part slots, inventory install/remove/repair via Skill Checks,
+// and Build Breakdown.
+
+import { SPRITE_SHEET } from './config.js';
+import { createTintedSpriteSheet } from './assets.js';
+import {
+  ALL_SLOTS,
+  REQUIRED_SLOTS,
+  PARTS_CATALOG,
+  computeBuildStats,
+  getBuildColorIdx,
+  getAllInstalledParts,
+  getInstalledPartsForSlot,
+  isUnlimitedSlot,
+  PART_GARAGE_SPACE,
+} from './parts-data.js';
+
+export const LIVERY_COLORS = [
+  { name: 'COBALT', rgb: [45, 165, 255], hex: '#2da5ff' },
+  { name: 'CRIMSON', rgb: [245, 62, 54], hex: '#f53e36' },
+  { name: 'SUNBURST', rgb: [255, 198, 36], hex: '#ffc624' },
+  { name: 'TOXIC', rgb: [62, 224, 96], hex: '#3ee060' },
+  { name: 'AMETHYST', rgb: [186, 86, 255], hex: '#ba56ff' },
+  { name: 'TANGERINE', rgb: [255, 128, 36], hex: '#ff8024' },
+];
+
+export class GarageController {
+  constructor(playerStore, callbacks = {}) {
+    this.store = playerStore;
+    this.callbacks = callbacks; // { onBuildChange, onNotice, onRequestSkillCheck }
+
+    this.selectedSlotKey = REQUIRED_SLOTS[0].key;
+    this.viewOnly = false;
+    this.inspectedListing = null;
+    this.previewBuildIdx = null;
+    this.baseSuvImg = null;
+    this.bodyBaseSheets = {};
+    this.previewSheets = new Map();
+    this.turntableAngle = 0;
+  }
+
+  setAssets(assets) {
+    this.baseSuvImg = assets.suvSheetImg;
+    this.bodyBaseSheets = assets.bodyBaseSheets || { suv: assets.suvSheetImg };
+    this.previewSheets.clear();
+  }
+
+  setViewOnly(viewOnly, inspectedListing = null) {
+    this.viewOnly = Boolean(viewOnly);
+    this.inspectedListing = this.viewOnly ? (inspectedListing || null) : null;
+    this.previewBuildIdx = this.viewOnly && !this.inspectedListing ? this.store.getActiveIndex() : null;
+  }
+
+  isViewOnly() {
+    return this.viewOnly;
+  }
+
+  getInspectedListing() {
+    return this.viewOnly ? this.inspectedListing : null;
+  }
+
+  isFacePlaceInspect() {
+    return Boolean(this.viewOnly && this.inspectedListing);
+  }
+
+  selectSlot(slotKey) {
+    if (ALL_SLOTS.some((s) => s.key === slotKey)) {
+      this.selectedSlotKey = slotKey;
+    }
+  }
+
+  getDisplayedBuildIndex() {
+    const builds = this.store.getBuilds();
+    if (this.viewOnly && this.previewBuildIdx !== null && builds.length > 0) {
+      return Math.max(0, Math.min(builds.length - 1, this.previewBuildIdx));
+    }
+    return this.store.getActiveIndex();
+  }
+
+  selectDisplayedBuild(idx) {
+    if (this.inspectedListing) return;
+    const builds = this.store.getBuilds();
+    if (builds.length === 0) return;
+    const clamped = Math.max(0, Math.min(builds.length - 1, idx));
+    if (this.viewOnly) {
+      this.previewBuildIdx = clamped;
+    } else {
+      this.store.selectBuild(clamped);
+      this.syncUI();
+    }
+  }
+
+  setActiveBuildName(name) {
+    if (this.viewOnly) return;
+    this.store.setActiveBuildName(name);
+    this.syncUI();
+  }
+
+  _buildWithStats(b) {
+    if (!b) return null;
+    const stats = computeBuildStats(b);
+    const colIdx = getBuildColorIdx(b);
+    const col = LIVERY_COLORS[colIdx] || LIVERY_COLORS[0];
+    return { build: b, stats, colorIdx: colIdx, color: col.rgb, colorHex: col.hex };
+  }
+
+  getActiveBuildWithStats() {
+    return this._buildWithStats(this.store.getActiveBuild());
+  }
+
+  getDisplayedBuildWithStats() {
+    if (this.viewOnly && this.inspectedListing && this.inspectedListing.build) {
+      return this._buildWithStats(this.inspectedListing.build);
+    }
+    const builds = this.store.getBuilds();
+    const b = builds[this.getDisplayedBuildIndex()] || this.store.getActiveBuild();
+    return this._buildWithStats(b);
+  }
+
+  syncUI() {
+    const info = this.getDisplayedBuildWithStats();
+    if (!info) return;
+    if (!this.viewOnly && this.callbacks.onBuildChange) {
+      this.callbacks.onBuildChange(info);
+    }
+  }
+
+  async breakDownActiveBuild() {
+    if (this.viewOnly) return 0;
+    const build = this.store.getActiveBuild();
+    const installedCount = build ? getAllInstalledParts(build).length : 0;
+    if (installedCount === 0) {
+      if (this.callbacks.onNotice) {
+        this.callbacks.onNotice('No installed parts to strip from this chassis.');
+      }
+      return 0;
+    }
+    if (!this.store.hasGarageSpace(installedCount * PART_GARAGE_SPACE)) {
+      const sp = this.store.getGarageSpaceInfo();
+      if (this.callbacks.onNotice) {
+        this.callbacks.onNotice(
+          `Need ${installedCount} free garage space (${sp.free} free). Sell parts or buy a Bay in Rainforest > Tools!`
+        );
+      }
+      return 0;
+    }
+    const res = await this.store.breakDownBuild(build.id);
+    if (this.callbacks.onNotice) {
+      if (res.ok && res.count > 0) {
+        this.callbacks.onNotice(`Broke down build — returned ${res.count} part(s) to inventory!`);
+      } else {
+        this.callbacks.onNotice(res.reason || 'No installed parts to strip from this chassis.');
+      }
+    }
+    this.syncUI();
+    return res.count || 0;
+  }
+
+  requestRemovePart(slotKey, partUid = null) {
+    if (this.viewOnly) return;
+    if (!this.store.hasGarageSpace(PART_GARAGE_SPACE)) {
+      const sp = this.store.getGarageSpaceInfo();
+      if (this.callbacks.onNotice) {
+        this.callbacks.onNotice(
+          `No garage space (${sp.used}/${sp.capacity}) to remove part! Sell parts or buy a Bay in Rainforest > Tools.`
+        );
+      }
+      return;
+    }
+    const build = this.store.getActiveBuild();
+    if (!build || !build.parts) return;
+    const installed = getInstalledPartsForSlot(build, slotKey);
+    const inst = partUid ? installed.find((p) => p.uid === partUid) : installed[0];
+    if (!inst) return;
+    const def = PARTS_CATALOG[inst.partId];
+    if (!def || !this.callbacks.onRequestSkillCheck) return;
+
+    this.callbacks.onRequestSkillCheck({
+      action: 'remove',
+      buildId: build.id,
+      slotKey,
+      partUid: inst.uid,
+      actionLabel: 'REMOVE PART',
+      partName: def.name,
+      complexity: def.complexity,
+      quality: inst.quality,
+      isRepair: false,
+      onResult: (res) => {
+        if (res && res.player) this.store.applyServerState(res.player);
+        this.syncUI();
+      },
+    });
+  }
+
+  requestInstallPart(slotKey, partUid) {
+    if (this.viewOnly) return;
+    const build = this.store.getActiveBuild();
+    if (!build) return;
+    if (!isUnlimitedSlot(slotKey) && getInstalledPartsForSlot(build, slotKey).length > 0) {
+      if (this.callbacks.onNotice) {
+        this.callbacks.onNotice('Remove the installed part in this slot before installing a new one.');
+      }
+      return;
+    }
+    const pInst = this.store.getInventory().find((p) => p.uid === partUid);
+    if (!pInst || pInst.broken) return;
+    const pDef = PARTS_CATALOG[pInst.partId];
+    if (!pDef || !this.callbacks.onRequestSkillCheck) return;
+
+    this.callbacks.onRequestSkillCheck({
+      action: 'install',
+      buildId: build.id,
+      slotKey,
+      partUid: pInst.uid,
+      actionLabel: 'INSTALL PART',
+      partName: pDef.name,
+      complexity: pDef.complexity,
+      quality: pInst.quality,
+      isRepair: false,
+      onResult: (res) => {
+        if (res && res.player) this.store.applyServerState(res.player);
+        if (res && res.passed && this.callbacks.onReturnToParts) this.callbacks.onReturnToParts();
+        this.syncUI();
+      },
+    });
+  }
+
+  requestRepairInstalledPart(slotKey, partUid = null) {
+    if (this.viewOnly) return;
+    const build = this.store.getActiveBuild();
+    if (!build || !build.parts) return;
+    const installed = getInstalledPartsForSlot(build, slotKey);
+    const inst = partUid ? installed.find((p) => p.uid === partUid) : installed[0];
+    if (!inst || !inst.broken) return;
+    const def = PARTS_CATALOG[inst.partId];
+    if (!def || !this.callbacks.onRequestSkillCheck) return;
+
+    this.callbacks.onRequestSkillCheck({
+      action: 'repair_installed',
+      buildId: build.id,
+      slotKey,
+      partUid: inst.uid,
+      actionLabel: 'REPAIR IN-PLACE',
+      partName: def.name,
+      complexity: def.complexity,
+      quality: inst.quality,
+      isRepair: true,
+      inPlace: true,
+      onResult: (res) => {
+        if (res && res.player) this.store.applyServerState(res.player);
+        if (res && res.passed && this.callbacks.onReturnToParts) this.callbacks.onReturnToParts();
+        this.syncUI();
+      },
+    });
+  }
+
+  requestRepairPart(partUid) {
+    if (this.viewOnly) return;
+    const pInst = this.store.getInventory().find((p) => p.uid === partUid);
+    if (!pInst || !pInst.broken) return;
+    const pDef = PARTS_CATALOG[pInst.partId];
+    if (!pDef || !this.callbacks.onRequestSkillCheck) return;
+
+    this.callbacks.onRequestSkillCheck({
+      action: 'repair_inventory',
+      buildId: null,
+      slotKey: pDef.slot,
+      partUid: pInst.uid,
+      actionLabel: 'REPAIR BROKEN PART',
+      partName: pDef.name,
+      complexity: pDef.complexity,
+      quality: pInst.quality,
+      isRepair: true,
+      onResult: (res) => {
+        if (res && res.player) this.store.applyServerState(res.player);
+        this.syncUI();
+      },
+    });
+  }
+
+  getPreviewSheet(bodyId, colorIdx) {
+    if (!this.baseSuvImg) return null;
+    const key = `${bodyId || 'suv'}:${colorIdx}`;
+    if (!this.previewSheets.has(key)) {
+      const baseImg = (this.bodyBaseSheets && this.bodyBaseSheets[bodyId]) || this.baseSuvImg;
+      this.previewSheets.set(
+        key,
+        createTintedSpriteSheet(baseImg, LIVERY_COLORS[colorIdx || 0].rgb)
+      );
+    }
+    return this.previewSheets.get(key);
+  }
+
+  getPreviewSheetByRgb(bodyId, rgb) {
+    if (!this.baseSuvImg) return null;
+    const raw = rgb && !Array.isArray(rgb) && Array.isArray(rgb.rgb) ? rgb.rgb : rgb;
+    const c = Array.isArray(raw) && raw.length >= 3 ? raw : LIVERY_COLORS[0].rgb;
+    const key = `${bodyId || 'suv'}:rgb:${c[0]},${c[1]},${c[2]}`;
+    if (!this.previewSheets.has(key)) {
+      const baseImg = (this.bodyBaseSheets && this.bodyBaseSheets[bodyId]) || this.baseSuvImg;
+      this.previewSheets.set(key, createTintedSpriteSheet(baseImg, c));
+    }
+    return this.previewSheets.get(key);
+  }
+
+  _drawSheetPreview(ctx, sheet, x, y, w, h, liftNorm = 0) {
+    if (!sheet) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    // Frame 6 = front-right 3/4 showroom view
+    const frame = 6;
+    const srcX = frame * SPRITE_SHEET.frameW;
+    const padX = w >= 60 ? 8 : 2;
+    const padY = h >= 48 ? 10 : 2;
+    const scale = Math.min((w - padX) / SPRITE_SHEET.frameW, (h - padY) / SPRITE_SHEET.frameH);
+    const dw = Math.max(1, Math.round(SPRITE_SHEET.frameW * scale));
+    const dh = Math.max(1, Math.round(SPRITE_SHEET.frameH * scale));
+    const visualLiftPx = Math.round((Number(liftNorm) || 0) * (h >= 48 ? 5 : 2));
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.50)';
+    ctx.beginPath();
+    ctx.ellipse(x + w * 0.5, y + h * 0.78, Math.round(dw * 0.36), Math.round(dh * 0.14), 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.drawImage(
+      sheet,
+      srcX,
+      0,
+      SPRITE_SHEET.frameW,
+      SPRITE_SHEET.frameH,
+      Math.round(x + (w - dw) * 0.5),
+      Math.round(y + h * 0.80 - dh * 0.80 - visualLiftPx),
+      dw,
+      dh
+    );
+    ctx.restore();
+  }
+
+  drawChassisPreview(ctx, x, y, w, h, bodyId, colorIdx, liftNorm = 0) {
+    const sheet = this.getPreviewSheet(bodyId, colorIdx);
+    this._drawSheetPreview(ctx, sheet, x, y, w, h, liftNorm);
+  }
+
+  drawVehiclePreviewByRgb(ctx, x, y, w, h, bodyId, rgb, liftNorm = 0) {
+    const sheet = this.getPreviewSheetByRgb(bodyId, rgb);
+    this._drawSheetPreview(ctx, sheet, x, y, w, h, liftNorm);
+  }
+
+  drawTurntable(ctx, cx, cy, scale = 2.6) {
+    const info = this.getDisplayedBuildWithStats();
+    if (!info) return;
+    const sheet = this.getPreviewSheet(info.stats.body, info.colorIdx);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+
+    // Turntable pedestal disc
+    const discRx = Math.round(44 * scale);
+    const discRy = Math.round(13 * scale);
+    const discY = Math.round(cy + 26 * (scale / 2.6));
+
+    ctx.fillStyle = '#081024';
+    ctx.beginPath();
+    ctx.ellipse(cx, discY + 6, discRx + 4, discRy + 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#152852';
+    ctx.beginPath();
+    ctx.ellipse(cx, discY, discRx, discRy, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#5ca8e8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Inner turntable ring
+    ctx.strokeStyle = '#2d4c94';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(cx, discY, Math.round(discRx * 0.72), Math.round(discRy * 0.72), 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (sheet) {
+      const frame = Math.floor((this.turntableAngle / (Math.PI * 2)) * SPRITE_SHEET.frames) % SPRITE_SHEET.frames;
+      const srcX = frame * SPRITE_SHEET.frameW;
+      const dw = Math.round(SPRITE_SHEET.frameW * scale);
+      const dh = Math.round(SPRITE_SHEET.frameH * scale);
+      const visualLiftPx = Math.round(info.stats.liftNorm * 14);
+
+      // Ground shadow under chassis
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(cx, discY - 2, Math.round(dw * 0.34), Math.round(dh * 0.11), 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.drawImage(
+        sheet,
+        srcX,
+        0,
+        SPRITE_SHEET.frameW,
+        SPRITE_SHEET.frameH,
+        Math.round(cx - dw * 0.5),
+        Math.round(discY - dh * 0.78 - visualLiftPx),
+        dw,
+        dh
+      );
+    }
+
+    ctx.restore();
+  }
+
+  tick(dt) {
+    this.turntableAngle = (this.turntableAngle + dt * 0.9) % (Math.PI * 2);
+  }
+}

@@ -1,0 +1,74 @@
+# Full Send — Agent Guide
+
+Full Send is an SNES Mode 7-inspired arcade rallycross racer with a parts-driven vehicle builder, dual marketplaces, local 2P split-screen, authoritative WebSocket online multiplayer, and QuizBank-backed mechanic skill checks (Formbar auxiliary app).
+
+- See `MECHANICS.md` for full gameplay rules, surface tables, part stats, economy, and track specs.
+- See `goals.md` for active design goals and tuning notes.
+
+---
+
+## Commands
+
+```bash
+npm start                              # Run Express + WebSocket server (default http://localhost:3001)
+npm run init-db                        # Initialize SQLite schema (db/init.sql -> db/database.db)
+npm run migrate                        # Run init-db + all db/migrate-*.js scripts
+npm run generate-assets                # Regenerate all track PNGs & 16-angle vehicle sprites in public/assets/
+node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simulation across Blue Square maps
+```
+
+Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `AUTH_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`. Diagnostic endpoint: `GET /debug` (no auth).
+
+---
+
+## Architecture Overview
+
+### Backend (Node.js + Express 5 + SQLite3 + `ws`)
+- `app.js` — Express entry point, Formbar OAuth (`/login`, `/logout`), session middleware (`db/sessions.db`), teacher detection (`token.permissions >= 4`), mounts `/api` and dynamically imports `server/online-server.mjs`.
+- `routes/api.js` — Authenticated REST API:
+  - `GET/PUT /api/player` — career save (`money`, `activeBuildIdx`, `builds`, `inventory`).
+  - `GET /api/leaderboards`, `POST /api/leaderboards/:mapId` — shared top-6 Time Trial boards (auto-seeded with 5 rivals).
+  - `POST /api/quiz/start`, `POST /api/quiz/answer` — server-side Mechanic Skill Check sessions (teachers auto-skip).
+- `lib/config.js`, `lib/db.js`, `lib/quizbank-client.js` — Env normalization, Promise-wrapped `sqlite3` (`run`/`get`/`all`), read-only QuizBank client (`GET /api/mastery/question`).
+- `db/init.sql`, `db/init-db.js`, `db/migrate-all.js` — SQLite schema (`users`, `player_saves`, `leaderboard_entries`).
+- `server/online-server.mjs` — Authoritative 60 Hz multiplayer server over WebSocket `/ws/online` (20 Hz snapshots, matchmaking queue, AI backfill, session-authenticated upgrade).
+- `server/track-loader.mjs` — Decodes `public/assets/maps/*-{surface,height}.png` via `pngjs` and caches server-side `Track` instances.
+
+### Shared Simulation Modules (`public/src/`, ES Modules)
+Imported by **both** the browser client and Node.js (`server/*.mjs`, `tools/*.mjs`):
+- `public/src/config.js` — Constants (`SCREEN_W=480`, `SCREEN_H=270`, `SPEED_SCALE=2.34375`, `GEAR_RATIOS`, `SURFACE_PHYSICS`, `VEHICLES`, `applyBuildToSpec`, `applyTuneToSpec`).
+- `public/src/track-data.js` — `CUPS`, `MAPS`, `SURFACE_TYPES`, `SURFACE_COLORS`, spline/branch builders.
+- `public/src/track.js` — Runtime `Track` (surface/heightmap sampling, spline progress, branches, start grid).
+- `public/src/parts-data.js` — Chassis catalog, quality tiers, build stat calculator, and `PARTS_CATALOG` loaded from `public/data/parts.csv`.
+- `public/src/physics.js` — 60 Hz arcade rallycross physics (`createRacer`, `stepRacerPhysics`, `resolveRacerCollisions`, `updateParticles`).
+- `public/src/ai.js` — Stat-aware AI route planning (branch evaluation), lookahead lane optimization, cornering, and boost logic.
+
+### Frontend Client (`views/index.ejs`, `public/src/`)
+Zero-framework vanilla ES modules with a **dual-canvas** layout:
+- `#game-canvas` (`480x270`): `mode7.js` (heightmap voxel/Mode 7 terrain + depth-buffered 16-angle SUV billboards) + `hud.js` (arcade HUD, minimap, 2P split-screen HUD).
+- `#ui-canvas` (`1280x720`): `canvas-ui.js` renders **all** menus, Garage radial wheel, FacePlace, Rainforest.com, Quiz modal, Pause/Finish screens.
+- `main.js` — Game state machine, fixed-timestep loop, input handling, mode transitions, and wiring between controllers.
+- `assets.js` — PNG loader, per-map pixel/heightmap buffers, runtime sprite livery tinting.
+- `player-store.js`, `garage.js`, `marketplace.js`, `quiz.js`, `leaderboards.js`, `online-client.js`, `gamepad.js`, `audio.js` — Domain controllers and Web Audio 16-bit synth.
+
+---
+
+## Critical Invariants & Gotchas
+
+1. **Keep shared `public/src/` modules isomorphic**: `config.js`, `track-data.js`, `track.js`, `parts-data.js`, `physics.js`, and `ai.js` run in both Browser and Node.js. Never reference `window`, `document`, `Image`, or `localStorage` in these files.
+2. **Mixed CommonJS / ESM**: `package.json` intentionally omits `"type": "module"`. Backend files (`app.js`, `routes/*.js`, `lib/*.js`, `db/*.js`) use CommonJS (`require`/`module.exports`); `server/*.mjs` and `tools/*.mjs` use ESM (`import`/`export`).
+3. **Parts catalog lives in CSV**: `public/data/parts.csv` is the single source of truth for parts. `public/src/parts-data.js` loads it via top-level `await` (`node:fs/promises` in Node, `fetch` in browser). Edit part stats/costs/weights in `parts.csv`, not in JS.
+4. **Regenerate PNGs after track or sprite edits**: Any change to `MAPS`, branches, heights, surfaces, or walls in `public/src/track-data.js` (or sprite drawing in `tools/generate-assets.mjs`) requires running `npm run generate-assets` so `public/assets/` matches runtime spline/collision math.
+5. **Keep map lists in sync**: Adding or renaming a map requires updating both `MAPS` in `public/src/track-data.js` and `MAP_PAR_TIMES` in `routes/api.js` (used for leaderboard validation and rival seeding), then running `npm run generate-assets`.
+6. **Online multiplayer snapshot parity**: If you add or change racer state fields in `public/src/physics.js` that affect physics, collisions, or prediction, update both `serializeRacerSnapshot()` in `server/online-server.mjs` and `applySnapshotToRacer()` in `public/src/online-client.js`.
+7. **Canvas-only UI**: Do not add HTML/DOM overlays or CSS forms for menus/modals. All UI lives in `public/src/canvas-ui.js` within the fixed `1280x720` coordinate space using its 5-size `FONT` scale and 16-bit `COL` palette.
+8. **Backward-compatible saves**: `player-store.js` migrates older SQLite JSON saves (`migrateLegacyOptions`, `ensureStockDrivetrain`). Preserve save compatibility when adding new build/part fields.
+9. **Database & secrets hygiene**: Never commit `.env`, `db/database.db`, or `db/sessions.db`. If changing SQLite schema, update `db/init.sql` and add an idempotent `db/migrate-*.js` script.
+
+---
+
+## Verification & Workflow Tips
+
+- **Physics / parts / AI / track tuning**: Run `node tools/test-blue-square-balance.mjs` to benchmark lap times, DNF/wreck rates, and archetype balance headlessly without needing Formbar login.
+- **Syntax / server startup check**: After backend or shared-module edits, verify `node -e "import('./server/online-server.mjs')"` or start the server cleanly (ensure `db/database.db` exists via `npm run init-db` first).
+- **Documentation**: Update `MECHANICS.md` whenever player-facing physics, part stats, surface rules, or economy numbers change.

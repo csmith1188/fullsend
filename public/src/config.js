@@ -1,0 +1,501 @@
+// Core configuration, Mode 7 projection parameters, and vehicle presets.
+// Structured so brand-name offroad SUVs/trucks can be expanded cleanly later.
+
+import { computeBuildStats, normalizeQualityId } from './parts-data.js';
+
+export const SCREEN_W = 480;
+export const SCREEN_H = 270;
+export const HORIZON_Y = 92; // Sky above, Mode 7 ground below
+
+export const TOTAL_LAPS = 3;
+export const RAIN_CHANCE = 0.2; // 1-in-5 chance of rain when a race starts
+
+// 5-speed transmission ratios (tuned for digital all-or-nothing throttle):
+// 1st–3rd provide punchy launch, climbing torque, and controllable full-gas cornering ceilings;
+// 4th reaches full rated top speed on standard straights;
+// 5th is a tall low-torque overdrive reserved for rare long straightaways, downhills, or boost runs.
+export const GEAR_RATIOS = [
+  { gear: 1, maxSpeedFrac: 0.28, torqueMult: 1.85, accelMult: 0.42 },
+  { gear: 2, maxSpeedFrac: 0.50, torqueMult: 1.48, accelMult: 0.32 },
+  { gear: 3, maxSpeedFrac: 0.75, torqueMult: 1.15, accelMult: 0.26 },
+  { gear: 4, maxSpeedFrac: 1.02, torqueMult: 0.90, accelMult: 0.21 },
+  { gear: 5, maxSpeedFrac: 1.38, torqueMult: 0.65, accelMult: 0.15 },
+];
+export const SPEED_SCALE = 2.34375; // 2.34375x faster world movement (+25% over 1.875x) while keeping MPH readout identical
+export const SPEED_TO_MPH = 1 / SPEED_SCALE; // Maxed Speed SUV (234.375 world units/s) = 100 MPH
+
+export const MODE7 = {
+  camHeight: 20,       // Camera elevation above ground plane
+  camBackDist: 28,     // Chase distance behind player vehicle
+  focalLength: 195,    // Perspective focal length
+  fovScale: 1.0,       // Horizontal projection scale
+  fogStart: 185,       // World distance where horizon haze begins
+  fogEnd: 520,         // World distance where haze reaches full blend
+  fogColor: [188, 208, 232],
+  rainFogColor: [112, 128, 148],
+};
+
+export const SPRITE_SHEET = {
+  frames: 16,
+  frameW: 64,
+  frameH: 48,
+};
+
+// Vehicle roster (currently sharing the generic test SUV sprite sheet with
+// distinct paint liveries; ready for dedicated brand-name SUV sheets later).
+export const VEHICLES = [
+  {
+    id: 'player_suv',
+    name: 'TRAILBLAZER 01',
+    brand: 'GENERIC 4X4',
+    color: [32, 148, 255],   // Electric Blue (Player)
+    topSpeed: 192.1875,      // 82 MPH balanced -> 100 MPH at 100% Speed tune (2.34375x world speed)
+    accel: 159.375,
+    handling: 1.50,
+    offroadGrip: 0.92,
+  },
+  {
+    id: 'ai_crimson',
+    name: 'CANYON RUNNER',
+    brand: 'GENERIC 4X4',
+    body: 'truck',
+    color: [235, 58, 52],    // Rally Red (Balanced Rally)
+    tune: { lift: 0.48, speed: 0.58 },
+    topSpeed: 196.5,
+    accel: 165.0,
+    handling: 1.56,
+    offroadGrip: 0.94,
+    weightFactor: 1.35,
+    impactArmor: 0.25,
+    liftArmorBonus: 0.08,
+  },
+  {
+    id: 'ai_gold',
+    name: 'DUNE HAWK',
+    brand: 'GENERIC 4X4',
+    body: 'cherokee',
+    color: [248, 192, 34],   // Baja Gold (Lifted Baja Trophy)
+    tune: { lift: 0.78, speed: 0.72 },
+    topSpeed: 195.0,
+    accel: 166.5,
+    handling: 1.58,
+    offroadGrip: 0.97,
+    weightFactor: 1.10,
+    impactArmor: 0.34,
+    liftArmorBonus: 0.12,
+  },
+  {
+    id: 'ai_emerald',
+    name: 'RIDGE CRAWLER',
+    brand: 'GENERIC 4X4',
+    body: 'cherokee',
+    color: [44, 204, 96],    // Trail Green (High-Torque Rock Crawler)
+    tune: { lift: 0.85, speed: 0.24 },
+    topSpeed: 195.5,
+    accel: 165.0,
+    handling: 1.52,
+    offroadGrip: 0.98,
+    weightFactor: 1.18,
+    impactArmor: 0.42,
+    liftArmorBonus: 0.14,
+  },
+  {
+    id: 'ai_orange',
+    name: 'MOAB VIPER',
+    brand: 'GENERIC 4X4',
+    body: 'car',
+    color: [255, 118, 32],   // Sunset Orange (Low-Lift Speed Interceptor)
+    tune: { lift: 0.20, speed: 0.84 },
+    topSpeed: 194.5,
+    accel: 162.5,
+    handling: 1.56,
+    offroadGrip: 0.94,
+    weightFactor: 0.74,
+    impactArmor: 0.24,
+    liftArmorBonus: 0.08,
+  },
+  {
+    id: 'ai_violet',
+    name: 'APEX NOMAD',
+    brand: 'GENERIC 4X4',
+    body: 'suv',
+    color: [176, 72, 245],   // Cyber Violet (Cornering Specialist)
+    tune: { lift: 0.24, speed: 0.52 },
+    topSpeed: 194.0,
+    accel: 162.5,
+    handling: 1.58,
+    offroadGrip: 0.93,
+    weightFactor: 0.90,
+    impactArmor: 0.24,
+    liftArmorBonus: 0.08,
+  },
+];
+
+export const DEFAULT_TUNE = {
+  lift: 0.5,   // 0 = max Handling, 1 = max Lift
+  speed: 0.5,  // 0 = max Torque,   1 = max Speed
+};
+
+/**
+ * Apply the two Garage sliders onto a base vehicle spec:
+ *   - lift  in [0, 1]: Handling (0) <---> Lift (1)
+ *   - speed in [0, 1]: Torque   (0) <---> Speed (1)
+ */
+export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale = 1.0) {
+  const lift = Math.max(0, Math.min(1, tune.lift ?? 0.5));
+  const speed = Math.max(0, Math.min(1, tune.speed ?? 0.5));
+  const diffDelta = Math.max(0, difficultyScale - 1.0);
+
+  // Signed offsets in [-1, +1] around balanced midpoint 0.5
+  const dLift = (lift - 0.5) * 2;     // -1 = max Handling, +1 = max Lift
+  const dSpeed = (speed - 0.5) * 2;   // -1 = max Torque,   +1 = max Speed
+
+  const torqueFactor = (1 - dSpeed * 0.43 + (dSpeed < 0 ? -dSpeed * 0.05 : 0)) * (1 + diffDelta * 0.9);
+  const powerFactor = Math.max(0.55, (1 + dSpeed * 0.45) * (1 + diffDelta * 0.9));
+  const handlingScale = 1 + diffDelta * 0.7;
+
+  return {
+    ...baseSpec,
+    baseAccel: baseSpec.accel * (1 + diffDelta * 1.3),
+    topSpeed: baseSpec.topSpeed * (1 + dSpeed * 0.2195) * difficultyScale,
+    accel: baseSpec.accel * torqueFactor * (1 + diffDelta * 1.3),
+    torqueFactor,
+    powerFactor,
+    handling: baseSpec.handling * (1 - dLift * 0.34) * handlingScale,
+    handlingFactor: (1 - dLift * 0.52) * handlingScale,
+    liftFactor: lift,
+    weightFactor: baseSpec.weightFactor ?? 1.0,
+    weightWearMult: 1.0,
+    overweightRatio: 0,
+    liftArmor: Math.min(0.92, lift * 0.78 + (baseSpec.liftArmorBonus || 0) + diffDelta * 0.85),
+    impactArmor: Math.min(0.70, (baseSpec.impactArmor || 0) + diffDelta * 1.4),
+    wearArmor: baseSpec.wearArmor || 0,
+    offroadGrip: baseSpec.offroadGrip * (1 - dLift * 0.10 - dSpeed * 0.10),
+  };
+}
+
+/**
+ * Apply computed Chassis + Parts + Quality stats from computeBuildStats(build)
+ * onto the player's base vehicle spec.
+ * Acceleration, top speed, and handling are derived from Weight, Torque, and Power.
+ */
+export function applyBuildToSpec(baseSpec, buildStats) {
+  const dPower = (buildStats.powerNorm - 0.5) * 2;       // [-0.9 .. +1.0]
+  const dTorque = (buildStats.torqueNorm - 0.5) * 2;
+  const dHandling = (buildStats.handlingNorm - 0.5) * 2;
+  const lift = buildStats.liftNorm;
+
+  // Calibrated around 4,600 lbs (starter 4-Door SUV with axles & steering) so baseline controls stay identical
+  const weightFactor = Math.max(0.72, Math.min(1.60, (buildStats.totalWeight || 4600) / 4600));
+  const isOverweight = Boolean(buildStats.isOverweight) && buildStats.totalWeight > buildStats.maxWeight;
+  const overweight = isOverweight ? Math.min(0.55, Math.max(0, buildStats.overweightRatio || 0)) : 0;
+
+  const torqueFactor = Math.max(0.45, 1 + dTorque * 0.55);
+  const powerFactor = Math.max(0.45, 1 + dPower * 0.55);
+
+  const topSpeedWeightMult = Math.pow(1 / weightFactor, 0.08) * (1 - overweight * 0.28);
+  const accelWeightMult = Math.pow(1 / weightFactor, 0.38) * (1 - overweight * 0.34);
+  const handlingWeightMult = Math.pow(1 / weightFactor, 0.16) * (1 - overweight * 0.28);
+
+  // Power and Torque both drive flat acceleration; Torque dominates hill climbing (in physics.js)
+  const driveForce = torqueFactor * 0.42 + powerFactor * 0.58;
+  const weightWearMult = 1 + overweight * 1.8;
+
+  return {
+    ...baseSpec,
+    baseAccel: baseSpec.accel,
+    body: buildStats.body,
+    topSpeed: baseSpec.topSpeed * (1 + dPower * 0.21) * topSpeedWeightMult,
+    accel: baseSpec.accel * driveForce * accelWeightMult,
+    torqueFactor,
+    powerFactor,
+    handling: baseSpec.handling * Math.max(0.80, (1 + dHandling * 0.24) * handlingWeightMult),
+    handlingFactor: Math.max(0.78, (1 + dHandling * 0.34) * handlingWeightMult),
+    liftFactor: lift,
+    weightFactor,
+    weightWearMult,
+    overweightRatio: overweight,
+    liftArmor: buildStats.liftArmor ?? Math.min(0.92, lift * 0.78),
+    impactArmor: buildStats.impactArmor || 0,
+    wearArmor: buildStats.wearArmor || 0,
+    transmissionMode: buildStats.transmissionMode || 'AUTO',
+    offroadGrip: baseSpec.offroadGrip * Math.max(0.72, (1 + dHandling * 0.10) * handlingWeightMult),
+  };
+}
+
+// Curated weight-legal part build templates for the 5 AI opponents.
+// Every AI bot runs all LOW, all STANDARD, or all HIGH quality parts matching the cup class.
+export const AI_BUILD_TEMPLATES = {
+  ai_crimson: {
+    chassisId: 'truck',
+    required: {
+      frontSuspension: 'front_bypass',
+      rearSuspension: 'rear_spring_shocks',
+      frontAxle: 'front_axle_straight',
+      rearAxle: 'rear_axle_straight',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_disc',
+      steering: 'steering_hydro',
+      engine: 'engine_v8',
+      tires: 'tires_36',
+      transmission: 'trans_auto_med',
+    },
+    options: ['opt_roll_cage', 'opt_skid_plate', 'opt_sliders', 'opt_supercharger'],
+  },
+  ai_gold: {
+    chassisId: 'suv_4dr',
+    required: {
+      frontSuspension: 'front_bypass',
+      rearSuspension: 'rear_bypass',
+      frontAxle: 'front_axle_straight',
+      rearAxle: 'rear_axle_straight',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_disc',
+      steering: 'steering_hydro',
+      engine: 'engine_v8',
+      tires: 'tires_36',
+      transmission: 'trans_auto_med',
+    },
+    options: ['opt_long_arms', 'opt_sye', 'opt_turbo', 'opt_skid_plate'],
+  },
+  ai_emerald: {
+    chassisId: 'suv_4dr',
+    required: {
+      frontSuspension: 'front_bypass',
+      rearSuspension: 'rear_leaf',
+      frontAxle: 'front_axle_straight',
+      rearAxle: 'rear_axle_straight',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_drum',
+      steering: 'steering_hydro',
+      engine: 'engine_diesel',
+      tires: 'tires_36',
+      transmission: 'trans_auto_med',
+    },
+    options: ['opt_lockers', 'opt_skid_plate'],
+  },
+  ai_orange: {
+    chassisId: 'cars',
+    required: {
+      frontSuspension: 'front_coilovers',
+      rearSuspension: 'rear_coilovers',
+      frontAxle: 'front_axle_independent',
+      rearAxle: 'rear_axle_independent',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_disc',
+      steering: 'steering_rack',
+      engine: 'engine_medium',
+      tires: 'tires_28',
+      transmission: 'trans_auto_high',
+    },
+    options: ['opt_sway_bars', 'opt_turbo', 'opt_intake', 'opt_skid_plate'],
+  },
+  ai_violet: {
+    chassisId: 'compact_2dr',
+    required: {
+      frontSuspension: 'front_spring_shocks',
+      rearSuspension: 'rear_spring_shocks',
+      frontAxle: 'front_axle_independent',
+      rearAxle: 'rear_axle_straight',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_disc',
+      steering: 'steering_rack',
+      engine: 'engine_medium',
+      tires: 'tires_32',
+      transmission: 'trans_auto_med',
+    },
+    options: ['opt_sye', 'opt_supercharger', 'opt_skid_plate', 'opt_intake'],
+  },
+};
+
+export function createAiBuild(aiVehicle, classId = 'STANDARD') {
+  const quality = normalizeQualityId(classId);
+  const id = typeof aiVehicle === 'string' ? aiVehicle : (aiVehicle && aiVehicle.id);
+  const tpl = AI_BUILD_TEMPLATES[id] || AI_BUILD_TEMPLATES.ai_gold;
+  const parts = {};
+  for (const [slotKey, partId] of Object.entries(tpl.required)) {
+    parts[slotKey] = { partId, quality, broken: false };
+  }
+  parts.options = (tpl.options || []).map((partId) => ({ partId, quality, broken: false }));
+  return {
+    id: `ai_build_${id || 'bot'}_${quality}`,
+    name: (typeof aiVehicle === 'object' && aiVehicle && aiVehicle.name) || 'AI RACER',
+    chassisId: tpl.chassisId,
+    chassisQuality: quality,
+    parts,
+  };
+}
+
+export function buildAiRacerSpec(aiVehicle, classId = 'STANDARD') {
+  const aiBase = typeof aiVehicle === 'string'
+    ? (VEHICLES.find((v) => v.id === aiVehicle) || VEHICLES[1])
+    : (aiVehicle || VEHICLES[1]);
+  const build = createAiBuild(aiBase, classId);
+  const stats = computeBuildStats(build);
+  const baseSpec = {
+    ...VEHICLES[0],
+    id: aiBase.id,
+    name: aiBase.name,
+    brand: aiBase.brand,
+    color: aiBase.color,
+    body: stats.body,
+  };
+  return applyBuildToSpec(baseSpec, stats);
+}
+
+// Surface physics multipliers
+export const SURFACE_PHYSICS = {
+  PAVEMENT: {
+    label: 'ASPHALT',
+    color: '#66d9ff',
+    speedMult: 1.0,
+    accelMult: 1.0,
+    lateralGrip: 7.4,
+    drag: 0.55,
+    rumble: 0.0,
+    dust: false,
+  },
+  START_FINISH: {
+    label: 'ASPHALT',
+    color: '#66d9ff',
+    speedMult: 1.0,
+    accelMult: 1.0,
+    lateralGrip: 7.4,
+    drag: 0.55,
+    rumble: 0.0,
+    dust: false,
+  },
+  DIRT: {
+    label: 'CANYON DIRT',
+    color: '#ffae42',
+    speedMult: 0.71,
+    accelMult: 0.76,
+    lateralGrip: 5.2,
+    drag: 1.15,
+    rumble: 0.7,
+    wearRate: 5.5,    // Integrity wear on rough dirt (heavily mitigated by Lift)
+    dust: true,
+  },
+  ROCKS: {
+    label: 'ROCKY TRAIL',
+    color: '#d49eff',
+    speedMult: 0.56,
+    accelMult: 0.60,
+    lateralGrip: 4.4,
+    drag: 1.75,
+    rumble: 1.8,
+    wearRate: 16.5,   // Heavy integrity wear on rocks (heavily mitigated by Lift)
+    dust: true,
+  },
+  GRASS: {
+    label: 'GRASS (SLIP)',
+    color: '#7be362',
+    speedMult: 0.93,     // Very little speed loss on pavement off-track grass
+    accelMult: 0.90,
+    lateralGrip: 0.85,   // Huge handling penalty: very slippery!
+    steerMult: 0.58,     // Sluggish turn-in on slick grass
+    drag: 0.72,
+    rumble: 0.55,
+    wearRate: 0.0,
+    dust: true,
+  },
+  MUD: {
+    label: 'MUD',
+    color: '#a87846',
+    speedMult: 0.78,     // Low friction, no lift damage, full lift handling bonuses
+    accelMult: 0.74,
+    lateralGrip: 1.45,   // Slick muddy surface
+    steerMult: 0.85,
+    drag: 1.35,
+    rumble: 0.35,
+    wearRate: 0.0,
+    dust: true,
+  },
+  OFFROAD: {
+    label: 'ROUGH OFF-TRACK',
+    color: '#ff7d54',
+    speedMult: 0.58,     // Heavy slowdown off-track, especially with low Lift
+    accelMult: 0.62,
+    lateralGrip: 2.1,
+    steerMult: 0.86,
+    drag: 1.70,
+    rumble: 1.7,
+    wearRate: 20.0,      // Severe integrity wear on rough off-track terrain
+    dust: true,
+  },
+  BOOST: {
+    label: 'BOOST PAD!',
+    color: '#35ffff',
+    speedMult: 1.38,
+    accelMult: 1.4,
+    lateralGrip: 6.5,
+    drag: 0.35,
+    rumble: 0.4,
+    dust: false,
+  },
+  PIT_STRIP: {
+    label: 'PIT STRIP (+)',
+    color: '#ff66f0',
+    speedMult: 0.98,
+    accelMult: 0.98,
+    lateralGrip: 7.0,
+    drag: 0.55,
+    rumble: 0.15,
+    dust: false,
+  },
+  WALL: {
+    label: 'BARRIER',
+    color: '#ff3b3b',
+    speedMult: 0.45,
+    accelMult: 0.5,
+    lateralGrip: 4.0,
+    drag: 2.5,
+    rumble: 2.5,
+    dust: false,
+  },
+  OUT_OF_BOUNDS: {
+    label: 'OUT OF BOUNDS!',
+    color: '#ff2b2b',
+    speedMult: 0.0,
+    accelMult: 0.0,
+    lateralGrip: 4.0,
+    drag: 3.0,
+    rumble: 3.5,
+    dust: false,
+  },
+};
+
+export const DNF_REASONS = {
+  IMPACT: 'impact',
+  WEAR: 'wear',
+  OOB: 'oob',
+  QUIT: 'quit',
+};
+
+export function getDnfBannerText(reason) {
+  switch (reason) {
+    case DNF_REASONS.WEAR:
+      return 'BREAK DOWN!';
+    case DNF_REASONS.OOB:
+      return 'OUT OF BOUNDS!';
+    case DNF_REASONS.QUIT:
+      return 'QUIT!';
+    case DNF_REASONS.IMPACT:
+    default:
+      return 'WRECKED!';
+  }
+}
+
+export function getDnfShortLabel(reason) {
+  switch (reason) {
+    case DNF_REASONS.WEAR:
+      return 'BREAK DOWN';
+    case DNF_REASONS.OOB:
+      return 'OUT OF BOUNDS';
+    case DNF_REASONS.QUIT:
+      return 'QUIT';
+    case DNF_REASONS.IMPACT:
+    default:
+      return 'WRECKED';
+  }
+}

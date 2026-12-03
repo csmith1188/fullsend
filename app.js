@@ -1,0 +1,287 @@
+// Full Send - Formbar Auxiliary App (Express 5 + SQLite3 + QuizBank Mastery)
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+
+const http = require('http');
+const express = require('express');
+const session = require('express-session');
+const SQLiteStore = require('connect-sqlite3')(session);
+
+const config = require('./lib/config');
+const { get, run } = require('./lib/db');
+const { verifyFormbarToken, fetchLiveFormbarActiveClass } = require('./lib/formbar-auth');
+const {
+  getEffectiveClassSettings,
+  hasAnyOnlineClassOnlyEnabled,
+  getTeacherQuizBypass,
+} = require('./lib/teacher-settings');
+
+const app = express();
+const isHttps = config.thisUrl.startsWith('https://');
+if (isHttps) {
+  app.set('trust proxy', 1);
+}
+
+console.log('[FullSend] Env loaded:', {
+  PORT: config.port,
+  AUTH_URL: config.authUrl,
+  THIS_URL: config.thisUrl,
+  LOGIN_REDIRECT_URL: config.loginRedirectUrl,
+  QUIZBANK_URL: config.quizbankUrl,
+  SESSION_SECRET_SET: !!config.sessionSecret,
+  API_KEY_SET: !!config.apiKey,
+  oauthRedirectUrl: `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`,
+});
+
+// View engine & middleware
+app.set('view engine', 'ejs');
+app.set('views', path.join(__dirname, 'views'));
+app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+app.use((req, res, next) => {
+  res.locals.thisUrl = config.thisUrl;
+  next();
+});
+
+const sessionMiddleware = session({
+  store: new SQLiteStore({ db: 'sessions.db', dir: path.join(__dirname, 'db') }),
+  secret: config.sessionSecret,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isHttps,
+  },
+});
+app.use(sessionMiddleware);
+
+// Expose teacher flag based on server-verified Formbar permissions (4 = Teacher, 5 = Manager)
+app.use((req, res, next) => {
+  const perms = (req.session && req.session.verifiedAuth && typeof req.session.permissions === 'number')
+    ? req.session.permissions
+    : null;
+  res.locals.isTeacher = perms != null && perms >= 4;
+  next();
+});
+
+function isAuthenticated(req, res, next) {
+  if (!req.session || !req.session.user || !req.session.verifiedAuth) {
+    if (req.originalUrl && req.originalUrl.startsWith('/api/')) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    return res.redirect('/login');
+  }
+
+  if (req.session.userId == null) {
+    get('SELECT id, formbar_id FROM users WHERE username = ?', [req.session.user])
+      .then((row) => {
+        if (row) {
+          req.session.userId = row.id;
+          if (req.session.formbarId == null && row.formbar_id != null) {
+            req.session.formbarId = row.formbar_id;
+          }
+        }
+        next();
+      })
+      .catch(() => next());
+  } else {
+    next();
+  }
+}
+
+// Debug endpoint (restricted to authenticated teachers)
+app.get('/debug', isAuthenticated, async (req, res) => {
+  if (!res.locals.isTeacher) {
+    return res.status(403).json({ error: 'Teacher permissions required' });
+  }
+  const oauthUrl = `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`;
+  let fetchOAuth = { status: null, ok: null, error: null };
+  try {
+    const resp = await fetch(oauthUrl, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    fetchOAuth = { status: resp.status, ok: resp.ok };
+  } catch (e) {
+    fetchOAuth.error = e.message;
+  }
+
+  res.json({
+    env: {
+      PORT: config.port,
+      AUTH_URL: config.authUrl,
+      AUTH_VERIFY_URL: config.authVerifyUrl,
+      THIS_URL: config.thisUrl,
+      LOGIN_REDIRECT_URL: config.loginRedirectUrl,
+      QUIZBANK_URL: config.quizbankUrl,
+      API_KEY_SET: !!config.apiKey,
+      oauthUrl,
+    },
+    session: req.session
+      ? {
+          user: req.session.user || null,
+          userId: req.session.userId ?? null,
+          formbarId: req.session.formbarId ?? null,
+          activeClass: req.session.activeClass ?? null,
+          isTeacher: !!res.locals.isTeacher,
+        }
+      : null,
+    fetchOAuth,
+  });
+});
+
+// Formbar OAuth login/logout (must be before isAuthenticated)
+app.get('/login', async (req, res) => {
+  const oauthUrl = `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`;
+
+  if (req.query.token) {
+    const verification = await verifyFormbarToken(String(req.query.token));
+    if (!verification.ok) {
+      console.warn('[FullSend] Rejected OAuth login token:', verification.error);
+      return res.status(401).send('Authentication failed: invalid or unverified Formbar token. <a href="/login">Try again</a>');
+    }
+
+    const { displayName, formbarId, permissions, activeClass, refreshToken } = verification.user;
+
+    try {
+      let userId;
+      const existingByFormbar = formbarId != null
+        ? await get('SELECT id, username FROM users WHERE formbar_id = ?', [formbarId])
+        : null;
+      const existingByUsername = await get('SELECT id, formbar_id FROM users WHERE username = ?', [displayName]);
+
+      if (existingByFormbar) {
+        userId = existingByFormbar.id;
+        if (existingByFormbar.username !== displayName && !existingByUsername) {
+          await run('UPDATE users SET username = ? WHERE id = ?', [displayName, existingByFormbar.id]);
+        }
+      } else if (existingByUsername) {
+        userId = existingByUsername.id;
+        if (formbarId != null && existingByUsername.formbar_id == null) {
+          await run('UPDATE users SET formbar_id = ? WHERE id = ?', [formbarId, existingByUsername.id]);
+        }
+      } else {
+        const result = await run(
+          'INSERT INTO users (username, formbar_id) VALUES (?, ?)',
+          [displayName, formbarId ?? null]
+        );
+        userId = result.lastID;
+      }
+
+      // Regenerate session to prevent session fixation
+      req.session.regenerate((regenErr) => {
+        if (regenErr) {
+          console.error('[FullSend] Session regenerate error:', regenErr);
+          return res.status(500).send('Login failed');
+        }
+        req.session.verifiedAuth = true;
+        req.session.user = displayName;
+        req.session.userId = userId;
+        req.session.formbarId = formbarId;
+        req.session.permissions = permissions;
+        req.session.activeClass = activeClass;
+        req.session.formbarRefreshToken = refreshToken;
+
+        req.session.save((err) => {
+          if (err) console.error('[FullSend] Session save error:', err);
+          res.redirect('/');
+        });
+      });
+    } catch (err) {
+      console.error('[FullSend] Login DB error:', err.message);
+      res.redirect('/');
+    }
+  } else {
+    res.redirect(oauthUrl);
+  }
+});
+
+app.get('/logout', (req, res) => {
+  req.session.destroy(() => {
+    res.redirect('/login');
+  });
+});
+
+// Authenticated API routes
+const apiRouter = require('../../../Documents/GitHub/fullsend/routes/api');
+app.use('/api', isAuthenticated, apiRouter);
+
+// Teacher settings panel (pure HTML page, teacher-only)
+app.get('/teacher', isAuthenticated, (req, res) => {
+  if (!res.locals.isTeacher) {
+    return res.status(403).send('Teacher permissions required.');
+  }
+  res.render('teacher', {
+    user: req.session.user,
+    userId: req.session.userId ?? null,
+    formbarId: req.session.formbarId ?? null,
+    activeClass: req.session.activeClass ?? null,
+  });
+});
+
+// Main game view
+app.get('/', isAuthenticated, async (req, res) => {
+  let onlineClassOnly = false;
+  let complexityMultiplier = 1;
+  let jobReward = 100;
+  let allPlayersQuizBypass = false;
+  let quizBypassEnabled = false;
+  try {
+    const classSettings = await getEffectiveClassSettings(req.session.activeClass ?? null);
+    onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
+    complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
+    jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward)) ? Number(classSettings.jobReward) : 100;
+    allPlayersQuizBypass = Boolean(classSettings && classSettings.allPlayersQuizBypass);
+  } catch {
+    onlineClassOnly = false;
+    complexityMultiplier = 1;
+    jobReward = 100;
+    allPlayersQuizBypass = false;
+  }
+  if (res.locals.isTeacher && req.session.userId != null) {
+    try {
+      quizBypassEnabled = await getTeacherQuizBypass(req.session.userId);
+    } catch {
+      quizBypassEnabled = true;
+    }
+  }
+  res.render('index', {
+    user: req.session.user,
+    userId: req.session.userId ?? null,
+    formbarId: req.session.formbarId ?? null,
+    isTeacher: !!res.locals.isTeacher,
+    onlineClassOnly,
+    complexityMultiplier,
+    jobReward,
+    allPlayersQuizBypass,
+    quizBypassEnabled,
+  });
+});
+
+const server = http.createServer(app);
+
+import('./server/online-server.mjs')
+  .then(({ attachOnlineServer }) => {
+    const onlineHandle = attachOnlineServer({
+      server,
+      sessionMiddleware,
+      dbGet: get,
+      dbRun: run,
+      hasAnyOnlineClassOnlyEnabled,
+      getEffectiveClassSettings,
+      fetchLiveFormbarActiveClass,
+    });
+    if (onlineHandle && typeof onlineHandle.getOpenTournamentLobbies === 'function') {
+      app.locals.getOpenTournamentLobbies = onlineHandle.getOpenTournamentLobbies;
+    }
+    if (onlineHandle && typeof onlineHandle.isUserInActiveOnlineMatch === 'function') {
+      app.locals.isUserInActiveOnlineMatch = onlineHandle.isUserInActiveOnlineMatch;
+    }
+    server.listen(config.port, () => {
+      console.log(`Full Send server is running at http://localhost:${config.port}`);
+    });
+  })
+  .catch((err) => {
+    console.error('[FullSend] Failed to start online server:', err);
+    process.exit(1);
+  });

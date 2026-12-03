@@ -1,0 +1,277 @@
+// Mechanic Skill Check & Job Quiz Engine (Server-Authoritative)
+// - Garage skill checks are bound to a concrete pending garage action via POST /api/garage/action/start.
+// - Server verifies teacher status, computes requiredStreak, rolls breakage on failure, and mutates SQLite.
+// - Mechanic Job credits $50 directly in SQLite on each correct answer.
+
+import { getRequiredQuestions } from './parts-data.js';
+
+export class MechanicQuizSession {
+  constructor({
+    action,
+    buildId = null,
+    slotKey = null,
+    partUid = null,
+    actionLabel,
+    partName,
+    complexity,
+    quality = 'STANDARD',
+    isRepair = false,
+    inPlace = false,
+  }) {
+    this.action = action;
+    this.buildId = buildId;
+    this.slotKey = slotKey;
+    this.partUid = partUid;
+    this.actionLabel = actionLabel;
+    this.partName = partName;
+    this.quality = quality;
+    this.isRepair = isRepair;
+    this.inPlace = Boolean(inPlace);
+    const mult = (typeof window !== 'undefined' && window.FULL_SEND_USER && Number(window.FULL_SEND_USER.complexityMultiplier)) || 1;
+    this.requiredStreak = getRequiredQuestions(complexity, isRepair, this.inPlace, mult);
+    this.correctStreak = 0;
+
+    this.sessionId = null;
+    this.scope = null;
+    this.currentQuestion = null;
+    this.skipped = false;
+    this.done = false;
+    this.passed = false;
+    this.brokeItem = false;
+  }
+
+  async start() {
+    const resp = await fetch('/api/garage/action/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        action: this.action,
+        buildId: this.buildId,
+        slotKey: this.slotKey,
+        partUid: this.partUid,
+      }),
+    });
+
+    if (resp.status === 401) {
+      window.location.href = '/login';
+      throw new Error('Session expired. Redirecting to Formbar login...');
+    }
+
+    let payload = null;
+    try {
+      payload = await resp.json();
+    } catch {
+      payload = null;
+    }
+
+    if (!resp.ok) {
+      const err = new Error(
+        (payload && payload.error) ||
+          'Unable to load QuizBank mastery questions. Check your Formbar class enrollment.'
+      );
+      err.status = resp.status;
+      err.code = (payload && payload.code) || null;
+      throw err;
+    }
+
+    if (payload.skipped) {
+      this.skipped = true;
+      this.done = true;
+      this.passed = true;
+      return {
+        skipped: true,
+        done: true,
+        passed: true,
+        brokeItem: false,
+        player: payload.player || null,
+      };
+    }
+
+    this.sessionId = payload.sessionId;
+    this.requiredStreak = payload.requiredStreak || this.requiredStreak;
+    this.correctStreak = payload.correctStreak || 0;
+    this.scope = payload.scope || null;
+    this.currentQuestion = payload.question || null;
+
+    if (!this.currentQuestion) {
+      throw new Error('QuizBank did not return a question.');
+    }
+
+    return { skipped: false, done: false, passed: false, brokeItem: false, player: null };
+  }
+
+  getCurrentQuestion() {
+    return this.currentQuestion;
+  }
+
+  async submitAnswer(choiceIdx) {
+    if (this.done) {
+      return { done: true, passed: this.passed, brokeItem: this.brokeItem, player: null };
+    }
+
+    const resp = await fetch('/api/quiz/answer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        sessionId: this.sessionId,
+        choiceIdx,
+      }),
+    });
+
+    if (resp.status === 401) {
+      window.location.href = '/login';
+      throw new Error('Session expired. Redirecting to Formbar login...');
+    }
+
+    let payload = null;
+    try {
+      payload = await resp.json();
+    } catch {
+      payload = null;
+    }
+
+    if (!resp.ok || !payload) {
+      throw new Error((payload && payload.error) || 'Failed to verify quiz answer');
+    }
+
+    this.correctStreak = payload.correctStreak ?? this.correctStreak;
+    this.requiredStreak = payload.requiredStreak ?? this.requiredStreak;
+
+    if (payload.correct) {
+      if (payload.done && payload.passed) {
+        this.done = true;
+        this.passed = true;
+        return {
+          correct: true,
+          done: true,
+          passed: true,
+          brokeItem: false,
+          player: payload.player || null,
+        };
+      }
+      this.currentQuestion = payload.nextQuestion || null;
+      return { correct: true, done: false, passed: false, brokeItem: false, player: null };
+    }
+
+    // Wrong answer -> server rolled breakage and already persisted SQLite state
+    this.done = true;
+    this.passed = false;
+    this.brokeItem = Boolean(payload.brokeItem);
+    return {
+      correct: false,
+      done: true,
+      passed: false,
+      brokeItem: this.brokeItem,
+      player: payload.player || null,
+    };
+  }
+}
+
+export class JobQuizSession {
+  constructor() {
+    this.isJob = true;
+    this.sessionId = null;
+    this.scope = null;
+    this.currentQuestion = null;
+    this.correctCount = 0;
+    this.earnedCash = 0;
+    const defaultReward = (typeof window !== 'undefined' && window.FULL_SEND_USER && Number.isFinite(Number(window.FULL_SEND_USER.jobReward)))
+      ? Number(window.FULL_SEND_USER.jobReward)
+      : 100;
+    this.rewardPerCorrect = defaultReward;
+    this.done = false;
+  }
+
+  async start() {
+    const resp = await fetch('/api/quiz/job/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({}),
+    });
+
+    if (resp.status === 401) {
+      window.location.href = '/login';
+      throw new Error('Session expired. Redirecting to Formbar login...');
+    }
+
+    let payload = null;
+    try {
+      payload = await resp.json();
+    } catch {
+      payload = null;
+    }
+
+    if (!resp.ok || !payload) {
+      throw new Error(
+        (payload && payload.error) ||
+          'Unable to load QuizBank mastery questions. Check your Formbar class enrollment.'
+      );
+    }
+
+    this.sessionId = payload.sessionId;
+    this.scope = payload.scope || null;
+    this.currentQuestion = payload.question || null;
+    this.correctCount = payload.correctCount || 0;
+    this.earnedCash = payload.earnedCash || 0;
+    this.rewardPerCorrect = Number.isFinite(Number(payload.rewardPerCorrect))
+      ? Number(payload.rewardPerCorrect)
+      : this.rewardPerCorrect;
+
+    if (!this.currentQuestion) {
+      throw new Error('QuizBank did not return a question.');
+    }
+
+    return { done: false };
+  }
+
+  getCurrentQuestion() {
+    return this.currentQuestion;
+  }
+
+  async submitAnswer(choiceIdx) {
+    if (this.done) return { done: true };
+
+    const resp = await fetch('/api/quiz/job/answer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        sessionId: this.sessionId,
+        choiceIdx,
+      }),
+    });
+
+    if (resp.status === 401) {
+      window.location.href = '/login';
+      throw new Error('Session expired. Redirecting to Formbar login...');
+    }
+
+    let payload = null;
+    try {
+      payload = await resp.json();
+    } catch {
+      payload = null;
+    }
+
+    if (!resp.ok || !payload) {
+      throw new Error((payload && payload.error) || 'Failed to verify job quiz answer');
+    }
+
+    this.correctCount = payload.correctCount ?? this.correctCount;
+    this.earnedCash = payload.earnedCash ?? this.earnedCash;
+    this.currentQuestion = payload.nextQuestion || null;
+
+    return {
+      correct: Boolean(payload.correct),
+      reward: Number(payload.reward) || 0,
+      correctAnswerText: payload.correctAnswerText || null,
+      correctCount: this.correctCount,
+      earnedCash: this.earnedCash,
+      playerMoney: payload.playerMoney ?? null,
+      done: false,
+    };
+  }
+}

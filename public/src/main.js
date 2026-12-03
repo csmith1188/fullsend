@@ -1,0 +1,4689 @@
+// Main game loop, multi-mode navigation, 6-map loader, Parts/Builds Garage,
+// FacePlace & Rainforest.com Marketplaces, Mechanic Skill Check Quiz modal,
+// Time Trial leaderboards, and 6-round Championship Tournament.
+// All menus & modals are rendered completely in Canvas via CanvasMenuUI.
+
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RAIN_CHANCE, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, getDnfBannerText, getDnfShortLabel } from './config.js';
+import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
+import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID } from './assets.js';
+import { Track } from './track.js';
+import { Mode7Renderer } from './mode7.js';
+import {
+  createRacer,
+  stepRacerPhysics,
+  resolveRacerCollisions,
+  spawnTrackBoulders,
+  resolveBoulderCollisions,
+  stepBoulders,
+  updateParticles,
+} from './physics.js';
+import { initAIProfile, computeAIInput } from './ai.js';
+import { extrapolateUnfinishedRacers } from './race-extrapolator.js';
+import { renderHUD, renderSplitScreenHUD, formatTime, ordinal } from './hud.js';
+import {
+  CHASSIS_LIST,
+  PARTS_LIST,
+  PARTS_CATALOG,
+  QUALITIES,
+  computeBuildStats,
+  checkBuildClassEligibility,
+  formatEffectsSummary,
+  getChassisColorIdx,
+  getBuildColorIdx,
+  getRainforestPrice,
+  RAINFOREST_CATEGORIES,
+  getRainforestCatalogItems,
+  getAllInstalledParts,
+  getInstalledPartsForSlot,
+  GARAGE_BAY_CAPACITY,
+  CHASSIS_GARAGE_SPACE,
+  PART_GARAGE_SPACE,
+  MAX_GARAGE_BAYS,
+} from './parts-data.js';
+import { PlayerStore } from './player-store.js';
+import { MechanicQuizSession, JobQuizSession } from './quiz.js';
+import { MarketplaceManager } from './marketplace.js';
+import { GarageController, LIVERY_COLORS } from './garage.js';
+import { LeaderboardStore } from './leaderboards.js';
+import { GamepadManager } from './gamepad.js';
+import { RetroAudioEngine } from './audio.js';
+import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
+import { OnlineClient } from './online-client.js';
+
+const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
+
+const canvas = document.getElementById('game-canvas');
+const uiCanvas = document.getElementById('ui-canvas');
+const currentUser = window.FULL_SEND_USER || { username: 'GUEST', isTeacher: false };
+
+// Core Controllers
+const playerStore = new PlayerStore();
+const marketplace = new MarketplaceManager();
+const leaderboards = new LeaderboardStore();
+const gamepad = new GamepadManager();
+const audio = new RetroAudioEngine();
+let latestPads = gamepad.pollAll();
+let latestPad = latestPads.p1;
+let latestPad2 = latestPads.p2;
+
+const gameState = {
+  mode: 'LOADING',
+  sessionMode: 'TOURNAMENT',
+  player2Active: false,
+  currentMap: MAPS[0],
+  isRain: false,
+  totalLaps: TOTAL_LAPS,
+  selectedTTCupId: CUPS[0].id,
+  selectedTTMapIdx: 0,
+  selectedTournCupId: CUPS[0].id,
+  selectedTournClassId: 'STANDARD',
+  selectedOnlineCupId: 'blue-square',
+  selectedOnlineClassId: 'STANDARD',
+  onlineScope: currentUser.onlineClassOnly ? 'local' : 'global',
+  onlineTournTab: 'JOIN_ANY', // 'JOIN_ANY' | 'CREATE_CUSTOM'
+  tournament: null,
+  onlineTournament: null,
+  assets: null,
+  track: null,
+  renderer: null,
+  racers: [],
+  player: null,
+  player2: null,
+  boulders: [],
+  particles: [],
+  dnfAnnouncements: [],
+  raceTime: 0,
+  countdownTimer: 3.0,
+  onlinePingMs: null,
+  camera: {
+    x: 0,
+    y: 0,
+    z: MODE7.camHeight,
+    angle: 0,
+    height: MODE7.camHeight,
+    focalLength: MODE7.focalLength,
+    rumbleY: 0,
+    pitchY: 0,
+  },
+  camera2: {
+    x: 0,
+    y: 0,
+    z: MODE7.camHeight,
+    angle: 0,
+    height: MODE7.camHeight,
+    focalLength: MODE7.focalLength,
+    rumbleY: 0,
+    pitchY: 0,
+  },
+};
+
+// Notices & UI State
+const notices = {
+  garage: '',
+  fp: '',
+  rf: '',
+};
+
+let returnModeFromGarage = 'TITLE';
+let returnModeFromShop = 'TITLE';
+let pausedFromMode = 'RACING';
+let fpActiveTab = 'BUY'; // 'BUY' | 'SELL'
+let rfQuality = 'STANDARD';
+let rfCategory = 'ALL';
+let finishData = null;
+
+// Modals state
+let activeQuiz = null;
+let activeQuizCallback = null;
+let quizState = null; // View model for CanvasMenuUI
+let quizChoiceIdx = 0;
+
+let activeConfirm = null;
+let confirmBtnIdx = 0;
+let onlineModeModal = null;
+let onlineModeIdx = 0;
+let lastOnlineMenuMode = 'ONLINE_SINGLE_MENU';
+let onlineOpenLobbies = [];
+let onlineLobbiesTimer = null;
+let vehicleSelectModal = null;
+let vehicleSelectIdx = 0;
+const AUDIO_MODAL_CHANNELS = ['bgm', 'sfx', 'radio', 'engine'];
+let audioSettingsModal = false;
+let audioModalIdx = 0;
+let garageInspectorLocked = false;
+
+function openAudioSettingsModal() {
+  audioSettingsModal = true;
+  audioModalIdx = 0;
+  audio.setAudioPreviewActive(true);
+}
+
+function closeAudioSettingsModal() {
+  audioSettingsModal = false;
+  audio.setAudioPreviewActive(false);
+}
+
+const garage = new GarageController(playerStore, {
+  onBuildChange: (info) => {
+    if (gameState.assets && info) {
+      applyPlayerLivery(gameState.assets, info.color, info.stats.body);
+      applyPlayer2Livery(gameState.assets, getPlayer2Color(info.color), info.stats.body);
+    }
+  },
+  onNotice: (msg) => {
+    notices.garage = msg || '';
+  },
+  onRequestSkillCheck: (opts) => openSkillCheckQuiz(opts),
+  onReturnToParts: () => {
+    garageInspectorLocked = false;
+    menuNav.garageZone = 'RADIAL';
+    menuUI.resetScroll('garageInspector');
+  },
+});
+
+const menuUI = new CanvasMenuUI(uiCanvas, {
+  onAnyPointer: () => audio.unlock(),
+  onAnyClick: (hitId) => {
+    if (!hitId || (!hitId.startsWith('garage-node-') && !hitId.startsWith('garage-insp-'))) {
+      garageInspectorLocked = false;
+    }
+  },
+  onRightClick: () => handleMenuBack(),
+  onHoverSound: () => audio.playMenuMove(),
+  onErrorSound: () => audio.playMenuError(),
+  onBuildNameCommit: (newName) => {
+    garage.setActiveBuildName(newName);
+  },
+});
+
+const onlineClient = new OnlineClient({
+  onMatchStart: (msg) => {
+    startOnlineMatch(msg);
+  },
+  onRoundFinished: (msg) => {
+    showOnlineRoundFinished(msg);
+  },
+  onMatchFinished: (msg) => {
+    showOnlineFinishScreen(msg);
+  },
+  onDisconnect: () => {
+    if (gameState.sessionMode === 'ONLINE' && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING' || gameState.mode === 'PAUSED')) {
+      openMainMenu();
+    }
+  },
+});
+
+function isOnlinePostFinishLocked() {
+  return (
+    gameState.sessionMode === 'ONLINE' &&
+    gameState.mode === 'RACING' &&
+    isRacerDone(gameState.player)
+  );
+}
+
+function isRaceStatusOverlayActive() {
+  if (gameState.mode !== 'RACING' && gameState.mode !== 'COUNTDOWN') return false;
+  if (isOnlinePostFinishLocked()) return true;
+  const padSelectHeld = Boolean(
+    (latestPad && latestPad.select) ||
+    (gameState.player2Active && latestPad2 && latestPad2.select)
+  );
+  return padSelectHeld || keys.has('Tab');
+}
+
+function syncUICanvasVisibility() {
+  const inRace = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN';
+  const showRaceOverlay = inRace && isRaceStatusOverlayActive();
+  const hideUI = inRace && !showRaceOverlay;
+  uiCanvas.classList.toggle('hidden', hideUI);
+  uiCanvas.style.pointerEvents = showRaceOverlay ? 'none' : '';
+}
+
+// ---------------------------------------------------------------------------
+// Build Summary & Warning Helpers
+// ---------------------------------------------------------------------------
+function formatBuildSummary(build) {
+  if (!build) return '';
+  const st = computeBuildStats(build);
+  const eff = applyBuildToSpec(VEHICLES[0], st);
+  const mph = Math.round(eff.topSpeed * SPEED_TO_MPH);
+  const wt = `${st.totalWeight.toLocaleString()}/${st.maxWeight.toLocaleString()} LBS${st.isOverweight ? ' [OVERWEIGHT]' : ''}`;
+  return `${build.name} (${st.chassisDef.name}) | ${mph} MPH | LIFT ${st.stars.lift.toFixed(1)}★ | HND ${st.stars.handling.toFixed(1)}★ | TRQ ${st.stars.torque.toFixed(1)}★ | PWR ${st.stars.power.toFixed(1)}★ | WT ${wt} | ${st.transmissionMode}`;
+}
+
+function getActiveBuildWarning(stats) {
+  if (!stats || !stats.isRaceReady) {
+    return `Cannot race! Missing or broken required part(s): ${stats ? stats.missingRequired.join(', ') : 'No build'}. Visit Garage or Rainforest.com!`;
+  }
+  if (stats.isOverweight) {
+    return `Overweight (${stats.totalWeight.toLocaleString()} / ${stats.maxWeight.toLocaleString()} LBS): reduced speed, accel & handling, plus faster integrity loss!`;
+  }
+  return '';
+}
+
+// ---------------------------------------------------------------------------
+// Mechanic Skill Check Quiz Modal Controller
+// ---------------------------------------------------------------------------
+function formatQuizScope(scope, question) {
+  const parts = [];
+  const courseName = (question && question.hierarchy && question.hierarchy.course && question.hierarchy.course.name) ||
+    (scope && scope.courseName);
+  const unitName = (question && question.hierarchy && question.hierarchy.unit && question.hierarchy.unit.name) ||
+    (scope && scope.unitName);
+  const taskName = question && question.hierarchy && question.hierarchy.task && question.hierarchy.task.name;
+  if (courseName) parts.push(courseName);
+  if (unitName) parts.push(unitName);
+  if (taskName) parts.push(taskName);
+  return parts.join(' • ');
+}
+
+async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLabel, partName, complexity, quality, isRepair, inPlace = false, onResult }) {
+  const session = new MechanicQuizSession({
+    action,
+    buildId,
+    slotKey,
+    partUid,
+    actionLabel,
+    partName,
+    complexity,
+    quality,
+    isRepair,
+    inPlace,
+  });
+  activeQuiz = session;
+  activeQuizCallback = onResult;
+  quizChoiceIdx = 0;
+
+  quizState = {
+    isJob: false,
+    actionLabel: session.actionLabel,
+    partName: session.partName,
+    quality: session.quality,
+    requiredStreak: session.requiredStreak,
+    correctStreak: 0,
+    earnedCash: 0,
+    correctCount: 0,
+    scopeText: '',
+    promptText: 'Loading mastery question from QuizBank...',
+    choices: [],
+    resultNotice: '',
+    cancelLabel: 'CANCEL',
+    busy: true,
+    done: false,
+  };
+
+  try {
+    const startRes = await session.start();
+    if (activeQuiz !== session) return;
+
+    quizState.busy = false;
+    if (startRes.skipped) {
+      closeSkillCheckQuiz();
+      if (onResult) onResult({ passed: true, brokeItem: false, skipped: true, player: startRes.player || null });
+      notices.garage = `Teacher mode: skill check skipped for ${partName}.`;
+      return;
+    }
+
+    syncQuizQuestionState();
+  } catch (err) {
+    if (activeQuiz !== session) return;
+    quizState.busy = false;
+    session.done = true;
+    session.passed = false;
+    quizState.done = true;
+    quizState.promptText = err && err.code === 'GARAGE_ACTION_INVALID'
+      ? `Cannot ${session.actionLabel}`
+      : 'QuizBank Skill Check Unavailable';
+    quizState.choices = [];
+    quizState.resultNotice = (err && err.message) || 'Unable to load QuizBank mastery questions. Check your Formbar class enrollment.';
+    quizState.cancelLabel = 'CLOSE';
+  }
+}
+
+function syncQuizQuestionState() {
+  if (!activeQuiz || !quizState) return;
+  const q = activeQuiz.getCurrentQuestion();
+  if (!q) return;
+
+  if (activeQuiz.isJob) {
+    const jobPay = Number.isFinite(Number(activeQuiz.rewardPerCorrect))
+      ? Number(activeQuiz.rewardPerCorrect)
+      : (Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 100);
+    quizState.actionLabel = `MECHANIC JOB • $${jobPay.toLocaleString()} / CORRECT`;
+    quizState.correctCount = activeQuiz.correctCount || 0;
+    quizState.earnedCash = activeQuiz.earnedCash || 0;
+    quizState.partName = `QUESTIONS CORRECT: ${quizState.correctCount}`;
+    quizState.quality = '';
+  } else {
+    quizState.actionLabel = activeQuiz.actionLabel;
+    quizState.correctStreak = activeQuiz.correctStreak;
+    quizState.requiredStreak = activeQuiz.requiredStreak;
+    quizState.partName = activeQuiz.partName;
+    quizState.quality = activeQuiz.quality;
+  }
+  quizState.scopeText = formatQuizScope(activeQuiz.scope, q);
+  quizState.promptText = q.prompt;
+  quizState.choices = q.choices || [];
+  quizChoiceIdx = 0;
+}
+
+async function openJobQuiz() {
+  const session = new JobQuizSession();
+  activeQuiz = session;
+  activeQuizCallback = null;
+  quizChoiceIdx = 0;
+
+  const initialJobPay = Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 100;
+  quizState = {
+    isJob: true,
+    actionLabel: `MECHANIC JOB • $${initialJobPay.toLocaleString()} / CORRECT`,
+    partName: 'QUESTIONS CORRECT: 0',
+    quality: '',
+    requiredStreak: 1,
+    correctStreak: 0,
+    correctCount: 0,
+    earnedCash: 0,
+    scopeText: '',
+    promptText: 'Loading mastery question from QuizBank...',
+    choices: [],
+    resultNotice: '',
+    cancelLabel: 'LEAVE JOB',
+    busy: true,
+    done: false,
+  };
+
+  try {
+    await session.start();
+    if (activeQuiz !== session) return;
+    quizState.busy = false;
+    syncQuizQuestionState();
+  } catch (err) {
+    if (activeQuiz !== session) return;
+    quizState.busy = false;
+    session.done = true;
+    quizState.done = true;
+    quizState.promptText = 'QuizBank Job Unavailable';
+    quizState.choices = [];
+    quizState.resultNotice = (err && err.message) || 'Unable to load QuizBank mastery questions. Check your Formbar class enrollment.';
+    quizState.cancelLabel = 'CLOSE';
+  }
+}
+
+function closeSkillCheckQuiz() {
+  activeQuiz = null;
+  activeQuizCallback = null;
+  quizState = null;
+}
+
+async function handleQuizAnswer(choiceIdx) {
+  if (!activeQuiz || !quizState || activeQuiz.done || quizState.busy) return;
+  const session = activeQuiz;
+  quizState.busy = true;
+
+  try {
+    const res = await session.submitAnswer(choiceIdx);
+    if (activeQuiz !== session) return;
+    quizState.busy = false;
+
+    if (session.isJob) {
+      quizState.correctCount = res.correctCount ?? session.correctCount;
+      quizState.earnedCash = res.earnedCash ?? session.earnedCash;
+      if (res.correct) {
+        if (res.playerMoney != null) {
+          playerStore.setMoneyFromServer(res.playerMoney);
+        }
+        audio.playMenuCash();
+        quizState.resultNotice = `CORRECT! +$${res.reward || 50} EARNED (TOTAL: $${quizState.earnedCash.toLocaleString()})`;
+      } else {
+        audio.playMenuError();
+        const ansTxt = res.correctAnswerText ? ` — Answer: ${res.correctAnswerText}` : '';
+        quizState.resultNotice = `INCORRECT ($0)${ansTxt}`;
+      }
+      syncQuizQuestionState();
+      return;
+    }
+
+    quizState.correctStreak = session.correctStreak;
+    quizState.requiredStreak = session.requiredStreak;
+
+    if (!res.done) {
+      audio.playMenuSelect();
+      quizState.resultNotice = '';
+      syncQuizQuestionState();
+      return;
+    }
+
+    quizState.done = true;
+    quizState.choices = [];
+    quizState.cancelLabel = 'CONTINUE';
+
+    if (res.passed) {
+      audio.playMenuSuccess();
+      quizState.resultNotice = `SKILL CHECK PASSED! ${session.actionLabel} succeeded!`;
+    } else if (res.brokeItem) {
+      audio.playMenuError();
+      quizState.resultNotice = `FAILED! ${session.partName} BROKE and was sent to inventory (needs repair)!`;
+    } else {
+      audio.playMenuError();
+      quizState.resultNotice = `FAILED! ${session.actionLabel} failed (part survived intact).`;
+    }
+
+    if (activeQuizCallback) activeQuizCallback(res);
+  } catch (err) {
+    if (activeQuiz !== session) return;
+    quizState.busy = false;
+    session.done = true;
+    quizState.done = true;
+    quizState.choices = [];
+    quizState.resultNotice = (err && err.message) || 'Failed to verify quiz answer.';
+    quizState.cancelLabel = 'CLOSE';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Confirmation Modal Controller (Purchases & Break Down)
+// ---------------------------------------------------------------------------
+function openConfirmModal({
+  badge,
+  title,
+  desc,
+  price,
+  rightPill,
+  balanceText,
+  confirmLabel,
+  confirmVariant,
+  onConfirm,
+}) {
+  const isPurchase = price !== undefined && price !== null;
+  let computedBalance = balanceText || '';
+  if (isPurchase && !balanceText) {
+    const curCash = playerStore.getMoney();
+    const afterCash = Math.max(0, curCash - Number(price || 0));
+    computedBalance = `CASH: $${curCash.toLocaleString()} -> $${afterCash.toLocaleString()}`;
+  }
+  activeConfirm = {
+    badge: badge || 'CONFIRM PURCHASE',
+    title: title || 'BUY ITEM',
+    desc: desc || '',
+    price: isPurchase ? Number(price || 0) : null,
+    rightPill: rightPill || null,
+    balanceText: computedBalance,
+    confirmLabel: confirmLabel || 'CONFIRM',
+    confirmVariant: confirmVariant || 'primary',
+    onConfirm,
+  };
+  confirmBtnIdx = 0;
+  audio.playMenuSelect();
+}
+
+function closeConfirmModal() {
+  activeConfirm = null;
+}
+
+function acceptConfirmModal() {
+  if (!activeConfirm) return;
+  const cb = activeConfirm.onConfirm;
+  activeConfirm = null;
+  if (cb) cb();
+}
+
+// ---------------------------------------------------------------------------
+// Screen Transitions
+// ---------------------------------------------------------------------------
+function isTournamentInProgress() {
+  if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+    return !gameState.tournament.completed && gameState.tournament.round < gameState.tournament.totalRounds - 1;
+  }
+  if (gameState.sessionMode === 'ONLINE' && gameState.onlineTournament) {
+    return true;
+  }
+  return false;
+}
+
+function requestQuitSession(onConfirm, targetLabel = 'MAIN MENU') {
+  const m = gameState.mode;
+  const inActiveMap = m === 'PAUSED' || m === 'RACING' || m === 'COUNTDOWN';
+  const inOfflineTourn = gameState.sessionMode === 'TOURNAMENT' && Boolean(gameState.tournament);
+  const inOnlineTourn = gameState.sessionMode === 'ONLINE' && Boolean(gameState.onlineTournament);
+
+  // Mid-tournament (either paused during a round, or on a non-final round finish screen)
+  if (inOfflineTourn && (inActiveMap || isTournamentInProgress())) {
+    const t = gameState.tournament;
+    const cup = t.cup || getCupById(t.cupId);
+    const fee = t.entryFee || cup.entryFee || 0;
+    openConfirmModal({
+      badge: 'QUIT TOURNAMENT?',
+      rightPill: fee > 0 ? `$${fee} ENTRY` : '',
+      title: `ABANDON ${cup.name}?`,
+      desc: fee > 0
+        ? `Leaving now quits the tournament and goes to ${targetLabel}. Your $${fee} entry fee will NOT be refunded and you will forfeit all payouts.`
+        : `Leaving now quits the tournament and returns to ${targetLabel}. Your current standings will be lost.`,
+      confirmLabel: 'QUIT TOURNAMENT',
+      confirmVariant: 'danger',
+      onConfirm,
+    });
+    return;
+  }
+
+  if (inOnlineTourn && (inActiveMap || m === 'FINISHED')) {
+    const ot = gameState.onlineTournament;
+    const fee = ot.entryFee || 0;
+    openConfirmModal({
+      badge: 'LEAVE ONLINE TOURNAMENT?',
+      rightPill: fee > 0 ? `$${fee} ENTRY` : '',
+      title: `FORFEIT ${ot.cupName || 'TOURNAMENT'}?`,
+      desc: fee > 0
+        ? `Disconnecting now forfeits the online tournament. Your $${fee} entry fee will NOT be refunded and you will receive $0 payout.`
+        : `Disconnecting now forfeits the online tournament and returns to ${targetLabel}.`,
+      confirmLabel: 'LEAVE TOURNAMENT',
+      confirmVariant: 'danger',
+      onConfirm,
+    });
+    return;
+  }
+
+  // Active single map (Paused during Practice, Time Trial, or Online Single Race)
+  if (inActiveMap) {
+    const isOnline = gameState.sessionMode === 'ONLINE';
+    const mapName = (gameState.currentMap && gameState.currentMap.name) || 'CURRENT TRACK';
+    openConfirmModal({
+      badge: isOnline ? 'LEAVE ONLINE MATCH?' : 'QUIT RACE?',
+      title: isOnline ? 'LEAVE CURRENT MATCH?' : `EXIT ${mapName}?`,
+      desc: isOnline
+        ? `Disconnect from this online match and return to ${targetLabel}?`
+        : `Quit the current race and return to ${targetLabel}? Your current run progress will be lost.`,
+      confirmLabel: isOnline ? 'LEAVE MATCH' : 'QUIT RACE',
+      confirmVariant: 'danger',
+      onConfirm,
+    });
+    return;
+  }
+
+  // Already finished race / completed tournament -> proceed directly
+  onConfirm();
+}
+
+function stopOnlineLobbiesPolling() {
+  if (onlineLobbiesTimer) {
+    clearInterval(onlineLobbiesTimer);
+    onlineLobbiesTimer = null;
+  }
+}
+
+async function refreshOnlineOpenLobbies() {
+  try {
+    const scope = currentUser.onlineClassOnly ? 'local' : (gameState.onlineScope || 'global');
+    const resp = await fetch(`/api/online/lobbies?scope=${encodeURIComponent(scope)}`, {
+      credentials: 'same-origin',
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && Array.isArray(data.lobbies)) {
+      onlineOpenLobbies = data.lobbies;
+    }
+  } catch {
+    // Ignore transient network errors while browsing lobbies
+  }
+}
+
+function startOnlineLobbiesPolling() {
+  stopOnlineLobbiesPolling();
+  refreshOnlineOpenLobbies();
+  onlineLobbiesTimer = setInterval(() => {
+    if (gameState.mode === 'ONLINE_TOURNAMENT_MENU') {
+      refreshOnlineOpenLobbies();
+    } else {
+      stopOnlineLobbiesPolling();
+    }
+  }, 3000);
+}
+
+function getOnlineModeOptions() {
+  if (currentUser.onlineClassOnly) {
+    return [
+      { id: 'local-single', label: 'LOCAL SINGLE RACE', scope: 'local', kind: 'single' },
+      { id: 'local-tournament', label: 'LOCAL TOURNAMENT', scope: 'local', kind: 'tournament' },
+    ];
+  }
+  return [
+    { id: 'global-single', label: 'GLOBAL SINGLE RACE', scope: 'global', kind: 'single' },
+    { id: 'local-single', label: 'LOCAL SINGLE RACE', scope: 'local', kind: 'single' },
+    { id: 'global-tournament', label: 'GLOBAL TOURNAMENT', scope: 'global', kind: 'tournament' },
+    { id: 'local-tournament', label: 'LOCAL TOURNAMENT', scope: 'local', kind: 'tournament' },
+  ];
+}
+
+function openOnlineModeModal({ preserveIdx = false } = {}) {
+  const options = getOnlineModeOptions();
+  onlineModeModal = { options };
+  if (!preserveIdx || onlineModeIdx >= options.length) {
+    onlineModeIdx = 0;
+  }
+}
+
+function closeOnlineModeModal() {
+  onlineModeModal = null;
+}
+
+function confirmOnlineModeSelect(idx) {
+  if (!onlineModeModal) return;
+  const opt = onlineModeModal.options[idx];
+  if (!opt) return;
+  audio.playMenuSelect();
+  onlineModeIdx = idx;
+  onlineModeModal = null;
+  gameState.onlineScope = currentUser.onlineClassOnly ? 'local' : opt.scope;
+  if (opt.kind === 'tournament') {
+    openOnlineTournamentMenu(gameState.onlineScope);
+  } else {
+    openOnlineSingleMenu(gameState.onlineScope);
+  }
+}
+
+function openMainMenu({ reopenOnlineModal = false } = {}) {
+  const wasOnline = gameState.sessionMode === 'ONLINE';
+  menuUI.commitBuildNameEdit();
+  stopOnlineLobbiesPolling();
+  onlineClient.disconnect();
+  gameState.onlinePingMs = null;
+  gameState.onlineTournament = null;
+  vehicleSelectModal = null;
+  closeAudioSettingsModal();
+  if (!reopenOnlineModal) onlineModeModal = null;
+  gameState.mode = 'TITLE';
+  gameState.tournament = null;
+  menuNav.titleZone = 'MODES';
+  menuNav.titleIdx = reopenOnlineModal ? 2 : 0;
+  if (reopenOnlineModal) {
+    openOnlineModeModal({ preserveIdx: true });
+  }
+  syncUICanvasVisibility();
+  if (wasOnline) {
+    playerStore.loadFromServer().then(() => garage.syncUI());
+  }
+}
+
+function openOnlineSingleMenu(scope = gameState.onlineScope) {
+  menuUI.commitBuildNameEdit();
+  stopOnlineLobbiesPolling();
+  onlineClient.disconnect();
+  gameState.onlinePingMs = null;
+  gameState.onlineTournament = null;
+  vehicleSelectModal = null;
+  onlineModeModal = null;
+  gameState.onlineScope = currentUser.onlineClassOnly ? 'local' : (scope === 'local' ? 'local' : 'global');
+  lastOnlineMenuMode = 'ONLINE_SINGLE_MENU';
+  gameState.mode = 'ONLINE_SINGLE_MENU';
+  syncUICanvasVisibility();
+}
+
+function openOnlineTournamentMenu(scope = gameState.onlineScope) {
+  menuUI.commitBuildNameEdit();
+  onlineClient.disconnect();
+  gameState.onlinePingMs = null;
+  gameState.onlineTournament = null;
+  vehicleSelectModal = null;
+  onlineModeModal = null;
+  gameState.onlineScope = currentUser.onlineClassOnly ? 'local' : (scope === 'local' ? 'local' : 'global');
+  lastOnlineMenuMode = 'ONLINE_TOURNAMENT_MENU';
+  gameState.mode = 'ONLINE_TOURNAMENT_MENU';
+  menuNav.onlineTournRow = 0;
+  startOnlineLobbiesPolling();
+  syncUICanvasVisibility();
+}
+
+function openLastOnlineMenu() {
+  if (lastOnlineMenuMode === 'ONLINE_TOURNAMENT_MENU') {
+    openOnlineTournamentMenu(gameState.onlineScope);
+  } else {
+    openOnlineSingleMenu(gameState.onlineScope);
+  }
+}
+
+function getLegalVehicleEntries({ maxClassId = null } = {}) {
+  const builds = playerStore.getBuilds();
+  const entries = [];
+  builds.forEach((build, buildIdx) => {
+    if (!build || build.listedForSale) return;
+    const stats = computeBuildStats(build);
+    if (!stats.isRaceReady) return;
+    const classCheck = maxClassId ? checkBuildClassEligibility(build, maxClassId) : null;
+    if (classCheck && !classCheck.eligible) return;
+    const eff = applyBuildToSpec(VEHICLES[0], stats);
+    const colorIdx = getBuildColorIdx(build);
+    const color = LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0];
+    entries.push({
+      buildIdx,
+      build,
+      stats,
+      mph: Math.round(eff.topSpeed * SPEED_TO_MPH),
+      colorIdx,
+      color,
+      classCheck,
+    });
+  });
+  return entries;
+}
+
+function openVehicleSelectModal({
+  title = 'CHOOSE YOUR RIDE',
+  subtitle = 'SELECT A RACE-READY VEHICLE TO START',
+  rightPill = '',
+  maxClassId = null,
+  entryFee = 0,
+  emptyMessage = '',
+  canGoToGarage = true,
+  syncBuildOnSelect = true,
+  onSelect = null,
+  onGarage = null,
+} = {}) {
+  const entries = getLegalVehicleEntries({ maxClassId });
+  const fee = Math.max(0, Number(entryFee) || 0);
+  const errorText = (fee > 0 && playerStore.getMoney() < fee)
+    ? `Insufficient cash for $${fee.toLocaleString()} entry fee (you have $${playerStore.getMoney().toLocaleString()}).`
+    : '';
+
+  let resolvedEmpty = emptyMessage;
+  if (!resolvedEmpty) {
+    if (maxClassId && getLegalVehicleEntries().length > 0) {
+      const cupClass = getCupClassById(maxClassId);
+      resolvedEmpty = `None of your race-ready vehicles meet the ${cupClass.fullLabel} limit (max ${cupClass.label} quality parts online).`;
+    } else {
+      resolvedEmpty = 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts in Garage.';
+    }
+  }
+
+  vehicleSelectModal = {
+    badge: 'SELECT VEHICLE',
+    title,
+    subtitle,
+    rightPill: rightPill || `${entries.length} LEGAL`,
+    maxClassId,
+    entryFee: fee,
+    entries,
+    emptyMessage: resolvedEmpty,
+    errorText,
+    canGoToGarage: Boolean(canGoToGarage),
+    syncBuildOnSelect: syncBuildOnSelect !== false,
+    busy: false,
+    onSelect,
+    onGarage,
+  };
+
+  vehicleSelectIdx = 0;
+}
+
+function closeVehicleSelectModal() {
+  vehicleSelectModal = null;
+}
+
+async function confirmVehicleSelect(entryIdx) {
+  if (!vehicleSelectModal || vehicleSelectModal.busy) return;
+  if (vehicleSelectModal.errorText) {
+    audio.playMenuError();
+    return;
+  }
+  const entry = vehicleSelectModal.entries[entryIdx];
+  if (!entry) return;
+  const modal = vehicleSelectModal;
+  modal.busy = true;
+  audio.playMenuSelect();
+  if (modal.syncBuildOnSelect) {
+    await playerStore.selectBuild(entry.buildIdx);
+    garage.syncUI();
+  }
+  vehicleSelectModal = null;
+  if (modal.onSelect) {
+    await modal.onSelect(entry.buildIdx);
+  }
+}
+
+function goToGarageFromVehicleSelect() {
+  if (!vehicleSelectModal || !vehicleSelectModal.canGoToGarage) return;
+  const onGarage = vehicleSelectModal.onGarage;
+  const returnMode = (gameState.mode === 'ONLINE_SINGLE_MENU' || gameState.mode === 'ONLINE_TOURNAMENT_MENU')
+    ? gameState.mode
+    : 'BUILD_MENU';
+  vehicleSelectModal = null;
+  audio.playMenuSelect();
+  if (onGarage) onGarage();
+  else openGarage(returnMode);
+}
+
+function promptPracticeVehicle() {
+  openVehicleSelectModal({
+    title: 'PRACTICE • CANYON RALLYCROSS',
+    subtitle: 'FREE RUN  •  NO ENTRY FEE  •  SELECT A RACE-READY VEHICLE',
+    onSelect: () => startPractice(),
+  });
+}
+
+function promptTimeTrialVehicle(mapIdx = gameState.selectedTTMapIdx) {
+  const cupMaps = getMapsByCup(gameState.selectedTTCupId);
+  const clampedIdx = Math.max(0, Math.min(cupMaps.length - 1, mapIdx));
+  const mapDef = cupMaps[clampedIdx] || cupMaps[0];
+  openVehicleSelectModal({
+    title: `TIME TRIAL • ${mapDef.name}`,
+    subtitle: 'SOLO TIME ATTACK  •  SELECT A RACE-READY VEHICLE',
+    onSelect: () => startTimeTrial(clampedIdx),
+  });
+}
+
+function promptTournamentVehicle(
+  cupId = gameState.selectedTournCupId,
+  classId = gameState.selectedTournClassId
+) {
+  const cup = getCupById(cupId);
+  const cupClass = getCupClassById(classId);
+  const entryFee = getCupEntryFee(cup, cupClass.id);
+  openVehicleSelectModal({
+    title: `${cup.name} • ${cupClass.fullLabel}`,
+    subtitle: `${cupClass.botDesc}  •  SELECT A RACE-READY VEHICLE`,
+    rightPill: entryFee > 0 ? `$${entryFee} ENTRY` : 'FREE ENTRY',
+    entryFee,
+    onSelect: () => startTournament(cup.id, cupClass.id),
+  });
+}
+
+function promptOnlineSingleVehicle() {
+  const scope = currentUser.onlineClassOnly ? 'local' : (gameState.onlineScope || 'global');
+  const scopeLabel = scope === 'local' ? 'LOCAL CLASS' : 'GLOBAL';
+  openVehicleSelectModal({
+    title: `${scopeLabel} SINGLE RACE`,
+    subtitle: 'RANDOM BLUE SQUARE TRACK  •  NO ENTRY FEE / NO PAYOUT  •  SELECT A VEHICLE',
+    onSelect: () => openOnlineLobby({ mode: 'single', scope }),
+  });
+}
+
+function promptOnlineTournamentVehicle(cupId = 'blue-square', classId = 'STANDARD') {
+  const scope = currentUser.onlineClassOnly ? 'local' : (gameState.onlineScope || 'global');
+  const scopeLabel = scope === 'local' ? 'LOCAL' : 'GLOBAL';
+  const cup = getCupById(cupId || 'blue-square');
+  const cupClass = getCupClassById(classId || 'STANDARD');
+  const entryFee = getCupEntryFee(cup, cupClass.id);
+  const capNote = cupClass.id === 'HIGH'
+    ? 'ANY PART QUALITY ALLOWED'
+    : `MAX ${cupClass.label} QUALITY PARTS ONLINE`;
+  openVehicleSelectModal({
+    title: `${scopeLabel} ${cup.shortName} • ${cupClass.fullLabel}`,
+    subtitle: `${capNote}  •  SHOWING LEGAL VEHICLES ONLY`,
+    rightPill: entryFee > 0 ? `$${entryFee} ENTRY` : 'FREE ENTRY',
+    maxClassId: cupClass.id,
+    entryFee,
+    onSelect: () => openOnlineLobby({ mode: 'tournament', cupId: cup.id, classId: cupClass.id, scope }),
+  });
+}
+
+function joinOnlineAnyTournament() {
+  const scope = currentUser.onlineClassOnly ? 'local' : (gameState.onlineScope || 'global');
+  openOnlineLobby({ mode: 'tournament', anyEligible: true, scope });
+}
+
+function promptTournamentBackupVehicle(t, nextRoundIdx) {
+  const cup = (t && t.cup) || getCupById((t && t.cupId) || 'blue-square');
+  openVehicleSelectModal({
+    title: `BACKUP VEHICLE • ${cup.shortName} RD ${nextRoundIdx + 1}`,
+    subtitle: 'YOUR CAR BROKE! SELECT A BACKUP VEHICLE TO CONTINUE THE TOURNAMENT',
+    canGoToGarage: false,
+    syncBuildOnSelect: false,
+    onSelect: async (nextIdx) => {
+      if (t && t.tournamentId) {
+        try {
+          const resp = await fetch('/api/races/tournament/select-build', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ tournamentId: t.tournamentId, buildIdx: nextIdx }),
+          });
+          if (resp.ok) {
+            const data = await resp.json();
+            if (data.player) playerStore.applyServerState(data.player);
+          }
+        } catch (err) {
+          console.error('Failed to switch tournament build:', err);
+        }
+      } else {
+        await playerStore.selectBuild(nextIdx);
+      }
+      garage.syncUI();
+      updateTournamentPlayerNames();
+      await startTournamentRound(nextRoundIdx);
+    },
+  });
+}
+
+function openOnlineLobby({ mode = 'single', cupId = 'blue-square', classId = 'STANDARD', scope = 'global', anyEligible = false } = {}) {
+  audio.unlock();
+  stopOnlineLobbiesPolling();
+  gameState.player2Active = false;
+  gameState.tournament = null;
+  gameState.onlineTournament = null;
+  gameState.mode = 'ONLINE_LOBBY';
+  syncUICanvasVisibility();
+
+  const normMode = mode === 'tournament' ? 'tournament' : 'single';
+  const normScope = currentUser.onlineClassOnly ? 'local' : (scope === 'local' ? 'local' : 'global');
+  const normAny = Boolean(anyEligible && normMode === 'tournament');
+  lastOnlineMenuMode = normMode === 'tournament' ? 'ONLINE_TOURNAMENT_MENU' : 'ONLINE_SINGLE_MENU';
+
+  if (normAny) {
+    const anyLegal = getLegalVehicleEntries();
+    if (anyLegal.length === 0) {
+      onlineClient.disconnect();
+      onlineClient.lobbyState = {
+        status: 'ERROR',
+        message: 'NO RACE-READY VEHICLES',
+        mode: 'tournament',
+        anyEligible: true,
+        scope: normScope,
+        onlineClassOnly: normScope === 'local',
+        cupId: null,
+        cupName: 'ANY ELIGIBLE CUP',
+        classId: null,
+        classLabel: 'ANY ELIGIBLE CLASS',
+        entryFee: 0,
+        playerCount: 0,
+        maxPlayers: 6,
+        waitDeadline: null,
+        remainingMs: null,
+        serverTime: Date.now(),
+        players: [],
+        error: 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts first.',
+      };
+      return;
+    }
+    onlineClient.connectAndQueue({
+      mode: 'tournament',
+      anyEligible: true,
+      scope: normScope,
+    });
+    return;
+  }
+
+  const cup = normMode === 'tournament' ? getCupById(cupId || 'blue-square') : null;
+  const cupClass = getCupClassById(classId || 'STANDARD');
+  const entryFee = cup ? getCupEntryFee(cup, cupClass.id) : 0;
+
+  if (!checkActiveBuildReady()) {
+    const activeBuild = playerStore.getActiveBuild();
+    const activeStats = activeBuild ? computeBuildStats(activeBuild) : null;
+    onlineClient.disconnect();
+    onlineClient.lobbyState = {
+      status: 'ERROR',
+      message: 'BUILD NOT RACE-READY',
+      mode: normMode,
+      anyEligible: false,
+      scope: normScope,
+      onlineClassOnly: normScope === 'local',
+      cupId: cup ? cup.id : null,
+      cupName: cup ? cup.name : '',
+      classId: cupClass.id,
+      classLabel: cupClass.fullLabel,
+      entryFee,
+      playerCount: 0,
+      maxPlayers: 6,
+      waitDeadline: null,
+      remainingMs: null,
+      serverTime: Date.now(),
+      players: [],
+      error: getActiveBuildWarning(activeStats) || 'Your active build is missing required parts. Visit Garage first.',
+    };
+    return;
+  }
+
+  if (normMode === 'tournament' && cup) {
+    const activeBuild = playerStore.getActiveBuild();
+    const classCheck = checkBuildClassEligibility(activeBuild, cupClass.id);
+    if (!classCheck.eligible) {
+      onlineClient.disconnect();
+      onlineClient.lobbyState = {
+        status: 'ERROR',
+        message: 'BUILD EXCEEDS CLASS LIMIT',
+        mode: normMode,
+        anyEligible: false,
+        scope: normScope,
+        onlineClassOnly: normScope === 'local',
+        cupId: cup.id,
+        cupName: cup.name,
+        classId: cupClass.id,
+        classLabel: cupClass.fullLabel,
+        entryFee,
+        playerCount: 0,
+        maxPlayers: 6,
+        waitDeadline: null,
+        remainingMs: null,
+        serverTime: Date.now(),
+        players: [],
+        error: `Online ${cupClass.fullLabel} allows max ${cupClass.label} quality parts (your build has ${classCheck.maxFoundQuality} parts).`,
+      };
+      return;
+    }
+  }
+
+  if (entryFee > 0 && playerStore.getMoney() < entryFee) {
+    onlineClient.disconnect();
+    onlineClient.lobbyState = {
+      status: 'ERROR',
+      message: 'INSUFFICIENT CASH',
+      mode: normMode,
+      anyEligible: false,
+      scope: normScope,
+      onlineClassOnly: normScope === 'local',
+      cupId: cup.id,
+      cupName: cup.name,
+      classId: cupClass.id,
+      classLabel: cupClass.fullLabel,
+      entryFee,
+      playerCount: 0,
+      maxPlayers: 6,
+      waitDeadline: null,
+      remainingMs: null,
+      serverTime: Date.now(),
+      players: [],
+      error: `Need $${entryFee} entry fee for ${cup.name} (${cupClass.fullLabel}) (you have $${playerStore.getMoney().toLocaleString()}).`,
+    };
+    return;
+  }
+
+  onlineClient.connectAndQueue({
+    mode: normMode,
+    cupId: cup ? cup.id : 'blue-square',
+    classId: cupClass.id,
+    scope: normScope,
+    anyEligible: false,
+  });
+}
+
+function openBuildMenu() {
+  menuUI.commitBuildNameEdit();
+  gameState.tournament = null;
+  gameState.mode = 'BUILD_MENU';
+  menuNav.buildIdx = 0;
+  syncUICanvasVisibility();
+}
+
+function openGarage(fromMode) {
+  returnModeFromGarage = fromMode;
+  const viewOnly = fromMode === 'PAUSED' || Boolean(gameState.tournament);
+  gameState.mode = 'GARAGE';
+  garageInspectorLocked = false;
+  menuNav.garageZone = 'FLEET';
+  menuNav.garageRadialIdx = Math.max(0, GARAGE_RADIAL_SLOTS.findIndex((s) => s.key === garage.selectedSlotKey));
+  menuNav.garageInspIdx = 0;
+  garage.setViewOnly(viewOnly);
+  notices.garage = viewOnly
+    ? 'VIEW ONLY — Finish or exit the current race to edit builds or visit shops.'
+    : '';
+  menuUI.resetScroll('garageInspector');
+  syncUICanvasVisibility();
+}
+
+function openFacePlaceInspectGarage(listing) {
+  if (!listing || !listing.build) return;
+  returnModeFromGarage = 'FACEPLACE';
+  gameState.mode = 'GARAGE';
+  garageInspectorLocked = false;
+  menuNav.garageZone = 'RADIAL';
+  menuNav.garageRadialIdx = 0;
+  menuNav.garageInspIdx = 0;
+  garage.selectSlot(GARAGE_RADIAL_SLOTS[0].key);
+  garage.setViewOnly(true, listing);
+  notices.garage = 'FACEPLACE INSPECT — View only. Inspect parts or click BUY RIG.';
+  menuUI.resetScroll('garageInspector');
+  syncUICanvasVisibility();
+}
+
+function closeGarage() {
+  menuUI.commitBuildNameEdit();
+  garage.setViewOnly(false);
+  gameState.mode = returnModeFromGarage;
+  syncUICanvasVisibility();
+}
+
+function openFacePlace(fromMode) {
+  if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
+  menuUI.commitBuildNameEdit();
+  returnModeFromShop = fromMode;
+  gameState.mode = 'FACEPLACE';
+  menuNav.shopZone = 'TABS';
+  menuNav.shopGridIdx = 0;
+  notices.fp = '';
+  menuUI.resetScroll('faceplace');
+  syncUICanvasVisibility();
+}
+
+function openRainforest(fromMode) {
+  if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
+  menuUI.commitBuildNameEdit();
+  returnModeFromShop = fromMode;
+  gameState.mode = 'RAINFOREST';
+  menuNav.shopZone = 'QUALITY';
+  menuNav.shopGridIdx = 0;
+  notices.rf = '';
+  menuUI.resetScroll('rainforest');
+  syncUICanvasVisibility();
+}
+
+function closeShop() {
+  if (returnModeFromShop === 'GARAGE') openGarage(returnModeFromGarage);
+  else if (returnModeFromShop === 'BUILD_MENU') openBuildMenu();
+  else openMainMenu();
+}
+
+function openTimeTrialMenu() {
+  gameState.mode = 'TIMETRIAL_MENU';
+  menuNav.ttRow = 0;
+  syncUICanvasVisibility();
+}
+
+function openTournamentMenu() {
+  gameState.mode = 'TOURNAMENT_MENU';
+  menuNav.tournRow = 0;
+  syncUICanvasVisibility();
+}
+
+function pauseRace() {
+  if (gameState.mode !== 'RACING' && gameState.mode !== 'COUNTDOWN') return;
+  pausedFromMode = gameState.mode;
+  gameState.mode = 'PAUSED';
+  menuNav.pauseIdx = 0;
+  audio.silenceEngines(0.03);
+  audio.playPause(true);
+  syncUICanvasVisibility();
+}
+
+function resumeRace() {
+  if (gameState.mode !== 'PAUSED') return;
+  closeAudioSettingsModal();
+  gameState.mode = pausedFromMode;
+  audio.playPause(false);
+  syncUICanvasVisibility();
+}
+
+// ---------------------------------------------------------------------------
+// Map Loading & Session Launchers
+// ---------------------------------------------------------------------------
+function checkActiveBuildReady() {
+  const b = playerStore.getActiveBuild();
+  if (!b) return false;
+  return !b.listedForSale && computeBuildStats(b).isRaceReady;
+}
+
+function getValidBuildIndices() {
+  return playerStore.getBuilds()
+    .map((b, idx) => ({ b, idx }))
+    .filter(({ b }) => b && !b.listedForSale && computeBuildStats(b).isRaceReady)
+    .map(({ idx }) => idx);
+}
+
+function updateTournamentPlayerNames() {
+  const t = gameState.tournament;
+  const build = playerStore.getActiveBuild();
+  if (!t || !t.standings || !build) return;
+  const p2Active = Boolean(gameState.player2Active);
+  const p1Entry = t.standings.get(VEHICLES[0].id);
+  if (p1Entry) {
+    p1Entry.name = p2Active ? `${build.name} (P1)` : build.name;
+  }
+  if (p2Active) {
+    const p2Entry = t.standings.get(PLAYER2_VEHICLE_ID);
+    if (p2Entry) {
+      p2Entry.name = `${build.name} (P2)`;
+    }
+  }
+}
+
+async function ensureMapLoaded(mapDef, isRain = false) {
+  const rainFlag = Boolean(isRain);
+  if (
+    gameState.currentMap &&
+    gameState.currentMap.id === mapDef.id &&
+    gameState.track &&
+    Boolean(gameState.isRain) === rainFlag
+  ) {
+    return;
+  }
+  const bundle = await loadMapBundle(mapDef);
+  gameState.currentMap = mapDef;
+  gameState.isRain = rainFlag;
+  gameState.assets.trackMap = rainFlag && bundle.trackMapRain ? bundle.trackMapRain : bundle.trackMap;
+  gameState.assets.trackSurface = bundle.trackSurface;
+  gameState.assets.trackMud = rainFlag ? bundle.trackMud : null;
+  gameState.assets.trackScenery = bundle.trackScenery;
+  gameState.assets.trackHeight = bundle.trackHeight;
+  gameState.assets.minimapCanvas = rainFlag && bundle.minimapRainCanvas ? bundle.minimapRainCanvas : bundle.minimapCanvas;
+  gameState.track = new Track(
+    bundle.trackSurface,
+    bundle.trackHeight,
+    mapDef,
+    rainFlag ? bundle.trackMud : null,
+    bundle.trackScenery
+  );
+  gameState.renderer = new Mode7Renderer(canvas, gameState.assets);
+}
+
+function initCameraBehindRacer(cam, r) {
+  if (!r) return;
+  cam.angle = r.heading;
+  cam.x = r.x - Math.cos(r.heading) * MODE7.camBackDist;
+  cam.y = r.y - Math.sin(r.heading) * MODE7.camBackDist;
+  cam.z = r.z + MODE7.camHeight;
+  cam.focalLength = MODE7.focalLength;
+  cam.rumbleY = 0;
+  cam.pitchY = 0;
+}
+
+function setupRacers(includeAI, seed = null) {
+  const info = garage.getActiveBuildWithStats();
+  const build = info.build;
+  const stats = info.stats;
+  const p2Active = Boolean(gameState.player2Active);
+  const p2Color = getPlayer2Color(info.color);
+
+  applyPlayerLivery(gameState.assets, info.color, stats.body);
+  if (p2Active) {
+    applyPlayer2Livery(gameState.assets, p2Color, stats.body);
+  }
+
+  const count = includeAI ? VEHICLES.length : (p2Active ? 2 : 1);
+  const grid = gameState.track.getStartGrid(count);
+  gameState.racers = [];
+  gameState.boulders = spawnTrackBoulders(gameState.track, seed);
+  gameState.particles = [];
+  gameState.dnfAnnouncements = [];
+  gameState.player = null;
+  gameState.player2 = null;
+
+  const p1GridIndex = includeAI ? (p2Active ? count - 2 : count - 1) : 0;
+  const p2GridIndex = includeAI ? count - 1 : 1;
+  let aiSlot = 0;
+  let aiVehicleIdx = 1;
+
+  const cupDef = gameState.currentMap ? getCupById(gameState.currentMap.cup) : null;
+  const aiDifficulty = (cupDef && cupDef.aiDifficulty) || 1.0;
+  const activeClassId = (gameState.tournament && gameState.tournament.classId) || 'STANDARD';
+
+  for (let i = 0; i < count; i++) {
+    const isP1 = i === 0;
+    const isP2 = p2Active && i === 1;
+    const isHuman = isP1 || isP2;
+    let spec;
+    let slotIdx;
+
+    if (isP1) {
+      spec = applyBuildToSpec(
+        { ...VEHICLES[0], name: build.name, color: info.color },
+        stats
+      );
+      slotIdx = p1GridIndex;
+    } else if (isP2) {
+      spec = applyBuildToSpec(
+        { ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${build.name} (P2)`, color: p2Color },
+        stats
+      );
+      slotIdx = p2GridIndex;
+    } else {
+      const aiBase = VEHICLES[aiVehicleIdx++];
+      spec = buildAiRacerSpec(aiBase, activeClassId);
+      slotIdx = aiSlot++;
+    }
+
+    const slot = grid[slotIdx];
+    const initialZ = gameState.track.getHeightAt(slot.x, slot.y);
+    const transMode = isHuman ? stats.transmissionMode : 'AUTO';
+    const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode);
+    racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
+    if (!isHuman) initAIProfile(racer, slotIdx, aiDifficulty, seed);
+    gameState.racers.push(racer);
+    if (isP1) gameState.player = racer;
+    if (isP2) gameState.player2 = racer;
+  }
+
+  initCameraBehindRacer(gameState.camera, gameState.player);
+  if (gameState.player2) {
+    initCameraBehindRacer(gameState.camera2, gameState.player2);
+  }
+}
+
+let activeRaceSession = null; // { mode: 'TIME_TRIAL'|'TOURNAMENT', raceId, seed, p1InputsRLE, p2InputsRLE, tickCount, checkpoints }
+const REPLAY_CHECKPOINT_INTERVAL = 120; // Every 2s at 60 Hz — prevents cross-engine float drift over long races
+
+function resetRaceInputLog(meta = null) {
+  activeRaceSession = meta
+    ? { ...meta, p1InputsRLE: [], p2InputsRLE: [], tickCount: 0, checkpoints: [] }
+    : null;
+}
+
+function recordRaceCheckpoint(sess, racers) {
+  if (!sess || !Array.isArray(sess.checkpoints) || !Array.isArray(racers)) return;
+  sess.tickCount = (sess.tickCount || 0) + 1;
+  if (sess.tickCount % REPLAY_CHECKPOINT_INTERVAL !== 0) return;
+  if (sess.checkpoints.length >= 600) return; // Cap at 20 minutes
+  sess.checkpoints.push([
+    sess.tickCount,
+    racers.map((r) => [r.x, r.y, r.z, r.vx, r.vy, r.vz, r.heading, r.speed, r.integrity]),
+  ]);
+}
+
+function recordRaceInputFrame(rleArr, input) {
+  if (!rleArr || !input) return;
+  const t = Math.max(0, Math.min(1, Number(input.throttle) || 0));
+  const b = Math.max(0, Math.min(1, Number(input.brake) || 0));
+  const s = Math.max(-1, Math.min(1, Number(input.steer) || 0));
+  const flags =
+    (input.drift ? 1 : 0) |
+    (input.boost ? 2 : 0) |
+    (input.shiftUp ? 4 : 0) |
+    (input.shiftDown ? 8 : 0) |
+    (input.clutch ? 16 : 0);
+
+  const last = rleArr.length > 0 ? rleArr[rleArr.length - 1] : null;
+  if (last && last[1] === t && last[2] === b && last[3] === s && last[4] === flags) {
+    last[0] += 1;
+  } else {
+    rleArr.push([1, t, b, s, flags]);
+  }
+}
+
+async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed = null, isRain = null }) {
+  if (!gameState.assets || !checkActiveBuildReady()) return;
+  audio.unlock();
+  audio.resetRaceTracking();
+  const rainActive = isRain != null ? Boolean(isRain) : (Math.random() < RAIN_CHANCE);
+  await ensureMapLoaded(mapDef, rainActive);
+  gameState.sessionMode = sessionMode;
+  gameState.totalLaps = totalLaps;
+  setupRacers(includeAI, seed);
+  gameState.raceTime = 0;
+  gameState.countdownTimer = 3.0;
+  gameState.mode = 'COUNTDOWN';
+  syncUICanvasVisibility();
+}
+
+async function startOnlineMatch(msg) {
+  if (!gameState.assets || !msg) return;
+  const mapDef = MAPS.find((m) => m.id === msg.mapId) || MAPS[0];
+  audio.unlock();
+  audio.resetRaceTracking();
+  await ensureMapLoaded(mapDef, Boolean(msg.isRain));
+
+  if (msg.playerMoney != null) {
+    playerStore.setMoneyFromServer(msg.playerMoney);
+  }
+
+  gameState.player2Active = false;
+  gameState.tournament = null;
+  gameState.onlineTournament = msg.mode === 'tournament'
+    ? {
+        cupId: msg.cupId || 'blue-square',
+        cupName: msg.cupName || getCupById(msg.cupId || 'blue-square').name,
+        classId: msg.classId || 'STANDARD',
+        classLabel: msg.classLabel || getCupClassById(msg.classId || 'STANDARD').fullLabel,
+        round: Number(msg.round) || 0,
+        totalRounds: Number(msg.totalRounds) || 5,
+        entryFee: Number(msg.entryFee) || 0,
+        standings: Array.isArray(msg.tournamentStandings) ? msg.tournamentStandings : [],
+      }
+    : null;
+  gameState.sessionMode = 'ONLINE';
+  gameState.totalLaps = msg.totalLaps || mapDef.laps || TOTAL_LAPS;
+  gameState.boulders = Array.isArray(msg.boulders)
+    ? msg.boulders.map((b) => ({
+        id: b.id,
+        x: b.x,
+        y: b.y,
+        z: b.z,
+        groundZ: b.groundZ,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        size: b.size,
+        radius: b.radius,
+        height: b.height,
+        weightFactor: b.weightFactor,
+        variant: b.variant || 0,
+        hit: false,
+        stoppedTimer: 0,
+        despawned: false,
+      }))
+    : [];
+  gameState.particles = [];
+  gameState.dnfAnnouncements = [];
+  gameState.racers = [];
+  gameState.player = null;
+  gameState.player2 = null;
+
+  for (const rDef of msg.roster || []) {
+    if (rDef.isHuman) {
+      applyCustomLivery(gameState.assets, rDef.vehicleId, rDef.color, rDef.body || 'suv');
+    }
+    const isLocal = rDef.id === msg.yourRacerId;
+    const racer = createRacer(
+      rDef.spec,
+      rDef.slot,
+      isLocal,
+      rDef.index,
+      rDef.initialZ,
+      rDef.transmission || 'AUTO'
+    );
+    racer.id = rDef.id;
+    racer.vehicleId = rDef.vehicleId;
+    racer.isHuman = Boolean(rDef.isHuman);
+    racer.isLocalPlayer = isLocal;
+    racer.disconnected = Boolean(rDef.disconnected);
+    racer.displayName = rDef.displayName || rDef.buildName || 'RACER';
+    racer.buildName = rDef.buildName || 'CUSTOM RIG';
+    racer.playerNum = isLocal ? 1 : 0;
+    if (racer.disconnected) {
+      racer.exploded = true;
+      racer.dnfReason = DNF_REASONS.QUIT;
+      racer.explodeTimer = 1.2;
+      racer.finished = true;
+      racer.totalProgress = -100;
+      racer._dnfAnnounced = true;
+    }
+    gameState.racers.push(racer);
+    if (isLocal) gameState.player = racer;
+  }
+
+  if (!gameState.player && gameState.racers.length > 0) {
+    gameState.player = gameState.racers[0];
+  }
+
+  initCameraBehindRacer(gameState.camera, gameState.player);
+  gameState.raceTime = 0;
+  gameState.countdownTimer = msg.countdownTimer ?? 3.0;
+  gameState.mode = 'COUNTDOWN';
+  syncUICanvasVisibility();
+}
+
+function formatRaceResultRight(r) {
+  const pts = Number(r.roundPoints) || 0;
+  const isDisconnected = Boolean(r.disconnected || r.dnfReason === DNF_REASONS.QUIT);
+  if (isDisconnected) {
+    if (!r.exploded && r.finishTime != null && r.finishTime > 0) {
+      return `${formatTime(r.finishTime)} (LEFT) | +${pts} PTS`;
+    }
+    return `LEFT | 0 PTS`;
+  }
+  if (r.exploded) {
+    return `DNF (${getDnfShortLabel(r.dnfReason)}) | 0 PTS`;
+  }
+  const timeStr = r.finishTime != null && r.finishTime > 0
+    ? `${r.extrapolated ? '~' : ''}${formatTime(r.finishTime)}`
+    : 'DNF';
+  return `${timeStr} | +${pts} PTS`;
+}
+
+function showTournamentStandingsStep(standingsFinishData, { playCashSound = false } = {}) {
+  finishData = standingsFinishData;
+  menuNav.finishIdx = 0;
+  menuNav.finishRow = (Array.isArray(standingsFinishData.backupBuildIndices) && standingsFinishData.backupBuildIndices.length > 1) ? 1 : 0;
+  if (playCashSound) audio.playMenuCash();
+  else audio.playMenuSelect();
+}
+
+function showOnlineRoundFinished(msg) {
+  if (msg && msg.player) {
+    playerStore.applyServerState(msg.player);
+    garage.syncUI();
+  } else if (msg && msg.playerMoney != null) {
+    playerStore.setMoneyFromServer(msg.playerMoney);
+  }
+  const standings = (msg && Array.isArray(msg.standings)) ? msg.standings : [];
+  const raceStandings = (msg && Array.isArray(msg.raceStandings) && msg.raceStandings.length > 0)
+    ? msg.raceStandings
+    : standings;
+  const localId = onlineClient.yourRacerId;
+  const me = standings.find((s) => s.id === localId) || null;
+  const meRace = raceStandings.find((s) => s.id === localId) || me;
+  const roundNum = (Number(msg.round) || 0) + 1;
+  const totalRounds = Number(msg.totalRounds) || 5;
+  const brokenNames = Array.isArray(msg && msg.brokenParts)
+    ? msg.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId)
+    : [];
+  const brokenSummary = brokenNames.length > 0
+    ? `Broken parts (remove in Garage to repair): ${brokenNames.join(', ')}`
+    : '';
+  const eliminatedNoVehicle = Boolean(msg && msg.eliminatedNoVehicle);
+  const backupBuildIndices = (msg && msg.carBroken && !eliminatedNoVehicle && Array.isArray(msg.backupBuildIndices) && msg.backupBuildIndices.length > 0)
+    ? msg.backupBuildIndices
+    : null;
+  const selectedBackupIdx = backupBuildIndices
+    ? (backupBuildIndices.includes(msg.selectedBackupIdx) ? msg.selectedBackupIdx : backupBuildIndices[0])
+    : null;
+
+  const badge = `ONLINE ${msg.cupName || 'TOURNAMENT'}  •  RD ${roundNum}/${totalRounds}  •  ${msg.mapName || gameState.currentMap.name}`;
+  const rankTitle = me
+    ? (me.exploded
+      ? `${getDnfBannerText(me.dnfReason)} (${ordinal(me.rank)} OVERALL)`
+      : `${ordinal(me.rank)} OVERALL (+${me.roundPoints || 0} PTS)`)
+    : `ROUND ${roundNum} COMPLETE`;
+  let subtitle;
+  if (eliminatedNoVehicle) {
+    subtitle = brokenSummary
+      ? `${brokenSummary}  •  No eligible backup car for ${msg.classLabel || 'this class'}!`
+      : `Car broken! No eligible backup car for ${msg.classLabel || 'this class'}. Repair in Garage.`;
+  } else if (backupBuildIndices) {
+    subtitle = brokenSummary
+      ? `${brokenSummary}  •  Next: ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`
+      : `Car broken! Backup car ready for ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`;
+  } else {
+    subtitle = `Next: ${msg.nextMapName || 'Next Round'} starting in ${msg.intermissionSec || 10}s  •  Payouts at Tournament End`;
+  }
+
+  const racerById = new Map(gameState.racers.map((r) => [r.id, r]));
+  const rows = standings.map((s) => {
+    const isMe = s.id === localId;
+    const isDisconnected = !isMe && Boolean(s.disconnected || s.dnfReason === DNF_REASONS.QUIT);
+    const tag = isMe ? ' (YOU)' : (s.isHuman ? '' : ' [BOT]');
+    const roundTag = isDisconnected
+      ? 'LEFT'
+      : (s.exploded ? `DNF (${getDnfShortLabel(s.dnfReason)})` : `+${s.roundPoints || 0}`);
+    const rObj = racerById.get(s.id);
+    return {
+      left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
+      right: `${roundTag} | ${s.points || 0} PTS`,
+      rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
+      disconnected: isDisconnected,
+      body: s.body || (rObj && rObj.body) || 'suv',
+      color: s.color || (rObj && rObj.color) || [180, 200, 230],
+    };
+  });
+
+  const tournamentStandingsData = {
+    badge,
+    rankTitle,
+    subtitle,
+    rows,
+    primaryLabel: eliminatedNoVehicle ? 'REPAIR IN GARAGE' : `NEXT ROUND SOON...`,
+    onPrimary: eliminatedNoVehicle
+      ? () => {
+        onlineClient.disconnect();
+        gameState.onlineTournament = null;
+        openGarage('BUILD_MENU');
+      }
+      : null,
+    showSecondary: false,
+    secondaryLabel: '',
+    onSecondary: null,
+    backupBuildIndices,
+    selectedBackupIdx,
+    nextRoundNum: backupBuildIndices ? (roundNum + 1) : null,
+    onSelectBackup: backupBuildIndices
+      ? (idx) => {
+        if (!finishData || !finishData.backupBuildIndices || !finishData.backupBuildIndices.includes(idx)) return;
+        audio.playMenuSelect();
+        finishData.selectedBackupIdx = idx;
+        onlineClient.selectTournamentBuild(idx);
+      }
+      : null,
+  };
+
+  const hasExtrapolated = raceStandings.some((s) => s.extrapolated);
+  const raceRows = raceStandings.map((s) => {
+    const isMe = s.id === localId;
+    const isDisconnected = !isMe && Boolean(s.disconnected || s.dnfReason === DNF_REASONS.QUIT);
+    const tag = isMe ? ' (YOU)' : (s.isHuman ? '' : ' [BOT]');
+    const rObj = racerById.get(s.id);
+    return {
+      left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
+      right: formatRaceResultRight(s),
+      rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
+      disconnected: isDisconnected,
+      body: s.body || (rObj && rObj.body) || 'suv',
+      color: s.color || (rObj && rObj.color) || [180, 200, 230],
+    };
+  });
+
+  const raceSubtitleSuffix = eliminatedNoVehicle
+    ? 'Car broken (no eligible backup)  •  Press NEXT'
+    : (backupBuildIndices
+      ? `Car broken! Press NEXT to pick backup car (${msg.intermissionSec || 10}s)`
+      : `Next: ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`);
+
+  finishData = {
+    badge: `ONLINE ${msg.cupName || 'TOURNAMENT'}  •  RD ${roundNum}/${totalRounds}  •  RACE RESULTS`,
+    rankTitle: meRace
+      ? (meRace.exploded
+        ? `${getDnfBannerText(meRace.dnfReason)} (0 PTS)`
+        : `${ordinal(meRace.rank)} PLACE! (+${meRace.roundPoints || 0} PTS)`)
+      : `ROUND ${roundNum} RESULTS`,
+    subtitle: `${msg.mapName || gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}  •  ${raceSubtitleSuffix}`,
+    rows: raceRows,
+    primaryLabel: 'NEXT',
+    onPrimary: () => showTournamentStandingsStep(tournamentStandingsData),
+    showSecondary: false,
+    secondaryLabel: '',
+    onSecondary: null,
+  };
+
+  gameState.mode = 'FINISHED';
+  menuNav.finishIdx = 0;
+  menuNav.finishRow = 0;
+  audio.silenceEngines(0.08);
+  if (eliminatedNoVehicle || (meRace && meRace.exploded)) audio.playMenuError();
+  else audio.playMenuSuccess();
+  syncUICanvasVisibility();
+}
+
+function showOnlineFinishScreen(msg) {
+  const standings = (msg && Array.isArray(msg.standings)) ? msg.standings : [];
+  const localId = onlineClient.yourRacerId;
+  const me = standings.find((s) => s.id === localId) || null;
+  const isTournament = msg && msg.mode === 'tournament';
+
+  if (msg && msg.player) {
+    playerStore.applyServerState(msg.player);
+    garage.syncUI();
+  } else if (msg && msg.playerMoney != null) {
+    playerStore.setMoneyFromServer(msg.playerMoney);
+  }
+  if (msg && Array.isArray(msg.listings)) {
+    marketplace.applyServerListings(msg.listings);
+  }
+
+  let badge;
+  let rankTitle;
+  let subtitle;
+  let rows;
+  let onPrimary;
+
+  const racerById = new Map(gameState.racers.map((r) => [r.id, r]));
+
+  if (isTournament) {
+    const payout = Number(msg.yourPayout) || 0;
+    const isPodium = me && me.rank <= 3;
+    const payoutTag = payout > 0
+      ? (isPodium ? `+$${payout.toLocaleString()}` : `+$${payout.toLocaleString()} ENTRY REFUND`)
+      : '$0';
+    const classTag = msg.classLabel || getCupClassById(msg.classId || 'STANDARD').fullLabel;
+    badge = `ONLINE ${msg.cupName || 'TOURNAMENT'} • ${classTag} COMPLETE`;
+    rankTitle = me
+      ? (me.rank === 1 ? `CHAMPION! (${payoutTag})` : `${ordinal(me.rank)} OVERALL (${payoutTag})`)
+      : 'TOURNAMENT COMPLETE';
+    subtitle = `Entry Fee: $${Number(msg.entryFee || 0).toLocaleString()}  •  Top 3 Paid, 4th-6th Half Entry Back`;
+
+    rows = standings.map((s) => {
+      const isMe = s.id === localId;
+      const isDisconnected = !isMe && Boolean(s.disconnected || s.dnfReason === DNF_REASONS.QUIT);
+      const tag = isMe ? ' (YOU)' : (s.isHuman ? '' : ' [BOT]');
+      const dnfTag = isDisconnected
+        ? 'LEFT • '
+        : (s.exploded ? `DNF (${getDnfShortLabel(s.dnfReason)}) • ` : '');
+      const payTxt = s.payout > 0 ? ` • +$${Number(s.payout).toLocaleString()}` : '';
+      const rObj = racerById.get(s.id);
+      return {
+        left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
+        right: `${dnfTag}${s.points || 0} PTS${payTxt}`,
+        rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
+        disconnected: isDisconnected,
+        body: s.body || (rObj && rObj.body) || 'suv',
+        color: s.color || (rObj && rObj.color) || [180, 200, 230],
+      };
+    });
+
+    const replayCupId = msg.cupId || 'blue-square';
+    const replayClassId = msg.classId || 'STANDARD';
+    onPrimary = () => promptOnlineTournamentVehicle(replayCupId, replayClassId);
+
+    const tournamentStandingsData = {
+      badge,
+      rankTitle,
+      subtitle,
+      rows,
+      primaryLabel: 'PLAY AGAIN',
+      onPrimary,
+      showSecondary: false,
+      secondaryLabel: '',
+      onSecondary: null,
+    };
+
+    const raceStandings = (msg && Array.isArray(msg.raceStandings) && msg.raceStandings.length > 0)
+      ? msg.raceStandings
+      : standings;
+    const meRace = raceStandings.find((s) => s.id === localId) || me;
+    const hasExtrapolated = raceStandings.some((s) => s.extrapolated);
+    const raceRows = raceStandings.map((s) => {
+      const isMe = s.id === localId;
+      const isDisconnected = !isMe && Boolean(s.disconnected || s.dnfReason === DNF_REASONS.QUIT);
+      const tag = isMe ? ' (YOU)' : (s.isHuman ? '' : ' [BOT]');
+      const rObj = racerById.get(s.id);
+      return {
+        left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
+        right: formatRaceResultRight(s),
+        rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
+        disconnected: isDisconnected,
+        body: s.body || (rObj && rObj.body) || 'suv',
+        color: s.color || (rObj && rObj.color) || [180, 200, 230],
+      };
+    });
+
+    gameState.onlineTournament = null;
+    finishData = {
+      badge: `ONLINE ${msg.cupName || 'TOURNAMENT'}  •  FINAL RACE RESULTS`,
+      rankTitle: meRace
+        ? (meRace.exploded
+          ? `${getDnfBannerText(meRace.dnfReason)} (0 PTS)`
+          : `${ordinal(meRace.rank)} PLACE! (+${meRace.roundPoints || 0} PTS)`)
+        : 'FINAL RACE COMPLETE',
+      subtitle: `${(msg && msg.mapName) || gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}  •  Press NEXT for Final Tournament Standings`,
+      rows: raceRows,
+      primaryLabel: 'NEXT',
+      onPrimary: () => showTournamentStandingsStep(tournamentStandingsData, { playCashSound: payout > 0 }),
+      showSecondary: false,
+      secondaryLabel: '',
+      onSecondary: null,
+    };
+  } else {
+    badge = `ONLINE SINGLE RACE  •  ${(msg && msg.mapName) || gameState.currentMap.name}`;
+    rankTitle = me
+      ? (me.exploded ? getDnfBannerText(me.dnfReason) : `${ordinal(me.rank)} PLACE!`)
+      : 'MATCH COMPLETE';
+    subtitle = 'SERVER-AUTHORITATIVE SINGLE RACE  •  NO ENTRY FEE / NO PAYOUT';
+
+    rows = standings.map((s) => {
+      const isMe = s.id === localId;
+      const isDisconnected = !isMe && Boolean(s.disconnected || s.dnfReason === DNF_REASONS.QUIT);
+      const tag = isMe ? ' (YOU)' : (s.isHuman ? '' : ' [BOT]');
+      let timeTxt;
+      if (isDisconnected) {
+        timeTxt = !s.exploded && s.finishTime != null
+          ? `${formatTime(s.finishTime)} (LEFT)`
+          : 'LEFT';
+      } else {
+        timeTxt = s.exploded
+          ? `DNF (${getDnfShortLabel(s.dnfReason)})`
+          : (s.finishTime != null ? formatTime(s.finishTime) : 'DNF');
+      }
+      const rObj = racerById.get(s.id);
+      return {
+        left: `${ordinal(s.rank)}  ${s.displayName}${tag}`,
+        right: timeTxt,
+        rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (s.isHuman ? 'player2-row' : '')),
+        disconnected: isDisconnected,
+        body: s.body || (rObj && rObj.body) || 'suv',
+        color: s.color || (rObj && rObj.color) || [180, 200, 230],
+      };
+    });
+
+    onPrimary = () => promptOnlineSingleVehicle();
+    gameState.onlineTournament = null;
+    finishData = {
+      badge,
+      rankTitle,
+      subtitle,
+      rows,
+      primaryLabel: 'PLAY AGAIN',
+      onPrimary,
+      showSecondary: false,
+      secondaryLabel: '',
+      onSecondary: null,
+    };
+  }
+
+  gameState.mode = 'FINISHED';
+  menuNav.finishIdx = 0;
+  menuNav.finishRow = 0;
+  audio.silenceEngines(0.08);
+  if (me && me.exploded && !isTournament) audio.playMenuError();
+  else audio.playMenuSuccess();
+  syncUICanvasVisibility();
+}
+
+async function startPractice() {
+  if (!checkActiveBuildReady()) return;
+  gameState.tournament = null;
+  resetRaceInputLog(null);
+  const mapDef = MAPS[0]; // Always default map (Canyon Rallycross)
+  await launchSession({
+    sessionMode: 'PRACTICE',
+    mapDef,
+    includeAI: false,
+    totalLaps: mapDef.laps || TOTAL_LAPS,
+  });
+}
+
+async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
+  if (!checkActiveBuildReady()) return;
+  gameState.tournament = null;
+  const cupMaps = getMapsByCup(gameState.selectedTTCupId);
+  const mapDef = cupMaps[mapIdx] || cupMaps[0];
+  try {
+    const resp = await fetch('/api/races/time-trial/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ mapId: mapDef.id, player2Active: Boolean(gameState.player2Active) }),
+    });
+    if (resp.status === 401) {
+      window.location.href = '/login';
+      return;
+    }
+    const data = await resp.json();
+    if (!resp.ok || !data || !data.raceId) {
+      audio.playMenuError();
+      return;
+    }
+    resetRaceInputLog({ mode: 'TIME_TRIAL', raceId: data.raceId, seed: data.seed });
+    await launchSession({
+      sessionMode: 'TIME_TRIAL',
+      mapDef,
+      includeAI: false,
+      totalLaps: mapDef.laps || TOTAL_LAPS,
+      seed: data.seed,
+      isRain: Boolean(data.isRain),
+    });
+  } catch (err) {
+    console.error('Failed to start Time Trial session:', err);
+    audio.playMenuError();
+  }
+}
+
+async function startTournament(
+  cupId = gameState.selectedTournCupId,
+  classId = gameState.selectedTournClassId
+) {
+  if (!checkActiveBuildReady()) return;
+  const cup = getCupById(cupId);
+  const cupClass = getCupClassById(classId);
+  const entryFee = getCupEntryFee(cup, cupClass.id);
+  if (entryFee > 0 && playerStore.getMoney() < entryFee) {
+    audio.playMenuError();
+    return;
+  }
+
+  let startData;
+  try {
+    const resp = await fetch('/api/races/tournament/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        cupId: cup.id,
+        classId: cupClass.id,
+        player2Active: Boolean(gameState.player2Active),
+      }),
+    });
+    if (resp.status === 401) {
+      window.location.href = '/login';
+      return;
+    }
+    startData = await resp.json();
+    if (!resp.ok || !startData || !startData.tournamentId) {
+      audio.playMenuError();
+      return;
+    }
+  } catch (err) {
+    console.error('Failed to start Tournament session:', err);
+    audio.playMenuError();
+    return;
+  }
+
+  if (startData.player) {
+    playerStore.applyServerState(startData.player);
+    garage.syncUI();
+  }
+  if (entryFee > 0) {
+    audio.playMenuCash();
+  }
+
+  const cupMaps = getMapsByCup(cup.id);
+  const build = playerStore.getActiveBuild();
+  const p2Active = Boolean(gameState.player2Active);
+  const standings = new Map();
+  standings.set(VEHICLES[0].id, {
+    id: VEHICLES[0].id,
+    name: p2Active ? `${build.name} (P1)` : build.name,
+    isPlayer: true,
+    playerNum: 1,
+    points: 0,
+  });
+  if (p2Active) {
+    standings.set(PLAYER2_VEHICLE_ID, {
+      id: PLAYER2_VEHICLE_ID,
+      name: `${build.name} (P2)`,
+      isPlayer: true,
+      playerNum: 2,
+      points: 0,
+    });
+  }
+  const aiCount = p2Active ? VEHICLES.length - 2 : VEHICLES.length - 1;
+  for (let i = 1; i <= aiCount; i++) {
+    standings.set(VEHICLES[i].id, {
+      id: VEHICLES[i].id,
+      name: VEHICLES[i].name,
+      isPlayer: false,
+      playerNum: 0,
+      points: 0,
+    });
+  }
+  gameState.tournament = {
+    tournamentId: startData.tournamentId,
+    cupId: cup.id,
+    cup,
+    classId: cupClass.id,
+    cupClass,
+    entryFee,
+    maps: cupMaps,
+    round: 0,
+    totalRounds: cupMaps.length,
+    seed: startData.seed,
+    isRain: Boolean(startData.isRain),
+    standings,
+  };
+  await startTournamentRound(0);
+}
+
+async function startTournamentRound(roundIdx) {
+  if (!gameState.tournament) return;
+  if (!checkActiveBuildReady()) {
+    const validBackups = getValidBuildIndices();
+    if (validBackups.length > 0) {
+      promptTournamentBackupVehicle(gameState.tournament, roundIdx);
+    } else {
+      audio.playMenuError();
+      requestQuitSession(() => {
+        gameState.tournament = null;
+        openGarage('BUILD_MENU');
+      }, 'GARAGE');
+    }
+    return;
+  }
+  const cupMaps = (gameState.tournament && gameState.tournament.maps) || MAPS;
+  const mapDef = cupMaps[roundIdx] || cupMaps[0];
+  gameState.tournament.round = roundIdx;
+  const roundSeed = gameState.tournament.seed || 1;
+  resetRaceInputLog({
+    mode: 'TOURNAMENT',
+    tournamentId: gameState.tournament.tournamentId,
+    round: roundIdx,
+    seed: roundSeed,
+  });
+  await launchSession({
+    sessionMode: 'TOURNAMENT',
+    mapDef,
+    includeAI: true,
+    totalLaps: getTournamentLaps(gameState.tournament.cupId || mapDef.cup, mapDef),
+    seed: roundSeed,
+    isRain: Boolean(gameState.tournament.isRain),
+  });
+}
+
+async function restartCurrentSession() {
+  if (gameState.sessionMode === 'ONLINE') return;
+  if (gameState.sessionMode === 'PRACTICE') await startPractice();
+  else if (gameState.sessionMode === 'TIME_TRIAL') await startTimeTrial(gameState.selectedTTMapIdx);
+  else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+    await startTournamentRound(gameState.tournament.round);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Finish / Leaderboard / Tournament Standings + Cash Payouts
+// ---------------------------------------------------------------------------
+async function showFinishScreen(sortedRacers) {
+  const p = gameState.player;
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+
+  let brokenNames = [];
+  let facePlaceSaleSummary = '';
+  let serverTTRes = null;
+  let serverTournRes = null;
+
+  const formatSaleSummary = (saleRes) => {
+    if (!saleRes) return '';
+    const partsSold = Array.isArray(saleRes.sold) ? saleRes.sold : [];
+    const buildsSold = Array.isArray(saleRes.soldBuilds) ? saleRes.soldBuilds : [];
+    if (partsSold.length === 0 && buildsSold.length === 0) return '';
+    const soldNames = [
+      ...partsSold.map((s) => (PARTS_CATALOG[s.part.partId]?.name || s.part.partId)),
+      ...buildsSold.map((s) => s.build.name),
+    ].join(', ');
+    return `FacePlace Sold: ${soldNames} (+$${Number(saleRes.totalEarned || 0).toLocaleString()})`;
+  };
+
+  if (gameState.sessionMode === 'TIME_TRIAL' && activeRaceSession && activeRaceSession.raceId) {
+    const sess = activeRaceSession;
+    resetRaceInputLog(null);
+    try {
+      const resp = await fetch('/api/races/time-trial/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          raceId: sess.raceId,
+          p1Inputs: sess.p1InputsRLE,
+          p2Inputs: sess.p2InputsRLE,
+          checkpoints: sess.checkpoints,
+        }),
+      });
+      if (resp.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
+      if (resp.ok) {
+        serverTTRes = await resp.json();
+        if (serverTTRes.player) playerStore.applyServerState(serverTTRes.player);
+        if (Array.isArray(serverTTRes.listings)) marketplace.applyServerListings(serverTTRes.listings);
+        if (Array.isArray(serverTTRes.board)) leaderboards.setBoardFromServer(gameState.currentMap.id, serverTTRes.board);
+        if (Array.isArray(serverTTRes.brokenParts) && serverTTRes.brokenParts.length > 0) {
+          brokenNames = serverTTRes.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+        }
+        facePlaceSaleSummary = formatSaleSummary(serverTTRes.facePlaceSales);
+        garage.syncUI();
+      }
+    } catch (err) {
+      console.error('Failed to verify Time Trial finish on server:', err);
+    }
+  } else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament && activeRaceSession && activeRaceSession.tournamentId) {
+    const sess = activeRaceSession;
+    resetRaceInputLog(null);
+    try {
+      const resp = await fetch('/api/races/tournament/round-finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          tournamentId: sess.tournamentId,
+          round: sess.round,
+          p1Inputs: sess.p1InputsRLE,
+          p2Inputs: sess.p2InputsRLE,
+          checkpoints: sess.checkpoints,
+        }),
+      });
+      if (resp.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
+      if (resp.ok) {
+        serverTournRes = await resp.json();
+        if (serverTournRes.player) playerStore.applyServerState(serverTournRes.player);
+        if (Array.isArray(serverTournRes.listings)) marketplace.applyServerListings(serverTournRes.listings);
+        if (serverTournRes.nextSeed != null && gameState.tournament) {
+          gameState.tournament.seed = serverTournRes.nextSeed;
+        }
+        if (serverTournRes.nextIsRain != null && gameState.tournament) {
+          gameState.tournament.isRain = Boolean(serverTournRes.nextIsRain);
+        }
+        if (Array.isArray(serverTournRes.brokenParts) && serverTournRes.brokenParts.length > 0) {
+          brokenNames = serverTournRes.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+        }
+        facePlaceSaleSummary = formatSaleSummary(serverTournRes.facePlaceSales);
+        garage.syncUI();
+      } else {
+        const errBody = await resp.json().catch(() => ({}));
+        console.error('Tournament round-finish rejected by server:', resp.status, errBody.error || resp.statusText);
+        await playerStore.init().catch(() => {});
+        garage.syncUI();
+      }
+    } catch (err) {
+      console.error('Failed to verify Tournament round on server:', err);
+    }
+  }
+
+  const brokenSummary = brokenNames.length > 0
+    ? `Broken parts (remove in Garage to repair): ${brokenNames.join(', ')}`
+    : '';
+  const stillReady = checkActiveBuildReady();
+
+  let badge = 'FINISH';
+  let rankTitle = 'FINISH';
+  let subtitle = '';
+  const rows = [];
+  let primaryLabel = 'RACE AGAIN';
+  let onPrimary = () => restartCurrentSession();
+  let showSecondary = false;
+  let secondaryLabel = 'TRACKS';
+  let onSecondary = () => openMainMenu();
+  let backupBuildIndices = null;
+  let selectedBackupIdx = null;
+  let nextRoundNum = null;
+
+  let tournamentRaceResults = null;
+  let tournamentFinalPayout = 0;
+  let tournamentIsFinalRound = false;
+
+  if (gameState.sessionMode === 'PRACTICE') {
+    const mapDef = gameState.currentMap;
+    badge = p2 ? `2P PRACTICE • ${mapDef.name}` : `PRACTICE • ${mapDef.name}`;
+    if (p2) {
+      if (p.exploded && p2.exploded) {
+        rankTitle = 'BOTH DNF!';
+        subtitle = brokenSummary || `P1: ${getDnfShortLabel(p.dnfReason)}  |  P2: ${getDnfShortLabel(p2.dnfReason)}`;
+      } else {
+        const winner = p.exploded ? 'P2' : (p2.exploded ? 'P1' : (p.finishTime <= p2.finishTime ? 'P1' : 'P2'));
+        rankTitle = `${winner} FINISHED PRACTICE!`;
+        const p1Txt = p.exploded ? `DNF (${getDnfShortLabel(p.dnfReason)})` : formatTime(p.finishTime);
+        const p2Txt = p2.exploded ? `DNF (${getDnfShortLabel(p2.dnfReason)})` : formatTime(p2.finishTime);
+        subtitle = `P1: ${p1Txt}  |  P2: ${p2Txt}`;
+      }
+      rows.push({
+        left: `P1  ${p.name}`,
+        right: p.exploded ? `DNF (${getDnfShortLabel(p.dnfReason)})` : `${formatTime(p.finishTime)} (BEST ${formatTime(p.bestLapTime)})`,
+        rowClass: 'player-row',
+        body: p.body || 'suv',
+        color: p.color || [45, 165, 255],
+      });
+      rows.push({
+        left: `P2  ${p2.name}`,
+        right: p2.exploded ? `DNF (${getDnfShortLabel(p2.dnfReason)})` : `${formatTime(p2.finishTime)} (BEST ${formatTime(p2.bestLapTime)})`,
+        rowClass: 'player2-row',
+        body: p2.body || 'suv',
+        color: p2.color || [255, 128, 36],
+      });
+    } else if (p.exploded) {
+      rankTitle = `${getDnfBannerText(p.dnfReason)} — DNF!`;
+      subtitle = brokenSummary || `${getDnfShortLabel(p.dnfReason)} at ${formatTime(gameState.raceTime)}`;
+    } else {
+      rankTitle = 'PRACTICE COMPLETE!';
+      subtitle = `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}`;
+      rows.push({
+        left: `RUN  ${p.name}`,
+        right: `${formatTime(p.finishTime)} (BEST ${formatTime(p.bestLapTime)})`,
+        rowClass: 'player-row',
+        body: p.body || 'suv',
+        color: p.color || [45, 165, 255],
+      });
+    }
+
+    const hasLegalVehicle = getLegalVehicleEntries().length > 0;
+    if (!stillReady && !hasLegalVehicle) {
+      primaryLabel = 'REPAIR IN GARAGE';
+      onPrimary = () => openGarage('BUILD_MENU');
+    } else {
+      primaryLabel = 'RETRY PRACTICE';
+      onPrimary = () => promptPracticeVehicle();
+    }
+    showSecondary = true;
+    secondaryLabel = 'BUILD MENU';
+    onSecondary = () => openBuildMenu();
+  } else if (gameState.sessionMode === 'TIME_TRIAL') {
+    const mapDef = gameState.currentMap;
+    const wetTag = gameState.isRain ? ' • WET' : '';
+    badge = p2 ? `2P TIME TRIAL • ${mapDef.name}${wetTag}` : `TIME TRIAL • ${mapDef.name}${wetTag}`;
+
+    if (p2) {
+      const bestRank = serverTTRes ? serverTTRes.bestRank : null;
+      if (p.exploded && p2.exploded) {
+        rankTitle = 'BOTH DNF!';
+        subtitle = brokenSummary || `P1: ${getDnfShortLabel(p.dnfReason)}  |  P2: ${getDnfShortLabel(p2.dnfReason)}`;
+      } else {
+        const winner = p.exploded ? 'P2' : (p2.exploded ? 'P1' : (p.finishTime <= p2.finishTime ? 'P1' : 'P2'));
+        rankTitle = bestRank ? `${winner} WINS! (#${bestRank} RECORD)` : `${winner} WINS!`;
+        const p1Txt = p.exploded ? `DNF (${getDnfShortLabel(p.dnfReason)})` : formatTime(p.finishTime);
+        const p2Txt = p2.exploded ? `DNF (${getDnfShortLabel(p2.dnfReason)})` : formatTime(p2.finishTime);
+        subtitle = `P1: ${p1Txt}  |  P2: ${p2Txt}`;
+      }
+    } else if (p.exploded) {
+      rankTitle = `${getDnfBannerText(p.dnfReason)} — DNF!`;
+      subtitle = brokenSummary || `${getDnfShortLabel(p.dnfReason)} at ${formatTime(gameState.raceTime)}`;
+    } else {
+      const rank = serverTTRes ? serverTTRes.rank : null;
+      rankTitle = rank ? `NEW #${rank} RECORD!` : 'RUN COMPLETE!';
+      subtitle = `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}`;
+    }
+
+    const board = leaderboards.getBoard(mapDef.id);
+    board.forEach((entry, idx) => {
+      const matchedVehicle = VEHICLES.find((v) => v.name.toUpperCase() === String(entry.name || '').toUpperCase());
+      const vBody = entry.isPlayer ? (p.body || 'suv') : (matchedVehicle ? matchedVehicle.body : VEHICLES[(idx + 1) % VEHICLES.length].body);
+      const vColor = entry.isPlayer ? (p.color || [45, 165, 255]) : (matchedVehicle ? matchedVehicle.color : VEHICLES[(idx + 1) % VEHICLES.length].color);
+      rows.push({
+        left: `${ordinal(idx + 1)}  ${entry.name} (${entry.build})`,
+        right: formatTime(entry.time),
+        isWet: Boolean(entry.isWet),
+        rowClass: entry.isPlayer ? 'player-row' : '',
+        body: vBody,
+        color: vColor,
+      });
+    });
+
+    const hasLegalVehicle = getLegalVehicleEntries().length > 0;
+    if (!stillReady && !hasLegalVehicle) {
+      primaryLabel = 'REPAIR IN GARAGE';
+      onPrimary = () => openGarage('TITLE');
+    } else {
+      primaryLabel = 'RETRY TRACK';
+      onPrimary = () => promptTimeTrialVehicle(gameState.selectedTTMapIdx);
+    }
+    showSecondary = true;
+    secondaryLabel = 'TRACKS';
+    onSecondary = () => openTimeTrialMenu();
+  } else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+    const t = gameState.tournament;
+    const cup = t.cup || getCupById(t.cupId);
+    const cupMaps = t.maps || MAPS;
+    const isFinalRound = serverTournRes ? Boolean(serverTournRes.isFinalRound) : (t.round >= t.totalRounds - 1);
+    tournamentIsFinalRound = isFinalRound;
+    const roundPoints = new Map();
+    let roundStandings = null;
+
+    if (serverTournRes && serverTournRes.roundPoints) {
+      for (const [id, pts] of Object.entries(serverTournRes.roundPoints)) {
+        roundPoints.set(id, pts);
+      }
+      if (Array.isArray(serverTournRes.roundStandings) && serverTournRes.roundStandings.length > 0) {
+        roundStandings = serverTournRes.roundStandings;
+      }
+      if (Array.isArray(serverTournRes.champTable)) {
+        t.standings = new Map(serverTournRes.champTable.map((e) => [e.id, { ...e }]));
+      }
+    } else {
+      const extrapolated = extrapolateUnfinishedRacers({
+        racers: gameState.racers,
+        track: gameState.track,
+        boulders: gameState.boulders,
+        raceTime: gameState.raceTime,
+        totalLaps: gameState.totalLaps,
+        seed: t.seed || 1,
+      });
+      roundStandings = extrapolated.map((r, idx) => {
+        const pts = r.exploded ? 0 : (TOURNAMENT_POINTS[idx] || 0);
+        roundPoints.set(r.id, pts);
+        const entry = t.standings.get(r.id);
+        if (entry) entry.points += pts;
+        return {
+          id: r.id,
+          name: r.name,
+          playerNum: r.playerNum || 0,
+          isHuman: Boolean(r.playerNum),
+          finished: Boolean(r.finished),
+          exploded: Boolean(r.exploded),
+          dnfReason: r.dnfReason || null,
+          finishTime: r.finished && !r.exploded ? r.finishTime : null,
+          bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
+          rank: idx + 1,
+          roundPoints: pts,
+          extrapolated: Boolean(r.extrapolated),
+        };
+      });
+    }
+
+    if (!roundStandings) {
+      roundStandings = sortedRacers.map((r, idx) => ({
+        id: r.id,
+        name: r.name,
+        playerNum: r.playerNum || 0,
+        isHuman: Boolean(r.playerNum),
+        finished: Boolean(r.finished),
+        exploded: Boolean(r.exploded),
+        dnfReason: r.dnfReason || null,
+        finishTime: r.finished && !r.exploded ? r.finishTime : null,
+        bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
+        rank: idx + 1,
+        roundPoints: roundPoints.get(r.id) || 0,
+        extrapolated: false,
+      }));
+    }
+
+    const roundStandingsById = new Map(roundStandings.map((r) => [r.id, r]));
+    const p1Race = roundStandingsById.get(p.id) || { rank: p.rank, exploded: p.exploded, dnfReason: p.dnfReason, roundPoints: roundPoints.get(p.id) || 0 };
+    const p2Race = p2 ? (roundStandingsById.get(p2.id) || { rank: p2.rank, exploded: p2.exploded, dnfReason: p2.dnfReason, roundPoints: roundPoints.get(p2.id) || 0 }) : null;
+
+    const champTable = Array.from(t.standings.values()).sort((a, b) => b.points - a.points);
+    const p1ChampRank = champTable.findIndex((e) => e.playerNum === 1 || (e.isPlayer && !e.playerNum)) + 1;
+    const p2ChampRank = p2 ? champTable.findIndex((e) => e.playerNum === 2) + 1 : Infinity;
+    const bestChampRank = Math.min(p1ChampRank, p2ChampRank);
+
+    const p1RoundPts = roundPoints.get(p.id) || 0;
+    const p2RoundPts = p2 ? (roundPoints.get(p2.id) || 0) : 0;
+
+    if (isFinalRound) {
+      t.completed = true;
+      const finalPayout = serverTournRes
+        ? Number(serverTournRes.finalPayout || 0)
+        : getTournamentPayout(cup, bestChampRank, t.classId || 'STANDARD');
+      tournamentFinalPayout = finalPayout;
+      const clsLabel = (t.cupClass || getCupClassById(t.classId)).fullLabel;
+      const isPodium = bestChampRank <= 3;
+      const payoutTag = isPodium
+        ? `+$${finalPayout.toLocaleString()}`
+        : `+$${finalPayout.toLocaleString()} ENTRY REFUND`;
+
+      badge = p2 ? `2P ${cup.name} • ${clsLabel} COMPLETE` : `${cup.name} • ${clsLabel} COMPLETE`;
+      if (p2) {
+        const champWinner = p1ChampRank === 1 ? 'P1 CHAMPION!' : p2ChampRank === 1 ? 'P2 CHAMPION!' : `${ordinal(bestChampRank)} OVERALL`;
+        rankTitle = `${champWinner} (${payoutTag})`;
+        subtitle = brokenSummary
+          ? brokenSummary
+          : `P1: ${ordinal(p1ChampRank)}  |  P2: ${ordinal(p2ChampRank)}`;
+      } else {
+        rankTitle = p1ChampRank === 1
+          ? `CHAMPION! (${payoutTag})`
+          : `${ordinal(p1ChampRank)} OVERALL (${payoutTag})`;
+        subtitle = brokenSummary
+          ? brokenSummary
+          : `Final Round: ${p1Race.exploded ? `DNF (${getDnfShortLabel(p1Race.dnfReason)})` : ordinal(p1Race.rank)} (+${p1RoundPts} PTS)`;
+      }
+    } else {
+      badge = `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • ${gameState.currentMap.name}`;
+      if (p2) {
+        const p1Res = p1Race.exploded ? `DNF (${getDnfShortLabel(p1Race.dnfReason)})` : `${ordinal(p1Race.rank)} (+${p1RoundPts})`;
+        const p2Res = p2Race.exploded ? `DNF (${getDnfShortLabel(p2Race.dnfReason)})` : `${ordinal(p2Race.rank)} (+${p2RoundPts})`;
+        rankTitle = `P1 ${p1Res} | P2 ${p2Res}`;
+      } else {
+        rankTitle = p1Race.exploded
+          ? `${getDnfBannerText(p1Race.dnfReason)} (0 PTS)`
+          : `${ordinal(p1Race.rank)} PLACE! (+${p1RoundPts} PTS)`;
+      }
+      subtitle = brokenSummary
+        ? brokenSummary
+        : `Next: ${cupMaps[t.round + 1].name}  •  Payouts at Tournament End`;
+    }
+
+    const roundRacerById = new Map(gameState.racers.map((r) => [r.id, r]));
+    champTable.forEach((entry, idx) => {
+      const gain = roundPoints.get(entry.id) || 0;
+      const rObj = roundRacerById.get(entry.id);
+      const rRes = roundStandingsById.get(entry.id);
+      const exploded = Boolean((rRes && rRes.exploded) || (rObj && rObj.exploded));
+      const dnfReason = (rRes && rRes.dnfReason) || (rObj && rObj.dnfReason) || null;
+      const tag = !p2 && entry.isPlayer ? ' (YOU)' : '';
+      const roundTag = exploded ? `DNF (${getDnfShortLabel(dnfReason)})` : `+${gain}`;
+      rows.push({
+        left: `${ordinal(idx + 1)}  ${entry.name}${tag}`,
+        right: `${roundTag} | ${entry.points} PTS`,
+        rowClass: entry.playerNum === 2 ? 'player2-row' : (entry.isPlayer ? 'player-row' : ''),
+        body: (rObj && rObj.body) || 'suv',
+        color: (rObj && rObj.color) || [180, 200, 230],
+      });
+    });
+
+    const hasExtrapolated = roundStandings.some((r) => r.extrapolated);
+    const raceRows = roundStandings.map((r) => {
+      const rObj = roundRacerById.get(r.id);
+      const entry = t.standings.get(r.id);
+      const displayName = (entry && entry.name) || r.name || (rObj && rObj.name) || 'RACER';
+      const isP1Row = r.playerNum === 1 || (entry && entry.isPlayer && entry.playerNum !== 2);
+      const isP2Row = r.playerNum === 2 || (entry && entry.playerNum === 2);
+      const tag = !p2 && isP1Row ? ' (YOU)' : '';
+      return {
+        left: `${ordinal(r.rank)}  ${displayName}${tag}`,
+        right: formatRaceResultRight(r),
+        rowClass: isP2Row ? 'player2-row' : (isP1Row ? 'player-row' : ''),
+        body: (rObj && rObj.body) || 'suv',
+        color: (rObj && rObj.color) || [180, 200, 230],
+      };
+    });
+
+    let raceRankTitle;
+    if (p2) {
+      const p1Res = p1Race.exploded ? `DNF (${getDnfShortLabel(p1Race.dnfReason)})` : `${ordinal(p1Race.rank)} (+${p1RoundPts})`;
+      const p2Res = p2Race.exploded ? `DNF (${getDnfShortLabel(p2Race.dnfReason)})` : `${ordinal(p2Race.rank)} (+${p2RoundPts})`;
+      raceRankTitle = `P1 ${p1Res} | P2 ${p2Res}`;
+    } else {
+      raceRankTitle = p1Race.exploded
+        ? `${getDnfBannerText(p1Race.dnfReason)} (0 PTS)`
+        : `${ordinal(p1Race.rank)} PLACE! (+${p1RoundPts} PTS)`;
+    }
+
+    tournamentRaceResults = {
+      badge: `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • RACE RESULTS`,
+      rankTitle: raceRankTitle,
+      subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}  •  Press NEXT for Tournament Standings`,
+      rows: raceRows,
+      primaryLabel: 'NEXT',
+      onPrimary: null,
+      showSecondary: false,
+      secondaryLabel: '',
+      onSecondary: null,
+    };
+
+    const nextRoundIdx = t.round + 1;
+    const needsBackupOrRepair = !stillReady && !isFinalRound;
+    const validBackupIndices = needsBackupOrRepair
+      ? getValidBuildIndices()
+      : [];
+    const canContinueWithBackup = validBackupIndices.length > 0;
+
+    if (needsBackupOrRepair && canContinueWithBackup) {
+      primaryLabel = `BACKUP CAR (RD ${nextRoundIdx + 1})`;
+      onPrimary = () => promptTournamentBackupVehicle(t, nextRoundIdx);
+      showSecondary = true;
+      secondaryLabel = 'GARAGE';
+      onSecondary = () => {
+        requestQuitSession(() => {
+          gameState.tournament = null;
+          openGarage('BUILD_MENU');
+        }, 'GARAGE');
+      };
+    } else if (needsBackupOrRepair) {
+      primaryLabel = 'REPAIR IN GARAGE';
+      onPrimary = () => {
+        requestQuitSession(() => {
+          gameState.tournament = null;
+          openGarage('BUILD_MENU');
+        }, 'GARAGE');
+      };
+    } else if (isFinalRound) {
+      primaryLabel = 'NEW TOURNAMENT';
+      onPrimary = () => promptTournamentVehicle(cup.id, t.classId || 'STANDARD');
+    } else {
+      primaryLabel = `NEXT: RD ${nextRoundIdx + 1}`;
+      onPrimary = () => startTournamentRound(nextRoundIdx);
+    }
+  }
+
+  if (facePlaceSaleSummary) {
+    subtitle = subtitle ? `${subtitle}  |  ${facePlaceSaleSummary}` : facePlaceSaleSummary;
+  }
+
+  const standingsFinishData = {
+    badge,
+    rankTitle,
+    subtitle,
+    rows,
+    primaryLabel,
+    onPrimary,
+    showSecondary,
+    secondaryLabel,
+    onSecondary,
+    backupBuildIndices,
+    selectedBackupIdx,
+    nextRoundNum,
+    onSelectBackup: (idx) => {
+      if (!finishData || !finishData.backupBuildIndices || !finishData.backupBuildIndices.includes(idx)) return;
+      audio.playMenuSelect();
+      finishData.selectedBackupIdx = idx;
+    },
+  };
+
+  if (tournamentRaceResults) {
+    tournamentRaceResults.onPrimary = () => showTournamentStandingsStep(standingsFinishData, {
+      playCashSound: tournamentIsFinalRound && tournamentFinalPayout > 0,
+    });
+    finishData = tournamentRaceResults;
+    menuNav.finishIdx = 0;
+    menuNav.finishRow = 0;
+  } else {
+    finishData = standingsFinishData;
+    menuNav.finishIdx = 0;
+    menuNav.finishRow = (Array.isArray(backupBuildIndices) && backupBuildIndices.length > 1) ? 1 : 0;
+  }
+  audio.silenceEngines(0.08);
+  const allWrecked = p2 ? (p.exploded && p2.exploded) : p.exploded;
+  if (allWrecked) audio.playMenuError();
+  else audio.playMenuSuccess();
+  syncUICanvasVisibility();
+}
+
+// ---------------------------------------------------------------------------
+// Shop Purchase Helpers
+// ---------------------------------------------------------------------------
+function handleBuyFacePlaceListing(l, { fromGarageInspect = false } = {}) {
+  const colorIdx = getBuildColorIdx(l.build);
+  const col = LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0];
+  const setNotice = (msg) => {
+    notices.fp = msg;
+    if (fromGarageInspect) notices.garage = msg;
+  };
+  if (!playerStore.hasGarageSpace(CHASSIS_GARAGE_SPACE)) {
+    const sp = playerStore.getGarageSpaceInfo();
+    audio.playMenuError();
+    setNotice(`Need ${CHASSIS_GARAGE_SPACE} garage space (${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Rainforest > Tools!`);
+    return;
+  }
+  if (playerStore.getBuilds().length >= 5) {
+    audio.playMenuError();
+    setNotice('Garage full (max 5 builds).');
+    return;
+  }
+  if (playerStore.getMoney() < l.price) {
+    audio.playMenuError();
+    setNotice(`Need $${l.price} (you have $${playerStore.getMoney()}).`);
+    return;
+  }
+  openConfirmModal({
+    badge: 'FACEPLACE PURCHASE',
+    title: l.build.name,
+    price: l.price,
+    desc: `${l.chassisName} (${col.name}) • Uses ${CHASSIS_GARAGE_SPACE} garage space • ${l.stats.isRaceReady ? 'Complete rig' : `Missing ${l.stats.missingRequired.length} required part(s)`}`,
+    onConfirm: async () => {
+      const res = await marketplace.buyFacePlaceListing(l.listingId, playerStore);
+      if (res.ok) {
+        audio.playMenuCash();
+        notices.fp = `Bought ${l.build.name} for $${l.price.toLocaleString()}! Check your Garage Workshop.`;
+        garage.syncUI();
+        if (fromGarageInspect && gameState.mode === 'GARAGE' && garage.isFacePlaceInspect()) {
+          closeGarage();
+        }
+      } else {
+        audio.playMenuError();
+        setNotice(res.reason);
+      }
+    },
+  });
+}
+
+function handleBuyRfChassis(ch, colorIdx = null) {
+  const qObj = QUALITIES[rfQuality] || QUALITIES.STANDARD;
+  const price = getRainforestPrice(ch.baseCost, rfQuality);
+  const resolvedColorIdx = Number.isInteger(colorIdx) ? colorIdx : getChassisColorIdx(ch.id);
+  const livery = LIVERY_COLORS[resolvedColorIdx] || LIVERY_COLORS[0];
+  if (!playerStore.hasGarageSpace(CHASSIS_GARAGE_SPACE)) {
+    const sp = playerStore.getGarageSpaceInfo();
+    audio.playMenuError();
+    notices.rf = `Need ${CHASSIS_GARAGE_SPACE} garage space (${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Tools!`;
+    return;
+  }
+  if (playerStore.getBuilds().length >= 5) {
+    audio.playMenuError();
+    notices.rf = 'Garage full (max 5 builds).';
+    return;
+  }
+  if (playerStore.getMoney() < price) {
+    audio.playMenuError();
+    notices.rf = `Need $${price} (you have $${playerStore.getMoney()}).`;
+    return;
+  }
+  openConfirmModal({
+    badge: 'RAINFOREST.COM',
+    title: `${qObj.label} ${livery.name} ${ch.name}`,
+    price,
+    desc: `${ch.examples} • ${livery.name} Paint • Uses ${CHASSIS_GARAGE_SPACE} garage space • ${ch.baseWeight.toLocaleString()}/${ch.maxWeight.toLocaleString()} LBS`,
+    onConfirm: async () => {
+      const res = await marketplace.buyRainforestChassis(ch.id, rfQuality, playerStore, resolvedColorIdx);
+      if (res.ok) audio.playMenuCash();
+      else audio.playMenuError();
+      notices.rf = res.ok ? `Purchased ${qObj.label} ${livery.name} ${ch.name} chassis!` : res.reason;
+      garage.syncUI();
+    },
+  });
+}
+
+function handleBuyRfPart(part) {
+  const qObj = QUALITIES[rfQuality] || QUALITIES.STANDARD;
+  const price = getRainforestPrice(part.baseCost, rfQuality);
+  if (!playerStore.hasGarageSpace(PART_GARAGE_SPACE)) {
+    const sp = playerStore.getGarageSpaceInfo();
+    audio.playMenuError();
+    notices.rf = `Garage full (${sp.used}/${sp.capacity} parts in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Sell parts or buy a Bay in Tools!`;
+    return;
+  }
+  if (playerStore.getMoney() < price) {
+    audio.playMenuError();
+    notices.rf = `Need $${price} (you have $${playerStore.getMoney()}).`;
+    return;
+  }
+  openConfirmModal({
+    badge: 'RAINFOREST.COM',
+    title: `${qObj.label} ${part.name}`,
+    price,
+    desc: `${part.required ? 'Required Part' : 'Optional Part'} • Uses ${PART_GARAGE_SPACE} garage space • ${formatEffectsSummary(part.effects, rfQuality, part.weight)}`,
+    onConfirm: async () => {
+      const res = await marketplace.buyRainforestPart(part.id, rfQuality, playerStore);
+      if (res.ok) audio.playMenuCash();
+      else audio.playMenuError();
+      notices.rf = res.ok ? `Added ${qObj.label} ${part.name} to inventory!` : res.reason;
+      garage.syncUI();
+    },
+  });
+}
+
+function handleBuyRfTool(tool) {
+  if (tool.id === 'garage_bay' && playerStore.getGarageBays() >= MAX_GARAGE_BAYS) {
+    audio.playMenuError();
+    notices.rf = `Garage is already at maximum capacity (${MAX_GARAGE_BAYS} bays).`;
+    return;
+  }
+  const price = tool.price;
+  if (playerStore.getMoney() < price) {
+    audio.playMenuError();
+    notices.rf = `Need $${price.toLocaleString()} (you have $${playerStore.getMoney().toLocaleString()}).`;
+    return;
+  }
+  const sp = playerStore.getGarageSpaceInfo();
+  openConfirmModal({
+    badge: 'RAINFOREST TOOLS',
+    title: `${tool.name} UPGRADE`,
+    price,
+    desc: `${tool.description} Expands capacity from ${sp.capacity} to ${sp.capacity + GARAGE_BAY_CAPACITY} parts (${sp.bays + 1} bays).`,
+    onConfirm: async () => {
+      const res = await marketplace.buyRainforestTool(tool.id, playerStore);
+      if (res.ok) {
+        audio.playMenuCash();
+        const nextSp = playerStore.getGarageSpaceInfo();
+        notices.rf = `Purchased ${tool.name}! Garage now has ${nextSp.bays} bays (${nextSp.capacity} part spaces).`;
+      } else {
+        audio.playMenuError();
+        notices.rf = res.reason;
+      }
+      garage.syncUI();
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Canvas UI Actions & ViewModel Builder
+// ---------------------------------------------------------------------------
+const uiActions = {
+  logout: () => {
+    window.location.href = '/logout';
+  },
+  openTeacherPanel: () => {
+    audio.playMenuSelect();
+    window.open('/teacher', '_blank', 'noopener');
+  },
+  toggleMute: () => {
+    audio.toggleMute();
+  },
+  openAudioSettings: () => {
+    audio.playMenuSelect();
+    openAudioSettingsModal();
+  },
+  closeAudioSettings: () => {
+    audio.playMenuBack();
+    closeAudioSettingsModal();
+  },
+  setAudioVolume: (channel, value) => {
+    audio.setVolume(channel, value);
+  },
+  adjustAudioVolume: (channel, delta) => {
+    audio.adjustVolume(channel, delta);
+    if (channel === 'sfx') audio.playMenuMove();
+  },
+  resetAudioVolumes: () => {
+    audio.resetVolumes();
+    audio.playMenuSelect();
+  },
+  openOnline: () => {
+    audio.playMenuSelect();
+    openOnlineModeModal();
+  },
+  selectOnlineMode: (idx) => {
+    confirmOnlineModeSelect(idx);
+  },
+  setOnlineTournTab: (tab) => {
+    audio.playMenuSelect();
+    gameState.onlineTournTab = tab === 'CREATE_CUSTOM' ? 'CREATE_CUSTOM' : 'JOIN_ANY';
+    menuNav.onlineTournRow = 1;
+    if (gameState.onlineTournTab === 'JOIN_ANY') {
+      refreshOnlineOpenLobbies();
+    }
+  },
+  selectOnlineCup: (cupId) => {
+    audio.playMenuSelect();
+    gameState.selectedOnlineCupId = cupId;
+    menuNav.onlineTournRow = 2;
+  },
+  selectOnlineClass: (classId) => {
+    audio.playMenuSelect();
+    gameState.selectedOnlineClassId = getCupClassById(classId).id;
+    menuNav.onlineTournRow = 3;
+  },
+  joinOnlineSingle: () => {
+    audio.playMenuSelect();
+    promptOnlineSingleVehicle();
+  },
+  joinOnlineTournament: () => {
+    audio.playMenuSelect();
+    promptOnlineTournamentVehicle(gameState.selectedOnlineCupId, gameState.selectedOnlineClassId);
+  },
+  joinOnlineAnyTournament: () => {
+    audio.playMenuSelect();
+    joinOnlineAnyTournament();
+  },
+  joinSpecificOnlineLobby: (cupId, classId) => {
+    audio.playMenuSelect();
+    promptOnlineTournamentVehicle(cupId, classId);
+  },
+  selectVehicleEntry: (entryIdx) => {
+    confirmVehicleSelect(entryIdx);
+  },
+  closeVehicleSelect: () => {
+    audio.playMenuBack();
+    closeVehicleSelectModal();
+  },
+  goToGarageFromVehicleSelect: () => {
+    goToGarageFromVehicleSelect();
+  },
+  cancelOnline: () => {
+    audio.playMenuBack();
+    openLastOnlineMenu();
+  },
+  openBuildMenu: () => {
+    audio.playMenuSelect();
+    openBuildMenu();
+  },
+  openGarageFromBuild: () => {
+    audio.playMenuSelect();
+    openGarage('BUILD_MENU');
+  },
+  openFacePlaceFromBuild: () => {
+    audio.playMenuSelect();
+    openFacePlace('BUILD_MENU');
+  },
+  openRainforestFromBuild: () => {
+    audio.playMenuSelect();
+    openRainforest('BUILD_MENU');
+  },
+  startPractice: () => {
+    audio.playMenuSelect();
+    promptPracticeVehicle();
+  },
+  openJob: () => {
+    audio.playMenuSelect();
+    openJobQuiz();
+  },
+  openGarage: () => {
+    audio.playMenuSelect();
+    openGarage('BUILD_MENU');
+  },
+  openGarageFromPause: () => {
+    audio.playMenuSelect();
+    openGarage('PAUSED');
+  },
+  openTimeTrial: () => {
+    audio.playMenuSelect();
+    openTimeTrialMenu();
+  },
+  openTournament: () => {
+    audio.playMenuSelect();
+    openTournamentMenu();
+  },
+  openMainMenu: () => {
+    audio.playMenuBack();
+    openMainMenu();
+  },
+  quitToMenu: () => {
+    audio.playMenuBack();
+    requestQuitSession(() => openMainMenu(), 'MAIN MENU');
+  },
+  selectBuild: (idx) => {
+    audio.playMenuSelect();
+    playerStore.selectBuild(idx);
+    garage.syncUI();
+  },
+  selectTTCup: (cupId) => {
+    audio.playMenuSelect();
+    if (gameState.selectedTTCupId !== cupId) {
+      gameState.selectedTTCupId = cupId;
+      gameState.selectedTTMapIdx = 0;
+    }
+    menuNav.ttRow = 1;
+  },
+  selectTTMap: (idx) => {
+    audio.playMenuSelect();
+    gameState.selectedTTMapIdx = idx;
+    menuNav.ttRow = 2;
+  },
+  selectTournCup: (cupId) => {
+    audio.playMenuSelect();
+    gameState.selectedTournCupId = cupId;
+    menuNav.tournRow = 1;
+  },
+  selectTournClass: (classId) => {
+    audio.playMenuSelect();
+    gameState.selectedTournClassId = getCupClassById(classId).id;
+    menuNav.tournRow = 2;
+  },
+  startTimeTrial: () => {
+    audio.playMenuSelect();
+    promptTimeTrialVehicle();
+  },
+  startTournament: () => {
+    audio.playMenuSelect();
+    promptTournamentVehicle();
+  },
+  closeGarage: () => {
+    audio.playMenuBack();
+    closeGarage();
+  },
+  breakDownBuild: () => {
+    if (garage.isViewOnly()) return;
+    const info = garage.getDisplayedBuildWithStats();
+    if (!info || !info.build) return;
+    const installedCount = getAllInstalledParts(info.build).length;
+    if (installedCount === 0) {
+      notices.garage = 'No installed parts to strip from this chassis.';
+      audio.playMenuSelect();
+      return;
+    }
+    if (!playerStore.hasGarageSpace(installedCount * PART_GARAGE_SPACE)) {
+      const sp = playerStore.getGarageSpaceInfo();
+      notices.garage = `Need ${installedCount} free garage space (${sp.free} free). Sell parts or buy a Bay in Rainforest > Tools!`;
+      audio.playMenuError();
+      return;
+    }
+    openConfirmModal({
+      badge: 'CONFIRM BREAK DOWN',
+      rightPill: `${installedCount} PART${installedCount === 1 ? '' : 'S'}`,
+      title: `BREAK DOWN ${info.build.name}?`,
+      desc: `Strips all ${installedCount} installed part(s) and returns them to your inventory, leaving a bare chassis.`,
+      balanceText: 'Reinstalling parts later requires mechanic checks.',
+      confirmLabel: 'BREAK DOWN',
+      confirmVariant: 'danger',
+      onConfirm: () => {
+        audio.playMenuSelect();
+        garage.breakDownActiveBuild();
+      },
+    });
+  },
+  selectGarageBuild: (idx) => {
+    audio.playMenuSelect();
+    garage.selectDisplayedBuild(idx);
+    menuUI.resetScroll('garageInspector');
+    garageInspectorLocked = false;
+    menuNav.garageZone = 'RADIAL';
+  },
+  hoverGarageSlot: (slotKey) => {
+    if (garageInspectorLocked) return;
+    if (garage.selectedSlotKey !== slotKey) {
+      garage.selectSlot(slotKey);
+      menuUI.resetScroll('garageInspector');
+      const idx = GARAGE_RADIAL_SLOTS.findIndex((s) => s.key === slotKey);
+      if (idx >= 0) menuNav.garageRadialIdx = idx;
+    }
+  },
+  selectGarageSlot: (slotKey) => {
+    audio.playMenuSelect();
+    if (garage.selectedSlotKey !== slotKey) {
+      garage.selectSlot(slotKey);
+      menuUI.resetScroll('garageInspector');
+    }
+    garageInspectorLocked = true;
+    const idx = GARAGE_RADIAL_SLOTS.findIndex((s) => s.key === slotKey);
+    if (idx >= 0) menuNav.garageRadialIdx = idx;
+    const inspIds = getGarageInspectorIds();
+    if (inspIds.length > 0) {
+      menuNav.garageInspIdx = 0;
+      menuNav.garageZone = 'INSPECTOR';
+    } else {
+      menuNav.garageZone = 'RADIAL';
+    }
+  },
+  removePart: (slotKey, partUid = null) => {
+    audio.playMenuSelect();
+    garage.requestRemovePart(slotKey, partUid);
+  },
+  installPart: (slotKey, partUid) => {
+    audio.playMenuSelect();
+    garage.requestInstallPart(slotKey, partUid);
+  },
+  repairPart: (partUid) => {
+    audio.playMenuSelect();
+    garage.requestRepairPart(partUid);
+  },
+  repairInstalledPart: (slotKey, partUid = null) => {
+    audio.playMenuSelect();
+    garage.requestRepairInstalledPart(slotKey, partUid);
+  },
+  closeShop: () => {
+    audio.playMenuBack();
+    closeShop();
+  },
+  setFpTab: (tab) => {
+    audio.playMenuSelect();
+    fpActiveTab = tab;
+    notices.fp = '';
+    menuNav.shopGridIdx = 0;
+    menuUI.resetScroll('faceplace');
+    menuNav.shopZone = getShopGridCount('FACEPLACE') > 0 ? 'GRID' : 'TABS';
+  },
+  buyFacePlaceListing: (l) => handleBuyFacePlaceListing(l),
+  inspectFacePlaceListing: (l) => {
+    audio.playMenuSelect();
+    openFacePlaceInspectGarage(l);
+  },
+  buyInspectedFacePlaceListing: () => {
+    const l = garage.getInspectedListing();
+    if (!l) return;
+    handleBuyFacePlaceListing(l, { fromGarageInspect: true });
+  },
+  listPartForSale: async (p, def) => {
+    const res = await playerStore.queuePartForSale(p.uid);
+    if (res.ok) {
+      audio.playMenuSelect();
+      notices.fp = `Listed ${def.name} on FacePlace (+$${res.price}, 50% chance to sell after each race).`;
+    } else {
+      audio.playMenuError();
+      notices.fp = res.reason || 'Failed to list part.';
+    }
+    garage.syncUI();
+  },
+  cancelPartSale: async (p, def) => {
+    const res = await playerStore.cancelPartSale(p.uid);
+    if (res.ok) {
+      audio.playMenuBack();
+      notices.fp = `Removed ${def.name} from FacePlace sale queue.`;
+    } else {
+      audio.playMenuError();
+      notices.fp = res.reason || 'Failed to cancel listing.';
+    }
+    garage.syncUI();
+  },
+  listBuildForSale: async (build) => {
+    const check = playerStore.canQueueBuildForSale(build.id);
+    if (!check.ok) {
+      audio.playMenuError();
+      notices.fp = check.reason;
+      return;
+    }
+    const res = await playerStore.queueBuildForSale(build.id);
+    if (res.ok) {
+      audio.playMenuSelect();
+      notices.fp = `Listed bare chassis ${build.name} on FacePlace (+$${res.price}, 50% chance to sell after each race).`;
+    } else {
+      audio.playMenuError();
+      notices.fp = res.reason || 'Failed to list chassis.';
+    }
+    garage.syncUI();
+  },
+  cancelBuildSale: async (build) => {
+    const res = await playerStore.cancelBuildSale(build.id);
+    if (res.ok) {
+      audio.playMenuBack();
+      notices.fp = `Removed ${build.name} from FacePlace sale queue.`;
+    } else {
+      audio.playMenuError();
+      notices.fp = res.reason || 'Failed to cancel chassis listing.';
+    }
+    garage.syncUI();
+  },
+  setRfQuality: (q) => {
+    audio.playMenuSelect();
+    rfQuality = q;
+    menuNav.shopZone = 'CATS';
+  },
+  setRfCategory: (cat) => {
+    audio.playMenuSelect();
+    rfCategory = cat;
+    menuNav.shopGridIdx = 0;
+    menuUI.resetScroll('rainforest');
+    menuNav.shopZone = getShopGridCount('RAINFOREST') > 0 ? 'GRID' : 'CATS';
+  },
+  buyRfChassis: (ch, colorIdx) => handleBuyRfChassis(ch, colorIdx),
+  buyRfPart: (part) => handleBuyRfPart(part),
+  buyRfTool: (tool) => handleBuyRfTool(tool),
+  resumeRace: () => resumeRace(),
+  restartRace: () => {
+    audio.playMenuSelect();
+    restartCurrentSession();
+  },
+  answerQuiz: (idx) => handleQuizAnswer(idx),
+  closeQuiz: () => {
+    audio.playMenuBack();
+    closeSkillCheckQuiz();
+  },
+  acceptConfirm: () => acceptConfirmModal(),
+  closeConfirm: () => {
+    audio.playMenuBack();
+    closeConfirmModal();
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Category-Based Drill-Down Menu Navigation (A = Drill Down, B / R-Click = Back)
+// ---------------------------------------------------------------------------
+const RF_QUALITY_ORDER = ['LOW', 'STANDARD', 'HIGH'];
+
+const menuNav = {
+  titleZone: 'MODES', // 'MODES' | 'TOPBAR'
+  titleIdx: 0,
+  titleTopIdx: 0, // 0: SFX, 1: LOGOUT
+  buildIdx: 0, // 0..4 cards
+  onlineTournRow: 0, // 0: Top Tabs, 1: Join Any CTA / Cup, 2: Class, 3: Create Lobby CTA
+  ttRow: 0, // 0: Cup, 1: Track, 2: Build, 3: Start
+  tournRow: 0, // 0: Cup, 1: Build, 2: Start
+  // Garage drill-down: FLEET -> RADIAL (Chassis & Parts) -> INSPECTOR
+  garageZone: 'FLEET', // 'FLEET' | 'RADIAL' | 'INSPECTOR'
+  garageRadialIdx: 0,
+  garageInspIdx: 0,
+  // Shop drill-down:
+  //   FACEPLACE: TABS -> GRID
+  //   RAINFOREST: QUALITY -> CATS -> GRID
+  shopZone: 'TABS', // 'TABS' | 'QUALITY' | 'CATS' | 'GRID'
+  shopGridIdx: 0,
+  pauseIdx: 0,
+  finishIdx: 0,
+  finishRow: 0, // 0: bottom action buttons, 1: backup car picker row
+  lastFocusId: null,
+};
+
+function getGarageRadialCount() {
+  return (!garage.isViewOnly() || garage.isFacePlaceInspect())
+    ? GARAGE_RADIAL_SLOTS.length + 1
+    : GARAGE_RADIAL_SLOTS.length;
+}
+
+function getGarageInspectorIds() {
+  if (garage.isViewOnly()) return [];
+  const info = garage.getDisplayedBuildWithStats();
+  if (!info) return [];
+  const ids = [];
+  const slotKey = garage.selectedSlotKey;
+  const installed = getInstalledPartsForSlot(info.build, slotKey);
+  installed.forEach((inst, i) => {
+    ids.push(`garage-insp-remove-${i}`);
+    if (inst && inst.broken) ids.push(`garage-insp-repair-${i}`);
+  });
+  const inv = playerStore.getInventoryForSlot(slotKey);
+  inv.forEach((_, i) => ids.push(`garage-insp-inv-${i}`));
+  return ids;
+}
+
+function getShopGridCount(mode) {
+  if (mode === 'FACEPLACE') {
+    if (fpActiveTab === 'BUY') return marketplace.getFacePlaceListings().length;
+    return (
+      playerStore.getListedBuilds().length +
+      playerStore.getBareUnlistedBuilds().length +
+      playerStore.getListedParts().length +
+      playerStore.getInventory().length
+    );
+  }
+  return getRainforestCatalogItems(rfCategory, LIVERY_COLORS).length;
+}
+
+function getFinishBtnCount() {
+  if (!finishData) return 1;
+  return finishData.showSecondary ? 3 : 2;
+}
+
+function getVehicleSelectFocusIds() {
+  if (!vehicleSelectModal) return [];
+  const ids = [];
+  if (!vehicleSelectModal.errorText) {
+    vehicleSelectModal.entries.forEach((_, i) => ids.push(`veh-select-${i}`));
+  }
+  if (vehicleSelectModal.entries.length === 0 && vehicleSelectModal.canGoToGarage) {
+    ids.push('veh-select-garage');
+  }
+  ids.push('veh-select-cancel');
+  return ids;
+}
+
+/**
+ * Unified "B button" / Right-Click / Escape back navigation across all menus & modals.
+ */
+function handleMenuBack() {
+  if (menuUI.editingBuildName) {
+    menuUI.commitBuildNameEdit();
+    return;
+  }
+  if (activeConfirm) {
+    audio.playMenuBack();
+    closeConfirmModal();
+    return;
+  }
+  if (audioSettingsModal) {
+    audio.playMenuBack();
+    closeAudioSettingsModal();
+    return;
+  }
+  if (vehicleSelectModal) {
+    uiActions.closeVehicleSelect();
+    return;
+  }
+  if (onlineModeModal) {
+    audio.playMenuBack();
+    closeOnlineModeModal();
+    return;
+  }
+  if (quizState) {
+    audio.playMenuBack();
+    closeSkillCheckQuiz();
+    return;
+  }
+
+  const m = gameState.mode;
+  if (m === 'TITLE') {
+    if (menuNav.titleZone === 'TOPBAR') {
+      menuNav.titleZone = 'MODES';
+      audio.playMenuBack();
+    }
+  } else if (m === 'BUILD_MENU') {
+    audio.playMenuBack();
+    openMainMenu();
+  } else if (m === 'ONLINE_SINGLE_MENU') {
+    audio.playMenuBack();
+    openMainMenu({ reopenOnlineModal: true });
+  } else if (m === 'ONLINE_TOURNAMENT_MENU') {
+    if (menuNav.onlineTournRow > 0) {
+      audio.playMenuBack();
+      menuNav.onlineTournRow -= 1;
+    } else {
+      audio.playMenuBack();
+      openMainMenu({ reopenOnlineModal: true });
+    }
+  } else if (m === 'ONLINE_LOBBY') {
+    audio.playMenuBack();
+    openLastOnlineMenu();
+  } else if (m === 'GARAGE') {
+    if (menuNav.garageZone === 'INSPECTOR') {
+      audio.playMenuBack();
+      garageInspectorLocked = false;
+      menuNav.garageZone = 'RADIAL';
+    } else if (menuNav.garageZone === 'RADIAL') {
+      audio.playMenuBack();
+      garageInspectorLocked = false;
+      if (garage.isFacePlaceInspect()) {
+        closeGarage();
+      } else {
+        menuNav.garageZone = 'FLEET';
+      }
+    } else {
+      audio.playMenuBack();
+      closeGarage();
+    }
+  } else if (m === 'FACEPLACE') {
+    if (menuNav.shopZone === 'GRID') {
+      audio.playMenuBack();
+      menuNav.shopZone = 'TABS';
+    } else {
+      audio.playMenuBack();
+      closeShop();
+    }
+  } else if (m === 'RAINFOREST') {
+    if (menuNav.shopZone === 'GRID') {
+      audio.playMenuBack();
+      menuNav.shopZone = 'CATS';
+    } else if (menuNav.shopZone === 'CATS') {
+      audio.playMenuBack();
+      menuNav.shopZone = 'QUALITY';
+    } else {
+      audio.playMenuBack();
+      closeShop();
+    }
+  } else if (m === 'TIMETRIAL_MENU') {
+    if (menuNav.ttRow > 0) {
+      audio.playMenuBack();
+      menuNav.ttRow -= 1;
+    } else {
+      audio.playMenuBack();
+      openMainMenu();
+    }
+  } else if (m === 'TOURNAMENT_MENU') {
+    if (menuNav.tournRow > 0) {
+      audio.playMenuBack();
+      menuNav.tournRow -= 1;
+    } else {
+      audio.playMenuBack();
+      openMainMenu();
+    }
+  } else if (m === 'PAUSED') {
+    resumeRace();
+  } else if (m === 'FINISHED') {
+    const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
+      ? finishData.backupBuildIndices
+      : [];
+    if (menuNav.finishRow === 0 && backups.length > 1) {
+      audio.playMenuBack();
+      menuNav.finishRow = 1;
+    } else {
+      audio.playMenuBack();
+      requestQuitSession(() => openMainMenu(), 'MAIN MENU');
+    }
+  }
+}
+
+function computeCurrentFocusId(showFocus) {
+  if (!showFocus) return null;
+  if (activeConfirm) {
+    return confirmBtnIdx === 0 ? 'confirm-ok-btn' : 'confirm-cancel-btn';
+  }
+  if (vehicleSelectModal) {
+    const ids = getVehicleSelectFocusIds();
+    if (ids.length === 0) return 'veh-select-cancel';
+    vehicleSelectIdx = Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx));
+    return ids[vehicleSelectIdx];
+  }
+  if (onlineModeModal) {
+    const opts = onlineModeModal.options || [];
+    if (opts.length === 0) return null;
+    onlineModeIdx = Math.max(0, Math.min(opts.length - 1, onlineModeIdx));
+    return `online-mode-${onlineModeIdx}`;
+  }
+  if (audioSettingsModal) {
+    audioModalIdx = Math.max(0, Math.min(6, audioModalIdx));
+    if (audioModalIdx < 4) return `audio-row-${audioModalIdx}`;
+    if (audioModalIdx === 4) return 'audio-mute-btn';
+    if (audioModalIdx === 5) return 'audio-reset-btn';
+    return 'audio-close-btn';
+  }
+  if (quizState) {
+    if (quizState.choices && quizState.choices.length > 0) {
+      const idx = Math.max(0, Math.min(quizState.choices.length - 1, quizChoiceIdx));
+      return `quiz-choice-${idx}`;
+    }
+    return 'quiz-cancel-btn';
+  }
+
+  const m = gameState.mode;
+  if (m === 'TITLE') {
+    if (menuNav.titleZone === 'TOPBAR') {
+      return menuNav.titleTopIdx === 0 ? 'title-audio-btn' : 'title-logout-btn';
+    }
+    return `title-mode-${menuNav.titleIdx}`;
+  }
+  if (m === 'BUILD_MENU') {
+    menuNav.buildIdx = Math.max(0, Math.min(4, menuNav.buildIdx));
+    return `build-mode-${menuNav.buildIdx}`;
+  }
+  if (m === 'ONLINE_SINGLE_MENU') {
+    return 'online-single-start-btn';
+  }
+  if (m === 'ONLINE_TOURNAMENT_MENU') {
+    if (menuNav.onlineTournRow === 0) {
+      return gameState.onlineTournTab === 'CREATE_CUSTOM' ? 'online-tourn-tab-1' : 'online-tourn-tab-0';
+    }
+    if (gameState.onlineTournTab === 'JOIN_ANY') {
+      return 'online-tourn-join-any-btn';
+    }
+    if (menuNav.onlineTournRow === 1) {
+      const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedOnlineCupId));
+      return `online-tourn-cup-${ci}`;
+    }
+    if (menuNav.onlineTournRow === 2) {
+      const cli = Math.max(0, CUP_CLASS_LIST.findIndex((c) => c.id === gameState.selectedOnlineClassId));
+      return `online-tourn-class-${cli}`;
+    }
+    return 'online-tourn-start-btn';
+  }
+  if (m === 'ONLINE_LOBBY') {
+    return null;
+  }
+  if (m === 'TIMETRIAL_MENU') {
+    if (menuNav.ttRow === 0) {
+      const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedTTCupId));
+      return `tt-cup-${ci}`;
+    }
+    if (menuNav.ttRow === 1) return `tt-map-${gameState.selectedTTMapIdx}`;
+    return 'tt-start-btn';
+  }
+  if (m === 'TOURNAMENT_MENU') {
+    if (menuNav.tournRow === 0) {
+      const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedTournCupId));
+      return `tourn-cup-${ci}`;
+    }
+    if (menuNav.tournRow === 1) {
+      const cli = Math.max(0, CUP_CLASS_LIST.findIndex((c) => c.id === gameState.selectedTournClassId));
+      return `tourn-class-${cli}`;
+    }
+    return 'tourn-start-btn';
+  }
+  if (m === 'GARAGE') {
+    if (garage.isFacePlaceInspect() && menuNav.garageZone === 'FLEET') {
+      menuNav.garageZone = 'RADIAL';
+    }
+    if (menuNav.garageZone === 'FLEET') {
+      return `garage-fleet-${garage.getDisplayedBuildIndex()}`;
+    }
+    if (menuNav.garageZone === 'INSPECTOR') {
+      const ids = getGarageInspectorIds();
+      if (ids.length === 0) {
+        menuNav.garageZone = 'RADIAL';
+        garageInspectorLocked = false;
+      } else {
+        menuNav.garageInspIdx = Math.max(0, Math.min(ids.length - 1, menuNav.garageInspIdx));
+        return ids[menuNav.garageInspIdx];
+      }
+    }
+    const radialCount = getGarageRadialCount();
+    menuNav.garageRadialIdx = Math.max(0, Math.min(radialCount - 1, menuNav.garageRadialIdx));
+    if (menuNav.garageRadialIdx === GARAGE_RADIAL_SLOTS.length) {
+      if (!garage.isViewOnly()) return 'garage-breakdown-btn';
+      if (garage.isFacePlaceInspect()) return 'garage-buyrig-btn';
+    }
+    const slot = GARAGE_RADIAL_SLOTS[menuNav.garageRadialIdx] || GARAGE_RADIAL_SLOTS[0];
+    return `garage-node-${slot.key}`;
+  }
+  if (m === 'FACEPLACE') {
+    if (menuNav.shopZone === 'GRID') {
+      const count = getShopGridCount('FACEPLACE');
+      if (count > 0) {
+        menuNav.shopGridIdx = Math.max(0, Math.min(count - 1, menuNav.shopGridIdx));
+        return `fp-grid-${menuNav.shopGridIdx}`;
+      }
+      menuNav.shopZone = 'TABS';
+    }
+    return fpActiveTab === 'BUY' ? 'fp-head-0' : 'fp-head-1';
+  }
+  if (m === 'RAINFOREST') {
+    if (menuNav.shopZone === 'GRID') {
+      const count = getShopGridCount('RAINFOREST');
+      if (count > 0) {
+        menuNav.shopGridIdx = Math.max(0, Math.min(count - 1, menuNav.shopGridIdx));
+        return `rf-grid-${menuNav.shopGridIdx}`;
+      }
+      menuNav.shopZone = 'CATS';
+    }
+    if (menuNav.shopZone === 'CATS') {
+      const catIdx = Math.max(0, RAINFOREST_CATEGORIES.findIndex((c) => c.id === rfCategory));
+      return `rf-cat-${catIdx}`;
+    }
+    const qIdx = Math.max(0, RF_QUALITY_ORDER.indexOf(rfQuality));
+    return `rf-head-${qIdx}`;
+  }
+  if (m === 'PAUSED') return `pause-${menuNav.pauseIdx}`;
+  if (m === 'FINISHED') {
+    if (
+      menuNav.finishRow === 1 &&
+      finishData &&
+      Array.isArray(finishData.backupBuildIndices) &&
+      finishData.backupBuildIndices.length > 0
+    ) {
+      return `finish-backup-${finishData.selectedBackupIdx}`;
+    }
+    return `finish-${menuNav.finishIdx % getFinishBtnCount()}`;
+  }
+  return null;
+}
+
+function handleGamepadMenuActions(pads) {
+  const pad = pads.p1;
+  const pad2 = pads.p2;
+  const connectedCount = pads.connectedCount;
+
+  if (gameState.mode === 'TITLE') {
+    if (connectedCount < 2 && gameState.player2Active) {
+      gameState.player2Active = false;
+    } else if (connectedCount >= 2 && pad2.justPressed.start) {
+      audio.unlock();
+      gameState.player2Active = !gameState.player2Active;
+      if (gameState.player2Active) audio.playMenuSuccess();
+      else audio.playMenuBack();
+    }
+  }
+
+  if (!pad.connected) {
+    menuNav.lastFocusId = null;
+    return;
+  }
+
+  const jp = pad.justPressed;
+  const nav = pad.nav;
+  if (jp.a || jp.b || jp.x || jp.y || jp.start || jp.select || nav.up || nav.down || nav.left || nav.right) {
+    audio.unlock();
+  }
+
+  if (activeConfirm) {
+    if (nav.left || nav.right || nav.up || nav.down) confirmBtnIdx ^= 1;
+    if (jp.a) {
+      if (confirmBtnIdx === 0) acceptConfirmModal();
+      else handleMenuBack();
+    } else if (jp.b) {
+      handleMenuBack();
+    }
+    return;
+  }
+
+  if (audioSettingsModal) {
+    if (nav.up) {
+      audioModalIdx = (audioModalIdx + 6) % 7;
+    } else if (nav.down) {
+      audioModalIdx = (audioModalIdx + 1) % 7;
+    } else if (nav.left || nav.right) {
+      if (audioModalIdx < 4) {
+        const delta = nav.left ? -0.05 : 0.05;
+        uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
+      } else if (audioModalIdx === 5 || audioModalIdx === 6) {
+        audioModalIdx = audioModalIdx === 5 ? 6 : 5;
+      }
+    }
+    if (jp.a || jp.start) {
+      if (audioModalIdx === 4) uiActions.toggleMute();
+      else if (audioModalIdx === 5) uiActions.resetAudioVolumes();
+      else if (audioModalIdx === 6) uiActions.closeAudioSettings();
+    } else if (jp.b) {
+      handleMenuBack();
+    }
+    return;
+  }
+
+  if (vehicleSelectModal) {
+    const ids = getVehicleSelectFocusIds();
+    if (ids.length > 0) {
+      if (nav.up || nav.left) {
+        vehicleSelectIdx = (vehicleSelectIdx + ids.length - 1) % ids.length;
+        audio.playMenuMove();
+      } else if (nav.down || nav.right) {
+        vehicleSelectIdx = (vehicleSelectIdx + 1) % ids.length;
+        audio.playMenuMove();
+      }
+      if (jp.a || jp.start) {
+        const targetId = ids[Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx))];
+        if (targetId === 'veh-select-cancel') handleMenuBack();
+        else if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
+        else if (targetId && targetId.startsWith('veh-select-')) {
+          confirmVehicleSelect(Number(targetId.slice('veh-select-'.length)));
+        }
+      }
+    }
+    if (jp.b) {
+      handleMenuBack();
+    }
+    return;
+  }
+
+  if (onlineModeModal) {
+    const opts = onlineModeModal.options || [];
+    const len = opts.length;
+    if (len > 0) {
+      if (nav.up || nav.left) {
+        onlineModeIdx = (onlineModeIdx + len - 1) % len;
+        audio.playMenuMove();
+      } else if (nav.down || nav.right) {
+        onlineModeIdx = (onlineModeIdx + 1) % len;
+        audio.playMenuMove();
+      }
+      if (jp.a || jp.start) {
+        confirmOnlineModeSelect(onlineModeIdx);
+      }
+    }
+    if (jp.b) {
+      handleMenuBack();
+    }
+    return;
+  }
+
+  if (quizState) {
+    const choiceLen = (quizState.choices || []).length;
+    if (choiceLen > 0) {
+      if (nav.up) quizChoiceIdx = (quizChoiceIdx + choiceLen - 1) % choiceLen;
+      else if (nav.down) quizChoiceIdx = (quizChoiceIdx + 1) % choiceLen;
+      if (jp.a) handleQuizAnswer(quizChoiceIdx);
+    } else if (jp.a) {
+      handleMenuBack();
+    }
+    if (jp.b) {
+      handleMenuBack();
+    }
+    return;
+  }
+
+  const m = gameState.mode;
+  if (m === 'TITLE') {
+    if (menuNav.titleZone === 'TOPBAR') {
+      if (nav.left || nav.right) menuNav.titleTopIdx ^= 1;
+      else if (nav.down) {
+        menuNav.titleZone = 'MODES';
+        menuNav.titleIdx = menuNav.titleTopIdx;
+      } else if (jp.a || jp.start) {
+        if (menuNav.titleTopIdx === 0) uiActions.openAudioSettings();
+        else uiActions.logout();
+      } else if (jp.b) {
+        handleMenuBack();
+      }
+    } else {
+      if (nav.left || nav.right) menuNav.titleIdx ^= 1;
+      else if (nav.up) {
+        if (menuNav.titleIdx < 2) {
+          menuNav.titleZone = 'TOPBAR';
+          menuNav.titleTopIdx = menuNav.titleIdx;
+        } else {
+          menuNav.titleIdx -= 2;
+        }
+      } else if (nav.down) {
+        if (menuNav.titleIdx >= 2) {
+          menuNav.titleZone = 'TOPBAR';
+          menuNav.titleTopIdx = menuNav.titleIdx - 2;
+        } else {
+          menuNav.titleIdx += 2;
+        }
+      }
+      if (jp.a || jp.start) {
+        audio.playMenuSelect();
+        if (menuNav.titleIdx === 0) openTournamentMenu();
+        else if (menuNav.titleIdx === 1) openTimeTrialMenu();
+        else if (menuNav.titleIdx === 2) uiActions.openOnline();
+        else openBuildMenu();
+      }
+    }
+  } else if (m === 'BUILD_MENU') {
+    if (nav.left) menuNav.buildIdx = (menuNav.buildIdx + 4) % 5;
+    else if (nav.right) menuNav.buildIdx = (menuNav.buildIdx + 1) % 5;
+    else if (nav.down || nav.up) {
+      if (menuNav.buildIdx <= 2) menuNav.buildIdx = menuNav.buildIdx === 2 ? 4 : 3;
+      else menuNav.buildIdx = menuNav.buildIdx === 4 ? 2 : 0;
+    }
+    if (jp.a || jp.start) {
+      menuUI.activateItemById(`build-mode-${menuNav.buildIdx}`);
+    } else if (jp.b) {
+      handleMenuBack();
+    }
+  } else if (m === 'GARAGE') {
+    const buildCount = playerStore.getBuilds().length;
+    const inspIds = getGarageInspectorIds();
+
+    if (menuNav.garageZone === 'FLEET') {
+      if ((nav.left || nav.up) && buildCount > 1) {
+        garage.selectDisplayedBuild((garage.getDisplayedBuildIndex() + buildCount - 1) % buildCount);
+        menuUI.resetScroll('garageInspector');
+      } else if ((nav.right || nav.down) && buildCount > 1) {
+        garage.selectDisplayedBuild((garage.getDisplayedBuildIndex() + 1) % buildCount);
+        menuUI.resetScroll('garageInspector');
+      } else if (jp.a) {
+        audio.playMenuSelect();
+        garageInspectorLocked = false;
+        menuNav.garageZone = 'RADIAL';
+      } else if (jp.b) {
+        handleMenuBack();
+      }
+    } else if (menuNav.garageZone === 'RADIAL') {
+      const radialCount = getGarageRadialCount();
+      let step = 0;
+      if (nav.right || nav.down) step = 1;
+      else if (nav.left || nav.up) step = -1;
+
+      if (step !== 0) {
+        garageInspectorLocked = false;
+        menuNav.garageRadialIdx = (menuNav.garageRadialIdx + step + radialCount) % radialCount;
+        if (menuNav.garageRadialIdx < GARAGE_RADIAL_SLOTS.length) {
+          const slot = GARAGE_RADIAL_SLOTS[menuNav.garageRadialIdx];
+          if (slot) {
+            garage.selectSlot(slot.key);
+            menuUI.resetScroll('garageInspector');
+          }
+        }
+      }
+
+      if (jp.a) {
+        if (menuNav.garageRadialIdx === GARAGE_RADIAL_SLOTS.length) {
+          if (!garage.isViewOnly()) menuUI.activateItemById('garage-breakdown-btn');
+          else if (garage.isFacePlaceInspect()) menuUI.activateItemById('garage-buyrig-btn');
+        } else if (inspIds.length > 0) {
+          audio.playMenuSelect();
+          garageInspectorLocked = true;
+          menuNav.garageInspIdx = 0;
+          menuNav.garageZone = 'INSPECTOR';
+        }
+      } else if (jp.b) {
+        handleMenuBack();
+      }
+    } else if (menuNav.garageZone === 'INSPECTOR') {
+      if (inspIds.length === 0) {
+        garageInspectorLocked = false;
+        menuNav.garageZone = 'RADIAL';
+      } else {
+        if (nav.up || nav.left) menuNav.garageInspIdx = (menuNav.garageInspIdx + inspIds.length - 1) % inspIds.length;
+        else if (nav.down || nav.right) menuNav.garageInspIdx = (menuNav.garageInspIdx + 1) % inspIds.length;
+        else if (jp.a) menuUI.activateItemById(inspIds[menuNav.garageInspIdx]);
+        else if (jp.b) handleMenuBack();
+      }
+    }
+  } else if (m === 'FACEPLACE') {
+    const count = getShopGridCount('FACEPLACE');
+    if (menuNav.shopZone === 'TABS') {
+      if (nav.left || nav.right || nav.up || nav.down) {
+        fpActiveTab = fpActiveTab === 'BUY' ? 'SELL' : 'BUY';
+        notices.fp = '';
+        menuNav.shopGridIdx = 0;
+        menuUI.resetScroll('faceplace');
+      } else if (jp.a) {
+        if (count > 0) {
+          audio.playMenuSelect();
+          menuNav.shopGridIdx = 0;
+          menuNav.shopZone = 'GRID';
+        }
+      } else if (jp.b) {
+        handleMenuBack();
+      }
+    } else {
+      const cols = 2;
+      if (count === 0) {
+        menuNav.shopZone = 'TABS';
+      } else {
+        if (nav.left) menuNav.shopGridIdx = Math.max(0, menuNav.shopGridIdx - 1);
+        else if (nav.right) menuNav.shopGridIdx = Math.min(count - 1, menuNav.shopGridIdx + 1);
+        else if (nav.up) menuNav.shopGridIdx = Math.max(0, menuNav.shopGridIdx - cols);
+        else if (nav.down) menuNav.shopGridIdx = Math.min(count - 1, menuNav.shopGridIdx + cols);
+        if (jp.a) menuUI.activateItemById(`fp-grid-${menuNav.shopGridIdx}`);
+      }
+      if (jp.b) handleMenuBack();
+    }
+  } else if (m === 'RAINFOREST') {
+    const count = getShopGridCount('RAINFOREST');
+    if (menuNav.shopZone === 'QUALITY') {
+      const qIdx = Math.max(0, RF_QUALITY_ORDER.indexOf(rfQuality));
+      if (nav.left || nav.up) {
+        rfQuality = RF_QUALITY_ORDER[(qIdx + RF_QUALITY_ORDER.length - 1) % RF_QUALITY_ORDER.length];
+      } else if (nav.right || nav.down) {
+        rfQuality = RF_QUALITY_ORDER[(qIdx + 1) % RF_QUALITY_ORDER.length];
+      } else if (jp.a) {
+        audio.playMenuSelect();
+        menuNav.shopZone = 'CATS';
+      } else if (jp.b) {
+        handleMenuBack();
+      }
+    } else if (menuNav.shopZone === 'CATS') {
+      const cats = RAINFOREST_CATEGORIES;
+      const curIdx = Math.max(0, cats.findIndex((c) => c.id === rfCategory));
+      if (nav.left || nav.up) {
+        rfCategory = cats[(curIdx + cats.length - 1) % cats.length].id;
+        menuNav.shopGridIdx = 0;
+        menuUI.resetScroll('rainforest');
+      } else if (nav.right || nav.down) {
+        rfCategory = cats[(curIdx + 1) % cats.length].id;
+        menuNav.shopGridIdx = 0;
+        menuUI.resetScroll('rainforest');
+      } else if (jp.a) {
+        if (getShopGridCount('RAINFOREST') > 0) {
+          audio.playMenuSelect();
+          menuNav.shopGridIdx = 0;
+          menuNav.shopZone = 'GRID';
+        }
+      } else if (jp.b) {
+        handleMenuBack();
+      }
+    } else {
+      const cols = 2;
+      if (count === 0) {
+        menuNav.shopZone = 'CATS';
+      } else {
+        if (nav.left) menuNav.shopGridIdx = Math.max(0, menuNav.shopGridIdx - 1);
+        else if (nav.right) menuNav.shopGridIdx = Math.min(count - 1, menuNav.shopGridIdx + 1);
+        else if (nav.up) menuNav.shopGridIdx = Math.max(0, menuNav.shopGridIdx - cols);
+        else if (nav.down) menuNav.shopGridIdx = Math.min(count - 1, menuNav.shopGridIdx + cols);
+        if (jp.a) menuUI.activateItemById(`rf-grid-${menuNav.shopGridIdx}`);
+      }
+      if (jp.b) handleMenuBack();
+    }
+  } else if (m === 'ONLINE_SINGLE_MENU') {
+    if (jp.a || jp.start) {
+      audio.playMenuSelect();
+      promptOnlineSingleVehicle();
+    } else if (jp.b) {
+      handleMenuBack();
+    }
+  } else if (m === 'ONLINE_TOURNAMENT_MENU') {
+    if (menuNav.onlineTournRow === 0) {
+      if (nav.left || nav.right || nav.up || nav.down) {
+        gameState.onlineTournTab = gameState.onlineTournTab === 'JOIN_ANY' ? 'CREATE_CUSTOM' : 'JOIN_ANY';
+        audio.playMenuMove();
+        if (gameState.onlineTournTab === 'JOIN_ANY') refreshOnlineOpenLobbies();
+      } else if (jp.a) {
+        audio.playMenuSelect();
+        menuNav.onlineTournRow = 1;
+      }
+    } else if (gameState.onlineTournTab === 'JOIN_ANY') {
+      if (jp.a) {
+        audio.playMenuSelect();
+        joinOnlineAnyTournament();
+      }
+    } else if (menuNav.onlineTournRow === 1) {
+      const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedOnlineCupId));
+      if (nav.left || nav.up) {
+        gameState.selectedOnlineCupId = CUPS[(ci + CUPS.length - 1) % CUPS.length].id;
+        audio.playMenuMove();
+      } else if (nav.right || nav.down) {
+        gameState.selectedOnlineCupId = CUPS[(ci + 1) % CUPS.length].id;
+        audio.playMenuMove();
+      } else if (jp.a) {
+        audio.playMenuSelect();
+        menuNav.onlineTournRow = 2;
+      }
+    } else if (menuNav.onlineTournRow === 2) {
+      const cli = Math.max(0, CUP_CLASS_LIST.findIndex((c) => c.id === gameState.selectedOnlineClassId));
+      if (nav.left || nav.up) {
+        gameState.selectedOnlineClassId = CUP_CLASS_LIST[(cli + CUP_CLASS_LIST.length - 1) % CUP_CLASS_LIST.length].id;
+        audio.playMenuMove();
+      } else if (nav.right || nav.down) {
+        gameState.selectedOnlineClassId = CUP_CLASS_LIST[(cli + 1) % CUP_CLASS_LIST.length].id;
+        audio.playMenuMove();
+      } else if (jp.a) {
+        audio.playMenuSelect();
+        menuNav.onlineTournRow = 3;
+      }
+    } else {
+      if (jp.a) {
+        audio.playMenuSelect();
+        promptOnlineTournamentVehicle(gameState.selectedOnlineCupId, gameState.selectedOnlineClassId);
+      }
+    }
+    if (jp.start) {
+      audio.playMenuSelect();
+      if (gameState.onlineTournTab === 'JOIN_ANY') joinOnlineAnyTournament();
+      else promptOnlineTournamentVehicle(gameState.selectedOnlineCupId, gameState.selectedOnlineClassId);
+    } else if (jp.b) {
+      handleMenuBack();
+    }
+  } else if (m === 'ONLINE_LOBBY') {
+    if (jp.b) handleMenuBack();
+  } else if (m === 'TIMETRIAL_MENU') {
+    if (menuNav.ttRow === 0) {
+      const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedTTCupId));
+      if (nav.left || nav.up) {
+        gameState.selectedTTCupId = CUPS[(ci + CUPS.length - 1) % CUPS.length].id;
+        gameState.selectedTTMapIdx = 0;
+      } else if (nav.right || nav.down) {
+        gameState.selectedTTCupId = CUPS[(ci + 1) % CUPS.length].id;
+        gameState.selectedTTMapIdx = 0;
+      } else if (jp.a) { audio.playMenuSelect(); menuNav.ttRow = 1; }
+    } else if (menuNav.ttRow === 1) {
+      const cupMaps = getMapsByCup(gameState.selectedTTCupId);
+      if (nav.up || nav.left) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + cupMaps.length - 1) % cupMaps.length;
+      else if (nav.down || nav.right) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + 1) % cupMaps.length;
+      else if (jp.a) { audio.playMenuSelect(); menuNav.ttRow = 2; }
+    } else {
+      if (jp.a) { audio.playMenuSelect(); promptTimeTrialVehicle(); }
+    }
+    if (jp.start) { audio.playMenuSelect(); promptTimeTrialVehicle(); }
+    else if (jp.b) handleMenuBack();
+  } else if (m === 'TOURNAMENT_MENU') {
+    if (menuNav.tournRow === 0) {
+      const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedTournCupId));
+      if (nav.left || nav.up) {
+        gameState.selectedTournCupId = CUPS[(ci + CUPS.length - 1) % CUPS.length].id;
+      } else if (nav.right || nav.down) {
+        gameState.selectedTournCupId = CUPS[(ci + 1) % CUPS.length].id;
+      } else if (jp.a) { audio.playMenuSelect(); menuNav.tournRow = 1; }
+    } else if (menuNav.tournRow === 1) {
+      const cli = Math.max(0, CUP_CLASS_LIST.findIndex((c) => c.id === gameState.selectedTournClassId));
+      if (nav.left || nav.up) {
+        gameState.selectedTournClassId = CUP_CLASS_LIST[(cli + CUP_CLASS_LIST.length - 1) % CUP_CLASS_LIST.length].id;
+      } else if (nav.right || nav.down) {
+        gameState.selectedTournClassId = CUP_CLASS_LIST[(cli + 1) % CUP_CLASS_LIST.length].id;
+      } else if (jp.a) { audio.playMenuSelect(); menuNav.tournRow = 2; }
+    } else {
+      if (jp.a) { audio.playMenuSelect(); promptTournamentVehicle(); }
+    }
+    if (jp.start) { audio.playMenuSelect(); promptTournamentVehicle(); }
+    else if (jp.b) handleMenuBack();
+  } else if (m === 'RACING' || m === 'COUNTDOWN') {
+    if (jp.start) pauseRace();
+  } else if (m === 'PAUSED') {
+    const pauseCount = gameState.sessionMode === 'ONLINE' ? 3 : 5;
+    if (nav.left || nav.up) menuNav.pauseIdx = (menuNav.pauseIdx + pauseCount - 1) % pauseCount;
+    else if (nav.right || nav.down) menuNav.pauseIdx = (menuNav.pauseIdx + 1) % pauseCount;
+    if (jp.start || jp.b) resumeRace();
+    else if (jp.a) {
+      if (gameState.sessionMode === 'ONLINE') {
+        if (menuNav.pauseIdx === 0) resumeRace();
+        else if (menuNav.pauseIdx === 1) uiActions.openAudioSettings();
+        else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }
+      } else {
+        if (menuNav.pauseIdx === 0) resumeRace();
+        else if (menuNav.pauseIdx === 1) { audio.playMenuSelect(); restartCurrentSession(); }
+        else if (menuNav.pauseIdx === 2) { audio.playMenuSelect(); openGarage('PAUSED'); }
+        else if (menuNav.pauseIdx === 3) uiActions.openAudioSettings();
+        else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }
+      }
+    }
+  } else if (m === 'FINISHED') {
+    const count = getFinishBtnCount();
+    const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
+      ? finishData.backupBuildIndices
+      : [];
+    const hasBackupChoice = backups.length > 1;
+    if (!hasBackupChoice) menuNav.finishRow = 0;
+
+    if (jp.start && finishData && finishData.onPrimary) {
+      audio.playMenuSelect();
+      finishData.onPrimary();
+    } else if (jp.b) {
+      handleMenuBack();
+    } else if (menuNav.finishRow === 1 && hasBackupChoice) {
+      const curPos = Math.max(0, backups.indexOf(finishData.selectedBackupIdx));
+      if (nav.left || nav.up) {
+        finishData.selectedBackupIdx = backups[(curPos + backups.length - 1) % backups.length];
+        audio.playMenuMove();
+      } else if (nav.right || nav.down) {
+        finishData.selectedBackupIdx = backups[(curPos + 1) % backups.length];
+        audio.playMenuMove();
+      } else if (jp.a) {
+        audio.playMenuSelect();
+        menuNav.finishRow = 0;
+      }
+    } else {
+      if (nav.left || nav.up) menuNav.finishIdx = (menuNav.finishIdx + count - 1) % count;
+      else if (nav.right || nav.down) menuNav.finishIdx = (menuNav.finishIdx + 1) % count;
+      if (jp.a) {
+        menuUI.activateItemById(`finish-${menuNav.finishIdx % count}`);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard Input Handling
+// ---------------------------------------------------------------------------
+const keys = new Set();
+let pendingShiftUp = false;
+let pendingShiftDown = false;
+let pendingP2ShiftUp = false;
+let pendingP2ShiftDown = false;
+
+window.addEventListener('keydown', (e) => {
+  audio.unlock();
+
+  if (menuUI.editingBuildName) {
+    if (menuUI.handleTextKeyDown(e)) {
+      e.preventDefault();
+      return;
+    }
+  }
+
+  if (e.code === 'KeyM' && !e.repeat) {
+    audio.toggleMute();
+    return;
+  }
+
+  if (activeConfirm) {
+    if (e.code === 'Escape') { audio.playMenuBack(); closeConfirmModal(); return; }
+    if (e.code === 'Enter') { acceptConfirmModal(); return; }
+    return;
+  }
+
+  if (audioSettingsModal) {
+    if (e.code === 'Escape') { audio.playMenuBack(); closeAudioSettingsModal(); return; }
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+      e.preventDefault();
+      audioModalIdx = (audioModalIdx + 6) % 7;
+      return;
+    }
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+      e.preventDefault();
+      audioModalIdx = (audioModalIdx + 1) % 7;
+      return;
+    }
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD') {
+      e.preventDefault();
+      if (audioModalIdx < 4) {
+        const delta = (e.code === 'ArrowLeft' || e.code === 'KeyA') ? -0.05 : 0.05;
+        uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
+      } else if (audioModalIdx === 5 || audioModalIdx === 6) {
+        audioModalIdx = audioModalIdx === 5 ? 6 : 5;
+      }
+      return;
+    }
+    if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      if (audioModalIdx === 4) uiActions.toggleMute();
+      else if (audioModalIdx === 5) uiActions.resetAudioVolumes();
+      else if (audioModalIdx === 6) uiActions.closeAudioSettings();
+      return;
+    }
+    return;
+  }
+
+  if (vehicleSelectModal) {
+    if (e.code === 'Escape') { audio.playMenuBack(); closeVehicleSelectModal(); return; }
+    const ids = getVehicleSelectFocusIds();
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+      e.preventDefault();
+      if (ids.length > 0) {
+        vehicleSelectIdx = (vehicleSelectIdx + ids.length - 1) % ids.length;
+        audio.playMenuMove();
+      }
+      return;
+    }
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+      e.preventDefault();
+      if (ids.length > 0) {
+        vehicleSelectIdx = (vehicleSelectIdx + 1) % ids.length;
+        audio.playMenuMove();
+      }
+      return;
+    }
+    if (['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].includes(e.code)) {
+      const numIdx = Number(e.code.slice(-1)) - 1;
+      if (!vehicleSelectModal.errorText && numIdx < vehicleSelectModal.entries.length) {
+        confirmVehicleSelect(numIdx);
+      }
+      return;
+    }
+    if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      const targetId = ids[Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx))];
+      if (targetId === 'veh-select-cancel') { audio.playMenuBack(); closeVehicleSelectModal(); }
+      else if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
+      else if (targetId && targetId.startsWith('veh-select-')) {
+        confirmVehicleSelect(Number(targetId.slice('veh-select-'.length)));
+      }
+      return;
+    }
+    return;
+  }
+
+  if (onlineModeModal) {
+    if (e.code === 'Escape') { audio.playMenuBack(); closeOnlineModeModal(); return; }
+    const opts = onlineModeModal.options || [];
+    const len = opts.length;
+    if (len > 0) {
+      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        e.preventDefault();
+        onlineModeIdx = (onlineModeIdx + len - 1) % len;
+        audio.playMenuMove();
+        return;
+      }
+      if (e.code === 'ArrowDown' || e.code === 'KeyS' || e.code === 'ArrowRight' || e.code === 'KeyD') {
+        e.preventDefault();
+        onlineModeIdx = (onlineModeIdx + 1) % len;
+        audio.playMenuMove();
+        return;
+      }
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+        const numIdx = Number(e.code.slice(-1)) - 1;
+        if (numIdx < len) confirmOnlineModeSelect(numIdx);
+        return;
+      }
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        confirmOnlineModeSelect(onlineModeIdx);
+        return;
+      }
+    }
+    return;
+  }
+
+  if (quizState) {
+    if (e.code === 'Escape') { audio.playMenuBack(); closeSkillCheckQuiz(); return; }
+    if (!quizState.done && ['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+      handleQuizAnswer(Number(e.code.slice(-1)) - 1);
+      return;
+    }
+    if (quizState.done && e.code === 'Enter') { audio.playMenuSelect(); closeSkillCheckQuiz(); return; }
+    return;
+  }
+
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) {
+    e.preventDefault();
+  }
+  const isNewPress = !keys.has(e.code);
+  keys.add(e.code);
+
+  const m = gameState.mode;
+  if (m === 'RACING' || m === 'COUNTDOWN') {
+    if (isNewPress && (e.code === 'KeyE' || e.code === 'BracketRight')) pendingShiftUp = true;
+    else if (isNewPress && (e.code === 'KeyQ' || e.code === 'BracketLeft')) pendingShiftDown = true;
+
+    if (e.code === 'Escape' || e.code === 'KeyP') pauseRace();
+    else if (e.code === 'KeyR' && gameState.sessionMode !== 'ONLINE') restartCurrentSession();
+  } else if (m === 'PAUSED') {
+    if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
+    else if (e.code === 'KeyR' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); restartCurrentSession(); }
+    else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
+  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU') {
+    if (e.code === 'Escape') handleMenuBack();
+  } else if (m === 'FINISHED') {
+    const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
+      ? finishData.backupBuildIndices
+      : [];
+    if (backups.length > 1 && (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD')) {
+      const curPos = Math.max(0, backups.indexOf(finishData.selectedBackupIdx));
+      const dir = (e.code === 'ArrowLeft' || e.code === 'KeyA') ? -1 : 1;
+      const nextIdx = backups[(curPos + dir + backups.length) % backups.length];
+      if (finishData.onSelectBackup) {
+        finishData.onSelectBackup(nextIdx);
+      } else {
+        finishData.selectedBackupIdx = nextIdx;
+        audio.playMenuMove();
+      }
+    } else if (e.code === 'Enter' && finishData && finishData.onPrimary) {
+      audio.playMenuSelect();
+      finishData.onPrimary();
+    } else if (e.code === 'Escape') {
+      handleMenuBack();
+    }
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+});
+
+window.addEventListener('blur', () => {
+  keys.clear();
+});
+
+function readPlayerInput() {
+  const kbThrottle = (keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0;
+  const kbBrake = (keys.has('KeyS') || keys.has('ArrowDown')) ? 1 : 0;
+  let kbSteer = 0;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) kbSteer -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) kbSteer += 1;
+
+  const kbDrift = keys.has('ShiftLeft') || keys.has('ShiftRight');
+  const kbBoost = keys.has('Space');
+  const kbClutch = keys.has('KeyC');
+
+  const pad = latestPad;
+  const throttle = Math.max(kbThrottle, pad.throttle);
+  const brake = Math.max(kbBrake, pad.brake);
+  const steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
+  const drift = kbDrift || pad.drift;
+  const boost = kbBoost || pad.boost;
+  const clutch = kbClutch || pad.clutch;
+
+  const shiftUp = pendingShiftUp;
+  const shiftDown = pendingShiftDown;
+  pendingShiftUp = false;
+  pendingShiftDown = false;
+
+  return { throttle, brake, steer, lean: 0, drift, boost, clutch, shiftUp, shiftDown };
+}
+
+function readPlayer2Input() {
+  const pad = latestPad2;
+  const clutch = Boolean(pad.clutch);
+  const shiftUp = pendingP2ShiftUp;
+  const shiftDown = pendingP2ShiftDown;
+  pendingP2ShiftUp = false;
+  pendingP2ShiftDown = false;
+
+  return {
+    throttle: pad.throttle,
+    brake: pad.brake,
+    steer: pad.steer,
+    lean: 0,
+    drift: pad.drift,
+    boost: pad.boost,
+    clutch,
+    shiftUp,
+    shiftDown,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Simulation, Camera & Main Loop
+// ---------------------------------------------------------------------------
+function updateRankings() {
+  const sorted = [...gameState.racers].sort((a, b) => b.totalProgress - a.totalProgress);
+  sorted.forEach((r, idx) => { r.rank = idx + 1; });
+  return sorted;
+}
+
+function updateCameraForRacer(cam, p, dt) {
+  if (!p) return;
+
+  let diff = p.heading - cam.angle;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  cam.angle += diff * Math.min(1, 9.5 * dt);
+
+  const isBoosting = p.boostTimer > 0 || p.manualBoosting;
+  const targetFocal = isBoosting ? MODE7.focalLength * 0.90 : MODE7.focalLength;
+  cam.focalLength += (targetFocal - cam.focalLength) * Math.min(1, 7 * dt);
+
+  const backDist = MODE7.camBackDist + (isBoosting ? 2.5 : 0);
+  cam.x = p.x - Math.cos(cam.angle) * backDist;
+  cam.y = p.y - Math.sin(cam.angle) * backDist;
+
+  const camGroundZ = gameState.track.getHeightAt(cam.x, cam.y);
+  const targetCamZ = Math.max(camGroundZ + 8, p.z + MODE7.camHeight + (p.airborne ? 3 : 0));
+  cam.z += (targetCamZ - cam.z) * Math.min(1, 10 * dt);
+
+  const targetPitchY = p.airborne ? Math.max(-14, Math.min(16, -p.vz * 0.25)) : 0;
+  cam.pitchY += (targetPitchY - cam.pitchY) * Math.min(1, 6 * dt);
+
+  cam.rumbleY = p.rumble > 0.05 ? (Math.random() - 0.5) * p.rumble * 1.6 : 0;
+}
+
+function updateCamera(dt) {
+  updateCameraForRacer(gameState.camera, gameState.player, dt);
+  if (gameState.player2Active && gameState.player2) {
+    updateCameraForRacer(gameState.camera2, gameState.player2, dt);
+  }
+}
+
+function isRacerDone(r) {
+  return Boolean(r && r.finished && (!r.exploded || r.explodeTimer >= 1.15));
+}
+
+function updateDnfAnnouncements(dt) {
+  const list = gameState.dnfAnnouncements;
+  for (let i = list.length - 1; i >= 0; i--) {
+    list[i].timer -= dt;
+    if (list[i].timer <= 0) {
+      list.splice(i, 1);
+    }
+  }
+  for (const r of gameState.racers) {
+    const isDisconnected = Boolean(r.disconnected || r.dnfReason === DNF_REASONS.QUIT);
+    if (!r.exploded && !isDisconnected) {
+      r._dnfAnnounced = false;
+      continue;
+    }
+    if (!r._dnfAnnounced) {
+      r._dnfAnnounced = true;
+      const label = String(r.displayName || r.name || 'RACER').trim().toUpperCase();
+      const text = isDisconnected
+        ? `${label} LEFT THE RACE`
+        : `${label} DNF (${getDnfShortLabel(r.dnfReason)})`;
+      list.unshift({
+        name: label,
+        text,
+        timer: 3.5,
+        maxTimer: 3.5,
+      });
+      if (list.length > 4) list.length = 4;
+    }
+  }
+}
+
+function stepSimulation(dt) {
+  if (gameState.mode === 'GARAGE') {
+    garage.tick(dt);
+    updateCamera(dt);
+    return;
+  }
+
+  if (
+    gameState.mode === 'TITLE' ||
+    gameState.mode === 'BUILD_MENU' ||
+    gameState.mode === 'ONLINE_SINGLE_MENU' ||
+    gameState.mode === 'ONLINE_TOURNAMENT_MENU' ||
+    gameState.mode === 'ONLINE_LOBBY' ||
+    gameState.mode === 'FACEPLACE' ||
+    gameState.mode === 'RAINFOREST' ||
+    gameState.mode === 'TIMETRIAL_MENU' ||
+    gameState.mode === 'TOURNAMENT_MENU'
+  ) {
+    updateCamera(dt);
+    return;
+  }
+
+  // Server-authoritative Online simulation (prediction + reconciliation + interpolation)
+  if (
+    gameState.sessionMode === 'ONLINE' &&
+    (gameState.mode === 'COUNTDOWN' ||
+      gameState.mode === 'RACING' ||
+      gameState.mode === 'PAUSED' ||
+      gameState.mode === 'FINISHED')
+  ) {
+    gameState.onlinePingMs = onlineClient.rttMs;
+    gameState.countdownTimer = onlineClient.latestCountdownTimer;
+    if (onlineClient.latestPhase === 'RACING') {
+      gameState.raceTime = Math.max(onlineClient.latestRaceTime, gameState.raceTime + dt);
+      if (Math.abs(gameState.raceTime - onlineClient.latestRaceTime) > 0.25) {
+        gameState.raceTime = onlineClient.latestRaceTime;
+      }
+    } else {
+      gameState.raceTime = onlineClient.latestRaceTime;
+    }
+
+    if (onlineClient.latestPhase === 'RACING') {
+      if (gameState.mode === 'COUNTDOWN') {
+        gameState.mode = 'RACING';
+      } else if (gameState.mode === 'PAUSED') {
+        pausedFromMode = 'RACING';
+      }
+    }
+
+    onlineClient.reconcileLocalPlayer(gameState.player, gameState.track, gameState.totalLaps);
+    onlineClient.applyRemoteInterpolation(gameState.racers);
+
+    const neutralInput = { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, clutch: false, shiftUp: false, shiftDown: false };
+    const localInput = (gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING')
+      ? readPlayerInput()
+      : neutralInput;
+
+    onlineClient.stepLocalPrediction(
+      gameState.player,
+      localInput,
+      gameState.track,
+      dt,
+      gameState.raceTime,
+      gameState.particles,
+      gameState.totalLaps,
+      gameState.racers,
+      gameState.boulders
+    );
+    onlineClient.applyBoulderSync(gameState.boulders, dt, gameState.track, gameState.particles);
+    updateParticles(gameState.particles, dt);
+    updateDnfAnnouncements(dt);
+    updateCamera(dt);
+    return;
+  }
+
+  if (gameState.mode === 'PAUSED') return;
+
+  if (gameState.mode === 'COUNTDOWN') {
+    gameState.countdownTimer -= dt;
+    if (gameState.countdownTimer <= -0.45) gameState.mode = 'RACING';
+    updateCamera(dt);
+    return;
+  }
+
+  if (gameState.mode === 'RACING' || gameState.mode === 'FINISHED') {
+    if (gameState.mode === 'RACING') gameState.raceTime += dt;
+
+    let leadHuman = gameState.player;
+    if (
+      gameState.player2Active &&
+      gameState.player2 &&
+      !gameState.player2.finished &&
+      (gameState.player.finished || gameState.player2.totalProgress > gameState.player.totalProgress)
+    ) {
+      leadHuman = gameState.player2;
+    }
+
+    for (const r of gameState.racers) {
+      let input;
+      if (r.playerNum === 1 && gameState.mode === 'RACING' && !r.finished) {
+        input = readPlayerInput();
+        if (activeRaceSession) recordRaceInputFrame(activeRaceSession.p1InputsRLE, input);
+      } else if (r.playerNum === 2 && gameState.mode === 'RACING' && !r.finished) {
+        input = readPlayer2Input();
+        if (activeRaceSession) recordRaceInputFrame(activeRaceSession.p2InputsRLE, input);
+      } else {
+        input = computeAIInput(r, gameState.track, gameState.racers, leadHuman, dt, gameState.totalLaps);
+      }
+      stepRacerPhysics(r, input, gameState.track, dt, gameState.raceTime, gameState.particles, gameState.totalLaps);
+    }
+
+    if (gameState.racers.length > 1) {
+      resolveRacerCollisions(gameState.racers, gameState.particles);
+    }
+    resolveBoulderCollisions(gameState.racers, gameState.boulders, gameState.particles);
+    stepBoulders(gameState.boulders, gameState.track, dt, gameState.particles);
+    if (gameState.mode === 'RACING' && activeRaceSession) {
+      recordRaceCheckpoint(activeRaceSession, gameState.racers);
+    }
+    updateParticles(gameState.particles, dt);
+    updateDnfAnnouncements(dt);
+    const sorted = updateRankings();
+    updateCamera(dt);
+
+    const allHumansDone = gameState.player2Active && gameState.player2
+      ? (isRacerDone(gameState.player) && isRacerDone(gameState.player2))
+      : isRacerDone(gameState.player);
+
+    if (gameState.mode === 'RACING' && allHumansDone) {
+      gameState.mode = 'FINISHED';
+      syncUICanvasVisibility();
+      showFinishScreen(sorted);
+    }
+  }
+}
+
+function buildRaceStatusData() {
+  const isOnline = gameState.sessionMode === 'ONLINE';
+  const locked = isOnlinePostFinishLocked();
+  const localId = isOnline ? onlineClient.yourRacerId : (gameState.player ? gameState.player.id : null);
+  const activeBuild = playerStore.getActiveBuild();
+  const buildName = activeBuild ? activeBuild.name : 'CUSTOM RIG';
+
+  const colorById = new Map();
+  const bodyById = new Map();
+  for (const r of gameState.racers) {
+    colorById.set(r.id, r.color || [180, 200, 230]);
+    bodyById.set(r.id, r.body || 'suv');
+  }
+
+  const sortedRacers = [...gameState.racers].sort((a, b) => {
+    if (a.exploded && !b.exploded) return 1;
+    if (!a.exploded && b.exploded) return -1;
+    const ra = a.rank || 99;
+    const rb = b.rank || 99;
+    if (ra !== rb) return ra - rb;
+    return (b.totalProgress || 0) - (a.totalProgress || 0);
+  });
+
+  const racers = sortedRacers.map((r, idx) => {
+    let displayName;
+    let mapTag = '';
+    let rowClass = '';
+    const isMeOnline = isOnline && (r.id === localId || Boolean(r.isLocalPlayer));
+    const isDisconnected = isOnline && !isMeOnline && Boolean(r.disconnected || r.dnfReason === DNF_REASONS.QUIT);
+    if (isOnline) {
+      const baseName = r.displayName || r.buildName || r.name || 'RACER';
+      displayName = isMeOnline ? `${baseName} (YOU)` : (r.isHuman ? baseName : `${baseName} [BOT]`);
+      mapTag = isMeOnline ? 'YOU' : (r.isHuman ? baseName.slice(0, 8).toUpperCase() : '');
+      rowClass = isMeOnline ? 'player-row' : (isDisconnected ? 'disconnected-row' : (r.isHuman ? 'player2-row' : ''));
+    } else if (r.playerNum === 1) {
+      displayName = gameState.player2Active ? `${buildName} (P1)` : `${buildName} (YOU)`;
+      mapTag = gameState.player2Active ? 'P1' : 'YOU';
+      rowClass = 'player-row';
+    } else if (r.playerNum === 2) {
+      displayName = `${buildName} (P2)`;
+      mapTag = 'P2';
+      rowClass = 'player2-row';
+    } else {
+      displayName = r.name || 'AI RACER';
+    }
+
+    return {
+      id: r.id,
+      rank: r.rank || (idx + 1),
+      name: displayName,
+      mapTag,
+      rowClass,
+      isLocal: isOnline ? isMeOnline : (r.playerNum === 1),
+      isP2: !isOnline && r.playerNum === 2,
+      isHuman: isOnline ? Boolean(r.isHuman) : (r.playerNum === 1 || r.playerNum === 2),
+      disconnected: isDisconnected,
+      dnfReason: r.dnfReason || null,
+      body: r.body || 'suv',
+      color: r.color || [180, 200, 230],
+      liftNorm: r.liftNorm || 0,
+      x: r.x,
+      y: r.y,
+      heading: r.heading || 0,
+      lap: r.lap || 1,
+      finished: Boolean(r.finished),
+      finishTime: r.finishTime,
+      exploded: Boolean(r.exploded),
+      integrity: Math.max(0, Math.min(100, Number(r.integrity) || 0)),
+    };
+  });
+
+  const racerByIdLive = new Map(gameState.racers.map((r) => [r.id, r]));
+
+  let tournamentInfo = null;
+  if (isOnline && gameState.onlineTournament) {
+    const ot = gameState.onlineTournament;
+    const rawStandings = Array.isArray(ot.standings) && ot.standings.length > 0
+      ? ot.standings
+      : racers.map((r, i) => ({
+          rank: i + 1,
+          id: r.id,
+          displayName: r.name,
+          isHuman: r.isHuman,
+          disconnected: r.disconnected,
+          points: 0,
+        }));
+    const sortedT = [...rawStandings].sort((a, b) => (b.points || 0) - (a.points || 0));
+    tournamentInfo = {
+      cupName: ot.cupName || 'TOURNAMENT',
+      classLabel: ot.classLabel || '',
+      round: ot.round || 0,
+      totalRounds: ot.totalRounds || 5,
+      standings: sortedT.map((entry, idx) => {
+        const isMe = entry.id === localId;
+        const liveR = racerByIdLive.get(entry.id);
+        const isDisconnected = !isMe && Boolean(
+          entry.disconnected ||
+          (liveR && (liveR.disconnected || liveR.dnfReason === DNF_REASONS.QUIT))
+        );
+        const baseName = entry.displayName || entry.name || 'RACER';
+        const tag = isMe ? ' (YOU)' : (entry.isHuman ? '' : ' [BOT]');
+        const nameAlreadyTagged = baseName.endsWith('(YOU)') || baseName.endsWith('[BOT]');
+        return {
+          rank: idx + 1,
+          id: entry.id,
+          name: nameAlreadyTagged ? baseName : `${baseName}${tag}`,
+          points: Number(entry.points) || 0,
+          disconnected: isDisconnected,
+          body: entry.body || bodyById.get(entry.id) || 'suv',
+          color: entry.color || colorById.get(entry.id) || [180, 200, 230],
+          rowClass: isMe ? 'player-row' : (isDisconnected ? 'disconnected-row' : (entry.isHuman ? 'player2-row' : '')),
+        };
+      }),
+    };
+  } else if (!isOnline && gameState.tournament) {
+    const t = gameState.tournament;
+    const champTable = t.standings
+      ? Array.from(t.standings.values()).sort((a, b) => (b.points || 0) - (a.points || 0))
+      : [];
+    tournamentInfo = {
+      cupName: (t.cup && t.cup.name) || 'TOURNAMENT',
+      classLabel: (t.cupClass && t.cupClass.fullLabel) || '',
+      round: t.round || 0,
+      totalRounds: t.totalRounds || 5,
+      standings: champTable.map((entry, idx) => {
+        const isP2 = entry.playerNum === 2;
+        const isP1 = entry.playerNum === 1 || (entry.isPlayer && !isP2);
+        return {
+          rank: idx + 1,
+          id: entry.id,
+          name: entry.name || 'RACER',
+          points: Number(entry.points) || 0,
+          body: bodyById.get(entry.id) || 'suv',
+          color: colorById.get(entry.id) || [180, 200, 230],
+          rowClass: isP2 ? 'player2-row' : (isP1 ? 'player-row' : ''),
+        };
+      }),
+    };
+  }
+
+  const p = gameState.player;
+  return {
+    locked,
+    isOnline,
+    sessionMode: gameState.sessionMode,
+    mapName: gameState.currentMap ? gameState.currentMap.name : '',
+    raceTime: gameState.raceTime,
+    totalLaps: gameState.totalLaps,
+    trackSize: gameState.track ? gameState.track.getSize() : 1024,
+    isTournament: Boolean(tournamentInfo),
+    tournamentInfo,
+    localStatus: p
+      ? {
+          rank: p.rank || 1,
+          finished: Boolean(p.finished),
+          exploded: Boolean(p.exploded),
+          finishTime: p.finishTime,
+        }
+      : null,
+    racers,
+  };
+}
+
+function buildMenuViewModel(focusId, includeRaceStatus = false) {
+  const activeBuild = playerStore.getActiveBuild();
+  const activeStats = activeBuild ? computeBuildStats(activeBuild) : null;
+  const ttCupMaps = getMapsByCup(gameState.selectedTTCupId);
+  const clampedTTIdx = Math.max(0, Math.min(ttCupMaps.length - 1, gameState.selectedTTMapIdx));
+  const ttMap = ttCupMaps[clampedTTIdx] || ttCupMaps[0];
+  const tournCupMaps = getMapsByCup(gameState.selectedTournCupId);
+
+  return {
+    mode: gameState.mode,
+    sessionMode: gameState.sessionMode,
+    raceStatus: includeRaceStatus ? buildRaceStatusData() : null,
+    onlineLobby: onlineClient.lobbyState,
+    onlineRemainingSec: onlineClient.getLobbyRemainingSec(),
+    user: currentUser,
+    money: playerStore.getMoney(),
+    muted: audio.isMuted(),
+    connectedPads: latestPads.connectedCount,
+    padName: latestPad.name,
+    player2Active: gameState.player2Active,
+    builds: playerStore.getBuilds(),
+    activeBuildIdx: playerStore.getActiveIndex(),
+    activeBuildSummary: formatBuildSummary(activeBuild),
+    activeBuildWarn: getActiveBuildWarning(activeStats),
+    activeBuildReady: Boolean(activeStats && activeStats.isRaceReady),
+    legalRaceBuilds: getLegalVehicleEntries(),
+    legalRaceBuildCount: getLegalVehicleEntries().length,
+    getLegalBuildCountForClass: (classId) => getLegalVehicleEntries({ maxClassId: classId }).length,
+    getLegalBuildsForClass: (classId) => getLegalVehicleEntries({ maxClassId: classId }),
+    selectedOnlineCupId: gameState.selectedOnlineCupId,
+    selectedOnlineClassId: gameState.selectedOnlineClassId,
+    onlineScope: currentUser.onlineClassOnly ? 'local' : (gameState.onlineScope || 'global'),
+    onlineClassOnly: Boolean(currentUser.onlineClassOnly),
+    onlineTournTab: gameState.onlineTournTab || 'JOIN_ANY',
+    onlineOpenLobbies,
+    onlineCupMaps: getMapsByCup(gameState.selectedOnlineCupId),
+    onlineSingleMaps: getMapsByCup('blue-square'),
+    selectedTTCupId: gameState.selectedTTCupId,
+    ttCupMaps,
+    selectedTTMapIdx: clampedTTIdx,
+    ttBoard: leaderboards.getBoard(ttMap.id),
+    selectedTournCupId: gameState.selectedTournCupId,
+    selectedTournClassId: gameState.selectedTournClassId,
+    cupClears: playerStore.getCupClears(),
+    tournCupMaps,
+    garage,
+    garageInfo: garage.getDisplayedBuildWithStats(),
+    garageViewOnly: garage.isViewOnly(),
+    garageFacePlaceListing: garage.getInspectedListing(),
+    displayedBuildIdx: garage.getDisplayedBuildIndex(),
+    selectedSlotKey: garage.selectedSlotKey,
+    garageInspectorLocked,
+    garageSpace: playerStore.getGarageSpaceInfo(),
+    inventoryCount: playerStore.getInventory().length,
+    getSlotInvCount: (slotKey) => playerStore.getInventoryForSlot(slotKey).length,
+    getSlotInventory: (slotKey) => playerStore.getInventoryForSlot(slotKey),
+    garageNotice: notices.garage,
+    fpActiveTab,
+    fpListings: marketplace.getFacePlaceListings(),
+    listedBuilds: playerStore.getListedBuilds(),
+    bareBuilds: playerStore.getBareUnlistedBuilds(),
+    unlistedBuildCount: playerStore.getBuilds().filter((b) => !b.listedForSale).length,
+    listedParts: playerStore.getListedParts(),
+    inventory: playerStore.getInventory(),
+    fpNotice: notices.fp,
+    rfQuality,
+    rfCategory,
+    rfNotice: notices.rf,
+    finishData,
+    activeQuiz: quizState,
+    activeConfirm,
+    audioSettingsModal,
+    audioVolumes: audio.getVolumes(),
+    onlineModeModal,
+    onlineModeIdx,
+    vehicleSelectModal,
+    vehicleSelectIdx,
+    assets: gameState.assets,
+    focusId,
+    actions: uiActions,
+  };
+}
+
+let lastTime = 0;
+let accumulator = 0;
+const FIXED_DT = 1 / 60;
+
+function loop(now) {
+  if (!lastTime) lastTime = now;
+  const frameDt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  latestPads = gamepad.pollAll(frameDt);
+  latestPad = latestPads.p1;
+  latestPad2 = latestPads.p2;
+  if (gameState.mode === 'RACING') {
+    if (latestPad.justPressed.shiftUp) pendingShiftUp = true;
+    if (latestPad.justPressed.shiftDown) pendingShiftDown = true;
+    if (latestPad2.justPressed.shiftUp) pendingP2ShiftUp = true;
+    if (latestPad2.justPressed.shiftDown) pendingP2ShiftDown = true;
+  } else if (gameState.mode !== 'COUNTDOWN') {
+    pendingShiftUp = false;
+    pendingShiftDown = false;
+    pendingP2ShiftUp = false;
+    pendingP2ShiftDown = false;
+  }
+  handleGamepadMenuActions(latestPads);
+
+  accumulator += frameDt;
+  while (accumulator >= FIXED_DT) {
+    stepSimulation(FIXED_DT);
+    accumulator -= FIXED_DT;
+  }
+
+  const p1LiveThrottle = Math.max((keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0, latestPad.throttle || 0);
+  const p2LiveThrottle = latestPad2 ? (latestPad2.throttle || 0) : 0;
+  audio.updateRaceAudio(gameState, p1LiveThrottle, p2LiveThrottle, frameDt);
+
+  if (
+    gameState.renderer &&
+    (gameState.mode === 'COUNTDOWN' ||
+      gameState.mode === 'RACING' ||
+      gameState.mode === 'PAUSED' ||
+      gameState.mode === 'FINISHED')
+  ) {
+    const renderOpts = {
+      boulders: gameState.boulders,
+      scenery: gameState.track ? gameState.track.scenery : null,
+      waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
+      isRain: gameState.isRain,
+      time: now * 0.001,
+    };
+    if (gameState.player2Active && gameState.player2) {
+      const halfH = Math.floor(SCREEN_H / 2);
+      gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, {
+        x: 0,
+        y: 0,
+        w: SCREEN_W,
+        h: halfH,
+      }, renderOpts);
+      gameState.renderer.render(gameState.camera2, gameState.racers, gameState.particles, {
+        x: 0,
+        y: halfH,
+        w: SCREEN_W,
+        h: SCREEN_H - halfH,
+      }, renderOpts);
+      renderSplitScreenHUD(gameState.renderer.ctx, gameState, gameState.assets);
+    } else {
+      gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, null, renderOpts);
+      renderHUD(gameState.renderer.ctx, gameState, gameState.assets);
+    }
+  }
+
+  // Render full Canvas Menu UI whenever not actively driving, OR when Race Status overlay is active
+  const inRace = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN';
+  const showRaceOverlay = inRace && isRaceStatusOverlayActive();
+  if (inRace) {
+    uiCanvas.classList.toggle('hidden', !showRaceOverlay);
+    uiCanvas.style.pointerEvents = showRaceOverlay ? 'none' : '';
+  } else {
+    uiCanvas.style.pointerEvents = '';
+  }
+
+  if (!inRace && gameState.mode !== 'LOADING') {
+    const focusId = computeCurrentFocusId(latestPad.connected || audioSettingsModal);
+    if (focusId && focusId !== menuNav.lastFocusId) {
+      if (menuNav.lastFocusId) audio.playMenuMove();
+      menuNav.lastFocusId = focusId;
+    } else if (!focusId) {
+      menuNav.lastFocusId = null;
+    }
+
+    const vm = buildMenuViewModel(focusId, false);
+    menuUI.render(vm, frameDt);
+    if (focusId) menuUI.ensureItemVisible(focusId);
+  } else if (showRaceOverlay) {
+    const vm = buildMenuViewModel(null, true);
+    menuUI.render(vm, frameDt);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+async function boot() {
+  try {
+    await Promise.all([
+      playerStore.loadFromServer(),
+      leaderboards.loadFromServer(),
+      marketplace.loadFacePlaceFromServer(),
+    ]);
+    gameState.assets = await loadAllAssets(MAPS[0]);
+    gameState.currentMap = MAPS[0];
+    gameState.track = new Track(
+      gameState.assets.trackSurface,
+      gameState.assets.trackHeight,
+      MAPS[0],
+      null,
+      gameState.assets.trackScenery
+    );
+    gameState.renderer = new Mode7Renderer(canvas, gameState.assets);
+    garage.setAssets(gameState.assets);
+    garage.syncUI();
+    setupRacers(true);
+    openMainMenu();
+    window.addEventListener('focus', () => {
+      if (gameState.mode === 'TITLE' || gameState.mode === 'GARAGE') {
+        playerStore.loadFromServer();
+      }
+    });
+    window.__FULL_SEND__ = {
+      state: gameState,
+      store: playerStore,
+      marketplace,
+      garage,
+      leaderboards,
+      audio,
+      menuUI,
+      maps: MAPS,
+      cups: CUPS,
+      user: currentUser,
+      getActiveQuiz: () => activeQuiz,
+    };
+    requestAnimationFrame(loop);
+  } catch (err) {
+    console.error('Failed to boot Full Send:', err);
+    const ctx = uiCanvas.getContext('2d');
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, uiCanvas.width, uiCanvas.height);
+    ctx.fillStyle = '#ff6666';
+    ctx.font = 'bold 20px monospace';
+    ctx.fillText('Asset load error. Serve via: npm start', 40, 60);
+  }
+}
+
+boot();

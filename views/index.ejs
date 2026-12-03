@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FULL SEND</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="viewport">
+      <canvas id="game-canvas" width="480" height="270"></canvas>
+      <canvas id="ui-canvas" width="1280" height="720"></canvas>
+    </div>
+  </div>
+
+  <script>
+    window.FULL_SEND_USER = <%- JSON.stringify({
+      userId: userId,
+      username: user,
+      formbarId: formbarId,
+      isTeacher: Boolean(isTeacher),
+      onlineClassOnly: Boolean(onlineClassOnly),
+      complexityMultiplier: Number(complexityMultiplier) || 1,
+      jobReward: Number.isFinite(Number(jobReward)) ? Number(jobReward) : 100,
+      allPlayersQuizBypass: Boolean(allPlayersQuizBypass),
+      quizBypassEnabled: Boolean(quizBypassEnabled)
+    }) %>;
+  </script>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

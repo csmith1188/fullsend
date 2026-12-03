@@ -1,0 +1,327 @@
+// Client-Side Player State View backed by Server-Authoritative Express + SQLite3 APIs.
+// All economic, inventory, garage, and race-consequence mutations are executed on the server;
+// this store holds the latest server snapshot and provides read helpers + intent requests.
+
+import {
+  PARTS_CATALOG,
+  getChassisColorIdx,
+  isBuildBare,
+  GARAGE_BAY_CAPACITY,
+  CHASSIS_GARAGE_SPACE,
+  PART_GARAGE_SPACE,
+  STARTING_GARAGE_BAYS,
+  MAX_GARAGE_BAYS,
+} from './parts-data.js';
+
+export const MAX_BUILDS = 5;
+export const STARTING_CASH = 2500;
+
+async function apiJson(url, options = {}) {
+  const resp = await fetch(url, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  if (resp.status === 401) {
+    window.location.href = '/login';
+    throw new Error('Session expired. Redirecting to Formbar login...');
+  }
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = null;
+  }
+  if (!resp.ok) {
+    const err = new Error((data && data.error) || `HTTP ${resp.status}`);
+    err.status = resp.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function makeFallbackStarterBuild() {
+  return {
+    id: 'starter_placeholder',
+    name: 'FORD EXPLORER',
+    chassisId: 'suv_4dr',
+    chassisQuality: 'LOW',
+    colorIdx: getChassisColorIdx('suv_4dr'),
+    parts: {},
+  };
+}
+
+export class PlayerStore {
+  constructor(onChange) {
+    this.onChange = onChange;
+    this.money = STARTING_CASH;
+    this.garageBays = STARTING_GARAGE_BAYS;
+    this.builds = [makeFallbackStarterBuild()];
+    this.activeBuildIdx = 0;
+    this.inventory = [];
+    this.cupClears = {};
+    this._hydrated = false;
+  }
+
+  applyServerState(data) {
+    if (!data || typeof data !== 'object') return;
+    if (Number.isFinite(Number(data.money))) {
+      this.money = Math.max(0, Math.round(Number(data.money)));
+    }
+    if (Number.isFinite(Number(data.garageBays))) {
+      this.garageBays = Math.min(MAX_GARAGE_BAYS, Math.max(1, Math.round(Number(data.garageBays))));
+    }
+    if (Array.isArray(data.builds) && data.builds.length > 0) {
+      this.builds = data.builds.slice(0, MAX_BUILDS);
+    }
+    if (Number.isFinite(Number(data.activeBuildIdx))) {
+      this.activeBuildIdx = Math.max(0, Math.min(Number(data.activeBuildIdx), Math.max(0, this.builds.length - 1)));
+    } else {
+      this.activeBuildIdx = Math.max(0, Math.min(this.activeBuildIdx, Math.max(0, this.builds.length - 1)));
+    }
+    if (Array.isArray(data.inventory)) {
+      this.inventory = data.inventory;
+    }
+    if (data.cupClears && typeof data.cupClears === 'object') {
+      this.cupClears = data.cupClears;
+    }
+    this._hydrated = true;
+    if (this.onChange) this.onChange();
+  }
+
+  async loadFromServer() {
+    try {
+      const data = await apiJson('/api/player', { method: 'GET' });
+      this.applyServerState(data);
+      if (data && typeof window !== 'undefined' && window.FULL_SEND_USER) {
+        if (typeof data.onlineClassOnly === 'boolean') {
+          window.FULL_SEND_USER.onlineClassOnly = data.onlineClassOnly;
+        }
+        if (typeof data.quizBypassEnabled === 'boolean') {
+          window.FULL_SEND_USER.quizBypassEnabled = data.quizBypassEnabled;
+        }
+        if (typeof data.allPlayersQuizBypass === 'boolean') {
+          window.FULL_SEND_USER.allPlayersQuizBypass = data.allPlayersQuizBypass;
+        }
+        if (Number.isFinite(Number(data.complexityMultiplier)) && Number(data.complexityMultiplier) > 0) {
+          window.FULL_SEND_USER.complexityMultiplier = Number(data.complexityMultiplier);
+        }
+        if (Number.isFinite(Number(data.jobReward)) && Number(data.jobReward) >= 0) {
+          window.FULL_SEND_USER.jobReward = Math.floor(Number(data.jobReward));
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load player save from server:', err);
+      this._hydrated = true;
+    }
+  }
+
+  getMoney() {
+    return this.money;
+  }
+
+  getCupClears() {
+    return this.cupClears || {};
+  }
+
+  setMoneyFromServer(amount) {
+    if (!Number.isFinite(Number(amount))) return;
+    this.money = Math.max(0, Math.round(Number(amount)));
+    if (this.onChange) this.onChange();
+  }
+
+  getGarageBays() {
+    return this.garageBays;
+  }
+
+  getGarageCapacity() {
+    return this.garageBays * GARAGE_BAY_CAPACITY;
+  }
+
+  getGarageUsedSpace() {
+    return this.builds.length * CHASSIS_GARAGE_SPACE + this.inventory.length * PART_GARAGE_SPACE;
+  }
+
+  getGarageFreeSpace() {
+    return Math.max(0, this.getGarageCapacity() - this.getGarageUsedSpace());
+  }
+
+  hasGarageSpace(requiredSpace) {
+    return this.getGarageUsedSpace() + requiredSpace <= this.getGarageCapacity();
+  }
+
+  getGarageSpaceInfo() {
+    const bays = this.getGarageBays();
+    const capacity = this.getGarageCapacity();
+    const chassisCount = this.builds.length;
+    const chassisSpace = chassisCount * CHASSIS_GARAGE_SPACE;
+    const partCount = this.inventory.length;
+    const partSpace = partCount * PART_GARAGE_SPACE;
+    const used = chassisSpace + partSpace;
+    const free = Math.max(0, capacity - used);
+    return { bays, maxBays: MAX_GARAGE_BAYS, capacity, used, free, chassisCount, chassisSpace, partCount, partSpace };
+  }
+
+  getBuilds() {
+    return this.builds;
+  }
+
+  getActiveIndex() {
+    return this.activeBuildIdx;
+  }
+
+  getActiveBuild() {
+    return this.builds[this.activeBuildIdx] || this.builds[0] || null;
+  }
+
+  selectBuild(idx) {
+    if (this.builds.length === 0) return Promise.resolve(null);
+    const clamped = Math.max(0, Math.min(idx, this.builds.length - 1));
+    this.activeBuildIdx = clamped;
+    if (this.onChange) this.onChange();
+    return apiJson('/api/player/active-build', {
+      method: 'PATCH',
+      body: JSON.stringify({ activeBuildIdx: clamped }),
+    })
+      .then((res) => {
+        if (res && res.player) this.applyServerState(res.player);
+        return res;
+      })
+      .catch((err) => {
+        console.error('Failed to sync active build:', err);
+        return null;
+      });
+  }
+
+  setActiveBuildName(name) {
+    const b = this.getActiveBuild();
+    if (!b) return;
+    const clean = String(name || 'CUSTOM RIG').toUpperCase().slice(0, 18);
+    b.name = clean;
+    if (this.onChange) this.onChange();
+    apiJson(`/api/player/builds/${encodeURIComponent(b.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name: clean }),
+    })
+      .then((res) => {
+        if (res && res.player) this.applyServerState(res.player);
+      })
+      .catch((err) => console.error('Failed to sync build name:', err));
+  }
+
+  cycleActiveBuildColor(dir = 1, maxColors = 6) {
+    const b = this.getActiveBuild();
+    if (!b) return;
+    const nextColor = ((b.colorIdx || 0) + dir + maxColors) % maxColors;
+    b.colorIdx = nextColor;
+    if (this.onChange) this.onChange();
+    apiJson(`/api/player/builds/${encodeURIComponent(b.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ colorIdx: nextColor }),
+    })
+      .then((res) => {
+        if (res && res.player) this.applyServerState(res.player);
+      })
+      .catch((err) => console.error('Failed to sync build color:', err));
+  }
+
+  getInventory() {
+    return this.inventory.filter((inst) => !inst.listedForSale);
+  }
+
+  getListedParts() {
+    return this.inventory.filter((inst) => Boolean(inst.listedForSale));
+  }
+
+  getInventoryForSlot(slotKey) {
+    return this.inventory.filter((inst) => {
+      if (inst.listedForSale) return false;
+      const def = PARTS_CATALOG[inst.partId];
+      return def && def.slot === slotKey;
+    });
+  }
+
+  getListedBuilds() {
+    return this.builds.filter((b) => Boolean(b.listedForSale));
+  }
+
+  getBareUnlistedBuilds() {
+    return this.builds.filter((b) => !b.listedForSale && isBuildBare(b));
+  }
+
+  canQueueBuildForSale(buildId) {
+    const b = this.builds.find((x) => x.id === buildId);
+    if (!b) return { ok: false, reason: 'Build not found.' };
+    if (b.listedForSale) return { ok: false, reason: 'Chassis is already listed on FacePlace.' };
+    if (!isBuildBare(b)) return { ok: false, reason: 'Remove all attached parts before selling this chassis.' };
+    const unlistedCount = this.builds.filter((x) => !x.listedForSale).length;
+    if (unlistedCount <= 1) return { ok: false, reason: 'You must keep at least 1 build in your garage.' };
+    return { ok: true, build: b };
+  }
+
+  async breakDownBuild(buildId) {
+    try {
+      const res = await apiJson('/api/garage/breakdown', {
+        method: 'POST',
+        body: JSON.stringify({ buildId }),
+      });
+      if (res && res.player) this.applyServerState(res.player);
+      return { ok: true, count: res.count || 0 };
+    } catch (err) {
+      return { ok: false, count: 0, reason: err.message };
+    }
+  }
+
+  async queuePartForSale(partUid) {
+    try {
+      const res = await apiJson('/api/shop/faceplace/list-part', {
+        method: 'POST',
+        body: JSON.stringify({ partUid }),
+      });
+      if (res && res.player) this.applyServerState(res.player);
+      return { ok: true, price: res.price || 0 };
+    } catch (err) {
+      return { ok: false, price: 0, reason: err.message };
+    }
+  }
+
+  async cancelPartSale(partUid) {
+    try {
+      const res = await apiJson('/api/shop/faceplace/cancel-part', {
+        method: 'POST',
+        body: JSON.stringify({ partUid }),
+      });
+      if (res && res.player) this.applyServerState(res.player);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err.message };
+    }
+  }
+
+  async queueBuildForSale(buildId) {
+    try {
+      const res = await apiJson('/api/shop/faceplace/list-build', {
+        method: 'POST',
+        body: JSON.stringify({ buildId }),
+      });
+      if (res && res.player) this.applyServerState(res.player);
+      return { ok: true, price: res.price || 0, build: res.build };
+    } catch (err) {
+      return { ok: false, reason: err.message };
+    }
+  }
+
+  async cancelBuildSale(buildId) {
+    try {
+      const res = await apiJson('/api/shop/faceplace/cancel-build', {
+        method: 'POST',
+        body: JSON.stringify({ buildId }),
+      });
+      if (res && res.player) this.applyServerState(res.player);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err.message };
+    }
+  }
+}

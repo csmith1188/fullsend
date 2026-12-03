@@ -1,0 +1,1554 @@
+// F-Zero-inspired arcade rallycross physics engine.
+// Handles pavement vs. dirt/rock grip, L/R lean-drift, boost pads,
+// shield/turbo energy, wall bounces, car-to-car collisions, and lap progress.
+
+import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS } from './config.js';
+import { SURFACE_TYPES, SCENERY_TYPES } from './track-data.js';
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, transmission = 'AUTO') {
+  return {
+    id: vehicleSpec.id,
+    vehicleId: vehicleSpec.id,
+    name: vehicleSpec.name,
+    brand: vehicleSpec.brand,
+    color: vehicleSpec.color,
+    spec: vehicleSpec,
+    isPlayer,
+    index,
+    transmission: isPlayer ? transmission : 'AUTO',
+    gear: 1,
+    rpm: 0.14,
+    shiftCooldown: 0,
+    clutch: false,
+
+    x: slot.x,
+    y: slot.y,
+    z: initialZ,
+    groundZ: initialZ,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    heading: slot.heading,
+    speed: 0,
+    visualYaw: 0,
+    bounceOffset: 0,
+    bouncePhase: index * 1.7,
+
+    // Vertical / airborne state
+    airborne: false,
+    airTime: 0,
+    recentClimbVz: 0,
+    landingBoostFlash: 0,
+    prevFwdSlope: 0,
+    inclineDamageCooldown: 0,
+    collisionDamageCooldown: 0,
+    exploded: false,
+    explodeTimer: 0,
+    dnfReason: null,
+
+    surface: SURFACE_TYPES.PAVEMENT,
+    integrity: 100,
+    recharging: false,
+    boostTimer: 0,
+    boostPadCooldown: 0,
+    manualBoosting: false,
+    wasDrifting: false,
+    driftExitTimer: 0,
+    rumble: 0,
+
+    // Lap & ranking state
+    splineIdx: -1,
+    trackT: slot.t,
+    lap: 1,
+    sectorPassed: 0, // 0 -> passed 0.25 -> passed 0.50 -> passed 0.75
+    totalProgress: slot.t - 1, // Negative just behind start line before lap 1 begins
+    startedRace: false,
+    finished: false,
+    finishTime: 0,
+    lapStartTime: 0,
+    bestLapTime: Infinity,
+    wrongWay: false,
+    rank: index + 1,
+
+    // AI tuning (filled by ai.js for non-players)
+    ai: null,
+  };
+}
+
+export function spawnParticle(particles, x, y, z, vx, vy, vz, size, color, maxLife) {
+  if (particles.length > 220) particles.shift();
+  particles.push({ x, y, z, vx, vy, vz, size, color, life: maxLife, maxLife });
+}
+
+export function updateParticles(particles, dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    if (p.life <= 0) {
+      particles.splice(i, 1);
+      continue;
+    }
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.z = Math.max(0, p.z + p.vz * dt);
+    p.vz -= 18 * dt;
+  }
+}
+
+function explodeRacer(racer, particles, reason = DNF_REASONS.IMPACT) {
+  if (racer.exploded || racer.finished) return;
+  racer.exploded = true;
+  racer.dnfReason = reason || DNF_REASONS.IMPACT;
+  racer.explodeTimer = 0;
+  racer.finished = true;
+  racer.vx = 0;
+  racer.vy = 0;
+  racer.vz = 0;
+  racer.speed = 0;
+  racer.integrity = 0;
+  racer.recharging = false;
+  racer.rumble = 4.5;
+  racer.totalProgress = -100;
+
+  const colors = ['#ffffff', '#fff275', '#ff9b26', '#ff3b1f', '#3a3a42'];
+  for (let i = 0; i < 38; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 12 + Math.random() * 68;
+    const col = colors[Math.floor(Math.random() * colors.length)];
+    spawnParticle(
+      particles,
+      racer.x + (Math.random() - 0.5) * 6,
+      racer.y + (Math.random() - 0.5) * 6,
+      racer.z + 2 + Math.random() * 5,
+      Math.cos(ang) * spd,
+      Math.sin(ang) * spd,
+      18 + Math.random() * 44,
+      3.5 + Math.random() * 4.5,
+      col,
+      0.55 + Math.random() * 0.55
+    );
+  }
+}
+
+export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS) {
+  if (racer.exploded) {
+    racer.explodeTimer += dt;
+    racer.rumble *= Math.exp(-3.5 * dt);
+    if (racer.explodeTimer < 0.9 && Math.random() < 0.45) {
+      spawnParticle(
+        particles,
+        racer.x + (Math.random() - 0.5) * 8,
+        racer.y + (Math.random() - 0.5) * 8,
+        racer.z + 2,
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+        14 + Math.random() * 14,
+        4.2,
+        Math.random() < 0.4 ? '#ff6a1a' : '#2d2d34',
+        0.65
+      );
+    }
+    return;
+  }
+
+  const spec = racer.spec;
+  const surface = track.getSurfaceAt(racer.x, racer.y);
+  racer.surface = surface;
+  const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
+  const prevGroundZ = track.getHeightAt(racer.x, racer.y);
+
+  // Cooldowns & boost pad trigger (only trigger boost pads when grounded)
+  if (racer.boostPadCooldown > 0) racer.boostPadCooldown -= dt;
+  if (racer.boostTimer > 0) racer.boostTimer = Math.max(0, racer.boostTimer - dt);
+  if (racer.landingBoostFlash > 0) racer.landingBoostFlash = Math.max(0, racer.landingBoostFlash - dt);
+  if (racer.inclineDamageCooldown > 0) racer.inclineDamageCooldown -= dt;
+  if (racer.collisionDamageCooldown > 0) racer.collisionDamageCooldown -= dt;
+
+  if (racer.startedRace && !racer.airborne && surface === SURFACE_TYPES.BOOST && racer.boostPadCooldown <= 0) {
+    racer.boostTimer = 0.85;
+    racer.boostPadCooldown = 0.6;
+  }
+
+  // F-Zero Pit Strip: the ONLY way to restore Integrity!
+  racer.recharging = false;
+  if (!racer.airborne && surface === SURFACE_TYPES.PIT_STRIP && racer.integrity < 100) {
+    racer.recharging = true;
+    racer.integrity = Math.min(100, racer.integrity + 42 * dt);
+    if (Math.random() < 0.6) {
+      spawnParticle(
+        particles,
+        racer.x + (Math.random() - 0.5) * 10,
+        racer.y + (Math.random() - 0.5) * 10,
+        racer.z + 2 + Math.random() * 4,
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.5) * 16,
+        16 + Math.random() * 10,
+        2.4,
+        '#ff66f0',
+        0.28
+      );
+    }
+  }
+
+  // Armor & overweight setup:
+  //  - liftArmor: reduces dirt/rock lift damage (and lift-damage slowdown)
+  //  - impactArmor: reduces wall, unclimbable hill, and car-to-car impact damage
+  //  - wearArmor: reduces overweight wear damage and manual boost integrity drain
+  const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
+  const liftArmor = clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
+  const impactArmor = clamp(spec.impactArmor ?? 0, 0, 0.70);
+  const wearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
+  const liftMitigation = 1.0 - liftArmor;
+  const impactMitigation = 1.0 - impactArmor;
+  const wearMitigation = 1.0 - wearArmor;
+  const overweightRatio = Math.max(0, spec.overweightRatio ?? 0);
+  const weightWearMult = spec.weightWearMult ?? 1.0;
+
+  let fatalDamageReason = null;
+  const applyIntegrityDamage = (amount, reason) => {
+    if (racer.finished || !(amount > 0)) return;
+    const wasAlive = racer.integrity >= 0;
+    racer.integrity -= amount;
+    if (wasAlive && racer.integrity < 0) {
+      fatalDamageReason = reason;
+    }
+  };
+
+  const clutchPressed = Boolean(input.clutch);
+  racer.clutch = clutchPressed;
+
+  // Manual F-Zero turbo boost (consumes Integrity, mitigated by Wear Armor; disabled before crossing start line, while clutch is pressed, or while on Pit Strips!)
+  racer.manualBoosting = false;
+  const onPitStrip = surface === SURFACE_TYPES.PIT_STRIP;
+  if (racer.startedRace && input.boost && !clutchPressed && !onPitStrip && racer.integrity > 8 && !racer.finished) {
+    racer.manualBoosting = true;
+    racer.integrity = Math.max(0, racer.integrity - 51 * wearMitigation * dt);
+  }
+
+  // Overweight wear damage over time (mitigated by Wear Armor)
+  if (racer.startedRace && !racer.finished && overweightRatio > 0) {
+    const moveScale = 0.35 + 0.65 * clamp(racer.speed / 172, 0, 1.25);
+    const wearDamageRate = overweightRatio * 14.0 * moveScale * wearMitigation;
+    applyIntegrityDamage(wearDamageRate * dt, DNF_REASONS.WEAR);
+  }
+
+  const isBoosting = (racer.boostTimer > 0 || racer.manualBoosting) && !onPitStrip;
+
+  // Estimate current forward speed for steering authority
+  const oldFx = Math.cos(racer.heading);
+  const oldFy = Math.sin(racer.heading);
+  const oldRx = -oldFy;
+  const oldRy = oldFx;
+  const oldSpeed = Math.hypot(racer.vx, racer.vy);
+  const oldFwdSpeed = racer.vx * oldFx + racer.vy * oldFy;
+  const oldLatSpeed = racer.vx * oldRx + racer.vy * oldRy;
+
+  // Surface-aware effective handling blend:
+  //  - Pavement / Boost / Pit: 100% handling bonuses, 0% lift handling bonus
+  //  - Dirt / Rocks / Offroad: handling bonuses halved (50%), lift provides partial handling benefits (50%)
+  //  - Mud: no handling bonuses (0%), full lift handling bonuses (100%)
+  //  - Grass: slick low-friction surface with degraded high-speed turning & braking
+  const baseHandlingFactor = spec.handlingFactor ?? 1.0;
+  const hBonus = baseHandlingFactor - 1.0;
+  const lBonus = (liftFactor - 0.5) * 1.05;
+  const isDirtLike = surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.OFFROAD;
+  const isRocks = surface === SURFACE_TYPES.ROCKS;
+  const isMud = surface === SURFACE_TYPES.MUD;
+  const isGrass = surface === SURFACE_TYPES.GRASS;
+
+  let effHandlingFactor = baseHandlingFactor;
+  if (isMud) {
+    effHandlingFactor = clamp(1.0 + lBonus, 0.45, 1.65);
+  } else if (isDirtLike || isRocks) {
+    // Handling bonuses are halved on dirt/rocks; Lift provides strong offroad handling benefits
+    effHandlingFactor = clamp(1.0 + hBonus * 0.5 + lBonus * 0.75, 0.45, 1.65);
+  }
+  const effHandlingQuality = clamp((effHandlingFactor - 0.55) / 0.95, 0, 1);
+
+  // Steering & aggressive drift turn-in:
+  // Rotate heading FIRST, then project existing world velocity onto the new basis
+  // so real inertia naturally creates sideways drift, oversteer, and high-speed understeer!
+  // Turn radius is tight when moving slowly and widens progressively with speed;
+  // effective Handling directly counteracts the speed-widening penalty.
+  const speedRatio = clamp(Math.abs(oldFwdSpeed) / 48, 0.42, 1.0);
+  const highSpeedNorm = clamp(racer.speed / 211, 0, 1.30);
+  const excessSpeed = Math.max(0, highSpeedNorm - 0.18);
+  const speedPenaltyRate = 1.65 / Math.pow(clamp(effHandlingFactor, 0.45, 1.65), 1.15);
+  const speedTurnMult = input.drift
+    ? clamp(1 / (1 + excessSpeed * speedPenaltyRate * 0.22), 0.72, 1.0)
+    : clamp(1 / (1 + excessSpeed * speedPenaltyRate), 0.28, 1.0);
+  const grassHighSpeedUndersteer = (!racer.airborne && isGrass && highSpeedNorm > 0.35)
+    ? clamp(1.0 - (highSpeedNorm - 0.35) * 0.58, 0.48, 1.0)
+    : 1.0;
+  const understeerMult = speedTurnMult * grassHighSpeedUndersteer;
+  const trailBrakeTurnBonus = (!racer.airborne && input.brake > 0 && oldFwdSpeed > 25)
+    ? (1.0 + input.brake * 0.26)
+    : 1.0;
+  const driftTurnBonus = (!racer.airborne && input.drift) ? 1.75 : 1.0;
+  const airControlMult = racer.airborne ? 0.24 : (surfCfg.steerMult ?? 1.0);
+  const steerDir = oldFwdSpeed < -12.5 ? -1 : 1;
+  const handlingTurnScale = effHandlingFactor / Math.max(0.4, baseHandlingFactor);
+  const turnRate = spec.handling * handlingTurnScale * driftTurnBonus * trailBrakeTurnBonus * understeerMult * speedRatio * airControlMult;
+  const dHeading = (input.steer * turnRate + input.lean * 0.6 * airControlMult) * steerDir * dt;
+  racer.heading += dHeading;
+
+  // New basis vectors AFTER steering
+  const nfx = Math.cos(racer.heading);
+  const nfy = Math.sin(racer.heading);
+  const nrx = -nfy;
+  const nry = nfx;
+
+  // Project existing world velocity onto NEW heading.
+  // Higher effective handling carves more of the velocity vector with the nose (maintaining forward
+  // nose momentum instead of losing it all to sideways inertia in the old move direction).
+  let fwdSpeed;
+  let latSpeed;
+  if (!racer.airborne && oldFwdSpeed > 19) {
+    const surfCarveScale = clamp(surfCfg.lateralGrip / 7.4, 0.15, 1.0);
+    const rawCarve = input.drift
+      ? (0.10 + effHandlingQuality * 0.50)
+      : (0.14 + effHandlingQuality * 0.52);
+    const carveFactor = clamp(rawCarve * surfCarveScale, 0, 0.78);
+    const residualAngle = dHeading * (1 - carveFactor);
+    const cosR = Math.cos(residualAngle);
+    const sinR = Math.sin(residualAngle);
+    fwdSpeed = oldFwdSpeed * cosR + oldLatSpeed * sinR;
+    latSpeed = -oldFwdSpeed * sinR + oldLatSpeed * cosR;
+  } else {
+    fwdSpeed = racer.vx * nfx + racer.vy * nfy;
+    latSpeed = racer.vx * nrx + racer.vy * nry;
+  }
+
+  // Aggressive drift kick-out + cost of control (loose rear end & yaw instability while drifting)
+  if (!racer.airborne && input.drift && racer.speed > 59.5) {
+    if (Math.abs(input.steer) > 0.12) {
+      // Tail kick-out (opposite steer direction) so drifting genuinely trades control for angle
+      // without injecting free kinetic energy into total speed
+      const preKickSpeed = Math.hypot(fwdSpeed, latSpeed);
+      latSpeed -= input.steer * 106 * dt;
+      const postKickSpeed = Math.hypot(fwdSpeed, latSpeed);
+      if (postKickSpeed > preKickSpeed && postKickSpeed > 0.001) {
+        const kickScale = preKickSpeed / postKickSpeed;
+        fwdSpeed *= kickScale;
+        latSpeed *= kickScale;
+      }
+    }
+    // Drift yaw instability: rear end keeps trying to swing out, requiring active counter-steering
+    if (Math.abs(latSpeed) > 19) {
+      const instability = 0.36 + Math.max(0, 1.15 - clamp(effHandlingFactor, 0.45, 1.4)) * 0.55;
+      racer.heading -= Math.sign(latSpeed) * instability * dt;
+    }
+  }
+
+  // Track genuine drift exit window (ONLY after releasing the Drift button from a real slide!)
+  if (racer.driftExitTimer > 0) racer.driftExitTimer = Math.max(0, racer.driftExitTimer - dt);
+  if (!racer.airborne && racer.wasDrifting && !input.drift && Math.abs(latSpeed) > 25) {
+    racer.driftExitTimer = 0.45;
+  }
+  racer.wasDrifting = !racer.airborne && Boolean(input.drift) && racer.speed > 55;
+
+  // Visual drift/slip yaw spans multiple 16-angle SUV frames when sliding sideways!
+  const slipAngle = Math.atan2(latSpeed, Math.max(39, Math.abs(fwdSpeed)));
+  const targetVisualYaw = clamp(input.steer * 0.24 + input.lean * 0.20 - slipAngle * 0.85, -0.72, 0.72);
+  racer.visualYaw += (targetVisualYaw - racer.visualYaw) * Math.min(1, 11 * dt);
+
+  // --- 5-Speed Transmission & Tachometer (Manual or Automatic) ---
+  if (racer.shiftCooldown > 0) racer.shiftCooldown = Math.max(0, racer.shiftCooldown - dt);
+  if (racer.transmission === 'MANUAL') {
+    if (input.shiftUp && racer.gear < GEAR_RATIOS.length && racer.shiftCooldown <= 0) {
+      racer.gear += 1;
+      racer.shiftCooldown = 0.06;
+    } else if (input.shiftDown && racer.gear > 1 && racer.shiftCooldown <= 0) {
+      racer.gear -= 1;
+      racer.shiftCooldown = 0.06;
+    }
+  } else if (!racer.airborne && !clutchPressed && racer.shiftCooldown <= 0) {
+    // Automatic transmission: upshift near redline (only enter 5th overdrive on flat/downhill straights),
+    // downshift when slowing, climbing grades, or dropping out of overdrive powerband
+    const upshiftRpm = racer.gear === 4 ? 0.95 : 0.91;
+    const canEnterOverdrive = racer.gear < 4 || racer.prevFwdSlope < 0.04;
+    if (racer.rpm > upshiftRpm && racer.gear < GEAR_RATIOS.length && oldFwdSpeed > 24 && canEnterOverdrive) {
+      racer.gear += 1;
+      racer.shiftCooldown = 0.22;
+    } else if (
+      racer.gear > 1 &&
+      (
+        racer.rpm < 0.44 ||
+        (racer.gear === 5 && (racer.rpm < 0.62 || racer.prevFwdSlope > 0.06)) ||
+        (racer.prevFwdSlope > 0.16 && racer.rpm < 0.60)
+      )
+    ) {
+      racer.gear -= 1;
+      racer.shiftCooldown = 0.22;
+    }
+  }
+  const gearCfg = GEAR_RATIOS[clamp(racer.gear - 1, 0, GEAR_RATIOS.length - 1)];
+
+  if (racer.airborne) {
+    // Airborne horizontal physics: minimal air drag, no surface slowdown!
+    const airDrag = input.brake > 0 ? 0.22 : 0.08;
+    fwdSpeed -= fwdSpeed * airDrag * dt;
+    if (isBoosting && fwdSpeed < spec.topSpeed * 1.26) {
+      fwdSpeed += 98.5 * dt;
+    }
+    latSpeed *= Math.exp(-0.9 * dt);
+  } else {
+    // Grounded acceleration, braking, lift damage, slope gravity & boost
+    // Low gears boost effective Torque; high gears reduce Torque!
+    const torqueFactor = (spec.torqueFactor ?? 1.0) * gearCfg.torqueMult;
+    const powerFactor = spec.powerFactor ?? 1.0;
+    const isOffroadSurface =
+      surface === SURFACE_TYPES.DIRT ||
+      surface === SURFACE_TYPES.ROCKS ||
+      surface === SURFACE_TYPES.OFFROAD;
+    const isPavedClimb =
+      surface === SURFACE_TYPES.PAVEMENT ||
+      surface === SURFACE_TYPES.START_FINISH ||
+      surface === SURFACE_TYPES.BOOST ||
+      surface === SURFACE_TYPES.PIT_STRIP;
+    // On pavement, Power & Torque share hill climbing; offroad, Torque dominates steep climbs!
+    const inclineFactor = isPavedClimb
+      ? (torqueFactor * 0.48 + powerFactor * 0.52)
+      : (torqueFactor * 0.70 + powerFactor * 0.30);
+
+    // Sample terrain slope early so dirt/rock lift damage can use pitch angle & rate!
+    const fwdSlope = track.getSlopeAlong(racer.x, racer.y, nfx, nfy, 3.0);
+    const clampedSlope = clamp(fwdSlope, -0.85, 0.85);
+    const aheadHeight = track.getHeightAt(racer.x + nfx * 3.5, racer.y + nfy * 3.5);
+    const stepSlope = (aheadHeight - racer.z) / 3.5;
+
+    let surfSpeedMult = surfCfg.speedMult;
+    let surfAccelMult = surfCfg.accelMult;
+    let surfDrag = surfCfg.drag;
+
+    // Dirt & Rocks:
+    //  - Lift Damage is decoupled from surface speed: depends on speed/distance travelled,
+    //    terrain pitch angle, and Lift Armor (Rocks double dirt's lift damage).
+    //  - Surface speed & drag depend directly on Lift: higher-lift cars go over dirt/rocks faster!
+    //  - Mud has zero lift damage (only low friction + full lift handling bonuses).
+    if (isOffroadSurface) {
+      const surfaceLiftMult = (isRocks || surface === SURFACE_TYPES.OFFROAD) ? 2.0 : 1.0;
+      const dLift = liftFactor - 0.5;
+      if (racer.speed > 18) {
+        const speedNorm = clamp(racer.speed / 172, 0, 1.4);
+        // Steep speed exponent so slowing down genuinely minimizes lift damage, while blasting fast punishes low-lift builds
+        const speedDistFactor = Math.pow(speedNorm, 1.85);
+        const pitchAngle = Math.abs(clampedSlope);
+        const pitchChange = Math.max(0, Math.abs(clampedSlope - racer.prevFwdSlope) - 0.04);
+        const pitchFactor = 0.55 + pitchAngle * 3.0 + pitchChange * 1.8;
+        const liftDamageRate = 6.8 * surfaceLiftMult * speedDistFactor * pitchFactor * liftMitigation;
+        applyIntegrityDamage(liftDamageRate * dt, DNF_REASONS.WEAR);
+      }
+
+      let minLiftMult;
+      let maxLiftMult;
+      if (isRocks) {
+        minLiftMult = 0.38;
+        maxLiftMult = 1.12;
+      } else if (surface === SURFACE_TYPES.OFFROAD) {
+        minLiftMult = 0.40;
+        maxLiftMult = 1.10;
+      } else {
+        // DIRT
+        minLiftMult = 0.58;
+        maxLiftMult = 1.18;
+      }
+      const liftCurve = Math.pow(liftFactor, 2.3);
+      surfSpeedMult = minLiftMult + (maxLiftMult - minLiftMult) * liftCurve;
+      surfAccelMult = clamp(surfAccelMult * (1.0 + dLift * 0.85), 0.58, 1.48);
+      surfDrag = Math.max(0.32, surfDrag * (1.0 - dLift * 0.95));
+    }
+
+    // Gear top-speed ceiling & acceleration curve (lugging penalty if too high a gear at low RPM)
+    const steerMag = Math.abs(input.steer);
+    // Higher effective handling maintains more forward (nose) momentum through both normal turns and drifts!
+    const turnMomentumAssist = effHandlingQuality * (input.drift ? 0.88 : 0.68);
+    const cornerSpeedCapMult = 1.0 - steerMag * 0.09 * (1.0 - turnMomentumAssist);
+
+    const surfaceTopSpd = spec.topSpeed * surfSpeedMult * cornerSpeedCapMult;
+    const gearCapSpd = spec.topSpeed * gearCfg.maxSpeedFrac * cornerSpeedCapMult;
+    let maxSpd = Math.min(gearCapSpd, surfaceTopSpd);
+    let activeGearCap = gearCapSpd;
+    const minPowerRpm = racer.gear >= 5 ? 0.60 : (racer.gear === 4 ? 0.48 : 0.34);
+    const lugMult = (racer.gear >= 3 && racer.rpm < minPowerRpm)
+      ? clamp(0.40 + (racer.rpm / minPowerRpm) * 0.60, 0.40, 1.0)
+      : 1.0;
+    // Progressive upper-RPM taper so gears wind out naturally under all-or-nothing throttle
+    const gearProg = clamp(Math.max(0, fwdSpeed) / Math.max(1, maxSpd), 0, 1);
+    const powerCurve = 1.0 - 0.28 * gearProg * gearProg;
+    let accel = spec.accel * surfAccelMult * gearCfg.accelMult * lugMult * powerCurve;
+    const isDriftBoosting = isBoosting && Boolean(input.drift);
+    if (isBoosting) {
+      const boostCapFrac = isDriftBoosting
+        ? Math.min(1.11, gearCfg.maxSpeedFrac * 1.12)
+        : Math.min(1.24, gearCfg.maxSpeedFrac * 1.25);
+      const boostMaxMult = isDriftBoosting ? 1.10 : 1.22;
+      activeGearCap = spec.topSpeed * boostCapFrac;
+      maxSpd = Math.max(maxSpd * boostMaxMult, spec.topSpeed * surfSpeedMult * boostCapFrac);
+      accel *= isDriftBoosting ? 1.35 : 1.85;
+    }
+
+    // Cap forward acceleration by total speed so lateral slip cannot stack orthogonally with
+    // forward throttle/boost to exceed maxSpd (especially while drifting + boosting).
+    const maxFwdForTotalSpeed = Math.sqrt(Math.max(0, maxSpd * maxSpd - latSpeed * latSpeed));
+
+    const effectiveThrottle = clutchPressed ? 0 : input.throttle;
+    let isReversing = false;
+    let reverseAccel = 0;
+    if (input.brake > 0) {
+      // Braking always takes priority over throttle (supports pressing B while thumb is still on A).
+      // Braking power is determined by effective Handling and Vehicle Weight, degraded on slick grass.
+      const weightFactor = spec.weightFactor ?? 1.0;
+      const weightBrakeMult = Math.pow(1 / clamp(weightFactor, 0.72, 1.85), 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
+      const handlingBrakeMult = clamp(0.35 + effHandlingFactor * 0.65, 0.50, 1.50);
+      const grassBrakePenalty = isGrass ? (0.72 / (1.0 + highSpeedNorm * 0.95)) : 1.0;
+      const brakePower = (spec.baseAccel ?? 159.375) * surfAccelMult * weightBrakeMult * handlingBrakeMult * grassBrakePenalty;
+      if (fwdSpeed > 12.5) {
+        fwdSpeed -= input.brake * brakePower * 0.95 * dt;
+      } else if (effectiveThrottle > 0 || clutchPressed) {
+        // Holding brake with throttle or clutch slows smoothly to a stop without engaging reverse
+        if (fwdSpeed > 0) {
+          fwdSpeed = Math.max(0, fwdSpeed - input.brake * brakePower * 0.55 * dt);
+        } else if (clutchPressed && fwdSpeed < 0) {
+          fwdSpeed = Math.min(0, fwdSpeed + input.brake * brakePower * 0.55 * dt);
+        }
+      } else {
+        // Dedicated high-torque reverse gear (higher torque than 1st gear, low top speed)
+        isReversing = true;
+        const revTorqueDrive = clamp(spec.torqueFactor ?? 1.0, 0.45, 2.0) * 0.72 + clamp(spec.powerFactor ?? 1.0, 0.45, 2.0) * 0.28;
+        const revWeightMult = Math.pow(1 / clamp(weightFactor, 0.72, 1.85), 0.30);
+        const revSurfMult = Math.max(0.72, surfAccelMult);
+        const revProg = clamp(Math.max(0, -fwdSpeed) / 61, 0, 1);
+        const revPowerCurve = 1.0 - 0.18 * revProg * revProg;
+        reverseAccel = (spec.baseAccel ?? 159.375) * revTorqueDrive * revWeightMult * revSurfMult * 0.68 * revPowerCurve;
+        fwdSpeed -= input.brake * reverseAccel * dt;
+      }
+    } else if (effectiveThrottle > 0) {
+      if (fwdSpeed < maxFwdForTotalSpeed) {
+        fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + effectiveThrottle * accel * dt);
+      } else if (fwdSpeed > activeGearCap) {
+        // Soft rev-limiter engine braking when over the current gear's speed cap
+        fwdSpeed -= (fwdSpeed - activeGearCap) * 5.2 * dt;
+      } else if (fwdSpeed > maxSpd) {
+        // Carrying momentum onto a slower surface (e.g. pavement -> dirt): bleed speed gradually
+        const surfaceBleedRate = Math.max(0.75, surfDrag * 0.90);
+        fwdSpeed -= (fwdSpeed - maxSpd) * surfaceBleedRate * dt;
+      }
+    }
+
+    if (isBoosting && input.brake <= 0 && fwdSpeed < maxFwdForTotalSpeed) {
+      const boostThrust = isDriftBoosting ? 85.0 : 192.2;
+      fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + boostThrust * dt);
+    }
+
+    // Terrain slope effects:
+    // 1) Gravity along the incline: always pulls backward on uphill grades (even with 0 throttle -> rollback!)
+    // Speed loss on inclines is determined strictly by Torque and Power.
+    if (clampedSlope > 0.02) {
+      const gravityPull = clampedSlope * 148.0;
+      const climbAssist = (effectiveThrottle > 0 && input.brake <= 0) ? clamp(inclineFactor, 0.55, 1.95) * clampedSlope * 102.0 : 0;
+      const netGradePull = Math.max(10.0 * clampedSlope, gravityPull - climbAssist);
+      // In 1st gear under full throttle on climbable slopes, ensure cars crawl up rather than stalling forever
+      const maxCrawlPull = (effectiveThrottle > 0 && input.brake <= 0 && racer.gear === 1 && fwdSpeed < 24)
+        ? Math.max(0, accel * 0.72)
+        : netGradePull;
+      fwdSpeed -= Math.min(netGradePull, maxCrawlPull) * dt;
+    } else if (clampedSlope < -0.02) {
+      // Downhill gravity acceleration (pulls forward; resists reversing uphill)
+      const downhillSlope = -clampedSlope;
+      const gravityPull = downhillSlope * 116.0;
+      if (isReversing) {
+        const revTorqueFactor = (spec.torqueFactor ?? 1.0) * 2.35;
+        const revInclineFactor = isPavedClimb
+          ? (revTorqueFactor * 0.48 + powerFactor * 0.52)
+          : (revTorqueFactor * 0.70 + powerFactor * 0.30);
+        const revClimbAssist = clamp(revInclineFactor, 0.75, 2.35) * downhillSlope * 102.0;
+        const netRevGradePull = Math.max(8.0 * downhillSlope, gravityPull - revClimbAssist);
+        const maxRevCrawlPull = fwdSpeed > -28 ? Math.max(0, reverseAccel * 0.65) : netRevGradePull;
+        fwdSpeed += Math.min(netRevGradePull, maxRevCrawlPull) * dt;
+      } else {
+        fwdSpeed += gravityPull * dt;
+      }
+    }
+
+    // 2) Very sudden steep inclines/ledges act like unclimbable hills/walls if the car lacks
+    // sufficient Torque/Power + Lift clearance -> deals Impact Damage (mitigated by Impact Armor)!
+    const liftClearance = (liftFactor - 0.5) * 0.22;
+    const paveClimbBonus = isPavedClimb ? 0.20 : 0;
+    const maxClimbSlope = Math.max(0.42, 0.36 + clamp(inclineFactor, 0.55, 1.75) * 0.28 + liftClearance + paveClimbBonus);
+    if (stepSlope > maxClimbSlope && fwdSpeed > 0) {
+      const excess = stepSlope - maxClimbSlope;
+      if (racer.inclineDamageCooldown <= 0 && fwdSpeed > 32) {
+        const wallWeightMult = Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 1.35);
+        const rawImpact = (5 + excess * 36) * clamp(fwdSpeed / 100, 0.4, 1.5) * wallWeightMult;
+        const impactDmg = Math.min(28, rawImpact * impactMitigation);
+        if (impactDmg >= 1.5) {
+          applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
+          racer.inclineDamageCooldown = 0.35;
+          racer.rumble = Math.max(racer.rumble, Math.min(3.2, 0.9 + impactDmg * 0.12));
+          const sparkCount = impactDmg > 6 ? 5 : 2;
+          for (let s = 0; s < sparkCount; s++) {
+            spawnParticle(
+              particles,
+              racer.x + nfx * 5 + (Math.random() - 0.5) * 4,
+              racer.y + nfy * 5 + (Math.random() - 0.5) * 4,
+              racer.z + 1.5,
+              (Math.random() - 0.5) * 42,
+              (Math.random() - 0.5) * 42,
+              10 + Math.random() * 10,
+              2.2,
+              '#ffdd55',
+              0.26
+            );
+          }
+        }
+      }
+      // Bleed forward speed sharply — effectively stopping forward progress like a wall
+      const stallFactor = Math.exp(-(6 + excess * 28) * dt);
+      fwdSpeed *= stallFactor;
+      if (fwdSpeed < 14) fwdSpeed = -Math.min(28, excess * 51.5);
+    }
+
+    racer.prevFwdSlope += (clampedSlope - racer.prevFwdSlope) * Math.min(1, 14 * dt);
+
+    // 4) Lateral bank / camber: banked pavement corners pull the SUV toward the inside apex!
+    const latSlope = track.getSlopeAlong(racer.x, racer.y, nrx, nry, 3.0);
+    latSpeed -= clamp(latSlope, -0.5, 0.5) * 108 * dt;
+
+    // Aerodynamic, surface & cornering-scrub drag
+    // Higher effective handling dramatically reduces cornering speed scrub in both normal turns and drifts.
+    // Heavier builds carry more coasting/braking inertia against surface drag.
+    const coastWeightScale = 1 / Math.pow(clamp(spec.weightFactor ?? 1.0, 0.72, 1.85), 0.55);
+    const activeDrag = ((effectiveThrottle > 0 && input.brake <= 0) || isReversing) ? surfDrag * 0.08 : surfDrag * coastWeightScale;
+    const cornerScrub = steerMag * 0.16 * (1.0 - turnMomentumAssist);
+    fwdSpeed -= fwdSpeed * (activeDrag + cornerScrub) * dt;
+    // Only clamp reverse speed and absolute gear ceiling so entering dirt from pavement bleeds speed gradually
+    const hardFwdCeiling = Math.max(maxSpd, activeGearCap * 1.05);
+    fwdSpeed = clamp(fwdSpeed, -61, hardFwdCeiling);
+
+    // Lateral grip: pronounced effective-handling & high-speed slip!
+    // At high speeds, all builds lose lateral bite (low effective-handling builds slide into uncontrolled drifts).
+    const highSpeedGripDrop = 1 / (1 + Math.max(0, highSpeedNorm - 0.35) * (2.05 / clamp(effHandlingFactor, 0.45, 1.5)));
+    let grip = surfCfg.lateralGrip * clamp(effHandlingFactor, 0.45, 1.65) * highSpeedGripDrop;
+    if (surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.ROCKS) {
+      grip *= spec.offroadGrip;
+    }
+    if (input.drift) {
+      // Controlled sideways drift: drop lateral grip so the tail slides out for tight cornering
+      grip *= 0.24;
+    } else if (Math.abs(input.steer) < 0.08) {
+      // Caster self-centering: when steering returns to center, wheels straighten and
+      // settle lateral slide cleanly even on low-Handling builds!
+      grip = Math.max(grip * 1.45, 3.2);
+    }
+
+    // High-speed oversteer kick on low effective-handling cars ONLY while actively steering hard into a corner
+    if (!input.drift && Math.abs(input.steer) > 0.15 && effHandlingFactor < 0.85 && Math.abs(latSpeed) > 40.5 && highSpeedNorm > 0.65) {
+      racer.heading -= Math.sign(latSpeed) * (0.85 - effHandlingFactor) * 0.9 * dt;
+    }
+
+    // Lean/strafe impulse (Q/E shoulder keys)
+    if (input.lean !== 0) {
+      latSpeed += input.lean * 112.5 * dt;
+    }
+
+    // Decay lateral slip toward zero based on effective grip.
+    // Higher effective handling redirects more scrubbed lateral momentum into forward (nose) speed
+    // instead of burning it off as friction — capped at oldSpeed so turning never creates free energy.
+    const conservedSpeed = Math.min(Math.hypot(fwdSpeed, latSpeed), oldSpeed);
+    latSpeed *= Math.exp(-grip * dt);
+    const maxConservedFwd = Math.sqrt(Math.max(0, conservedSpeed * conservedSpeed - latSpeed * latSpeed));
+    const maxFwdGain = Math.max(0, maxConservedFwd - fwdSpeed);
+    if (maxFwdGain > 0 && fwdSpeed > 19 && input.brake < 0.25) {
+      const baseRetention = 0.28 + effHandlingQuality * 0.62;
+      const retention = (racer.driftExitTimer > 0 && !input.drift)
+        ? Math.min(0.95, baseRetention + 0.08)
+        : baseRetention;
+      fwdSpeed = Math.min(maxSpd, fwdSpeed + maxFwdGain * retention);
+    }
+
+    // Tire smoke / drift skid plumes when sliding hard sideways!
+    if (Math.abs(latSpeed) > 34.5 && racer.speed > 62.5 && Math.random() < 0.65) {
+      const smokeCol = isMud ? '#6e4a26' : (isOffroadSurface ? '#d9a46c' : '#d8e0ea');
+      spawnParticle(
+        particles,
+        racer.x - nfx * 5 + (Math.random() - 0.5) * 6,
+        racer.y - nfy * 5 + (Math.random() - 0.5) * 6,
+        racer.z + 1.2,
+        -racer.vx * 0.15 + (Math.random() - 0.5) * 16,
+        -racer.vy * 0.15 + (Math.random() - 0.5) * 16,
+        6 + Math.random() * 6,
+        3.2 + Math.random() * 2,
+        smokeCol,
+        0.34
+      );
+    }
+  }
+
+  // Reassemble world velocity and smoothly enforce speed ceiling (preserving 5th gear & boost)
+  racer.vx = nfx * fwdSpeed + nrx * latSpeed;
+  racer.vy = nfy * fwdSpeed + nry * latSpeed;
+  racer.speed = Math.hypot(racer.vx, racer.vy);
+  if (!racer.airborne && !clutchPressed) {
+    const steerMagCap = Math.abs(input.steer);
+    const tmCap = effHandlingQuality * (input.drift ? 0.88 : 0.68);
+    const turnMultCap = 1.0 - steerMagCap * 0.16 * (1.0 - tmCap);
+    const boostGearFrac = isBoosting
+      ? (input.drift
+          ? Math.max(gearCfg.maxSpeedFrac, Math.min(1.11, gearCfg.maxSpeedFrac * 1.12))
+          : Math.max(gearCfg.maxSpeedFrac, Math.min(1.24, gearCfg.maxSpeedFrac * 1.25)))
+      : gearCfg.maxSpeedFrac;
+    const gearTopCap = fwdSpeed < 0
+      ? 61
+      : spec.topSpeed * boostGearFrac * turnMultCap;
+    if (racer.speed > gearTopCap) {
+      const targetSpd = racer.speed - (racer.speed - gearTopCap) * Math.min(1, 3.8 * dt);
+      const scale = targetSpd / racer.speed;
+      racer.vx *= scale;
+      racer.vy *= scale;
+      racer.speed = targetSpd;
+    }
+  }
+
+  // Live engine RPM tachometer (0.12 idle .. 1.00 redline)
+  const gearRefTop = Math.max(39, spec.topSpeed * gearCfg.maxSpeedFrac);
+  const wheelRpm = clamp(Math.abs(fwdSpeed) / gearRefTop, 0, 1.05);
+  const revFlare = (racer.airborne && input.throttle > 0) ? 0.88 : ((input.throttle > 0 || (input.brake > 0 && fwdSpeed <= 0)) ? 0.14 : 0);
+  const targetRpm = clutchPressed
+    ? (input.throttle > 0 ? 0.96 : 0.14)
+    : clamp(0.12 + wheelRpm * 0.86 + (wheelRpm < 0.25 ? revFlare * 0.45 : 0), 0.12, 1.0);
+  racer.rpm += (targetRpm - racer.rpm) * Math.min(1, 14 * dt);
+
+  // Integrate horizontal position
+  const nextX = racer.x + racer.vx * dt;
+  const nextY = racer.y + racer.vy * dt;
+  const nextSurf = track.getSurfaceAt(nextX, nextY);
+
+  // Car-height barrier wall: bounce off if below wall top, otherwise allow jumping over it!
+  const wallTopZ = nextSurf === SURFACE_TYPES.WALL ? track.getHeightAt(nextX, nextY) : -Infinity;
+  const hitWall = nextSurf === SURFACE_TYPES.WALL && racer.z < wallTopZ - 0.5;
+
+  if (hitWall) {
+    // Bounce safely back toward closest road centerline (main track or active branch)
+    const closest = track.findClosestRoadCenter
+      ? track.findClosestRoadCenter(racer.x, racer.y, racer.splineIdx)
+      : track.findClosestSpline(racer.x, racer.y, racer.splineIdx);
+    const toCenterX = closest.point.x - racer.x;
+    const toCenterY = closest.point.y - racer.y;
+    const len = Math.hypot(toCenterX, toCenterY);
+    const wallImpactSpeed = Math.hypot(racer.vx, racer.vy);
+    let pushX = len > 0.001 ? toCenterX / len : 0;
+    let pushY = len > 0.001 ? toCenterY / len : 0;
+
+    // If hitting a wall that crosses the road centerline (e.g. Hourglass Pass far wall),
+    // toCenter is tiny or points into the wall — bounce back opposite to velocity instead.
+    if (
+      len < 4 ||
+      track.getSurfaceAt(racer.x + pushX * 4, racer.y + pushY * 4) === SURFACE_TYPES.WALL
+    ) {
+      if (wallImpactSpeed > 0.001) {
+        pushX = -racer.vx / wallImpactSpeed;
+        pushY = -racer.vy / wallImpactSpeed;
+      } else {
+        pushX = -Math.cos(racer.heading);
+        pushY = -Math.sin(racer.heading);
+      }
+    }
+
+    racer.x += pushX * 3.2;
+    racer.y += pushY * 3.2;
+    racer.vx = racer.vx * 0.45 + pushX * 61;
+    racer.vy = racer.vy * 0.45 + pushY * 61;
+    if (racer.collisionDamageCooldown <= 0) {
+      // Wall impact damage scales with vehicle weight (heavier cars take more damage)
+      // and impact speed, mitigated by Impact Armor.
+      const wallWeightMult = Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 1.35);
+      const wallSpeedMult = clamp(0.45 + (wallImpactSpeed / 160) * 0.75, 0.45, 1.50);
+      applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT);
+      racer.collisionDamageCooldown = 0.35;
+    }
+    racer.rumble = 2.8;
+
+    // Emit barrier sparks at current elevation
+    for (let s = 0; s < 4; s++) {
+      spawnParticle(
+        particles,
+        racer.x,
+        racer.y,
+        racer.z + 4,
+        (Math.random() - 0.5) * 60,
+        (Math.random() - 0.5) * 60,
+        12 + Math.random() * 14,
+        2.2,
+        '#ffee66',
+        0.28
+      );
+    }
+  } else {
+    racer.x = nextX;
+    racer.y = nextY;
+  }
+
+  // Static scenery collision (only for collidable scenery inside the track zone;
+  // scenery outside the track zone and grass tufts are excluded from collidableScenery)
+  if (track.collidableScenery && track.collidableScenery.length > 0) {
+    resolveSceneryCollisions(racer, track, particles);
+    if (racer.exploded) return;
+  }
+
+  // Explode & wreck the vehicle if Integrity drops below 0!
+  if (racer.integrity < 0 && !racer.finished) {
+    explodeRacer(racer, particles, fatalDamageReason || DNF_REASONS.IMPACT);
+    return;
+  }
+
+  // -------------------------------------------------------------------------
+  // Vertical Height & Airborne Mechanics (using assets/track-height.png)
+  // -------------------------------------------------------------------------
+  const newGroundZ = track.getHeightAt(racer.x, racer.y);
+  racer.groundZ = newGroundZ;
+  const GRAVITY = 135;
+
+  if (!racer.airborne) {
+    const groundDeltaVz = (newGroundZ - prevGroundZ) / dt;
+    // Track natural upward terrain velocity proportional to actual speed & slope
+    if (groundDeltaVz > 3.0) {
+      const naturalVz = clamp(groundDeltaVz * 0.52, 0, 18);
+      racer.recentClimbVz = Math.max(racer.recentClimbVz * 0.65, naturalVz);
+    } else {
+      racer.recentClimbVz *= Math.exp(-18 * dt);
+    }
+
+    // Launch only on genuinely sharp crests/drop-offs at high speed; keep pavement cars planted over hills
+    const isPavedSurface =
+      surface === SURFACE_TYPES.PAVEMENT ||
+      surface === SURFACE_TYPES.START_FINISH ||
+      surface === SURFACE_TYPES.BOOST ||
+      surface === SURFACE_TYPES.PIT_STRIP;
+    const minLaunchSpeed = isPavedSurface ? 155 : 140;
+    const dropThreshold = isPavedSurface ? 0.95 : 0.85;
+    const minClimbVz = isPavedSurface ? 11.5 : 10.0;
+    const minDropVz = isPavedSurface ? -28 : -25;
+
+    const predictedZ = racer.z + racer.recentClimbVz * dt - 0.5 * GRAVITY * dt * dt;
+    const isRampDropoff =
+      racer.speed > 55 &&
+      predictedZ > newGroundZ + 3.0 &&
+      groundDeltaVz < -120;
+    if (
+      isRampDropoff ||
+      (racer.speed > minLaunchSpeed &&
+        predictedZ > newGroundZ + dropThreshold &&
+        (racer.recentClimbVz > minClimbVz || groundDeltaVz < minDropVz))
+    ) {
+      racer.airborne = true;
+      racer.airTime = 0;
+      const launchMult = isRampDropoff ? 0.95 : (isPavedSurface ? 0.72 : 0.85);
+      const maxLaunchVz = isRampDropoff ? 20 : (isPavedSurface ? 15 : 18);
+      racer.vz = clamp(racer.recentClimbVz * launchMult, 0, maxLaunchVz);
+      racer.z = Math.max(racer.z, newGroundZ + 0.45);
+      racer.recentClimbVz = 0;
+    } else {
+      racer.z = newGroundZ;
+      racer.vz = 0;
+    }
+  } else {
+    racer.airTime += dt;
+    // Subtle air pitch control: Brake (S/Down) slightly flattens descent, Throttle (W/Up) settles quicker
+    let effGravity = GRAVITY;
+    if (input.brake > 0 && racer.vz < 6) {
+      effGravity = GRAVITY * 0.86;
+    } else if (input.throttle > 0 && racer.airTime > 0.12) {
+      effGravity = GRAVITY * 1.08;
+    }
+
+    racer.vz -= effGravity * dt;
+    racer.z += racer.vz * dt;
+
+    // Check touchdown
+    if (racer.z <= newGroundZ) {
+      const landedAirTime = racer.airTime;
+      racer.z = newGroundZ;
+      racer.vz = 0;
+      racer.airborne = false;
+      racer.airTime = 0;
+
+      // Landing out of bounds after jumping over the wall -> EXPLODE! (never after finishing)
+      const landedSurf = track.getSurfaceAt(racer.x, racer.y);
+      if (landedSurf === SURFACE_TYPES.OUT_OF_BOUNDS) {
+        racer.surface = landedSurf;
+        if (!racer.finished) {
+          explodeRacer(racer, particles, DNF_REASONS.OOB);
+          return;
+        }
+        racer.vx *= 0.5;
+        racer.vy *= 0.5;
+      }
+
+      if (landedAirTime > 0.18) {
+        racer.rumble = Math.min(2.2, 0.8 + landedAirTime * 1.4);
+        // Touchdown suspension dust ring (no free speed boost)
+        const puffColor = (surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.ROCKS || surface === SURFACE_TYPES.OFFROAD)
+          ? '#e0a96d'
+          : '#d8eeff';
+        for (let k = 0; k < 6; k++) {
+          const ang = (k / 6) * Math.PI * 2;
+          spawnParticle(
+            particles,
+            racer.x + Math.cos(ang) * 4,
+            racer.y + Math.sin(ang) * 4,
+            racer.z + 1.5,
+            Math.cos(ang) * 24,
+            Math.sin(ang) * 24,
+            8 + Math.random() * 6,
+            3.2,
+            puffColor,
+            0.34
+          );
+        }
+      }
+    }
+  }
+
+  // Grounded out-of-bounds safety check (if a car lands or rolls out of bounds, explode! Never after finishing)
+  if (!racer.airborne && track.getSurfaceAt(racer.x, racer.y) === SURFACE_TYPES.OUT_OF_BOUNDS) {
+    racer.surface = SURFACE_TYPES.OUT_OF_BOUNDS;
+    if (!racer.finished) {
+      explodeRacer(racer, particles, DNF_REASONS.OOB);
+      return;
+    }
+    racer.vx *= 0.85;
+    racer.vy *= 0.85;
+  }
+
+  // Suspension bounce & camera rumble on dirt/rocks (silent while airborne!)
+  const targetRumble = racer.airborne ? 0 : surfCfg.rumble * clamp(racer.speed / 117, 0, 1);
+  racer.rumble += (targetRumble - racer.rumble) * Math.min(1, 10 * dt);
+  if (!racer.airborne && racer.speed > 22 && surfCfg.rumble > 0.2) {
+    racer.bouncePhase += dt * (16 + racer.speed * 0.13);
+    racer.bounceOffset = Math.abs(Math.sin(racer.bouncePhase)) * surfCfg.rumble * 1.4;
+  } else {
+    racer.bounceOffset *= 0.82;
+  }
+
+  // Emit dirt/rock/grass/mud dust plumes (only when grounded) or turbo exhaust sparks
+  if (!racer.airborne && surfCfg.dust && racer.speed > 31 && Math.random() < 0.65) {
+    const dustColor = surface === SURFACE_TYPES.GRASS
+      ? '#6da84e'
+      : surface === SURFACE_TYPES.MUD
+        ? '#6e4a26'
+        : surface === SURFACE_TYPES.ROCKS
+          ? '#c2b6a8'
+          : '#d69c63';
+    spawnParticle(
+      particles,
+      racer.x - nfx * 6 + (Math.random() - 0.5) * 6,
+      racer.y - nfy * 6 + (Math.random() - 0.5) * 6,
+      racer.z + 1.5,
+      -nfx * 14 + (Math.random() - 0.5) * 18,
+      -nfy * 14 + (Math.random() - 0.5) * 18,
+      8 + Math.random() * 8,
+      3.5 + Math.random() * 2.5,
+      dustColor,
+      0.42
+    );
+  }
+  if (isBoosting && Math.random() < 0.75) {
+    spawnParticle(
+      particles,
+      racer.x - nfx * 7,
+      racer.y - nfy * 7,
+      racer.z + 3.5,
+      -nfx * 30 + (Math.random() - 0.5) * 12,
+      -nfy * 30 + (Math.random() - 0.5) * 12,
+      4,
+      2.8,
+      '#4df7ff',
+      0.22
+    );
+  }
+
+  // Update spline progress & lap checkpoints
+  const closest = track.findClosestSpline(racer.x, racer.y, racer.splineIdx);
+  racer.splineIdx = closest.index;
+  const prevT = racer.trackT;
+  const newT = closest.t;
+  racer.trackT = newT;
+
+  // Detect wrong-way driving
+  const dotTrack = nfx * closest.point.tx + nfy * closest.point.ty;
+  racer.wrongWay = racer.speed > 39 && dotTrack < -0.35;
+
+  // Track initial start-line crossing from grid (t ~ 0.96..0.99 -> 0.01)
+  if (!racer.startedRace) {
+    if (prevT > 0.85 && newT < 0.2) {
+      racer.startedRace = true;
+      racer.lapStartTime = raceTime;
+      racer.sectorPassed = 0;
+    }
+  } else {
+    // Anti-cheat sequential sectors: 0.25 -> 0.50 -> 0.75 -> finish wrap
+    if (racer.sectorPassed === 0 && newT >= 0.22 && newT < 0.45) racer.sectorPassed = 1;
+    else if (racer.sectorPassed === 1 && newT >= 0.48 && newT < 0.72) racer.sectorPassed = 2;
+    else if (racer.sectorPassed === 2 && newT >= 0.74) racer.sectorPassed = 3;
+
+    // Crossing start/finish line after passing all sectors
+    if (racer.sectorPassed === 3 && prevT > 0.8 && newT < 0.2) {
+      const lapDuration = raceTime - racer.lapStartTime;
+      racer.lastLapTime = lapDuration;
+      if (lapDuration < racer.bestLapTime) racer.bestLapTime = lapDuration;
+      racer.lapStartTime = raceTime;
+      racer.sectorPassed = 0;
+
+      if (Number.isFinite(totalLaps) && racer.lap >= totalLaps) {
+        if (!racer.finished) {
+          racer.finished = true;
+          racer.finishTime = raceTime;
+        }
+      } else {
+        racer.lap += 1;
+      }
+    }
+  }
+
+  // Continuous progress value for real-time ranking
+  if (racer.finished) {
+    const cap = Number.isFinite(totalLaps) ? totalLaps : 99;
+    racer.totalProgress = cap + 10 - racer.finishTime * 0.001;
+  } else if (!racer.startedRace) {
+    racer.totalProgress = newT > 0.5 ? newT - 1 : newT;
+  } else {
+    // Handle slight overshoot behind finish line before sector 1
+    let lapFrac = newT;
+    if (racer.sectorPassed === 0 && newT > 0.85) lapFrac = newT - 1;
+    racer.totalProgress = (racer.lap - 1) + lapFrac;
+  }
+}
+
+export function resolveRacerCollisions(racers, particles) {
+  // Matches the projected visual SUV footprint (~9.5 world units wide)
+  const minDist = 9.5;
+  const minDist2 = minDist * minDist;
+
+  for (let i = 0; i < racers.length; i++) {
+    for (let j = i + 1; j < racers.length; j++) {
+      const a = racers[i];
+      const b = racers[j];
+      if (a.exploded || b.exploded) continue;
+      // Allow high-flying SUVs to clear over grounded cars
+      if (Math.abs(a.z - b.z) > 10) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > 0.0001 && d2 < minDist2) {
+        const d = Math.sqrt(d2);
+        const nx = dx / d;
+        const ny = dy / d;
+        const wA = clamp(a.spec.weightFactor ?? 1.0, 0.65, 1.85);
+        const wB = clamp(b.spec.weightFactor ?? 1.0, 0.65, 1.85);
+        const totalW = wA + wB;
+        const shareA = wB / totalW;
+        const shareB = wA / totalW;
+        const totalSep = (minDist - d) * 1.04;
+
+        a.x -= nx * totalSep * shareA;
+        a.y -= ny * totalSep * shareA;
+        b.x += nx * totalSep * shareB;
+        b.y += ny * totalSep * shareB;
+
+        // Mass-weighted elastic impulse along collision normal (heavier vehicles budge less, lighter get punted harder)
+        const rvx = b.vx - a.vx;
+        const rvy = b.vy - a.vy;
+        const relNorm = rvx * nx + rvy * ny;
+        if (relNorm < 0) {
+          const impactSpeed = -relNorm;
+          const impulse = impactSpeed * 0.65 + 14;
+          const impulseA = impulse * (2 * shareA);
+          const impulseB = impulse * (2 * shareB);
+          a.vx -= nx * impulseA;
+          a.vy -= ny * impulseA;
+          b.vx += nx * impulseB;
+          b.vy += ny * impulseB;
+
+          // Car-to-car collision integrity damage (scales linearly from 6..27 across ~1..50 MPH closing speed,
+          // multiplied by opponent-to-self weight ratio and Impact Armor mitigation)
+          // Heavier vehicles take less damage; lighter vehicles take more damage.
+          const baseDamage = clamp(5.65 + impactSpeed * 0.182, 6, 27);
+
+          if (a.collisionDamageCooldown <= 0 && !a.finished) {
+            const impactMitA = 1.0 - clamp(a.spec.impactArmor ?? 0, 0, 0.70);
+            const dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
+            a.integrity -= dmgA;
+            a.collisionDamageCooldown = 0.22;
+            a.rumble = Math.max(a.rumble, Math.min(3.4, 1.2 + dmgA * 0.12));
+            if (a.integrity < 0) explodeRacer(a, particles, DNF_REASONS.IMPACT);
+          }
+
+          if (b.collisionDamageCooldown <= 0 && !b.finished) {
+            const impactMitB = 1.0 - clamp(b.spec.impactArmor ?? 0, 0, 0.70);
+            const dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
+            b.integrity -= dmgB;
+            b.collisionDamageCooldown = 0.22;
+            b.rumble = Math.max(b.rumble, Math.min(3.4, 1.2 + dmgB * 0.12));
+            if (b.integrity < 0) explodeRacer(b, particles, DNF_REASONS.IMPACT);
+          }
+
+          // Sparks on bump
+          const mx = (a.x + b.x) * 0.5;
+          const my = (a.y + b.y) * 0.5;
+          const sparkCount = impactSpeed > 45 ? 6 : 3;
+          for (let s = 0; s < sparkCount; s++) {
+            spawnParticle(
+              particles,
+              mx,
+              my,
+              (a.z + b.z) * 0.5 + 4,
+              (Math.random() - 0.5) * 55,
+              (Math.random() - 0.5) * 55,
+              12,
+              2.2,
+              '#fff07a',
+              0.24
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Track Boulders (spawned on SURFACE_TYPES.ROCKS at map/race spawn)
+// ---------------------------------------------------------------------------
+
+function makeBoulderRand(seed) {
+  if (seed == null) return Math.random;
+  let state = ((seed >>> 0) ^ 0x517cc1b7) >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Spawn boulders of varying random size wherever SURFACE_TYPES.ROCKS exists on the track.
+ * Deterministic when `seed != null` (used by seeded Time Trial / Tournament replays).
+ */
+export function spawnTrackBoulders(track, seed = null) {
+  if (!track) return [];
+  const rand = makeBoulderRand(seed);
+  const boulders = [];
+  const cell = 22;
+  const w = track.width;
+  const h = track.height;
+
+  const isNearWallOrOob = (x, y) => {
+    const pad = 5;
+    const s1 = track.getSurfaceAt(x + pad, y);
+    const s2 = track.getSurfaceAt(x - pad, y);
+    const s3 = track.getSurfaceAt(x, y + pad);
+    const s4 = track.getSurfaceAt(x, y - pad);
+    return (
+      s1 === SURFACE_TYPES.WALL || s1 === SURFACE_TYPES.OUT_OF_BOUNDS ||
+      s2 === SURFACE_TYPES.WALL || s2 === SURFACE_TYPES.OUT_OF_BOUNDS ||
+      s3 === SURFACE_TYPES.WALL || s3 === SURFACE_TYPES.OUT_OF_BOUNDS ||
+      s4 === SURFACE_TYPES.WALL || s4 === SURFACE_TYPES.OUT_OF_BOUNDS
+    );
+  };
+
+  let nextId = 0;
+  for (let gy = 0; gy < h; gy += cell) {
+    for (let gx = 0; gx < w; gx += cell) {
+      let x = gx + 3 + rand() * (cell - 6);
+      let y = gy + 3 + rand() * (cell - 6);
+      if (x >= w - 2 || y >= h - 2) continue;
+
+      if (track.getSurfaceAt(x, y) !== SURFACE_TYPES.ROCKS) {
+        const cx = gx + cell * 0.5;
+        const cy = gy + cell * 0.5;
+        if (cx >= w - 2 || cy >= h - 2) continue;
+        if (track.getSurfaceAt(cx, cy) !== SURFACE_TYPES.ROCKS) continue;
+        x = cx;
+        y = cy;
+      }
+
+      if (isNearWallOrOob(x, y)) continue;
+
+      // Random boulder size (0.55 = small rock, 1.0 = medium boulder, 1.55 = massive boulder)
+      const size = 0.55 + rand() * 1.0;
+      const radius = 2.6 * size;
+      const height = 5.5 * size;
+      const weightFactor = 0.70 + 3.40 * Math.pow(size, 2.35);
+
+      // Keep boulders spaced apart so they don't overlap and vehicles can weave around them
+      let tooClose = false;
+      for (let i = 0; i < boulders.length; i++) {
+        const other = boulders[i];
+        const minSep = other.radius + radius + 8.0;
+        const dx = x - other.x;
+        const dy = y - other.y;
+        if (dx * dx + dy * dy < minSep * minSep) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      const groundZ = track.getHeightAt(x, y);
+      boulders.push({
+        id: nextId++,
+        x,
+        y,
+        z: groundZ,
+        groundZ,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        size,
+        radius,
+        height,
+        weightFactor,
+        variant: Math.floor(rand() * 4) & 3,
+        hit: false,
+        stoppedTimer: 0,
+        despawned: false,
+      });
+    }
+  }
+
+  return boulders;
+}
+
+/**
+ * Resolve collisions between vehicles and un-hit boulders.
+ * Weight scales with boulder size so impact physics & damage react like hitting a car or wall.
+ * Once hit, a boulder is marked `hit = true` and no longer collides with any vehicle.
+ */
+export function resolveBoulderCollisions(racers, boulders, particles) {
+  if (!boulders || boulders.length === 0 || !racers || racers.length === 0) return;
+  const racerRadius = 4.75; // Half of 9.5 SUV collision diameter
+
+  for (let i = 0; i < racers.length; i++) {
+    const r = racers[i];
+    if (r.exploded) continue;
+
+    for (let j = 0; j < boulders.length; j++) {
+      const b = boulders[j];
+      if (b.hit || b.despawned) continue;
+
+      // Airborne vehicles can jump cleanly over boulders
+      if (r.z > b.z + b.height + 1.5) continue;
+
+      const minDist = racerRadius + b.radius;
+      const dx = b.x - r.x;
+      const dy = b.y - r.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= minDist * minDist) continue;
+
+      const d = Math.sqrt(d2);
+      const nx = d > 0.0001 ? dx / d : Math.cos(r.heading);
+      const ny = d > 0.0001 ? dy / d : Math.sin(r.heading);
+
+      // Mark hit immediately so it never collides with vehicles again
+      b.hit = true;
+      b.stoppedTimer = 0;
+
+      const mCar = clamp(r.spec.weightFactor ?? 1.0, 0.65, 1.85);
+      const mBoulder = b.weightFactor;
+      const totalM = mCar + mBoulder;
+      const carShare = mBoulder / totalM;
+      const boulderShare = mCar / totalM;
+
+      // Positional separation weighted by inverse mass
+      const overlap = minDist - d;
+      r.x -= nx * overlap * carShare;
+      r.y -= ny * overlap * carShare;
+      b.x += nx * overlap * boulderShare;
+      b.y += ny * overlap * boulderShare;
+
+      // Impact velocity along collision normal
+      const closingSpeed = Math.max(0, r.vx * nx + r.vy * ny);
+      const carSpeed = Math.hypot(r.vx, r.vy);
+      const effectiveImpact = Math.max(closingSpeed, carSpeed * 0.35);
+
+      // Vehicle impulse & speed scrub (small boulders jolt cars; huge boulders hit like a wall)
+      const carImpulse = closingSpeed * 0.98 * Math.pow(carShare, 1.2) + 8 * carShare;
+      r.vx -= nx * carImpulse;
+      r.vy -= ny * carImpulse;
+      const speedKeep = 1.0 - clamp(carShare * 0.20, 0.03, 0.18);
+      r.vx *= speedKeep;
+      r.vy *= speedKeep;
+      r.speed = Math.hypot(r.vx, r.vy);
+
+      // Punt boulder (lighter boulders get launched further; heavy boulders barely budge; no rolling physics)
+      const puntSpeed = (effectiveImpact * 1.15 + 24) * boulderShare;
+      b.vx = nx * puntSpeed + r.vx * 0.22 * boulderShare;
+      b.vy = ny * puntSpeed + r.vy * 0.22 * boulderShare;
+      b.vz = clamp(10 + effectiveImpact * 0.22 * boulderShare, 8, 48);
+
+      // Integrity damage scaled by impact speed, boulder-to-car weight ratio, and Impact Armor
+      if (r.collisionDamageCooldown <= 0 && !r.finished) {
+        const impactMit = 1.0 - clamp(r.spec.impactArmor ?? 0, 0, 0.70);
+        const baseDamage = clamp(2.5 + effectiveImpact * 0.095, 3, 18);
+        const weightRatio = clamp(mBoulder / mCar, 0.70, 5.30);
+        const dmg = Math.min(84, baseDamage * weightRatio * impactMit);
+        r.integrity -= dmg;
+        r.collisionDamageCooldown = 0.22;
+        r.rumble = Math.max(r.rumble, Math.min(3.6, 0.7 + dmg * 0.14));
+        if (r.integrity < 0) explodeRacer(r, particles, DNF_REASONS.IMPACT);
+      } else {
+        r.rumble = Math.max(r.rumble, clamp(0.6 + carShare * 1.8, 0.6, 2.6));
+      }
+
+      // Rock chips, dust, and impact sparks
+      if (particles) {
+        const mx = r.x + nx * racerRadius;
+        const my = r.y + ny * racerRadius;
+        const chipCount = Math.min(10, 4 + Math.round(b.size * 3));
+        const chipColors = ['#9c9186', '#c2b6a8', '#6e645b', '#d6b084'];
+        for (let k = 0; k < chipCount; k++) {
+          const ang = Math.atan2(ny, nx) + (Math.random() - 0.5) * 2.2;
+          const spd = 18 + Math.random() * (32 + effectiveImpact * 0.35);
+          spawnParticle(
+            particles,
+            mx + (Math.random() - 0.5) * 4,
+            my + (Math.random() - 0.5) * 4,
+            b.z + 2 + Math.random() * (b.height * 0.6),
+            Math.cos(ang) * spd,
+            Math.sin(ang) * spd,
+            14 + Math.random() * 22,
+            2.2 + Math.random() * 2.4,
+            chipColors[k % chipColors.length],
+            0.32 + Math.random() * 0.24
+          );
+        }
+        if (effectiveImpact > 40 && carShare > 0.35) {
+          for (let s = 0; s < 4; s++) {
+            spawnParticle(
+              particles,
+              mx,
+              my,
+              b.z + 3,
+              (Math.random() - 0.5) * 58,
+              (Math.random() - 0.5) * 58,
+              12 + Math.random() * 12,
+              2.2,
+              '#ffee66',
+              0.24
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Resolve collisions between a racer and permanent immovable scenery inside the track zone
+ * (static boulders & trees). Scenery outside the track zone and grass tufts are never in
+ * `track.collidableScenery`, so no collision is calculated for them.
+ */
+export function resolveSceneryCollisions(racer, track, particles = null) {
+  const scenery = track && track.collidableScenery;
+  if (!scenery || scenery.length === 0 || !racer || racer.exploded) return;
+
+  const racerRadius = 4.75; // Half of 9.5 SUV collision diameter
+
+  for (let i = 0; i < scenery.length; i++) {
+    const s = scenery[i];
+
+    // Airborne vehicles can clear obstacles if flying above their height
+    if (racer.z > s.groundZ + s.height + 1.5) continue;
+
+    const minDist = racerRadius + s.radius;
+    const dx = s.x - racer.x;
+    const dy = s.y - racer.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= minDist * minDist) continue;
+
+    const d = Math.sqrt(d2);
+    const nx = d > 0.0001 ? dx / d : Math.cos(racer.heading);
+    const ny = d > 0.0001 ? dy / d : Math.sin(racer.heading);
+
+    // Static obstacle is immovable: 100% of positional separation applies to the vehicle
+    const overlap = minDist - d;
+    racer.x -= nx * overlap;
+    racer.y -= ny * overlap;
+
+    // Deflect & damp inward velocity while keeping a little tangential slide
+    const closingSpeed = Math.max(0, racer.vx * nx + racer.vy * ny);
+    const carSpeed = Math.hypot(racer.vx, racer.vy);
+    const effectiveImpact = Math.max(closingSpeed, carSpeed * 0.35);
+
+    const impulse = closingSpeed * 1.32 + 10;
+    racer.vx -= nx * impulse;
+    racer.vy -= ny * impulse;
+    racer.vx *= 0.80;
+    racer.vy *= 0.80;
+    racer.speed = Math.hypot(racer.vx, racer.vy);
+
+    // Impact damage scaled by impact speed and Impact Armor
+    if (racer.collisionDamageCooldown <= 0 && !racer.finished) {
+      const impactMit = 1.0 - clamp(racer.spec.impactArmor ?? 0, 0, 0.70);
+      const baseDamage = clamp(3.5 + effectiveImpact * 0.11, 4, 22);
+      const dmg = Math.min(44, baseDamage * impactMit);
+      racer.integrity -= dmg;
+      racer.collisionDamageCooldown = 0.24;
+      racer.rumble = Math.max(racer.rumble, Math.min(3.6, 0.8 + dmg * 0.14));
+      if (racer.integrity < 0) {
+        explodeRacer(racer, particles, DNF_REASONS.IMPACT);
+        return;
+      }
+    } else {
+      racer.rumble = Math.max(racer.rumble, 1.4);
+    }
+
+    // Impact debris particles (rock chips for static boulders, bark & foliage for trees)
+    if (particles) {
+      const mx = racer.x + nx * racerRadius;
+      const my = racer.y + ny * racerRadius;
+      const isTree = s.type === SCENERY_TYPES.TREE;
+      const chipColors = isTree
+        ? ['#6b4428', '#3e6e2e', '#62993e', '#472c18']
+        : ['#9c9186', '#c2b6a8', '#6e645b', '#d6b084'];
+      const chipCount = 7;
+      for (let k = 0; k < chipCount; k++) {
+        const ang = Math.atan2(-ny, -nx) + (Math.random() - 0.5) * 2.2;
+        const spd = 18 + Math.random() * (30 + effectiveImpact * 0.30);
+        spawnParticle(
+          particles,
+          mx + (Math.random() - 0.5) * 4,
+          my + (Math.random() - 0.5) * 4,
+          s.groundZ + 3 + Math.random() * 6,
+          Math.cos(ang) * spd,
+          Math.sin(ang) * spd,
+          14 + Math.random() * 22,
+          2.2 + Math.random() * 2.2,
+          chipColors[k % chipColors.length],
+          0.32 + Math.random() * 0.24
+        );
+      }
+      if (effectiveImpact > 36) {
+        for (let k = 0; k < 4; k++) {
+          spawnParticle(
+            particles,
+            mx,
+            my,
+            s.groundZ + 3,
+            (Math.random() - 0.5) * 58,
+            (Math.random() - 0.5) * 58,
+            12 + Math.random() * 12,
+            2.2,
+            '#ffee66',
+            0.24
+          );
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Step hit boulders: simple ballistic hop + sliding ground friction (no rolling),
+ * then despawn 1.0 second after coming to a stop.
+ */
+export function stepBoulders(boulders, track, dt, particles = null) {
+  if (!boulders || boulders.length === 0 || !track) return;
+  const GRAVITY = 135;
+
+  for (let i = 0; i < boulders.length; i++) {
+    const b = boulders[i];
+    if (!b.hit || b.despawned) continue;
+
+    // Horizontal motion with simple map-bound & wall check
+    const nextX = b.x + b.vx * dt;
+    const nextY = b.y + b.vy * dt;
+    if (nextX < 2 || nextY < 2 || nextX >= track.width - 2 || nextY >= track.height - 2) {
+      b.vx = 0;
+      b.vy = 0;
+    } else {
+      const nextSurf = track.getSurfaceAt(nextX, nextY);
+      if (nextSurf === SURFACE_TYPES.WALL && b.z < track.getHeightAt(nextX, nextY) - 0.5) {
+        b.vx *= -0.3;
+        b.vy *= -0.3;
+      } else {
+        b.x = nextX;
+        b.y = nextY;
+      }
+    }
+
+    const groundZ = track.getHeightAt(b.x, b.y);
+    b.groundZ = groundZ;
+
+    const isAirborne = b.z > groundZ + 0.05 || b.vz > 0;
+    if (isAirborne) {
+      b.vz -= GRAVITY * dt;
+      b.z += b.vz * dt;
+      if (b.z <= groundZ) {
+        b.z = groundZ;
+        if (b.vz < -24) {
+          b.vz = -b.vz * 0.20;
+          if (particles) {
+            for (let k = 0; k < 3; k++) {
+              const ang = (k / 3) * Math.PI * 2 + Math.random();
+              spawnParticle(
+                particles,
+                b.x + Math.cos(ang) * b.radius * 0.6,
+                b.y + Math.sin(ang) * b.radius * 0.6,
+                b.z + 1,
+                Math.cos(ang) * 16,
+                Math.sin(ang) * 16,
+                6 + Math.random() * 6,
+                2.8,
+                '#c2b6a8',
+                0.28
+              );
+            }
+          }
+        } else {
+          b.vz = 0;
+        }
+      }
+      const airDrag = Math.exp(-0.35 * dt);
+      b.vx *= airDrag;
+      b.vy *= airDrag;
+    } else {
+      b.z = groundZ;
+      b.vz = 0;
+      // Ground sliding friction (no rolling physics)
+      const damp = Math.exp(-3.8 * dt);
+      b.vx *= damp;
+      b.vy *= damp;
+      const spd = Math.hypot(b.vx, b.vy);
+      const linearDecel = 26 * dt;
+      if (spd <= linearDecel) {
+        b.vx = 0;
+        b.vy = 0;
+      } else {
+        const s = (spd - linearDecel) / spd;
+        b.vx *= s;
+        b.vy *= s;
+      }
+    }
+
+    const horizSpd = Math.hypot(b.vx, b.vy);
+    const isStopped = b.z <= b.groundZ + 0.05 && Math.abs(b.vz) < 0.5 && horizSpd < 1.5;
+    if (isStopped) {
+      b.vx = 0;
+      b.vy = 0;
+      b.vz = 0;
+      b.stoppedTimer += dt;
+      if (b.stoppedTimer >= 1.0) {
+        b.despawned = true;
+      }
+    } else {
+      b.stoppedTimer = 0;
+    }
+  }
+}

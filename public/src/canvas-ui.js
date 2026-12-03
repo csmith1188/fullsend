@@ -1,0 +1,6086 @@
+// Complete 16-Bit SNES Canvas Menu UI Engine for Full Send.
+// Renders ALL menus, setups, radial Garage Workshop, FacePlace, Rainforest.com,
+// Mechanic Skill Check Quiz modal, Purchase Confirm modal, Pause & Finish overlays
+// in a single fixed 1280x720 logical canvas space for 100% consistent typography
+// and element sizing across every screen.
+
+import { VEHICLES, SPEED_TO_MPH, applyBuildToSpec, getDnfShortLabel } from './config.js';
+import {
+  MAPS,
+  CUPS,
+  CUP_CLASS_LIST,
+  getCupById,
+  getCupClassById,
+  getCupEntryFee,
+  getCupPayouts,
+  getTournamentLaps,
+  getHighestClearedClassId,
+  CLASS_TROPHY_METAL,
+} from './track-data.js';
+import {
+  ALL_SLOTS,
+  REQUIRED_SLOTS,
+  OPTIONAL_SLOTS,
+  CHASSIS_LIST,
+  CHASSIS_CATALOG,
+  PARTS_LIST,
+  PARTS_CATALOG,
+  QUALITIES,
+  computeBuildStats,
+  checkBuildClassEligibility,
+  formatEffectsSummary,
+  getBuildColorIdx,
+  getRainforestPrice,
+  getFacePlaceSellPrice,
+  getFacePlaceChassisSellPrice,
+  getRequiredQuestions,
+  getAllInstalledParts,
+  getInstalledPartsForSlot,
+  RAINFOREST_CATEGORIES,
+  getRainforestCatalogItems,
+  GARAGE_BAY_CAPACITY,
+  CHASSIS_GARAGE_SPACE,
+  PART_GARAGE_SPACE,
+  MAX_GARAGE_BAYS,
+} from './parts-data.js';
+import { LIVERY_COLORS } from './garage.js';
+import { formatTime, ordinal } from './hud.js';
+
+export const UI_W = 1280;
+export const UI_H = 720;
+
+// Consistent Typography Scale (5 fixed sizes across the entire app)
+const FONT = {
+  HERO: '900 90px "Courier New", Consolas, monospace',
+  TITLE: '900 40px "Courier New", Consolas, monospace',
+  HEAD: '900 26px "Courier New", Consolas, monospace',
+  BODY: '700 20px "Courier New", Consolas, monospace',
+  SMALL: '700 16px "Courier New", Consolas, monospace',
+};
+
+// Consistent Element Dimensions
+const DIM = {
+  BTN_H: 46,
+  TAB_H: 38,
+  ROW_H: 36,
+  PAD: 8,
+  GAP: 8,
+  BORDER: 3,
+  SHADOW: 4,
+};
+
+// Crisp 16-Bit SNES Palette (zero soft glow)
+const COL = {
+  frameBg: '#13224d',
+  frameInner: '#2d4c94',
+  frameBorder: '#e6efff',
+  panelBg: '#0c1633',
+  panelBorder: '#355485',
+  cardBg: '#152754',
+  cardBorder: '#5f86c9',
+  text: '#f4f8ff',
+  textDim: '#8fa9cc',
+  gold: '#ffd836',
+  cyan: '#52e5ff',
+  green: '#52ff88',
+  red: '#ff5252',
+  orange: '#ffaa2b',
+  purple: '#d685ff',
+  black: '#000000',
+};
+
+// Radial Garage Slot Ordering (clockwise starting at 12 o'clock)
+// 10 Required slots + 1 Unlimited Options category = 11 radial nodes
+export const GARAGE_RADIAL_SLOTS = [
+  { key: 'engine', short: 'ENGINE', required: true },
+  { key: 'steering', short: 'STEER', required: true },
+  { key: 'frontAxle', short: 'FRT AXLE', required: true },
+  { key: 'frontBrakes', short: 'FRT BRK', required: true },
+  { key: 'frontSuspension', short: 'FRT SUSP', required: true },
+  { key: 'tires', short: 'TIRES', required: true },
+  { key: 'transmission', short: 'TRANS', required: true },
+  { key: 'rearSuspension', short: 'REAR SUSP', required: true },
+  { key: 'rearBrakes', short: 'REAR BRK', required: true },
+  { key: 'rearAxle', short: 'REAR AXLE', required: true },
+  { key: 'options', short: 'OPTIONS', required: false, unlimited: true },
+];
+
+// Garage Center Arena Geometry (shared with gamepad radial navigation)
+export const GARAGE_CENTER = { cx: 594, cy: 422, rx: 204, ry: 184 };
+
+export function getRadialNodePos(idx) {
+  const angle = -Math.PI / 2 + (idx / GARAGE_RADIAL_SLOTS.length) * Math.PI * 2;
+  return {
+    x: Math.round(GARAGE_CENTER.cx + Math.cos(angle) * GARAGE_CENTER.rx),
+    y: Math.round(GARAGE_CENTER.cy + Math.sin(angle) * GARAGE_CENTER.ry),
+    angle,
+  };
+}
+
+export class CanvasMenuUI {
+  constructor(canvas, callbacks = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.callbacks = callbacks;
+
+    this.dpr = 1;
+    this.pointer = { x: -1, y: -1, inside: false };
+    this.hoveredId = null;
+    this.activeDragItem = null;
+    this.hitItems = [];
+    this.scrollZones = [];
+    this.scrollOffsets = {
+      garageInspector: 0,
+      faceplace: 0,
+      rainforest: 0,
+    };
+
+    // Inline build name editor state
+    this.editingBuildName = false;
+    this.editNameBuffer = '';
+    this.cursorBlink = 0;
+
+    // Pre-rendered 16-bit scanline/stripe backdrop canvas
+    this._backdropCanvas = this._buildBackdropCanvas();
+    this._classTrophyImgs = {};
+    for (const metal of ['bronze', 'silver', 'gold']) {
+      const img = new Image();
+      img.src = `assets/cups/trophy-${metal}.png`;
+      this._classTrophyImgs[metal] = img;
+    }
+
+    this.resize();
+    this._bindEvents();
+  }
+
+  _buildBackdropCanvas() {
+    const c = document.createElement('canvas');
+    c.width = UI_W;
+    c.height = UI_H;
+    const ctx = c.getContext('2d');
+    for (let x = 0; x < UI_W; x += 32) {
+      ctx.fillStyle = ((x / 32) & 1) === 0 ? '#101b3d' : '#0c1532';
+      ctx.fillRect(x, 0, 32, UI_H);
+    }
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    for (let y = 0; y < UI_H; y += 4) {
+      ctx.fillRect(0, y, UI_W, 2);
+    }
+    return c;
+  }
+
+  resize() {
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.canvas.width = Math.round(UI_W * this.dpr);
+    this.canvas.height = Math.round(UI_H * this.dpr);
+  }
+
+  _clientToLogical(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { x: -1, y: -1 };
+    return {
+      x: ((clientX - rect.left) / rect.width) * UI_W,
+      y: ((clientY - rect.top) / rect.height) * UI_H,
+    };
+  }
+
+  _hitTest(x, y) {
+    for (let i = this.hitItems.length - 1; i >= 0; i--) {
+      const it = this.hitItems[i];
+      if (it.clip) {
+        if (x < it.clip.x || x > it.clip.x + it.clip.w || y < it.clip.y || y > it.clip.y + it.clip.h) {
+          continue;
+        }
+      }
+      if (x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h) {
+        return it;
+      }
+    }
+    return null;
+  }
+
+  _bindEvents() {
+    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('pointerup', () => {
+      this.activeDragItem = null;
+    });
+    window.addEventListener('pointercancel', () => {
+      this.activeDragItem = null;
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      const pt = this._clientToLogical(e.clientX, e.clientY);
+      this.pointer.x = pt.x;
+      this.pointer.y = pt.y;
+      this.pointer.inside = true;
+
+      if (this.activeDragItem && this.activeDragItem.onDrag) {
+        this.activeDragItem.onDrag(pt.x, pt.y);
+        this.canvas.style.cursor = 'ew-resize';
+        return;
+      }
+
+      const hit = this._hitTest(pt.x, pt.y);
+      const nextId = hit ? hit.id : null;
+
+      if (nextId !== this.hoveredId) {
+        this.hoveredId = nextId;
+        if (hit && !hit.disabled) {
+          if (hit.onHover) hit.onHover();
+          if (this.callbacks.onHoverSound && hit.hoverSound !== false) {
+            this.callbacks.onHoverSound();
+          }
+        }
+      }
+
+      if (hit && !hit.disabled) {
+        this.canvas.style.cursor = hit.cursor || 'pointer';
+      } else {
+        this.canvas.style.cursor = 'default';
+      }
+    });
+
+    this.canvas.addEventListener('pointerleave', () => {
+      this.pointer.inside = false;
+      this.hoveredId = null;
+      this.canvas.style.cursor = 'default';
+    });
+
+    this.canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
+
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) {
+        e.preventDefault();
+        if (this.callbacks.onAnyPointer) this.callbacks.onAnyPointer();
+        if (this.callbacks.onRightClick) this.callbacks.onRightClick();
+        return;
+      }
+      if (e.button !== 0) return;
+      if (this.callbacks.onAnyPointer) this.callbacks.onAnyPointer();
+      const pt = this._clientToLogical(e.clientX, e.clientY);
+      this.pointer.x = pt.x;
+      this.pointer.y = pt.y;
+      const hit = this._hitTest(pt.x, pt.y);
+
+      if (this.editingBuildName && (!hit || hit.id !== 'garage-name-input')) {
+        this.commitBuildNameEdit();
+      }
+
+      if (hit) {
+        if (hit.disabled) {
+          if (this.callbacks.onErrorSound) this.callbacks.onErrorSound();
+          return;
+        }
+        if (this.callbacks.onAnyClick) this.callbacks.onAnyClick(hit.id);
+        if (hit.onDrag) {
+          this.activeDragItem = hit;
+          hit.onDrag(pt.x, pt.y);
+        }
+        if (hit.onClick) hit.onClick();
+      }
+    });
+
+    this.canvas.addEventListener('wheel', (e) => {
+      const pt = this._clientToLogical(e.clientX, e.clientY);
+      for (let i = this.scrollZones.length - 1; i >= 0; i--) {
+        const z = this.scrollZones[i];
+        if (pt.x >= z.x && pt.x <= z.x + z.w && pt.y >= z.y && pt.y <= z.y + z.h) {
+          e.preventDefault();
+          const cur = this.scrollOffsets[z.key] || 0;
+          this.scrollOffsets[z.key] = Math.max(0, Math.min(z.maxScroll, cur + e.deltaY * 0.7));
+          break;
+        }
+      }
+    }, { passive: false });
+  }
+
+  startBuildNameEdit(currentName) {
+    this.editingBuildName = true;
+    this.editNameBuffer = String(currentName || '').toUpperCase().slice(0, 18);
+    this.cursorBlink = 0;
+  }
+
+  commitBuildNameEdit() {
+    if (!this.editingBuildName) return;
+    this.editingBuildName = false;
+    if (this.callbacks.onBuildNameCommit) {
+      this.callbacks.onBuildNameCommit(this.editNameBuffer.trim() || 'CUSTOM RIG');
+    }
+  }
+
+  handleTextKeyDown(e) {
+    if (!this.editingBuildName) return false;
+    if (e.code === 'Enter' || e.code === 'Escape') {
+      this.commitBuildNameEdit();
+      return true;
+    }
+    if (e.code === 'Backspace') {
+      this.editNameBuffer = this.editNameBuffer.slice(0, -1);
+      if (this.callbacks.onBuildNameCommit) {
+        this.callbacks.onBuildNameCommit(this.editNameBuffer || 'CUSTOM RIG');
+      }
+      return true;
+    }
+    if (e.key && e.key.length === 1 && this.editNameBuffer.length < 18) {
+      const ch = e.key.toUpperCase();
+      if (/^[A-Z0-9 \-_#]$/.test(ch)) {
+        this.editNameBuffer += ch;
+        if (this.callbacks.onBuildNameCommit) {
+          this.callbacks.onBuildNameCommit(this.editNameBuffer);
+        }
+      }
+      return true;
+    }
+    return true;
+  }
+
+  resetScroll(key) {
+    if (key) this.scrollOffsets[key] = 0;
+    else {
+      this.scrollOffsets.garageInspector = 0;
+      this.scrollOffsets.faceplace = 0;
+      this.scrollOffsets.rainforest = 0;
+    }
+  }
+
+  ensureItemVisible(itemId) {
+    const it = this.hitItems.find((h) => h.id === itemId);
+    if (!it || !it.scrollKey || !it.clip) return;
+    const pad = 12;
+    const top = it.scrollBounds ? it.scrollBounds.y : it.y;
+    const bot = it.scrollBounds ? (it.scrollBounds.y + it.scrollBounds.h) : (it.y + it.h);
+    const cur = this.scrollOffsets[it.scrollKey] || 0;
+    if (top < it.clip.y + pad) {
+      this.scrollOffsets[it.scrollKey] = Math.max(0, cur - (it.clip.y + pad - top));
+    } else if (bot > it.clip.y + it.clip.h - pad) {
+      this.scrollOffsets[it.scrollKey] = cur + (bot - (it.clip.y + it.clip.h - pad));
+    }
+  }
+
+  activateItemById(itemId) {
+    const it = this.hitItems.find((h) => h.id === itemId);
+    if (!it || it.disabled) return false;
+    if (it.onClick) it.onClick();
+    return true;
+  }
+
+  getHitItemsByPrefix(prefix) {
+    return this.hitItems.filter((h) => h.id.startsWith(prefix) && !h.disabled);
+  }
+
+  // -------------------------------------------------------------------------
+  // Drawing Primitives (Consistent 16-Bit SNES Style)
+  // -------------------------------------------------------------------------
+  _registerHit(item) {
+    this.hitItems.push(item);
+  }
+
+  _isFocused(id, focusId) {
+    return Boolean(focusId && focusId === id);
+  }
+
+  _isHovered(id) {
+    return Boolean(this.pointer.inside && this.hoveredId === id);
+  }
+
+  _drawFrame(ctx, x, y, w, h, fill = COL.frameBg, border = COL.frameBorder) {
+    // Hard black pixel shadow
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(x + DIM.SHADOW + 2, y + DIM.SHADOW + 2, w, h);
+    // Outer black outline
+    ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
+    // Outer border
+    ctx.fillStyle = border;
+    ctx.fillRect(x, y, w, h);
+    // Inner bevel
+    ctx.fillStyle = COL.frameInner;
+    ctx.fillRect(x + 3, y + 3, w - 6, h - 6);
+    // Fill
+    ctx.fillStyle = fill;
+    ctx.fillRect(x + 6, y + 6, w - 12, h - 12);
+  }
+
+  _drawSubPanel(ctx, x, y, w, h, fill = COL.panelBg, border = COL.frameInner) {
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  }
+
+  _measurePillWidth(ctx, text, font = FONT.BODY, { minW = 0, padX = 28, maxW = Infinity } = {}) {
+    ctx.save();
+    ctx.font = font;
+    const tw = Math.ceil(ctx.measureText(String(text || '')).width);
+    ctx.restore();
+    return Math.min(maxW, Math.max(minW, tw + padX));
+  }
+
+  _drawPill(ctx, x, y, w, h, text, { bg = '#1c1808', border = COL.gold, color = COL.gold, font = FONT.BODY } = {}) {
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(x + 3, y + 3, w, h);
+    ctx.fillStyle = bg;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(this._fitText(ctx, String(text || ''), w - 12), x + w * 0.5, y + h * 0.5 + 1);
+  }
+
+  _drawButton(ctx, opts) {
+    const {
+      id,
+      x,
+      y,
+      w,
+      h = DIM.BTN_H,
+      label,
+      variant = 'secondary', // 'primary' | 'secondary' | 'gold' | 'danger' | 'fp' | 'rf' | 'active'
+      font = FONT.BODY,
+      disabled = false,
+      focusId = null,
+      clip = null,
+      scrollKey = null,
+      scrollBounds = null,
+      onClick = null,
+      align = 'center',
+      swatchColor = null,
+      icon = null,
+      iconSize = 36,
+      labelOffsetY = 0,
+    } = opts;
+
+    const focused = !disabled && this._isFocused(id, focusId);
+    const hovered = !disabled && this._isHovered(id);
+    const lit = focused || hovered;
+
+    const stdBtn = { bg: '#23386b', border: '#9bb8eb', hi: '#3f5ea3', lo: '#122042', text: '#ffffff' };
+    const palette = {
+      primary: stdBtn,
+      secondary: stdBtn,
+      gold: { bg: '#f5b822', border: '#fff2a6', hi: '#ffe066', lo: '#b06e08', text: '#1c1000' },
+      danger: { bg: '#781d22', border: '#ff8080', hi: '#a83238', lo: '#470f13', text: '#ffffff' },
+      fp: stdBtn,
+      rf: stdBtn,
+      active: { bg: '#23386b', border: COL.gold, hi: '#3f5ea3', lo: '#122042', text: '#ffffff' },
+    };
+
+    const p = lit
+      ? { bg: '#d93232', border: COL.gold, hi: '#ff7575', lo: '#8c1616', text: '#ffffff' }
+      : (palette[variant] || palette.secondary);
+
+    ctx.save();
+    if (disabled) ctx.globalAlpha = 0.45;
+
+    // Hard shadow
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(x + 4, y + 4, w, h);
+
+    // Body
+    ctx.fillStyle = p.bg;
+    ctx.fillRect(x, y, w, h);
+
+    // 16-bit inner bevel
+    ctx.fillStyle = p.hi;
+    ctx.fillRect(x + 2, y + 2, w - 4, 3);
+    ctx.fillRect(x + 2, y + 2, 3, h - 4);
+    ctx.fillStyle = p.lo;
+    ctx.fillRect(x + 2, y + h - 5, w - 4, 3);
+    ctx.fillRect(x + w - 5, y + 2, 3, h - 4);
+
+    // Outer border
+    ctx.strokeStyle = p.border;
+    ctx.lineWidth = focused ? 3 : 2;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+
+    const centerY = y + h * 0.5 + labelOffsetY;
+
+    if (icon) {
+      const iconGap = 12;
+      ctx.font = font;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const maxTextW = Math.max(24, w - iconSize - iconGap - 24);
+      const clipped = this._fitText(ctx, label, maxTextW);
+      const textW = ctx.measureText(clipped).width;
+      const totalW = iconSize + iconGap + textW;
+      const startX = Math.round(x + (w - totalW) * 0.5);
+      const iconCx = startX + iconSize * 0.5;
+      const textX = startX + iconSize + iconGap;
+
+      this._drawMenuIcon(ctx, icon, iconCx, centerY, iconSize);
+
+      if (p.text === '#ffffff') {
+        ctx.fillStyle = COL.black;
+        ctx.fillText(clipped, textX + 1.5, centerY + 2);
+      }
+      ctx.fillStyle = p.text;
+      ctx.fillText(clipped, textX, centerY + 0.5);
+    } else {
+      // Optional color swatch
+      let textX = align === 'left' ? x + 6 : x + w * 0.5;
+      if (swatchColor) {
+        const sw = 10;
+        const sx = x + 6;
+        const sy = Math.round(y + (h - sw) * 0.5);
+        ctx.fillStyle = swatchColor;
+        ctx.fillRect(sx, sy, sw, sw);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sw - 1);
+        if (align === 'left') textX = sx + sw + 5;
+        else textX = x + 10 + (w - 10) * 0.5;
+      }
+
+      // Label
+      ctx.font = font;
+      ctx.textAlign = align === 'left' ? 'left' : 'center';
+      ctx.textBaseline = 'middle';
+      const maxW = w - (swatchColor ? 24 : 8);
+      const clipped = this._fitText(ctx, label, maxW);
+      if (p.text === '#ffffff') {
+        ctx.fillStyle = COL.black;
+        ctx.fillText(clipped, textX + 1.5, centerY + 2);
+      }
+      ctx.fillStyle = p.text;
+      ctx.fillText(clipped, textX, centerY + 0.5);
+    }
+
+    ctx.restore();
+
+    if (id && onClick) {
+      this._registerHit({ id, x, y, w, h, disabled, clip, scrollKey, scrollBounds, onClick });
+    }
+  }
+
+  _drawMenuIcon(ctx, icon, cx, cy, size = 36) {
+    const r = size * 0.5;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    if (icon === 'tournament') {
+      // Gold Championship Trophy
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 3;
+      // Handles
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(-r * 0.52, -r * 0.18, r * 0.28, Math.PI * 0.55, Math.PI * 1.45);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(r * 0.52, -r * 0.18, r * 0.28, -Math.PI * 0.45, Math.PI * 0.45);
+      ctx.stroke();
+      // Cup body
+      ctx.fillStyle = '#ffd23f';
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.52, -r * 0.65);
+      ctx.lineTo(r * 0.52, -r * 0.65);
+      ctx.lineTo(r * 0.36, r * 0.08);
+      ctx.quadraticCurveTo(0, r * 0.32, -r * 0.36, r * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Highlight stripe
+      ctx.fillStyle = '#fff3a8';
+      ctx.fillRect(-r * 0.32, -r * 0.52, r * 0.16, r * 0.48);
+      // Stem & base
+      ctx.fillStyle = '#e59f16';
+      ctx.fillRect(-r * 0.14, r * 0.20, r * 0.28, r * 0.32);
+      ctx.strokeRect(-r * 0.14, r * 0.20, r * 0.28, r * 0.32);
+      ctx.fillStyle = '#ffd23f';
+      ctx.fillRect(-r * 0.46, r * 0.50, r * 0.92, r * 0.24);
+      ctx.strokeRect(-r * 0.46, r * 0.50, r * 0.92, r * 0.24);
+    } else if (icon === 'timetrial') {
+      // Stopwatch
+      // Top crown + side button
+      ctx.fillStyle = '#c8dcff';
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-r * 0.20, -r * 0.84, r * 0.40, r * 0.20);
+      ctx.strokeRect(-r * 0.20, -r * 0.84, r * 0.40, r * 0.20);
+      ctx.save();
+      ctx.rotate(Math.PI * 0.25);
+      ctx.fillRect(-r * 0.12, -r * 0.82, r * 0.24, r * 0.18);
+      ctx.strokeRect(-r * 0.12, -r * 0.82, r * 0.24, r * 0.18);
+      ctx.restore();
+      // Outer bezel
+      ctx.beginPath();
+      ctx.arc(0, r * 0.08, r * 0.66, 0, Math.PI * 2);
+      ctx.fillStyle = '#9ecbff';
+      ctx.fill();
+      ctx.stroke();
+      // Dial face
+      ctx.beginPath();
+      ctx.arc(0, r * 0.08, r * 0.49, 0, Math.PI * 2);
+      ctx.fillStyle = '#0c1633';
+      ctx.fill();
+      // Sweep arc
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.08);
+      ctx.arc(0, r * 0.08, r * 0.42, -Math.PI * 0.5, Math.PI * 0.15);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(53, 208, 255, 0.35)';
+      ctx.fill();
+      // Hands
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.08);
+      ctx.lineTo(0, -r * 0.28);
+      ctx.moveTo(0, r * 0.08);
+      ctx.lineTo(r * 0.30, r * 0.20);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, r * 0.08, r * 0.09, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (icon === 'online') {
+      // Globe with network grid
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.68, 0, Math.PI * 2);
+      ctx.fillStyle = '#1458a8';
+      ctx.fill();
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#7ce8ff';
+      ctx.lineWidth = 1.8;
+      // Equator + parallels
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.66, 0);
+      ctx.lineTo(r * 0.66, 0);
+      ctx.moveTo(-r * 0.54, -r * 0.34);
+      ctx.lineTo(r * 0.54, -r * 0.34);
+      ctx.moveTo(-r * 0.54, r * 0.34);
+      ctx.lineTo(r * 0.54, r * 0.34);
+      ctx.stroke();
+      // Meridians
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 0.34, r * 0.66, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.66, 0, Math.PI * 2);
+      ctx.stroke();
+      // Signal dot
+      ctx.fillStyle = '#38d86b';
+      ctx.beginPath();
+      ctx.arc(r * 0.48, -r * 0.48, r * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (icon === 'build' || icon === 'garage') {
+      // Mechanic Wrench (and gear accent for garage)
+      if (icon === 'garage') {
+        // Gear behind wrench
+        ctx.fillStyle = '#ffd23f';
+        ctx.strokeStyle = '#080e1a';
+        ctx.lineWidth = 1.8;
+        const gCx = r * 0.24;
+        const gCy = r * 0.22;
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          ctx.save();
+          ctx.translate(gCx, gCy);
+          ctx.rotate(a);
+          ctx.fillRect(-r * 0.11, -r * 0.44, r * 0.22, r * 0.88);
+          ctx.restore();
+        }
+        ctx.beginPath();
+        ctx.arc(gCx, gCy, r * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#1a2c54';
+        ctx.beginPath();
+        ctx.arc(gCx, gCy, r * 0.13, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.save();
+      ctx.rotate(-Math.PI * 0.25);
+      // Handle
+      ctx.fillStyle = '#dce8ff';
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-r * 0.16, -r * 0.18, r * 0.32, r * 0.88);
+      ctx.strokeRect(-r * 0.16, -r * 0.18, r * 0.32, r * 0.88);
+      // Open jaw head
+      ctx.beginPath();
+      ctx.arc(0, -r * 0.36, r * 0.38, Math.PI * 0.2, Math.PI * 0.8, true);
+      ctx.lineTo(-r * 0.18, -r * 0.22);
+      ctx.lineTo(-r * 0.18, -r * 0.48);
+      ctx.lineTo(r * 0.18, -r * 0.48);
+      ctx.lineTo(r * 0.18, -r * 0.22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    } else if (icon === 'faceplace') {
+      // Price Tag / Classifieds Marketplace
+      ctx.save();
+      ctx.rotate(-0.22);
+      ctx.fillStyle = '#4da2ff';
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.62, -r * 0.12);
+      ctx.lineTo(-r * 0.16, -r * 0.58);
+      ctx.lineTo(r * 0.62, -r * 0.58);
+      ctx.lineTo(r * 0.62, r * 0.34);
+      ctx.lineTo(-r * 0.16, r * 0.34);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Tag hole
+      ctx.fillStyle = '#0c1633';
+      ctx.beginPath();
+      ctx.arc(-r * 0.24, -r * 0.12, r * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+      // Dollar sign
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `900 ${Math.round(size * 0.44)}px "Courier New", Consolas, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('$', r * 0.20, -r * 0.10);
+      ctx.restore();
+    } else if (icon === 'rainforest') {
+      // Shipping Crate / Package
+      ctx.fillStyle = '#e89b3c';
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-r * 0.64, -r * 0.56, r * 1.28, r * 1.12);
+      ctx.strokeRect(-r * 0.64, -r * 0.56, r * 1.28, r * 1.12);
+      // Top flap band
+      ctx.fillStyle = '#f5be6b';
+      ctx.fillRect(-r * 0.64, -r * 0.56, r * 1.28, r * 0.34);
+      ctx.strokeRect(-r * 0.64, -r * 0.56, r * 1.28, r * 0.34);
+      // Center tape
+      ctx.fillStyle = '#fff2c2';
+      ctx.fillRect(-r * 0.15, -r * 0.56, r * 0.30, r * 0.62);
+      ctx.strokeRect(-r * 0.15, -r * 0.56, r * 0.30, r * 0.62);
+      // Smile arrow
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, r * 0.12, r * 0.34, Math.PI * 0.18, Math.PI * 0.82);
+      ctx.stroke();
+    } else if (icon === 'practice') {
+      // Checkered Racing Flag
+      // Pole
+      ctx.strokeStyle = '#dce8ff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.52, -r * 0.66);
+      ctx.lineTo(-r * 0.52, r * 0.72);
+      ctx.stroke();
+      // Flag grid (4x3)
+      const fx = -r * 0.46;
+      const fy = -r * 0.64;
+      const fw = r * 1.08;
+      const fh = r * 0.78;
+      const cw = fw / 4;
+      const ch = fh / 3;
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 4; col++) {
+          ctx.fillStyle = (row + col) % 2 === 0 ? '#ffffff' : '#111828';
+          ctx.fillRect(fx + col * cw, fy + row * ch, cw + 0.5, ch + 0.5);
+        }
+      }
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(fx, fy, fw, fh);
+    } else if (icon === 'job') {
+      // Briefcase with Dollar Sign
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      // Handle
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.26, -r * 0.42);
+      ctx.lineTo(-r * 0.26, -r * 0.66);
+      ctx.lineTo(r * 0.26, -r * 0.66);
+      ctx.lineTo(r * 0.26, -r * 0.42);
+      ctx.stroke();
+      // Body
+      ctx.fillStyle = '#29a855';
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-r * 0.66, -r * 0.42, r * 1.32, r * 0.98);
+      ctx.strokeRect(-r * 0.66, -r * 0.42, r * 1.32, r * 0.98);
+      // Flap divider
+      ctx.fillStyle = '#38d86b';
+      ctx.fillRect(-r * 0.66, -r * 0.42, r * 1.32, r * 0.34);
+      ctx.strokeRect(-r * 0.66, -r * 0.42, r * 1.32, r * 0.34);
+      // Dollar emblem
+      ctx.fillStyle = '#ffd23f';
+      ctx.font = `900 ${Math.round(size * 0.42)}px "Courier New", Consolas, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('$', 0, r * 0.22);
+    }
+
+    ctx.restore();
+  }
+
+  _fitText(ctx, text, maxW) {
+    const str = String(text ?? '');
+    if (ctx.measureText(str).width <= maxW) return str;
+    let lo = 0;
+    let hi = str.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (ctx.measureText(`${str.slice(0, mid)}…`).width <= maxW) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo > 0 ? `${str.slice(0, lo)}…` : '';
+  }
+
+  _wrapLines(ctx, text, maxW) {
+    const words = String(text ?? '').split(/\s+/);
+    const lines = [];
+    let cur = '';
+    for (const w of words) {
+      if (!w) continue;
+      const test = cur ? `${cur} ${w}` : w;
+      if (ctx.measureText(test).width <= maxW) {
+        cur = test;
+      } else {
+        if (cur) lines.push(cur);
+        cur = w;
+      }
+    }
+    if (cur) lines.push(cur);
+    return lines.length > 0 ? lines : [''];
+  }
+
+  _drawWrappedText(ctx, text, x, y, maxW, lineH, maxLines = 4) {
+    const lines = this._wrapLines(ctx, text, maxW);
+    const count = Math.min(lines.length, maxLines);
+    for (let i = 0; i < count; i++) {
+      let line = lines[i];
+      if (i === count - 1 && lines.length > maxLines) {
+        line = this._fitText(ctx, `${line}…`, maxW);
+      }
+      ctx.fillText(line, x, y + i * lineH);
+    }
+    return count * lineH;
+  }
+
+  _drawStars(ctx, x, y, rating, color, size = 14, gap = 4, total = 5) {
+    const r = Math.max(0, Math.min(total, Number(rating) || 0));
+    ctx.save();
+    for (let i = 1; i <= total; i++) {
+      const cx = x + (i - 1) * (size + gap) + size * 0.5;
+      const cy = y + size * 0.5;
+      const fillMode = r >= i ? 'full' : (r >= i - 0.5 ? 'half' : 'empty');
+      this._drawSingleStar(ctx, cx, cy, size * 0.48, color, fillMode);
+    }
+    ctx.restore();
+  }
+
+  _drawSingleStar(ctx, cx, cy, radius, color, mode) {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+      const rad = (i & 1) === 0 ? radius : radius * 0.45;
+      const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+      pts.push([cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad]);
+    }
+    const trace = () => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+    };
+
+    trace();
+    ctx.fillStyle = '#273754';
+    ctx.fill();
+
+    if (mode === 'full') {
+      trace();
+      ctx.fillStyle = color;
+      ctx.fill();
+    } else if (mode === 'half') {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cx - radius - 1, cy - radius - 1, radius + 1, radius * 2 + 2);
+      ctx.clip();
+      trace();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  _drawScrollbar(ctx, x, y, h, scrollTop, contentH, viewH) {
+    if (contentH <= viewH) return;
+    const trackW = 8;
+    ctx.fillStyle = '#091124';
+    ctx.fillRect(x, y, trackW, h);
+    ctx.strokeStyle = '#2d4c94';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, trackW - 1, h - 1);
+
+    const thumbH = Math.max(24, Math.round((viewH / contentH) * h));
+    const maxScroll = Math.max(1, contentH - viewH);
+    const thumbY = y + Math.round((scrollTop / maxScroll) * (h - thumbH));
+    ctx.fillStyle = '#52e5ff';
+    ctx.fillRect(x + 1, thumbY, trackW - 2, thumbH);
+  }
+
+  _drawPartIconBox(ctx, x, y, size, partId, borderColor, assets, emptyLabel = '') {
+    ctx.fillStyle = '#0b1426';
+    ctx.fillRect(x, y, size, size);
+
+    const img = partId && assets && assets.partIcons ? assets.partIcons.get(partId) : null;
+    if (img) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, x + 2, y + 2, size - 4, size - 4);
+      ctx.restore();
+      ctx.strokeStyle = borderColor || COL.cardBorder;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
+    } else {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = borderColor || '#355485';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
+      ctx.restore();
+      if (emptyLabel) {
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = borderColor === COL.red ? COL.red : COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(emptyLabel, x + size * 0.5, y + size * 0.5);
+      }
+    }
+  }
+
+  _drawNoticeToast(ctx, msg, x, y, w, h = 30) {
+    if (!msg) return;
+    ctx.fillStyle = '#2d240c';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = COL.gold;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(this._fitText(ctx, msg, w - 16), x + 10, y + h * 0.5 + 1);
+  }
+
+  _clearedTrophyMetal(vm, cupId) {
+    const classId = getHighestClearedClassId(vm && vm.cupClears, cupId);
+    return (classId && CLASS_TROPHY_METAL[classId]) || null;
+  }
+
+  _drawClassTrophy(ctx, bx, by, bw, bh, metal) {
+    const img = this._classTrophyImgs && this._classTrophyImgs[metal];
+    if (!img || !img.complete || !img.naturalWidth) return;
+    const th = Math.min(92, Math.max(48, bh - 20));
+    const tw = Math.round((img.naturalWidth / img.naturalHeight) * th);
+    const x = Math.round(bx + bw - tw - 10);
+    const y = Math.round(by + (bh - th) * 0.5);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bx + 3, by + 3, bw - 6, bh - 6);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, x, y, tw, th);
+    ctx.restore();
+  }
+
+  _drawTournamentCupCards(ctx, vm, { innerX, innerW, cupY, cupH, gap, cardW, activeCup, focusId, idPrefix, onSelect }) {
+    CUPS.forEach((cup, idx) => {
+      const bx = innerX + idx * (cardW + gap);
+      const bw = idx === CUPS.length - 1 ? (innerX + innerW - bx) : cardW;
+      const id = `${idPrefix}-${idx}`;
+      const active = cup.id === activeCup.id;
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+      const lit = focused || hovered;
+
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(bx + 3, cupY + 3, bw, cupH);
+
+      const bg = lit
+        ? '#c92a2a'
+        : active
+          ? (cup.symbol === 'CIRCLE' ? '#134726' : (cup.symbol === 'DIAMOND' ? '#4a1224' : '#153b7a'))
+          : '#0c1633';
+      const border = (lit || active) ? (lit ? COL.gold : cup.color) : '#5f86c9';
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, cupY, bw, cupH);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = (focused || active) ? 3 : 2;
+      ctx.strokeRect(bx + 1, cupY + 1, bw - 2, cupH - 2);
+
+      // Large Cup Symbol on left, highest cleared class trophy on right
+      const trophyMetal = this._clearedTrophyMetal(vm, cup.id);
+      const trophyReserve = trophyMetal ? 88 : 12;
+      const symSize = 58;
+      this._drawCupSymbol(ctx, bx + 44, cupY + Math.round(cupH * 0.5), symSize, cup);
+
+      const tx = bx + 86;
+      const titleMaxW = Math.max(72, bw - 86 - trophyReserve);
+      const words = String(cup.shortName || '').trim().split(/\s+/).filter(Boolean);
+      const titleLines = words.length >= 2 ? [words[0], words.slice(1).join(' ')] : [cup.shortName || ''];
+
+      ctx.font = FONT.TITLE;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      if (titleLines.length >= 2) {
+        const line1 = this._fitText(ctx, titleLines[0], titleMaxW);
+        const line2 = this._fitText(ctx, titleLines[1], titleMaxW);
+        ctx.fillStyle = COL.black;
+        ctx.fillText(line1, tx + 2, cupY + 10);
+        ctx.fillText(line2, tx + 2, cupY + 44);
+        ctx.fillStyle = (active || lit) ? '#ffffff' : '#dce8ff';
+        ctx.fillText(line1, tx, cupY + 8);
+        ctx.fillText(line2, tx, cupY + 42);
+      } else {
+        const line1 = this._fitText(ctx, titleLines[0], titleMaxW);
+        ctx.fillStyle = COL.black;
+        ctx.fillText(line1, tx + 2, cupY + 24);
+        ctx.fillStyle = (active || lit) ? '#ffffff' : '#dce8ff';
+        ctx.fillText(line1, tx, cupY + 22);
+      }
+
+      // Cup Badge (laps / scale, without "6 ROUNDS")
+      ctx.font = FONT.BODY;
+      const badgeTxt = this._fitText(ctx, cup.badge || '', titleMaxW);
+      ctx.fillStyle = COL.black;
+      ctx.fillText(badgeTxt, tx + 2, cupY + 85);
+      ctx.fillStyle = lit ? COL.gold : cup.color;
+      ctx.fillText(badgeTxt, tx, cupY + 83);
+
+      if (trophyMetal) this._drawClassTrophy(ctx, bx, cupY, bw, cupH, trophyMetal);
+
+      this._registerHit({
+        id,
+        x: bx,
+        y: cupY,
+        w: bw,
+        h: cupH,
+        onClick: () => onSelect(cup.id),
+      });
+    });
+  }
+
+  _drawCupSymbol(ctx, cx, cy, size, cup) {
+    const half = size * 0.5;
+    ctx.save();
+    if (cup.symbol === 'CIRCLE') {
+      ctx.beginPath();
+      ctx.arc(cx, cy, half, 0, Math.PI * 2);
+      ctx.fillStyle = '#091810';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy, half - 1.5, 0, Math.PI * 2);
+      ctx.fillStyle = cup.color || '#38d86b';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (cup.symbol === 'DIAMOND') {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - half);
+      ctx.lineTo(cx + half, cy);
+      ctx.lineTo(cx, cy + half);
+      ctx.lineTo(cx - half, cy);
+      ctx.closePath();
+      ctx.fillStyle = '#090b12';
+      ctx.fill();
+      ctx.strokeStyle = cup.color || '#ff4d6d';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const inner = half * 0.56;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - inner);
+      ctx.lineTo(cx + inner, cy);
+      ctx.lineTo(cx, cy + inner);
+      ctx.lineTo(cx - inner, cy);
+      ctx.closePath();
+      ctx.fillStyle = cup.color || '#ff4d6d';
+      ctx.fill();
+    } else {
+      const rx = Math.round(cx - half);
+      const ry = Math.round(cy - half);
+      ctx.fillStyle = '#091428';
+      ctx.fillRect(rx, ry, size, size);
+      ctx.fillStyle = cup.color || '#4da2ff';
+      ctx.fillRect(rx + 1.5, ry + 1.5, size - 3, size - 3);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(rx + 1, ry + 1, size - 2, size - 2);
+    }
+    ctx.restore();
+  }
+
+  _drawCupTabs(ctx, { x, y, w, h = DIM.TAB_H, selectedCupId, focusId, prefix, compact = false, onSelect }) {
+    const gap = 8;
+    const count = CUPS.length;
+    const btnW = Math.floor((w - gap * (count - 1)) / count);
+
+    CUPS.forEach((cup, idx) => {
+      const bx = x + idx * (btnW + gap);
+      const bw = idx === count - 1 ? (x + w - bx) : btnW;
+      const id = `${prefix}-cup-${idx}`;
+      const active = cup.id === selectedCupId;
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+      const lit = focused || hovered;
+
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(bx + 3, y + 3, bw, h);
+
+      const bg = lit
+        ? '#c92a2a'
+        : active
+          ? (cup.symbol === 'CIRCLE' ? '#134726' : (cup.symbol === 'DIAMOND' ? '#4a1224' : '#153b7a'))
+          : '#0c1633';
+      const border = (lit || active) ? (lit ? COL.gold : cup.color) : '#5f86c9';
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, y, bw, h);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = (focused || active) ? 3 : 2;
+      ctx.strokeRect(bx + 1, y + 1, bw - 2, h - 2);
+
+      const symSize = compact ? 14 : 18;
+      const symCx = bx + (compact ? 14 : 20);
+      const symCy = y + h * 0.5;
+      this._drawCupSymbol(ctx, symCx, symCy, symSize, cup);
+
+      const label = compact ? cup.shortName : `${cup.shortName} (${cup.badge})`;
+      ctx.font = compact ? FONT.SMALL : FONT.BODY;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const tx = symCx + symSize * 0.5 + 8;
+      const maxW = bw - (tx - bx) - 8;
+      const clipped = this._fitText(ctx, label, maxW);
+      ctx.fillStyle = COL.black;
+      ctx.fillText(clipped, tx + 1.5, y + h * 0.5 + 2);
+      ctx.fillStyle = active || lit ? '#ffffff' : '#c8dcff';
+      ctx.fillText(clipped, tx, y + h * 0.5 + 0.5);
+
+      this._registerHit({
+        id,
+        x: bx,
+        y,
+        w: bw,
+        h,
+        onClick: () => onSelect(cup.id),
+      });
+    });
+  }
+
+  _drawClassTabs(ctx, { x, y, w, h = 34, selectedClassId, focusId, prefix, showOnlineHint = false, onSelect }) {
+    const gap = 8;
+    const count = CUP_CLASS_LIST.length;
+    const btnW = Math.floor((w - gap * (count - 1)) / count);
+    const activeCls = getCupClassById(selectedClassId);
+
+    CUP_CLASS_LIST.forEach((cls, idx) => {
+      const bx = x + idx * (btnW + gap);
+      const bw = idx === count - 1 ? (x + w - bx) : btnW;
+      const id = `${prefix}-class-${idx}`;
+      const active = cls.id === activeCls.id;
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+      const lit = focused || hovered;
+
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(bx + 2, y + 2, bw, h);
+
+      const bg = lit
+        ? '#c92a2a'
+        : active
+          ? (cls.id === 'LOW' ? '#4a2415' : (cls.id === 'HIGH' ? '#4a3d0a' : '#153463'))
+          : '#0a132c';
+      const border = (lit || active) ? (lit ? COL.gold : cls.color) : '#4667a8';
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, y, bw, h);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = (focused || active) ? 2.5 : 1.5;
+      ctx.strokeRect(bx + 1, y + 1, bw - 2, h - 2);
+
+      const suffix = showOnlineHint
+        ? (cls.id === 'HIGH' ? ' • ANY PARTS' : ` • MAX ${cls.label}`)
+        : ` • ${cls.label} BOTS`;
+      const label = `${cls.fullLabel}${suffix}`;
+      ctx.font = FONT.SMALL;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const clipped = this._fitText(ctx, label, bw - 12);
+      ctx.fillStyle = COL.black;
+      ctx.fillText(clipped, bx + bw * 0.5 + 1, y + h * 0.5 + 1.5);
+      ctx.fillStyle = active || lit ? '#ffffff' : cls.color;
+      ctx.fillText(clipped, bx + bw * 0.5, y + h * 0.5);
+
+      this._registerHit({
+        id,
+        x: bx,
+        y,
+        w: bw,
+        h,
+        onClick: () => onSelect(cls.id),
+      });
+    });
+  }
+
+  _drawBuildPickerRow(ctx, { x, y, w, builds, activeIdx, focusId, prefix, onSelect }) {
+    const count = builds.length;
+    if (count === 0) return;
+    const gap = 8;
+    const btnW = Math.min(200, Math.floor((w - gap * (count - 1)) / count));
+    const totalW = btnW * count + gap * (count - 1);
+    const startX = x + Math.round((w - totalW) * 0.5);
+
+    builds.forEach((b, idx) => {
+      const st = computeBuildStats(b);
+      const col = LIVERY_COLORS[getBuildColorIdx(b)] || LIVERY_COLORS[0];
+      const bx = startX + idx * (btnW + gap);
+      const label = `${idx + 1}. ${b.name}${st.isRaceReady ? '' : ' [!]'}`;
+      this._drawButton(ctx, {
+        id: `${prefix}-build-${idx}`,
+        x: bx,
+        y,
+        w: btnW,
+        h: DIM.TAB_H,
+        label,
+        variant: idx === activeIdx ? 'active' : (st.isRaceReady ? 'secondary' : 'danger'),
+        font: FONT.SMALL,
+        align: 'left',
+        swatchColor: col.hex,
+        focusId,
+        onClick: () => onSelect(idx),
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Main Render Entry Point
+  // -------------------------------------------------------------------------
+  render(vm, dt = 1 / 60) {
+    this.cursorBlink = (this.cursorBlink + dt) % 1.0;
+    this.hitItems = [];
+    this.scrollZones = [];
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, UI_W, UI_H);
+
+    const m = vm.mode;
+    const isRaceStatus = Boolean(vm.raceStatus && (m === 'RACING' || m === 'COUNTDOWN'));
+    const isRaceOverlay = m === 'PAUSED' || m === 'FINISHED' || isRaceStatus;
+
+    if (isRaceOverlay) {
+      ctx.fillStyle = isRaceStatus ? 'rgba(4, 8, 18, 0.78)' : 'rgba(4, 8, 18, 0.72)';
+      ctx.fillRect(0, 0, UI_W, UI_H);
+    } else {
+      ctx.drawImage(this._backdropCanvas, 0, 0);
+    }
+
+    const modalOpen = Boolean(
+      vm.activeConfirm ||
+      vm.activeQuiz ||
+      vm.vehicleSelectModal ||
+      vm.onlineModeModal ||
+      vm.audioSettingsModal
+    );
+    const bgFocusId = modalOpen ? null : vm.focusId;
+
+    if (isRaceStatus) this._renderRaceStatusOverlay(ctx, vm);
+    else if (m === 'TITLE') this._renderTitle(ctx, vm, bgFocusId);
+    else if (m === 'BUILD_MENU') this._renderBuildMenu(ctx, vm, bgFocusId);
+    else if (m === 'ONLINE_SINGLE_MENU') this._renderOnlineSingleMenu(ctx, vm, bgFocusId);
+    else if (m === 'ONLINE_TOURNAMENT_MENU') this._renderOnlineTournamentMenu(ctx, vm, bgFocusId);
+    else if (m === 'ONLINE_LOBBY') this._renderOnlineLobby(ctx, vm, bgFocusId);
+    else if (m === 'TIMETRIAL_MENU') this._renderTimeTrial(ctx, vm, bgFocusId);
+    else if (m === 'TOURNAMENT_MENU') this._renderTournament(ctx, vm, bgFocusId);
+    else if (m === 'GARAGE') this._renderGarage(ctx, vm, bgFocusId);
+    else if (m === 'FACEPLACE') this._renderFacePlace(ctx, vm, bgFocusId);
+    else if (m === 'RAINFOREST') this._renderRainforest(ctx, vm, bgFocusId);
+    else if (m === 'PAUSED') this._renderPause(ctx, vm, bgFocusId);
+    else if (m === 'FINISHED') this._renderFinish(ctx, vm, bgFocusId);
+
+    // If a modal is open, clear background hit items so clicks only hit the modal!
+    if (vm.onlineModeModal) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderOnlineModeModal(ctx, vm, vm.focusId);
+    }
+    if (vm.vehicleSelectModal) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderVehicleSelectModal(ctx, vm, vm.focusId);
+    }
+    if (vm.activeQuiz) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderQuizModal(ctx, vm, vm.focusId);
+    }
+    if (vm.audioSettingsModal) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderAudioSettingsModal(ctx, vm, vm.focusId);
+    }
+    if (vm.activeConfirm) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderConfirmModal(ctx, vm, vm.focusId);
+    }
+
+    ctx.restore();
+  }
+
+  // -------------------------------------------------------------------------
+  // 1. TITLE / MAIN MENU
+  // -------------------------------------------------------------------------
+  _renderTitle(ctx, vm, focusId) {
+    const fw = 1160;
+    const fh = 660;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    // Top User Status Bar
+    const barX = fx + 14;
+    const barY = fy + 14;
+    const barW = fw - 28;
+    const barH = 48;
+    this._drawSubPanel(ctx, barX, barY, barW, barH, '#091129', '#2b4570');
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const userText = String(vm.user.username || 'GUEST').toUpperCase();
+    ctx.fillText(userText, barX + 10, barY + barH * 0.5 + 1);
+
+    if (vm.user.isTeacher) {
+      const nameW = ctx.measureText(userText).width;
+      const badgeText = vm.user.quizBypassEnabled === false ? 'TEACHER' : 'TEACHER • QUIZ SKIP';
+      const badgeW = vm.user.quizBypassEnabled === false ? 104 : 212;
+      const badgeX = barX + 18 + nameW;
+      this._drawPill(ctx, badgeX, barY + 8, badgeW, 32, badgeText, {
+        bg: COL.gold,
+        border: '#fff0a8',
+        color: '#0b1322',
+        font: FONT.SMALL,
+      });
+
+      this._drawButton(ctx, {
+        id: 'title-teacher-btn',
+        x: badgeX + badgeW + 10,
+        y: barY + 5,
+        w: 158,
+        h: DIM.TAB_H,
+        label: 'TEACHER PANEL',
+        variant: 'secondary',
+        font: FONT.SMALL,
+        focusId,
+        onClick: vm.actions.openTeacherPanel,
+      });
+    }
+
+    // Cash pill + SFX + Logout on right of status bar
+    this._drawButton(ctx, {
+      id: 'title-logout-btn',
+      x: barX + barW - 108,
+      y: barY + 5,
+      w: 100,
+      h: DIM.TAB_H,
+      label: 'LOGOUT',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.logout,
+    });
+
+    this._drawButton(ctx, {
+      id: 'title-audio-btn',
+      x: barX + barW - 224,
+      y: barY + 5,
+      w: 108,
+      h: DIM.TAB_H,
+      label: vm.muted ? 'AUDIO: OFF' : 'AUDIO',
+      variant: vm.muted ? 'danger' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.openAudioSettings,
+    });
+
+    this._drawPill(ctx, barX + barW - 372, barY + 5, 140, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    // Hero Logo + SNES Racing Stripe
+    const heroY = fy + 132;
+    ctx.font = FONT.HERO;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const wFull = ctx.measureText('FULL ').width;
+    const wSend = ctx.measureText('SEND').width;
+    const startX = UI_W * 0.5 - (wFull + wSend) * 0.5;
+
+    ctx.textAlign = 'left';
+    // FULL shadow + text
+    ctx.fillStyle = COL.black;
+    ctx.fillText('FULL ', startX + 7, heroY + 7);
+    ctx.fillStyle = '#264fa8';
+    ctx.fillText('FULL ', startX + 4, heroY + 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('FULL ', startX, heroY);
+
+    // SEND shadow + text
+    ctx.fillStyle = COL.black;
+    ctx.fillText('SEND', startX + wFull + 7, heroY + 7);
+    ctx.fillStyle = '#b83814';
+    ctx.fillText('SEND', startX + wFull + 4, heroY + 4);
+    ctx.fillStyle = COL.gold;
+    ctx.fillText('SEND', startX + wFull, heroY);
+
+    // Classic SNES F-Zero 4-color stripe
+    const stripeW = 720;
+    const stripeX = Math.round((UI_W - stripeW) * 0.5);
+    const stripeY = fy + 174;
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(stripeX + 4, stripeY + 4, stripeW, 12);
+    const stripeCols = ['#e83838', '#ff9824', '#ffd836', '#44c8ff'];
+    stripeCols.forEach((c, i) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(stripeX + i * (stripeW / 4), stripeY, stripeW / 4, 12);
+    });
+    ctx.strokeStyle = COL.black;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(stripeX, stripeY, stripeW, 12);
+
+    // 2x2 Mode Cards (Consistent large arcade buttons)
+    const gridX = fx + 36;
+    const gridY = fy + 214;
+    const gridW = fw - 72;
+    const cardGap = 18;
+    const cardW = Math.floor((gridW - cardGap) * 0.5);
+    const cardH = 128;
+
+    const modes = [
+      { id: 'title-mode-0', label: 'TOURNAMENT', icon: 'tournament', onClick: vm.actions.openTournament },
+      { id: 'title-mode-1', label: 'TIME TRIAL', icon: 'timetrial', onClick: vm.actions.openTimeTrial },
+      { id: 'title-mode-2', label: 'PLAY ONLINE', icon: 'online', onClick: vm.actions.openOnline },
+      { id: 'title-mode-3', label: 'BUILD', icon: 'build', onClick: vm.actions.openBuildMenu },
+    ];
+
+    modes.forEach((m, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      this._drawButton(ctx, {
+        id: m.id,
+        x: gridX + col * (cardW + cardGap),
+        y: gridY + row * (cardH + cardGap),
+        w: cardW,
+        h: cardH,
+        label: m.label,
+        icon: m.icon,
+        iconSize: 44,
+        variant: 'secondary',
+        font: FONT.TITLE,
+        focusId,
+        onClick: m.onClick,
+      });
+    });
+
+    // Bottom P2 Split-Screen Status Bar
+    const p2Y = fy + fh - 66;
+    if (vm.player2Active || vm.connectedPads >= 2) {
+      const p2Text = vm.player2Active
+        ? '2P SPLIT SCREEN ACTIVE'
+        : '2P READY';
+      this._drawPill(ctx, gridX, p2Y, gridW, 40, p2Text, {
+        bg: vm.player2Active ? '#0c2616' : '#0c1633',
+        border: vm.player2Active ? '#38d86b' : COL.gold,
+        color: vm.player2Active ? COL.green : COL.gold,
+        font: FONT.BODY,
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 1B. BUILD SUBMENU (GARAGE, FACEPLACE, RAINFOREST, PRACTICE, JOB)
+  // -------------------------------------------------------------------------
+  _renderBuildMenu(ctx, vm, focusId) {
+    const fw = 1140;
+    const fh = 640;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const innerX = fx + 24;
+    const innerW = fw - 48;
+
+    // Header
+    this._drawPill(ctx, innerX, fy + 16, 220, 40, 'BUILD MENU', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.HEAD,
+    });
+
+    this._drawPill(ctx, fx + fw - 332, fy + 16, 168, 40, `$${vm.money.toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    this._drawButton(ctx, {
+      id: 'build-back-btn',
+      x: fx + fw - 152,
+      y: fy + 16,
+      w: 128,
+      h: 40,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.openMainMenu,
+    });
+
+    // 5 Build Submenu Cards (3 on top row, 2 on bottom row)
+    const gap = 18;
+    const topY = fy + 76;
+    const cardH = 250;
+    const topCardW = Math.floor((innerW - gap * 2) / 3);
+    const botCardW = Math.floor((innerW - gap) / 2);
+    const botY = topY + cardH + gap;
+
+    const cards = [
+      {
+        id: 'build-mode-0',
+        x: innerX,
+        y: topY,
+        w: topCardW,
+        h: cardH,
+        label: 'GARAGE',
+        icon: 'garage',
+        sub: 'INSPECT, INSTALL & REPAIR PARTS',
+        disabled: false,
+        onClick: vm.actions.openGarageFromBuild,
+      },
+      {
+        id: 'build-mode-1',
+        x: innerX + topCardW + gap,
+        y: topY,
+        w: topCardW,
+        h: cardH,
+        label: 'FACEPLACE',
+        icon: 'faceplace',
+        sub: 'USED RIGS & SELL SPARE PARTS',
+        disabled: false,
+        onClick: vm.actions.openFacePlaceFromBuild,
+      },
+      {
+        id: 'build-mode-2',
+        x: innerX + (topCardW + gap) * 2,
+        y: topY,
+        w: topCardW,
+        h: cardH,
+        label: 'RAINFOREST.COM',
+        icon: 'rainforest',
+        sub: 'BRAND NEW PARTS & CHASSIS',
+        disabled: false,
+        onClick: vm.actions.openRainforestFromBuild,
+      },
+      {
+        id: 'build-mode-3',
+        x: innerX,
+        y: botY,
+        w: botCardW,
+        h: cardH,
+        label: 'PRACTICE',
+        icon: 'practice',
+        sub: vm.legalRaceBuildCount > 0 ? 'CANYON RALLYCROSS • FREE RUN' : 'NO RACE-READY VEHICLES',
+        disabled: vm.legalRaceBuildCount === 0,
+        onClick: vm.actions.startPractice,
+      },
+      {
+        id: 'build-mode-4',
+        x: innerX + botCardW + gap,
+        y: botY,
+        w: botCardW,
+        h: cardH,
+        label: 'JOB',
+        icon: 'job',
+        sub: `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 100).toLocaleString()} EACH`,
+        disabled: false,
+        onClick: vm.actions.openJob,
+      },
+    ];
+
+    cards.forEach((c) => {
+      this._drawButton(ctx, {
+        id: c.id,
+        x: c.x,
+        y: c.y,
+        w: c.w,
+        h: c.h,
+        label: c.label,
+        icon: c.icon,
+        iconSize: 38,
+        labelOffsetY: -14,
+        variant: 'secondary',
+        font: FONT.HEAD,
+        disabled: c.disabled,
+        focusId,
+        onClick: c.onClick,
+      });
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = c.disabled ? '#ff9c9c' : '#dce8ff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(this._fitText(ctx, c.sub, c.w - 24), c.x + c.w * 0.5, c.y + c.h - 40);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // -------------------------------------------------------------------------
+  // 1C. ONLINE SINGLE RACE MENU (FULL-SCREEN, NO BACK BUTTON)
+  // -------------------------------------------------------------------------
+  _renderOnlineSingleMenu(ctx, vm, focusId) {
+    const fw = 1244;
+    const fh = 696;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const innerX = fx + 18;
+    const innerW = fw - 36;
+    const singleMaps = vm.onlineSingleMaps || MAPS;
+    const isLocal = vm.onlineScope === 'local';
+    const legalCount = vm.legalRaceBuildCount || 0;
+    const hasAnyLegalCar = legalCount > 0;
+
+    // --- HEADER BAR (NO BACK BUTTON) ---
+    const topY = fy + 10;
+    const headerTitle = 'ONLINE SINGLE RACE';
+    const headerW = this._measurePillWidth(ctx, headerTitle, FONT.HEAD, { minW: 260, padX: 28 });
+    this._drawPill(ctx, innerX, topY, headerW, 40, headerTitle, {
+      bg: '#0c2438',
+      border: COL.cyan,
+      color: COL.cyan,
+      font: FONT.HEAD,
+    });
+
+    const scopeLabel = isLocal ? 'LOCAL CLASS' : 'GLOBAL';
+    const scopeW = this._measurePillWidth(ctx, scopeLabel, FONT.BODY, { minW: 152, padX: 28 });
+    this._drawPill(ctx, innerX + headerW + 10, topY, scopeW, 40, scopeLabel, {
+      bg: isLocal ? '#1c1808' : '#0b2238',
+      border: isLocal ? COL.gold : COL.cyan,
+      color: isLocal ? COL.gold : COL.cyan,
+      font: FONT.BODY,
+    });
+
+    const cashText = `$${vm.money.toLocaleString()}`;
+    const cashW = this._measurePillWidth(ctx, cashText, FONT.BODY, { minW: 168, padX: 28 });
+    this._drawPill(ctx, fx + fw - 18 - cashW, topY, cashW, 40, cashText, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    // --- RULES SUMMARY BANNER ---
+    const rulesY = fy + 60;
+    const rulesH = 74;
+    this._drawSubPanel(ctx, innerX, rulesY, innerW, rulesH, '#0c1836', '#2d4c94');
+
+    const rulesCols = [
+      { label: 'FORMAT', val: '1 RACE  •  6-PLAYER GRID', col: '#ffffff' },
+      { label: 'TRACK POOL', val: `RANDOM BLUE SQUARE (${singleMaps.length})`, col: COL.cyan },
+      { label: 'VEHICLES', val: 'ANY RACE-READY BUILD', col: COL.gold },
+      { label: 'STAKES', val: 'FREE  •  NO ENTRY FEE / PAYOUT', col: COL.green },
+    ];
+    const rColW = Math.floor(innerW / rulesCols.length);
+    rulesCols.forEach((rc, idx) => {
+      const rx = innerX + idx * rColW;
+      if (idx > 0) {
+        ctx.fillStyle = '#2d4c94';
+        ctx.fillRect(rx, rulesY + 12, 2, rulesH - 24);
+      }
+      ctx.font = FONT.TINY;
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(rc.label, rx + rColW * 0.5, rulesY + 14);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = rc.col;
+      ctx.fillText(this._fitText(ctx, rc.val, rColW - 20), rx + rColW * 0.5, rulesY + 38);
+    });
+
+    // --- 3x2 TRACK POOL GRID WITH MAP THUMBNAILS ---
+    const gridY = rulesY + rulesH + 12;
+    const gap = 12;
+    const cardW = Math.floor((innerW - gap * 2) / 3);
+    const cardH = 186;
+
+    singleMaps.slice(0, 6).forEach((m, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const cx = innerX + col * (cardW + gap);
+      const cw = col === 2 ? (innerX + innerW - cx) : cardW;
+      const cy = gridY + row * (cardH + gap);
+      this._drawSubPanel(ctx, cx, cy, cw, cardH, '#0c1633', COL.cyan);
+
+      const thumbSize = 148;
+      const thumbX = cx + 14;
+      const thumbY = cy + 19;
+      ctx.fillStyle = '#060d20';
+      ctx.fillRect(thumbX, thumbY, thumbSize, thumbSize);
+      const thumbCanvas = this._getMapThumbnail(m);
+      if (thumbCanvas) {
+        ctx.drawImage(thumbCanvas, thumbX, thumbY, thumbSize, thumbSize);
+      } else {
+        ctx.font = FONT.TINY;
+        ctx.fillStyle = COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('MAP', thumbX + thumbSize * 0.5, thumbY + thumbSize * 0.5);
+      }
+      ctx.strokeStyle = COL.cyan;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(thumbX + 0.5, thumbY + 0.5, thumbSize - 1, thumbSize - 1);
+
+      const tx = thumbX + thumbSize + 14;
+      const tw = cw - (tx - cx) - 14;
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.cyan;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(`POOL #0${idx + 1}  •  ${m.laps || 3} LAPS`, tx, cy + 20);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#ffffff';
+      this._drawWrappedText(ctx, m.name, tx, cy + 50, tw, 26, 2);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.gold;
+      this._drawWrappedText(ctx, m.badge || '', tx, cy + 114, tw, 20, 2);
+    });
+
+    // 6th Slot: Matchmaking Info Card
+    if (singleMaps.length <= 5) {
+      const cx = innerX + 2 * (cardW + gap);
+      const cw = innerX + innerW - cx;
+      const cy = gridY + (cardH + gap);
+      this._drawSubPanel(ctx, cx, cy, cw, cardH, '#0d1e3d', isLocal ? COL.gold : COL.cyan);
+
+      ctx.font = FONT.HEAD;
+      ctx.fillStyle = isLocal ? COL.gold : COL.cyan;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(isLocal ? 'LOCAL CLASS LOBBY' : 'GLOBAL LOBBY', cx + 16, cy + 18);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#dce8ff';
+      this._drawWrappedText(
+        ctx,
+        isLocal
+          ? 'Matches only with students currently in your active Formbar class.'
+          : 'Matches with any player online across all classes.',
+        cx + 16,
+        cy + 52,
+        cw - 32,
+        22,
+        2
+      );
+
+      ctx.fillStyle = '#a8c4e8';
+      ctx.fillText('• 15S LAUNCH COUNTDOWN AT 2+ PLAYERS', cx + 16, cy + 112);
+      ctx.fillText('• AI BOTS FILL ANY OPEN GRID SLOTS', cx + 16, cy + 138);
+    }
+
+    // --- LEGAL VEHICLES PREVIEW STRIP ---
+    const statusY = gridY + 2 * cardH + gap + gap;
+    const statusH = 66;
+    const warnMsg = !hasAnyLegalCar
+      ? 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts in Garage!'
+      : '';
+    this._drawLegalVehiclesStrip(ctx, vm, {
+      x: innerX,
+      y: statusY,
+      w: innerW,
+      h: statusH,
+      warnMsg,
+    });
+
+    // --- BOTTOM CTA (NO BACK BUTTON) ---
+    const btnW = 360;
+    const btnY = fy + fh - 58;
+    this._drawButton(ctx, {
+      id: 'online-single-start-btn',
+      x: Math.round(UI_W * 0.5 - btnW * 0.5),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'PLAY SINGLE RACE',
+      variant: 'secondary',
+      font: FONT.HEAD,
+      disabled: !hasAnyLegalCar,
+      focusId,
+      onClick: vm.actions.joinOnlineSingle,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 1D. ONLINE TOURNAMENT MENU (JOIN ANY ELIGIBLE + CREATE CUSTOM, NO BACK BTN)
+  // -------------------------------------------------------------------------
+  _renderOnlineTournamentMenu(ctx, vm, focusId) {
+    const fw = 1244;
+    const fh = 696;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const innerX = fx + 18;
+    const innerW = fw - 36;
+    const isLocal = vm.onlineScope === 'local';
+    const activeTab = vm.onlineTournTab === 'CREATE_CUSTOM' ? 'CREATE_CUSTOM' : 'JOIN_ANY';
+
+    // --- HEADER BAR WITH TWO TABS UP TOP (NO BACK BUTTON) ---
+    const topY = fy + 10;
+    const headerTitle = 'ONLINE TOURNAMENT';
+    const headerW = this._measurePillWidth(ctx, headerTitle, FONT.HEAD, { minW: 244, padX: 28 });
+    this._drawPill(ctx, innerX, topY, headerW, 40, headerTitle, {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.HEAD,
+    });
+
+    const scopeLabel = isLocal ? 'LOCAL CLASS' : 'GLOBAL';
+    const scopeW = this._measurePillWidth(ctx, scopeLabel, FONT.SMALL, { minW: 134, padX: 24 });
+    this._drawPill(ctx, innerX + headerW + 10, topY, scopeW, 40, scopeLabel, {
+      bg: isLocal ? '#1c1808' : '#0b2238',
+      border: isLocal ? COL.gold : COL.cyan,
+      color: isLocal ? COL.gold : COL.cyan,
+      font: FONT.SMALL,
+    });
+
+    const tabs = [
+      { id: 'online-tourn-tab-0', key: 'JOIN_ANY', label: 'JOIN ANY ELIGIBLE', minW: 244 },
+      { id: 'online-tourn-tab-1', key: 'CREATE_CUSTOM', label: 'CREATE CUSTOM', minW: 214 },
+    ];
+    let tabX = innerX + headerW + 10 + scopeW + 14;
+    tabs.forEach((tab) => {
+      const tabW = this._measurePillWidth(ctx, tab.label, FONT.BODY, { minW: tab.minW, padX: 28 });
+      const isSelected = activeTab === tab.key;
+      const focused = this._isFocused(tab.id, focusId);
+      const hovered = this._isHovered(tab.id);
+      const lit = focused || hovered;
+
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(tabX + 2, topY + 2, tabW, 40);
+      ctx.fillStyle = lit ? '#c92a2a' : (isSelected ? '#1a498f' : '#0c1633');
+      ctx.fillRect(tabX, topY, tabW, 40);
+      ctx.strokeStyle = lit ? COL.gold : (isSelected ? COL.cyan : '#4667a8');
+      ctx.lineWidth = (focused || isSelected) ? 3 : 2;
+      ctx.strokeRect(tabX + 1, topY + 1, tabW - 2, 38);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = (lit || isSelected) ? '#ffffff' : '#9bb4de';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tab.label, tabX + tabW * 0.5, topY + 20);
+
+      this._registerHit({
+        id: tab.id,
+        x: tabX,
+        y: topY,
+        w: tabW,
+        h: 40,
+        onClick: () => vm.actions.setOnlineTournTab(tab.key),
+      });
+      tabX += tabW + 10;
+    });
+
+    const cashText = `$${vm.money.toLocaleString()}`;
+    const cashW = this._measurePillWidth(ctx, cashText, FONT.BODY, { minW: 168, padX: 28 });
+    this._drawPill(ctx, fx + fw - 18 - cashW, topY, cashW, 40, cashText, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    const gap = 12;
+    const cardW = Math.floor((innerW - gap * 2) / 3);
+    const btnW = 360;
+    const btnY = fy + fh - 58;
+
+    if (activeTab === 'JOIN_ANY') {
+      // =====================================================================
+      // TAB 1: JOIN ANY ELIGIBLE
+      // =====================================================================
+      const clsY = fy + 60;
+      const clsH = 84;
+      const legalCount = vm.legalRaceBuildCount || 0;
+
+      CUP_CLASS_LIST.forEach((cls, idx) => {
+        const bx = innerX + idx * (cardW + gap);
+        const bw = idx === CUP_CLASS_LIST.length - 1 ? (innerX + innerW - bx) : cardW;
+        const count = vm.getLegalBuildCountForClass ? vm.getLegalBuildCountForClass(cls.id) : 0;
+        const ok = count > 0;
+        this._drawSubPanel(
+          ctx,
+          bx,
+          clsY,
+          bw,
+          clsH,
+          ok ? '#0c1c3a' : '#261018',
+          ok ? cls.color : '#6e2b36'
+        );
+
+        const midX = bx + bw * 0.5;
+        ctx.font = FONT.HEAD;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = cls.color;
+        ctx.fillText(cls.fullLabel, midX, clsY + 10);
+
+        const capTxt = cls.id === 'HIGH' ? 'ANY PART QUALITY ALLOWED' : `MAX ${cls.label} QUALITY PARTS`;
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = '#dce8ff';
+        ctx.fillText(capTxt, midX, clsY + 38);
+
+        ctx.fillStyle = ok ? COL.green : '#ff9c9c';
+        ctx.fillText(
+          ok ? `${count} LEGAL VEHICLE${count === 1 ? '' : 'S'} READY` : 'NO LEGAL VEHICLES FOR THIS CLASS',
+          midX,
+          clsY + 58
+        );
+      });
+
+      // Live Open Lobbies Panel
+      const listY = clsY + clsH + gap;
+      const listH = 388;
+      this._drawSubPanel(ctx, innerX, listY, innerW, listH, '#091430', COL.cyan);
+
+      const openLobbies = Array.isArray(vm.onlineOpenLobbies) ? vm.onlineOpenLobbies : [];
+      ctx.font = FONT.HEAD;
+      ctx.fillStyle = COL.cyan;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(
+        `OPEN ${isLocal ? 'LOCAL CLASS' : 'GLOBAL'} TOURNAMENT LOBBIES (${openLobbies.length})`,
+        innerX + 16,
+        listY + 14
+      );
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'right';
+      ctx.fillText('AUTO-MATCHES YOUR LEGAL GARAGE CAR TO AN OPEN LOBBY', innerX + innerW - 16, listY + 18);
+
+      if (openLobbies.length === 0) {
+        this._drawSubPanel(ctx, innerX + 24, listY + 62, innerW - 48, listH - 86, '#0c1633', '#2b4570');
+        ctx.font = FONT.HEAD;
+        ctx.fillStyle = COL.gold;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('NO OPEN TOURNAMENT LOBBIES RIGHT NOW', innerX + innerW * 0.5, listY + listH * 0.5 - 16);
+
+        ctx.font = FONT.BODY;
+        ctx.fillStyle = '#dce8ff';
+        ctx.fillText(
+          'Press JOIN ANY ELIGIBLE to wait and auto-join the next open lobby, or switch to CREATE CUSTOM.',
+          innerX + innerW * 0.5,
+          listY + listH * 0.5 + 22
+        );
+      } else {
+        const rowH = 54;
+        const rowGap = 8;
+        const startY = listY + 56;
+        openLobbies.slice(0, 5).forEach((lob, idx) => {
+          const ry = startY + idx * (rowH + rowGap);
+          const lobCup = getCupById(lob.cupId);
+          const lobClass = getCupClassById(lob.classId);
+          const legalForClass = vm.getLegalBuildCountForClass ? vm.getLegalBuildCountForClass(lobClass.id) : 0;
+          const canAffordLob = vm.money >= (lob.entryFee || 0);
+          const eligible = legalForClass > 0 && canAffordLob;
+          const hitId = `online-open-lobby-${idx}`;
+          const hovered = eligible && this._isHovered(hitId);
+
+          this._drawSubPanel(
+            ctx,
+            innerX + 16,
+            ry,
+            innerW - 32,
+            rowH,
+            hovered ? '#1a3566' : (eligible ? '#0e1d3f' : '#241118'),
+            hovered ? COL.gold : (eligible ? lobCup.color : '#6e2b36')
+          );
+
+          this._drawCupSymbol(ctx, innerX + 44, ry + rowH * 0.5, 24, lobCup);
+
+          ctx.font = FONT.BODY;
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(
+            `${lobCup.shortName}  •  ${lobClass.fullLabel}`,
+            innerX + 70,
+            ry + rowH * 0.5
+          );
+
+          ctx.font = FONT.SMALL;
+          ctx.fillStyle = COL.cyan;
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            `${lob.playerCount}/${lob.maxPlayers} PLAYERS  •  $${(lob.entryFee || 0).toLocaleString()} ENTRY`,
+            innerX + innerW * 0.58,
+            ry + rowH * 0.5
+          );
+
+          const statusTxt = eligible
+            ? 'ELIGIBLE'
+            : (legalForClass === 0 ? `NO ${lobClass.label} LEGAL CAR` : 'INSUFFICIENT CASH');
+          ctx.fillStyle = eligible ? COL.green : '#ff9c9c';
+          ctx.textAlign = 'right';
+          ctx.fillText(statusTxt, innerX + innerW - 32, ry + rowH * 0.5);
+
+          if (eligible) {
+            this._registerHit({
+              id: hitId,
+              x: innerX + 16,
+              y: ry,
+              w: innerW - 32,
+              h: rowH,
+              onClick: () => vm.actions.joinSpecificOnlineLobby(lobCup.id, lobClass.id),
+            });
+          }
+        });
+      }
+
+      // Legal Vehicles Strip
+      const statusY = listY + listH + gap;
+      const statusH = 66;
+      const warnMsg = legalCount === 0
+        ? 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts in Garage!'
+        : '';
+      this._drawLegalVehiclesStrip(ctx, vm, {
+        x: innerX,
+        y: statusY,
+        w: innerW,
+        h: statusH,
+        warnMsg,
+      });
+
+      // Bottom CTA (NO BACK BUTTON)
+      this._drawButton(ctx, {
+        id: 'online-tourn-join-any-btn',
+        x: Math.round(UI_W * 0.5 - btnW * 0.5),
+        y: btnY,
+        w: btnW,
+        h: DIM.BTN_H,
+        label: 'JOIN ANY ELIGIBLE',
+        variant: 'secondary',
+        font: FONT.HEAD,
+        disabled: legalCount === 0,
+        focusId,
+        onClick: vm.actions.joinOnlineAnyTournament,
+      });
+      return;
+    }
+
+    // =======================================================================
+    // TAB 2: CREATE CUSTOM (IDENTICAL TO REGULAR TOURNAMENT SETUP)
+    // =======================================================================
+    const activeCup = getCupById(vm.selectedOnlineCupId || 'blue-square');
+    const activeClass = getCupClassById(vm.selectedOnlineClassId || 'STANDARD');
+    const cupMaps = vm.onlineCupMaps || MAPS;
+    const entryFee = getCupEntryFee(activeCup, activeClass.id);
+    const payouts = getCupPayouts(activeCup, activeClass.id);
+    const halfRefund = Math.round(entryFee / 2);
+    const canAfford = vm.money >= entryFee;
+    const eligibleClassBuilds = vm.getLegalBuildsForClass ? vm.getLegalBuildsForClass(activeClass.id) : [];
+    const legalClassCount = eligibleClassBuilds.length;
+    const hasAnyLegalCar = (vm.legalRaceBuildCount || 0) > 0;
+
+    // --- EXPANDED CUP CARDS ---
+    const cupY = fy + 60;
+    const cupH = 114;
+
+    this._drawTournamentCupCards(ctx, vm, {
+      innerX,
+      innerW,
+      cupY,
+      cupH,
+      gap,
+      cardW,
+      activeCup,
+      focusId,
+      idPrefix: 'online-tourn-cup',
+      onSelect: (cupId) => vm.actions.selectOnlineCup(cupId),
+    });
+
+    // --- EXPANDED CLASS BUTTONS ---
+    const clsY = cupY + cupH + gap;
+    const clsH = 84;
+
+    CUP_CLASS_LIST.forEach((cls, idx) => {
+      const bx = innerX + idx * (cardW + gap);
+      const bw = idx === CUP_CLASS_LIST.length - 1 ? (innerX + innerW - bx) : cardW;
+      const id = `online-tourn-class-${idx}`;
+      const active = cls.id === activeClass.id;
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+      const lit = focused || hovered;
+
+      const clsFee = getCupEntryFee(activeCup, cls.id);
+      const clsPayouts = getCupPayouts(activeCup, cls.id);
+      const capLabel = cls.id === 'HIGH' ? 'ANY PARTS' : `MAX ${cls.label} PARTS`;
+
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(bx + 3, clsY + 3, bw, clsH);
+
+      const bg = lit
+        ? '#c92a2a'
+        : active
+          ? (cls.id === 'LOW' ? '#4a2415' : (cls.id === 'HIGH' ? '#4a3d0a' : '#153463'))
+          : '#0a132c';
+      const border = (lit || active) ? (lit ? COL.gold : cls.color) : '#4667a8';
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, clsY, bw, clsH);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = (focused || active) ? 3 : 2;
+      ctx.strokeRect(bx + 1, clsY + 1, bw - 2, clsH - 2);
+
+      const midX = bx + bw * 0.5;
+      ctx.font = FONT.HEAD;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = COL.black;
+      ctx.fillText(cls.fullLabel, midX + 2, clsY + 12);
+      ctx.fillStyle = (active || lit) ? '#ffffff' : cls.color;
+      ctx.fillText(cls.fullLabel, midX, clsY + 10);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = (active || lit) ? '#fff0a8' : '#dce8ff';
+      ctx.fillText(
+        this._fitText(ctx, `ENTRY: $${clsFee.toLocaleString()}  •  ${capLabel}`, bw - 18),
+        midX,
+        clsY + 40
+      );
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.green;
+      ctx.fillText(
+        this._fitText(
+          ctx,
+          `1ST $${clsPayouts[0].toLocaleString()} • 2ND $${clsPayouts[1].toLocaleString()} • 3RD $${clsPayouts[2].toLocaleString()}`,
+          bw - 18
+        ),
+        midX,
+        clsY + 60
+      );
+
+      this._registerHit({
+        id,
+        x: bx,
+        y: clsY,
+        w: bw,
+        h: clsH,
+        onClick: () => vm.actions.selectOnlineClass(cls.id),
+      });
+    });
+
+    // --- 3x2 SCHEDULE GRID WITH MAP THUMBNAILS ---
+    const gridY = clsY + clsH + gap;
+    const cardH = 126;
+
+    cupMaps.forEach((m, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const cx = innerX + col * (cardW + gap);
+      const cw = col === 2 ? (innerX + innerW - cx) : cardW;
+      const cy = gridY + row * (cardH + gap);
+      this._drawSubPanel(ctx, cx, cy, cw, cardH, '#0c1633', activeCup.color);
+
+      const thumbSize = 104;
+      const thumbX = cx + 11;
+      const thumbY = cy + 11;
+      ctx.fillStyle = '#060d20';
+      ctx.fillRect(thumbX, thumbY, thumbSize, thumbSize);
+      const thumbCanvas = this._getMapThumbnail(m);
+      if (thumbCanvas) {
+        ctx.drawImage(thumbCanvas, thumbX, thumbY, thumbSize, thumbSize);
+      } else {
+        ctx.font = FONT.TINY;
+        ctx.fillStyle = COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('MAP', thumbX + thumbSize * 0.5, thumbY + thumbSize * 0.5);
+      }
+      ctx.strokeStyle = activeCup.color;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(thumbX + 0.5, thumbY + 0.5, thumbSize - 1, thumbSize - 1);
+
+      const tx = thumbX + thumbSize + 12;
+      const tw = cw - (tx - cx) - 12;
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.cyan;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(`ROUND ${idx + 1} • ${getTournamentLaps(activeCup, m)} LAPS`, tx, cy + 14);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#ffffff';
+      this._drawWrappedText(ctx, m.name, tx, cy + 40, tw, 24, 2);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.gold;
+      ctx.fillText(this._fitText(ctx, m.badge, tw), tx, cy + 94);
+    });
+
+    // 6th slot: Cup Prize Pool & Online Class Cap Card
+    if (cupMaps.length === 5) {
+      const cx = innerX + 2 * (cardW + gap);
+      const cw = innerX + innerW - cx;
+      const cy = gridY + (cardH + gap);
+      this._drawSubPanel(ctx, cx, cy, cw, cardH, '#0d1e3d', activeCup.color);
+      this._drawCupSymbol(ctx, cx + 28, cy + 28, 24, activeCup);
+
+      ctx.font = FONT.HEAD;
+      ctx.fillStyle = activeCup.color;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(this._fitText(ctx, `${activeCup.shortName}`, cw - 62), cx + 48, cy + 15);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#dce8ff';
+      ctx.fillText(`${activeClass.fullLabel}  •  ENTRY $${entryFee.toLocaleString()}`, cx + 14, cy + 50);
+      ctx.fillStyle = COL.green;
+      ctx.fillText(
+        this._fitText(ctx, `1ST $${payouts[0].toLocaleString()} • 2ND $${payouts[1].toLocaleString()} • 3RD $${payouts[2].toLocaleString()}`, cw - 28),
+        cx + 14,
+        cy + 74
+      );
+      ctx.fillStyle = '#a8c4e8';
+      ctx.fillText(`4TH-6TH: $${halfRefund.toLocaleString()} BACK  •  END PAYOUT ONLY`, cx + 14, cy + 98);
+    }
+
+    // --- LEGAL VEHICLES PREVIEW STRIP (FILTERED TO CLASS) ---
+    const statusY = gridY + 2 * cardH + gap + gap;
+    const statusH = 66;
+    const warnMsg = !hasAnyLegalCar
+      ? 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts in Garage!'
+      : (legalClassCount === 0
+          ? `No legal vehicles for ${activeClass.fullLabel} (max ${activeClass.label} quality parts online).`
+          : (!canAfford
+              ? `Insufficient cash for $${entryFee.toLocaleString()} entry fee (you have $${vm.money.toLocaleString()}).`
+              : ''));
+
+    this._drawLegalVehiclesStrip(ctx, vm, {
+      x: innerX,
+      y: statusY,
+      w: innerW,
+      h: statusH,
+      warnMsg,
+      builds: eligibleClassBuilds,
+      headerLabel: `${activeClass.label} RIGS`,
+    });
+
+    // --- BOTTOM CTA (NO BACK BUTTON) ---
+    this._drawButton(ctx, {
+      id: 'online-tourn-start-btn',
+      x: Math.round(UI_W * 0.5 - btnW * 0.5),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: entryFee > 0 ? `CREATE LOBBY ($${entryFee.toLocaleString()})` : 'CREATE LOBBY',
+      variant: 'secondary',
+      font: FONT.HEAD,
+      disabled: legalClassCount === 0 || !canAfford,
+      focusId,
+      onClick: vm.actions.joinOnlineTournament,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. ONLINE MATCHMAKING LOBBY (NO BACK BUTTON)
+  // -------------------------------------------------------------------------
+  _renderOnlineLobby(ctx, vm, focusId) {
+    const fw = 980;
+    const fh = 590;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const lobby = vm.onlineLobby || {
+      status: 'CONNECTING',
+      message: 'CONNECTING TO SERVER...',
+      mode: 'single',
+      anyEligible: false,
+      scope: 'global',
+      cupId: 'blue-square',
+      cupName: '',
+      entryFee: 0,
+      playerCount: 0,
+      maxPlayers: 6,
+      players: [],
+      error: '',
+    };
+    const isTournLobby = lobby.mode === 'tournament';
+    const isAnySearch = Boolean(lobby.anyEligible || lobby.status === 'SEARCHING_ANY');
+    const lobbyClass = getCupClassById(lobby.classId || 'STANDARD');
+    const lobbyCup = getCupById(lobby.cupId || 'blue-square');
+    const lobbyTitle = isAnySearch
+      ? 'ONLINE TOURNAMENT • ANY ELIGIBLE'
+      : (isTournLobby
+          ? `ONLINE ${lobby.cupName || lobbyCup.shortName} • ${lobby.classLabel || lobbyClass.fullLabel}`
+          : 'ONLINE SINGLE RACE');
+
+    const lobbyTitleW = this._measurePillWidth(ctx, lobbyTitle, FONT.BODY, {
+      minW: 320,
+      padX: 32,
+      maxW: fw - 48,
+    });
+    this._drawPill(ctx, Math.round(UI_W * 0.5 - lobbyTitleW * 0.5), fy + 16, lobbyTitleW, 38, lobbyTitle, {
+      bg: '#0c2438',
+      border: isTournLobby ? COL.gold : COL.cyan,
+      color: isTournLobby ? COL.gold : COL.cyan,
+      font: FONT.BODY,
+    });
+
+    const innerX = fx + 24;
+    const innerW = fw - 48;
+    const remainingSec = vm.onlineRemainingSec;
+    const isError = Boolean(lobby.error);
+    const isLookingForMore = lobby.status === 'LOOKING_FOR_MORE';
+
+    // Status Banner
+    const bannerY = fy + 68;
+    const bannerH = isLookingForMore ? 96 : 74;
+    this._drawSubPanel(
+      ctx,
+      innerX,
+      bannerY,
+      innerW,
+      bannerH,
+      isError ? '#3b1016' : (isLookingForMore ? '#0d261c' : '#091430'),
+      isError ? COL.red : (isLookingForMore ? COL.green : COL.cyan)
+    );
+
+    const dots = '.'.repeat(1 + (Math.floor(this._animTime * 2.2) % 3));
+    const statusText = isError
+      ? lobby.error
+      : `${(lobby.message || 'SEARCHING FOR PLAYER').replace(/\.+$/, '')}${dots}`;
+
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = isError ? '#ff9c9c' : (isLookingForMore ? COL.green : COL.cyan);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(statusText, UI_W * 0.5, bannerY + 14);
+
+    if (!isError) {
+      const scopeTag = (lobby.onlineClassOnly || lobby.scope === 'local') ? 'LOCAL CLASS' : 'GLOBAL';
+      const modeDetail = isAnySearch
+        ? `${scopeTag}  •  AUTO-JOINING FIRST OPEN LOBBY WITH A LEGAL CAR IN YOUR GARAGE`
+        : (isTournLobby
+            ? `${scopeTag}  •  ENTRY FEE: $${lobby.entryFee || getCupEntryFee(lobbyCup, lobbyClass.id)} AT START  •  ${lobbyClass.label} BOTS FILL OPEN SLOTS`
+            : `${scopeTag}  •  RANDOM BLUE SQUARE TRACK  •  NO ENTRY FEE  •  BOTS FILL OPEN SLOTS`);
+      const countTxt = isAnySearch
+        ? modeDetail
+        : `${lobby.playerCount || 0} / ${lobby.maxPlayers || 6} PLAYERS  •  ${modeDetail}`;
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.textDim;
+      ctx.fillText(countTxt, UI_W * 0.5, bannerY + 46);
+    }
+
+    // 15s countdown bar when 2-5 players are in the lobby
+    if (isLookingForMore && remainingSec != null) {
+      const barX = innerX + 24;
+      const barY = bannerY + 70;
+      const barW = innerW - 48;
+      const barH = 14;
+      const frac = Math.max(0, Math.min(1, remainingSec / 15));
+      ctx.fillStyle = '#07101f';
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.fillStyle = remainingSec <= 3.5 ? COL.gold : COL.green;
+      ctx.fillRect(barX, barY, Math.round(barW * frac), barH);
+      ctx.strokeStyle = '#2d4c94';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(barX, barY, barW, barH);
+
+      ctx.font = FONT.TINY;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        `STARTING IN ${Math.ceil(remainingSec)}S (RESETS WHEN NEW PLAYER JOINS)`,
+        UI_W * 0.5,
+        barY + barH * 0.5 + 0.5
+      );
+    }
+
+    // 6-slot Lobby Grid
+    const listY = bannerY + bannerH + 16;
+    const rowH = 44;
+    const rowGap = 8;
+    const maxSlots = lobby.maxPlayers || 6;
+    const players = lobby.players || [];
+
+    for (let i = 0; i < maxSlots; i++) {
+      const ry = listY + i * (rowH + rowGap);
+      const p = players[i];
+      this._drawSubPanel(
+        ctx,
+        innerX,
+        ry,
+        innerW,
+        rowH,
+        p ? '#0f1f44' : '#081024',
+        p ? COL.cyan : '#223561'
+      );
+
+      ctx.font = FONT.BODY;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      if (p) {
+        ctx.fillStyle = COL.gold;
+        ctx.fillText(`P${i + 1}`, innerX + 14, ry + rowH * 0.5);
+        if (vm.garage) {
+          vm.garage.drawVehiclePreviewByRgb(ctx, innerX + 54, ry + 2, 54, rowH - 4, p.body || 'suv', p.color, p.liftNorm || 0);
+        }
+        ctx.fillStyle = COL.text;
+        ctx.fillText(String(p.username || 'PLAYER').toUpperCase(), innerX + 116, ry + rowH * 0.5);
+
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = COL.cyan;
+        ctx.textAlign = 'right';
+        ctx.fillText(`${p.buildName || 'CUSTOM RIG'} (${p.chassisName || 'SUV'})`, innerX + innerW - 14, ry + rowH * 0.5);
+      } else {
+        ctx.fillStyle = COL.textDim;
+        ctx.fillText(`SLOT ${i + 1}`, innerX + 14, ry + rowH * 0.5);
+        ctx.font = FONT.SMALL;
+        ctx.textAlign = 'right';
+        ctx.fillText(
+          isLookingForMore ? 'WAITING FOR PLAYER (AI BOT FILL)' : 'SEARCHING...',
+          innerX + innerW - 14,
+          ry + rowH * 0.5
+        );
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 2B. PLAY ONLINE MODE SELECT MODAL (COMPACT, NO BACK BUTTON)
+  // -------------------------------------------------------------------------
+  _renderOnlineModeModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.82)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const modal = vm.onlineModeModal;
+    const options = (modal && Array.isArray(modal.options)) ? modal.options : [];
+
+    const btnW = 420;
+    const btnH = 54;
+    const btnGap = 12;
+    const fw = 480;
+    const fh = 84 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + 24;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('PLAY ONLINE', UI_W * 0.5, fy + 22);
+
+    const startX = Math.round((UI_W - btnW) * 0.5);
+    const startY = fy + 66;
+    options.forEach((opt, idx) => {
+      const by = startY + idx * (btnH + btnGap);
+      this._drawButton(ctx, {
+        id: `online-mode-${idx}`,
+        x: startX,
+        y: by,
+        w: btnW,
+        h: btnH,
+        label: opt.label,
+        variant: opt.kind === 'tournament' ? 'primary' : 'secondary',
+        font: FONT.BODY,
+        focusId,
+        onClick: () => vm.actions.selectOnlineMode(idx),
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. TIME TRIAL SETUP
+  // -------------------------------------------------------------------------
+  _renderTimeTrial(ctx, vm, focusId) {
+    const fw = 1244;
+    const fh = 696;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const innerX = fx + 18;
+    const innerW = fw - 36;
+
+    // --- HEADER BAR ---
+    const topBarY = fy + 10;
+    this._drawPill(ctx, innerX, topBarY, 210, 40, 'TIME TRIAL', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.HEAD,
+    });
+
+    this._drawPill(ctx, fx + fw - 18 - 168, topBarY, 168, 40, `$${vm.money.toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    const leftX = innerX;
+    const leftW = 380;
+    const rightX = leftX + leftW + 18;
+    const rightW = innerX + innerW - rightX;
+    const topY = fy + 60;
+
+    // --- LEFT COLUMN: CUP TABS + TRACK LIST ---
+    const activeCup = getCupById(vm.selectedTTCupId);
+    const cupMaps = vm.ttCupMaps || MAPS;
+
+    this._drawCupTabs(ctx, {
+      x: leftX,
+      y: topY,
+      w: leftW,
+      h: 38,
+      selectedCupId: activeCup.id,
+      focusId,
+      prefix: 'tt',
+      compact: true,
+      onSelect: vm.actions.selectTTCup,
+    });
+
+    const listStartY = topY + 48;
+    const rowStep = 74;
+    const rowH = 66;
+    cupMaps.forEach((m, idx) => {
+      const my = listStartY + idx * rowStep;
+      const active = idx === vm.selectedTTMapIdx;
+      const id = `tt-map-${idx}`;
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(leftX + 3, my + 3, leftW, rowH);
+      ctx.fillStyle = (focused || hovered) ? '#c92a2a' : (active ? '#1d70d8' : '#0c1633');
+      ctx.fillRect(leftX, my, leftW, rowH);
+      ctx.strokeStyle = (focused || hovered || active) ? COL.gold : '#5f86c9';
+      ctx.lineWidth = (focused || active) ? 3 : 2;
+      ctx.strokeRect(leftX + 1, my + 1, leftW - 2, rowH - 2);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(this._fitText(ctx, `${idx + 1}. ${m.name}`, leftW - 16), leftX + 10, my + 9);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = active ? COL.gold : activeCup.color;
+      ctx.fillText(this._fitText(ctx, m.badge, leftW - 16), leftX + 10, my + 37);
+
+      this._registerHit({
+        id,
+        x: leftX,
+        y: my,
+        w: leftW,
+        h: rowH,
+        onClick: () => vm.actions.selectTTMap(idx),
+      });
+    });
+
+    // --- RIGHT COLUMN: LARGE SELECTED MAP PREVIEW + LEADERBOARD ---
+    const mapDef = cupMaps[vm.selectedTTMapIdx] || cupMaps[0];
+    const heroH = 256;
+    this._drawSubPanel(ctx, rightX, topY, rightW, heroH, '#0c1633', activeCup.color);
+
+    // Large square map preview image
+    const mapSize = 232;
+    const mapX = rightX + 12;
+    const mapY = topY + 12;
+    ctx.fillStyle = '#060d20';
+    ctx.fillRect(mapX, mapY, mapSize, mapSize);
+    const thumbCanvas = this._getMapThumbnail(mapDef);
+    if (thumbCanvas) {
+      ctx.drawImage(thumbCanvas, mapX, mapY, mapSize, mapSize);
+    } else {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('LOADING MAP...', mapX + mapSize * 0.5, mapY + mapSize * 0.5);
+    }
+    ctx.strokeStyle = activeCup.color;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(mapX + 0.5, mapY + 0.5, mapSize - 1, mapSize - 1);
+
+    // Map Info beside large map image
+    const infoX = mapX + mapSize + 18;
+    const infoW = rightX + rightW - infoX - 14;
+
+    this._drawCupSymbol(ctx, infoX + 10, topY + 24, 18, activeCup);
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = activeCup.color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      this._fitText(ctx, `${activeCup.shortName}  •  ${mapDef.laps || 3} LAPS`, infoW - 28),
+      infoX + 26,
+      topY + 24
+    );
+
+    ctx.font = FONT.TITLE;
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'top';
+    this._drawWrappedText(ctx, mapDef.name, infoX, topY + 46, infoW, 36, 2);
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.gold;
+    ctx.fillText(this._fitText(ctx, mapDef.badge, infoW), infoX, topY + 126);
+
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = '#dce8ff';
+    this._drawWrappedText(ctx, mapDef.subtitle || '', infoX, topY + 160, infoW, 22, 3);
+
+    // Top Times Leaderboard
+    const lbHdrY = topY + heroH + 12;
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('TOP TIMES', rightX + 2, lbHdrY);
+
+    const lbY = lbHdrY + 22;
+    const lbH = 194;
+    this._drawSubPanel(ctx, rightX, lbY, rightW, lbH, '#091129', '#2d4c94');
+    const board = (vm.ttBoard || []).slice(0, 5);
+    board.forEach((entry, idx) => {
+      const ry = lbY + 7 + idx * 36;
+      if (entry.isPlayer) {
+        ctx.fillStyle = 'rgba(53, 208, 255, 0.22)';
+        ctx.fillRect(rightX + 4, ry, rightW - 8, 32);
+      }
+      if (vm.garage) {
+        let vBody = null;
+        let vColor = null;
+        if (entry.isPlayer && Array.isArray(vm.builds)) {
+          const matchedBuild = vm.builds.find((b) => b && b.name && b.name.toUpperCase() === String(entry.build || '').toUpperCase());
+          if (matchedBuild) {
+            vBody = computeBuildStats(matchedBuild).body;
+            vColor = (LIVERY_COLORS[getBuildColorIdx(matchedBuild)] || LIVERY_COLORS[0]).rgb;
+          }
+        }
+        if (!vBody) {
+          const matchedVeh = VEHICLES.find((v) => v.name.toUpperCase() === String(entry.name || '').toUpperCase());
+          const fallbackVeh = matchedVeh || VEHICLES[(idx + (entry.isPlayer ? 0 : 1)) % VEHICLES.length];
+          vBody = fallbackVeh.body || 'suv';
+          vColor = fallbackVeh.color;
+        }
+        vm.garage.drawVehiclePreviewByRgb(ctx, rightX + 8, ry + 1, 40, 30, vBody, vColor, 0.2);
+      }
+      ctx.font = FONT.BODY;
+      const timeText = formatTime(entry.time);
+      const timeW = Math.ceil(ctx.measureText(timeText).width);
+      const rightEdgeX = rightX + rightW - 10;
+      let leftMaxEdgeX = rightEdgeX - timeW - 12;
+      if (entry.isWet) {
+        const wetW = 50;
+        const wetH = 22;
+        const wetX = rightEdgeX - timeW - 10 - wetW;
+        this._drawPill(ctx, wetX, ry + 5, wetW, wetH, 'WET', {
+          bg: '#0c233c',
+          border: COL.cyan,
+          color: '#7ee8ff',
+          font: FONT.SMALL,
+        });
+        leftMaxEdgeX = wetX - 10;
+      }
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = entry.isPlayer ? COL.cyan : COL.text;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        this._fitText(ctx, `${ordinal(idx + 1)} ${entry.name} (${entry.build})`, Math.max(80, leftMaxEdgeX - (rightX + 54))),
+        rightX + 54,
+        ry + 16
+      );
+      ctx.textAlign = 'right';
+      ctx.fillText(timeText, rightEdgeX, ry + 16);
+    });
+
+    // --- LEGAL VEHICLES PREVIEW STRIP (IMAGES + NAMES) ---
+    const hasLegalTT = (vm.legalRaceBuildCount || (vm.legalRaceBuilds ? vm.legalRaceBuilds.length : 0)) > 0;
+    const statusY = fy + 558;
+    const statusH = 66;
+    const warnMsg = !hasLegalTT
+      ? 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts in Garage!'
+      : '';
+    this._drawLegalVehiclesStrip(ctx, vm, {
+      x: innerX,
+      y: statusY,
+      w: innerW,
+      h: statusH,
+      warnMsg,
+    });
+
+    // --- BOTTOM ACTION BUTTONS ---
+    const btnW = 250;
+    const btnY = fy + fh - 58;
+    this._drawButton(ctx, {
+      id: 'tt-start-btn',
+      x: Math.round(UI_W * 0.5 - btnW - 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'START',
+      variant: 'secondary',
+      font: FONT.HEAD,
+      disabled: !hasLegalTT,
+      focusId,
+      onClick: vm.actions.startTimeTrial,
+    });
+    this._drawButton(ctx, {
+      id: 'tt-back-btn',
+      x: Math.round(UI_W * 0.5 + 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.HEAD,
+      focusId,
+      onClick: vm.actions.openMainMenu,
+    });
+  }
+
+  _drawLegalVehiclesStrip(ctx, vm, { x, y, w, h = 66, warnMsg = '', builds = null, headerLabel = 'LEGAL RIGS' }) {
+    if (warnMsg) {
+      this._drawSubPanel(ctx, x, y, w, h, '#401014', COL.red);
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#ff9c9c';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(this._fitText(ctx, warnMsg, w - 24), x + w * 0.5, y + h * 0.5);
+      return;
+    }
+
+    const legalBuilds = Array.isArray(builds) ? builds : (Array.isArray(vm.legalRaceBuilds) ? vm.legalRaceBuilds : []);
+    this._drawSubPanel(ctx, x, y, w, h, '#091129', '#2d4c94');
+
+    // Left header block inside strip
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(this._fitText(ctx, headerLabel, 108), x + 12, y + 14);
+    ctx.font = FONT.TINY;
+    ctx.fillStyle = COL.textDim;
+    ctx.fillText(`${legalBuilds.length} READY`, x + 12, y + 38);
+
+    // Horizontal row of vehicle chips (sprite + name + MPH) — sized to fit 5 cards across
+    const listX = x + 124;
+    const listW = w - 134;
+    const maxVisible = 5;
+    const maxShown = Math.min(legalBuilds.length, maxVisible);
+    const overflow = legalBuilds.length - maxShown;
+    const moreReserve = overflow > 0 ? 86 : 0;
+    const chipGap = 8;
+    const chipW = maxShown > 0
+      ? Math.floor((listW - moreReserve - chipGap * (maxVisible - 1)) / maxVisible)
+      : 196;
+    const chipH = h - 16;
+    const chipY = y + 8;
+
+    for (let i = 0; i < maxShown; i++) {
+      const entry = legalBuilds[i];
+      const cx = listX + i * (chipW + chipGap);
+      this._drawSubPanel(ctx, cx, chipY, chipW, chipH, '#0e1b3d', '#3b5fa3');
+
+      if (vm.garage) {
+        const colorIdx = entry.colorIdx != null ? entry.colorIdx : getBuildColorIdx(entry.build);
+        vm.garage.drawChassisPreview(
+          ctx,
+          cx + 4,
+          chipY + 3,
+          48,
+          chipH - 6,
+          (entry.stats && entry.stats.body) || 'suv',
+          colorIdx,
+          (entry.stats && entry.stats.liftNorm) || 0
+        );
+      }
+
+      const nameX = cx + 56;
+      const nameMaxW = Math.max(40, chipW - 62);
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(this._fitText(ctx, (entry.build && entry.build.name) || 'CUSTOM RIG', nameMaxW), nameX, chipY + 8);
+
+      ctx.font = FONT.TINY;
+      ctx.fillStyle = COL.gold;
+      ctx.fillText(`${entry.mph || 0} MPH`, nameX, chipY + 30);
+    }
+
+    if (overflow > 0) {
+      const moreX = listX + maxShown * (chipW + chipGap);
+      const moreW = Math.max(72, x + w - 10 - moreX);
+      this._drawPill(ctx, moreX, chipY + Math.round((chipH - 32) * 0.5), moreW, 32, `+${overflow} MORE`, {
+        bg: '#0c2438',
+        border: COL.cyan,
+        color: COL.cyan,
+        font: FONT.TINY,
+      });
+    }
+  }
+
+  _getMapThumbnail(mapDef) {
+    if (!mapDef || !mapDef.assets || !mapDef.assets.map) return null;
+    if (!this._mapThumbs) this._mapThumbs = new Map();
+    let entry = this._mapThumbs.get(mapDef.id);
+    if (!entry) {
+      const img = new Image();
+      entry = { img, canvas: null, loaded: false };
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = 256;
+        c.height = 256;
+        const tctx = c.getContext('2d');
+        tctx.imageSmoothingEnabled = true;
+        tctx.drawImage(img, 0, 0, 256, 256);
+        entry.canvas = c;
+        entry.loaded = true;
+      };
+      img.src = mapDef.assets.map;
+      this._mapThumbs.set(mapDef.id, entry);
+    }
+    return entry.loaded ? entry.canvas : null;
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. TOURNAMENT SETUP (CUP SELECTOR + CHAMPIONSHIP SCHEDULE)
+  // -------------------------------------------------------------------------
+  _renderTournament(ctx, vm, focusId) {
+    const fw = 1244;
+    const fh = 696;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const activeCup = getCupById(vm.selectedTournCupId);
+    const activeClass = getCupClassById(vm.selectedTournClassId);
+    const cupMaps = vm.tournCupMaps || MAPS;
+    const entryFee = getCupEntryFee(activeCup, activeClass.id);
+    const payouts = getCupPayouts(activeCup, activeClass.id);
+    const halfRefund = Math.round(entryFee / 2);
+    const canAfford = vm.money >= entryFee;
+
+    const innerX = fx + 18;
+    const innerW = fw - 36;
+
+    // --- HEADER BAR ---
+    const topY = fy + 10;
+    this._drawPill(ctx, innerX, topY, 210, 40, 'TOURNAMENT', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.HEAD,
+    });
+
+    this._drawPill(ctx, fx + fw - 18 - 168, topY, 168, 40, `$${vm.money.toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    // --- EXPANDED CUP CARDS ---
+    const cupY = fy + 60;
+    const cupH = 114;
+    const gap = 12;
+    const cardW = Math.floor((innerW - gap * 2) / 3);
+
+    this._drawTournamentCupCards(ctx, vm, {
+      innerX,
+      innerW,
+      cupY,
+      cupH,
+      gap,
+      cardW,
+      activeCup,
+      focusId,
+      idPrefix: 'tourn-cup',
+      onSelect: (cupId) => vm.actions.selectTournCup(cupId),
+    });
+
+    // --- EXPANDED CLASS BUTTONS (LARGER HEADER + ENTRY/PRIZES BELOW, NO "X BOTS") ---
+    const clsY = cupY + cupH + gap;
+    const clsH = 84;
+
+    CUP_CLASS_LIST.forEach((cls, idx) => {
+      const bx = innerX + idx * (cardW + gap);
+      const bw = idx === CUP_CLASS_LIST.length - 1 ? (innerX + innerW - bx) : cardW;
+      const id = `tourn-class-${idx}`;
+      const active = cls.id === activeClass.id;
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+      const lit = focused || hovered;
+
+      const clsFee = getCupEntryFee(activeCup, cls.id);
+      const clsPayouts = getCupPayouts(activeCup, cls.id);
+      const clsHalf = Math.round(clsFee / 2);
+
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(bx + 3, clsY + 3, bw, clsH);
+
+      const bg = lit
+        ? '#c92a2a'
+        : active
+          ? (cls.id === 'LOW' ? '#4a2415' : (cls.id === 'HIGH' ? '#4a3d0a' : '#153463'))
+          : '#0a132c';
+      const border = (lit || active) ? (lit ? COL.gold : cls.color) : '#4667a8';
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, clsY, bw, clsH);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = (focused || active) ? 3 : 2;
+      ctx.strokeRect(bx + 1, clsY + 1, bw - 2, clsH - 2);
+
+      const midX = bx + bw * 0.5;
+      // Larger Class Header
+      ctx.font = FONT.HEAD;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = COL.black;
+      ctx.fillText(cls.fullLabel, midX + 2, clsY + 12);
+      ctx.fillStyle = (active || lit) ? '#ffffff' : cls.color;
+      ctx.fillText(cls.fullLabel, midX, clsY + 10);
+
+      // Entry Fee & Refund Line
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = (active || lit) ? '#fff0a8' : '#dce8ff';
+      ctx.fillText(
+        this._fitText(ctx, `ENTRY: $${clsFee.toLocaleString()}  •  4TH-6TH: $${clsHalf.toLocaleString()} BACK`, bw - 18),
+        midX,
+        clsY + 40
+      );
+
+      // Top 3 Prizes Line
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.green;
+      ctx.fillText(
+        this._fitText(
+          ctx,
+          `1ST $${clsPayouts[0].toLocaleString()} • 2ND $${clsPayouts[1].toLocaleString()} • 3RD $${clsPayouts[2].toLocaleString()}`,
+          bw - 18
+        ),
+        midX,
+        clsY + 60
+      );
+
+      this._registerHit({
+        id,
+        x: bx,
+        y: clsY,
+        w: bw,
+        h: clsH,
+        onClick: () => vm.actions.selectTournClass(cls.id),
+      });
+    });
+
+    // --- 3x2 SCHEDULE GRID WITH MAP THUMBNAILS ---
+    const gridY = clsY + clsH + gap;
+    const cardH = 126;
+
+    cupMaps.forEach((m, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const cx = innerX + col * (cardW + gap);
+      const cw = col === 2 ? (innerX + innerW - cx) : cardW;
+      const cy = gridY + row * (cardH + gap);
+      this._drawSubPanel(ctx, cx, cy, cw, cardH, '#0c1633', activeCup.color);
+
+      // Map Thumbnail on left side of round card
+      const thumbSize = 104;
+      const thumbX = cx + 11;
+      const thumbY = cy + 11;
+      ctx.fillStyle = '#060d20';
+      ctx.fillRect(thumbX, thumbY, thumbSize, thumbSize);
+      const thumbCanvas = this._getMapThumbnail(m);
+      if (thumbCanvas) {
+        ctx.drawImage(thumbCanvas, thumbX, thumbY, thumbSize, thumbSize);
+      } else {
+        ctx.font = FONT.TINY;
+        ctx.fillStyle = COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('MAP', thumbX + thumbSize * 0.5, thumbY + thumbSize * 0.5);
+      }
+      ctx.strokeStyle = activeCup.color;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(thumbX + 0.5, thumbY + 0.5, thumbSize - 1, thumbSize - 1);
+
+      // Round Details on right side of thumbnail
+      const tx = thumbX + thumbSize + 12;
+      const tw = cw - (tx - cx) - 12;
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.cyan;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(`ROUND ${idx + 1} • ${getTournamentLaps(activeCup, m)} LAPS`, tx, cy + 14);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#ffffff';
+      this._drawWrappedText(ctx, m.name, tx, cy + 40, tw, 24, 2);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.gold;
+      ctx.fillText(this._fitText(ctx, m.badge, tw), tx, cy + 94);
+    });
+
+    // If cup has 5 rounds, fill 6th slot with Cup Prize Pool Card
+    if (cupMaps.length === 5) {
+      const cx = innerX + 2 * (cardW + gap);
+      const cw = innerX + innerW - cx;
+      const cy = gridY + (cardH + gap);
+      this._drawSubPanel(ctx, cx, cy, cw, cardH, '#0d1e3d', activeCup.color);
+      this._drawCupSymbol(ctx, cx + 28, cy + 28, 24, activeCup);
+
+      ctx.font = FONT.HEAD;
+      ctx.fillStyle = activeCup.color;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(this._fitText(ctx, `${activeCup.shortName}`, cw - 62), cx + 48, cy + 15);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#dce8ff';
+      ctx.fillText(`${activeClass.fullLabel}  •  ENTRY $${entryFee.toLocaleString()}`, cx + 14, cy + 50);
+      ctx.fillStyle = COL.green;
+      ctx.fillText(
+        this._fitText(ctx, `1ST $${payouts[0].toLocaleString()} • 2ND $${payouts[1].toLocaleString()} • 3RD $${payouts[2].toLocaleString()}`, cw - 28),
+        cx + 14,
+        cy + 74
+      );
+      ctx.fillStyle = '#a8c4e8';
+      ctx.fillText(`4TH-6TH: $${halfRefund.toLocaleString()} BACK  •  END PAYOUT ONLY`, cx + 14, cy + 98);
+    }
+
+    // --- LEGAL VEHICLES PREVIEW STRIP (IMAGES + NAMES) ---
+    const hasLegalTourn = (vm.legalRaceBuildCount || (vm.legalRaceBuilds ? vm.legalRaceBuilds.length : 0)) > 0;
+    const statusY = gridY + 2 * cardH + gap + gap;
+    const statusH = 66;
+    const warnMsg = !hasLegalTourn
+      ? 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts in Garage!'
+      : (!canAfford ? `Insufficient cash for $${entryFee.toLocaleString()} entry fee (you have $${vm.money.toLocaleString()}). Try Job in Build menu!` : '');
+
+    this._drawLegalVehiclesStrip(ctx, vm, {
+      x: innerX,
+      y: statusY,
+      w: innerW,
+      h: statusH,
+      warnMsg,
+    });
+
+    // --- BOTTOM ACTION BUTTONS ---
+    const btnW = 250;
+    const btnY = fy + fh - 58;
+    this._drawButton(ctx, {
+      id: 'tourn-start-btn',
+      x: Math.round(UI_W * 0.5 - btnW - 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: entryFee > 0 ? `START ($${entryFee.toLocaleString()})` : 'START',
+      variant: 'secondary',
+      font: FONT.HEAD,
+      disabled: !hasLegalTourn || !canAfford,
+      focusId,
+      onClick: vm.actions.startTournament,
+    });
+    this._drawButton(ctx, {
+      id: 'tourn-back-btn',
+      x: Math.round(UI_W * 0.5 + 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.HEAD,
+      focusId,
+      onClick: vm.actions.openMainMenu,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. GARAGE WORKSHOP (RADIAL CHASSIS CENTER + PART ICONS + INSPECTOR)
+  // -------------------------------------------------------------------------
+  _renderGarage(ctx, vm, focusId) {
+    const fx = 6;
+    const fy = 6;
+    const fw = UI_W - 12;
+    const fh = UI_H - 12;
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const info = vm.garageInfo;
+    if (!info) return;
+    const { build, stats } = info;
+    const viewOnly = vm.garageViewOnly;
+    const fpListing = vm.garageFacePlaceListing || null;
+    const chQ = QUALITIES[build.chassisQuality || 'STANDARD'] || QUALITIES.STANDARD;
+
+    // --- TOPBAR ---
+    const topY = fy + 8;
+    this._drawPill(ctx, fx + 8, topY, 92, DIM.TAB_H, 'GARAGE', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.BODY,
+    });
+
+    // Inline Editable Build Name Box
+    const nameX = fx + 106;
+    const nameW = 190;
+    const nameId = 'garage-name-input';
+    const nameHovered = !viewOnly && this._isHovered(nameId);
+    ctx.fillStyle = '#091129';
+    ctx.fillRect(nameX, topY, nameW, DIM.TAB_H);
+    ctx.strokeStyle = this.editingBuildName ? COL.gold : (nameHovered ? COL.cyan : '#4e80b8');
+    ctx.lineWidth = 2;
+    ctx.strokeRect(nameX + 1, topY + 1, nameW - 2, DIM.TAB_H - 2);
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const shownName = this.editingBuildName ? this.editNameBuffer : build.name;
+    const cursorChar = (this.editingBuildName && this.cursorBlink < 0.5) ? '_' : '';
+    ctx.fillText(this._fitText(ctx, `${shownName}${cursorChar}`, nameW - 10), nameX + 6, topY + DIM.TAB_H * 0.5 + 1);
+
+    if (!viewOnly) {
+      this._registerHit({
+        id: nameId,
+        x: nameX,
+        y: topY,
+        w: nameW,
+        h: DIM.TAB_H,
+        cursor: 'text',
+        onClick: () => this.startBuildNameEdit(build.name),
+      });
+    }
+
+    // Chassis + Ready Pill
+    const clsX = nameX + nameW + 6;
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const clsText = `${stats.chassisDef.name} (${chQ.label})`;
+    ctx.fillText(this._fitText(ctx, clsText, 168), clsX, topY + DIM.TAB_H * 0.5 + 1);
+
+    const readyText = !stats.isRaceReady
+      ? `MISS ${stats.missingRequired.length} REQ`
+      : stats.isOverweight
+        ? `OVERWT • ${stats.transmissionMode}`
+        : `READY • ${stats.transmissionMode}`;
+    const readyOk = stats.isRaceReady && !stats.isOverweight;
+    this._drawPill(ctx, clsX + 172, topY + 2, 158, DIM.TAB_H - 4, readyText, {
+      bg: readyOk ? '#143820' : '#441216',
+      border: readyOk ? '#38d86b' : COL.red,
+      color: readyOk ? COL.green : '#ff7a7a',
+      font: FONT.SMALL,
+    });
+
+    // Right Topbar: Back (in FacePlace inspect) + Cash
+    let rx = fx + fw - 8;
+    if (fpListing) {
+      rx -= 88;
+      this._drawButton(ctx, {
+        id: 'garage-back-btn',
+        x: rx,
+        y: topY,
+        w: 88,
+        h: DIM.TAB_H,
+        label: 'BACK',
+        variant: 'danger',
+        font: FONT.SMALL,
+        focusId,
+        onClick: vm.actions.closeGarage,
+      });
+      rx -= 6;
+    }
+    const cashW = 120;
+    rx -= cashW;
+    this._drawPill(ctx, rx, topY, cashW, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    // Divider line
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(fx + 8, topY + DIM.TAB_H + 5, fw - 16, 2);
+
+    // --- FLEET BAR + NOTICE ---
+    const fleetY = topY + DIM.TAB_H + 10;
+    let bx = fx + 8;
+    if (fpListing) {
+      const fpPillW = 360;
+      this._drawPill(
+        ctx,
+        bx,
+        fleetY,
+        fpPillW,
+        DIM.TAB_H,
+        `FACEPLACE RIG • $${fpListing.price.toLocaleString()} • ${CHASSIS_GARAGE_SPACE} SPACE`,
+        {
+          bg: '#132544',
+          border: '#4d94ff',
+          color: '#9ecbff',
+          font: FONT.SMALL,
+        }
+      );
+      bx += fpPillW + 8;
+    } else {
+      const builds = vm.builds;
+      const dispIdx = vm.displayedBuildIdx;
+      builds.forEach((b, idx) => {
+        const st = computeBuildStats(b);
+        const col = LIVERY_COLORS[getBuildColorIdx(b)] || LIVERY_COLORS[0];
+        const bw = 186;
+        this._drawButton(ctx, {
+          id: `garage-fleet-${idx}`,
+          x: bx,
+          y: fleetY,
+          w: bw,
+          h: DIM.TAB_H,
+          label: `${idx + 1}. ${b.name}${st.isRaceReady ? '' : ' [!]'}`,
+          variant: idx === dispIdx ? 'active' : (st.isRaceReady ? 'secondary' : 'danger'),
+          font: FONT.SMALL,
+          align: 'left',
+          swatchColor: col.hex,
+          focusId,
+          onClick: () => vm.actions.selectGarageBuild(idx),
+        });
+        bx += bw + 6;
+      });
+    }
+
+    if (vm.garageNotice) {
+      const nx = fpListing ? bx : Math.max(bx + 6, fx + 580);
+      const nw = fx + fw - 8 - nx;
+      if (nw > 140) {
+        this._drawNoticeToast(ctx, vm.garageNotice, nx, fleetY + 2, nw, 34);
+      }
+    }
+
+    // --- 3-COLUMN WORKSPACE ---
+    const wsY = fleetY + DIM.TAB_H + 8;
+    const wsH = fy + fh - 8 - wsY;
+
+    // 1) LEFT COLUMN: STATS
+    const leftX = fx + 8;
+    const leftW = 304;
+    this._drawGarageStatsColumn(ctx, leftX, wsY, leftW, wsH, stats, vm.inventoryCount, vm.garageSpace);
+
+    // 2) CENTER ARENA: RADIAL CHASSIS + LINES + PART ICONS
+    const midX = leftX + leftW + 8;
+    const midW = 536;
+    this._drawGarageRadialCenter(ctx, midX, wsY, midW, wsH, vm, focusId);
+
+    // 3) RIGHT COLUMN: INSPECTOR
+    const inspX = midX + midW + 8;
+    const inspW = fx + fw - 8 - inspX;
+    this._drawGarageInspectorColumn(ctx, inspX, wsY, inspW, wsH, vm, focusId);
+  }
+
+  _drawGarageStatsColumn(ctx, x, y, w, h, stats, invCount, garageSpace) {
+    this._drawSubPanel(ctx, x, y, w, h, COL.panelBg, COL.frameInner);
+
+    // Heading
+    ctx.fillStyle = '#1b2f63';
+    ctx.fillRect(x + 2, y + 2, w - 4, 32);
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(x + 2, y + 34, w - 4, 2);
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('PERFORMANCE', x + 12, y + 18);
+
+    // 4 Star Rating Cards
+    const rows = [
+      { label: 'LIFT', val: stats.stars.lift, color: COL.purple },
+      { label: 'HANDLING', val: stats.stars.handling, color: COL.green },
+      { label: 'TORQUE', val: stats.stars.torque, color: COL.orange },
+      { label: 'POWER', val: stats.stars.power, color: COL.cyan },
+    ];
+
+    let curY = y + 40;
+    this._drawSubPanel(ctx, x + 6, curY, w - 12, 148, '#091129', '#243659');
+    rows.forEach((r, i) => {
+      const ry = curY + 14 + i * 33;
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = r.color;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(r.label, x + 12, ry + 8);
+
+      this._drawStars(ctx, x + 128, ry + 1, r.val, r.color, 15, 2, 5);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = r.color;
+      ctx.textAlign = 'right';
+      ctx.fillText(r.val.toFixed(1), x + w - 12, ry + 8);
+    });
+
+    // Weight Meter Card
+    curY += 154;
+    this._drawSubPanel(ctx, x + 6, curY, w - 12, 76, '#091129', stats.isOverweight ? COL.red : '#243659');
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = '#d8e7ff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('WEIGHT', x + 12, curY + 8);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = stats.isOverweight ? COL.red : '#ffffff';
+    ctx.fillText(`${stats.totalWeight.toLocaleString()}/${stats.maxWeight.toLocaleString()}`, x + w - 12, curY + 8);
+
+    // Weight bar
+    const barX = x + 12;
+    const barY = curY + 36;
+    const barW = w - 24;
+    const barH = 14;
+    ctx.fillStyle = '#14223b';
+    ctx.fillRect(barX, barY, barW, barH);
+    const pct = Math.min(1, stats.weightRatio);
+    ctx.fillStyle = stats.isOverweight ? COL.red : COL.green;
+    ctx.fillRect(barX, barY, Math.round(barW * pct), barH);
+    ctx.strokeStyle = '#355485';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+
+    if (stats.isOverweight) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.red;
+      ctx.textAlign = 'left';
+      ctx.fillText('OVERWEIGHT: -SPD/HND', x + 12, curY + 54);
+    }
+
+    // Derived Specs Card
+    curY += 82;
+    const eff = applyBuildToSpec(VEHICLES[0], stats);
+    const topMph = Math.round(eff.topSpeed * SPEED_TO_MPH);
+    const liftArmorPct = Math.round((stats.liftArmor ?? stats.liftNorm * 0.68) * 100);
+    const impactArmorPct = Math.round((stats.impactArmor ?? 0) * 100);
+    const wearArmorPct = Math.round((stats.wearArmor ?? 0) * 100);
+
+    this._drawSubPanel(ctx, x + 6, curY, w - 12, 160, '#091129', '#243659');
+    const specLines = [
+      ['TOP SPEED', `${topMph} MPH`, COL.cyan],
+      ['TRANS', stats.transmissionMode, COL.gold],
+      ['LIFT ARMOR', `-${liftArmorPct}%`, COL.purple],
+      ['IMPACT ARMOR', `-${impactArmorPct}%`, COL.green],
+      ['WEAR ARMOR', `-${wearArmorPct}%`, '#7ad8ff'],
+      ['SPARE PARTS', `${invCount} IN INV`, COL.text],
+    ];
+    specLines.forEach(([k, v, col], idx) => {
+      const sy = curY + 16 + idx * 25;
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(k, x + 12, sy);
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = col;
+      ctx.textAlign = 'right';
+      ctx.fillText(v, x + w - 12, sy);
+    });
+
+    // Garage Space Card
+    if (garageSpace) {
+      curY += 166;
+      const isFull = garageSpace.used >= garageSpace.capacity;
+      const isOver = garageSpace.used > garageSpace.capacity;
+      const spBorder = isOver ? COL.red : (isFull ? COL.orange : '#243659');
+      this._drawSubPanel(ctx, x + 6, curY, w - 12, 76, '#091129', spBorder);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = COL.gold;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(`BAYS (${garageSpace.bays})`, x + 12, curY + 8);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = isOver ? COL.red : (isFull ? COL.orange : COL.cyan);
+      ctx.fillText(`${garageSpace.used}/${garageSpace.capacity} PTS`, x + w - 12, curY + 8);
+
+      const spBarX = x + 12;
+      const spBarY = curY + 34;
+      const spBarW = w - 24;
+      const spBarH = 12;
+      ctx.fillStyle = '#14223b';
+      ctx.fillRect(spBarX, spBarY, spBarW, spBarH);
+      const spPct = garageSpace.capacity > 0 ? Math.min(1, garageSpace.used / garageSpace.capacity) : 1;
+      ctx.fillStyle = isOver ? COL.red : (isFull ? COL.orange : COL.cyan);
+      ctx.fillRect(spBarX, spBarY, Math.round(spBarW * spPct), spBarH);
+      ctx.strokeStyle = '#355485';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(spBarX + 0.5, spBarY + 0.5, spBarW - 1, spBarH - 1);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#9bb6db';
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        this._fitText(ctx, `${garageSpace.chassisCount} RIG (${garageSpace.chassisSpace}) • ${garageSpace.partCount} INV (${garageSpace.partSpace})`, w - 24),
+        x + 12,
+        curY + 52
+      );
+    }
+  }
+
+  _drawGarageRadialCenter(ctx, x, y, w, h, vm, focusId) {
+    this._drawSubPanel(ctx, x, y, w, h, '#081024', COL.frameInner);
+
+    // Heading
+    ctx.fillStyle = '#1b2f63';
+    ctx.fillRect(x + 2, y + 2, w - 4, 32);
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(x + 2, y + 34, w - 4, 2);
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      `CHASSIS & PARTS (${REQUIRED_SLOTS.length} REQ • ∞ OPTIONS)`,
+      x + 12,
+      y + 18
+    );
+
+    const { build } = vm.garageInfo;
+    const cx = GARAGE_CENTER.cx;
+    const cy = GARAGE_CENTER.cy;
+    const selectedKey = vm.selectedSlotKey;
+
+    // Subtle blueprint concentric rings
+    ctx.save();
+    ctx.strokeStyle = 'rgba(72, 130, 210, 0.22)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, GARAGE_CENTER.rx, GARAGE_CENTER.ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(82, 229, 255, 0.25)';
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 108, 92, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // 1. Draw lines from each part icon node to the center chassis
+    const nodePositions = GARAGE_RADIAL_SLOTS.map((slot, idx) => {
+      const pos = getRadialNodePos(idx);
+      const installed = getInstalledPartsForSlot(build, slot.key);
+      const inst = installed[0] || null;
+      const def = inst ? PARTS_CATALOG[inst.partId] : null;
+      const q = inst ? (QUALITIES[inst.quality] || QUALITIES.STANDARD) : null;
+      const isSelected = slot.key === selectedKey;
+      const isFocused = this._isFocused(`garage-node-${slot.key}`, focusId);
+      const isHovered = this._isHovered(`garage-node-${slot.key}`);
+      const hasBroken = installed.some((p) => p && p.broken);
+      const isMissingReq = slot.required && (!def || hasBroken);
+      return { slot, idx, ...pos, installed, inst, def, q, isSelected, isFocused, isHovered, hasBroken, isMissingReq };
+    });
+
+    // Draw non-selected lines first, then selected line on top
+    const drawConnector = (n) => {
+      const lit = n.isSelected || n.isFocused || n.isHovered;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(n.x, n.y);
+      if (lit) {
+        ctx.strokeStyle = COL.gold;
+        ctx.lineWidth = 3;
+      } else if (n.isMissingReq || n.hasBroken) {
+        ctx.strokeStyle = COL.red;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+      } else if (n.slot.unlimited && n.installed.length > 0) {
+        ctx.strokeStyle = COL.cyan;
+        ctx.lineWidth = 2.5;
+        ctx.globalAlpha = 0.82;
+      } else if (n.def) {
+        ctx.strokeStyle = n.q ? n.q.color : '#5ca8e8';
+        ctx.lineWidth = 2;
+        ctx.globalAlpha = 0.72;
+      } else {
+        ctx.strokeStyle = '#2d4675';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    nodePositions.forEach((n) => { if (!n.isSelected) drawConnector(n); });
+    nodePositions.forEach((n) => { if (n.isSelected) drawConnector(n); });
+
+    // 2. Draw the spinning chassis in the center ON TOP of the radial lines
+    vm.garage.drawTurntable(ctx, cx, cy, 2.55);
+
+    // 3. Draw part icon nodes around the center
+    const iconSize = GARAGE_RADIAL_SLOTS.length > 10 ? 50 : 58;
+    const half = Math.round(iconSize * 0.5);
+
+    nodePositions.forEach((n) => {
+      const id = `garage-node-${n.slot.key}`;
+      const bx = n.x - half;
+      const by = n.y - half - 6;
+      const lit = n.isSelected || n.isFocused || n.isHovered;
+      const invCount = vm.getSlotInvCount(n.slot.key);
+
+      // Hard shadow
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(bx + 3, by + 3, iconSize, iconSize);
+
+      // Outer highlight ring if selected/focused
+      if (lit) {
+        ctx.fillStyle = n.isFocused ? '#c92a2a' : COL.gold;
+        ctx.fillRect(bx - 3, by - 3, iconSize + 6, iconSize + 6);
+      }
+
+      const borderCol = lit
+        ? COL.gold
+        : (n.isMissingReq || n.hasBroken)
+          ? COL.red
+          : n.slot.unlimited && n.installed.length > 0
+            ? COL.cyan
+            : n.q
+              ? n.q.color
+              : '#355485';
+
+      if (n.slot.unlimited && n.installed.length >= 2) {
+        // Multi-option 2x2 mosaic preview inside the Options node
+        ctx.fillStyle = '#0b1426';
+        ctx.fillRect(bx, by, iconSize, iconSize);
+        const pad = 3;
+        const gap = 2;
+        const tile = Math.floor((iconSize - pad * 2 - gap) / 2);
+        const visible = n.installed.slice(0, 4);
+        visible.forEach((optInst, oi) => {
+          const tx = bx + pad + (oi % 2) * (tile + gap);
+          const ty = by + pad + Math.floor(oi / 2) * (tile + gap);
+          if (oi === 3 && n.installed.length > 4) {
+            ctx.fillStyle = '#182d57';
+            ctx.fillRect(tx, ty, tile, tile);
+            ctx.font = '900 13px "Courier New", Consolas, monospace';
+            ctx.fillStyle = COL.gold;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`+${n.installed.length - 3}`, tx + tile * 0.5, ty + tile * 0.5 + 1);
+          } else {
+            const img = vm.assets && vm.assets.partIcons ? vm.assets.partIcons.get(optInst.partId) : null;
+            ctx.fillStyle = '#081024';
+            ctx.fillRect(tx, ty, tile, tile);
+            if (img) {
+              ctx.drawImage(img, tx + 1, ty + 1, tile - 2, tile - 2);
+            }
+          }
+        });
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bx + 1, by + 1, iconSize - 2, iconSize - 2);
+      } else {
+        this._drawPartIconBox(
+          ctx,
+          bx,
+          by,
+          iconSize,
+          n.def ? n.def.id : null,
+          borderCol,
+          vm.assets,
+          n.slot.unlimited ? 'OPT ∞' : (n.slot.required ? 'REQ' : 'OPT')
+        );
+      }
+
+      // Bottom-left badge: broken indicator, installed count for unlimited Options, or quality label for single slots
+      if (n.hasBroken) {
+        ctx.fillStyle = '#441016';
+        ctx.fillRect(bx + 2, by + iconSize - 17, 38, 15);
+        ctx.strokeStyle = COL.red;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 2.5, by + iconSize - 16.5, 37, 14);
+        ctx.font = '900 13px "Courier New", Consolas, monospace';
+        ctx.fillStyle = '#ff7a7a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('BRK', bx + 21, by + iconSize - 9);
+      } else if (n.slot.unlimited && n.installed.length > 0) {
+        const badgeText = `×${n.installed.length}`;
+        ctx.fillStyle = '#092238';
+        ctx.fillRect(bx + 2, by + iconSize - 17, 34, 15);
+        ctx.strokeStyle = COL.cyan;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 2.5, by + iconSize - 16.5, 33, 14);
+        ctx.font = '900 13px "Courier New", Consolas, monospace';
+        ctx.fillStyle = COL.cyan;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(badgeText, bx + 19, by + iconSize - 9);
+      } else if (n.q) {
+        ctx.fillStyle = COL.black;
+        ctx.fillRect(bx + 2, by + iconSize - 17, 40, 15);
+        ctx.font = '700 13px "Courier New", Consolas, monospace';
+        ctx.fillStyle = n.q.color;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(n.q.label, bx + 22, by + iconSize - 9);
+      }
+
+      // Inventory count badge (top-right corner)
+      if (invCount > 0 && !vm.garageFacePlaceListing) {
+        const badgeW = 30;
+        const badgeH = 20;
+        ctx.fillStyle = '#144a2a';
+        ctx.fillRect(bx + iconSize - badgeW + 4, by - 6, badgeW, badgeH);
+        ctx.strokeStyle = COL.green;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx + iconSize - badgeW + 4, by - 6, badgeW, badgeH);
+        ctx.font = '900 14px "Courier New", Consolas, monospace';
+        ctx.fillStyle = COL.green;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`+${invCount}`, bx + iconSize - badgeW * 0.5 + 4, by + 4);
+      }
+
+      // Compact label pill directly below the icon
+      const lblW = GARAGE_RADIAL_SLOTS.length > 10 ? 86 : 98;
+      const lblH = GARAGE_RADIAL_SLOTS.length > 10 ? 19 : 22;
+      const lx = Math.round(n.x - lblW * 0.5);
+      const ly = by + iconSize + 3;
+      ctx.fillStyle = lit ? '#1d3c78' : '#0b1530';
+      ctx.fillRect(lx, ly, lblW, lblH);
+      ctx.strokeStyle = lit ? COL.gold : (n.isMissingReq ? COL.red : '#2d4c94');
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(lx + 0.5, ly + 0.5, lblW - 1, lblH - 1);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = lit ? COL.gold : (n.isMissingReq ? '#ff8c8c' : '#dce8ff');
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(n.slot.short, n.x, ly + lblH * 0.5 + 0.5);
+
+      // Register hover + click hitbox covering icon + label
+      this._registerHit({
+        id,
+        x: Math.min(bx, lx) - 2,
+        y: by - 4,
+        w: Math.max(iconSize, lblW) + 4,
+        h: iconSize + lblH + 10,
+        onHover: () => vm.actions.hoverGarageSlot(n.slot.key),
+        onClick: () => vm.actions.selectGarageSlot(n.slot.key),
+      });
+    });
+
+    // Bottom-right button: BREAK DOWN (normal garage) or BUY RIG (FacePlace view-only inspect)
+    if (!vm.garageViewOnly) {
+      const bdW = 118;
+      const bdH = 34;
+      this._drawButton(ctx, {
+        id: 'garage-breakdown-btn',
+        x: x + w - bdW - 8,
+        y: y + h - bdH - 8,
+        w: bdW,
+        h: bdH,
+        label: 'BREAK DOWN',
+        variant: 'secondary',
+        font: FONT.SMALL,
+        focusId,
+        onClick: vm.actions.breakDownBuild,
+      });
+    } else if (vm.garageFacePlaceListing) {
+      const fpL = vm.garageFacePlaceListing;
+      const buyW = 168;
+      const buyH = 34;
+      this._drawButton(ctx, {
+        id: 'garage-buyrig-btn',
+        x: x + w - buyW - 8,
+        y: y + h - buyH - 8,
+        w: buyW,
+        h: buyH,
+        label: `BUY RIG ($${fpL.price.toLocaleString()})`,
+        variant: 'gold',
+        font: FONT.SMALL,
+        focusId,
+        onClick: vm.actions.buyInspectedFacePlaceListing,
+      });
+    }
+  }
+
+  _drawGarageInspectorColumn(ctx, x, y, w, h, vm, focusId) {
+    this._drawSubPanel(ctx, x, y, w, h, COL.panelBg, COL.frameInner);
+
+    // Heading
+    ctx.fillStyle = '#1b2f63';
+    ctx.fillRect(x + 2, y + 2, w - 4, 32);
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(x + 2, y + 34, w - 4, 2);
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+
+    const slotMeta = ALL_SLOTS.find((s) => s.key === vm.selectedSlotKey) || ALL_SLOTS[0];
+    const isReq = REQUIRED_SLOTS.some((r) => r.key === slotMeta.key);
+    const isUnlimited = Boolean(slotMeta.unlimited);
+    const titleMaxW = vm.garageInspectorLocked ? w - 102 : w - 24;
+    const slotTag = isReq ? '[REQ]' : (isUnlimited ? '[∞]' : '[OPT]');
+    ctx.fillText(
+      this._fitText(ctx, `INSPECTOR: ${slotMeta.label} ${slotTag}`, titleMaxW),
+      x + 12,
+      y + 18
+    );
+
+    if (vm.garageInspectorLocked) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.cyan;
+      ctx.textAlign = 'right';
+      ctx.fillText('[LOCKED]', x + w - 10, y + 18);
+    }
+
+    const { build } = vm.garageInfo;
+    const installedParts = getInstalledPartsForSlot(build, slotMeta.key);
+    const invParts = vm.getSlotInventory(slotMeta.key);
+    const viewOnly = vm.garageViewOnly;
+    const isTeacher = Boolean(
+      vm.user && (vm.user.allPlayersQuizBypass || (vm.user.isTeacher && vm.user.quizBypassEnabled !== false))
+    );
+
+    // Scrollable region inside Inspector
+    const clip = { x: x + 4, y: y + 38, w: w - 8, h: h - 42 };
+    const innerW = clip.w - 12;
+    const scrollTop = this.scrollOffsets.garageInspector || 0;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clip.x, clip.y, clip.w, clip.h);
+    ctx.clip();
+
+    let curY = clip.y + 4 - scrollTop;
+    const startY = curY;
+
+    // 1. Currently Installed Card(s)
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    const instHeader = isUnlimited
+      ? `INSTALLED (${installedParts.length} • UNLIMITED)`
+      : 'INSTALLED';
+    ctx.fillText(instHeader, clip.x + 4, curY);
+    curY += 22;
+
+    const hasSpaceToRemove = !vm.garageSpace || vm.garageSpace.free >= PART_GARAGE_SPACE;
+
+    if (installedParts.length > 0) {
+      installedParts.forEach((inst, idx) => {
+        const def = PARTS_CATALOG[inst.partId];
+        if (!def) return;
+        const q = QUALITIES[inst.quality] || QUALITIES.STANDARD;
+        const complexityMult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
+        const reqQs = getRequiredQuestions(def.complexity, false, false, complexityMult);
+        const inPlaceQs = getRequiredQuestions(def.complexity, true, true, complexityMult);
+        const cardH = viewOnly ? 104 : (inst.broken ? 198 : 154);
+        this._drawSubPanel(
+          ctx,
+          clip.x + 2,
+          curY,
+          innerW - 2,
+          cardH,
+          inst.broken ? '#361016' : COL.cardBg,
+          inst.broken ? COL.red : q.color
+        );
+
+        this._drawPartIconBox(ctx, clip.x + 8, curY + 8, 52, def.id, inst.broken ? COL.red : q.color, vm.assets);
+
+        const tx = clip.x + 68;
+        const tw = innerW - 76;
+        ctx.font = FONT.BODY;
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(this._fitText(ctx, def.name, tw), tx, curY + 6);
+
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = inst.broken ? COL.red : q.color;
+        ctx.fillText(
+          this._fitText(ctx, inst.broken ? `[${q.label}] • BROKEN` : `[${q.label} QUALITY]`, tw),
+          tx,
+          curY + 30
+        );
+
+        ctx.fillStyle = '#a8c4e8';
+        this._drawWrappedText(ctx, formatEffectsSummary(def.effects, inst.quality, def.weight), tx, curY + 52, tw, 20, 2);
+
+        if (!viewOnly) {
+          const removeLabel = !hasSpaceToRemove
+            ? 'NO ROOM TO REMOVE'
+            : (isTeacher ? 'REMOVE PART' : `REMOVE (${reqQs}Q CHECK)`);
+          this._drawButton(ctx, {
+            id: `garage-insp-remove-${idx}`,
+            x: clip.x + 8,
+            y: curY + 106,
+            w: innerW - 14,
+            h: DIM.TAB_H,
+            label: removeLabel,
+            variant: hasSpaceToRemove ? 'danger' : 'secondary',
+            font: FONT.SMALL,
+            focusId,
+            clip,
+            scrollKey: 'garageInspector',
+            onClick: () => vm.actions.removePart(slotMeta.key, inst.uid),
+          });
+
+          if (inst.broken) {
+            this._drawButton(ctx, {
+              id: `garage-insp-repair-${idx}`,
+              x: clip.x + 8,
+              y: curY + 150,
+              w: innerW - 14,
+              h: DIM.TAB_H,
+              label: isTeacher ? 'REPAIR IN-PLACE' : `REPAIR IN-PLACE (${inPlaceQs}Q)`,
+              variant: 'gold',
+              font: FONT.SMALL,
+              focusId,
+              clip,
+              scrollKey: 'garageInspector',
+              onClick: () => vm.actions.repairInstalledPart(slotMeta.key, inst.uid),
+            });
+          }
+        }
+        curY += cardH + 8;
+      });
+      curY += 2;
+    } else {
+      this._drawSubPanel(ctx, clip.x + 2, curY, innerW - 2, 50, '#091129', isReq ? COL.red : '#2d4c94');
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = isReq ? '#ff8c8c' : COL.textDim;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        this._fitText(
+          ctx,
+          isReq
+            ? `MISSING REQ: ${slotMeta.label}`
+            : (isUnlimited ? 'No options installed. Add unlimited below!' : `Nothing installed in ${slotMeta.label}.`),
+          innerW - 16
+        ),
+        clip.x + 10,
+        curY + 25
+      );
+      curY += 60;
+    }
+
+    // 2. Compatible Inventory Parts
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`COMPATIBLE INVENTORY (${invParts.length})`, clip.x + 4, curY);
+    curY += 22;
+
+    if (invParts.length === 0) {
+      this._drawSubPanel(ctx, clip.x + 2, curY, innerW - 2, 74, '#091129', '#243659');
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      this._drawWrappedText(
+        ctx,
+        'No matching parts in inventory. Buy on Rainforest.com or strip a FacePlace rig!',
+        clip.x + 10,
+        curY + 10,
+        innerW - 20,
+        20,
+        3
+      );
+      curY += 82;
+    } else {
+      invParts.forEach((pInst, idx) => {
+        const pDef = PARTS_CATALOG[pInst.partId];
+        if (!pDef) return;
+        const q = QUALITIES[pInst.quality] || QUALITIES.STANDARD;
+        const cardH = viewOnly ? 104 : 154;
+        this._drawSubPanel(
+          ctx,
+          clip.x + 2,
+          curY,
+          innerW - 2,
+          cardH,
+          pInst.broken ? '#361016' : COL.cardBg,
+          pInst.broken ? COL.red : '#5f86c9'
+        );
+
+        this._drawPartIconBox(ctx, clip.x + 8, curY + 8, 52, pDef.id, q.color, vm.assets);
+
+        const tx = clip.x + 68;
+        const tw = innerW - 76;
+        ctx.font = FONT.BODY;
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(this._fitText(ctx, pDef.name, tw), tx, curY + 6);
+
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = pInst.broken ? COL.red : q.color;
+        ctx.fillText(pInst.broken ? `[${q.label}] • BROKEN` : `[${q.label} QUALITY]`, tx, curY + 30);
+
+        ctx.fillStyle = '#a8c4e8';
+        this._drawWrappedText(ctx, formatEffectsSummary(pDef.effects, pInst.quality, pDef.weight), tx, curY + 52, tw, 20, 2);
+
+        if (!viewOnly) {
+          const complexityMult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
+          if (pInst.broken) {
+            const repairQs = getRequiredQuestions(pDef.complexity, true, false, complexityMult);
+            this._drawButton(ctx, {
+              id: `garage-insp-inv-${idx}`,
+              x: clip.x + 8,
+              y: curY + 106,
+              w: innerW - 14,
+              h: DIM.TAB_H,
+              label: isTeacher ? 'REPAIR PART' : `REPAIR (${repairQs}Q CHECK)`,
+              variant: 'gold',
+              font: FONT.SMALL,
+              focusId,
+              clip,
+              scrollKey: 'garageInspector',
+              onClick: () => vm.actions.repairPart(pInst.uid),
+            });
+          } else {
+            const installQs = getRequiredQuestions(pDef.complexity, false, false, complexityMult);
+            const slotOccupied = !isUnlimited && installedParts.length > 0;
+            this._drawButton(ctx, {
+              id: `garage-insp-inv-${idx}`,
+              x: clip.x + 8,
+              y: curY + 106,
+              w: innerW - 14,
+              h: DIM.TAB_H,
+              label: slotOccupied
+                ? 'REMOVE INSTALLED FIRST'
+                : (isTeacher ? 'INSTALL PART' : `INSTALL (${installQs}Q CHECK)`),
+              variant: 'secondary',
+              disabled: slotOccupied,
+              font: FONT.SMALL,
+              focusId,
+              clip,
+              scrollKey: 'garageInspector',
+              onClick: () => vm.actions.installPart(slotMeta.key, pInst.uid),
+            });
+          }
+        }
+        curY += cardH + 8;
+      });
+    }
+
+    ctx.restore();
+
+    const contentH = curY - startY + 12;
+    const maxScroll = Math.max(0, contentH - clip.h);
+    if (this.scrollOffsets.garageInspector > maxScroll) {
+      this.scrollOffsets.garageInspector = maxScroll;
+    }
+    this.scrollZones.push({ key: 'garageInspector', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
+    this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.garageInspector, contentH, clip.h);
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. FACEPLACE MARKETPLACE
+  // -------------------------------------------------------------------------
+  _renderFacePlace(ctx, vm, focusId) {
+    const fx = 6;
+    const fy = 6;
+    const fw = UI_W - 12;
+    const fh = UI_H - 12;
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const topY = fy + 8;
+    this._drawPill(ctx, fx + 8, topY, 152, DIM.TAB_H, 'FACEPLACE', {
+      bg: '#132544',
+      border: '#4d94ff',
+      color: '#9ecbff',
+      font: FONT.BODY,
+    });
+    this._drawPill(ctx, fx + 166, topY, 134, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+    const fpSp = vm.garageSpace;
+    if (fpSp) {
+      const canFitRig = fpSp.free >= CHASSIS_GARAGE_SPACE;
+      this._drawPill(ctx, fx + 306, topY, 138, DIM.TAB_H, `${fpSp.bays}B ${fpSp.used}/${fpSp.capacity}`, {
+        bg: canFitRig ? '#102240' : '#3a1a12',
+        border: canFitRig ? '#5ca8e8' : COL.orange,
+        color: canFitRig ? COL.cyan : '#ffb36b',
+        font: FONT.SMALL,
+      });
+    }
+
+    if (vm.fpNotice) {
+      this._drawNoticeToast(ctx, vm.fpNotice, fx + 450, topY + 2, 400, 34);
+    }
+
+    // Header buttons right
+    let rx = fx + fw - 8;
+    rx -= 88;
+    this._drawButton(ctx, {
+      id: 'fp-head-2',
+      x: rx,
+      y: topY,
+      w: 88,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.closeShop,
+    });
+    rx -= 136 + 6;
+    this._drawButton(ctx, {
+      id: 'fp-head-1',
+      x: rx,
+      y: topY,
+      w: 136,
+      h: DIM.TAB_H,
+      label: 'SELL ITEMS',
+      variant: vm.fpActiveTab === 'SELL' ? 'active' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: () => vm.actions.setFpTab('SELL'),
+    });
+    rx -= 136 + 6;
+    this._drawButton(ctx, {
+      id: 'fp-head-0',
+      x: rx,
+      y: topY,
+      w: 136,
+      h: DIM.TAB_H,
+      label: 'BUY BUILDS',
+      variant: vm.fpActiveTab === 'BUY' ? 'active' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: () => vm.actions.setFpTab('BUY'),
+    });
+
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(fx + 8, topY + DIM.TAB_H + 6, fw - 16, 2);
+
+    // Scrollable 2-column grid
+    const clip = { x: fx + 8, y: topY + DIM.TAB_H + 12, w: fw - 16, h: fh - (topY - fy) - DIM.TAB_H - 20 };
+    const cols = 2;
+    const gap = 10;
+    const gridW = clip.w - 14;
+    const cardW = Math.floor((gridW - gap) / cols);
+    const scrollTop = this.scrollOffsets.faceplace || 0;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clip.x, clip.y, clip.w, clip.h);
+    ctx.clip();
+
+    let totalContentH = 0;
+
+    if (vm.fpActiveTab === 'BUY') {
+      const listings = vm.fpListings || [];
+      if (listings.length === 0) {
+        ctx.font = FONT.BODY;
+        ctx.fillStyle = COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          'All builds sold! Complete a Time Trial or Tournament for new FacePlace listings.',
+          clip.x + clip.w * 0.5,
+          clip.y + 80
+        );
+        totalContentH = 120;
+      } else {
+        const cardH = 192;
+        listings.forEach((l, idx) => {
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          const cx = clip.x + col * (cardW + gap);
+          const cy = clip.y + 4 + row * (cardH + gap) - scrollTop;
+
+          const colorIdx = getBuildColorIdx(l.build);
+          const livery = LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0];
+
+          this._drawSubPanel(ctx, cx, cy, cardW, cardH, COL.cardBg, '#5f86c9');
+
+          // Live 3/4 Chassis Preview box
+          this._drawSubPanel(ctx, cx + 8, cy + 8, 96, 72, '#091129', livery.hex);
+          vm.garage.drawChassisPreview(ctx, cx + 8, cy + 8, 96, 72, l.stats.body, colorIdx, l.stats.liftNorm);
+
+          // Title + Price
+          const ix = cx + 112;
+          const iw = cardW - 120;
+          ctx.font = FONT.HEAD;
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(this._fitText(ctx, l.build.name, iw - 116), ix, cy + 8);
+
+          ctx.font = FONT.HEAD;
+          ctx.fillStyle = COL.green;
+          ctx.textAlign = 'right';
+          ctx.fillText(`$${l.price.toLocaleString()}`, cx + cardW - 10, cy + 8);
+
+          // Meta
+          ctx.font = FONT.SMALL;
+          ctx.fillStyle = '#9bb6db';
+          ctx.textAlign = 'left';
+          const chQ = QUALITIES[l.build.chassisQuality || 'STANDARD'] || QUALITIES.STANDARD;
+          const statusTxt = l.stats.isRaceReady ? 'COMPLETE' : `MISS ${l.stats.missingRequired.length}`;
+          ctx.fillText(
+            this._fitText(ctx, `${l.chassisName} (${chQ.label}) • ${CHASSIS_GARAGE_SPACE} SPACE • ${l.stats.totalWeight.toLocaleString()}/${l.stats.maxWeight.toLocaleString()} LBS`, iw),
+            ix,
+            cy + 36
+          );
+
+          const optParts = getInstalledPartsForSlot(l.build, 'options');
+          const installedReqCount = REQUIRED_SLOTS.length - (l.stats.missingRequired ? l.stats.missingRequired.length : 0);
+          ctx.fillStyle = l.stats.isRaceReady ? COL.green : '#ff8c8c';
+          ctx.fillText(
+            this._fitText(
+              ctx,
+              `${statusTxt} • ${installedReqCount}/${REQUIRED_SLOTS.length} REQ${optParts.length > 0 ? ` • +${optParts.length} OPT` : ''}`,
+              iw
+            ),
+            ix,
+            cy + 58
+          );
+
+          // Part images row: all 10 required slots (quality border, or empty red box if missing) + installed options
+          const partTiles = [];
+          REQUIRED_SLOTS.forEach((slot) => {
+            const inst = getInstalledPartsForSlot(l.build, slot.key)[0] || null;
+            partTiles.push({ inst, missing: !inst });
+          });
+          optParts.forEach((inst) => {
+            partTiles.push({ inst, missing: false });
+          });
+
+          const boxSize = 44;
+          const boxGap = 5;
+          const maxBoxes = Math.max(1, Math.floor((cardW - 16 + boxGap) / (boxSize + boxGap)));
+          const tilesY = cy + 88;
+          const visibleCount = Math.min(partTiles.length, maxBoxes);
+
+          for (let ti = 0; ti < visibleCount; ti++) {
+            const px = cx + 8 + ti * (boxSize + boxGap);
+            const isOverflow = ti === maxBoxes - 1 && partTiles.length > maxBoxes;
+            if (isOverflow) {
+              ctx.fillStyle = '#182d57';
+              ctx.fillRect(px, tilesY, boxSize, boxSize);
+              ctx.strokeStyle = COL.cyan;
+              ctx.lineWidth = 2;
+              ctx.strokeRect(px + 1, tilesY + 1, boxSize - 2, boxSize - 2);
+              ctx.font = FONT.SMALL;
+              ctx.fillStyle = COL.gold;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(`+${partTiles.length - (maxBoxes - 1)}`, px + boxSize * 0.5, tilesY + boxSize * 0.5 + 1);
+            } else {
+              const tile = partTiles[ti];
+              if (tile.missing) {
+                ctx.fillStyle = '#260c10';
+                ctx.fillRect(px, tilesY, boxSize, boxSize);
+                ctx.strokeStyle = COL.red;
+                ctx.lineWidth = 2;
+                ctx.strokeRect(px + 1, tilesY + 1, boxSize - 2, boxSize - 2);
+              } else {
+                const q = QUALITIES[tile.inst.quality] || QUALITIES.STANDARD;
+                const borderCol = tile.inst.broken ? COL.red : q.color;
+                this._drawPartIconBox(ctx, px, tilesY, boxSize, tile.inst.partId, borderCol, vm.assets);
+              }
+            }
+          }
+
+          // Inspect button (opens car in Garage view-only mode)
+          this._drawButton(ctx, {
+            id: `fp-grid-${idx}`,
+            x: cx + 8,
+            y: cy + cardH - 46,
+            w: cardW - 16,
+            h: DIM.TAB_H,
+            label: 'INSPECT RIG',
+            variant: 'secondary',
+            font: FONT.BODY,
+            focusId,
+            clip,
+            scrollKey: 'faceplace',
+            scrollBounds: { y: cy, h: cardH },
+            onClick: () => vm.actions.inspectFacePlaceListing(l),
+          });
+        });
+        const rows = Math.ceil(listings.length / cols);
+        totalContentH = rows * (cardH + gap) + 12;
+      }
+    } else {
+      const items = [
+        ...(vm.listedBuilds || []).map((b) => ({ kind: 'chassis', build: b, isListed: true })),
+        ...(vm.bareBuilds || []).map((b) => ({ kind: 'chassis', build: b, isListed: false })),
+        ...(vm.listedParts || []).map((p) => ({ kind: 'part', part: p, isListed: true })),
+        ...(vm.inventory || []).map((p) => ({ kind: 'part', part: p, isListed: false })),
+      ];
+      if (items.length === 0) {
+        ctx.font = FONT.BODY;
+        ctx.fillStyle = COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          'No spare parts or bare chassis to sell. Remove parts or break down a build in the Garage first!',
+          clip.x + clip.w * 0.5,
+          clip.y + 80
+        );
+        totalContentH = 120;
+      } else {
+        const cardH = 160;
+        items.forEach((entry, idx) => {
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          const cx = clip.x + col * (cardW + gap);
+          const cy = clip.y + 4 + row * (cardH + gap) - scrollTop;
+
+          if (entry.kind === 'chassis') {
+            const b = entry.build;
+            const ch = CHASSIS_CATALOG[b.chassisId];
+            if (!ch) return;
+            const qId = b.chassisQuality || 'STANDARD';
+            const q = QUALITIES[qId] || QUALITIES.STANDARD;
+            const sellPrice = getFacePlaceChassisSellPrice(b.chassisId, qId);
+            const colorIdx = getBuildColorIdx(b);
+            const livery = LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0];
+            const mustKeepLast = !entry.isListed && (vm.unlistedBuildCount || 0) <= 1;
+
+            this._drawSubPanel(
+              ctx,
+              cx,
+              cy,
+              cardW,
+              cardH,
+              entry.isListed ? '#112a3d' : COL.cardBg,
+              entry.isListed ? '#38d86b' : livery.hex
+            );
+
+            this._drawSubPanel(ctx, cx + 8, cy + 8, 84, 64, '#091129', livery.hex);
+            vm.garage.drawChassisPreview(ctx, cx + 8, cy + 8, 84, 64, ch.body, colorIdx, 0);
+
+            const ix = cx + 100;
+            const iw = cardW - 108;
+            ctx.font = FONT.HEAD;
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillText(this._fitText(ctx, b.name || ch.name, iw - 104), ix, cy + 8);
+
+            ctx.fillStyle = COL.green;
+            ctx.textAlign = 'right';
+            ctx.fillText(`+$${sellPrice}`, cx + cardW - 10, cy + 8);
+
+            ctx.font = FONT.SMALL;
+            ctx.fillStyle = q.color;
+            ctx.textAlign = 'left';
+            const flags = [
+              `[${q.label}]`,
+              'BARE CHASSIS',
+              entry.isListed ? 'QUEUED • 50%/RACE' : null,
+            ].filter(Boolean).join(' • ');
+            ctx.fillText(this._fitText(ctx, flags, iw), ix, cy + 38);
+
+            ctx.fillStyle = '#a8c4e8';
+            ctx.fillText(
+              this._fitText(ctx, `${ch.name} (${livery.name}) • FREES ${CHASSIS_GARAGE_SPACE} SPACE`, iw),
+              ix,
+              cy + 62
+            );
+
+            this._drawButton(ctx, {
+              id: `fp-grid-${idx}`,
+              x: cx + 8,
+              y: cy + cardH - 46,
+              w: cardW - 16,
+              h: DIM.TAB_H,
+              label: entry.isListed
+                ? 'CANCEL CHASSIS LISTING'
+                : (mustKeepLast ? 'KEEP AT LEAST 1 BUILD' : `LIST CHASSIS ON FACEPLACE (+$${sellPrice})`),
+              variant: entry.isListed ? 'danger' : 'secondary',
+              font: FONT.SMALL,
+              disabled: mustKeepLast,
+              focusId,
+              clip,
+              scrollKey: 'faceplace',
+              scrollBounds: { y: cy, h: cardH },
+              onClick: () => (entry.isListed ? vm.actions.cancelBuildSale(b) : vm.actions.listBuildForSale(b)),
+            });
+            return;
+          }
+
+          const p = entry.part;
+          const def = PARTS_CATALOG[p.partId];
+          if (!def) return;
+          const q = QUALITIES[p.quality] || QUALITIES.STANDARD;
+          const sellPrice = getFacePlaceSellPrice(p.partId, p.quality, p.broken);
+
+          this._drawSubPanel(
+            ctx,
+            cx,
+            cy,
+            cardW,
+            cardH,
+            entry.isListed ? '#112a3d' : (p.broken ? '#361016' : COL.cardBg),
+            entry.isListed ? '#38d86b' : (p.broken ? COL.red : '#5f86c9')
+          );
+
+          this._drawPartIconBox(ctx, cx + 8, cy + 8, 60, def.id, q.color, vm.assets);
+
+          const ix = cx + 76;
+          const iw = cardW - 84;
+          ctx.font = FONT.HEAD;
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(this._fitText(ctx, def.name, iw - 104), ix, cy + 8);
+
+          ctx.fillStyle = COL.green;
+          ctx.textAlign = 'right';
+          ctx.fillText(`+$${sellPrice}`, cx + cardW - 10, cy + 8);
+
+          ctx.font = FONT.SMALL;
+          ctx.fillStyle = p.broken ? COL.red : q.color;
+          ctx.textAlign = 'left';
+          const flags = [
+            `[${q.label}]`,
+            p.broken ? 'BROKEN' : null,
+            entry.isListed ? 'QUEUED • 50%/RACE' : null,
+          ].filter(Boolean).join(' • ');
+          ctx.fillText(this._fitText(ctx, flags, iw), ix, cy + 38);
+
+          ctx.fillStyle = '#a8c4e8';
+          ctx.fillText(this._fitText(ctx, formatEffectsSummary(def.effects, p.quality, def.weight), iw), ix, cy + 62);
+
+          this._drawButton(ctx, {
+            id: `fp-grid-${idx}`,
+            x: cx + 8,
+            y: cy + cardH - 46,
+            w: cardW - 16,
+            h: DIM.TAB_H,
+            label: entry.isListed ? 'CANCEL LISTING' : `LIST ON FACEPLACE (+$${sellPrice})`,
+            variant: entry.isListed ? 'danger' : 'secondary',
+            font: FONT.SMALL,
+            focusId,
+            clip,
+            scrollKey: 'faceplace',
+            scrollBounds: { y: cy, h: cardH },
+            onClick: () => (entry.isListed ? vm.actions.cancelPartSale(p, def) : vm.actions.listPartForSale(p, def)),
+          });
+        });
+        const rows = Math.ceil(items.length / cols);
+        totalContentH = rows * (cardH + gap) + 12;
+      }
+    }
+
+    ctx.restore();
+
+    const maxScroll = Math.max(0, totalContentH - clip.h);
+    if (this.scrollOffsets.faceplace > maxScroll) this.scrollOffsets.faceplace = maxScroll;
+    this.scrollZones.push({ key: 'faceplace', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
+    this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.faceplace, totalContentH, clip.h);
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. RAINFOREST.COM MARKETPLACE
+  // -------------------------------------------------------------------------
+  _renderRainforest(ctx, vm, focusId) {
+    const fx = 6;
+    const fy = 6;
+    const fw = UI_W - 12;
+    const fh = UI_H - 12;
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const topY = fy + 8;
+    this._drawPill(ctx, fx + 8, topY, 200, DIM.TAB_H, 'RAINFOREST.COM', {
+      bg: '#2b1f0d',
+      border: COL.orange,
+      color: '#ffd175',
+      font: FONT.BODY,
+    });
+    this._drawPill(ctx, fx + 214, topY, 134, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    if (vm.rfNotice) {
+      this._drawNoticeToast(ctx, vm.rfNotice, fx + 356, topY + 2, 500, 34);
+    }
+
+    // Quality Tabs + Back
+    let rx = fx + fw - 8;
+    rx -= 88;
+    this._drawButton(ctx, {
+      id: 'rf-head-3',
+      x: rx,
+      y: topY,
+      w: 88,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.closeShop,
+    });
+    const qBtns = [
+      { id: 'rf-head-2', q: 'HIGH', label: 'HIGH' },
+      { id: 'rf-head-1', q: 'STANDARD', label: 'STD' },
+      { id: 'rf-head-0', q: 'LOW', label: 'LOW' },
+    ];
+    qBtns.forEach((qb) => {
+      rx -= 76 + 6;
+      this._drawButton(ctx, {
+        id: qb.id,
+        x: rx,
+        y: topY,
+        w: 76,
+        h: DIM.TAB_H,
+        label: qb.label,
+        variant: vm.rfQuality === qb.q ? 'active' : 'secondary',
+        font: FONT.SMALL,
+        focusId,
+        onClick: () => vm.actions.setRfQuality(qb.q),
+      });
+    });
+
+    // Subbar: Individual Slot & Category Tabs
+    const subY = topY + DIM.TAB_H + 8;
+    const catCount = RAINFOREST_CATEGORIES.length;
+    const catGap = 4;
+    const availW = fw - 16;
+    const cw = Math.floor((availW - catGap * (catCount - 1)) / catCount);
+    let cx = fx + 8;
+    RAINFOREST_CATEGORIES.forEach((cat, idx) => {
+      const btnW = idx === catCount - 1 ? (fx + fw - 8 - cx) : cw;
+      this._drawButton(ctx, {
+        id: `rf-cat-${idx}`,
+        x: cx,
+        y: subY,
+        w: btnW,
+        h: DIM.TAB_H,
+        label: cat.label,
+        variant: vm.rfCategory === cat.id ? 'active' : 'secondary',
+        font: FONT.SMALL,
+        focusId,
+        onClick: () => vm.actions.setRfCategory(cat.id),
+      });
+      cx += btnW + catGap;
+    });
+
+    // Build filtered catalog list (every playable color per chassis + slot-sorted parts)
+    const items = getRainforestCatalogItems(vm.rfCategory, LIVERY_COLORS);
+    const activeCatMeta = RAINFOREST_CATEGORIES.find((c) => c.id === vm.rfCategory) || RAINFOREST_CATEGORIES[0];
+    const qObj = QUALITIES[vm.rfQuality] || QUALITIES.STANDARD;
+
+    // Slim info strip below tabs: active category count (left) + garage space (center) + quality scaling (right)
+    const infoY = subY + DIM.TAB_H + 6;
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      `${activeCatMeta.label} (${items.length} ITEM${items.length === 1 ? '' : 'S'})`,
+      fx + 12,
+      infoY + 10
+    );
+
+    const rfSp = vm.garageSpace;
+    if (rfSp) {
+      ctx.fillStyle = rfSp.used >= rfSp.capacity ? COL.orange : '#b8dcff';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        `GARAGE: ${rfSp.used}/${rfSp.capacity} PARTS (${rfSp.bays} BAY${rfSp.bays === 1 ? '' : 'S'} • ${rfSp.free} FREE)`,
+        fx + fw * 0.5,
+        infoY + 10
+      );
+    }
+
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'right';
+    ctx.fillText(
+      vm.rfCategory === 'tools'
+        ? `1 BAY = ${GARAGE_BAY_CAPACITY} PARTS • CHASSIS = ${CHASSIS_GARAGE_SPACE}`
+        : `${qObj.id}: ${Math.round(qObj.posMult * 100)}% (+) / ${Math.round(qObj.negMult * 100)}% (-)`,
+      fx + fw - 12,
+      infoY + 10
+    );
+
+    const divY = infoY + 22;
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(fx + 8, divY, fw - 16, 2);
+
+    // Scrollable 2-column grid
+    const clip = { x: fx + 8, y: divY + 6, w: fw - 16, h: fh - (divY - fy) - 14 };
+    const cols = 2;
+    const gap = 10;
+    const gridW = clip.w - 14;
+    const cardW = Math.floor((gridW - gap) / cols);
+    const cardH = 166;
+    const scrollTop = this.scrollOffsets.rainforest || 0;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clip.x, clip.y, clip.w, clip.h);
+    ctx.clip();
+
+    items.forEach((item, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const bx = clip.x + col * (cardW + gap);
+      const by = clip.y + 4 + row * (cardH + gap) - scrollTop;
+
+      if (by + cardH < clip.y - 20 || by > clip.y + clip.h + 20) {
+        // Still register hit for gamepad navigation!
+        this._registerHit({
+          id: `rf-grid-${idx}`,
+          x: bx + 8,
+          y: by + cardH - 46,
+          w: cardW - 16,
+          h: DIM.TAB_H,
+          clip,
+          scrollKey: 'rainforest',
+          onClick: () => (
+            item.kind === 'chassis'
+              ? vm.actions.buyRfChassis(item.data, item.colorIdx)
+              : item.kind === 'tool'
+                ? vm.actions.buyRfTool(item.data)
+                : vm.actions.buyRfPart(item.data)
+          ),
+        });
+        return;
+      }
+
+      this._drawSubPanel(ctx, bx, by, cardW, cardH, COL.cardBg, item.kind === 'tool' ? COL.gold : '#5f86c9');
+
+      if (item.kind === 'tool') {
+        const tool = item.data;
+        const price = tool.price;
+        const sp = vm.garageSpace || { bays: 1, used: 0, capacity: GARAGE_BAY_CAPACITY };
+
+        // Procedural 16-bit Garage Bay Icon Box
+        this._drawSubPanel(ctx, bx + 8, by + 8, 66, 66, '#091129', COL.gold);
+        ctx.save();
+        ctx.strokeStyle = COL.gold;
+        ctx.fillStyle = '#1b2f63';
+        ctx.lineWidth = 2;
+        // Garage roof
+        ctx.beginPath();
+        ctx.moveTo(bx + 15, by + 32);
+        ctx.lineTo(bx + 41, by + 16);
+        ctx.lineTo(bx + 67, by + 32);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Garage bay walls & open door
+        ctx.fillStyle = '#14223b';
+        ctx.fillRect(bx + 19, by + 32, 44, 34);
+        ctx.strokeRect(bx + 19, by + 32, 44, 34);
+        ctx.fillStyle = '#070d1e';
+        ctx.fillRect(bx + 26, by + 40, 30, 26);
+        // "+1" badge inside bay
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = COL.green;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('+1B', bx + 41, by + 54);
+        ctx.restore();
+
+        const ix = bx + 82;
+        const iw = cardW - 90;
+        ctx.font = FONT.HEAD;
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(this._fitText(ctx, `${tool.name} UPGRADE`, iw - 120), ix, by + 8);
+
+        ctx.fillStyle = COL.green;
+        ctx.textAlign = 'right';
+        ctx.fillText(`$${price.toLocaleString()}`, bx + cardW - 10, by + 8);
+
+        const atMaxBays = tool.id === 'garage_bay' && sp.bays >= MAX_GARAGE_BAYS;
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = atMaxBays ? COL.textDim : COL.gold;
+        ctx.textAlign = 'left';
+        ctx.fillText(
+          this._fitText(ctx, `TOOL • +1 BAY (+${GARAGE_BAY_CAPACITY} PARTS) • OWNED: ${sp.bays}/${MAX_GARAGE_BAYS} BAYS`, iw),
+          ix,
+          by + 38
+        );
+
+        ctx.fillStyle = '#a8c4e8';
+        this._drawWrappedText(
+          ctx,
+          `${tool.description} Current garage: ${sp.used}/${sp.capacity} parts used.`,
+          ix,
+          by + 62,
+          iw,
+          20,
+          2
+        );
+
+        this._drawButton(ctx, {
+          id: `rf-grid-${idx}`,
+          x: bx + 8,
+          y: by + cardH - 46,
+          w: cardW - 16,
+          h: DIM.TAB_H,
+          label: atMaxBays ? `MAX BAYS REACHED (${MAX_GARAGE_BAYS}/${MAX_GARAGE_BAYS})` : `BUY ${tool.name} ($${price.toLocaleString()})`,
+          variant: 'secondary',
+          disabled: atMaxBays,
+          font: FONT.SMALL,
+          focusId,
+          clip,
+          scrollKey: 'rainforest',
+          onClick: () => vm.actions.buyRfTool(tool),
+        });
+      } else if (item.kind === 'chassis') {
+        const ch = item.data;
+        const price = getRainforestPrice(ch.baseCost, vm.rfQuality);
+        const colIdx = item.colorIdx;
+        const livery = LIVERY_COLORS[colIdx] || LIVERY_COLORS[0];
+
+        this._drawSubPanel(ctx, bx + 8, by + 8, 92, 68, '#091129', livery.hex);
+        vm.garage.drawChassisPreview(ctx, bx + 8, by + 8, 92, 68, ch.body, colIdx, 0.35);
+
+        const ix = bx + 108;
+        const iw = cardW - 116;
+        // Color swatch + Chassis Name
+        ctx.fillStyle = livery.hex;
+        ctx.fillRect(ix, by + 11, 14, 18);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(ix + 0.5, by + 11.5, 13, 17);
+
+        ctx.font = FONT.HEAD;
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(this._fitText(ctx, `${livery.name} ${ch.name}`, iw - 128), ix + 20, by + 8);
+
+        ctx.fillStyle = COL.green;
+        ctx.textAlign = 'right';
+        ctx.fillText(`$${price.toLocaleString()}`, bx + cardW - 10, by + 8);
+
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = '#9bb6db';
+        ctx.textAlign = 'left';
+        ctx.fillText(
+          this._fitText(ctx, `${ch.examples} • ${qObj.label} • ${CHASSIS_GARAGE_SPACE} SPACE • ${ch.baseWeight.toLocaleString()}/${ch.maxWeight.toLocaleString()} LBS`, iw),
+          ix,
+          by + 38
+        );
+
+        ctx.fillStyle = '#a8c4e8';
+        this._drawWrappedText(ctx, formatEffectsSummary(ch.effects, vm.rfQuality), ix, by + 62, iw, 20, 2);
+
+        this._drawButton(ctx, {
+          id: `rf-grid-${idx}`,
+          x: bx + 8,
+          y: by + cardH - 46,
+          w: cardW - 16,
+          h: DIM.TAB_H,
+          label: `BUY ${livery.name} CHASSIS ($${price.toLocaleString()})`,
+          variant: 'secondary',
+          font: FONT.SMALL,
+          focusId,
+          clip,
+          scrollKey: 'rainforest',
+          onClick: () => vm.actions.buyRfChassis(ch, colIdx),
+        });
+      } else {
+        const part = item.data;
+        const price = getRainforestPrice(part.baseCost, vm.rfQuality);
+        const complexityMult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
+        const reqQs = getRequiredQuestions(part.complexity, false, false, complexityMult);
+
+        this._drawPartIconBox(ctx, bx + 8, by + 8, 66, part.id, qObj.color, vm.assets);
+
+        const ix = bx + 82;
+        const iw = cardW - 90;
+        ctx.font = FONT.HEAD;
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(this._fitText(ctx, part.name, iw - 110), ix, by + 8);
+
+        ctx.fillStyle = COL.green;
+        ctx.textAlign = 'right';
+        ctx.fillText(`$${price.toLocaleString()}`, bx + cardW - 10, by + 8);
+
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = qObj.color;
+        ctx.textAlign = 'left';
+        ctx.fillText(
+          this._fitText(ctx, `${part.required ? 'REQ' : 'OPT'} • ${qObj.label} • ${PART_GARAGE_SPACE} SPACE • ${reqQs}Q CHECK`, iw),
+          ix,
+          by + 38
+        );
+
+        ctx.fillStyle = '#a8c4e8';
+        this._drawWrappedText(ctx, formatEffectsSummary(part.effects, vm.rfQuality, part.weight), ix, by + 62, iw, 20, 2);
+
+        this._drawButton(ctx, {
+          id: `rf-grid-${idx}`,
+          x: bx + 8,
+          y: by + cardH - 46,
+          w: cardW - 16,
+          h: DIM.TAB_H,
+          label: `BUY PART ($${price.toLocaleString()})`,
+          variant: 'secondary',
+          font: FONT.SMALL,
+          focusId,
+          clip,
+          scrollKey: 'rainforest',
+          onClick: () => vm.actions.buyRfPart(part),
+        });
+      }
+    });
+
+    ctx.restore();
+
+    const rows = Math.ceil(items.length / cols);
+    const totalContentH = rows * (cardH + gap) + 12;
+    const maxScroll = Math.max(0, totalContentH - clip.h);
+    if (this.scrollOffsets.rainforest > maxScroll) this.scrollOffsets.rainforest = maxScroll;
+    this.scrollZones.push({ key: 'rainforest', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
+    this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.rainforest, totalContentH, clip.h);
+  }
+
+  // -------------------------------------------------------------------------
+  // 8. PAUSE OVERLAY
+  // -------------------------------------------------------------------------
+  _renderPause(ctx, vm, focusId) {
+    const isOnline = vm.sessionMode === 'ONLINE';
+    const fw = isOnline ? 720 : 820;
+    const fh = 240;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    ctx.font = FONT.TITLE;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(isOnline ? 'ONLINE MENU' : 'PAUSED', UI_W * 0.5, fy + 24);
+
+    if (isOnline) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.cyan;
+      ctx.fillText('MATCH CONTINUES LIVE ON SERVER', UI_W * 0.5, fy + 76);
+    }
+
+    const btns = isOnline
+      ? [
+          { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
+          { id: 'pause-1', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
+          { id: 'pause-2', label: 'LEAVE MATCH', variant: 'danger', onClick: vm.actions.quitToMenu },
+        ]
+      : [
+          { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
+          { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
+          { id: 'pause-2', label: 'GARAGE', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
+          { id: 'pause-3', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
+          { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },
+        ];
+    const gap = 12;
+    const bw = isOnline ? 200 : 144;
+    const totalW = btns.length * bw + (btns.length - 1) * gap;
+    const sx = Math.round((UI_W - totalW) * 0.5);
+    const by = fy + 118;
+
+    btns.forEach((b, i) => {
+      this._drawButton(ctx, {
+        id: b.id,
+        x: sx + i * (bw + gap),
+        y: by,
+        w: bw,
+        h: DIM.BTN_H + 8,
+        label: b.label,
+        variant: b.variant,
+        font: FONT.BODY,
+        focusId,
+        onClick: b.onClick,
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 8B. LIVE RACE STATUS & FULL-SIZE MAP OVERLAY (Select / Tab or Online Done)
+  // -------------------------------------------------------------------------
+  _renderRaceStatusOverlay(ctx, vm) {
+    const rs = vm.raceStatus;
+    if (!rs) return;
+
+    const M = 16;
+    const mapFrameH = UI_H - M * 2;
+    const mapFrameW = mapFrameH; // Square 1:1 to fill vertical space
+    const mapFrameX = UI_W - M - mapFrameW;
+    const mapFrameY = M;
+
+    const leftX = M;
+    const leftY = M;
+    const leftW = mapFrameX - M - 14;
+    const leftH = mapFrameH;
+
+    // --- LEFT PANEL: Race Places/Status + Tournament Overall Standings ---
+    this._drawFrame(ctx, leftX, leftY, leftW, leftH);
+
+    const innerX = leftX + 14;
+    const innerW = leftW - 28;
+    let cursorY = leftY + 14;
+
+    // Header title
+    let headerTitle = 'RACE STATUS';
+    if (rs.isTournament && rs.tournamentInfo) {
+      const ti = rs.tournamentInfo;
+      const prefix = rs.isOnline ? 'ONLINE ' : '';
+      headerTitle = `${prefix}${ti.cupName} • RD ${ti.round + 1}/${ti.totalRounds}`;
+    } else if (rs.isOnline) {
+      headerTitle = 'ONLINE SINGLE RACE';
+    } else if (rs.sessionMode === 'TIME_TRIAL') {
+      headerTitle = 'TIME TRIAL';
+    } else {
+      headerTitle = 'SINGLE RACE';
+    }
+
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(this._fitText(ctx, headerTitle, innerW), innerX, cursorY);
+    cursorY += 30;
+
+    // Track + lap/time subtitle
+    const lapsLabel = Number.isFinite(rs.totalLaps) ? `${rs.totalLaps} LAPS` : 'OPEN LAPS';
+    const subLine = `${String(rs.mapName || '').toUpperCase()}  •  ${lapsLabel}  •  ${formatTime(rs.raceTime || 0)}`;
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.cyan;
+    ctx.fillText(this._fitText(ctx, subLine, innerW), innerX, cursorY);
+    cursorY += 24;
+
+    // Locked status banner when online player has finished or DNF'd
+    if (rs.locked && rs.localStatus) {
+      const isDnf = Boolean(rs.localStatus.exploded);
+      const bannerText = isDnf
+        ? 'WRECKED (DNF) • WAITING FOR RACE TO END'
+        : `FINISHED ${ordinal(rs.localStatus.rank)} • WAITING FOR RACE TO END`;
+      this._drawPill(ctx, innerX, cursorY, innerW, 32, bannerText, {
+        bg: isDnf ? '#2e0c14' : '#0b2919',
+        border: isDnf ? COL.red : COL.green,
+        color: isDnf ? COL.gold : COL.green,
+        font: FONT.SMALL,
+      });
+      cursorY += 40;
+    }
+
+    const footerH = 6;
+    const availH = (leftY + leftH - 12 - footerH) - cursorY;
+    const showTourn = Boolean(rs.isTournament && rs.tournamentInfo && rs.tournamentInfo.standings.length > 0);
+    const panelGap = 10;
+    const racePanelH = showTourn ? Math.floor((availH - panelGap) * 0.53) : availH;
+
+    // --- Section 1: Current Race Places / Status ---
+    this._drawSubPanel(ctx, innerX, cursorY, innerW, racePanelH, '#091129', '#2d4c94');
+
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('RACE STANDINGS', innerX + 10, cursorY + 7);
+    ctx.fillStyle = COL.textDim;
+    ctx.textAlign = 'right';
+    ctx.fillText('STATUS / HP', innerX + innerW - 10, cursorY + 7);
+
+    const racers = rs.racers || [];
+    const raceListY = cursorY + 28;
+    const raceListH = racePanelH - 34;
+    const raceRowCount = Math.max(1, Math.min(6, racers.length));
+    const raceRowH = Math.min(showTourn ? 42 : 52, Math.floor(raceListH / raceRowCount));
+
+    racers.slice(0, 6).forEach((r, idx) => {
+      const ry = raceListY + idx * raceRowH;
+      const boxH = Math.max(24, raceRowH - 4);
+      const midY = ry + boxH * 0.5 + 1;
+      const isDisconnected = Boolean(r.disconnected || r.rowClass === 'disconnected-row');
+
+      if (isDisconnected) {
+        ctx.fillStyle = 'rgba(120, 136, 160, 0.10)';
+        ctx.fillRect(innerX + 4, ry, innerW - 8, boxH);
+      } else if (r.rowClass === 'player-row') {
+        ctx.fillStyle = 'rgba(53, 208, 255, 0.20)';
+        ctx.fillRect(innerX + 4, ry, innerW - 8, boxH);
+      } else if (r.rowClass === 'player2-row') {
+        ctx.fillStyle = 'rgba(255, 136, 48, 0.22)';
+        ctx.fillRect(innerX + 4, ry, innerW - 8, boxH);
+      } else if (idx % 2 === 1) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+        ctx.fillRect(innerX + 4, ry, innerW - 8, boxH);
+      }
+
+      // Vehicle graphic
+      if (vm.garage) {
+        ctx.save();
+        if (isDisconnected) ctx.globalAlpha = 0.32;
+        vm.garage.drawVehiclePreviewByRgb(ctx, innerX + 8, ry + 1, 40, boxH - 2, r.body || 'suv', r.color, r.liftNorm || 0);
+        ctx.restore();
+      }
+
+      // Rank / DNF badge
+      ctx.font = FONT.SMALL;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isDisconnected
+        ? '#687890'
+        : (r.exploded ? COL.red : (r.rank === 1 ? COL.gold : COL.text));
+      const placeStr = isDisconnected
+        ? '---'
+        : (r.exploded ? 'DNF' : ordinal(r.rank));
+      ctx.fillText(placeStr, innerX + 52, midY);
+
+      // Racer name
+      const nameX = innerX + 98;
+      const rightReserve = 160;
+      ctx.fillStyle = isDisconnected
+        ? '#7a8ba3'
+        : (r.rowClass === 'player-row'
+          ? COL.cyan
+          : (r.rowClass === 'player2-row' ? '#ffb866' : (r.exploded ? COL.textDim : COL.text)));
+      ctx.fillText(this._fitText(ctx, r.name, innerW - (nameX - innerX) - rightReserve), nameX, midY);
+
+      // Right status: LEFT, DNF, Finished time, or Lap + Integrity bar
+      const rightX = innerX + innerW - 10;
+      if (isDisconnected) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#7a8ba3';
+        const leftTxt = !r.exploded && r.finished && r.finishTime > 0
+          ? `FIN (LEFT)`
+          : 'LEFT';
+        ctx.fillText(leftTxt, rightX, midY);
+      } else if (r.exploded) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = COL.red;
+        ctx.fillText(getDnfShortLabel(r.dnfReason), rightX, midY);
+      } else if (r.finished) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = COL.green;
+        ctx.fillText(`FIN ${formatTime(r.finishTime || 0)}`, rightX, midY);
+      } else {
+        const hpPct = Math.round(r.integrity);
+        const barW = 54;
+        const barH = 10;
+        const barX = rightX - barW;
+        const barY = Math.round(midY - barH * 0.5);
+
+        ctx.fillStyle = '#070e20';
+        ctx.fillRect(barX, barY, barW, barH);
+        const fillW = Math.round((hpPct / 100) * (barW - 2));
+        ctx.fillStyle = hpPct > 55 ? COL.green : (hpPct > 28 ? COL.gold : COL.red);
+        if (fillW > 0) ctx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+        ctx.strokeStyle = '#3b5c8a';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+
+        const lapStr = Number.isFinite(rs.totalLaps)
+          ? `L${Math.min(r.lap, rs.totalLaps)}/${rs.totalLaps}`
+          : `L${r.lap}`;
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#dce8ff';
+        ctx.fillText(lapStr, barX - 8, midY);
+      }
+    });
+
+    // --- Section 2: Tournament Overall Standings (Tournament modes only) ---
+    if (showTourn) {
+      const tournY = cursorY + racePanelH + panelGap;
+      const tournH = availH - racePanelH - panelGap;
+      this._drawSubPanel(ctx, innerX, tournY, innerW, tournH, '#091129', '#2d4c94');
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.gold;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('TOURNAMENT STANDING', innerX + 10, tournY + 7);
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'right';
+      ctx.fillText('OVERALL PTS', innerX + innerW - 10, tournY + 7);
+
+      const tRows = rs.tournamentInfo.standings;
+      const tListY = tournY + 28;
+      const tListH = tournH - 34;
+      const tRowCount = Math.max(1, Math.min(6, tRows.length));
+      const tRowH = Math.min(40, Math.floor(tListH / tRowCount));
+
+      tRows.slice(0, 6).forEach((entry, idx) => {
+        const ry = tListY + idx * tRowH;
+        const boxH = Math.max(22, tRowH - 4);
+        const midY = ry + boxH * 0.5 + 1;
+        const isDisconnected = Boolean(entry.disconnected || entry.rowClass === 'disconnected-row');
+
+        if (isDisconnected) {
+          ctx.fillStyle = 'rgba(120, 136, 160, 0.08)';
+          ctx.fillRect(innerX + 4, ry, innerW - 8, boxH);
+        } else if (entry.rowClass === 'player-row') {
+          ctx.fillStyle = 'rgba(53, 208, 255, 0.20)';
+          ctx.fillRect(innerX + 4, ry, innerW - 8, boxH);
+        } else if (entry.rowClass === 'player2-row') {
+          ctx.fillStyle = 'rgba(255, 136, 48, 0.22)';
+          ctx.fillRect(innerX + 4, ry, innerW - 8, boxH);
+        } else if (idx % 2 === 1) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+          ctx.fillRect(innerX + 4, ry, innerW - 8, boxH);
+        }
+
+        const c = entry.color || [180, 200, 230];
+        if (vm.garage) {
+          ctx.save();
+          if (isDisconnected) ctx.globalAlpha = 0.32;
+          vm.garage.drawVehiclePreviewByRgb(ctx, innerX + 8, ry + 1, 38, boxH - 2, entry.body || 'suv', c, 0);
+          ctx.restore();
+        }
+
+        ctx.font = FONT.SMALL;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isDisconnected ? '#687890' : (entry.rank === 1 ? COL.gold : COL.text);
+        ctx.fillText(ordinal(entry.rank), innerX + 50, midY);
+
+        const nameX = innerX + 94;
+        ctx.fillStyle = isDisconnected
+          ? '#7a8ba3'
+          : (entry.rowClass === 'player-row'
+            ? COL.cyan
+            : (entry.rowClass === 'player2-row' ? '#ffb866' : COL.text));
+        ctx.fillText(this._fitText(ctx, entry.name, innerW - (nameX - innerX) - 130), nameX, midY);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = isDisconnected ? '#687890' : (entry.rank === 1 ? COL.gold : '#dce8ff');
+        ctx.fillText(isDisconnected ? `${entry.points} PTS • LEFT` : `${entry.points} PTS`, innerX + innerW - 10, midY);
+      });
+    }
+
+    // --- RIGHT PANEL: Full-Size Track Map filled to vertical space ---
+    this._drawFrame(ctx, mapFrameX, mapFrameY, mapFrameW, mapFrameH);
+
+    const mapPad = 10;
+    const mapX = mapFrameX + mapPad;
+    const mapY = mapFrameY + mapPad;
+    const mapSize = mapFrameH - mapPad * 2;
+
+    ctx.fillStyle = '#070d1c';
+    ctx.fillRect(mapX, mapY, mapSize, mapSize);
+
+    const mapSource = (vm.assets && vm.assets.trackMap && vm.assets.trackMap.canvas)
+      || (vm.assets && vm.assets.minimapCanvas);
+    if (mapSource) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(mapSource, mapX, mapY, mapSize, mapSize);
+      ctx.restore();
+    }
+
+    // Crisp inner border around the map
+    ctx.strokeStyle = '#3b5c8a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(mapX + 1, mapY + 1, mapSize - 2, mapSize - 2);
+
+    // Draw player positions on the full-size map (draw local player(s) last so they stay on top)
+    const trackSize = rs.trackSize || 1024;
+    const drawOrder = [...racers].sort((a, b) => {
+      const pa = a.isLocal ? 2 : (a.isP2 || a.isHuman ? 1 : 0);
+      const pb = b.isLocal ? 2 : (b.isP2 || b.isHuman ? 1 : 0);
+      return pa - pb;
+    });
+
+    for (const r of drawOrder) {
+      if (r.disconnected) continue;
+      const rx = mapX + Math.max(0, Math.min(1, r.x / trackSize)) * mapSize;
+      const ry = mapY + Math.max(0, Math.min(1, r.y / trackSize)) * mapSize;
+
+      if (r.exploded) {
+        // Bold red X at wreck site
+        const s = 8;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#050914';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(rx - s, ry - s);
+        ctx.lineTo(rx + s, ry + s);
+        ctx.moveTo(rx + s, ry - s);
+        ctx.lineTo(rx - s, ry + s);
+        ctx.stroke();
+
+        ctx.strokeStyle = COL.red;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(rx - s, ry - s);
+        ctx.lineTo(rx + s, ry + s);
+        ctx.moveTo(rx + s, ry - s);
+        ctx.lineTo(rx - s, ry + s);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const radius = r.isLocal ? 13 : (r.isP2 || r.isHuman ? 11 : 10);
+        const h = r.heading || 0;
+
+        // Heading pointer triangle
+        const tipDist = radius + 8;
+        const baseDist = radius - 2;
+        const spread = 0.55;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(rx + Math.cos(h) * tipDist, ry + Math.sin(h) * tipDist);
+        ctx.lineTo(rx + Math.cos(h + spread) * baseDist, ry + Math.sin(h + spread) * baseDist);
+        ctx.lineTo(rx + Math.cos(h - spread) * baseDist, ry + Math.sin(h - spread) * baseDist);
+        ctx.closePath();
+        ctx.fillStyle = r.isLocal ? COL.cyan : (r.isP2 ? COL.orange : '#ffffff');
+        ctx.strokeStyle = '#050914';
+        ctx.lineWidth = 2;
+        ctx.fill();
+        ctx.stroke();
+
+        // Marker body circle
+        ctx.beginPath();
+        ctx.arc(rx, ry, radius, 0, Math.PI * 2);
+        ctx.fillStyle = `rgb(${r.color[0]},${r.color[1]},${r.color[2]})`;
+        ctx.fill();
+        ctx.lineWidth = r.isLocal || r.isP2 ? 3 : 2;
+        ctx.strokeStyle = r.isLocal ? COL.cyan : (r.isP2 ? COL.orange : '#050914');
+        ctx.stroke();
+
+        // Outer black halo for local / P2 visibility
+        if (r.isLocal || r.isP2) {
+          ctx.beginPath();
+          ctx.arc(rx, ry, radius + 2, 0, Math.PI * 2);
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#050914';
+          ctx.stroke();
+        }
+
+        // Rank number inside marker
+        ctx.font = '900 13px "Courier New", Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#050914';
+        ctx.strokeText(String(r.rank), rx, ry + 1);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(String(r.rank), rx, ry + 1);
+        ctx.restore();
+      }
+
+      // Compact tag pill above human / local player markers
+      if (r.mapTag) {
+        ctx.save();
+        ctx.font = '700 12px "Courier New", Consolas, monospace';
+        const tw = Math.ceil(ctx.measureText(r.mapTag).width) + 10;
+        const th = 16;
+        const tx = Math.max(mapX + 4, Math.min(mapX + mapSize - tw - 4, Math.round(rx - tw * 0.5)));
+        const ty = Math.max(mapY + 4, Math.round(ry - 28));
+        ctx.fillStyle = 'rgba(5, 9, 20, 0.88)';
+        ctx.fillRect(tx, ty, tw, th);
+        ctx.strokeStyle = r.isLocal ? COL.cyan : (r.isP2 ? COL.orange : COL.gold);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, th - 1);
+        ctx.fillStyle = r.isLocal ? COL.cyan : (r.isP2 ? '#ffb866' : '#ffffff');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(r.mapTag, tx + tw * 0.5, ty + th * 0.5 + 0.5);
+        ctx.restore();
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 9. FINISH / STANDINGS OVERLAY
+  // -------------------------------------------------------------------------
+  _renderFinish(ctx, vm, focusId) {
+    const f = vm.finishData;
+    if (!f) return;
+    const fw = 880;
+    const fh = 580;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    // Badge
+    const finishBadge = f.badge || 'FINISH';
+    const finishBadgeW = this._measurePillWidth(ctx, finishBadge, FONT.SMALL, {
+      minW: 440,
+      padX: 32,
+      maxW: fw - 36,
+    });
+    this._drawPill(ctx, Math.round(UI_W * 0.5 - finishBadgeW * 0.5), fy + 16, finishBadgeW, 34, finishBadge, {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.SMALL,
+    });
+
+    // Rank Title
+    ctx.font = FONT.TITLE;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(this._fitText(ctx, f.rankTitle || 'FINISH', fw - 32), UI_W * 0.5, fy + 60);
+
+    // Subtitle / time / breakdown
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = '#dce8ff';
+    ctx.fillText(this._fitText(ctx, f.subtitle || '', fw - 32), UI_W * 0.5, fy + 108);
+
+    // Standings list
+    const backupIndices = Array.isArray(f.backupBuildIndices) ? f.backupBuildIndices : [];
+    const hasBackupPicker = backupIndices.length > 0;
+    const listX = fx + 18;
+    const listY = fy + 144;
+    const listW = fw - 36;
+    const listH = hasBackupPicker ? 264 : 348;
+    this._drawSubPanel(ctx, listX, listY, listW, listH, '#091129', '#2d4c94');
+
+    const rows = f.rows || [];
+    rows.slice(0, hasBackupPicker ? 6 : 8).forEach((row, idx) => {
+      const ry = listY + 6 + idx * 42;
+      const isDisconnected = Boolean(row.disconnected || row.rowClass === 'disconnected-row');
+      if (isDisconnected) {
+        ctx.fillStyle = 'rgba(120, 136, 160, 0.10)';
+        ctx.fillRect(listX + 4, ry, listW - 8, 36);
+      } else if (row.rowClass === 'player2-row') {
+        ctx.fillStyle = 'rgba(255, 136, 48, 0.25)';
+        ctx.fillRect(listX + 4, ry, listW - 8, 36);
+      } else if (row.rowClass === 'player-row') {
+        ctx.fillStyle = 'rgba(53, 208, 255, 0.22)';
+        ctx.fillRect(listX + 4, ry, listW - 8, 36);
+      }
+      const hasVehicleGraphic = Boolean(vm.garage && (row.body || row.color));
+      if (hasVehicleGraphic) {
+        ctx.save();
+        if (isDisconnected) ctx.globalAlpha = 0.32;
+        vm.garage.drawVehiclePreviewByRgb(ctx, listX + 10, ry + 1, 46, 34, row.body || 'suv', row.color || [180, 200, 230], 0);
+        ctx.restore();
+      }
+      const leftTextX = hasVehicleGraphic ? listX + 62 : listX + 12;
+      const rightEdgeX = listX + listW - 12;
+      ctx.font = FONT.BODY;
+      const rightTextW = Math.ceil(ctx.measureText(String(row.right || '')).width);
+      let leftMaxW = hasVehicleGraphic ? listW - 260 : listW - 210;
+      if (row.isWet) {
+        const wetW = 50;
+        const wetH = 22;
+        const wetX = rightEdgeX - rightTextW - 10 - wetW;
+        this._drawPill(ctx, wetX, ry + 7, wetW, wetH, 'WET', {
+          bg: '#0c233c',
+          border: COL.cyan,
+          color: '#7ee8ff',
+          font: FONT.SMALL,
+        });
+        leftMaxW = Math.min(leftMaxW, Math.max(80, wetX - leftTextX - 10));
+      }
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = isDisconnected
+        ? '#7a8ba3'
+        : (row.rowClass === 'player2-row' ? '#ffb866' : (row.rowClass === 'player-row' ? COL.cyan : COL.text));
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(this._fitText(ctx, row.left, leftMaxW), leftTextX, ry + 18);
+      ctx.textAlign = 'right';
+      ctx.fillText(row.right, rightEdgeX, ry + 18);
+    });
+
+    // Backup car selector when active car broke in a tournament but another valid car is in the garage
+    if (hasBackupPicker) {
+      const pickerY = listY + listH + 8;
+      const pickerH = 92;
+      this._drawSubPanel(ctx, listX, pickerY, listW, pickerH, '#0d1e3d', COL.gold);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.gold;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      const rdTxt = f.nextRoundNum ? ` FOR RD ${f.nextRoundNum}` : '';
+      const promptTxt = backupIndices.length > 1
+        ? `CAR BROKEN! SELECT A BACKUP CAR${rdTxt}:`
+        : `CAR BROKEN! BACKUP CAR READY${rdTxt}:`;
+      ctx.fillText(promptTxt, listX + listW * 0.5, pickerY + 10);
+
+      const bGap = 8;
+      const maxRowW = listW - 24;
+      const btnW = Math.min(200, Math.floor((maxRowW - bGap * (backupIndices.length - 1)) / backupIndices.length));
+      const totalRowW = btnW * backupIndices.length + bGap * (backupIndices.length - 1);
+      const startX = listX + Math.round((listW - totalRowW) * 0.5);
+      const btnY = pickerY + 38;
+
+      backupIndices.forEach((buildIdx, i) => {
+        const b = vm.builds[buildIdx];
+        if (!b) return;
+        const col = LIVERY_COLORS[getBuildColorIdx(b)] || LIVERY_COLORS[0];
+        this._drawButton(ctx, {
+          id: `finish-backup-${buildIdx}`,
+          x: startX + i * (btnW + bGap),
+          y: btnY,
+          w: btnW,
+          h: DIM.TAB_H,
+          label: `${buildIdx + 1}. ${b.name}`,
+          variant: buildIdx === f.selectedBackupIdx ? 'active' : 'secondary',
+          font: FONT.SMALL,
+          align: 'left',
+          swatchColor: col.hex,
+          focusId,
+          onClick: () => f.onSelectBackup && f.onSelectBackup(buildIdx),
+        });
+      });
+    }
+
+    // Bottom Action Buttons
+    const btns = [];
+    btns.push({ id: 'finish-0', label: f.primaryLabel || 'RACE AGAIN', variant: 'secondary', onClick: f.onPrimary });
+    if (f.showSecondary) {
+      btns.push({ id: 'finish-1', label: f.secondaryLabel || 'TRACKS', variant: 'secondary', onClick: f.onSecondary });
+    }
+    btns.push({ id: `finish-${btns.length}`, label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu });
+
+    const bw = 224;
+    const gap = 12;
+    const totalW = btns.length * bw + (btns.length - 1) * gap;
+    const sx = Math.round((UI_W - totalW) * 0.5);
+    const by = fy + fh - 60;
+
+    btns.forEach((b, i) => {
+      this._drawButton(ctx, {
+        id: b.id,
+        x: sx + i * (bw + gap),
+        y: by,
+        w: bw,
+        h: DIM.BTN_H,
+        label: b.label,
+        variant: b.variant,
+        font: FONT.BODY,
+        disabled: !b.onClick,
+        focusId,
+        onClick: b.onClick,
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 10. MECHANIC SKILL CHECK QUIZ MODAL
+  // -------------------------------------------------------------------------
+  _renderQuizModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const q = vm.activeQuiz;
+    const fw = 880;
+    const fh = 590;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    // Top bar: Action badge + Progress stars (or Job Earnings pill)
+    const badgeW = q.isJob ? 380 : 260;
+    this._drawPill(ctx, fx + 16, fy + 16, badgeW, 36, q.actionLabel || 'SKILL CHECK', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.BODY,
+    });
+
+    if (q.isJob) {
+      const earnedText = `EARNED: $${Number(q.earnedCash || 0).toLocaleString()}`;
+      this._drawPill(ctx, fx + fw - 16 - 230, fy + 16, 230, 36, earnedText, {
+        bg: '#0c2616',
+        border: '#38d86b',
+        color: COL.green,
+        font: FONT.BODY,
+      });
+    } else {
+      const starCount = Math.max(1, q.requiredStreak || 1);
+      if (starCount <= 10) {
+        const starsW = starCount * 24 + 24;
+        this._drawSubPanel(ctx, fx + fw - 16 - starsW, fy + 16, starsW, 36, '#0c2616', '#38d86b');
+        this._drawStars(ctx, fx + fw - 4 - starsW, fy + 25, q.correctStreak || 0, COL.gold, 18, 6, starCount);
+      } else {
+        const streakTxt = `STREAK: ${q.correctStreak || 0} / ${starCount}`;
+        this._drawPill(ctx, fx + fw - 16 - 210, fy + 16, 210, 36, streakTxt, {
+          bg: '#0c2616',
+          border: '#38d86b',
+          color: COL.gold,
+          font: FONT.BODY,
+        });
+      }
+    }
+
+    // Part Title & Scope
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    const titleLine = q.isJob
+      ? (q.partName || 'QUESTIONS CORRECT: 0')
+      : `${q.partName} (${q.quality})`;
+    ctx.fillText(this._fitText(ctx, titleLine, fw - 32), fx + 16, fy + 62);
+
+    if (q.scopeText) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#79b8ff';
+      ctx.fillText(this._fitText(ctx, q.scopeText, fw - 32), fx + 16, fy + 92);
+    }
+
+    // Question Prompt Box
+    const promptY = fy + 118;
+    const promptH = 128;
+    this._drawSubPanel(ctx, fx + 16, promptY, fw - 32, promptH, '#0c1633', '#2d4c94');
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    this._drawWrappedText(ctx, q.promptText || '', fx + 26, promptY + 10, fw - 52, 26, 4);
+
+    // Choices
+    const choicesY = promptY + promptH + 10;
+    const choices = q.choices || [];
+    choices.forEach((choiceText, idx) => {
+      this._drawButton(ctx, {
+        id: `quiz-choice-${idx}`,
+        x: fx + 16,
+        y: choicesY + idx * 54,
+        w: fw - 32,
+        h: DIM.BTN_H,
+        label: `${idx + 1}. ${choiceText}`,
+        variant: 'secondary',
+        font: FONT.BODY,
+        align: 'left',
+        disabled: q.busy,
+        focusId,
+        onClick: () => vm.actions.answerQuiz(idx),
+      });
+    });
+
+    // Result Notice
+    if (q.resultNotice) {
+      this._drawNoticeToast(ctx, q.resultNotice, fx + 16, fy + fh - 106, fw - 32, 36);
+    }
+
+    // Cancel / Continue Button
+    this._drawButton(ctx, {
+      id: 'quiz-cancel-btn',
+      x: Math.round(UI_W * 0.5 - 110),
+      y: fy + fh - 60,
+      w: 220,
+      h: DIM.BTN_H,
+      label: q.cancelLabel || 'CANCEL',
+      variant: q.done ? 'secondary' : 'danger',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.closeQuiz,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 10B. SELECT VEHICLE MODAL (SHOWS ALL LEGAL VEHICLES FOR CURRENT ACTION)
+  // -------------------------------------------------------------------------
+  _renderVehicleSelectModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.86)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const vsm = vm.vehicleSelectModal;
+    if (!vsm) return;
+
+    const fw = 980;
+    const fh = 620;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const innerX = fx + 24;
+    const innerW = fw - 48;
+
+    // Header Row: Badge + Right Pill
+    const vsmBadge = vsm.badge || 'SELECT VEHICLE';
+    const vsmRightW = vsm.rightPill
+      ? this._measurePillWidth(ctx, vsm.rightPill, FONT.BODY, { minW: 200, padX: 28 })
+      : 0;
+    const vsmBadgeW = this._measurePillWidth(ctx, vsmBadge, FONT.BODY, {
+      minW: 230,
+      padX: 28,
+      maxW: innerW - (vsmRightW ? vsmRightW + 12 : 0),
+    });
+    this._drawPill(ctx, innerX, fy + 16, vsmBadgeW, 38, vsmBadge, {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.BODY,
+    });
+
+    if (vsm.rightPill) {
+      const isFee = vsm.entryFee > 0;
+      this._drawPill(ctx, fx + fw - 24 - vsmRightW, fy + 16, vsmRightW, 38, vsm.rightPill, {
+        bg: isFee ? '#0c2616' : '#0c2438',
+        border: isFee ? '#38d86b' : COL.cyan,
+        color: isFee ? COL.green : COL.cyan,
+        font: FONT.BODY,
+      });
+    }
+
+    // Event Title & Rule Subtitle
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(this._fitText(ctx, vsm.title || 'CHOOSE YOUR RIDE', innerW), innerX, fy + 64);
+
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.textDim;
+    ctx.fillText(this._fitText(ctx, vsm.subtitle || 'SELECT A LEGAL VEHICLE TO CONTINUE', innerW), innerX, fy + 94);
+
+    const listTopY = fy + 122;
+    const entries = Array.isArray(vsm.entries) ? vsm.entries : [];
+    const hasError = Boolean(vsm.errorText);
+
+    if (entries.length === 0) {
+      const boxH = 170;
+      const boxY = listTopY + 90;
+      this._drawSubPanel(ctx, innerX, boxY, innerW, boxH, '#301018', COL.red);
+
+      ctx.font = FONT.HEAD;
+      ctx.fillStyle = '#ff9c9c';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('NO LEGAL VEHICLES AVAILABLE', UI_W * 0.5, boxY + 26);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#f4f8ff';
+      ctx.textAlign = 'left';
+      this._drawWrappedText(
+        ctx,
+        vsm.emptyMessage || 'No race-ready vehicles in your Garage.',
+        innerX + 28,
+        boxY + 72,
+        innerW - 56,
+        28,
+        3
+      );
+    } else {
+      const cardH = 74;
+      const gap = 8;
+      entries.forEach((entry, i) => {
+        const cy = listTopY + i * (cardH + gap);
+        const id = `veh-select-${i}`;
+        const hovered = this._isHovered(id);
+        const focused = this._isFocused(id, focusId) || (!focusId && !this.hoveredId && i === vm.vehicleSelectIdx && !hasError);
+        const disabled = hasError || Boolean(vsm.busy);
+
+        // Shadow
+        ctx.fillStyle = COL.black;
+        ctx.fillRect(innerX + 4, cy + 4, innerW, cardH);
+
+        // Card Fill (red highlight when focused/hovered)
+        if (disabled) {
+          ctx.fillStyle = '#151c2e';
+        } else if (hovered || focused) {
+          ctx.fillStyle = '#c92a2a';
+        } else {
+          ctx.fillStyle = '#0e1d42';
+        }
+        ctx.fillRect(innerX, cy, innerW, cardH);
+
+        // Border
+        ctx.strokeStyle = disabled
+          ? '#3a4a66'
+          : ((hovered || focused) ? COL.gold : '#4e73b5');
+        ctx.lineWidth = (hovered || focused) ? 3 : 2;
+        ctx.strokeRect(innerX + 1, cy + 1, innerW - 2, cardH - 2);
+
+        const st = entry.stats;
+        const previewX = innerX + 10;
+        const previewY = cy + 5;
+        const previewW = 86;
+        const previewH = cardH - 10;
+        this._drawSubPanel(ctx, previewX, previewY, previewW, previewH, '#081024', (entry.color && entry.color.hex) || '#4e73b5');
+        if (vm.garage) {
+          const colorIdx = entry.colorIdx != null ? entry.colorIdx : getBuildColorIdx(entry.build);
+          vm.garage.drawChassisPreview(ctx, previewX, previewY, previewW, previewH, st.body, colorIdx, st.liftNorm);
+        }
+
+        const contentX = previewX + previewW + 14;
+
+        // Top Row: # + Name + Chassis + Tags (left) | MPH + Trans (right)
+        ctx.font = FONT.HEAD;
+        ctx.fillStyle = disabled ? '#8b99b2' : '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        const nameTxt = `${i + 1}. ${entry.build.name}`;
+        const fittedName = this._fitText(ctx, nameTxt, 280);
+        ctx.fillText(fittedName, contentX, cy + 9);
+        const nameW = ctx.measureText(fittedName).width;
+
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = (hovered || focused) ? '#ffe6e6' : COL.textDim;
+        const chTxt = `(${st.chassisDef.name})`;
+        const fittedCh = this._fitText(ctx, chTxt, 155);
+        ctx.fillText(fittedCh, contentX + nameW + 8, cy + 15);
+        const chW = ctx.measureText(fittedCh).width;
+
+        const tagX = contentX + nameW + chW + 16;
+        if (st.isOverweight) {
+          this._drawPill(ctx, tagX, cy + 10, 116, 24, 'OVERWEIGHT', {
+            bg: '#381e08',
+            border: COL.orange,
+            color: COL.orange,
+            font: FONT.SMALL,
+          });
+        }
+
+        ctx.font = FONT.BODY;
+        ctx.fillStyle = disabled ? '#7f8da6' : ((hovered || focused) ? COL.gold : COL.cyan);
+        ctx.textAlign = 'right';
+        ctx.fillText(`${entry.mph} MPH  •  ${st.transmissionMode}`, innerX + innerW - 14, cy + 12);
+
+        // Bottom Row: 4 Stat Ratings (left) + Weight (right)
+        ctx.font = FONT.SMALL;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#dce8ff';
+        const statsLine = `LIFT ${st.stars.lift.toFixed(1)}★   HND ${st.stars.handling.toFixed(1)}★   TRQ ${st.stars.torque.toFixed(1)}★   PWR ${st.stars.power.toFixed(1)}★`;
+        ctx.fillText(statsLine, contentX, cy + 46);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = st.isOverweight ? COL.orange : ((hovered || focused) ? '#ffe6e6' : COL.textDim);
+        ctx.fillText(
+          `WT ${st.totalWeight.toLocaleString()} / ${st.maxWeight.toLocaleString()} LBS`,
+          innerX + innerW - 14,
+          cy + 46
+        );
+
+        this._registerHit({
+          id,
+          x: innerX,
+          y: cy,
+          w: innerW,
+          h: cardH,
+          disabled,
+          onClick: () => vm.actions.selectVehicleEntry(i),
+        });
+      });
+    }
+
+    // Optional error banner (e.g. insufficient cash on Play Again)
+    if (vsm.errorText) {
+      const errY = fy + fh - 114;
+      this._drawSubPanel(ctx, innerX, errY, innerW, 42, '#401014', COL.red);
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#ff9c9c';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(this._fitText(ctx, vsm.errorText, innerW - 24), UI_W * 0.5, errY + 21);
+    }
+
+    // Footer Buttons
+    const btnY = fy + fh - 60;
+    const showGarageBtn = entries.length === 0 && vsm.canGoToGarage;
+    if (showGarageBtn) {
+      const btnW = 220;
+      this._drawButton(ctx, {
+        id: 'veh-select-garage',
+        x: Math.round(UI_W * 0.5 - btnW - 10),
+        y: btnY,
+        w: btnW,
+        h: DIM.BTN_H,
+        label: 'GO TO GARAGE',
+        variant: 'secondary',
+        font: FONT.BODY,
+        focusId,
+        onClick: vm.actions.goToGarageFromVehicleSelect,
+      });
+      this._drawButton(ctx, {
+        id: 'veh-select-cancel',
+        x: Math.round(UI_W * 0.5 + 10),
+        y: btnY,
+        w: btnW,
+        h: DIM.BTN_H,
+        label: 'CANCEL',
+        variant: 'danger',
+        font: FONT.BODY,
+        focusId,
+        onClick: vm.actions.closeVehicleSelect,
+      });
+    } else {
+      this._drawButton(ctx, {
+        id: 'veh-select-cancel',
+        x: Math.round(UI_W * 0.5 - 110),
+        y: btnY,
+        w: 220,
+        h: DIM.BTN_H,
+        label: 'CANCEL',
+        variant: 'danger',
+        font: FONT.BODY,
+        focusId,
+        onClick: vm.actions.closeVehicleSelect,
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 10B. AUDIO SETTINGS MODAL
+  // -------------------------------------------------------------------------
+  _renderAudioSettingsModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const fw = 740;
+    const fh = 472;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    // Header badge + global Mute toggle
+    this._drawPill(ctx, fx + 18, fy + 16, 232, 38, 'AUDIO SETTINGS', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.BODY,
+    });
+
+    this._drawButton(ctx, {
+      id: 'audio-mute-btn',
+      x: fx + fw - 178,
+      y: fy + 16,
+      w: 160,
+      h: 38,
+      label: vm.muted ? 'UNMUTE ALL' : 'MUTE ALL',
+      variant: vm.muted ? 'danger' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.toggleMute,
+    });
+
+    const vols = vm.audioVolumes || { bgm: 0.5, sfx: 1, radio: 1, engine: 1 };
+    const rows = [
+      { key: 'bgm', label: 'BGM MUSIC' },
+      { key: 'sfx', label: 'GAME SOUND' },
+      { key: 'radio', label: 'RADIO CALLOUT' },
+      { key: 'engine', label: 'ENGINE' },
+    ];
+
+    const panelX = fx + 18;
+    const panelY = fy + 70;
+    const panelW = fw - 36;
+    const panelH = 286;
+    this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#0c1633', '#2d4c94');
+
+    const rowH = 62;
+    const rowGap = 6;
+    const startY = panelY + 12;
+
+    rows.forEach((row, idx) => {
+      const ry = startY + idx * (rowH + rowGap);
+      const rx = panelX + 12;
+      const rw = panelW - 24;
+      const rowFocusId = `audio-row-${idx}`;
+      const isFocused = focusId === rowFocusId;
+      const val = Math.max(0, Math.min(1, Number(vols[row.key] ?? 1)));
+      const pct = Math.round(val * 100);
+
+      // Row background
+      ctx.fillStyle = isFocused ? '#1a2f63' : '#101d42';
+      ctx.fillRect(rx, ry, rw, rowH);
+      ctx.strokeStyle = isFocused ? COL.gold : '#2b4570';
+      ctx.lineWidth = isFocused ? 3 : 2;
+      ctx.strokeRect(rx + 1, ry + 1, rw - 2, rowH - 2);
+
+      // Label
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = isFocused ? COL.gold : COL.text;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(row.label, rx + 14, ry + rowH * 0.5 + 1);
+
+      // Controls geometry: [-] [slider bar] [+] [100%]
+      const decX = rx + 214;
+      const btnY = ry + Math.round((rowH - 36) * 0.5);
+      const btnW = 40;
+      const btnH = 36;
+
+      this._drawButton(ctx, {
+        id: `audio-dec-${row.key}`,
+        x: decX,
+        y: btnY,
+        w: btnW,
+        h: btnH,
+        label: '-',
+        variant: 'secondary',
+        font: FONT.HEAD,
+        focusId,
+        onClick: () => vm.actions.adjustAudioVolume(row.key, -0.05),
+      });
+
+      const barX = decX + btnW + 12;
+      const barW = 264;
+      const barH = 26;
+      const barY = ry + Math.round((rowH - barH) * 0.5);
+
+      const sliderId = `audio-slider-${row.key}`;
+      const isHovered = this.hoveredId === sliderId || (this.activeDragItem && this.activeDragItem.id === sliderId);
+
+      // Slider track
+      ctx.fillStyle = '#070e21';
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.strokeStyle = isHovered || isFocused ? COL.gold : '#4a6ba3';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(barX + 1, barY + 1, barW - 2, barH - 2);
+
+      // Filled portion
+      const innerX = barX + 4;
+      const innerY = barY + 4;
+      const innerW = barW - 8;
+      const innerH = barH - 8;
+      const fillW = Math.round(innerW * val);
+      if (fillW > 0) {
+        ctx.fillStyle = vm.muted ? '#4a5670' : (isFocused ? COL.gold : COL.cyan);
+        ctx.fillRect(innerX, innerY, fillW, innerH);
+        // 16-bit top highlight stripe
+        ctx.fillStyle = vm.muted ? '#63718f' : '#ffffff';
+        ctx.globalAlpha = 0.28;
+        ctx.fillRect(innerX, innerY, fillW, 4);
+        ctx.globalAlpha = 1;
+      }
+
+      // Quarter tick marks (25%, 50%, 75%)
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      for (let t = 1; t <= 3; t++) {
+        const tx = Math.round(innerX + innerW * (t * 0.25));
+        ctx.fillRect(tx, innerY, 2, innerH);
+      }
+
+      // Slider thumb
+      const thumbW = 10;
+      const thumbX = Math.round(innerX + fillW - thumbW * 0.5);
+      ctx.fillStyle = isHovered || isFocused ? '#ffffff' : COL.frameBorder;
+      ctx.fillRect(thumbX, barY - 2, thumbW, barH + 4);
+      ctx.strokeStyle = COL.black;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(thumbX, barY - 2, thumbW, barH + 4);
+
+      this.hitItems.push({
+        id: sliderId,
+        x: barX - 4,
+        y: barY - 6,
+        w: barW + 8,
+        h: barH + 12,
+        cursor: 'ew-resize',
+        hoverSound: false,
+        onDrag: (px) => {
+          const ratio = Math.max(0, Math.min(1, (px - innerX) / innerW));
+          vm.actions.setAudioVolume(row.key, ratio);
+        },
+      });
+
+      const incX = barX + barW + 12;
+      this._drawButton(ctx, {
+        id: `audio-inc-${row.key}`,
+        x: incX,
+        y: btnY,
+        w: btnW,
+        h: btnH,
+        label: '+',
+        variant: 'secondary',
+        font: FONT.HEAD,
+        focusId,
+        onClick: () => vm.actions.adjustAudioVolume(row.key, 0.05),
+      });
+
+      // Percentage readout
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = (vm.muted || pct === 0) ? COL.red : (isFocused ? COL.gold : COL.cyan);
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${pct}%`, rx + rw - 12, ry + rowH * 0.5 + 1);
+    });
+
+    // Mute status line
+    if (vm.muted) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.red;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('AUDIO MUTED', UI_W * 0.5, panelY + panelH + 24);
+    }
+
+    // Bottom action buttons
+    const btnW = 220;
+    const btnY = fy + fh - 64;
+    this._drawButton(ctx, {
+      id: 'audio-reset-btn',
+      x: Math.round(UI_W * 0.5 - btnW - 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'RESET DEFAULTS',
+      variant: 'secondary',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.resetAudioVolumes,
+    });
+    this._drawButton(ctx, {
+      id: 'audio-close-btn',
+      x: Math.round(UI_W * 0.5 + 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'DONE',
+      variant: 'secondary',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.closeAudioSettings,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 11. PURCHASE CONFIRMATION MODAL
+  // -------------------------------------------------------------------------
+  _renderConfirmModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const c = vm.activeConfirm;
+    const fw = 660;
+    const fh = 360;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    this._drawPill(ctx, fx + 16, fy + 16, 260, 36, c.badge || 'CONFIRM PURCHASE', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.SMALL,
+    });
+    if (c.price !== null && c.price !== undefined) {
+      this._drawPill(ctx, fx + fw - 166, fy + 16, 150, 36, `$${Number(c.price || 0).toLocaleString()}`, {
+        bg: '#0c2616',
+        border: '#38d86b',
+        color: COL.green,
+        font: FONT.BODY,
+      });
+    } else if (c.rightPill) {
+      this._drawPill(ctx, fx + fw - 166, fy + 16, 150, 36, c.rightPill, {
+        bg: '#401014',
+        border: COL.red,
+        color: '#ff9c9c',
+        font: FONT.BODY,
+      });
+    }
+
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(this._fitText(ctx, c.title || 'BUY ITEM', fw - 32), UI_W * 0.5, fy + 68);
+
+    this._drawSubPanel(ctx, fx + 16, fy + 106, fw - 32, 92, '#0c1633', '#2d4c94');
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = '#dce8ff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    this._drawWrappedText(ctx, c.desc || '', fx + 26, fy + 116, fw - 52, 24, 3);
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.fillText(this._fitText(ctx, c.balanceText || '', fw - 32), UI_W * 0.5, fy + 216);
+
+    const btnW = 190;
+    const btnY = fy + fh - 62;
+    this._drawButton(ctx, {
+      id: 'confirm-ok-btn',
+      x: Math.round(UI_W * 0.5 - btnW - 10),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: c.confirmLabel || 'CONFIRM',
+      variant: c.confirmVariant === 'danger' ? 'danger' : 'secondary',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.acceptConfirm,
+    });
+    this._drawButton(ctx, {
+      id: 'confirm-cancel-btn',
+      x: Math.round(UI_W * 0.5 + 10),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'CANCEL',
+      variant: c.confirmVariant === 'danger' ? 'secondary' : 'danger',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.closeConfirm,
+    });
+  }
+}
