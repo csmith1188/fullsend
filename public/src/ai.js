@@ -7,8 +7,17 @@
 //    and track-height.png to avoid unclimbable hills, rapid-incline damage, rocks,
 //    grass, and walls while hugging optimal corners and pit strips.
 
-import { SURFACE_PHYSICS } from './config.js';
+import { SURFACE_PHYSICS, GEAR_RATIOS } from './config.js';
 import { SURFACE_TYPES } from './track-data.js';
+import {
+  resistancePush,
+  terrainRoughness,
+  dirtResistance,
+  lowLiftVulnerability,
+} from './physics.js';
+
+// 4th gear: the ratio a clean run wants to hold when estimating resistance.
+const CRUISE_TORQUE_MULT = GEAR_RATIOS[3].torqueMult;
 
 const MAIN_CANDIDATE_LANES = [-32, -22, -12, 0, 12, 22, 32];
 const BRANCH_LANE_FRACS = [-0.62, -0.32, 0, 0.32, 0.62];
@@ -21,6 +30,10 @@ function wrapAngle(a) {
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function grooveNeedFor(liftFactor) {
+  return clamp((0.78 - liftFactor) * 1.6, 0, 1.15);
 }
 
 function forwardDeltaT(fromT, toT) {
@@ -68,7 +81,10 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
   const torqueFactor = spec.torqueFactor ?? 1.0;
   const powerFactor = spec.powerFactor ?? 1.0;
   const handlingFactor = spec.handlingFactor ?? 1.0;
+  const weightFactor = spec.weightFactor ?? 1.0;
+  const push = resistancePush(torqueFactor, powerFactor, CRUISE_TORQUE_MULT, weightFactor);
   const inclineFactor = torqueFactor * 0.65 + powerFactor * 0.35;
+  const grooveNeed = grooveNeedFor(liftFactor);
   const liftClearance = (liftFactor - 0.5) * 0.24;
   const maxClimbSlope = Math.max(0.18, 0.20 + clamp(inclineFactor, 0.50, 1.65) * 0.28 + liftClearance);
 
@@ -123,22 +139,30 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
       const hAhead = track.getHeightAt(wx + pt.tx * 3.5, wy + pt.ty * 3.5);
       const stepSlope = (hAhead - hHere) / 3.5;
       const worstSlope = Math.max(fwdSlope, stepSlope);
+      const latSlopeAbs = Math.abs(track.getSlopeAlong(wx, wy, pt.nx, pt.ny, 3.0));
+      const pitchChange = Math.max(0, Math.abs(fwdSlope - prevSlope) - 0.04);
+      const roughness = isOffroad
+        ? terrainRoughness(latSlopeAbs, Math.abs(fwdSlope), pitchChange)
+        : 0;
 
-      // Estimate surface speed (lift-driven) & decoupled lift damage matching physics.js
+      // Estimate surface speed & lift damage matching physics.js.
+      // Smooth dirt uses the groove blend; rocks and shoulders stay lift-gated.
       let surfSpeedMult = surfCfg.speedMult;
       let estLiftDamageRate = 0;
       if (isOffroad) {
         const surfLiftMult = (surf === SURFACE_TYPES.ROCKS || surf === SURFACE_TYPES.OFFROAD) ? 2.0 : 1.0;
         const liftCurve = Math.pow(liftFactor, 2.3);
-        if (surf === SURFACE_TYPES.ROCKS) {
+        let pitchFactor = 0.55 + Math.abs(fwdSlope) * 3.0 + pitchChange * 1.8;
+        if (surf === SURFACE_TYPES.DIRT) {
+          const dirt = dirtResistance(liftFactor, roughness, push);
+          surfSpeedMult = dirt.speedMult;
+          pitchFactor = dirt.wearPitch;
+        } else if (surf === SURFACE_TYPES.ROCKS) {
           surfSpeedMult = 0.38 + 0.74 * liftCurve;
-        } else if (surf === SURFACE_TYPES.OFFROAD) {
-          surfSpeedMult = 0.40 + 0.70 * liftCurve;
         } else {
-          surfSpeedMult = 0.58 + 0.60 * liftCurve;
+          surfSpeedMult = 0.40 + 0.70 * liftCurve;
         }
         const cruiseNorm = clamp((baseCruiseSpeed * surfSpeedMult) / 172, 0.2, 1.4);
-        const pitchFactor = 0.55 + Math.abs(fwdSlope) * 3.0;
         estLiftDamageRate = 6.8 * surfLiftMult * Math.pow(cruiseNorm, 1.85) * pitchFactor * liftMitigation;
       }
 
@@ -169,7 +193,9 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
         segWear += estLiftDamageRate * segTime;
       }
 
-      const probeScore = segTime + segWear * 0.14 + probeStall;
+      // High-lift rigs prefer the straighter probe. Low-lift cars take the fast groove probe.
+      const straightBias = Math.abs(lat) * (1 - grooveNeed) * 0.003;
+      const probeScore = segTime + segWear * 0.14 + probeStall + straightBias;
       if (probeScore < bestProbeScore) {
         bestProbeScore = probeScore;
         bestSegTime = segTime;
@@ -247,7 +273,7 @@ export function shouldTakeBranch(racer, track, branch) {
  * Score a candidate lateral lane along the active guide path (main spline or branch)
  * based on this AI car's specific stats:
  *  - torqueFactor & powerFactor: max climbable slope & uphill speed loss
- *  - liftFactor & damageResistance: offroad/rock wear & rapid-incline impact hits
+ *  - liftFactor & damageResistance: offroad/rock wear, mound roughness, and landing risk
  *  - handlingFactor: corner apex preference & grass slip penalty
  */
 function scoreCandidateLane(
@@ -269,6 +295,9 @@ function scoreCandidateLane(
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const liftMitigation = 1.0 - clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
+  const weightFactor = spec.weightFactor ?? 1.0;
+  const push = resistancePush(torqueFactor, powerFactor, CRUISE_TORQUE_MULT, weightFactor);
+  const grooveNeed = grooveNeedFor(liftFactor);
   const liftClearance = (liftFactor - 0.5) * 0.24;
   const maxClimbSlope = Math.max(0.18, 0.20 + clamp(inclineFactor, 0.50, 1.65) * 0.28 + liftClearance);
   const safeClimbLimit = maxClimbSlope * 0.80;
@@ -340,10 +369,28 @@ function scoreCandidateLane(
       cost += worstSlope * 10;
     }
 
-    // Rapid incline spike cost (impact damage, mitigated by Impact Armor)
+    // Rapid incline spike / landing risk. Low lift bottoms out; high lift soaks it.
     const spike = worstSlope - prevSlope;
     if (spike > 0.10 && worstSlope > 0.12) {
-      cost += spike * impactMitigation * lowIntegrityMult * 75;
+      const liftVuln = lowLiftVulnerability(liftFactor);
+      cost += spike * impactMitigation * liftVuln * lowIntegrityMult * 58;
+    }
+
+    // Groove vs mound. Low-lift cars pay heavily to leave the smooth rut.
+    // High-lift rigs ignore the winding trough and keep a straighter line.
+    if (surf === SURFACE_TYPES.DIRT || surf === SURFACE_TYPES.ROCKS || surf === SURFACE_TYPES.OFFROAD) {
+      const latSlopeAbs = Math.abs(track.getSlopeAlong(wx, wy, sp.nx, sp.ny, 3.0));
+      const pitchChange = Math.max(0, Math.abs(fwdSlope - prevSlope) - 0.04);
+      const roughness = terrainRoughness(latSlopeAbs, Math.abs(fwdSlope), pitchChange);
+      const weakPush = clamp(0.9 / Math.max(0.45, push), 0.5, 2.2);
+      cost += roughness * grooveNeed * weakPush * 40;
+
+      const sideHeight = track.getHeightAt(wx + sp.nx * 3.0, wy + sp.ny * 3.0);
+      const latStep = Math.abs(sideHeight - hHere) / 3.0;
+      if (latStep > maxClimbSlope) {
+        const excess = latStep - maxClimbSlope;
+        cost += excess * lowLiftVulnerability(liftFactor) * impactMitigation * lowIntegrityMult * 85;
+      }
     }
     prevSlope = fwdSlope;
 

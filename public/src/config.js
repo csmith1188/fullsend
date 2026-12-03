@@ -11,9 +11,8 @@ export const TOTAL_LAPS = 3;
 export const RAIN_CHANCE = 0.2; // 1-in-5 chance of rain when a race starts
 
 // 5-speed transmission ratios (tuned for digital all-or-nothing throttle):
-// 1st–3rd provide punchy launch, climbing torque, and controllable full-gas cornering ceilings;
-// 4th reaches full rated top speed on standard straights;
-// 5th is a tall low-torque overdrive reserved for rare long straightaways, downhills, or boost runs.
+// torqueMult converts torque and power into wheel torque for climbs and rough dirt.
+// accelMult still scales flat acceleration. 5th is a tall low-torque overdrive.
 export const GEAR_RATIOS = [
   { gear: 1, maxSpeedFrac: 0.28, torqueMult: 1.85, accelMult: 0.42 },
   { gear: 2, maxSpeedFrac: 0.50, torqueMult: 1.48, accelMult: 0.32 },

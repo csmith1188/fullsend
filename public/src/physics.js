@@ -9,6 +9,63 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+/**
+ * Slope variance that separates a smooth dirt groove from rippled mound flanks.
+ * Steady climbs count less than cross-slope and sudden pitch changes.
+ */
+export function terrainRoughness(absLatSlope, pitchAngle, pitchChange) {
+  return clamp(
+    (absLatSlope || 0) * 1.15 +
+      (pitchChange || 0) * 2.4 +
+      Math.max(0, (pitchAngle || 0) - 0.08) * 0.55,
+    0,
+    1.6
+  );
+}
+
+/**
+ * Geared wheel torque divided by weight. Gears convert power into torque.
+ * Used for climbs and rough-dirt resistance, not flat pavement acceleration.
+ */
+export function resistancePush(torqueFactor, powerFactor, torqueMult, weightFactor) {
+  const wheelTorque = ((torqueFactor ?? 1) * 0.45 + (powerFactor ?? 1) * 0.55) * torqueMult;
+  return wheelTorque / clamp(weightFactor ?? 1, 0.72, 1.85);
+}
+
+/** Low-lift vehicles bottom out on berms and hard landings. High lift soaks the hit. */
+export function lowLiftVulnerability(liftFactor) {
+  return 1.35 - clamp(liftFactor ?? 0.5, 0, 1) * 0.75;
+}
+
+/** Off-road camber pull. Light, low-lift cars slot into the groove; heavy lifted rigs do not. */
+export function offroadCamberScale(liftFactor, weightFactor) {
+  const lift = clamp(liftFactor ?? 0.5, 0, 1);
+  const weight = clamp(weightFactor ?? 1, 0.72, 1.85);
+  return clamp((1.15 - lift) / weight, 0.35, 1.40);
+}
+
+/**
+ * Dirt speed, drag, and wear. A smooth groove stays near packed-dirt speed.
+ * Rough mounds fall back to the lift curve and cost speed unless push is high.
+ */
+export function dirtResistance(liftFactor, roughness, push) {
+  const lift = clamp(liftFactor ?? 0.5, 0, 1);
+  const liftCurve = Math.pow(lift, 2.3);
+  const liftSpeed = 0.58 + 0.60 * liftCurve;
+  const smoothSpeed = 0.94;
+  // The trough has some width. Only real mound roughness falls back to the lift curve.
+  const roughBlend = clamp(((roughness || 0) - 0.16) / 0.85, 0, 1);
+  let speedMult = smoothSpeed + (liftSpeed - smoothSpeed) * roughBlend;
+  const resistScale = clamp(Math.max(0, (roughness || 0) - 0.12) / Math.max(0.45, push || 0.45), 0, 1.15);
+  speedMult *= 1 - resistScale * 0.24;
+  speedMult = clamp(speedMult, 0.42, 0.96);
+  return {
+    speedMult,
+    dragMult: 1 + resistScale * 0.75,
+    wearPitch: 0.05 + Math.max(0, (roughness || 0) - 0.12) * 1.9,
+  };
+}
+
 export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, transmission = 'AUTO') {
   return {
     id: vehicleSpec.id,
@@ -397,10 +454,15 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
     latSpeed *= Math.exp(-0.9 * dt);
   } else {
-    // Grounded acceleration, braking, lift damage, slope gravity & boost
-    // Low gears boost effective Torque; high gears reduce Torque!
-    const torqueFactor = (spec.torqueFactor ?? 1.0) * gearCfg.torqueMult;
+    // Grounded acceleration, braking, lift damage, slope gravity & boost.
+    // Flat pavement accel stays on spec.accel * gear.accelMult.
+    // Gears convert power into wheel torque for climbs and rough-dirt resistance only.
+    const baseTorque = spec.torqueFactor ?? 1.0;
     const powerFactor = spec.powerFactor ?? 1.0;
+    const gearedTorque = baseTorque * gearCfg.torqueMult;
+    const gearedPower = powerFactor * gearCfg.torqueMult;
+    const weightFactor = clamp(spec.weightFactor ?? 1.0, 0.72, 1.85);
+    const push = resistancePush(baseTorque, powerFactor, gearCfg.torqueMult, weightFactor);
     const isOffroadSurface =
       surface === SURFACE_TYPES.DIRT ||
       surface === SURFACE_TYPES.ROCKS ||
@@ -410,16 +472,21 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       surface === SURFACE_TYPES.START_FINISH ||
       surface === SURFACE_TYPES.BOOST ||
       surface === SURFACE_TYPES.PIT_STRIP;
-    // On pavement, Power & Torque share hill climbing; offroad, Torque dominates steep climbs!
+    // Pavement shares geared torque and geared power. Off-road stays torque-heavy.
+    // High gears climb worse; 1st gear turns power into climbing torque.
     const inclineFactor = isPavedClimb
-      ? (torqueFactor * 0.48 + powerFactor * 0.52)
-      : (torqueFactor * 0.70 + powerFactor * 0.30);
+      ? (gearedTorque * 0.48 + gearedPower * 0.52)
+      : (gearedTorque * 0.70 + gearedPower * 0.30);
 
     // Sample terrain slope early so dirt/rock lift damage can use pitch angle & rate!
     const fwdSlope = track.getSlopeAlong(racer.x, racer.y, nfx, nfy, 3.0);
     const clampedSlope = clamp(fwdSlope, -0.85, 0.85);
     const aheadHeight = track.getHeightAt(racer.x + nfx * 3.5, racer.y + nfy * 3.5);
     const stepSlope = (aheadHeight - racer.z) / 3.5;
+    const latSlope = track.getSlopeAlong(racer.x, racer.y, nrx, nry, 3.0);
+    const pitchAngle = Math.abs(clampedSlope);
+    const pitchChange = Math.max(0, Math.abs(clampedSlope - racer.prevFwdSlope) - 0.04);
+    const roughness = terrainRoughness(Math.abs(latSlope), pitchAngle, pitchChange);
 
     let surfSpeedMult = surfCfg.speedMult;
     let surfAccelMult = surfCfg.accelMult;
@@ -433,17 +500,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     if (isOffroadSurface) {
       const surfaceLiftMult = (isRocks || surface === SURFACE_TYPES.OFFROAD) ? 2.0 : 1.0;
       const dLift = liftFactor - 0.5;
-      if (racer.speed > 18) {
-        const speedNorm = clamp(racer.speed / 172, 0, 1.4);
-        // Steep speed exponent so slowing down genuinely minimizes lift damage, while blasting fast punishes low-lift builds
-        const speedDistFactor = Math.pow(speedNorm, 1.85);
-        const pitchAngle = Math.abs(clampedSlope);
-        const pitchChange = Math.max(0, Math.abs(clampedSlope - racer.prevFwdSlope) - 0.04);
-        const pitchFactor = 0.55 + pitchAngle * 3.0 + pitchChange * 1.8;
-        const liftDamageRate = 6.8 * surfaceLiftMult * speedDistFactor * pitchFactor * liftMitigation;
-        applyIntegrityDamage(liftDamageRate * dt, DNF_REASONS.WEAR);
-      }
-
+      const liftCurve = Math.pow(liftFactor, 2.3);
       let minLiftMult;
       let maxLiftMult;
       if (isRocks) {
@@ -453,14 +510,31 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         minLiftMult = 0.40;
         maxLiftMult = 1.10;
       } else {
-        // DIRT
         minLiftMult = 0.58;
         maxLiftMult = 1.18;
       }
-      const liftCurve = Math.pow(liftFactor, 2.3);
-      surfSpeedMult = minLiftMult + (maxLiftMult - minLiftMult) * liftCurve;
+
+      // Groove floor is packed and fast. Mound flanks keep the lift curve and need torque.
+      // Rocks and off-track shoulders stay fully lift-gated.
+      let wearPitch = 0.55 + pitchAngle * 3.0 + pitchChange * 1.8;
+      if (surface === SURFACE_TYPES.DIRT) {
+        const dirt = dirtResistance(liftFactor, roughness, push);
+        surfSpeedMult = dirt.speedMult;
+        wearPitch = dirt.wearPitch;
+        surfDrag = Math.max(0.32, surfDrag * (1.0 - dLift * 0.95) * dirt.dragMult);
+      } else {
+        surfSpeedMult = minLiftMult + (maxLiftMult - minLiftMult) * liftCurve;
+        surfDrag = Math.max(0.32, surfDrag * (1.0 - dLift * 0.95));
+      }
       surfAccelMult = clamp(surfAccelMult * (1.0 + dLift * 0.85), 0.58, 1.48);
-      surfDrag = Math.max(0.32, surfDrag * (1.0 - dLift * 0.95));
+
+      if (racer.speed > 18) {
+        const speedNorm = clamp(racer.speed / 172, 0, 1.4);
+        // Steep speed exponent so slowing down genuinely minimizes lift damage, while blasting fast punishes low-lift builds
+        const speedDistFactor = Math.pow(speedNorm, 1.85);
+        const liftDamageRate = 6.8 * surfaceLiftMult * speedDistFactor * wearPitch * liftMitigation;
+        applyIntegrityDamage(liftDamageRate * dt, DNF_REASONS.WEAR);
+      }
     }
 
     // Gear top-speed ceiling & acceleration curve (lugging penalty if too high a gear at low RPM)
@@ -502,8 +576,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     if (input.brake > 0) {
       // Braking always takes priority over throttle (supports pressing B while thumb is still on A).
       // Braking power is determined by effective Handling and Vehicle Weight, degraded on slick grass.
-      const weightFactor = spec.weightFactor ?? 1.0;
-      const weightBrakeMult = Math.pow(1 / clamp(weightFactor, 0.72, 1.85), 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
+      const weightBrakeMult = Math.pow(1 / weightFactor, 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
       const handlingBrakeMult = clamp(0.35 + effHandlingFactor * 0.65, 0.50, 1.50);
       const grassBrakePenalty = isGrass ? (0.72 / (1.0 + highSpeedNorm * 0.95)) : 1.0;
       const brakePower = (spec.baseAccel ?? 159.375) * surfAccelMult * weightBrakeMult * handlingBrakeMult * grassBrakePenalty;
@@ -520,7 +593,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         // Dedicated high-torque reverse gear (higher torque than 1st gear, low top speed)
         isReversing = true;
         const revTorqueDrive = clamp(spec.torqueFactor ?? 1.0, 0.45, 2.0) * 0.72 + clamp(spec.powerFactor ?? 1.0, 0.45, 2.0) * 0.28;
-        const revWeightMult = Math.pow(1 / clamp(weightFactor, 0.72, 1.85), 0.30);
+        const revWeightMult = Math.pow(1 / weightFactor, 0.30);
         const revSurfMult = Math.max(0.72, surfAccelMult);
         const revProg = clamp(Math.max(0, -fwdSpeed) / 61, 0, 1);
         const revPowerCurve = 1.0 - 0.18 * revProg * revProg;
@@ -575,16 +648,16 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       }
     }
 
-    // 2) Very sudden steep inclines/ledges act like unclimbable hills/walls if the car lacks
-    // sufficient Torque/Power + Lift clearance -> deals Impact Damage (mitigated by Impact Armor)!
+    // 2) Very sudden steep inclines/ledges stall the car if it lacks Torque/Power + Lift clearance.
+    // Terrain impacts use low-lift vulnerability (not vehicle weight). Barrier walls stay weight-scaled.
     const liftClearance = (liftFactor - 0.5) * 0.22;
     const paveClimbBonus = isPavedClimb ? 0.20 : 0;
     const maxClimbSlope = Math.max(0.42, 0.36 + clamp(inclineFactor, 0.55, 1.75) * 0.28 + liftClearance + paveClimbBonus);
+    const terrainVuln = lowLiftVulnerability(liftFactor);
     if (stepSlope > maxClimbSlope && fwdSpeed > 0) {
       const excess = stepSlope - maxClimbSlope;
       if (racer.inclineDamageCooldown <= 0 && fwdSpeed > 32) {
-        const wallWeightMult = Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 1.35);
-        const rawImpact = (5 + excess * 36) * clamp(fwdSpeed / 100, 0.4, 1.5) * wallWeightMult;
+        const rawImpact = (5 + excess * 36) * clamp(fwdSpeed / 100, 0.4, 1.5) * terrainVuln;
         const impactDmg = Math.min(28, rawImpact * impactMitigation);
         if (impactDmg >= 1.5) {
           applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
@@ -613,11 +686,53 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       if (fwdSpeed < 14) fwdSpeed = -Math.min(28, excess * 51.5);
     }
 
+    // Oblique or sideways contact with a groove wall / berm. Only counts when actually
+    // driving into the flank, so sitting in the trough does not scrape the car.
+    if (Math.abs(latSpeed) > 36) {
+      const sideSign = latSpeed >= 0 ? 1 : -1;
+      const sideHeight = track.getHeightAt(
+        racer.x + nrx * sideSign * 3.0,
+        racer.y + nry * sideSign * 3.0
+      );
+      const latStep = (sideHeight - racer.z) / 3.0;
+      if (latStep > maxClimbSlope) {
+        const excess = latStep - maxClimbSlope;
+        if (racer.inclineDamageCooldown <= 0) {
+          const closing = Math.abs(latSpeed);
+          const rawImpact = (4 + excess * 30) * clamp(closing / 90, 0.35, 1.45) * terrainVuln;
+          const impactDmg = Math.min(16, rawImpact * impactMitigation);
+          if (impactDmg >= 1.5) {
+            applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
+            racer.inclineDamageCooldown = 0.35;
+            racer.rumble = Math.max(racer.rumble, Math.min(3.2, 0.8 + impactDmg * 0.12));
+            const sparkCount = impactDmg > 6 ? 4 : 2;
+            for (let s = 0; s < sparkCount; s++) {
+              spawnParticle(
+                particles,
+                racer.x + nrx * sideSign * 4 + (Math.random() - 0.5) * 3,
+                racer.y + nry * sideSign * 4 + (Math.random() - 0.5) * 3,
+                racer.z + 1.2,
+                nrx * sideSign * 18 + (Math.random() - 0.5) * 30,
+                nry * sideSign * 18 + (Math.random() - 0.5) * 30,
+                8 + Math.random() * 10,
+                2.0,
+                '#ffdd55',
+                0.22
+              );
+            }
+          }
+        }
+        latSpeed *= Math.exp(-(4 + excess * 16) * dt);
+        fwdSpeed *= Math.exp(-(excess * 5.5) * dt);
+      }
+    }
+
     racer.prevFwdSlope += (clampedSlope - racer.prevFwdSlope) * Math.min(1, 14 * dt);
 
-    // 4) Lateral bank / camber: banked pavement corners pull the SUV toward the inside apex!
-    const latSlope = track.getSlopeAlong(racer.x, racer.y, nrx, nry, 3.0);
-    latSpeed -= clamp(latSlope, -0.5, 0.5) * 108 * dt;
+    // Lateral bank / camber. Pavement banks pull every vehicle. Off-road camber
+    // slots light low-lift cars into the groove and mostly lets heavy rigs drive straight.
+    const camberScale = isOffroadSurface ? offroadCamberScale(liftFactor, weightFactor) : 1;
+    latSpeed -= clamp(latSlope, -0.5, 0.5) * 108 * camberScale * dt;
 
     // Aerodynamic, surface & cornering-scrub drag
     // Higher effective handling dramatically reduces cornering speed scrub in both normal turns and drifts.
@@ -815,7 +930,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   if (!racer.airborne) {
     const groundDeltaVz = (newGroundZ - prevGroundZ) / dt;
-    // Track natural upward terrain velocity proportional to actual speed & slope
+    // Pavement stays planted over hills. Off-road crests and groove walls can throw a car airborne.
+    const isPavedSurface =
+      surface === SURFACE_TYPES.PAVEMENT ||
+      surface === SURFACE_TYPES.START_FINISH ||
+      surface === SURFACE_TYPES.BOOST ||
+      surface === SURFACE_TYPES.PIT_STRIP;
+    // Track natural upward terrain velocity proportional to actual speed & slope.
+    // Both surfaces cap the same so a 2x hill does not throw the car off the map.
     if (groundDeltaVz > 3.0) {
       const naturalVz = clamp(groundDeltaVz * 0.52, 0, 18);
       racer.recentClimbVz = Math.max(racer.recentClimbVz * 0.65, naturalVz);
@@ -823,12 +945,6 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       racer.recentClimbVz *= Math.exp(-18 * dt);
     }
 
-    // Launch only on genuinely sharp crests/drop-offs at high speed; keep pavement cars planted over hills
-    const isPavedSurface =
-      surface === SURFACE_TYPES.PAVEMENT ||
-      surface === SURFACE_TYPES.START_FINISH ||
-      surface === SURFACE_TYPES.BOOST ||
-      surface === SURFACE_TYPES.PIT_STRIP;
     const minLaunchSpeed = isPavedSurface ? 155 : 140;
     const dropThreshold = isPavedSurface ? 0.95 : 0.85;
     const minClimbVz = isPavedSurface ? 11.5 : 10.0;
@@ -872,6 +988,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // Check touchdown
     if (racer.z <= newGroundZ) {
       const landedAirTime = racer.airTime;
+      const landVz = racer.vz;
       racer.z = newGroundZ;
       racer.vz = 0;
       racer.airborne = false;
@@ -887,6 +1004,36 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         }
         racer.vx *= 0.5;
         racer.vy *= 0.5;
+      }
+
+      // Slope-matched landing. A downslope cancels fall speed. Mild uphill grades are normal
+      // on tall maps and do not count; only the slope past that grade, or a sideways berm, slams.
+      // Lift and Impact Armor soak the hit so a crest on a 2x hill is not a wreck.
+      const landFwdSlope = track.getSlopeAlong(racer.x, racer.y, nfx, nfy, 3.0);
+      const landLatSlope = track.getSlopeAlong(racer.x, racer.y, nrx, nry, 3.0);
+      const fwdHarsh = landFwdSlope < 0
+        ? fwdSpeed * landFwdSlope
+        : Math.max(0, fwdSpeed) * Math.max(0, landFwdSlope - 0.22);
+      const impactV = Math.max(0, -landVz + fwdHarsh + latSpeed * landLatSlope);
+      if (landedAirTime > 0.18 && impactV > 18 && liftFactor < 0.62) {
+        const liftVuln = lowLiftVulnerability(liftFactor);
+        const impactDmg = Math.min(12, impactV * liftVuln * impactMitigation * 0.08);
+        if (impactDmg >= 1.5) {
+          applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
+          racer.rumble = Math.max(racer.rumble, Math.min(3.4, 0.7 + impactDmg * 0.1));
+        }
+        const scrub = clamp((impactV - 18) * (1.15 - liftFactor) * 0.007, 0, 0.28);
+        if (scrub > 0) {
+          fwdSpeed *= 1 - scrub;
+          latSpeed *= 1 - scrub * 0.55;
+          racer.vx = nfx * fwdSpeed + nrx * latSpeed;
+          racer.vy = nfy * fwdSpeed + nry * latSpeed;
+          racer.speed = Math.hypot(racer.vx, racer.vy);
+        }
+        if (racer.integrity < 0 && !racer.finished) {
+          explodeRacer(racer, particles, fatalDamageReason || DNF_REASONS.IMPACT);
+          return;
+        }
       }
 
       if (landedAirTime > 0.18) {
