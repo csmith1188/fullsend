@@ -44,10 +44,12 @@ const STOCK_DRIVETRAIN = {
   steering: 'steering_pitman',
 };
 
-const USED_NAMES = [
-  'BARN FIND', 'TRAIL PROJECT', 'DAILY DRIVER', 'MUDDER RIG',
-  'CANYON BEATER', 'WEEKEND CRAWLER', 'GARAGE QUEEN', 'DESERT RUNNER',
-];
+const STOCK_CAR_NAMES_BY_CHASSIS = {
+  cars: ['SUBARU IMPREZA', 'MAZDA MIATA', 'HONDA CIVIC'],
+  compact_2dr: ['JEEP WRANGLER', 'TOYOTA LAND CRUISER', 'SUZUKI SAMURAI'],
+  suv_4dr: ['JEEP CHEROKEE', 'FORD EXPLORER', 'TOYOTA 4RUNNER'],
+  truck: ['TOYOTA TACOMA', 'DODGE RAM 1500', 'FORD F150'],
+};
 
 // Per-user async mutex to prevent concurrent read-modify-write races (double spend / dupes)
 const userLocks = new Map();
@@ -571,9 +573,10 @@ function generateFacePlaceListing(idx) {
   const discount = isCompleteListing ? 0.62 : 0.46;
   const price = Math.max(450, Math.round((rawValue * discount) / 25) * 25);
 
+  const namePool = STOCK_CAR_NAMES_BY_CHASSIS[chassis.id] || [chassis.name];
   const build = {
     id: makeUid('fp'),
-    name: `${pickRandom(USED_NAMES)}`,
+    name: pickRandom(namePool),
     chassisId: chassis.id,
     chassisQuality,
     colorIdx: chassis.colorIdx,

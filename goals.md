@@ -29,10 +29,10 @@
 - Scrapping parts to trade up?
 - Stock Class
 - Named cars w/ stock parts. Stock parts have special effects (inline 6 durability)
-        Impreza, Miata, Civic
-        Wrangler, FJ, Samurai
-        Cherokee, Explorer, 4runner
-        Tacoma, Ram 1500, F150
+        Cars: Subaru Impreza, Mazda Miata, Honda Civic
+        Compacts: Jeep Wrangler, Toyota Land Cruiser, Suzuki Samurai
+        SUVs: Jeep Cherokee, Ford Explorer, Toyota 4runner
+        Trucks: Toyota Tacoma, Dodge Ram 1500, Ford F150
 
 # Parts
 - 6 - speed manual
