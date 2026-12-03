@@ -173,6 +173,8 @@ let vehicleSelectIdx = 0;
 const AUDIO_MODAL_CHANNELS = ['bgm', 'sfx', 'radio', 'engine'];
 let audioSettingsModal = false;
 let audioModalIdx = 0;
+let controlsModal = false;
+let lastInputDevice = 'keyboard'; // 'keyboard' | 'gamepad'
 let garageInspectorLocked = false;
 
 function openAudioSettingsModal() {
@@ -184,6 +186,14 @@ function openAudioSettingsModal() {
 function closeAudioSettingsModal() {
   audioSettingsModal = false;
   audio.setAudioPreviewActive(false);
+}
+
+function openControlsModal() {
+  controlsModal = true;
+}
+
+function closeControlsModal() {
+  controlsModal = false;
 }
 
 const garage = new GarageController(playerStore, {
@@ -733,6 +743,7 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   gameState.onlineTournament = null;
   vehicleSelectModal = null;
   closeAudioSettingsModal();
+  closeControlsModal();
   if (!reopenOnlineModal) onlineModeModal = null;
   gameState.mode = 'TITLE';
   gameState.tournament = null;
@@ -1302,6 +1313,7 @@ function pauseRace() {
 function resumeRace() {
   if (gameState.mode !== 'PAUSED') return;
   closeAudioSettingsModal();
+  closeControlsModal();
   gameState.mode = pausedFromMode;
   audio.playPause(false);
   syncUICanvasVisibility();
@@ -2893,6 +2905,21 @@ const uiActions = {
     audio.resetVolumes();
     audio.playMenuSelect();
   },
+  openControls: () => {
+    audio.playMenuSelect();
+    openControlsModal();
+  },
+  closeControls: () => {
+    audio.playMenuBack();
+    closeControlsModal();
+  },
+  setControlScheme: (scheme) => {
+    const next = scheme === 'gamepad' ? 'gamepad' : 'keyboard';
+    if (lastInputDevice !== next) {
+      lastInputDevice = next;
+      audio.playMenuMove();
+    }
+  },
   openOnline: () => {
     audio.playMenuSelect();
     openOnlineModeModal();
@@ -3227,7 +3254,7 @@ const RF_QUALITY_ORDER = ['LOW', 'STANDARD', 'HIGH'];
 const menuNav = {
   titleZone: 'MODES', // 'MODES' | 'TOPBAR'
   titleIdx: 0,
-  titleTopIdx: 0, // 0: SFX, 1: LOGOUT
+  titleTopIdx: 0, // 0: CONTROLS, 1: AUDIO, 2: LOGOUT
   buildIdx: 0, // 0..4 cards
   onlineTournRow: 0, // 0: Top Tabs, 1: Join Any CTA / Cup, 2: Class, 3: Create Lobby CTA
   ttRow: 0, // 0: Cup, 1: Track, 2: Build, 3: Start
@@ -3311,6 +3338,11 @@ function handleMenuBack() {
   if (activeConfirm) {
     audio.playMenuBack();
     closeConfirmModal();
+    return;
+  }
+  if (controlsModal) {
+    audio.playMenuBack();
+    closeControlsModal();
     return;
   }
   if (audioSettingsModal) {
@@ -3441,6 +3473,9 @@ function computeCurrentFocusId(showFocus) {
     onlineModeIdx = Math.max(0, Math.min(opts.length - 1, onlineModeIdx));
     return `online-mode-${onlineModeIdx}`;
   }
+  if (controlsModal) {
+    return 'controls-close-btn';
+  }
   if (audioSettingsModal) {
     audioModalIdx = Math.max(0, Math.min(6, audioModalIdx));
     if (audioModalIdx < 4) return `audio-row-${audioModalIdx}`;
@@ -3459,7 +3494,9 @@ function computeCurrentFocusId(showFocus) {
   const m = gameState.mode;
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
-      return menuNav.titleTopIdx === 0 ? 'title-audio-btn' : 'title-logout-btn';
+      if (menuNav.titleTopIdx === 0) return 'title-controls-btn';
+      if (menuNav.titleTopIdx === 1) return 'title-audio-btn';
+      return 'title-logout-btn';
     }
     return `title-mode-${menuNav.titleIdx}`;
   }
@@ -3617,6 +3654,13 @@ function handleGamepadMenuActions(pads) {
     return;
   }
 
+  if (controlsModal) {
+    if (jp.b || jp.start) {
+      handleMenuBack();
+    }
+    return;
+  }
+
   if (audioSettingsModal) {
     if (nav.up) {
       audioModalIdx = (audioModalIdx + 6) % 7;
@@ -3707,12 +3751,14 @@ function handleGamepadMenuActions(pads) {
   const m = gameState.mode;
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
-      if (nav.left || nav.right) menuNav.titleTopIdx ^= 1;
+      if (nav.left) menuNav.titleTopIdx = (menuNav.titleTopIdx + 2) % 3;
+      else if (nav.right) menuNav.titleTopIdx = (menuNav.titleTopIdx + 1) % 3;
       else if (nav.down) {
         menuNav.titleZone = 'MODES';
-        menuNav.titleIdx = menuNav.titleTopIdx;
+        menuNav.titleIdx = menuNav.titleTopIdx === 0 ? 0 : 1;
       } else if (jp.a || jp.start) {
-        if (menuNav.titleTopIdx === 0) uiActions.openAudioSettings();
+        if (menuNav.titleTopIdx === 0) uiActions.openControls();
+        else if (menuNav.titleTopIdx === 1) uiActions.openAudioSettings();
         else if (isLoggedIn) uiActions.logout();
         else uiActions.login();
       } else if (jp.b) {
@@ -3723,14 +3769,14 @@ function handleGamepadMenuActions(pads) {
       else if (nav.up) {
         if (menuNav.titleIdx < 2) {
           menuNav.titleZone = 'TOPBAR';
-          menuNav.titleTopIdx = menuNav.titleIdx;
+          menuNav.titleTopIdx = menuNav.titleIdx === 0 ? 0 : 2;
         } else {
           menuNav.titleIdx -= 2;
         }
       } else if (nav.down) {
         if (menuNav.titleIdx >= 2) {
           menuNav.titleZone = 'TOPBAR';
-          menuNav.titleTopIdx = menuNav.titleIdx - 2;
+          menuNav.titleTopIdx = menuNav.titleIdx === 2 ? 0 : 2;
         } else {
           menuNav.titleIdx += 2;
         }
@@ -4063,6 +4109,7 @@ let pendingP2ShiftDown = false;
 
 window.addEventListener('keydown', (e) => {
   audio.unlock();
+  lastInputDevice = 'keyboard';
 
   if (menuUI.editingBuildName) {
     if (menuUI.handleTextKeyDown(e)) {
@@ -4071,8 +4118,15 @@ window.addEventListener('keydown', (e) => {
     }
   }
 
-  if (e.code === 'KeyM' && !e.repeat) {
-    audio.toggleMute();
+  if (controlsModal) {
+    keys.add(e.code);
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) {
+      e.preventDefault();
+    }
+    if (e.code === 'Escape') {
+      audio.playMenuBack();
+      closeControlsModal();
+    }
     return;
   }
 
@@ -4206,10 +4260,8 @@ window.addEventListener('keydown', (e) => {
     else if (isNewPress && (e.code === 'KeyQ' || e.code === 'BracketLeft')) pendingShiftDown = true;
 
     if (e.code === 'Escape' || e.code === 'KeyP') pauseRace();
-    else if (e.code === 'KeyR' && gameState.sessionMode !== 'ONLINE') restartCurrentSession();
   } else if (m === 'PAUSED') {
     if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
-    else if (e.code === 'KeyR' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); restartCurrentSession(); }
     else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
   } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU') {
     if (e.code === 'Escape') handleMenuBack();
@@ -4741,6 +4793,10 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     activeConfirm,
     audioSettingsModal,
     audioVolumes: audio.getVolumes(),
+    controlsModal,
+    lastInputDevice,
+    heldKeys: keys,
+    heldPad: latestPad.held,
     onlineModeModal,
     onlineModeIdx,
     vehicleSelectModal,
@@ -4763,6 +4819,9 @@ function loop(now) {
   latestPads = gamepad.pollAll(frameDt);
   latestPad = latestPads.p1;
   latestPad2 = latestPads.p2;
+  if (latestPad.anyInput || latestPad2.anyInput) {
+    lastInputDevice = 'gamepad';
+  }
   if (gameState.mode === 'RACING') {
     if (latestPad.justPressed.shiftUp) pendingShiftUp = true;
     if (latestPad.justPressed.shiftDown) pendingShiftDown = true;

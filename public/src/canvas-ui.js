@@ -1307,7 +1307,8 @@ export class CanvasMenuUI {
       vm.activeQuiz ||
       vm.vehicleSelectModal ||
       vm.onlineModeModal ||
-      vm.audioSettingsModal
+      vm.audioSettingsModal ||
+      vm.controlsModal
     );
     const bgFocusId = modalOpen ? null : vm.focusId;
 
@@ -1345,6 +1346,11 @@ export class CanvasMenuUI {
       this.hitItems = [];
       this.scrollZones = [];
       this._renderAudioSettingsModal(ctx, vm, vm.focusId);
+    }
+    if (vm.controlsModal) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderControlsModal(ctx, vm, vm.focusId);
     }
     if (vm.activeConfirm) {
       this.hitItems = [];
@@ -1433,15 +1439,28 @@ export class CanvasMenuUI {
       onClick: vm.actions.openAudioSettings,
     });
 
+    this._drawButton(ctx, {
+      id: 'title-controls-btn',
+      x: barX + barW - 348,
+      y: barY + 5,
+      w: 116,
+      h: DIM.TAB_H,
+      label: 'CONTROLS',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.openControls,
+    });
+
     if (isLoggedIn) {
-      this._drawPill(ctx, barX + barW - 372, barY + 5, 140, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+      this._drawPill(ctx, barX + barW - 496, barY + 5, 140, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
         bg: '#0c2616',
         border: '#38d86b',
         color: COL.green,
         font: FONT.BODY,
       });
     } else {
-      this._drawPill(ctx, barX + barW - 372, barY + 5, 140, DIM.TAB_H, 'GUEST MODE', {
+      this._drawPill(ctx, barX + barW - 496, barY + 5, 140, DIM.TAB_H, 'GUEST MODE', {
         bg: '#1c1808',
         border: COL.gold,
         color: COL.gold,
@@ -6029,6 +6048,440 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.closeAudioSettings,
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // 10C. CONTROLS SCHEME MODAL (16-BIT SNES CONTROLLER & KEYBOARD)
+  // -------------------------------------------------------------------------
+  _drawControlCallout(ctx, { points, keyLabel, actionLabel, align = 'left', active = false, bounds = null }) {
+    if (!points || points.length < 2) return;
+
+    const lineCol = active ? COL.gold : '#ff3838';
+    const tip = points[0];
+    const prev = points[1];
+    const end = points[points.length - 1];
+
+    ctx.save();
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+
+    // Crisp dark outline behind red leader line so it pops on both shell & dark bg
+    ctx.beginPath();
+    ctx.moveTo(points[0][0], points[0][1]);
+    for (let i = 1; i < points.length; i++) {
+      ctx.lineTo(points[i][0], points[i][1]);
+    }
+    ctx.strokeStyle = COL.black;
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    // Bright 16-bit red (or gold when pressed) leader line
+    ctx.strokeStyle = lineCol;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Crisp 16-bit arrowhead pointing directly at the button/key
+    const dx = tip[0] - prev[0];
+    const dy = tip[1] - prev[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const px = -uy;
+    const py = ux;
+    const headLen = 9;
+    const headW = 5.5;
+    const bx = tip[0] - ux * headLen;
+    const by = tip[1] - uy * headLen;
+
+    ctx.beginPath();
+    ctx.moveTo(tip[0], tip[1]);
+    ctx.lineTo(bx + px * headW, by + py * headW);
+    ctx.lineTo(bx - px * headW, by - py * headW);
+    ctx.closePath();
+    ctx.fillStyle = COL.black;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = COL.black;
+    ctx.stroke();
+    ctx.fillStyle = lineCol;
+    ctx.fill();
+
+    // Label pill at end of callout
+    ctx.font = FONT.SMALL;
+    const keyW = keyLabel ? Math.ceil(ctx.measureText(keyLabel).width) : 0;
+    const sepW = keyLabel && actionLabel ? 10 : 0;
+    const actW = actionLabel ? Math.ceil(ctx.measureText(actionLabel).width) : 0;
+    const padX = 10;
+    const boxW = padX * 2 + keyW + sepW + actW;
+    const boxH = 28;
+
+    let bx0;
+    if (align === 'right') {
+      bx0 = Math.round(end[0] - boxW - 4);
+    } else if (align === 'center') {
+      bx0 = Math.round(end[0] - boxW * 0.5);
+    } else {
+      bx0 = Math.round(end[0] + 4);
+    }
+    let by0 = Math.round(end[1] - boxH * 0.5);
+
+    if (bounds) {
+      bx0 = Math.max(bounds.x + 6, Math.min(bounds.x + bounds.w - boxW - 6, bx0));
+      by0 = Math.max(bounds.y + 6, Math.min(bounds.y + bounds.h - boxH - 6, by0));
+    }
+
+    // 16-bit shadow + box
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(bx0 + 3, by0 + 3, boxW, boxH);
+    ctx.fillStyle = active ? '#282008' : '#101d42';
+    ctx.fillRect(bx0, by0, boxW, boxH);
+    ctx.strokeStyle = active ? COL.gold : '#ff4d4d';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx0 + 1, by0 + 1, boxW - 2, boxH - 2);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const textY = by0 + boxH * 0.5 + 1;
+    let tx = bx0 + padX;
+    if (keyLabel) {
+      ctx.fillStyle = active ? COL.green : COL.gold;
+      ctx.fillText(keyLabel, tx, textY);
+      tx += keyW + sepW;
+    }
+    if (actionLabel) {
+      ctx.fillStyle = active ? '#ffffff' : COL.text;
+      ctx.fillText(actionLabel, tx, textY);
+    }
+
+    ctx.restore();
+  }
+
+  _renderControlsModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.88)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const fw = 1160;
+    const fh = 650;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const isGamepad = vm.lastInputDevice === 'gamepad';
+
+    // Top Header: Badge + Scheme Tabs + Auto-Switch Indicator + Close
+    this._drawPill(ctx, fx + 18, fy + 16, 164, 38, 'CONTROLS', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.BODY,
+    });
+
+    this._drawButton(ctx, {
+      id: 'controls-mode-gamepad',
+      x: fx + 198,
+      y: fy + 16,
+      w: 214,
+      h: 38,
+      label: 'SNES CONTROLLER',
+      variant: isGamepad ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: () => vm.actions.setControlScheme('gamepad'),
+    });
+
+    this._drawButton(ctx, {
+      id: 'controls-mode-keyboard',
+      x: fx + 422,
+      y: fy + 16,
+      w: 156,
+      h: 38,
+      label: 'KEYBOARD',
+      variant: !isGamepad ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: () => vm.actions.setControlScheme('keyboard'),
+    });
+
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.textDim;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('AUTO-SWITCHES ON LAST INPUT', fx + 596, fy + 36);
+
+    this._drawButton(ctx, {
+      id: 'controls-close-btn',
+      x: fx + fw - 138,
+      y: fy + 16,
+      w: 120,
+      h: 38,
+      label: 'CLOSE',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.closeControls,
+    });
+
+    // Diagram Arena
+    const panelX = fx + 18;
+    const panelY = fy + 68;
+    const panelW = fw - 36;
+    const panelH = fh - 122;
+    this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#060b18', '#2d4c94');
+
+    // Subtle 16-bit pixel grid inside arena
+    ctx.save();
+    ctx.fillStyle = 'rgba(82, 134, 201, 0.10)';
+    for (let gy = panelY + 20; gy < panelY + panelH - 8; gy += 24) {
+      for (let gx = panelX + 20; gx < panelX + panelW - 8; gx += 24) {
+        ctx.fillRect(gx, gy, 2, 2);
+      }
+    }
+    ctx.restore();
+
+    const bounds = { x: panelX, y: panelY, w: panelW, h: panelH };
+    const heldPad = vm.heldPad || {};
+    const heldKeys = vm.heldKeys || new Set();
+
+    if (isGamepad) {
+      const img = vm.assets && vm.assets.controlsSnesImg;
+      const imgW = 590;
+      const imgH = 256;
+      const imgX = Math.round(panelX + (panelW - imgW) * 0.5);
+      const imgY = Math.round(panelY + (panelH - imgH) * 0.5) + 4;
+
+      if (img) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(img, imgX, imgY, imgW, imgH);
+        ctx.restore();
+      }
+
+      const pt = (u, v) => [Math.round(imgX + imgW * u), Math.round(imgY + imgH * v)];
+
+      // All 11 active SNES controller bindings with crisp bent red callout arrows
+      const snesCallouts = [
+        {
+          // L shoulder bumper -> Clutch
+          points: [pt(0.20, 0.03), [imgX + 42, imgY - 30], [imgX - 30, imgY - 30]],
+          keyLabel: 'L',
+          actionLabel: 'CLUTCH (COAST)',
+          align: 'right',
+          active: Boolean(heldPad.lb),
+        },
+        {
+          // D-Pad Left -> Steer Left
+          points: [pt(0.143, 0.505), [imgX - 30, Math.round(imgY + imgH * 0.505)]],
+          keyLabel: '◀',
+          actionLabel: 'STEER LEFT',
+          align: 'right',
+          active: Boolean(heldPad.dpadLeft),
+        },
+        {
+          // D-Pad Up -> Shift Up
+          points: [pt(0.205, 0.38), [Math.round(imgX + imgW * 0.255), Math.round(imgY + imgH * 0.27)], [Math.round(imgX + imgW * 0.255), panelY + 40]],
+          keyLabel: '▲',
+          actionLabel: 'SHIFT UP',
+          align: 'center',
+          active: Boolean(heldPad.dpadUp),
+        },
+        {
+          // D-Pad Down -> Shift Down
+          points: [pt(0.205, 0.63), [Math.round(imgX + imgW * 0.145), Math.round(imgY + imgH * 0.77)], [Math.round(imgX + imgW * 0.145), panelY + panelH - 80]],
+          keyLabel: '▼',
+          actionLabel: 'SHIFT DOWN',
+          align: 'right',
+          active: Boolean(heldPad.dpadDown),
+        },
+        {
+          // D-Pad Right -> Steer Right
+          points: [pt(0.268, 0.505), [Math.round(imgX + imgW * 0.312), Math.round(imgY + imgH * 0.61)], [Math.round(imgX + imgW * 0.312), panelY + panelH - 34]],
+          keyLabel: '▶',
+          actionLabel: 'STEER RIGHT',
+          align: 'right',
+          active: Boolean(heldPad.dpadRight),
+        },
+        {
+          // Select -> Standings & Map
+          points: [pt(0.405, 0.58), [Math.round(imgX + imgW * 0.455), Math.round(imgY + imgH * 0.68)], [Math.round(imgX + imgW * 0.455), panelY + panelH - 78]],
+          keyLabel: 'SELECT',
+          actionLabel: 'MAP / STANDINGS',
+          align: 'center',
+          active: Boolean(heldPad.select),
+        },
+        {
+          // Start -> Pause / Resume
+          points: [pt(0.518, 0.58), [Math.round(imgX + imgW * 0.68), Math.round(imgY + imgH * 0.84)], [Math.round(imgX + imgW * 0.68), panelY + panelH - 34]],
+          keyLabel: 'START',
+          actionLabel: 'PAUSE / RESUME',
+          align: 'left',
+          active: Boolean(heldPad.start),
+        },
+        {
+          // R shoulder bumper -> Drift
+          points: [pt(0.80, 0.03), [Math.round(imgX + imgW * 0.84), panelY + 40]],
+          keyLabel: 'R',
+          actionLabel: 'DRIFT',
+          align: 'center',
+          active: Boolean(heldPad.rb),
+        },
+        {
+          // Y (left face button, Gamepad btn 2) -> Turbo Boost
+          points: [pt(0.695, 0.515), [Math.round(imgX + imgW * 0.635), Math.round(imgY + imgH * 0.28)], [Math.round(imgX + imgW * 0.635), panelY + 82]],
+          keyLabel: 'Y',
+          actionLabel: 'TURBO BOOST',
+          align: 'center',
+          active: Boolean(heldPad.x),
+        },
+        {
+          // A (right face button, Gamepad btn 1) -> Brake / Reverse / Back
+          points: [pt(0.888, 0.515), [imgX + imgW + 28, Math.round(imgY + imgH * 0.40)]],
+          keyLabel: 'A',
+          actionLabel: 'BRAKE / BACK',
+          align: 'left',
+          active: Boolean(heldPad.b),
+        },
+        {
+          // B (bottom face button, Gamepad btn 0) -> Gas / Confirm
+          points: [pt(0.793, 0.685), [Math.round(imgX + imgW * 0.88), Math.round(imgY + imgH * 0.84)], [imgX + imgW + 28, Math.round(imgY + imgH * 0.84)]],
+          keyLabel: 'B',
+          actionLabel: 'GAS / CONFIRM',
+          align: 'left',
+          active: Boolean(heldPad.a),
+        },
+      ];
+
+      for (const c of snesCallouts) {
+        this._drawControlCallout(ctx, { ...c, bounds });
+      }
+    } else {
+      const img = vm.assets && vm.assets.controlsKeyboardImg;
+      const imgW = 630;
+      const imgH = 262;
+      const imgX = Math.round(panelX + (panelW - imgW) * 0.5);
+      const imgY = Math.round(panelY + (panelH - imgH) * 0.5) + 4;
+
+      if (img) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(img, imgX, imgY, imgW, imgH);
+        ctx.restore();
+      }
+
+      const pt = (u, v) => [Math.round(imgX + imgW * u), Math.round(imgY + imgH * v)];
+
+      const kbCallouts = [
+        {
+          // ESC -> Pause / Back
+          points: [pt(0.072, 0.195), [imgX - 24, imgY - 12]],
+          keyLabel: 'ESC',
+          actionLabel: 'PAUSE / BACK',
+          align: 'right',
+          active: heldKeys.has('Escape'),
+        },
+        {
+          // TAB -> Map / Standings
+          points: [pt(0.088, 0.345), [imgX - 24, Math.round(imgY + imgH * 0.31)]],
+          keyLabel: 'TAB',
+          actionLabel: 'MAP / STANDINGS',
+          align: 'right',
+          active: heldKeys.has('Tab'),
+        },
+        {
+          // SHIFT -> Drift
+          points: [pt(0.106, 0.645), [imgX - 24, Math.round(imgY + imgH * 0.72)]],
+          keyLabel: 'SHIFT',
+          actionLabel: 'DRIFT',
+          align: 'right',
+          active: heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight'),
+        },
+        {
+          // Q -> Shift Down
+          points: [pt(0.172, 0.345), [Math.round(imgX + imgW * 0.135), imgY - 18], [Math.round(imgX + imgW * 0.135), panelY + 76]],
+          keyLabel: 'Q',
+          actionLabel: 'SHIFT DOWN',
+          align: 'right',
+          active: heldKeys.has('KeyQ') || heldKeys.has('BracketLeft'),
+        },
+        {
+          // W -> Gas
+          points: [pt(0.233, 0.345), [Math.round(imgX + imgW * 0.233), panelY + 34]],
+          keyLabel: 'W',
+          actionLabel: 'GAS',
+          align: 'center',
+          active: heldKeys.has('KeyW'),
+        },
+        {
+          // E -> Shift Up
+          points: [pt(0.295, 0.345), [Math.round(imgX + imgW * 0.335), imgY - 18], [Math.round(imgX + imgW * 0.335), panelY + 76]],
+          keyLabel: 'E',
+          actionLabel: 'SHIFT UP',
+          align: 'left',
+          active: heldKeys.has('KeyE') || heldKeys.has('BracketRight'),
+        },
+        {
+          // P -> Pause
+          points: [pt(0.735, 0.345), [Math.round(imgX + imgW * 0.735), panelY + 76]],
+          keyLabel: 'P',
+          actionLabel: 'PAUSE',
+          align: 'left',
+          active: heldKeys.has('KeyP'),
+        },
+        {
+          // A / D -> Steer
+          points: [pt(0.186, 0.495), [Math.round(imgX + imgW * 0.03), panelY + panelH - 80]],
+          keyLabel: 'A / D',
+          actionLabel: 'STEER',
+          align: 'right',
+          active: heldKeys.has('KeyA') || heldKeys.has('KeyD'),
+        },
+        {
+          // S -> Brake / Reverse
+          points: [pt(0.249, 0.495), [Math.round(imgX + imgW * 0.17), panelY + panelH - 34]],
+          keyLabel: 'S',
+          actionLabel: 'BRAKE / REV',
+          align: 'right',
+          active: heldKeys.has('KeyS'),
+        },
+        {
+          // C -> Clutch
+          points: [pt(0.344, 0.645), [Math.round(imgX + imgW * 0.344), panelY + panelH - 78]],
+          keyLabel: 'C',
+          actionLabel: 'CLUTCH',
+          align: 'center',
+          active: heldKeys.has('KeyC'),
+        },
+        {
+          // SPACE -> Turbo Boost
+          points: [pt(0.465, 0.805), [Math.round(imgX + imgW * 0.465), panelY + panelH - 34]],
+          keyLabel: 'SPACE',
+          actionLabel: 'TURBO BOOST',
+          align: 'center',
+          active: heldKeys.has('Space'),
+        },
+        {
+          // Arrow keys -> Drive / Steer
+          points: [pt(0.875, 0.83), [imgX + imgW + 24, Math.round(imgY + imgH * 0.83)]],
+          keyLabel: 'ARROWS',
+          actionLabel: 'DRIVE / STEER',
+          align: 'left',
+          active: heldKeys.has('ArrowUp') || heldKeys.has('ArrowDown') || heldKeys.has('ArrowLeft') || heldKeys.has('ArrowRight'),
+        },
+      ];
+
+      for (const c of kbCallouts) {
+        this._drawControlCallout(ctx, { ...c, bounds });
+      }
+    }
+
+    // Bottom status / tip bar
+    const footY = fy + fh - 27;
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const footText = isGamepad
+      ? 'LEFT STICK ALSO STEERS • R-STICK UP/DN SHIFTS • PRESS ANY KEY TO VIEW KEYBOARD'
+      : 'ARROW KEYS ALSO DRIVE/STEER • [ / ] ALSO SHIFT • PRESS ANY CONTROLLER BUTTON TO SWITCH';
+    ctx.fillText(footText, UI_W * 0.5, footY);
   }
 
   // -------------------------------------------------------------------------

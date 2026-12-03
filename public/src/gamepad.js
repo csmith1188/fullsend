@@ -34,6 +34,21 @@ function makeEmptyPadState() {
     shiftUpHeld: false,
     shiftDownHeld: false,
     select: false,
+    anyInput: false,
+    held: {
+      a: false,
+      b: false,
+      x: false,
+      y: false,
+      lb: false,
+      rb: false,
+      start: false,
+      select: false,
+      dpadUp: false,
+      dpadDown: false,
+      dpadLeft: false,
+      dpadRight: false,
+    },
     justPressed: {
       a: false,
       b: false,
@@ -157,6 +172,7 @@ export class GamepadManager {
     const rbDown = isBtnDown(gp, 5);
     const ltBtn = gp.buttons && gp.buttons[6];
     const ltVal = ltBtn ? (ltBtn.value > 0.1 ? ltBtn.value : (ltBtn.pressed ? 1 : 0)) : 0;
+    const rtDown = isBtnDown(gp, 7);
     const selectDown = isBtnDown(gp, 8);
     const startDown = isBtnDown(gp, 9);
     const dpadUp = isBtnDown(gp, 12);
@@ -200,6 +216,16 @@ export class GamepadManager {
     const rStickUpPressed = edge('rStickUp', rStickUpNow);
     const rStickDownPressed = edge('rStickDown', rStickDownNow);
 
+    const anyInput = Boolean(
+      aDown || bDown || xDown || yDown ||
+      lbDown || rbDown || ltVal > 0.1 || rtDown ||
+      selectDown || startDown ||
+      dpadUp || dpadDown || dpadLeft || dpadRight ||
+      Math.abs(rawAxisX) > MENU_AXIS_THRESHOLD ||
+      Math.abs(rawAxisY) > MENU_AXIS_THRESHOLD ||
+      rStickUpNow || rStickDownNow
+    );
+
     return {
       connected: true,
       name: slot.connectedName,
@@ -212,6 +238,21 @@ export class GamepadManager {
       shiftUpHeld: dpadUp || rStickUpNow,
       shiftDownHeld: dpadDown || rStickDownNow,
       select: selectDown,
+      anyInput,
+      held: {
+        a: aDown,
+        b: bDown,
+        x: xDown,
+        y: yDown,
+        lb: lbDown,
+        rb: rbDown,
+        start: startDown,
+        select: selectDown,
+        dpadUp,
+        dpadDown,
+        dpadLeft,
+        dpadRight,
+      },
       justPressed: {
         a: edge('a', aDown),
         b: edge('b', bDown),

@@ -1140,11 +1140,13 @@ export async function loadAllAssets(initialMap = MAPS[0]) {
       .catch(() => [part.id, null])
   );
 
-  const [carSheetImg, suvSheetImg, cherokeeSheetImg, truckSheetImg, mapBundle, iconEntries] = await Promise.all([
+  const [carSheetImg, suvSheetImg, cherokeeSheetImg, truckSheetImg, controlsSnesImg, controlsKeyboardImg, mapBundle, iconEntries] = await Promise.all([
     loadImage('assets/car-sprites.png'),
     loadImage('assets/suv-sprites.png'),
     loadImage('assets/cherokee-sprites.png'),
     loadImage('assets/truck-sprites.png'),
+    loadImage('assets/ui/controls-snes.png').catch(() => null),
+    loadImage('assets/ui/controls-keyboard.png').catch(() => null),
     loadMapBundle(initialMap),
     Promise.all(partIconPromises),
   ]);
@@ -1173,6 +1175,8 @@ export async function loadAllAssets(initialMap = MAPS[0]) {
     bodyBaseSheets,
     suvSheets,
     partIcons,
+    controlsSnesImg,
+    controlsKeyboardImg,
     boulderSheet: createBoulderSpriteSheet(),
     treeSheet: createTreeSpriteSheet(),
     grassTuftSheet: createGrassTuftSpriteSheet(),

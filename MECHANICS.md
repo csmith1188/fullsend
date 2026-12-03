@@ -34,8 +34,6 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 | Shift Down (Manual) | `Q` / `[` | D-Pad Down / R-Stick Down |
 | Pause / Resume | `Esc` / `P` | `Start` (Btn 9) |
 | Race Standings & Full Map (Hold during race) | `Tab` | `Select` / `Menu` (Btn 8) |
-| Restart Session | `R` | Pause Menu |
-| Mute Audio | `M` | Title Screen SFX button |
 
 ---
 
