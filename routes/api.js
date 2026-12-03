@@ -142,7 +142,8 @@ async function resolveSessionActiveClass(req) {
 /**
  * Pick quiz questions in strict priority order:
  * 1. If in a class and teacher has set a valid override, use that override.
- * 2. If in a class, use the QuizBank mastery API as normal.
+ * 2. If in a class, use the QuizBank mastery API as normal; if unavailable for
+ *    that class/user and DEFAULT_URL_PICK is set, fall back to DEFAULT_URL_PICK.
  * 3. If not currently in a class, draw from DEFAULT_URL_PICK in .env.
  */
 async function fetchQuestionsForRequest(req, count = 1, options = {}) {
@@ -174,12 +175,9 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
         count,
       });
     } catch (err) {
-      if (
-        config.defaultUrlPick &&
-        (err.code === 'STUDENT_NOT_ENROLLED' || err.code === 'NO_MASTERY_QUESTIONS')
-      ) {
+      if (config.defaultUrlPick) {
         console.warn(
-          `[API] QuizBank mastery unavailable for user ${req.session.formbarId} in class ${activeClass} (${err.code}); falling back to DEFAULT_URL_PICK.`
+          `[API] QuizBank mastery unavailable for user ${req.session.formbarId} in class ${activeClass} (${err.code || err.status || 'ERROR'}: ${err.message || err}); falling back to DEFAULT_URL_PICK.`
         );
         return fetchDefaultPickQuestions({ count });
       }

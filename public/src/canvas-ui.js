@@ -455,6 +455,9 @@ export class CanvasMenuUI {
       icon = null,
       iconSize = 36,
       labelOffsetY = 0,
+      wrappedLines = null,
+      lineH = 20,
+      padX = 6,
     } = opts;
 
     const focused = !disabled && this._isFocused(id, focusId);
@@ -523,9 +526,26 @@ export class CanvasMenuUI {
       }
       ctx.fillStyle = p.text;
       ctx.fillText(clipped, textX, centerY + 0.5);
+    } else if (Array.isArray(wrappedLines) && wrappedLines.length > 0) {
+      const textX = align === 'left' ? x + padX : x + w * 0.5;
+      ctx.font = font;
+      ctx.textAlign = align === 'left' ? 'left' : 'center';
+      ctx.textBaseline = 'middle';
+      const totalTextH = wrappedLines.length * lineH;
+      const firstLineCy = y + (h - totalTextH) * 0.5 + lineH * 0.5 + labelOffsetY;
+      for (let i = 0; i < wrappedLines.length; i++) {
+        const ly = firstLineCy + i * lineH;
+        const line = wrappedLines[i];
+        if (p.text === '#ffffff') {
+          ctx.fillStyle = COL.black;
+          ctx.fillText(line, textX + 1.5, ly + 1.5);
+        }
+        ctx.fillStyle = p.text;
+        ctx.fillText(line, textX, ly);
+      }
     } else {
       // Optional color swatch
-      let textX = align === 'left' ? x + 6 : x + w * 0.5;
+      let textX = align === 'left' ? x + padX : x + w * 0.5;
       if (swatchColor) {
         const sw = 10;
         const sx = x + 6;
@@ -849,20 +869,36 @@ export class CanvasMenuUI {
   }
 
   _wrapLines(ctx, text, maxW) {
-    const words = String(text ?? '').split(/\s+/);
+    const paragraphs = String(text ?? '').split(/\r?\n/);
     const lines = [];
-    let cur = '';
-    for (const w of words) {
-      if (!w) continue;
-      const test = cur ? `${cur} ${w}` : w;
-      if (ctx.measureText(test).width <= maxW) {
-        cur = test;
-      } else {
-        if (cur) lines.push(cur);
-        cur = w;
+    for (const para of paragraphs) {
+      const words = para.split(/\s+/);
+      let cur = '';
+      for (const w of words) {
+        if (!w) continue;
+        const test = cur ? `${cur} ${w}` : w;
+        if (ctx.measureText(test).width <= maxW) {
+          cur = test;
+        } else {
+          if (cur) lines.push(cur);
+          if (ctx.measureText(w).width <= maxW) {
+            cur = w;
+          } else {
+            let chunk = '';
+            for (const ch of w) {
+              if (chunk && ctx.measureText(chunk + ch).width > maxW) {
+                lines.push(chunk);
+                chunk = ch;
+              } else {
+                chunk += ch;
+              }
+            }
+            cur = chunk;
+          }
+        }
       }
+      if (cur) lines.push(cur);
     }
-    if (cur) lines.push(cur);
     return lines.length > 0 ? lines : [''];
   }
 
@@ -5471,20 +5507,178 @@ export class CanvasMenuUI {
   // -------------------------------------------------------------------------
   // 10. MECHANIC SKILL CHECK QUIZ MODAL
   // -------------------------------------------------------------------------
+  _layoutQuizModal(ctx, q) {
+    const baseFw = 880;
+    const maxFw = 1200;
+    const baseFh = 590;
+    const maxFh = 668;
+    const marginX = 16;
+    const choicePadX = 12;
+    const choiceGap = 8;
+
+    const choices = Array.isArray(q.choices) ? q.choices : [];
+    const choiceLabels = choices.map((choiceText, idx) => `${idx + 1}. ${choiceText}`);
+
+    // 1. Expand modal horizontally when answers (or a long prompt) need more width
+    ctx.font = FONT.BODY;
+    let maxChoiceSingleW = 0;
+    for (const label of choiceLabels) {
+      const w = ctx.measureText(label).width;
+      if (w > maxChoiceSingleW) maxChoiceSingleW = w;
+    }
+
+    let fw = baseFw;
+    const neededForChoices = Math.ceil(maxChoiceSingleW + marginX * 2 + choicePadX * 2 + 8);
+    if (neededForChoices > fw) {
+      fw = Math.min(maxFw, neededForChoices);
+    }
+
+    const promptText = q.promptText || '';
+    if (fw < maxFw) {
+      const testPromptLines = this._wrapLines(ctx, promptText, fw - 52);
+      if (testPromptLines.length > 3) {
+        fw = maxFw;
+      }
+    }
+
+    // 2. Layout Question Prompt Box, shrinking to reclaim unused vertical space
+    const promptOffsetY = q.scopeText ? 118 : 96;
+    const promptTextW = fw - 52;
+    const promptFontLevels = [
+      { font: FONT.BODY, lineH: 26, maxLines: 4 },
+      { font: FONT.SMALL, lineH: 21, maxLines: 5 },
+      { font: '700 14px "Courier New", Consolas, monospace', lineH: 18, maxLines: 6 },
+    ];
+    let promptSpec = promptFontLevels[0];
+    let promptLines = [];
+    for (let i = 0; i < promptFontLevels.length; i++) {
+      const level = promptFontLevels[i];
+      ctx.font = level.font;
+      const lines = this._wrapLines(ctx, promptText, promptTextW);
+      promptSpec = level;
+      promptLines = lines;
+      if (lines.length <= level.maxLines) break;
+    }
+    const promptVisibleLines = Math.min(promptLines.length, promptSpec.maxLines);
+    const promptH = Math.max(48, promptVisibleLines * promptSpec.lineH + 20);
+
+    // 3. Layout Choices: oversized answers expand horizontally with modal, wrap, and step down font size
+    const choiceW = fw - marginX * 2;
+    const choiceTextW = choiceW - choicePadX * 2;
+    const choiceFontLevels = [
+      { font: FONT.BODY, lineH: 24, padY: 12 },
+      { font: FONT.SMALL, lineH: 20, padY: 14 },
+      { font: '700 14px "Courier New", Consolas, monospace', lineH: 18, padY: 12 },
+      { font: '700 12px "Courier New", Consolas, monospace', lineH: 15, padY: 10 },
+    ];
+
+    const buildChoiceLayout = (idx, levelIdx) => {
+      const level = choiceFontLevels[levelIdx];
+      ctx.font = level.font;
+      const lines = this._wrapLines(ctx, choiceLabels[idx], choiceTextW);
+      const h = Math.max(DIM.BTN_H, lines.length * level.lineH + level.padY);
+      return {
+        label: choiceLabels[idx],
+        levelIdx,
+        font: level.font,
+        lineH: level.lineH,
+        padY: level.padY,
+        lines,
+        h,
+      };
+    };
+
+    const choiceLayouts = choiceLabels.map((label, idx) => {
+      ctx.font = choiceFontLevels[0].font;
+      if (ctx.measureText(label).width <= choiceTextW) {
+        return {
+          label,
+          levelIdx: 0,
+          font: choiceFontLevels[0].font,
+          lineH: choiceFontLevels[0].lineH,
+          padY: choiceFontLevels[0].padY,
+          lines: [label],
+          h: DIM.BTN_H,
+        };
+      }
+      return buildChoiceLayout(idx, 1);
+    });
+
+    const totalChoicesH = () =>
+      choiceLayouts.reduce((sum, c) => sum + c.h, 0) + Math.max(0, choiceLayouts.length - 1) * choiceGap;
+
+    const choicesOffsetY = promptOffsetY + promptH + 10;
+    const bottomReserved = 114;
+
+    // Expand modal height up to maxFh if needed before shrinking choice fonts further
+    let fh = Math.min(maxFh, Math.max(baseFh, choicesOffsetY + totalChoicesH() + bottomReserved));
+    const availChoicesH = fh - choicesOffsetY - bottomReserved;
+
+    // Step down font size on the tallest choices until everything fits cleanly
+    while (totalChoicesH() > availChoicesH) {
+      let bestIdx = -1;
+      let bestH = -1;
+      for (let i = 0; i < choiceLayouts.length; i++) {
+        if (choiceLayouts[i].levelIdx < choiceFontLevels.length - 1 && choiceLayouts[i].h > bestH) {
+          bestH = choiceLayouts[i].h;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx === -1) break;
+      choiceLayouts[bestIdx] = buildChoiceLayout(bestIdx, choiceLayouts[bestIdx].levelIdx + 1);
+    }
+
+    // Safety clamp if extreme text still overflows at smallest font
+    while (totalChoicesH() > availChoicesH) {
+      let tallestIdx = -1;
+      let tallestLines = 1;
+      for (let i = 0; i < choiceLayouts.length; i++) {
+        if (choiceLayouts[i].lines.length > tallestLines) {
+          tallestLines = choiceLayouts[i].lines.length;
+          tallestIdx = i;
+        }
+      }
+      if (tallestIdx === -1) break;
+      const c = choiceLayouts[tallestIdx];
+      const keep = c.lines.length - 1;
+      ctx.font = c.font;
+      const trimmed = c.lines.slice(0, keep);
+      trimmed[keep - 1] = this._fitText(ctx, `${trimmed[keep - 1]}…`, choiceTextW);
+      c.lines = trimmed;
+      c.h = Math.max(36, trimmed.length * c.lineH + c.padY);
+    }
+
+    return {
+      fw,
+      fh,
+      marginX,
+      choicePadX,
+      choiceGap,
+      promptOffsetY,
+      promptH,
+      promptFont: promptSpec.font,
+      promptLineH: promptSpec.lineH,
+      promptMaxLines: promptSpec.maxLines,
+      choicesOffsetY,
+      choiceW,
+      choiceLayouts,
+    };
+  }
+
   _renderQuizModal(ctx, vm, focusId) {
     ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
     ctx.fillRect(0, 0, UI_W, UI_H);
 
     const q = vm.activeQuiz;
-    const fw = 880;
-    const fh = 590;
+    const layout = this._layoutQuizModal(ctx, q);
+    const { fw, fh, marginX, choicePadX, choiceGap } = layout;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
 
     // Top bar: Action badge + Progress stars (or Job Earnings pill)
     const badgeW = q.isJob ? 380 : 260;
-    this._drawPill(ctx, fx + 16, fy + 16, badgeW, 36, q.actionLabel || 'SKILL CHECK', {
+    this._drawPill(ctx, fx + marginX, fy + 16, badgeW, 36, q.actionLabel || 'SKILL CHECK', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
@@ -5493,7 +5687,7 @@ export class CanvasMenuUI {
 
     if (q.isJob) {
       const earnedText = `EARNED: $${Number(q.earnedCash || 0).toLocaleString()}`;
-      this._drawPill(ctx, fx + fw - 16 - 230, fy + 16, 230, 36, earnedText, {
+      this._drawPill(ctx, fx + fw - marginX - 230, fy + 16, 230, 36, earnedText, {
         bg: '#0c2616',
         border: '#38d86b',
         color: COL.green,
@@ -5503,11 +5697,11 @@ export class CanvasMenuUI {
       const starCount = Math.max(1, q.requiredStreak || 1);
       if (starCount <= 10) {
         const starsW = starCount * 24 + 24;
-        this._drawSubPanel(ctx, fx + fw - 16 - starsW, fy + 16, starsW, 36, '#0c2616', '#38d86b');
+        this._drawSubPanel(ctx, fx + fw - marginX - starsW, fy + 16, starsW, 36, '#0c2616', '#38d86b');
         this._drawStars(ctx, fx + fw - 4 - starsW, fy + 25, q.correctStreak || 0, COL.gold, 18, 6, starCount);
       } else {
         const streakTxt = `STREAK: ${q.correctStreak || 0} / ${starCount}`;
-        this._drawPill(ctx, fx + fw - 16 - 210, fy + 16, 210, 36, streakTxt, {
+        this._drawPill(ctx, fx + fw - marginX - 210, fy + 16, 210, 36, streakTxt, {
           bg: '#0c2616',
           border: '#38d86b',
           color: COL.gold,
@@ -5524,47 +5718,58 @@ export class CanvasMenuUI {
     const titleLine = q.isJob
       ? (q.partName || 'QUESTIONS CORRECT: 0')
       : `${q.partName} (${q.quality})`;
-    ctx.fillText(this._fitText(ctx, titleLine, fw - 32), fx + 16, fy + 62);
+    ctx.fillText(this._fitText(ctx, titleLine, fw - marginX * 2), fx + marginX, fy + 62);
 
     if (q.scopeText) {
       ctx.font = FONT.SMALL;
       ctx.fillStyle = '#79b8ff';
-      ctx.fillText(this._fitText(ctx, q.scopeText, fw - 32), fx + 16, fy + 92);
+      ctx.fillText(this._fitText(ctx, q.scopeText, fw - marginX * 2), fx + marginX, fy + 92);
     }
 
-    // Question Prompt Box
-    const promptY = fy + 118;
-    const promptH = 128;
-    this._drawSubPanel(ctx, fx + 16, promptY, fw - 32, promptH, '#0c1633', '#2d4c94');
-    ctx.font = FONT.BODY;
+    // Question Prompt Box (dynamically sized to reclaim unused vertical space)
+    const promptY = fy + layout.promptOffsetY;
+    const promptH = layout.promptH;
+    this._drawSubPanel(ctx, fx + marginX, promptY, fw - marginX * 2, promptH, '#0c1633', '#2d4c94');
+    ctx.font = layout.promptFont;
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    this._drawWrappedText(ctx, q.promptText || '', fx + 26, promptY + 10, fw - 52, 26, 4);
+    this._drawWrappedText(
+      ctx,
+      q.promptText || '',
+      fx + 26,
+      promptY + 10,
+      fw - 52,
+      layout.promptLineH,
+      layout.promptMaxLines
+    );
 
     // Choices
-    const choicesY = promptY + promptH + 10;
-    const choices = q.choices || [];
-    choices.forEach((choiceText, idx) => {
+    let curY = fy + layout.choicesOffsetY;
+    layout.choiceLayouts.forEach((choice, idx) => {
       this._drawButton(ctx, {
         id: `quiz-choice-${idx}`,
-        x: fx + 16,
-        y: choicesY + idx * 54,
-        w: fw - 32,
-        h: DIM.BTN_H,
-        label: `${idx + 1}. ${choiceText}`,
+        x: fx + marginX,
+        y: curY,
+        w: layout.choiceW,
+        h: choice.h,
+        label: choice.label,
+        wrappedLines: choice.lines,
+        lineH: choice.lineH,
+        padX: choicePadX,
         variant: 'secondary',
-        font: FONT.BODY,
+        font: choice.font,
         align: 'left',
         disabled: q.busy,
         focusId,
         onClick: () => vm.actions.answerQuiz(idx),
       });
+      curY += choice.h + choiceGap;
     });
 
     // Result Notice
     if (q.resultNotice) {
-      this._drawNoticeToast(ctx, q.resultNotice, fx + 16, fy + fh - 106, fw - 32, 36);
+      this._drawNoticeToast(ctx, q.resultNotice, fx + marginX, fy + fh - 106, fw - marginX * 2, 36);
     }
 
     // Cancel / Continue Button
