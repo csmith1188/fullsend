@@ -366,8 +366,18 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
     quizState.busy = false;
     if (startRes.skipped) {
       closeSkillCheckQuiz();
-      if (onResult) onResult({ passed: true, brokeItem: false, skipped: true, count: startRes.count ?? null, player: startRes.player || null });
-      notices.garage = `Teacher mode: skill check skipped for ${partName}.`;
+      if (onResult) {
+        onResult({
+          passed: true,
+          brokeItem: Boolean(startRes.brokeItem),
+          skipped: true,
+          count: startRes.count ?? null,
+          player: startRes.player || null,
+        });
+      }
+      notices.garage = startRes.brokeItem
+        ? `Repair in-place completed, but ${partName} broke and stayed installed!`
+        : `Teacher mode: skill check skipped for ${partName}.`;
       return;
     }
 
@@ -393,13 +403,29 @@ function syncQuizQuestionState() {
   if (!q) return;
 
   if (activeQuiz.isJob) {
-    const jobPay = Number.isFinite(Number(activeQuiz.rewardPerCorrect))
-      ? Number(activeQuiz.rewardPerCorrect)
-      : (Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 100);
-    quizState.actionLabel = `MECHANIC JOB • $${jobPay.toLocaleString()} / CORRECT`;
-    quizState.correctCount = activeQuiz.correctCount || 0;
-    quizState.earnedCash = activeQuiz.earnedCash || 0;
-    quizState.partName = `QUESTIONS CORRECT: ${quizState.correctCount}`;
+    const isJobHunt = activeQuiz.mode === 'JOB_HUNT';
+    quizState.jobMode = activeQuiz.mode || (activeQuiz.hasJob ? 'WORK' : 'JOB_HUNT');
+    quizState.hasJob = activeQuiz.hasJob !== false;
+    quizState.missStreak = activeQuiz.missStreak || 0;
+    quizState.maxMisses = activeQuiz.maxMisses || 3;
+    quizState.hireStreak = activeQuiz.hireStreak || 0;
+    quizState.requiredHireStreak = activeQuiz.requiredHireStreak || 5;
+    if (isJobHunt) {
+      quizState.actionLabel = 'FIND NEW JOB • 5 IN A ROW';
+      quizState.correctStreak = quizState.hireStreak;
+      quizState.requiredStreak = quizState.requiredHireStreak;
+      quizState.partName = `INTERVIEW STREAK: ${quizState.hireStreak} / ${quizState.requiredHireStreak}`;
+      quizState.cancelLabel = 'LEAVE INTERVIEW';
+    } else {
+      const jobPay = Number.isFinite(Number(activeQuiz.rewardPerCorrect))
+        ? Number(activeQuiz.rewardPerCorrect)
+        : (Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 100);
+      quizState.actionLabel = `MECHANIC JOB • $${jobPay.toLocaleString()} / CORRECT`;
+      quizState.correctCount = activeQuiz.correctCount || 0;
+      quizState.earnedCash = activeQuiz.earnedCash || 0;
+      quizState.partName = `QUESTIONS CORRECT: ${quizState.correctCount}  •  STRIKES: ${quizState.missStreak}/${quizState.maxMisses}`;
+      quizState.cancelLabel = 'LEAVE JOB';
+    }
     quizState.quality = '';
   } else {
     quizState.actionLabel = activeQuiz.actionLabel;
@@ -420,21 +446,30 @@ async function openJobQuiz() {
   activeQuizCallback = null;
   quizChoiceIdx = 0;
 
+  const hasJobInitial = playerStore.hasJob !== false;
   const initialJobPay = Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 100;
   quizState = {
     isJob: true,
-    actionLabel: `MECHANIC JOB • $${initialJobPay.toLocaleString()} / CORRECT`,
-    partName: 'QUESTIONS CORRECT: 0',
+    hasJob: hasJobInitial,
+    jobMode: hasJobInitial ? 'WORK' : 'JOB_HUNT',
+    actionLabel: hasJobInitial
+      ? `MECHANIC JOB • $${initialJobPay.toLocaleString()} / CORRECT`
+      : 'FIND NEW JOB • 5 IN A ROW',
+    partName: hasJobInitial ? 'QUESTIONS CORRECT: 0  •  STRIKES: 0/3' : 'INTERVIEW STREAK: 0 / 5',
     quality: '',
-    requiredStreak: 1,
+    requiredStreak: hasJobInitial ? 1 : 5,
     correctStreak: 0,
+    missStreak: 0,
+    maxMisses: 3,
+    hireStreak: 0,
+    requiredHireStreak: 5,
     correctCount: 0,
     earnedCash: 0,
     scopeText: '',
     promptText: 'Loading mastery question from QuizBank...',
     choices: [],
     resultNotice: '',
-    cancelLabel: 'LEAVE JOB',
+    cancelLabel: hasJobInitial ? 'LEAVE JOB' : 'LEAVE INTERVIEW',
     busy: true,
     done: false,
   };
@@ -442,6 +477,7 @@ async function openJobQuiz() {
   try {
     await session.start();
     if (activeQuiz !== session) return;
+    playerStore.setHasJobFromServer(session.hasJob);
     quizState.busy = false;
     syncQuizQuestionState();
   } catch (err) {
@@ -475,7 +511,49 @@ async function handleQuizAnswer(choiceIdx) {
     if (session.isJob) {
       quizState.correctCount = res.correctCount ?? session.correctCount;
       quizState.earnedCash = res.earnedCash ?? session.earnedCash;
-      if (res.correct) {
+      quizState.hasJob = res.hasJob !== false;
+      quizState.jobMode = res.mode || session.mode;
+      quizState.missStreak = res.missStreak ?? session.missStreak;
+      quizState.maxMisses = res.maxMisses ?? session.maxMisses;
+      quizState.hireStreak = res.hireStreak ?? session.hireStreak;
+      quizState.requiredHireStreak = res.requiredHireStreak ?? session.requiredHireStreak;
+      playerStore.setHasJobFromServer(quizState.hasJob);
+
+      if (res.hired) {
+        audio.playMenuSuccess();
+        quizState.correctStreak = quizState.requiredHireStreak;
+        quizState.requiredStreak = quizState.requiredHireStreak;
+        quizState.partName = `INTERVIEW STREAK: ${quizState.requiredHireStreak} / ${quizState.requiredHireStreak}`;
+        quizState.done = true;
+        quizState.choices = [];
+        quizState.promptText = 'YOU GOT A NEW JOB!';
+        quizState.resultNotice = '5 IN A ROW! You are hired — open Job to start earning cash again!';
+        quizState.cancelLabel = 'CONTINUE';
+        return;
+      }
+
+      if (res.fired) {
+        audio.playMenuError();
+        quizState.partName = `QUESTIONS CORRECT: ${quizState.correctCount}  •  STRIKES: ${quizState.missStreak}/${quizState.maxMisses}`;
+        quizState.done = true;
+        quizState.choices = [];
+        const ansTxt = res.correctAnswerText ? ` (Answer: ${res.correctAnswerText})` : '';
+        quizState.promptText = `YOU WERE FIRED!${ansTxt}`;
+        quizState.resultNotice = '3 MISSED IN A ROW! Answer 5 in a row in Find New Job to get hired again.';
+        quizState.cancelLabel = 'CLOSE';
+        return;
+      }
+
+      if (quizState.jobMode === 'JOB_HUNT') {
+        if (res.correct) {
+          audio.playMenuSelect();
+          quizState.resultNotice = `CORRECT! Interview streak: ${quizState.hireStreak}/${quizState.requiredHireStreak}`;
+        } else {
+          audio.playMenuError();
+          const ansTxt = res.correctAnswerText ? ` — Answer: ${res.correctAnswerText}` : '';
+          quizState.resultNotice = `INCORRECT — Streak reset to 0/${quizState.requiredHireStreak}${ansTxt}`;
+        }
+      } else if (res.correct) {
         if (res.playerMoney != null) {
           playerStore.setMoneyFromServer(res.playerMoney);
         }
@@ -484,7 +562,7 @@ async function handleQuizAnswer(choiceIdx) {
       } else {
         audio.playMenuError();
         const ansTxt = res.correctAnswerText ? ` — Answer: ${res.correctAnswerText}` : '';
-        quizState.resultNotice = `INCORRECT ($0)${ansTxt}`;
+        quizState.resultNotice = `INCORRECT ($0) — Strike ${quizState.missStreak}/${quizState.maxMisses}${ansTxt}`;
       }
       syncQuizQuestionState();
       return;
@@ -504,7 +582,10 @@ async function handleQuizAnswer(choiceIdx) {
     quizState.choices = [];
     quizState.cancelLabel = 'CONTINUE';
 
-    if (res.passed) {
+    if (res.passed && res.brokeItem) {
+      audio.playMenuError();
+      quizState.resultNotice = `PASSED, BUT ${session.partName} BROKE during in-place repair and stayed broken!`;
+    } else if (res.passed) {
       audio.playMenuSuccess();
       quizState.resultNotice = `SKILL CHECK PASSED! ${session.actionLabel} succeeded!`;
     } else if (res.brokeItem) {
@@ -2049,7 +2130,7 @@ async function startPractice() {
     sessionMode: 'PRACTICE',
     mapDef,
     includeAI: false,
-    totalLaps: mapDef.laps || TOTAL_LAPS,
+    totalLaps: Infinity,
   });
 }
 
@@ -2298,7 +2379,10 @@ async function showFinishScreen(sortedRacers) {
         serverTTRes = await resp.json();
         if (serverTTRes.player) playerStore.applyServerState(serverTTRes.player);
         if (Array.isArray(serverTTRes.listings)) marketplace.applyServerListings(serverTTRes.listings);
-        if (Array.isArray(serverTTRes.board)) leaderboards.setBoardFromServer(gameState.currentMap.id, serverTTRes.board);
+        if (Array.isArray(serverTTRes.board)) {
+          const boardIsWet = serverTTRes.isWet != null ? Boolean(serverTTRes.isWet) : Boolean(gameState.isRain);
+          leaderboards.setBoardFromServer(gameState.currentMap.id, serverTTRes.board, boardIsWet);
+        }
         if (Array.isArray(serverTTRes.brokenParts) && serverTTRes.brokenParts.length > 0) {
           brokenNames = serverTTRes.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
         }
@@ -2380,59 +2464,43 @@ async function showFinishScreen(sortedRacers) {
     const mapDef = gameState.currentMap;
     badge = p2 ? `2P PRACTICE • ${mapDef.name}` : `PRACTICE • ${mapDef.name}`;
     if (p2) {
-      if (p.exploded && p2.exploded) {
-        rankTitle = 'BOTH DNF!';
-        subtitle = brokenSummary || `P1: ${getDnfShortLabel(p.dnfReason)}  |  P2: ${getDnfShortLabel(p2.dnfReason)}`;
-      } else {
-        const winner = p.exploded ? 'P2' : (p2.exploded ? 'P1' : (p.finishTime <= p2.finishTime ? 'P1' : 'P2'));
-        rankTitle = `${winner} FINISHED PRACTICE!`;
-        const p1Txt = p.exploded ? `DNF (${getDnfShortLabel(p.dnfReason)})` : formatTime(p.finishTime);
-        const p2Txt = p2.exploded ? `DNF (${getDnfShortLabel(p2.dnfReason)})` : formatTime(p2.finishTime);
-        subtitle = `P1: ${p1Txt}  |  P2: ${p2Txt}`;
-      }
+      rankTitle = 'PRACTICE WRECKED!';
+      subtitle = `P1: ${getDnfShortLabel(p.dnfReason)}  |  P2: ${getDnfShortLabel(p2.dnfReason)}  •  No parts broken`;
       rows.push({
         left: `P1  ${p.name}`,
-        right: p.exploded ? `DNF (${getDnfShortLabel(p.dnfReason)})` : `${formatTime(p.finishTime)} (BEST ${formatTime(p.bestLapTime)})`,
+        right: `BEST LAP ${formatTime(p.bestLapTime)}`,
         rowClass: 'player-row',
         body: p.body || 'suv',
         color: p.color || [45, 165, 255],
       });
       rows.push({
         left: `P2  ${p2.name}`,
-        right: p2.exploded ? `DNF (${getDnfShortLabel(p2.dnfReason)})` : `${formatTime(p2.finishTime)} (BEST ${formatTime(p2.bestLapTime)})`,
+        right: `BEST LAP ${formatTime(p2.bestLapTime)}`,
         rowClass: 'player2-row',
         body: p2.body || 'suv',
         color: p2.color || [255, 128, 36],
       });
-    } else if (p.exploded) {
-      rankTitle = `${getDnfBannerText(p.dnfReason)} — DNF!`;
-      subtitle = brokenSummary || `${getDnfShortLabel(p.dnfReason)} at ${formatTime(gameState.raceTime)}`;
     } else {
-      rankTitle = 'PRACTICE COMPLETE!';
-      subtitle = `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}`;
+      rankTitle = `${getDnfBannerText(p.dnfReason)} — WRECKED!`;
+      subtitle = `Best Lap: ${formatTime(p.bestLapTime)}  •  No parts broken in Practice`;
       rows.push({
-        left: `RUN  ${p.name}`,
-        right: `${formatTime(p.finishTime)} (BEST ${formatTime(p.bestLapTime)})`,
+        left: `P1  ${p.name}`,
+        right: `BEST LAP ${formatTime(p.bestLapTime)}`,
         rowClass: 'player-row',
         body: p.body || 'suv',
         color: p.color || [45, 165, 255],
       });
     }
 
-    const hasLegalVehicle = getLegalVehicleEntries().length > 0;
-    if (!stillReady && !hasLegalVehicle) {
-      primaryLabel = 'REPAIR IN GARAGE';
-      onPrimary = () => openGarage('BUILD_MENU');
-    } else {
-      primaryLabel = 'RETRY PRACTICE';
-      onPrimary = () => promptPracticeVehicle();
-    }
-    showSecondary = true;
-    secondaryLabel = 'BUILD MENU';
-    onSecondary = () => openBuildMenu();
+    primaryLabel = 'RESTART';
+    onPrimary = () => restartCurrentSession();
+    showSecondary = false;
   } else if (gameState.sessionMode === 'TIME_TRIAL') {
     const mapDef = gameState.currentMap;
-    const wetTag = gameState.isRain ? ' • WET' : '';
+    const isWetBoard = serverTTRes && serverTTRes.isWet != null
+      ? Boolean(serverTTRes.isWet)
+      : Boolean(gameState.isRain);
+    const wetTag = isWetBoard ? ' • WET LEADERBOARD' : '';
     badge = p2 ? `2P TIME TRIAL • ${mapDef.name}${wetTag}` : `TIME TRIAL • ${mapDef.name}${wetTag}`;
 
     if (p2) {
@@ -2458,7 +2526,9 @@ async function showFinishScreen(sortedRacers) {
         : `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}  •  GUEST (NOT SAVED)`;
     }
 
-    const board = leaderboards.getBoard(mapDef.id);
+    const board = (serverTTRes && Array.isArray(serverTTRes.board))
+      ? serverTTRes.board
+      : leaderboards.getBoard(mapDef.id, isWetBoard);
     board.forEach((entry, idx) => {
       const matchedVehicle = VEHICLES.find((v) => v.name.toUpperCase() === String(entry.name || '').toUpperCase());
       const vBody = entry.isPlayer ? (p.body || 'suv') : (matchedVehicle ? matchedVehicle.body : VEHICLES[(idx + 1) % VEHICLES.length].body);
@@ -2752,15 +2822,15 @@ function handleBuyFacePlaceListing(l, { fromGarageInspect = false } = {}) {
     notices.fp = msg;
     if (fromGarageInspect) notices.garage = msg;
   };
+  if (playerStore.getBuilds().length >= 5) {
+    audio.playMenuError();
+    setNotice('Garage full (max 5 vehicles, regardless of garage space).');
+    return;
+  }
   if (!playerStore.hasGarageSpace(CHASSIS_GARAGE_SPACE)) {
     const sp = playerStore.getGarageSpaceInfo();
     audio.playMenuError();
     setNotice(`Need ${CHASSIS_GARAGE_SPACE} garage space (${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Rainforest > Tools!`);
-    return;
-  }
-  if (playerStore.getBuilds().length >= 5) {
-    audio.playMenuError();
-    setNotice('Garage full (max 5 builds).');
     return;
   }
   if (playerStore.getMoney() < l.price) {
@@ -2795,15 +2865,15 @@ function handleBuyRfChassis(ch, colorIdx = null) {
   const price = getRainforestPrice(ch.baseCost, rfQuality);
   const resolvedColorIdx = Number.isInteger(colorIdx) ? colorIdx : getChassisColorIdx(ch.id);
   const livery = LIVERY_COLORS[resolvedColorIdx] || LIVERY_COLORS[0];
+  if (playerStore.getBuilds().length >= 5) {
+    audio.playMenuError();
+    notices.rf = 'Garage full (max 5 vehicles, regardless of garage space).';
+    return;
+  }
   if (!playerStore.hasGarageSpace(CHASSIS_GARAGE_SPACE)) {
     const sp = playerStore.getGarageSpaceInfo();
     audio.playMenuError();
     notices.rf = `Need ${CHASSIS_GARAGE_SPACE} garage space (${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Tools!`;
-    return;
-  }
-  if (playerStore.getBuilds().length >= 5) {
-    audio.playMenuError();
-    notices.rf = 'Garage full (max 5 builds).';
     return;
   }
   if (playerStore.getMoney() < price) {
@@ -2894,6 +2964,9 @@ function handleBuyRfTool(tool) {
 const uiActions = {
   exitToGate: () => {
     exitToGate();
+  },
+  openGateAuth: () => {
+    openGateAuthModal();
   },
   chooseGateAuth: (idx) => {
     chooseGateAuth(idx);
@@ -4849,6 +4922,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     activeBuildReady: Boolean(activeStats && activeStats.isRaceReady),
     legalRaceBuilds: getLegalVehicleEntries(),
     legalRaceBuildCount: getLegalVehicleEntries().length,
+    hasJob: playerStore.hasJob !== false,
     getLegalBuildCountForClass: (classId) => getLegalVehicleEntries({ maxClassId: classId }).length,
     getLegalBuildsForClass: (classId) => getLegalVehicleEntries({ maxClassId: classId }),
     selectedOnlineCupId: gameState.selectedOnlineCupId,
@@ -5028,6 +5102,14 @@ function applyGuestSession() {
   playerStore.resetToGuest();
   marketplace.facePlaceListings = [];
   if (gameState.assets) garage.syncUI();
+}
+
+function openGateAuthModal() {
+  if (gameState.mode !== 'GATE' || gateAuthOpen) return;
+  audio.playMenuSelect();
+  gateAuthError = '';
+  gateAuthIdx = 0;
+  gateAuthOpen = true;
 }
 
 function exitToGate() {

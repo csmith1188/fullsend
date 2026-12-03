@@ -1099,9 +1099,11 @@ export class CanvasMenuUI {
         ctx.fillText(line1, tx, cupY + 22);
       }
 
-      // Cup Badge (laps / scale, without "6 ROUNDS")
+      // Cup Badge (laps / scale + cash multiplier, without "6 ROUNDS")
       ctx.font = FONT.BODY;
-      const badgeTxt = this._fitText(ctx, cup.badge || '', titleMaxW);
+      const multLabel = cup.cashMult ? `${cup.cashMult}X CASH` : '';
+      const rawBadge = [cup.badge, multLabel].filter(Boolean).join(' • ');
+      const badgeTxt = this._fitText(ctx, rawBadge, titleMaxW);
       ctx.fillStyle = COL.black;
       ctx.fillText(badgeTxt, tx + 2, cupY + 85);
       ctx.fillStyle = lit ? COL.gold : cup.color;
@@ -1499,6 +1501,19 @@ export class CanvasMenuUI {
       ctx.fillText(pctLabel, UI_W * 0.5, barY + 98);
     }
 
+    if (boot.phase === 'ready' && !vm.gateAuthOpen) {
+      this._registerHit({
+        id: 'boot-press-start',
+        x: 0,
+        y: 0,
+        w: UI_W,
+        h: UI_H,
+        hoverSound: false,
+        cursor: 'pointer',
+        onClick: vm.actions.openGateAuth,
+      });
+    }
+
     if (boot.phase === 'error') {
       this._drawButton(ctx, {
         id: 'boot-retry-btn',
@@ -1848,9 +1863,11 @@ export class CanvasMenuUI {
         y: botY,
         w: botCardW,
         h: cardH,
-        label: 'JOB',
+        label: vm.hasJob === false ? 'FIND NEW JOB' : 'JOB',
         icon: 'job',
-        sub: `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 100).toLocaleString()} EACH`,
+        sub: vm.hasJob === false
+          ? 'FIRED! ANSWER 5 IN A ROW TO GET HIRED'
+          : `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 100).toLocaleString()} EACH`,
         disabled: false,
         onClick: vm.actions.openJob,
       },
@@ -4053,7 +4070,7 @@ export class CanvasMenuUI {
     ctx.fillText(instHeader, clip.x + 4, curY);
     curY += 22;
 
-    const hasSpaceToRemove = !vm.garageSpace || vm.garageSpace.free >= PART_GARAGE_SPACE;
+    const hasSpaceToRemove = !vm.garageSpace || Boolean(vm.garageSpace.canRemovePart);
 
     if (installedParts.length > 0) {
       installedParts.forEach((inst, idx) => {
@@ -5835,7 +5852,7 @@ export class CanvasMenuUI {
       font: FONT.BODY,
     });
 
-    if (q.isJob) {
+    if (q.isJob && q.jobMode !== 'JOB_HUNT') {
       const earnedText = `EARNED: $${Number(q.earnedCash || 0).toLocaleString()}`;
       this._drawPill(ctx, fx + fw - marginX - 230, fy + 16, 230, 36, earnedText, {
         bg: '#0c2616',

@@ -165,6 +165,9 @@ export function addCupClear(clears, cupId, classId) {
 // ---------------------------------------------------------------------------
 // Cup / Tournament Categories
 // ---------------------------------------------------------------------------
+export const BASE_CUP_ENTRY_FEE = 250;
+export const BASE_CUP_PAYOUTS = [1500, 900, 500];
+
 export const CUPS = [
   {
     id: 'green-circle',
@@ -177,8 +180,8 @@ export const CUPS = [
     tournamentLaps: 7,
     cashMult: 1.0,
     aiDifficulty: 1.0,
-    entryFee: 250,
-    payouts: [1500, 900, 500],
+    entryFee: BASE_CUP_ENTRY_FEE * 1,
+    payouts: BASE_CUP_PAYOUTS.map((p) => p * 1),
   },
   {
     id: 'blue-square',
@@ -188,10 +191,10 @@ export const CUPS = [
     color: '#4da2ff',
     badge: '1.5X PRO',
     subtitle: '1.5x larger pro circuits: steep hills, rapid asphalt turns & winding low dirt lines.',
-    cashMult: 1.35,
+    cashMult: 2.0,
     aiDifficulty: 1.05,
-    entryFee: 500,
-    payouts: [3000, 1800, 1000],
+    entryFee: BASE_CUP_ENTRY_FEE * 2,
+    payouts: BASE_CUP_PAYOUTS.map((p) => p * 2),
   },
   {
     id: 'black-diamond',
@@ -201,10 +204,10 @@ export const CUPS = [
     color: '#ff4d6d',
     badge: '2X EXTREME',
     subtitle: '2x scale extreme endurance & boulder-choked summits built for max-spec high-quality rigs.',
-    cashMult: 2.0,
+    cashMult: 4.0,
     aiDifficulty: 1.10,
-    entryFee: 1000,
-    payouts: [6000, 3600, 2000],
+    entryFee: BASE_CUP_ENTRY_FEE * 4,
+    payouts: BASE_CUP_PAYOUTS.map((p) => p * 4),
   },
 ];
 

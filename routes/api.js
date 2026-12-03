@@ -194,11 +194,16 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
   return fetchDefaultPickQuestions({ count });
 }
 
-async function ensureMapRivalsSeeded(mapId) {
-  const existing = await get('SELECT id FROM leaderboard_entries WHERE map_id = ? LIMIT 1', [mapId]);
+async function ensureMapRivalsSeeded(mapId, isWet = false) {
+  const wetFlag = isWet ? 1 : 0;
+  const existing = await get(
+    'SELECT id FROM leaderboard_entries WHERE map_id = ? AND is_wet = ? LIMIT 1',
+    [mapId, wetFlag]
+  );
   if (existing) return;
 
-  const par = MAP_PAR_TIMES[mapId] || 68;
+  const basePar = MAP_PAR_TIMES[mapId] || 68;
+  const par = isWet ? basePar * 1.08 : basePar;
   const rivals = [
     { name: 'APEX GHOST', build: 'PRO SPEC', time: par * 0.94 },
     { name: 'RALLY ACE', build: 'BAJA PRO', time: par * 1.00 },
@@ -209,22 +214,23 @@ async function ensureMapRivalsSeeded(mapId) {
 
   for (const r of rivals) {
     await run(
-      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival)
-       VALUES (?, NULL, ?, ?, ?, ?, 1)`,
-      [mapId, r.name, r.build, r.time, r.time / 3]
+      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
+       VALUES (?, NULL, ?, ?, ?, ?, 1, ?)`,
+      [mapId, r.name, r.build, r.time, r.time / 3, wetFlag]
     );
   }
 }
 
-async function getBoardForMap(mapId, currentUserId) {
-  await ensureMapRivalsSeeded(mapId);
+async function getBoardForMap(mapId, currentUserId, isWet = false) {
+  const wetFlag = isWet ? 1 : 0;
+  await ensureMapRivalsSeeded(mapId, isWet);
   const rows = await all(
     `SELECT id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet
      FROM leaderboard_entries
-     WHERE map_id = ?
+     WHERE map_id = ? AND is_wet = ?
      ORDER BY total_time ASC, id ASC
      LIMIT ?`,
-    [mapId, LEADERBOARD_LIMIT]
+    [mapId, wetFlag, LEADERBOARD_LIMIT]
   );
 
   return rows.map((row) => ({
@@ -533,7 +539,7 @@ router.post('/garage/action/start', async (req, res) => {
           skipped: true,
           done: true,
           passed: true,
-          brokeItem: false,
+          brokeItem: Boolean(execRes.brokeItem),
           count: execRes.count ?? null,
           player: execRes.player,
         })
@@ -630,6 +636,7 @@ router.post('/quiz/answer', async (req, res) => {
 
         let player = null;
         let count = null;
+        let brokeItem = false;
         if (pendingAction) {
           const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
           if (!execRes.ok) {
@@ -639,13 +646,14 @@ router.post('/quiz/answer', async (req, res) => {
           }
           player = execRes.player;
           count = execRes.count ?? null;
+          brokeItem = Boolean(execRes.brokeItem);
         }
 
         const result = {
           correct: true,
           done: true,
           passed: true,
-          brokeItem: false,
+          brokeItem,
           correctStreak: active.correctStreak,
           requiredStreak: active.requiredStreak,
           count,
@@ -693,9 +701,21 @@ router.post('/quiz/answer', async (req, res) => {
 // Mechanic Job Quiz Endpoints (Endless Shift: $50 credited directly in SQLite)
 // ---------------------------------------------------------------------------
 
-function makeTeacherJobQuestion(rewardPerCorrect = JOB_REWARD_PER_CORRECT, isTeacher = true) {
+const JOB_MAX_MISS_STREAK = 3;
+const JOB_HIRE_STREAK = 5;
+
+function makeTeacherJobQuestion(rewardPerCorrect = JOB_REWARD_PER_CORRECT, isTeacher = true, isJobHunt = false) {
   const amt = Math.max(0, Math.floor(Number(rewardPerCorrect) || 0));
   const prefix = isTeacher ? 'Teacher Mode' : 'Question Bypass';
+  if (isJobHunt) {
+    return {
+      id: 'teacher-confirm-hire',
+      prompt: `${prefix}: Confirm to get hired for a new Mechanic Job.`,
+      choices: ['CONFIRM (GET HIRED)'],
+      correctIndex: 0,
+      hierarchy: null,
+    };
+  }
   return {
     id: 'teacher-confirm',
     prompt: `${prefix}: Confirm to collect $${amt.toLocaleString()} for this Mechanic Job shift.`,
@@ -707,6 +727,14 @@ function makeTeacherJobQuestion(rewardPerCorrect = JOB_REWARD_PER_CORRECT, isTea
 
 router.post('/quiz/job/start', async (req, res) => {
   try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService } = await loadEsmModules();
+    const playerState = await playerService.loadPlayerSave(db, userId);
+    const hasJob = playerState.hasJob !== false;
+    const mode = hasJob ? 'WORK' : 'JOB_HUNT';
+
     const activeClass = await resolveSessionActiveClass(req);
     const classSettings = await getEffectiveClassSettings(activeClass);
     const rewardPerCorrect = classSettings && Number.isFinite(Number(classSettings.jobReward))
@@ -715,14 +743,20 @@ router.post('/quiz/job/start', async (req, res) => {
 
     const shouldBypassQuiz =
       Boolean(classSettings && classSettings.allPlayersQuizBypass) ||
-      (res.locals.isTeacher && (await getTeacherQuizBypass(req.session.userId)));
+      (res.locals.isTeacher && (await getTeacherQuizBypass(userId)));
     if (shouldBypassQuiz) {
-      const teacherQ = makeTeacherJobQuestion(rewardPerCorrect, res.locals.isTeacher);
+      const teacherQ = makeTeacherJobQuestion(rewardPerCorrect, res.locals.isTeacher, !hasJob);
       const sessionId = crypto.randomBytes(12).toString('hex');
       req.session.activeJobQuiz = {
         sessionId,
         teacherMode: true,
         isTeacherPrompt: Boolean(res.locals.isTeacher),
+        hasJob,
+        mode,
+        missStreak: 0,
+        maxMisses: JOB_MAX_MISS_STREAK,
+        hireStreak: 0,
+        requiredHireStreak: JOB_HIRE_STREAK,
         rewardPerCorrect,
         scope: null,
         questions: [teacherQ],
@@ -738,6 +772,12 @@ router.post('/quiz/job/start', async (req, res) => {
         }
         return res.json({
           sessionId,
+          hasJob,
+          mode,
+          missStreak: 0,
+          maxMisses: JOB_MAX_MISS_STREAK,
+          hireStreak: 0,
+          requiredHireStreak: JOB_HIRE_STREAK,
           rewardPerCorrect,
           correctCount: 0,
           earnedCash: 0,
@@ -757,6 +797,12 @@ router.post('/quiz/job/start', async (req, res) => {
     req.session.activeJobQuiz = {
       sessionId,
       teacherMode: false,
+      hasJob,
+      mode,
+      missStreak: 0,
+      maxMisses: JOB_MAX_MISS_STREAK,
+      hireStreak: 0,
+      requiredHireStreak: JOB_HIRE_STREAK,
       rewardPerCorrect,
       scope,
       questions: prepared,
@@ -773,6 +819,12 @@ router.post('/quiz/job/start', async (req, res) => {
       }
       return res.json({
         sessionId,
+        hasJob,
+        mode,
+        missStreak: 0,
+        maxMisses: JOB_MAX_MISS_STREAK,
+        hireStreak: 0,
+        requiredHireStreak: JOB_HIRE_STREAK,
         rewardPerCorrect,
         correctCount: 0,
         earnedCash: 0,
@@ -826,22 +878,88 @@ router.post('/quiz/job/answer', async (req, res) => {
     const rewardPerCorrect = Number.isFinite(Number(active.rewardPerCorrect))
       ? Number(active.rewardPerCorrect)
       : JOB_REWARD_PER_CORRECT;
-    const reward = isCorrect ? rewardPerCorrect : 0;
+    const isJobHunt = active.mode === 'JOB_HUNT';
+    const maxMisses = Number(active.maxMisses) || JOB_MAX_MISS_STREAK;
+    const requiredHireStreak = Number(active.requiredHireStreak) || JOB_HIRE_STREAK;
+    const { playerService } = await loadEsmModules();
 
+    let reward = 0;
     let playerMoney = null;
-    if (isCorrect) {
-      active.correctCount += 1;
-      active.earnedCash += reward;
-      const { playerService } = await loadEsmModules();
-      const creditRes = await playerService.creditMoney(db, userId, reward);
-      playerMoney = creditRes.money;
+
+    if (isJobHunt) {
+      if (isCorrect) {
+        active.hireStreak = active.teacherMode
+          ? requiredHireStreak
+          : ((active.hireStreak || 0) + 1);
+        if (active.hireStreak >= requiredHireStreak) {
+          await playerService.setJobStatus(db, userId, true);
+          req.session.activeJobQuiz = null;
+          return req.session.save(() =>
+            res.json({
+              correct: true,
+              reward: 0,
+              correctAnswerText: null,
+              hasJob: true,
+              mode: 'JOB_HUNT',
+              fired: false,
+              hired: true,
+              done: true,
+              missStreak: 0,
+              maxMisses,
+              hireStreak: active.hireStreak,
+              requiredHireStreak,
+              correctCount: active.correctCount,
+              earnedCash: active.earnedCash,
+              playerMoney: null,
+              nextQuestion: null,
+            })
+          );
+        }
+      } else {
+        active.hireStreak = 0;
+      }
+    } else {
+      if (isCorrect) {
+        active.missStreak = 0;
+        reward = rewardPerCorrect;
+        active.correctCount += 1;
+        active.earnedCash += reward;
+        const creditRes = await playerService.creditMoney(db, userId, reward);
+        playerMoney = creditRes.money;
+      } else {
+        active.missStreak = (active.missStreak || 0) + 1;
+        if (active.missStreak >= maxMisses) {
+          await playerService.setJobStatus(db, userId, false);
+          req.session.activeJobQuiz = null;
+          return req.session.save(() =>
+            res.json({
+              correct: false,
+              reward: 0,
+              correctAnswerText,
+              hasJob: false,
+              mode: 'WORK',
+              fired: true,
+              hired: false,
+              done: true,
+              missStreak: active.missStreak,
+              maxMisses,
+              hireStreak: 0,
+              requiredHireStreak,
+              correctCount: active.correctCount,
+              earnedCash: active.earnedCash,
+              playerMoney: null,
+              nextQuestion: null,
+            })
+          );
+        }
+      }
     }
 
     active.currentIndex += 1;
 
     if (active.currentIndex >= active.questions.length) {
       if (active.teacherMode) {
-        active.questions = [makeTeacherJobQuestion(rewardPerCorrect, active.isTeacherPrompt !== false)];
+        active.questions = [makeTeacherJobQuestion(rewardPerCorrect, active.isTeacherPrompt !== false, isJobHunt)];
         active.currentIndex = 0;
       } else {
         try {
@@ -870,6 +988,15 @@ router.post('/quiz/job/answer', async (req, res) => {
       correct: isCorrect,
       reward,
       correctAnswerText: isCorrect ? null : correctAnswerText,
+      hasJob: !isJobHunt,
+      mode: active.mode,
+      fired: false,
+      hired: false,
+      done: false,
+      missStreak: active.missStreak || 0,
+      maxMisses,
+      hireStreak: active.hireStreak || 0,
+      requiredHireStreak,
       correctCount: active.correctCount,
       earnedCash: active.earnedCash,
       playerMoney,
@@ -992,11 +1119,12 @@ router.post('/races/time-trial/finish', async (req, res) => {
       brokenParts = brk.brokenParts;
     }
 
-    await ensureMapRivalsSeeded(session.mapId);
+    const isWetBool = Boolean(session.isRain);
+    const isWet = isWetBool ? 1 : 0;
+    await ensureMapRivalsSeeded(session.mapId, isWetBool);
     const buildNameBase = String(session.buildSnapshot.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
     const p2BuildNameBase = String((session.p2BuildSnapshot || session.buildSnapshot).name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
     const playerName = String(req.session.user || 'PLAYER').slice(0, 32);
-    const isWet = session.isRain ? 1 : 0;
 
     let rank = null;
     let bestRank = null;
@@ -1021,7 +1149,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
         );
         insertedIds.push(ins.lastID);
       }
-      const board = await getBoardForMap(session.mapId, userId);
+      const board = await getBoardForMap(session.mapId, userId, isWetBool);
       for (const id of insertedIds) {
         const idx = board.findIndex((e) => e.id === id);
         if (idx >= 0 && (bestRank == null || idx + 1 < bestRank)) {
@@ -1038,6 +1166,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
         p2: replay.p2,
         rank,
         bestRank,
+        isWet: isWetBool,
         board,
         brokenParts,
         facePlaceSales: {
@@ -1058,7 +1187,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
          VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
         [session.mapId, userId, playerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet]
       );
-      const board = await getBoardForMap(session.mapId, userId);
+      const board = await getBoardForMap(session.mapId, userId, isWetBool);
       const rankIdx = board.findIndex((e) => e.id === ins.lastID);
       rank = rankIdx >= 0 ? rankIdx + 1 : null;
       bestRank = rank;
@@ -1071,6 +1200,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
         p2: null,
         rank,
         bestRank,
+        isWet: isWetBool,
         board,
         brokenParts,
         facePlaceSales: {
@@ -1084,7 +1214,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
       });
     }
 
-    const board = await getBoardForMap(session.mapId, userId);
+    const board = await getBoardForMap(session.mapId, userId, isWetBool);
     const saleRes = await playerService.resolveFacePlaceSales(db, userId);
     const listings = playerService.refreshFacePlaceListings(userId);
     return res.json({
@@ -1093,6 +1223,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
       p2: null,
       rank: null,
       bestRank: null,
+      isWet: isWetBool,
       board,
       brokenParts,
       facePlaceSales: {

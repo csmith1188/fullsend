@@ -79,6 +79,7 @@ export class PlayerStore {
     this.activeBuildIdx = 0;
     this.inventory = [];
     this.cupClears = {};
+    this.hasJob = true;
     this._hydrated = false;
   }
 
@@ -104,6 +105,9 @@ export class PlayerStore {
     if (data.cupClears && typeof data.cupClears === 'object') {
       this.cupClears = data.cupClears;
     }
+    if (typeof data.hasJob === 'boolean') {
+      this.hasJob = data.hasJob;
+    }
     this._hydrated = true;
     if (this.onChange) this.onChange();
   }
@@ -115,6 +119,7 @@ export class PlayerStore {
     this.activeBuildIdx = 0;
     this.inventory = [];
     this.cupClears = {};
+    this.hasJob = true;
     this._hydrated = true;
     if (this.onChange) this.onChange();
   }
@@ -164,6 +169,11 @@ export class PlayerStore {
     if (this.onChange) this.onChange();
   }
 
+  setHasJobFromServer(hasJob) {
+    this.hasJob = Boolean(hasJob);
+    if (this.onChange) this.onChange();
+  }
+
   getGarageBays() {
     return this.garageBays;
   }
@@ -184,6 +194,11 @@ export class PlayerStore {
     return this.getGarageUsedSpace() + requiredSpace <= this.getGarageCapacity();
   }
 
+  canRemovePart() {
+    if (this.hasGarageSpace(PART_GARAGE_SPACE)) return true;
+    return this.inventory.length === 0 && this.getGarageUsedSpace() <= this.getGarageCapacity();
+  }
+
   getGarageSpaceInfo() {
     const bays = this.getGarageBays();
     const capacity = this.getGarageCapacity();
@@ -193,7 +208,8 @@ export class PlayerStore {
     const partSpace = partCount * PART_GARAGE_SPACE;
     const used = chassisSpace + partSpace;
     const free = Math.max(0, capacity - used);
-    return { bays, maxBays: MAX_GARAGE_BAYS, capacity, used, free, chassisCount, chassisSpace, partCount, partSpace };
+    const canRemovePart = this.canRemovePart();
+    return { bays, maxBays: MAX_GARAGE_BAYS, capacity, used, free, chassisCount, chassisSpace, partCount, partSpace, canRemovePart };
   }
 
   getBuilds() {

@@ -10,8 +10,8 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 
 ### Modes
 - **Build Submenu**: Accessed from the Title Screen (`BUILD`), containing **Garage**, **FacePlace Marketplace**, **Rainforest.com**, **Practice**, and **Job**.
-- **Practice**: Solo (or 2P) free-run on the default track (*Canyon Rallycross*). No cash payout and no leaderboard submission, but wrecking still breaks parts.
-- **Job**: Endless QuizBank mastery quiz shift paying **$50 per correct answer** (`$0` on wrong answers; shift continues until leaving).
+- **Practice**: Endless solo (or 2P) free-run on the default track (*Canyon Rallycross*) with no lap limit—just a **Best Lap** counter. No cash payout, no leaderboard submission, and wrecking does **not** break parts (wrecking opens a modal to **Restart** or return to **Menu**).
+- **Job**: Players start the game with a job. Endless QuizBank mastery quiz shift paying **$50 per correct answer** (`$0` on wrong answers; shift continues until leaving). Missing **3 questions in a row** gets the player **fired**; while fired, the Job card becomes **Find New Job**, requiring **5 correct answers in a row** (unpaid) to get hired again.
 - **Time Trial**: Solo 3-lap run on any track from either cup against a shared top-6 leaderboard (seeded with 5 rival times). No cash payout; refreshes FacePlace listings.
 - **Championship Tournament**: Multi-round cup against 5 AI rivals (6 rounds × **7 laps** in **Green Circle Cup**, 6 rounds × 3 laps in **Blue Square Cup**, 6 rounds × 3 laps in **Black Diamond Cup**). Each cup offers **Low**, **Std**, and **High** classes where all AI bots run all Low, all Std, or all High quality parts respectively. Offline, any race-ready player build may enter any class; entry fee is paid upfront and payouts are awarded only at the end of the tournament.
 - **Cup Trophies**: Finishing **1st overall** in a tournament (offline or online) clears that class for the cup. Wins are stored on the career save. The Tournament screen places a **bronze** (Low), **silver** (Std), or **gold** (High) cup on each cup card for the highest class cleared.
@@ -146,7 +146,8 @@ Winding dirt sections are a depressed rut with rippled mounds on either side. Bo
 ### Armor Types
 Builds have three independent damage-mitigation stats:
 1. **Lift Armor** (up to **92%**): Reduces Dirt/Rocks/Off-Track Lift Damage. Derived directly from the **Lift** stat (`liftNorm × 0.78`).
-2. **Impact Armor** (up to **70%**): Reduces Barrier Wall hits, unclimbable hill and berm impacts, slope-matched landing damage, and car-to-car collision damage. Comes from the Full-Size Truck chassis, Leaf Springs, Heavy Straight Axles, Hydraulic Assist Steering, 40" Crawler Tires, and armor options (**Stinger Bumper**, **Rock Sliders**, **Panel Armor**, **Roll Cage**) (`~3.9%` per point, capping at `18` raw points).
+2. **Impact Armor** (up to **70%**): Reduces Barrier Wall hits, unclimbable hill and berm impacts, slope-matched landing damage, dynamic boulder impacts, and car-to-car collision damage. Comes from the Full-Size Truck chassis, Leaf Springs, Heavy Straight Axles, Hydraulic Assist Steering, 40" Crawler Tires, and armor options (**Stinger Bumper**, **Rock Sliders**, **Panel Armor**, **Roll Cage**) (`~3.9%` per point, capping at `18` raw points).
+   - *Design Note (Weight Tradeoff)*: Heavy Impact Armor parts intentionally trade wall-impact resilience for combat and obstacle-clearing mass. Because immovable **Barrier Walls** scale damage up with vehicle weight (`weightFactor^1.35`), stacking heavy armor increases wall-hit self-damage and braking distance; however, that same added weight benefits movable collisions—heavier armored rigs take **less** damage from and deal **more** damage to other cars, and absorb/punt movable **Rock Boulders** the same way (via boulder-to-car weight ratio and mass-weighted impulse).
 3. **Wear Armor** (up to **70%**): Reduces continuous **Overweight** wear damage and **Manual Boost** Integrity drain. Comes from Drum Brakes, Leaf/Spring/Bypass Suspension, Straight/Heavy Axles, Pitman/Hydro Steering, Heavy Diesel, 36"/40" Tires, and offroad/armor options (`+14%` per point).
 
 ### Car-to-Car Collisions
@@ -223,7 +224,7 @@ A build has **10 Required Slots** (1 part each) and **1 Unlimited Options Slot**
 
 ### Weight & Stat Scaling
 - Raw stat totals are converted into normalized `0..1` physics factors (`Handling`, `Lift`, `Power`, `Torque`), while displayed **1.0★–5.0★** ratings are dynamically scaled against the theoretical minimum and maximum possible valid builds (`STAT_BOUNDS`, spanning all chassis, required slots, unique optional parts within `maxWeight`, and LOW/STANDARD/HIGH qualities).
-- Physics weight is calibrated around **4,600 lbs** (`weightFactor = clamp(totalWeight / 4600, 0.72, 1.60)`). Lighter builds accelerate, turn, and brake faster and take less **barrier-wall** impact damage, while heavier builds carry more coasting inertia, take **less** damage (and deal **more**) in car-to-car collisions, and take **more** damage when slamming into walls. Dirt berms, unclimbable terrain steps, and hard landings do **not** scale with weight; they scale with low Lift. Weight still reduces geared torque-to-weight, so a heavy rig needs real torque to hold speed on rough dirt.
+- Physics weight is calibrated around **4,600 lbs** (`weightFactor = clamp(totalWeight / 4600, 0.72, 1.60)`). Lighter builds accelerate, turn, and brake faster and take less **barrier-wall** impact damage, while heavier builds carry more coasting inertia, take **less** damage (and deal **more**) in car-to-car collisions and movable **Rock Boulder** hits, and take **more** damage when slamming into immovable walls. Dirt berms, unclimbable terrain steps, and hard landings do **not** scale with weight; they scale with low Lift. Weight still reduces geared torque-to-weight, so a heavy rig needs real torque to hold speed on rough dirt.
 - **Overweight Penalty**: If `totalWeight > maxWeight`, the vehicle suffers additional penalties to top speed, acceleration, handling, and braking, plus continuous **Overweight Wear Damage** to Integrity while racing (mitigated by Wear Armor).
 
 ---
@@ -236,7 +237,8 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - Garages are measured in **Bays**; players start with **1 Bay**.
 - **1 Bay** holds **12 parts** of space.
 - Each **chassis / build** uses **8 parts** of space, and each loose part in inventory (including parts listed on FacePlace) uses **1 part** of space.
-- Players cannot buy new parts or vehicles, or remove parts from a build into inventory (including **Break Down Build**), unless they have enough free garage space.
+- Players cannot buy new parts or vehicles, or remove parts from a build into inventory (including **Break Down Build**), unless they have enough free garage space—with one anti-deadlock exception: if the garage is full with **only cars** (`0` loose parts in inventory), players may go **over the garage limit by 1** when removing a single part.
+- Players can own at most **5 vehicles** at a time, regardless of how much garage space is available.
 - For single-part (required) slots, an installed part must be removed before a new part can be installed in that slot.
 - Broken parts stay attached to the vehicle and offer two options: **Remove** (into inventory, requiring free garage space, for standard repair) or **Repair In-Place** (without removing, at **double** the repair question streak: **4 to 10** in a row).
 - Additional **Garage Bay** upgrades can be purchased for **$10,000** each under the **Tools** tab on **Rainforest.com** (up to **5 bays** max / `60` part spaces).
@@ -246,7 +248,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - **Required Correct Streak** depends on part complexity (`C0`–`C3`):
   - Install / Remove: `complexity + 1` questions (**1 to 4** in a row).
   - Repair Broken Part (in inventory): `complexity + 2` questions (**2 to 5** in a row).
-  - Repair In-Place (attached to vehicle): `2 × (complexity + 2)` questions (**4 to 10** in a row), no garage space required.
+  - Repair In-Place (attached to vehicle): `2 × (complexity + 2)` questions (**4 to 10** in a row), no garage space required. Even upon completing the skill check, Repair In-Place rolls the combined break chance of one Remove + one Install (`1 - (1 - breakChance)²`: **75%** Low / **57.75%** Standard / **36%** High); if it breaks, the part stays broken and installed.
 - **On Failure**:
   - The action is aborted.
   - For Install/Remove, the part rolls its quality's **Break Chance** (`50%` Low / `35%` Standard / `20%` High). If it breaks during Install, it is marked **Broken** in inventory; if it breaks during Remove, it is marked **Broken** and stays attached to the vehicle until removed to inventory for repair.
@@ -267,7 +269,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - **Tools Tab**: Sells **Garage Bay** upgrades (**$10,000** each, `+12` part spaces per bay).
 
 ### Race Cash Payouts & Job Income
-- **Job (Build Submenu)**: Endless QuizBank shift earning **`$50`** per correct answer (`$0` on incorrect answers).
+- **Job (Build Submenu)**: Players start with a job. Endless QuizBank shift earning **`$50`** per correct answer (`$0` on incorrect answers). Missing **3 questions in a row** fires the player; getting hired again (**Find New Job**) requires **5 correct answers in a row** with no cash payout.
 - **Time Trial & Practice**: **`$0`** (no cash payout).
 - **Online Single Race**: **`$0`** entry fee and **`$0`** payout.
 - **Tournaments (Offline & Online)**: Entry fee is paid when starting; no per-round cash is awarded. Payouts are awarded only upon finishing the tournament, scaled by competition class (**Low** `0.60×`, **Std** `1.00×`, **High** `1.70×`; 4th–6th finishers always receive half the entry fee back):
@@ -289,9 +291,9 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 ## 9. Cups, Tracks & Race Rules
 
 ### Cups & Track Roster
-- **Green Circle Cup** (`1.0×` cash, 6 rounds, **7 laps/round** in Tournaments / 3 laps in Time Trial): Classic rallycross circuits with balanced terrain.
-- **Blue Square Cup** (`1.35×` cash, 6 rounds): 1.5× larger pro circuits featuring steep hills (`maxHeight` up to `72`), banked turns, rapid asphalt chicanes, and winding low dirt channels.
-- **Black Diamond Cup** (`2.0×` cash, 6 rounds): 2× scale extreme circuits (`2048px`, endurance `3072px`, `maxHeight` up to `96`) with towering summits, heavy boulder fields, deep winding dirt channels, and long technical layouts designed for fully built high-quality endgame vehicles.
+- **Green Circle Cup** (`1.0×` cash — `$1,500` Std 1st, 6 rounds, **7 laps/round** in Tournaments / 3 laps in Time Trial): Classic rallycross circuits with balanced terrain.
+- **Blue Square Cup** (`2.0×` cash — `$3,000` Std 1st, 6 rounds): 1.5× larger pro circuits featuring steep hills (`maxHeight` up to `72`), banked turns, rapid asphalt chicanes, and winding low dirt channels.
+- **Black Diamond Cup** (`4.0×` cash — `$6,000` Std 1st, 6 rounds): 2× scale extreme circuits (`2048px`, endurance `3072px`, `maxHeight` up to `96`) with towering summits, heavy boulder fields, deep winding dirt channels, and long technical layouts designed for fully built high-quality endgame vehicles.
 
 | Cup | Track | Size | Laps (TT / Tourn) | Par Time | Profile |
 | --- | --- | --- | --- | --- | --- |
@@ -318,7 +320,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - **Anti-Cheat Sectors**: Each lap requires passing three sequential track progress checkpoints (`t >= 0.22`, `t >= 0.48`, `t >= 0.74`) before crossing the start/finish line.
 - **Wrong Way**: Driving opposite the spline tangent at speed (`> 39` units/s) flashes a `WRONG WAY!` warning.
 - **Tournament Points**: `1st: 10`, `2nd: 7`, `3rd: 5`, `4th: 3`, `5th: 2`, `6th: 1`, `Wrecked (DNF): 0`.
-- **Time Trial Leaderboards**: Persistent per-map top-6 boards stored in SQLite and seeded with 5 AI rival benchmarks (`0.94×` to `1.24×` par time). Records set during rain/weather effects are flagged as **WET** and displayed with a `WET` badge alongside the time.
+- **Time Trial Leaderboards**: Persistent per-map top-6 boards stored in SQLite and seeded with 5 AI rival benchmarks (`0.94×` to `1.24×` par time). Dry and **Wet** (rain) records are stored in **separate** leaderboards—the Time Trial menu only displays the Dry board, while the Wet leaderboard (with `WET` badges and `1.08×` wet rival par times) is only shown on the finish screen after a wet Time Trial.
 
 ---
 

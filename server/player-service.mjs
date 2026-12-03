@@ -119,6 +119,7 @@ export function makeDefaultPlayerSave() {
     builds: [makeStarterBuild()],
     inventory: [],
     cupClears: {},
+    hasJob: true,
   };
 }
 
@@ -260,6 +261,12 @@ export function hasGarageSpace(state, requiredSpace) {
   return getGarageUsedSpace(state) + requiredSpace <= getGarageCapacity(state);
 }
 
+export function canRemovePartFromGarage(state) {
+  if (hasGarageSpace(state, PART_GARAGE_SPACE)) return true;
+  const invLen = Array.isArray(state.inventory) ? state.inventory.length : 0;
+  return invLen === 0 && getGarageUsedSpace(state) <= getGarageCapacity(state);
+}
+
 export function getGarageSpaceInfo(state) {
   const bays = Math.min(MAX_GARAGE_BAYS, Math.max(1, Math.round(Number(state.garageBays) || STARTING_GARAGE_BAYS)));
   const capacity = bays * GARAGE_BAY_CAPACITY;
@@ -269,7 +276,8 @@ export function getGarageSpaceInfo(state) {
   const partSpace = partCount * PART_GARAGE_SPACE;
   const used = chassisSpace + partSpace;
   const free = Math.max(0, capacity - used);
-  return { bays, maxBays: MAX_GARAGE_BAYS, capacity, used, free, chassisCount, chassisSpace, partCount, partSpace };
+  const canRemovePart = canRemovePartFromGarage(state);
+  return { bays, maxBays: MAX_GARAGE_BAYS, capacity, used, free, chassisCount, chassisSpace, partCount, partSpace, canRemovePart };
 }
 
 async function savePlayerStateRaw(db, userId, state) {
@@ -281,10 +289,11 @@ async function savePlayerStateRaw(db, userId, state) {
   const inventory = Array.isArray(state.inventory) ? state.inventory : [];
   const activeBuildIdx = Math.max(0, Math.min(Number(state.activeBuildIdx) || 0, Math.max(0, builds.length - 1)));
   const cupClears = sanitizeCupClears(state.cupClears);
+  const hasJob = state.hasJob !== false;
 
   await db.run(
-    `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
      ON CONFLICT(user_id) DO UPDATE SET
        money = excluded.money,
        garage_bays = excluded.garage_bays,
@@ -292,16 +301,17 @@ async function savePlayerStateRaw(db, userId, state) {
        builds_json = excluded.builds_json,
        inventory_json = excluded.inventory_json,
        cup_clears_json = excluded.cup_clears_json,
+       has_job = excluded.has_job,
        updated_at = CURRENT_TIMESTAMP`,
-    [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears)]
+    [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0]
   );
 
-  return { money, garageBays, activeBuildIdx, builds, inventory, cupClears };
+  return { money, garageBays, activeBuildIdx, builds, inventory, cupClears, hasJob };
 }
 
 async function loadPlayerStateRaw(db, userId) {
   const row = await db.get(
-    'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json FROM player_saves WHERE user_id = ?',
+    'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job FROM player_saves WHERE user_id = ?',
     [userId]
   );
 
@@ -351,6 +361,7 @@ async function loadPlayerStateRaw(db, userId) {
     builds,
     inventory,
     cupClears,
+    hasJob: row.has_job == null ? true : Boolean(row.has_job),
   };
 
   // Persist server-side migration/sanitization if JSON changed
@@ -856,7 +867,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
   }
 
   if (action === 'remove') {
-    if (!hasGarageSpace(state, PART_GARAGE_SPACE)) {
+    if (!canRemovePartFromGarage(state)) {
       const sp = getGarageSpaceInfo(state);
       return {
         ok: false,
@@ -961,6 +972,13 @@ export async function executeGarageAction(db, userId, pendingAction) {
       const installed = getInstalledPartsForSlot(build, slotKey);
       const target = installed.find((p) => p.uid === partUid);
       if (!target) return { ok: false, status: 400, error: 'Installed part no longer present.' };
+      // Completing an in-place repair rolls the combined break chance of 1 remove + 1 install.
+      const qCfg = QUALITIES[target.quality] || QUALITIES.STANDARD;
+      const brokeItem = Math.random() < qCfg.breakChance || Math.random() < qCfg.breakChance;
+      if (brokeItem) {
+        target.broken = true;
+        return { ok: true, brokeItem: true, player: state };
+      }
       target.broken = false;
     } else if (action === 'breakdown') {
       const build = state.builds.find((b) => b.id === buildId);
@@ -1180,6 +1198,15 @@ export async function recordTournamentWin(db, userId, cupId, classId) {
     state.cupClears = nextClears;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player: saved, cupId, classId };
+  });
+}
+
+export async function setJobStatus(db, userId, hasJob) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    state.hasJob = Boolean(hasJob);
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, hasJob: saved.hasJob, player: saved };
   });
 }
 

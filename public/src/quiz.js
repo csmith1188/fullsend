@@ -82,11 +82,12 @@ export class MechanicQuizSession {
       this.skipped = true;
       this.done = true;
       this.passed = true;
+      this.brokeItem = Boolean(payload.brokeItem);
       return {
         skipped: true,
         done: true,
         passed: true,
-        brokeItem: false,
+        brokeItem: this.brokeItem,
         count: payload.count ?? null,
         player: payload.player || null,
       };
@@ -147,11 +148,12 @@ export class MechanicQuizSession {
       if (payload.done && payload.passed) {
         this.done = true;
         this.passed = true;
+        this.brokeItem = Boolean(payload.brokeItem);
         return {
           correct: true,
           done: true,
           passed: true,
-          brokeItem: false,
+          brokeItem: this.brokeItem,
           count: payload.count ?? null,
           player: payload.player || null,
         };
@@ -181,6 +183,12 @@ export class JobQuizSession {
     this.sessionId = null;
     this.scope = null;
     this.currentQuestion = null;
+    this.hasJob = true;
+    this.mode = 'WORK';
+    this.missStreak = 0;
+    this.maxMisses = 3;
+    this.hireStreak = 0;
+    this.requiredHireStreak = 5;
     this.correctCount = 0;
     this.earnedCash = 0;
     const defaultReward = (typeof window !== 'undefined' && window.FULL_SEND_USER && Number.isFinite(Number(window.FULL_SEND_USER.jobReward)))
@@ -220,6 +228,12 @@ export class JobQuizSession {
     this.sessionId = payload.sessionId;
     this.scope = payload.scope || null;
     this.currentQuestion = payload.question || null;
+    this.hasJob = payload.hasJob !== false;
+    this.mode = payload.mode || (this.hasJob ? 'WORK' : 'JOB_HUNT');
+    this.missStreak = payload.missStreak || 0;
+    this.maxMisses = payload.maxMisses || 3;
+    this.hireStreak = payload.hireStreak || 0;
+    this.requiredHireStreak = payload.requiredHireStreak || 5;
     this.correctCount = payload.correctCount || 0;
     this.earnedCash = payload.earnedCash || 0;
     this.rewardPerCorrect = Number.isFinite(Number(payload.rewardPerCorrect))
@@ -230,7 +244,7 @@ export class JobQuizSession {
       throw new Error('QuizBank did not return a question.');
     }
 
-    return { done: false };
+    return { done: false, hasJob: this.hasJob, mode: this.mode };
   }
 
   getCurrentQuestion() {
@@ -266,18 +280,33 @@ export class JobQuizSession {
       throw new Error((payload && payload.error) || 'Failed to verify job quiz answer');
     }
 
+    this.hasJob = payload.hasJob !== false;
+    this.mode = payload.mode || this.mode;
+    this.missStreak = payload.missStreak ?? this.missStreak;
+    this.maxMisses = payload.maxMisses ?? this.maxMisses;
+    this.hireStreak = payload.hireStreak ?? this.hireStreak;
+    this.requiredHireStreak = payload.requiredHireStreak ?? this.requiredHireStreak;
     this.correctCount = payload.correctCount ?? this.correctCount;
     this.earnedCash = payload.earnedCash ?? this.earnedCash;
     this.currentQuestion = payload.nextQuestion || null;
+    if (payload.done) this.done = true;
 
     return {
       correct: Boolean(payload.correct),
       reward: Number(payload.reward) || 0,
       correctAnswerText: payload.correctAnswerText || null,
+      hasJob: this.hasJob,
+      mode: this.mode,
+      fired: Boolean(payload.fired),
+      hired: Boolean(payload.hired),
+      missStreak: this.missStreak,
+      maxMisses: this.maxMisses,
+      hireStreak: this.hireStreak,
+      requiredHireStreak: this.requiredHireStreak,
       correctCount: this.correctCount,
       earnedCash: this.earnedCash,
       playerMoney: payload.playerMoney ?? null,
-      done: false,
+      done: Boolean(payload.done),
     };
   }
 }

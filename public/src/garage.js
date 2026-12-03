@@ -185,7 +185,7 @@ export class GarageController {
 
   requestRemovePart(slotKey, partUid = null) {
     if (this.viewOnly) return;
-    if (!this.store.hasGarageSpace(PART_GARAGE_SPACE)) {
+    if (!this.store.canRemovePart()) {
       const sp = this.store.getGarageSpaceInfo();
       if (this.callbacks.onNotice) {
         this.callbacks.onNotice(
@@ -275,7 +275,13 @@ export class GarageController {
       inPlace: true,
       onResult: (res) => {
         if (res && res.player) this.store.applyServerState(res.player);
-        if (res && res.passed && this.callbacks.onReturnToParts) this.callbacks.onReturnToParts();
+        if (res && res.passed && res.brokeItem) {
+          if (this.callbacks.onNotice) {
+            this.callbacks.onNotice(`In-place repair completed, but ${def.name} broke and stayed installed!`);
+          }
+        } else if (res && res.passed && this.callbacks.onReturnToParts) {
+          this.callbacks.onReturnToParts();
+        }
         this.syncUI();
       },
     });

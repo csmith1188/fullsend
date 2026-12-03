@@ -144,7 +144,14 @@ export function renderHUD(ctx, state, assets) {
   const totalLaps = state.totalLaps ?? TOTAL_LAPS;
   drawPanel(ctx, 8, 6, 134, 42);
 
-  if (sessionMode === 'TIME_TRIAL') {
+  if (sessionMode === 'PRACTICE') {
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillStyle = player.exploded ? '#ff4d4d' : '#ffe047';
+    ctx.fillText(player.exploded ? 'WRECKED' : 'PRACTICE', 14, 10);
+    ctx.font = '10px "Courier New", monospace';
+    ctx.fillStyle = '#52ffff';
+    ctx.fillText(`BEST ${formatTime(player.bestLapTime)}`, 14, 28);
+  } else if (sessionMode === 'TIME_TRIAL') {
     ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = '#ffe047';
     ctx.fillText('TIME TRIAL', 14, 10);
@@ -491,7 +498,14 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   ctx.fillText(`P${playerNum}`, 11, 7);
 
   const remainingCount = racers.reduce((acc, r) => acc + (r.exploded ? 0 : 1), 0);
-  if (sessionMode === 'TIME_TRIAL') {
+  if (sessionMode === 'PRACTICE') {
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = racer.exploded ? '#ff4d4d' : '#ffe047';
+    ctx.fillText(racer.exploded ? 'WRECKED' : 'PRACTICE', 30, 7);
+    ctx.font = '8px "Courier New", monospace';
+    ctx.fillStyle = '#52ffff';
+    ctx.fillText(`BEST ${formatTime(racer.bestLapTime)}`, 10, 21);
+  } else if (sessionMode === 'TIME_TRIAL') {
     ctx.font = 'bold 10px "Courier New", monospace';
     if (racer.exploded) {
       ctx.fillStyle = '#ff4d4d';

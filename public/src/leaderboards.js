@@ -3,22 +3,25 @@
 
 import { MAPS } from './track-data.js';
 
-function buildFallbackSeedBoard(mapDef) {
-  const par = mapDef.parTime || 68;
+function buildFallbackSeedBoard(mapDef, isWet = false) {
+  const basePar = mapDef.parTime || 68;
+  const par = isWet ? basePar * 1.08 : basePar;
   return [
-    { name: 'APEX GHOST', build: 'PRO SPEC', time: par * 0.94, bestLap: (par * 0.94) / 3, isPlayer: false, isWet: false },
-    { name: 'RALLY ACE', build: 'BAJA PRO', time: par * 1.00, bestLap: (par * 1.00) / 3, isPlayer: false, isWet: false },
-    { name: 'CANYON KING', build: 'TRAIL RIG', time: par * 1.07, bestLap: (par * 1.07) / 3, isPlayer: false, isWet: false },
-    { name: 'DRIFT WOLF', build: 'STREET 4X4', time: par * 1.15, bestLap: (par * 1.15) / 3, isPlayer: false, isWet: false },
-    { name: 'ROOKIE SUV', build: 'STOCK 4X4', time: par * 1.24, bestLap: (par * 1.24) / 3, isPlayer: false, isWet: false },
+    { name: 'APEX GHOST', build: 'PRO SPEC', time: par * 0.94, bestLap: (par * 0.94) / 3, isPlayer: false, isWet },
+    { name: 'RALLY ACE', build: 'BAJA PRO', time: par * 1.00, bestLap: (par * 1.00) / 3, isPlayer: false, isWet },
+    { name: 'CANYON KING', build: 'TRAIL RIG', time: par * 1.07, bestLap: (par * 1.07) / 3, isPlayer: false, isWet },
+    { name: 'DRIFT WOLF', build: 'STREET 4X4', time: par * 1.15, bestLap: (par * 1.15) / 3, isPlayer: false, isWet },
+    { name: 'ROOKIE SUV', build: 'STOCK 4X4', time: par * 1.24, bestLap: (par * 1.24) / 3, isPlayer: false, isWet },
   ];
 }
 
 export class LeaderboardStore {
   constructor() {
     this.boards = {};
+    this.wetBoards = {};
     for (const m of MAPS) {
-      this.boards[m.id] = buildFallbackSeedBoard(m);
+      this.boards[m.id] = buildFallbackSeedBoard(m, false);
+      this.wetBoards[m.id] = buildFallbackSeedBoard(m, true);
     }
   }
 
@@ -46,17 +49,22 @@ export class LeaderboardStore {
     }
   }
 
-  setBoardFromServer(mapId, board) {
+  setBoardFromServer(mapId, board, isWet = false) {
     if (mapId && Array.isArray(board)) {
-      this.boards[mapId] = board;
+      if (isWet) {
+        this.wetBoards[mapId] = board;
+      } else {
+        this.boards[mapId] = board;
+      }
     }
   }
 
-  getBoard(mapId) {
-    if (!this.boards[mapId]) {
+  getBoard(mapId, isWet = false) {
+    const store = isWet ? this.wetBoards : this.boards;
+    if (!store[mapId]) {
       const def = MAPS.find((m) => m.id === mapId) || MAPS[0];
-      this.boards[mapId] = buildFallbackSeedBoard(def);
+      store[mapId] = buildFallbackSeedBoard(def, isWet);
     }
-    return [...this.boards[mapId]].sort((a, b) => a.time - b.time);
+    return [...store[mapId]].sort((a, b) => a.time - b.time);
   }
 }
