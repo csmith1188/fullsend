@@ -342,8 +342,6 @@
       </div>
     </header>
 
-    <div id="class-lock-banner" class="status-box" role="status" aria-live="polite" style="margin-top:0;margin-bottom:16px;"></div>
-
     <form id="teacher-settings-form">
       <section class="card">
         <h2>Online Matchmaking</h2>
@@ -502,7 +500,6 @@
     const COMPLEXITY_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
 
     const classBadge = document.getElementById('class-badge');
-    const classLockBannerEl = document.getElementById('class-lock-banner');
     const refreshBtn = document.getElementById('refresh-btn');
     const form = document.getElementById('teacher-settings-form');
     const onlineClassOnlyEl = document.getElementById('online-class-only');
@@ -593,45 +590,14 @@
         .replace(/"/g, '&quot;');
     }
 
-    function setClassSettingsEditable(canEdit, reason) {
-      const disabled = !canEdit;
-      onlineClassOnlyEl.disabled = disabled;
-      quizOverrideUrlEl.disabled = disabled;
-      quizOverrideEnabledEl.disabled = disabled;
-      testUrlBtn.disabled = disabled;
-      complexitySliderEl.disabled = disabled;
-      jobRewardEl.disabled = disabled;
-      allPlayersQuizBypassEl.disabled = disabled;
-      Array.from(complexityTicksEl.children).forEach((btn) => {
-        btn.disabled = disabled;
-      });
-      document.querySelectorAll('button.quick[data-job-reward]').forEach((btn) => {
-        btn.disabled = disabled;
-      });
-      if (disabled && reason) {
-        setBox(classLockBannerEl, 'err', reason);
-      } else {
-        clearBox(classLockBannerEl);
-      }
-    }
-
-    function updateScopeBadge(data) {
-      const activeClass = data && data.activeClass;
-      const canEdit = Boolean(data && data.canEditClassSettings);
-      if (activeClass && canEdit) {
+    function updateScopeBadge(activeClass) {
+      if (activeClass) {
         classBadge.textContent = 'Formbar Class #' + activeClass;
         classBadge.className = 'badge';
-      } else if (activeClass && !canEdit) {
-        classBadge.textContent = 'Formbar Class #' + activeClass + ' (Read-only)';
-        classBadge.className = 'badge warn';
-      } else if (canEdit) {
+      } else {
         classBadge.textContent = 'No active Formbar class (editing Server Default)';
         classBadge.className = 'badge warn';
-      } else {
-        classBadge.textContent = 'No active Formbar class (Class settings locked)';
-        classBadge.className = 'badge warn';
       }
-      setClassSettingsEditable(canEdit, data && data.classEditBlockedReason);
     }
 
     async function loadSettings() {
@@ -647,7 +613,7 @@
         if (!resp.ok) {
           throw new Error(data.error || 'Failed to load settings');
         }
-        updateScopeBadge(data);
+        updateScopeBadge(data.activeClass);
         onlineClassOnlyEl.checked = Boolean(data.onlineClassOnly);
         quizOverrideUrlEl.value = data.quizOverrideUrl || '';
         quizOverrideEnabledEl.checked = Boolean(data.quizOverrideEnabled);
@@ -788,7 +754,7 @@
         if (!resp.ok || !data.ok) {
           throw new Error(data.error || 'Failed to save settings');
         }
-        updateScopeBadge(data);
+        updateScopeBadge(data.activeClass);
         setComplexitySliderByValue(data.complexityMultiplier ?? 1);
         jobRewardEl.value = data.jobReward ?? 100;
         teacherMoneyEl.value = data.money;
@@ -798,21 +764,13 @@
             ' for ' + data.moneyTarget.username + ' (Formbar ID #' + data.moneyTarget.formbarId + ')';
           teacherMoneyFormbarIdEl.value = '';
         }
-        if (data.classSettingsSaved) {
-          setBox(
-            saveStatusEl,
-            'ok',
-            'Settings saved for ' + (data.activeClass ? ('Formbar Class #' + data.activeClass) : 'Server Default') +
-            ' (Complexity ' + data.complexityMultiplier + 'x, Job $' + Number(data.jobReward || 0).toLocaleString() +
-            '/Q, ' + cashSummary + ').'
-          );
-        } else {
-          setBox(
-            saveStatusEl,
-            'ok',
-            'Personal teacher controls saved (' + cashSummary + '). Class settings were not modified.'
-          );
-        }
+        setBox(
+          saveStatusEl,
+          'ok',
+          'Settings saved for ' + (data.activeClass ? ('Formbar Class #' + data.activeClass) : 'Server Default') +
+          ' (Complexity ' + data.complexityMultiplier + 'x, Job $' + Number(data.jobReward || 0).toLocaleString() +
+          '/Q, ' + cashSummary + ').'
+        );
       } catch (err) {
         setBox(saveStatusEl, 'err', err.message || 'Could not save settings.');
       } finally {

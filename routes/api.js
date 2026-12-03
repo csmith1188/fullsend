@@ -9,13 +9,7 @@ const {
   fetchDefaultPickQuestions,
   validateQuizOverrideUrl,
 } = require('../lib/quizbank-client');
-const {
-  fetchLiveFormbarActiveClass,
-  normalizeActiveClass,
-  isApiKeyOwner,
-  fetchUserActiveClass,
-  verifyTeacherInClass,
-} = require('../lib/formbar-auth');
+const { fetchLiveFormbarActiveClass, normalizeActiveClass } = require('../lib/formbar-auth');
 const {
   COMPLEXITY_MULTIPLIER_STEPS,
   DEFAULT_JOB_REWARD,
@@ -255,8 +249,7 @@ router.get('/player', async (req, res) => {
     let jobReward = JOB_REWARD_PER_CORRECT;
     let allPlayersQuizBypass = false;
     try {
-      const activeClass = await resolveSessionActiveClass(req);
-      const classSettings = await getEffectiveClassSettings(activeClass);
+      const classSettings = await getEffectiveClassSettings(req.session.activeClass ?? null);
       onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
       complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
       jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward))
@@ -1411,64 +1404,11 @@ function requireTeacher(req, res, next) {
   return next();
 }
 
-async function resolveTeacherClassEditPermission(req, activeClass) {
-  const teacherFormbarId = req.session?.formbarId ?? null;
-  const apiKeyOwner = await isApiKeyOwner(teacherFormbarId);
-
-  if (!activeClass) {
-    if (apiKeyOwner) {
-      return {
-        canEditClassSettings: true,
-        isApiKeyOwner: true,
-        isClassOwner: false,
-        isTeacherInClass: false,
-        classEditBlockedReason: null,
-      };
-    }
-    return {
-      canEditClassSettings: false,
-      isApiKeyOwner: false,
-      isClassOwner: false,
-      isTeacherInClass: false,
-      classEditBlockedReason:
-        'Join a Formbar class you own or teach to edit class settings. Only the server API key owner can edit Server Default.',
-    };
-  }
-
-  const access = await verifyTeacherInClass(teacherFormbarId, activeClass);
-  if (!access.ok) {
-    return {
-      canEditClassSettings: false,
-      isApiKeyOwner: apiKeyOwner,
-      isClassOwner: false,
-      isTeacherInClass: false,
-      classEditBlockedReason: access.error || 'Could not verify your teacher permissions for this Formbar class.',
-    };
-  }
-  if (access.isOwner || access.isTeacherInClass) {
-    return {
-      canEditClassSettings: true,
-      isApiKeyOwner: apiKeyOwner,
-      isClassOwner: Boolean(access.isOwner),
-      isTeacherInClass: Boolean(access.isTeacherInClass),
-      classEditBlockedReason: null,
-    };
-  }
-  return {
-    canEditClassSettings: false,
-    isApiKeyOwner: apiKeyOwner,
-    isClassOwner: false,
-    isTeacherInClass: false,
-    classEditBlockedReason: `You are not the owner or a teacher of Formbar Class #${activeClass}. Class settings are read-only.`,
-  };
-}
-
 router.get('/teacher/settings', requireTeacher, async (req, res) => {
   try {
     const userId = req.session.userId;
     const activeClass = await resolveSessionActiveClass(req);
     const scopeKey = scopeKeyForClass(activeClass);
-    const perm = await resolveTeacherClassEditPermission(req, activeClass);
     const classSettings = await getEffectiveClassSettings(activeClass);
     const quizBypassEnabled = await getTeacherQuizBypass(userId);
     const { playerService } = await loadEsmModules();
@@ -1478,11 +1418,6 @@ router.get('/teacher/settings', requireTeacher, async (req, res) => {
       user: req.session.user,
       activeClass,
       scopeKey,
-      canEditClassSettings: perm.canEditClassSettings,
-      isApiKeyOwner: perm.isApiKeyOwner,
-      isClassOwner: perm.isClassOwner,
-      isTeacherInClass: perm.isTeacherInClass,
-      classEditBlockedReason: perm.classEditBlockedReason,
       onlineClassOnly: Boolean(classSettings.onlineClassOnly),
       quizOverrideEnabled: Boolean(classSettings.quizOverrideEnabled),
       quizOverrideUrl: classSettings.quizOverrideUrl || '',
@@ -1525,18 +1460,14 @@ router.post('/teacher/test-quiz-url', requireTeacher, async (req, res) => {
   }
 });
 
-async function resolveTeacherTargetUser(rawFormbarId, req) {
-  const teacherUserId = req.session.userId;
-  const teacherUsername = req.session.user || 'Teacher';
-  const teacherFormbarId = req.session.formbarId ?? null;
-
+async function resolveTeacherTargetUser(rawFormbarId, teacherUserId, teacherUsername) {
   const trimmed = rawFormbarId === undefined || rawFormbarId === null ? '' : String(rawFormbarId).trim();
   if (!trimmed) {
     return {
       ok: true,
       userId: teacherUserId,
-      username: teacherUsername,
-      formbarId: teacherFormbarId,
+      username: teacherUsername || 'Teacher',
+      formbarId: null,
       isSelf: true,
     };
   }
@@ -1555,65 +1486,12 @@ async function resolveTeacherTargetUser(rawFormbarId, req) {
       error: `No player found with Formbar ID ${parsed}. They must log in at least once first.`,
     };
   }
-  const isSelf = row.id === teacherUserId || (teacherFormbarId != null && Number(row.formbar_id) === Number(teacherFormbarId));
-  if (isSelf) {
-    return {
-      ok: true,
-      userId: row.id,
-      username: row.username,
-      formbarId: row.formbar_id,
-      isSelf: true,
-    };
-  }
-
-  // Non-self give commands require the target user to be currently in a class where this teacher is a teacher/owner
-  if (teacherFormbarId == null) {
-    return {
-      ok: false,
-      status: 403,
-      error: 'Your Formbar ID is missing from your session. Log out and sign back in to give items to students.',
-    };
-  }
-
-  const targetClassRes = await fetchUserActiveClass(parsed);
-  if (!targetClassRes.ok) {
-    return {
-      ok: false,
-      status: 502,
-      error: targetClassRes.error || `Could not verify Formbar class for user #${parsed}.`,
-    };
-  }
-  if (!targetClassRes.activeClass) {
-    return {
-      ok: false,
-      status: 403,
-      error: `${row.username} (Formbar ID #${parsed}) is not currently in an active Formbar class. You can only give cash or garage unlocks to users in a class where you are a teacher.`,
-    };
-  }
-
-  const accessRes = await verifyTeacherInClass(teacherFormbarId, targetClassRes.activeClass);
-  if (!accessRes.ok) {
-    return {
-      ok: false,
-      status: 502,
-      error: accessRes.error || 'Could not verify your teacher permissions for that user\'s Formbar class.',
-    };
-  }
-  if (!accessRes.isOwner && !accessRes.isTeacherInClass) {
-    return {
-      ok: false,
-      status: 403,
-      error: `${row.username} (Formbar ID #${parsed}) is in Formbar Class #${targetClassRes.activeClass}, where you are not a teacher.`,
-    };
-  }
-
   return {
     ok: true,
     userId: row.id,
     username: row.username,
     formbarId: row.formbar_id,
-    isSelf: false,
-    targetActiveClass: targetClassRes.activeClass,
+    isSelf: row.id === teacherUserId,
   };
 }
 
@@ -1622,43 +1500,31 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
     const userId = req.session.userId;
     const body = req.body || {};
 
-    const activeClass = await resolveSessionActiveClass(req);
-    const perm = await resolveTeacherClassEditPermission(req, activeClass);
-
+    const onlineClassOnly = Boolean(body.onlineClassOnly);
+    const quizOverrideEnabled = Boolean(body.quizOverrideEnabled);
+    const quizOverrideUrl = String(body.quizOverrideUrl || '').trim();
+    const complexityMultiplier = normalizeComplexityMultiplier(body.complexityMultiplier);
+    const allPlayersQuizBypass = Boolean(body.allPlayersQuizBypass);
     const quizBypassEnabled = body.quizBypassEnabled !== undefined ? Boolean(body.quizBypassEnabled) : true;
 
-    let onlineClassOnly = false;
-    let quizOverrideEnabled = false;
-    let quizOverrideUrl = '';
-    let complexityMultiplier = 1;
-    let allPlayersQuizBypass = false;
     let jobReward = JOB_REWARD_PER_CORRECT;
-
-    if (perm.canEditClassSettings) {
-      onlineClassOnly = Boolean(body.onlineClassOnly);
-      quizOverrideEnabled = Boolean(body.quizOverrideEnabled);
-      quizOverrideUrl = String(body.quizOverrideUrl || '').trim();
-      complexityMultiplier = normalizeComplexityMultiplier(body.complexityMultiplier);
-      allPlayersQuizBypass = Boolean(body.allPlayersQuizBypass);
-
-      if (body.jobReward !== undefined && body.jobReward !== null && body.jobReward !== '') {
-        const parsedJobReward = Math.floor(Number(body.jobReward));
-        if (!Number.isFinite(parsedJobReward) || parsedJobReward < 0 || parsedJobReward > 1000000) {
-          return res.status(400).json({ error: 'Job reward per question must be a whole number between 0 and 1,000,000.' });
-        }
-        jobReward = normalizeJobReward(parsedJobReward);
+    if (body.jobReward !== undefined && body.jobReward !== null && body.jobReward !== '') {
+      const parsedJobReward = Math.floor(Number(body.jobReward));
+      if (!Number.isFinite(parsedJobReward) || parsedJobReward < 0 || parsedJobReward > 1000000) {
+        return res.status(400).json({ error: 'Job reward per question must be a whole number between 0 and 1,000,000.' });
       }
+      jobReward = normalizeJobReward(parsedJobReward);
+    }
 
-      if (quizOverrideUrl) {
-        try {
-          validateQuizOverrideUrl(quizOverrideUrl);
-        } catch (err) {
-          return res.status(400).json({ error: err.message });
-        }
+    if (quizOverrideUrl) {
+      try {
+        validateQuizOverrideUrl(quizOverrideUrl);
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
       }
-      if (quizOverrideEnabled && !quizOverrideUrl) {
-        return res.status(400).json({ error: 'Please paste a QuizBank question pick API URL before enabling override.' });
-      }
+    }
+    if (quizOverrideEnabled && !quizOverrideUrl) {
+      return res.status(400).json({ error: 'Please paste a QuizBank question pick API URL before enabling override.' });
     }
 
     const hasMoneyUpdate = body.money !== undefined && body.money !== null && body.money !== '';
@@ -1669,30 +1535,23 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
       if (!Number.isFinite(parsedMoney) || parsedMoney < 0 || parsedMoney > 999999999) {
         return res.status(400).json({ error: 'Money must be a whole number between 0 and 999,999,999.' });
       }
-      moneyTarget = await resolveTeacherTargetUser(body.moneyTargetFormbarId, req);
+      moneyTarget = await resolveTeacherTargetUser(body.moneyTargetFormbarId, userId, req.session.user);
       if (!moneyTarget.ok) {
         return res.status(moneyTarget.status).json({ error: moneyTarget.error });
       }
     }
 
-    let effectiveClassSettings;
-    let classSettingsSaved = false;
-    if (perm.canEditClassSettings) {
-      effectiveClassSettings = await saveClassSettings({
-        activeClass,
-        onlineClassOnly,
-        quizOverrideEnabled,
-        quizOverrideUrl,
-        complexityMultiplier,
-        jobReward,
-        allPlayersQuizBypass,
-        updatedBy: userId,
-      });
-      classSettingsSaved = true;
-    } else {
-      effectiveClassSettings = await getEffectiveClassSettings(activeClass);
-    }
-
+    const activeClass = await resolveSessionActiveClass(req);
+    const savedClass = await saveClassSettings({
+      activeClass,
+      onlineClassOnly,
+      quizOverrideEnabled,
+      quizOverrideUrl,
+      complexityMultiplier,
+      jobReward,
+      allPlayersQuizBypass,
+      updatedBy: userId,
+    });
     const savedBypass = await setTeacherQuizBypass(userId, quizBypassEnabled);
 
     const { playerService } = await loadEsmModules();
@@ -1722,17 +1581,13 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
     return res.json({
       ok: true,
       activeClass,
-      scopeKey: effectiveClassSettings.scopeKey,
-      canEditClassSettings: perm.canEditClassSettings,
-      classSettingsSaved,
-      isApiKeyOwner: perm.isApiKeyOwner,
-      classEditBlockedReason: perm.classEditBlockedReason,
-      onlineClassOnly: Boolean(effectiveClassSettings.onlineClassOnly),
-      quizOverrideEnabled: Boolean(effectiveClassSettings.quizOverrideEnabled),
-      quizOverrideUrl: effectiveClassSettings.quizOverrideUrl || '',
-      complexityMultiplier: effectiveClassSettings.complexityMultiplier,
-      jobReward: effectiveClassSettings.jobReward,
-      allPlayersQuizBypass: Boolean(effectiveClassSettings.allPlayersQuizBypass),
+      scopeKey: savedClass.scopeKey,
+      onlineClassOnly: Boolean(savedClass.onlineClassOnly),
+      quizOverrideEnabled: Boolean(savedClass.quizOverrideEnabled),
+      quizOverrideUrl: savedClass.quizOverrideUrl || '',
+      complexityMultiplier: savedClass.complexityMultiplier,
+      jobReward: savedClass.jobReward,
+      allPlayersQuizBypass: Boolean(savedClass.allPlayersQuizBypass),
       quizBypassEnabled: Boolean(savedBypass),
       money: teacherMoney,
       moneyTarget: moneyApplied,
@@ -1745,7 +1600,8 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
 
 router.post('/teacher/unlock-test-garage', requireTeacher, async (req, res) => {
   try {
-    const target = await resolveTeacherTargetUser(req.body?.targetFormbarId, req);
+    const userId = req.session.userId;
+    const target = await resolveTeacherTargetUser(req.body?.targetFormbarId, userId, req.session.user);
     if (!target.ok) {
       return res.status(target.status).json({ error: target.error });
     }
