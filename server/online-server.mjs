@@ -1,0 +1,1985 @@
+import crypto from 'crypto';
+import { WebSocketServer, WebSocket } from 'ws';
+import { VEHICLES, TOTAL_LAPS, RAIN_CHANCE, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec } from '../public/src/config.js';
+import {
+  CUPS,
+  getCupById,
+  getCupClassById,
+  getCupEntryFee,
+  getMapsByCup,
+  getTournamentLaps,
+  getTournamentPayout,
+} from '../public/src/track-data.js';
+import { computeBuildStats, getBuildColorIdx, checkBuildClassEligibility } from '../public/src/parts-data.js';
+import {
+  createRacer,
+  stepRacerPhysics,
+  resolveRacerCollisions,
+  spawnTrackBoulders,
+  resolveBoulderCollisions,
+  stepBoulders,
+} from '../public/src/physics.js';
+import { initAIProfile, computeAIInput } from '../public/src/ai.js';
+import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
+import { loadServerTrack } from './track-loader.mjs';
+import {
+  loadPlayerSave,
+  makeStarterBuild,
+  selectActiveBuild,
+  deductMoney,
+  creditMoney,
+  recordTournamentWin,
+  breakRandomPartsOnExplosion,
+  resolveFacePlaceSales,
+  refreshFacePlaceListings,
+} from './player-service.mjs';
+
+const MAX_PLAYERS = 6;
+const MIN_PLAYERS = 2;
+const WAIT_FOR_MORE_MS = 15000;
+const FIXED_DT = 1 / 60;
+const SNAPSHOT_EVERY_TICKS = 2; // 30 Hz snapshots from 60 Hz sim for tight position & collision sync
+const FINISH_GRACE_SEC = 15.0;
+const MAX_INPUT_QUEUE = 4; // Keep server-side input latency minimal while absorbing jitter
+const MAX_INPUTS_PER_SEC = 90;
+const WS_MAX_PAYLOAD_BYTES = 16 * 1024;
+const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
+const ROUND_INTERMISSION_MS = 10000;
+
+const LIVERY_RGB = [
+  [45, 165, 255],
+  [245, 62, 54],
+  [255, 198, 36],
+  [62, 224, 96],
+  [186, 86, 255],
+  [255, 128, 36],
+];
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function sanitizeInput(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, clutch: false, shiftUp: false, shiftDown: false };
+  }
+  return {
+    throttle: clamp(Number(raw.throttle) || 0, 0, 1),
+    brake: clamp(Number(raw.brake) || 0, 0, 1),
+    steer: clamp(Number(raw.steer) || 0, -1, 1),
+    lean: 0,
+    drift: Boolean(raw.drift),
+    boost: Boolean(raw.boost),
+    clutch: Boolean(raw.clutch),
+    shiftUp: Boolean(raw.shiftUp),
+    shiftDown: Boolean(raw.shiftDown),
+  };
+}
+
+function sendJson(ws, payload) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      // Ignore send errors on closing sockets
+    }
+  }
+}
+
+function isRacerDone(r) {
+  return Boolean(r && r.finished && (!r.exploded || r.explodeTimer >= 1.15));
+}
+
+function serializeRacerSnapshot(r) {
+  return {
+    id: r.id,
+    x: r.x,
+    y: r.y,
+    z: r.z,
+    groundZ: r.groundZ,
+    vx: r.vx,
+    vy: r.vy,
+    vz: r.vz,
+    heading: r.heading,
+    speed: r.speed,
+    visualYaw: r.visualYaw,
+    bounceOffset: r.bounceOffset,
+    bouncePhase: r.bouncePhase,
+    airborne: r.airborne,
+    airTime: r.airTime,
+    recentClimbVz: r.recentClimbVz,
+    landingBoostFlash: r.landingBoostFlash,
+    prevFwdSlope: r.prevFwdSlope,
+    inclineDamageCooldown: r.inclineDamageCooldown,
+    collisionDamageCooldown: r.collisionDamageCooldown,
+    exploded: r.exploded,
+    explodeTimer: r.explodeTimer,
+    dnfReason: r.dnfReason || null,
+    disconnected: Boolean(r.disconnected),
+    surface: r.surface,
+    integrity: r.integrity,
+    recharging: r.recharging,
+    boostTimer: r.boostTimer,
+    boostPadCooldown: r.boostPadCooldown,
+    manualBoosting: r.manualBoosting,
+    wasDrifting: r.wasDrifting,
+    driftExitTimer: r.driftExitTimer,
+    rumble: r.rumble,
+    gear: r.gear,
+    rpm: r.rpm,
+    shiftCooldown: r.shiftCooldown,
+    splineIdx: r.splineIdx,
+    trackT: r.trackT,
+    lap: r.lap,
+    sectorPassed: r.sectorPassed,
+    totalProgress: r.totalProgress,
+    startedRace: r.startedRace,
+    finished: r.finished,
+    finishTime: r.finishTime,
+    lapStartTime: r.lapStartTime,
+    bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
+    wrongWay: r.wrongWay,
+    rank: r.rank,
+  };
+}
+
+class OnlineRaceRoom {
+  constructor(id, humanEntries, options, onClose) {
+    this.id = id;
+    this.onClose = onClose;
+    this.mode = (options && options.mode === 'tournament') ? 'tournament' : 'single';
+    this.cup = this.mode === 'tournament' ? (options.cup || getCupById('blue-square')) : null;
+    this.cupClass = getCupClassById(options && (options.classId || (options.cupClass && options.cupClass.id)));
+    this.classId = this.cupClass.id;
+    this.entryFee = this.mode === 'tournament' && this.cup ? getCupEntryFee(this.cup, this.classId) : 0;
+    this.dbGet = options && options.dbGet ? options.dbGet : null;
+    this.dbRun = options && options.dbRun ? options.dbRun : null;
+    const singleMapPool = getMapsByCup('blue-square');
+    this.maps = this.mode === 'tournament'
+      ? getMapsByCup(this.cup.id)
+      : [singleMapPool[Math.floor(Math.random() * singleMapPool.length)]];
+    this.round = 0;
+    this.totalRounds = this.maps.length;
+    this.mapDef = this.maps[0];
+    this.isRain = Math.random() < RAIN_CHANCE;
+    this.track = loadServerTrack(this.mapDef, this.isRain);
+    this.totalLaps = this.mode === 'tournament'
+      ? getTournamentLaps(this.cup, this.mapDef)
+      : (this.mapDef.laps || TOTAL_LAPS);
+    this.phase = 'COUNTDOWN'; // COUNTDOWN | RACING | INTERMISSION | FINISHED
+    this.countdownTimer = 3.0;
+    this.raceTime = 0;
+    this.finishGraceTimer = null;
+    this.intermissionTimer = null;
+    this.tickCount = 0;
+    this.closed = false;
+
+    this.clients = new Map(); // racerId -> clientEntry
+    this.racers = [];
+    this.roster = [];
+    this.boulders = spawnTrackBoulders(this.track);
+    this.dummyParticles = [];
+    this.tournamentStandings = new Map(); // racerId -> { id, displayName, buildName, isHuman, points }
+
+    this._setupRacers(humanEntries);
+    this._broadcastMatchStart();
+
+    this.lastHrMs = performance.now();
+    this.accumulator = 0;
+    this.interval = setInterval(() => this._loopStep(), 16);
+  }
+
+  _setupRacers(humanEntries) {
+    const grid = this.track.getStartGrid(MAX_PLAYERS);
+    const cupDef = getCupById(this.mapDef.cup);
+    const aiDifficulty = (cupDef && cupDef.aiDifficulty) || 1.0;
+
+    // Shuffle human grid order slightly among the front slots for fairness
+    const humans = [...humanEntries];
+    for (let i = humans.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [humans[i], humans[j]] = [humans[j], humans[i]];
+    }
+
+    let aiVehicleIdx = 1;
+    for (let slotIdx = 0; slotIdx < MAX_PLAYERS; slotIdx++) {
+      const slot = grid[slotIdx];
+      const initialZ = this.track.getHeightAt(slot.x, slot.y);
+
+      if (slotIdx < humans.length) {
+        const h = humans[slotIdx];
+        const racerId = `human_${slotIdx}_${h.clientId}`;
+        const vehicleId = `online_${racerId}`;
+        const spec = applyBuildToSpec(
+          { ...VEHICLES[0], id: vehicleId, name: h.buildName, color: h.color },
+          h.stats
+        );
+        const racer = createRacer(spec, slot, true, slotIdx, initialZ, h.stats.transmissionMode);
+        racer.id = racerId;
+        racer.vehicleId = vehicleId;
+        racer.isHuman = true;
+        racer.disconnected = false;
+        racer.displayName = h.username;
+        racer.buildName = h.buildName;
+        racer.body = h.stats.body || 'suv';
+        racer.color = h.color;
+
+        this.racers.push(racer);
+        this.clients.set(racerId, {
+          clientId: h.clientId,
+          userId: h.userId,
+          buildId: h.buildId || null,
+          racerId,
+          ws: h.ws,
+          username: h.username,
+          buildName: h.buildName,
+          stats: h.stats,
+          color: h.color,
+          spec,
+          playerMoney: h.playerMoney,
+          connected: true,
+          racer,
+          inputQueue: [],
+          lastInput: sanitizeInput(null),
+          lastProcessedSeq: 0,
+          roundBreakageRound: -1,
+          roundBreakagePromise: null,
+          carBroken: false,
+          eliminatedNoVehicle: false,
+          eligibleBackupIndices: [],
+          pendingBackupIdx: null,
+        });
+
+        this.roster.push({
+          id: racerId,
+          vehicleId,
+          displayName: h.username,
+          buildName: h.buildName,
+          isHuman: true,
+          disconnected: false,
+          body: racer.body,
+          color: h.color,
+          transmission: racer.transmission,
+          spec,
+          slot,
+          initialZ,
+          index: slotIdx,
+        });
+
+        this.tournamentStandings.set(racerId, {
+          id: racerId,
+          displayName: h.username,
+          buildName: h.buildName,
+          isHuman: true,
+          points: 0,
+        });
+
+        h.room = this;
+        h.racerId = racerId;
+      } else {
+        const aiBase = VEHICLES[aiVehicleIdx++];
+        const spec = buildAiRacerSpec(aiBase, this.classId);
+        const racer = createRacer(spec, slot, false, slotIdx, initialZ, 'AUTO');
+        racer.id = `bot_${slotIdx}_${aiBase.id}`;
+        racer.vehicleId = aiBase.id;
+        racer.isHuman = false;
+        racer.displayName = aiBase.name;
+        racer.buildName = aiBase.name;
+        racer.body = aiBase.body || 'suv';
+        racer.color = aiBase.color;
+        racer._aiBase = aiBase;
+        initAIProfile(racer, slotIdx, aiDifficulty);
+
+        this.racers.push(racer);
+        this.roster.push({
+          id: racer.id,
+          vehicleId: racer.vehicleId,
+          displayName: racer.displayName,
+          buildName: racer.buildName,
+          isHuman: false,
+          body: racer.body,
+          color: racer.color,
+          transmission: 'AUTO',
+          spec,
+          slot,
+          initialZ,
+          index: slotIdx,
+        });
+
+        this.tournamentStandings.set(racer.id, {
+          id: racer.id,
+          displayName: racer.displayName,
+          buildName: racer.buildName,
+          isHuman: false,
+          points: 0,
+        });
+      }
+    }
+  }
+
+  _resetRacersForNextRound() {
+    const grid = this.track.getStartGrid(MAX_PLAYERS);
+    const cupDef = getCupById(this.mapDef.cup);
+    const aiDifficulty = (cupDef && cupDef.aiDifficulty) || 1.0;
+
+    // Order grid by reverse tournament points (underdogs up front, leaders in back) or keep stable slots
+    const prevRacers = [...this.racers];
+    this.racers = [];
+    this.roster = [];
+
+    for (let slotIdx = 0; slotIdx < prevRacers.length; slotIdx++) {
+      const prev = prevRacers[slotIdx];
+      const slot = grid[slotIdx];
+      const initialZ = this.track.getHeightAt(slot.x, slot.y);
+      const client = prev.isHuman ? this.clients.get(prev.id) : null;
+
+      if (client) {
+        const racer = createRacer(client.spec, slot, true, slotIdx, initialZ, client.stats.transmissionMode);
+        racer.id = client.racerId;
+        racer.vehicleId = prev.vehicleId;
+        racer.isHuman = true;
+        racer.disconnected = !client.connected;
+        racer.displayName = client.username;
+        racer.buildName = client.buildName;
+        racer.body = client.stats.body || 'suv';
+        racer.color = client.color;
+        if (!client.connected) {
+          racer.exploded = true;
+          racer.dnfReason = DNF_REASONS.QUIT;
+          racer.explodeTimer = 1.2;
+          racer.finished = true;
+          racer.totalProgress = -100;
+        }
+        client.racer = racer;
+        client.inputQueue = [];
+        client.lastInput = sanitizeInput(null);
+        client.lastProcessedSeq = 0;
+        client.roundBreakageRound = -1;
+        client.roundBreakagePromise = null;
+
+        this.racers.push(racer);
+        this.roster.push({
+          id: racer.id,
+          vehicleId: racer.vehicleId,
+          displayName: racer.displayName,
+          buildName: racer.buildName,
+          isHuman: true,
+          disconnected: !client.connected,
+          body: racer.body,
+          color: racer.color,
+          transmission: racer.transmission,
+          spec: client.spec,
+          slot,
+          initialZ,
+          index: slotIdx,
+        });
+      } else {
+        const aiBase = prev._aiBase || VEHICLES[1];
+        const spec = buildAiRacerSpec(aiBase, this.classId);
+        const racer = createRacer(spec, slot, false, slotIdx, initialZ, 'AUTO');
+        racer.id = prev.id;
+        racer.vehicleId = prev.vehicleId;
+        racer.isHuman = false;
+        racer.displayName = prev.displayName;
+        racer.buildName = prev.buildName;
+        racer.body = prev.body || 'suv';
+        racer.color = prev.color;
+        racer._aiBase = aiBase;
+        initAIProfile(racer, slotIdx, aiDifficulty);
+
+        this.racers.push(racer);
+        this.roster.push({
+          id: racer.id,
+          vehicleId: racer.vehicleId,
+          displayName: racer.displayName,
+          buildName: racer.buildName,
+          isHuman: false,
+          body: racer.body,
+          color: racer.color,
+          transmission: 'AUTO',
+          spec,
+          slot,
+          initialZ,
+          index: slotIdx,
+        });
+      }
+    }
+  }
+
+  _broadcastMatchStart() {
+    const serverTime = Date.now();
+    const tournamentStandings = this.mode === 'tournament'
+      ? Array.from(this.tournamentStandings.values())
+          .sort((a, b) => b.points - a.points)
+          .map((entry, idx) => {
+            const c = this.clients.get(entry.id);
+            return {
+              rank: idx + 1,
+              id: entry.id,
+              displayName: entry.displayName,
+              buildName: entry.buildName,
+              isHuman: Boolean(entry.isHuman),
+              disconnected: Boolean(c && !c.connected),
+              points: entry.points,
+            };
+          })
+      : null;
+
+    for (const c of this.clients.values()) {
+      if (!c.connected) continue;
+      sendJson(c.ws, {
+        type: 'match_start',
+        roomId: this.id,
+        mode: this.mode,
+        cupId: this.cup ? this.cup.id : null,
+        cupName: this.cup ? this.cup.name : null,
+        classId: this.classId,
+        classLabel: this.cupClass.fullLabel,
+        entryFee: this.entryFee,
+        round: this.round,
+        totalRounds: this.totalRounds,
+        mapId: this.mapDef.id,
+        isRain: this.isRain,
+        totalLaps: this.totalLaps,
+        yourRacerId: c.racerId,
+        playerMoney: this.round === 0 && c.playerMoney != null ? c.playerMoney : null,
+        countdownTimer: this.countdownTimer,
+        serverTime,
+        roster: this.roster,
+        boulders: this.boulders.map((b) => ({
+          id: b.id,
+          x: b.x,
+          y: b.y,
+          z: b.z,
+          groundZ: b.groundZ,
+          size: b.size,
+          radius: b.radius,
+          height: b.height,
+          weightFactor: b.weightFactor,
+          variant: b.variant,
+        })),
+        tournamentStandings,
+      });
+    }
+  }
+
+  handleInput(racerId, msg) {
+    if (this.closed || this.phase === 'FINISHED') return;
+    const client = this.clients.get(racerId);
+    if (!client || !client.connected) return;
+    const seq = Number(msg.seq) | 0;
+    if (seq <= client.lastProcessedSeq) return;
+    const lastQueued = client.inputQueue.length > 0
+      ? client.inputQueue[client.inputQueue.length - 1].seq
+      : client.lastProcessedSeq;
+    if (seq <= lastQueued) return;
+
+    const input = sanitizeInput(msg.input);
+    client.inputQueue.push({ seq, input });
+
+    // Keep queue tightly bounded so bursty packets never accumulate permanent input lag,
+    // while preserving one-shot shiftUp/shiftDown edges from trimmed frames.
+    while (client.inputQueue.length > MAX_INPUT_QUEUE) {
+      const dropped = client.inputQueue.shift();
+      client.lastProcessedSeq = Math.max(client.lastProcessedSeq, dropped.seq);
+      if (dropped.input.shiftUp) client.inputQueue[0].input.shiftUp = true;
+      if (dropped.input.shiftDown) client.inputQueue[0].input.shiftDown = true;
+    }
+  }
+
+  handleSelectTournamentBuild(racerId, buildIdx) {
+    if (this.mode !== 'tournament' || this.phase !== 'INTERMISSION') return;
+    const client = this.clients.get(racerId);
+    if (!client || !client.connected || !client.carBroken || client.eliminatedNoVehicle) return;
+    const idx = parseInt(buildIdx, 10);
+    if (!Number.isFinite(idx) || !Array.isArray(client.eligibleBackupIndices) || !client.eligibleBackupIndices.includes(idx)) {
+      return;
+    }
+    client.pendingBackupIdx = idx;
+    if (client.ws && client.ws.readyState === WebSocket.OPEN) {
+      sendJson(client.ws, { type: 'tournament_build_selected', buildIdx: idx });
+    }
+  }
+
+  handleDisconnect(racerId) {
+    const client = this.clients.get(racerId);
+    if (!client || !client.connected) return;
+    client.connected = false;
+    client.ws = null;
+
+    // Mark disconnected human as left/disconnected so remaining players see them greyed out and keep racing
+    const r = client.racer;
+    if (r) {
+      r.disconnected = true;
+      if (!r.finished && !r.exploded) {
+        r.exploded = true;
+        r.dnfReason = DNF_REASONS.QUIT;
+        r.explodeTimer = 1.2;
+        r.finished = true;
+        r.vx = 0;
+        r.vy = 0;
+        r.vz = 0;
+        r.speed = 0;
+        r.recharging = false;
+        r.manualBoosting = false;
+        r.boostTimer = 0;
+        r.totalProgress = -100;
+      } else if (r.exploded) {
+        // Player already DNF'd before leaving -> ensure part breakage is committed even if they disconnect early
+        this._ensureExplosionBreakage(client);
+      }
+    }
+
+    const anyConnected = Array.from(this.clients.values()).some((c) => c.connected);
+    if (!anyConnected) {
+      this.close();
+      return;
+    }
+
+    if (this.phase === 'COUNTDOWN' || this.phase === 'RACING') {
+      this._broadcastSnapshot();
+    }
+  }
+
+  _loopStep() {
+    if (this.closed) return;
+    const now = performance.now();
+    const elapsed = Math.min(0.1, (now - this.lastHrMs) / 1000);
+    this.lastHrMs = now;
+    this.accumulator += elapsed;
+
+    let steps = 0;
+    while (this.accumulator >= FIXED_DT && steps < 5) {
+      this._stepFixed(FIXED_DT);
+      this.accumulator -= FIXED_DT;
+      steps++;
+    }
+  }
+
+  _stepFixed(dt) {
+    this.tickCount++;
+
+    if (this.phase === 'COUNTDOWN') {
+      this.countdownTimer -= dt;
+      if (this.countdownTimer <= -0.45) {
+        this.phase = 'RACING';
+      }
+    } else if (this.phase === 'RACING') {
+      this.raceTime += dt;
+      this.dummyParticles.length = 0;
+
+      // Determine leading human for AI rubber-banding
+      let leadHuman = null;
+      for (const c of this.clients.values()) {
+        if (!c.connected) continue;
+        if (!leadHuman || c.racer.totalProgress > leadHuman.totalProgress) {
+          leadHuman = c.racer;
+        }
+      }
+      if (!leadHuman) leadHuman = this.racers[0];
+
+      for (const r of this.racers) {
+        let input;
+        const client = r.isHuman ? this.clients.get(r.id) : null;
+        if (client && client.connected && !r.finished) {
+          if (client.inputQueue.length > 0) {
+            const next = client.inputQueue.shift();
+            client.lastProcessedSeq = next.seq;
+            client.lastInput = next.input;
+            input = next.input;
+          } else {
+            // Reuse held continuous controls, clear one-shot gear shifts
+            input = {
+              ...client.lastInput,
+              shiftUp: false,
+              shiftDown: false,
+            };
+          }
+        } else if (!r.exploded && !r.disconnected) {
+          input = computeAIInput(r, this.track, this.racers, leadHuman, dt, this.totalLaps);
+        } else {
+          input = sanitizeInput(null);
+        }
+
+        stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
+      }
+
+      resolveRacerCollisions(this.racers, this.dummyParticles);
+      resolveBoulderCollisions(this.racers, this.boulders, this.dummyParticles);
+      stepBoulders(this.boulders, this.track, dt, this.dummyParticles);
+
+      // Immediately commit part breakage on any human DNF so leaving/disconnecting early cannot bypass damage
+      for (const c of this.clients.values()) {
+        if (this._shouldBreakPartsForClient(c)) {
+          this._ensureExplosionBreakage(c);
+        }
+      }
+
+      const sorted = [...this.racers].sort((a, b) => b.totalProgress - a.totalProgress);
+      sorted.forEach((r, idx) => { r.rank = idx + 1; });
+
+      // Check finish condition for connected humans (disconnected players never end the race)
+      const connectedHumans = Array.from(this.clients.values()).filter((c) => c.connected);
+      if (connectedHumans.length === 0) {
+        this.close();
+        return;
+      }
+      const anyHumanDone = connectedHumans.some((c) => isRacerDone(c.racer));
+      const allHumansDone = connectedHumans.every((c) => isRacerDone(c.racer));
+
+      if (anyHumanDone && this.finishGraceTimer == null) {
+        this.finishGraceTimer = FINISH_GRACE_SEC;
+      }
+      if (this.finishGraceTimer != null) {
+        this.finishGraceTimer -= dt;
+      }
+
+      if (allHumansDone || (this.finishGraceTimer != null && this.finishGraceTimer <= 0)) {
+        this._finishMatch(sorted);
+        return;
+      }
+    }
+
+    if (this.tickCount % SNAPSHOT_EVERY_TICKS === 0) {
+      this._broadcastSnapshot();
+    }
+  }
+
+  _broadcastSnapshot() {
+    const acks = {};
+    for (const c of this.clients.values()) {
+      acks[c.racerId] = c.lastProcessedSeq;
+    }
+
+    const hitBoulders = [];
+    for (let i = 0; i < this.boulders.length; i++) {
+      const b = this.boulders[i];
+      if (!b.hit) continue;
+      if (b.despawned) {
+        hitBoulders.push({ id: b.id, despawned: true });
+      } else {
+        hitBoulders.push({
+          id: b.id,
+          x: b.x,
+          y: b.y,
+          z: b.z,
+          groundZ: b.groundZ,
+          vx: b.vx,
+          vy: b.vy,
+          vz: b.vz,
+          hit: true,
+          stoppedTimer: b.stoppedTimer,
+          despawned: false,
+        });
+      }
+    }
+
+    const payload = {
+      type: 'state_snapshot',
+      tick: this.tickCount,
+      serverTime: Date.now(),
+      phase: this.phase,
+      countdownTimer: this.countdownTimer,
+      raceTime: this.raceTime,
+      acks,
+      racers: this.racers.map(serializeRacerSnapshot),
+      boulders: hitBoulders,
+    };
+
+    const encoded = JSON.stringify(payload);
+    for (const c of this.clients.values()) {
+      if (c.connected && c.ws && c.ws.readyState === WebSocket.OPEN) {
+        try {
+          c.ws.send(encoded);
+        } catch {
+          // Ignore send errors on closing sockets; close handler will clean up
+        }
+      }
+    }
+  }
+
+  _shouldBreakPartsForClient(client) {
+    return Boolean(
+      client &&
+      client.userId != null &&
+      this.dbGet &&
+      this.dbRun &&
+      client.racer &&
+      client.racer.exploded &&
+      !(client.racer.finishTime > 0) &&
+      client.racer.dnfReason !== DNF_REASONS.QUIT
+    );
+  }
+
+  _ensureExplosionBreakage(client) {
+    if (!this._shouldBreakPartsForClient(client)) {
+      return Promise.resolve({ brokenParts: [], player: null });
+    }
+    if (client.roundBreakageRound === this.round && client.roundBreakagePromise) {
+      return client.roundBreakagePromise;
+    }
+    const db = { get: this.dbGet, run: this.dbRun };
+    client.roundBreakageRound = this.round;
+    const promise = breakRandomPartsOnExplosion(db, client.userId, client.buildId)
+      .catch((err) => {
+        console.error('[Online] Immediate explosion breakage error:', err.message);
+        return { brokenParts: [], player: null };
+      });
+    client.roundBreakagePromise = promise;
+    return promise;
+  }
+
+  async _applyPostRaceConsequences(client, { payout = 0, refreshFacePlace = false } = {}) {
+    if (!client || client.userId == null || !this.dbGet || !this.dbRun) {
+      return { brokenParts: [], facePlaceSales: null, listings: null, player: null, playerMoney: null };
+    }
+    const db = { get: this.dbGet, run: this.dbRun };
+    let brokenParts = [];
+    let latestPlayer = null;
+    try {
+      if (this._shouldBreakPartsForClient(client)) {
+        const brk = await this._ensureExplosionBreakage(client);
+        brokenParts = brk.brokenParts || [];
+        latestPlayer = brk.player || null;
+      }
+      const saleRes = await resolveFacePlaceSales(db, client.userId);
+      latestPlayer = saleRes.player;
+      if (payout > 0) {
+        const creditRes = await creditMoney(db, client.userId, payout);
+        latestPlayer = creditRes.player;
+      }
+      const listings = refreshFacePlace ? refreshFacePlaceListings(client.userId) : null;
+      return {
+        brokenParts,
+        facePlaceSales: {
+          sold: saleRes.sold,
+          soldBuilds: saleRes.soldBuilds,
+          totalEarned: saleRes.totalEarned,
+          remainingListed: saleRes.remainingListed,
+        },
+        listings,
+        player: latestPlayer,
+        playerMoney: latestPlayer ? latestPlayer.money : null,
+      };
+    } catch (err) {
+      console.error('[Online] Post-race consequence error:', err.message);
+      return { brokenParts: [], facePlaceSales: null, listings: null, player: null, playerMoney: null };
+    }
+  }
+
+  async _finishMatch(sortedRacers) {
+    if (this.phase === 'FINISHED' || this.phase === 'INTERMISSION') return;
+    this._broadcastSnapshot();
+
+    if (this.mode === 'tournament') {
+      const extrapolatedRacers = extrapolateUnfinishedRacers({
+        racers: this.racers,
+        track: this.track,
+        boulders: this.boulders,
+        raceTime: this.raceTime,
+        totalLaps: this.totalLaps,
+        seed: this.seed,
+      });
+
+      const roundPoints = new Map();
+      extrapolatedRacers.forEach((r, idx) => {
+        const pts = r.exploded ? 0 : (TOURNAMENT_POINTS[idx] || 0);
+        roundPoints.set(r.id, pts);
+        const entry = this.tournamentStandings.get(r.id);
+        if (entry) entry.points += pts;
+      });
+
+      const isFinalRound = this.round >= this.totalRounds - 1;
+      const champTable = Array.from(this.tournamentStandings.values())
+        .sort((a, b) => b.points - a.points);
+
+      const roundRacerById = new Map(extrapolatedRacers.map((r) => [r.id, r]));
+      const raceStandings = extrapolatedRacers.map((r, idx) => {
+        const c = this.clients.get(r.id);
+        const entry = this.tournamentStandings.get(r.id);
+        return {
+          rank: idx + 1,
+          id: r.id,
+          displayName: (entry && entry.displayName) || r.displayName || r.name,
+          buildName: (entry && entry.buildName) || r.buildName || r.name,
+          isHuman: Boolean(entry ? entry.isHuman : r.isHuman),
+          body: r.body || 'suv',
+          color: r.color || LIVERY_RGB[0],
+          finished: Boolean(r.finished),
+          exploded: Boolean(r.exploded),
+          dnfReason: r.dnfReason || (c && !c.connected ? DNF_REASONS.QUIT : null),
+          disconnected: Boolean((c && !c.connected) || r.disconnected || r.dnfReason === DNF_REASONS.QUIT),
+          finishTime: r.finished && !r.exploded ? r.finishTime : null,
+          bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
+          roundPoints: roundPoints.get(r.id) || 0,
+          extrapolated: Boolean(r.extrapolated),
+        };
+      });
+
+      if (!isFinalRound) {
+        this.phase = 'INTERMISSION';
+        const nextMap = this.maps[this.round + 1];
+        const standings = champTable.map((entry, idx) => {
+          const r = roundRacerById.get(entry.id);
+          const c = this.clients.get(entry.id);
+          return {
+            rank: idx + 1,
+            id: entry.id,
+            displayName: entry.displayName,
+            buildName: entry.buildName,
+            isHuman: Boolean(entry.isHuman),
+            body: (r && r.body) || 'suv',
+            color: (r && r.color) || LIVERY_RGB[0],
+            exploded: Boolean(r && r.exploded),
+            dnfReason: (r && r.dnfReason) || (c && !c.connected ? DNF_REASONS.QUIT : null),
+            disconnected: Boolean(c && !c.connected),
+            points: entry.points,
+            roundPoints: roundPoints.get(entry.id) || 0,
+          };
+        });
+
+        for (const c of this.clients.values()) {
+          if (!c.connected) continue;
+          const post = await this._applyPostRaceConsequences(c, { payout: 0, refreshFacePlace: false });
+
+          let carBroken = false;
+          let eliminatedNoVehicle = false;
+          let backupBuildIndices = [];
+          let selectedBackupIdx = null;
+
+          if (post.player && Array.isArray(post.player.builds)) {
+            const curBuild = post.player.builds.find((b) => b.id === c.buildId) || null;
+            const curStats = curBuild ? computeBuildStats(curBuild) : null;
+            const curEligible = Boolean(
+              curBuild &&
+              !curBuild.listedForSale &&
+              curStats &&
+              curStats.isRaceReady &&
+              checkBuildClassEligibility(curBuild, this.classId).eligible
+            );
+
+            if (!curEligible) {
+              carBroken = true;
+              post.player.builds.forEach((b, idx) => {
+                if (!b || b.listedForSale) return;
+                const st = computeBuildStats(b);
+                if (!st || !st.isRaceReady) return;
+                if (!checkBuildClassEligibility(b, this.classId).eligible) return;
+                backupBuildIndices.push(idx);
+              });
+              if (backupBuildIndices.length > 0) {
+                selectedBackupIdx = backupBuildIndices[0];
+              } else {
+                eliminatedNoVehicle = true;
+              }
+            }
+          }
+
+          c.carBroken = carBroken;
+          c.eliminatedNoVehicle = eliminatedNoVehicle;
+          c.eligibleBackupIndices = backupBuildIndices;
+          c.pendingBackupIdx = selectedBackupIdx;
+
+          if (c.connected && c.ws && c.ws.readyState === WebSocket.OPEN) {
+            sendJson(c.ws, {
+              type: 'round_finished',
+              mode: 'tournament',
+              cupId: this.cup.id,
+              cupName: this.cup.name,
+              classId: this.classId,
+              classLabel: this.cupClass.fullLabel,
+              round: this.round,
+              totalRounds: this.totalRounds,
+              mapId: this.mapDef.id,
+              mapName: this.mapDef.name,
+              nextMapName: nextMap ? nextMap.name : '',
+              intermissionSec: Math.round(ROUND_INTERMISSION_MS / 1000),
+              raceStandings,
+              standings,
+              brokenParts: post.brokenParts,
+              carBroken,
+              eliminatedNoVehicle,
+              backupBuildIndices,
+              selectedBackupIdx,
+              facePlaceSales: post.facePlaceSales,
+              player: post.player,
+              playerMoney: post.playerMoney,
+            });
+          }
+        }
+
+        this.intermissionTimer = setTimeout(() => {
+          this.intermissionTimer = null;
+          if (this.closed) return;
+          this._startNextRound().catch((err) => {
+            console.error('[Online] Failed to start next round:', err);
+          });
+        }, ROUND_INTERMISSION_MS);
+        return;
+      }
+
+      // Final round of online tournament -> pay out top 3 + half entry refund to 4th-6th connected finishers
+      this.phase = 'FINISHED';
+      const payoutsByRacerId = new Map();
+      const postByRacerId = new Map();
+
+      for (let idx = 0; idx < champTable.length; idx++) {
+        const entry = champTable[idx];
+        const overallRank = idx + 1;
+        const client = this.clients.get(entry.id);
+        if (!client || !client.connected) {
+          payoutsByRacerId.set(entry.id, 0);
+          if (overallRank === 1 && client && client.userId != null && this.dbGet && this.dbRun) {
+            await recordTournamentWin(
+              { get: this.dbGet, run: this.dbRun },
+              client.userId,
+              this.cup.id,
+              this.classId
+            );
+          }
+          continue;
+        }
+        const payout = getTournamentPayout(this.cup, overallRank, this.classId);
+        payoutsByRacerId.set(entry.id, payout);
+        const post = await this._applyPostRaceConsequences(client, { payout, refreshFacePlace: true });
+        if (overallRank === 1 && client.userId != null && this.dbGet && this.dbRun) {
+          const winRes = await recordTournamentWin(
+            { get: this.dbGet, run: this.dbRun },
+            client.userId,
+            this.cup.id,
+            this.classId
+          );
+          if (winRes && winRes.player) {
+            post.player = winRes.player;
+            post.playerMoney = winRes.player.money;
+          }
+        }
+        postByRacerId.set(entry.id, post);
+      }
+
+      const standings = champTable.map((entry, idx) => {
+        const r = roundRacerById.get(entry.id);
+        const c = this.clients.get(entry.id);
+        return {
+          rank: idx + 1,
+          id: entry.id,
+          displayName: entry.displayName,
+          buildName: entry.buildName,
+          isHuman: Boolean(entry.isHuman),
+          body: (r && r.body) || 'suv',
+          color: (r && r.color) || LIVERY_RGB[0],
+          exploded: Boolean(r && r.exploded),
+          dnfReason: (r && r.dnfReason) || (c && !c.connected ? DNF_REASONS.QUIT : null),
+          disconnected: Boolean(c && !c.connected),
+          points: entry.points,
+          roundPoints: roundPoints.get(entry.id) || 0,
+          payout: payoutsByRacerId.get(entry.id) || 0,
+        };
+      });
+
+      for (const c of this.clients.values()) {
+        if (c.connected && c.ws && c.ws.readyState === WebSocket.OPEN) {
+          const post = postByRacerId.get(c.racerId) || {};
+          sendJson(c.ws, {
+            type: 'match_finished',
+            mode: 'tournament',
+            cupId: this.cup.id,
+            cupName: this.cup.name,
+            classId: this.classId,
+            classLabel: this.cupClass.fullLabel,
+            entryFee: this.entryFee,
+            mapId: this.mapDef.id,
+            mapName: this.mapDef.name,
+            raceStandings,
+            standings,
+            yourPayout: payoutsByRacerId.get(c.racerId) || 0,
+            playerMoney: post.playerMoney ?? null,
+            player: post.player ?? null,
+            brokenParts: post.brokenParts || [],
+            facePlaceSales: post.facePlaceSales || null,
+            listings: post.listings || null,
+          });
+        }
+      }
+
+      setTimeout(() => this.close(), 2000);
+      return;
+    }
+
+    // Single Race mode (no entry fee, no cash payout, still resolves explosion breakage & FacePlace sales)
+    this.phase = 'FINISHED';
+    const standings = sortedRacers.map((r, idx) => {
+      const c = this.clients.get(r.id);
+      const isDisconnected = Boolean((c && !c.connected) || r.disconnected || r.dnfReason === DNF_REASONS.QUIT);
+      return {
+        rank: idx + 1,
+        id: r.id,
+        displayName: r.displayName,
+        buildName: r.buildName,
+        isHuman: Boolean(r.isHuman),
+        body: r.body || 'suv',
+        color: r.color || LIVERY_RGB[0],
+        exploded: Boolean(r.exploded),
+        dnfReason: r.dnfReason || (isDisconnected ? DNF_REASONS.QUIT : null),
+        disconnected: isDisconnected,
+        finished: Boolean(r.finished),
+        finishTime: r.finished && !r.exploded ? r.finishTime : null,
+        bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
+      };
+    });
+
+    for (const c of this.clients.values()) {
+      if (!c.connected) continue;
+      const post = await this._applyPostRaceConsequences(c, { payout: 0, refreshFacePlace: true });
+      if (c.connected && c.ws && c.ws.readyState === WebSocket.OPEN) {
+        sendJson(c.ws, {
+          type: 'match_finished',
+          mode: 'single',
+          mapId: this.mapDef.id,
+          mapName: this.mapDef.name,
+          standings,
+          playerMoney: post.playerMoney ?? null,
+          player: post.player ?? null,
+          brokenParts: post.brokenParts || [],
+          facePlaceSales: post.facePlaceSales || null,
+          listings: post.listings || null,
+        });
+      }
+    }
+
+    setTimeout(() => this.close(), 2000);
+  }
+
+  async _startNextRound() {
+    if (this.closed) return;
+
+    // Enforce vehicle eligibility between tournament rounds:
+    // - Players whose car broke with no eligible backup are removed from subsequent rounds.
+    // - Players whose car broke with a selected backup switch to that backup build.
+    const db = (this.dbGet && this.dbRun) ? { get: this.dbGet, run: this.dbRun } : null;
+    for (const c of this.clients.values()) {
+      if (!c.connected) continue;
+      if (c.eliminatedNoVehicle) {
+        c.connected = false;
+        c.ws = null;
+        c.carBroken = false;
+        c.pendingBackupIdx = null;
+        c.eligibleBackupIndices = [];
+        continue;
+      }
+      if (c.carBroken && c.pendingBackupIdx != null && db && c.userId != null) {
+        try {
+          const selRes = await selectActiveBuild(db, c.userId, c.pendingBackupIdx);
+          const nextBuild = selRes && selRes.ok && selRes.player
+            ? selRes.player.builds[selRes.player.activeBuildIdx]
+            : null;
+          const nextStats = nextBuild ? computeBuildStats(nextBuild) : null;
+          const nextEligible = Boolean(
+            nextBuild &&
+            !nextBuild.listedForSale &&
+            nextStats &&
+            nextStats.isRaceReady &&
+            checkBuildClassEligibility(nextBuild, this.classId).eligible
+          );
+          if (nextEligible) {
+            const colorIdx = getBuildColorIdx(nextBuild);
+            const color = LIVERY_RGB[colorIdx] || LIVERY_RGB[0];
+            const vehicleId = (c.racer && c.racer.vehicleId) || `online_${c.racerId}`;
+            c.buildId = nextBuild.id;
+            c.buildName = nextBuild.name;
+            c.stats = nextStats;
+            c.color = color;
+            c.spec = applyBuildToSpec(
+              { ...VEHICLES[0], id: vehicleId, name: nextBuild.name, color },
+              nextStats
+            );
+            const stEntry = this.tournamentStandings.get(c.racerId);
+            if (stEntry) stEntry.buildName = nextBuild.name;
+          } else {
+            c.eliminatedNoVehicle = true;
+            c.connected = false;
+            c.ws = null;
+          }
+        } catch (err) {
+          console.error('[Online] Failed to switch tournament backup build:', err.message);
+          c.eliminatedNoVehicle = true;
+          c.connected = false;
+          c.ws = null;
+        }
+      }
+      c.carBroken = false;
+      c.pendingBackupIdx = null;
+      c.eligibleBackupIndices = [];
+    }
+
+    if (this.closed) return;
+    const anyConnected = Array.from(this.clients.values()).some((c) => c.connected);
+    if (!anyConnected) {
+      this.close();
+      return;
+    }
+
+    this.round += 1;
+    this.mapDef = this.maps[this.round] || this.maps[0];
+    this.isRain = Math.random() < RAIN_CHANCE;
+    this.track = loadServerTrack(this.mapDef, this.isRain);
+    this.totalLaps = this.mode === 'tournament'
+      ? getTournamentLaps(this.cup, this.mapDef)
+      : (this.mapDef.laps || TOTAL_LAPS);
+    this.phase = 'COUNTDOWN';
+    this.countdownTimer = 3.0;
+    this.raceTime = 0;
+    this.finishGraceTimer = null;
+    this.boulders = spawnTrackBoulders(this.track);
+    this._resetRacersForNextRound();
+    this._broadcastMatchStart();
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.intermissionTimer) {
+      clearTimeout(this.intermissionTimer);
+      this.intermissionTimer = null;
+    }
+    if (this.interval) {
+      clearInterval(this.interval);
+      this.interval = null;
+    }
+    if (this.onClose) this.onClose(this.id);
+  }
+}
+
+export function attachOnlineServer({
+  server,
+  sessionMiddleware,
+  dbGet,
+  dbRun,
+  onlineClassOnly = false,
+  hasAnyOnlineClassOnlyEnabled = null,
+  getEffectiveClassSettings = null,
+  fetchLiveFormbarActiveClass = null,
+}) {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
+  wss.on('error', (err) => {
+    console.error('[Online] WebSocketServer error:', err && err.message ? err.message : err);
+  });
+  const activeRooms = new Map();
+  const db = { get: dbGet, run: dbRun };
+  const validCupIds = new Set(CUPS.map((c) => c.id));
+  const staticClassOnly = Boolean(onlineClassOnly);
+
+  function resolveEffectiveScope(requestedScope, classOnlyOverride = staticClassOnly) {
+    return (classOnlyOverride || requestedScope === 'local') ? 'local' : 'global';
+  }
+
+  function makeLobby(key, mode, cup, cupClass = null, formbarClassId = null, scope = 'global') {
+    return {
+      key,
+      mode,
+      scope: scope === 'local' ? 'local' : 'global',
+      cup: cup || null,
+      cupClass: cupClass || getCupClassById('STANDARD'),
+      formbarClassId,
+      players: [],
+      waitDeadline: null,
+      waitTimer: null,
+    };
+  }
+
+  const lobbies = new Map();
+  const anyTournamentSeekers = new Set();
+
+  function getLobbyForRequest(mode, cupId, classId = 'STANDARD', scope = 'global', formbarClassId = null) {
+    const effectiveScope = resolveEffectiveScope(scope);
+    const scopeSuffix = effectiveScope === 'local' ? `:class:${formbarClassId}` : ':global';
+    if (mode === 'tournament') {
+      const safeCupId = validCupIds.has(cupId) ? cupId : 'blue-square';
+      const cup = getCupById(safeCupId);
+      const cupClass = getCupClassById(classId);
+      const key = `tournament:${cup.id}:${cupClass.id}${scopeSuffix}`;
+      if (!lobbies.has(key)) lobbies.set(key, makeLobby(key, 'tournament', cup, cupClass, formbarClassId, effectiveScope));
+      return lobbies.get(key);
+    }
+    const key = `single${scopeSuffix}`;
+    if (!lobbies.has(key)) lobbies.set(key, makeLobby(key, 'single', null, getCupClassById('STANDARD'), formbarClassId, effectiveScope));
+    return lobbies.get(key);
+  }
+
+  function pruneLobbyIfEmpty(lobby) {
+    if (lobby && lobby.players.length === 0) {
+      clearLobbyTimer(lobby);
+      lobbies.delete(lobby.key);
+    }
+  }
+
+  function isUserAlreadyActiveElsewhere(userId, currentEntry) {
+    if (userId == null) return false;
+    for (const lobby of lobbies.values()) {
+      if (lobby.players.some((p) => p !== currentEntry && Number(p.userId) === Number(userId))) {
+        return true;
+      }
+    }
+    for (const seeker of anyTournamentSeekers) {
+      if (seeker.entry !== currentEntry && Number(seeker.entry.userId) === Number(userId)) {
+        return true;
+      }
+    }
+    for (const room of activeRooms.values()) {
+      for (const c of room.clients.values()) {
+        if (c.connected && Number(c.userId) === Number(userId) && c.clientId !== currentEntry.clientId) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function buildInfoFromBuild(build, stateMoney) {
+    const stats = computeBuildStats(build);
+    const colorIdx = getBuildColorIdx(build);
+    const color = LIVERY_RGB[colorIdx] || LIVERY_RGB[0];
+    return {
+      build,
+      buildId: build.id || null,
+      buildName: String(build.name || 'CUSTOM RIG').slice(0, 22),
+      stats,
+      color,
+      money: stateMoney,
+    };
+  }
+
+  async function loadAuthoritativePlayer(userId, preferredBuildId = null) {
+    const state = await loadPlayerSave(db, userId);
+    let build = null;
+    if (preferredBuildId && Array.isArray(state.builds)) {
+      const found = state.builds.find((b) => b && !b.listedForSale && b.id === preferredBuildId);
+      if (found) build = found;
+    }
+    if (!build) {
+      build = state.builds[state.activeBuildIdx] || state.builds[0] || makeStarterBuild();
+    }
+    return buildInfoFromBuild(build, state.money);
+  }
+
+  function getPlayerLegalBuilds(state) {
+    const results = [];
+    const builds = Array.isArray(state && state.builds) ? state.builds : [];
+    const activeIdx = state ? (state.activeBuildIdx || 0) : 0;
+    for (let i = 0; i < builds.length; i++) {
+      const b = builds[i];
+      if (!b || b.listedForSale) continue;
+      const stats = computeBuildStats(b);
+      if (!stats || !stats.isRaceReady) continue;
+      const info = buildInfoFromBuild(b, state.money);
+      results.push({ ...info, isActive: i === activeIdx });
+    }
+    return results;
+  }
+
+  function pickLegalBuildForClass(legalBuilds, classId) {
+    const matching = legalBuilds.filter((item) => checkBuildClassEligibility(item.build, classId).eligible);
+    if (matching.length === 0) return null;
+    const active = matching.find((item) => item.isActive);
+    if (active) return active;
+    matching.sort((a, b) => ((b.stats && b.stats.topSpeed) || 0) - ((a.stats && a.stats.topSpeed) || 0));
+    return matching[0];
+  }
+
+  function clearLobbyTimer(lobby) {
+    if (lobby.waitTimer) {
+      clearTimeout(lobby.waitTimer);
+      lobby.waitTimer = null;
+    }
+    lobby.waitDeadline = null;
+  }
+
+  function broadcastLobbyState(lobby) {
+    const count = lobby.players.length;
+    if (count === 0) return;
+
+    const status = count >= MIN_PLAYERS ? 'LOOKING_FOR_MORE' : 'SEARCHING';
+    const message = count >= MIN_PLAYERS ? 'LOOKING FOR MORE...' : 'SEARCHING FOR PLAYER...';
+    const now = Date.now();
+    const remainingMs = lobby.waitDeadline ? Math.max(0, lobby.waitDeadline - now) : null;
+
+    const cupClass = lobby.cupClass || getCupClassById('STANDARD');
+    const entryFee = lobby.mode === 'tournament' && lobby.cup
+      ? getCupEntryFee(lobby.cup, cupClass.id)
+      : 0;
+    const payload = JSON.stringify({
+      type: 'lobby_state',
+      status,
+      message,
+      mode: lobby.mode,
+      anyEligible: false,
+      scope: lobby.scope || 'global',
+      cupId: lobby.cup ? lobby.cup.id : null,
+      cupName: lobby.cup ? lobby.cup.name : '',
+      classId: cupClass.id,
+      classLabel: cupClass.fullLabel,
+      onlineClassOnly: lobby.scope === 'local',
+      entryFee,
+      playerCount: count,
+      maxPlayers: MAX_PLAYERS,
+      waitDeadline: lobby.waitDeadline,
+      remainingMs,
+      serverTime: now,
+      players: lobby.players.map((p) => ({
+        clientId: p.clientId,
+        username: p.username,
+        buildName: p.buildName,
+        chassisName: p.stats.chassisDef ? p.stats.chassisDef.name : 'SUV',
+        body: (p.stats && p.stats.body) || 'suv',
+        color: p.color || LIVERY_RGB[0],
+        liftNorm: (p.stats && p.stats.liftNorm) || 0,
+      })),
+    });
+
+    for (const p of lobby.players) {
+      if (p.ws && p.ws.readyState === WebSocket.OPEN) {
+        try {
+          p.ws.send(payload);
+        } catch {
+          // Ignore send errors on closing sockets
+        }
+      }
+    }
+  }
+
+  async function startMatchFromLobby(lobby) {
+    clearLobbyTimer(lobby);
+    if (lobby.players.length < MIN_PLAYERS) {
+      broadcastLobbyState(lobby);
+      return;
+    }
+
+    const candidates = lobby.players.splice(0, MAX_PLAYERS);
+    const eligible = [];
+    const cupClass = lobby.cupClass || getCupClassById('STANDARD');
+    const entryFee = lobby.mode === 'tournament' && lobby.cup
+      ? getCupEntryFee(lobby.cup, cupClass.id)
+      : 0;
+
+    if (lobby.mode === 'tournament' && lobby.cup) {
+      const charged = [];
+      for (const p of candidates) {
+        p.lobbyKey = null;
+        if (p.userId == null) {
+          sendJson(p.ws, { type: 'queue_error', error: 'Authentication required for online tournaments.' });
+          continue;
+        }
+        try {
+          const freshInfo = await loadAuthoritativePlayer(p.userId, p.buildId);
+          if (!freshInfo.stats || !freshInfo.stats.isRaceReady) {
+            sendJson(p.ws, { type: 'queue_error', error: 'Selected build is no longer race-ready.' });
+            continue;
+          }
+          const classCheck = checkBuildClassEligibility(freshInfo.build, cupClass.id);
+          if (!classCheck.eligible) {
+            sendJson(p.ws, {
+              type: 'queue_error',
+              error: `Online ${cupClass.fullLabel} allows max ${cupClass.label} quality parts (build has ${classCheck.maxFoundQuality} parts).`,
+            });
+            continue;
+          }
+          p.buildId = freshInfo.buildId;
+          p.buildName = freshInfo.buildName;
+          p.stats = freshInfo.stats;
+          p.color = freshInfo.color;
+
+          if (entryFee > 0) {
+            const deductRes = await deductMoney(db, p.userId, entryFee);
+            if (!deductRes.ok) {
+              sendJson(p.ws, {
+                type: 'queue_error',
+                error: `Insufficient cash for $${entryFee} ${lobby.cup.name} (${cupClass.fullLabel}) entry fee.`,
+              });
+              continue;
+            }
+            p.playerMoney = deductRes.money;
+            charged.push(p);
+          }
+          eligible.push(p);
+        } catch (err) {
+          console.error('[Online] Failed to validate/deduct entry fee:', err.message);
+          sendJson(p.ws, { type: 'queue_error', error: 'Failed to process tournament entry fee.' });
+        }
+      }
+
+      if (eligible.length < MIN_PLAYERS) {
+        // Refund anyone already charged and return them to lobby
+        for (const p of charged) {
+          try {
+            const refundRes = await creditMoney(db, p.userId, entryFee);
+            p.playerMoney = refundRes.money;
+          } catch (err) {
+            console.error('[Online] Failed to refund entry fee:', err.message);
+          }
+          if (p.ws && p.ws.readyState === WebSocket.OPEN) {
+            p.lobbyKey = lobby.key;
+            lobby.players.push(p);
+          }
+        }
+        broadcastLobbyState(lobby);
+        return;
+      }
+    } else {
+      for (const p of candidates) {
+        p.lobbyKey = null;
+        p.playerMoney = null;
+        try {
+          const freshInfo = await loadAuthoritativePlayer(p.userId, p.buildId);
+          if (!freshInfo.stats || !freshInfo.stats.isRaceReady) {
+            sendJson(p.ws, { type: 'queue_error', error: 'Selected build is no longer race-ready.' });
+            continue;
+          }
+          p.buildId = freshInfo.buildId;
+          p.buildName = freshInfo.buildName;
+          p.stats = freshInfo.stats;
+          p.color = freshInfo.color;
+          eligible.push(p);
+        } catch (err) {
+          console.error('[Online] Failed to validate single-race build:', err.message);
+          sendJson(p.ws, { type: 'queue_error', error: 'Failed to validate your build for online race.' });
+        }
+      }
+
+      if (eligible.length < MIN_PLAYERS) {
+        for (const p of eligible) {
+          if (p.ws && p.ws.readyState === WebSocket.OPEN) {
+            p.lobbyKey = lobby.key;
+            lobby.players.push(p);
+          }
+        }
+        broadcastLobbyState(lobby);
+        return;
+      }
+    }
+
+    const roomId = `room_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const room = new OnlineRaceRoom(
+      roomId,
+      eligible,
+      { mode: lobby.mode, cup: lobby.cup, cupClass: lobby.cupClass, classId: cupClass.id, dbGet, dbRun },
+      (closedId) => {
+        activeRooms.delete(closedId);
+      }
+    );
+    activeRooms.set(roomId, room);
+
+    if (lobby.players.length > 0) {
+      broadcastLobbyState(lobby);
+    } else {
+      pruneLobbyIfEmpty(lobby);
+    }
+  }
+
+  function removeFromAllLobbies(entry) {
+    let removed = false;
+    for (const seeker of Array.from(anyTournamentSeekers)) {
+      if (seeker.entry === entry) {
+        anyTournamentSeekers.delete(seeker);
+        removed = true;
+      }
+    }
+    for (const lobby of Array.from(lobbies.values())) {
+      const idx = lobby.players.indexOf(entry);
+      if (idx !== -1) {
+        lobby.players.splice(idx, 1);
+        entry.lobbyKey = null;
+        if (lobby.players.length < MIN_PLAYERS) {
+          clearLobbyTimer(lobby);
+        }
+        if (lobby.players.length > 0) {
+          broadcastLobbyState(lobby);
+        } else {
+          pruneLobbyIfEmpty(lobby);
+        }
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
+  async function resolveScopeAndFormbarClass(entry, requestedScope = 'global') {
+    let anyClassOnly = staticClassOnly;
+    if (!anyClassOnly && typeof hasAnyOnlineClassOnlyEnabled === 'function') {
+      anyClassOnly = await hasAnyOnlineClassOnlyEnabled();
+    }
+
+    const needLiveClassCheck = requestedScope === 'local' || anyClassOnly;
+    if (!needLiveClassCheck) {
+      return { ok: true, effectiveScope: 'global', activeClass: null };
+    }
+
+    if (entry.formbarRefreshToken && typeof fetchLiveFormbarActiveClass === 'function') {
+      const live = await fetchLiveFormbarActiveClass(entry.formbarRefreshToken);
+      if (live.ok) {
+        entry.activeClass = live.activeClass;
+        if (live.refreshToken) {
+          entry.formbarRefreshToken = live.refreshToken;
+        }
+      } else if (requestedScope === 'local' || staticClassOnly) {
+        return { ok: false, error: live.error || 'Could not verify your active Formbar class.' };
+      } else {
+        const defaultSettings = typeof getEffectiveClassSettings === 'function'
+          ? await getEffectiveClassSettings(null)
+          : { onlineClassOnly: false };
+        if (defaultSettings && defaultSettings.onlineClassOnly) {
+          return { ok: false, error: live.error || 'Could not verify your active Formbar class.' };
+        }
+        return { ok: true, effectiveScope: 'global', activeClass: null };
+      }
+    }
+
+    let forcedClassOnly = staticClassOnly;
+    if (!forcedClassOnly && typeof getEffectiveClassSettings === 'function') {
+      const settings = await getEffectiveClassSettings(entry.activeClass);
+      forcedClassOnly = Boolean(settings && settings.onlineClassOnly);
+    }
+
+    const effectiveScope = resolveEffectiveScope(requestedScope, forcedClassOnly);
+    if (effectiveScope !== 'local') {
+      return { ok: true, effectiveScope: 'global', activeClass: entry.activeClass || null };
+    }
+
+    if (!entry.activeClass) {
+      if (!entry.formbarRefreshToken) {
+        return {
+          ok: false,
+          error: 'Class info missing from your session. Please log out and sign back in through Formbar.',
+        };
+      }
+      return {
+        ok: false,
+        error: 'You must be in an active Formbar class to play Local Class online right now. Join your class in Formbar and try again.',
+      };
+    }
+    return { ok: true, effectiveScope: 'local', activeClass: entry.activeClass };
+  }
+
+  function addPlayerToLobby(lobby, entry, playerInfo) {
+    entry.buildId = playerInfo.buildId;
+    entry.buildName = playerInfo.buildName;
+    entry.stats = playerInfo.stats;
+    entry.color = playerInfo.color;
+    entry.lobbyKey = lobby.key;
+
+    lobby.players.push(entry);
+
+    if (lobby.players.length >= MAX_PLAYERS) {
+      startMatchFromLobby(lobby);
+      return true;
+    }
+
+    if (lobby.players.length >= MIN_PLAYERS) {
+      // Reset 15s countdown after every new player joins
+      clearLobbyTimer(lobby);
+      lobby.waitDeadline = Date.now() + WAIT_FOR_MORE_MS;
+      lobby.waitTimer = setTimeout(() => {
+        startMatchFromLobby(lobby);
+      }, WAIT_FOR_MORE_MS);
+    } else {
+      clearLobbyTimer(lobby);
+    }
+
+    broadcastLobbyState(lobby);
+    return false;
+  }
+
+  async function matchSeekersIntoLobby(lobby) {
+    if (!lobby || lobby.mode !== 'tournament' || !lobby.cup) return;
+    if (lobby.players.length === 0 || lobby.players.length >= MAX_PLAYERS) return;
+    const cupClass = lobby.cupClass || getCupClassById('STANDARD');
+    const entryFee = getCupEntryFee(lobby.cup, cupClass.id);
+
+    for (const seeker of Array.from(anyTournamentSeekers)) {
+      if (lobby.players.length >= MAX_PLAYERS || !lobbies.has(lobby.key)) break;
+      const e = seeker.entry;
+      if (!e || !e.ws || e.ws.readyState !== WebSocket.OPEN) {
+        anyTournamentSeekers.delete(seeker);
+        continue;
+      }
+      if (seeker.scope !== lobby.scope) continue;
+      if (lobby.scope === 'local' && seeker.formbarClassId !== lobby.formbarClassId) continue;
+
+      try {
+        const state = await loadPlayerSave(db, e.userId);
+        if (!anyTournamentSeekers.has(seeker) || !e.ws || e.ws.readyState !== WebSocket.OPEN) continue;
+        if (lobby.players.length >= MAX_PLAYERS || !lobbies.has(lobby.key)) break;
+        if (entryFee > 0 && state.money < entryFee) continue;
+        const legalBuilds = getPlayerLegalBuilds(state);
+        const chosen = pickLegalBuildForClass(legalBuilds, cupClass.id);
+        if (!chosen) continue;
+
+        anyTournamentSeekers.delete(seeker);
+        const started = addPlayerToLobby(lobby, e, chosen);
+        if (started) break;
+      } catch (err) {
+        console.error('[Online] Failed to match seeker into lobby:', err.message);
+      }
+    }
+  }
+
+  async function joinAnyTournament(entry, scope = 'global') {
+    const attemptId = ++entry.joinAttemptId;
+    if (entry.userId == null) {
+      sendJson(entry.ws, { type: 'queue_error', error: 'Authentication required.' });
+      return;
+    }
+    if (isUserAlreadyActiveElsewhere(entry.userId, entry)) {
+      sendJson(entry.ws, {
+        type: 'queue_error',
+        error: 'You are already in an online queue or match in another tab.',
+      });
+      return;
+    }
+
+    const classCheckRes = await resolveScopeAndFormbarClass(entry, scope);
+    if (entry.joinAttemptId !== attemptId || !entry.ws || entry.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    if (!classCheckRes.ok) {
+      sendJson(entry.ws, { type: 'queue_error', error: classCheckRes.error });
+      return;
+    }
+    const effectiveScope = classCheckRes.effectiveScope;
+
+    // Leave any other lobby or active room first
+    removeFromAllLobbies(entry);
+    if (entry.room && entry.racerId) {
+      entry.room.handleDisconnect(entry.racerId);
+      entry.room = null;
+      entry.racerId = null;
+    }
+
+    const state = await loadPlayerSave(db, entry.userId);
+    if (entry.joinAttemptId !== attemptId || !entry.ws || entry.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const legalBuilds = getPlayerLegalBuilds(state);
+    if (legalBuilds.length === 0) {
+      sendJson(entry.ws, {
+        type: 'queue_error',
+        error: 'No race-ready vehicles in your Garage. Visit Garage first.',
+      });
+      return;
+    }
+
+    // Find all open tournament lobbies matching scope & player eligibility
+    const matchingLobbies = [];
+    for (const lobby of lobbies.values()) {
+      if (lobby.mode !== 'tournament' || !lobby.cup) continue;
+      if (lobby.scope !== effectiveScope) continue;
+      if (effectiveScope === 'local' && lobby.formbarClassId !== classCheckRes.activeClass) continue;
+      if (lobby.players.length === 0 || lobby.players.length >= MAX_PLAYERS) continue;
+      const cupClass = lobby.cupClass || getCupClassById('STANDARD');
+      const entryFee = getCupEntryFee(lobby.cup, cupClass.id);
+      if (entryFee > 0 && state.money < entryFee) continue;
+      const chosen = pickLegalBuildForClass(legalBuilds, cupClass.id);
+      if (!chosen) continue;
+      matchingLobbies.push({ lobby, chosen });
+    }
+
+    if (matchingLobbies.length > 0) {
+      matchingLobbies.sort((a, b) => b.lobby.players.length - a.lobby.players.length);
+      const best = matchingLobbies[0];
+      addPlayerToLobby(best.lobby, entry, best.chosen);
+      return;
+    }
+
+    // No open eligible tournament lobby right now -> wait in seeker pool and auto-join next eligible lobby
+    const previewBuild = legalBuilds.find((b) => b.isActive) || legalBuilds[0];
+    entry.buildId = previewBuild.buildId;
+    entry.buildName = previewBuild.buildName;
+    entry.stats = previewBuild.stats;
+    entry.color = previewBuild.color;
+    entry.lobbyKey = null;
+
+    anyTournamentSeekers.add({
+      entry,
+      scope: effectiveScope,
+      formbarClassId: classCheckRes.activeClass,
+    });
+
+    sendJson(entry.ws, {
+      type: 'lobby_state',
+      status: 'SEARCHING_ANY',
+      message: 'SEARCHING FOR OPEN ELIGIBLE TOURNAMENTS...',
+      mode: 'tournament',
+      anyEligible: true,
+      scope: effectiveScope,
+      onlineClassOnly: effectiveScope === 'local',
+      cupId: null,
+      cupName: 'ANY ELIGIBLE CUP',
+      classId: null,
+      classLabel: 'ANY ELIGIBLE CLASS',
+      entryFee: 0,
+      playerCount: 1,
+      maxPlayers: MAX_PLAYERS,
+      waitDeadline: null,
+      remainingMs: null,
+      serverTime: Date.now(),
+      players: [{
+        clientId: entry.clientId,
+        username: entry.username,
+        buildName: entry.buildName,
+        chassisName: entry.stats.chassisDef ? entry.stats.chassisDef.name : 'SUV',
+        body: (entry.stats && entry.stats.body) || 'suv',
+        color: entry.color || LIVERY_RGB[0],
+        liftNorm: (entry.stats && entry.stats.liftNorm) || 0,
+      }],
+    });
+  }
+
+  async function joinLobby(entry, mode = 'single', cupId = 'blue-square', classId = 'STANDARD', scope = 'global') {
+    const attemptId = ++entry.joinAttemptId;
+    if (entry.userId == null) {
+      sendJson(entry.ws, { type: 'queue_error', error: 'Authentication required.' });
+      return;
+    }
+    if (isUserAlreadyActiveElsewhere(entry.userId, entry)) {
+      sendJson(entry.ws, {
+        type: 'queue_error',
+        error: 'You are already in an online queue or match in another tab.',
+      });
+      return;
+    }
+
+    const classCheckRes = await resolveScopeAndFormbarClass(entry, scope);
+    if (entry.joinAttemptId !== attemptId || !entry.ws || entry.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    if (!classCheckRes.ok) {
+      sendJson(entry.ws, { type: 'queue_error', error: classCheckRes.error });
+      return;
+    }
+    const effectiveScope = classCheckRes.effectiveScope;
+
+    const lobby = getLobbyForRequest(mode, cupId, classId, effectiveScope, classCheckRes.activeClass);
+
+    // Already in this lobby?
+    if (lobby.players.includes(entry)) {
+      broadcastLobbyState(lobby);
+      return;
+    }
+
+    // Leave any other lobby or active room first
+    removeFromAllLobbies(entry);
+    if (entry.room && entry.racerId) {
+      entry.room.handleDisconnect(entry.racerId);
+      entry.room = null;
+      entry.racerId = null;
+    }
+
+    const playerInfo = await loadAuthoritativePlayer(entry.userId);
+    if (entry.joinAttemptId !== attemptId || !entry.ws || entry.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    if (!playerInfo.stats || !playerInfo.stats.isRaceReady) {
+      sendJson(entry.ws, {
+        type: 'queue_error',
+        error: `Build not race-ready! Missing: ${playerInfo.stats ? playerInfo.stats.missingRequired.join(', ') : 'parts'}. Visit Garage first.`,
+      });
+      return;
+    }
+
+    const cupClass = lobby.cupClass || getCupClassById('STANDARD');
+    if (lobby.mode === 'tournament' && lobby.cup) {
+      const classCheck = checkBuildClassEligibility(playerInfo.build, cupClass.id);
+      if (!classCheck.eligible) {
+        sendJson(entry.ws, {
+          type: 'queue_error',
+          error: `Online ${cupClass.fullLabel} allows max ${cupClass.label} quality parts (your build has ${classCheck.maxFoundQuality} parts).`,
+        });
+        return;
+      }
+    }
+
+    const entryFee = lobby.mode === 'tournament' && lobby.cup
+      ? getCupEntryFee(lobby.cup, cupClass.id)
+      : 0;
+    if (entryFee > 0 && playerInfo.money < entryFee) {
+      sendJson(entry.ws, {
+        type: 'queue_error',
+        error: `Need $${entryFee} entry fee for ${lobby.cup.name} (${cupClass.fullLabel}) (you have $${playerInfo.money.toLocaleString()}).`,
+      });
+      return;
+    }
+
+    const started = addPlayerToLobby(lobby, entry, playerInfo);
+    if (!started && lobby.mode === 'tournament') {
+      matchSeekersIntoLobby(lobby);
+    }
+  }
+
+  function getOpenTournamentLobbies({ scope = 'global', formbarClassId = null } = {}) {
+    const effectiveScope = resolveEffectiveScope(scope);
+    const out = [];
+    for (const lobby of lobbies.values()) {
+      if (lobby.mode !== 'tournament' || !lobby.cup) continue;
+      if (lobby.scope !== effectiveScope) continue;
+      if (effectiveScope === 'local' && lobby.formbarClassId !== formbarClassId) continue;
+      if (lobby.players.length === 0 || lobby.players.length >= MAX_PLAYERS) continue;
+      const cupClass = lobby.cupClass || getCupClassById('STANDARD');
+      out.push({
+        key: lobby.key,
+        cupId: lobby.cup.id,
+        cupName: lobby.cup.name,
+        cupShortName: lobby.cup.shortName,
+        classId: cupClass.id,
+        classLabel: cupClass.fullLabel,
+        entryFee: getCupEntryFee(lobby.cup, cupClass.id),
+        playerCount: lobby.players.length,
+        maxPlayers: MAX_PLAYERS,
+        scope: lobby.scope,
+      });
+    }
+    out.sort((a, b) => b.playerCount - a.playerCount);
+    return out;
+  }
+
+  server.on('upgrade', (req, socket, head) => {
+    const urlPath = (req.url || '').split('?')[0];
+    if (urlPath !== '/ws/online') {
+      return;
+    }
+
+    sessionMiddleware(req, {}, async () => {
+      if (!req.session || !req.session.user || !req.session.verifiedAuth) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      if (req.session.userId == null && dbGet) {
+        try {
+          const row = await dbGet('SELECT id FROM users WHERE username = ?', [req.session.user]);
+          if (row) req.session.userId = row.id;
+        } catch {
+          // fall through to rejection below
+        }
+      }
+
+      if (req.session.userId == null) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    });
+  });
+
+  wss.on('connection', (ws, req) => {
+    const clientId = crypto.randomBytes(4).toString('hex');
+    const entry = {
+      clientId,
+      ws,
+      username: String(req.session.user || 'PLAYER').slice(0, 18),
+      userId: req.session.userId,
+      activeClass: req.session.activeClass ?? null,
+      formbarRefreshToken: req.session.formbarRefreshToken ?? null,
+      joinAttemptId: 0,
+      buildId: null,
+      buildName: 'CUSTOM RIG',
+      stats: null,
+      color: LIVERY_RGB[0],
+      lobbyKey: null,
+      playerMoney: null,
+      room: null,
+      racerId: null,
+      inputWindowStart: Date.now(),
+      inputWindowCount: 0,
+    };
+
+    ws.on('message', (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg.type !== 'string') return;
+
+      if (msg.type === 'ping') {
+        sendJson(ws, { type: 'pong', t: msg.t, serverTime: Date.now() });
+      } else if (msg.type === 'join_queue') {
+        joinLobby(
+          entry,
+          msg.mode === 'tournament' ? 'tournament' : 'single',
+          msg.cupId || 'blue-square',
+          msg.classId || 'STANDARD',
+          msg.scope === 'local' ? 'local' : 'global'
+        );
+      } else if (msg.type === 'join_any_tournament') {
+        joinAnyTournament(
+          entry,
+          msg.scope === 'local' ? 'local' : 'global'
+        );
+      } else if (msg.type === 'leave_queue') {
+        entry.joinAttemptId += 1;
+        removeFromAllLobbies(entry);
+        if (entry.room && entry.racerId) {
+          entry.room.handleDisconnect(entry.racerId);
+          entry.room = null;
+          entry.racerId = null;
+        }
+      } else if (msg.type === 'select_tournament_build') {
+        if (entry.room && entry.racerId) {
+          entry.room.handleSelectTournamentBuild(entry.racerId, msg.buildIdx);
+        }
+      } else if (msg.type === 'input') {
+        const now = Date.now();
+        if (now - entry.inputWindowStart >= 1000) {
+          entry.inputWindowStart = now;
+          entry.inputWindowCount = 0;
+        }
+        entry.inputWindowCount += 1;
+        if (entry.inputWindowCount > MAX_INPUTS_PER_SEC) {
+          return;
+        }
+        if (entry.room && entry.racerId) {
+          entry.room.handleInput(entry.racerId, msg);
+        }
+      }
+    });
+
+    const handleSocketGone = () => {
+      entry.joinAttemptId += 1;
+      removeFromAllLobbies(entry);
+      if (entry.room && entry.racerId) {
+        entry.room.handleDisconnect(entry.racerId);
+        entry.room = null;
+        entry.racerId = null;
+      }
+    };
+
+    ws.on('error', (err) => {
+      console.warn('[Online] Client socket error:', err && err.message ? err.message : err);
+      handleSocketGone();
+    });
+
+    ws.on('close', handleSocketGone);
+  });
+
+  function isUserInActiveOnlineMatch(userId) {
+    if (userId == null) return false;
+    const uid = Number(userId);
+    for (const room of activeRooms.values()) {
+      if (room.closed || room.phase === 'FINISHED') continue;
+      for (const c of room.clients.values()) {
+        if (c.connected && Number(c.userId) === uid) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  console.log('[FullSend] Online WebSocket server attached at /ws/online');
+  return { wss, getOpenTournamentLobbies, isUserInActiveOnlineMatch };
+}

@@ -1,0 +1,59 @@
+-- Canonical SQLite schema for Full Send (modeled after QuizBank)
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE NOT NULL,
+    formbar_id INTEGER UNIQUE,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS player_saves (
+    user_id INTEGER PRIMARY KEY,
+    money INTEGER NOT NULL DEFAULT 2500,
+    garage_bays INTEGER NOT NULL DEFAULT 1,
+    active_build_idx INTEGER NOT NULL DEFAULT 0,
+    builds_json TEXT NOT NULL,
+    inventory_json TEXT NOT NULL,
+    cup_clears_json TEXT NOT NULL DEFAULT '{}',
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS leaderboard_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    map_id TEXT NOT NULL,
+    user_id INTEGER,
+    player_name TEXT NOT NULL,
+    build_name TEXT NOT NULL,
+    total_time REAL NOT NULL,
+    best_lap REAL NOT NULL,
+    is_rival INTEGER NOT NULL DEFAULT 0,
+    is_wet INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_leaderboard_map_time
+    ON leaderboard_entries(map_id, total_time ASC);
+
+CREATE TABLE IF NOT EXISTS class_settings (
+    scope_key TEXT PRIMARY KEY,
+    online_class_only INTEGER NOT NULL DEFAULT 0,
+    quiz_override_enabled INTEGER NOT NULL DEFAULT 0,
+    quiz_override_url TEXT NOT NULL DEFAULT '',
+    complexity_multiplier REAL NOT NULL DEFAULT 1,
+    job_reward INTEGER NOT NULL DEFAULT 100,
+    all_players_quiz_bypass INTEGER NOT NULL DEFAULT 0,
+    updated_by INTEGER,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS teacher_preferences (
+    user_id INTEGER PRIMARY KEY,
+    quiz_bypass_enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);

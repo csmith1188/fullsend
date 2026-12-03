@@ -1,0 +1,1134 @@
+// Server-Authoritative Player State, Garage, and Marketplace Service (ESM)
+// All cash, bay, inventory, build, FacePlace, and skill-check mutations happen here
+// and persist directly to SQLite.
+
+import crypto from 'crypto';
+import {
+  ALL_SLOTS,
+  REQUIRED_SLOTS,
+  OPTIONAL_SLOTS,
+  LEGACY_OPTIONAL_SLOT_KEYS,
+  CHASSIS_CATALOG,
+  CHASSIS_LIST,
+  PARTS_CATALOG,
+  QUALITIES,
+  RAINFOREST_TOOLS,
+  GARAGE_BAY_CAPACITY,
+  CHASSIS_GARAGE_SPACE,
+  PART_GARAGE_SPACE,
+  STARTING_GARAGE_BAYS,
+  MAX_GARAGE_BAYS,
+  getChassisColorIdx,
+  getPartsForSlot,
+  getRainforestPrice,
+  getFacePlaceSellPrice,
+  getFacePlaceChassisSellPrice,
+  getRequiredQuestions,
+  getAllInstalledParts,
+  getInstalledPartsForSlot,
+  isBuildBare,
+  isUnlimitedSlot,
+  computeBuildStats,
+} from '../public/src/parts-data.js';
+import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
+
+export const STARTING_CASH = 2500;
+export const MAX_BUILDS = 5;
+export const MAX_LIVERY_COLORS = 6;
+
+const STOCK_DRIVETRAIN = {
+  frontAxle: 'front_axle_straight',
+  rearAxle: 'rear_axle_straight',
+  frontBrakes: 'front_brakes_drum',
+  rearBrakes: 'rear_brakes_drum',
+  steering: 'steering_pitman',
+};
+
+const USED_NAMES = [
+  'BARN FIND', 'TRAIL PROJECT', 'DAILY DRIVER', 'MUDDER RIG',
+  'CANYON BEATER', 'WEEKEND CRAWLER', 'GARAGE QUEEN', 'DESERT RUNNER',
+];
+
+// Per-user async mutex to prevent concurrent read-modify-write races (double spend / dupes)
+const userLocks = new Map();
+
+export async function withUserLock(userId, fn) {
+  const key = String(userId);
+  const prev = userLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  userLocks.set(key, chained);
+
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (userLocks.get(key) === chained) {
+      userLocks.delete(key);
+    }
+  }
+}
+
+export function makeUid(prefix = 'p') {
+  return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+export function createPartInstance(partId, quality = 'STANDARD', broken = false) {
+  const q = QUALITIES[quality] ? quality : 'STANDARD';
+  return {
+    uid: makeUid('part'),
+    partId,
+    quality: q,
+    broken: Boolean(broken),
+  };
+}
+
+export function makeStarterBuild() {
+  const parts = {};
+  for (const slot of REQUIRED_SLOTS) {
+    const candidates = getPartsForSlot(slot.key);
+    if (candidates.length === 0) continue;
+    const cheapest = candidates.reduce(
+      (best, p) => (p.baseCost < best.baseCost ? p : best),
+      candidates[0]
+    );
+    parts[slot.key] = createPartInstance(cheapest.id, 'LOW', false);
+  }
+  return {
+    id: makeUid('build'),
+    name: 'FORD EXPLORER',
+    chassisId: 'suv_4dr',
+    chassisQuality: 'LOW',
+    colorIdx: getChassisColorIdx('suv_4dr'),
+    drivetrainMigrated: true,
+    parts,
+  };
+}
+
+export function makeDefaultPlayerSave() {
+  return {
+    money: STARTING_CASH,
+    garageBays: STARTING_GARAGE_BAYS,
+    activeBuildIdx: 0,
+    builds: [makeStarterBuild()],
+    inventory: [],
+    cupClears: {},
+  };
+}
+
+function migrateLegacyOptions(build) {
+  if (!build.parts || typeof build.parts !== 'object') build.parts = {};
+  let changed = false;
+
+  if (build.parts.options && !Array.isArray(build.parts.options)) {
+    build.parts.options = [build.parts.options];
+    changed = true;
+  }
+
+  for (const legacyKey of LEGACY_OPTIONAL_SLOT_KEYS) {
+    const inst = build.parts[legacyKey];
+    if (inst) {
+      if (!Array.isArray(build.parts.options)) build.parts.options = [];
+      if (Array.isArray(inst)) {
+        build.parts.options.push(...inst.filter(Boolean));
+      } else {
+        build.parts.options.push(inst);
+      }
+      delete build.parts[legacyKey];
+      changed = true;
+    } else if (legacyKey in build.parts) {
+      delete build.parts[legacyKey];
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(build.parts.options) && build.parts.options.length === 0) {
+    delete build.parts.options;
+    changed = true;
+  }
+  return changed;
+}
+
+function ensureStockDrivetrain(build) {
+  if (!build.parts || typeof build.parts !== 'object') build.parts = {};
+  if (build.drivetrainMigrated) return false;
+  const hasInstalled = getAllInstalledParts(build).length > 0;
+  if (!hasInstalled) return false;
+  const hasAnyDrivetrain = Object.keys(STOCK_DRIVETRAIN).some((slot) => Boolean(build.parts[slot]));
+  if (hasAnyDrivetrain) return false;
+  let added = false;
+  for (const [slot, partId] of Object.entries(STOCK_DRIVETRAIN)) {
+    if (!build.parts[slot]) {
+      build.parts[slot] = createPartInstance(partId, 'STANDARD', false);
+      added = true;
+    }
+  }
+  return added;
+}
+
+export function sanitizePartInstance(raw, expectedSlot = null) {
+  if (!raw || typeof raw !== 'object') return null;
+  const def = PARTS_CATALOG[raw.partId];
+  if (!def) return null;
+  if (expectedSlot && def.slot !== expectedSlot) return null;
+  const quality = QUALITIES[raw.quality] ? raw.quality : 'STANDARD';
+  const uid = typeof raw.uid === 'string' && raw.uid.trim() ? raw.uid.trim().slice(0, 64) : makeUid('part');
+  const inst = {
+    uid,
+    partId: def.id,
+    quality,
+    broken: Boolean(raw.broken),
+  };
+  if (raw.listedForSale) inst.listedForSale = true;
+  return inst;
+}
+
+export function sanitizeBuild(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const chassisDef = CHASSIS_CATALOG[raw.chassisId] || CHASSIS_CATALOG.suv_4dr;
+  const chassisQuality = QUALITIES[raw.chassisQuality] ? raw.chassisQuality : 'STANDARD';
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 64) : makeUid('build');
+  const name = String(raw.name || 'CUSTOM RIG').toUpperCase().trim().slice(0, 18) || 'CUSTOM RIG';
+  const colorIdx = Number.isInteger(raw.colorIdx)
+    ? ((raw.colorIdx % MAX_LIVERY_COLORS) + MAX_LIVERY_COLORS) % MAX_LIVERY_COLORS
+    : chassisDef.colorIdx;
+
+  const build = {
+    id,
+    name,
+    chassisId: chassisDef.id,
+    chassisQuality,
+    colorIdx,
+    drivetrainMigrated: Boolean(raw.drivetrainMigrated),
+    parts: {},
+  };
+  if (raw.listedForSale) build.listedForSale = true;
+
+  // Migrate legacy optional keys first on a shallow copy
+  const srcParts = raw.parts && typeof raw.parts === 'object' ? { ...raw.parts } : {};
+  const temp = { parts: srcParts };
+  migrateLegacyOptions(temp);
+
+  for (const slot of ALL_SLOTS) {
+    const val = temp.parts[slot.key];
+    if (!val) continue;
+    if (isUnlimitedSlot(slot.key)) {
+      const arr = Array.isArray(val) ? val : [val];
+      const cleaned = [];
+      for (const item of arr) {
+        const cleanItem = sanitizePartInstance(item, slot.key);
+        if (cleanItem) {
+          delete cleanItem.listedForSale;
+          cleaned.push(cleanItem);
+        }
+      }
+      if (cleaned.length > 0) build.parts[slot.key] = cleaned;
+    } else {
+      const cleanItem = sanitizePartInstance(Array.isArray(val) ? val[0] : val, slot.key);
+      if (cleanItem) {
+        delete cleanItem.listedForSale;
+        build.parts[slot.key] = cleanItem;
+      }
+    }
+  }
+
+  if (!build.drivetrainMigrated) {
+    ensureStockDrivetrain(build);
+    build.drivetrainMigrated = true;
+  }
+  return build;
+}
+
+export function getGarageCapacity(state) {
+  const bays = Math.min(MAX_GARAGE_BAYS, Math.max(1, Math.round(Number(state.garageBays) || STARTING_GARAGE_BAYS)));
+  return bays * GARAGE_BAY_CAPACITY;
+}
+
+export function getGarageUsedSpace(state) {
+  const buildsLen = Array.isArray(state.builds) ? state.builds.length : 0;
+  const invLen = Array.isArray(state.inventory) ? state.inventory.length : 0;
+  return buildsLen * CHASSIS_GARAGE_SPACE + invLen * PART_GARAGE_SPACE;
+}
+
+export function hasGarageSpace(state, requiredSpace) {
+  return getGarageUsedSpace(state) + requiredSpace <= getGarageCapacity(state);
+}
+
+export function getGarageSpaceInfo(state) {
+  const bays = Math.min(MAX_GARAGE_BAYS, Math.max(1, Math.round(Number(state.garageBays) || STARTING_GARAGE_BAYS)));
+  const capacity = bays * GARAGE_BAY_CAPACITY;
+  const chassisCount = state.builds.length;
+  const chassisSpace = chassisCount * CHASSIS_GARAGE_SPACE;
+  const partCount = state.inventory.length;
+  const partSpace = partCount * PART_GARAGE_SPACE;
+  const used = chassisSpace + partSpace;
+  const free = Math.max(0, capacity - used);
+  return { bays, maxBays: MAX_GARAGE_BAYS, capacity, used, free, chassisCount, chassisSpace, partCount, partSpace };
+}
+
+async function savePlayerStateRaw(db, userId, state) {
+  const money = Number.isFinite(Number(state.money)) ? Math.max(0, Math.round(Number(state.money))) : STARTING_CASH;
+  const garageBays = Number.isFinite(Number(state.garageBays))
+    ? Math.min(MAX_GARAGE_BAYS, Math.max(1, Math.round(Number(state.garageBays))))
+    : STARTING_GARAGE_BAYS;
+  const builds = Array.isArray(state.builds) ? state.builds.slice(0, MAX_BUILDS) : [];
+  const inventory = Array.isArray(state.inventory) ? state.inventory : [];
+  const activeBuildIdx = Math.max(0, Math.min(Number(state.activeBuildIdx) || 0, Math.max(0, builds.length - 1)));
+  const cupClears = sanitizeCupClears(state.cupClears);
+
+  await db.run(
+    `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(user_id) DO UPDATE SET
+       money = excluded.money,
+       garage_bays = excluded.garage_bays,
+       active_build_idx = excluded.active_build_idx,
+       builds_json = excluded.builds_json,
+       inventory_json = excluded.inventory_json,
+       cup_clears_json = excluded.cup_clears_json,
+       updated_at = CURRENT_TIMESTAMP`,
+    [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears)]
+  );
+
+  return { money, garageBays, activeBuildIdx, builds, inventory, cupClears };
+}
+
+async function loadPlayerStateRaw(db, userId) {
+  const row = await db.get(
+    'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json FROM player_saves WHERE user_id = ?',
+    [userId]
+  );
+
+  if (!row) {
+    const starter = makeDefaultPlayerSave();
+    return await savePlayerStateRaw(db, userId, starter);
+  }
+
+  let rawBuilds = [];
+  let rawInventory = [];
+  try {
+    rawBuilds = JSON.parse(row.builds_json);
+  } catch {
+    rawBuilds = [];
+  }
+  try {
+    rawInventory = JSON.parse(row.inventory_json);
+  } catch {
+    rawInventory = [];
+  }
+  let rawClears = {};
+  try {
+    rawClears = JSON.parse(row.cup_clears_json || '{}');
+  } catch {
+    rawClears = {};
+  }
+
+  let builds = Array.isArray(rawBuilds)
+    ? rawBuilds.slice(0, MAX_BUILDS).map(sanitizeBuild).filter(Boolean)
+    : [];
+
+  if (builds.length === 0) {
+    builds = makeDefaultPlayerSave().builds;
+  }
+
+  const inventory = Array.isArray(rawInventory)
+    ? rawInventory.map((p) => sanitizePartInstance(p)).filter(Boolean)
+    : [];
+
+  const cupClears = sanitizeCupClears(rawClears);
+  const state = {
+    money: Number.isFinite(Number(row.money)) ? Math.max(0, Math.round(Number(row.money))) : STARTING_CASH,
+    garageBays: Number.isFinite(Number(row.garage_bays))
+      ? Math.min(MAX_GARAGE_BAYS, Math.max(1, Math.round(Number(row.garage_bays))))
+      : STARTING_GARAGE_BAYS,
+    activeBuildIdx: Math.max(0, Math.min(Number(row.active_build_idx) || 0, Math.max(0, builds.length - 1))),
+    builds,
+    inventory,
+    cupClears,
+  };
+
+  // Persist server-side migration/sanitization if JSON changed
+  const clearsJson = JSON.stringify(cupClears);
+  const storedClears = row.cup_clears_json || '{}';
+  if (
+    JSON.stringify(builds) !== row.builds_json
+    || JSON.stringify(inventory) !== row.inventory_json
+    || clearsJson !== storedClears
+  ) {
+    await savePlayerStateRaw(db, userId, state);
+  }
+
+  return state;
+}
+
+export async function loadPlayerSave(db, userId) {
+  return withUserLock(userId, () => loadPlayerStateRaw(db, userId));
+}
+
+// ---------------------------------------------------------------------------
+// Cosmetic Preferences (non-economic)
+// ---------------------------------------------------------------------------
+
+export async function selectActiveBuild(db, userId, idx) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const parsed = parseInt(idx, 10);
+    if (!Number.isFinite(parsed) || state.builds.length === 0) {
+      return { ok: false, error: 'Invalid build index' };
+    }
+    state.activeBuildIdx = Math.max(0, Math.min(parsed, state.builds.length - 1));
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}
+
+export async function updateBuildCosmetics(db, userId, buildId, { name, colorIdx }) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const build = state.builds.find((b) => b.id === buildId);
+    if (!build) return { ok: false, error: 'Build not found' };
+
+    if (typeof name === 'string') {
+      const cleanName = name.toUpperCase().trim().slice(0, 18);
+      if (cleanName) build.name = cleanName;
+    }
+    if (colorIdx != null && Number.isFinite(Number(colorIdx))) {
+      const c = Math.round(Number(colorIdx));
+      build.colorIdx = ((c % MAX_LIVERY_COLORS) + MAX_LIVERY_COLORS) % MAX_LIVERY_COLORS;
+    }
+
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Rainforest.com Server-Authoritative Purchases
+// ---------------------------------------------------------------------------
+
+export async function buyRainforestPart(db, userId, { partId, qualityId }) {
+  return withUserLock(userId, async () => {
+    const def = PARTS_CATALOG[partId];
+    if (!def) return { ok: false, status: 400, error: 'Unknown part.' };
+    if (!QUALITIES[qualityId]) return { ok: false, status: 400, error: 'Invalid quality tier.' };
+
+    const state = await loadPlayerStateRaw(db, userId);
+    if (!hasGarageSpace(state, PART_GARAGE_SPACE)) {
+      const sp = getGarageSpaceInfo(state);
+      return {
+        ok: false,
+        status: 400,
+        error: `Garage full (${sp.used}/${sp.capacity} parts in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Sell parts or buy a Bay in Tools!`,
+      };
+    }
+
+    const price = getRainforestPrice(def.baseCost, qualityId);
+    if (state.money < price) {
+      return { ok: false, status: 400, error: `Need $${price} (you have $${state.money}).` };
+    }
+
+    const inst = createPartInstance(def.id, qualityId, false);
+    state.money = Math.round(state.money - price);
+    state.inventory.push(inst);
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, price, part: inst, player: saved };
+  });
+}
+
+export async function buyRainforestChassis(db, userId, { chassisId, qualityId, colorIdx }) {
+  return withUserLock(userId, async () => {
+    const def = CHASSIS_CATALOG[chassisId];
+    if (!def) return { ok: false, status: 400, error: 'Unknown chassis.' };
+    if (!QUALITIES[qualityId]) return { ok: false, status: 400, error: 'Invalid quality tier.' };
+
+    const state = await loadPlayerStateRaw(db, userId);
+    if (!hasGarageSpace(state, CHASSIS_GARAGE_SPACE)) {
+      const sp = getGarageSpaceInfo(state);
+      return {
+        ok: false,
+        status: 400,
+        error: `Not enough garage space (need ${CHASSIS_GARAGE_SPACE}, ${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Rainforest > Tools!`,
+      };
+    }
+    if (state.builds.length >= MAX_BUILDS) {
+      return { ok: false, status: 400, error: `Garage full (max ${MAX_BUILDS} builds).` };
+    }
+
+    const price = getRainforestPrice(def.baseCost, qualityId);
+    if (state.money < price) {
+      return { ok: false, status: 400, error: `Need $${price} (you have $${state.money}).` };
+    }
+
+    const resolvedColorIdx = Number.isInteger(colorIdx)
+      ? ((colorIdx % MAX_LIVERY_COLORS) + MAX_LIVERY_COLORS) % MAX_LIVERY_COLORS
+      : def.colorIdx;
+
+    const newBuild = {
+      id: makeUid('build'),
+      name: `${def.name.slice(0, 12)} #${state.builds.length + 1}`,
+      chassisId: def.id,
+      chassisQuality: qualityId,
+      colorIdx: resolvedColorIdx,
+      drivetrainMigrated: true,
+      parts: {},
+    };
+
+    state.money = Math.round(state.money - price);
+    state.builds.push(newBuild);
+    state.activeBuildIdx = state.builds.length - 1;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, price, colorIdx: resolvedColorIdx, build: newBuild, player: saved };
+  });
+}
+
+export async function buyRainforestTool(db, userId, { toolId }) {
+  return withUserLock(userId, async () => {
+    const tool = RAINFOREST_TOOLS.find((t) => t.id === toolId);
+    if (!tool) return { ok: false, status: 400, error: 'Unknown tool.' };
+
+    const state = await loadPlayerStateRaw(db, userId);
+    if (tool.id === 'garage_bay' && state.garageBays >= MAX_GARAGE_BAYS) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Garage is already at maximum capacity (${MAX_GARAGE_BAYS} bays).`,
+      };
+    }
+    if (state.money < tool.price) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Need $${tool.price.toLocaleString()} (you have $${state.money.toLocaleString()}).`,
+      };
+    }
+
+    state.money = Math.round(state.money - tool.price);
+    if (tool.id === 'garage_bay') {
+      state.garageBays = Math.min(MAX_GARAGE_BAYS, state.garageBays + 1);
+    }
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, price: tool.price, tool, garageBays: saved.garageBays, player: saved };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// FacePlace Server-Side Listings, Purchases, and Sales
+// ---------------------------------------------------------------------------
+
+const facePlaceStore = new Map(); // userId -> listing[]
+
+function pickRandom(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function rollQuality() {
+  const r = Math.random();
+  if (r < 0.38) return 'LOW';
+  if (r < 0.80) return 'STANDARD';
+  return 'HIGH';
+}
+
+function generateFacePlaceListing(idx) {
+  const chassis = pickRandom(CHASSIS_LIST);
+  const chassisQuality = rollQuality();
+  const isCompleteListing = idx % 2 === 0;
+  const parts = {};
+  let rawValue = chassis.baseCost * QUALITIES[chassisQuality].costMult;
+
+  const missingCount = isCompleteListing ? 0 : (1 + Math.floor(Math.random() * 3));
+  const missingIndices = new Set();
+  while (missingIndices.size < missingCount) {
+    missingIndices.add(Math.floor(Math.random() * REQUIRED_SLOTS.length));
+  }
+
+  REQUIRED_SLOTS.forEach((slot, sIdx) => {
+    if (missingIndices.has(sIdx)) return;
+    const candidates = getPartsForSlot(slot.key);
+    const chosen = pickRandom(candidates);
+    const q = rollQuality();
+    parts[slot.key] = createPartInstance(chosen.id, q, false);
+    rawValue += chosen.baseCost * QUALITIES[q].costMult;
+  });
+
+  if (Math.random() < 0.45) {
+    const optCandidates = getPartsForSlot('options');
+    if (optCandidates.length > 0) {
+      const optCount = 1 + (Math.random() < 0.35 ? 1 : 0);
+      parts.options = [];
+      for (let i = 0; i < optCount; i++) {
+        const chosen = pickRandom(optCandidates);
+        const q = rollQuality();
+        parts.options.push(createPartInstance(chosen.id, q, false));
+        rawValue += chosen.baseCost * QUALITIES[q].costMult;
+      }
+    }
+  }
+
+  const discount = isCompleteListing ? 0.62 : 0.46;
+  const price = Math.max(450, Math.round((rawValue * discount) / 25) * 25);
+
+  const build = {
+    id: makeUid('fp'),
+    name: `${pickRandom(USED_NAMES)}`,
+    chassisId: chassis.id,
+    chassisQuality,
+    colorIdx: chassis.colorIdx,
+    drivetrainMigrated: true,
+    parts,
+  };
+  const stats = computeBuildStats(build);
+
+  return {
+    listingId: makeUid('list'),
+    price,
+    build,
+    stats,
+    chassisName: chassis.name,
+  };
+}
+
+export function refreshFacePlaceListings(userId) {
+  const listings = [];
+  for (let i = 0; i < 6; i++) {
+    listings.push(generateFacePlaceListing(i));
+  }
+  facePlaceStore.set(String(userId), listings);
+  return listings;
+}
+
+export function getOrCreateFacePlaceListings(userId) {
+  const key = String(userId);
+  if (!facePlaceStore.has(key)) {
+    return refreshFacePlaceListings(userId);
+  }
+  return facePlaceStore.get(key);
+}
+
+export async function buyFacePlaceListing(db, userId, listingId) {
+  return withUserLock(userId, async () => {
+    const listings = getOrCreateFacePlaceListings(userId);
+    const idx = listings.findIndex((l) => l.listingId === listingId);
+    if (idx < 0) return { ok: false, status: 404, error: 'Listing no longer available.' };
+    const listing = listings[idx];
+
+    const state = await loadPlayerStateRaw(db, userId);
+    if (!hasGarageSpace(state, CHASSIS_GARAGE_SPACE)) {
+      const sp = getGarageSpaceInfo(state);
+      return {
+        ok: false,
+        status: 400,
+        error: `Not enough garage space (need ${CHASSIS_GARAGE_SPACE}, ${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Rainforest > Tools!`,
+      };
+    }
+    if (state.builds.length >= MAX_BUILDS) {
+      return { ok: false, status: 400, error: `Garage full (max ${MAX_BUILDS} builds).` };
+    }
+    if (state.money < listing.price) {
+      return { ok: false, status: 400, error: `Need $${listing.price} (you have $${state.money}).` };
+    }
+
+    state.money = Math.round(state.money - listing.price);
+    // Clone listing build so server listing store cannot be mutated later
+    const purchasedBuild = JSON.parse(JSON.stringify(listing.build));
+    state.builds.push(purchasedBuild);
+    state.activeBuildIdx = state.builds.length - 1;
+    listings.splice(idx, 1);
+
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, listing, listings, player: saved };
+  });
+}
+
+export async function queuePartForSale(db, userId, partUid) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const part = state.inventory.find((p) => p.uid === partUid);
+    if (!part) return { ok: false, status: 404, error: 'Part not found in inventory.' };
+    if (part.listedForSale) return { ok: false, status: 400, error: 'Part is already listed.' };
+
+    const price = getFacePlaceSellPrice(part.partId, part.quality, part.broken);
+    part.listedForSale = true;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, price, player: saved };
+  });
+}
+
+export async function cancelPartSale(db, userId, partUid) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const part = state.inventory.find((p) => p.uid === partUid);
+    if (!part || !part.listedForSale) return { ok: false, status: 404, error: 'Listed part not found.' };
+
+    delete part.listedForSale;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}
+
+export async function queueBuildForSale(db, userId, buildId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const b = state.builds.find((x) => x.id === buildId);
+    if (!b) return { ok: false, status: 404, error: 'Build not found.' };
+    if (b.listedForSale) return { ok: false, status: 400, error: 'Chassis is already listed on FacePlace.' };
+    if (!isBuildBare(b)) {
+      return { ok: false, status: 400, error: 'Remove all attached parts before selling this chassis.' };
+    }
+    const unlistedCount = state.builds.filter((x) => !x.listedForSale).length;
+    if (unlistedCount <= 1) {
+      return { ok: false, status: 400, error: 'You must keep at least 1 build in your garage.' };
+    }
+
+    const price = getFacePlaceChassisSellPrice(b.chassisId, b.chassisQuality);
+    b.listedForSale = true;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, price, build: b, player: saved };
+  });
+}
+
+export async function cancelBuildSale(db, userId, buildId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const b = state.builds.find((x) => x.id === buildId);
+    if (!b || !b.listedForSale) return { ok: false, status: 404, error: 'Listed chassis not found.' };
+
+    delete b.listedForSale;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}
+
+export async function resolveFacePlaceSales(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const sold = [];
+    const soldBuilds = [];
+    let totalEarned = 0;
+    const remainingParts = [];
+
+    for (const part of state.inventory) {
+      if (part.listedForSale && Math.random() < 0.5) {
+        const price = getFacePlaceSellPrice(part.partId, part.quality, part.broken);
+        totalEarned += price;
+        sold.push({ part, price });
+      } else {
+        remainingParts.push(part);
+      }
+    }
+
+    const activeBuildId = state.builds[state.activeBuildIdx]?.id;
+    const remainingBuilds = [];
+    let buildsLeft = state.builds.length;
+    for (const b of state.builds) {
+      if (b.listedForSale && isBuildBare(b) && buildsLeft > 1 && Math.random() < 0.5) {
+        const price = getFacePlaceChassisSellPrice(b.chassisId, b.chassisQuality);
+        totalEarned += price;
+        soldBuilds.push({ build: b, price });
+        buildsLeft--;
+      } else {
+        remainingBuilds.push(b);
+      }
+    }
+
+    let saved = state;
+    if (sold.length > 0 || soldBuilds.length > 0) {
+      state.inventory = remainingParts;
+      state.builds = remainingBuilds;
+      const newActiveIdx = remainingBuilds.findIndex((b) => b.id === activeBuildId);
+      state.activeBuildIdx = newActiveIdx >= 0
+        ? newActiveIdx
+        : Math.max(0, Math.min(state.activeBuildIdx, remainingBuilds.length - 1));
+      state.money = Math.max(0, Math.round(state.money + totalEarned));
+      saved = await savePlayerStateRaw(db, userId, state);
+    }
+
+    const remainingListed =
+      remainingParts.filter((p) => Boolean(p.listedForSale)).length +
+      remainingBuilds.filter((b) => Boolean(b.listedForSale)).length;
+
+    return { sold, soldBuilds, totalEarned, remainingListed, player: saved };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Garage Actions & Server-Authoritative Skill Check Binding
+// ---------------------------------------------------------------------------
+
+export function validateGarageActionOnState(state, { action, buildId, slotKey, partUid }) {
+  const validActions = new Set(['install', 'remove', 'repair_installed', 'repair_inventory']);
+  if (!validActions.has(action)) {
+    return { ok: false, status: 400, error: 'Invalid garage action.' };
+  }
+
+  if (action === 'repair_inventory') {
+    const pInst = state.inventory.find((p) => p.uid === partUid);
+    if (!pInst || !pInst.broken || pInst.listedForSale) {
+      return { ok: false, status: 400, error: 'Broken inventory part not found.' };
+    }
+    const def = PARTS_CATALOG[pInst.partId];
+    if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
+    const requiredStreak = getRequiredQuestions(def.complexity, true, false);
+    return {
+      ok: true,
+      action,
+      buildId: null,
+      slotKey: def.slot,
+      partUid: pInst.uid,
+      partName: def.name,
+      quality: pInst.quality,
+      isRepair: true,
+      inPlace: false,
+      requiredStreak,
+    };
+  }
+
+  const buildIdx = buildId
+    ? state.builds.findIndex((b) => b.id === buildId)
+    : state.activeBuildIdx;
+  const build = state.builds[buildIdx];
+  if (!build || build.listedForSale) {
+    return { ok: false, status: 400, error: 'Target build not found or listed for sale.' };
+  }
+  if (!ALL_SLOTS.some((s) => s.key === slotKey)) {
+    return { ok: false, status: 400, error: 'Invalid slot key.' };
+  }
+
+  if (action === 'install') {
+    if (!isUnlimitedSlot(slotKey) && getInstalledPartsForSlot(build, slotKey).length > 0) {
+      return { ok: false, status: 400, error: 'Remove the installed part in this slot before installing a new one.' };
+    }
+    const pInst = state.inventory.find((p) => p.uid === partUid);
+    if (!pInst || pInst.broken || pInst.listedForSale) {
+      return { ok: false, status: 400, error: 'Intact inventory part not found.' };
+    }
+    const def = PARTS_CATALOG[pInst.partId];
+    if (!def || def.slot !== slotKey) {
+      return { ok: false, status: 400, error: 'Part does not fit this slot.' };
+    }
+    const requiredStreak = getRequiredQuestions(def.complexity, false, false);
+    return {
+      ok: true,
+      action,
+      buildId: build.id,
+      slotKey,
+      partUid: pInst.uid,
+      partName: def.name,
+      quality: pInst.quality,
+      isRepair: false,
+      inPlace: false,
+      requiredStreak,
+    };
+  }
+
+  if (action === 'remove') {
+    if (!hasGarageSpace(state, PART_GARAGE_SPACE)) {
+      const sp = getGarageSpaceInfo(state);
+      return {
+        ok: false,
+        status: 400,
+        error: `No garage space (${sp.used}/${sp.capacity}) to remove part! Sell parts or buy a Bay in Rainforest > Tools.`,
+      };
+    }
+    const installed = getInstalledPartsForSlot(build, slotKey);
+    const inst = partUid ? installed.find((p) => p.uid === partUid) : installed[0];
+    if (!inst) return { ok: false, status: 400, error: 'Installed part not found.' };
+    const def = PARTS_CATALOG[inst.partId];
+    if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
+    const requiredStreak = getRequiredQuestions(def.complexity, false, false);
+    return {
+      ok: true,
+      action,
+      buildId: build.id,
+      slotKey,
+      partUid: inst.uid,
+      partName: def.name,
+      quality: inst.quality,
+      isRepair: false,
+      inPlace: false,
+      requiredStreak,
+    };
+  }
+
+  if (action === 'repair_installed') {
+    const installed = getInstalledPartsForSlot(build, slotKey);
+    const inst = partUid ? installed.find((p) => p.uid === partUid) : installed[0];
+    if (!inst || !inst.broken) return { ok: false, status: 400, error: 'Broken installed part not found.' };
+    const def = PARTS_CATALOG[inst.partId];
+    if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
+    const requiredStreak = getRequiredQuestions(def.complexity, true, true);
+    return {
+      ok: true,
+      action,
+      buildId: build.id,
+      slotKey,
+      partUid: inst.uid,
+      partName: def.name,
+      quality: inst.quality,
+      isRepair: true,
+      inPlace: true,
+      requiredStreak,
+    };
+  }
+
+  return { ok: false, status: 400, error: 'Unsupported garage action.' };
+}
+
+export async function validateGarageAction(db, userId, params) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    return validateGarageActionOnState(state, params);
+  });
+}
+
+export async function executeGarageAction(db, userId, pendingAction) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const check = validateGarageActionOnState(state, pendingAction);
+    if (!check.ok) return check;
+
+    const { action, buildId, slotKey, partUid } = check;
+
+    if (action === 'repair_inventory') {
+      const p = state.inventory.find((x) => x.uid === partUid);
+      p.broken = false;
+    } else if (action === 'install') {
+      const build = state.builds.find((b) => b.id === buildId);
+      const invIdx = state.inventory.findIndex((p) => p.uid === partUid);
+      const part = state.inventory.splice(invIdx, 1)[0];
+      if (!build.parts) build.parts = {};
+      if (isUnlimitedSlot(slotKey)) {
+        if (!Array.isArray(build.parts[slotKey])) {
+          build.parts[slotKey] = build.parts[slotKey] ? [build.parts[slotKey]] : [];
+        }
+        build.parts[slotKey].push(part);
+      } else {
+        build.parts[slotKey] = part;
+      }
+    } else if (action === 'remove') {
+      const build = state.builds.find((b) => b.id === buildId);
+      let removed = null;
+      if (isUnlimitedSlot(slotKey) || Array.isArray(build.parts[slotKey])) {
+        const arr = Array.isArray(build.parts[slotKey]) ? build.parts[slotKey] : [build.parts[slotKey]];
+        const idx = arr.findIndex((p) => p && p.uid === partUid);
+        if (idx >= 0) {
+          removed = arr.splice(idx, 1)[0];
+          if (arr.length === 0) delete build.parts[slotKey];
+          else build.parts[slotKey] = arr;
+        }
+      } else {
+        removed = build.parts[slotKey];
+        delete build.parts[slotKey];
+      }
+      if (!removed) return { ok: false, status: 400, error: 'Installed part no longer present.' };
+      state.inventory.push(removed);
+    } else if (action === 'repair_installed') {
+      const build = state.builds.find((b) => b.id === buildId);
+      const installed = getInstalledPartsForSlot(build, slotKey);
+      const target = installed.find((p) => p.uid === partUid);
+      if (!target) return { ok: false, status: 400, error: 'Installed part no longer present.' };
+      target.broken = false;
+    }
+
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}
+
+export async function applyFailedGarageAction(db, userId, pendingAction) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    if (!pendingAction || pendingAction.isRepair) {
+      return { ok: true, brokeItem: false, player: state };
+    }
+
+    const qCfg = QUALITIES[pendingAction.quality] || QUALITIES.STANDARD;
+    const brokeItem = Math.random() < qCfg.breakChance;
+    if (!brokeItem) {
+      return { ok: true, brokeItem: false, player: state };
+    }
+
+    if (pendingAction.action === 'install') {
+      const p = state.inventory.find((x) => x.uid === pendingAction.partUid);
+      if (p) p.broken = true;
+    } else if (pendingAction.action === 'remove') {
+      const build = state.builds.find((b) => b.id === pendingAction.buildId);
+      if (build && build.parts && build.parts[pendingAction.slotKey]) {
+        const installed = getInstalledPartsForSlot(build, pendingAction.slotKey);
+        const target = installed.find((p) => p.uid === pendingAction.partUid);
+        if (target) target.broken = true;
+      }
+    }
+
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, brokeItem: true, player: saved };
+  });
+}
+
+export async function breakDownBuild(db, userId, buildId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const build = buildId
+      ? state.builds.find((b) => b.id === buildId)
+      : state.builds[state.activeBuildIdx];
+    if (!build || !build.parts || build.listedForSale) {
+      return { ok: false, status: 400, error: 'Build not found or listed for sale.' };
+    }
+
+    const totalInstalled = getAllInstalledParts(build).length;
+    if (totalInstalled === 0) {
+      return { ok: false, status: 400, error: 'No installed parts to strip from this chassis.' };
+    }
+    if (!hasGarageSpace(state, totalInstalled * PART_GARAGE_SPACE)) {
+      const sp = getGarageSpaceInfo(state);
+      return {
+        ok: false,
+        status: 400,
+        error: `Need ${totalInstalled} free garage space (${sp.free} free). Sell parts or buy a Bay in Rainforest > Tools!`,
+      };
+    }
+
+    let count = 0;
+    for (const slot of ALL_SLOTS) {
+      const val = build.parts[slot.key];
+      if (!val) continue;
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (item) {
+            state.inventory.push(item);
+            count++;
+          }
+        }
+      } else {
+        state.inventory.push(val);
+        count++;
+      }
+      delete build.parts[slot.key];
+    }
+
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, count, player: saved };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Race Consequences: Explosion Breakage & Cash Adjustments
+// ---------------------------------------------------------------------------
+
+export async function breakRandomPartsOnExplosion(db, userId, buildId = null) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const build = buildId
+      ? state.builds.find((b) => b.id === buildId)
+      : state.builds[state.activeBuildIdx];
+    if (!build || !build.parts) {
+      return { brokenParts: [], player: state };
+    }
+
+    const intactRequired = [];
+    for (const slot of REQUIRED_SLOTS) {
+      const val = build.parts[slot.key];
+      if (val && !val.broken) intactRequired.push(val);
+    }
+
+    const intactOptional = [];
+    for (const slot of OPTIONAL_SLOTS) {
+      const val = build.parts[slot.key];
+      if (!val) continue;
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (item && !item.broken) intactOptional.push(item);
+        }
+      } else if (!val.broken) {
+        intactOptional.push(val);
+      }
+    }
+
+    const totalIntact = intactRequired.length + intactOptional.length;
+    if (totalIntact === 0) {
+      return { brokenParts: [], player: state };
+    }
+
+    const shuffle = (arr) => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+    };
+    shuffle(intactRequired);
+    shuffle(intactOptional);
+
+    const maxBreak = Math.min(3, totalIntact);
+    const count = 1 + Math.floor(Math.random() * maxBreak);
+
+    // Always break at least 1 required part (if any intact required part exists)
+    // so wrecking always renders the vehicle ineligible until repaired or replaced.
+    const chosen = [];
+    if (intactRequired.length > 0) {
+      chosen.push(intactRequired.shift());
+    }
+    const remainingPool = [...intactRequired, ...intactOptional];
+    shuffle(remainingPool);
+    while (chosen.length < count && remainingPool.length > 0) {
+      chosen.push(remainingPool.shift());
+    }
+
+    const brokenParts = [];
+    for (const part of chosen) {
+      part.broken = true;
+      brokenParts.push({
+        uid: part.uid,
+        partId: part.partId,
+        name: PARTS_CATALOG[part.partId]?.name || part.partId,
+      });
+    }
+
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { brokenParts, player: saved };
+  });
+}
+
+export async function recordTournamentWin(db, userId, cupId, classId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const nextClears = addCupClear(state.cupClears, cupId, classId);
+    if (JSON.stringify(nextClears) === JSON.stringify(state.cupClears || {})) {
+      return { ok: false, player: state };
+    }
+    state.cupClears = nextClears;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved, cupId, classId };
+  });
+}
+
+export async function creditMoney(db, userId, amount) {
+  const delta = Math.max(0, Math.round(Number(amount) || 0));
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    if (delta > 0) {
+      state.money = Math.max(0, Math.round(state.money + delta));
+      const saved = await savePlayerStateRaw(db, userId, state);
+      return { ok: true, money: saved.money, player: saved };
+    }
+    return { ok: true, money: state.money, player: state };
+  });
+}
+
+export async function deductMoney(db, userId, amount) {
+  const cost = Math.max(0, Math.round(Number(amount) || 0));
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    if (cost > 0 && state.money < cost) {
+      return { ok: false, money: state.money, error: `Insufficient cash (need $${cost}, have $${state.money}).` };
+    }
+    if (cost > 0) {
+      state.money = Math.max(0, Math.round(state.money - cost));
+      const saved = await savePlayerStateRaw(db, userId, state);
+      return { ok: true, money: saved.money, player: saved };
+    }
+    return { ok: true, money: state.money, player: state };
+  });
+}
