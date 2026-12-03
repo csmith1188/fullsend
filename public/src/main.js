@@ -5,7 +5,7 @@
 
 import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RAIN_CHANCE, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, getDnfBannerText, getDnfShortLabel } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
-import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID } from './assets.js';
+import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
 import { Mode7Renderer } from './mode7.js';
 import {
@@ -71,7 +71,7 @@ function generateGuestName() {
 }
 
 const rawUser = window.FULL_SEND_USER || { isLoggedIn: false, username: null, isTeacher: false };
-const isLoggedIn = Boolean(rawUser.isLoggedIn);
+let isLoggedIn = Boolean(rawUser.isLoggedIn);
 const currentUser = {
   ...rawUser,
   isLoggedIn,
@@ -90,6 +90,14 @@ let latestPad2 = latestPads.p2;
 
 const gameState = {
   mode: 'LOADING',
+  boot: {
+    phase: 'manifest',
+    loaded: 0,
+    total: 1,
+    label: 'CHECKING CACHE',
+    updatedCount: 0,
+    error: '',
+  },
   sessionMode: 'TOURNAMENT',
   player2Active: false,
   player2BuildIdx: null,
@@ -162,6 +170,10 @@ let quizState = null; // View model for CanvasMenuUI
 let quizChoiceIdx = 0;
 
 let activeConfirm = null;
+let gateAuthOpen = false;
+let gateAuthIdx = 0;
+let gateAuthError = '';
+let gateAuthBusy = false;
 let confirmBtnIdx = 0;
 let onlineModeModal = null;
 let onlineModeIdx = 0;
@@ -735,6 +747,8 @@ function confirmOnlineModeSelect(idx) {
 }
 
 function openMainMenu({ reopenOnlineModal = false } = {}) {
+  gateAuthOpen = false;
+  gateAuthError = '';
   const wasOnline = gameState.sessionMode === 'ONLINE';
   menuUI.commitBuildNameEdit();
   stopOnlineLobbiesPolling();
@@ -2873,11 +2887,14 @@ function handleBuyRfTool(tool) {
 // Canvas UI Actions & ViewModel Builder
 // ---------------------------------------------------------------------------
 const uiActions = {
-  login: () => {
-    window.location.href = '/login';
+  exitToGate: () => {
+    exitToGate();
   },
-  logout: () => {
-    window.location.href = '/logout';
+  chooseGateAuth: (idx) => {
+    chooseGateAuth(idx);
+  },
+  retryBoot: () => {
+    retryBoot();
   },
   openTeacherPanel: () => {
     audio.playMenuSelect();
@@ -3492,11 +3509,18 @@ function computeCurrentFocusId(showFocus) {
   }
 
   const m = gameState.mode;
+  if (m === 'LOADING') {
+    return gameState.boot && gameState.boot.phase === 'error' ? 'boot-retry-btn' : null;
+  }
+  if (m === 'GATE') {
+    if (gateAuthOpen) return gateAuthIdx === 0 ? 'gate-auth-0' : 'gate-auth-1';
+    return null;
+  }
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
       if (menuNav.titleTopIdx === 0) return 'title-controls-btn';
       if (menuNav.titleTopIdx === 1) return 'title-audio-btn';
-      return 'title-logout-btn';
+      return 'title-exit-btn';
     }
     return `title-mode-${menuNav.titleIdx}`;
   }
@@ -3618,6 +3642,35 @@ function handleGamepadMenuActions(pads) {
   const pad = pads.p1;
   const pad2 = pads.p2;
   const connectedCount = pads.connectedCount;
+
+  if (gameState.mode === 'LOADING' || gameState.mode === 'GATE') {
+    if (!pad.connected) return;
+    const jp = pad.justPressed;
+    const nav = pad.nav;
+    if (jp.a || jp.b || jp.start) audio.unlock();
+    if (gameState.mode === 'LOADING') {
+      if (gameState.boot && gameState.boot.phase === 'error' && (jp.a || jp.start)) {
+        retryBoot();
+      }
+      return;
+    }
+    if (gateAuthOpen) {
+      if (nav.left || nav.right || nav.up || nav.down) gateAuthIdx ^= 1;
+      if (jp.a || jp.start) chooseGateAuth(gateAuthIdx);
+      else if (jp.b) {
+        audio.playMenuBack();
+        gateAuthOpen = false;
+      }
+      return;
+    }
+    if (jp.start || jp.a) {
+      audio.playMenuSelect();
+      gateAuthError = '';
+      gateAuthIdx = 0;
+      gateAuthOpen = true;
+    }
+    return;
+  }
 
   if (gameState.mode === 'TITLE') {
     if (connectedCount < 2 && gameState.player2Active) {
@@ -3759,8 +3812,7 @@ function handleGamepadMenuActions(pads) {
       } else if (jp.a || jp.start) {
         if (menuNav.titleTopIdx === 0) uiActions.openControls();
         else if (menuNav.titleTopIdx === 1) uiActions.openAudioSettings();
-        else if (isLoggedIn) uiActions.logout();
-        else uiActions.login();
+        else uiActions.exitToGate();
       } else if (jp.b) {
         handleMenuBack();
       }
@@ -4111,6 +4163,43 @@ window.addEventListener('keydown', (e) => {
   audio.unlock();
   lastInputDevice = 'keyboard';
 
+  if (gameState.mode === 'LOADING' || gameState.mode === 'GATE') {
+    if ((e.code === 'Enter' || e.code === 'Space') && e.repeat) return;
+    if (gameState.mode === 'LOADING') {
+      if (gameState.boot && gameState.boot.phase === 'error' && (e.code === 'Enter' || e.code === 'Space')) {
+        e.preventDefault();
+        retryBoot();
+      }
+      return;
+    }
+    if (gateAuthOpen) {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        audio.playMenuBack();
+        gateAuthOpen = false;
+        return;
+      }
+      if (e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'KeyW' || e.code === 'KeyS' || e.code === 'KeyA' || e.code === 'KeyD') {
+        e.preventDefault();
+        gateAuthIdx ^= 1;
+        return;
+      }
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        chooseGateAuth(gateAuthIdx);
+      }
+      return;
+    }
+    if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      audio.playMenuSelect();
+      gateAuthError = '';
+      gateAuthIdx = 0;
+      gateAuthOpen = true;
+    }
+    return;
+  }
+
   if (menuUI.editingBuildName) {
     if (menuUI.handleTextKeyDown(e)) {
       e.preventDefault();
@@ -4429,6 +4518,8 @@ function stepSimulation(dt) {
   }
 
   if (
+    gameState.mode === 'LOADING' ||
+    gameState.mode === 'GATE' ||
     gameState.mode === 'TITLE' ||
     gameState.mode === 'BUILD_MENU' ||
     gameState.mode === 'ONLINE_SINGLE_MENU' ||
@@ -4730,6 +4821,10 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
 
   return {
     mode: gameState.mode,
+    boot: gameState.boot,
+    gateAuthOpen,
+    gateAuthIdx,
+    gateAuthError,
     sessionMode: gameState.sessionMode,
     raceStatus: includeRaceStatus ? buildRaceStatusData() : null,
     onlineLobby: onlineClient.lobbyState,
@@ -4890,7 +4985,7 @@ function loop(now) {
     uiCanvas.style.pointerEvents = '';
   }
 
-  if (!inRace && gameState.mode !== 'LOADING') {
+  if (!inRace) {
     const focusId = computeCurrentFocusId(latestPad.connected || audioSettingsModal);
     if (focusId && focusId !== menuNav.lastFocusId) {
       if (menuNav.lastFocusId) audio.playMenuMove();
@@ -4910,14 +5005,164 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
-async function boot() {
+function applyGuestSession() {
+  isLoggedIn = false;
+  currentUser.isLoggedIn = false;
+  currentUser.isTeacher = false;
+  currentUser.onlineClassOnly = false;
+  currentUser.username = generateGuestName();
+  if (window.FULL_SEND_USER) {
+    window.FULL_SEND_USER.isLoggedIn = false;
+    window.FULL_SEND_USER.isTeacher = false;
+    window.FULL_SEND_USER.onlineClassOnly = false;
+    window.FULL_SEND_USER.username = currentUser.username;
+    window.FULL_SEND_USER.quizBypassEnabled = false;
+  }
+  playerStore.resetToGuest();
+  marketplace.facePlaceListings = [];
+  if (gameState.assets) garage.syncUI();
+}
+
+function exitToGate() {
+  audio.playMenuBack();
+  menuUI.commitBuildNameEdit();
+  stopOnlineLobbiesPolling();
+  onlineClient.disconnect();
+  gameState.onlinePingMs = null;
+  gameState.onlineTournament = null;
+  vehicleSelectModal = null;
+  closeAudioSettingsModal();
+  closeControlsModal();
+  onlineModeModal = null;
+  activeConfirm = null;
+  gateAuthError = '';
+  gateAuthIdx = 0;
+  gateAuthOpen = false;
+  gameState.mode = 'GATE';
+  if (gameState.boot) {
+    gameState.boot.phase = 'ready';
+    gameState.boot.label = 'PRESS START / ENTER';
+    if (gameState.boot.total > 0) gameState.boot.loaded = gameState.boot.total;
+  }
+  syncUICanvasVisibility();
+}
+
+async function chooseGateAuth(idx) {
+  if (gateAuthBusy) return;
+  if (idx === 0 && isLoggedIn) {
+    audio.playMenuSelect();
+    gateAuthOpen = false;
+    openMainMenu();
+    return;
+  }
+  if (idx === 0) {
+    audio.playMenuSelect();
+    gateAuthBusy = true;
+    window.location.href = '/login';
+    return;
+  }
+  audio.playMenuSelect();
+  if (!isLoggedIn) {
+    gateAuthOpen = false;
+    openMainMenu();
+    return;
+  }
+  gateAuthBusy = true;
+  gateAuthError = '';
   try {
+    const resp = await fetch('/session/end', { method: 'POST', credentials: 'same-origin' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    applyGuestSession();
+    gateAuthOpen = false;
+    openMainMenu();
+  } catch (err) {
+    console.error('Failed to end session:', err);
+    gateAuthError = 'COULD NOT END SESSION';
+  } finally {
+    gateAuthBusy = false;
+  }
+}
+
+function retryBoot() {
+  if (booting || !gameState.boot || gameState.boot.phase !== 'error') return;
+  gameState.mode = 'LOADING';
+  gameState.boot.phase = 'manifest';
+  gameState.boot.loaded = 0;
+  gameState.boot.total = 1;
+  gameState.boot.label = 'CHECKING CACHE';
+  gameState.boot.error = '';
+  gameState.boot.updatedCount = 0;
+  boot();
+}
+
+let booting = false;
+let bootFocusBound = false;
+
+async function boot() {
+  if (booting) return;
+  booting = true;
+  let bootFailed = false;
+  try {
+    gameState.mode = 'LOADING';
+    gameState.boot.phase = 'manifest';
+    gameState.boot.label = 'CHECKING CACHE';
+    let manifestOk = false;
+    try {
+      const resp = await fetch('/asset-manifest.json', { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`Asset manifest HTTP ${resp.status}`);
+      const data = await resp.json();
+      const files = Array.isArray(data.files) ? data.files : [];
+      const updated = countUpdatedAssets(files);
+      setAssetManifest(files);
+      gameState.boot.updatedCount = updated;
+      gameState.boot.label = updated > 0 ? `UPDATING ${updated} FILES` : 'CACHE UP TO DATE';
+      manifestOk = true;
+    } catch (err) {
+      console.warn('Asset manifest unavailable, reloading images:', err);
+      markManifestFailed();
+      gameState.boot.label = 'CACHE CHECK FAILED';
+    }
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    let imageLoaded = 0;
+    let imageTotal = 0;
+    let serverDone = 0;
+    const serverSteps = 3;
+    const publishBoot = (label) => {
+      if (bootFailed || gameState.boot.phase === 'error' || gameState.boot.phase === 'ready') return;
+      gameState.boot.phase = 'assets';
+      gameState.boot.label = label;
+      gameState.boot.loaded = imageLoaded + serverDone;
+      gameState.boot.total = Math.max(1, imageTotal + serverSteps);
+    };
+    const trackServer = (label, promise) => promise.then(
+      () => {
+        serverDone += 1;
+        publishBoot(label);
+      },
+      (err) => {
+        console.error(`Failed to load ${label}:`, err);
+        serverDone += 1;
+        publishBoot(label);
+      }
+    );
+
+    let loadedAssets = null;
     await Promise.all([
-      playerStore.loadFromServer(),
-      leaderboards.loadFromServer(),
-      marketplace.loadFacePlaceFromServer(),
+      loadAllAssets(MAPS[0], (progress) => {
+        imageLoaded = progress.loaded;
+        imageTotal = progress.total;
+        publishBoot(progress.label);
+      }).then((assets) => {
+        loadedAssets = assets;
+      }),
+      trackServer('CAREER', playerStore.loadFromServer()),
+      trackServer('LEADERBOARDS', leaderboards.loadFromServer()),
+      trackServer('FACEPLACE', marketplace.loadFacePlaceFromServer()),
     ]);
-    gameState.assets = await loadAllAssets(MAPS[0]);
+
+    if (manifestOk) persistAssetManifest();
+    gameState.assets = loadedAssets;
     gameState.currentMap = MAPS[0];
     gameState.track = new Track(
       gameState.assets.trackSurface,
@@ -4930,12 +5175,21 @@ async function boot() {
     garage.setAssets(gameState.assets);
     garage.syncUI();
     setupRacers(true);
-    openMainMenu();
-    window.addEventListener('focus', () => {
-      if (isLoggedIn && (gameState.mode === 'TITLE' || gameState.mode === 'GARAGE')) {
-        playerStore.loadFromServer();
-      }
-    });
+    gameState.boot.loaded = gameState.boot.total;
+    gameState.boot.phase = 'ready';
+    gameState.boot.label = 'PRESS START / ENTER';
+    gameState.boot.error = '';
+    gateAuthOpen = false;
+    gameState.mode = 'GATE';
+
+    if (!bootFocusBound) {
+      bootFocusBound = true;
+      window.addEventListener('focus', () => {
+        if (isLoggedIn && (gameState.mode === 'TITLE' || gameState.mode === 'GARAGE')) {
+          playerStore.loadFromServer();
+        }
+      });
+    }
     window.__FULL_SEND__ = {
       state: gameState,
       store: playerStore,
@@ -4949,16 +5203,17 @@ async function boot() {
       user: currentUser,
       getActiveQuiz: () => activeQuiz,
     };
-    requestAnimationFrame(loop);
   } catch (err) {
+    bootFailed = true;
     console.error('Failed to boot Full Send:', err);
-    const ctx = uiCanvas.getContext('2d');
-    ctx.fillStyle = '#111';
-    ctx.fillRect(0, 0, uiCanvas.width, uiCanvas.height);
-    ctx.fillStyle = '#ff6666';
-    ctx.font = 'bold 20px monospace';
-    ctx.fillText('Asset load error. Serve via: npm start', 40, 60);
+    gameState.mode = 'LOADING';
+    gameState.boot.phase = 'error';
+    gameState.boot.label = 'LOAD FAILED';
+    gameState.boot.error = (err && err.message) || 'Asset load error. Serve via: npm start';
+  } finally {
+    booting = false;
   }
 }
 
+requestAnimationFrame(loop);
 boot();

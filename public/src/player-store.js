@@ -108,16 +108,20 @@ export class PlayerStore {
     if (this.onChange) this.onChange();
   }
 
+  resetToGuest() {
+    this.money = 0;
+    this.garageBays = STARTING_GARAGE_BAYS;
+    this.builds = [makeFallbackStarterBuild()];
+    this.activeBuildIdx = 0;
+    this.inventory = [];
+    this.cupClears = {};
+    this._hydrated = true;
+    if (this.onChange) this.onChange();
+  }
+
   async loadFromServer() {
     if (typeof window !== 'undefined' && window.FULL_SEND_USER && !window.FULL_SEND_USER.isLoggedIn) {
-      this.money = 0;
-      this.garageBays = STARTING_GARAGE_BAYS;
-      this.builds = [makeFallbackStarterBuild()];
-      this.activeBuildIdx = 0;
-      this.inventory = [];
-      this.cupClears = {};
-      this._hydrated = true;
-      if (this.onChange) this.onChange();
+      this.resetToGuest();
       return;
     }
     try {

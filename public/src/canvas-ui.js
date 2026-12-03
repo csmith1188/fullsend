@@ -1344,11 +1344,13 @@ export class CanvasMenuUI {
       vm.vehicleSelectModal ||
       vm.onlineModeModal ||
       vm.audioSettingsModal ||
-      vm.controlsModal
+      vm.controlsModal ||
+      vm.gateAuthOpen
     );
     const bgFocusId = modalOpen ? null : vm.focusId;
 
     if (isRaceStatus) this._renderRaceStatusOverlay(ctx, vm);
+    else if (m === 'LOADING' || m === 'GATE') this._renderBoot(ctx, vm, bgFocusId);
     else if (m === 'TITLE') this._renderTitle(ctx, vm, bgFocusId);
     else if (m === 'BUILD_MENU') this._renderBuildMenu(ctx, vm, bgFocusId);
     else if (m === 'ONLINE_SINGLE_MENU') this._renderOnlineSingleMenu(ctx, vm, bgFocusId);
@@ -1393,8 +1395,194 @@ export class CanvasMenuUI {
       this.scrollZones = [];
       this._renderConfirmModal(ctx, vm, vm.focusId);
     }
+    if (vm.gateAuthOpen) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderGateAuthModal(ctx, vm, vm.focusId);
+    }
 
     ctx.restore();
+  }
+
+  _drawWordmark(ctx, heroY) {
+    ctx.font = FONT.HERO;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const wFull = ctx.measureText('FULL ').width;
+    const wSend = ctx.measureText('SEND').width;
+    const startX = UI_W * 0.5 - (wFull + wSend) * 0.5;
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = COL.black;
+    ctx.fillText('FULL ', startX + 7, heroY + 7);
+    ctx.fillStyle = '#264fa8';
+    ctx.fillText('FULL ', startX + 4, heroY + 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('FULL ', startX, heroY);
+
+    ctx.fillStyle = COL.black;
+    ctx.fillText('SEND', startX + wFull + 7, heroY + 7);
+    ctx.fillStyle = '#b83814';
+    ctx.fillText('SEND', startX + wFull + 4, heroY + 4);
+    ctx.fillStyle = COL.gold;
+    ctx.fillText('SEND', startX + wFull, heroY);
+  }
+
+  _drawRacingStripe(ctx, stripeY, stripeW = 720) {
+    const stripeX = Math.round((UI_W - stripeW) * 0.5);
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(stripeX + 4, stripeY + 4, stripeW, 12);
+    const stripeCols = ['#e83838', '#ff9824', '#ffd836', '#44c8ff'];
+    stripeCols.forEach((c, i) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(stripeX + i * (stripeW / 4), stripeY, stripeW / 4, 12);
+    });
+    ctx.strokeStyle = COL.black;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(stripeX, stripeY, stripeW, 12);
+  }
+
+  // -------------------------------------------------------------------------
+  // 0. BOOT / TITLE GATE
+  // -------------------------------------------------------------------------
+  _renderBoot(ctx, vm, focusId) {
+    const boot = vm.boot || { phase: 'manifest', loaded: 0, total: 1, label: 'CHECKING CACHE', error: '' };
+    const fw = 980;
+    const fh = 520;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    this._drawWordmark(ctx, fy + 118);
+    this._drawRacingStripe(ctx, fy + 168, 640);
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('MODE 7 RALLYCROSS', UI_W * 0.5, fy + 214);
+
+    const barW = 720;
+    const barH = 28;
+    const barX = Math.round((UI_W - barW) * 0.5);
+    const barY = fy + 268;
+    const total = Math.max(1, Number(boot.total) || 1);
+    const loaded = Math.max(0, Math.min(total, Number(boot.loaded) || 0));
+    const pct = boot.phase === 'ready' ? 1 : loaded / total;
+
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(barX + 4, barY + 4, barW, barH);
+    ctx.fillStyle = '#091129';
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = COL.gold;
+    ctx.fillRect(barX + 3, barY + 3, Math.max(0, Math.round((barW - 6) * pct)), barH - 6);
+    ctx.strokeStyle = '#fff2a6';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(barX + 1, barY + 1, barW - 2, barH - 2);
+
+    let status = String(boot.label || '').toUpperCase();
+    if (boot.phase === 'ready') {
+      status = 'PRESS START / ENTER';
+    } else if (boot.phase === 'error') {
+      status = String(boot.error || boot.label || 'LOAD FAILED').toUpperCase();
+    }
+
+    ctx.font = FONT.HEAD;
+    const readyDim = boot.phase === 'ready' && this.cursorBlink >= 0.5;
+    ctx.fillStyle = boot.phase === 'error' ? COL.red : (readyDim ? COL.gold : '#ffffff');
+    ctx.fillText(this._fitText(ctx, status, barW), UI_W * 0.5, barY + 64);
+
+    if (boot.phase !== 'ready' && boot.phase !== 'error') {
+      const pctLabel = `${Math.round(pct * 100)}%`;
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.textDim;
+      ctx.fillText(pctLabel, UI_W * 0.5, barY + 98);
+    }
+
+    if (boot.phase === 'error') {
+      this._drawButton(ctx, {
+        id: 'boot-retry-btn',
+        x: Math.round(UI_W * 0.5 - 110),
+        y: fy + fh - 78,
+        w: 220,
+        h: DIM.BTN_H,
+        label: 'RETRY',
+        variant: 'gold',
+        font: FONT.BODY,
+        focusId,
+        onClick: vm.actions.retryBoot,
+      });
+    }
+  }
+
+  _renderGateAuthModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const loggedIn = Boolean(vm.user && vm.user.isLoggedIn);
+    const name = String((vm.user && vm.user.username) || 'PLAYER').toUpperCase();
+    const fw = 720;
+    const fh = 420;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    this._drawPill(ctx, fx + 16, fy + 16, 220, 36, 'SIGN IN', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.SMALL,
+    });
+
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('CHOOSE HOW TO PLAY', UI_W * 0.5, fy + 72);
+
+    const desc = loggedIn
+      ? `Continue with the ${name} career, or drop the session and play a guest time trial.`
+      : 'Log in with Formbar to save your career, or play a guest time trial.';
+    this._drawSubPanel(ctx, fx + 16, fy + 116, fw - 32, 88, '#0c1633', '#2d4c94');
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = '#dce8ff';
+    ctx.textAlign = 'left';
+    this._drawWrappedText(ctx, desc, fx + 28, fy + 128, fw - 56, 24, 3);
+
+    if (vm.gateAuthError) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.red;
+      ctx.textAlign = 'center';
+      ctx.fillText(this._fitText(ctx, vm.gateAuthError, fw - 32), UI_W * 0.5, fy + 220);
+    }
+
+    const btnW = fw - 48;
+    const btnX = fx + 24;
+    const primary = loggedIn ? `CONTINUE AS ${name}` : 'LOG IN WITH FORMBAR';
+    this._drawButton(ctx, {
+      id: 'gate-auth-0',
+      x: btnX,
+      y: fy + 248,
+      w: btnW,
+      h: 52,
+      label: primary,
+      variant: 'gold',
+      font: FONT.BODY,
+      focusId,
+      onClick: () => vm.actions.chooseGateAuth(0),
+    });
+    this._drawButton(ctx, {
+      id: 'gate-auth-1',
+      x: btnX,
+      y: fy + 316,
+      w: btnW,
+      h: 52,
+      label: 'PLAY AS GUEST',
+      variant: 'secondary',
+      font: FONT.BODY,
+      focusId,
+      onClick: () => vm.actions.chooseGateAuth(1),
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1450,16 +1638,16 @@ export class CanvasMenuUI {
     // Cash pill (or Guest Mode pill) + SFX + Logout/Log In on right of status bar
     const isLoggedIn = Boolean(vm.user && vm.user.isLoggedIn);
     this._drawButton(ctx, {
-      id: 'title-logout-btn',
+      id: 'title-exit-btn',
       x: barX + barW - 108,
       y: barY + 5,
       w: 100,
       h: DIM.TAB_H,
-      label: isLoggedIn ? 'LOGOUT' : 'LOG IN',
-      variant: isLoggedIn ? 'danger' : 'gold',
+      label: 'EXIT',
+      variant: 'danger',
       font: FONT.SMALL,
       focusId,
-      onClick: isLoggedIn ? vm.actions.logout : vm.actions.login,
+      onClick: vm.actions.exitToGate,
     });
 
     this._drawButton(ctx, {
@@ -1504,46 +1692,8 @@ export class CanvasMenuUI {
       });
     }
 
-    // Hero Logo + SNES Racing Stripe
-    const heroY = fy + 132;
-    ctx.font = FONT.HERO;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const wFull = ctx.measureText('FULL ').width;
-    const wSend = ctx.measureText('SEND').width;
-    const startX = UI_W * 0.5 - (wFull + wSend) * 0.5;
-
-    ctx.textAlign = 'left';
-    // FULL shadow + text
-    ctx.fillStyle = COL.black;
-    ctx.fillText('FULL ', startX + 7, heroY + 7);
-    ctx.fillStyle = '#264fa8';
-    ctx.fillText('FULL ', startX + 4, heroY + 4);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText('FULL ', startX, heroY);
-
-    // SEND shadow + text
-    ctx.fillStyle = COL.black;
-    ctx.fillText('SEND', startX + wFull + 7, heroY + 7);
-    ctx.fillStyle = '#b83814';
-    ctx.fillText('SEND', startX + wFull + 4, heroY + 4);
-    ctx.fillStyle = COL.gold;
-    ctx.fillText('SEND', startX + wFull, heroY);
-
-    // Classic SNES F-Zero 4-color stripe
-    const stripeW = 720;
-    const stripeX = Math.round((UI_W - stripeW) * 0.5);
-    const stripeY = fy + 174;
-    ctx.fillStyle = COL.black;
-    ctx.fillRect(stripeX + 4, stripeY + 4, stripeW, 12);
-    const stripeCols = ['#e83838', '#ff9824', '#ffd836', '#44c8ff'];
-    stripeCols.forEach((c, i) => {
-      ctx.fillStyle = c;
-      ctx.fillRect(stripeX + i * (stripeW / 4), stripeY, stripeW / 4, 12);
-    });
-    ctx.strokeStyle = COL.black;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(stripeX, stripeY, stripeW, 12);
+    this._drawWordmark(ctx, fy + 132);
+    this._drawRacingStripe(ctx, fy + 174);
 
     // 2x2 Mode Cards (Consistent large arcade buttons)
     const gridX = fx + 36;

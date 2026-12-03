@@ -4,6 +4,7 @@
 - timetrails Scoreboards aren't the correct build image
 - Moving backwards should not put you in reverse
 - Fix rock areas in shortcut maps
+- Is 7 laps too many?
 
 # Features
 - Finalize Torque/Power/Transmission rules

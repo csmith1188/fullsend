@@ -5,12 +5,123 @@ import { VEHICLES } from './config.js';
 import { MAPS, MAX_TERRAIN_HEIGHT } from './track-data.js';
 import { PARTS_LIST } from './parts-data.js';
 
-function loadImage(src) {
+const ASSET_TOKEN_KEY = 'fullsend.assetTokens';
+
+let assetTokens = null;
+let assetForceReload = false;
+let bootProgressCb = null;
+let bootProgressDone = 0;
+let bootProgressTotal = 0;
+
+function assetToken(file) {
+  return `${file.mtimeMs}-${file.size}`;
+}
+
+function normalizeAssetPath(src) {
+  return String(src || '').split('?')[0].replace(/\\/g, '/');
+}
+
+function readStoredTokens() {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(ASSET_TOKEN_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Append ?v=mtime-size when a manifest is loaded so the browser cache key tracks the file. */
+export function resolveAssetUrl(src) {
+  const clean = normalizeAssetPath(src);
+  if (!clean) return src;
+  if (!assetTokens) return clean;
+  const token = assetTokens.get(clean);
+  if (!token) return clean;
+  return `${clean}?v=${token}`;
+}
+
+export function setAssetManifest(files) {
+  assetTokens = new Map();
+  assetForceReload = false;
+  if (!Array.isArray(files)) return;
+  for (const file of files) {
+    if (!file || !file.path) continue;
+    assetTokens.set(normalizeAssetPath(file.path), assetToken(file));
+  }
+}
+
+export function markManifestFailed() {
+  assetTokens = null;
+  assetForceReload = true;
+}
+
+export function countUpdatedAssets(files) {
+  const stored = readStoredTokens();
+  let updated = 0;
+  if (!Array.isArray(files)) return 0;
+  for (const file of files) {
+    if (!file || !file.path) continue;
+    const rel = normalizeAssetPath(file.path);
+    if (stored[rel] !== assetToken(file)) updated += 1;
+  }
+  return updated;
+}
+
+export function persistAssetManifest() {
+  if (!assetTokens || typeof localStorage === 'undefined') return;
+  const obj = {};
+  for (const [key, value] of assetTokens) obj[key] = value;
+  try {
+    localStorage.setItem(ASSET_TOKEN_KEY, JSON.stringify(obj));
+  } catch {
+    // Private mode or a full quota should not block the game from starting.
+  }
+}
+
+function loadImageElement(url, src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error(`Failed to load asset: ${src}`));
-    img.src = src;
+    img.src = url;
+  });
+}
+
+function loadImageReloaded(src) {
+  const clean = normalizeAssetPath(src);
+  return fetch(clean, { cache: 'reload' }).then((resp) => {
+    if (!resp.ok) throw new Error(`Failed to load asset: ${src}`);
+    return resp.blob();
+  }).then((blob) => new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error(`Failed to load asset: ${src}`));
+    };
+    img.src = url;
+  }));
+}
+
+function loadImage(src) {
+  const task = assetForceReload
+    ? loadImageReloaded(src)
+    : loadImageElement(resolveAssetUrl(src), src);
+  return task.finally(() => {
+    if (!bootProgressCb) return;
+    bootProgressDone += 1;
+    const name = normalizeAssetPath(src).split('/').pop().replace(/\.[^.]+$/, '').toUpperCase();
+    bootProgressCb({
+      loaded: bootProgressDone,
+      total: bootProgressTotal,
+      label: name || 'ASSET',
+    });
   });
 }
 
@@ -1133,7 +1244,24 @@ function createGrassTuftSpriteSheet() {
   };
 }
 
-export async function loadAllAssets(initialMap = MAPS[0]) {
+function countMapAssetFiles(mapDef) {
+  if (!mapDef || !mapDef.assets) return 3;
+  let count = 3;
+  if (mapDef.assets.mud) count += 1;
+  if (mapDef.assets.scenery) count += 1;
+  return count;
+}
+
+export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
+  const mapDef = initialMap || MAPS[0];
+  bootProgressTotal = PARTS_LIST.length + countMapAssetFiles(mapDef) + 6;
+  bootProgressDone = 0;
+  bootProgressCb = onProgress || null;
+  if (bootProgressCb) {
+    bootProgressCb({ loaded: 0, total: bootProgressTotal, label: 'LOADING ASSETS' });
+  }
+
+  try {
   const partIconPromises = PARTS_LIST.map((part) =>
     loadImage(part.icon)
       .then((img) => [part.id, img])
@@ -1181,6 +1309,9 @@ export async function loadAllAssets(initialMap = MAPS[0]) {
     treeSheet: createTreeSpriteSheet(),
     grassTuftSheet: createGrassTuftSpriteSheet(),
   };
+  } finally {
+    bootProgressCb = null;
+  }
 }
 
 export const PLAYER2_VEHICLE_ID = 'player2_suv';

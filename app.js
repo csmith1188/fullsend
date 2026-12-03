@@ -1,4 +1,5 @@
 // Full Send - Formbar Auxiliary App (Express 5 + SQLite3 + QuizBank Mastery)
+const fs = require('fs');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
@@ -37,7 +38,13 @@ console.log('[FullSend] Env loaded:', {
 // View engine & middleware
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('.js') || filePath.endsWith('.css')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  },
+}));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -202,6 +209,53 @@ app.get('/logout', (req, res) => {
   req.session.destroy(() => {
     res.redirect('/');
   });
+});
+
+// Drop the Formbar session without a navigation so Play as Guest can keep loaded assets.
+app.post('/session/end', (req, res) => {
+  if (!req.session) {
+    return res.json({ ok: true });
+  }
+  req.session.destroy((err) => {
+    if (err) {
+      console.error('[FullSend] Session end error:', err);
+      return res.status(500).json({ ok: false, error: 'Failed to end session' });
+    }
+    res.json({ ok: true });
+  });
+});
+
+// mtime + size for every file under public/assets. Clients compare this to localStorage
+// and append ?v= so unchanged images stay cached and changed images are fetched again.
+async function listAssetFiles(dir, root, out) {
+  const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await listAssetFiles(full, root, out);
+    } else if (entry.isFile()) {
+      const st = await fs.promises.stat(full);
+      out.push({
+        path: path.relative(root, full).split(path.sep).join('/'),
+        size: st.size,
+        mtimeMs: Math.round(st.mtimeMs),
+      });
+    }
+  }
+}
+
+app.get('/asset-manifest.json', async (req, res) => {
+  try {
+    const publicRoot = path.join(__dirname, 'public');
+    const files = [];
+    await listAssetFiles(path.join(publicRoot, 'assets'), publicRoot, files);
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ files });
+  } catch (err) {
+    console.error('[FullSend] Asset manifest error:', err);
+    res.status(500).json({ error: 'Failed to build asset manifest' });
+  }
 });
 
 // Authenticated API routes
