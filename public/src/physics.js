@@ -1331,7 +1331,7 @@ export function spawnTrackBoulders(track, seed = null) {
       const size = 0.55 + rand() * 1.0;
       const radius = 2.6 * size;
       const height = 5.5 * size;
-      const weightFactor = 0.70 + 3.40 * Math.pow(size, 2.35);
+      const weightFactor = 0.35 + 1.70 * Math.pow(size, 2.35);
 
       // Keep boulders spaced apart so they don't overlap and vehicles can weave around them
       let tooClose = false;
@@ -1443,8 +1443,8 @@ export function resolveBoulderCollisions(racers, boulders, particles) {
       if (r.collisionDamageCooldown <= 0 && !r.finished) {
         const impactMit = 1.0 - clamp(r.spec.impactArmor ?? 0, 0, 0.70);
         const baseDamage = clamp(2.5 + effectiveImpact * 0.095, 3, 18);
-        const weightRatio = clamp(mBoulder / mCar, 0.70, 5.30);
-        const dmg = Math.min(84, baseDamage * weightRatio * impactMit);
+        const weightRatio = clamp(mBoulder / mCar, 0.35, 2.65);
+        const dmg = Math.min(42, baseDamage * weightRatio * impactMit);
         r.integrity -= dmg;
         r.collisionDamageCooldown = 0.22;
         r.rumble = Math.max(r.rumble, Math.min(3.6, 0.7 + dmg * 0.14));

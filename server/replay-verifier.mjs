@@ -86,6 +86,7 @@ export function decodeInputsRLE(rle, maxTicks = MAX_REPLAY_TICKS) {
 export function replaySinglePlayerRace({
   mapId,
   build,
+  p2Build = null,
   includeAI = false,
   player2Active = false,
   classId = 'STANDARD',
@@ -111,6 +112,11 @@ export function replaySinglePlayerRace({
     ? totalLapsOverride
     : (includeAI ? getTournamentLaps(mapDef.cup, mapDef) : (mapDef.laps || TOTAL_LAPS));
   const p2On = Boolean(player2Active);
+  const effectiveP2Build = p2On ? (p2Build || build) : null;
+  const p2Stats = p2On ? computeBuildStats(effectiveP2Build) : null;
+  if (p2On && (!p2Stats || !p2Stats.isRaceReady)) {
+    return { ok: false, error: 'Player 2 build is not race-ready' };
+  }
   const count = includeAI ? VEHICLES.length : (p2On ? 2 : 1);
   const grid = track.getStartGrid(count);
 
@@ -137,7 +143,7 @@ export function replaySinglePlayerRace({
       spec = applyBuildToSpec({ ...VEHICLES[0], name: build.name }, stats);
       slotIdx = p1GridIndex;
     } else if (isP2) {
-      spec = applyBuildToSpec({ ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${build.name} (P2)` }, stats);
+      spec = applyBuildToSpec({ ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${effectiveP2Build.name} (P2)` }, p2Stats);
       slotIdx = p2GridIndex;
     } else {
       const aiBase = VEHICLES[aiVehicleIdx++];
@@ -147,7 +153,7 @@ export function replaySinglePlayerRace({
 
     const slot = grid[slotIdx];
     const initialZ = track.getHeightAt(slot.x, slot.y);
-    const transMode = isHuman ? stats.transmissionMode : 'AUTO';
+    const transMode = isP1 ? stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
     const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode);
     racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
     if (!isHuman) {

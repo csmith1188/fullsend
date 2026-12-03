@@ -5573,10 +5573,11 @@ export class CanvasMenuUI {
       padX: 28,
       maxW: innerW - (vsmRightW ? vsmRightW + 12 : 0),
     });
+    const isP2Pick = vsm.playerNum === 2;
     this._drawPill(ctx, innerX, fy + 16, vsmBadgeW, 38, vsmBadge, {
-      bg: '#1c1808',
-      border: COL.gold,
-      color: COL.gold,
+      bg: isP2Pick ? '#2b1608' : '#1c1808',
+      border: isP2Pick ? COL.orange : COL.gold,
+      color: isP2Pick ? '#ffb866' : COL.gold,
       font: FONT.BODY,
     });
 
@@ -5689,7 +5690,16 @@ export class CanvasMenuUI {
         ctx.fillText(fittedCh, contentX + nameW + 8, cy + 15);
         const chW = ctx.measureText(fittedCh).width;
 
-        const tagX = contentX + nameW + chW + 16;
+        let tagX = contentX + nameW + chW + 16;
+        if (vsm.playerNum === 2 && vsm.p1PickedBuildIdx === entry.buildIdx) {
+          this._drawPill(ctx, tagX, cy + 10, 82, 24, 'P1 PICK', {
+            bg: '#0c2438',
+            border: COL.cyan,
+            color: COL.cyan,
+            font: FONT.SMALL,
+          });
+          tagX += 90;
+        }
         if (st.isOverweight) {
           this._drawPill(ctx, tagX, cy + 10, 116, 24, 'OVERWEIGHT', {
             bg: '#381e08',

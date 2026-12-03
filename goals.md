@@ -1,5 +1,7 @@
 # Bugs
 - timetrails Scoreboards aren't the correct build image
+- Moving backwards should not put you in reverse
+- Fix rock areas in swhortcut maps
 
 # Features
 - Finalize Torque/Power/Transmission rules

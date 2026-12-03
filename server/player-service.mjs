@@ -1132,3 +1132,122 @@ export async function deductMoney(db, userId, amount) {
     return { ok: true, money: state.money, player: state };
   });
 }
+
+// ---------------------------------------------------------------------------
+// Teacher Panel Utility: Unlock All 5 Garages & Populate Starter + Test Builds
+// ---------------------------------------------------------------------------
+
+const TEACHER_TEST_BUILD_SPECS = [
+  {
+    name: 'STREET CAR',
+    chassisId: 'cars',
+    chassisQuality: 'STANDARD',
+    colorIdx: 3, // Toxic Green
+    parts: {
+      frontSuspension: 'front_coilovers',
+      rearSuspension: 'rear_coilovers',
+      frontAxle: 'front_axle_independent',
+      rearAxle: 'rear_axle_independent',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_disc',
+      steering: 'steering_rack',
+      engine: 'engine_light',
+      tires: 'tires_28',
+      transmission: 'trans_auto_high',
+      options: ['opt_sway_bars', 'opt_turbo', 'opt_intake'],
+    },
+  },
+  {
+    name: 'RALLY COMPACT',
+    chassisId: 'compact_2dr',
+    chassisQuality: 'STANDARD',
+    colorIdx: 2, // Sunburst Yellow
+    parts: {
+      frontSuspension: 'front_spring_shocks',
+      rearSuspension: 'rear_spring_shocks',
+      frontAxle: 'front_axle_independent',
+      rearAxle: 'rear_axle_straight',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_drum',
+      steering: 'steering_rack',
+      engine: 'engine_medium',
+      tires: 'tires_32',
+      transmission: 'trans_auto_med',
+      options: ['opt_sye', 'opt_skid_plate', 'opt_supercharger'],
+    },
+  },
+  {
+    name: 'TRAIL SUV',
+    chassisId: 'suv_4dr',
+    chassisQuality: 'STANDARD',
+    colorIdx: 5, // Tangerine (distinct from starter Crimson Red Ford Explorer)
+    parts: {
+      frontSuspension: 'front_bypass',
+      rearSuspension: 'rear_spring_shocks',
+      frontAxle: 'front_axle_straight',
+      rearAxle: 'rear_axle_straight',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_drum',
+      steering: 'steering_pitman',
+      engine: 'engine_v8',
+      tires: 'tires_32',
+      transmission: 'trans_auto_med',
+      options: ['opt_long_arms', 'opt_roll_cage', 'opt_sliders'],
+    },
+  },
+  {
+    name: 'LIFTED TRUCK',
+    chassisId: 'truck',
+    chassisQuality: 'STANDARD',
+    colorIdx: 0, // Cobalt Blue
+    parts: {
+      frontSuspension: 'front_leaf',
+      rearSuspension: 'rear_leaf',
+      frontAxle: 'front_axle_heavy',
+      rearAxle: 'rear_axle_heavy',
+      frontBrakes: 'front_brakes_drum',
+      rearBrakes: 'rear_brakes_drum',
+      steering: 'steering_hydro',
+      engine: 'engine_diesel',
+      tires: 'tires_40',
+      transmission: 'trans_auto_low',
+      options: ['opt_lockers', 'opt_sliders', 'opt_stinger', 'opt_armor', 'opt_supercharger'],
+    },
+  },
+];
+
+export function makeTeacherTestGarageBuilds() {
+  const builds = [makeStarterBuild()];
+  for (const spec of TEACHER_TEST_BUILD_SPECS) {
+    const parts = {};
+    for (const [slotKey, val] of Object.entries(spec.parts)) {
+      if (Array.isArray(val)) {
+        parts[slotKey] = val.map((partId) => createPartInstance(partId, spec.chassisQuality, false));
+      } else {
+        parts[slotKey] = createPartInstance(val, spec.chassisQuality, false);
+      }
+    }
+    const build = sanitizeBuild({
+      id: makeUid('build'),
+      name: spec.name,
+      chassisId: spec.chassisId,
+      chassisQuality: spec.chassisQuality,
+      colorIdx: spec.colorIdx,
+      drivetrainMigrated: true,
+      parts,
+    });
+    if (build) builds.push(build);
+  }
+  return builds.slice(0, MAX_BUILDS);
+}
+
+export async function unlockTeacherTestGarage(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    state.garageBays = MAX_GARAGE_BAYS;
+    state.builds = makeTeacherTestGarageBuilds();
+    state.activeBuildIdx = 0;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}

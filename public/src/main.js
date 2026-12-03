@@ -70,6 +70,7 @@ const gameState = {
   mode: 'LOADING',
   sessionMode: 'TOURNAMENT',
   player2Active: false,
+  player2BuildIdx: null,
   currentMap: MAPS[0],
   isRain: false,
   totalLaps: TOTAL_LAPS,
@@ -223,11 +224,9 @@ function isOnlinePostFinishLocked() {
 
 function isRaceStatusOverlayActive() {
   if (gameState.mode !== 'RACING' && gameState.mode !== 'COUNTDOWN') return false;
+  if (gameState.player2Active) return false;
   if (isOnlinePostFinishLocked()) return true;
-  const padSelectHeld = Boolean(
-    (latestPad && latestPad.select) ||
-    (gameState.player2Active && latestPad2 && latestPad2.select)
-  );
+  const padSelectHeld = Boolean(latestPad && latestPad.select);
   return padSelectHeld || keys.has('Tab');
 }
 
@@ -766,6 +765,7 @@ function getLegalVehicleEntries({ maxClassId = null } = {}) {
 }
 
 function openVehicleSelectModal({
+  badge = 'SELECT VEHICLE',
   title = 'CHOOSE YOUR RIDE',
   subtitle = 'SELECT A RACE-READY VEHICLE TO START',
   rightPill = '',
@@ -774,7 +774,10 @@ function openVehicleSelectModal({
   emptyMessage = '',
   canGoToGarage = true,
   syncBuildOnSelect = true,
+  playerNum = 1,
+  p1PickedBuildIdx = null,
   onSelect = null,
+  onCancel = null,
   onGarage = null,
 } = {}) {
   const entries = getLegalVehicleEntries({ maxClassId });
@@ -794,7 +797,7 @@ function openVehicleSelectModal({
   }
 
   vehicleSelectModal = {
-    badge: 'SELECT VEHICLE',
+    badge,
     title,
     subtitle,
     rightPill: rightPill || `${entries.length} LEGAL`,
@@ -805,8 +808,11 @@ function openVehicleSelectModal({
     errorText,
     canGoToGarage: Boolean(canGoToGarage),
     syncBuildOnSelect: syncBuildOnSelect !== false,
+    playerNum: playerNum === 2 ? 2 : 1,
+    p1PickedBuildIdx: Number.isInteger(p1PickedBuildIdx) ? p1PickedBuildIdx : null,
     busy: false,
     onSelect,
+    onCancel,
     onGarage,
   };
 
@@ -814,7 +820,9 @@ function openVehicleSelectModal({
 }
 
 function closeVehicleSelectModal() {
+  const onCancel = vehicleSelectModal && vehicleSelectModal.onCancel;
   vehicleSelectModal = null;
+  if (onCancel) onCancel();
 }
 
 async function confirmVehicleSelect(entryIdx) {
@@ -850,11 +858,54 @@ function goToGarageFromVehicleSelect() {
   else openGarage(returnMode);
 }
 
+function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, onStart }) {
+  if (!gameState.player2Active) {
+    openVehicleSelectModal({
+      title,
+      subtitle,
+      rightPill,
+      entryFee,
+      onSelect: () => onStart(),
+    });
+    return;
+  }
+
+  const openP1 = () => {
+    openVehicleSelectModal({
+      badge: 'PLAYER 1 • SELECT VEHICLE',
+      title,
+      subtitle: `PLAYER 1: ${subtitle}`,
+      rightPill,
+      entryFee,
+      playerNum: 1,
+      syncBuildOnSelect: true,
+      onSelect: (p1BuildIdx) => {
+        openVehicleSelectModal({
+          badge: 'PLAYER 2 • SELECT VEHICLE',
+          title,
+          subtitle: 'PLAYER 2: CHOOSE ANY GARAGE VEHICLE (SAME CAR AS P1 ALLOWED)',
+          rightPill: rightPill || '2P SPLIT SCREEN',
+          entryFee,
+          playerNum: 2,
+          p1PickedBuildIdx: p1BuildIdx,
+          syncBuildOnSelect: false,
+          onSelect: (p2BuildIdx) => {
+            gameState.player2BuildIdx = p2BuildIdx;
+            return onStart();
+          },
+          onCancel: () => openP1(),
+        });
+      },
+    });
+  };
+  openP1();
+}
+
 function promptPracticeVehicle() {
-  openVehicleSelectModal({
+  promptRaceVehicles({
     title: 'PRACTICE • CANYON RALLYCROSS',
     subtitle: 'FREE RUN  •  NO ENTRY FEE  •  SELECT A RACE-READY VEHICLE',
-    onSelect: () => startPractice(),
+    onStart: () => startPractice(),
   });
 }
 
@@ -862,10 +913,10 @@ function promptTimeTrialVehicle(mapIdx = gameState.selectedTTMapIdx) {
   const cupMaps = getMapsByCup(gameState.selectedTTCupId);
   const clampedIdx = Math.max(0, Math.min(cupMaps.length - 1, mapIdx));
   const mapDef = cupMaps[clampedIdx] || cupMaps[0];
-  openVehicleSelectModal({
+  promptRaceVehicles({
     title: `TIME TRIAL • ${mapDef.name}`,
     subtitle: 'SOLO TIME ATTACK  •  SELECT A RACE-READY VEHICLE',
-    onSelect: () => startTimeTrial(clampedIdx),
+    onStart: () => startTimeTrial(clampedIdx),
   });
 }
 
@@ -876,12 +927,12 @@ function promptTournamentVehicle(
   const cup = getCupById(cupId);
   const cupClass = getCupClassById(classId);
   const entryFee = getCupEntryFee(cup, cupClass.id);
-  openVehicleSelectModal({
+  promptRaceVehicles({
     title: `${cup.name} • ${cupClass.fullLabel}`,
     subtitle: `${cupClass.botDesc}  •  SELECT A RACE-READY VEHICLE`,
     rightPill: entryFee > 0 ? `$${entryFee} ENTRY` : 'FREE ENTRY',
     entryFee,
-    onSelect: () => startTournament(cup.id, cupClass.id),
+    onStart: () => startTournament(cup.id, cupClass.id),
   });
 }
 
@@ -1216,6 +1267,18 @@ function getValidBuildIndices() {
     .map(({ idx }) => idx);
 }
 
+function getPlayer2BuildInfo() {
+  const p1Info = garage.getActiveBuildWithStats();
+  const p2Idx = gameState.player2BuildIdx;
+  if (Number.isInteger(p2Idx) && p2Idx >= 0) {
+    const candidate = garage.getBuildWithStats(p2Idx);
+    if (candidate && candidate.build && !candidate.build.listedForSale && candidate.stats && candidate.stats.isRaceReady) {
+      return { ...candidate, buildIdx: p2Idx };
+    }
+  }
+  return p1Info ? { ...p1Info, buildIdx: playerStore.getActiveIndex() } : null;
+}
+
 function updateTournamentPlayerNames() {
   const t = gameState.tournament;
   const build = playerStore.getActiveBuild();
@@ -1226,9 +1289,11 @@ function updateTournamentPlayerNames() {
     p1Entry.name = p2Active ? `${build.name} (P1)` : build.name;
   }
   if (p2Active) {
+    const p2Info = getPlayer2BuildInfo();
+    const p2Name = (p2Info && p2Info.build && p2Info.build.name) || build.name;
     const p2Entry = t.standings.get(PLAYER2_VEHICLE_ID);
     if (p2Entry) {
-      p2Entry.name = `${build.name} (P2)`;
+      p2Entry.name = `${p2Name} (P2)`;
     }
   }
 }
@@ -1278,11 +1343,16 @@ function setupRacers(includeAI, seed = null) {
   const build = info.build;
   const stats = info.stats;
   const p2Active = Boolean(gameState.player2Active);
-  const p2Color = getPlayer2Color(info.color);
+  const p2Info = p2Active ? getPlayer2BuildInfo() : null;
+  const p2Build = (p2Info && p2Info.build) || build;
+  const p2Stats = (p2Info && p2Info.stats) || stats;
+  const p2Color = (p2Info && p2Info.colorIdx !== info.colorIdx)
+    ? p2Info.color
+    : getPlayer2Color(info.color);
 
   applyPlayerLivery(gameState.assets, info.color, stats.body);
   if (p2Active) {
-    applyPlayer2Livery(gameState.assets, p2Color, stats.body);
+    applyPlayer2Livery(gameState.assets, p2Color, p2Stats.body);
   }
 
   const count = includeAI ? VEHICLES.length : (p2Active ? 2 : 1);
@@ -1318,8 +1388,8 @@ function setupRacers(includeAI, seed = null) {
       slotIdx = p1GridIndex;
     } else if (isP2) {
       spec = applyBuildToSpec(
-        { ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${build.name} (P2)`, color: p2Color },
-        stats
+        { ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${p2Build.name} (P2)`, color: p2Color },
+        p2Stats
       );
       slotIdx = p2GridIndex;
     } else {
@@ -1330,7 +1400,7 @@ function setupRacers(includeAI, seed = null) {
 
     const slot = grid[slotIdx];
     const initialZ = gameState.track.getHeightAt(slot.x, slot.y);
-    const transMode = isHuman ? stats.transmissionMode : 'AUTO';
+    const transMode = isP1 ? stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
     const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode);
     racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
     if (!isHuman) initAIProfile(racer, slotIdx, aiDifficulty, seed);
@@ -1849,12 +1919,18 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
   gameState.tournament = null;
   const cupMaps = getMapsByCup(gameState.selectedTTCupId);
   const mapDef = cupMaps[mapIdx] || cupMaps[0];
+  const p2Active = Boolean(gameState.player2Active);
+  const p2Info = p2Active ? getPlayer2BuildInfo() : null;
   try {
     const resp = await fetch('/api/races/time-trial/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
-      body: JSON.stringify({ mapId: mapDef.id, player2Active: Boolean(gameState.player2Active) }),
+      body: JSON.stringify({
+        mapId: mapDef.id,
+        player2Active: p2Active,
+        player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
+      }),
     });
     if (resp.status === 401) {
       window.location.href = '/login';
@@ -1893,6 +1969,8 @@ async function startTournament(
     return;
   }
 
+  const p2Active = Boolean(gameState.player2Active);
+  const p2Info = p2Active ? getPlayer2BuildInfo() : null;
   let startData;
   try {
     const resp = await fetch('/api/races/tournament/start', {
@@ -1902,7 +1980,8 @@ async function startTournament(
       body: JSON.stringify({
         cupId: cup.id,
         classId: cupClass.id,
-        player2Active: Boolean(gameState.player2Active),
+        player2Active: p2Active,
+        player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
       }),
     });
     if (resp.status === 401) {
@@ -1930,7 +2009,7 @@ async function startTournament(
 
   const cupMaps = getMapsByCup(cup.id);
   const build = playerStore.getActiveBuild();
-  const p2Active = Boolean(gameState.player2Active);
+  const p2BuildName = (p2Info && p2Info.build && p2Info.build.name) || build.name;
   const standings = new Map();
   standings.set(VEHICLES[0].id, {
     id: VEHICLES[0].id,
@@ -1942,7 +2021,7 @@ async function startTournament(
   if (p2Active) {
     standings.set(PLAYER2_VEHICLE_ID, {
       id: PLAYER2_VEHICLE_ID,
-      name: `${build.name} (P2)`,
+      name: `${p2BuildName} (P2)`,
       isPlayer: true,
       playerNum: 2,
       points: 0,
@@ -3379,9 +3458,11 @@ function handleGamepadMenuActions(pads) {
   if (gameState.mode === 'TITLE') {
     if (connectedCount < 2 && gameState.player2Active) {
       gameState.player2Active = false;
+      gameState.player2BuildIdx = null;
     } else if (connectedCount >= 2 && pad2.justPressed.start) {
       audio.unlock();
       gameState.player2Active = !gameState.player2Active;
+      if (!gameState.player2Active) gameState.player2BuildIdx = null;
       if (gameState.player2Active) audio.playMenuSuccess();
       else audio.playMenuBack();
     }
@@ -3433,16 +3514,19 @@ function handleGamepadMenuActions(pads) {
   }
 
   if (vehicleSelectModal) {
+    const vsmPad = (vehicleSelectModal.playerNum === 2 && pad2 && pad2.connected) ? pad2 : pad;
+    const vsmJp = vsmPad.justPressed;
+    const vsmNav = vsmPad.nav;
     const ids = getVehicleSelectFocusIds();
     if (ids.length > 0) {
-      if (nav.up || nav.left) {
+      if (vsmNav.up || vsmNav.left) {
         vehicleSelectIdx = (vehicleSelectIdx + ids.length - 1) % ids.length;
         audio.playMenuMove();
-      } else if (nav.down || nav.right) {
+      } else if (vsmNav.down || vsmNav.right) {
         vehicleSelectIdx = (vehicleSelectIdx + 1) % ids.length;
         audio.playMenuMove();
       }
-      if (jp.a || jp.start) {
+      if (vsmJp.a || vsmJp.start) {
         const targetId = ids[Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx))];
         if (targetId === 'veh-select-cancel') handleMenuBack();
         else if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
@@ -3451,7 +3535,7 @@ function handleGamepadMenuActions(pads) {
         }
       }
     }
-    if (jp.b) {
+    if (vsmJp.b) {
       handleMenuBack();
     }
     return;
@@ -3782,12 +3866,16 @@ function handleGamepadMenuActions(pads) {
     if (jp.start) { audio.playMenuSelect(); promptTournamentVehicle(); }
     else if (jp.b) handleMenuBack();
   } else if (m === 'RACING' || m === 'COUNTDOWN') {
-    if (jp.start) pauseRace();
+    const p2Start = Boolean(gameState.player2Active && pad2 && pad2.connected && pad2.justPressed.start);
+    if (jp.start || p2Start) pauseRace();
   } else if (m === 'PAUSED') {
     const pauseCount = gameState.sessionMode === 'ONLINE' ? 3 : 5;
     if (nav.left || nav.up) menuNav.pauseIdx = (menuNav.pauseIdx + pauseCount - 1) % pauseCount;
     else if (nav.right || nav.down) menuNav.pauseIdx = (menuNav.pauseIdx + 1) % pauseCount;
-    if (jp.start || jp.b) resumeRace();
+    const p2Resume = Boolean(
+      gameState.player2Active && pad2 && pad2.connected && (pad2.justPressed.start || pad2.justPressed.b)
+    );
+    if (jp.start || jp.b || p2Resume) resumeRace();
     else if (jp.a) {
       if (gameState.sessionMode === 'ONLINE') {
         if (menuNav.pauseIdx === 0) resumeRace();
@@ -4328,7 +4416,7 @@ function buildRaceStatusData() {
       mapTag = gameState.player2Active ? 'P1' : 'YOU';
       rowClass = 'player-row';
     } else if (r.playerNum === 2) {
-      displayName = `${buildName} (P2)`;
+      displayName = r.name || `${buildName} (P2)`;
       mapTag = 'P2';
       rowClass = 'player2-row';
     } else {

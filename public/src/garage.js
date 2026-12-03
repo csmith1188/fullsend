@@ -110,6 +110,12 @@ export class GarageController {
     return this._buildWithStats(this.store.getActiveBuild());
   }
 
+  getBuildWithStats(buildIdx) {
+    const builds = this.store.getBuilds();
+    if (!Number.isInteger(buildIdx) || buildIdx < 0 || buildIdx >= builds.length) return null;
+    return this._buildWithStats(builds[buildIdx]);
+  }
+
   getDisplayedBuildWithStats() {
     if (this.viewOnly && this.inspectedListing && this.inspectedListing.build) {
       return this._buildWithStats(this.inspectedListing.build);

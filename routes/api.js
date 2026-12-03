@@ -889,12 +889,23 @@ router.post('/races/time-trial/start', async (req, res) => {
     const seed = randomSeed32();
     const isRain = crypto.randomInt(5) === 0; // 1-in-5 chance of rain
     const player2Active = Boolean(req.body?.player2Active);
+    let p2BuildSnapshot = null;
+    if (player2Active) {
+      const reqP2Idx = Number.isInteger(req.body?.player2BuildIdx) ? req.body.player2BuildIdx : state.activeBuildIdx;
+      const p2Build = state.builds[reqP2Idx] || activeBuild;
+      const p2Stats = p2Build ? partsData.computeBuildStats(p2Build) : null;
+      if (!p2Build || p2Build.listedForSale || !p2Stats || !p2Stats.isRaceReady) {
+        return res.status(400).json({ error: 'Player 2 build is not race-ready.' });
+      }
+      p2BuildSnapshot = JSON.parse(JSON.stringify(p2Build));
+    }
 
     activeTimeTrials.set(String(userId), {
       raceId,
       mapId,
       buildId: activeBuild.id,
       buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
+      p2BuildSnapshot,
       player2Active,
       seed,
       isRain,
@@ -924,6 +935,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
     const replay = replayVerifier.replaySinglePlayerRace({
       mapId: session.mapId,
       build: session.buildSnapshot,
+      p2Build: session.p2BuildSnapshot || session.buildSnapshot,
       includeAI: false,
       player2Active: session.player2Active,
       seed: session.seed,
@@ -938,13 +950,14 @@ router.post('/races/time-trial/finish', async (req, res) => {
     }
 
     let brokenParts = [];
-    if (replay.p1.exploded && !(replay.p1.finishTime > 0)) {
+    if (!session.player2Active && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
       const brk = await playerService.breakRandomPartsOnExplosion(db, userId, session.buildId);
       brokenParts = brk.brokenParts;
     }
 
     await ensureMapRivalsSeeded(session.mapId);
     const buildNameBase = String(session.buildSnapshot.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
+    const p2BuildNameBase = String((session.p2BuildSnapshot || session.buildSnapshot).name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
     const playerName = String(req.session.user || 'PLAYER').slice(0, 32);
     const isWet = session.isRain ? 1 : 0;
 
@@ -967,7 +980,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
         const ins = await run(
           `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
            VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-          [session.mapId, userId, playerName, `${buildNameBase} (P2)`.slice(0, 32), replay.p2.finishTime, bestLap, isWet]
+          [session.mapId, userId, playerName, `${p2BuildNameBase} (P2)`.slice(0, 32), replay.p2.finishTime, bestLap, isWet]
         );
         insertedIds.push(ins.lastID);
       }
@@ -1077,6 +1090,17 @@ router.post('/races/tournament/start', async (req, res) => {
       return res.status(400).json({ error: 'Active build is not race-ready.' });
     }
 
+    const player2Active = Boolean(req.body?.player2Active);
+    let p2Build = null;
+    if (player2Active) {
+      const reqP2Idx = Number.isInteger(req.body?.player2BuildIdx) ? req.body.player2BuildIdx : state.activeBuildIdx;
+      p2Build = state.builds[reqP2Idx] || activeBuild;
+      const p2Stats = p2Build ? partsData.computeBuildStats(p2Build) : null;
+      if (!p2Build || p2Build.listedForSale || !p2Stats || !p2Stats.isRaceReady) {
+        return res.status(400).json({ error: 'Player 2 build is not race-ready.' });
+      }
+    }
+
     const entryFee = trackData.getCupEntryFee(cup, cupClass.id);
     const deductRes = await playerService.deductMoney(db, userId, entryFee);
     if (!deductRes.ok) {
@@ -1084,7 +1108,6 @@ router.post('/races/tournament/start', async (req, res) => {
     }
 
     const cupMaps = trackData.getMapsByCup(cup.id);
-    const player2Active = Boolean(req.body?.player2Active);
     const standings = new Map();
     standings.set(gameConfig.VEHICLES[0].id, {
       id: gameConfig.VEHICLES[0].id,
@@ -1096,7 +1119,7 @@ router.post('/races/tournament/start', async (req, res) => {
     if (player2Active) {
       standings.set(replayVerifier.PLAYER2_VEHICLE_ID, {
         id: replayVerifier.PLAYER2_VEHICLE_ID,
-        name: `${activeBuild.name} (P2)`,
+        name: `${(p2Build || activeBuild).name} (P2)`,
         isPlayer: true,
         playerNum: 2,
         points: 0,
@@ -1129,6 +1152,8 @@ router.post('/races/tournament/start', async (req, res) => {
       player2Active,
       buildId: activeBuild.id,
       buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
+      p2BuildId: p2Build ? p2Build.id : null,
+      p2BuildSnapshot: p2Build ? JSON.parse(JSON.stringify(p2Build)) : null,
       standings,
       seed,
       isRain,
@@ -1201,6 +1226,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
     const replay = replayVerifier.replaySinglePlayerRace({
       mapId,
       build: t.buildSnapshot,
+      p2Build: t.p2BuildSnapshot || t.buildSnapshot,
       includeAI: true,
       player2Active: t.player2Active,
       classId: t.classId || 'STANDARD',
@@ -1227,7 +1253,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
     const isFinalRound = t.round >= t.totalRounds - 1;
 
     let brokenParts = [];
-    if (replay.p1.exploded && !(replay.p1.finishTime > 0)) {
+    if (!t.player2Active && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
       const brk = await playerService.breakRandomPartsOnExplosion(db, userId, t.buildId);
       brokenParts = brk.brokenParts;
     }
@@ -1474,6 +1500,27 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/teacher/settings error:', err);
     return res.status(500).json({ error: 'Failed to save teacher settings' });
+  }
+});
+
+router.post('/teacher/unlock-test-garage', requireTeacher, async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.unlockTeacherTestGarage(db, userId);
+    const player = result.player;
+    return res.json({
+      ok: true,
+      garageBays: player.garageBays,
+      builds: player.builds.map((b) => ({
+        name: b.name,
+        chassisId: b.chassisId,
+        chassisQuality: b.chassisQuality,
+      })),
+    });
+  } catch (err) {
+    console.error('[API] POST /api/teacher/unlock-test-garage error:', err);
+    return res.status(500).json({ error: 'Failed to unlock test garage' });
   }
 });
 

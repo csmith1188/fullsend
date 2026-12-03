@@ -16,7 +16,7 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 - **Championship Tournament**: Multi-round cup against 5 AI rivals (6 rounds × **7 laps** in **Green Circle Cup**, 6 rounds × 3 laps in **Blue Square Cup**, 6 rounds × 3 laps in **Black Diamond Cup**). Each cup offers **Low**, **Std**, and **High** classes where all AI bots run all Low, all Std, or all High quality parts respectively. Offline, any race-ready player build may enter any class; entry fee is paid upfront and payouts are awarded only at the end of the tournament.
 - **Cup Trophies**: Finishing **1st overall** in a tournament (offline or online) clears that class for the cup. Wins are stored on the career save. The Tournament screen places a **bronze** (Low), **silver** (Std), or **gold** (High) cup on each cup card for the highest class cleared.
 - **Online Multiplayer**: Opens a submenu modal to queue for **Single Race** (random Blue Square track, no entry fee or payout) or **Online Tournament** (cup & Low/Std/High class selectable, separate matchmaking lobbies per `cup + class`, authoritative multi-round server room with upfront entry fees and end-of-tournament payouts). Online tournaments enforce the selected class cap on players: your chassis and every installed part must be at or below the selected class quality.
-- **Local 2-Player Split-Screen**: When 2 controllers are connected, Player 2 can press **Start** on the Title Screen to toggle 2P split-screen across Practice, Time Trial, and Tournament. Both players drive the active build (P2 gets a distinct livery color).
+- **Local 2-Player Split-Screen**: When 2 controllers are connected, Player 2 can press **Start** on the Title Screen to toggle 2P split-screen across Practice, Time Trial, and Tournament. Before the race starts, Player 1 picks a car from the Garage and then Player 2 chooses any race-ready car from the Garage (including the same car as P1; P2 gets a distinct livery color if both share the same color). DNF/wrecking in split-screen does not break parts, and the in-race Select/Tab info overlay is disabled during split-screen races.
 
 ---
 
@@ -157,8 +157,8 @@ Builds have three independent damage-mitigation stats:
 
 ### Rock Boulders
 - At race/map spawn, boulders of varying random size (`0.55×–1.55×`) spawn across all **Rocks** (`SURFACE_TYPES.ROCKS`) terrain (deterministic for seeded Time Trials & Tournaments).
-- Each boulder's weight scales with its size (`1.53–10.22` weight factor): light boulders are punted away with noticeable recoil/damage, while massive boulders hit like a solid wall.
-- Integrity damage scales with impact speed, **boulder-to-car weight ratio** (`0.70×–5.30×`, capped at `84`), and **Impact Armor** (`0.22s` cooldown). Airborne vehicles can jump cleanly over boulders.
+- Each boulder's weight scales with its size (`0.77–5.11` weight factor): light boulders are punted away with noticeable recoil/damage, while massive boulders hit like a solid wall.
+- Integrity damage scales with impact speed, **boulder-to-car weight ratio** (`0.35×–2.65×`, capped at `42`), and **Impact Armor** (`0.22s` cooldown). Airborne vehicles can jump cleanly over boulders.
 - Once hit, a boulder immediately stops colliding with all vehicles, slides to a stop (no rolling physics), and despawns **1.0 second** after coming to rest.
 
 ### Map Scenery Layer

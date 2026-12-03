@@ -451,6 +451,19 @@
             <button type="button" class="quick" data-money="1000000">$1,000,000</button>
           </div>
         </div>
+
+        <div class="field-group">
+          <label class="field-label">Test Garage Preset</label>
+          <div class="input-row">
+            <button type="button" id="unlock-test-garage-btn" class="secondary">
+              Unlock All 5 Garages &amp; Fill Test Builds
+            </button>
+          </div>
+          <div class="hint" style="margin-top:6px;">
+            Unlocks all 5 garage bays on your teacher account and replaces your current vehicles with the starter Ford Explorer plus the 4 test builds (Street Car, Rally Compact, Trail SUV, Lifted Truck).
+          </div>
+          <div id="test-garage-status" class="status-box" role="status" aria-live="polite"></div>
+        </div>
       </section>
 
       <div class="footer-actions">
@@ -479,6 +492,8 @@
     const allPlayersQuizBypassEl = document.getElementById('all-players-quiz-bypass');
     const quizBypassEnabledEl = document.getElementById('quiz-bypass-enabled');
     const teacherMoneyEl = document.getElementById('teacher-money');
+    const unlockTestGarageBtn = document.getElementById('unlock-test-garage-btn');
+    const testGarageStatusEl = document.getElementById('test-garage-status');
     const testUrlBtn = document.getElementById('test-url-btn');
     const testResultEl = document.getElementById('test-result');
     const saveBtn = document.getElementById('save-btn');
@@ -643,6 +658,43 @@
       btn.addEventListener('click', () => {
         jobRewardEl.value = btn.getAttribute('data-job-reward') || '100';
       });
+    });
+
+    unlockTestGarageBtn.addEventListener('click', async () => {
+      const confirmed = window.confirm(
+        'Unlock all 5 garage bays and replace your current vehicles with the starter Ford Explorer and all 4 test builds?'
+      );
+      if (!confirmed) return;
+
+      unlockTestGarageBtn.disabled = true;
+      clearBox(testGarageStatusEl);
+      try {
+        const resp = await fetch('/api/teacher/unlock-test-garage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+        });
+        if (resp.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'Failed to unlock test garage');
+        }
+        const names = (data.builds || []).map((b) => b.name).join(', ');
+        setBox(
+          testGarageStatusEl,
+          'ok',
+          'Unlocked all ' + data.garageBays + ' garage bays and loaded ' +
+          (data.builds || []).length + ' builds: ' + names +
+          '. Reload the game tab if it is already open.'
+        );
+      } catch (err) {
+        setBox(testGarageStatusEl, 'err', err.message || 'Could not unlock test garage.');
+      } finally {
+        unlockTestGarageBtn.disabled = false;
+      }
     });
 
     form.addEventListener('submit', async (ev) => {
