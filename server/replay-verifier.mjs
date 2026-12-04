@@ -1,7 +1,7 @@
 // Server-Authoritative Deterministic Replay Verifier for Single-Player Time Trials & Tournaments.
 // Re-simulates 60 Hz client input logs using the exact shared physics and seeded AI modules.
 
-import { VEHICLES, TOTAL_LAPS, applyBuildToSpec, buildAiRacerSpec } from '../public/src/config.js';
+import { VEHICLES, TOTAL_LAPS, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec } from '../public/src/config.js';
 import { MAPS, getCupById, getCupClassById, getTournamentLaps } from '../public/src/track-data.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import {
@@ -98,6 +98,7 @@ export function replaySinglePlayerRace({
   p1InputsRLE = [],
   p2InputsRLE = [],
   checkpoints = [],
+  forfeit = false,
 }) {
   const mapDef = MAPS.find((m) => m.id === mapId);
   if (!mapDef) {
@@ -169,8 +170,9 @@ export function replaySinglePlayerRace({
   const p1Frames = decodeInputsRLE(p1InputsRLE, MAX_REPLAY_TICKS);
   const p2Frames = p2On ? decodeInputsRLE(p2InputsRLE, MAX_REPLAY_TICKS) : [];
   const maxInputLen = Math.max(p1Frames.length, p2Frames.length);
-  // Allow up to 150 trailing ticks after last human input for explosion animation (1.15s = 69 ticks)
-  const tickLimit = Math.min(MAX_REPLAY_TICKS, maxInputLen + 150);
+  // Allow up to 150 trailing ticks after last human input for explosion animation (1.15s = 69 ticks),
+  // except on forfeit where the race ends cleanly at the exact pause tick.
+  const tickLimit = Math.min(MAX_REPLAY_TICKS, forfeit ? maxInputLen : maxInputLen + 150);
 
   const dummyParticles = [];
   const boulders = spawnTrackBoulders(track, seed);
@@ -266,6 +268,26 @@ export function replaySinglePlayerRace({
       completed = true;
       break;
     }
+  }
+
+  if (!completed && forfeit) {
+    if (!p1.finished && !p1.exploded) {
+      p1.finished = true;
+      p1.exploded = true;
+      p1.dnfReason = DNF_REASONS.FORFEIT;
+      p1.speed = 0;
+      p1.vx = 0;
+      p1.vy = 0;
+    }
+    if (p2On && p2 && !p2.finished && !p2.exploded) {
+      p2.finished = true;
+      p2.exploded = true;
+      p2.dnfReason = DNF_REASONS.FORFEIT;
+      p2.speed = 0;
+      p2.vx = 0;
+      p2.vy = 0;
+    }
+    completed = true;
   }
 
   if (!completed) {

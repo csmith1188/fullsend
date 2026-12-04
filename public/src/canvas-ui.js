@@ -5062,6 +5062,7 @@ export class CanvasMenuUI {
   // -------------------------------------------------------------------------
   _renderPause(ctx, vm, focusId) {
     const isOnline = vm.sessionMode === 'ONLINE';
+    const isTournament = vm.sessionMode === 'TOURNAMENT';
     const fw = isOnline ? 720 : 820;
     const fh = 240;
     const fx = Math.round((UI_W - fw) * 0.5);
@@ -5088,7 +5089,9 @@ export class CanvasMenuUI {
         ]
       : [
           { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
-          { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
+          isTournament
+            ? { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound }
+            : { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
           { id: 'pause-2', label: 'GARAGE', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
           { id: 'pause-3', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
           { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },

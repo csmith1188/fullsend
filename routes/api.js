@@ -1469,6 +1469,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
     const { playerService, replayVerifier, trackData } = await loadEsmModules();
     const mapId = t.maps[t.round];
     const mapDef = trackData.MAPS.find((m) => m.id === mapId) || null;
+    const isForfeit = Boolean(req.body?.forfeit);
     const replay = replayVerifier.replaySinglePlayerRace({
       mapId,
       build: t.buildSnapshot,
@@ -1482,6 +1483,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
       p1InputsRLE: req.body?.p1Inputs,
       p2InputsRLE: req.body?.p2Inputs,
       checkpoints: req.body?.checkpoints,
+      forfeit: isForfeit,
     });
 
     if (!replay.ok) {
@@ -1498,11 +1500,12 @@ router.post('/races/tournament/round-finish', async (req, res) => {
     const champTable = Array.from(t.standings.values()).sort((a, b) => b.points - a.points);
     const isFinalRound = t.round >= t.totalRounds - 1;
 
+    const isForfeitedP1 = Boolean(replay.p1 && replay.p1.dnfReason === 'forfeit');
     let brokenParts = [];
-    if (!t.player2Active && t.wreckBreakRound === t.round && t.wreckBreakPromise) {
+    if (!t.player2Active && !isForfeitedP1 && t.wreckBreakRound === t.round && t.wreckBreakPromise) {
       const brk = await t.wreckBreakPromise;
       brokenParts = brk.brokenParts || [];
-    } else if (!t.player2Active && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
+    } else if (!t.player2Active && !isForfeitedP1 && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
       const brk = await playerService.breakRandomPartsOnExplosion(db, userId, t.buildId);
       brokenParts = brk.brokenParts;
     }

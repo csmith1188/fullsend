@@ -487,6 +487,7 @@ export const DNF_REASONS = {
   WEAR: 'wear',
   OOB: 'oob',
   QUIT: 'quit',
+  FORFEIT: 'forfeit',
 };
 
 export function getDnfBannerText(reason) {
@@ -497,6 +498,8 @@ export function getDnfBannerText(reason) {
       return 'OUT OF BOUNDS!';
     case DNF_REASONS.QUIT:
       return 'QUIT!';
+    case DNF_REASONS.FORFEIT:
+      return 'FORFEITED!';
     case DNF_REASONS.IMPACT:
     default:
       return 'WRECKED!';
@@ -511,6 +514,8 @@ export function getDnfShortLabel(reason) {
       return 'OUT OF BOUNDS';
     case DNF_REASONS.QUIT:
       return 'QUIT';
+    case DNF_REASONS.FORFEIT:
+      return 'FORFEIT';
     case DNF_REASONS.IMPACT:
     default:
       return 'WRECKED';

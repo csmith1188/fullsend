@@ -7,6 +7,7 @@
 - Is 7 laps too many?
 
 # Features
+- Contests. Single races, random map, small entry, winner takes all
 - Aspect Ratio settings
 - Finalize Torque/Power/Transmission rules
 - Faceplace sells named stock with all standard parts but one part missing

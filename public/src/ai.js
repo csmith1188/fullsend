@@ -15,6 +15,7 @@ import {
   dirtResistance,
   lowLiftVulnerability,
   computeDriftWearRate,
+  wetPavementHandlingMult,
 } from './physics.js';
 
 // 4th gear: the ratio a clean run wants to hold when estimating resistance.
@@ -191,10 +192,19 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
       // Cornering speed penalty using surface-blended effective handling
       const hBonus = handlingFactor - 1.0;
       const lBonus = (liftFactor - 0.5) * 0.9;
+      const isPaved =
+        surf === SURFACE_TYPES.PAVEMENT ||
+        surf === SURFACE_TYPES.START_FINISH ||
+        surf === SURFACE_TYPES.BOOST ||
+        surf === SURFACE_TYPES.PIT_STRIP;
       const effHnd = isMud
         ? clamp(1.0 + lBonus, 0.45, 1.65)
-        : (isOffroad ? clamp(1.0 + hBonus * 0.5 + lBonus * 0.5, 0.45, 1.65) : handlingFactor);
-      const cornerFactor = 1 / (1 + turnAngle * (0.55 / clamp(effHnd, 0.55, 1.5)));
+        : (isOffroad
+            ? clamp(1.0 + hBonus * 0.5 + lBonus * 0.5, 0.45, 1.65)
+            : (track.isRain && isPaved
+                ? clamp(handlingFactor * wetPavementHandlingMult(spec.weightFactor ?? 1.0), 0.45, 1.65)
+                : handlingFactor));
+      const cornerFactor = 1 / (1 + turnAngle * (0.55 / clamp(effHnd, 0.45, 1.5)));
       const effSpeed = Math.max(18, baseCruiseSpeed * surfSpeedMult * slopeSpeedMult * cornerFactor);
       const segTime = segDist / effSpeed;
 
@@ -640,15 +650,25 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const aiLBonus = (aiLiftFactor - 0.5) * 1.05;
   const aiSurf = racer.surface;
   const aiOffroad = aiSurf === SURFACE_TYPES.DIRT || aiSurf === SURFACE_TYPES.ROCKS || aiSurf === SURFACE_TYPES.OFFROAD;
+  const aiPaved =
+    aiSurf === SURFACE_TYPES.PAVEMENT ||
+    aiSurf === SURFACE_TYPES.START_FINISH ||
+    aiSurf === SURFACE_TYPES.BOOST ||
+    aiSurf === SURFACE_TYPES.PIT_STRIP;
+  const aiWetPaved = Boolean(track && track.isRain) && aiPaved;
   const effHandlingForCorner = aiSurf === SURFACE_TYPES.MUD
     ? clamp(1.0 + aiLBonus, 0.55, 1.55)
-    : (aiOffroad ? clamp(1.0 + aiHBonus * 0.5 + aiLBonus * 0.75, 0.55, 1.55) : handlingFactor);
+    : (aiOffroad
+        ? clamp(1.0 + aiHBonus * 0.5 + aiLBonus * 0.75, 0.55, 1.55)
+        : (aiWetPaved
+            ? clamp(handlingFactor * wetPavementHandlingMult(spec.weightFactor ?? 1.0), 0.50, 1.55)
+            : handlingFactor));
   const effectiveSharpness = Math.max(cornerSharpness, approachEntrySharpness * 0.9);
   const sharpCorner = effectiveSharpness > 0.34;
   const widthScale = activeBranchHalfW !== null ? clamp(activeBranchHalfW / 38, 0.68, 0.95) : 1.0;
   const hairpinScale = effectiveSharpness > 0.95 ? 0.60 : (effectiveSharpness > 0.68 ? 0.76 : 1.0);
   const skillSpeedScale = clamp(ai.skill, 0.95, 1.08);
-  const cornerSafeSpeed = 138 * clamp(effHandlingForCorner, 0.82, 1.42) * widthScale * hairpinScale * skillSpeedScale;
+  const cornerSafeSpeed = 138 * clamp(effHandlingForCorner, aiWetPaved ? 0.62 : 0.82, 1.42) * widthScale * hairpinScale * skillSpeedScale;
 
   // Competitive pacing: keep leaders pushing hard, only lightly ease if >0.55 laps ahead,
   // and ramp up aggression when trailing the player.

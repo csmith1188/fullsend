@@ -200,8 +200,9 @@ export function renderHUD(ctx, state, assets) {
     ctx.fillStyle = '#ffe047';
     ctx.fillText(`AIRBORNE ${Math.max(1, Math.round(altAboveGround))}M`, SCREEN_W * 0.5, 11);
   } else {
-    ctx.fillStyle = surfCfg.color;
-    ctx.fillText(surfCfg.label, SCREEN_W * 0.5, 11);
+    const isWetAsphalt = Boolean(state.isRain) && (player.surface === 'PAVEMENT' || player.surface === 'START_FINISH');
+    ctx.fillStyle = isWetAsphalt ? '#8ee4ff' : surfCfg.color;
+    ctx.fillText(isWetAsphalt ? 'WET ASPHALT' : surfCfg.label, SCREEN_W * 0.5, 11);
   }
   ctx.textAlign = 'left';
 
@@ -248,8 +249,8 @@ export function renderHUD(ctx, state, assets) {
   ctx.lineWidth = 1;
   ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
-  // --- Bottom-left: Speedometer + Gear + Live Tachometer (RPM) ---
-  drawPanel(ctx, 8, SCREEN_H - 54, 152, 46);
+  // --- Bottom-left: Speedometer + Gear + Drivetrain + Live Tachometer (RPM) ---
+  drawPanel(ctx, 8, SCREEN_H - 64, 170, 56);
   const mph = Math.round(player.speed * SPEED_TO_MPH);
   const rpm = Math.max(0, Math.min(1, player.rpm ?? 0.14));
   const isManual = player.transmission === 'MANUAL';
@@ -258,10 +259,10 @@ export function renderHUD(ctx, state, assets) {
   // Gear indicator box
   const clutchOn = Boolean(player.clutch);
   ctx.fillStyle = shiftAlert && (Math.floor(raceTime * 10) & 1) ? '#ff3b3b' : '#101b30';
-  ctx.fillRect(13, SCREEN_H - 49, 26, 26);
+  ctx.fillRect(13, SCREEN_H - 59, 42, 25);
   ctx.strokeStyle = clutchOn ? '#ffbe55' : (shiftAlert ? '#ffe047' : '#4a85c2');
   ctx.lineWidth = 1;
-  ctx.strokeRect(13.5, SCREEN_H - 48.5, 25, 25);
+  ctx.strokeRect(13.5, SCREEN_H - 58.5, 41, 24);
 
   const gearChar = (player.vx * Math.cos(player.heading) + player.vy * Math.sin(player.heading)) < -4
     ? 'R'
@@ -269,31 +270,68 @@ export function renderHUD(ctx, state, assets) {
   ctx.font = 'bold 17px "Courier New", monospace';
   ctx.fillStyle = shiftAlert ? '#ffe047' : '#52ffff';
   ctx.textAlign = 'center';
-  ctx.fillText(gearChar, 26, SCREEN_H - 46);
-  ctx.font = 'bold 7px "Courier New", monospace';
+  ctx.fillText(gearChar, 34, SCREEN_H - 58);
+  ctx.font = 'bold 8px "Courier New", monospace';
   ctx.fillStyle = clutchOn ? '#ffe047' : (isManual ? '#ffbe55' : '#7fa3cc');
-  ctx.fillText(clutchOn ? 'CLU' : (isManual ? 'MAN' : 'AUTO'), 26, SCREEN_H - 30);
+  ctx.fillText(clutchOn ? 'CLU' : (isManual ? 'MAN' : 'AUTO'), 34, SCREEN_H - 43);
+
+  // Combined Drive Type / Selectable 4WD box directly below transmission gear
+  const driveMode = player.drivetrainMode || (player.spec && player.spec.drivetrainMode) || 'AWD';
+  const isSelect4wd = driveMode === 'SELECT_4WD';
+  const engaged = Boolean(player.fourWdEngaged);
+  const activeDriveLabel = isSelect4wd ? (engaged ? '4WD' : '2WD') : driveMode;
+  const driveBoxX = 13;
+  const driveBoxY = SCREEN_H - 32;
+  const driveBoxW = 42;
+  const driveBoxH = 21;
+
+  if (isSelect4wd) {
+    ctx.fillStyle = engaged ? 'rgba(12, 52, 78, 0.92)' : 'rgba(12, 20, 36, 0.85)';
+    ctx.fillRect(driveBoxX, driveBoxY, driveBoxW, driveBoxH);
+    ctx.strokeStyle = engaged ? '#52ffff' : 'rgba(92, 165, 224, 0.72)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(driveBoxX + 0.5, driveBoxY + 0.5, driveBoxW - 1, driveBoxH - 1);
+
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillStyle = engaged ? '#52ffff' : '#a8c2e0';
+    ctx.fillText(activeDriveLabel, driveBoxX + driveBoxW * 0.5, driveBoxY + 1);
+    ctx.font = 'bold 8px "Courier New", monospace';
+    ctx.fillStyle = '#ffe047';
+    ctx.fillText('[F/Y]', driveBoxX + driveBoxW * 0.5, driveBoxY + 12);
+  } else {
+    ctx.fillStyle = 'rgba(12, 20, 36, 0.78)';
+    ctx.fillRect(driveBoxX, driveBoxY, driveBoxW, driveBoxH);
+    ctx.strokeStyle = activeDriveLabel === '4WD'
+      ? 'rgba(82, 255, 255, 0.65)'
+      : (activeDriveLabel === 'AWD' ? 'rgba(56, 232, 120, 0.55)' : 'rgba(110, 145, 190, 0.50)');
+    ctx.lineWidth = 1;
+    ctx.strokeRect(driveBoxX + 0.5, driveBoxY + 0.5, driveBoxW - 1, driveBoxH - 1);
+
+    ctx.font = 'bold 12px "Courier New", monospace';
+    ctx.fillStyle = activeDriveLabel === '4WD' ? '#52ffff' : (activeDriveLabel === 'AWD' ? '#38e878' : '#b7d4ff');
+    ctx.fillText(activeDriveLabel, driveBoxX + driveBoxW * 0.5, driveBoxY + 5);
+  }
   ctx.textAlign = 'left';
 
   // Digital MPH readout
-  ctx.font = 'bold 19px "Courier New", monospace';
+  ctx.font = 'bold 20px "Courier New", monospace';
   ctx.fillStyle = (player.boostTimer > 0 || player.manualBoosting) ? '#52ffff' : '#ffffff';
-  ctx.fillText(String(mph).padStart(3, '0'), 46, SCREEN_H - 48);
+  ctx.fillText(String(mph).padStart(3, '0'), 61, SCREEN_H - 57);
   ctx.font = 'bold 9px "Courier New", monospace';
   ctx.fillStyle = '#8fa9cc';
-  ctx.fillText('MPH', 86, SCREEN_H - 41);
+  ctx.fillText('MPH', 102, SCREEN_H - 50);
 
   // RPM numeric readout (x1000)
   const rpmVal = (1 + rpm * 7).toFixed(1);
   ctx.font = 'bold 8px "Courier New", monospace';
   ctx.fillStyle = rpm > 0.86 ? '#ff4d4d' : '#b7d4ff';
-  ctx.fillText(`${rpmVal}K RPM`, 112, SCREEN_H - 41);
+  ctx.fillText(`${rpmVal}K RPM`, 128, SCREEN_H - 50);
 
   // Segmented Arcade Tachometer Bar (20 LED segments)
   const segCount = 20;
   const litSegs = Math.round(rpm * segCount);
-  const barX0 = 46;
-  const barY0 = SCREEN_H - 27;
+  const barX0 = 61;
+  const barY0 = SCREEN_H - 34;
   const segW = 4;
   const segGap = 1.5;
   for (let s = 0; s < segCount; s++) {
@@ -305,50 +343,23 @@ export function renderHUD(ctx, state, assets) {
       else col = '#38e878';
     }
     ctx.fillStyle = col;
-    ctx.fillRect(Math.round(barX0 + s * (segW + segGap)), barY0, segW, 9);
+    ctx.fillRect(Math.round(barX0 + s * (segW + segGap)), barY0, segW, 11);
   }
 
-  // Subtle tachometer scale ticks (1..8)
-  ctx.font = '7px "Courier New", monospace';
-  ctx.fillStyle = '#6f8bb3';
-  ctx.fillText('1   3   5   7 RED', 46, SCREEN_H - 16);
-  const driveMode = player.drivetrainMode || (player.spec && player.spec.drivetrainMode) || 'AWD';
-  const isSelect4wd = driveMode === 'SELECT_4WD';
-  const activeDriveLabel = isSelect4wd ? (player.fourWdEngaged ? '4WD' : '2WD') : driveMode;
+  // Subtle tachometer scale ticks (1..8) / Shift prompt
   if (shiftAlert) {
+    ctx.font = 'bold 9px "Courier New", monospace';
     ctx.fillStyle = '#ffe047';
-    ctx.fillText('SHIFT!', 13, SCREEN_H - 16);
+    ctx.fillText('SHIFT UP!', 61, SCREEN_H - 20);
   } else {
-    ctx.font = 'bold 7px "Courier New", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = activeDriveLabel === '4WD' ? '#52ffff' : (activeDriveLabel === 'AWD' ? '#38e878' : '#b7d4ff');
-    ctx.fillText(activeDriveLabel, 26, SCREEN_H - 16);
-    ctx.textAlign = 'left';
-  }
-  if (isSelect4wd) {
-    const engaged = Boolean(player.fourWdEngaged);
-    const pillX = 163;
-    const pillY = SCREEN_H - 28;
-    const pillW = 48;
-    const pillH = 20;
-    ctx.fillStyle = engaged ? 'rgba(12, 44, 66, 0.85)' : 'rgba(8, 14, 26, 0.72)';
-    ctx.fillRect(pillX, pillY, pillW, pillH);
-    ctx.strokeStyle = engaged ? '#52ffff' : 'rgba(72, 180, 255, 0.45)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1);
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 8px "Courier New", monospace';
-    ctx.fillStyle = engaged ? '#52ffff' : '#8fa9cc';
-    ctx.fillText(engaged ? '4WD ON' : '2WD', pillX + pillW * 0.5, pillY + 3);
-    ctx.font = '6px "Courier New", monospace';
-    ctx.fillStyle = '#ffe047';
-    ctx.fillText('[F / Y]', pillX + pillW * 0.5, pillY + 12);
-    ctx.textAlign = 'left';
+    ctx.font = '7px "Courier New", monospace';
+    ctx.fillStyle = '#6f8bb3';
+    ctx.fillText('1   3   5   7 RED', 61, SCREEN_H - 19);
   }
 
   // --- Radio Voiceline Subtitle (above speed/transmission dash) ---
   if (state.radioSubtitles && state.radioSubtitles.p1) {
-    drawRadioSubtitle(ctx, state.radioSubtitles.p1, 8, SCREEN_H - 58, 152, 224, false);
+    drawRadioSubtitle(ctx, state.radioSubtitles.p1, 8, SCREEN_H - 68, 170, 232, false);
   }
 
   // --- Bottom-right: Live Top-Down Minimap ---
@@ -581,8 +592,9 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
     ctx.fillStyle = '#ffe047';
     ctx.fillText(`AIRBORNE ${Math.max(1, Math.round(altAboveGround))}M`, SCREEN_W * 0.5, 8);
   } else {
-    ctx.fillStyle = surfCfg.color;
-    ctx.fillText(surfCfg.label, SCREEN_W * 0.5, 8);
+    const isWetAsphalt = Boolean(state.isRain) && (racer.surface === 'PAVEMENT' || racer.surface === 'START_FINISH');
+    ctx.fillStyle = isWetAsphalt ? '#8ee4ff' : surfCfg.color;
+    ctx.fillText(isWetAsphalt ? 'WET ASPHALT' : surfCfg.label, SCREEN_W * 0.5, 8);
   }
   ctx.textAlign = 'left';
 
@@ -629,8 +641,8 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   ctx.lineWidth = 1;
   ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
-  // --- Bottom-left: Compact Speedometer + Gear + Tachometer ---
-  drawPanel(ctx, 6, vpH - 34, 134, 30);
+  // --- Bottom-left: Compact Speedometer + Gear + Drivetrain + Tachometer ---
+  drawPanel(ctx, 6, vpH - 46, 138, 42);
   const mph = Math.round(racer.speed * SPEED_TO_MPH);
   const rpm = Math.max(0, Math.min(1, racer.rpm ?? 0.14));
   const isManual = racer.transmission === 'MANUAL';
@@ -638,47 +650,72 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
 
   const clutchOn = Boolean(racer.clutch);
   ctx.fillStyle = shiftAlert && (Math.floor(raceTime * 10) & 1) ? '#ff3b3b' : '#101b30';
-  ctx.fillRect(10, vpH - 30, 20, 22);
+  ctx.fillRect(10, vpH - 42, 32, 19);
   ctx.strokeStyle = clutchOn ? '#ffbe55' : (shiftAlert ? '#ffe047' : '#4a85c2');
-  ctx.strokeRect(10.5, vpH - 29.5, 19, 21);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(10.5, vpH - 41.5, 31, 18);
 
   const gearChar = (racer.vx * Math.cos(racer.heading) + racer.vy * Math.sin(racer.heading)) < -4
     ? 'R'
     : String(racer.gear || 1);
-  ctx.font = 'bold 13px "Courier New", monospace';
+  ctx.font = 'bold 12px "Courier New", monospace';
   ctx.fillStyle = shiftAlert ? '#ffe047' : '#52ffff';
   ctx.textAlign = 'center';
-  ctx.fillText(gearChar, 20, vpH - 29);
-  ctx.font = 'bold 6px "Courier New", monospace';
+  ctx.fillText(gearChar, 26, vpH - 41);
+  ctx.font = 'bold 7px "Courier New", monospace';
   ctx.fillStyle = clutchOn ? '#ffe047' : (isManual ? '#ffbe55' : '#7fa3cc');
-  ctx.fillText(clutchOn ? 'CLU' : (isManual ? 'MAN' : 'AUT'), 20, vpH - 16);
-  ctx.textAlign = 'left';
+  ctx.fillText(clutchOn ? 'CLU' : (isManual ? 'MAN' : 'AUT'), 26, vpH - 30);
 
-  ctx.font = 'bold 14px "Courier New", monospace';
-  ctx.fillStyle = (racer.boostTimer > 0 || racer.manualBoosting) ? '#52ffff' : '#ffffff';
-  ctx.fillText(String(mph).padStart(3, '0'), 35, vpH - 30);
-  ctx.font = 'bold 8px "Courier New", monospace';
-  ctx.fillStyle = '#8fa9cc';
-  ctx.fillText('MPH', 66, vpH - 25);
-
+  // Combined Drive Type / Selectable 4WD box directly below transmission gear
   const splitDriveMode = racer.drivetrainMode || (racer.spec && racer.spec.drivetrainMode) || 'AWD';
   const splitSelect = splitDriveMode === 'SELECT_4WD';
-  const splitDriveLabel = splitSelect
-    ? (racer.fourWdEngaged ? '4WD[Y]' : '2WD[Y]')
-    : splitDriveMode;
-  ctx.font = 'bold 7px "Courier New", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillStyle = (splitSelect ? racer.fourWdEngaged : splitDriveMode === '4WD')
-    ? '#52ffff'
-    : (splitDriveMode === 'AWD' ? '#38e878' : '#b7d4ff');
-  ctx.fillText(splitDriveLabel, 136, vpH - 25);
+  const splitEngaged = Boolean(racer.fourWdEngaged);
+  const splitDriveLabel = splitSelect ? (splitEngaged ? '4WD' : '2WD') : splitDriveMode;
+  const sDriveX = 10;
+  const sDriveY = vpH - 22;
+  const sDriveW = 32;
+  const sDriveH = 16;
+
+  if (splitSelect) {
+    ctx.fillStyle = splitEngaged ? 'rgba(12, 52, 78, 0.92)' : 'rgba(12, 20, 36, 0.85)';
+    ctx.fillRect(sDriveX, sDriveY, sDriveW, sDriveH);
+    ctx.strokeStyle = splitEngaged ? '#52ffff' : 'rgba(92, 165, 224, 0.72)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(sDriveX + 0.5, sDriveY + 0.5, sDriveW - 1, sDriveH - 1);
+
+    ctx.font = 'bold 9px "Courier New", monospace';
+    ctx.fillStyle = splitEngaged ? '#52ffff' : '#a8c2e0';
+    ctx.fillText(splitDriveLabel, sDriveX + sDriveW * 0.5, sDriveY + 1);
+    ctx.font = 'bold 7px "Courier New", monospace';
+    ctx.fillStyle = '#ffe047';
+    ctx.fillText(playerNum === 1 ? '[F/Y]' : '[Y]', sDriveX + sDriveW * 0.5, sDriveY + 9);
+  } else {
+    ctx.fillStyle = 'rgba(12, 20, 36, 0.78)';
+    ctx.fillRect(sDriveX, sDriveY, sDriveW, sDriveH);
+    ctx.strokeStyle = splitDriveLabel === '4WD'
+      ? 'rgba(82, 255, 255, 0.65)'
+      : (splitDriveLabel === 'AWD' ? 'rgba(56, 232, 120, 0.55)' : 'rgba(110, 145, 190, 0.50)');
+    ctx.lineWidth = 1;
+    ctx.strokeRect(sDriveX + 0.5, sDriveY + 0.5, sDriveW - 1, sDriveH - 1);
+
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = splitDriveLabel === '4WD' ? '#52ffff' : (splitDriveLabel === 'AWD' ? '#38e878' : '#b7d4ff');
+    ctx.fillText(splitDriveLabel, sDriveX + sDriveW * 0.5, sDriveY + 3);
+  }
   ctx.textAlign = 'left';
+
+  ctx.font = 'bold 16px "Courier New", monospace';
+  ctx.fillStyle = (racer.boostTimer > 0 || racer.manualBoosting) ? '#52ffff' : '#ffffff';
+  ctx.fillText(String(mph).padStart(3, '0'), 47, vpH - 40);
+  ctx.font = 'bold 8px "Courier New", monospace';
+  ctx.fillStyle = '#8fa9cc';
+  ctx.fillText('MPH', 82, vpH - 34);
 
   // Compact 16-LED Tachometer Bar
   const segCount = 16;
   const litSegs = Math.round(rpm * segCount);
-  const barX0 = 35;
-  const barY0 = vpH - 14;
+  const barX0 = 47;
+  const barY0 = vpH - 20;
   const segW = 4;
   const segGap = 1.5;
   for (let s = 0; s < segCount; s++) {
@@ -690,7 +727,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
       else col = '#38e878';
     }
     ctx.fillStyle = col;
-    ctx.fillRect(Math.round(barX0 + s * (segW + segGap)), barY0, segW, 6);
+    ctx.fillRect(Math.round(barX0 + s * (segW + segGap)), barY0, segW, 8);
   }
 
   // --- Radio Voiceline Subtitle (above compact speed/transmission dash) ---
@@ -698,7 +735,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
     ? (playerNum === 2 ? state.radioSubtitles.p2 : state.radioSubtitles.p1)
     : null;
   if (splitSub) {
-    drawRadioSubtitle(ctx, splitSub, 6, vpH - 38, 134, 210, true);
+    drawRadioSubtitle(ctx, splitSub, 6, vpH - 50, 138, 210, true);
   }
 
   // --- Per-viewport alerts ---

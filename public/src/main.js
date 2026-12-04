@@ -2393,6 +2393,52 @@ async function startTournamentRound(roundIdx) {
   });
 }
 
+async function forfeitTournamentRound() {
+  if (gameState.sessionMode !== 'TOURNAMENT' || !gameState.tournament) return;
+  const p = gameState.player;
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+
+  if (p && !p.finished && !p.exploded) {
+    p.finished = true;
+    p.exploded = true;
+    p.dnfReason = DNF_REASONS.FORFEIT;
+    p.speed = 0;
+    p.vx = 0;
+    p.vy = 0;
+  }
+  if (p2 && !p2.finished && !p2.exploded) {
+    p2.finished = true;
+    p2.exploded = true;
+    p2.dnfReason = DNF_REASONS.FORFEIT;
+    p2.speed = 0;
+    p2.vx = 0;
+    p2.vy = 0;
+  }
+  if (activeRaceSession) {
+    activeRaceSession.forfeited = true;
+  }
+
+  const sorted = updateRankings();
+  gameState.mode = 'FINISHED';
+  syncUICanvasVisibility();
+  await showFinishScreen(sorted);
+}
+
+function requestForfeitTournamentRound() {
+  if (gameState.sessionMode !== 'TOURNAMENT' || !gameState.tournament) return;
+  const t = gameState.tournament;
+  const mapName = (gameState.currentMap && gameState.currentMap.name) || `ROUND ${(t.round || 0) + 1}`;
+  openConfirmModal({
+    badge: 'FORFEIT ROUND?',
+    rightPill: `RD ${(t.round || 0) + 1}/${t.totalRounds}`,
+    title: `FORFEIT ${mapName}?`,
+    desc: 'Retire from this round with a DNF (0 PTS). Your vehicle will not take part breakage.',
+    confirmLabel: 'FORFEIT',
+    confirmVariant: 'danger',
+    onConfirm: () => { forfeitTournamentRound(); },
+  });
+}
+
 async function restartCurrentSession() {
   if (gameState.sessionMode === 'ONLINE') return;
   await awaitPendingWreckBreakage();
@@ -2496,6 +2542,7 @@ async function showFinishScreen(sortedRacers) {
           p1Inputs: sess.p1InputsRLE,
           p2Inputs: sess.p2InputsRLE,
           checkpoints: sess.checkpoints,
+          forfeit: Boolean(sess.forfeited),
         }),
       });
       if (resp.status === 401) {
@@ -3421,6 +3468,7 @@ const uiActions = {
     audio.playMenuSelect();
     restartCurrentSession();
   },
+  forfeitRound: () => requestForfeitTournamentRound(),
   answerQuiz: (idx) => handleQuizAnswer(idx),
   closeQuiz: () => {
     audio.playMenuBack();
@@ -4279,7 +4327,10 @@ function handleGamepadMenuActions(pads) {
         else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }
       } else {
         if (menuNav.pauseIdx === 0) resumeRace();
-        else if (menuNav.pauseIdx === 1) { audio.playMenuSelect(); restartCurrentSession(); }
+        else if (menuNav.pauseIdx === 1) {
+          if (gameState.sessionMode === 'TOURNAMENT') requestForfeitTournamentRound();
+          else { audio.playMenuSelect(); restartCurrentSession(); }
+        }
         else if (menuNav.pauseIdx === 2) { audio.playMenuSelect(); openGarage('PAUSED'); }
         else if (menuNav.pauseIdx === 3) uiActions.openAudioSettings();
         else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }

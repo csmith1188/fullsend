@@ -45,7 +45,8 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 ### Steering, Inertia & Carving
 - Heading rotates first, then existing world velocity is projected onto the new forward/lateral basis so inertia naturally creates slip, understeer, and oversteer.
 - **Effective Handling** blends chassis/part Handling with Lift depending on the surface:
-  - **Pavement / Boost / Pit**: 100% Handling bonus, 0% Lift bonus.
+  - **Pavement / Boost / Pit (Dry)**: 100% Handling bonus, 0% Lift bonus.
+  - **Wet Pavement (Rain)**: Reduced lateral grip (`0.68×`), slightly degraded braking (`0.86×`), and weight-scaled effective handling (`0.84 × (1 / weightFactor)^0.45`, clamped `0.62×–0.96×`), so light, high-handling cars retain crisp wet-asphalt cornering while heavy, low-handling builds understeer, slide wider, and need earlier braking.
   - **Dirt / Rocks / Offroad**: 50% Handling bonus + 75% Lift bonus.
   - **Mud**: 0% Handling bonus + 100% Lift bonus.
   - **Grass**: Slick low-friction surface with strong high-speed understeer and braking penalties.
@@ -64,7 +65,7 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
   - **AWD (`Full-Time AWD`)**: Strong all-surface traction (`+8%` loose-surface accel, reduced dirt roughness) and controlled rally slides without pavement bind.
   - **4WD (`4WD Transfer Case`)**: Maximum off-road traction (`+16%` off-road/mud accel, `0.78×` dirt roughness, `+0.08` climb-slope bonus), trading off pavement bind (wider turning radius on asphalt) and weak drift angles.
   - **Selectable 4WD (`2/4WD`)**: Press `F` (keyboard) or `Y` (gamepad) mid-race to switch between **2WD** (RWD handling & drifting on asphalt) and **4WD** (full transfer-case off-road & climb traction).
-- **Drift Wear**: Grounded drifting above `25` world units/s deals continuous Integrity wear (ramping to full rate at `110` world units/s) that scales with vehicle weight (`25.5 × (weightFactor / 0.72)^1.35` Integrity/s) and is mitigated by **Wear Armor** (up to `70%`). On light cars (`weightFactor = 0.72`), boosting and drifting together (`25.5 + 25.5 = 51/s` before Wear Armor) feels nearly identical to the old boost drain, while heavy builds pay significantly more unless they invest in Wear Armor.
+- **Drift Wear & Low-Integrity Cutoff**: Drift is disabled while Integrity `<= 8` (just like Manual Boost). Grounded drifting above `25` world units/s deals continuous Integrity wear (ramping to full rate at `110` world units/s) that scales steeply with vehicle weight (`9.0 × (weightFactor / 0.72)^2.6` Integrity/s, `0.45×` on FWD) and is mitigated by **Wear Armor** (up to `70%`). Light cars pay low drift wear (`9/s` before Wear Armor), while heavy builds pay steeply (`~72/s` on a max-weight unarmored truck) unless they invest in Wear Armor.
 
 ### Braking & Reverse
 - Braking always takes priority over throttle (pressing **B** / `S` / `Down` brakes even if gas is still held; holding both brakes smoothly to a stop without reversing).
@@ -119,7 +120,7 @@ Vehicles use either an **Automatic** or **Manual** 5-speed transmission determin
 ### Rain Weather & Mud Zones
 - When any race starts (Practice, Time Trial, Tournament round, or Online Multiplayer round), there is a **1-in-5 (20%) chance of rain**.
 - During rain, each map activates its dedicated **mud overlay layer** (`*-mud.png`), combining intentional map-specific mud traps (apex puddles, split-lane strips, shortcut bogs, and basin crossings) with organic scattered mud puddles while preserving walls, Start/Finish, Pit Strips, and Boost Pads.
-- Rain races feature an overcast skybox, falling rain streaks, darkened wet terrain with visible mud zones on both the track and minimap, and full **Mud** physics, AI routing, and squelch audio.
+- Rain races feature an overcast skybox, falling rain streaks, darkened wet terrain with visible mud zones on both the track and minimap, slick **Wet Asphalt** handling (favoring light, high-handling cars over heavy, low-handling builds on paved sections to balance heavy/lifted builds' advantage in **Mud**), and full **Mud** physics, AI routing, and squelch audio.
 
 ### Off-Road Lift Damage
 On **Dirt**, **Rocks**, and **Rough Off-Track**, Integrity wear is decoupled from surface speed and scales with:
