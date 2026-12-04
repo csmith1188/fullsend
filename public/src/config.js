@@ -247,6 +247,8 @@ export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale =
     liftArmor: Math.min(0.92, lift * 0.78 + (baseSpec.liftArmorBonus || 0) + diffDelta * 0.85),
     impactArmor: Math.min(0.70, (baseSpec.impactArmor || 0) + diffDelta * 1.4),
     wearArmor: baseSpec.wearArmor || 0,
+    frontBrakeFactor: baseSpec.frontBrakeFactor ?? 1.0,
+    rearBrakeFactor: baseSpec.rearBrakeFactor ?? 1.0,
     offroadGrip: baseSpec.offroadGrip * (1 - dLift * 0.10 - dSpeed * 0.10),
   };
 }
@@ -263,7 +265,7 @@ export function applyBuildToSpec(baseSpec, buildStats) {
   const lift = buildStats.liftNorm;
 
   // Calibrated around 4,600 lbs (starter 4-Door SUV with axles & steering) so baseline controls stay identical
-  const weightFactor = Math.max(0.72, Math.min(1.60, (buildStats.totalWeight || 4600) / 4600));
+  const weightFactor = Math.max(0.65, Math.min(1.60, (buildStats.totalWeight || 4600) / 4600));
   const isOverweight = Boolean(buildStats.isOverweight) && buildStats.totalWeight > buildStats.maxWeight;
   const overweight = isOverweight ? Math.min(0.55, Math.max(0, buildStats.overweightRatio || 0)) : 0;
 
@@ -296,6 +298,8 @@ export function applyBuildToSpec(baseSpec, buildStats) {
     wearArmor: buildStats.wearArmor || 0,
     transmissionMode: buildStats.transmissionMode || 'AUTO',
     drivetrainMode: buildStats.drivetrainMode || 'AWD',
+    frontBrakeFactor: buildStats.frontBrakeFactor ?? 1.0,
+    rearBrakeFactor: buildStats.rearBrakeFactor ?? 1.0,
     hasLightBar: Boolean(buildStats.hasLightBar),
     hasCucarachaHorn: Boolean(buildStats.hasCucarachaHorn),
     offroadGrip: baseSpec.offroadGrip * Math.max(0.72, (1 + dHandling * 0.10) * handlingWeightMult),

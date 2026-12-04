@@ -544,22 +544,58 @@ export class Track {
   }
 
   /**
-   * Generate a 2x3 F-Zero starting grid on the straight asphalt just behind t = 0.
+   * Generate a staggered starting grid on the asphalt straight just behind t = 0.
+   * Uses arc-length spacing (consistent across short and long tracks) and distinct
+   * lateral lanes (> 9.5u car collision width) so racers can launch and boost off
+   * the line without rear-ending the row ahead.
    */
   getStartGrid(count) {
+    const pts = this.spline;
+    const n = pts.length;
+
+    const sampleBackDist = (dist) => {
+      let rem = dist;
+      let idx = n - 1;
+      let guard = 0;
+      while (guard < n) {
+        const a = pts[idx];
+        const b = pts[(idx + 1) % n];
+        const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+        if (rem <= segLen || segLen < 1e-6) {
+          const frac = segLen > 1e-6 ? 1 - rem / segLen : 0;
+          const tA = a.t;
+          const tB = idx === n - 1 ? 1 : b.t;
+          const t = tA + (tB - tA) * frac;
+          return this.sampleAtT(t);
+        }
+        rem -= segLen;
+        idx = (idx - 1 + n) % n;
+        guard++;
+      }
+      return this.sampleAtT(0.99);
+    };
+
+    const sixLanes = [-28, 28, -17, 17, -6, 6];
     const slots = [];
     for (let i = 0; i < count; i++) {
       const row = Math.floor(i / 2);
       const col = i % 2;
-      // 2-wide staggered rows cleanly on the asphalt straight (t in 0.97..0.995)
-      const backT = 0.994 - row * 0.009 - col * 0.003;
-      const pt = this.sampleAtT(backT);
-      const lane = (col === 0 ? -14 : 14);
+      const dist = 18 + row * 22 + col * 8;
+      const pt = sampleBackDist(dist);
+      let lane;
+      if (count === 1) {
+        lane = 0;
+      } else if (count === 2) {
+        lane = col === 0 ? -14 : 14;
+      } else {
+        lane = sixLanes[i % sixLanes.length];
+      }
       slots.push({
         x: pt.x + pt.nx * lane,
         y: pt.y + pt.ny * lane,
         heading: pt.heading,
         t: pt.t,
+        lane,
       });
     }
     return slots;

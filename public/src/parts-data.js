@@ -113,9 +113,9 @@ export const CHASSIS_CATALOG = {
     colorIdx: 2, // Fixed Sunburst Yellow
     baseCost: 1800,
     baseWeight: 2200,
-    maxWeight: 4650,
-    // + handling, + power, - lift
-    effects: { handling: 1, power: 1, lift: -1 },
+    maxWeight: 4550,
+    // + handling, - lift
+    effects: { handling: 1, lift: -1 },
   },
   suv_4dr: {
     id: 'suv_4dr',
@@ -531,127 +531,49 @@ export function normToStars(norm) {
 const STAR_STAT_KEYS = ['handling', 'lift', 'power', 'torque'];
 
 /**
- * Compute theoretical minimum and maximum raw stat totals across all valid builds
- * (1 chassis + all required slots + unique optional parts within chassis maxWeight,
- * across LOW / STANDARD / HIGH qualities) so normalized ratings and 1-5★ stars
- * always span the true build range of parts.csv.
+ * Single source of truth mapping raw build stat totals to normalized 0..1 physics
+ * factors and 1.0★–5.0★ display ratings (so 1.0★ = physics floor and 5.0★ = physics cap).
  */
-function computeStatBounds() {
-  const qualityIds = QUALITY_LIST.map((q) => q.id);
-  const optParts = getPartsForSlot('options');
-  const bounds = {};
+export const STAT_NORM_CONFIG = {
+  handling: { base: 0.45, slope: 0.032, minNorm: 0.05, maxNorm: 1.0 },
+  lift:     { base: 0.28, slope: 0.048, minNorm: 0.00, maxNorm: 1.0 },
+  power:    { base: 0.38, slope: 0.045, minNorm: 0.05, maxNorm: 1.0 },
+  torque:   { base: 0.38, slope: 0.040, minNorm: 0.05, maxNorm: 1.0 },
+};
 
-  const eff = (raw, qId, stat) => {
-    const adj = getAdjustedEffects(raw, qId);
-    return adj[stat] || 0;
-  };
+/**
+ * Raw stat totals corresponding to the physics floor (min) and physics cap (max)
+ * for each star-rated stat.
+ */
+export const STAT_BOUNDS = Object.fromEntries(
+  STAR_STAT_KEYS.map((stat) => {
+    const cfg = STAT_NORM_CONFIG[stat];
+    return [
+      stat,
+      {
+        min: Number(((cfg.minNorm - cfg.base) / cfg.slope).toFixed(2)),
+        max: Number(((cfg.maxNorm - cfg.base) / cfg.slope).toFixed(2)),
+      },
+    ];
+  })
+);
 
-  for (const stat of STAR_STAT_KEYS) {
-    let minVal = Infinity;
-    let maxVal = -Infinity;
-
-    for (const ch of CHASSIS_LIST) {
-      for (const cq of qualityIds) {
-        const chVal = eff(ch.effects, cq, stat);
-        let reqMax = chVal;
-        let reqMaxW = ch.baseWeight || 0;
-        let reqMin = chVal;
-        let reqMinW = ch.baseWeight || 0;
-
-        for (const slot of REQUIRED_SLOTS) {
-          const cands = getPartsForSlot(slot.key);
-          let sMax = -Infinity;
-          let sMaxW = 0;
-          let sMin = Infinity;
-          let sMinW = 0;
-
-          for (const p of cands) {
-            const pw = p.weight || 0;
-            for (const pq of qualityIds) {
-              const v = eff(p.effects, pq, stat);
-              if (v > sMax || (v === sMax && pw < sMaxW)) {
-                sMax = v;
-                sMaxW = pw;
-              }
-              if (v < sMin || (v === sMin && pw < sMinW)) {
-                sMin = v;
-                sMinW = pw;
-              }
-            }
-          }
-
-          if (Number.isFinite(sMax)) {
-            reqMax += sMax;
-            reqMaxW += sMaxW;
-          }
-          if (Number.isFinite(sMin)) {
-            reqMin += sMin;
-            reqMinW += sMinW;
-          }
-        }
-
-        const maxWeight = ch.maxWeight || Infinity;
-
-        if (reqMaxW <= maxWeight) {
-          const posOpts = optParts
-            .map((p) => ({
-              p,
-              w: p.weight || 0,
-              v: Math.max(...qualityIds.map((pq) => eff(p.effects, pq, stat))),
-            }))
-            .filter((o) => o.v > 0)
-            .sort((a, b) => (b.v / Math.max(1, b.w)) - (a.v / Math.max(1, a.w)));
-
-          let totMax = reqMax;
-          let wMax = reqMaxW;
-          for (const o of posOpts) {
-            if (wMax + o.w <= maxWeight) {
-              totMax += o.v;
-              wMax += o.w;
-            }
-          }
-          if (totMax > maxVal) maxVal = totMax;
-        }
-
-        if (reqMinW <= maxWeight) {
-          const negOpts = optParts
-            .map((p) => ({
-              p,
-              w: p.weight || 0,
-              v: Math.min(...qualityIds.map((pq) => eff(p.effects, pq, stat))),
-            }))
-            .filter((o) => o.v < 0)
-            .sort((a, b) => (a.v / Math.max(1, a.w)) - (b.v / Math.max(1, b.w)));
-
-          let totMin = reqMin;
-          let wMin = reqMinW;
-          for (const o of negOpts) {
-            if (wMin + o.w <= maxWeight) {
-              totMin += o.v;
-              wMin += o.w;
-            }
-          }
-          if (totMin < minVal) minVal = totMin;
-        }
-      }
-    }
-
-    bounds[stat] = {
-      min: Number.isFinite(minVal) ? Number(minVal.toFixed(2)) : -10,
-      max: Number.isFinite(maxVal) ? Number(maxVal.toFixed(2)) : 10,
-    };
-  }
-
-  return bounds;
+function normalizeStat(statKey, rawVal) {
+  const cfg = STAT_NORM_CONFIG[statKey];
+  if (!cfg) return 0.5;
+  return clamp(cfg.base + rawVal * cfg.slope, cfg.minNorm, cfg.maxNorm);
 }
 
-export const STAT_BOUNDS = computeStatBounds();
-
-function normalizeStat(statKey, rawVal, minFloor = 0) {
-  const b = STAT_BOUNDS[statKey];
-  if (!b || b.max <= b.min) return clamp(0.5, minFloor, 1.0);
-  const norm = (rawVal - b.min) / (b.max - b.min);
-  return clamp(norm, minFloor, 1.0);
+export function computeBrakeFactor(partId, qualityId = 'STANDARD') {
+  if (!partId) return 1.0;
+  const q = normalizeQualityId(qualityId);
+  if (partId.includes('_brakes_disc')) {
+    return q === 'HIGH' ? 1.25 : (q === 'LOW' ? 0.95 : 1.08);
+  }
+  if (partId.includes('_brakes_drum')) {
+    return q === 'HIGH' ? 0.95 : (q === 'LOW' ? 0.75 : 0.85);
+  }
+  return 1.0;
 }
 
 /**
@@ -686,6 +608,8 @@ export function computeBuildStats(build) {
   const missingRequired = [];
   let transmissionMode = 'AUTO';
   let drivetrainMode = 'AWD';
+  let frontBrakeFactor = 1.0;
+  let rearBrakeFactor = 1.0;
 
   for (const slot of REQUIRED_SLOTS) {
     const inst = parts[slot.key];
@@ -700,6 +624,12 @@ export function computeBuildStats(build) {
       }
       if (slot.key === 'drivetrain' && def.drivetrainMode) {
         drivetrainMode = def.drivetrainMode;
+      }
+      if (slot.key === 'frontBrakes') {
+        frontBrakeFactor = computeBrakeFactor(inst.partId, inst.quality);
+      }
+      if (slot.key === 'rearBrakes') {
+        rearBrakeFactor = computeBrakeFactor(inst.partId, inst.quality);
       }
     }
   }
@@ -727,17 +657,17 @@ export function computeBuildStats(build) {
   const overweightRatio = isOverweight ? (totalWeight - maxWeight) / maxWeight : 0;
 
   // Convert raw point totals into decoupled normalized gameplay factors (0..1)
-  const handlingNorm = clamp(0.50 + totals.handling * 0.065, 0.05, 1.0);
-  const liftNorm = clamp(0.32 + totals.lift * 0.075, 0.0, 1.0);
-  const powerNorm = clamp(0.42 + totals.power * 0.08, 0.05, 1.0);
-  const torqueNorm = clamp(0.42 + totals.torque * 0.07, 0.05, 1.0);
+  const handlingNorm = normalizeStat('handling', totals.handling);
+  const liftNorm = normalizeStat('lift', totals.lift);
+  const powerNorm = normalizeStat('power', totals.power);
+  const torqueNorm = normalizeStat('torque', totals.torque);
 
-  // Scale 1.0★–5.0★ display ratings against theoretical min/max possible valid builds (STAT_BOUNDS)
+  // Scale 1.0★–5.0★ display ratings directly from the physics norms (1.0★ = floor, 5.0★ = cap)
   const stars = {
-    lift: normToStars(normalizeStat('lift', totals.lift, 0.0)),
-    handling: normToStars(normalizeStat('handling', totals.handling, 0.0)),
-    torque: normToStars(normalizeStat('torque', totals.torque, 0.0)),
-    power: normToStars(normalizeStat('power', totals.power, 0.0)),
+    lift: normToStars(liftNorm),
+    handling: normToStars(handlingNorm),
+    torque: normToStars(torqueNorm),
+    power: normToStars(powerNorm),
   };
 
   // Three specialized armor types:
@@ -746,7 +676,7 @@ export function computeBuildStats(build) {
   //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain
   const liftArmor = clamp(liftNorm * 0.78, 0, 0.92);
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
-  const wearArmor = clamp(totals.wearArmor * 0.14, 0, 0.70);
+  const wearArmor = clamp(totals.wearArmor * 0.065, 0, 0.70);
 
   return {
     chassisDef,
@@ -768,6 +698,8 @@ export function computeBuildStats(build) {
     damageResistance: wearArmor,
     transmissionMode,
     drivetrainMode,
+    frontBrakeFactor,
+    rearBrakeFactor,
     hasLightBar,
     hasCucarachaHorn,
     missingRequired,

@@ -53,15 +53,16 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
   - **Grass**: Slick low-friction surface with strong high-speed understeer and braking penalties.
 - Higher effective handling **carves** more velocity with the nose and redirects scrubbed lateral slip back into forward speed rather than losing it to friction.
 - Turn radius is **tight at low speed** and **widens progressively with speed** (`1 / (1 + excessSpeed × speedPenalty)` above ~18% top speed). **Effective Handling** directly counteracts this speed-widening penalty, while even high-handling builds must brake and/or drift around corners at high speed.
-- **Trail-Braking**: Braking at speed (`> 25` world units/s) shifts weight onto the front tires for up to a **`1.26×`** turn-in boost while dropping speed into a tighter turning radius.
+- **Trail-Braking & Oversteer Correction**: Regular braking at speed (`> 25` world units/s) adds a mild turn-in assist (`up to 1.10×`) while straight that fades out as sideways slip builds; when sliding (`|latSpeed| > 10`), regular braking strongly boosts lateral grip, realigns the nose toward the travel vector, and redirects scrubbed lateral slip into forward momentum (while easing forward brake drag) so catching oversteer preserves speed — stronger and cleaner with better **Front Brakes**.
 - Returning steering to center triggers **caster self-centering**, boosting lateral grip to settle slides cleanly.
 
-### Drifting & Drivetrains
-- Holding **Drift** increases turn-in rate (up to `1.75×` on RWD, with greatly reduced speed-widening), drops lateral grip, and kicks the tail outward at speed (`> 59.5` world units/s).
+### Drifting (Rear Brakes) & Drivetrains
+- Holding **Drift / Rear Brake** (`Shift` / `RB`) increases turn-in rate (up to `1.75×` on RWD, with greatly reduced speed-widening), drops lateral grip, applies a light rear-brake speed scrub, and kicks the tail outward at speed (`> 59.5` world units/s).
+- Better **Rear Brakes** (Disc & higher quality) produce a crisper tail-kick, stronger drift turn-in, lower yaw instability (easier to hold a clean drift angle), and better drift-exit momentum retention.
 - While drifting sideways, yaw instability continuously tries to swing the rear out, requiring active counter-steering.
 - Releasing Drift from a real slide grants a brief **0.45s drift-exit window** with extra lateral-to-forward momentum retention.
 - **Drivetrain Behavior**:
-  - **FWD (`Front-Wheel Drive`)**: Throttle understeer when accelerating through corners, no rear-end power-drift (Drift acts as a light handbrake scrub with reduced drift wear and no drift-exit boost), and high stability on Grass/Mud.
+  - **FWD (`Front-Wheel Drive`)**: Throttle understeer when accelerating through corners, light rear-brake handbrake tail-kick (`0.45×` kick, low instability, reduced drift wear, and no power-slide drift-exit boost), and high stability on Grass/Mud.
   - **RWD (`Rear-Wheel Drive`)**: Sharpest turn-in and full drift tail kick-out/exit retention, with a modest loose-surface acceleration penalty on Dirt, Rocks, Grass, and Mud.
   - **AWD (`Full-Time AWD`)**: Strong all-surface traction (`+8%` loose-surface accel, reduced dirt roughness) and controlled rally slides without pavement bind.
   - **4WD (`4WD Transfer Case`)**: Maximum off-road traction (`+16%` off-road/mud accel, `0.78×` dirt roughness, `+0.08` climb-slope bonus), trading off pavement bind (wider turning radius on asphalt) and weak drift angles.
@@ -70,7 +71,8 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 
 ### Braking & Reverse
 - Braking always takes priority over throttle (pressing **B** / `S` / `Down` brakes even if gas is still held; holding both brakes smoothly to a stop without reversing).
-- Braking power scales strongly with **effective handling** (`0.35 + effHandling × 0.65`) and **vehicle weight** (lighter, higher-handling builds stop much shorter; heavier and overweight builds require earlier braking), plus surface grip.
+- Regular braking is **progressive and softer** (with a low-speed taper to prevent sudden stops), scaled primarily by **Front Brakes** (Low Drum `0.75×` → Std Drum `0.85×` → High Drum / Low Disc `0.95×` → Std Disc `1.08×` → High Disc `1.25×`), **vehicle weight**, modest **effective handling** (`0.75 + effHandling × 0.25`), and surface grip.
+- Regular braking stabilizes the chassis and **corrects oversteer** (boosted lateral grip, yaw realignment toward travel direction, and suppressed high-speed oversteer kick).
 - High-speed braking on **Grass** is heavily degraded.
 - **High-Torque Reverse Gear**: Releasing throttle and holding **B** / `S` / `Down` at low/zero speed engages a dedicated short reverse ratio (`2.35×`, stronger than 1st gear) in the same wheel-torque formula, with a `26 MPH` speed cap.
 
@@ -150,7 +152,7 @@ Winding dirt sections are a depressed rut with rippled mounds on either side. Bo
 - **Pit Strips** are the **only** way to restore Integrity during a race (`+42/s` while grounded).
 
 ### Turbo Boost
-- **Manual Boost**: Available after crossing the start line, off Pit Strips, and while Integrity `> 8`. Consumes **25.5 Integrity/s** (reduced by **Wear Armor**, up to `70%`) while boosting top speed (`~1.22×–1.24×`) and acceleration (`1.85×`). Boosting while **Drifting** is allowed, but with a toned-down effect (`~1.10×–1.11×` top speed, `1.35×` acceleration, and reduced boost thrust) and stacks with weight-scaled **Drift Wear**.
+- **Manual Boost**: Available off Pit Strips and while Integrity `> 8`. Consumes **25.5 Integrity/s** (reduced by **Wear Armor**, up to `70%`) while boosting top speed (`~1.22×–1.24×`) and acceleration (`1.85×`). Boosting while **Drifting** is allowed, but with a toned-down effect (`~1.10×–1.11×` top speed, `1.35×` acceleration, and reduced boost thrust) and stacks with weight-scaled **Drift Wear**.
 - **Boost Pads**: Grant `0.85s` of free boost with zero Integrity cost.
 
 ### Armor Types
@@ -200,7 +202,7 @@ Every chassis and part has a quality tier that scales both its positive and nega
 | Chassis | Examples | Base Cost | Base Weight | Max Weight | Raw Effects |
 | --- | --- | --- | --- | --- | --- |
 | **Cars** | Impreza / Miata / Civic | `$1,600` | `1,650 lbs` | `3,600 lbs` | `+2 HND, +2 PWR, -2 LIFT` |
-| **2-Door Compact** | Wrangler / FJ | `$1,800` | `2,200 lbs` | `4,650 lbs` | `+1 HND, +1 PWR, -1 LIFT` |
+| **2-Door Compact** | Wrangler / FJ | `$1,800` | `2,200 lbs` | `4,550 lbs` | `+1 HND, -1 LIFT` |
 | **4-Door SUV** | Cherokee / 4Runner / Explorer | `$2,000` | `2,800 lbs` | `5,900 lbs` | Neutral |
 | **Full-Size Truck** | Tacoma / Ram 1500 / F-150 | `$2,200` | `3,500 lbs` | `7,900 lbs` | `-1 HND, -1 PWR, +1 LIFT, +1 TRQ, +1 IMP ARM` |
 
@@ -239,8 +241,8 @@ A build has **11 Required Slots** (1 part each) and **1 Unlimited Options Slot**
   - *Skid Plate* (`+1 LIFT, +2 WEAR ARM`, 130 lbs, C1)
 
 ### Weight & Stat Scaling
-- Raw stat totals are converted into normalized `0..1` physics factors (`Handling`, `Lift`, `Power`, `Torque`), while displayed **1.0★–5.0★** ratings are dynamically scaled against the theoretical minimum and maximum possible valid builds (`STAT_BOUNDS`, spanning all chassis, required slots, unique optional parts within `maxWeight`, and LOW/STANDARD/HIGH qualities).
-- Physics weight is calibrated around **4,600 lbs** (`weightFactor = clamp(totalWeight / 4600, 0.72, 1.60)`). Wheel torque is divided by that weight, and rolling, grade, and dirt resistance scale up with it, so lighter builds accelerate faster. Rated top speed scales by `weight^(−0.45)`. Lighter builds also turn and brake faster and take less **barrier-wall** impact damage, while heavier builds carry more coasting inertia, take **less** damage (and deal **more**) in car-to-car collisions and movable **Rock Boulder** hits, and take **more** damage when slamming into immovable walls. Dirt berms, unclimbable terrain steps, and hard landings do **not** scale their impact damage with weight; they scale with low Lift. A heavy rig still needs real torque to accelerate and to hold speed on rough dirt.
+- Raw stat totals are converted into normalized `0..1` physics factors (`Handling`, `Lift`, `Power`, `Torque`) via `STAT_NORM_CONFIG`, and displayed **1.0★–5.0★** ratings map directly from those same physics norms (`1.0★` = physics floor, `5.0★` = physics cap): `Handling` (`-12.5` to `+17.2`), `Lift` (`-5.8` to `+15.0`), `Power` (`-7.3` to `+13.8`), and `Torque` (`-8.3` to `+15.5`).
+- Physics weight is calibrated around **4,600 lbs** (`weightFactor = clamp(totalWeight / 4600, 0.65, 1.60)`). Wheel torque is divided by that weight, and rolling, grade, and dirt resistance scale up with it, so lighter builds accelerate faster. Rated top speed scales by `weight^(−0.28)` and is driven primarily by Engine Power (with a smaller flat-torque contribution). Lighter builds also turn and brake faster and take less **barrier-wall** impact damage, while heavier builds carry more coasting inertia, take **less** damage (and deal **more**) in car-to-car collisions and movable **Rock Boulder** hits, and take **more** damage when slamming into immovable walls. Dirt berms, unclimbable terrain steps, and hard landings do **not** scale their impact damage with weight; they scale with low Lift. A heavy rig still needs real torque to accelerate and to hold speed on rough dirt.
 - **Overweight Penalty**: If `totalWeight > maxWeight`, effective mass for the torque budget becomes `weight × (1 + overweight × 0.5)` and rated top speed is cut by `overweight × 0.28`. Handling and braking are also reduced, and the vehicle takes continuous **Overweight Wear Damage** to Integrity while racing (mitigated by Wear Armor).
 
 ---

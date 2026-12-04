@@ -67,7 +67,7 @@ function nextAiRand(ai) {
 }
 
 export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
-  const laneOffsets = [-14, 14, -6, 8, -18, 10];
+  const laneOffsets = [-28, 28, -17, 17, -6, 6];
   const skillTiers = [1.02, 1.008, 0.996, 0.986, 0.976];
   const diffBoost = 1 + Math.max(0, difficulty - 1.0) * 0.45;
   racer.ai = {
@@ -600,23 +600,28 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const sampleLookFn = (idx) => track.sampleAtT(racer.trackT + lookOffsets[idx]);
     const midPointFn = () => track.sampleAtT(racer.trackT + 0.018 * lenScale);
 
-    let bestCost = Infinity;
-    for (let i = 0; i < MAIN_CANDIDATE_LANES.length; i++) {
-      const lane = MAIN_CANDIDATE_LANES[i];
-      const c = scoreCandidateLane(
-        lane,
-        racer,
-        track,
-        allRacers,
-        turnDir,
-        cornerSharpness,
-        sampleLookFn,
-        midPointFn,
-        approachBiasLane
-      );
-      if (c < bestCost) {
-        bestCost = c;
-        bestLane = lane;
+    if (!racer.startedRace) {
+      // Hold assigned staggered grid lane off the line to prevent start-grid collisions
+      bestLane = ai.preferredLane;
+    } else {
+      let bestCost = Infinity;
+      for (let i = 0; i < MAIN_CANDIDATE_LANES.length; i++) {
+        const lane = MAIN_CANDIDATE_LANES[i];
+        const c = scoreCandidateLane(
+          lane,
+          racer,
+          track,
+          allRacers,
+          turnDir,
+          cornerSharpness,
+          sampleLookFn,
+          midPointFn,
+          approachBiasLane
+        );
+        if (c < bestCost) {
+          bestCost = c;
+          bestLane = lane;
+        }
       }
     }
   }
@@ -686,11 +691,11 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let throttle = clamp(pace, 0.88, 1.0);
   let brake = 0;
 
-  if (sharpCorner && racer.speed > cornerSafeSpeed * 1.12) {
+  if (sharpCorner && racer.speed > cornerSafeSpeed * 1.07) {
     // True braking zone for high-speed entry into tight corners (physics ignores brake if throttle > 0)
     const excess = clamp((racer.speed - cornerSafeSpeed) / 48, 0, 1);
     throttle = 0;
-    brake = 0.28 + excess * 0.67;
+    brake = 0.34 + excess * 0.64;
   } else if (sharpCorner && racer.speed > cornerSafeSpeed) {
     // Feather throttle slightly while carving/drifting through the apex
     const excess = clamp((racer.speed - cornerSafeSpeed) / Math.max(18, cornerSafeSpeed * 0.14), 0, 1);
@@ -758,9 +763,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   }
 
   let boost = false;
-  if (!racer.startedRace) {
-    boost = false;
-  } else if (ai.stuckTimer > 0.45 && racer.integrity > 28) {
+  if (ai.stuckTimer > 0.45 && racer.integrity > 28) {
     boost = true;
   } else if (
     aheadSlope > 0.14 &&
