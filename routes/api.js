@@ -80,6 +80,7 @@ function loadEsmModules() {
 // Server-side in-memory active race sessions (keyed by userId)
 const activeTimeTrials = new Map();
 const activeTournaments = new Map();
+const activeContests = new Map();
 
 function randomSeed32() {
   return crypto.randomBytes(4).readUInt32BE(0) || 1;
@@ -127,8 +128,29 @@ function sanitizeQuestionForClient(q) {
   };
 }
 
+async function ensureSessionFormbarId(req) {
+  if (!req || !req.session) return null;
+  if (req.session.formbarId != null && Number.isFinite(Number(req.session.formbarId))) {
+    return Number(req.session.formbarId);
+  }
+  if (req.session.userId != null) {
+    try {
+      const row = await get('SELECT formbar_id FROM users WHERE id = ?', [req.session.userId]);
+      if (row && row.formbar_id != null && Number.isFinite(Number(row.formbar_id))) {
+        req.session.formbarId = Number(row.formbar_id);
+        return req.session.formbarId;
+      }
+    } catch {
+      // ignore lookup error
+    }
+  }
+  return null;
+}
+
 async function resolveSessionActiveClass(req) {
   if (!req || !req.session) return null;
+  const formbarId = await ensureSessionFormbarId(req);
+
   if (req.session.formbarRefreshToken) {
     try {
       const live = await fetchLiveFormbarActiveClass(req.session.formbarRefreshToken);
@@ -137,11 +159,26 @@ async function resolveSessionActiveClass(req) {
         if (live.refreshToken) {
           req.session.formbarRefreshToken = live.refreshToken;
         }
+        const normLive = normalizeActiveClass(live.activeClass);
+        if (normLive) return normLive;
+      }
+    } catch {
+      // Fall back to Formbar REST API / cached session activeClass
+    }
+  }
+
+  if (formbarId != null) {
+    try {
+      const apiRes = await fetchUserActiveClass(formbarId);
+      if (apiRes.ok) {
+        req.session.activeClass = apiRes.activeClass;
+        return normalizeActiveClass(apiRes.activeClass);
       }
     } catch {
       // Fall back to cached session activeClass
     }
   }
+
   return normalizeActiveClass(req.session.activeClass);
 }
 
@@ -1051,7 +1088,7 @@ router.post('/races/time-trial/start', async (req, res) => {
 
     const raceId = crypto.randomBytes(12).toString('hex');
     const seed = randomSeed32();
-    const isRain = crypto.randomInt(5) === 0; // 1-in-5 chance of rain
+    const isRain = false; // Time Trials always run in clear/dry weather
     const player2Active = Boolean(req.body?.player2Active);
     let p2BuildSnapshot = null;
     if (player2Active) {
@@ -1581,6 +1618,211 @@ router.post('/races/tournament/round-finish', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Contest Mode (Single Race, Random Cup Map, Winner-Takes-All)
+// ---------------------------------------------------------------------------
+router.post('/races/contest/start', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const { playerService, partsData, trackData, gameConfig } = await loadEsmModules();
+    const cup = trackData.getCupById(req.body?.cupId || 'green-circle');
+    if (!cup) return res.status(400).json({ error: 'Unknown cupId' });
+    const cupClass = trackData.getCupClassById(req.body?.classId || 'STANDARD');
+
+    const state = await playerService.loadPlayerSave(db, userId);
+    const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
+    const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
+    if (!activeBuild || !stats || !stats.isRaceReady) {
+      return res.status(400).json({ error: 'Active build is not race-ready.' });
+    }
+
+    const player2Active = Boolean(req.body?.player2Active);
+    let p2Build = null;
+    if (player2Active) {
+      const reqP2Idx = Number.isInteger(req.body?.player2BuildIdx) ? req.body.player2BuildIdx : state.activeBuildIdx;
+      p2Build = state.builds[reqP2Idx] || activeBuild;
+      const p2Stats = p2Build ? partsData.computeBuildStats(p2Build) : null;
+      if (!p2Build || p2Build.listedForSale || !p2Stats || !p2Stats.isRaceReady) {
+        return res.status(400).json({ error: 'Player 2 build is not race-ready.' });
+      }
+    }
+
+    const entryFee = trackData.getContestEntryFee(cup, cupClass.id);
+    const prize = trackData.getContestPrize(cup, cupClass.id);
+    const deductRes = await playerService.deductMoney(db, userId, entryFee);
+    if (!deductRes.ok) {
+      return res.status(400).json({ error: deductRes.error });
+    }
+
+    const cupMaps = trackData.getMapsByCup(cup.id);
+    const chosenMap = cupMaps[crypto.randomInt(cupMaps.length)] || cupMaps[0];
+    const contestId = crypto.randomBytes(12).toString('hex');
+    const seed = randomSeed32();
+    // Contest weather roll: 55% clear, 20% rain, 15% night, 10% hell
+    const weatherRoll = crypto.randomInt(100);
+    const weather = weatherRoll < 55
+      ? 'clear'
+      : weatherRoll < 75
+        ? 'rain'
+        : weatherRoll < 90
+          ? 'night'
+          : 'hell';
+    const isRain = Boolean(gameConfig.getWeatherMode(weather).isRain);
+
+    activeContests.set(String(userId), {
+      contestId,
+      cupId: cup.id,
+      cup,
+      classId: cupClass.id,
+      mapId: chosenMap.id,
+      entryFee,
+      prize,
+      player2Active,
+      buildId: activeBuild.id,
+      buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
+      p2BuildId: p2Build ? p2Build.id : null,
+      p2BuildSnapshot: p2Build ? JSON.parse(JSON.stringify(p2Build)) : null,
+      seed,
+      weather,
+      isRain,
+      startedAt: Date.now(),
+      wreckBreakPromise: null,
+    });
+
+    return res.json({
+      contestId,
+      cupId: cup.id,
+      classId: cupClass.id,
+      mapId: chosenMap.id,
+      entryFee,
+      prize,
+      seed,
+      weather,
+      isRain,
+      player: deductRes.player,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/races/contest/start error:', err);
+    return res.status(500).json({ error: 'Failed to start Contest' });
+  }
+});
+
+router.post('/races/contest/wreck', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const c = activeContests.get(String(userId));
+    if (!c || !req.body?.contestId || req.body.contestId !== c.contestId) {
+      return res.status(400).json({ error: 'Invalid or expired Contest session.' });
+    }
+    if (c.player2Active) {
+      return res.json({ brokenParts: [], player: null });
+    }
+
+    const { playerService } = await loadEsmModules();
+    if (!c.wreckBreakPromise) {
+      c.wreckBreakPromise = playerService.breakRandomPartsOnExplosion(db, userId, c.buildId)
+        .catch((err) => {
+          c.wreckBreakPromise = null;
+          throw err;
+        });
+    }
+    const brk = await c.wreckBreakPromise;
+    return res.json({
+      brokenParts: brk.brokenParts || [],
+      player: brk.player || null,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/races/contest/wreck error:', err);
+    return res.status(500).json({ error: 'Failed to commit Contest wreck damage' });
+  }
+});
+
+router.post('/races/contest/finish', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const c = activeContests.get(String(userId));
+    if (!c || !req.body?.contestId || req.body.contestId !== c.contestId) {
+      return res.status(400).json({ error: 'Invalid or expired Contest session.' });
+    }
+    activeContests.delete(String(userId));
+
+    const { playerService, replayVerifier, trackData } = await loadEsmModules();
+    const mapDef = trackData.MAPS.find((m) => m.id === c.mapId) || null;
+    const isForfeit = Boolean(req.body?.forfeit);
+    const replay = replayVerifier.replaySinglePlayerRace({
+      mapId: c.mapId,
+      build: c.buildSnapshot,
+      p2Build: c.p2BuildSnapshot || c.buildSnapshot,
+      includeAI: true,
+      player2Active: c.player2Active,
+      classId: c.classId || 'STANDARD',
+      seed: c.seed,
+      isRain: Boolean(c.isRain),
+      totalLaps: trackData.getTournamentLaps(c.cup || c.cupId, mapDef),
+      p1InputsRLE: req.body?.p1Inputs,
+      p2InputsRLE: req.body?.p2Inputs,
+      checkpoints: req.body?.checkpoints,
+      forfeit: isForfeit,
+    });
+
+    if (!replay.ok) {
+      return res.status(400).json({ error: replay.error || 'Contest replay verification failed.' });
+    }
+
+    const isForfeitedP1 = Boolean(replay.p1 && replay.p1.dnfReason === 'forfeit');
+    let brokenParts = [];
+    if (!c.player2Active && !isForfeitedP1 && c.wreckBreakPromise) {
+      const brk = await c.wreckBreakPromise;
+      brokenParts = brk.brokenParts || [];
+    } else if (!c.player2Active && !isForfeitedP1 && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
+      const brk = await playerService.breakRandomPartsOnExplosion(db, userId, c.buildId);
+      brokenParts = brk.brokenParts || [];
+    }
+
+    const p1Won = Boolean(replay.p1 && replay.p1.finished && !replay.p1.exploded && replay.p1.rank === 1);
+    const p2Won = Boolean(c.player2Active && replay.p2 && replay.p2.finished && !replay.p2.exploded && replay.p2.rank === 1);
+    const won = p1Won || p2Won;
+    const payout = won ? c.prize : 0;
+
+    const saleRes = await playerService.resolveFacePlaceSales(db, userId);
+    let latestPlayer = saleRes.player;
+    if (payout > 0) {
+      const creditRes = await playerService.creditMoney(db, userId, payout);
+      latestPlayer = creditRes.player;
+    }
+
+    const listings = playerService.refreshFacePlaceListings(userId);
+    return res.json({
+      verified: true,
+      won,
+      payout,
+      entryFee: c.entryFee,
+      prize: c.prize,
+      p1: replay.p1,
+      p2: replay.p2,
+      standings: replay.standings,
+      brokenParts,
+      facePlaceSales: {
+        sold: saleRes.sold,
+        soldBuilds: saleRes.soldBuilds,
+        totalEarned: saleRes.totalEarned,
+        remainingListed: saleRes.remainingListed,
+      },
+      listings,
+      player: latestPlayer,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/races/contest/finish error:', err);
+    return res.status(500).json({ error: 'Failed to verify Contest finish' });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Online Open Tournament Lobbies (for Join Any Eligible browser)
 // ---------------------------------------------------------------------------
 router.get('/online/lobbies', async (req, res) => {
@@ -1620,7 +1862,7 @@ function requireTeacher(req, res, next) {
 }
 
 async function resolveTeacherClassEditPermission(req, activeClass) {
-  const teacherFormbarId = req.session?.formbarId ?? null;
+  const teacherFormbarId = await ensureSessionFormbarId(req);
   const apiKeyOwner = await isApiKeyOwner(teacherFormbarId);
 
   if (!activeClass) {
@@ -1736,7 +1978,7 @@ router.post('/teacher/test-quiz-url', requireTeacher, async (req, res) => {
 async function resolveTeacherTargetUser(rawFormbarId, req) {
   const teacherUserId = req.session.userId;
   const teacherUsername = req.session.user || 'Teacher';
-  const teacherFormbarId = req.session.formbarId ?? null;
+  const teacherFormbarId = await ensureSessionFormbarId(req);
 
   const trimmed = rawFormbarId === undefined || rawFormbarId === null ? '' : String(rawFormbarId).trim();
   if (!trimmed) {

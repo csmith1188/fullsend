@@ -167,6 +167,8 @@ export function addCupClear(clears, cupId, classId) {
 // ---------------------------------------------------------------------------
 export const BASE_CUP_ENTRY_FEE = 250;
 export const BASE_CUP_PAYOUTS = [1500, 900, 500];
+export const BASE_CONTEST_ENTRY_FEE = 50;
+export const BASE_CONTEST_PRIZE = BASE_CONTEST_ENTRY_FEE * 3;
 
 export const CUPS = [
   {
@@ -249,6 +251,17 @@ export function getTournamentPayout(cup, overallRank, classId = 'STANDARD') {
     return payouts[rank - 1];
   }
   return Math.round(getCupEntryFee(c, classId) / 2);
+}
+
+export function getContestEntryFee(cup, classId = 'STANDARD') {
+  const c = typeof cup === 'string' ? getCupById(cup) : (cup || CUPS[0]);
+  const cls = getCupClassById(classId);
+  const mult = Number(c.cashMult) || 1;
+  return Math.round((BASE_CONTEST_ENTRY_FEE * mult * cls.feeMult) / 5) * 5;
+}
+
+export function getContestPrize(cup, classId = 'STANDARD') {
+  return getContestEntryFee(cup, classId) * 3;
 }
 
 // ---------------------------------------------------------------------------

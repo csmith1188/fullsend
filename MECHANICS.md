@@ -13,9 +13,10 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 - **Practice**: Endless solo (or 2P) free-run on the default track (*Canyon Rallycross*) with no lap limit—just a **Best Lap** counter. No cash payout, no leaderboard submission, and wrecking does **not** break parts (wrecking opens a modal to **Restart** or return to **Menu**).
 - **Job**: Players start the game with a job. Endless QuizBank mastery quiz shift paying **$50 per correct answer** (`$0` on wrong answers; shift continues until leaving). Missing **3 questions in a row** gets the player **fired**; while fired, the Job card becomes **Find New Job**, requiring **5 correct answers in a row** (unpaid) to get hired again.
 - **Time Trial**: Solo 3-lap run on any track from either cup against a shared top-6 leaderboard (seeded with 5 rival times). No cash payout; refreshes FacePlace listings.
+- **Contest**: Single winner-takes-all race against 5 AI rivals on a **random map** from the selected Cup (**Green Circle**, **Blue Square**, or **Black Diamond**) using the selected **Low**, **Std**, or **High** tournament class rules for AI bots (and cup lap counts). Requires a small upfront entry fee; players must finish in **1st place** to win the cash prize (2nd–6th and DNF pay `$0`). Refreshes FacePlace listings and resolves FacePlace sales.
 - **Championship Tournament**: Multi-round cup against 5 AI rivals (6 rounds × **7 laps** in **Green Circle Cup**, 6 rounds × 3 laps in **Blue Square Cup**, 6 rounds × 3 laps in **Black Diamond Cup**). Each cup offers **Low**, **Std**, and **High** classes where all AI bots run all Low, all Std, or all High quality parts respectively. Offline, any race-ready player build may enter any class; entry fee is paid upfront and payouts are awarded only at the end of the tournament.
 - **Cup Trophies**: Finishing **1st overall** in a tournament (offline or online) clears that class for the cup. Wins are stored on the career save. The Tournament screen places a **bronze** (Low), **silver** (Std), or **gold** (High) cup on each cup card for the highest class cleared.
-- **Online Multiplayer**: Opens a submenu modal to queue for **Single Race** (random Blue Square track, no entry fee or payout) or **Online Tournament** (cup & Low/Std/High class selectable, separate matchmaking lobbies per `cup + class`, authoritative multi-round server room with upfront entry fees and end-of-tournament payouts). Online tournaments enforce the selected class cap on players: your chassis and every installed part must be at or below the selected class quality.
+- **Online Multiplayer**: Split into **Online Tournament** (cup & Low/Std/High class selectable, separate matchmaking lobbies per `cup + class`, authoritative multi-round server room) and **Online Contest** (single race on a random Blue Square track). Clicking either opens a **Global** / **Local** modal. Online play has **no entry fees or cash payouts**. Online tournaments enforce the selected class cap on players: your chassis and every installed part must be at or below the selected class quality.
 - **Local 2-Player Split-Screen**: When 2 controllers are connected, Player 2 can press **Start** on the Title Screen to toggle 2P split-screen across Practice, Time Trial, and Tournament. Before the race starts, Player 1 picks a car from the Garage and then Player 2 chooses any race-ready car from the Garage (including the same car as P1; P2 gets a distinct livery color if both share the same color). DNF/wrecking in split-screen does not break parts, and the in-race Select/Tab info overlay is disabled during split-screen races.
 
 ---
@@ -118,7 +119,9 @@ Vehicles use either an **Automatic** or **Manual** 5-speed transmission determin
 | **Out of Bounds** | `0.00×` | `0.00×` | `4.0` | `3.00` | Instant vehicle explosion on ground contact/landing. |
 
 ### Rain Weather & Mud Zones
-- When any race starts (Practice, Time Trial, Tournament round, or Online Multiplayer round), there is a **1-in-5 (20%) chance of rain**.
+- **Time Trials** always run in **Clear** (dry daylight) weather.
+- **Tournaments & Online Multiplayer** rounds have a **1-in-5 (20%) chance of rain**.
+- **Contests** roll random weather per race: **55% Clear**, **20% Rain**, **15% Night** (darkness with headlights), and **10% Hell** (rain + very dark night with headlights and mud zones).
 - During rain, each map activates its dedicated **mud overlay layer** (`*-mud.png`), combining intentional map-specific mud traps (apex puddles, split-lane strips, shortcut bogs, and basin crossings) with organic scattered mud puddles while preserving walls, Start/Finish, Pit Strips, and Boost Pads.
 - Rain races feature an overcast skybox, falling rain streaks, darkened wet terrain with visible mud zones on both the track and minimap, slick **Wet Asphalt** handling (favoring light, high-handling cars over heavy, low-handling builds on paved sections to balance heavy/lifted builds' advantage in **Mud**), and full **Mud** physics, AI routing, and squelch audio.
 
@@ -284,8 +287,12 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 ### Race Cash Payouts & Job Income
 - **Job (Build Submenu)**: Players start with a job. Endless QuizBank shift earning **`$50`** per correct answer (`$0` on incorrect answers). Missing **3 questions in a row** fires the player; getting hired again (**Find New Job**) requires **5 correct answers in a row** with no cash payout.
 - **Time Trial & Practice**: **`$0`** (no cash payout).
-- **Online Single Race**: **`$0`** entry fee and **`$0`** payout.
-- **Tournaments (Offline & Online)**: Entry fee is paid when starting; no per-round cash is awarded. Payouts are awarded only upon finishing the tournament, scaled by competition class (**Low** `0.60×`, **Std** `1.00×`, **High** `1.70×`; 4th–6th finishers always receive half the entry fee back):
+- **Online Play (Online Tournament & Online Contest)**: **`$0`** entry fee and **`$0`** payout.
+- **Contests (Single Random-Map Race, Winner Takes All)**: Entry fee is paid upfront; **1st place** wins `3×` entry fee (`$0` for 2nd–6th or DNF), scaled by cup (`1×`/`2×`/`4×`) and class (**Low** `0.60×`, **Std** `1.00×`, **High** `1.70×`):
+  - **Green Circle Cup**: **Low** `$30` entry / `$90` prize — **Std** `$50` entry / `$150` prize — **High** `$85` entry / `$255` prize.
+  - **Blue Square Cup**: **Low** `$60` entry / `$180` prize — **Std** `$100` entry / `$300` prize — **High** `$170` entry / `$510` prize.
+  - **Black Diamond Cup**: **Low** `$120` entry / `$360` prize — **Std** `$200` entry / `$600` prize — **High** `$340` entry / `$1,020` prize.
+- **Offline Tournaments**: Entry fee is paid when starting; no per-round cash is awarded. Payouts are awarded only upon finishing the tournament, scaled by competition class (**Low** `0.60×`, **Std** `1.00×`, **High** `1.70×`; 4th–6th finishers always receive half the entry fee back):
   - **Green Circle Cup**:
     - **Low Class**: `$150` entry — **1st:** `$900`, **2nd:** `$540`, **3rd:** `$300` (`$75` refund for 4th–6th).
     - **Std Class**: `$250` entry — **1st:** `$1,500`, **2nd:** `$900`, **3rd:** `$500` (`$125` refund for 4th–6th).

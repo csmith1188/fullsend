@@ -215,7 +215,9 @@ export function renderHUD(ctx, state, assets) {
     ctx.fillStyle = '#d4e4ff';
     const rdLabel = sessionMode === 'ONLINE'
       ? `ONLINE${state.onlineTournament ? ` RD ${state.onlineTournament.round + 1}/${state.onlineTournament.totalRounds}` : ''}${state.onlinePingMs != null ? ` ${state.onlinePingMs}ms` : ''} `
-      : (state.tournament ? `RD ${state.tournament.round + 1}/${state.tournament.totalRounds} ` : '');
+      : sessionMode === 'CONTEST'
+        ? 'CONTEST '
+        : (state.tournament ? `RD ${state.tournament.round + 1}/${state.tournament.totalRounds} ` : '');
     ctx.fillText(`${rdLabel}${formatTime(raceTime)}`, 14, 34);
   }
 
@@ -607,7 +609,9 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
     ctx.fillText(`L${Math.min(racer.lap, totalLaps)}/${totalLaps}`, 106, 8);
     ctx.font = '8px "Courier New", monospace';
     ctx.fillStyle = '#d4e4ff';
-    const rdLabel = state.tournament ? `RD${state.tournament.round + 1}/${state.tournament.totalRounds} ` : '';
+    const rdLabel = sessionMode === 'CONTEST'
+      ? 'CONTEST '
+      : (state.tournament ? `RD${state.tournament.round + 1}/${state.tournament.totalRounds} ` : '');
     ctx.fillText(`${rdLabel}${formatTime(racer.finished ? racer.finishTime : raceTime)}`, 10, 21);
   }
 

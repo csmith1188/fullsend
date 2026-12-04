@@ -10,7 +10,7 @@ const SQLiteStore = require('connect-sqlite3')(session);
 
 const config = require('./lib/config');
 const { get, run } = require('./lib/db');
-const { verifyFormbarToken, fetchLiveFormbarActiveClass } = require('./lib/formbar-auth');
+const { verifyFormbarToken, fetchLiveFormbarActiveClass, fetchUserActiveClass } = require('./lib/formbar-auth');
 const {
   getEffectiveClassSettings,
   hasAnyOnlineClassOnlyEnabled,
@@ -287,7 +287,7 @@ app.get('/', async (req, res) => {
       isTeacher: false,
       onlineClassOnly: false,
       complexityMultiplier: 1,
-      jobReward: 100,
+      jobReward: 25,
       allPlayersQuizBypass: false,
       quizBypassEnabled: false,
     });
@@ -313,20 +313,35 @@ app.get('/', async (req, res) => {
   let allPlayersQuizBypass = false;
   let quizBypassEnabled = false;
   try {
+    let resolvedActiveClass = req.session.activeClass ?? null;
+    let gotLiveClass = false;
     if (req.session.formbarRefreshToken) {
       try {
         const live = await fetchLiveFormbarActiveClass(req.session.formbarRefreshToken);
         if (live.ok) {
           req.session.activeClass = live.activeClass;
+          resolvedActiveClass = live.activeClass;
           if (live.refreshToken) {
             req.session.formbarRefreshToken = live.refreshToken;
           }
+          if (live.activeClass) gotLiveClass = true;
+        }
+      } catch {
+        // Fall back to REST API / cached session activeClass
+      }
+    }
+    if (!gotLiveClass && req.session.formbarId != null) {
+      try {
+        const apiRes = await fetchUserActiveClass(req.session.formbarId);
+        if (apiRes.ok) {
+          req.session.activeClass = apiRes.activeClass;
+          resolvedActiveClass = apiRes.activeClass;
         }
       } catch {
         // Fall back to cached session activeClass
       }
     }
-    const classSettings = await getEffectiveClassSettings(req.session.activeClass ?? null);
+    const classSettings = await getEffectiveClassSettings(resolvedActiveClass);
     onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
     complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
     jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward)) ? Number(classSettings.jobReward) : 100;

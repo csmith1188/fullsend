@@ -5,10 +5,8 @@ import {
   CUPS,
   getCupById,
   getCupClassById,
-  getCupEntryFee,
   getMapsByCup,
   getTournamentLaps,
-  getTournamentPayout,
 } from '../public/src/track-data.js';
 import { computeBuildStats, getBuildColorIdx, checkBuildClassEligibility } from '../public/src/parts-data.js';
 import {
@@ -26,8 +24,6 @@ import {
   loadPlayerSave,
   makeStarterBuild,
   selectActiveBuild,
-  deductMoney,
-  creditMoney,
   recordTournamentWin,
   breakRandomPartsOnExplosion,
   resolveFacePlaceSales,
@@ -152,7 +148,7 @@ class OnlineRaceRoom {
     this.cup = this.mode === 'tournament' ? (options.cup || getCupById('blue-square')) : null;
     this.cupClass = getCupClassById(options && (options.classId || (options.cupClass && options.cupClass.id)));
     this.classId = this.cupClass.id;
-    this.entryFee = this.mode === 'tournament' && this.cup ? getCupEntryFee(this.cup, this.classId) : 0;
+    this.entryFee = 0;
     this.dbGet = options && options.dbGet ? options.dbGet : null;
     this.dbRun = options && options.dbRun ? options.dbRun : null;
     const singleMapPool = getMapsByCup('blue-square');
@@ -750,10 +746,6 @@ class OnlineRaceRoom {
       }
       const saleRes = await resolveFacePlaceSales(db, client.userId);
       latestPlayer = saleRes.player;
-      if (payout > 0) {
-        const creditRes = await creditMoney(db, client.userId, payout);
-        latestPlayer = creditRes.player;
-      }
       const listings = refreshFacePlace ? refreshFacePlaceListings(client.userId) : null;
       return {
         brokenParts,
@@ -924,9 +916,8 @@ class OnlineRaceRoom {
         return;
       }
 
-      // Final round of online tournament -> pay out top 3 + half entry refund to 4th-6th connected finishers
+      // Final round of online tournament -> no cash payouts; still record 1st place cup trophy & post-race consequences
       this.phase = 'FINISHED';
-      const payoutsByRacerId = new Map();
       const postByRacerId = new Map();
 
       for (let idx = 0; idx < champTable.length; idx++) {
@@ -934,7 +925,6 @@ class OnlineRaceRoom {
         const overallRank = idx + 1;
         const client = this.clients.get(entry.id);
         if (!client || !client.connected) {
-          payoutsByRacerId.set(entry.id, 0);
           if (overallRank === 1 && client && client.userId != null && this.dbGet && this.dbRun) {
             await recordTournamentWin(
               { get: this.dbGet, run: this.dbRun },
@@ -945,9 +935,7 @@ class OnlineRaceRoom {
           }
           continue;
         }
-        const payout = getTournamentPayout(this.cup, overallRank, this.classId);
-        payoutsByRacerId.set(entry.id, payout);
-        const post = await this._applyPostRaceConsequences(client, { payout, refreshFacePlace: true });
+        const post = await this._applyPostRaceConsequences(client, { payout: 0, refreshFacePlace: true });
         if (overallRank === 1 && client.userId != null && this.dbGet && this.dbRun) {
           const winRes = await recordTournamentWin(
             { get: this.dbGet, run: this.dbRun },
@@ -979,7 +967,7 @@ class OnlineRaceRoom {
           disconnected: Boolean(c && !c.connected),
           points: entry.points,
           roundPoints: roundPoints.get(entry.id) || 0,
-          payout: payoutsByRacerId.get(entry.id) || 0,
+          payout: 0,
         };
       });
 
@@ -993,12 +981,12 @@ class OnlineRaceRoom {
             cupName: this.cup.name,
             classId: this.classId,
             classLabel: this.cupClass.fullLabel,
-            entryFee: this.entryFee,
+            entryFee: 0,
             mapId: this.mapDef.id,
             mapName: this.mapDef.name,
             raceStandings,
             standings,
-            yourPayout: payoutsByRacerId.get(c.racerId) || 0,
+            yourPayout: 0,
             playerMoney: post.playerMoney ?? null,
             player: post.player ?? null,
             brokenParts: post.brokenParts || [],
@@ -1309,9 +1297,7 @@ export function attachOnlineServer({
     const remainingMs = lobby.waitDeadline ? Math.max(0, lobby.waitDeadline - now) : null;
 
     const cupClass = lobby.cupClass || getCupClassById('STANDARD');
-    const entryFee = lobby.mode === 'tournament' && lobby.cup
-      ? getCupEntryFee(lobby.cup, cupClass.id)
-      : 0;
+    const entryFee = 0;
     const payload = JSON.stringify({
       type: 'lobby_state',
       status,
@@ -1362,12 +1348,8 @@ export function attachOnlineServer({
     const candidates = lobby.players.splice(0, MAX_PLAYERS);
     const eligible = [];
     const cupClass = lobby.cupClass || getCupClassById('STANDARD');
-    const entryFee = lobby.mode === 'tournament' && lobby.cup
-      ? getCupEntryFee(lobby.cup, cupClass.id)
-      : 0;
 
     if (lobby.mode === 'tournament' && lobby.cup) {
-      const charged = [];
       for (const p of candidates) {
         p.lobbyKey = null;
         if (p.userId == null) {
@@ -1392,35 +1374,15 @@ export function attachOnlineServer({
           p.buildName = freshInfo.buildName;
           p.stats = freshInfo.stats;
           p.color = freshInfo.color;
-
-          if (entryFee > 0) {
-            const deductRes = await deductMoney(db, p.userId, entryFee);
-            if (!deductRes.ok) {
-              sendJson(p.ws, {
-                type: 'queue_error',
-                error: `Insufficient cash for $${entryFee} ${lobby.cup.name} (${cupClass.fullLabel}) entry fee.`,
-              });
-              continue;
-            }
-            p.playerMoney = deductRes.money;
-            charged.push(p);
-          }
           eligible.push(p);
         } catch (err) {
-          console.error('[Online] Failed to validate/deduct entry fee:', err.message);
-          sendJson(p.ws, { type: 'queue_error', error: 'Failed to process tournament entry fee.' });
+          console.error('[Online] Failed to validate tournament player:', err.message);
+          sendJson(p.ws, { type: 'queue_error', error: 'Failed to validate tournament entry.' });
         }
       }
 
       if (eligible.length < MIN_PLAYERS) {
-        // Refund anyone already charged and return them to lobby
-        for (const p of charged) {
-          try {
-            const refundRes = await creditMoney(db, p.userId, entryFee);
-            p.playerMoney = refundRes.money;
-          } catch (err) {
-            console.error('[Online] Failed to refund entry fee:', err.message);
-          }
+        for (const p of eligible) {
           if (p.ws && p.ws.readyState === WebSocket.OPEN) {
             p.lobbyKey = lobby.key;
             lobby.players.push(p);
@@ -1597,7 +1559,6 @@ export function attachOnlineServer({
     if (!lobby || lobby.mode !== 'tournament' || !lobby.cup) return;
     if (lobby.players.length === 0 || lobby.players.length >= MAX_PLAYERS) return;
     const cupClass = lobby.cupClass || getCupClassById('STANDARD');
-    const entryFee = getCupEntryFee(lobby.cup, cupClass.id);
 
     for (const seeker of Array.from(anyTournamentSeekers)) {
       if (lobby.players.length >= MAX_PLAYERS || !lobbies.has(lobby.key)) break;
@@ -1613,7 +1574,6 @@ export function attachOnlineServer({
         const state = await loadPlayerSave(db, e.userId);
         if (!anyTournamentSeekers.has(seeker) || !e.ws || e.ws.readyState !== WebSocket.OPEN) continue;
         if (lobby.players.length >= MAX_PLAYERS || !lobbies.has(lobby.key)) break;
-        if (entryFee > 0 && state.money < entryFee) continue;
         const legalBuilds = getPlayerLegalBuilds(state);
         const chosen = pickLegalBuildForClass(legalBuilds, cupClass.id);
         if (!chosen) continue;
@@ -1680,8 +1640,6 @@ export function attachOnlineServer({
       if (effectiveScope === 'local' && lobby.formbarClassId !== classCheckRes.activeClass) continue;
       if (lobby.players.length === 0 || lobby.players.length >= MAX_PLAYERS) continue;
       const cupClass = lobby.cupClass || getCupClassById('STANDARD');
-      const entryFee = getCupEntryFee(lobby.cup, cupClass.id);
-      if (entryFee > 0 && state.money < entryFee) continue;
       const chosen = pickLegalBuildForClass(legalBuilds, cupClass.id);
       if (!chosen) continue;
       matchingLobbies.push({ lobby, chosen });
@@ -1802,17 +1760,6 @@ export function attachOnlineServer({
       }
     }
 
-    const entryFee = lobby.mode === 'tournament' && lobby.cup
-      ? getCupEntryFee(lobby.cup, cupClass.id)
-      : 0;
-    if (entryFee > 0 && playerInfo.money < entryFee) {
-      sendJson(entry.ws, {
-        type: 'queue_error',
-        error: `Need $${entryFee} entry fee for ${lobby.cup.name} (${cupClass.fullLabel}) (you have $${playerInfo.money.toLocaleString()}).`,
-      });
-      return;
-    }
-
     const started = addPlayerToLobby(lobby, entry, playerInfo);
     if (!started && lobby.mode === 'tournament') {
       matchSeekersIntoLobby(lobby);
@@ -1835,7 +1782,7 @@ export function attachOnlineServer({
         cupShortName: lobby.cup.shortName,
         classId: cupClass.id,
         classLabel: cupClass.fullLabel,
-        entryFee: getCupEntryFee(lobby.cup, cupClass.id),
+        entryFee: 0,
         playerCount: lobby.players.length,
         maxPlayers: MAX_PLAYERS,
         scope: lobby.scope,

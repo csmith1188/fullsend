@@ -13,6 +13,8 @@ import {
   getCupClassById,
   getCupEntryFee,
   getCupPayouts,
+  getContestEntryFee,
+  getContestPrize,
   getTournamentLaps,
   getHighestClearedClassId,
   CLASS_TROPHY_METAL,
@@ -624,6 +626,40 @@ export class CanvasMenuUI {
       ctx.fillStyle = '#ffd23f';
       ctx.fillRect(-r * 0.46, r * 0.50, r * 0.92, r * 0.24);
       ctx.strokeRect(-r * 0.46, r * 0.50, r * 0.92, r * 0.24);
+    } else if (icon === 'contest') {
+      // Checkered Racing Flag on Gold Pole
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      // Pole
+      ctx.fillStyle = '#ffd23f';
+      ctx.fillRect(-r * 0.56, -r * 0.72, r * 0.16, r * 1.46);
+      ctx.strokeRect(-r * 0.56, -r * 0.72, r * 0.16, r * 1.46);
+      // Finial ball
+      ctx.beginPath();
+      ctx.arc(-r * 0.48, -r * 0.76, r * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Flag body (4x3 checkered grid)
+      const fx0 = -r * 0.40;
+      const fy0 = -r * 0.68;
+      const fw0 = r * 1.12;
+      const fh0 = r * 0.84;
+      const cols = 4;
+      const rows = 3;
+      const cw = fw0 / cols;
+      const ch = fh0 / rows;
+      for (let rr = 0; rr < rows; rr++) {
+        for (let cc = 0; cc < cols; cc++) {
+          ctx.fillStyle = (rr + cc) % 2 === 0 ? '#ffffff' : '#141e38';
+          ctx.fillRect(fx0 + cc * cw, fy0 + rr * ch, cw + 0.5, ch + 0.5);
+        }
+      }
+      ctx.strokeStyle = '#080e1a';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(fx0, fy0, fw0, fh0);
+      // Gold accent trim on top/bottom of flag
+      ctx.fillStyle = '#ffd23f';
+      ctx.fillRect(fx0, fy0 - 1, fw0, 2);
     } else if (icon === 'timetrial') {
       // Stopwatch
       // Top crown + side button
@@ -1363,6 +1399,7 @@ export class CanvasMenuUI {
     else if (m === 'ONLINE_LOBBY') this._renderOnlineLobby(ctx, vm, bgFocusId);
     else if (m === 'TIMETRIAL_MENU') this._renderTimeTrial(ctx, vm, bgFocusId);
     else if (m === 'TOURNAMENT_MENU') this._renderTournament(ctx, vm, bgFocusId);
+    else if (m === 'CONTEST_MENU') this._renderContest(ctx, vm, bgFocusId);
     else if (m === 'GARAGE') this._renderGarage(ctx, vm, bgFocusId);
     else if (m === 'FACEPLACE') this._renderFacePlace(ctx, vm, bgFocusId);
     else if (m === 'RAINFOREST') this._renderRainforest(ctx, vm, bgFocusId);
@@ -1718,35 +1755,39 @@ export class CanvasMenuUI {
     this._drawWordmark(ctx, fy + 132);
     this._drawRacingStripe(ctx, fy + 174);
 
-    // 2x2 Mode Cards (Consistent large arcade buttons)
+    // 3x2 Mode Cards (Top: TOURNAMENT, CONTEST, TIME TRIAL; Bottom: ONLINE TOURNAMENT, ONLINE CONTEST, BUILD)
     const gridX = fx + 36;
     const gridY = fy + 214;
     const gridW = fw - 72;
     const cardGap = 18;
-    const cardW = Math.floor((gridW - cardGap) * 0.5);
+    const cardW = Math.floor((gridW - cardGap * 2) / 3);
     const cardH = 128;
 
     const modes = [
-      { id: 'title-mode-0', label: 'TOURNAMENT', icon: 'tournament', onClick: vm.actions.openTournament },
-      { id: 'title-mode-1', label: 'TIME TRIAL', icon: 'timetrial', onClick: vm.actions.openTimeTrial },
-      { id: 'title-mode-2', label: 'PLAY ONLINE', icon: 'online', onClick: vm.actions.openOnline },
-      { id: 'title-mode-3', label: 'BUILD', icon: 'build', onClick: vm.actions.openBuildMenu },
+      { id: 'title-mode-0', label: 'TOURNAMENT', icon: 'tournament', font: FONT.HEAD, onClick: vm.actions.openTournament },
+      { id: 'title-mode-1', label: 'CONTEST', icon: 'contest', font: FONT.HEAD, onClick: vm.actions.openContest },
+      { id: 'title-mode-2', label: 'TIME TRIAL', icon: 'timetrial', font: FONT.HEAD, onClick: vm.actions.openTimeTrial },
+      { id: 'title-mode-3', label: 'ONLINE TOURNAMENT', icon: 'online', font: FONT.BODY, onClick: vm.actions.openOnlineTournament },
+      { id: 'title-mode-4', label: 'ONLINE CONTEST', icon: 'online', font: FONT.BODY, onClick: vm.actions.openOnlineContest },
+      { id: 'title-mode-5', label: 'BUILD', icon: 'build', font: FONT.HEAD, onClick: vm.actions.openBuildMenu },
     ];
 
     modes.forEach((m, idx) => {
-      const col = idx % 2;
-      const row = Math.floor(idx / 2);
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const bx = gridX + col * (cardW + cardGap);
+      const bw = col === 2 ? (gridX + gridW - bx) : cardW;
       this._drawButton(ctx, {
         id: m.id,
-        x: gridX + col * (cardW + cardGap),
+        x: bx,
         y: gridY + row * (cardH + cardGap),
-        w: cardW,
+        w: bw,
         h: cardH,
         label: m.label,
         icon: m.icon,
-        iconSize: 44,
+        iconSize: 38,
         variant: 'secondary',
-        font: FONT.TITLE,
+        font: m.font,
         focusId,
         onClick: m.onClick,
       });
@@ -1926,7 +1967,7 @@ export class CanvasMenuUI {
 
     // --- HEADER BAR (NO BACK BUTTON) ---
     const topY = fy + 10;
-    const headerTitle = 'ONLINE SINGLE RACE';
+    const headerTitle = 'ONLINE CONTEST';
     const headerW = this._measurePillWidth(ctx, headerTitle, FONT.HEAD, { minW: 260, padX: 28 });
     this._drawPill(ctx, innerX, topY, headerW, 40, headerTitle, {
       bg: '#0c2438',
@@ -2088,7 +2129,7 @@ export class CanvasMenuUI {
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
-      label: 'PLAY SINGLE RACE',
+      label: 'PLAY ONLINE CONTEST',
       variant: 'secondary',
       font: FONT.HEAD,
       disabled: !hasAnyLegalCar,
@@ -2271,8 +2312,7 @@ export class CanvasMenuUI {
           const lobCup = getCupById(lob.cupId);
           const lobClass = getCupClassById(lob.classId);
           const legalForClass = vm.getLegalBuildCountForClass ? vm.getLegalBuildCountForClass(lobClass.id) : 0;
-          const canAffordLob = vm.money >= (lob.entryFee || 0);
-          const eligible = legalForClass > 0 && canAffordLob;
+          const eligible = legalForClass > 0;
           const hitId = `online-open-lobby-${idx}`;
           const hovered = eligible && this._isHovered(hitId);
 
@@ -2302,14 +2342,14 @@ export class CanvasMenuUI {
           ctx.fillStyle = COL.cyan;
           ctx.textAlign = 'center';
           ctx.fillText(
-            `${lob.playerCount}/${lob.maxPlayers} PLAYERS  •  $${(lob.entryFee || 0).toLocaleString()} ENTRY`,
+            `${lob.playerCount}/${lob.maxPlayers} PLAYERS  •  FREE ENTRY`,
             innerX + innerW * 0.58,
             ry + rowH * 0.5
           );
 
           const statusTxt = eligible
             ? 'ELIGIBLE'
-            : (legalForClass === 0 ? `NO ${lobClass.label} LEGAL CAR` : 'INSUFFICIENT CASH');
+            : `NO ${lobClass.label} LEGAL CAR`;
           ctx.fillStyle = eligible ? COL.green : '#ff9c9c';
           ctx.textAlign = 'right';
           ctx.fillText(statusTxt, innerX + innerW - 32, ry + rowH * 0.5);
@@ -2434,7 +2474,7 @@ export class CanvasMenuUI {
       ctx.font = FONT.SMALL;
       ctx.fillStyle = (active || lit) ? '#fff0a8' : '#dce8ff';
       ctx.fillText(
-        this._fitText(ctx, `ENTRY: $${clsFee.toLocaleString()}  •  ${capLabel}`, bw - 18),
+        this._fitText(ctx, `FREE ENTRY  •  ${capLabel}`, bw - 18),
         midX,
         clsY + 40
       );
@@ -2444,7 +2484,7 @@ export class CanvasMenuUI {
       ctx.fillText(
         this._fitText(
           ctx,
-          `1ST $${clsPayouts[0].toLocaleString()} • 2ND $${clsPayouts[1].toLocaleString()} • 3RD $${clsPayouts[2].toLocaleString()}`,
+          `NO PAYOUT  •  ${cls.botDesc.toUpperCase()}`,
           bw - 18
         ),
         midX,
@@ -2526,15 +2566,11 @@ export class CanvasMenuUI {
 
       ctx.font = FONT.SMALL;
       ctx.fillStyle = '#dce8ff';
-      ctx.fillText(`${activeClass.fullLabel}  •  ENTRY $${entryFee.toLocaleString()}`, cx + 14, cy + 50);
+      ctx.fillText(`${activeClass.fullLabel}  •  FREE ENTRY`, cx + 14, cy + 50);
       ctx.fillStyle = COL.green;
-      ctx.fillText(
-        this._fitText(ctx, `1ST $${payouts[0].toLocaleString()} • 2ND $${payouts[1].toLocaleString()} • 3RD $${payouts[2].toLocaleString()}`, cw - 28),
-        cx + 14,
-        cy + 74
-      );
+      ctx.fillText('NO ENTRY FEE  •  NO CASH PAYOUT', cx + 14, cy + 74);
       ctx.fillStyle = '#a8c4e8';
-      ctx.fillText(`4TH-6TH: $${halfRefund.toLocaleString()} BACK  •  END PAYOUT ONLY`, cx + 14, cy + 98);
+      ctx.fillText(`${activeClass.botDesc.toUpperCase()}`, cx + 14, cy + 98);
     }
 
     // --- LEGAL VEHICLES PREVIEW STRIP (FILTERED TO CLASS) ---
@@ -2544,9 +2580,7 @@ export class CanvasMenuUI {
       ? 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts in Garage!'
       : (legalClassCount === 0
           ? `No legal vehicles for ${activeClass.fullLabel} (max ${activeClass.label} quality parts online).`
-          : (!canAfford
-              ? `Insufficient cash for $${entryFee.toLocaleString()} entry fee (you have $${vm.money.toLocaleString()}).`
-              : ''));
+          : '');
 
     this._drawLegalVehiclesStrip(ctx, vm, {
       x: innerX,
@@ -2565,10 +2599,10 @@ export class CanvasMenuUI {
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
-      label: entryFee > 0 ? `CREATE LOBBY ($${entryFee.toLocaleString()})` : 'CREATE LOBBY',
+      label: 'CREATE LOBBY',
       variant: 'secondary',
       font: FONT.HEAD,
-      disabled: legalClassCount === 0 || !canAfford,
+      disabled: legalClassCount === 0,
       focusId,
       onClick: vm.actions.joinOnlineTournament,
     });
@@ -2606,7 +2640,7 @@ export class CanvasMenuUI {
       ? 'ONLINE TOURNAMENT • ANY ELIGIBLE'
       : (isTournLobby
           ? `ONLINE ${lobby.cupName || lobbyCup.shortName} • ${lobby.classLabel || lobbyClass.fullLabel}`
-          : 'ONLINE SINGLE RACE');
+          : 'ONLINE CONTEST');
 
     const lobbyTitleW = this._measurePillWidth(ctx, lobbyTitle, FONT.BODY, {
       minW: 320,
@@ -2655,7 +2689,7 @@ export class CanvasMenuUI {
       const modeDetail = isAnySearch
         ? `${scopeTag}  •  AUTO-JOINING FIRST OPEN LOBBY WITH A LEGAL CAR IN YOUR GARAGE`
         : (isTournLobby
-            ? `${scopeTag}  •  ENTRY FEE: $${lobby.entryFee || getCupEntryFee(lobbyCup, lobbyClass.id)} AT START  •  ${lobbyClass.label} BOTS FILL OPEN SLOTS`
+            ? `${scopeTag}  •  FREE ENTRY  •  ${lobbyClass.label} BOTS FILL OPEN SLOTS`
             : `${scopeTag}  •  RANDOM BLUE SQUARE TRACK  •  NO ENTRY FEE  •  BOTS FILL OPEN SLOTS`);
       const countTxt = isAnySearch
         ? modeDetail
@@ -2764,7 +2798,7 @@ export class CanvasMenuUI {
     ctx.fillStyle = COL.cyan;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText('PLAY ONLINE', UI_W * 0.5, fy + 22);
+    ctx.fillText((modal && modal.title) || 'PLAY ONLINE', UI_W * 0.5, fy + 22);
 
     const startX = Math.round((UI_W - btnW) * 0.5);
     const startY = fy + 66;
@@ -2777,7 +2811,7 @@ export class CanvasMenuUI {
         w: btnW,
         h: btnH,
         label: opt.label,
-        variant: opt.kind === 'tournament' ? 'primary' : 'secondary',
+        variant: opt.scope === 'global' ? 'primary' : 'secondary',
         font: FONT.BODY,
         focusId,
         onClick: () => vm.actions.selectOnlineMode(idx),
@@ -3459,6 +3493,238 @@ export class CanvasMenuUI {
     });
     this._drawButton(ctx, {
       id: 'tourn-back-btn',
+      x: Math.round(UI_W * 0.5 + 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.HEAD,
+      focusId,
+      onClick: vm.actions.openMainMenu,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 4B. CONTEST SETUP (SINGLE RANDOM-MAP RACE, WINNER TAKES ALL)
+  // -------------------------------------------------------------------------
+  _renderContest(ctx, vm, focusId) {
+    const fw = 1244;
+    const fh = 696;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const activeCup = getCupById(vm.selectedContestCupId);
+    const activeClass = getCupClassById(vm.selectedContestClassId);
+    const cupMaps = vm.contestCupMaps || MAPS;
+    const entryFee = getContestEntryFee(activeCup, activeClass.id);
+    const prize = getContestPrize(activeCup, activeClass.id);
+    const canAfford = vm.money >= entryFee;
+
+    const innerX = fx + 18;
+    const innerW = fw - 36;
+
+    // --- HEADER BAR ---
+    const topY = fy + 10;
+    this._drawPill(ctx, innerX, topY, 210, 40, 'CONTEST', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.HEAD,
+    });
+
+    this._drawPill(
+      ctx,
+      innerX + 222,
+      topY,
+      innerW - 222 - 180,
+      40,
+      `RANDOM ${activeCup.shortName} TRACK  •  1ST PLACE WINS $${prize.toLocaleString()}  •  2ND-6TH: $0`,
+      {
+        bg: '#0c1633',
+        border: '#4667a8',
+        color: COL.cyan,
+        font: FONT.SMALL,
+      }
+    );
+
+    this._drawPill(ctx, fx + fw - 18 - 168, topY, 168, 40, `$${vm.money.toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    // --- EXPANDED CUP CARDS ---
+    const cupY = fy + 60;
+    const cupH = 114;
+    const gap = 12;
+    const cardW = Math.floor((innerW - gap * 2) / 3);
+
+    this._drawTournamentCupCards(ctx, vm, {
+      innerX,
+      innerW,
+      cupY,
+      cupH,
+      gap,
+      cardW,
+      activeCup,
+      focusId,
+      idPrefix: 'contest-cup',
+      onSelect: (cupId) => vm.actions.selectContestCup(cupId),
+    });
+
+    // --- EXPANDED CLASS BUTTONS (ENTRY FEE + 1ST PLACE WINNER-TAKES-ALL PRIZE) ---
+    const clsY = cupY + cupH + gap;
+    const clsH = 84;
+
+    CUP_CLASS_LIST.forEach((cls, idx) => {
+      const bx = innerX + idx * (cardW + gap);
+      const bw = idx === CUP_CLASS_LIST.length - 1 ? (innerX + innerW - bx) : cardW;
+      const id = `contest-class-${idx}`;
+      const active = cls.id === activeClass.id;
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+      const lit = focused || hovered;
+
+      const clsFee = getContestEntryFee(activeCup, cls.id);
+      const clsPrize = getContestPrize(activeCup, cls.id);
+
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(bx + 3, clsY + 3, bw, clsH);
+
+      const bg = lit
+        ? '#c92a2a'
+        : active
+          ? (cls.id === 'LOW' ? '#4a2415' : (cls.id === 'HIGH' ? '#4a3d0a' : '#153463'))
+          : '#0a132c';
+      const border = (lit || active) ? (lit ? COL.gold : cls.color) : '#4667a8';
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, clsY, bw, clsH);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = (focused || active) ? 3 : 2;
+      ctx.strokeRect(bx + 1, clsY + 1, bw - 2, clsH - 2);
+
+      const midX = bx + bw * 0.5;
+      ctx.font = FONT.HEAD;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = COL.black;
+      ctx.fillText(cls.fullLabel, midX + 2, clsY + 12);
+      ctx.fillStyle = (active || lit) ? '#ffffff' : cls.color;
+      ctx.fillText(cls.fullLabel, midX, clsY + 10);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = (active || lit) ? '#fff0a8' : '#dce8ff';
+      ctx.fillText(
+        this._fitText(ctx, `ENTRY: $${clsFee.toLocaleString()}  •  ${cls.botDesc.toUpperCase()}`, bw - 18),
+        midX,
+        clsY + 40
+      );
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.green;
+      ctx.fillText(
+        this._fitText(ctx, `1ST PLACE PRIZE: $${clsPrize.toLocaleString()}  (WINNER TAKES ALL)`, bw - 18),
+        midX,
+        clsY + 60
+      );
+
+      this._registerHit({
+        id,
+        x: bx,
+        y: clsY,
+        w: bw,
+        h: clsH,
+        onClick: () => vm.actions.selectContestClass(cls.id),
+      });
+    });
+
+    // --- 3x2 RANDOM TRACK POOL GRID WITH MAP THUMBNAILS ---
+    const gridY = clsY + clsH + gap;
+    const cardH = 126;
+
+    cupMaps.forEach((m, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const cx = innerX + col * (cardW + gap);
+      const cw = col === 2 ? (innerX + innerW - cx) : cardW;
+      const cy = gridY + row * (cardH + gap);
+      this._drawSubPanel(ctx, cx, cy, cw, cardH, '#0c1633', activeCup.color);
+
+      const thumbSize = 104;
+      const thumbX = cx + 11;
+      const thumbY = cy + 11;
+      ctx.fillStyle = '#060d20';
+      ctx.fillRect(thumbX, thumbY, thumbSize, thumbSize);
+      const thumbCanvas = this._getMapThumbnail(m);
+      if (thumbCanvas) {
+        ctx.drawImage(thumbCanvas, thumbX, thumbY, thumbSize, thumbSize);
+      } else {
+        ctx.font = FONT.TINY;
+        ctx.fillStyle = COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('MAP', thumbX + thumbSize * 0.5, thumbY + thumbSize * 0.5);
+      }
+      ctx.strokeStyle = activeCup.color;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(thumbX + 0.5, thumbY + 0.5, thumbSize - 1, thumbSize - 1);
+
+      const tx = thumbX + thumbSize + 12;
+      const tw = cw - (tx - cx) - 12;
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.cyan;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(`RANDOM POOL • ${getTournamentLaps(activeCup, m)} LAPS`, tx, cy + 14);
+
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#ffffff';
+      this._drawWrappedText(ctx, m.name, tx, cy + 40, tw, 24, 2);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.gold;
+      ctx.fillText(this._fitText(ctx, m.badge, tw), tx, cy + 94);
+    });
+
+    // --- LEGAL VEHICLES PREVIEW STRIP ---
+    const hasLegal = (vm.legalRaceBuildCount || (vm.legalRaceBuilds ? vm.legalRaceBuilds.length : 0)) > 0;
+    const statusY = gridY + 2 * cardH + gap + gap;
+    const statusH = 66;
+    const warnMsg = !hasLegal
+      ? 'No race-ready vehicles in your Garage. Repair broken parts or install missing required parts in Garage!'
+      : (!canAfford ? `Insufficient cash for $${entryFee.toLocaleString()} entry fee (you have $${vm.money.toLocaleString()}). Try Job in Build menu!` : '');
+
+    this._drawLegalVehiclesStrip(ctx, vm, {
+      x: innerX,
+      y: statusY,
+      w: innerW,
+      h: statusH,
+      warnMsg,
+    });
+
+    // --- BOTTOM ACTION BUTTONS ---
+    const btnW = 250;
+    const btnY = fy + fh - 58;
+    this._drawButton(ctx, {
+      id: 'contest-start-btn',
+      x: Math.round(UI_W * 0.5 - btnW - 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: entryFee > 0 ? `START ($${entryFee.toLocaleString()})` : 'START',
+      variant: 'secondary',
+      font: FONT.HEAD,
+      disabled: !hasLegal || !canAfford,
+      focusId,
+      onClick: vm.actions.startContest,
+    });
+    this._drawButton(ctx, {
+      id: 'contest-back-btn',
       x: Math.round(UI_W * 0.5 + 12),
       y: btnY,
       w: btnW,
@@ -5132,7 +5398,7 @@ export class CanvasMenuUI {
   // -------------------------------------------------------------------------
   _renderPause(ctx, vm, focusId) {
     const isOnline = vm.sessionMode === 'ONLINE';
-    const isTournament = vm.sessionMode === 'TOURNAMENT';
+    const isForfeitable = vm.sessionMode === 'TOURNAMENT' || vm.sessionMode === 'CONTEST';
     const fw = isOnline ? 720 : 820;
     const fh = 240;
     const fx = Math.round((UI_W - fw) * 0.5);
@@ -5159,7 +5425,7 @@ export class CanvasMenuUI {
         ]
       : [
           { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
-          isTournament
+          isForfeitable
             ? { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound }
             : { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
           { id: 'pause-2', label: 'GARAGE', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
@@ -5220,7 +5486,9 @@ export class CanvasMenuUI {
       const prefix = rs.isOnline ? 'ONLINE ' : '';
       headerTitle = `${prefix}${ti.cupName} • RD ${ti.round + 1}/${ti.totalRounds}`;
     } else if (rs.isOnline) {
-      headerTitle = 'ONLINE SINGLE RACE';
+      headerTitle = 'ONLINE CONTEST';
+    } else if (rs.sessionMode === 'CONTEST') {
+      headerTitle = rs.contestTitle || 'CONTEST';
     } else if (rs.sessionMode === 'TIME_TRIAL') {
       headerTitle = 'TIME TRIAL';
     } else {
