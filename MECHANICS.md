@@ -62,32 +62,30 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 - Braking always takes priority over throttle (pressing **B** / `S` / `Down` brakes even if gas is still held; holding both brakes smoothly to a stop without reversing).
 - Braking power scales strongly with **effective handling** (`0.35 + effHandling × 0.65`) and **vehicle weight** (lighter, higher-handling builds stop much shorter; heavier and overweight builds require earlier braking), plus surface grip.
 - High-speed braking on **Grass** is heavily degraded.
-- **High-Torque Reverse Gear**: Releasing throttle and holding **B** / `S` / `Down` at low/zero speed engages a dedicated short, high-torque reverse gear (`2.35×` torque multiplier — stronger than 1st gear — with low-drag pull, uphill reverse crawl assist, and a `26 MPH` speed cap).
+- **High-Torque Reverse Gear**: Releasing throttle and holding **B** / `S` / `Down` at low/zero speed engages a dedicated short reverse ratio (`2.35×`, stronger than 1st gear) in the same wheel-torque formula, with a `26 MPH` speed cap.
 
 ### 5-Speed Transmission & Tachometer
 Vehicles use either an **Automatic** or **Manual** 5-speed transmission determined by the installed transmission part.
 
-| Gear | Top Speed Cap (% of Top Speed) | Torque Mult | Accel Mult | Role |
-| --- | --- | --- | --- | --- |
-| **1** | 28% | `1.85×` | `0.42×` | Punchy launch & steep hill crawling |
-| **2** | 50% | `1.48×` | `0.32×` | Low-speed acceleration & tight hairpins |
-| **3** | 75% | `1.15×` | `0.26×` | Mid-range cornering ceiling |
-| **4** | 102% | `0.90×` | `0.21×` | Full rated top speed on standard straights |
-| **5** | 138% | `0.65×` | `0.15×` | Tall low-torque overdrive for long straights, downhills, or boost |
+| Gear | Top Speed Cap (% of Top Speed) | Torque Ratio | Role |
+| --- | --- | --- | --- |
+| **1** | 28% | `1.85×` | Punchy launch & steep hill crawling |
+| **2** | 50% | `1.48×` | Low-speed acceleration & tight hairpins |
+| **3** | 75% | `1.15×` | Mid-range cornering ceiling |
+| **4** | 102% | `0.90×` | Full rated top speed on standard straights |
+| **5** | 138% | `0.65×` | Tall low-torque overdrive for long straights, downhills, or boost |
 
 - **Lugging**: Shifting into 3rd–5th gear below its powerband RPM reduces acceleration down to as low as `40%`.
-- **Gears convert power into torque** for climbs and rough dirt only. Wheel torque is `(torque × 0.45 + power × 0.55) × torqueMult`, then divided by weight. Flat pavement acceleration stays on `spec.accel × accelMult`, so asphalt launches are unchanged. 1st gear turns power into climbing torque; 5th stays a low-torque overdrive.
+- **Gears convert power into torque** for every surface. Wheel torque is `enginePower × torqueRatio + torqueFlat`. `enginePower` is `max(0.45, 1 + powerDelta × 0.55)` from flat power points. `torqueFlat` is `torqueDelta × 0.40` from flat torque points (zero on a neutral build, and not multiplied by the gear). Acceleration is `max(0, wheelTorque × surfaceGrip − resistance) / weight × (159.375 × 0.42) / (1.85 − 0.22)`, times lugging and the upper-RPM taper. Resistance is weight times rolling (`0.22`), uphill grade (`slope × 1.85`), and dirt roughness above `0.12` (`× 0.35`). Surface grip is that surface's accel multiplier. A neutral 4,600 lb car in 1st still launches at `159.375 × 0.42` world units/s². 5th runs out of torque before the 138% cap when the car is heavy or torque-negative.
+- **Rated top speed** (garage MPH) is the 4th-gear asphalt number. Drive ratio is `(enginePower × 0.90 + torqueFlat) / 0.90`, then `driveScale = 1 + (driveRatio − 1) × (0.21 / 0.55)`, and top speed is `baseTop × driveScale × weight^(−0.45) × (1 − overweight × 0.28)`. Engine power still swings acceleration by `±55%`, and only the old `±21%` slice of that swing reaches top speed. Neutral points and neutral weight keep the chassis base. Each gear's cap is still that top speed times its speed fraction times the surface speed multiplier.
 - **Rev-Limiter Engine Braking**: Exceeding the current gear's speed cap applies soft engine braking.
 - **Auto Shifting**: Upshifts near redline (`91%` RPM, `95%` into 5th only on flat/downhill grades) and downshifts when RPM drops or when climbing steep grades.
 - **Manual Shifting**: Gives direct control over gear selection (a flashing `SHIFT!` alert appears near redline on the HUD).
 
 ### Elevation, Slopes & Airborne Physics
 - Tracks use a bilinearly interpolated heightmap (`track-height.png`) to compute forward slope, step slope, and lateral banking.
-- **Uphill / Downhill Gravity**: Uphill grades pull the vehicle backward (causing rollback with zero throttle); downhill grades add acceleration.
-  - On **pavement**, geared Power (`52%`) and geared Torque (`48%`) share hill climbing.
-  - On **off-road surfaces**, geared **Torque** (`70%`) dominates hill climbing over geared Power (`30%`).
-  - Low gears multiply both, so 1st gear crawls up steep climbs. 5th gear climbs poorly.
-- **Unclimbable Hills / Steep Ledges**: Hitting a forward step steeper than `maxClimbSlope` (geared torque/power + Lift clearance) stalls forward progress and deals **Impact Damage**. Terrain-step damage scales with low-lift vulnerability (`1.35 - lift × 0.75`) and is mitigated by Impact Armor. It does **not** use the barrier-wall weight multiplier.
+- **Uphill / Downhill Gravity**: Uphill grade is resistance inside the torque budget, so 1st gear climbs and 5th bogs. Zero throttle still rolls backward down the hill. A throttle that comes up short rolls back only by the missing torque, so the gearbox can downshift. Downhill grades add acceleration. 1st gear crawls when wheel torque is close to the grade and the face is still climbable. A car with too little torque does not get that crawl.
+- **Unclimbable Hills / Steep Ledges**: Hitting a forward step steeper than `maxClimbSlope` (wheel torque / weight + Lift clearance) stalls forward progress and deals **Impact Damage**. Terrain-step damage scales with low-lift vulnerability (`1.35 - lift × 0.75`) and is mitigated by Impact Armor. It does **not** use the barrier-wall weight multiplier.
 - **Groove Berms**: Driving sideways into a flank steeper than `maxClimbSlope` (lateral speed `> 36`) scrapes the undercarriage: same low-lift impact (capped lower than a head-on step), plus a bleed of lateral and forward speed. A lifted rig whose clearance already clears the flank drives over it. Sitting in the trough with little lateral speed does not count.
 - **Banked Corners**: On pavement, lateral slope pulls every vehicle toward the inside apex. On dirt, rocks, and off-track, that pull is scaled by `clamp((1.15 - lift) / weight, 0.35, 1.40)`, so light low-lift cars are sucked into the groove and heavy lifted rigs can drive straight over the mounds.
 - **Jumps & Air Control**: Crests and drop-offs launch the vehicle airborne above `155` on pavement and above `140` off-road. Pavement vertical launch is capped at `15`; off-road crests are capped at `18`. Airborne cars experience minimal air drag, no surface slowdown, and reduced steering (`0.24×`). Holding **Brake** slightly flattens descent (`0.86×` gravity); holding **Throttle** settles quicker (`1.08×` gravity).
@@ -100,7 +98,7 @@ Vehicles use either an **Automatic** or **Manual** 5-speed transmission determin
 | Surface | Speed Mult | Accel Mult | Lateral Grip | Drag | Special Behavior |
 | --- | --- | --- | --- | --- | --- |
 | **Asphalt / Start-Finish** | `1.00×` | `1.00×` | `7.4` | `0.55` | Full Handling bonus; zero wear. |
-| **Canyon Dirt** | `0.42×–0.96×` (groove vs mound) | `0.76×` (Lift-scaled) | `5.2` | `1.15` plus roughness | Smooth groove stays near `0.94×`. Rough mounds fall back to the lift curve and lose more speed unless geared torque-to-weight is high. |
+| **Canyon Dirt** | `0.42×–0.96×` (groove vs mound) | `0.76×` (Lift-scaled) | `5.2` | `1.15` plus roughness | Smooth groove stays near `0.94×`. Rough mounds fall back to the lift curve and lose more speed unless wheel torque per weight is high. |
 | **Rocky Trail** | `0.38×–1.12×` (Lift-scaled) | `0.60×` (Lift-scaled) | `4.4` | `1.75` | **2×** Dirt Lift Damage; heavy slowdown for low-lift builds. |
 | **Rough Off-Track** | `0.40×–1.10×` (Lift-scaled) | `0.62×` (Lift-scaled) | `2.1` | `1.70` | **2×** Dirt Lift Damage; rough rumble & slowdown. |
 | **Grass (Slip)** | `0.93×` | `0.90×` | `0.85` | `0.72` | Minimal speed loss, zero Lift Damage, but very slippery (`0.58×` steer, poor high-speed braking). |
@@ -128,7 +126,7 @@ On **Dirt**, wear follows slope roughness (`|lateral slope|`, pitch change, and 
 Winding dirt sections are a depressed rut with rippled mounds on either side. Both are still the Dirt surface; physics tells them apart from the heightmap.
 
 - **In the groove** (low roughness): packed-dirt speed near `0.94×`, light camber that centers a low-lift car, and very little lift wear.
-- **On the mounds** (high roughness): speed blends back toward the old lift curve (`0.58×` at no lift up to `1.18×` at full lift), then drops further by up to about `24%` when roughness exceeds geared torque-to-weight. Drag rises with the same ratio. A car in 4th/5th bogs. A high-torque truck holds more speed.
+- **On the mounds** (high roughness): speed blends back toward the old lift curve (`0.58×` at no lift up to `1.18×` at full lift), then drops further by up to about `24%` when roughness exceeds wheel torque per weight. The same roughness is also mass-scaled resistance subtracted from wheel torque. Drag rises with the speed ratio. A car in 4th/5th bogs. A high-torque truck holds more speed.
 - Roughness does not create a new surface, and track images are unchanged.
 
 ---
@@ -224,8 +222,8 @@ A build has **10 Required Slots** (1 part each) and **1 Unlimited Options Slot**
 
 ### Weight & Stat Scaling
 - Raw stat totals are converted into normalized `0..1` physics factors (`Handling`, `Lift`, `Power`, `Torque`), while displayed **1.0★–5.0★** ratings are dynamically scaled against the theoretical minimum and maximum possible valid builds (`STAT_BOUNDS`, spanning all chassis, required slots, unique optional parts within `maxWeight`, and LOW/STANDARD/HIGH qualities).
-- Physics weight is calibrated around **4,600 lbs** (`weightFactor = clamp(totalWeight / 4600, 0.72, 1.60)`). Lighter builds accelerate, turn, and brake faster and take less **barrier-wall** impact damage, while heavier builds carry more coasting inertia, take **less** damage (and deal **more**) in car-to-car collisions and movable **Rock Boulder** hits, and take **more** damage when slamming into immovable walls. Dirt berms, unclimbable terrain steps, and hard landings do **not** scale with weight; they scale with low Lift. Weight still reduces geared torque-to-weight, so a heavy rig needs real torque to hold speed on rough dirt.
-- **Overweight Penalty**: If `totalWeight > maxWeight`, the vehicle suffers additional penalties to top speed, acceleration, handling, and braking, plus continuous **Overweight Wear Damage** to Integrity while racing (mitigated by Wear Armor).
+- Physics weight is calibrated around **4,600 lbs** (`weightFactor = clamp(totalWeight / 4600, 0.72, 1.60)`). Wheel torque is divided by that weight, and rolling, grade, and dirt resistance scale up with it, so lighter builds accelerate faster. Rated top speed scales by `weight^(−0.45)`. Lighter builds also turn and brake faster and take less **barrier-wall** impact damage, while heavier builds carry more coasting inertia, take **less** damage (and deal **more**) in car-to-car collisions and movable **Rock Boulder** hits, and take **more** damage when slamming into immovable walls. Dirt berms, unclimbable terrain steps, and hard landings do **not** scale their impact damage with weight; they scale with low Lift. A heavy rig still needs real torque to accelerate and to hold speed on rough dirt.
+- **Overweight Penalty**: If `totalWeight > maxWeight`, effective mass for the torque budget becomes `weight × (1 + overweight × 0.5)` and rated top speed is cut by `overweight × 0.28`. Handling and braking are also reduced, and the vehicle takes continuous **Overweight Wear Damage** to Integrity while racing (mitigated by Wear Armor).
 
 ---
 

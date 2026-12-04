@@ -2,6 +2,14 @@
 // Structured so brand-name offroad SUVs/trucks can be expanded cleanly later.
 
 import { computeBuildStats, normalizeQualityId } from './parts-data.js';
+import {
+  enginePowerFromDelta,
+  torqueFlatFromDelta,
+  ratedTopSpeed,
+  launchAccel,
+  FIRST_GEAR_RATIO,
+  TORQUE_FLAT_SCALE,
+} from './physics.js';
 
 export const SCREEN_W = 480;
 export const SCREEN_H = 270;
@@ -10,15 +18,15 @@ export const HORIZON_Y = 92; // Sky above, Mode 7 ground below
 export const TOTAL_LAPS = 3;
 export const RAIN_CHANCE = 0.2; // 1-in-5 chance of rain when a race starts
 
-// 5-speed transmission ratios (tuned for digital all-or-nothing throttle):
-// torqueMult converts torque and power into wheel torque for climbs and rough dirt.
-// accelMult still scales flat acceleration. 5th is a tall low-torque overdrive.
+// 5-speed transmission. torqueMult converts engine power into wheel torque.
+// 1st (1.85) and 4th (0.90) match FIRST_GEAR_RATIO and RATED_GEAR_RATIO in physics.js.
+// 5th is a short overdrive.
 export const GEAR_RATIOS = [
-  { gear: 1, maxSpeedFrac: 0.28, torqueMult: 1.85, accelMult: 0.42 },
-  { gear: 2, maxSpeedFrac: 0.50, torqueMult: 1.48, accelMult: 0.32 },
-  { gear: 3, maxSpeedFrac: 0.75, torqueMult: 1.15, accelMult: 0.26 },
-  { gear: 4, maxSpeedFrac: 1.02, torqueMult: 0.90, accelMult: 0.21 },
-  { gear: 5, maxSpeedFrac: 1.38, torqueMult: 0.65, accelMult: 0.15 },
+  { gear: 1, maxSpeedFrac: 0.28, torqueMult: 1.85 },
+  { gear: 2, maxSpeedFrac: 0.50, torqueMult: 1.48 },
+  { gear: 3, maxSpeedFrac: 0.75, torqueMult: 1.15 },
+  { gear: 4, maxSpeedFrac: 1.02, torqueMult: 0.90 },
+  { gear: 5, maxSpeedFrac: 1.38, torqueMult: 0.65 },
 ];
 export const SPEED_SCALE = 2.34375; // 2.34375x faster world movement (+25% over 1.875x) while keeping MPH readout identical
 export const SPEED_TO_MPH = 1 / SPEED_SCALE; // Maxed Speed SUV (234.375 world units/s) = 100 MPH
@@ -152,18 +160,23 @@ export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale =
   const torqueFactor = (1 - dSpeed * 0.43 + (dSpeed < 0 ? -dSpeed * 0.05 : 0)) * (1 + diffDelta * 0.9);
   const powerFactor = Math.max(0.55, (1 + dSpeed * 0.45) * (1 + diffDelta * 0.9));
   const handlingScale = 1 + diffDelta * 0.7;
+  const enginePower = Math.max(0.45, powerFactor);
+  const torqueFlat = (torqueFactor - 1) * TORQUE_FLAT_SCALE;
+  const weightFactor = baseSpec.weightFactor ?? 1.0;
 
   return {
     ...baseSpec,
     baseAccel: baseSpec.accel * (1 + diffDelta * 1.3),
-    topSpeed: baseSpec.topSpeed * (1 + dSpeed * 0.2195) * difficultyScale,
-    accel: baseSpec.accel * torqueFactor * (1 + diffDelta * 1.3),
+    topSpeed: ratedTopSpeed(baseSpec.topSpeed, enginePower, torqueFlat, weightFactor, 0) * difficultyScale,
+    accel: launchAccel(enginePower, torqueFlat, weightFactor, 0, FIRST_GEAR_RATIO),
     torqueFactor,
     powerFactor,
+    enginePower,
+    torqueFlat,
     handling: baseSpec.handling * (1 - dLift * 0.34) * handlingScale,
     handlingFactor: (1 - dLift * 0.52) * handlingScale,
     liftFactor: lift,
-    weightFactor: baseSpec.weightFactor ?? 1.0,
+    weightFactor,
     weightWearMult: 1.0,
     overweightRatio: 0,
     liftArmor: Math.min(0.92, lift * 0.78 + (baseSpec.liftArmorBonus || 0) + diffDelta * 0.85),
@@ -189,25 +202,24 @@ export function applyBuildToSpec(baseSpec, buildStats) {
   const isOverweight = Boolean(buildStats.isOverweight) && buildStats.totalWeight > buildStats.maxWeight;
   const overweight = isOverweight ? Math.min(0.55, Math.max(0, buildStats.overweightRatio || 0)) : 0;
 
+  const enginePower = enginePowerFromDelta(dPower);
+  const torqueFlat = torqueFlatFromDelta(dTorque);
+  const powerFactor = enginePower;
   const torqueFactor = Math.max(0.45, 1 + dTorque * 0.55);
-  const powerFactor = Math.max(0.45, 1 + dPower * 0.55);
 
-  const topSpeedWeightMult = Math.pow(1 / weightFactor, 0.08) * (1 - overweight * 0.28);
-  const accelWeightMult = Math.pow(1 / weightFactor, 0.38) * (1 - overweight * 0.34);
   const handlingWeightMult = Math.pow(1 / weightFactor, 0.16) * (1 - overweight * 0.28);
-
-  // Power and Torque both drive flat acceleration; Torque dominates hill climbing (in physics.js)
-  const driveForce = torqueFactor * 0.42 + powerFactor * 0.58;
   const weightWearMult = 1 + overweight * 1.8;
 
   return {
     ...baseSpec,
     baseAccel: baseSpec.accel,
     body: buildStats.body,
-    topSpeed: baseSpec.topSpeed * (1 + dPower * 0.21) * topSpeedWeightMult,
-    accel: baseSpec.accel * driveForce * accelWeightMult,
+    topSpeed: ratedTopSpeed(baseSpec.topSpeed, enginePower, torqueFlat, weightFactor, overweight),
+    accel: launchAccel(enginePower, torqueFlat, weightFactor, overweight, FIRST_GEAR_RATIO),
     torqueFactor,
     powerFactor,
+    enginePower,
+    torqueFlat,
     handling: baseSpec.handling * Math.max(0.80, (1 + dHandling * 0.24) * handlingWeightMult),
     handlingFactor: Math.max(0.78, (1 + dHandling * 0.34) * handlingWeightMult),
     liftFactor: lift,

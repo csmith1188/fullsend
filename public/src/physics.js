@@ -23,13 +23,96 @@ export function terrainRoughness(absLatSlope, pitchAngle, pitchChange) {
   );
 }
 
+/** 4th gear converts a neutral engine into the rated-speed torque. */
+export const RATED_GEAR_RATIO = 0.90;
+/** 1st gear ratio. Launch accel for a neutral 4,600 lb car is calibrated to this. */
+export const FIRST_GEAR_RATIO = 1.85;
+/** Reverse is a shorter ratio than 1st. */
+export const REVERSE_GEAR_RATIO = 2.35;
+/** Flat torque points land as this much wheel torque at the normalized midpoint of 0. */
+export const TORQUE_FLAT_SCALE = 0.40;
+/** Weight cuts rated top speed. Neutral weight (1.0) leaves the chassis base unchanged. */
+export const WEIGHT_SPEED_EXP = 0.45;
 /**
- * Geared wheel torque divided by weight. Gears convert power into torque.
- * Used for climbs and rough-dirt resistance, not flat pavement acceleration.
+ * How much of the drivetrain ratio shows up as top speed.
+ * Engine power swings by dPower * 0.55, but top speed only used to move by dPower * 0.21.
  */
-export function resistancePush(torqueFactor, powerFactor, torqueMult, weightFactor) {
-  const wheelTorque = ((torqueFactor ?? 1) * 0.45 + (powerFactor ?? 1) * 0.55) * torqueMult;
-  return wheelTorque / clamp(weightFactor ?? 1, 0.72, 1.85);
+export const SPEED_DRIVE_SCALE = 0.21 / 0.55;
+/** Rolling resistance, scaled by mass. Paid in every gear before the car can accelerate. */
+export const ROLL_RESIST = 0.22;
+/** Uphill grade resistance per unit of slope, scaled by mass. */
+export const GRADE_RESIST = 1.85;
+/** Extra dirt-mound resistance per unit of roughness above the groove floor. */
+export const ROUGH_RESIST = 0.35;
+/**
+ * World units/s^2 per unit of net torque/weight.
+ * Neutral 1st gear (ratio 1.85, no flat torque, weight 1) launches at 159.375 * 0.42.
+ */
+export const TORQUE_ACCEL_SCALE = (159.375 * 0.42) / (FIRST_GEAR_RATIO - ROLL_RESIST);
+
+export function enginePowerFromDelta(dPower) {
+  return Math.max(0.45, 1 + (dPower ?? 0) * 0.55);
+}
+
+export function torqueFlatFromDelta(dTorque) {
+  return (dTorque ?? 0) * TORQUE_FLAT_SCALE;
+}
+
+/** Gearbox turns engine power into wheel torque, then flat torque bonuses add on top. */
+export function wheelTorque(enginePower, torqueFlat, gearRatio) {
+  return (enginePower ?? 1) * gearRatio + (torqueFlat ?? 0);
+}
+
+/** Race mass. Overweight builds fold into the same resistance the torque has to beat. */
+export function effectiveMass(weightFactor, overweightRatio = 0) {
+  const weight = clamp(weightFactor ?? 1, 0.72, 1.85);
+  const overweight = Math.max(0, overweightRatio ?? 0);
+  return clamp(weight * (1 + overweight * 0.5), 0.72, 2.4);
+}
+
+/** Rolling, grade, and dirt-mound resistance. Each term scales with mass. */
+export function driveResistance({ weight, slope = 0, roughness = 0, onDirt = false } = {}) {
+  const mass = Math.max(0.72, weight ?? 1);
+  const roll = ROLL_RESIST * mass;
+  const grade = Math.max(0, slope || 0) * GRADE_RESIST * mass;
+  const rough = onDirt ? Math.max(0, (roughness || 0) - 0.12) * ROUGH_RESIST * mass : 0;
+  return roll + grade + rough;
+}
+
+/** Net torque divided by mass, in world units/s^2. */
+export function torqueAccel(deliveredTorque, resistance, weight, scale = TORQUE_ACCEL_SCALE) {
+  const mass = Math.max(0.72, weight ?? 1);
+  return Math.max(0, (deliveredTorque ?? 0) - (resistance ?? 0)) / mass * scale;
+}
+
+/** Wheel torque per unit mass. Dirt mounds and climb limits read this. */
+export function drivePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio = 0) {
+  const mass = effectiveMass(weightFactor, overweightRatio);
+  return wheelTorque(enginePower, torqueFlat, gearRatio) / mass;
+}
+
+export function resistancePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio = 0) {
+  return drivePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio);
+}
+
+/** Rated asphalt speed in 4th gear from power, flat torque, and weight. */
+export function ratedTopSpeed(baseTop, enginePower, torqueFlat, weightFactor, overweightRatio = 0) {
+  const ratedWheel = Math.max(0.15, wheelTorque(enginePower, torqueFlat, RATED_GEAR_RATIO));
+  const driveRatio = ratedWheel / RATED_GEAR_RATIO;
+  const driveScale = 1 + (driveRatio - 1) * SPEED_DRIVE_SCALE;
+  const weight = clamp(weightFactor ?? 1, 0.72, 1.85);
+  const overweight = Math.min(0.55, Math.max(0, overweightRatio ?? 0));
+  return baseTop
+    * driveScale
+    * Math.pow(1 / weight, WEIGHT_SPEED_EXP)
+    * (1 - overweight * 0.28);
+}
+
+/** 1st-gear launch accel on flat pavement, for the garage readout. */
+export function launchAccel(enginePower, torqueFlat, weightFactor, overweightRatio = 0, firstGearRatio = FIRST_GEAR_RATIO) {
+  const mass = effectiveMass(weightFactor, overweightRatio);
+  const delivered = wheelTorque(enginePower, torqueFlat, firstGearRatio);
+  return torqueAccel(delivered, ROLL_RESIST * mass, mass);
 }
 
 /** Low-lift vehicles bottom out on berms and hard landings. High lift soaks the hit. */
@@ -455,14 +538,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     latSpeed *= Math.exp(-0.9 * dt);
   } else {
     // Grounded acceleration, braking, lift damage, slope gravity & boost.
-    // Flat pavement accel stays on spec.accel * gear.accelMult.
-    // Gears convert power into wheel torque for climbs and rough-dirt resistance only.
-    const baseTorque = spec.torqueFactor ?? 1.0;
-    const powerFactor = spec.powerFactor ?? 1.0;
-    const gearedTorque = baseTorque * gearCfg.torqueMult;
-    const gearedPower = powerFactor * gearCfg.torqueMult;
+    // The gearbox converts engine power into wheel torque. That torque has to beat
+    // weight, rolling resistance, grade, and dirt before the car accelerates.
+    const enginePower = spec.enginePower ?? spec.powerFactor ?? 1.0;
+    const torqueFlat = spec.torqueFlat ?? 0;
     const weightFactor = clamp(spec.weightFactor ?? 1.0, 0.72, 1.85);
-    const push = resistancePush(baseTorque, powerFactor, gearCfg.torqueMult, weightFactor);
+    const mass = effectiveMass(weightFactor, spec.overweightRatio ?? 0);
+    const gearWheel = wheelTorque(enginePower, torqueFlat, gearCfg.torqueMult);
+    const push = gearWheel / mass;
     const isOffroadSurface =
       surface === SURFACE_TYPES.DIRT ||
       surface === SURFACE_TYPES.ROCKS ||
@@ -472,11 +555,6 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       surface === SURFACE_TYPES.START_FINISH ||
       surface === SURFACE_TYPES.BOOST ||
       surface === SURFACE_TYPES.PIT_STRIP;
-    // Pavement shares geared torque and geared power. Off-road stays torque-heavy.
-    // High gears climb worse; 1st gear turns power into climbing torque.
-    const inclineFactor = isPavedClimb
-      ? (gearedTorque * 0.48 + gearedPower * 0.52)
-      : (gearedTorque * 0.70 + gearedPower * 0.30);
 
     // Sample terrain slope early so dirt/rock lift damage can use pitch angle & rate!
     const fwdSlope = track.getSlopeAlong(racer.x, racer.y, nfx, nfy, 3.0);
@@ -554,7 +632,15 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // Progressive upper-RPM taper so gears wind out naturally under all-or-nothing throttle
     const gearProg = clamp(Math.max(0, fwdSpeed) / Math.max(1, maxSpd), 0, 1);
     const powerCurve = 1.0 - 0.28 * gearProg * gearProg;
-    let accel = spec.accel * surfAccelMult * gearCfg.accelMult * lugMult * powerCurve;
+    const onDirt = surface === SURFACE_TYPES.DIRT;
+    const delivered = gearWheel * surfAccelMult;
+    const resistance = driveResistance({
+      weight: mass,
+      slope: clampedSlope,
+      roughness,
+      onDirt,
+    });
+    let accel = torqueAccel(delivered, resistance, mass) * lugMult * powerCurve;
     const isDriftBoosting = isBoosting && Boolean(input.drift);
     if (isBoosting) {
       const boostCapFrac = isDriftBoosting
@@ -573,6 +659,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const effectiveThrottle = clutchPressed ? 0 : input.throttle;
     let isReversing = false;
     let reverseAccel = 0;
+    let reverseShortfall = 0;
     if (input.brake > 0) {
       // Braking always takes priority over throttle (supports pressing B while thumb is still on A).
       // Braking power is determined by effective Handling and Vehicle Weight, degraded on slick grass.
@@ -590,17 +677,39 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
           fwdSpeed = Math.min(0, fwdSpeed + input.brake * brakePower * 0.55 * dt);
         }
       } else {
-        // Dedicated high-torque reverse gear (higher torque than 1st gear, low top speed)
+        // Dedicated high-torque reverse gear (shorter ratio than 1st, low top speed)
         isReversing = true;
-        const revTorqueDrive = clamp(spec.torqueFactor ?? 1.0, 0.45, 2.0) * 0.72 + clamp(spec.powerFactor ?? 1.0, 0.45, 2.0) * 0.28;
-        const revWeightMult = Math.pow(1 / weightFactor, 0.30);
+        const revWheel = wheelTorque(enginePower, torqueFlat, REVERSE_GEAR_RATIO);
         const revSurfMult = Math.max(0.72, surfAccelMult);
+        const revResist = driveResistance({
+          weight: mass,
+          slope: Math.max(0, -clampedSlope),
+          roughness,
+          onDirt,
+        });
         const revProg = clamp(Math.max(0, -fwdSpeed) / 61, 0, 1);
         const revPowerCurve = 1.0 - 0.18 * revProg * revProg;
-        reverseAccel = (spec.baseAccel ?? 159.375) * revTorqueDrive * revWeightMult * revSurfMult * 0.68 * revPowerCurve;
+        reverseAccel = torqueAccel(revWheel * revSurfMult, revResist, mass) * revPowerCurve;
+        reverseShortfall = Math.max(0, revResist - revWheel * revSurfMult) / mass * TORQUE_ACCEL_SCALE;
         fwdSpeed -= input.brake * reverseAccel * dt;
       }
     } else if (effectiveThrottle > 0) {
+      // 1st gear crawls when torque is close to the grade. A no-torque car still stalls.
+      const gradeResist = Math.max(0, clampedSlope) * GRADE_RESIST * mass;
+      const liftClearanceEarly = (liftFactor - 0.5) * 0.22;
+      const paveClimbBonusEarly = isPavedClimb ? 0.20 : 0;
+      const climbLimit = Math.max(0.42, 0.36 + clamp(push, 0.55, 1.75) * 0.28 + liftClearanceEarly + paveClimbBonusEarly);
+      if (
+        racer.gear === 1 &&
+        fwdSpeed < 24 &&
+        clampedSlope > 0.02 &&
+        stepSlope <= climbLimit &&
+        delivered > gradeResist * 0.45 &&
+        delivered < gradeResist * 1.25
+      ) {
+        const crawl = torqueAccel(delivered, resistance - gradeResist, mass) * lugMult * powerCurve * 0.35;
+        accel = Math.max(accel, crawl);
+      }
       if (fwdSpeed < maxFwdForTotalSpeed) {
         fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + effectiveThrottle * accel * dt);
       } else if (fwdSpeed > activeGearCap) {
@@ -618,41 +727,31 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + boostThrust * dt);
     }
 
-    // Terrain slope effects:
-    // 1) Gravity along the incline: always pulls backward on uphill grades (even with 0 throttle -> rollback!)
-    // Speed loss on inclines is determined strictly by Torque and Power.
+    // Grade is already inside drive torque. Coasting still rolls back down the hill.
+    // A throttle that comes up short rolls back only by the missing torque, so a near-miss
+    // can downshift instead of being thrown down the grade. Downhill still pulls forward.
     if (clampedSlope > 0.02) {
-      const gravityPull = clampedSlope * 148.0;
-      const climbAssist = (effectiveThrottle > 0 && input.brake <= 0) ? clamp(inclineFactor, 0.55, 1.95) * clampedSlope * 102.0 : 0;
-      const netGradePull = Math.max(10.0 * clampedSlope, gravityPull - climbAssist);
-      // In 1st gear under full throttle on climbable slopes, ensure cars crawl up rather than stalling forever
-      const maxCrawlPull = (effectiveThrottle > 0 && input.brake <= 0 && racer.gear === 1 && fwdSpeed < 24)
-        ? Math.max(0, accel * 0.72)
-        : netGradePull;
-      fwdSpeed -= Math.min(netGradePull, maxCrawlPull) * dt;
+      const driving = effectiveThrottle > 0 && input.brake <= 0;
+      if (!driving) {
+        fwdSpeed -= clampedSlope * 148.0 * dt;
+      } else if (accel <= 1) {
+        const shortfall = Math.max(0, resistance - delivered) / mass * TORQUE_ACCEL_SCALE;
+        fwdSpeed -= shortfall * dt;
+      }
     } else if (clampedSlope < -0.02) {
-      // Downhill gravity acceleration (pulls forward; resists reversing uphill)
       const downhillSlope = -clampedSlope;
-      const gravityPull = downhillSlope * 116.0;
-      if (isReversing) {
-        const revTorqueFactor = (spec.torqueFactor ?? 1.0) * 2.35;
-        const revInclineFactor = isPavedClimb
-          ? (revTorqueFactor * 0.48 + powerFactor * 0.52)
-          : (revTorqueFactor * 0.70 + powerFactor * 0.30);
-        const revClimbAssist = clamp(revInclineFactor, 0.75, 2.35) * downhillSlope * 102.0;
-        const netRevGradePull = Math.max(8.0 * downhillSlope, gravityPull - revClimbAssist);
-        const maxRevCrawlPull = fwdSpeed > -28 ? Math.max(0, reverseAccel * 0.65) : netRevGradePull;
-        fwdSpeed += Math.min(netRevGradePull, maxRevCrawlPull) * dt;
-      } else {
-        fwdSpeed += gravityPull * dt;
+      if (!isReversing) {
+        fwdSpeed += downhillSlope * 116.0 * dt;
+      } else if (reverseAccel <= 0.5) {
+        fwdSpeed += Math.max(downhillSlope * 116.0, reverseShortfall) * dt;
       }
     }
 
-    // 2) Very sudden steep inclines/ledges stall the car if it lacks Torque/Power + Lift clearance.
+    // 2) Very sudden steep inclines/ledges stall the car if wheel torque cannot clear them.
     // Terrain impacts use low-lift vulnerability (not vehicle weight). Barrier walls stay weight-scaled.
     const liftClearance = (liftFactor - 0.5) * 0.22;
     const paveClimbBonus = isPavedClimb ? 0.20 : 0;
-    const maxClimbSlope = Math.max(0.42, 0.36 + clamp(inclineFactor, 0.55, 1.75) * 0.28 + liftClearance + paveClimbBonus);
+    const maxClimbSlope = Math.max(0.42, 0.36 + clamp(push, 0.55, 1.75) * 0.28 + liftClearance + paveClimbBonus);
     const terrainVuln = lowLiftVulnerability(liftFactor);
     if (stepSlope > maxClimbSlope && fwdSpeed > 0) {
       const excess = stepSlope - maxClimbSlope;

@@ -856,6 +856,11 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   if (wasOnline) {
     playerStore.loadFromServer().then(() => garage.syncUI());
   }
+  const pendingWreck = activeRaceSession && activeRaceSession.wreckBreakPromise;
+  resetRaceInputLog(null);
+  if (pendingWreck) {
+    pendingWreck.then(() => garage.syncUI());
+  }
 }
 
 function openOnlineSingleMenu(scope = gameState.onlineScope) {
@@ -1588,8 +1593,72 @@ const REPLAY_CHECKPOINT_INTERVAL = 120; // Every 2s at 60 Hz — prevents cross-
 
 function resetRaceInputLog(meta = null) {
   activeRaceSession = meta
-    ? { ...meta, p1InputsRLE: [], p2InputsRLE: [], tickCount: 0, checkpoints: [] }
+    ? {
+        ...meta,
+        p1InputsRLE: [],
+        p2InputsRLE: [],
+        tickCount: 0,
+        checkpoints: [],
+        wreckBreakTriggered: false,
+        wreckBreakPromise: null,
+        brokenParts: [],
+      }
     : null;
+}
+
+function maybeTriggerImmediateWreckBreakage() {
+  if (!isLoggedIn || gameState.player2Active) return;
+  if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'TOURNAMENT') return;
+  const sess = activeRaceSession;
+  const p = gameState.player;
+  if (!sess || sess.wreckBreakTriggered) return;
+  if (!p || !p.exploded || p.finishTime > 0) return;
+
+  let url = null;
+  let payload = null;
+  if (gameState.sessionMode === 'TIME_TRIAL' && sess.raceId) {
+    url = '/api/races/time-trial/wreck';
+    payload = { raceId: sess.raceId };
+  } else if (gameState.sessionMode === 'TOURNAMENT' && sess.tournamentId) {
+    url = '/api/races/tournament/wreck';
+    payload = { tournamentId: sess.tournamentId, round: sess.round };
+  }
+  if (!url || !payload) return;
+
+  sess.wreckBreakTriggered = true;
+  sess.wreckBreakPromise = fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    keepalive: true,
+    body: JSON.stringify(payload),
+  })
+    .then(async (resp) => {
+      if (resp.status === 401) {
+        window.location.href = '/login';
+        return null;
+      }
+      if (!resp.ok) return null;
+      const data = await resp.json().catch(() => null);
+      if (data && data.player) {
+        playerStore.applyServerState(data.player);
+        garage.syncUI();
+      }
+      if (data && Array.isArray(data.brokenParts)) {
+        sess.brokenParts = data.brokenParts;
+      }
+      return data;
+    })
+    .catch((err) => {
+      console.error('Failed to commit immediate wreck part breakage:', err);
+      return null;
+    });
+}
+
+async function awaitPendingWreckBreakage(sess = activeRaceSession) {
+  if (sess && sess.wreckBreakPromise) {
+    await sess.wreckBreakPromise;
+  }
 }
 
 function recordRaceCheckpoint(sess, racers) {
@@ -2325,8 +2394,20 @@ async function startTournamentRound(roundIdx) {
 
 async function restartCurrentSession() {
   if (gameState.sessionMode === 'ONLINE') return;
+  await awaitPendingWreckBreakage();
   if (gameState.sessionMode === 'PRACTICE') await startPractice();
-  else if (gameState.sessionMode === 'TIME_TRIAL') await startTimeTrial(gameState.selectedTTMapIdx);
+  else if (gameState.sessionMode === 'TIME_TRIAL') {
+    if (!checkActiveBuildReady()) {
+      if (getLegalVehicleEntries().length > 0) {
+        promptTimeTrialVehicle(gameState.selectedTTMapIdx);
+      } else {
+        audio.playMenuError();
+        openGarage('TITLE');
+      }
+      return;
+    }
+    await startTimeTrial(gameState.selectedTTMapIdx);
+  }
   else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
     await startTournamentRound(gameState.tournament.round);
   }
@@ -2359,6 +2440,10 @@ async function showFinishScreen(sortedRacers) {
   if (gameState.sessionMode === 'TIME_TRIAL' && activeRaceSession && activeRaceSession.raceId) {
     const sess = activeRaceSession;
     resetRaceInputLog(null);
+    await awaitPendingWreckBreakage(sess);
+    if (Array.isArray(sess.brokenParts) && sess.brokenParts.length > 0) {
+      brokenNames = sess.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+    }
     try {
       const resp = await fetch('/api/races/time-trial/finish', {
         method: 'POST',
@@ -2395,6 +2480,10 @@ async function showFinishScreen(sortedRacers) {
   } else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament && activeRaceSession && activeRaceSession.tournamentId) {
     const sess = activeRaceSession;
     resetRaceInputLog(null);
+    await awaitPendingWreckBreakage(sess);
+    if (Array.isArray(sess.brokenParts) && sess.brokenParts.length > 0) {
+      brokenNames = sess.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+    }
     try {
       const resp = await fetch('/api/races/tournament/round-finish', {
         method: 'POST',
@@ -4708,6 +4797,9 @@ function stepSimulation(dt) {
     }
     resolveBoulderCollisions(gameState.racers, gameState.boulders, gameState.particles);
     stepBoulders(gameState.boulders, gameState.track, dt, gameState.particles);
+    if (gameState.mode === 'RACING') {
+      maybeTriggerImmediateWreckBreakage();
+    }
     if (gameState.mode === 'RACING' && activeRaceSession) {
       recordRaceCheckpoint(activeRaceSession, gameState.racers);
     }

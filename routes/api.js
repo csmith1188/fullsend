@@ -1074,12 +1074,45 @@ router.post('/races/time-trial/start', async (req, res) => {
       seed,
       isRain,
       startedAt: Date.now(),
+      wreckBreakPromise: null,
     });
 
     return res.json({ raceId, seed, mapId, isRain });
   } catch (err) {
     console.error('[API] POST /api/races/time-trial/start error:', err);
     return res.status(500).json({ error: 'Failed to start Time Trial session' });
+  }
+});
+
+router.post('/races/time-trial/wreck', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const session = activeTimeTrials.get(String(userId));
+    if (!session || !req.body?.raceId || req.body.raceId !== session.raceId) {
+      return res.status(400).json({ error: 'Invalid or expired Time Trial session.' });
+    }
+    if (session.player2Active) {
+      return res.json({ brokenParts: [], player: null });
+    }
+
+    const { playerService } = await loadEsmModules();
+    if (!session.wreckBreakPromise) {
+      session.wreckBreakPromise = playerService.breakRandomPartsOnExplosion(db, userId, session.buildId)
+        .catch((err) => {
+          session.wreckBreakPromise = null;
+          throw err;
+        });
+    }
+    const brk = await session.wreckBreakPromise;
+    return res.json({
+      brokenParts: brk.brokenParts || [],
+      player: brk.player || null,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/races/time-trial/wreck error:', err);
+    return res.status(500).json({ error: 'Failed to commit Time Trial wreck damage' });
   }
 });
 
@@ -1114,7 +1147,10 @@ router.post('/races/time-trial/finish', async (req, res) => {
     }
 
     let brokenParts = [];
-    if (!session.player2Active && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
+    if (!session.player2Active && session.wreckBreakPromise) {
+      const brk = await session.wreckBreakPromise;
+      brokenParts = brk.brokenParts || [];
+    } else if (!session.player2Active && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
       const brk = await playerService.breakRandomPartsOnExplosion(db, userId, session.buildId);
       brokenParts = brk.brokenParts;
     }
@@ -1326,6 +1362,8 @@ router.post('/races/tournament/start', async (req, res) => {
       seed,
       isRain,
       startedAt: Date.now(),
+      wreckBreakRound: -1,
+      wreckBreakPromise: null,
     });
 
     return res.json({
@@ -1366,10 +1404,50 @@ router.post('/races/tournament/select-build', async (req, res) => {
 
     t.buildId = activeBuild.id;
     t.buildSnapshot = JSON.parse(JSON.stringify(activeBuild));
+    t.wreckBreakRound = -1;
+    t.wreckBreakPromise = null;
     return res.json({ ok: true, player: selRes.player });
   } catch (err) {
     console.error('[API] POST /api/races/tournament/select-build error:', err);
     return res.status(500).json({ error: 'Failed to switch tournament build' });
+  }
+});
+
+router.post('/races/tournament/wreck', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const t = activeTournaments.get(String(userId));
+    if (!t || !req.body?.tournamentId || req.body.tournamentId !== t.tournamentId) {
+      return res.status(400).json({ error: 'Invalid or expired Tournament session.' });
+    }
+    const reqRound = parseInt(req.body?.round, 10);
+    if (reqRound !== t.round) {
+      return res.status(400).json({ error: 'Tournament round mismatch.' });
+    }
+    if (t.player2Active) {
+      return res.json({ brokenParts: [], player: null });
+    }
+
+    const { playerService } = await loadEsmModules();
+    if (t.wreckBreakRound !== t.round || !t.wreckBreakPromise) {
+      t.wreckBreakRound = t.round;
+      t.wreckBreakPromise = playerService.breakRandomPartsOnExplosion(db, userId, t.buildId)
+        .catch((err) => {
+          t.wreckBreakRound = -1;
+          t.wreckBreakPromise = null;
+          throw err;
+        });
+    }
+    const brk = await t.wreckBreakPromise;
+    return res.json({
+      brokenParts: brk.brokenParts || [],
+      player: brk.player || null,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/races/tournament/wreck error:', err);
+    return res.status(500).json({ error: 'Failed to commit Tournament wreck damage' });
   }
 });
 
@@ -1421,7 +1499,10 @@ router.post('/races/tournament/round-finish', async (req, res) => {
     const isFinalRound = t.round >= t.totalRounds - 1;
 
     let brokenParts = [];
-    if (!t.player2Active && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
+    if (!t.player2Active && t.wreckBreakRound === t.round && t.wreckBreakPromise) {
+      const brk = await t.wreckBreakPromise;
+      brokenParts = brk.brokenParts || [];
+    } else if (!t.player2Active && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
       const brk = await playerService.breakRandomPartsOnExplosion(db, userId, t.buildId);
       brokenParts = brk.brokenParts;
     }

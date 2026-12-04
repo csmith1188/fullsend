@@ -10,7 +10,7 @@
 import { SURFACE_PHYSICS, GEAR_RATIOS } from './config.js';
 import { SURFACE_TYPES } from './track-data.js';
 import {
-  resistancePush,
+  drivePush,
   terrainRoughness,
   dirtResistance,
   lowLiftVulnerability,
@@ -34,6 +34,19 @@ function clamp(v, lo, hi) {
 
 function grooveNeedFor(liftFactor) {
   return clamp((0.78 - liftFactor) * 1.6, 0, 1.15);
+}
+
+/** 4th-gear wheel torque per unit weight. Route planning treats this as cruise pull. */
+function cruisePush(spec) {
+  const enginePower = spec.enginePower ?? spec.powerFactor ?? 1;
+  const torqueFlat = spec.torqueFlat ?? 0;
+  return drivePush(
+    enginePower,
+    torqueFlat,
+    CRUISE_TORQUE_MULT,
+    spec.weightFactor ?? 1,
+    spec.overweightRatio ?? 0
+  );
 }
 
 function forwardDeltaT(fromT, toT) {
@@ -78,15 +91,11 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
 function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryPenaltySec = 0) {
   const spec = racer.spec;
   const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
-  const torqueFactor = spec.torqueFactor ?? 1.0;
-  const powerFactor = spec.powerFactor ?? 1.0;
   const handlingFactor = spec.handlingFactor ?? 1.0;
-  const weightFactor = spec.weightFactor ?? 1.0;
-  const push = resistancePush(torqueFactor, powerFactor, CRUISE_TORQUE_MULT, weightFactor);
-  const inclineFactor = torqueFactor * 0.65 + powerFactor * 0.35;
+  const push = cruisePush(spec);
   const grooveNeed = grooveNeedFor(liftFactor);
   const liftClearance = (liftFactor - 0.5) * 0.24;
-  const maxClimbSlope = Math.max(0.18, 0.20 + clamp(inclineFactor, 0.50, 1.65) * 0.28 + liftClearance);
+  const maxClimbSlope = Math.max(0.18, 0.20 + clamp(push, 0.50, 1.65) * 0.28 + liftClearance);
 
   const liftMitigation = 1.0 - clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
@@ -173,7 +182,7 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
         slopeSpeedMult = clamp(0.45 - over * 1.5, 0.18, 0.45);
         probeStall = 1.2 + over * 6.0;
       } else if (worstSlope > 0.03) {
-        slopeSpeedMult = 1 / (1 + worstSlope * (1.85 / clamp(inclineFactor, 0.55, 1.65)));
+        slopeSpeedMult = 1 / (1 + worstSlope * (1.85 / clamp(push, 0.55, 1.65)));
       } else if (worstSlope < -0.03) {
         slopeSpeedMult = 1 + Math.min(0.14, -worstSlope * 0.55);
       }
@@ -272,7 +281,7 @@ export function shouldTakeBranch(racer, track, branch) {
 /**
  * Score a candidate lateral lane along the active guide path (main spline or branch)
  * based on this AI car's specific stats:
- *  - torqueFactor & powerFactor: max climbable slope & uphill speed loss
+ *  - cruise push (geared power + flat torque, over weight): climb slope & uphill speed loss
  *  - liftFactor & damageResistance: offroad/rock wear, mound roughness, and landing risk
  *  - handlingFactor: corner apex preference & grass slip penalty
  */
@@ -288,18 +297,14 @@ function scoreCandidateLane(
   approachBiasLane = null
 ) {
   const spec = racer.spec;
-  const torqueFactor = spec.torqueFactor ?? 1.0;
-  const powerFactor = spec.powerFactor ?? 1.0;
-  const inclineFactor = torqueFactor * 0.65 + powerFactor * 0.35;
+  const push = cruisePush(spec);
   const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const liftMitigation = 1.0 - clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
-  const weightFactor = spec.weightFactor ?? 1.0;
-  const push = resistancePush(torqueFactor, powerFactor, CRUISE_TORQUE_MULT, weightFactor);
   const grooveNeed = grooveNeedFor(liftFactor);
   const liftClearance = (liftFactor - 0.5) * 0.24;
-  const maxClimbSlope = Math.max(0.18, 0.20 + clamp(inclineFactor, 0.50, 1.65) * 0.28 + liftClearance);
+  const maxClimbSlope = Math.max(0.18, 0.20 + clamp(push, 0.50, 1.65) * 0.28 + liftClearance);
   const safeClimbLimit = maxClimbSlope * 0.80;
   const lowIntegrityMult = racer.integrity < 42 ? 1.85 : (racer.integrity < 65 ? 1.25 : 1.0);
 
@@ -337,11 +342,11 @@ function scoreCandidateLane(
     } else if (surf === SURFACE_TYPES.OFFROAD) {
       // Rough off-track deals 2x dirt lift damage & slows low-lift rigs
       const wearRisk = liftMitigation * lowIntegrityMult;
-      cost += (50 / clamp(torqueFactor, 0.6, 1.6)) + wearRisk * 34;
+      cost += (50 / clamp(push, 0.6, 1.6)) + wearRisk * 34;
     } else if (surf === SURFACE_TYPES.ROCKS) {
       // Rocks double dirt lift damage & slowdown
       const wearRisk = liftMitigation * lowIntegrityMult;
-      cost += (22 / clamp(torqueFactor, 0.6, 1.6)) + wearRisk * 36;
+      cost += (22 / clamp(push, 0.6, 1.6)) + wearRisk * 36;
     } else if (surf === SURFACE_TYPES.BOOST) {
       cost -= 42;
     } else if (surf === SURFACE_TYPES.PIT_STRIP) {
@@ -363,7 +368,7 @@ function scoreCandidateLane(
       cost += 160 + over * 650;
     } else if (worstSlope > 0.05) {
       // Uphill speed-loss cost: low-torque cars prefer flatter lines, crawlers don't mind hills
-      cost += (worstSlope * 45) / clamp(torqueFactor, 0.55, 1.6);
+      cost += (worstSlope * 45) / clamp(push, 0.55, 1.6);
     } else if (worstSlope < -0.05) {
       // Downhill momentum bonus
       cost += worstSlope * 10;
@@ -432,7 +437,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   if (!racer.ai) initAIProfile(racer, racer.index);
   const ai = racer.ai;
   const spec = racer.spec;
-  const torqueFactor = spec.torqueFactor ?? 1.0;
+  const push = cruisePush(spec);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const branches = track.branches || [];
 
@@ -738,7 +743,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     boost = true;
   } else if (
     aheadSlope > 0.14 &&
-    torqueFactor < 0.98 &&
+    push < 0.95 &&
     Math.abs(headingErr) < 0.30 &&
     racer.integrity > 56 &&
     (!aiOffroad || aiLiftFactor >= 0.30)
