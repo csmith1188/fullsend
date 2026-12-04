@@ -40,12 +40,13 @@ function makeNeutralInput() {
     clutch: false,
     shiftUp: false,
     shiftDown: false,
+    toggle4wd: false,
   };
 }
 
 /**
  * Decode RLE input array: [[count, throttle, brake, steer, flags], ...]
- * flags bitmask: 1=drift, 2=boost, 4=shiftUp, 8=shiftDown, 16=clutch
+ * flags bitmask: 1=drift, 2=boost, 4=shiftUp, 8=shiftDown, 16=clutch, 32=toggle4wd
  */
 export function decodeInputsRLE(rle, maxTicks = MAX_REPLAY_TICKS) {
   if (!Array.isArray(rle)) return [];
@@ -70,6 +71,7 @@ export function decodeInputsRLE(rle, maxTicks = MAX_REPLAY_TICKS) {
       clutch: Boolean(flags & 16),
       shiftUp: Boolean(flags & 4),
       shiftDown: Boolean(flags & 8),
+      toggle4wd: Boolean(flags & 32),
     };
 
     for (let k = 0; k < count; k++) {

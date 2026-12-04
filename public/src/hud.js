@@ -312,9 +312,38 @@ export function renderHUD(ctx, state, assets) {
   ctx.font = '7px "Courier New", monospace';
   ctx.fillStyle = '#6f8bb3';
   ctx.fillText('1   3   5   7 RED', 46, SCREEN_H - 16);
+  const driveMode = player.drivetrainMode || (player.spec && player.spec.drivetrainMode) || 'AWD';
+  const isSelect4wd = driveMode === 'SELECT_4WD';
+  const activeDriveLabel = isSelect4wd ? (player.fourWdEngaged ? '4WD' : '2WD') : driveMode;
   if (shiftAlert) {
     ctx.fillStyle = '#ffe047';
     ctx.fillText('SHIFT!', 13, SCREEN_H - 16);
+  } else {
+    ctx.font = 'bold 7px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = activeDriveLabel === '4WD' ? '#52ffff' : (activeDriveLabel === 'AWD' ? '#38e878' : '#b7d4ff');
+    ctx.fillText(activeDriveLabel, 26, SCREEN_H - 16);
+    ctx.textAlign = 'left';
+  }
+  if (isSelect4wd) {
+    const engaged = Boolean(player.fourWdEngaged);
+    const pillX = 163;
+    const pillY = SCREEN_H - 28;
+    const pillW = 48;
+    const pillH = 20;
+    ctx.fillStyle = engaged ? 'rgba(12, 44, 66, 0.85)' : 'rgba(8, 14, 26, 0.72)';
+    ctx.fillRect(pillX, pillY, pillW, pillH);
+    ctx.strokeStyle = engaged ? '#52ffff' : 'rgba(72, 180, 255, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 8px "Courier New", monospace';
+    ctx.fillStyle = engaged ? '#52ffff' : '#8fa9cc';
+    ctx.fillText(engaged ? '4WD ON' : '2WD', pillX + pillW * 0.5, pillY + 3);
+    ctx.font = '6px "Courier New", monospace';
+    ctx.fillStyle = '#ffe047';
+    ctx.fillText('[F / Y]', pillX + pillW * 0.5, pillY + 12);
+    ctx.textAlign = 'left';
   }
 
   // --- Radio Voiceline Subtitle (above speed/transmission dash) ---
@@ -631,6 +660,19 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   ctx.font = 'bold 8px "Courier New", monospace';
   ctx.fillStyle = '#8fa9cc';
   ctx.fillText('MPH', 66, vpH - 25);
+
+  const splitDriveMode = racer.drivetrainMode || (racer.spec && racer.spec.drivetrainMode) || 'AWD';
+  const splitSelect = splitDriveMode === 'SELECT_4WD';
+  const splitDriveLabel = splitSelect
+    ? (racer.fourWdEngaged ? '4WD[Y]' : '2WD[Y]')
+    : splitDriveMode;
+  ctx.font = 'bold 7px "Courier New", monospace';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = (splitSelect ? racer.fourWdEngaged : splitDriveMode === '4WD')
+    ? '#52ffff'
+    : (splitDriveMode === 'AWD' ? '#38e878' : '#b7d4ff');
+  ctx.fillText(splitDriveLabel, 136, vpH - 25);
+  ctx.textAlign = 'left';
 
   // Compact 16-LED Tachometer Bar
   const segCount = 16;

@@ -3,6 +3,7 @@
 // race SFX (gear shifts, countdown, impact bangs/crashes, explosion), and 16-bit menu chimes.
 
 import { SURFACE_TYPES } from './track-data.js';
+import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
 
 const STORAGE_MUTE_KEY = 'fullsend_muted_v1';
 const STORAGE_VOLUMES_KEY = 'fullsend_volumes_v1';
@@ -1614,10 +1615,13 @@ export class RetroAudioEngine {
         }
         const prevP1Integrity = this.p1PrevIntegrity;
         const p1WearMit = 1.0 - clamp(p1.spec?.wearArmor ?? 0, 0, 0.70);
-        const expectedBoostDrain = p1.manualBoosting ? 51 * p1WearMit * dt : 0;
+        const expectedBoostDrain = p1.manualBoosting ? MANUAL_BOOST_WEAR_RATE * p1WearMit * dt : 0;
+        const expectedDriftDrain = (p1.wasDrifting && !p1.airborne)
+          ? computeDriftWearRate(p1.spec?.weightFactor ?? 1.0, p1.speed, p1.spec?.wearArmor ?? 0) * dt
+          : 0;
         if (prevP1Integrity !== null && typeof p1.integrity === 'number') {
           const rawDrop = prevP1Integrity - p1.integrity;
-          const suddenLoss = rawDrop - expectedBoostDrain;
+          const suddenLoss = rawDrop - expectedBoostDrain - expectedDriftDrain;
           const impactThreshold = Math.max(1.4, 24 * dt);
           if (suddenLoss >= impactThreshold && this.p1ImpactCooldown <= 0) {
             this.playImpact(suddenLoss, p1Pan);
@@ -1687,10 +1691,13 @@ export class RetroAudioEngine {
         }
         const prevP2Integrity = this.p2PrevIntegrity;
         const p2WearMit = 1.0 - clamp(p2.spec?.wearArmor ?? 0, 0, 0.70);
-        const expectedBoostDrain = p2.manualBoosting ? 51 * p2WearMit * dt : 0;
+        const expectedBoostDrain = p2.manualBoosting ? MANUAL_BOOST_WEAR_RATE * p2WearMit * dt : 0;
+        const expectedDriftDrain = (p2.wasDrifting && !p2.airborne)
+          ? computeDriftWearRate(p2.spec?.weightFactor ?? 1.0, p2.speed, p2.spec?.wearArmor ?? 0) * dt
+          : 0;
         if (prevP2Integrity !== null && typeof p2.integrity === 'number') {
           const rawDrop = prevP2Integrity - p2.integrity;
-          const suddenLoss = rawDrop - expectedBoostDrain;
+          const suddenLoss = rawDrop - expectedBoostDrain - expectedDriftDrain;
           const impactThreshold = Math.max(1.4, 24 * dt);
           if (suddenLoss >= impactThreshold && this.p2ImpactCooldown <= 0) {
             this.playImpact(suddenLoss, 0.35);

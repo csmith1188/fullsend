@@ -6,7 +6,7 @@ Full Send is an SNES Mode 7-inspired arcade rallycross racer combined with a par
 
 ## 1. Core Loop & Game Modes
 
-Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-quality 4-Door SUV equipped with the cheapest Low-quality parts in all 10 required slots) and can own up to **5 builds** at a time (subject to garage space). To enter any race, the active build must have all **10 required part slots** filled with intact (non-broken) parts.
+Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-quality 4-Door SUV equipped with the cheapest Low-quality parts in all 11 required slots) and can own up to **5 builds** at a time (subject to garage space). To enter any race, the active build must have all **11 required part slots** filled with intact (non-broken) parts.
 
 ### Modes
 - **Build Submenu**: Accessed from the Title Screen (`BUILD`), containing **Garage**, **FacePlace Marketplace**, **Rainforest.com**, **Practice**, and **Job**.
@@ -30,6 +30,7 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 | Drift | `Left Shift` / `Right Shift` | `RB` (Btn 5) |
 | Turbo Boost | `Space` | `X` (Btn 2) |
 | Clutch | `C` | `LB` (Btn 4) — hold to disengage power / coast |
+| Toggle 4WD (Selectable 4WD) | `F` | `Y` (Btn 3 / SNES `X`) — switch 2WD ↔ 4WD mid-race |
 | Shift Up (Manual) | `E` / `]` | D-Pad Up / R-Stick Up |
 | Shift Down (Manual) | `Q` / `[` | D-Pad Down / R-Stick Down |
 | Pause / Resume | `Esc` / `P` | `Start` (Btn 9) |
@@ -53,10 +54,17 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 - **Trail-Braking**: Braking at speed (`> 25` world units/s) shifts weight onto the front tires for up to a **`1.26×`** turn-in boost while dropping speed into a tighter turning radius.
 - Returning steering to center triggers **caster self-centering**, boosting lateral grip to settle slides cleanly.
 
-### Drifting
-- Holding **Drift** increases turn-in rate (`1.75×`, with greatly reduced speed-widening), drops lateral grip (`0.24×`), and kicks the tail outward at speed (`> 59.5` world units/s).
+### Drifting & Drivetrains
+- Holding **Drift** increases turn-in rate (up to `1.75×` on RWD, with greatly reduced speed-widening), drops lateral grip, and kicks the tail outward at speed (`> 59.5` world units/s).
 - While drifting sideways, yaw instability continuously tries to swing the rear out, requiring active counter-steering.
 - Releasing Drift from a real slide grants a brief **0.45s drift-exit window** with extra lateral-to-forward momentum retention.
+- **Drivetrain Behavior**:
+  - **FWD (`Front-Wheel Drive`)**: Throttle understeer when accelerating through corners, no rear-end power-drift (Drift acts as a light handbrake scrub with reduced drift wear and no drift-exit boost), and high stability on Grass/Mud.
+  - **RWD (`Rear-Wheel Drive`)**: Sharpest turn-in and full drift tail kick-out/exit retention, with a modest loose-surface acceleration penalty on Dirt, Rocks, Grass, and Mud.
+  - **AWD (`Full-Time AWD`)**: Strong all-surface traction (`+8%` loose-surface accel, reduced dirt roughness) and controlled rally slides without pavement bind.
+  - **4WD (`4WD Transfer Case`)**: Maximum off-road traction (`+16%` off-road/mud accel, `0.78×` dirt roughness, `+0.08` climb-slope bonus), trading off pavement bind (wider turning radius on asphalt) and weak drift angles.
+  - **Selectable 4WD (`2/4WD`)**: Press `F` (keyboard) or `Y` (gamepad) mid-race to switch between **2WD** (RWD handling & drifting on asphalt) and **4WD** (full transfer-case off-road & climb traction).
+- **Drift Wear**: Grounded drifting above `25` world units/s deals continuous Integrity wear (ramping to full rate at `110` world units/s) that scales with vehicle weight (`25.5 × (weightFactor / 0.72)^1.35` Integrity/s) and is mitigated by **Wear Armor** (up to `70%`). On light cars (`weightFactor = 0.72`), boosting and drifting together (`25.5 + 25.5 = 51/s` before Wear Armor) feels nearly identical to the old boost drain, while heavy builds pay significantly more unless they invest in Wear Armor.
 
 ### Braking & Reverse
 - Braking always takes priority over throttle (pressing **B** / `S` / `Down` brakes even if gas is still held; holding both brakes smoothly to a stop without reversing).
@@ -138,7 +146,7 @@ Winding dirt sections are a depressed rut with rippled mounds on either side. Bo
 - **Pit Strips** are the **only** way to restore Integrity during a race (`+42/s` while grounded).
 
 ### Turbo Boost
-- **Manual Boost**: Available after crossing the start line, off Pit Strips, and while Integrity `> 8`. Consumes **51 Integrity/s** (reduced by **Wear Armor**, up to `70%`) while boosting top speed (`~1.22×–1.24×`) and acceleration (`1.85×`). Boosting while **Drifting** is allowed, but with a toned-down effect (`~1.10×–1.11×` top speed, `1.35×` acceleration, and reduced boost thrust).
+- **Manual Boost**: Available after crossing the start line, off Pit Strips, and while Integrity `> 8`. Consumes **25.5 Integrity/s** (reduced by **Wear Armor**, up to `70%`) while boosting top speed (`~1.22×–1.24×`) and acceleration (`1.85×`). Boosting while **Drifting** is allowed, but with a toned-down effect (`~1.10×–1.11×` top speed, `1.35×` acceleration, and reduced boost thrust) and stacks with weight-scaled **Drift Wear**.
 - **Boost Pads**: Grant `0.85s` of free boost with zero Integrity cost.
 
 ### Armor Types
@@ -146,7 +154,7 @@ Builds have three independent damage-mitigation stats:
 1. **Lift Armor** (up to **92%**): Reduces Dirt/Rocks/Off-Track Lift Damage. Derived directly from the **Lift** stat (`liftNorm × 0.78`).
 2. **Impact Armor** (up to **70%**): Reduces Barrier Wall hits, unclimbable hill and berm impacts, slope-matched landing damage, dynamic boulder impacts, and car-to-car collision damage. Comes from the Full-Size Truck chassis, Leaf Springs, Heavy Straight Axles, Hydraulic Assist Steering, 40" Crawler Tires, and armor options (**Stinger Bumper**, **Rock Sliders**, **Panel Armor**, **Roll Cage**) (`~3.9%` per point, capping at `18` raw points).
    - *Design Note (Weight Tradeoff)*: Heavy Impact Armor parts intentionally trade wall-impact resilience for combat and obstacle-clearing mass. Because immovable **Barrier Walls** scale damage up with vehicle weight (`weightFactor^1.35`), stacking heavy armor increases wall-hit self-damage and braking distance; however, that same added weight benefits movable collisions—heavier armored rigs take **less** damage from and deal **more** damage to other cars, and absorb/punt movable **Rock Boulders** the same way (via boulder-to-car weight ratio and mass-weighted impulse).
-3. **Wear Armor** (up to **70%**): Reduces continuous **Overweight** wear damage and **Manual Boost** Integrity drain. Comes from Drum Brakes, Leaf/Spring/Bypass Suspension, Straight/Heavy Axles, Pitman/Hydro Steering, Heavy Diesel, 36"/40" Tires, and offroad/armor options (`+14%` per point).
+3. **Wear Armor** (up to **70%**): Reduces continuous **Overweight** wear damage, weight-scaled **Drift Wear**, and **Manual Boost** Integrity drain. Comes from Drum Brakes, Leaf/Spring/Bypass Suspension, Straight/Heavy Axles, Pitman/Hydro Steering, Heavy Diesel, 36"/40" Tires, and offroad/armor options (`+14%` per point).
 
 ### Car-to-Car Collisions
 - Racers collide horizontally within `9.5` world units (skipped if vertical separation `> 10` units, allowing jumps over other cars).
@@ -187,13 +195,13 @@ Every chassis and part has a quality tier that scales both its positive and nega
 
 | Chassis | Examples | Base Cost | Base Weight | Max Weight | Raw Effects |
 | --- | --- | --- | --- | --- | --- |
-| **Cars** | Impreza / Miata / Civic | `$1,600` | `1,650 lbs` | `3,400 lbs` | `+2 HND, +2 PWR, -2 LIFT` |
-| **2-Door Compact** | Wrangler / FJ | `$1,800` | `2,200 lbs` | `4,400 lbs` | `+1 HND, +1 PWR, -1 LIFT` |
-| **4-Door SUV** | Cherokee / 4Runner / Explorer | `$2,000` | `2,800 lbs` | `5,600 lbs` | Neutral |
-| **Full-Size Truck** | Tacoma / Ram 1500 / F-150 | `$2,200` | `3,500 lbs` | `7,600 lbs` | `-1 HND, -1 PWR, +1 LIFT, +1 TRQ, +1 IMP ARM` |
+| **Cars** | Impreza / Miata / Civic | `$1,600` | `1,650 lbs` | `3,600 lbs` | `+2 HND, +2 PWR, -2 LIFT` |
+| **2-Door Compact** | Wrangler / FJ | `$1,800` | `2,200 lbs` | `4,650 lbs` | `+1 HND, +1 PWR, -1 LIFT` |
+| **4-Door SUV** | Cherokee / 4Runner / Explorer | `$2,000` | `2,800 lbs` | `5,900 lbs` | Neutral |
+| **Full-Size Truck** | Tacoma / Ram 1500 / F-150 | `$2,200` | `3,500 lbs` | `7,900 lbs` | `-1 HND, -1 PWR, +1 LIFT, +1 TRQ, +1 IMP ARM` |
 
 ### Part Slots & Catalog
-A build has **10 Required Slots** (1 part each) and **1 Unlimited Options Slot** (stack multiple optional upgrades within your chassis weight budget):
+A build has **11 Required Slots** (1 part each) and **1 Unlimited Options Slot** (stack multiple optional upgrades within your chassis weight budget):
 
 - **Front Suspension**: *Front Leaf Springs* (`+2 LIFT, -2 HND, +1 WEAR ARM, +1 IMP ARM`, 165 lbs, C0), *Front Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Front Coilovers* (`+2 HND, -1 LIFT`, 115 lbs, C2), *Front Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, 155 lbs, C3)
 - **Rear Suspension**: *Rear Leaf Springs* (`+2 LIFT, -1 HND, +1 WEAR ARM, +1 IMP ARM`, 165 lbs, C0), *Rear Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Rear Coilovers* (`+2 HND, -1 LIFT`, 115 lbs, C2), *Rear Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, 155 lbs, C3)
@@ -206,6 +214,12 @@ A build has **10 Required Slots** (1 part each) and **1 Unlimited Options Slot**
   - *High-Gear* (`+3 PWR, -3 TRQ`)
   - *Med-Gear* (Neutral)
   - *Low-Gear* (`-3 PWR, +3 TRQ`)
+- **Drivetrain**:
+  - *Front-Wheel Drive* (`-1 HND, +1 PWR, +1 WEAR ARM`, 85 lbs, C0, `FWD`)
+  - *Rear-Wheel Drive* (`+2 HND, +1 PWR`, 140 lbs, C1, `RWD`)
+  - *Full-Time AWD* (`+1 HND, +2 TRQ`, 210 lbs, C2, `AWD`)
+  - *4WD Transfer Case* (`-2 HND, +1 LIFT, -1 PWR, +3 TRQ, +1 WEAR ARM, +1 IMP ARM`, 270 lbs, C2, `4WD`)
+  - *Selectable 4WD* (`+1 LIFT, +2 TRQ, +1 WEAR ARM, +1 IMP ARM`, 300 lbs, C3, `2/4WD` mid-race toggle)
 - **Options (Unlimited)**:
   - *Sway Bars* (`+2 HND, -2 LIFT`, 55 lbs, C1)
   - *Long Arms* (`-1 HND, +2 LIFT, +1 WEAR ARM`, 145 lbs, C2)
@@ -238,7 +252,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - Players cannot buy new parts or vehicles, or remove parts from a build into inventory (including **Break Down Build**), unless they have enough free garage space—with one anti-deadlock exception: if the garage is full with **only cars** (`0` loose parts in inventory), players may go **over the garage limit by 1** when removing a single part.
 - Players can own at most **5 vehicles** at a time, regardless of how much garage space is available.
 - For single-part (required) slots, an installed part must be removed before a new part can be installed in that slot.
-- Broken parts stay attached to the vehicle and offer two options: **Remove** (into inventory, requiring free garage space, for standard repair) or **Repair In-Place** (without removing, at **double** the repair question streak: **4 to 10** in a row).
+- Broken parts stay attached to the vehicle and offer two options: **Remove** (into inventory, requiring free garage space, for standard repair) or **Repair In-Place** (without removing, using the same question streak as removing: **1 to 4** in a row).
 - Additional **Garage Bay** upgrades can be purchased for **$10,000** each under the **Tools** tab on **Rainforest.com** (up to **5 bays** max / `60` part spaces).
 
 ### Skill Check Rules
@@ -246,7 +260,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - **Required Correct Streak** depends on part complexity (`C0`–`C3`):
   - Install / Remove: `complexity + 1` questions (**1 to 4** in a row).
   - Repair Broken Part (in inventory): `complexity + 2` questions (**2 to 5** in a row).
-  - Repair In-Place (attached to vehicle): `2 × (complexity + 2)` questions (**4 to 10** in a row), no garage space required. Even upon completing the skill check, Repair In-Place rolls the combined break chance of one Remove + one Install (`1 - (1 - breakChance)²`: **75%** Low / **57.75%** Standard / **36%** High); if it breaks, the part stays broken and installed.
+  - Repair In-Place (attached to vehicle): `complexity + 1` questions (**1 to 4** in a row, same as Remove), no garage space required. Upon completing the skill check, Repair In-Place rolls the part's normal install **Break Chance** (**50%** Low / **35%** Standard / **20%** High); if it breaks, the part stays broken and installed.
 - **On Failure**:
   - The action is aborted.
   - For Install/Remove, the part rolls its quality's **Break Chance** (`50%` Low / `35%` Standard / `20%` High). If it breaks during Install, it is marked **Broken** in inventory; if it breaks during Remove, it is marked **Broken** and stays attached to the vehicle until removed to inventory for repair.

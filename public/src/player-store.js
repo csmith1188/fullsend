@@ -66,6 +66,7 @@ function makeFallbackStarterBuild() {
     chassisQuality: 'LOW',
     colorIdx: getChassisColorIdx('suv_4dr'),
     drivetrainMigrated: true,
+    drivetrainSlotMigrated: true,
     parts,
   };
 }

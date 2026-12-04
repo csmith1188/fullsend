@@ -14,6 +14,7 @@ import {
   terrainRoughness,
   dirtResistance,
   lowLiftVulnerability,
+  computeDriftWearRate,
 } from './physics.js';
 
 // 4th gear: the ratio a clean run wants to hold when estimating resistance.
@@ -769,12 +770,38 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     boost = false;
   }
 
+  const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, spec.wearArmor ?? 0);
+  const driftIntFloor = clamp(
+    Math.round(24 + (1 - aiLiftArmor) * 26 + driftWearRate * 0.35),
+    28,
+    72
+  );
+  const canSafelyDrift = !racer.finished && racer.integrity > driftIntFloor;
+  const driveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
+
+  // AI with Selectable 4WD engages 4WD on loose/offroad surfaces or steep climbs,
+  // and disengages to 2WD (RWD) on flat/downhill pavement for sharper cornering & drifting.
+  let toggle4wd = false;
+  if (driveMode === 'SELECT_4WD' && !racer.finished) {
+    const looseOrSteep =
+      racer.surface === SURFACE_TYPES.DIRT ||
+      racer.surface === SURFACE_TYPES.ROCKS ||
+      racer.surface === SURFACE_TYPES.MUD ||
+      racer.surface === SURFACE_TYPES.OFFROAD ||
+      racer.surface === SURFACE_TYPES.GRASS ||
+      (racer.prevFwdSlope || 0) > 0.10;
+    toggle4wd = looseOrSteep !== Boolean(racer.fourWdEngaged);
+  }
+
+  const allowAiDrift = driveMode !== 'FWD' || Math.abs(headingErr) > 0.42;
+
   return {
     throttle,
     brake,
     steer,
     lean: Math.abs(headingErr) > 0.25 ? Math.sign(headingErr) * 0.35 : 0,
-    drift: sharpCorner && Math.abs(headingErr) > 0.18 && racer.speed > 78 && handlingFactor >= 0.50,
+    drift: allowAiDrift && canSafelyDrift && sharpCorner && Math.abs(headingErr) > 0.18 && racer.speed > 78 && handlingFactor >= 0.50,
     boost,
+    toggle4wd,
   };
 }

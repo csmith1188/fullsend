@@ -835,6 +835,77 @@ function createProceduralPartIcon(partId) {
     ctx.fillRect(46, 19, 3, 3);
     ctx.fillRect(20, 44, 3, 3);
     ctx.fillRect(41, 44, 3, 3);
+  } else if (partId.startsWith('drivetrain_')) {
+    // Top-down 16-bit drivetrain schematic (4 wheels, axles, driveshaft, center diff/transfer case)
+    const isFwd = partId === 'drivetrain_fwd';
+    const isRwd = partId === 'drivetrain_rwd';
+    const isAwd = partId === 'drivetrain_awd';
+    const is4wd = partId === 'drivetrain_4wd_tcase';
+    const isSelect = partId === 'drivetrain_4wd_select';
+
+    const frontDriven = isFwd || isAwd || is4wd || isSelect;
+    const rearDriven = isRwd || isAwd || is4wd || isSelect;
+
+    // Axle shafts
+    ctx.fillStyle = frontDriven ? '#52e5ff' : '#3a4a66';
+    ctx.fillRect(15, 19, 34, 4);
+    ctx.fillStyle = rearDriven ? (is4wd || isSelect ? '#ff9838' : '#52e5ff') : '#3a4a66';
+    ctx.fillRect(15, 45, 34, 4);
+
+    // Center driveshaft (not needed on FWD)
+    if (!isFwd) {
+      ctx.fillStyle = is4wd || isSelect ? '#ffd836' : '#8fa9cc';
+      ctx.fillRect(30, 21, 4, 26);
+    }
+
+    // Center transfer case / differential box
+    if (isAwd) {
+      ctx.fillStyle = '#38e878';
+      ctx.beginPath();
+      ctx.arc(32, 34, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#dce8ff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (is4wd || isSelect) {
+      ctx.fillStyle = isSelect ? '#ffd836' : '#ff9838';
+      ctx.fillRect(25, 28, 14, 12);
+      ctx.strokeStyle = '#dce8ff';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(25.5, 28.5, 13, 11);
+      if (isSelect) {
+        // Toggle switch lever accent
+        ctx.fillStyle = '#52e5ff';
+        ctx.fillRect(30, 31, 4, 6);
+      }
+    } else {
+      // Front or rear differential hub
+      const diffY = isFwd ? 21 : 47;
+      ctx.fillStyle = '#8fa9cc';
+      ctx.beginPath();
+      ctx.arc(32, diffY, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 4 wheels (lit when driven, muted slate when unpowered)
+    const drawWheel = (wx, wy, driven, col) => {
+      ctx.fillStyle = driven ? col : '#25324a';
+      ctx.fillRect(wx, wy, 8, 14);
+      ctx.strokeStyle = driven ? '#ffffff' : '#4a5f82';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(wx + 0.5, wy + 0.5, 7, 13);
+    };
+    const fCol = isSelect ? '#52e5ff' : (is4wd ? '#ff9838' : (isAwd ? '#38e878' : '#52e5ff'));
+    const rCol = isSelect ? '#ffd836' : (is4wd ? '#ff9838' : (isAwd ? '#38e878' : '#ff9838'));
+    drawWheel(8, 14, frontDriven, fCol);
+    drawWheel(48, 14, frontDriven, fCol);
+    drawWheel(8, 40, rearDriven, rCol);
+    drawWheel(48, 40, rearDriven, rCol);
+
+    // Compact drivetrain badge in top-left
+    const badgeTxt = isFwd ? 'F' : (isRwd ? 'R' : (isAwd ? 'A' : (isSelect ? 'S' : '4')));
+    const badgeCol = isSelect ? '#ffd836' : (is4wd ? '#ff9838' : (isAwd ? '#38e878' : '#52e5ff'));
+    drawBadge(badgeTxt, badgeCol);
   } else {
     // Generic 16-bit mechanical gear fallback
     ctx.strokeStyle = '#9ecbff';

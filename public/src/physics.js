@@ -50,6 +50,35 @@ export const ROUGH_RESIST = 0.35;
  */
 export const TORQUE_ACCEL_SCALE = (159.375 * 0.42) / (FIRST_GEAR_RATIO - ROLL_RESIST);
 
+/** Manual turbo boost integrity drain per second before Wear Armor. */
+export const MANUAL_BOOST_WEAR_RATE = 25.5;
+/** Base drift wear rate (Integrity/s) at light-car weightFactor (0.72) before Wear Armor. */
+export const DRIFT_WEAR_BASE_RATE = 25.5;
+/** Reference light-car weightFactor where boost + drift matches the former 51/s boost drain. */
+export const DRIFT_WEAR_REF_WEIGHT = 0.72;
+/** Weight exponent for drift wear (matches barrier-wall weight scaling). */
+export const DRIFT_WEAR_WEIGHT_EXP = 1.35;
+/** Minimum ground speed (world units/s) before drifting starts causing wear. */
+export const DRIFT_WEAR_MIN_SPEED = 25;
+/** Speed (world units/s) at which drift wear reaches full rate. */
+export const DRIFT_WEAR_FULL_SPEED = 110;
+
+/**
+ * Continuous drift wear rate (Integrity/s), scaled by vehicle weight and mitigated by Wear Armor.
+ */
+export function computeDriftWearRate(weightFactor, speed, wearArmor = 0) {
+  if (!(speed > DRIFT_WEAR_MIN_SPEED)) return 0;
+  const speedScale = clamp(
+    (speed - DRIFT_WEAR_MIN_SPEED) / (DRIFT_WEAR_FULL_SPEED - DRIFT_WEAR_MIN_SPEED),
+    0,
+    1
+  );
+  const weight = clamp(weightFactor ?? 1.0, DRIFT_WEAR_REF_WEIGHT, 1.85);
+  const weightScale = Math.pow(weight / DRIFT_WEAR_REF_WEIGHT, DRIFT_WEAR_WEIGHT_EXP);
+  const wearMitigation = 1.0 - clamp(wearArmor ?? 0, 0, 0.70);
+  return DRIFT_WEAR_BASE_RATE * weightScale * speedScale * wearMitigation;
+}
+
 export function enginePowerFromDelta(dPower) {
   return Math.max(0.45, 1 + (dPower ?? 0) * 0.55);
 }
@@ -160,6 +189,9 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     isPlayer,
     index,
     transmission: isPlayer ? transmission : 'AUTO',
+    drivetrainMode: vehicleSpec.drivetrainMode || 'AWD',
+    fourWdEngaged: vehicleSpec.drivetrainMode === '4WD',
+    drivetrainCooldown: 0,
     gear: 1,
     rpm: 0.14,
     shiftCooldown: 0,
@@ -337,7 +369,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // Armor & overweight setup:
   //  - liftArmor: reduces dirt/rock lift damage (and lift-damage slowdown)
   //  - impactArmor: reduces wall, unclimbable hill, and car-to-car impact damage
-  //  - wearArmor: reduces overweight wear damage and manual boost integrity drain
+  //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain
   const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
   const liftArmor = clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const impactArmor = clamp(spec.impactArmor ?? 0, 0, 0.70);
@@ -361,12 +393,35 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const clutchPressed = Boolean(input.clutch);
   racer.clutch = clutchPressed;
 
+  // Drivetrain mode & mid-race Selectable 4WD toggle (2WD/RWD <-> 4WD)
+  if (racer.drivetrainCooldown > 0) racer.drivetrainCooldown = Math.max(0, racer.drivetrainCooldown - dt);
+  const baseDriveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
+  racer.drivetrainMode = baseDriveMode;
+  if (baseDriveMode === 'SELECT_4WD') {
+    if (input.toggle4wd && racer.drivetrainCooldown <= 0) {
+      racer.fourWdEngaged = !racer.fourWdEngaged;
+      racer.drivetrainCooldown = 0.15;
+    }
+  } else {
+    racer.fourWdEngaged = baseDriveMode === '4WD';
+  }
+  const activeDrive = baseDriveMode === 'SELECT_4WD'
+    ? (racer.fourWdEngaged ? '4WD' : 'RWD')
+    : baseDriveMode;
+
   // Manual F-Zero turbo boost (consumes Integrity, mitigated by Wear Armor; disabled before crossing start line, while clutch is pressed, or while on Pit Strips!)
   racer.manualBoosting = false;
   const onPitStrip = surface === SURFACE_TYPES.PIT_STRIP;
   if (racer.startedRace && input.boost && !clutchPressed && !onPitStrip && racer.integrity > 8 && !racer.finished) {
     racer.manualBoosting = true;
-    racer.integrity = Math.max(0, racer.integrity - 51 * wearMitigation * dt);
+    racer.integrity = Math.max(0, racer.integrity - MANUAL_BOOST_WEAR_RATE * wearMitigation * dt);
+  }
+
+  // Drift wear damage over time (scales with vehicle weight, mitigated by Wear Armor)
+  if (racer.startedRace && !racer.finished && !racer.airborne && input.drift && racer.speed > DRIFT_WEAR_MIN_SPEED) {
+    const driveDriftWearMult = activeDrive === 'FWD' ? 0.45 : 1.0;
+    const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, wearArmor) * driveDriftWearMult;
+    applyIntegrityDamage(driftWearRate * dt, DNF_REASONS.WEAR);
   }
 
   // Overweight wear damage over time (mitigated by Wear Armor)
@@ -399,6 +454,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const isRocks = surface === SURFACE_TYPES.ROCKS;
   const isMud = surface === SURFACE_TYPES.MUD;
   const isGrass = surface === SURFACE_TYPES.GRASS;
+  const isPavedSurface =
+    surface === SURFACE_TYPES.PAVEMENT ||
+    surface === SURFACE_TYPES.START_FINISH ||
+    surface === SURFACE_TYPES.BOOST ||
+    surface === SURFACE_TYPES.PIT_STRIP;
 
   let effHandlingFactor = baseHandlingFactor;
   if (isMud) {
@@ -417,22 +477,39 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const speedRatio = clamp(Math.abs(oldFwdSpeed) / 48, 0.42, 1.0);
   const highSpeedNorm = clamp(racer.speed / 211, 0, 1.30);
   const excessSpeed = Math.max(0, highSpeedNorm - 0.18);
-  const speedPenaltyRate = 1.65 / Math.pow(clamp(effHandlingFactor, 0.45, 1.65), 1.15);
+  let speedPenaltyRate = 1.65 / Math.pow(clamp(effHandlingFactor, 0.45, 1.65), 1.15);
+  if (activeDrive === 'FWD' && input.throttle > 0.2 && !input.drift) {
+    // FWD throttle understeer: accelerating through corners widens turn radius
+    speedPenaltyRate *= 1.24;
+  } else if (activeDrive === '4WD' && isPavedSurface) {
+    // Locked 4WD pavement bind: wider turning radius on high-grip asphalt
+    speedPenaltyRate *= 1.26;
+  }
   const speedTurnMult = input.drift
     ? clamp(1 / (1 + excessSpeed * speedPenaltyRate * 0.22), 0.72, 1.0)
     : clamp(1 / (1 + excessSpeed * speedPenaltyRate), 0.28, 1.0);
+  const grassUndersteerScale = activeDrive === 'FWD' ? 0.29 : 0.58;
   const grassHighSpeedUndersteer = (!racer.airborne && isGrass && highSpeedNorm > 0.35)
-    ? clamp(1.0 - (highSpeedNorm - 0.35) * 0.58, 0.48, 1.0)
+    ? clamp(1.0 - (highSpeedNorm - 0.35) * grassUndersteerScale, 0.48, 1.0)
     : 1.0;
   const understeerMult = speedTurnMult * grassHighSpeedUndersteer;
   const trailBrakeTurnBonus = (!racer.airborne && input.brake > 0 && oldFwdSpeed > 25)
     ? (1.0 + input.brake * 0.26)
     : 1.0;
-  const driftTurnBonus = (!racer.airborne && input.drift) ? 1.75 : 1.0;
+  const rawDriftTurnBonus =
+    activeDrive === 'FWD' ? 1.28 :
+    activeDrive === '4WD' ? 1.38 :
+    activeDrive === 'AWD' ? 1.58 :
+    1.75;
+  const driftTurnBonus = (!racer.airborne && input.drift) ? rawDriftTurnBonus : 1.0;
+  const driveTurnMult =
+    activeDrive === 'RWD' ? 1.04 :
+    (activeDrive === '4WD' && isPavedSurface) ? 0.90 :
+    1.0;
   const airControlMult = racer.airborne ? 0.24 : (surfCfg.steerMult ?? 1.0);
   const steerDir = oldFwdSpeed < -12.5 ? -1 : 1;
   const handlingTurnScale = effHandlingFactor / Math.max(0.4, baseHandlingFactor);
-  const turnRate = spec.handling * handlingTurnScale * driftTurnBonus * trailBrakeTurnBonus * understeerMult * speedRatio * airControlMult;
+  const turnRate = spec.handling * handlingTurnScale * driveTurnMult * driftTurnBonus * trailBrakeTurnBonus * understeerMult * speedRatio * airControlMult;
   const dHeading = (input.steer * turnRate + input.lean * 0.6 * airControlMult) * steerDir * dt;
   racer.heading += dHeading;
 
@@ -464,12 +541,15 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   // Aggressive drift kick-out + cost of control (loose rear end & yaw instability while drifting)
-  if (!racer.airborne && input.drift && racer.speed > 59.5) {
+  // FWD does not power-slide its rear end (handbrake scrub only)
+  if (!racer.airborne && input.drift && racer.speed > 59.5 && activeDrive !== 'FWD') {
+    const kickMult = activeDrive === 'RWD' ? 1.08 : (activeDrive === 'AWD' ? 0.68 : 0.50);
+    const instabilityMult = activeDrive === 'RWD' ? 1.0 : (activeDrive === 'AWD' ? 0.60 : 0.55);
     if (Math.abs(input.steer) > 0.12) {
       // Tail kick-out (opposite steer direction) so drifting genuinely trades control for angle
       // without injecting free kinetic energy into total speed
       const preKickSpeed = Math.hypot(fwdSpeed, latSpeed);
-      latSpeed -= input.steer * 106 * dt;
+      latSpeed -= input.steer * 106 * kickMult * dt;
       const postKickSpeed = Math.hypot(fwdSpeed, latSpeed);
       if (postKickSpeed > preKickSpeed && postKickSpeed > 0.001) {
         const kickScale = preKickSpeed / postKickSpeed;
@@ -479,17 +559,17 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
     // Drift yaw instability: rear end keeps trying to swing out, requiring active counter-steering
     if (Math.abs(latSpeed) > 19) {
-      const instability = 0.36 + Math.max(0, 1.15 - clamp(effHandlingFactor, 0.45, 1.4)) * 0.55;
+      const instability = (0.36 + Math.max(0, 1.15 - clamp(effHandlingFactor, 0.45, 1.4)) * 0.55) * instabilityMult;
       racer.heading -= Math.sign(latSpeed) * instability * dt;
     }
   }
 
-  // Track genuine drift exit window (ONLY after releasing the Drift button from a real slide!)
+  // Track genuine drift exit window (ONLY after releasing the Drift button from a real slide; not on FWD!)
   if (racer.driftExitTimer > 0) racer.driftExitTimer = Math.max(0, racer.driftExitTimer - dt);
-  if (!racer.airborne && racer.wasDrifting && !input.drift && Math.abs(latSpeed) > 25) {
+  if (!racer.airborne && activeDrive !== 'FWD' && racer.wasDrifting && !input.drift && Math.abs(latSpeed) > 25) {
     racer.driftExitTimer = 0.45;
   }
-  racer.wasDrifting = !racer.airborne && Boolean(input.drift) && racer.speed > 55;
+  racer.wasDrifting = !racer.airborne && activeDrive !== 'FWD' && Boolean(input.drift) && racer.speed > 55;
 
   // Visual drift/slip yaw spans multiple 16-angle SUV frames when sliding sideways!
   const slipAngle = Math.atan2(latSpeed, Math.max(39, Math.abs(fwdSpeed)));
@@ -564,11 +644,25 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const latSlope = track.getSlopeAlong(racer.x, racer.y, nrx, nry, 3.0);
     const pitchAngle = Math.abs(clampedSlope);
     const pitchChange = Math.max(0, Math.abs(clampedSlope - racer.prevFwdSlope) - 0.04);
-    const roughness = terrainRoughness(Math.abs(latSlope), pitchAngle, pitchChange);
+    const rawRoughness = terrainRoughness(Math.abs(latSlope), pitchAngle, pitchChange);
+    const driveRoughScale = activeDrive === '4WD' ? 0.78 : (activeDrive === 'AWD' ? 0.90 : 1.0);
+    const roughness = surface === SURFACE_TYPES.DIRT ? rawRoughness * driveRoughScale : rawRoughness;
 
     let surfSpeedMult = surfCfg.speedMult;
     let surfAccelMult = surfCfg.accelMult;
     let surfDrag = surfCfg.drag;
+
+    // Drivetrain traction scaling on loose/off-road surfaces
+    if (isOffroadSurface || isMud) {
+      if (activeDrive === '4WD') surfAccelMult *= 1.16;
+      else if (activeDrive === 'AWD') surfAccelMult *= 1.08;
+      else if (activeDrive === 'FWD') surfAccelMult *= 0.93;
+      else if (activeDrive === 'RWD') surfAccelMult *= (surface === SURFACE_TYPES.DIRT ? 0.93 : 0.88);
+    } else if (isGrass) {
+      if (activeDrive === 'AWD' || activeDrive === '4WD') surfAccelMult *= 1.08;
+      else if (activeDrive === 'FWD') surfAccelMult *= 0.95;
+      else if (activeDrive === 'RWD') surfAccelMult *= 0.88;
+    }
 
     // Dirt & Rocks:
     //  - Lift Damage is decoupled from surface speed: depends on speed/distance travelled,
@@ -698,7 +792,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       const gradeResist = Math.max(0, clampedSlope) * GRADE_RESIST * mass;
       const liftClearanceEarly = (liftFactor - 0.5) * 0.22;
       const paveClimbBonusEarly = isPavedClimb ? 0.20 : 0;
-      const climbLimit = Math.max(0.42, 0.36 + clamp(push, 0.55, 1.75) * 0.28 + liftClearanceEarly + paveClimbBonusEarly);
+      const driveClimbBonusEarly = activeDrive === '4WD' ? 0.08 : 0;
+      const climbLimit = Math.max(0.42, 0.36 + clamp(push, 0.55, 1.75) * 0.28 + liftClearanceEarly + paveClimbBonusEarly + driveClimbBonusEarly);
       if (
         racer.gear === 1 &&
         fwdSpeed < 24 &&
@@ -751,7 +846,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // Terrain impacts use low-lift vulnerability (not vehicle weight). Barrier walls stay weight-scaled.
     const liftClearance = (liftFactor - 0.5) * 0.22;
     const paveClimbBonus = isPavedClimb ? 0.20 : 0;
-    const maxClimbSlope = Math.max(0.42, 0.36 + clamp(push, 0.55, 1.75) * 0.28 + liftClearance + paveClimbBonus);
+    const driveClimbBonus = activeDrive === '4WD' ? 0.08 : 0;
+    const maxClimbSlope = Math.max(0.42, 0.36 + clamp(push, 0.55, 1.75) * 0.28 + liftClearance + paveClimbBonus + driveClimbBonus);
     const terrainVuln = lowLiftVulnerability(liftFactor);
     if (stepSlope > maxClimbSlope && fwdSpeed > 0) {
       const excess = stepSlope - maxClimbSlope;
@@ -853,7 +949,12 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
     if (input.drift) {
       // Controlled sideways drift: drop lateral grip so the tail slides out for tight cornering
-      grip *= 0.24;
+      const driftGripMult =
+        activeDrive === 'FWD' ? 0.56 :
+        activeDrive === '4WD' ? 0.45 :
+        activeDrive === 'AWD' ? 0.34 :
+        0.24;
+      grip *= driftGripMult;
     } else if (Math.abs(input.steer) < 0.08) {
       // Caster self-centering: when steering returns to center, wheels straighten and
       // settle lateral slide cleanly even on low-Handling builds!
@@ -861,8 +962,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
 
     // High-speed oversteer kick on low effective-handling cars ONLY while actively steering hard into a corner
-    if (!input.drift && Math.abs(input.steer) > 0.15 && effHandlingFactor < 0.85 && Math.abs(latSpeed) > 40.5 && highSpeedNorm > 0.65) {
-      racer.heading -= Math.sign(latSpeed) * (0.85 - effHandlingFactor) * 0.9 * dt;
+    if (!input.drift && activeDrive !== 'FWD' && Math.abs(input.steer) > 0.15 && effHandlingFactor < 0.85 && Math.abs(latSpeed) > 40.5 && highSpeedNorm > 0.65) {
+      const oversteerScale = activeDrive === 'RWD' ? 1.0 : 0.55;
+      racer.heading -= Math.sign(latSpeed) * (0.85 - effHandlingFactor) * 0.9 * oversteerScale * dt;
     }
 
     // Lean/strafe impulse (Q/E shoulder keys)
@@ -879,8 +981,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const maxFwdGain = Math.max(0, maxConservedFwd - fwdSpeed);
     if (maxFwdGain > 0 && fwdSpeed > 19 && input.brake < 0.25) {
       const baseRetention = 0.28 + effHandlingQuality * 0.62;
+      const driftExitBonus = activeDrive === 'RWD' ? 0.10 : (activeDrive === 'AWD' ? 0.08 : 0.05);
       const retention = (racer.driftExitTimer > 0 && !input.drift)
-        ? Math.min(0.95, baseRetention + 0.08)
+        ? Math.min(0.95, baseRetention + driftExitBonus)
         : baseRetention;
       fwdSpeed = Math.min(maxSpd, fwdSpeed + maxFwdGain * retention);
     }

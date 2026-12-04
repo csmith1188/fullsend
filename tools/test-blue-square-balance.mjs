@@ -10,7 +10,7 @@ import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '../public/src/config.j
 import { getMapsByCup, MAX_TERRAIN_HEIGHT, SURFACE_TYPES } from '../public/src/track-data.js';
 import { Track } from '../public/src/track.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
-import { createRacer, stepRacerPhysics } from '../public/src/physics.js';
+import { createRacer, stepRacerPhysics, MANUAL_BOOST_WEAR_RATE } from '../public/src/physics.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -147,6 +147,7 @@ const TEST_BUILDS = [
       engine: makePart('engine_light'),
       tires: makePart('tires_28'),
       transmission: makePart('trans_auto_high'),
+      drivetrain: makePart('drivetrain_rwd'),
       options: [makePart('opt_sway_bars'), makePart('opt_turbo'), makePart('opt_intake')],
     },
   },
@@ -166,6 +167,7 @@ const TEST_BUILDS = [
       engine: makePart('engine_medium'),
       tires: makePart('tires_32'),
       transmission: makePart('trans_auto_med'),
+      drivetrain: makePart('drivetrain_awd'),
       options: [makePart('opt_sye'), makePart('opt_skid_plate'), makePart('opt_supercharger')],
     },
   },
@@ -185,6 +187,7 @@ const TEST_BUILDS = [
       engine: makePart('engine_v8'),
       tires: makePart('tires_32'),
       transmission: makePart('trans_auto_med'),
+      drivetrain: makePart('drivetrain_4wd_select'),
       options: [makePart('opt_long_arms'), makePart('opt_roll_cage'), makePart('opt_sliders')],
     },
   },
@@ -204,6 +207,7 @@ const TEST_BUILDS = [
       engine: makePart('engine_diesel'),
       tires: makePart('tires_40'),
       transmission: makePart('trans_auto_low'),
+      drivetrain: makePart('drivetrain_4wd_tcase'),
       options: [
         makePart('opt_lockers'),
         makePart('opt_sliders'),
@@ -258,8 +262,10 @@ function simulateBuildOnMap(buildDef, track, mapDef) {
     const dInt = racer.integrity - prevInt;
     if (dInt > 0) pitHeal += dInt;
     else if (dInt < 0) {
-      if (racer.manualBoosting) boostDmg += Math.min(-dInt, 34 * dt);
-      otherDmg += Math.max(0, -dInt - (racer.manualBoosting ? 34 * dt : 0));
+      const wearMit = 1 - Math.max(0, Math.min(0.70, racer.spec.wearArmor ?? 0));
+      const estBoost = racer.manualBoosting ? MANUAL_BOOST_WEAR_RATE * wearMit * dt : 0;
+      if (racer.manualBoosting) boostDmg += Math.min(-dInt, estBoost);
+      otherDmg += Math.max(0, -dInt - estBoost);
     }
     if (racer.rumble >= 2.75 && prevRumble < 2.75) wallHits++;
     if (racer.exploded) {

@@ -64,6 +64,8 @@ function applySnapshotToRacer(r, s) {
   r.gear = s.gear;
   r.rpm = s.rpm;
   r.shiftCooldown = s.shiftCooldown;
+  if (s.fourWdEngaged !== undefined) r.fourWdEngaged = Boolean(s.fourWdEngaged);
+  if (s.drivetrainCooldown !== undefined) r.drivetrainCooldown = s.drivetrainCooldown;
   r.splineIdx = s.splineIdx;
   r.trackT = s.trackT;
   r.lap = s.lap;
@@ -539,6 +541,7 @@ export class OnlineClient {
         clutch: Boolean(input.clutch),
         shiftUp: Boolean(input.shiftUp),
         shiftDown: Boolean(input.shiftDown),
+        toggle4wd: Boolean(input.toggle4wd),
       };
 
       this._send({

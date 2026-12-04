@@ -1682,7 +1682,8 @@ function recordRaceInputFrame(rleArr, input) {
     (input.boost ? 2 : 0) |
     (input.shiftUp ? 4 : 0) |
     (input.shiftDown ? 8 : 0) |
-    (input.clutch ? 16 : 0);
+    (input.clutch ? 16 : 0) |
+    (input.toggle4wd ? 32 : 0);
 
   const last = rleArr.length > 0 ? rleArr[rleArr.length - 1] : null;
   if (last && last[1] === t && last[2] === b && last[3] === s && last[4] === flags) {
@@ -4325,8 +4326,10 @@ function handleGamepadMenuActions(pads) {
 const keys = new Set();
 let pendingShiftUp = false;
 let pendingShiftDown = false;
+let pendingToggle4wd = false;
 let pendingP2ShiftUp = false;
 let pendingP2ShiftDown = false;
+let pendingP2Toggle4wd = false;
 
 window.addEventListener('keydown', (e) => {
   audio.unlock();
@@ -4516,6 +4519,7 @@ window.addEventListener('keydown', (e) => {
   if (m === 'RACING' || m === 'COUNTDOWN') {
     if (isNewPress && (e.code === 'KeyE' || e.code === 'BracketRight')) pendingShiftUp = true;
     else if (isNewPress && (e.code === 'KeyQ' || e.code === 'BracketLeft')) pendingShiftDown = true;
+    else if (isNewPress && e.code === 'KeyF') pendingToggle4wd = true;
 
     if (e.code === 'Escape' || e.code === 'KeyP') pauseRace();
   } else if (m === 'PAUSED') {
@@ -4575,10 +4579,12 @@ function readPlayerInput() {
 
   const shiftUp = pendingShiftUp;
   const shiftDown = pendingShiftDown;
+  const toggle4wd = pendingToggle4wd;
   pendingShiftUp = false;
   pendingShiftDown = false;
+  pendingToggle4wd = false;
 
-  return { throttle, brake, steer, lean: 0, drift, boost, clutch, shiftUp, shiftDown };
+  return { throttle, brake, steer, lean: 0, drift, boost, clutch, shiftUp, shiftDown, toggle4wd };
 }
 
 function readPlayer2Input() {
@@ -4586,8 +4592,10 @@ function readPlayer2Input() {
   const clutch = Boolean(pad.clutch);
   const shiftUp = pendingP2ShiftUp;
   const shiftDown = pendingP2ShiftDown;
+  const toggle4wd = pendingP2Toggle4wd;
   pendingP2ShiftUp = false;
   pendingP2ShiftDown = false;
+  pendingP2Toggle4wd = false;
 
   return {
     throttle: pad.throttle,
@@ -4599,6 +4607,7 @@ function readPlayer2Input() {
     clutch,
     shiftUp,
     shiftDown,
+    toggle4wd,
   };
 }
 
@@ -4733,7 +4742,7 @@ function stepSimulation(dt) {
     onlineClient.reconcileLocalPlayer(gameState.player, gameState.track, gameState.totalLaps);
     onlineClient.applyRemoteInterpolation(gameState.racers);
 
-    const neutralInput = { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, clutch: false, shiftUp: false, shiftDown: false };
+    const neutralInput = { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, clutch: false, shiftUp: false, shiftDown: false, toggle4wd: false };
     const localInput = (gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING')
       ? readPlayerInput()
       : neutralInput;
@@ -5093,13 +5102,17 @@ function loop(now) {
   if (gameState.mode === 'RACING') {
     if (latestPad.justPressed.shiftUp) pendingShiftUp = true;
     if (latestPad.justPressed.shiftDown) pendingShiftDown = true;
+    if (latestPad.justPressed.y) pendingToggle4wd = true;
     if (latestPad2.justPressed.shiftUp) pendingP2ShiftUp = true;
     if (latestPad2.justPressed.shiftDown) pendingP2ShiftDown = true;
+    if (latestPad2.justPressed.y) pendingP2Toggle4wd = true;
   } else if (gameState.mode !== 'COUNTDOWN') {
     pendingShiftUp = false;
     pendingShiftDown = false;
+    pendingToggle4wd = false;
     pendingP2ShiftUp = false;
     pendingP2ShiftDown = false;
+    pendingP2Toggle4wd = false;
   }
   handleGamepadMenuActions(latestPads);
 

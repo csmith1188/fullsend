@@ -60,7 +60,7 @@ function clamp(v, lo, hi) {
 
 function sanitizeInput(raw) {
   if (!raw || typeof raw !== 'object') {
-    return { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, clutch: false, shiftUp: false, shiftDown: false };
+    return { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, clutch: false, shiftUp: false, shiftDown: false, toggle4wd: false };
   }
   return {
     throttle: clamp(Number(raw.throttle) || 0, 0, 1),
@@ -72,6 +72,7 @@ function sanitizeInput(raw) {
     clutch: Boolean(raw.clutch),
     shiftUp: Boolean(raw.shiftUp),
     shiftDown: Boolean(raw.shiftDown),
+    toggle4wd: Boolean(raw.toggle4wd),
   };
 }
 
@@ -127,6 +128,8 @@ function serializeRacerSnapshot(r) {
     gear: r.gear,
     rpm: r.rpm,
     shiftCooldown: r.shiftCooldown,
+    fourWdEngaged: Boolean(r.fourWdEngaged),
+    drivetrainCooldown: r.drivetrainCooldown || 0,
     splineIdx: r.splineIdx,
     trackT: r.trackT,
     lap: r.lap,
@@ -476,12 +479,13 @@ class OnlineRaceRoom {
     client.inputQueue.push({ seq, input });
 
     // Keep queue tightly bounded so bursty packets never accumulate permanent input lag,
-    // while preserving one-shot shiftUp/shiftDown edges from trimmed frames.
+    // while preserving one-shot shiftUp/shiftDown/toggle4wd edges from trimmed frames.
     while (client.inputQueue.length > MAX_INPUT_QUEUE) {
       const dropped = client.inputQueue.shift();
       client.lastProcessedSeq = Math.max(client.lastProcessedSeq, dropped.seq);
       if (dropped.input.shiftUp) client.inputQueue[0].input.shiftUp = true;
       if (dropped.input.shiftDown) client.inputQueue[0].input.shiftDown = true;
+      if (dropped.input.toggle4wd) client.inputQueue[0].input.toggle4wd = true;
     }
   }
 
@@ -596,11 +600,12 @@ class OnlineRaceRoom {
             client.lastInput = next.input;
             input = next.input;
           } else {
-            // Reuse held continuous controls, clear one-shot gear shifts
+            // Reuse held continuous controls, clear one-shot gear shifts & 4WD toggle
             input = {
               ...client.lastInput,
               shiftUp: false,
               shiftDown: false,
+              toggle4wd: false,
             };
           }
         } else if (!r.exploded && !r.disconnected) {

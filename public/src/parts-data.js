@@ -101,7 +101,7 @@ export const CHASSIS_CATALOG = {
     colorIdx: 3, // Fixed Toxic Green
     baseCost: 1600,
     baseWeight: 1650,
-    maxWeight: 3400,
+    maxWeight: 3600,
     // ++ handling, ++ power, -- lift (lightest chassis)
     effects: { handling: 2, power: 2, lift: -2 },
   },
@@ -113,7 +113,7 @@ export const CHASSIS_CATALOG = {
     colorIdx: 2, // Fixed Sunburst Yellow
     baseCost: 1800,
     baseWeight: 2200,
-    maxWeight: 4400,
+    maxWeight: 4650,
     // + handling, + power, - lift
     effects: { handling: 1, power: 1, lift: -1 },
   },
@@ -125,7 +125,7 @@ export const CHASSIS_CATALOG = {
     colorIdx: 1, // Fixed Crimson Red
     baseCost: 2000,
     baseWeight: 2800,
-    maxWeight: 5600,
+    maxWeight: 5900,
     // Neutral
     effects: {},
   },
@@ -137,7 +137,7 @@ export const CHASSIS_CATALOG = {
     colorIdx: 0, // Fixed Cobalt Blue
     baseCost: 2200,
     baseWeight: 3500,
-    maxWeight: 7600,
+    maxWeight: 7900,
     // - handling, - power, + lift, + torque, + impact armor
     effects: { handling: -1, power: -1, lift: 1, torque: 1, impactArmor: 1 },
   },
@@ -180,6 +180,7 @@ export const RAINFOREST_CATEGORIES = [
   { id: 'engine', label: 'ENGINE', kind: 'slot', slots: ['engine'] },
   { id: 'tires', label: 'TIRES', kind: 'slot', slots: ['tires'] },
   { id: 'transmission', label: 'TRANS', kind: 'slot', slots: ['transmission'] },
+  { id: 'drivetrain', label: 'DRIVE', kind: 'slot', slots: ['drivetrain'] },
   { id: 'options', label: 'OPTIONS', kind: 'slot', slots: ['options'] },
   { id: 'tools', label: 'TOOLS', kind: 'tools' },
 ];
@@ -234,6 +235,7 @@ export const REQUIRED_SLOTS = [
   { key: 'engine', label: 'ENGINE' },
   { key: 'tires', label: 'TIRES' },
   { key: 'transmission', label: 'TRANSMISSION' },
+  { key: 'drivetrain', label: 'DRIVETRAIN' },
 ];
 
 export const OPTIONAL_SLOTS = [
@@ -397,6 +399,11 @@ export function parsePartsCsv(csvText) {
       part.transmissionMode = transmissionMode;
     }
 
+    const drivetrainMode = String(rec.drivetrainMode || '').trim();
+    if (drivetrainMode) {
+      part.drivetrainMode = drivetrainMode;
+    }
+
     catalog[id] = part;
   }
 
@@ -475,8 +482,7 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
 
 export function getRequiredQuestions(complexity, isRepair = false, inPlace = false, complexityMultiplier = 1) {
   const base = Math.max(1, Math.min(4, (complexity ?? 1) + 1));
-  const req = isRepair ? base + 1 : base;
-  const unscaled = inPlace ? Math.min(10, req * 2) : req;
+  const unscaled = inPlace ? base : (isRepair ? base + 1 : base);
   const mult = Number.isFinite(Number(complexityMultiplier)) && Number(complexityMultiplier) > 0
     ? Number(complexityMultiplier)
     : 1;
@@ -674,6 +680,7 @@ export function computeBuildStats(build) {
   const parts = build.parts || {};
   const missingRequired = [];
   let transmissionMode = 'AUTO';
+  let drivetrainMode = 'AWD';
 
   for (const slot of REQUIRED_SLOTS) {
     const inst = parts[slot.key];
@@ -685,6 +692,9 @@ export function computeBuildStats(build) {
       totalWeight += def.weight || 0;
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
+      }
+      if (slot.key === 'drivetrain' && def.drivetrainMode) {
+        drivetrainMode = def.drivetrainMode;
       }
     }
   }
@@ -721,7 +731,7 @@ export function computeBuildStats(build) {
   // Three specialized armor types:
   //  - liftArmor: reduces dirt/rock lift damage (derived from Lift stat)
   //  - impactArmor: reduces wall, unclimbable hill, and car collision damage
-  //  - wearArmor: reduces overweight wear damage and manual boost integrity drain
+  //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain
   const liftArmor = clamp(liftNorm * 0.78, 0, 0.92);
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
   const wearArmor = clamp(totals.wearArmor * 0.14, 0, 0.70);
@@ -745,7 +755,13 @@ export function computeBuildStats(build) {
     wearArmor,
     damageResistance: wearArmor,
     transmissionMode,
+    drivetrainMode,
     missingRequired,
     isRaceReady: missingRequired.length === 0,
   };
+}
+
+export function formatDrivetrainLabel(mode) {
+  if (mode === 'SELECT_4WD') return '2/4WD';
+  return mode || 'AWD';
 }

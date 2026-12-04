@@ -1,48 +1,53 @@
-id,slot,required,name,transmissionMode,baseCost,weight,complexity,handling,lift,power,torque,wearArmor,impactArmor
-front_leaf,frontSuspension,true,Front Leaf Springs,,260,165,0,-2,2,0,0,1,1
-front_spring_shocks,frontSuspension,true,Front Spring & Shocks,,480,145,1,0,2,0,0,1,0
-front_coilovers,frontSuspension,true,Front Coilovers,,700,115,2,2,-1,0,0,0,0
-front_bypass,frontSuspension,true,Front Bypass Shocks,,1080,155,3,1,3,0,0,1,0
-rear_leaf,rearSuspension,true,Rear Leaf Springs,,260,165,0,-1,2,0,0,1,1
-rear_spring_shocks,rearSuspension,true,Rear Spring & Shocks,,480,145,1,0,2,0,0,1,0
-rear_coilovers,rearSuspension,true,Rear Coilovers,,720,115,2,2,-1,0,0,0,0
-rear_bypass,rearSuspension,true,Rear Bypass Shocks,,1100,155,3,1,3,0,0,1,0
-front_axle_independent,frontAxle,true,Front Independent Axle,,620,110,1,2,-1,0,0,0,0
-front_axle_straight,frontAxle,true,Front Straight Axle,,440,250,1,0,1,0,0,1,0
-front_axle_heavy,frontAxle,true,Front Heavy Straight Axle,,780,440,2,-1,1,0,0,2,1
-rear_axle_independent,rearAxle,true,Rear Independent Axle,,640,120,1,2,-1,0,0,0,0
-rear_axle_straight,rearAxle,true,Rear Straight Axle,,460,270,1,0,1,0,0,1,0
-rear_axle_heavy,rearAxle,true,Rear Heavy Straight Axle,,800,460,2,-1,1,0,0,2,1
-front_brakes_drum,frontBrakes,true,Front Drum Brakes,,220,60,0,-1,0,0,0,1,0
-front_brakes_disc,frontBrakes,true,Front Disc Brakes,,480,42,1,1,0,0,0,0,0
-rear_brakes_drum,rearBrakes,true,Rear Drum Brakes,,200,55,0,-1,0,0,0,1,0
-rear_brakes_disc,rearBrakes,true,Rear Disc Brakes,,440,38,1,1,0,0,0,0,0
-steering_rack,steering,true,Rack and Pinion,,500,40,2,2,-1,0,0,0,0
-steering_pitman,steering,true,Pitman Arm,,340,75,1,0,1,0,0,1,0
-steering_hydro,steering,true,Hydraulic Assist Steering,,860,110,3,1,1,0,0,1,1
-engine_light,engine,true,Inline-4 Engine,,520,310,1,1,0,2,1,0,0
-engine_medium,engine,true,V6 Engine,,860,490,2,0,0,3,3,0,0
-engine_v8,engine,true,Performance V8 Engine,,1320,660,3,-1,0,5,3,0,0
-engine_diesel,engine,true,Heavy Diesel Engine,,1380,860,3,-2,0,2,6,1,0
-tires_28,tires,true,"28"" Street Tires",,340,160,0,2,-1,0,-1,0,0
-tires_32,tires,true,"32"" All-Terrain Tires",,560,260,1,0,1,0,0,0,0
-tires_36,tires,true,"36"" Mud-Terrain Tires",,880,400,2,-2,2,0,2,1,0
-tires_40,tires,true,"40"" Crawler Tires",,1260,560,3,-3,3,0,3,1,1
-trans_man_high,transmission,true,Manual High-Gear Trans,MANUAL,480,160,1,0,0,3,-3,0,0
-trans_man_med,transmission,true,Manual Med-Gear Trans,MANUAL,450,160,1,0,0,0,0,0,0
-trans_man_low,transmission,true,Manual Low-Gear Trans,MANUAL,480,160,1,0,0,-3,3,0,0
-trans_auto_high,transmission,true,Auto High-Gear Trans,AUTO,920,240,2,0,0,3,-3,0,0
-trans_auto_med,transmission,true,Auto Med-Gear Trans,AUTO,880,240,2,0,0,0,0,0,0
-trans_auto_low,transmission,true,Auto Low-Gear Trans,AUTO,920,240,2,0,0,-3,3,0,0
-opt_sway_bars,options,false,Sway Bars,,340,55,1,2,-2,0,0,0,0
-opt_long_arms,options,false,Long Arms,,540,145,2,-1,2,0,0,1,0
-opt_lockers,options,false,Diff Lockers,,660,115,2,-2,0,0,3,0,0
-opt_sye,options,false,Slip Yoke Eliminator,,840,75,3,1,1,0,0,1,0
-opt_stinger,options,false,Stinger Bumper,,440,210,1,-1,0,0,0,1,2
-opt_sliders,options,false,Rock Sliders,,440,190,1,-1,1,0,0,1,1
-opt_armor,options,false,Panel Armor,,520,260,1,-1,0,0,0,2,2
-opt_turbo,options,false,Turbocharger,,980,65,3,0,0,3,0,0,0
-opt_supercharger,options,false,Supercharger,,1060,115,3,0,0,1,3,0,0
-opt_intake,options,false,Cold Air Intake,,340,25,0,0,0,1,0,0,0
-opt_roll_cage,options,false,Roll Cage,,680,180,2,1,0,0,0,1,2
-opt_skid_plate,options,false,Skid Plate,,420,130,1,0,1,0,0,2,0
+id,slot,required,name,transmissionMode,drivetrainMode,baseCost,weight,complexity,handling,lift,power,torque,wearArmor,impactArmor
+front_leaf,frontSuspension,true,Front Leaf Springs,,,260,165,0,-2,2,0,0,1,1
+front_spring_shocks,frontSuspension,true,Front Spring & Shocks,,,480,145,1,0,2,0,0,1,0
+front_coilovers,frontSuspension,true,Front Coilovers,,,700,115,2,2,-1,0,0,0,0
+front_bypass,frontSuspension,true,Front Bypass Shocks,,,1080,155,3,1,3,0,0,1,0
+rear_leaf,rearSuspension,true,Rear Leaf Springs,,,260,165,0,-1,2,0,0,1,1
+rear_spring_shocks,rearSuspension,true,Rear Spring & Shocks,,,480,145,1,0,2,0,0,1,0
+rear_coilovers,rearSuspension,true,Rear Coilovers,,,720,115,2,2,-1,0,0,0,0
+rear_bypass,rearSuspension,true,Rear Bypass Shocks,,,1100,155,3,1,3,0,0,1,0
+front_axle_independent,frontAxle,true,Front Independent Axle,,,620,110,1,2,-1,0,0,0,0
+front_axle_straight,frontAxle,true,Front Straight Axle,,,440,250,1,0,1,0,0,1,0
+front_axle_heavy,frontAxle,true,Front Heavy Straight Axle,,,780,440,2,-1,1,0,0,2,1
+rear_axle_independent,rearAxle,true,Rear Independent Axle,,,640,120,1,2,-1,0,0,0,0
+rear_axle_straight,rearAxle,true,Rear Straight Axle,,,460,270,1,0,1,0,0,1,0
+rear_axle_heavy,rearAxle,true,Rear Heavy Straight Axle,,,800,460,2,-1,1,0,0,2,1
+front_brakes_drum,frontBrakes,true,Front Drum Brakes,,,220,60,0,-1,0,0,0,1,0
+front_brakes_disc,frontBrakes,true,Front Disc Brakes,,,480,42,1,1,0,0,0,0,0
+rear_brakes_drum,rearBrakes,true,Rear Drum Brakes,,,200,55,0,-1,0,0,0,1,0
+rear_brakes_disc,rearBrakes,true,Rear Disc Brakes,,,440,38,1,1,0,0,0,0,0
+steering_rack,steering,true,Rack and Pinion,,,500,40,2,2,-1,0,0,0,0
+steering_pitman,steering,true,Pitman Arm,,,340,75,1,0,1,0,0,1,0
+steering_hydro,steering,true,Hydraulic Assist Steering,,,860,110,3,1,1,0,0,1,1
+engine_light,engine,true,Inline-4 Engine,,,520,310,1,1,0,2,1,0,0
+engine_medium,engine,true,V6 Engine,,,860,490,2,0,0,3,3,0,0
+engine_v8,engine,true,Performance V8 Engine,,,1320,660,3,-1,0,5,3,0,0
+engine_diesel,engine,true,Heavy Diesel Engine,,,1380,860,3,-2,0,2,6,1,0
+tires_28,tires,true,"28"" Street Tires",,,340,160,0,2,-1,0,-1,0,0
+tires_32,tires,true,"32"" All-Terrain Tires",,,560,260,1,0,1,0,0,0,0
+tires_36,tires,true,"36"" Mud-Terrain Tires",,,880,400,2,-2,2,0,2,1,0
+tires_40,tires,true,"40"" Crawler Tires",,,1260,560,3,-3,3,0,3,1,1
+trans_man_high,transmission,true,Manual High-Gear Trans,MANUAL,,480,160,1,0,0,3,-3,0,0
+trans_man_med,transmission,true,Manual Med-Gear Trans,MANUAL,,450,160,1,0,0,0,0,0,0
+trans_man_low,transmission,true,Manual Low-Gear Trans,MANUAL,,480,160,1,0,0,-3,3,0,0
+trans_auto_high,transmission,true,Auto High-Gear Trans,AUTO,,920,240,2,0,0,3,-3,0,0
+trans_auto_med,transmission,true,Auto Med-Gear Trans,AUTO,,880,240,2,0,0,0,0,0,0
+trans_auto_low,transmission,true,Auto Low-Gear Trans,AUTO,,920,240,2,0,0,-3,3,0,0
+drivetrain_fwd,drivetrain,true,Front-Wheel Drive,,FWD,300,85,0,-1,0,1,0,1,0
+drivetrain_rwd,drivetrain,true,Rear-Wheel Drive,,RWD,480,140,1,2,0,1,0,0,0
+drivetrain_awd,drivetrain,true,Full-Time AWD,,AWD,820,210,2,1,0,0,2,0,0
+drivetrain_4wd_tcase,drivetrain,true,4WD Transfer Case,,4WD,760,270,2,-2,1,-1,3,1,1
+drivetrain_4wd_select,drivetrain,true,Selectable 4WD,,SELECT_4WD,1280,300,3,0,1,0,2,1,1
+opt_sway_bars,options,false,Sway Bars,,,340,55,1,2,-2,0,0,0,0
+opt_long_arms,options,false,Long Arms,,,540,145,2,-1,2,0,0,1,0
+opt_lockers,options,false,Diff Lockers,,,660,115,2,-2,0,0,3,0,0
+opt_sye,options,false,Slip Yoke Eliminator,,,840,75,3,1,1,0,0,1,0
+opt_stinger,options,false,Stinger Bumper,,,440,210,1,-1,0,0,0,1,2
+opt_sliders,options,false,Rock Sliders,,,440,190,1,-1,1,0,0,1,1
+opt_armor,options,false,Panel Armor,,,520,260,1,-1,0,0,0,2,2
+opt_turbo,options,false,Turbocharger,,,980,65,3,0,0,3,0,0,0
+opt_supercharger,options,false,Supercharger,,,1060,115,3,0,0,1,3,0,0
+opt_intake,options,false,Cold Air Intake,,,340,25,0,0,0,1,0,0,0
+opt_roll_cage,options,false,Roll Cage,,,680,180,2,1,0,0,0,1,2
+opt_skid_plate,options,false,Skid Plate,,,420,130,1,0,1,0,0,2,0

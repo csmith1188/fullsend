@@ -11,7 +11,7 @@
 - Finalize Torque/Power/Transmission rules
 - Faceplace sells named stock with all standard parts but one part missing
 - combine front/rear items into one. combine categories in rainforest
-- Wear for drifting 
+- Wear for drifting
 - mileage and maintenance wear
 - Rain handling
 - Trees, Boulders, water in the track

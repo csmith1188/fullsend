@@ -29,6 +29,7 @@ import {
   computeBuildStats,
   checkBuildClassEligibility,
   formatEffectsSummary,
+  formatDrivetrainLabel,
   getBuildColorIdx,
   getRainforestPrice,
   getFacePlaceSellPrice,
@@ -90,7 +91,7 @@ const COL = {
 };
 
 // Radial Garage Slot Ordering (clockwise starting at 12 o'clock)
-// 10 Required slots + 1 Unlimited Options category = 11 radial nodes
+// 11 Required slots + 1 Unlimited Options category = 12 radial nodes
 export const GARAGE_RADIAL_SLOTS = [
   { key: 'engine', short: 'ENGINE', required: true },
   { key: 'steering', short: 'STEER', required: true },
@@ -99,6 +100,7 @@ export const GARAGE_RADIAL_SLOTS = [
   { key: 'frontSuspension', short: 'FRT SUSP', required: true },
   { key: 'tires', short: 'TIRES', required: true },
   { key: 'transmission', short: 'TRANS', required: true },
+  { key: 'drivetrain', short: 'DRIVE', required: true },
   { key: 'rearSuspension', short: 'REAR SUSP', required: true },
   { key: 'rearBrakes', short: 'REAR BRK', required: true },
   { key: 'rearAxle', short: 'REAR AXLE', required: true },
@@ -3667,7 +3669,7 @@ export class CanvasMenuUI {
     this._drawSubPanel(ctx, x + 6, curY, w - 12, 160, '#091129', '#243659');
     const specLines = [
       ['TOP SPEED', `${topMph} MPH`, COL.cyan],
-      ['TRANS', stats.transmissionMode, COL.gold],
+      ['TRANS / DRV', `${stats.transmissionMode} • ${formatDrivetrainLabel(stats.drivetrainMode)}`, COL.gold],
       ['LIFT ARMOR', `-${liftArmorPct}%`, COL.purple],
       ['IMPACT ARMOR', `-${impactArmorPct}%`, COL.green],
       ['WEAR ARMOR', `-${wearArmorPct}%`, '#7ad8ff'],
@@ -6704,6 +6706,14 @@ export class CanvasMenuUI {
           active: Boolean(heldPad.x),
         },
         {
+          // X (top face button, Gamepad btn 3) -> 4WD Toggle
+          points: [pt(0.793, 0.345), [imgX + imgW + 28, Math.round(imgY + imgH * 0.20)]],
+          keyLabel: 'X',
+          actionLabel: '4WD TOGGLE',
+          align: 'left',
+          active: Boolean(heldPad.y),
+        },
+        {
           // A (right face button, Gamepad btn 1) -> Brake / Reverse / Back
           points: [pt(0.888, 0.515), [imgX + imgW + 28, Math.round(imgY + imgH * 0.40)]],
           keyLabel: 'A',
@@ -6820,6 +6830,14 @@ export class CanvasMenuUI {
           actionLabel: 'CLUTCH',
           align: 'center',
           active: heldKeys.has('KeyC'),
+        },
+        {
+          // F -> 4WD Toggle
+          points: [pt(0.375, 0.495), [Math.round(imgX + imgW * 0.44), imgY - 18], [Math.round(imgX + imgW * 0.44), panelY + 34]],
+          keyLabel: 'F',
+          actionLabel: '4WD TOGGLE',
+          align: 'center',
+          active: heldKeys.has('KeyF'),
         },
         {
           // SPACE -> Turbo Boost

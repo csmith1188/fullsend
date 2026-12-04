@@ -44,6 +44,13 @@ const STOCK_DRIVETRAIN = {
   steering: 'steering_pitman',
 };
 
+const STOCK_DRIVETRAIN_PART_BY_CHASSIS = {
+  cars: 'drivetrain_rwd',
+  compact_2dr: 'drivetrain_awd',
+  suv_4dr: 'drivetrain_awd',
+  truck: 'drivetrain_4wd_tcase',
+};
+
 const STOCK_CAR_NAMES_BY_CHASSIS = {
   cars: ['SUBARU IMPREZA', 'MAZDA MIATA', 'HONDA CIVIC'],
   compact_2dr: ['JEEP WRANGLER', 'TOYOTA LAND CRUISER', 'SUZUKI SAMURAI'],
@@ -107,6 +114,7 @@ export function makeStarterBuild() {
     chassisQuality: 'LOW',
     colorIdx: getChassisColorIdx('suv_4dr'),
     drivetrainMigrated: true,
+    drivetrainSlotMigrated: true,
     parts,
   };
 }
@@ -173,6 +181,18 @@ function ensureStockDrivetrain(build) {
   return added;
 }
 
+function ensureStockDrivetrainSlot(build) {
+  if (!build.parts || typeof build.parts !== 'object') build.parts = {};
+  if (build.drivetrainSlotMigrated) return false;
+  const hasInstalled = getAllInstalledParts(build).length > 0;
+  if (!hasInstalled) return false;
+  if (build.parts.drivetrain) return false;
+  const partId = STOCK_DRIVETRAIN_PART_BY_CHASSIS[build.chassisId] || 'drivetrain_awd';
+  const quality = QUALITIES[build.chassisQuality] ? build.chassisQuality : 'STANDARD';
+  build.parts.drivetrain = createPartInstance(partId, quality, false);
+  return true;
+}
+
 export function sanitizePartInstance(raw, expectedSlot = null) {
   if (!raw || typeof raw !== 'object') return null;
   const def = PARTS_CATALOG[raw.partId];
@@ -207,6 +227,7 @@ export function sanitizeBuild(raw) {
     chassisQuality,
     colorIdx,
     drivetrainMigrated: Boolean(raw.drivetrainMigrated),
+    drivetrainSlotMigrated: Boolean(raw.drivetrainSlotMigrated),
     parts: {},
   };
   if (raw.listedForSale) build.listedForSale = true;
@@ -242,6 +263,10 @@ export function sanitizeBuild(raw) {
   if (!build.drivetrainMigrated) {
     ensureStockDrivetrain(build);
     build.drivetrainMigrated = true;
+  }
+  if (!build.drivetrainSlotMigrated) {
+    ensureStockDrivetrainSlot(build);
+    build.drivetrainSlotMigrated = true;
   }
   return build;
 }
@@ -487,6 +512,7 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
       chassisQuality: qualityId,
       colorIdx: resolvedColorIdx,
       drivetrainMigrated: true,
+      drivetrainSlotMigrated: true,
       parts: {},
     };
 
@@ -592,6 +618,7 @@ function generateFacePlaceListing(idx) {
     chassisQuality,
     colorIdx: chassis.colorIdx,
     drivetrainMigrated: true,
+    drivetrainSlotMigrated: true,
     parts,
   };
   const stats = computeBuildStats(build);
@@ -972,9 +999,9 @@ export async function executeGarageAction(db, userId, pendingAction) {
       const installed = getInstalledPartsForSlot(build, slotKey);
       const target = installed.find((p) => p.uid === partUid);
       if (!target) return { ok: false, status: 400, error: 'Installed part no longer present.' };
-      // Completing an in-place repair rolls the combined break chance of 1 remove + 1 install.
+      // Completing an in-place repair rolls the same break chance as a normal install.
       const qCfg = QUALITIES[target.quality] || QUALITIES.STANDARD;
-      const brokeItem = Math.random() < qCfg.breakChance || Math.random() < qCfg.breakChance;
+      const brokeItem = Math.random() < qCfg.breakChance;
       if (brokeItem) {
         target.broken = true;
         return { ok: true, brokeItem: true, player: state };
@@ -1260,6 +1287,7 @@ const TEACHER_TEST_BUILD_SPECS = [
       engine: 'engine_light',
       tires: 'tires_28',
       transmission: 'trans_auto_high',
+      drivetrain: 'drivetrain_rwd',
       options: ['opt_sway_bars', 'opt_turbo', 'opt_intake'],
     },
   },
@@ -1279,6 +1307,7 @@ const TEACHER_TEST_BUILD_SPECS = [
       engine: 'engine_medium',
       tires: 'tires_32',
       transmission: 'trans_auto_med',
+      drivetrain: 'drivetrain_awd',
       options: ['opt_sye', 'opt_skid_plate', 'opt_supercharger'],
     },
   },
@@ -1298,6 +1327,7 @@ const TEACHER_TEST_BUILD_SPECS = [
       engine: 'engine_v8',
       tires: 'tires_32',
       transmission: 'trans_auto_med',
+      drivetrain: 'drivetrain_4wd_select',
       options: ['opt_long_arms', 'opt_roll_cage', 'opt_sliders'],
     },
   },
@@ -1317,6 +1347,7 @@ const TEACHER_TEST_BUILD_SPECS = [
       engine: 'engine_diesel',
       tires: 'tires_40',
       transmission: 'trans_auto_low',
+      drivetrain: 'drivetrain_4wd_tcase',
       options: ['opt_lockers', 'opt_sliders', 'opt_stinger', 'opt_armor', 'opt_supercharger'],
     },
   },
@@ -1340,6 +1371,7 @@ export function makeTeacherTestGarageBuilds() {
       chassisQuality: spec.chassisQuality,
       colorIdx: spec.colorIdx,
       drivetrainMigrated: true,
+      drivetrainSlotMigrated: true,
       parts,
     });
     if (build) builds.push(build);
