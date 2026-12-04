@@ -459,7 +459,7 @@ export function getAdjustedEffects(rawEffects, qualityId = 'STANDARD') {
  * Format quality-adjusted effects into concise readable strings so players can
  * clearly see how Low/Standard/High quality changes positive & negative stats.
  */
-export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight = null) {
+export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight = null, partId = null) {
   const adj = getAdjustedEffects(rawEffects, qualityId);
   const labels = {
     handling: 'HND',
@@ -470,6 +470,11 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
     impactArmor: 'IMP ARM',
   };
   const tokens = [];
+  if (partId === 'opt_light_bar') {
+    tokens.push('WIDE LED BEAM');
+  } else if (partId === 'opt_cucaracha_horn') {
+    tokens.push('LA CUCARACHA HORN');
+  }
   for (const [k, v] of Object.entries(adj)) {
     const sign = v > 0 ? '+' : '';
     tokens.push(`${sign}${v.toFixed(1)} ${labels[k] || k.toUpperCase()}`);
@@ -699,6 +704,8 @@ export function computeBuildStats(build) {
     }
   }
 
+  let hasLightBar = false;
+  let hasCucarachaHorn = false;
   for (const slot of OPTIONAL_SLOTS) {
     const installed = getInstalledPartsForSlot(build, slot.key);
     for (const inst of installed) {
@@ -706,6 +713,11 @@ export function computeBuildStats(build) {
         const def = PARTS_CATALOG[inst.partId];
         addEffects(def.effects, inst.quality);
         totalWeight += def.weight || 0;
+        if (inst.partId === 'opt_light_bar') {
+          hasLightBar = true;
+        } else if (inst.partId === 'opt_cucaracha_horn') {
+          hasCucarachaHorn = true;
+        }
       }
     }
   }
@@ -756,6 +768,8 @@ export function computeBuildStats(build) {
     damageResistance: wearArmor,
     transmissionMode,
     drivetrainMode,
+    hasLightBar,
+    hasCucarachaHorn,
     missingRequired,
     isRaceReady: missingRequired.length === 0,
   };

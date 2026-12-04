@@ -3,7 +3,7 @@
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RAIN_CHANCE, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, getDnfBannerText, getDnfShortLabel } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RAIN_CHANCE, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, getDnfBannerText, getDnfShortLabel } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
@@ -103,6 +103,7 @@ const gameState = {
   player2BuildIdx: null,
   currentMap: MAPS[0],
   isRain: false,
+  weather: 'clear',
   totalLaps: TOTAL_LAPS,
   selectedTTCupId: CUPS[0].id,
   selectedTTMapIdx: 0,
@@ -177,6 +178,8 @@ let gateAuthBusy = false;
 let confirmBtnIdx = 0;
 let onlineModeModal = null;
 let onlineModeIdx = 0;
+let practiceWeatherModal = null;
+let practiceWeatherIdx = 0;
 let lastOnlineMenuMode = 'ONLINE_SINGLE_MENU';
 let onlineOpenLobbies = [];
 let onlineLobbiesTimer = null;
@@ -817,6 +820,33 @@ function closeOnlineModeModal() {
   onlineModeModal = null;
 }
 
+function openPracticeWeatherModal({ preserveIdx = false } = {}) {
+  if (!requireLoggedIn()) return;
+  const options = WEATHER_LIST.map((w) => ({
+    id: w.id,
+    label: w.label,
+    desc: w.desc,
+  }));
+  practiceWeatherModal = { options };
+  if (!preserveIdx || practiceWeatherIdx >= options.length) {
+    practiceWeatherIdx = 0;
+  }
+}
+
+function closePracticeWeatherModal() {
+  practiceWeatherModal = null;
+}
+
+function confirmPracticeWeatherSelect(idx) {
+  if (!practiceWeatherModal) return;
+  const opt = practiceWeatherModal.options[idx];
+  if (!opt) return;
+  audio.playMenuSelect();
+  practiceWeatherIdx = idx;
+  practiceWeatherModal = null;
+  promptPracticeVehicle(opt.id);
+}
+
 function confirmOnlineModeSelect(idx) {
   if (!onlineModeModal) return;
   const opt = onlineModeModal.options[idx];
@@ -845,6 +875,7 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   closeAudioSettingsModal();
   closeControlsModal();
   if (!reopenOnlineModal) onlineModeModal = null;
+  practiceWeatherModal = null;
   gameState.mode = 'TITLE';
   gameState.tournament = null;
   menuNav.titleZone = 'MODES';
@@ -1062,12 +1093,13 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, onS
   openP1();
 }
 
-function promptPracticeVehicle() {
+function promptPracticeVehicle(weatherId = 'clear') {
   if (!requireLoggedIn()) return;
+  const w = getWeatherMode(weatherId);
   promptRaceVehicles({
-    title: 'PRACTICE • CANYON RALLYCROSS',
-    subtitle: 'FREE RUN  •  NO ENTRY FEE  •  SELECT A RACE-READY VEHICLE',
-    onStart: () => startPractice(),
+    title: `PRACTICE • CANYON RALLYCROSS (${w.label})`,
+    subtitle: `FREE RUN  •  ${w.desc}  •  SELECT A RACE-READY VEHICLE`,
+    onStart: () => startPractice(w.id),
   });
 }
 
@@ -1315,6 +1347,7 @@ function openOnlineLobby({ mode = 'single', cupId = 'blue-square', classId = 'ST
 function openBuildMenu() {
   if (!requireLoggedIn()) return;
   menuUI.commitBuildNameEdit();
+  practiceWeatherModal = null;
   gameState.tournament = null;
   gameState.mode = 'BUILD_MENU';
   menuNav.buildIdx = 0;
@@ -1682,7 +1715,6 @@ function recordRaceInputFrame(rleArr, input) {
     (input.boost ? 2 : 0) |
     (input.shiftUp ? 4 : 0) |
     (input.shiftDown ? 8 : 0) |
-    (input.clutch ? 16 : 0) |
     (input.toggle4wd ? 32 : 0);
 
   const last = rleArr.length > 0 ? rleArr[rleArr.length - 1] : null;
@@ -1693,12 +1725,15 @@ function recordRaceInputFrame(rleArr, input) {
   }
 }
 
-async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed = null, isRain = null }) {
+async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed = null, isRain = null, weather = null }) {
   if (!gameState.assets || !checkActiveBuildReady()) return;
   audio.unlock();
   audio.resetRaceTracking();
-  const rainActive = isRain != null ? Boolean(isRain) : (Math.random() < RAIN_CHANCE);
-  await ensureMapLoaded(mapDef, rainActive);
+  const weatherMode = weather
+    ? getWeatherMode(weather)
+    : getWeatherMode(null, isRain != null ? Boolean(isRain) : (Math.random() < RAIN_CHANCE));
+  gameState.weather = weatherMode.id;
+  await ensureMapLoaded(mapDef, weatherMode.isRain);
   gameState.sessionMode = sessionMode;
   gameState.totalLaps = totalLaps;
   setupRacers(includeAI, seed);
@@ -1713,7 +1748,9 @@ async function startOnlineMatch(msg) {
   const mapDef = MAPS.find((m) => m.id === msg.mapId) || MAPS[0];
   audio.unlock();
   audio.resetRaceTracking();
-  await ensureMapLoaded(mapDef, Boolean(msg.isRain));
+  const rainActive = Boolean(msg.isRain);
+  gameState.weather = rainActive ? 'rain' : 'clear';
+  await ensureMapLoaded(mapDef, rainActive);
 
   if (msg.playerMoney != null) {
     playerStore.setMoneyFromServer(msg.playerMoney);
@@ -2191,7 +2228,7 @@ function showOnlineFinishScreen(msg) {
   syncUICanvasVisibility();
 }
 
-async function startPractice() {
+async function startPractice(weatherId = gameState.weather || 'clear') {
   if (!checkActiveBuildReady()) return;
   gameState.tournament = null;
   resetRaceInputLog(null);
@@ -2201,6 +2238,7 @@ async function startPractice() {
     mapDef,
     includeAI: false,
     totalLaps: Infinity,
+    weather: weatherId,
   });
 }
 
@@ -2442,7 +2480,7 @@ function requestForfeitTournamentRound() {
 async function restartCurrentSession() {
   if (gameState.sessionMode === 'ONLINE') return;
   await awaitPendingWreckBreakage();
-  if (gameState.sessionMode === 'PRACTICE') await startPractice();
+  if (gameState.sessionMode === 'PRACTICE') await startPractice(gameState.weather || 'clear');
   else if (gameState.sessionMode === 'TIME_TRIAL') {
     if (!checkActiveBuildReady()) {
       if (getLegalVehicleEntries().length > 0) {
@@ -3051,7 +3089,7 @@ function handleBuyRfPart(part) {
     badge: 'RAINFOREST.COM',
     title: `${qObj.label} ${part.name}`,
     price,
-    desc: `${part.required ? 'Required Part' : 'Optional Part'} • Uses ${PART_GARAGE_SPACE} garage space • ${formatEffectsSummary(part.effects, rfQuality, part.weight)}`,
+    desc: `${part.required ? 'Required Part' : 'Optional Part'} • Uses ${PART_GARAGE_SPACE} garage space • ${formatEffectsSummary(part.effects, rfQuality, part.weight, part.id)}`,
     onConfirm: async () => {
       const res = await marketplace.buyRainforestPart(part.id, rfQuality, playerStore);
       if (res.ok) audio.playMenuCash();
@@ -3225,7 +3263,14 @@ const uiActions = {
   },
   startPractice: () => {
     audio.playMenuSelect();
-    promptPracticeVehicle();
+    openPracticeWeatherModal();
+  },
+  selectPracticeWeather: (idx) => {
+    confirmPracticeWeatherSelect(idx);
+  },
+  closePracticeWeather: () => {
+    audio.playMenuBack();
+    closePracticeWeatherModal();
   },
   openJob: () => {
     audio.playMenuSelect();
@@ -3594,6 +3639,11 @@ function handleMenuBack() {
     closeOnlineModeModal();
     return;
   }
+  if (practiceWeatherModal) {
+    audio.playMenuBack();
+    closePracticeWeatherModal();
+    return;
+  }
   if (quizState) {
     audio.playMenuBack();
     closeSkillCheckQuiz();
@@ -3707,6 +3757,12 @@ function computeCurrentFocusId(showFocus) {
     if (opts.length === 0) return null;
     onlineModeIdx = Math.max(0, Math.min(opts.length - 1, onlineModeIdx));
     return `online-mode-${onlineModeIdx}`;
+  }
+  if (practiceWeatherModal) {
+    const opts = practiceWeatherModal.options || [];
+    if (opts.length === 0) return null;
+    practiceWeatherIdx = Math.max(0, Math.min(opts.length - 1, practiceWeatherIdx));
+    return `practice-weather-${practiceWeatherIdx}`;
   }
   if (controlsModal) {
     return 'controls-close-btn';
@@ -3996,6 +4052,27 @@ function handleGamepadMenuActions(pads) {
       }
       if (jp.a || jp.start) {
         confirmOnlineModeSelect(onlineModeIdx);
+      }
+    }
+    if (jp.b) {
+      handleMenuBack();
+    }
+    return;
+  }
+
+  if (practiceWeatherModal) {
+    const opts = practiceWeatherModal.options || [];
+    const len = opts.length;
+    if (len > 0) {
+      if (nav.up || nav.left) {
+        practiceWeatherIdx = (practiceWeatherIdx + len - 1) % len;
+        audio.playMenuMove();
+      } else if (nav.down || nav.right) {
+        practiceWeatherIdx = (practiceWeatherIdx + 1) % len;
+        audio.playMenuMove();
+      }
+      if (jp.a || jp.start) {
+        confirmPracticeWeatherSelect(practiceWeatherIdx);
       }
     }
     if (jp.b) {
@@ -4550,6 +4627,37 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (practiceWeatherModal) {
+    if (e.code === 'Escape') { audio.playMenuBack(); closePracticeWeatherModal(); return; }
+    const opts = practiceWeatherModal.options || [];
+    const len = opts.length;
+    if (len > 0) {
+      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        e.preventDefault();
+        practiceWeatherIdx = (practiceWeatherIdx + len - 1) % len;
+        audio.playMenuMove();
+        return;
+      }
+      if (e.code === 'ArrowDown' || e.code === 'KeyS' || e.code === 'ArrowRight' || e.code === 'KeyD') {
+        e.preventDefault();
+        practiceWeatherIdx = (practiceWeatherIdx + 1) % len;
+        audio.playMenuMove();
+        return;
+      }
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+        const numIdx = Number(e.code.slice(-1)) - 1;
+        if (numIdx < len) confirmPracticeWeatherSelect(numIdx);
+        return;
+      }
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        confirmPracticeWeatherSelect(practiceWeatherIdx);
+        return;
+      }
+    }
+    return;
+  }
+
   if (quizState) {
     if (e.code === 'Escape') { audio.playMenuBack(); closeSkillCheckQuiz(); return; }
     if (!quizState.done && ['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
@@ -4571,6 +4679,7 @@ window.addEventListener('keydown', (e) => {
     if (isNewPress && (e.code === 'KeyE' || e.code === 'BracketRight')) pendingShiftUp = true;
     else if (isNewPress && (e.code === 'KeyQ' || e.code === 'BracketLeft')) pendingShiftDown = true;
     else if (isNewPress && e.code === 'KeyF') pendingToggle4wd = true;
+    else if (isNewPress && e.code === 'KeyH') triggerLightOrHorn(gameState.player);
 
     if (e.code === 'Escape' || e.code === 'KeyP') pauseRace();
   } else if (m === 'PAUSED') {
@@ -4609,6 +4718,21 @@ window.addEventListener('blur', () => {
   keys.clear();
 });
 
+function triggerLightOrHorn(racer) {
+  if (!racer || racer.exploded) return;
+  const wm = getWeatherMode(gameState.weather, gameState.isRain);
+  if (!wm.headlights) {
+    if (racer.hasCucarachaHorn || (racer.spec && racer.spec.hasCucarachaHorn)) {
+      audio.playLaCucarachaHorn();
+    } else {
+      audio.playHorn();
+    }
+  } else {
+    racer.headlightsOn = racer.headlightsOn === false ? true : false;
+    audio.playHeadlightClick(racer.headlightsOn);
+  }
+}
+
 function readPlayerInput() {
   const kbThrottle = (keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0;
   const kbBrake = (keys.has('KeyS') || keys.has('ArrowDown')) ? 1 : 0;
@@ -4618,7 +4742,6 @@ function readPlayerInput() {
 
   const kbDrift = keys.has('ShiftLeft') || keys.has('ShiftRight');
   const kbBoost = keys.has('Space');
-  const kbClutch = keys.has('KeyC');
 
   const pad = latestPad;
   const throttle = Math.max(kbThrottle, pad.throttle);
@@ -4626,7 +4749,6 @@ function readPlayerInput() {
   const steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
   const drift = kbDrift || pad.drift;
   const boost = kbBoost || pad.boost;
-  const clutch = kbClutch || pad.clutch;
 
   const shiftUp = pendingShiftUp;
   const shiftDown = pendingShiftDown;
@@ -4635,12 +4757,11 @@ function readPlayerInput() {
   pendingShiftDown = false;
   pendingToggle4wd = false;
 
-  return { throttle, brake, steer, lean: 0, drift, boost, clutch, shiftUp, shiftDown, toggle4wd };
+  return { throttle, brake, steer, lean: 0, drift, boost, shiftUp, shiftDown, toggle4wd };
 }
 
 function readPlayer2Input() {
   const pad = latestPad2;
-  const clutch = Boolean(pad.clutch);
   const shiftUp = pendingP2ShiftUp;
   const shiftDown = pendingP2ShiftDown;
   const toggle4wd = pendingP2Toggle4wd;
@@ -4655,7 +4776,6 @@ function readPlayer2Input() {
     lean: 0,
     drift: pad.drift,
     boost: pad.boost,
-    clutch,
     shiftUp,
     shiftDown,
     toggle4wd,
@@ -4793,7 +4913,7 @@ function stepSimulation(dt) {
     onlineClient.reconcileLocalPlayer(gameState.player, gameState.track, gameState.totalLaps);
     onlineClient.applyRemoteInterpolation(gameState.racers);
 
-    const neutralInput = { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, clutch: false, shiftUp: false, shiftDown: false, toggle4wd: false };
+    const neutralInput = { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
     const localInput = (gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING')
       ? readPlayerInput()
       : neutralInput;
@@ -5127,6 +5247,8 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     heldPad: latestPad.held,
     onlineModeModal,
     onlineModeIdx,
+    practiceWeatherModal,
+    practiceWeatherIdx,
     vehicleSelectModal,
     vehicleSelectIdx,
     assets: gameState.assets,
@@ -5150,13 +5272,17 @@ function loop(now) {
   if (latestPad.anyInput || latestPad2.anyInput) {
     lastInputDevice = 'gamepad';
   }
+  if (gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN') {
+    if (latestPad.justPressed.y) triggerLightOrHorn(gameState.player);
+    if (gameState.player2Active && latestPad2.justPressed.y) triggerLightOrHorn(gameState.player2);
+  }
   if (gameState.mode === 'RACING') {
     if (latestPad.justPressed.shiftUp) pendingShiftUp = true;
     if (latestPad.justPressed.shiftDown) pendingShiftDown = true;
-    if (latestPad.justPressed.y) pendingToggle4wd = true;
+    if (latestPad.justPressed.lb) pendingToggle4wd = true;
     if (latestPad2.justPressed.shiftUp) pendingP2ShiftUp = true;
     if (latestPad2.justPressed.shiftDown) pendingP2ShiftDown = true;
-    if (latestPad2.justPressed.y) pendingP2Toggle4wd = true;
+    if (latestPad2.justPressed.lb) pendingP2Toggle4wd = true;
   } else if (gameState.mode !== 'COUNTDOWN') {
     pendingShiftUp = false;
     pendingShiftDown = false;
@@ -5189,6 +5315,7 @@ function loop(now) {
       scenery: gameState.track ? gameState.track.scenery : null,
       waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
       isRain: gameState.isRain,
+      weather: gameState.weather,
       time: now * 0.001,
     };
     if (gameState.player2Active && gameState.player2) {
@@ -5279,6 +5406,7 @@ function exitToGate() {
   closeAudioSettingsModal();
   closeControlsModal();
   onlineModeModal = null;
+  practiceWeatherModal = null;
   activeConfirm = null;
   gateAuthError = '';
   gateAuthIdx = 0;

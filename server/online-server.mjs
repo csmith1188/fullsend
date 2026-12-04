@@ -60,7 +60,7 @@ function clamp(v, lo, hi) {
 
 function sanitizeInput(raw) {
   if (!raw || typeof raw !== 'object') {
-    return { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, clutch: false, shiftUp: false, shiftDown: false, toggle4wd: false };
+    return { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
   }
   return {
     throttle: clamp(Number(raw.throttle) || 0, 0, 1),
@@ -69,7 +69,6 @@ function sanitizeInput(raw) {
     lean: 0,
     drift: Boolean(raw.drift),
     boost: Boolean(raw.boost),
-    clutch: Boolean(raw.clutch),
     shiftUp: Boolean(raw.shiftUp),
     shiftDown: Boolean(raw.shiftDown),
     toggle4wd: Boolean(raw.toggle4wd),

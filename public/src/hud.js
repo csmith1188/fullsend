@@ -1,6 +1,35 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
-import { SCREEN_W, SCREEN_H, TOTAL_LAPS, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText } from './config.js';
+import { SCREEN_W, SCREEN_H, TOTAL_LAPS, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getWeatherMode } from './config.js';
+
+function getHudWeatherDisplay(state) {
+  const wm = getWeatherMode(state.weather, Boolean(state.isRain));
+  if (wm.id === 'hell') {
+    return {
+      badge: 'HELL',
+      compactBadge: 'HELL',
+      color: '#ff6666',
+      countdown: 'HELL MODE — STORM & DARKNESS',
+    };
+  }
+  if (wm.id === 'night') {
+    return {
+      badge: 'NIGHT',
+      compactBadge: 'NIGHT',
+      color: '#9bb8ff',
+      countdown: 'NIGHT RUN — HEADLIGHTS ON',
+    };
+  }
+  if (wm.id === 'rain') {
+    return {
+      badge: 'RAIN / MUD',
+      compactBadge: 'RAIN/MUD',
+      color: '#7cd4ff',
+      countdown: 'RAIN! MUD ZONES ACTIVE',
+    };
+  }
+  return null;
+}
 
 export function formatTime(sec) {
   if (!Number.isFinite(sec)) return '--:--.--';
@@ -257,10 +286,9 @@ export function renderHUD(ctx, state, assets) {
   const shiftAlert = isManual && rpm > (player.gear === 4 ? 0.95 : 0.90) && player.gear < 5;
 
   // Gear indicator box
-  const clutchOn = Boolean(player.clutch);
   ctx.fillStyle = shiftAlert && (Math.floor(raceTime * 10) & 1) ? '#ff3b3b' : '#101b30';
   ctx.fillRect(13, SCREEN_H - 59, 42, 25);
-  ctx.strokeStyle = clutchOn ? '#ffbe55' : (shiftAlert ? '#ffe047' : '#4a85c2');
+  ctx.strokeStyle = shiftAlert ? '#ffe047' : '#4a85c2';
   ctx.lineWidth = 1;
   ctx.strokeRect(13.5, SCREEN_H - 58.5, 41, 24);
 
@@ -272,8 +300,8 @@ export function renderHUD(ctx, state, assets) {
   ctx.textAlign = 'center';
   ctx.fillText(gearChar, 34, SCREEN_H - 58);
   ctx.font = 'bold 8px "Courier New", monospace';
-  ctx.fillStyle = clutchOn ? '#ffe047' : (isManual ? '#ffbe55' : '#7fa3cc');
-  ctx.fillText(clutchOn ? 'CLU' : (isManual ? 'MAN' : 'AUTO'), 34, SCREEN_H - 43);
+  ctx.fillStyle = isManual ? '#ffbe55' : '#7fa3cc';
+  ctx.fillText(isManual ? 'MAN' : 'AUTO', 34, SCREEN_H - 43);
 
   // Combined Drive Type / Selectable 4WD box directly below transmission gear
   const driveMode = player.drivetrainMode || (player.spec && player.spec.drivetrainMode) || 'AWD';
@@ -385,14 +413,15 @@ export function renderHUD(ctx, state, assets) {
     badgeTop = labelY;
   }
 
-  if (state.isRain) {
+  const hudWeather = getHudWeatherDisplay(state);
+  if (hudWeather) {
     const rainH = 13;
     const rainY = badgeTop - rainH - 2;
     drawPanel(ctx, mx - 3, rainY, mapSize + 6, rainH);
     ctx.font = 'bold 8px "Courier New", monospace';
-    ctx.fillStyle = '#7cd4ff';
+    ctx.fillStyle = hudWeather.color;
     ctx.textAlign = 'center';
-    ctx.fillText('RAIN / MUD', mx + mapSize * 0.5, rainY + 3);
+    ctx.fillText(hudWeather.badge, mx + mapSize * 0.5, rainY + 3);
     ctx.textAlign = 'left';
   }
 
@@ -423,12 +452,12 @@ export function renderHUD(ctx, state, assets) {
     ctx.fillText(label, SCREEN_W * 0.5 + 2, 74);
     ctx.fillStyle = sec > 0 ? '#ffe047' : '#4dff91';
     ctx.fillText(label, SCREEN_W * 0.5, 72);
-    if (state.isRain) {
+    if (hudWeather) {
       ctx.font = 'bold 10px "Courier New", monospace';
       ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-      ctx.fillText('RAIN! MUD ZONES ACTIVE', SCREEN_W * 0.5 + 1, 121);
-      ctx.fillStyle = '#7cd4ff';
-      ctx.fillText('RAIN! MUD ZONES ACTIVE', SCREEN_W * 0.5, 120);
+      ctx.fillText(hudWeather.countdown, SCREEN_W * 0.5 + 1, 121);
+      ctx.fillStyle = hudWeather.color;
+      ctx.fillText(hudWeather.countdown, SCREEN_W * 0.5, 120);
     }
     ctx.textAlign = 'left';
   } else if (mode === 'RACING' && player.exploded) {
@@ -648,10 +677,9 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   const isManual = racer.transmission === 'MANUAL';
   const shiftAlert = isManual && rpm > (racer.gear === 4 ? 0.95 : 0.90) && racer.gear < 5;
 
-  const clutchOn = Boolean(racer.clutch);
   ctx.fillStyle = shiftAlert && (Math.floor(raceTime * 10) & 1) ? '#ff3b3b' : '#101b30';
   ctx.fillRect(10, vpH - 42, 32, 19);
-  ctx.strokeStyle = clutchOn ? '#ffbe55' : (shiftAlert ? '#ffe047' : '#4a85c2');
+  ctx.strokeStyle = shiftAlert ? '#ffe047' : '#4a85c2';
   ctx.lineWidth = 1;
   ctx.strokeRect(10.5, vpH - 41.5, 31, 18);
 
@@ -663,8 +691,8 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   ctx.textAlign = 'center';
   ctx.fillText(gearChar, 26, vpH - 41);
   ctx.font = 'bold 7px "Courier New", monospace';
-  ctx.fillStyle = clutchOn ? '#ffe047' : (isManual ? '#ffbe55' : '#7fa3cc');
-  ctx.fillText(clutchOn ? 'CLU' : (isManual ? 'MAN' : 'AUT'), 26, vpH - 30);
+  ctx.fillStyle = isManual ? '#ffbe55' : '#7fa3cc';
+  ctx.fillText(isManual ? 'MAN' : 'AUT', 26, vpH - 30);
 
   // Combined Drive Type / Selectable 4WD box directly below transmission gear
   const splitDriveMode = racer.drivetrainMode || (racer.spec && racer.spec.drivetrainMode) || 'AWD';
@@ -811,14 +839,15 @@ export function renderSplitScreenHUD(ctx, state, assets) {
     badgeTop = labelY;
   }
 
-  if (state.isRain) {
+  const splitWeather = getHudWeatherDisplay(state);
+  if (splitWeather) {
     const rainH = 11;
     const rainY = badgeTop - rainH - 2;
     drawPanel(ctx, mx - 3, rainY, mapSize + 6, rainH);
     ctx.font = 'bold 7px "Courier New", monospace';
-    ctx.fillStyle = '#7cd4ff';
+    ctx.fillStyle = splitWeather.color;
     ctx.textAlign = 'center';
-    ctx.fillText('RAIN/MUD', mx + mapSize * 0.5, rainY + 2);
+    ctx.fillText(splitWeather.compactBadge, mx + mapSize * 0.5, rainY + 2);
     ctx.textAlign = 'left';
   }
 
@@ -852,12 +881,12 @@ export function renderSplitScreenHUD(ctx, state, assets) {
     ctx.fillText(label, SCREEN_W * 0.5 + 2, halfH - 20);
     ctx.fillStyle = sec > 0 ? '#ffe047' : '#4dff91';
     ctx.fillText(label, SCREEN_W * 0.5, halfH - 22);
-    if (state.isRain) {
+    if (splitWeather) {
       ctx.font = 'bold 9px "Courier New", monospace';
       ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
-      ctx.fillText('RAIN! MUD ZONES ACTIVE', SCREEN_W * 0.5 + 1, halfH + 25);
-      ctx.fillStyle = '#7cd4ff';
-      ctx.fillText('RAIN! MUD ZONES ACTIVE', SCREEN_W * 0.5, halfH + 24);
+      ctx.fillText(splitWeather.countdown, SCREEN_W * 0.5 + 1, halfH + 25);
+      ctx.fillStyle = splitWeather.color;
+      ctx.fillText(splitWeather.countdown, SCREEN_W * 0.5, halfH + 24);
     }
     ctx.textAlign = 'left';
   }

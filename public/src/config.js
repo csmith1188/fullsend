@@ -42,6 +42,71 @@ export const MODE7 = {
   rainFogColor: [112, 128, 148],
 };
 
+export const WEATHER_MODES = {
+  clear: {
+    id: 'clear',
+    label: 'CLEAR',
+    desc: 'DRY DAYLIGHT',
+    isRain: false,
+    headlights: false,
+    ambient: 1.0,
+    fogColor: [188, 208, 232],
+    headlightGain: 0,
+    skyFill: '#bccde8',
+    skyTopFill: '#10204d',
+  },
+  rain: {
+    id: 'rain',
+    label: 'RAIN',
+    desc: 'WET ROADS & MUD ZONES',
+    isRain: true,
+    headlights: true,
+    ambient: 0.52,
+    fogColor: [64, 78, 96],
+    headlightGain: 0.75,
+    skyFill: '#404e60',
+    skyTopFill: '#0a101b',
+  },
+  night: {
+    id: 'night',
+    label: 'NIGHT',
+    desc: 'DARKNESS + HEADLIGHTS',
+    isRain: false,
+    headlights: true,
+    ambient: 0.09,
+    fogColor: [6, 9, 18],
+    headlightGain: 1.25,
+    skyFill: '#060912',
+    skyTopFill: '#020308',
+  },
+  hell: {
+    id: 'hell',
+    label: 'HELL',
+    desc: 'RAIN + VERY DARK NIGHT',
+    isRain: true,
+    headlights: true,
+    ambient: 0.04,
+    fogColor: [3, 4, 8],
+    headlightGain: 1.35,
+    skyFill: '#030408',
+    skyTopFill: '#010103',
+  },
+};
+
+export const WEATHER_LIST = [
+  WEATHER_MODES.clear,
+  WEATHER_MODES.rain,
+  WEATHER_MODES.night,
+  WEATHER_MODES.hell,
+];
+
+export function getWeatherMode(weatherId, isRain = false) {
+  if (weatherId && WEATHER_MODES[weatherId]) {
+    return WEATHER_MODES[weatherId];
+  }
+  return isRain ? WEATHER_MODES.rain : WEATHER_MODES.clear;
+}
+
 export const SPRITE_SHEET = {
   frames: 16,
   frameW: 64,
@@ -231,6 +296,8 @@ export function applyBuildToSpec(baseSpec, buildStats) {
     wearArmor: buildStats.wearArmor || 0,
     transmissionMode: buildStats.transmissionMode || 'AUTO',
     drivetrainMode: buildStats.drivetrainMode || 'AWD',
+    hasLightBar: Boolean(buildStats.hasLightBar),
+    hasCucarachaHorn: Boolean(buildStats.hasCucarachaHorn),
     offroadGrip: baseSpec.offroadGrip * Math.max(0.72, (1 + dHandling * 0.10) * handlingWeightMult),
   };
 }

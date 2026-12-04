@@ -538,7 +538,6 @@ export class OnlineClient {
         lean: 0,
         drift: Boolean(input.drift),
         boost: Boolean(input.boost),
-        clutch: Boolean(input.clutch),
         shiftUp: Boolean(input.shiftUp),
         shiftDown: Boolean(input.shiftDown),
         toggle4wd: Boolean(input.toggle4wd),

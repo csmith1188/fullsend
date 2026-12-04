@@ -994,6 +994,137 @@ export class RetroAudioEngine {
     src.stop(now + 0.065);
   }
 
+  playHeadlightClick(isOn = true) {
+    if (!this._canPlay()) return;
+    const now = this.ctx.currentTime;
+
+    // Crisp mechanical dashboard switch click
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(isOn ? 2400 : 1750, now);
+      filter.Q.value = 3.2;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.18, now + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxBus || this.masterGain);
+      src.start(now);
+      src.stop(now + 0.032);
+    }
+
+    this._playTone({
+      freq: isOn ? 1180 : 860,
+      duration: 0.022,
+      volume: 0.09,
+      wave: 'pulse25',
+    });
+  }
+
+  playHorn() {
+    if (!this._canPlay()) return;
+    const now = this.ctx.currentTime;
+    const dest = this.sfxBus || this.masterGain;
+
+    // Classic dual-tone car horn (F#4 + A#4 / ~370Hz + 466Hz)
+    const freqs = [370, 466.16];
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(920, now);
+    filter.Q.value = 1.4;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.20, now + 0.014);
+    gain.gain.setValueAtTime(0.19, now + 0.17);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    filter.connect(gain);
+    gain.connect(dest);
+
+    for (const f of freqs) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, now);
+      osc.connect(filter);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    }
+  }
+
+  playLaCucarachaHorn() {
+    if (!this._canPlay()) return;
+    const now = this.ctx.currentTime;
+    const dest = this.sfxBus || this.masterGain;
+
+    // Stop any currently playing La Cucaracha horn so rapid presses restart cleanly
+    if (this._activeHornGain) {
+      try {
+        this._activeHornGain.gain.cancelScheduledValues(now);
+        this._activeHornGain.gain.setTargetAtTime(0.0001, now, 0.01);
+      } catch {}
+    }
+
+    const master = this.ctx.createGain();
+    master.gain.setValueAtTime(1.0, now);
+    master.connect(dest);
+    this._activeHornGain = master;
+
+    // Classic 5-trumpet air horn "La Cucaracha" riff in F major (C5, F5, A5)
+    const C5 = 523.25;
+    const F5 = 698.46;
+    const A5 = 880.0;
+    const notes = [
+      { f: C5, t: 0.00, d: 0.09 },
+      { f: C5, t: 0.11, d: 0.09 },
+      { f: C5, t: 0.22, d: 0.09 },
+      { f: F5, t: 0.33, d: 0.24 },
+      { f: A5, t: 0.60, d: 0.16 },
+      { f: C5, t: 0.80, d: 0.09 },
+      { f: C5, t: 0.91, d: 0.09 },
+      { f: C5, t: 1.02, d: 0.09 },
+      { f: F5, t: 1.13, d: 0.24 },
+      { f: A5, t: 1.40, d: 0.26 },
+    ];
+
+    for (const n of notes) {
+      const t0 = now + n.t;
+      const tEnd = t0 + n.d;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(n.f * 2.1, t0);
+      filter.Q.value = 1.6;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.18, t0 + 0.012);
+      gain.gain.setValueAtTime(0.16, Math.max(t0 + 0.015, tEnd - 0.025));
+      gain.gain.exponentialRampToValueAtTime(0.0001, tEnd + 0.03);
+
+      filter.connect(gain);
+      gain.connect(master);
+
+      // Slight detuned sawtooth pair for brassy air-horn character
+      for (const detune of [-7, 7]) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(n.f, t0);
+        osc.detune.setValueAtTime(detune, t0);
+        osc.connect(filter);
+        osc.start(t0);
+        osc.stop(tEnd + 0.04);
+      }
+    }
+  }
+
   playExplosion() {
     if (!this._canPlay() || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
@@ -1486,10 +1617,9 @@ export class RetroAudioEngine {
     const isManual = racer.transmission === 'MANUAL';
     const rpm = clamp(racer.rpm ?? 0.14, 0, 1);
     const gear = racer.gear || 1;
-    const clutchOn = Boolean(racer.clutch);
 
     // Redlining for more than 3 seconds (in gears 1-4)
-    if (isManual && gear < 5 && !clutchOn && rpm > 0.86) {
+    if (isManual && gear < 5 && rpm > 0.86) {
       radioState.redlineTimer += dt;
       if (radioState.redlineTimer > 3 && radioState.shiftUpCooldown <= 0) {
         this.queueRadioClips(['you-need-to-shift-up'], pan, { target });
@@ -1501,7 +1631,7 @@ export class RetroAudioEngine {
 
     // Below 4k RPM while accelerator is pressed for 3 seconds (in gears 2-5)
     const rpmK = 1 + rpm * 7;
-    if (isManual && gear > 1 && !clutchOn && throttle > 0.1 && rpmK < 4.0) {
+    if (isManual && gear > 1 && throttle > 0.1 && rpmK < 4.0) {
       radioState.lugTimer += dt;
       if (radioState.lugTimer >= 3 && radioState.shiftDownCooldown <= 0) {
         this.queueRadioClips(['you-need-to-shift-down'], pan, { target });

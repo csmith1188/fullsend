@@ -208,12 +208,14 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     index,
     transmission: isPlayer ? transmission : 'AUTO',
     drivetrainMode: vehicleSpec.drivetrainMode || 'AWD',
+    hasLightBar: Boolean(vehicleSpec.hasLightBar),
+    hasCucarachaHorn: Boolean(vehicleSpec.hasCucarachaHorn),
     fourWdEngaged: vehicleSpec.drivetrainMode === '4WD',
     drivetrainCooldown: 0,
     gear: 1,
     rpm: 0.14,
     shiftCooldown: 0,
-    clutch: false,
+    headlightsOn: true,
 
     x: slot.x,
     y: slot.y,
@@ -408,9 +410,6 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
   };
 
-  const clutchPressed = Boolean(input.clutch);
-  racer.clutch = clutchPressed;
-
   // Drivetrain mode & mid-race Selectable 4WD toggle (2WD/RWD <-> 4WD)
   if (racer.drivetrainCooldown > 0) racer.drivetrainCooldown = Math.max(0, racer.drivetrainCooldown - dt);
   const baseDriveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
@@ -427,10 +426,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     ? (racer.fourWdEngaged ? '4WD' : 'RWD')
     : baseDriveMode;
 
-  // Manual F-Zero turbo boost (consumes Integrity, mitigated by Wear Armor; disabled before crossing start line, while clutch is pressed, while on Pit Strips, or at low Integrity!)
+  // Manual F-Zero turbo boost (consumes Integrity, mitigated by Wear Armor; disabled before crossing start line, while on Pit Strips, or at low Integrity!)
   racer.manualBoosting = false;
   const onPitStrip = surface === SURFACE_TYPES.PIT_STRIP;
-  if (racer.startedRace && input.boost && !clutchPressed && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
+  if (racer.startedRace && input.boost && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
     racer.manualBoosting = true;
     racer.integrity = Math.max(0, racer.integrity - MANUAL_BOOST_WEAR_RATE * wearMitigation * dt);
   }
@@ -612,7 +611,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       racer.gear -= 1;
       racer.shiftCooldown = 0.06;
     }
-  } else if (!racer.airborne && !clutchPressed && racer.shiftCooldown <= 0) {
+  } else if (!racer.airborne && racer.shiftCooldown <= 0) {
     // Automatic transmission: upshift near redline (only enter 5th overdrive on flat/downhill straights),
     // downshift when slowing, climbing grades, or dropping out of overdrive powerband
     const upshiftRpm = racer.gear === 4 ? 0.95 : 0.91;
@@ -776,7 +775,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // forward throttle/boost to exceed maxSpd (especially while drifting + boosting).
     const maxFwdForTotalSpeed = Math.sqrt(Math.max(0, maxSpd * maxSpd - latSpeed * latSpeed));
 
-    const effectiveThrottle = clutchPressed ? 0 : input.throttle;
+    const effectiveThrottle = input.throttle;
     let isReversing = false;
     let reverseAccel = 0;
     let reverseShortfall = 0;
@@ -790,12 +789,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       const brakePower = (spec.baseAccel ?? 159.375) * surfAccelMult * weightBrakeMult * handlingBrakeMult * grassBrakePenalty * wetPaveBrakePenalty;
       if (fwdSpeed > 12.5) {
         fwdSpeed -= input.brake * brakePower * 0.95 * dt;
-      } else if (effectiveThrottle > 0 || clutchPressed) {
-        // Holding brake with throttle or clutch slows smoothly to a stop without engaging reverse
+      } else if (effectiveThrottle > 0) {
+        // Holding brake with throttle slows smoothly to a stop without engaging reverse
         if (fwdSpeed > 0) {
           fwdSpeed = Math.max(0, fwdSpeed - input.brake * brakePower * 0.55 * dt);
-        } else if (clutchPressed && fwdSpeed < 0) {
-          fwdSpeed = Math.min(0, fwdSpeed + input.brake * brakePower * 0.55 * dt);
         }
       } else {
         // Dedicated high-torque reverse gear (shorter ratio than 1st, low top speed)
@@ -1037,7 +1034,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   racer.vx = nfx * fwdSpeed + nrx * latSpeed;
   racer.vy = nfy * fwdSpeed + nry * latSpeed;
   racer.speed = Math.hypot(racer.vx, racer.vy);
-  if (!racer.airborne && !clutchPressed) {
+  if (!racer.airborne) {
     const steerMagCap = Math.abs(input.steer);
     const tmCap = effHandlingQuality * (driftActive ? 0.88 : 0.68);
     const turnMultCap = 1.0 - steerMagCap * 0.16 * (1.0 - tmCap);
@@ -1062,9 +1059,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const gearRefTop = Math.max(39, spec.topSpeed * gearCfg.maxSpeedFrac);
   const wheelRpm = clamp(Math.abs(fwdSpeed) / gearRefTop, 0, 1.05);
   const revFlare = (racer.airborne && input.throttle > 0) ? 0.88 : ((input.throttle > 0 || (input.brake > 0 && fwdSpeed <= 0)) ? 0.14 : 0);
-  const targetRpm = clutchPressed
-    ? (input.throttle > 0 ? 0.96 : 0.14)
-    : clamp(0.12 + wheelRpm * 0.86 + (wheelRpm < 0.25 ? revFlare * 0.45 : 0), 0.12, 1.0);
+  const targetRpm = clamp(0.12 + wheelRpm * 0.86 + (wheelRpm < 0.25 ? revFlare * 0.45 : 0), 0.12, 1.0);
   racer.rpm += (targetRpm - racer.rpm) * Math.min(1, 14 * dt);
 
   // Integrate horizontal position

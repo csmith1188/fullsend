@@ -1347,6 +1347,7 @@ export class CanvasMenuUI {
       vm.activeQuiz ||
       vm.vehicleSelectModal ||
       vm.onlineModeModal ||
+      vm.practiceWeatherModal ||
       vm.audioSettingsModal ||
       vm.controlsModal ||
       vm.gateAuthOpen
@@ -1373,6 +1374,11 @@ export class CanvasMenuUI {
       this.hitItems = [];
       this.scrollZones = [];
       this._renderOnlineModeModal(ctx, vm, vm.focusId);
+    }
+    if (vm.practiceWeatherModal) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderPracticeWeatherModal(ctx, vm, vm.focusId);
     }
     if (vm.vehicleSelectModal) {
       this.hitItems = [];
@@ -2780,6 +2786,70 @@ export class CanvasMenuUI {
   }
 
   // -------------------------------------------------------------------------
+  // 2C. PRACTICE WEATHER SELECT MODAL
+  // -------------------------------------------------------------------------
+  _renderPracticeWeatherModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.82)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const modal = vm.practiceWeatherModal;
+    const options = (modal && Array.isArray(modal.options)) ? modal.options : [];
+
+    const btnW = 420;
+    const btnH = 60;
+    const btnGap = 12;
+    const fw = 480;
+    const fh = 104 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + 34;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('PRACTICE WEATHER', UI_W * 0.5, fy + 20);
+
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.muted;
+    ctx.fillText('SELECT CONDITIONS FOR CANYON RALLYCROSS', UI_W * 0.5, fy + 56);
+
+    const startX = Math.round((UI_W - btnW) * 0.5);
+    const startY = fy + 86;
+    options.forEach((opt, idx) => {
+      const by = startY + idx * (btnH + btnGap);
+      const id = `practice-weather-${idx}`;
+      const lit = this._isFocused(id, focusId) || this._isHovered(id);
+      this._drawButton(ctx, {
+        id,
+        x: startX,
+        y: by,
+        w: btnW,
+        h: btnH,
+        label: opt.label,
+        labelOffsetY: -9,
+        variant: opt.id === 'hell' ? 'danger' : 'secondary',
+        font: FONT.BODY,
+        focusId,
+        onClick: () => vm.actions.selectPracticeWeather(idx),
+      });
+      if (opt.desc) {
+        ctx.font = FONT.TINY;
+        ctx.fillStyle = lit ? '#ffe8a3' : (opt.id === 'hell' ? '#ffaaaa' : COL.muted);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(opt.desc, UI_W * 0.5, by + btnH - 15);
+      }
+    });
+
+    ctx.font = FONT.TINY;
+    ctx.fillStyle = COL.muted;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('ESC / B TO CANCEL', UI_W * 0.5, fy + fh - 12);
+  }
+
+  // -------------------------------------------------------------------------
   // 3. TIME TRIAL SETUP
   // -------------------------------------------------------------------------
   _renderTimeTrial(ctx, vm, focusId) {
@@ -4112,7 +4182,7 @@ export class CanvasMenuUI {
         );
 
         ctx.fillStyle = '#a8c4e8';
-        this._drawWrappedText(ctx, formatEffectsSummary(def.effects, inst.quality, def.weight), tx, curY + 52, tw, 20, 2);
+        this._drawWrappedText(ctx, formatEffectsSummary(def.effects, inst.quality, def.weight, def.id), tx, curY + 52, tw, 20, 2);
 
         if (!viewOnly) {
           const removeLabel = !hasSpaceToRemove
@@ -4228,7 +4298,7 @@ export class CanvasMenuUI {
         ctx.fillText(pInst.broken ? `[${q.label}] • BROKEN` : `[${q.label} QUALITY]`, tx, curY + 30);
 
         ctx.fillStyle = '#a8c4e8';
-        this._drawWrappedText(ctx, formatEffectsSummary(pDef.effects, pInst.quality, pDef.weight), tx, curY + 52, tw, 20, 2);
+        this._drawWrappedText(ctx, formatEffectsSummary(pDef.effects, pInst.quality, pDef.weight, pDef.id), tx, curY + 52, tw, 20, 2);
 
         if (!viewOnly) {
           const complexityMult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
@@ -4659,7 +4729,7 @@ export class CanvasMenuUI {
           ctx.fillText(this._fitText(ctx, flags, iw), ix, cy + 38);
 
           ctx.fillStyle = '#a8c4e8';
-          ctx.fillText(this._fitText(ctx, formatEffectsSummary(def.effects, p.quality, def.weight), iw), ix, cy + 62);
+          ctx.fillText(this._fitText(ctx, formatEffectsSummary(def.effects, p.quality, def.weight, def.id), iw), ix, cy + 62);
 
           this._drawButton(ctx, {
             id: `fp-grid-${idx}`,
@@ -5028,7 +5098,7 @@ export class CanvasMenuUI {
         );
 
         ctx.fillStyle = '#a8c4e8';
-        this._drawWrappedText(ctx, formatEffectsSummary(part.effects, vm.rfQuality, part.weight), ix, by + 62, iw, 20, 2);
+        this._drawWrappedText(ctx, formatEffectsSummary(part.effects, vm.rfQuality, part.weight, part.id), ix, by + 62, iw, 20, 2);
 
         this._drawButton(ctx, {
           id: `rf-grid-${idx}`,
@@ -6637,10 +6707,10 @@ export class CanvasMenuUI {
       // All 11 active SNES controller bindings with crisp bent red callout arrows
       const snesCallouts = [
         {
-          // L shoulder bumper -> Clutch
+          // L shoulder bumper -> 4WD Toggle
           points: [pt(0.20, 0.03), [imgX + 42, imgY - 30], [imgX - 30, imgY - 30]],
           keyLabel: 'L',
-          actionLabel: 'CLUTCH (COAST)',
+          actionLabel: '4WD TOGGLE',
           align: 'right',
           active: Boolean(heldPad.lb),
         },
@@ -6709,10 +6779,10 @@ export class CanvasMenuUI {
           active: Boolean(heldPad.x),
         },
         {
-          // X (top face button, Gamepad btn 3) -> 4WD Toggle
+          // X (top face button, Gamepad btn 3 / Xbox Y) -> Headlights / Horn
           points: [pt(0.793, 0.345), [imgX + imgW + 28, Math.round(imgY + imgH * 0.20)]],
           keyLabel: 'X',
-          actionLabel: '4WD TOGGLE',
+          actionLabel: 'LIGHTS / HORN',
           align: 'left',
           active: Boolean(heldPad.y),
         },
@@ -6827,20 +6897,20 @@ export class CanvasMenuUI {
           active: heldKeys.has('KeyS'),
         },
         {
-          // C -> Clutch
-          points: [pt(0.344, 0.645), [Math.round(imgX + imgW * 0.344), panelY + panelH - 78]],
-          keyLabel: 'C',
-          actionLabel: 'CLUTCH',
-          align: 'center',
-          active: heldKeys.has('KeyC'),
-        },
-        {
           // F -> 4WD Toggle
           points: [pt(0.375, 0.495), [Math.round(imgX + imgW * 0.44), imgY - 18], [Math.round(imgX + imgW * 0.44), panelY + 34]],
           keyLabel: 'F',
           actionLabel: '4WD TOGGLE',
           align: 'center',
           active: heldKeys.has('KeyF'),
+        },
+        {
+          // H -> Headlights / Horn
+          points: [pt(0.501, 0.495), [Math.round(imgX + imgW * 0.56), imgY - 18], [Math.round(imgX + imgW * 0.56), panelY + 34]],
+          keyLabel: 'H',
+          actionLabel: 'LIGHTS / HORN',
+          align: 'center',
+          active: heldKeys.has('KeyH'),
         },
         {
           // SPACE -> Turbo Boost

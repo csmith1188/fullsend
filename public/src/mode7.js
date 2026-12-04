@@ -3,8 +3,26 @@
 // - Front-to-back column heightmap projection using assets/track-map.png + assets/track-height.png
 // - Depth-sorted 16-angle SUV billboards with grounded shadows & airborne elevation separation
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode } from './config.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
+
+const SPOT_MAX_DIST = 170;
+const SPOT_MAX_DIST_SQ = SPOT_MAX_DIST * SPOT_MAX_DIST;
+const SPOT_INV_MAX_DIST_SQ = 1 / SPOT_MAX_DIST_SQ;
+const SPOT_HALF_ANGLE = 0.46; // ~26.4 deg half-angle (~53 deg beam)
+const SPOT_COS_HALF = Math.cos(SPOT_HALF_ANGLE);
+const SPOT_SIN_HALF = Math.sin(SPOT_HALF_ANGLE);
+const SPOT_COS_HALF_SQ = SPOT_COS_HALF * SPOT_COS_HALF;
+const SPOT_INV_COS_SPAN = 1 / (1 - SPOT_COS_HALF_SQ);
+
+const LIGHTBAR_MAX_DIST = 250;
+const LIGHTBAR_MAX_DIST_SQ = LIGHTBAR_MAX_DIST * LIGHTBAR_MAX_DIST;
+const LIGHTBAR_INV_MAX_DIST_SQ = 1 / LIGHTBAR_MAX_DIST_SQ;
+const LIGHTBAR_HALF_ANGLE = 0.66; // ~37.8 deg half-angle (~76 deg wide LED beam)
+const LIGHTBAR_COS_HALF = Math.cos(LIGHTBAR_HALF_ANGLE);
+const LIGHTBAR_SIN_HALF = Math.sin(LIGHTBAR_HALF_ANGLE);
+const LIGHTBAR_COS_HALF_SQ = LIGHTBAR_COS_HALF * LIGHTBAR_COS_HALF;
+const LIGHTBAR_INV_COS_SPAN = 1 / (1 - LIGHTBAR_COS_HALF_SQ);
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -35,25 +53,53 @@ export class Mode7Renderer {
     this.depthBuffer = new Float32Array(SCREEN_W * SCREEN_H);
     this._clipYs = new Int16Array(SCREEN_W);
 
-    // Pre-render a seamless 960x140 fantasy canyon + cyber-stadium horizon strip
+    // Reusable offscreen scratch canvas for uniform per-sprite weather/headlight shading
+    this._spriteCanvas = document.createElement('canvas');
+    this._spriteCanvas.width = 128;
+    this._spriteCanvas.height = 128;
+    this._spriteCtx = this._spriteCanvas.getContext('2d');
+    this._spriteCtx.imageSmoothingEnabled = false;
+    this._spotEval = { warm: 0, white: 0, total: 0 };
+
+    // Pre-render seamless 960x140 fantasy canyon + cyber-stadium horizon strips per weather
     this.skyStripW = 960;
     this.skyStripH = HORIZON_Y + 44;
-    this.skyStrip = this._buildHorizonStrip(this.skyStripW, this.skyStripH, false);
-    this.rainSkyStrip = this._buildHorizonStrip(this.skyStripW, this.skyStripH, true);
+    this.skyStrips = {
+      clear: this._buildHorizonStrip(this.skyStripW, this.skyStripH, 'clear'),
+      rain: this._buildHorizonStrip(this.skyStripW, this.skyStripH, 'rain'),
+      night: this._buildHorizonStrip(this.skyStripW, this.skyStripH, 'night'),
+      hell: this._buildHorizonStrip(this.skyStripW, this.skyStripH, 'hell'),
+    };
   }
 
-  _buildHorizonStrip(w, h, isRain = false) {
+  _buildHorizonStrip(w, h, weatherId = 'clear') {
+    const isRain = weatherId === 'rain';
+    const isNight = weatherId === 'night';
+    const isHell = weatherId === 'hell';
+    const isDark = isNight || isHell;
+    const isStorm = isRain || isHell;
+
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     const ctx = c.getContext('2d');
 
     const grad = ctx.createLinearGradient(0, 0, 0, h);
-    if (isRain) {
-      grad.addColorStop(0.0, '#131d2e');
-      grad.addColorStop(0.38, '#283952');
-      grad.addColorStop(0.70, '#50647d');
-      grad.addColorStop(1.0, '#788ca4');
+    if (isHell) {
+      grad.addColorStop(0.0, '#010103');
+      grad.addColorStop(0.40, '#020306');
+      grad.addColorStop(0.72, '#04050a');
+      grad.addColorStop(1.0, '#05060c');
+    } else if (isNight) {
+      grad.addColorStop(0.0, '#020308');
+      grad.addColorStop(0.38, '#040712');
+      grad.addColorStop(0.70, '#080c1c');
+      grad.addColorStop(1.0, '#0b1022');
+    } else if (isRain) {
+      grad.addColorStop(0.0, '#0a101b');
+      grad.addColorStop(0.38, '#172334');
+      grad.addColorStop(0.70, '#2f3e52');
+      grad.addColorStop(1.0, '#445468');
     } else {
       grad.addColorStop(0.0, '#10204d');
       grad.addColorStop(0.38, '#2b5ca6');
@@ -63,7 +109,7 @@ export class Mode7Renderer {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    if (!isRain) {
+    if (weatherId === 'clear') {
       // Arcade sun
       ctx.fillStyle = 'rgba(255, 242, 196, 0.85)';
       ctx.beginPath();
@@ -73,23 +119,46 @@ export class Mode7Renderer {
       ctx.beginPath();
       ctx.arc(w * 0.22, h * 0.24, 24, 0, Math.PI * 2);
       ctx.fill();
+    } else if (isNight) {
+      // Starfield + crisp crescent/full moon
+      for (let i = 0; i < 65; i++) {
+        const sx = (i * 137 + 19) % w;
+        const sy = 4 + (i * 29) % Math.max(12, HORIZON_Y - 26);
+        const alpha = (i % 3 === 0) ? 0.85 : 0.45;
+        ctx.fillStyle = `rgba(220, 236, 255, ${alpha})`;
+        ctx.fillRect(sx, sy, (i % 7 === 0) ? 2 : 1, 1);
+      }
+      ctx.fillStyle = 'rgba(232, 242, 255, 0.88)';
+      ctx.beginPath();
+      ctx.arc(w * 0.24, h * 0.24, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(160, 200, 255, 0.16)';
+      ctx.beginPath();
+      ctx.arc(w * 0.24, h * 0.24, 20, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    // High-altitude clouds (or heavy storm cloud deck in rain)
-    ctx.fillStyle = isRain ? 'rgba(28, 38, 54, 0.62)' : 'rgba(240, 248, 255, 0.32)';
-    const cloudCount = isRain ? 24 : 14;
+    // High-altitude clouds (or heavy storm cloud deck in rain / hell)
+    ctx.fillStyle = isHell
+      ? 'rgba(14, 16, 26, 0.80)'
+      : isNight
+        ? 'rgba(32, 48, 84, 0.35)'
+        : isRain
+          ? 'rgba(28, 38, 54, 0.62)'
+          : 'rgba(240, 248, 255, 0.32)';
+    const cloudCount = isStorm ? 24 : 14;
     for (let i = 0; i < cloudCount; i++) {
       const cx = (i * 73 + 25) % w;
-      const cy = (isRain ? 6 : 14) + (i * 19) % (isRain ? 42 : 34);
-      const cw = (isRain ? 54 : 36) + (i * 17) % 48;
-      ctx.fillRect(cx, cy, cw, isRain ? 8 : 5);
-      ctx.fillRect(cx + 8, cy - 3, cw - 16, isRain ? 6 : 4);
+      const cy = (isStorm ? 6 : 14) + (i * 19) % (isStorm ? 42 : 34);
+      const cw = (isStorm ? 54 : 36) + (i * 17) % 48;
+      ctx.fillRect(cx, cy, cw, isStorm ? 8 : 5);
+      ctx.fillRect(cx + 8, cy - 3, cw - 16, isStorm ? 6 : 4);
     }
 
     const baseLine = HORIZON_Y + 12;
 
     // Far red-rock mesas & alpine peaks (seamless wrap)
-    ctx.fillStyle = isRain ? '#324156' : '#4c5e82';
+    ctx.fillStyle = isHell ? '#040508' : isNight ? '#070a14' : isRain ? '#1e2838' : '#4c5e82';
     ctx.beginPath();
     ctx.moveTo(0, h);
     for (let x = 0; x <= w; x += 6) {
@@ -105,7 +174,7 @@ export class Mode7Renderer {
     ctx.fill();
 
     // Closer warm canyon buttes
-    ctx.fillStyle = isRain ? '#3e3b44' : '#6f4e45';
+    ctx.fillStyle = isHell ? '#030306' : isNight ? '#090912' : isRain ? '#26242c' : '#6f4e45';
     ctx.beginPath();
     ctx.moveTo(0, h);
     for (let x = 0; x <= w; x += 8) {
@@ -122,18 +191,24 @@ export class Mode7Renderer {
     for (let i = 0; i < 9; i++) {
       const tx = 440 + i * 48;
       const th = 14 + (i % 3) * 8;
-      ctx.fillStyle = isRain ? '#1b2434' : '#25334d';
+      ctx.fillStyle = isHell ? '#030406' : isNight ? '#050810' : isRain ? '#101622' : '#25334d';
       ctx.fillRect(tx, baseLine - th, 10, th + 32);
-      ctx.fillStyle = isRain ? '#72d8ff' : '#35e8ff';
+      ctx.fillStyle = isHell ? '#992222' : isDark ? '#328da6' : isRain ? '#56b4dc' : '#35e8ff';
       ctx.fillRect(tx + 2, baseLine - th + 2, 6, 2);
       ctx.fillRect(tx + 2, baseLine - th + 6, 6, 2);
     }
 
     // Horizon haze blend band
     const haze = ctx.createLinearGradient(0, baseLine - 18, 0, h);
-    if (isRain) {
-      haze.addColorStop(0, 'rgba(112, 128, 148, 0)');
-      haze.addColorStop(1, 'rgba(112, 128, 148, 0.90)');
+    if (isHell) {
+      haze.addColorStop(0, 'rgba(3, 4, 8, 0)');
+      haze.addColorStop(1, 'rgba(3, 4, 8, 0.98)');
+    } else if (isNight) {
+      haze.addColorStop(0, 'rgba(6, 9, 18, 0)');
+      haze.addColorStop(1, 'rgba(6, 9, 18, 0.96)');
+    } else if (isRain) {
+      haze.addColorStop(0, 'rgba(64, 78, 96, 0)');
+      haze.addColorStop(1, 'rgba(64, 78, 96, 0.94)');
     } else {
       haze.addColorStop(0, 'rgba(188, 208, 232, 0)');
       haze.addColorStop(1, 'rgba(188, 208, 232, 0.85)');
@@ -146,7 +221,8 @@ export class Mode7Renderer {
 
   render(camera, racers, particles, viewport = null, options = null) {
     const ctx = this.ctx;
-    const isRain = Boolean(options && options.isRain);
+    const weatherMode = getWeatherMode(options && options.weather, Boolean(options && options.isRain));
+    const isRain = weatherMode.isRain;
     const vpX = viewport ? viewport.x : 0;
     const vpY = viewport ? viewport.y : 0;
     const vpW = viewport ? viewport.w : SCREEN_W;
@@ -164,16 +240,16 @@ export class Mode7Renderer {
     ctx.translate(vpX, vpY);
 
     // 1. Parallax skybox (fill viewport background first)
-    ctx.fillStyle = isRain ? '#708094' : '#bccde8';
+    ctx.fillStyle = weatherMode.skyFill;
     ctx.fillRect(0, 0, vpW, vpH);
 
-    const activeSkyStrip = isRain ? this.rainSkyStrip : this.skyStrip;
+    const activeSkyStrip = this.skyStrips[weatherMode.id] || this.skyStrips.clear;
     const yawNorm = normalizeAngle(camera.angle) / (Math.PI * 2);
     const scrollX = Math.floor(yawNorm * this.skyStripW) % this.skyStripW;
     const skyDrawH = Math.ceil(this.skyStripH * yScale);
     const skyTopY = horizonY - baseHorizonY;
     if (skyTopY > 0) {
-      ctx.fillStyle = isRain ? '#131d2e' : '#10204d';
+      ctx.fillStyle = weatherMode.skyTopFill;
       ctx.fillRect(0, 0, vpW, skyTopY);
     }
     const firstChunk = Math.min(vpW, this.skyStripW - scrollX);
@@ -183,27 +259,147 @@ export class Mode7Renderer {
       ctx.drawImage(activeSkyStrip, 0, 0, rem, this.skyStripH, firstChunk, skyTopY, rem, skyDrawH);
     }
 
-    // 2. Heightmap-displaced Mode 7 terrain projection (+ self-levelling flat water planes)
+    // 2. Heightmap-displaced Mode 7 terrain projection (+ self-levelling flat water planes + headlights)
     const waterLevelMap = options && options.waterLevelMap ? options.waterLevelMap : null;
     const timeSec = (options && options.time) || 0;
-    this._renderHeightTerrain(camera, horizonY, vpW, vpH, focalX, focalY, isRain, waterLevelMap, timeSec);
+    const spotlights = this._collectSpotlights(camera, racers, weatherMode);
+    this._renderHeightTerrain(camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, waterLevelMap, timeSec, spotlights);
     this.terrainCtx.putImageData(this.terrainImage, 0, 0, 0, 0, vpW, vpH);
     ctx.drawImage(this.terrainCanvas, 0, 0, vpW, vpH, 0, 0, vpW, vpH);
 
     // 3. Depth-sorted billboards (SUVs + boulders + scenery + grounded shadows + 3D particles)
     const boulders = options && options.boulders ? options.boulders : null;
     const scenery = options && options.scenery ? options.scenery : null;
-    this._renderBillboards(ctx, camera, horizonY, racers, particles, vpW, vpH, focalX, focalY, yScale, boulders, scenery);
+    this._renderBillboards(ctx, camera, horizonY, racers, particles, vpW, vpH, focalX, focalY, yScale, boulders, scenery, weatherMode, spotlights);
 
     // 4. Falling rain streaks overlay when rain weather is active
     if (isRain) {
-      this._renderRainOverlay(ctx, vpW, vpH, camera.angle, options.time || 0);
+      this._renderRainOverlay(ctx, vpW, vpH, camera.angle, options.time || 0, weatherMode.id === 'hell');
     }
 
     ctx.restore();
   }
 
-  _renderRainOverlay(ctx, vpW, vpH, camAngle, timeSec) {
+  _collectSpotlights(camera, racers, weatherMode) {
+    const spotlights = [];
+    const headlightGain = weatherMode && weatherMode.headlights ? (weatherMode.headlightGain || 0.75) : 0;
+    if (headlightGain <= 0 || !racers || racers.length === 0) return spotlights;
+
+    const camX = camera.x;
+    const camY = camera.y;
+    for (let i = 0; i < racers.length; i++) {
+      const r = racers[i];
+      if (!r || r.exploded || r.disconnected || r.headlightsOn === false) continue;
+      const rdx = r.x - camX;
+      const rdy = r.y - camY;
+      if (rdx * rdx + rdy * rdy > 560 * 560) continue;
+      const isLed = Boolean(r.hasLightBar || (r.spec && r.spec.hasLightBar));
+      const maxDist = isLed ? LIGHTBAR_MAX_DIST : SPOT_MAX_DIST;
+      const sinHalf = isLed ? LIGHTBAR_SIN_HALF : SPOT_SIN_HALF;
+      const heading = r.heading + (r.visualYaw || 0) * 0.5;
+      const ldx = Math.cos(heading);
+      const ldy = Math.sin(heading);
+      const ox = r.x + ldx * 4.0;
+      const oy = r.y + ldy * 4.0;
+      const tipX = ox + ldx * maxDist;
+      const tipY = oy + ldy * maxDist;
+      const px = -ldy * sinHalf * maxDist;
+      const py = ldx * sinHalf * maxDist;
+      const c1x = tipX + px;
+      const c1y = tipY + py;
+      const c2x = tipX - px;
+      const c2y = tipY - py;
+      spotlights.push({
+        ox,
+        oy,
+        dx: ldx,
+        dy: ldy,
+        minX: Math.min(ox, tipX, c1x, c2x),
+        maxX: Math.max(ox, tipX, c1x, c2x),
+        minY: Math.min(oy, tipY, c1y, c2y),
+        maxY: Math.max(oy, tipY, c1y, c2y),
+        maxDistSq: isLed ? LIGHTBAR_MAX_DIST_SQ : SPOT_MAX_DIST_SQ,
+        invMaxDistSq: isLed ? LIGHTBAR_INV_MAX_DIST_SQ : SPOT_INV_MAX_DIST_SQ,
+        cosHalfSq: isLed ? LIGHTBAR_COS_HALF_SQ : SPOT_COS_HALF_SQ,
+        invCosSpan: isLed ? LIGHTBAR_INV_COS_SPAN : SPOT_INV_COS_SPAN,
+        gainMult: isLed ? 1.2 : 1.0,
+        isLed,
+      });
+    }
+    return spotlights;
+  }
+
+  _evalSpotlightAt(wx, wy, spotlights, headlightGain) {
+    let warm = 0;
+    let white = 0;
+    for (let s = 0; s < spotlights.length; s++) {
+      const sp = spotlights[s];
+      if (wx < sp.minX || wx > sp.maxX || wy < sp.minY || wy > sp.maxY) continue;
+      const vx = wx - sp.ox;
+      const vy = wy - sp.oy;
+      const distSq = vx * vx + vy * vy;
+      if (distSq > sp.maxDistSq || distSq < 0.25) continue;
+      const dot = vx * sp.dx + vy * sp.dy;
+      if (dot <= 0) continue;
+      const dotSq = dot * dot;
+      if (dotSq <= distSq * sp.cosHalfSq) continue;
+      const cosRatio = (dotSq / distSq - sp.cosHalfSq) * sp.invCosSpan;
+      const distFalloff = 1 - distSq * sp.invMaxDistSq;
+      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * headlightGain * sp.gainMult;
+      if (sp.isLed) white += contrib;
+      else warm += contrib;
+    }
+    let total = warm + white;
+    if (total > 1.35) {
+      const scale = 1.35 / total;
+      warm *= scale;
+      white *= scale;
+      total = 1.35;
+    }
+    const out = this._spotEval;
+    out.warm = warm;
+    out.white = white;
+    out.total = total;
+    return out;
+  }
+
+  _drawShadedSprite(ctx, img, srcX, srcY, srcW, srcH, drawX, drawY, drawW, drawH, shade, warmLight, whiteLight, fog, fogR, fogG, fogB) {
+    if (shade >= 0.995 && warmLight <= 0.005 && whiteLight <= 0.005 && fog <= 0.005) {
+      ctx.drawImage(img, srcX, srcY, srcW, srcH, drawX, drawY, drawW, drawH);
+      return;
+    }
+    if (this._spriteCanvas.width < srcW || this._spriteCanvas.height < srcH) {
+      this._spriteCanvas.width = Math.max(this._spriteCanvas.width, srcW);
+      this._spriteCanvas.height = Math.max(this._spriteCanvas.height, srcH);
+      this._spriteCtx.imageSmoothingEnabled = false;
+    }
+    const sCtx = this._spriteCtx;
+    sCtx.globalCompositeOperation = 'source-over';
+    sCtx.clearRect(0, 0, srcW, srcH);
+    sCtx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
+    sCtx.globalCompositeOperation = 'source-atop';
+    if (shade < 0.995) {
+      sCtx.fillStyle = `rgba(0, 0, 0, ${(1 - shade).toFixed(3)})`;
+      sCtx.fillRect(0, 0, srcW, srcH);
+    }
+    const totalLight = warmLight + whiteLight;
+    if (totalLight > 0.01) {
+      const wFrac = whiteLight / totalLight;
+      const tr = Math.round(255 * (1 - wFrac) + 236 * wFrac);
+      const tg = Math.round(240 * (1 - wFrac) + 246 * wFrac);
+      const tb = Math.round(200 * (1 - wFrac) + 255 * wFrac);
+      sCtx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, ${Math.min(0.36, totalLight * 0.24).toFixed(3)})`;
+      sCtx.fillRect(0, 0, srcW, srcH);
+    }
+    if (fog > 0.01) {
+      sCtx.fillStyle = `rgba(${fogR}, ${fogG}, ${fogB}, ${fog.toFixed(3)})`;
+      sCtx.fillRect(0, 0, srcW, srcH);
+    }
+    sCtx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(this._spriteCanvas, 0, 0, srcW, srcH, drawX, drawY, drawW, drawH);
+  }
+
+  _renderRainOverlay(ctx, vpW, vpH, camAngle, timeSec, isHell = false) {
     const dropCount = vpH < SCREEN_H * 0.75 ? 48 : 84;
     const driftX = (camAngle * 55) % vpW;
     ctx.save();
@@ -218,7 +414,9 @@ export class Mode7Renderer {
       const baseY = ((seed >>> 14) % vpH) + timeSec * speed;
       const x = ((baseX % vpW) + vpW) % vpW;
       const y = ((baseY % (vpH + 16)) + (vpH + 16)) % (vpH + 16) - 8;
-      ctx.strokeStyle = layer ? 'rgba(205, 228, 255, 0.42)' : 'rgba(175, 208, 242, 0.25)';
+      ctx.strokeStyle = isHell
+        ? (layer ? 'rgba(150, 175, 210, 0.34)' : 'rgba(110, 136, 170, 0.20)')
+        : (layer ? 'rgba(205, 228, 255, 0.42)' : 'rgba(175, 208, 242, 0.25)');
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x + slant, y + len);
@@ -227,7 +425,13 @@ export class Mode7Renderer {
     ctx.restore();
   }
 
-  _renderHeightTerrain(camera, horizonY, vpW = SCREEN_W, vpH = SCREEN_H, focalX = camera.focalLength, focalY = camera.focalLength, isRain = false, waterLevelMap = null, timeSec = 0) {
+  _renderHeightTerrain(camera, horizonY, vpW = SCREEN_W, vpH = SCREEN_H, focalX = camera.focalLength, focalY = camera.focalLength, weatherMode = null, waterLevelMap = null, timeSec = 0, spotlights = null) {
+    const wm = weatherMode || getWeatherMode('clear');
+    const isRain = wm.isRain;
+    const ambient = wm.ambient;
+    const invAmbientRem = 1 - ambient;
+    const headlightGain = wm.headlights ? (wm.headlightGain || 0.75) : 0;
+
     const map = this.assets.trackMap;
     const mapData = map.data;
     const mapW = map.width;
@@ -251,12 +455,15 @@ export class Mode7Renderer {
 
     const fogStart = MODE7.fogStart;
     const fogRange = MODE7.fogEnd - MODE7.fogStart;
-    const [fogR, fogG, fogB] = isRain ? (MODE7.rainFogColor || MODE7.fogColor) : MODE7.fogColor;
+    const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
     const halfW = vpW * 0.5;
     const maxH = this.assets.trackHeight.maxHeight || MAX_TERRAIN_HEIGHT;
     const invMaxH = 0.22 / maxH;
     const stride = SCREEN_W * 4;
     const wavePhase = timeSec * 2.6;
+
+    const spotList = spotlights || [];
+    const spotCount = spotList.length;
 
     for (let sx = 0; sx < vpW; sx++) {
       const u = ((sx - halfW) / focalX) * fovScale;
@@ -296,9 +503,9 @@ export class Mode7Renderer {
           const yTop = projY < 0 ? 0 : projY;
           const srcIdx = cellIdx << 2;
 
-          let r;
-          let g;
-          let b;
+          let baseR;
+          let baseG;
+          let baseB;
 
           if (isWater) {
             // Flat self-levelling water surface: depth-tinted 16-bit cerulean with subtle animated shimmer
@@ -307,28 +514,73 @@ export class Mode7Renderer {
               + Math.cos(ix * 0.14 - iy * 0.28 - wavePhase * 0.8) * 0.5;
             const glint = ripple > 0.62 ? (ripple - 0.62) * 58 : 0;
             if (isRain) {
-              r = 34 + (1 - depthT) * 26 + ripple * 8 + glint * 0.5;
-              g = 62 + (1 - depthT) * 34 + ripple * 10 + glint * 0.6;
-              b = 92 + (1 - depthT) * 32 + ripple * 12 + glint * 0.7;
+              baseR = 34 + (1 - depthT) * 26 + ripple * 8 + glint * 0.5;
+              baseG = 62 + (1 - depthT) * 34 + ripple * 10 + glint * 0.6;
+              baseB = 92 + (1 - depthT) * 32 + ripple * 12 + glint * 0.7;
             } else {
-              r = 24 + (1 - depthT) * 44 + ripple * 9 + glint;
-              g = 94 + (1 - depthT) * 68 + ripple * 12 + glint;
-              b = 156 + (1 - depthT) * 56 + ripple * 14 + glint * 0.9;
+              baseR = 24 + (1 - depthT) * 44 + ripple * 9 + glint;
+              baseG = 94 + (1 - depthT) * 68 + ripple * 12 + glint;
+              baseB = 156 + (1 - depthT) * 56 + ripple * 14 + glint * 0.9;
             }
             // Soft shoreline foam/shallows blend right where water meets the terrain bank
             if (waterDepth < 0.32) {
               const shoreT = 1 - waterDepth / 0.32;
-              r = r * (1 - shoreT * 0.45) + 190 * (shoreT * 0.45);
-              g = g * (1 - shoreT * 0.45) + 224 * (shoreT * 0.45);
-              b = b * (1 - shoreT * 0.45) + 236 * (shoreT * 0.45);
+              baseR = baseR * (1 - shoreT * 0.45) + 190 * (shoreT * 0.45);
+              baseG = baseG * (1 - shoreT * 0.45) + 224 * (shoreT * 0.45);
+              baseB = baseB * (1 - shoreT * 0.45) + 236 * (shoreT * 0.45);
             }
           } else {
             // Subtle elevation shading so hills & jump ramps have clear 3D relief
             const elevShade = 0.90 + h * invMaxH;
-            r = mapData[srcIdx] * elevShade;
-            g = mapData[srcIdx + 1] * elevShade;
-            b = mapData[srcIdx + 2] * elevShade;
+            baseR = mapData[srcIdx] * elevShade;
+            baseG = mapData[srcIdx + 1] * elevShade;
+            baseB = mapData[srcIdx + 2] * elevShade;
           }
+
+          let r = baseR * ambient;
+          let g = baseG * ambient;
+          let b = baseB * ambient;
+
+          if (spotCount > 0) {
+            let warmLight = 0;
+            let whiteLight = 0;
+            for (let s = 0; s < spotCount; s++) {
+              const sp = spotList[s];
+              if (wx < sp.minX || wx > sp.maxX || wy < sp.minY || wy > sp.maxY) continue;
+              const vx = wx - sp.ox;
+              const vy = wy - sp.oy;
+              const distSq = vx * vx + vy * vy;
+              if (distSq > sp.maxDistSq || distSq < 0.25) continue;
+              const dot = vx * sp.dx + vy * sp.dy;
+              if (dot <= 0) continue;
+              const dotSq = dot * dot;
+              if (dotSq <= distSq * sp.cosHalfSq) continue;
+              const cosRatio = (dotSq / distSq - sp.cosHalfSq) * sp.invCosSpan;
+              const distFalloff = 1 - distSq * sp.invMaxDistSq;
+              const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * headlightGain * sp.gainMult;
+              if (sp.isLed) whiteLight += contrib;
+              else warmLight += contrib;
+            }
+            let totalLight = warmLight + whiteLight;
+            if (totalLight > 0) {
+              if (totalLight > 1.35) {
+                const capScale = 1.35 / totalLight;
+                warmLight *= capScale;
+                whiteLight *= capScale;
+                totalLight = 1.35;
+              }
+              const reveal = totalLight > 1.0 ? 1.0 : totalLight;
+              const albedoLift = invAmbientRem * reveal;
+              const wFrac = whiteLight / totalLight;
+              const mR = 1.05 * (1 - wFrac) + 1.02 * wFrac;
+              const mG = 1.00 * (1 - wFrac) + 1.04 * wFrac;
+              const mB = 0.84 * (1 - wFrac) + 1.08 * wFrac;
+              r += baseR * albedoLift * mR + 58 * warmLight + 64 * whiteLight;
+              g += baseG * albedoLift * mG + 52 * warmLight + 68 * whiteLight;
+              b += baseB * albedoLift * mB + 34 * warmLight + 74 * whiteLight;
+            }
+          }
+
           if (r > 255) r = 255;
           if (g > 255) g = 255;
           if (b > 255) b = 255;
@@ -370,7 +622,16 @@ export class Mode7Renderer {
     }
   }
 
-  _renderBillboards(ctx, camera, horizonY, racers, particles, vpW = SCREEN_W, vpH = SCREEN_H, focalX = camera.focalLength, focalY = camera.focalLength, yScale = 1.0, boulders = null, scenery = null) {
+  _renderBillboards(ctx, camera, horizonY, racers, particles, vpW = SCREEN_W, vpH = SCREEN_H, focalX = camera.focalLength, focalY = camera.focalLength, yScale = 1.0, boulders = null, scenery = null, weatherMode = null, spotlights = null) {
+    const wm = weatherMode || getWeatherMode('clear');
+    const ambient = wm.ambient;
+    const headlightGain = wm.headlights ? (wm.headlightGain || 0.75) : 0;
+    const spotList = spotlights || [];
+    const spotCount = spotList.length;
+    const fogStart = MODE7.fogStart;
+    const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
+
     const camX = camera.x;
     const camY = camera.y;
     const camZ = camera.z;
@@ -618,7 +879,15 @@ export class Mode7Renderer {
         ctx.fill();
 
         const srcX = (b.variant % bSheet.frames) * bSheet.frameW;
-        ctx.drawImage(
+        const bFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+        const bSpot = spotCount > 0 ? this._evalSpotlightAt(b.x, b.y, spotList, headlightGain) : null;
+        const bWarm = bSpot ? bSpot.warm : 0;
+        const bWhite = bSpot ? bSpot.white : 0;
+        const bTotal = bSpot ? bSpot.total : 0;
+        const bReveal = bTotal > 1.0 ? 1.0 : bTotal;
+        const bShade = Math.min(1.0, ambient + (1 - ambient) * bReveal);
+        this._drawShadedSprite(
+          ctx,
           bSheet.canvas,
           srcX,
           0,
@@ -627,7 +896,14 @@ export class Mode7Renderer {
           drawX,
           drawY,
           drawW,
-          drawH
+          drawH,
+          bShade,
+          bWarm,
+          bWhite,
+          bFog,
+          fogR,
+          fogG,
+          fogB
         );
 
         if (fadeAlpha < 1) ctx.globalAlpha = 1;
@@ -727,7 +1003,19 @@ export class Mode7Renderer {
         }
 
         const srcX = (s.variant % sheet.frames) * sheet.frameW;
-        ctx.drawImage(
+        const sFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+        // Sprites outside the track are shaded strictly with the map; sprites inside the track
+        // are lit a uniform shade if they fall within a vehicle's headlight cone.
+        const sSpot = (s.inTrackZone && spotCount > 0)
+          ? this._evalSpotlightAt(s.x, s.y, spotList, headlightGain)
+          : null;
+        const sWarm = sSpot ? sSpot.warm : 0;
+        const sWhite = sSpot ? sSpot.white : 0;
+        const sTotal = sSpot ? sSpot.total : 0;
+        const sReveal = sTotal > 1.0 ? 1.0 : sTotal;
+        const sShade = Math.min(1.0, ambient + (1 - ambient) * sReveal);
+        this._drawShadedSprite(
+          ctx,
           sheet.canvas,
           srcX,
           0,
@@ -736,7 +1024,14 @@ export class Mode7Renderer {
           drawX,
           drawY,
           drawW,
-          drawH
+          drawH,
+          sShade,
+          sWarm,
+          sWhite,
+          sFog,
+          fogR,
+          fogG,
+          fogB
         );
 
         if (distAlpha < 1) ctx.globalAlpha = 1;
@@ -854,7 +1149,15 @@ export class Mode7Renderer {
 
           // Draw SUV frame from 16-angle sprite sheet at true 3D elevation
           const srcX = item.frame * SPRITE_SHEET.frameW;
-          ctx.drawImage(
+          const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+          const rSpot = spotCount > 0 ? this._evalSpotlightAt(r.x, r.y, spotList, headlightGain) : null;
+          const rWarm = rSpot ? rSpot.warm : 0;
+          const rWhite = rSpot ? rSpot.white : 0;
+          const rTotal = rSpot ? rSpot.total : 0;
+          const rReveal = rTotal > 1.0 ? 1.0 : rTotal;
+          const rShade = Math.min(1.0, ambient + (1 - ambient) * rReveal);
+          this._drawShadedSprite(
+            ctx,
             sheet,
             srcX,
             0,
@@ -863,7 +1166,14 @@ export class Mode7Renderer {
             drawX,
             drawY,
             drawW,
-            drawH
+            drawH,
+            rShade,
+            rWarm,
+            rWhite,
+            rFog,
+            fogR,
+            fogG,
+            fogB
           );
         }
 
