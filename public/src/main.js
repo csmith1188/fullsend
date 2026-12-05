@@ -7,7 +7,7 @@ import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RAIN_CHANCE, WEATHER_M
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
-import { Mode7Renderer } from './mode7.js';
+import { createMode7Renderer } from './mode7-webgl.js';
 import {
   createRacer,
   stepRacerPhysics,
@@ -53,6 +53,7 @@ import { OnlineClient } from './online-client.js';
 const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
 
 const canvas = document.getElementById('game-canvas');
+const hudCanvas = document.getElementById('hud-canvas');
 const uiCanvas = document.getElementById('ui-canvas');
 
 function generateGuestName() {
@@ -1582,7 +1583,12 @@ async function ensureMapLoaded(mapDef, isRain = false) {
     rainFlag ? bundle.trackMud : null,
     bundle.trackScenery
   );
-  gameState.renderer = new Mode7Renderer(canvas, gameState.assets);
+  if (gameState.renderer) {
+    gameState.renderer.setMapAssets(gameState.assets, gameState.track.waterLevelMap);
+  } else {
+    gameState.renderer = createMode7Renderer(canvas, hudCanvas, gameState.assets);
+    gameState.renderer.setMapAssets(gameState.assets, gameState.track.waterLevelMap);
+  }
 }
 
 function initCameraBehindRacer(cam, r) {
@@ -5820,7 +5826,6 @@ function loop(now) {
     gameState.renderer &&
     (gameState.mode === 'COUNTDOWN' ||
       gameState.mode === 'RACING' ||
-      gameState.mode === 'PAUSED' ||
       gameState.mode === 'FINISHED')
   ) {
     const renderOpts = {
@@ -5831,6 +5836,7 @@ function loop(now) {
       weather: gameState.weather,
       time: now * 0.001,
     };
+    gameState.renderer.clearHud();
     if (gameState.player2Active && gameState.player2) {
       const halfH = Math.floor(SCREEN_H / 2);
       gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, {
@@ -5845,11 +5851,13 @@ function loop(now) {
         w: SCREEN_W,
         h: SCREEN_H - halfH,
       }, renderOpts);
-      renderSplitScreenHUD(gameState.renderer.ctx, gameState, gameState.assets);
+      renderSplitScreenHUD(gameState.renderer.hudCtx, gameState, gameState.assets);
     } else {
       gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, null, renderOpts);
-      renderHUD(gameState.renderer.ctx, gameState, gameState.assets);
+      renderHUD(gameState.renderer.hudCtx, gameState, gameState.assets);
     }
+  } else if (gameState.renderer && gameState.mode !== 'PAUSED') {
+    gameState.renderer.clearHud();
   }
 
   // Render full Canvas Menu UI whenever not actively driving, OR when Race Status overlay is active
@@ -6068,7 +6076,8 @@ async function boot() {
       null,
       gameState.assets.trackScenery
     );
-    gameState.renderer = new Mode7Renderer(canvas, gameState.assets);
+    gameState.renderer = createMode7Renderer(canvas, hudCanvas, gameState.assets);
+    gameState.renderer.setMapAssets(gameState.assets, gameState.track.waterLevelMap);
     garage.setAssets(gameState.assets);
     garage.syncUI();
     setupRacers(true);

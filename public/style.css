@@ -34,6 +34,7 @@ html, body {
 }
 
 #game-canvas,
+#hud-canvas,
 #ui-canvas {
   position: absolute;
   inset: 0;
@@ -48,8 +49,15 @@ html, body {
   z-index: 1;
 }
 
-#ui-canvas {
+#hud-canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
   z-index: 2;
+}
+
+#ui-canvas {
+  z-index: 3;
 }
 
 #ui-canvas.hidden {
