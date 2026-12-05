@@ -1,32 +1,44 @@
 # Bugs
-- timetrails Scoreboards aren't the correct build image
-- hidden records boards for wet, night, and hell
-- Moving backwards should not put you in reverse
-- FacePlace -> FaceSpace Marketplace
 
 # Features
 - Aspect Ratio settings
-- 8 or 10 drivers in a race
-- Faceplace sells named stock with all standard parts but one part missing
-- mileage and maintenance wear
-- Trees and water in the track (fishing minigame?)
-- Client desyncing (playing its own game)
-- Shop to pay to repair instead of doing it yourself
+- Water slow / snorkel, fishing minigame
 - Tools decrease questions needed for a specific task (remove, install, repair)
-- Menu is drivable map (with buildings). No car == drive your mom's menuvan
-- Autoparts store is more expnsive but instant. Rainforest takes races to get delivered
-- Walls always set height. heightmap adds height from their (black by default)
+- engine mileage and maintenance wear
+
+# Story
+- Trophy Room shows calender, win record, earnings vs entry fees, money spent of parts/services, and awards.
+- Answer X questions per day.
+- Contests and tournaments ends the day. If you can't afford either, the contest button intead ends the day.
+- Time trials and practice are inifinite.
+- Contests only held on Monday-Friday
+- Tournaments only held on Saturdays
+- No Tournaments or Contests on Sundays
+- Facespace sales happen when advancing each day.
+- Rainforest sales must be shipped over 3 days.
+- Show modal notifications at the beginning of each day, if there are any.
+- Player is given a garage as a sponsorship and has 1 year to become a champion
+- Must become champion in X days to "Win" storymode. Inifnite play after becoming champion. Can't play contests, tournaments, jobs, or advance the day if lost, but get infinite questions per day. Restart game any time. 
+- Pit Girl works for the sponsor, but helps you win races
+
+# Characters
+- Gravel: Shop to pay to repair instead of doing it yourself. Half of retail price to repair.
+- David: Recolors your car
+- Mark: Sells high end. Amazon only sells low and std
+- Ace: Autoparts store is more expnsive but instant
+- Pit Girl: ...? Just in your garage?
 
 # Ideas
 - 6 and 10 speed transmissions for supercars and truck acceleration
+- Menu is drivable map (with buildings). No car == drive your mom's menuvan
+- Amazon is a money sink, scrapyard is a item sink, facespace is player to player
 - Nitro?
 - Scrapping parts to trade up?
-- Amazon is a money sink, scrapyard is a item sink, faceplace is player to player
 - Grand Prix vs Custom tournaments
 - Trophy Room
 - Switchback mountain
-- Map editor
 - Tow Challenge
 - Rock climbing mode
 - Stock Class
+- Facespace sells named stock with all standard parts but one part missing
 - Named cars w/ stock parts. Stock parts have special effects (inline 6 durability)

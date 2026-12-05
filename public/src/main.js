@@ -1,9 +1,9 @@
 // Main game loop, multi-mode navigation, 6-map loader, Parts/Builds Garage,
-// FacePlace & Rainforest.com Marketplaces, Mechanic Skill Check Quiz modal,
+// FaceSpace & Rainforest.com Marketplaces, Mechanic Skill Check Quiz modal,
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RAIN_CHANCE, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, getDnfBannerText, getDnfShortLabel } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, RAIN_CHANCE, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
@@ -45,13 +45,13 @@ import { PlayerStore } from './player-store.js';
 import { MechanicQuizSession, JobQuizSession } from './quiz.js';
 import { MarketplaceManager } from './marketplace.js';
 import { GarageController, LIVERY_COLORS } from './garage.js';
-import { LeaderboardStore } from './leaderboards.js';
+import { LeaderboardStore, normalizeLeaderboardWeather } from './leaderboards.js';
 import { GamepadManager } from './gamepad.js';
 import { RetroAudioEngine } from './audio.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { OnlineClient } from './online-client.js';
 
-const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
+// Shared TOURNAMENT_POINTS imported from ./config.js
 
 const canvas = document.getElementById('game-canvas');
 const hudCanvas = document.getElementById('hud-canvas');
@@ -1041,7 +1041,7 @@ function openVehicleSelectModal({
   let resolvedEmpty = emptyMessage;
   if (!resolvedEmpty) {
     if (allowIncomplete) {
-      resolvedEmpty = 'No vehicles in your Garage. Buy a chassis from Rainforest.com or FacePlace.';
+      resolvedEmpty = 'No vehicles in your Garage. Buy a chassis from Rainforest.com or FaceSpace.';
     } else if (maxClassId && getLegalVehicleEntries().length > 0) {
       const cupClass = getCupClassById(maxClassId);
       resolvedEmpty = `None of your race-ready vehicles meet the ${cupClass.fullLabel} limit (max ${cupClass.label} quality parts online).`;
@@ -1316,7 +1316,7 @@ function openOnlineLobby({ mode = 'single', cupId = 'blue-square', classId = 'ST
         classLabel: 'ANY ELIGIBLE CLASS',
         entryFee: 0,
         playerCount: 0,
-        maxPlayers: 6,
+        maxPlayers: RACE_GRID_SIZE,
         waitDeadline: null,
         remainingMs: null,
         serverTime: Date.now(),
@@ -1354,7 +1354,7 @@ function openOnlineLobby({ mode = 'single', cupId = 'blue-square', classId = 'ST
       classLabel: cupClass.fullLabel,
       entryFee,
       playerCount: 0,
-      maxPlayers: 6,
+      maxPlayers: RACE_GRID_SIZE,
       waitDeadline: null,
       remainingMs: null,
       serverTime: Date.now(),
@@ -1382,7 +1382,7 @@ function openOnlineLobby({ mode = 'single', cupId = 'blue-square', classId = 'ST
         classLabel: cupClass.fullLabel,
         entryFee,
         playerCount: 0,
-        maxPlayers: 6,
+        maxPlayers: RACE_GRID_SIZE,
         waitDeadline: null,
         remainingMs: null,
         serverTime: Date.now(),
@@ -1429,7 +1429,7 @@ function openGarage(fromMode) {
   syncUICanvasVisibility();
 }
 
-function openFacePlaceInspectGarage(listing) {
+function openFaceSpaceInspectGarage(listing) {
   if (!listing || !listing.build) return;
   returnModeFromGarage = 'FACEPLACE';
   gameState.mode = 'GARAGE';
@@ -1451,7 +1451,7 @@ function closeGarage() {
   syncUICanvasVisibility();
 }
 
-function openFacePlace(fromMode) {
+function openFaceSpace(fromMode) {
   if (!requireLoggedIn()) return;
   if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
   menuUI.commitBuildNameEdit();
@@ -1460,7 +1460,7 @@ function openFacePlace(fromMode) {
   menuNav.shopZone = 'TABS';
   menuNav.shopGridIdx = 0;
   notices.fp = '';
-  menuUI.resetScroll('faceplace');
+  menuUI.resetScroll('facespace');
   syncUICanvasVisibility();
 }
 
@@ -1641,7 +1641,7 @@ function setupRacers(includeAI, seed = null) {
     applyPlayer2Livery(gameState.assets, p2Color, p2Stats.body);
   }
 
-  const count = includeAI ? VEHICLES.length : (p2Active ? 2 : 1);
+  const count = includeAI ? RACE_GRID_SIZE : (p2Active ? 2 : 1);
   const grid = gameState.track.getStartGrid(count);
   gameState.racers = [];
   gameState.boulders = spawnTrackBoulders(gameState.track, seed);
@@ -1655,7 +1655,20 @@ function setupRacers(includeAI, seed = null) {
   const p1GridIndex = includeAI ? (p2Active ? count - 2 : count - 1) : 0;
   const p2GridIndex = includeAI ? count - 1 : 1;
   let aiSlot = 0;
-  let aiVehicleIdx = 1;
+  let aiVehicleIdx = 0;
+
+  const humanChassisIds = p2Active
+    ? [build.chassisId || stats.body, p2Build.chassisId || p2Stats.body]
+    : [build.chassisId || stats.body];
+  let aiVehicles = [];
+  if (includeAI) {
+    if (gameState.tournament && Array.isArray(gameState.tournament.aiVehicleIds) && gameState.tournament.aiVehicleIds.length > 0) {
+      aiVehicles = getAiVehiclesByIds(gameState.tournament.aiVehicleIds);
+    }
+    if (aiVehicles.length < count - humanChassisIds.length) {
+      aiVehicles = selectBalancedAiVehicles(humanChassisIds, count);
+    }
+  }
 
   const cupDef = gameState.currentMap ? getCupById(gameState.currentMap.cup) : null;
   const aiDifficulty = (cupDef && cupDef.aiDifficulty) || 1.0;
@@ -1683,7 +1696,7 @@ function setupRacers(includeAI, seed = null) {
       racerBuild = p2Build;
       slotIdx = p2GridIndex;
     } else {
-      const aiBase = VEHICLES[aiVehicleIdx++];
+      const aiBase = aiVehicles[aiVehicleIdx++] || VEHICLES[1];
       spec = buildAiRacerSpec(aiBase, activeClassId);
       baseSpec = spec._baseSpec;
       racerBuild = spec._build;
@@ -1923,6 +1936,7 @@ async function startOnlineMatch(msg) {
     );
     racer.id = rDef.id;
     racer.vehicleId = rDef.vehicleId;
+    racer.body = rDef.body || racer.body || 'suv';
     racer.isHuman = Boolean(rDef.isHuman);
     racer.isLocalPlayer = isLocal;
     racer.disconnected = Boolean(rDef.disconnected);
@@ -2353,12 +2367,14 @@ async function startPractice(weatherId = gameState.weather || 'clear') {
   });
 }
 
-async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
+async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = 'clear') {
   if (!checkActiveBuildReady()) return;
   gameState.tournament = null;
   gameState.contest = null;
   const cupMaps = getMapsByCup(gameState.selectedTTCupId);
   const mapDef = cupMaps[mapIdx] || cupMaps[0];
+  const weather = normalizeLeaderboardWeather(weatherId, false);
+  const weatherMode = getWeatherMode(weather);
   if (!isLoggedIn) {
     const seed = Math.floor(Math.random() * 0x7fffffff);
     resetRaceInputLog(null);
@@ -2368,8 +2384,8 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
       includeAI: false,
       totalLaps: mapDef.laps || TOTAL_LAPS,
       seed,
-      weather: 'clear',
-      isRain: false,
+      weather: weatherMode.id,
+      isRain: Boolean(weatherMode.isRain),
     });
     return;
   }
@@ -2382,6 +2398,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
       credentials: 'same-origin',
       body: JSON.stringify({
         mapId: mapDef.id,
+        weather: weatherMode.id,
         player2Active: p2Active,
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
       }),
@@ -2395,6 +2412,8 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
       audio.playMenuError();
       return;
     }
+    const serverWeather = normalizeLeaderboardWeather(data.weather ?? weatherMode.id, Boolean(data.isRain));
+    const serverWeatherMode = getWeatherMode(serverWeather, Boolean(data.isRain));
     resetRaceInputLog({ mode: 'TIME_TRIAL', raceId: data.raceId, seed: data.seed });
     await launchSession({
       sessionMode: 'TIME_TRIAL',
@@ -2402,8 +2421,8 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
       includeAI: false,
       totalLaps: mapDef.laps || TOTAL_LAPS,
       seed: data.seed,
-      weather: 'clear',
-      isRain: false,
+      weather: serverWeatherMode.id,
+      isRain: Boolean(serverWeatherMode.isRain),
     });
   } catch (err) {
     console.error('Failed to start Time Trial session:', err);
@@ -2482,11 +2501,16 @@ async function startTournament(
       points: 0,
     });
   }
-  const aiCount = p2Active ? VEHICLES.length - 2 : VEHICLES.length - 1;
-  for (let i = 1; i <= aiCount; i++) {
-    standings.set(VEHICLES[i].id, {
-      id: VEHICLES[i].id,
-      name: VEHICLES[i].name,
+  const humanChassisIds = p2Active
+    ? [build.chassisId, (p2Info && p2Info.build && p2Info.build.chassisId) || build.chassisId]
+    : [build.chassisId];
+  const aiVehicles = (Array.isArray(startData.aiVehicleIds) && startData.aiVehicleIds.length > 0)
+    ? getAiVehiclesByIds(startData.aiVehicleIds)
+    : selectBalancedAiVehicles(humanChassisIds, RACE_GRID_SIZE);
+  for (const aiVeh of aiVehicles) {
+    standings.set(aiVeh.id, {
+      id: aiVeh.id,
+      name: aiVeh.name,
       isPlayer: false,
       playerNum: 0,
       points: 0,
@@ -2504,6 +2528,7 @@ async function startTournament(
     totalRounds: cupMaps.length,
     seed: startData.seed,
     isRain: Boolean(startData.isRain),
+    aiVehicleIds: aiVehicles.map((v) => v.id),
     standings,
   };
   gameState.contest = null;
@@ -2813,7 +2838,7 @@ async function showFinishScreen(sortedRacers) {
       ...partsSold.map((s) => (PARTS_CATALOG[s.part.partId]?.name || s.part.partId)),
       ...buildsSold.map((s) => s.build.name),
     ].join(', ');
-    return `FacePlace Sold: ${soldNames} (+$${Number(saleRes.totalEarned || 0).toLocaleString()})`;
+    return `FaceSpace Sold: ${soldNames} (+$${Number(saleRes.totalEarned || 0).toLocaleString()})`;
   };
 
   if (gameState.sessionMode === 'TIME_TRIAL' && activeRaceSession && activeRaceSession.raceId) {
@@ -2845,8 +2870,11 @@ async function showFinishScreen(sortedRacers) {
         if (serverTTRes.player) playerStore.applyServerState(serverTTRes.player);
         if (Array.isArray(serverTTRes.listings)) marketplace.applyServerListings(serverTTRes.listings);
         if (Array.isArray(serverTTRes.board)) {
-          const boardIsWet = serverTTRes.isWet != null ? Boolean(serverTTRes.isWet) : Boolean(gameState.isRain);
-          leaderboards.setBoardFromServer(gameState.currentMap.id, serverTTRes.board, boardIsWet);
+          const boardWeather = normalizeLeaderboardWeather(
+            serverTTRes.weather ?? gameState.weather,
+            serverTTRes.isWet != null ? Boolean(serverTTRes.isWet) : Boolean(gameState.isRain)
+          );
+          leaderboards.setBoardFromServer(gameState.currentMap.id, serverTTRes.board, boardWeather);
         }
         if (Array.isArray(serverTTRes.brokenParts) && serverTTRes.brokenParts.length > 0) {
           brokenNames = serverTTRes.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
@@ -3010,11 +3038,20 @@ async function showFinishScreen(sortedRacers) {
     showSecondary = false;
   } else if (gameState.sessionMode === 'TIME_TRIAL') {
     const mapDef = gameState.currentMap;
-    const isWetBoard = serverTTRes && serverTTRes.isWet != null
-      ? Boolean(serverTTRes.isWet)
-      : Boolean(gameState.isRain);
-    const wetTag = isWetBoard ? ' • WET LEADERBOARD' : '';
-    badge = p2 ? `2P TIME TRIAL • ${mapDef.name}${wetTag}` : `TIME TRIAL • ${mapDef.name}${wetTag}`;
+    const boardWeather = normalizeLeaderboardWeather(
+      (serverTTRes && serverTTRes.weather) ?? gameState.weather,
+      serverTTRes && serverTTRes.isWet != null
+        ? Boolean(serverTTRes.isWet)
+        : Boolean(gameState.isRain)
+    );
+    const weatherTag = boardWeather === 'rain'
+      ? ' • WET LEADERBOARD'
+      : boardWeather === 'night'
+        ? ' • NIGHT LEADERBOARD'
+        : boardWeather === 'hell'
+          ? ' • HELL LEADERBOARD'
+          : '';
+    badge = p2 ? `2P TIME TRIAL • ${mapDef.name}${weatherTag}` : `TIME TRIAL • ${mapDef.name}${weatherTag}`;
 
     if (p2) {
       const bestRank = serverTTRes ? serverTTRes.bestRank : null;
@@ -3041,15 +3078,30 @@ async function showFinishScreen(sortedRacers) {
 
     const board = (serverTTRes && Array.isArray(serverTTRes.board))
       ? serverTTRes.board
-      : leaderboards.getBoard(mapDef.id, isWetBoard);
+      : leaderboards.getBoard(mapDef.id, boardWeather);
+    const playerBuilds = playerStore.getBuilds();
     board.forEach((entry, idx) => {
-      const matchedVehicle = VEHICLES.find((v) => v.name.toUpperCase() === String(entry.name || '').toUpperCase());
-      const vBody = entry.isPlayer ? (p.body || 'suv') : (matchedVehicle ? matchedVehicle.body : VEHICLES[(idx + 1) % VEHICLES.length].body);
-      const vColor = entry.isPlayer ? (p.color || [45, 165, 255]) : (matchedVehicle ? matchedVehicle.color : VEHICLES[(idx + 1) % VEHICLES.length].color);
+      let vBody = null;
+      let vColor = null;
+      if (entry.isPlayer && Array.isArray(playerBuilds)) {
+        const entryBuildNorm = String(entry.build || '').replace(/\s*\(P[12]\)\s*$/i, '').trim().toUpperCase();
+        const matchedBuild = playerBuilds.find((b) => b && b.name && b.name.trim().toUpperCase() === entryBuildNorm);
+        if (matchedBuild) {
+          vBody = computeBuildStats(matchedBuild).body;
+          vColor = (LIVERY_COLORS[getBuildColorIdx(matchedBuild)] || LIVERY_COLORS[0]).rgb;
+        }
+      }
+      if (!vBody) {
+        const matchedVehicle = VEHICLES.find((v) => v.name.toUpperCase() === String(entry.name || '').toUpperCase());
+        vBody = entry.isPlayer ? (p.body || 'suv') : (matchedVehicle ? matchedVehicle.body : VEHICLES[(idx + 1) % VEHICLES.length].body);
+        vColor = entry.isPlayer ? (p.color || [45, 165, 255]) : (matchedVehicle ? matchedVehicle.color : VEHICLES[(idx + 1) % VEHICLES.length].color);
+      }
+      const entryWeather = normalizeLeaderboardWeather(entry.weather ?? boardWeather, Boolean(entry.isWet));
       rows.push({
         left: `${ordinal(idx + 1)}  ${entry.name} (${entry.build})`,
         right: formatTime(entry.time),
-        isWet: Boolean(entry.isWet),
+        weather: entryWeather,
+        isWet: Boolean(entry.isWet) || entryWeather === 'rain' || entryWeather === 'hell',
         rowClass: entry.isPlayer ? 'player-row' : '',
         body: vBody,
         color: vColor,
@@ -3425,7 +3477,7 @@ async function showFinishScreen(sortedRacers) {
 // ---------------------------------------------------------------------------
 // Shop Purchase Helpers
 // ---------------------------------------------------------------------------
-function handleBuyFacePlaceListing(l, { fromGarageInspect = false } = {}) {
+function handleBuyFaceSpaceListing(l, { fromGarageInspect = false } = {}) {
   const colorIdx = getBuildColorIdx(l.build);
   const col = LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0];
   const setNotice = (msg) => {
@@ -3454,12 +3506,12 @@ function handleBuyFacePlaceListing(l, { fromGarageInspect = false } = {}) {
     price: l.price,
     desc: `${l.chassisName} (${col.name}) • Uses ${CHASSIS_GARAGE_SPACE} garage space • ${l.stats.isRaceReady ? 'Complete rig' : `Missing ${l.stats.missingRequired.length} required part(s)`}`,
     onConfirm: async () => {
-      const res = await marketplace.buyFacePlaceListing(l.listingId, playerStore);
+      const res = await marketplace.buyFaceSpaceListing(l.listingId, playerStore);
       if (res.ok) {
         audio.playMenuCash();
         notices.fp = `Bought ${l.build.name} for $${l.price.toLocaleString()}! Check your Garage Workshop.`;
         garage.syncUI();
-        if (fromGarageInspect && gameState.mode === 'GARAGE' && garage.isFacePlaceInspect()) {
+        if (fromGarageInspect && gameState.mode === 'GARAGE' && garage.isFaceSpaceInspect()) {
           closeGarage();
         }
       } else {
@@ -3696,9 +3748,9 @@ const uiActions = {
     audio.playMenuSelect();
     openGarage('BUILD_MENU');
   },
-  openFacePlaceFromBuild: () => {
+  openFaceSpaceFromBuild: () => {
     audio.playMenuSelect();
-    openFacePlace('BUILD_MENU');
+    openFaceSpace('BUILD_MENU');
   },
   openRainforestFromBuild: () => {
     audio.playMenuSelect();
@@ -3891,24 +3943,24 @@ const uiActions = {
     fpActiveTab = tab;
     notices.fp = '';
     menuNav.shopGridIdx = 0;
-    menuUI.resetScroll('faceplace');
+    menuUI.resetScroll('facespace');
     menuNav.shopZone = getShopGridCount('FACEPLACE') > 0 ? 'GRID' : 'TABS';
   },
-  buyFacePlaceListing: (l) => handleBuyFacePlaceListing(l),
-  inspectFacePlaceListing: (l) => {
+  buyFaceSpaceListing: (l) => handleBuyFaceSpaceListing(l),
+  inspectFaceSpaceListing: (l) => {
     audio.playMenuSelect();
-    openFacePlaceInspectGarage(l);
+    openFaceSpaceInspectGarage(l);
   },
-  buyInspectedFacePlaceListing: () => {
+  buyInspectedFaceSpaceListing: () => {
     const l = garage.getInspectedListing();
     if (!l) return;
-    handleBuyFacePlaceListing(l, { fromGarageInspect: true });
+    handleBuyFaceSpaceListing(l, { fromGarageInspect: true });
   },
   listPartForSale: async (p, def) => {
     const res = await playerStore.queuePartForSale(p.uid);
     if (res.ok) {
       audio.playMenuSelect();
-      notices.fp = `Listed ${def.name} on FacePlace (+$${res.price}, 50% chance to sell after each race).`;
+      notices.fp = `Listed ${def.name} on FaceSpace (+$${res.price}, 50% chance to sell after each race).`;
     } else {
       audio.playMenuError();
       notices.fp = res.reason || 'Failed to list part.';
@@ -3919,7 +3971,7 @@ const uiActions = {
     const res = await playerStore.cancelPartSale(p.uid);
     if (res.ok) {
       audio.playMenuBack();
-      notices.fp = `Removed ${def.name} from FacePlace sale queue.`;
+      notices.fp = `Removed ${def.name} from FaceSpace sale queue.`;
     } else {
       audio.playMenuError();
       notices.fp = res.reason || 'Failed to cancel listing.';
@@ -3936,7 +3988,7 @@ const uiActions = {
     const res = await playerStore.queueBuildForSale(build.id);
     if (res.ok) {
       audio.playMenuSelect();
-      notices.fp = `Listed bare chassis ${build.name} on FacePlace (+$${res.price}, 50% chance to sell after each race).`;
+      notices.fp = `Listed bare chassis ${build.name} on FaceSpace (+$${res.price}, 50% chance to sell after each race).`;
     } else {
       audio.playMenuError();
       notices.fp = res.reason || 'Failed to list chassis.';
@@ -3947,7 +3999,7 @@ const uiActions = {
     const res = await playerStore.cancelBuildSale(build.id);
     if (res.ok) {
       audio.playMenuBack();
-      notices.fp = `Removed ${build.name} from FacePlace sale queue.`;
+      notices.fp = `Removed ${build.name} from FaceSpace sale queue.`;
     } else {
       audio.playMenuError();
       notices.fp = res.reason || 'Failed to cancel chassis listing.';
@@ -4021,7 +4073,7 @@ const menuNav = {
 };
 
 function getGarageRadialCount() {
-  return (!garage.isViewOnly() || garage.isFacePlaceInspect())
+  return (!garage.isViewOnly() || garage.isFaceSpaceInspect())
     ? GARAGE_RADIAL_SLOTS.length + 1
     : GARAGE_RADIAL_SLOTS.length;
 }
@@ -4044,7 +4096,7 @@ function getGarageInspectorIds() {
 
 function getShopGridCount(mode) {
   if (mode === 'FACEPLACE') {
-    if (fpActiveTab === 'BUY') return marketplace.getFacePlaceListings().length;
+    if (fpActiveTab === 'BUY') return marketplace.getFaceSpaceListings().length;
     return (
       playerStore.getListedBuilds().length +
       playerStore.getBareUnlistedBuilds().length +
@@ -4147,7 +4199,7 @@ function handleMenuBack() {
     } else if (menuNav.garageZone === 'RADIAL') {
       audio.playMenuBack();
       garageInspectorLocked = false;
-      if (garage.isFacePlaceInspect()) {
+      if (garage.isFaceSpaceInspect()) {
         closeGarage();
       } else {
         menuNav.garageZone = 'FLEET';
@@ -4330,7 +4382,7 @@ function computeCurrentFocusId(showFocus) {
     return 'contest-start-btn';
   }
   if (m === 'GARAGE') {
-    if (garage.isFacePlaceInspect() && menuNav.garageZone === 'FLEET') {
+    if (garage.isFaceSpaceInspect() && menuNav.garageZone === 'FLEET') {
       menuNav.garageZone = 'RADIAL';
     }
     if (menuNav.garageZone === 'FLEET') {
@@ -4350,7 +4402,7 @@ function computeCurrentFocusId(showFocus) {
     menuNav.garageRadialIdx = Math.max(0, Math.min(radialCount - 1, menuNav.garageRadialIdx));
     if (menuNav.garageRadialIdx === GARAGE_RADIAL_SLOTS.length) {
       if (!garage.isViewOnly()) return 'garage-breakdown-btn';
-      if (garage.isFacePlaceInspect()) return 'garage-buyrig-btn';
+      if (garage.isFaceSpaceInspect()) return 'garage-buyrig-btn';
     }
     const slot = GARAGE_RADIAL_SLOTS[menuNav.garageRadialIdx] || GARAGE_RADIAL_SLOTS[0];
     return `garage-node-${slot.key}`;
@@ -4675,7 +4727,7 @@ function handleGamepadMenuActions(pads) {
       if (jp.a) {
         if (menuNav.garageRadialIdx === GARAGE_RADIAL_SLOTS.length) {
           if (!garage.isViewOnly()) menuUI.activateItemById('garage-breakdown-btn');
-          else if (garage.isFacePlaceInspect()) menuUI.activateItemById('garage-buyrig-btn');
+          else if (garage.isFaceSpaceInspect()) menuUI.activateItemById('garage-buyrig-btn');
         } else if (inspIds.length > 0) {
           audio.playMenuSelect();
           garageInspectorLocked = true;
@@ -4703,7 +4755,7 @@ function handleGamepadMenuActions(pads) {
         fpActiveTab = fpActiveTab === 'BUY' ? 'SELL' : 'BUY';
         notices.fp = '';
         menuNav.shopGridIdx = 0;
-        menuUI.resetScroll('faceplace');
+        menuUI.resetScroll('facespace');
       } else if (jp.a) {
         if (count > 0) {
           audio.playMenuSelect();
@@ -5878,7 +5930,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     garage,
     garageInfo: garage.getDisplayedBuildWithStats(),
     garageViewOnly: garage.isViewOnly(),
-    garageFacePlaceListing: garage.getInspectedListing(),
+    garageFaceSpaceListing: garage.getInspectedListing(),
     displayedBuildIdx: garage.getDisplayedBuildIndex(),
     selectedSlotKey: garage.selectedSlotKey,
     garageInspectorLocked,
@@ -5888,7 +5940,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     getSlotInventory: (slotKey) => playerStore.getInventoryForSlot(slotKey),
     garageNotice: notices.garage,
     fpActiveTab,
-    fpListings: marketplace.getFacePlaceListings(),
+    fpListings: marketplace.getFaceSpaceListings(),
     listedBuilds: playerStore.getListedBuilds(),
     bareBuilds: playerStore.getBareUnlistedBuilds(),
     unlistedBuildCount: playerStore.getBuilds().filter((b) => !b.listedForSale).length,
@@ -6238,7 +6290,7 @@ async function boot() {
       }),
       trackServer('CAREER', playerStore.loadFromServer()),
       trackServer('LEADERBOARDS', leaderboards.loadFromServer()),
-      trackServer('FACEPLACE', marketplace.loadFacePlaceFromServer()),
+      trackServer('FACEPLACE', marketplace.loadFaceSpaceFromServer()),
     ]);
 
     if (manifestOk) persistAssetManifest();

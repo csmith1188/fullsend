@@ -9,12 +9,12 @@ Full Send is an SNES Mode 7-inspired arcade rallycross racer combined with a par
 Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-quality 4-Door SUV equipped with the cheapest Low-quality parts in all 11 required slots) and can own up to **5 builds** at a time (subject to garage space). To enter any race, the active build must have all **11 required part slots** filled with intact (non-broken) parts.
 
 ### Modes
-- **Build Submenu**: Accessed from the Title Screen (`BUILD`), containing **Garage**, **FacePlace Marketplace**, **Rainforest.com**, **Practice**, and **Job**.
+- **Build Submenu**: Accessed from the Title Screen (`BUILD`), containing **Garage**, **FaceSpace Marketplace**, **Rainforest.com**, **Practice**, and **Job**.
 - **Practice**: Endless solo (or 2P) free-run on the default track (*Canyon Rallycross*) with no lap limit—just a **Best Lap** counter. Players can enter Practice **without required parts** (missing or already-broken parts apply their mechanical failure effects, with random break effects rerolled at start). No cash payout, no leaderboard submission, and any parts broken during Practice are automatically restored on exit, restart, or disconnect.
 - **Job**: Players start the game with a job. Endless QuizBank mastery quiz shift paying **$25 per correct answer** by default (`$0` on wrong answers; shift continues until leaving). Missing **3 questions in a row** gets the player **fired**; while fired, the Job card becomes **Find New Job**, requiring **5 correct answers in a row** (unpaid) to get hired again.
-- **Time Trial**: Solo 3-lap run on any track from either cup against a shared top-6 leaderboard (seeded with 5 rival times). No cash payout; refreshes FacePlace listings.
-- **Contest**: Single winner-takes-all race against 5 AI rivals on a **random map** from the selected Cup (**Green Circle**, **Blue Square**, or **Black Diamond**) using the selected **Low**, **Std**, or **High** tournament class rules for AI bots (and cup lap counts). Requires a small upfront entry fee; players must finish in **1st place** to win the cash prize (2nd–6th and DNF pay `$0`). Refreshes FacePlace listings and resolves FacePlace sales.
-- **Championship Tournament**: Multi-round cup against 5 AI rivals (6 rounds × **7 laps** in **Green Circle Cup**, 6 rounds × 3 laps in **Blue Square Cup**, 6 rounds × 3 laps in **Black Diamond Cup**). Each cup offers **Low**, **Std**, and **High** classes where all AI bots run all Low, all Std, or all High quality parts respectively. Offline, any race-ready player build may enter any class; entry fee is paid upfront and payouts are awarded only at the end of the tournament.
+- **Time Trial**: Solo 3-lap run on any track from either cup against a shared top-6 leaderboard (seeded with 5 rival times). No cash payout; refreshes FaceSpace listings.
+- **Contest**: Single winner-takes-all 8-racer grid (7 AI rivals in 1P, 6 in 2P) on a **random map** from the selected Cup (**Green Circle**, **Blue Square**, or **Black Diamond**) using the selected **Low**, **Std**, or **High** tournament class rules for AI bots (and cup lap counts). AI bots automatically balance across all 4 chassis classes around the players' chosen builds (targeting 2 of each chassis). Requires a small upfront entry fee; players must finish in **1st place** to win the cash prize (2nd–8th and DNF pay `$0`). Refreshes FaceSpace listings and resolves FaceSpace sales.
+- **Championship Tournament**: Multi-round 8-racer cup (7 AI rivals in 1P, 6 in 2P; 6 rounds × **7 laps** in **Green Circle Cup**, 6 rounds × 3 laps in **Blue Square Cup**, 6 rounds × 3 laps in **Black Diamond Cup**). Each cup offers **Low**, **Std**, and **High** classes where all AI bots run all Low, all Std, or all High quality parts respectively, balanced across all 4 chassis classes around the starting player build(s). Offline, any race-ready player build may enter any class; entry fee is paid upfront and payouts are awarded only at the end of the tournament.
 - **Cup Trophies**: Finishing **1st overall** in a tournament (offline or online) clears that class for the cup. Wins are stored on the career save. The Tournament screen places a **bronze** (Low), **silver** (Std), or **gold** (High) cup on each cup card for the highest class cleared.
 - **Online Multiplayer**: Split into **Online Tournament** (cup & Low/Std/High class selectable, separate matchmaking lobbies per `cup + class`, authoritative multi-round server room) and **Online Contest** (single race on a random Blue Square track). Clicking either opens a **Global** / **Local** modal. Online play has **no entry fees or cash payouts**. Online tournaments enforce the selected class cap on players: your chassis and every installed part must be at or below the selected class quality.
 - **Local 2-Player Split-Screen**: When 2 controllers are connected, Player 2 can press **Start** on the Title Screen to toggle 2P split-screen across Practice, Time Trial, and Tournament. Before the race starts, Player 1 picks a car from the Garage and then Player 2 chooses any race-ready car from the Garage (including the same car as P1; P2 gets a distinct livery color if both share the same color). DNF/wrecking in split-screen does not break parts, and the in-race Select/Tab info overlay is disabled during split-screen races.
@@ -74,7 +74,7 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 - Regular braking is **progressive and softer** (with a low-speed taper to prevent sudden stops), scaled primarily by **Front Brakes** (Low Drum `0.75×` → Std Drum `0.85×` → High Drum / Low Disc `0.95×` → Std Disc `1.08×` → High Disc `1.25×`), **vehicle weight**, modest **effective handling** (`0.75 + effHandling × 0.25`), and surface grip.
 - Regular braking stabilizes the chassis and **corrects oversteer** (boosted lateral grip, yaw realignment toward travel direction, and suppressed high-speed oversteer kick).
 - High-speed braking on **Grass** is heavily degraded.
-- **High-Torque Reverse Gear**: Dedicated short reverse ratio (`2.35×`, stronger than 1st gear) in the same wheel-torque formula, with a `26 MPH` speed cap. On **Automatic** transmissions, releasing throttle and holding **B + Down** (or Brake + Shift Down on keyboard) at low/zero speed engages Reverse; holding **B** alone only brakes to a stop. On **Manual** transmissions, **B** / `S` / `Down` only brakes — downshift from **1** into **R** (at low/zero speed) and press throttle to reverse.
+- **High-Torque Reverse Gear**: Dedicated short reverse ratio (`2.35×`, stronger than 1st gear) in the same wheel-torque formula, with a `26 MPH` speed cap. On **Automatic** transmissions, releasing throttle and holding Brake (**B** / `S` / `Down`) at low/zero speed engages Reverse (holding both throttle and brake slows to a stop without reversing). On **Manual** transmissions, **B** / `S` / `Down` only brakes — downshift from **1** into **R** (at low/zero speed) and press throttle to reverse.
 
 ### Transmission & Tachometer
 Vehicles use a **Manual (5-speed + R)**, **Automatic (4-speed + R)**, or **Overdrive Automatic (5-speed + R)** transmission determined by the installed transmission part.
@@ -270,11 +270,11 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 ### Garage Bays & Space
 - Garages are measured in **Bays**; players start with **1 Bay**.
 - **1 Bay** holds **12 parts** of space.
-- Each **chassis / build** uses **8 parts** of space, and each loose part in inventory (including parts listed on FacePlace) uses **1 part** of space.
+- Each **chassis / build** uses **8 parts** of space, and each loose part in inventory (including parts listed on FaceSpace) uses **1 part** of space.
 - Players cannot buy new parts or vehicles, or remove parts from a build into inventory (including **Break Down Build**), unless they have enough free garage space—with one anti-deadlock exception: if the garage is full with **only cars** (`0` loose parts in inventory), players may go **over the garage limit by 1** when removing a single part.
 - Players can own at most **5 vehicles** at a time, regardless of how much garage space is available.
 - For single-part (required) slots, an installed part must be removed before a new part can be installed in that slot.
-- Broken parts stay attached to the vehicle and offer two options: **Remove** (into inventory, requiring free garage space, for standard repair) or **Repair In-Place** (without removing, using the same question streak as removing: **1 to 4** in a row).
+- Broken parts stay attached to the vehicle and offer two options: **Remove** (into inventory, requiring free garage space, for standard repair) or **Repair In-Place** (without removing, requiring the same number of questions as removing and installing: **2 to 8** in a row).
 - Additional **Garage Bay** upgrades can be purchased under the **Tools** tab on **Rainforest.com** starting at **$4,000** and increasing by **+$4,000** each level (`$4,000` / `$8,000` / `$12,000` / `$16,000`, up to **5 bays** max / `60` part spaces).
 
 ### Skill Check Rules
@@ -282,7 +282,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - **Required Correct Streak** depends on part complexity (`C0`–`C3`):
   - Install / Remove: `complexity + 1` questions (**1 to 4** in a row).
   - Repair Broken Part (in inventory): `complexity + 2` questions (**2 to 5** in a row).
-  - Repair In-Place (attached to vehicle): `complexity + 1` questions (**1 to 4** in a row, same as Remove), no garage space required. Upon completing the skill check, Repair In-Place rolls the part's normal install **Break Chance** (**50%** Low / **35%** Standard / **20%** High); if it breaks, the part stays broken and installed.
+  - Repair In-Place (attached to vehicle): `2 × (complexity + 1)` questions (**2 to 8** in a row, equal to Remove + Install without the separate Repair check), no garage space required. Upon completing the skill check, Repair In-Place rolls a flat **30% Break Chance** regardless of part quality; if it breaks, the part stays broken and installed.
 - **On Failure**:
   - The action is aborted.
   - For Install/Remove, the part rolls its quality's **Break Chance** (`50%` Low / `35%` Standard / `20%` High). If it breaks during Install, it is marked **Broken** in inventory; if it breaks during Remove, it is marked **Broken** and stays attached to the vehicle until removed to inventory for repair.
@@ -294,7 +294,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 
 ## 8. Economy & Marketplaces
 
-### FacePlace (Used Market)
+### FaceSpace (Used Market)
 - **Buying Used Rigs**: Offers 6 rotating used builds. Half are complete drivable rigs (`62%` of raw value); half are cheaper project rigs missing 1–3 required parts (`46%` of raw value), with a 45% chance to include 1–2 bonus optional parts. Listings refresh after Time Trials, final tournament rounds, or wrecking out of a tournament.
 - **Selling Parts & Bare Chassis**: Spare parts (`65%` of value if intact, `30%` if broken) and bare chassis with no parts attached (`42%` of value, must keep at least 1 build) can be queued for sale. After every completed Time Trial or Tournament round, each queued item has a **50% chance to sell** for cash.
 
@@ -358,7 +358,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - **Anti-Cheat Sectors**: Each lap requires passing three sequential track progress checkpoints (`t >= 0.22`, `t >= 0.48`, `t >= 0.74`) before crossing the start/finish line.
 - **Wrong Way**: Driving opposite the spline tangent at speed (`> 39` units/s) flashes a `WRONG WAY!` warning.
 - **Tournament Points**: `1st: 10`, `2nd: 7`, `3rd: 5`, `4th: 3`, `5th: 2`, `6th: 1`, `Wrecked (DNF): 0`.
-- **Time Trial Leaderboards**: Persistent per-map top-6 boards stored in SQLite and seeded with 5 AI rival benchmarks (`0.94×` to `1.24×` par time). Dry and **Wet** (rain) records are stored in **separate** leaderboards—the Time Trial menu only displays the Dry board, while the Wet leaderboard (with `WET` badges and `1.08×` wet rival par times) is only shown on the finish screen after a wet Time Trial.
+- **Time Trial Leaderboards**: Persistent per-map top-6 boards stored in SQLite and seeded with 5 AI rival benchmarks (`0.94×` to `1.24×` par time). Separate leaderboards exist for **Clear** (`1.00×` par), **Wet** (`1.08×` par, `WET` badge), **Night** (`1.04×` par, `NIGHT` badge), and **Hell** (`1.14×` par, `HELL` badge)—the Time Trial menu defaults to the Clear board, while the finish screen displays the leaderboard matching the race's weather condition (defaulting to Clear).
 
 ---
 

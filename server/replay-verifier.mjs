@@ -1,7 +1,17 @@
 // Server-Authoritative Deterministic Replay Verifier for Single-Player Time Trials & Tournaments.
 // Re-simulates 60 Hz client input logs using the exact shared physics and seeded AI modules.
 
-import { VEHICLES, TOTAL_LAPS, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec } from '../public/src/config.js';
+import {
+  VEHICLES,
+  TOTAL_LAPS,
+  RACE_GRID_SIZE,
+  TOURNAMENT_POINTS,
+  DNF_REASONS,
+  applyBuildToSpec,
+  buildAiRacerSpec,
+  selectBalancedAiVehicles,
+  getAiVehiclesByIds,
+} from '../public/src/config.js';
 import { MAPS, getCupById, getCupClassById, getTournamentLaps } from '../public/src/track-data.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import {
@@ -19,7 +29,7 @@ import { loadServerTrack } from './track-loader.mjs';
 export const FIXED_DT = 1 / 60;
 export const MAX_REPLAY_TICKS = 60 * 60 * 15; // 15 minutes max per race
 export const PLAYER2_VEHICLE_ID = 'player-suv-2';
-export const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
+export { TOURNAMENT_POINTS };
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -95,6 +105,7 @@ export function replaySinglePlayerRace({
   seed = 1,
   isRain = false,
   totalLaps: totalLapsOverride = null,
+  aiVehicleIds = null,
   p1InputsRLE = [],
   p2InputsRLE = [],
   checkpoints = [],
@@ -120,13 +131,25 @@ export function replaySinglePlayerRace({
   if (p2On && (!p2Stats || !p2Stats.isRaceReady)) {
     return { ok: false, error: 'Player 2 build is not race-ready' };
   }
-  const count = includeAI ? VEHICLES.length : (p2On ? 2 : 1);
+  const count = includeAI ? RACE_GRID_SIZE : (p2On ? 2 : 1);
   const grid = track.getStartGrid(count);
 
   const p1GridIndex = includeAI ? (p2On ? count - 2 : count - 1) : 0;
   const p2GridIndex = includeAI ? count - 1 : 1;
   let aiSlot = 0;
-  let aiVehicleIdx = 1;
+  let aiVehicleIdx = 0;
+  const humanChassisIds = p2On
+    ? [build.chassisId || stats.body, effectiveP2Build.chassisId || p2Stats.body]
+    : [build.chassisId || stats.body];
+  let aiVehicles = [];
+  if (includeAI) {
+    if (Array.isArray(aiVehicleIds) && aiVehicleIds.length > 0) {
+      aiVehicles = getAiVehiclesByIds(aiVehicleIds);
+    }
+    if (aiVehicles.length < count - humanChassisIds.length) {
+      aiVehicles = selectBalancedAiVehicles(humanChassisIds, count);
+    }
+  }
   const cupDef = getCupById(mapDef.cup);
   const aiDifficulty = (cupDef && cupDef.aiDifficulty) || 1.0;
   const cupClass = getCupClassById(classId);
@@ -155,7 +178,7 @@ export function replaySinglePlayerRace({
       racerBuild = effectiveP2Build;
       slotIdx = p2GridIndex;
     } else {
-      const aiBase = VEHICLES[aiVehicleIdx++];
+      const aiBase = aiVehicles[aiVehicleIdx++] || VEHICLES[1];
       spec = buildAiRacerSpec(aiBase, cupClass.id);
       baseSpec = spec._baseSpec;
       racerBuild = spec._build;

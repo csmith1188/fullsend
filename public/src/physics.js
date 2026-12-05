@@ -305,7 +305,9 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     vehicleId: vehicleSpec.id,
     name: vehicleSpec.name,
     brand: vehicleSpec.brand,
+    body: vehicleSpec.body || 'suv',
     color: vehicleSpec.color,
+    liftNorm: vehicleSpec.liftFactor ?? 0,
     spec: vehicleSpec,
     baseSpec,
     liveBuild,
@@ -1173,7 +1175,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
             : 1.0;
           fwdSpeed -= effBrakeInput * brakePower * 0.62 * speedBrakeTaper * oversteerBrakeRelief * dt;
         }
-      } else if (isManualTrans || !input.reverse || effectiveThrottle > 0 || noPowerOutput) {
+      } else if (isManualTrans || effectiveThrottle > 0 || noPowerOutput) {
         // Brake to a stop (forward or backward) without engaging reverse
         if (effBrakeInput > 0) {
           if (fwdSpeed > 0) {
@@ -1183,7 +1185,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
           }
         }
       } else {
-        // Automatic transmission: holding Brake + Down at low/zero speed engages high-torque reverse gear
+        // Automatic transmission: holding Brake at low/zero speed engages high-torque reverse gear
         applyReverseDrive(input.brake);
       }
     } else if (effectiveThrottle > 0) {

@@ -16,6 +16,8 @@ export const SCREEN_H = 270;
 export const HORIZON_Y = 92; // Sky above, Mode 7 ground below
 
 export const TOTAL_LAPS = 3;
+export const RACE_GRID_SIZE = 8;
+export const TOURNAMENT_POINTS = [12, 9, 7, 5, 4, 3, 2, 1];
 export const RAIN_CHANCE = 0.2; // 1-in-5 chance of rain when a race starts
 
 // 5-speed transmission. torqueMult converts engine power into wheel torque.
@@ -201,6 +203,51 @@ export const VEHICLES = [
     impactArmor: 0.24,
     liftArmorBonus: 0.08,
   },
+  {
+    id: 'ai_teal',
+    name: 'IRON TITAN',
+    brand: 'GENERIC 4X4',
+    body: 'truck',
+    color: [48, 214, 206],   // Baja Teal (Heavy Diesel Crawler Truck)
+    tune: { lift: 0.72, speed: 0.36 },
+    topSpeed: 195.0,
+    accel: 164.0,
+    handling: 1.52,
+    offroadGrip: 0.96,
+    weightFactor: 1.48,
+    impactArmor: 0.38,
+    liftArmorBonus: 0.12,
+  },
+  {
+    id: 'ai_magenta',
+    name: 'TARMAC BLITZ',
+    brand: 'GENERIC 4X4',
+    body: 'car',
+    color: [245, 76, 172],   // Rally Magenta (AWD Turbo Rally Car)
+    tune: { lift: 0.26, speed: 0.78 },
+    topSpeed: 194.5,
+    accel: 163.0,
+    handling: 1.58,
+    offroadGrip: 0.95,
+    weightFactor: 0.78,
+    impactArmor: 0.22,
+    liftArmorBonus: 0.08,
+  },
+  {
+    id: 'ai_silver',
+    name: 'MESA SCOUT',
+    brand: 'GENERIC 4X4',
+    body: 'suv',
+    color: [212, 226, 244],  // Arctic Silver (Trail-Spec 2-Door Compact)
+    tune: { lift: 0.62, speed: 0.56 },
+    topSpeed: 194.5,
+    accel: 163.5,
+    handling: 1.55,
+    offroadGrip: 0.95,
+    weightFactor: 0.98,
+    impactArmor: 0.26,
+    liftArmorBonus: 0.10,
+  },
 ];
 
 export const DEFAULT_TUNE = {
@@ -320,7 +367,7 @@ export function applyBuildToSpec(baseSpec, buildStats) {
   };
 }
 
-// Curated weight-legal part build templates for the 5 AI opponents.
+// Curated weight-legal part build templates for the 8 AI opponents (2 per chassis).
 // Every AI bot runs all LOW, all STANDARD, or all HIGH quality parts matching the cup class.
 export const AI_BUILD_TEMPLATES = {
   ai_crimson: {
@@ -408,7 +455,143 @@ export const AI_BUILD_TEMPLATES = {
     },
     options: ['opt_sye', 'opt_supercharger', 'opt_skid_plate', 'opt_intake'],
   },
+  ai_teal: {
+    chassisId: 'truck',
+    required: {
+      frontSuspension: 'front_bypass',
+      rearSuspension: 'rear_leaf',
+      frontAxle: 'front_axle_heavy',
+      rearAxle: 'rear_axle_heavy',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_disc',
+      steering: 'steering_hydro',
+      engine: 'engine_diesel',
+      tires: 'tires_40',
+      transmission: 'trans_auto_med',
+      drivetrain: 'drivetrain_4wd_select',
+    },
+    options: ['opt_lockers', 'opt_skid_plate', 'opt_stinger', 'opt_turbo'],
+  },
+  ai_magenta: {
+    chassisId: 'cars',
+    required: {
+      frontSuspension: 'front_coilovers',
+      rearSuspension: 'rear_coilovers',
+      frontAxle: 'front_axle_independent',
+      rearAxle: 'rear_axle_independent',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_disc',
+      steering: 'steering_rack',
+      engine: 'engine_medium',
+      tires: 'tires_32',
+      transmission: 'trans_auto_med',
+      drivetrain: 'drivetrain_awd',
+    },
+    options: ['opt_turbo', 'opt_intake', 'opt_sye'],
+  },
+  ai_silver: {
+    chassisId: 'compact_2dr',
+    required: {
+      frontSuspension: 'front_spring_shocks',
+      rearSuspension: 'rear_spring_shocks',
+      frontAxle: 'front_axle_straight',
+      rearAxle: 'rear_axle_straight',
+      frontBrakes: 'front_brakes_disc',
+      rearBrakes: 'rear_brakes_disc',
+      steering: 'steering_pitman',
+      engine: 'engine_medium',
+      tires: 'tires_32',
+      transmission: 'trans_auto_med',
+      drivetrain: 'drivetrain_4wd_select',
+    },
+    options: ['opt_turbo', 'opt_intake'],
+  },
 };
+
+const BALANCE_CHASSIS_ORDER = ['truck', 'suv_4dr', 'cars', 'compact_2dr'];
+
+const AI_IDS_BY_CHASSIS = {
+  truck: ['ai_crimson', 'ai_teal'],
+  suv_4dr: ['ai_gold', 'ai_emerald'],
+  cars: ['ai_orange', 'ai_magenta'],
+  compact_2dr: ['ai_violet', 'ai_silver'],
+};
+
+const BODY_TO_CHASSIS_ID = {
+  truck: 'truck',
+  cherokee: 'suv_4dr',
+  car: 'cars',
+  suv: 'compact_2dr',
+};
+
+export function normalizeChassisIdForBalance(chassisOrBody) {
+  const key = String(chassisOrBody || '').trim().toLowerCase();
+  if (AI_IDS_BY_CHASSIS[key]) return key;
+  if (BODY_TO_CHASSIS_ID[key]) return BODY_TO_CHASSIS_ID[key];
+  return 'suv_4dr';
+}
+
+/**
+ * Deterministically select AI opponents to fill `totalRacers` slots while balancing
+ * all 4 chassis classes (truck, suv_4dr, cars, compact_2dr) around the known human builds.
+ * Example: 1 human in a truck -> 1 truck bot + 2 of each other chassis (total 2 of each).
+ */
+export function selectBalancedAiVehicles(humanChassisIds = [], totalRacers = RACE_GRID_SIZE) {
+  const humans = Array.isArray(humanChassisIds) ? humanChassisIds : [];
+  const botCount = Math.max(0, totalRacers - humans.length);
+  if (botCount === 0) return [];
+
+  const counts = { truck: 0, suv_4dr: 0, cars: 0, compact_2dr: 0 };
+  for (const raw of humans) {
+    const ch = normalizeChassisIdForBalance(raw);
+    counts[ch] = (counts[ch] || 0) + 1;
+  }
+
+  const usedPerChassis = { truck: 0, suv_4dr: 0, cars: 0, compact_2dr: 0 };
+  const byId = new Map(VEHICLES.map((v) => [v.id, v]));
+  const selected = [];
+
+  for (let i = 0; i < botCount; i++) {
+    let bestChassis = BALANCE_CHASSIS_ORDER[0];
+    let bestCount = Infinity;
+
+    for (const ch of BALANCE_CHASSIS_ORDER) {
+      const pool = AI_IDS_BY_CHASSIS[ch];
+      if (usedPerChassis[ch] >= pool.length) continue;
+      if (counts[ch] < bestCount) {
+        bestCount = counts[ch];
+        bestChassis = ch;
+      }
+    }
+
+    // Fallback if totalRacers ever exceeds 8 and all pools are exhausted
+    if (bestCount === Infinity) {
+      for (const ch of BALANCE_CHASSIS_ORDER) {
+        if (counts[ch] < bestCount) {
+          bestCount = counts[ch];
+          bestChassis = ch;
+        }
+      }
+    }
+
+    const pool = AI_IDS_BY_CHASSIS[bestChassis];
+    const aiId = pool[usedPerChassis[bestChassis] % pool.length];
+    const aiVehicle = byId.get(aiId) || VEHICLES[1];
+    selected.push(aiVehicle);
+    counts[bestChassis] += 1;
+    usedPerChassis[bestChassis] += 1;
+  }
+
+  return selected;
+}
+
+export function getAiVehiclesByIds(vehicleIds = []) {
+  if (!Array.isArray(vehicleIds)) return [];
+  const byId = new Map(VEHICLES.map((v) => [v.id, v]));
+  return vehicleIds
+    .map((id) => byId.get(id))
+    .filter(Boolean);
+}
 
 export function createAiBuild(aiVehicle, classId = 'STANDARD') {
   const quality = normalizeQualityId(classId);

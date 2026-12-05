@@ -33,6 +33,8 @@ export const QUALITIES = {
 
 export const QUALITY_LIST = [QUALITIES.LOW, QUALITIES.STANDARD, QUALITIES.HIGH];
 
+export const REPAIR_IN_PLACE_BREAK_CHANCE = 0.30;
+
 export const QUALITY_RANK = {
   LOW: 0,
   STANDARD: 1,
@@ -507,7 +509,7 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
 
 export function getRequiredQuestions(complexity, isRepair = false, inPlace = false, complexityMultiplier = 1) {
   const base = Math.max(1, Math.min(4, (complexity ?? 1) + 1));
-  const unscaled = inPlace ? base : (isRepair ? base + 1 : base);
+  const unscaled = inPlace ? base * 2 : (isRepair ? base + 1 : base);
   const mult = Number.isFinite(Number(complexityMultiplier)) && Number(complexityMultiplier) > 0
     ? Number(complexityMultiplier)
     : 1;
@@ -520,7 +522,7 @@ export function getRainforestPrice(baseCost, qualityId = 'STANDARD') {
   return Math.round(baseCost * q.costMult * 1.85 / 10) * 10;
 }
 
-export function getFacePlaceSellPrice(partId, qualityId = 'STANDARD', broken = false) {
+export function getFaceSpaceSellPrice(partId, qualityId = 'STANDARD', broken = false) {
   const def = PARTS_CATALOG[partId];
   if (!def) return 50;
   const q = QUALITIES[qualityId] || QUALITIES.STANDARD;
@@ -528,7 +530,7 @@ export function getFacePlaceSellPrice(partId, qualityId = 'STANDARD', broken = f
   return Math.max(25, Math.round(base / 5) * 5);
 }
 
-export function getFacePlaceChassisSellPrice(chassisId, qualityId = 'STANDARD') {
+export function getFaceSpaceChassisSellPrice(chassisId, qualityId = 'STANDARD') {
   const def = CHASSIS_CATALOG[chassisId];
   if (!def) return 200;
   const q = QUALITIES[qualityId] || QUALITIES.STANDARD;

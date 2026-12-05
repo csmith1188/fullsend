@@ -303,7 +303,7 @@ export class PlayerStore {
   canQueueBuildForSale(buildId) {
     const b = this.builds.find((x) => x.id === buildId);
     if (!b) return { ok: false, reason: 'Build not found.' };
-    if (b.listedForSale) return { ok: false, reason: 'Chassis is already listed on FacePlace.' };
+    if (b.listedForSale) return { ok: false, reason: 'Chassis is already listed on FaceSpace.' };
     if (!isBuildBare(b)) return { ok: false, reason: 'Remove all attached parts before selling this chassis.' };
     const unlistedCount = this.builds.filter((x) => !x.listedForSale).length;
     if (unlistedCount <= 1) return { ok: false, reason: 'You must keep at least 1 build in your garage.' };
@@ -325,7 +325,7 @@ export class PlayerStore {
 
   async queuePartForSale(partUid) {
     try {
-      const res = await apiJson('/api/shop/faceplace/list-part', {
+      const res = await apiJson('/api/shop/facespace/list-part', {
         method: 'POST',
         body: JSON.stringify({ partUid }),
       });
@@ -338,7 +338,7 @@ export class PlayerStore {
 
   async cancelPartSale(partUid) {
     try {
-      const res = await apiJson('/api/shop/faceplace/cancel-part', {
+      const res = await apiJson('/api/shop/facespace/cancel-part', {
         method: 'POST',
         body: JSON.stringify({ partUid }),
       });
@@ -351,7 +351,7 @@ export class PlayerStore {
 
   async queueBuildForSale(buildId) {
     try {
-      const res = await apiJson('/api/shop/faceplace/list-build', {
+      const res = await apiJson('/api/shop/facespace/list-build', {
         method: 'POST',
         body: JSON.stringify({ buildId }),
       });
@@ -364,7 +364,7 @@ export class PlayerStore {
 
   async cancelBuildSale(buildId) {
     try {
-      const res = await apiJson('/api/shop/faceplace/cancel-build', {
+      const res = await apiJson('/api/shop/facespace/cancel-build', {
         method: 'POST',
         body: JSON.stringify({ buildId }),
       });

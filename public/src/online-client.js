@@ -3,6 +3,7 @@
 // - Server-authoritative state reconciliation with client-side prediction & visual smoothing
 // - Remote entity interpolation (100ms jitter buffer + short extrapolation fallback)
 
+import { RACE_GRID_SIZE } from './config.js';
 import { stepRacerPhysics, resolveBoulderCollisions, stepBoulders, spawnParticle } from './physics.js';
 
 const FIXED_DT = 1 / 60;
@@ -130,7 +131,7 @@ export class OnlineClient {
       onlineClassOnly: false,
       entryFee: 0,
       playerCount: 0,
-      maxPlayers: 6,
+      maxPlayers: RACE_GRID_SIZE,
       waitDeadline: null,
       remainingMs: null,
       serverTime: Date.now(),
@@ -259,7 +260,7 @@ export class OnlineClient {
       onlineClassOnly: normScope === 'local',
       entryFee: 0,
       playerCount: 0,
-      maxPlayers: 6,
+      maxPlayers: RACE_GRID_SIZE,
       waitDeadline: null,
       remainingMs: null,
       serverTime: Date.now(),

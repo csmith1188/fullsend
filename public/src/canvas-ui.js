@@ -1,10 +1,10 @@
 // Complete 16-Bit SNES Canvas Menu UI Engine for Full Send.
-// Renders ALL menus, setups, radial Garage Workshop, FacePlace, Rainforest.com,
+// Renders ALL menus, setups, radial Garage Workshop, FaceSpace, Rainforest.com,
 // Mechanic Skill Check Quiz modal, Purchase Confirm modal, Pause & Finish overlays
 // in a single fixed 1280x720 logical canvas space for 100% consistent typography
 // and element sizing across every screen.
 
-import { VEHICLES, SPEED_TO_MPH, applyBuildToSpec, getDnfShortLabel } from './config.js';
+import { VEHICLES, RACE_GRID_SIZE, SPEED_TO_MPH, applyBuildToSpec, getDnfShortLabel } from './config.js';
 import {
   MAPS,
   CUPS,
@@ -35,8 +35,8 @@ import {
   getBuildColorIdx,
   getRainforestPrice,
   getRainforestToolPrice,
-  getFacePlaceSellPrice,
-  getFacePlaceChassisSellPrice,
+  getFaceSpaceSellPrice,
+  getFaceSpaceChassisSellPrice,
   getRequiredQuestions,
   getAllInstalledParts,
   getInstalledPartsForSlot,
@@ -136,7 +136,7 @@ export class CanvasMenuUI {
     this.scrollZones = [];
     this.scrollOffsets = {
       garageInspector: 0,
-      faceplace: 0,
+      facespace: 0,
       rainforest: 0,
     };
 
@@ -345,7 +345,7 @@ export class CanvasMenuUI {
     if (key) this.scrollOffsets[key] = 0;
     else {
       this.scrollOffsets.garageInspector = 0;
-      this.scrollOffsets.faceplace = 0;
+      this.scrollOffsets.facespace = 0;
       this.scrollOffsets.rainforest = 0;
     }
   }
@@ -437,6 +437,20 @@ export class CanvasMenuUI {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(this._fitText(ctx, String(text || ''), w - 12), x + w * 0.5, y + h * 0.5 + 1);
+  }
+
+  _getWeatherBadgeConfig(weather, isWet = false) {
+    const key = typeof weather === 'string' ? weather.trim().toLowerCase() : '';
+    if (key === 'hell') {
+      return { label: 'HELL', w: 58, bg: '#340d0d', border: '#ff4d4d', color: '#ff9e9e' };
+    }
+    if (key === 'night') {
+      return { label: 'NIGHT', w: 66, bg: '#141436', border: '#7c8cff', color: '#c4cbff' };
+    }
+    if (key === 'rain' || key === 'wet' || (!key && isWet)) {
+      return { label: 'WET', w: 50, bg: '#0c233c', border: COL.cyan, color: '#7ee8ff' };
+    }
+    return null;
   }
 
   _drawButton(ctx, opts) {
@@ -786,7 +800,7 @@ export class CanvasMenuUI {
       ctx.fill();
       ctx.stroke();
       ctx.restore();
-    } else if (icon === 'faceplace') {
+    } else if (icon === 'facespace') {
       // Price Tag / Classifieds Marketplace
       ctx.save();
       ctx.rotate(-0.22);
@@ -1402,7 +1416,7 @@ export class CanvasMenuUI {
     else if (m === 'TOURNAMENT_MENU') this._renderTournament(ctx, vm, bgFocusId);
     else if (m === 'CONTEST_MENU') this._renderContest(ctx, vm, bgFocusId);
     else if (m === 'GARAGE') this._renderGarage(ctx, vm, bgFocusId);
-    else if (m === 'FACEPLACE') this._renderFacePlace(ctx, vm, bgFocusId);
+    else if (m === 'FACEPLACE') this._renderFaceSpace(ctx, vm, bgFocusId);
     else if (m === 'RAINFOREST') this._renderRainforest(ctx, vm, bgFocusId);
     else if (m === 'PAUSED') this._renderPause(ctx, vm, bgFocusId);
     else if (m === 'FINISHED') this._renderFinish(ctx, vm, bgFocusId);
@@ -1878,10 +1892,10 @@ export class CanvasMenuUI {
         w: topCardW,
         h: cardH,
         label: 'FACEPLACE',
-        icon: 'faceplace',
+        icon: 'facespace',
         sub: 'USED RIGS & SELL SPARE PARTS',
         disabled: false,
-        onClick: vm.actions.openFacePlaceFromBuild,
+        onClick: vm.actions.openFaceSpaceFromBuild,
       },
       {
         id: 'build-mode-2',
@@ -2001,7 +2015,7 @@ export class CanvasMenuUI {
     this._drawSubPanel(ctx, innerX, rulesY, innerW, rulesH, '#0c1836', '#2d4c94');
 
     const rulesCols = [
-      { label: 'FORMAT', val: '1 RACE  •  6-PLAYER GRID', col: '#ffffff' },
+      { label: 'FORMAT', val: `1 RACE  •  ${RACE_GRID_SIZE}-PLAYER GRID`, col: '#ffffff' },
       { label: 'TRACK POOL', val: `RANDOM BLUE SQUARE (${singleMaps.length})`, col: COL.cyan },
       { label: 'VEHICLES', val: 'ANY RACE-READY BUILD', col: COL.gold },
       { label: 'STAKES', val: 'FREE  •  NO ENTRY FEE / PAYOUT', col: COL.green },
@@ -2614,7 +2628,7 @@ export class CanvasMenuUI {
   // -------------------------------------------------------------------------
   _renderOnlineLobby(ctx, vm, focusId) {
     const fw = 980;
-    const fh = 590;
+    const fh = 620;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -2629,7 +2643,7 @@ export class CanvasMenuUI {
       cupName: '',
       entryFee: 0,
       playerCount: 0,
-      maxPlayers: 6,
+      maxPlayers: RACE_GRID_SIZE,
       players: [],
       error: '',
     };
@@ -2694,7 +2708,7 @@ export class CanvasMenuUI {
             : `${scopeTag}  •  RANDOM BLUE SQUARE TRACK  •  NO ENTRY FEE  •  BOTS FILL OPEN SLOTS`);
       const countTxt = isAnySearch
         ? modeDetail
-        : `${lobby.playerCount || 0} / ${lobby.maxPlayers || 6} PLAYERS  •  ${modeDetail}`;
+        : `${lobby.playerCount || 0} / ${lobby.maxPlayers || RACE_GRID_SIZE} PLAYERS  •  ${modeDetail}`;
       ctx.font = FONT.SMALL;
       ctx.fillStyle = COL.textDim;
       ctx.fillText(countTxt, UI_W * 0.5, bannerY + 46);
@@ -2726,11 +2740,11 @@ export class CanvasMenuUI {
       );
     }
 
-    // 6-slot Lobby Grid
-    const listY = bannerY + bannerH + 16;
-    const rowH = 44;
-    const rowGap = 8;
-    const maxSlots = lobby.maxPlayers || 6;
+    // 8-slot Lobby Grid
+    const listY = bannerY + bannerH + 12;
+    const maxSlots = lobby.maxPlayers || RACE_GRID_SIZE;
+    const rowH = maxSlots > 6 ? 40 : 44;
+    const rowGap = maxSlots > 6 ? 6 : 8;
     const players = lobby.players || [];
 
     for (let i = 0; i < maxSlots; i++) {
@@ -3057,7 +3071,8 @@ export class CanvasMenuUI {
         let vBody = null;
         let vColor = null;
         if (entry.isPlayer && Array.isArray(vm.builds)) {
-          const matchedBuild = vm.builds.find((b) => b && b.name && b.name.toUpperCase() === String(entry.build || '').toUpperCase());
+          const entryBuildNorm = String(entry.build || '').replace(/\s*\(P[12]\)\s*$/i, '').trim().toUpperCase();
+          const matchedBuild = vm.builds.find((b) => b && b.name && b.name.trim().toUpperCase() === entryBuildNorm);
           if (matchedBuild) {
             vBody = computeBuildStats(matchedBuild).body;
             vColor = (LIVERY_COLORS[getBuildColorIdx(matchedBuild)] || LIVERY_COLORS[0]).rgb;
@@ -3076,17 +3091,18 @@ export class CanvasMenuUI {
       const timeW = Math.ceil(ctx.measureText(timeText).width);
       const rightEdgeX = rightX + rightW - 10;
       let leftMaxEdgeX = rightEdgeX - timeW - 12;
-      if (entry.isWet) {
-        const wetW = 50;
-        const wetH = 22;
-        const wetX = rightEdgeX - timeW - 10 - wetW;
-        this._drawPill(ctx, wetX, ry + 5, wetW, wetH, 'WET', {
-          bg: '#0c233c',
-          border: COL.cyan,
-          color: '#7ee8ff',
+      const weatherBadge = this._getWeatherBadgeConfig(entry.weather, entry.isWet);
+      if (weatherBadge) {
+        const pillW = weatherBadge.w;
+        const pillH = 22;
+        const pillX = rightEdgeX - timeW - 10 - pillW;
+        this._drawPill(ctx, pillX, ry + 5, pillW, pillH, weatherBadge.label, {
+          bg: weatherBadge.bg,
+          border: weatherBadge.border,
+          color: weatherBadge.color,
           font: FONT.SMALL,
         });
-        leftMaxEdgeX = wetX - 10;
+        leftMaxEdgeX = pillX - 10;
       }
       ctx.font = FONT.BODY;
       ctx.fillStyle = entry.isPlayer ? COL.cyan : COL.text;
@@ -3752,7 +3768,7 @@ export class CanvasMenuUI {
     if (!info) return;
     const { build, stats } = info;
     const viewOnly = vm.garageViewOnly;
-    const fpListing = vm.garageFacePlaceListing || null;
+    const fpListing = vm.garageFaceSpaceListing || null;
     const chQ = QUALITIES[build.chassisQuality || 'STANDARD'] || QUALITIES.STANDARD;
 
     // --- TOPBAR ---
@@ -3817,7 +3833,7 @@ export class CanvasMenuUI {
       font: FONT.SMALL,
     });
 
-    // Right Topbar: Back (in FacePlace inspect) + Cash
+    // Right Topbar: Back (in FaceSpace inspect) + Cash
     let rx = fx + fw - 8;
     if (fpListing) {
       rx -= 88;
@@ -4270,7 +4286,7 @@ export class CanvasMenuUI {
       }
 
       // Inventory count badge (top-right corner)
-      if (invCount > 0 && !vm.garageFacePlaceListing) {
+      if (invCount > 0 && !vm.garageFaceSpaceListing) {
         const badgeW = 30;
         const badgeH = 20;
         ctx.fillStyle = '#144a2a';
@@ -4314,7 +4330,7 @@ export class CanvasMenuUI {
       });
     });
 
-    // Bottom-right button: BREAK DOWN (normal garage) or BUY RIG (FacePlace view-only inspect)
+    // Bottom-right button: BREAK DOWN (normal garage) or BUY RIG (FaceSpace view-only inspect)
     if (!vm.garageViewOnly) {
       const bdW = 118;
       const bdH = 34;
@@ -4330,8 +4346,8 @@ export class CanvasMenuUI {
         focusId,
         onClick: vm.actions.breakDownBuild,
       });
-    } else if (vm.garageFacePlaceListing) {
-      const fpL = vm.garageFacePlaceListing;
+    } else if (vm.garageFaceSpaceListing) {
+      const fpL = vm.garageFaceSpaceListing;
       const buyW = 168;
       const buyH = 34;
       this._drawButton(ctx, {
@@ -4344,7 +4360,7 @@ export class CanvasMenuUI {
         variant: 'gold',
         font: FONT.SMALL,
         focusId,
-        onClick: vm.actions.buyInspectedFacePlaceListing,
+        onClick: vm.actions.buyInspectedFaceSpaceListing,
       });
     }
   }
@@ -4529,7 +4545,7 @@ export class CanvasMenuUI {
       ctx.textBaseline = 'top';
       this._drawWrappedText(
         ctx,
-        'No matching parts in inventory. Buy on Rainforest.com or strip a FacePlace rig!',
+        'No matching parts in inventory. Buy on Rainforest.com or strip a FaceSpace rig!',
         clip.x + 10,
         curY + 10,
         innerW - 20,
@@ -4628,7 +4644,7 @@ export class CanvasMenuUI {
   // -------------------------------------------------------------------------
   // 6. FACEPLACE MARKETPLACE
   // -------------------------------------------------------------------------
-  _renderFacePlace(ctx, vm, focusId) {
+  _renderFaceSpace(ctx, vm, focusId) {
     const fx = 6;
     const fy = 6;
     const fw = UI_W - 12;
@@ -4714,7 +4730,7 @@ export class CanvasMenuUI {
     const gap = 10;
     const gridW = clip.w - 14;
     const cardW = Math.floor((gridW - gap) / cols);
-    const scrollTop = this.scrollOffsets.faceplace || 0;
+    const scrollTop = this.scrollOffsets.facespace || 0;
 
     ctx.save();
     ctx.beginPath();
@@ -4731,7 +4747,7 @@ export class CanvasMenuUI {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
-          'All builds sold! Complete a Time Trial or Tournament for new FacePlace listings.',
+          'All builds sold! Complete a Time Trial or Tournament for new FaceSpace listings.',
           clip.x + clip.w * 0.5,
           clip.y + 80
         );
@@ -4850,9 +4866,9 @@ export class CanvasMenuUI {
             font: FONT.BODY,
             focusId,
             clip,
-            scrollKey: 'faceplace',
+            scrollKey: 'facespace',
             scrollBounds: { y: cy, h: cardH },
-            onClick: () => vm.actions.inspectFacePlaceListing(l),
+            onClick: () => vm.actions.inspectFaceSpaceListing(l),
           });
         });
         const rows = Math.ceil(listings.length / cols);
@@ -4890,7 +4906,7 @@ export class CanvasMenuUI {
             if (!ch) return;
             const qId = b.chassisQuality || 'STANDARD';
             const q = QUALITIES[qId] || QUALITIES.STANDARD;
-            const sellPrice = getFacePlaceChassisSellPrice(b.chassisId, qId);
+            const sellPrice = getFaceSpaceChassisSellPrice(b.chassisId, qId);
             const colorIdx = getBuildColorIdx(b);
             const livery = LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0];
             const mustKeepLast = !entry.isListed && (vm.unlistedBuildCount || 0) <= 1;
@@ -4951,7 +4967,7 @@ export class CanvasMenuUI {
               disabled: mustKeepLast,
               focusId,
               clip,
-              scrollKey: 'faceplace',
+              scrollKey: 'facespace',
               scrollBounds: { y: cy, h: cardH },
               onClick: () => (entry.isListed ? vm.actions.cancelBuildSale(b) : vm.actions.listBuildForSale(b)),
             });
@@ -4962,7 +4978,7 @@ export class CanvasMenuUI {
           const def = PARTS_CATALOG[p.partId];
           if (!def) return;
           const q = QUALITIES[p.quality] || QUALITIES.STANDARD;
-          const sellPrice = getFacePlaceSellPrice(p.partId, p.quality, p.broken);
+          const sellPrice = getFaceSpaceSellPrice(p.partId, p.quality, p.broken);
 
           this._drawSubPanel(
             ctx,
@@ -5012,7 +5028,7 @@ export class CanvasMenuUI {
             font: FONT.SMALL,
             focusId,
             clip,
-            scrollKey: 'faceplace',
+            scrollKey: 'facespace',
             scrollBounds: { y: cy, h: cardH },
             onClick: () => (entry.isListed ? vm.actions.cancelPartSale(p, def) : vm.actions.listPartForSale(p, def)),
           });
@@ -5025,9 +5041,9 @@ export class CanvasMenuUI {
     ctx.restore();
 
     const maxScroll = Math.max(0, totalContentH - clip.h);
-    if (this.scrollOffsets.faceplace > maxScroll) this.scrollOffsets.faceplace = maxScroll;
-    this.scrollZones.push({ key: 'faceplace', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
-    this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.faceplace, totalContentH, clip.h);
+    if (this.scrollOffsets.facespace > maxScroll) this.scrollOffsets.facespace = maxScroll;
+    this.scrollZones.push({ key: 'facespace', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
+    this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.facespace, totalContentH, clip.h);
   }
 
   // -------------------------------------------------------------------------
@@ -5895,52 +5911,57 @@ export class CanvasMenuUI {
     this._drawSubPanel(ctx, listX, listY, listW, listH, '#091129', '#2d4c94');
 
     const rows = f.rows || [];
-    rows.slice(0, hasBackupPicker ? 6 : 8).forEach((row, idx) => {
-      const ry = listY + 6 + idx * 42;
+    const rowStep = hasBackupPicker ? 31 : 42;
+    const rowH = hasBackupPicker ? 28 : 36;
+    const previewH = hasBackupPicker ? 26 : 34;
+    const previewW = hasBackupPicker ? 36 : 46;
+    rows.slice(0, RACE_GRID_SIZE).forEach((row, idx) => {
+      const ry = listY + 6 + idx * rowStep;
       const isDisconnected = Boolean(row.disconnected || row.rowClass === 'disconnected-row');
       if (isDisconnected) {
         ctx.fillStyle = 'rgba(120, 136, 160, 0.10)';
-        ctx.fillRect(listX + 4, ry, listW - 8, 36);
+        ctx.fillRect(listX + 4, ry, listW - 8, rowH);
       } else if (row.rowClass === 'player2-row') {
         ctx.fillStyle = 'rgba(255, 136, 48, 0.25)';
-        ctx.fillRect(listX + 4, ry, listW - 8, 36);
+        ctx.fillRect(listX + 4, ry, listW - 8, rowH);
       } else if (row.rowClass === 'player-row') {
         ctx.fillStyle = 'rgba(53, 208, 255, 0.22)';
-        ctx.fillRect(listX + 4, ry, listW - 8, 36);
+        ctx.fillRect(listX + 4, ry, listW - 8, rowH);
       }
       const hasVehicleGraphic = Boolean(vm.garage && (row.body || row.color));
       if (hasVehicleGraphic) {
         ctx.save();
         if (isDisconnected) ctx.globalAlpha = 0.32;
-        vm.garage.drawVehiclePreviewByRgb(ctx, listX + 10, ry + 1, 46, 34, row.body || 'suv', row.color || [180, 200, 230], 0);
+        vm.garage.drawVehiclePreviewByRgb(ctx, listX + 10, ry + 1, previewW, previewH, row.body || 'suv', row.color || [180, 200, 230], 0);
         ctx.restore();
       }
-      const leftTextX = hasVehicleGraphic ? listX + 62 : listX + 12;
+      const leftTextX = hasVehicleGraphic ? listX + 16 + previewW : listX + 12;
       const rightEdgeX = listX + listW - 12;
-      ctx.font = FONT.BODY;
+      ctx.font = hasBackupPicker ? FONT.SMALL : FONT.BODY;
       const rightTextW = Math.ceil(ctx.measureText(String(row.right || '')).width);
       let leftMaxW = hasVehicleGraphic ? listW - 260 : listW - 210;
-      if (row.isWet) {
-        const wetW = 50;
-        const wetH = 22;
-        const wetX = rightEdgeX - rightTextW - 10 - wetW;
-        this._drawPill(ctx, wetX, ry + 7, wetW, wetH, 'WET', {
-          bg: '#0c233c',
-          border: COL.cyan,
-          color: '#7ee8ff',
+      const weatherBadge = this._getWeatherBadgeConfig(row.weather, row.isWet);
+      if (weatherBadge) {
+        const pillW = weatherBadge.w;
+        const pillH = hasBackupPicker ? 18 : 22;
+        const pillX = rightEdgeX - rightTextW - 10 - pillW;
+        this._drawPill(ctx, pillX, ry + Math.round((rowH - pillH) * 0.5), pillW, pillH, weatherBadge.label, {
+          bg: weatherBadge.bg,
+          border: weatherBadge.border,
+          color: weatherBadge.color,
           font: FONT.SMALL,
         });
-        leftMaxW = Math.min(leftMaxW, Math.max(80, wetX - leftTextX - 10));
+        leftMaxW = Math.min(leftMaxW, Math.max(80, pillX - leftTextX - 10));
       }
-      ctx.font = FONT.BODY;
+      ctx.font = hasBackupPicker ? FONT.SMALL : FONT.BODY;
       ctx.fillStyle = isDisconnected
         ? '#7a8ba3'
         : (row.rowClass === 'player2-row' ? '#ffb866' : (row.rowClass === 'player-row' ? COL.cyan : COL.text));
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(this._fitText(ctx, row.left, leftMaxW), leftTextX, ry + 18);
+      ctx.fillText(this._fitText(ctx, row.left, leftMaxW), leftTextX, ry + rowH * 0.5);
       ctx.textAlign = 'right';
-      ctx.fillText(row.right, rightEdgeX, ry + 18);
+      ctx.fillText(row.right, rightEdgeX, ry + rowH * 0.5);
     });
 
     // Backup car selector when active car broke in a tournament but another valid car is in the garage

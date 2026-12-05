@@ -9,8 +9,8 @@ import {
   loadPlayerSave,
   buyRainforestPart,
   buyRainforestTool,
-  getOrCreateFacePlaceListings,
-  buyFacePlaceListing,
+  getOrCreateFaceSpaceListings,
+  buyFaceSpaceListing,
   validateGarageAction,
   executeGarageAction,
   deductMoney,
@@ -154,11 +154,11 @@ async function testServerEconomyAndGarage() {
   assert.equal(execRemove.ok, true);
   assert.equal(execRemove.player.builds[0].parts.tires, undefined, 'Tires should be removed from build');
 
-  // FacePlace listing purchase cannot exceed garage space (1 bay = 12 spaces; 1 chassis=8 + 2 parts=2 -> 10 used, 2 free < 8)
-  const listings = getOrCreateFacePlaceListings(userId);
+  // FaceSpace listing purchase cannot exceed garage space (1 bay = 12 spaces; 1 chassis=8 + 2 parts=2 -> 10 used, 2 free < 8)
+  const listings = getOrCreateFaceSpaceListings(userId);
   assert.equal(listings.length, 6);
-  const fpFail = await buyFacePlaceListing(db, userId, listings[0].listingId);
-  assert.equal(fpFail.ok, false, 'Should reject FacePlace purchase when garage space is insufficient');
+  const fpFail = await buyFaceSpaceListing(db, userId, listings[0].listingId);
+  assert.equal(fpFail.ok, false, 'Should reject FaceSpace purchase when garage space is insufficient');
 
   await db.close();
   console.log('[PASS] Server-authoritative economy, mutex lock, and garage mutations');

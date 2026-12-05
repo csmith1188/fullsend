@@ -1,5 +1,5 @@
 // Server-Authoritative Player State, Garage, and Marketplace Service (ESM)
-// All cash, bay, inventory, build, FacePlace, and skill-check mutations happen here
+// All cash, bay, inventory, build, FaceSpace, and skill-check mutations happen here
 // and persist directly to SQLite.
 
 import crypto from 'crypto';
@@ -12,6 +12,7 @@ import {
   CHASSIS_LIST,
   PARTS_CATALOG,
   QUALITIES,
+  REPAIR_IN_PLACE_BREAK_CHANCE,
   RAINFOREST_TOOLS,
   GARAGE_BAY_CAPACITY,
   CHASSIS_GARAGE_SPACE,
@@ -22,8 +23,8 @@ import {
   getPartsForSlot,
   getRainforestPrice,
   getRainforestToolPrice,
-  getFacePlaceSellPrice,
-  getFacePlaceChassisSellPrice,
+  getFaceSpaceSellPrice,
+  getFaceSpaceChassisSellPrice,
   getRequiredQuestions,
   getAllInstalledParts,
   getInstalledPartsForSlot,
@@ -557,7 +558,7 @@ export async function buyRainforestTool(db, userId, { toolId }) {
 }
 
 // ---------------------------------------------------------------------------
-// FacePlace Server-Side Listings, Purchases, and Sales
+// FaceSpace Server-Side Listings, Purchases, and Sales
 // ---------------------------------------------------------------------------
 
 const facePlaceStore = new Map(); // userId -> listing[]
@@ -573,7 +574,7 @@ function rollQuality() {
   return 'HIGH';
 }
 
-function generateFacePlaceListing(idx) {
+function generateFaceSpaceListing(idx) {
   const chassis = pickRandom(CHASSIS_LIST);
   const chassisQuality = rollQuality();
   const isCompleteListing = idx % 2 === 0;
@@ -634,26 +635,26 @@ function generateFacePlaceListing(idx) {
   };
 }
 
-export function refreshFacePlaceListings(userId) {
+export function refreshFaceSpaceListings(userId) {
   const listings = [];
   for (let i = 0; i < 6; i++) {
-    listings.push(generateFacePlaceListing(i));
+    listings.push(generateFaceSpaceListing(i));
   }
   facePlaceStore.set(String(userId), listings);
   return listings;
 }
 
-export function getOrCreateFacePlaceListings(userId) {
+export function getOrCreateFaceSpaceListings(userId) {
   const key = String(userId);
   if (!facePlaceStore.has(key)) {
-    return refreshFacePlaceListings(userId);
+    return refreshFaceSpaceListings(userId);
   }
   return facePlaceStore.get(key);
 }
 
-export async function buyFacePlaceListing(db, userId, listingId) {
+export async function buyFaceSpaceListing(db, userId, listingId) {
   return withUserLock(userId, async () => {
-    const listings = getOrCreateFacePlaceListings(userId);
+    const listings = getOrCreateFaceSpaceListings(userId);
     const idx = listings.findIndex((l) => l.listingId === listingId);
     if (idx < 0) return { ok: false, status: 404, error: 'Listing no longer available.' };
     const listing = listings[idx];
@@ -693,7 +694,7 @@ export async function queuePartForSale(db, userId, partUid) {
     if (!part) return { ok: false, status: 404, error: 'Part not found in inventory.' };
     if (part.listedForSale) return { ok: false, status: 400, error: 'Part is already listed.' };
 
-    const price = getFacePlaceSellPrice(part.partId, part.quality, part.broken);
+    const price = getFaceSpaceSellPrice(part.partId, part.quality, part.broken);
     part.listedForSale = true;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, price, player: saved };
@@ -717,7 +718,7 @@ export async function queueBuildForSale(db, userId, buildId) {
     const state = await loadPlayerStateRaw(db, userId);
     const b = state.builds.find((x) => x.id === buildId);
     if (!b) return { ok: false, status: 404, error: 'Build not found.' };
-    if (b.listedForSale) return { ok: false, status: 400, error: 'Chassis is already listed on FacePlace.' };
+    if (b.listedForSale) return { ok: false, status: 400, error: 'Chassis is already listed on FaceSpace.' };
     if (!isBuildBare(b)) {
       return { ok: false, status: 400, error: 'Remove all attached parts before selling this chassis.' };
     }
@@ -726,7 +727,7 @@ export async function queueBuildForSale(db, userId, buildId) {
       return { ok: false, status: 400, error: 'You must keep at least 1 build in your garage.' };
     }
 
-    const price = getFacePlaceChassisSellPrice(b.chassisId, b.chassisQuality);
+    const price = getFaceSpaceChassisSellPrice(b.chassisId, b.chassisQuality);
     b.listedForSale = true;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, price, build: b, player: saved };
@@ -745,7 +746,7 @@ export async function cancelBuildSale(db, userId, buildId) {
   });
 }
 
-export async function resolveFacePlaceSales(db, userId) {
+export async function resolveFaceSpaceSales(db, userId) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     const sold = [];
@@ -755,7 +756,7 @@ export async function resolveFacePlaceSales(db, userId) {
 
     for (const part of state.inventory) {
       if (part.listedForSale && Math.random() < 0.5) {
-        const price = getFacePlaceSellPrice(part.partId, part.quality, part.broken);
+        const price = getFaceSpaceSellPrice(part.partId, part.quality, part.broken);
         totalEarned += price;
         sold.push({ part, price });
       } else {
@@ -768,7 +769,7 @@ export async function resolveFacePlaceSales(db, userId) {
     let buildsLeft = state.builds.length;
     for (const b of state.builds) {
       if (b.listedForSale && isBuildBare(b) && buildsLeft > 1 && Math.random() < 0.5) {
-        const price = getFacePlaceChassisSellPrice(b.chassisId, b.chassisQuality);
+        const price = getFaceSpaceChassisSellPrice(b.chassisId, b.chassisQuality);
         totalEarned += price;
         soldBuilds.push({ build: b, price });
         buildsLeft--;
@@ -1001,9 +1002,8 @@ export async function executeGarageAction(db, userId, pendingAction) {
       const installed = getInstalledPartsForSlot(build, slotKey);
       const target = installed.find((p) => p.uid === partUid);
       if (!target) return { ok: false, status: 400, error: 'Installed part no longer present.' };
-      // Completing an in-place repair rolls the same break chance as a normal install.
-      const qCfg = QUALITIES[target.quality] || QUALITIES.STANDARD;
-      const brokeItem = Math.random() < qCfg.breakChance;
+      // Completing an in-place repair rolls a flat 30% break chance regardless of quality.
+      const brokeItem = Math.random() < REPAIR_IN_PLACE_BREAK_CHANCE;
       if (brokeItem) {
         target.broken = true;
         return { ok: true, brokeItem: true, player: state };

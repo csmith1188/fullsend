@@ -1,5 +1,5 @@
 // Marketplaces (Server-Authoritative):
-//   1. FacePlace: Rotating used builds generated on the server (refreshed after verified races).
+//   1. FaceSpace: Rotating used builds generated on the server (refreshed after verified races).
 //   2. Rainforest.com: Individual parts, bare chassis, and garage tools validated and priced on the server.
 
 async function shopPost(url, body) {
@@ -36,13 +36,13 @@ export class MarketplaceManager {
     }
   }
 
-  async loadFacePlaceFromServer() {
+  async loadFaceSpaceFromServer() {
     if (typeof window !== 'undefined' && window.FULL_SEND_USER && !window.FULL_SEND_USER.isLoggedIn) {
       this.facePlaceListings = [];
       return;
     }
     try {
-      const resp = await fetch('/api/shop/faceplace', { credentials: 'same-origin' });
+      const resp = await fetch('/api/shop/facespace', { credentials: 'same-origin' });
       if (resp.status === 401) {
         window.location.href = '/login';
         return;
@@ -53,16 +53,16 @@ export class MarketplaceManager {
         this.facePlaceListings = data.listings;
       }
     } catch (err) {
-      console.error('Failed to load FacePlace listings from server:', err);
+      console.error('Failed to load FaceSpace listings from server:', err);
     }
   }
 
-  getFacePlaceListings() {
+  getFaceSpaceListings() {
     return this.facePlaceListings;
   }
 
-  async buyFacePlaceListing(listingId, playerStore) {
-    const res = await shopPost('/api/shop/faceplace/buy', { listingId });
+  async buyFaceSpaceListing(listingId, playerStore) {
+    const res = await shopPost('/api/shop/facespace/buy', { listingId });
     if (!res.ok) return res;
     if (Array.isArray(res.listings)) this.facePlaceListings = res.listings;
     if (res.player && playerStore) playerStore.applyServerState(res.player);

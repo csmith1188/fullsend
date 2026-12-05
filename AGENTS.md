@@ -46,7 +46,7 @@ Imported by **both** the browser client and Node.js (`server/*.mjs`, `tools/*.mj
 ### Frontend Client (`views/index.ejs`, `public/src/`)
 Zero-framework vanilla ES modules with a **dual-canvas** layout:
 - `#game-canvas` (`480x270`): `mode7.js` (heightmap voxel/Mode 7 terrain + depth-buffered 16-angle SUV billboards) + `hud.js` (arcade HUD, minimap, 2P split-screen HUD).
-- `#ui-canvas` (`1280x720`): `canvas-ui.js` renders **all** menus, Garage radial wheel, FacePlace, Rainforest.com, Quiz modal, Pause/Finish screens.
+- `#ui-canvas` (`1280x720`): `canvas-ui.js` renders **all** menus, Garage radial wheel, FaceSpace, Rainforest.com, Quiz modal, Pause/Finish screens.
 - `main.js` — Game state machine, fixed-timestep loop, input handling, mode transitions, and wiring between controllers.
 - `assets.js` — PNG loader, per-map pixel/heightmap buffers, runtime sprite livery tinting.
 - `player-store.js`, `garage.js`, `marketplace.js`, `quiz.js`, `leaderboards.js`, `online-client.js`, `gamepad.js`, `audio.js` — Domain controllers and Web Audio 16-bit synth.

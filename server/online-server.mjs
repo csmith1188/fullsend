@@ -1,6 +1,16 @@
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { VEHICLES, TOTAL_LAPS, RAIN_CHANCE, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec } from '../public/src/config.js';
+import {
+  VEHICLES,
+  TOTAL_LAPS,
+  RACE_GRID_SIZE,
+  TOURNAMENT_POINTS,
+  RAIN_CHANCE,
+  DNF_REASONS,
+  applyBuildToSpec,
+  buildAiRacerSpec,
+  selectBalancedAiVehicles,
+} from '../public/src/config.js';
 import {
   CUPS,
   getCupById,
@@ -26,11 +36,11 @@ import {
   selectActiveBuild,
   recordTournamentWin,
   commitBrokenPartUids,
-  resolveFacePlaceSales,
-  refreshFacePlaceListings,
+  resolveFaceSpaceSales,
+  refreshFaceSpaceListings,
 } from './player-service.mjs';
 
-const MAX_PLAYERS = 6;
+const MAX_PLAYERS = RACE_GRID_SIZE;
 const MIN_PLAYERS = 2;
 const WAIT_FOR_MORE_MS = 15000;
 const FIXED_DT = 1 / 60;
@@ -39,7 +49,6 @@ const MAX_INPUTS_PER_SEC = 120;
 const FINISH_GRACE_SEC = 25; // Seconds after 1st connected human finishes before race concludes
 const MAX_RACE_TIME_SEC = 300; // Hard 5-minute race cap so a room can never hang indefinitely
 const WS_MAX_PAYLOAD_BYTES = 16 * 1024;
-const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
 const ROUND_INTERMISSION_MS = 10000;
 
 const LIVERY_RGB = [
@@ -219,7 +228,11 @@ class OnlineRaceRoom {
       [humans[i], humans[j]] = [humans[j], humans[i]];
     }
 
-    let aiVehicleIdx = 1;
+    const humanChassisIds = humans.map(
+      (h) => (h.build && h.build.chassisId) || (h.stats && h.stats.body) || 'suv_4dr'
+    );
+    const aiVehicles = selectBalancedAiVehicles(humanChassisIds, MAX_PLAYERS);
+    let aiVehicleIdx = 0;
     for (let slotIdx = 0; slotIdx < MAX_PLAYERS; slotIdx++) {
       const slot = grid[slotIdx];
       const initialZ = this.track.getHeightAt(slot.x, slot.y);
@@ -302,7 +315,7 @@ class OnlineRaceRoom {
         h.room = this;
         h.racerId = racerId;
       } else {
-        const aiBase = VEHICLES[aiVehicleIdx++];
+        const aiBase = aiVehicles[aiVehicleIdx++] || VEHICLES[1];
         const spec = buildAiRacerSpec(aiBase, this.classId);
         const racer = createRacer(spec, slot, false, slotIdx, initialZ, 'AUTO');
         racer.id = `bot_${slotIdx}_${aiBase.id}`;
@@ -310,7 +323,7 @@ class OnlineRaceRoom {
         racer.isHuman = false;
         racer.displayName = aiBase.name;
         racer.buildName = aiBase.name;
-        racer.body = aiBase.body || 'suv';
+        racer.body = spec.body || aiBase.body || 'suv';
         racer.color = aiBase.color;
         racer._aiBase = aiBase;
         initAIProfile(racer, slotIdx, aiDifficulty);
@@ -788,7 +801,7 @@ class OnlineRaceRoom {
     return this._commitBrokenPartsForClient(client);
   }
 
-  async _applyPostRaceConsequences(client, { payout = 0, refreshFacePlace = false } = {}) {
+  async _applyPostRaceConsequences(client, { payout = 0, refreshFaceSpace = false } = {}) {
     if (!client || client.userId == null || !this.dbGet || !this.dbRun) {
       return { brokenParts: [], facePlaceSales: null, listings: null, player: null, playerMoney: null };
     }
@@ -801,9 +814,9 @@ class OnlineRaceRoom {
         brokenParts = brk.brokenParts || [];
         latestPlayer = brk.player || null;
       }
-      const saleRes = await resolveFacePlaceSales(db, client.userId);
+      const saleRes = await resolveFaceSpaceSales(db, client.userId);
       latestPlayer = saleRes.player;
-      const listings = refreshFacePlace ? refreshFacePlaceListings(client.userId) : null;
+      const listings = refreshFaceSpace ? refreshFaceSpaceListings(client.userId) : null;
       return {
         brokenParts,
         facePlaceSales: {
@@ -895,7 +908,7 @@ class OnlineRaceRoom {
 
         for (const c of this.clients.values()) {
           if (!c.connected) continue;
-          const post = await this._applyPostRaceConsequences(c, { payout: 0, refreshFacePlace: false });
+          const post = await this._applyPostRaceConsequences(c, { payout: 0, refreshFaceSpace: false });
 
           let carBroken = false;
           let eliminatedNoVehicle = false;
@@ -992,7 +1005,7 @@ class OnlineRaceRoom {
           }
           continue;
         }
-        const post = await this._applyPostRaceConsequences(client, { payout: 0, refreshFacePlace: true });
+        const post = await this._applyPostRaceConsequences(client, { payout: 0, refreshFaceSpace: true });
         if (overallRank === 1 && client.userId != null && this.dbGet && this.dbRun) {
           const winRes = await recordTournamentWin(
             { get: this.dbGet, run: this.dbRun },
@@ -1057,7 +1070,7 @@ class OnlineRaceRoom {
       return;
     }
 
-    // Single Race mode (no entry fee, no cash payout, still resolves explosion breakage & FacePlace sales)
+    // Single Race mode (no entry fee, no cash payout, still resolves explosion breakage & FaceSpace sales)
     this.phase = 'FINISHED';
     const extrapolatedSingle = extrapolateUnfinishedRacers({
       racers: this.racers,
@@ -1090,7 +1103,7 @@ class OnlineRaceRoom {
 
     for (const c of this.clients.values()) {
       if (!c.connected) continue;
-      const post = await this._applyPostRaceConsequences(c, { payout: 0, refreshFacePlace: true });
+      const post = await this._applyPostRaceConsequences(c, { payout: 0, refreshFaceSpace: true });
       if (c.connected && c.ws && c.ws.readyState === WebSocket.OPEN) {
         sendJson(c.ws, {
           type: 'match_finished',

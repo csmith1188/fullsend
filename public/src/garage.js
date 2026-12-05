@@ -61,7 +61,7 @@ export class GarageController {
     return this.viewOnly ? this.inspectedListing : null;
   }
 
-  isFacePlaceInspect() {
+  isFaceSpaceInspect() {
     return Boolean(this.viewOnly && this.inspectedListing);
   }
 

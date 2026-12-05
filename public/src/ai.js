@@ -67,8 +67,8 @@ function nextAiRand(ai) {
 }
 
 export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
-  const laneOffsets = [-28, 28, -17, 17, -6, 6];
-  const skillTiers = [1.02, 1.008, 0.996, 0.986, 0.976];
+  const laneOffsets = [-28, 28, -17, 17, -6, 6, -22, 22];
+  const skillTiers = [1.02, 1.01, 1.00, 0.992, 0.985, 0.978, 0.972];
   const diffBoost = 1 + Math.max(0, difficulty - 1.0) * 0.45;
   racer.ai = {
     preferredLane: laneOffsets[slotIndex % laneOffsets.length],

@@ -32,6 +32,28 @@ const {
 const router = express.Router();
 
 const LEADERBOARD_LIMIT = 6;
+const LEADERBOARD_WEATHERS = ['clear', 'rain', 'night', 'hell'];
+const WEATHER_PAR_MULT = {
+  clear: 1.0,
+  rain: 1.08,
+  night: 1.04,
+  hell: 1.14,
+};
+
+function normalizeLeaderboardWeather(weather, isWet = false) {
+  if (typeof weather === 'boolean') {
+    return weather ? 'rain' : 'clear';
+  }
+  if (typeof weather === 'string') {
+    const key = weather.trim().toLowerCase();
+    if (key === 'wet' || key === 'rain') return 'rain';
+    if (key === 'night') return 'night';
+    if (key === 'hell') return 'hell';
+    if (key === 'clear' || key === 'dry') return 'clear';
+  }
+  return isWet ? 'rain' : 'clear';
+}
+
 const JOB_REWARD_PER_CORRECT = DEFAULT_JOB_REWARD;
 const JOB_ANSWER_MIN_INTERVAL_MS = 350;
 
@@ -231,16 +253,49 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
   return fetchDefaultPickQuestions({ count });
 }
 
-async function ensureMapRivalsSeeded(mapId, isWet = false) {
-  const wetFlag = isWet ? 1 : 0;
+let _leaderboardSchemaPromise = null;
+const _seededBoards = new Set();
+
+function ensureLeaderboardSchema() {
+  if (!_leaderboardSchemaPromise) {
+    _leaderboardSchemaPromise = (async () => {
+      const cols = await all('PRAGMA table_info(leaderboard_entries)');
+      const hasWeather = Array.isArray(cols) && cols.some((col) => col.name === 'weather');
+      if (!hasWeather) {
+        await run("ALTER TABLE leaderboard_entries ADD COLUMN weather TEXT NOT NULL DEFAULT 'clear'");
+        await run(
+          "UPDATE leaderboard_entries SET weather = 'rain' WHERE is_wet = 1 AND (weather IS NULL OR weather = '' OR weather = 'clear')"
+        );
+      }
+      await run(
+        'CREATE INDEX IF NOT EXISTS idx_leaderboard_map_weather_time ON leaderboard_entries(map_id, weather, total_time ASC)'
+      );
+    })().catch((err) => {
+      _leaderboardSchemaPromise = null;
+      throw err;
+    });
+  }
+  return _leaderboardSchemaPromise;
+}
+
+async function ensureMapRivalsSeeded(mapId, weather = 'clear') {
+  await ensureLeaderboardSchema();
+  const w = normalizeLeaderboardWeather(weather);
+  const cacheKey = `${mapId}:${w}`;
+  if (_seededBoards.has(cacheKey)) return;
+
   const existing = await get(
-    'SELECT id FROM leaderboard_entries WHERE map_id = ? AND is_wet = ? LIMIT 1',
-    [mapId, wetFlag]
+    'SELECT id FROM leaderboard_entries WHERE map_id = ? AND weather = ? AND is_rival = 1 LIMIT 1',
+    [mapId, w]
   );
-  if (existing) return;
+  if (existing) {
+    _seededBoards.add(cacheKey);
+    return;
+  }
 
   const basePar = MAP_PAR_TIMES[mapId] || 68;
-  const par = isWet ? basePar * 1.08 : basePar;
+  const par = basePar * (WEATHER_PAR_MULT[w] || 1.0);
+  const wetFlag = w === 'rain' || w === 'hell' ? 1 : 0;
   const rivals = [
     { name: 'APEX GHOST', build: 'PRO SPEC', time: par * 0.94 },
     { name: 'RALLY ACE', build: 'BAJA PRO', time: par * 1.00 },
@@ -251,35 +306,51 @@ async function ensureMapRivalsSeeded(mapId, isWet = false) {
 
   for (const r of rivals) {
     await run(
-      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
-       VALUES (?, NULL, ?, ?, ?, ?, 1, ?)`,
-      [mapId, r.name, r.build, r.time, r.time / 3, wetFlag]
+      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
+       VALUES (?, NULL, ?, ?, ?, ?, 1, ?, ?)`,
+      [mapId, r.name, r.build, r.time, r.time / 3, wetFlag, w]
     );
+  }
+  _seededBoards.add(cacheKey);
+}
+
+async function ensureAllMapRivalsSeeded() {
+  await ensureLeaderboardSchema();
+  for (const mapId of Object.keys(MAP_PAR_TIMES)) {
+    for (const w of LEADERBOARD_WEATHERS) {
+      await ensureMapRivalsSeeded(mapId, w);
+    }
   }
 }
 
-async function getBoardForMap(mapId, currentUserId, isWet = false) {
-  const wetFlag = isWet ? 1 : 0;
-  await ensureMapRivalsSeeded(mapId, isWet);
-  const rows = await all(
-    `SELECT id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet
-     FROM leaderboard_entries
-     WHERE map_id = ? AND is_wet = ?
-     ORDER BY total_time ASC, id ASC
-     LIMIT ?`,
-    [mapId, wetFlag, LEADERBOARD_LIMIT]
-  );
-
-  return rows.map((row) => ({
+function formatLeaderboardRow(row, currentUserId) {
+  const weather = normalizeLeaderboardWeather(row.weather, Boolean(row.is_wet));
+  return {
     id: row.id,
     name: row.player_name,
     build: row.build_name,
     time: Number(row.total_time),
     bestLap: Number(row.best_lap),
     isRival: Boolean(row.is_rival),
-    isWet: Boolean(row.is_wet),
+    isWet: Boolean(row.is_wet) || weather === 'rain' || weather === 'hell',
+    weather,
     isPlayer: currentUserId != null && Number(row.user_id) === Number(currentUserId),
-  }));
+  };
+}
+
+async function getBoardForMap(mapId, currentUserId, weather = 'clear') {
+  const w = normalizeLeaderboardWeather(weather);
+  await ensureMapRivalsSeeded(mapId, w);
+  const rows = await all(
+    `SELECT id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather
+     FROM leaderboard_entries
+     WHERE map_id = ? AND weather = ?
+     ORDER BY total_time ASC, id ASC
+     LIMIT ?`,
+    [mapId, w, LEADERBOARD_LIMIT]
+  );
+
+  return rows.map((row) => formatLeaderboardRow(row, currentUserId));
 }
 
 // ---------------------------------------------------------------------------
@@ -363,7 +434,7 @@ router.patch('/player/builds/:buildId', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Server-Authoritative Rainforest.com & FacePlace Marketplaces
+// Server-Authoritative Rainforest.com & FaceSpace Marketplaces
 // ---------------------------------------------------------------------------
 
 router.post('/shop/rainforest/part', async (req, res) => {
@@ -420,36 +491,36 @@ router.post('/shop/rainforest/tool', async (req, res) => {
   }
 });
 
-router.get('/shop/faceplace', async (req, res) => {
+router.get('/shop/facespace', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
 
     const { playerService } = await loadEsmModules();
-    const listings = playerService.getOrCreateFacePlaceListings(userId);
+    const listings = playerService.getOrCreateFaceSpaceListings(userId);
     return res.json({ listings });
   } catch (err) {
-    console.error('[API] GET /api/shop/faceplace error:', err);
-    return res.status(500).json({ error: 'Failed to load FacePlace listings' });
+    console.error('[API] GET /api/shop/facespace error:', err);
+    return res.status(500).json({ error: 'Failed to load FaceSpace listings' });
   }
 });
 
-router.post('/shop/faceplace/buy', async (req, res) => {
+router.post('/shop/facespace/buy', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
 
     const { playerService } = await loadEsmModules();
-    const result = await playerService.buyFacePlaceListing(db, userId, String(req.body?.listingId || ''));
+    const result = await playerService.buyFaceSpaceListing(db, userId, String(req.body?.listingId || ''));
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);
   } catch (err) {
-    console.error('[API] POST /api/shop/faceplace/buy error:', err);
-    return res.status(500).json({ error: 'Failed to buy FacePlace listing' });
+    console.error('[API] POST /api/shop/facespace/buy error:', err);
+    return res.status(500).json({ error: 'Failed to buy FaceSpace listing' });
   }
 });
 
-router.post('/shop/faceplace/list-part', async (req, res) => {
+router.post('/shop/facespace/list-part', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
@@ -459,12 +530,12 @@ router.post('/shop/faceplace/list-part', async (req, res) => {
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);
   } catch (err) {
-    console.error('[API] POST /api/shop/faceplace/list-part error:', err);
+    console.error('[API] POST /api/shop/facespace/list-part error:', err);
     return res.status(500).json({ error: 'Failed to list part' });
   }
 });
 
-router.post('/shop/faceplace/cancel-part', async (req, res) => {
+router.post('/shop/facespace/cancel-part', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
@@ -474,7 +545,7 @@ router.post('/shop/faceplace/cancel-part', async (req, res) => {
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);
   } catch (err) {
-    console.error('[API] POST /api/shop/faceplace/cancel-part error:', err);
+    console.error('[API] POST /api/shop/facespace/cancel-part error:', err);
     return res.status(500).json({ error: 'Failed to cancel part listing' });
   }
 });
@@ -484,7 +555,7 @@ function isUserLockedInOnlineMatch(req, userId) {
   return typeof fn === 'function' ? Boolean(fn(userId)) : false;
 }
 
-router.post('/shop/faceplace/list-build', async (req, res) => {
+router.post('/shop/facespace/list-build', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
@@ -497,12 +568,12 @@ router.post('/shop/faceplace/list-build', async (req, res) => {
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);
   } catch (err) {
-    console.error('[API] POST /api/shop/faceplace/list-build error:', err);
+    console.error('[API] POST /api/shop/facespace/list-build error:', err);
     return res.status(500).json({ error: 'Failed to list chassis' });
   }
 });
 
-router.post('/shop/faceplace/cancel-build', async (req, res) => {
+router.post('/shop/facespace/cancel-build', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
@@ -512,7 +583,7 @@ router.post('/shop/faceplace/cancel-build', async (req, res) => {
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);
   } catch (err) {
-    console.error('[API] POST /api/shop/faceplace/cancel-build error:', err);
+    console.error('[API] POST /api/shop/facespace/cancel-build error:', err);
     return res.status(500).json({ error: 'Failed to cancel chassis listing' });
   }
 });
@@ -1053,11 +1124,40 @@ router.post('/quiz/job/answer', async (req, res) => {
 
 router.get('/leaderboards', async (req, res) => {
   try {
-    const boards = {};
-    for (const mapId of Object.keys(MAP_PAR_TIMES)) {
-      boards[mapId] = await getBoardForMap(mapId, req.session.userId);
+    await ensureAllMapRivalsSeeded();
+    const rows = await all(
+      `SELECT id, map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather
+       FROM leaderboard_entries
+       ORDER BY map_id ASC, weather ASC, total_time ASC, id ASC`
+    );
+
+    const weatherBoards = {
+      clear: {},
+      rain: {},
+      night: {},
+      hell: {},
+    };
+    for (const w of LEADERBOARD_WEATHERS) {
+      for (const mapId of Object.keys(MAP_PAR_TIMES)) {
+        weatherBoards[w][mapId] = [];
+      }
     }
-    return res.json({ boards });
+
+    for (const row of rows) {
+      if (!Object.prototype.hasOwnProperty.call(MAP_PAR_TIMES, row.map_id)) continue;
+      const w = normalizeLeaderboardWeather(row.weather, Boolean(row.is_wet));
+      const list = weatherBoards[w][row.map_id];
+      if (list && list.length < LEADERBOARD_LIMIT) {
+        list.push(formatLeaderboardRow(row, req.session.userId));
+      }
+    }
+
+    const requestedWeather = normalizeLeaderboardWeather(req.query?.weather, false);
+    return res.json({
+      weather: requestedWeather,
+      boards: weatherBoards[requestedWeather],
+      weatherBoards,
+    });
   } catch (err) {
     console.error('[API] GET /api/leaderboards error:', err);
     return res.status(500).json({ error: 'Failed to load leaderboards' });
@@ -1078,7 +1178,7 @@ router.post('/races/time-trial/start', async (req, res) => {
       return res.status(400).json({ error: 'Unknown mapId' });
     }
 
-    const { playerService, partsData } = await loadEsmModules();
+    const { playerService, partsData, gameConfig } = await loadEsmModules();
     const state = await playerService.loadPlayerSave(db, userId);
     const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
     const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
@@ -1088,7 +1188,8 @@ router.post('/races/time-trial/start', async (req, res) => {
 
     const raceId = crypto.randomBytes(12).toString('hex');
     const seed = randomSeed32();
-    const isRain = false; // Time Trials always run in clear/dry weather
+    const weather = normalizeLeaderboardWeather(req.body?.weather, false); // Defaults to 'clear'
+    const isRain = Boolean(gameConfig.getWeatherMode(weather).isRain);
     const player2Active = Boolean(req.body?.player2Active);
     let p2BuildSnapshot = null;
     if (player2Active) {
@@ -1109,12 +1210,13 @@ router.post('/races/time-trial/start', async (req, res) => {
       p2BuildSnapshot,
       player2Active,
       seed,
+      weather,
       isRain,
       startedAt: Date.now(),
       wreckBreakPromise: null,
     });
 
-    return res.json({ raceId, seed, mapId, isRain });
+    return res.json({ raceId, seed, mapId, weather, isRain });
   } catch (err) {
     console.error('[API] POST /api/races/time-trial/start error:', err);
     return res.status(500).json({ error: 'Failed to start Time Trial session' });
@@ -1199,9 +1301,10 @@ router.post('/races/time-trial/finish', async (req, res) => {
       }
     }
 
-    const isWetBool = Boolean(session.isRain);
+    const weather = normalizeLeaderboardWeather(session.weather, Boolean(session.isRain));
+    const isWetBool = weather === 'rain' || weather === 'hell';
     const isWet = isWetBool ? 1 : 0;
-    await ensureMapRivalsSeeded(session.mapId, isWetBool);
+    await ensureMapRivalsSeeded(session.mapId, weather);
     const buildNameBase = String(session.buildSnapshot.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
     const p2BuildNameBase = String((session.p2BuildSnapshot || session.buildSnapshot).name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
     const playerName = String(req.session.user || 'PLAYER').slice(0, 32);
@@ -1214,22 +1317,22 @@ router.post('/races/time-trial/finish', async (req, res) => {
       if (replay.p1.finished && !replay.p1.exploded && replay.p1.finishTime > 0) {
         const bestLap = Number.isFinite(replay.p1.bestLapTime) ? replay.p1.bestLapTime : replay.p1.finishTime / 3;
         const ins = await run(
-          `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
-           VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-          [session.mapId, userId, playerName, `${buildNameBase} (P1)`.slice(0, 32), replay.p1.finishTime, bestLap, isWet]
+          `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+          [session.mapId, userId, playerName, `${buildNameBase} (P1)`.slice(0, 32), replay.p1.finishTime, bestLap, isWet, weather]
         );
         insertedIds.push(ins.lastID);
       }
       if (replay.p2 && replay.p2.finished && !replay.p2.exploded && replay.p2.finishTime > 0) {
         const bestLap = Number.isFinite(replay.p2.bestLapTime) ? replay.p2.bestLapTime : replay.p2.finishTime / 3;
         const ins = await run(
-          `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
-           VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-          [session.mapId, userId, playerName, `${p2BuildNameBase} (P2)`.slice(0, 32), replay.p2.finishTime, bestLap, isWet]
+          `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+          [session.mapId, userId, playerName, `${p2BuildNameBase} (P2)`.slice(0, 32), replay.p2.finishTime, bestLap, isWet, weather]
         );
         insertedIds.push(ins.lastID);
       }
-      const board = await getBoardForMap(session.mapId, userId, isWetBool);
+      const board = await getBoardForMap(session.mapId, userId, weather);
       for (const id of insertedIds) {
         const idx = board.findIndex((e) => e.id === id);
         if (idx >= 0 && (bestRank == null || idx + 1 < bestRank)) {
@@ -1238,14 +1341,15 @@ router.post('/races/time-trial/finish', async (req, res) => {
       }
       rank = bestRank;
 
-      const saleRes = await playerService.resolveFacePlaceSales(db, userId);
-      const listings = playerService.refreshFacePlaceListings(userId);
+      const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
+      const listings = playerService.refreshFaceSpaceListings(userId);
       return res.json({
         verified: true,
         p1: replay.p1,
         p2: replay.p2,
         rank,
         bestRank,
+        weather,
         isWet: isWetBool,
         board,
         brokenParts,
@@ -1263,23 +1367,24 @@ router.post('/races/time-trial/finish', async (req, res) => {
     if (replay.p1.finished && !replay.p1.exploded && replay.p1.finishTime > 0) {
       const bestLap = Number.isFinite(replay.p1.bestLapTime) ? replay.p1.bestLapTime : replay.p1.finishTime / 3;
       const ins = await run(
-        `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-        [session.mapId, userId, playerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet]
+        `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        [session.mapId, userId, playerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet, weather]
       );
-      const board = await getBoardForMap(session.mapId, userId, isWetBool);
+      const board = await getBoardForMap(session.mapId, userId, weather);
       const rankIdx = board.findIndex((e) => e.id === ins.lastID);
       rank = rankIdx >= 0 ? rankIdx + 1 : null;
       bestRank = rank;
 
-      const saleRes = await playerService.resolveFacePlaceSales(db, userId);
-      const listings = playerService.refreshFacePlaceListings(userId);
+      const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
+      const listings = playerService.refreshFaceSpaceListings(userId);
       return res.json({
         verified: true,
         p1: replay.p1,
         p2: null,
         rank,
         bestRank,
+        weather,
         isWet: isWetBool,
         board,
         brokenParts,
@@ -1294,15 +1399,16 @@ router.post('/races/time-trial/finish', async (req, res) => {
       });
     }
 
-    const board = await getBoardForMap(session.mapId, userId, isWetBool);
-    const saleRes = await playerService.resolveFacePlaceSales(db, userId);
-    const listings = playerService.refreshFacePlaceListings(userId);
+    const board = await getBoardForMap(session.mapId, userId, weather);
+    const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
+    const listings = playerService.refreshFaceSpaceListings(userId);
     return res.json({
       verified: true,
       p1: replay.p1,
       p2: null,
       rank: null,
       bestRank: null,
+      weather,
       isWet: isWetBool,
       board,
       brokenParts,
@@ -1373,11 +1479,15 @@ router.post('/races/tournament/start', async (req, res) => {
         points: 0,
       });
     }
-    const aiCount = player2Active ? gameConfig.VEHICLES.length - 2 : gameConfig.VEHICLES.length - 1;
-    for (let i = 1; i <= aiCount; i++) {
-      standings.set(gameConfig.VEHICLES[i].id, {
-        id: gameConfig.VEHICLES[i].id,
-        name: gameConfig.VEHICLES[i].name,
+    const humanChassisIds = player2Active
+      ? [activeBuild.chassisId, (p2Build || activeBuild).chassisId]
+      : [activeBuild.chassisId];
+    const aiVehicles = gameConfig.selectBalancedAiVehicles(humanChassisIds, gameConfig.RACE_GRID_SIZE);
+    const aiVehicleIds = aiVehicles.map((v) => v.id);
+    for (const aiVeh of aiVehicles) {
+      standings.set(aiVeh.id, {
+        id: aiVeh.id,
+        name: aiVeh.name,
         isPlayer: false,
         playerNum: 0,
         points: 0,
@@ -1402,6 +1512,7 @@ router.post('/races/tournament/start', async (req, res) => {
       buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
       p2BuildId: p2Build ? p2Build.id : null,
       p2BuildSnapshot: p2Build ? JSON.parse(JSON.stringify(p2Build)) : null,
+      aiVehicleIds,
       standings,
       seed,
       isRain,
@@ -1418,6 +1529,7 @@ router.post('/races/tournament/start', async (req, res) => {
       round: 0,
       seed,
       isRain,
+      aiVehicleIds,
       player: deductRes.player,
     });
   } catch (err) {
@@ -1528,6 +1640,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
       seed: t.seed,
       isRain: Boolean(t.isRain),
       totalLaps: trackData.getTournamentLaps(t.cup || t.cupId, mapDef),
+      aiVehicleIds: t.aiVehicleIds || null,
       p1InputsRLE: req.body?.p1Inputs,
       p2InputsRLE: req.body?.p2Inputs,
       checkpoints: req.body?.checkpoints,
@@ -1560,7 +1673,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
       }
     }
 
-    const saleRes = await playerService.resolveFacePlaceSales(db, userId);
+    const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
     let latestPlayer = saleRes.player;
     const updatedBuild = latestPlayer && Array.isArray(latestPlayer.builds)
       ? latestPlayer.builds.find((b) => b.id === t.buildId)
@@ -1601,7 +1714,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
       nextIsRain = t.isRain;
     }
 
-    const listings = playerService.refreshFacePlaceListings(userId);
+    const listings = playerService.refreshFaceSpaceListings(userId);
     return res.json({
       verified: true,
       isFinalRound,
@@ -1807,14 +1920,14 @@ router.post('/races/contest/finish', async (req, res) => {
     const won = p1Won || p2Won;
     const payout = won ? c.prize : 0;
 
-    const saleRes = await playerService.resolveFacePlaceSales(db, userId);
+    const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
     let latestPlayer = saleRes.player;
     if (payout > 0) {
       const creditRes = await playerService.creditMoney(db, userId, payout);
       latestPlayer = creditRes.player;
     }
 
-    const listings = playerService.refreshFacePlaceListings(userId);
+    const listings = playerService.refreshFaceSpaceListings(userId);
     return res.json({
       verified: true,
       won,

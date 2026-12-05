@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS leaderboard_entries (
     best_lap REAL NOT NULL,
     is_rival INTEGER NOT NULL DEFAULT 0,
     is_wet INTEGER NOT NULL DEFAULT 0,
+    weather TEXT NOT NULL DEFAULT 'clear',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 );
