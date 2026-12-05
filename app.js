@@ -17,6 +17,200 @@ const {
   hasAnyOnlineClassOnlyEnabled,
   getTeacherQuizBypass,
 } = require('./lib/teacher-settings');
+const { attachAuthWsServer, CLIENT_ID_RE } = require('./lib/auth-ws');
+
+let authWsHandle = null;
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderAuthCallbackHtml(username) {
+  const safeName = escapeHtml(username || 'Player');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FULL SEND — Signed In</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #070d1e;
+      color: #e6f0ff;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .card {
+      background: #0e1a3a;
+      border: 2px solid #f5c542;
+      border-radius: 12px;
+      padding: 28px 34px;
+      text-align: center;
+      max-width: 420px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 22px;
+      color: #f5c542;
+      letter-spacing: 0.05em;
+    }
+    p {
+      margin: 0 0 18px;
+      line-height: 1.5;
+      color: #cfe0ff;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    a, button {
+      appearance: none;
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    button {
+      background: #f5c542;
+      color: #0b1224;
+    }
+    a {
+      background: #1d3269;
+      color: #e6f0ff;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>SIGNED IN TO FULL SEND</h1>
+    <p>Logged in as <strong>${safeName}</strong>. Your game tab has been updated — you can close this tab now.</p>
+    <div class="actions">
+      <button type="button" onclick="window.close()">Close Tab</button>
+      <a href="/">Open Full Send</a>
+    </div>
+  </div>
+  <script>
+    try { window.close(); } catch (e) {}
+  </script>
+</body>
+</html>`;
+}
+
+async function buildClientUserPayload(reqSession) {
+  const isLoggedIn = Boolean(reqSession && reqSession.user && reqSession.verifiedAuth);
+  if (!isLoggedIn) {
+    return {
+      isLoggedIn: false,
+      userId: null,
+      username: null,
+      formbarId: null,
+      isTeacher: false,
+      onlineClassOnly: false,
+      complexityMultiplier: 1,
+      jobReward: DEFAULT_JOB_REWARD,
+      allPlayersQuizBypass: false,
+      quizBypassEnabled: false,
+    };
+  }
+
+  if (reqSession.userId == null) {
+    try {
+      const row = await get('SELECT id, formbar_id FROM users WHERE username = ?', [reqSession.user]);
+      if (row) {
+        reqSession.userId = row.id;
+        if (reqSession.formbarId == null && row.formbar_id != null) {
+          reqSession.formbarId = row.formbar_id;
+        }
+      }
+    } catch {
+      // ignore lookup error; API routes will still guard userId
+    }
+  }
+
+  const perms = typeof reqSession.permissions === 'number' ? reqSession.permissions : null;
+  const isTeacher = perms != null && perms >= 4;
+
+  let onlineClassOnly = false;
+  let complexityMultiplier = 1;
+  let jobReward = DEFAULT_JOB_REWARD;
+  let allPlayersQuizBypass = false;
+  let quizBypassEnabled = false;
+  try {
+    let resolvedActiveClass = reqSession.activeClass ?? null;
+    let gotLiveClass = false;
+    if (reqSession.formbarRefreshToken) {
+      try {
+        const live = await fetchLiveFormbarActiveClass(reqSession.formbarRefreshToken);
+        if (live.ok) {
+          reqSession.activeClass = live.activeClass;
+          resolvedActiveClass = live.activeClass;
+          if (live.refreshToken) {
+            reqSession.formbarRefreshToken = live.refreshToken;
+          }
+          if (live.activeClass) gotLiveClass = true;
+        }
+      } catch {
+        // Fall back to REST API / cached session activeClass
+      }
+    }
+    if (!gotLiveClass && reqSession.formbarId != null) {
+      try {
+        const apiRes = await fetchUserActiveClass(reqSession.formbarId);
+        if (apiRes.ok) {
+          reqSession.activeClass = apiRes.activeClass;
+          resolvedActiveClass = apiRes.activeClass;
+        }
+      } catch {
+        // Fall back to cached session activeClass
+      }
+    }
+    const classSettings = await getEffectiveClassSettings(resolvedActiveClass);
+    onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
+    complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
+    jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward)) ? Number(classSettings.jobReward) : DEFAULT_JOB_REWARD;
+    allPlayersQuizBypass = Boolean(classSettings && classSettings.allPlayersQuizBypass);
+  } catch {
+    onlineClassOnly = false;
+    complexityMultiplier = 1;
+    jobReward = DEFAULT_JOB_REWARD;
+    allPlayersQuizBypass = false;
+  }
+  if (isTeacher && reqSession.userId != null) {
+    try {
+      quizBypassEnabled = await getTeacherQuizBypass(reqSession.userId);
+    } catch {
+      quizBypassEnabled = true;
+    }
+  }
+
+  return {
+    isLoggedIn: true,
+    userId: reqSession.userId ?? null,
+    username: reqSession.user,
+    formbarId: reqSession.formbarId ?? null,
+    isTeacher,
+    onlineClassOnly,
+    complexityMultiplier,
+    jobReward,
+    allPlayersQuizBypass,
+    quizBypassEnabled,
+  };
+}
 
 const app = express();
 const isHttps = config.thisUrl.startsWith('https://');
@@ -145,10 +339,18 @@ app.get('/login', async (req, res) => {
   const oauthUrl = `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`;
 
   if (req.query.token) {
+    const pendingAuthClientId = (req.session && typeof req.session.pendingAuthClientId === 'string')
+      ? req.session.pendingAuthClientId
+      : null;
+    const oldSessionId = req.sessionID || null;
+
     const verification = await verifyFormbarToken(String(req.query.token));
     if (!verification.ok) {
       console.warn('[FullSend] Rejected OAuth login token:', verification.error);
-      return res.status(401).send('Authentication failed: invalid or unverified Formbar token. <a href="/login">Try again</a>');
+      const retryUrl = pendingAuthClientId
+        ? `/login?clientId=${encodeURIComponent(pendingAuthClientId)}`
+        : '/login';
+      return res.status(401).send(`Authentication failed: invalid or unverified Formbar token. <a href="${retryUrl}">Try again</a>`);
     }
 
     const { displayName, formbarId, permissions, activeClass, refreshToken } = verification.user;
@@ -179,7 +381,7 @@ app.get('/login', async (req, res) => {
       }
 
       // Regenerate session to prevent session fixation
-      req.session.regenerate((regenErr) => {
+      req.session.regenerate(async (regenErr) => {
         if (regenErr) {
           console.error('[FullSend] Session regenerate error:', regenErr);
           return res.status(500).send('Login failed');
@@ -192,8 +394,22 @@ app.get('/login', async (req, res) => {
         req.session.activeClass = activeClass;
         req.session.formbarRefreshToken = refreshToken;
 
+        const userPayload = await buildClientUserPayload(req.session);
+
         req.session.save((err) => {
           if (err) console.error('[FullSend] Session save error:', err);
+          const delivered = authWsHandle
+            ? authWsHandle.notifyLogin({
+                clientId: pendingAuthClientId,
+                oldSessionId,
+                newSessionId: req.sessionID,
+                user: userPayload,
+              })
+            : 0;
+          if (pendingAuthClientId && delivered > 0) {
+            res.setHeader('Cache-Control', 'no-store');
+            return res.send(renderAuthCallbackHtml(userPayload.username));
+          }
           res.redirect('/');
         });
       });
@@ -202,12 +418,25 @@ app.get('/login', async (req, res) => {
       res.redirect('/');
     }
   } else {
+    const rawClientId = typeof req.query.clientId === 'string' ? req.query.clientId.trim() : '';
+    const validClientId = CLIENT_ID_RE.test(rawClientId) ? rawClientId : null;
+    if (validClientId && req.session) {
+      req.session.pendingAuthClientId = validClientId;
+      return req.session.save((err) => {
+        if (err) console.error('[FullSend] Session save error before OAuth redirect:', err);
+        res.redirect(oauthUrl);
+      });
+    }
     res.redirect(oauthUrl);
   }
 });
 
 app.get('/logout', (req, res) => {
+  const oldSessionId = req.sessionID || null;
   req.session.destroy(() => {
+    if (authWsHandle && oldSessionId) {
+      authWsHandle.notifyLogout({ sessionId: oldSessionId });
+    }
     res.redirect('/');
   });
 });
@@ -217,10 +446,14 @@ app.post('/session/end', (req, res) => {
   if (!req.session) {
     return res.json({ ok: true });
   }
+  const oldSessionId = req.sessionID || null;
   req.session.destroy((err) => {
     if (err) {
       console.error('[FullSend] Session end error:', err);
       return res.status(500).json({ ok: false, error: 'Failed to end session' });
+    }
+    if (authWsHandle && oldSessionId) {
+      authWsHandle.notifyLogout({ sessionId: oldSessionId });
     }
     res.json({ ok: true });
   });
@@ -278,103 +511,28 @@ app.get('/teacher', isAuthenticated, (req, res) => {
 
 // Main game view (accessible without login in limited guest Time Trial mode)
 app.get('/', async (req, res) => {
-  const isLoggedIn = Boolean(req.session && req.session.user && req.session.verifiedAuth);
-  if (!isLoggedIn) {
-    return res.render('index', {
-      isLoggedIn: false,
-      user: null,
-      userId: null,
-      formbarId: null,
-      isTeacher: false,
-      onlineClassOnly: false,
-      complexityMultiplier: 1,
-      jobReward: DEFAULT_JOB_REWARD,
-      allPlayersQuizBypass: false,
-      quizBypassEnabled: false,
-    });
-  }
-
-  if (req.session.userId == null) {
-    try {
-      const row = await get('SELECT id, formbar_id FROM users WHERE username = ?', [req.session.user]);
-      if (row) {
-        req.session.userId = row.id;
-        if (req.session.formbarId == null && row.formbar_id != null) {
-          req.session.formbarId = row.formbar_id;
-        }
-      }
-    } catch {
-      // ignore lookup error; API routes will still guard userId
-    }
-  }
-
-  let onlineClassOnly = false;
-  let complexityMultiplier = 1;
-  let jobReward = DEFAULT_JOB_REWARD;
-  let allPlayersQuizBypass = false;
-  let quizBypassEnabled = false;
-  try {
-    let resolvedActiveClass = req.session.activeClass ?? null;
-    let gotLiveClass = false;
-    if (req.session.formbarRefreshToken) {
-      try {
-        const live = await fetchLiveFormbarActiveClass(req.session.formbarRefreshToken);
-        if (live.ok) {
-          req.session.activeClass = live.activeClass;
-          resolvedActiveClass = live.activeClass;
-          if (live.refreshToken) {
-            req.session.formbarRefreshToken = live.refreshToken;
-          }
-          if (live.activeClass) gotLiveClass = true;
-        }
-      } catch {
-        // Fall back to REST API / cached session activeClass
-      }
-    }
-    if (!gotLiveClass && req.session.formbarId != null) {
-      try {
-        const apiRes = await fetchUserActiveClass(req.session.formbarId);
-        if (apiRes.ok) {
-          req.session.activeClass = apiRes.activeClass;
-          resolvedActiveClass = apiRes.activeClass;
-        }
-      } catch {
-        // Fall back to cached session activeClass
-      }
-    }
-    const classSettings = await getEffectiveClassSettings(resolvedActiveClass);
-    onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
-    complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
-    jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward)) ? Number(classSettings.jobReward) : DEFAULT_JOB_REWARD;
-    allPlayersQuizBypass = Boolean(classSettings && classSettings.allPlayersQuizBypass);
-  } catch {
-    onlineClassOnly = false;
-    complexityMultiplier = 1;
-    jobReward = DEFAULT_JOB_REWARD;
-    allPlayersQuizBypass = false;
-  }
-  if (res.locals.isTeacher && req.session.userId != null) {
-    try {
-      quizBypassEnabled = await getTeacherQuizBypass(req.session.userId);
-    } catch {
-      quizBypassEnabled = true;
-    }
-  }
+  const payload = await buildClientUserPayload(req.session);
   res.render('index', {
-    isLoggedIn: true,
-    user: req.session.user,
-    userId: req.session.userId ?? null,
-    formbarId: req.session.formbarId ?? null,
-    isTeacher: !!res.locals.isTeacher,
-    onlineClassOnly,
-    complexityMultiplier,
-    jobReward,
-    allPlayersQuizBypass,
-    quizBypassEnabled,
+    isLoggedIn: payload.isLoggedIn,
+    user: payload.username,
+    userId: payload.userId,
+    formbarId: payload.formbarId,
+    isTeacher: payload.isTeacher,
+    onlineClassOnly: payload.onlineClassOnly,
+    complexityMultiplier: payload.complexityMultiplier,
+    jobReward: payload.jobReward,
+    allPlayersQuizBypass: payload.allPlayersQuizBypass,
+    quizBypassEnabled: payload.quizBypassEnabled,
   });
 });
 
 const server = http.createServer(app);
+authWsHandle = attachAuthWsServer({
+  server,
+  sessionMiddleware,
+  buildClientUserPayload,
+  defaultJobReward: DEFAULT_JOB_REWARD,
+});
 
 import('./server/online-server.mjs')
   .then(({ attachOnlineServer }) => {

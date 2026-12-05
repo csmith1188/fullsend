@@ -1550,6 +1550,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
 
     // Commit all parts broken during this round (including on forfeit or finish!)
     let brokenParts = [];
+    let pitGirlRepairedPart = null;
     if (!t.player2Active) {
       const verifiedUids = Array.isArray(replay.p1?.brokenPartUids) ? replay.p1.brokenPartUids : [];
       const priorUids = (t.wreckBreakRound === t.round && Array.isArray(t.committedBreakUids)) ? t.committedBreakUids : [];
@@ -1557,6 +1558,17 @@ router.post('/races/tournament/round-finish', async (req, res) => {
       if (allUids.length > 0) {
         const brk = await playerService.commitBrokenPartUids(db, userId, t.buildId, allUids);
         brokenParts = brk.brokenParts || [];
+      }
+
+      // If the player finished a non-final tournament round with exactly 1 broken required part,
+      // Pit Girl fixes it before checking eligibility for the next race.
+      const p1Finished = !isForfeit && Boolean(replay.p1 && replay.p1.finished && !replay.p1.exploded);
+      if (!isFinalRound && p1Finished) {
+        const repairRes = await playerService.pitGirlRepairSingleBrokenRequiredPart(db, userId, t.buildId);
+        if (repairRes && repairRes.repairedPart) {
+          pitGirlRepairedPart = repairRes.repairedPart;
+          brokenParts = brokenParts.filter((bp) => bp.uid !== pitGirlRepairedPart.uid);
+        }
       }
     }
 
@@ -1613,6 +1625,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
       champTable,
       finalPayout,
       brokenParts,
+      pitGirlRepairedPart,
       facePlaceSales: {
         sold: saleRes.sold,
         soldBuilds: saleRes.soldBuilds,

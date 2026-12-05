@@ -4,6 +4,7 @@
 // - Mechanic Job credits the configured job reward (default $25) directly in SQLite on each correct answer.
 
 import { getRequiredQuestions } from './parts-data.js';
+import { openFormbarLogin } from './auth-client.js';
 
 export class MechanicQuizSession {
   constructor({
@@ -57,8 +58,8 @@ export class MechanicQuizSession {
     });
 
     if (resp.status === 401) {
-      window.location.href = '/login';
-      throw new Error('Session expired. Redirecting to Formbar login...');
+      openFormbarLogin({ fallbackToRedirect: false });
+      throw new Error('Session expired. Please log in with Formbar.');
     }
 
     let payload = null;
@@ -126,8 +127,8 @@ export class MechanicQuizSession {
     });
 
     if (resp.status === 401) {
-      window.location.href = '/login';
-      throw new Error('Session expired. Redirecting to Formbar login...');
+      openFormbarLogin({ fallbackToRedirect: false });
+      throw new Error('Session expired. Please log in with Formbar.');
     }
 
     let payload = null;
@@ -207,8 +208,8 @@ export class JobQuizSession {
     });
 
     if (resp.status === 401) {
-      window.location.href = '/login';
-      throw new Error('Session expired. Redirecting to Formbar login...');
+      openFormbarLogin({ fallbackToRedirect: false });
+      throw new Error('Session expired. Please log in with Formbar.');
     }
 
     let payload = null;
@@ -265,8 +266,8 @@ export class JobQuizSession {
     });
 
     if (resp.status === 401) {
-      window.location.href = '/login';
-      throw new Error('Session expired. Redirecting to Formbar login...');
+      openFormbarLogin({ fallbackToRedirect: false });
+      throw new Error('Session expired. Please log in with Formbar.');
     }
 
     let payload = null;

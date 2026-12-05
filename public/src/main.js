@@ -50,6 +50,7 @@ import { GamepadManager } from './gamepad.js';
 import { RetroAudioEngine } from './audio.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { OnlineClient } from './online-client.js';
+import { authClient, openFormbarLogin } from './auth-client.js';
 
 const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
 
@@ -183,6 +184,7 @@ let activeConfirm = null;
 let gateAuthOpen = false;
 let gateAuthIdx = 0;
 let gateAuthError = '';
+let gateAuthStatus = '';
 let gateAuthBusy = false;
 let confirmBtnIdx = 0;
 let onlineModeModal = null;
@@ -681,11 +683,11 @@ function openLoginRequiredModal() {
   openConfirmModal({
     badge: 'LOGIN REQUIRED',
     title: 'FORMBAR LOGIN',
-    desc: 'You need to log in with Formbar to unlocks all features',
+    desc: 'You need to log in with Formbar to unlock all features. Formbar will open in a new tab.',
     confirmLabel: 'LOG IN',
     confirmVariant: 'gold',
     onConfirm: () => {
-      window.location.href = '/login';
+      openFormbarLogin({ fallbackToRedirect: true });
     },
   });
 }
@@ -702,14 +704,16 @@ function openExitConfirmModal() {
         try {
           const resp = await fetch('/session/end', { method: 'POST', credentials: 'same-origin' });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          applyGuestSession();
+          if (isLoggedIn) applyGuestSession();
         } catch (err) {
           console.error('Failed to log out via /session/end, falling back to /logout:', err);
           window.location.href = '/logout';
           return;
         }
       }
-      exitToGate();
+      if (gameState.mode !== 'GATE') {
+        exitToGate();
+      }
     },
   });
 }
@@ -1761,7 +1765,7 @@ function maybeCommitSinglePartBreak(uid) {
   })
     .then(async (resp) => {
       if (resp.status === 401) {
-        window.location.href = '/login';
+        openFormbarLogin({ fallbackToRedirect: false });
         return null;
       }
       if (!resp.ok) return null;
@@ -2048,6 +2052,12 @@ function showOnlineRoundFinished(msg) {
   const brokenSummary = brokenNames.length > 0
     ? `Broken parts (remove in Garage to repair): ${brokenNames.join(', ')}`
     : '';
+  const pitGirlRepairedName = msg && msg.pitGirlRepairedPart
+    ? (msg.pitGirlRepairedPart.name || PARTS_CATALOG[msg.pitGirlRepairedPart.partId]?.name || msg.pitGirlRepairedPart.partId)
+    : '';
+  const pitGirlSummary = pitGirlRepairedName
+    ? `Pit Girl fixed your ${pitGirlRepairedName}!`
+    : '';
   const eliminatedNoVehicle = Boolean(msg && msg.eliminatedNoVehicle);
   const backupBuildIndices = (msg && msg.carBroken && !eliminatedNoVehicle && Array.isArray(msg.backupBuildIndices) && msg.backupBuildIndices.length > 0)
     ? msg.backupBuildIndices
@@ -2071,6 +2081,12 @@ function showOnlineRoundFinished(msg) {
     subtitle = brokenSummary
       ? `${brokenSummary}  •  Next: ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`
       : `Car broken! Backup car ready for ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`;
+  } else if (pitGirlSummary && brokenSummary) {
+    subtitle = `${pitGirlSummary}  •  ${brokenSummary}`;
+  } else if (pitGirlSummary) {
+    subtitle = `${pitGirlSummary}  •  Next: ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`;
+  } else if (brokenSummary) {
+    subtitle = `${brokenSummary}  •  Next: ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`;
   } else {
     subtitle = `Next: ${msg.nextMapName || 'Next Round'} starting in ${msg.intermissionSec || 10}s  •  Payouts at Tournament End`;
   }
@@ -2145,7 +2161,9 @@ function showOnlineRoundFinished(msg) {
     ? 'Car broken (no eligible backup)  •  Press NEXT'
     : (backupBuildIndices
       ? `Car broken! Press NEXT to pick backup car (${msg.intermissionSec || 10}s)`
-      : `Next: ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`);
+      : (pitGirlSummary
+        ? `${pitGirlSummary}  •  Next: ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`
+        : `Next: ${msg.nextMapName || 'Next Round'} in ${msg.intermissionSec || 10}s`));
 
   finishData = {
     badge: `ONLINE ${msg.cupName || 'TOURNAMENT'}  •  RD ${roundNum}/${totalRounds}  •  RACE RESULTS`,
@@ -2387,7 +2405,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx) {
       }),
     });
     if (resp.status === 401) {
-      window.location.href = '/login';
+      openFormbarLogin({ fallbackToRedirect: false });
       return;
     }
     const data = await resp.json();
@@ -2440,7 +2458,7 @@ async function startTournament(
       }),
     });
     if (resp.status === 401) {
-      window.location.href = '/login';
+      openFormbarLogin({ fallbackToRedirect: false });
       return;
     }
     startData = await resp.json();
@@ -2540,7 +2558,7 @@ async function startContest(
       }),
     });
     if (resp.status === 401) {
-      window.location.href = '/login';
+      openFormbarLogin({ fallbackToRedirect: false });
       return;
     }
     startData = await resp.json();
@@ -2799,6 +2817,7 @@ async function showFinishScreen(sortedRacers) {
   const p2 = gameState.player2Active ? gameState.player2 : null;
 
   let brokenNames = [];
+  let pitGirlRepairedName = '';
   let facePlaceSaleSummary = '';
   let serverTTRes = null;
   let serverTournRes = null;
@@ -2837,7 +2856,7 @@ async function showFinishScreen(sortedRacers) {
         }),
       });
       if (resp.status === 401) {
-        window.location.href = '/login';
+        openFormbarLogin({ fallbackToRedirect: false });
         return;
       }
       if (resp.ok) {
@@ -2879,7 +2898,7 @@ async function showFinishScreen(sortedRacers) {
         }),
       });
       if (resp.status === 401) {
-        window.location.href = '/login';
+        openFormbarLogin({ fallbackToRedirect: false });
         return;
       }
       if (resp.ok) {
@@ -2892,8 +2911,12 @@ async function showFinishScreen(sortedRacers) {
         if (serverTournRes.nextIsRain != null && gameState.tournament) {
           gameState.tournament.isRain = Boolean(serverTournRes.nextIsRain);
         }
-        if (Array.isArray(serverTournRes.brokenParts) && serverTournRes.brokenParts.length > 0) {
+        if (Array.isArray(serverTournRes.brokenParts)) {
           brokenNames = serverTournRes.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+        }
+        if (serverTournRes.pitGirlRepairedPart) {
+          const rp = serverTournRes.pitGirlRepairedPart;
+          pitGirlRepairedName = rp.name || PARTS_CATALOG[rp.partId]?.name || rp.partId;
         }
         facePlaceSaleSummary = formatSaleSummary(serverTournRes.facePlaceSales);
         garage.syncUI();
@@ -2927,7 +2950,7 @@ async function showFinishScreen(sortedRacers) {
         }),
       });
       if (resp.status === 401) {
-        window.location.href = '/login';
+        openFormbarLogin({ fallbackToRedirect: false });
         return;
       }
       if (resp.ok) {
@@ -2952,6 +2975,9 @@ async function showFinishScreen(sortedRacers) {
 
   const brokenSummary = brokenNames.length > 0
     ? `Broken parts (remove in Garage to repair): ${brokenNames.join(', ')}`
+    : '';
+  const pitGirlSummary = pitGirlRepairedName
+    ? `Pit Girl fixed your ${pitGirlRepairedName}!`
     : '';
   const stillReady = checkActiveBuildReady();
 
@@ -3184,9 +3210,15 @@ async function showFinishScreen(sortedRacers) {
           ? `${getDnfBannerText(p1Race.dnfReason)} (0 PTS)`
           : `${ordinal(p1Race.rank)} PLACE! (+${p1RoundPts} PTS)`;
       }
-      subtitle = brokenSummary
-        ? brokenSummary
-        : `Next: ${cupMaps[t.round + 1].name}  •  Payouts at Tournament End`;
+      if (pitGirlSummary && brokenSummary) {
+        subtitle = `${pitGirlSummary}  •  ${brokenSummary}`;
+      } else if (pitGirlSummary) {
+        subtitle = `${pitGirlSummary}  •  Next: ${cupMaps[t.round + 1].name}`;
+      } else if (brokenSummary) {
+        subtitle = brokenSummary;
+      } else {
+        subtitle = `Next: ${cupMaps[t.round + 1].name}  •  Payouts at Tournament End`;
+      }
     }
 
     const roundRacerById = new Map(gameState.racers.map((r) => [r.id, r]));
@@ -3238,7 +3270,7 @@ async function showFinishScreen(sortedRacers) {
     tournamentRaceResults = {
       badge: `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • RACE RESULTS`,
       rankTitle: raceRankTitle,
-      subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}  •  Press NEXT for Tournament Standings`,
+      subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}${pitGirlSummary ? `  •  ${pitGirlSummary}` : ''}  •  Press NEXT for Tournament Standings`,
       rows: raceRows,
       primaryLabel: 'NEXT',
       onPrimary: null,
@@ -5836,6 +5868,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     gateAuthOpen,
     gateAuthIdx,
     gateAuthError,
+    gateAuthStatus,
     sessionMode: gameState.sessionMode,
     raceStatus: includeRaceStatus ? buildRaceStatusData() : null,
     onlineLobby: onlineClient.lobbyState,
@@ -6094,10 +6127,89 @@ function applyGuestSession() {
   if (gameState.assets) garage.syncUI();
 }
 
+async function applyAuthenticatedSession(user) {
+  const prevLoggedIn = isLoggedIn;
+  const prevUserId = currentUser.userId;
+
+  isLoggedIn = true;
+  currentUser.isLoggedIn = true;
+  currentUser.userId = user.userId ?? null;
+  currentUser.formbarId = user.formbarId ?? null;
+  currentUser.username = user.username || 'PLAYER';
+  currentUser.isTeacher = Boolean(user.isTeacher);
+  currentUser.onlineClassOnly = Boolean(user.onlineClassOnly);
+  currentUser.complexityMultiplier = Number(user.complexityMultiplier) || 1;
+  currentUser.jobReward = Number.isFinite(Number(user.jobReward)) ? Number(user.jobReward) : 25;
+  currentUser.allPlayersQuizBypass = Boolean(user.allPlayersQuizBypass);
+  currentUser.quizBypassEnabled = Boolean(user.quizBypassEnabled);
+
+  if (window.FULL_SEND_USER) {
+    window.FULL_SEND_USER.isLoggedIn = true;
+    window.FULL_SEND_USER.userId = currentUser.userId;
+    window.FULL_SEND_USER.formbarId = currentUser.formbarId;
+    window.FULL_SEND_USER.username = currentUser.username;
+    window.FULL_SEND_USER.isTeacher = currentUser.isTeacher;
+    window.FULL_SEND_USER.onlineClassOnly = currentUser.onlineClassOnly;
+    window.FULL_SEND_USER.complexityMultiplier = currentUser.complexityMultiplier;
+    window.FULL_SEND_USER.jobReward = currentUser.jobReward;
+    window.FULL_SEND_USER.allPlayersQuizBypass = currentUser.allPlayersQuizBypass;
+    window.FULL_SEND_USER.quizBypassEnabled = currentUser.quizBypassEnabled;
+  }
+
+  gameState.onlineScope = currentUser.onlineClassOnly ? 'local' : (gameState.onlineScope || 'global');
+  gateAuthBusy = false;
+  gateAuthError = '';
+  gateAuthStatus = '';
+
+  if (activeConfirm && activeConfirm.badge === 'LOGIN REQUIRED') {
+    activeConfirm = null;
+  }
+
+  const needsHydrate = !prevLoggedIn || prevUserId !== currentUser.userId;
+  if (needsHydrate && gameState.mode !== 'LOADING') {
+    await Promise.all([
+      playerStore.loadFromServer().catch((err) => console.error('Failed to load career after login:', err)),
+      leaderboards.loadFromServer().catch((err) => console.error('Failed to load leaderboards after login:', err)),
+      marketplace.loadFacePlaceFromServer().catch((err) => console.error('Failed to load FacePlace after login:', err)),
+    ]);
+    if (gameState.assets) {
+      garage.syncUI();
+      if (gameState.mode === 'GATE' || gameState.mode === 'TITLE') {
+        setupRacers(true);
+      }
+    }
+  }
+
+  if (gameState.mode === 'GATE' && gateAuthOpen) {
+    audio.playMenuSelect();
+    gateAuthOpen = false;
+    openMainMenu();
+  } else if (!prevLoggedIn && gameState.mode !== 'LOADING') {
+    audio.playMenuSelect();
+  }
+}
+
+function handleRemoteAuthUpdate(user, { source = 'push' } = {}) {
+  if (!user || typeof user !== 'object') return;
+  if (user.isLoggedIn) {
+    if (source === 'sync' && isLoggedIn && currentUser.userId === user.userId) {
+      return;
+    }
+    applyAuthenticatedSession(user);
+    return;
+  }
+  if (!isLoggedIn) return;
+  applyGuestSession();
+  if (gameState.mode !== 'GATE' && gameState.mode !== 'LOADING') {
+    exitToGate();
+  }
+}
+
 function openGateAuthModal() {
   if (gameState.mode !== 'GATE' || gateAuthOpen) return;
   audio.playMenuSelect();
   gateAuthError = '';
+  gateAuthStatus = '';
   gateAuthIdx = 0;
   gateAuthOpen = true;
 }
@@ -6116,6 +6228,7 @@ function exitToGate() {
   practiceWeatherModal = null;
   activeConfirm = null;
   gateAuthError = '';
+  gateAuthStatus = '';
   gateAuthIdx = 0;
   gateAuthOpen = false;
   gameState.mode = 'GATE';
@@ -6137,22 +6250,27 @@ async function chooseGateAuth(idx) {
   }
   if (idx === 0) {
     audio.playMenuSelect();
-    gateAuthBusy = true;
-    window.location.href = '/login';
+    gateAuthError = '';
+    const res = openFormbarLogin({ fallbackToRedirect: true });
+    if (res && res.openedInNewTab) {
+      gateAuthStatus = 'FORMBAR LOGIN OPENED IN NEW TAB — COMPLETE SIGN-IN TO CONTINUE';
+    }
     return;
   }
   audio.playMenuSelect();
   if (!isLoggedIn) {
     gateAuthOpen = false;
+    gateAuthStatus = '';
     openMainMenu();
     return;
   }
   gateAuthBusy = true;
   gateAuthError = '';
+  gateAuthStatus = '';
   try {
     const resp = await fetch('/session/end', { method: 'POST', credentials: 'same-origin' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    applyGuestSession();
+    if (isLoggedIn) applyGuestSession();
     gateAuthOpen = false;
     openMainMenu();
   } catch (err) {
@@ -6295,6 +6413,15 @@ async function boot() {
     booting = false;
   }
 }
+
+authClient.connect({
+  onAuthUpdate: handleRemoteAuthUpdate,
+  onPopupBlocked: () => {
+    if (gameState.mode !== 'LOADING') {
+      openLoginRequiredModal();
+    }
+  },
+});
 
 requestAnimationFrame(loop);
 boot();

@@ -94,6 +94,162 @@ export class Track {
     if (trackScenery && trackScenery.data) {
       this._extractScenery(trackScenery);
     }
+    this.jumps = this._detectJumps();
+  }
+
+  /**
+   * Automatically detect ramp/jump zones along the main spline from surface & heightmap geometry.
+   * Works generally for overpass ramps, wall jumps, chasm gaps, and cliff drop-offs without
+   * hardcoding map IDs. Also identifies intersecting underpass spline passes for go-around recovery.
+   */
+  _detectJumps() {
+    const pts = this.spline;
+    const n = pts.length;
+    if (!n || !this.heightValues) return [];
+
+    const h = new Float32Array(n);
+    const surf = new Array(n);
+    const cumDist = new Float32Array(n + 1);
+    for (let i = 0; i < n; i++) {
+      h[i] = this.getHeightAt(pts[i].x, pts[i].y);
+      surf[i] = this.getSurfaceAt(pts[i].x, pts[i].y);
+      const next = pts[(i + 1) % n];
+      cumDist[i + 1] = cumDist[i] + Math.hypot(next.x - pts[i].x, next.y - pts[i].y);
+    }
+    const totalLen = cumDist[n] || this.totalLength || 1;
+    const isBlocked = (s) => s === SURFACE_TYPES.WALL || s === SURFACE_TYPES.OUT_OF_BOUNDS;
+    const stepDist = (a, b) => {
+      let d = cumDist[b] - cumDist[a];
+      if (d < 0) d += totalLen;
+      return d;
+    };
+
+    const jumps = [];
+    let i = 0;
+    while (i < n) {
+      if (isBlocked(surf[i])) {
+        i++;
+        continue;
+      }
+
+      const nextIdx = (i + 1) % n;
+      const dNext = Math.max(0.1, stepDist(i, nextIdx));
+      const dhNext = h[i] - h[nextIdx];
+      const nextBlocked = isBlocked(surf[nextIdx]);
+      const isSharpCliff = dhNext >= 6.0 && (dhNext / dNext) >= 1.1;
+
+      if (!nextBlocked && !isSharpCliff) {
+        i++;
+        continue;
+      }
+
+      const lipIdx = i;
+      const preIdx = (lipIdx - 2 + n) % n;
+      const preDist = Math.max(1, stepDist(preIdx, lipIdx));
+      const lipSlope = (h[lipIdx] - h[preIdx]) / preDist;
+
+      // Ignore continuous downhill dirt steps with no wall/OOB gap and no ramp approach
+      if (!nextBlocked && lipSlope < -0.02) {
+        i++;
+        continue;
+      }
+
+      // Scan forward from lipIdx to map out the gap, any walls/OOB to clear, and the landing point
+      let hasWallInGap = false;
+      let maxWallZ = -Infinity;
+      let minGapZ = h[lipIdx];
+      let lastHazardStep = 0;
+      let lastCliffStep = 1;
+      for (let step = 1; step <= 64; step++) {
+        const j = (lipIdx + step) % n;
+        const dist = stepDist(lipIdx, j);
+        if (dist > 175) break;
+        if (h[j] < minGapZ) minGapZ = h[j];
+        if (isBlocked(surf[j])) {
+          hasWallInGap = true;
+          if (h[j] > maxWallZ) maxWallZ = h[j];
+          lastHazardStep = step;
+        } else if (!hasWallInGap && h[j] < h[lipIdx] - 4.0) {
+          lastCliffStep = step;
+        }
+      }
+
+      const farHazardStep = hasWallInGap ? lastHazardStep : Math.max(2, Math.min(16, lastCliffStep));
+      const farHazardIdx = (lipIdx + farHazardStep) % n;
+      const landStep = farHazardStep + 1;
+      const landIdx = (lipIdx + landStep) % n;
+
+      const lipPt = pts[lipIdx];
+      const farHazardPt = pts[farHazardIdx];
+      const landPt = pts[landIdx];
+      const clearDist = Math.hypot(farHazardPt.x - lipPt.x, farHazardPt.y - lipPt.y);
+      const clearZ = hasWallInGap ? maxWallZ : h[landIdx];
+      const clampedLipSlope = Math.max(0, lipSlope);
+
+      // Solve minimum horizontal launch speed to clear farHazardPt above clearZ (physics GRAVITY = 135)
+      let lo = 60;
+      let hi = 320;
+      for (let iter = 0; iter < 14; iter++) {
+        const v = (lo + hi) * 0.5;
+        const climbVz = Math.min(20, Math.max(0, v * clampedLipSlope * 0.52 * 0.95));
+        const dz = h[lipIdx] - (clearZ + 1.0);
+        const disc = climbVz * climbVz + 2 * 135 * dz;
+        const tFlight = disc > 0 ? (climbVz + Math.sqrt(disc)) / 135 : 0;
+        const reach = v * tFlight * 0.96;
+        if (reach >= clearDist) hi = v;
+        else lo = v;
+      }
+      const minLaunchSpeed = hi;
+      const targetLaunchSpeed = minLaunchSpeed + 22;
+
+      // Detect if an alternate open spline pass crosses through the gap (e.g. underpass road)
+      const midIdx = (lipIdx + Math.max(1, Math.floor(farHazardStep / 2))) % n;
+      const midPt = pts[midIdx];
+      let underpassIdx = -1;
+      let bestUnderDist = 44;
+      for (let k = 0; k < n; k++) {
+        let dt = Math.abs(pts[k].t - lipPt.t);
+        if (dt > 0.5) dt = 1 - dt;
+        if (dt < 0.08) continue;
+        const d = Math.hypot(pts[k].x - midPt.x, pts[k].y - midPt.y);
+        if (d < bestUnderDist) {
+          const ahead = pts[(k + 3) % n];
+          if (!isBlocked(this.getSurfaceAt(ahead.x, ahead.y))) {
+            bestUnderDist = d;
+            underpassIdx = k;
+          }
+        }
+      }
+
+      const approachDist = Math.max(360, clearDist * 4.5);
+      const approachSpanT = Math.min(0.18, approachDist / totalLen);
+
+      jumps.push({
+        index: jumps.length,
+        lipIdx,
+        lipT: lipPt.t,
+        lipZ: h[lipIdx],
+        lipSlope: clampedLipSlope,
+        farHazardIdx,
+        landIdx,
+        landT: landPt.t,
+        clearDist,
+        clearZ,
+        hasWallInGap,
+        minGapZ,
+        minLaunchSpeed,
+        targetLaunchSpeed,
+        approachSpanT,
+        underpassIdx,
+        underpassT: underpassIdx >= 0 ? pts[underpassIdx].t : -1,
+      });
+
+      const skip = Math.max(landStep + 3, 6);
+      if (lipIdx + skip >= n) break;
+      i = lipIdx + skip;
+    }
+
+    return jumps;
   }
 
   /**

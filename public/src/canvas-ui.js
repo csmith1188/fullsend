@@ -1615,6 +1615,11 @@ export class CanvasMenuUI {
       ctx.fillStyle = COL.red;
       ctx.textAlign = 'center';
       ctx.fillText(this._fitText(ctx, vm.gateAuthError, fw - 32), UI_W * 0.5, fy + 220);
+    } else if (vm.gateAuthStatus) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.gold;
+      ctx.textAlign = 'center';
+      ctx.fillText(this._fitText(ctx, vm.gateAuthStatus, fw - 32), UI_W * 0.5, fy + 220);
     }
 
     const btnW = fw - 48;

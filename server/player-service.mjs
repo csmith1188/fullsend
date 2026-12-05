@@ -1196,6 +1196,48 @@ export async function commitBrokenPartUids(db, userId, buildId = null, uids = []
   });
 }
 
+/**
+ * Between tournament rounds, if a player finished the race with exactly 1 broken
+ * required part on their build, Pit Girl fixes that part before checking next-round
+ * eligibility. If 2+ required parts are broken (or 0), nothing is repaired.
+ */
+export async function pitGirlRepairSingleBrokenRequiredPart(db, userId, buildId = null) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const build = buildId
+      ? state.builds.find((b) => b.id === buildId)
+      : state.builds[state.activeBuildIdx];
+    if (!build || !build.parts) {
+      return { repairedPart: null, player: state };
+    }
+
+    const brokenRequired = [];
+    for (const slot of REQUIRED_SLOTS) {
+      const part = build.parts[slot.key];
+      if (part && part.broken) {
+        brokenRequired.push({ slotKey: slot.key, part });
+      }
+    }
+
+    if (brokenRequired.length !== 1) {
+      return { repairedPart: null, player: state };
+    }
+
+    const { slotKey, part } = brokenRequired[0];
+    part.broken = false;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return {
+      repairedPart: {
+        uid: part.uid,
+        partId: part.partId,
+        slotKey,
+        name: PARTS_CATALOG[part.partId]?.name || part.partId,
+      },
+      player: saved,
+    };
+  });
+}
+
 export async function breakRandomPartsOnExplosion(db, userId, buildId = null) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);

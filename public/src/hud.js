@@ -47,6 +47,14 @@ export function ordinal(n) {
   return `${n}TH`;
 }
 
+function getRadioPortraitImage(assets, charId) {
+  if (!assets) return null;
+  if (assets.radioPortraits) {
+    return assets.radioPortraits[charId] || assets.radioPortraits.pit_girl || assets.pitGirlRadioImg || null;
+  }
+  return assets.pitGirlRadioImg || null;
+}
+
 function drawRadioPortrait(ctx, img, progress, bottomY, targetW) {
   if (!img || !Number.isFinite(progress) || progress <= 0.001) return;
   const imgW = img.naturalWidth || img.width;
@@ -188,9 +196,13 @@ export function renderHUD(ctx, state, assets) {
   ctx.save();
   ctx.textBaseline = 'top';
 
-  // --- Radio Crew Portrait (slides in from bottom-left behind HUD elements) ---
-  if (assets && assets.pitGirlRadioImg && state.radioPortrait && state.radioPortrait.p1 > 0.001) {
-    drawRadioPortrait(ctx, assets.pitGirlRadioImg, state.radioPortrait.p1, SCREEN_H, 161);
+  // --- Radio Character Portrait (slides in from bottom-left behind HUD elements) ---
+  if (assets && state.radioPortrait && state.radioPortrait.p1 > 0.001) {
+    const portraitChar = state.radioPortraitChar ? state.radioPortraitChar.p1 : 'pit_girl';
+    const portraitImg = getRadioPortraitImage(assets, portraitChar);
+    if (portraitImg) {
+      drawRadioPortrait(ctx, portraitImg, state.radioPortrait.p1, SCREEN_H, 161);
+    }
   }
 
   // --- Top-left: Mode / Rank & Lap ---
@@ -750,12 +762,18 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
   ctx.translate(0, vpY);
   ctx.textBaseline = 'top';
 
-  // --- Radio Crew Portrait (slides in from bottom-left behind HUD elements) ---
+  // --- Radio Character Portrait (slides in from bottom-left behind HUD elements) ---
   const splitPortrait = state.radioPortrait
     ? (playerNum === 2 ? state.radioPortrait.p2 : state.radioPortrait.p1)
     : 0;
-  if (assets && assets.pitGirlRadioImg && splitPortrait > 0.001) {
-    drawRadioPortrait(ctx, assets.pitGirlRadioImg, splitPortrait, vpH, 95);
+  if (assets && splitPortrait > 0.001) {
+    const splitPortraitChar = state.radioPortraitChar
+      ? (playerNum === 2 ? state.radioPortraitChar.p2 : state.radioPortraitChar.p1)
+      : 'pit_girl';
+    const portraitImg = getRadioPortraitImage(assets, splitPortraitChar);
+    if (portraitImg) {
+      drawRadioPortrait(ctx, portraitImg, splitPortrait, vpH, 95);
+    }
   }
 
   // --- Top-left: P1/P2 Tag + Rank/Mode + Lap + Time ---

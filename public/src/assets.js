@@ -1339,7 +1339,21 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
       .catch(() => [part.id, null])
   );
 
-  const [carSheetImg, suvSheetImg, cherokeeSheetImg, truckSheetImg, controlsSnesImg, controlsKeyboardImg, pitGirlRadioImg, mapBundle, iconEntries] = await Promise.all([
+  const [
+    carSheetImg,
+    suvSheetImg,
+    cherokeeSheetImg,
+    truckSheetImg,
+    controlsSnesImg,
+    controlsKeyboardImg,
+    pitGirlRadioImg,
+    aceRadioImg,
+    davidRadioImg,
+    gravelRadioImg,
+    markRadioImg,
+    mapBundle,
+    iconEntries,
+  ] = await Promise.all([
     loadImage('assets/car-sprites.png'),
     loadImage('assets/suv-sprites.png'),
     loadImage('assets/cherokee-sprites.png'),
@@ -1347,9 +1361,21 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     loadImage('assets/ui/controls-snes.png').catch(() => null),
     loadImage('assets/ui/controls-keyboard.png').catch(() => null),
     loadImage('assets/gfx/pit_girl_radio_cropped.png').catch(() => null),
+    loadImage('assets/gfx/ace_cropped.png').catch(() => null),
+    loadImage('assets/gfx/david_cropped.png').catch(() => null),
+    loadImage('assets/gfx/gravel_cropped.png').catch(() => null),
+    loadImage('assets/gfx/mark_cropped.png').catch(() => null),
     loadMapBundle(initialMap),
     Promise.all(partIconPromises),
   ]);
+
+  const radioPortraits = {
+    pit_girl: pitGirlRadioImg,
+    ace: aceRadioImg,
+    david: davidRadioImg,
+    gravel: gravelRadioImg,
+    mark: markRadioImg,
+  };
 
   const partIcons = new Map();
   for (const [id, img] of iconEntries) {
@@ -1378,6 +1404,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     controlsSnesImg,
     controlsKeyboardImg,
     pitGirlRadioImg,
+    radioPortraits,
     boulderSheet: createBoulderSpriteSheet(),
     treeSheet: createTreeSpriteSheet(),
     grassTuftSheet: createGrassTuftSpriteSheet(),

@@ -16,6 +16,7 @@ import {
   lowLiftVulnerability,
   computeDriftWearRate,
   wetPavementHandlingMult,
+  LOW_INTEGRITY_ACTION_FLOOR,
 } from './physics.js';
 
 // 4th gear: the ratio a clean run wants to hold when estimating resistance.
@@ -81,6 +82,8 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     branchHintIdx: -1,
     approachingBranchIdx: -1,
     branchDecisions: {},
+    goAroundSplineIdx: -1,
+    reverseRunupTimer: 0,
     rngState: seed != null ? (((seed >>> 0) ^ Math.imul(slotIndex + 1, 0x9e3779b1)) >>> 0) : null,
   };
 }
@@ -112,8 +115,11 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
 
   let totalTime = entryPenaltySec;
   let totalWear = 0;
+  let totalHeal = 0;
   let stallRisk = 0;
   let prevSlope = 0;
+  const missingInt = clamp(100 - racer.integrity, 0, 100);
+  const routePitNeed = Math.pow(missingInt / 100, 1.25);
 
   for (let i = 0; i < count; i++) {
     const pt = samples[i];
@@ -125,6 +131,7 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
     let bestProbeScore = Infinity;
     let bestSegTime = segDist / baseCruiseSpeed;
     let bestSegWear = 0;
+    let bestSegHeal = 0;
     let bestSlope = 0;
     let bestStall = 0;
 
@@ -209,17 +216,22 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
       const segTime = segDist / effSpeed;
 
       let segWear = 0;
+      let segHeal = 0;
       if (isOffroad) {
         segWear += estLiftDamageRate * segTime;
+      } else if (surf === SURFACE_TYPES.PIT_STRIP && missingInt > 5) {
+        segHeal = Math.min(missingInt, 42 * segTime);
       }
 
       // High-lift rigs prefer the straighter probe. Low-lift cars take the fast groove probe.
       const straightBias = Math.abs(lat) * (1 - grooveNeed) * 0.003;
-      const probeScore = segTime + segWear * 0.14 + probeStall + straightBias;
+      const healCredit = segHeal * (0.04 + routePitNeed * 0.14);
+      const probeScore = segTime + segWear * 0.14 - healCredit + probeStall + straightBias;
       if (probeScore < bestProbeScore) {
         bestProbeScore = probeScore;
         bestSegTime = segTime;
         bestSegWear = segWear;
+        bestSegHeal = segHeal;
         bestSlope = fwdSlope;
         bestStall = probeStall;
       }
@@ -231,16 +243,18 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
     } else {
       totalTime += bestSegTime;
       totalWear += bestSegWear;
+      totalHeal += bestSegHeal;
       stallRisk += bestStall;
       prevSlope = bestSlope;
     }
   }
 
-  // Convert expected integrity wear & survival risk into equivalent seconds.
+  // Convert expected integrity wear, pit healing & survival risk into equivalent seconds.
   // Low-lift / fragile builds strongly value preserving integrity (enables boosting
   // and avoids wrecking or forced pit stops); high-lift crawlers shrug off rough wear.
-  const netWear = Math.max(0, totalWear);
-  const integrityMargin = racer.integrity - netWear;
+  const effectiveHeal = Math.min(missingInt, totalHeal);
+  const netWear = Math.max(0, totalWear - effectiveHeal);
+  const integrityMargin = racer.integrity - totalWear + effectiveHeal;
   let wearPenaltySec = 0;
   if (integrityMargin < 18) {
     // Route risks wrecking this vehicle -> massive avoidance penalty
@@ -250,9 +264,11 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
     const lowLiftSensitivity = 0.08 + (1 - liftFactor) * 0.36;
     wearPenaltySec = netWear * lowLiftSensitivity * lowIntegrityMult;
   }
+  // Reward routes that pass through an available pit strip proportionally to missing integrity
+  const pitRouteBonusSec = effectiveHeal * routePitNeed * 0.12;
 
   return {
-    cost: totalTime + wearPenaltySec + stallRisk,
+    cost: totalTime + wearPenaltySec - pitRouteBonusSec + stallRisk,
     time: totalTime,
     wear: netWear,
   };
@@ -305,7 +321,12 @@ function scoreCandidateLane(
   cornerSharpness,
   sampleLookFn,
   midPointFn,
-  approachBiasLane = null
+  approachBiasLane = null,
+  pitAvoidPenalty = 0,
+  approachingJump = null,
+  pitNeed = 0,
+  pitBiasLane = null,
+  pitBiasWeight = 0
 ) {
   const spec = racer.spec;
   const push = cruisePush(spec);
@@ -329,11 +350,28 @@ function scoreCandidateLane(
     cost += Math.abs(lane - approachBiasLane) * 0.95;
   }
 
+  // When an available pit strip is ahead (or we are alongside it), pull toward its center
+  // proportionally to how much integrity is missing.
+  if (pitBiasLane !== null && pitBiasWeight > 0) {
+    cost += Math.abs(lane - pitBiasLane) * pitBiasWeight;
+  }
+
   // Sample 3 lookahead distances along this lane
   let prevSlope = racer.prevFwdSlope || 0;
 
   for (let i = 0; i < 3; i++) {
     const sp = sampleLookFn(i);
+    // If approaching a jump and this lookahead sample lands inside the airborne gap,
+    // ignore the ground hazards/walls below the jump trajectory so bots don't swerve off the ramp!
+    if (
+      approachingJump &&
+      sp &&
+      typeof sp.t === 'number' &&
+      forwardDeltaT(approachingJump.lipT, sp.t) > 0 &&
+      forwardDeltaT(sp.t, approachingJump.landT) > 0
+    ) {
+      continue;
+    }
     const wx = sp.x + sp.nx * lane;
     const wy = sp.y + sp.ny * lane;
     const surf = track.getSurfaceAt(wx, wy);
@@ -361,9 +399,13 @@ function scoreCandidateLane(
     } else if (surf === SURFACE_TYPES.BOOST) {
       cost -= 42;
     } else if (surf === SURFACE_TYPES.PIT_STRIP) {
-      if (racer.integrity < 48) cost -= 155;
-      else if (racer.integrity < 72) cost -= 82;
-      else if (racer.integrity < 88) cost -= 24;
+      if (pitAvoidPenalty > 0) {
+        // Bots know they cannot boost while on a pit strip — stay off it when boosting (e.g. jump approach)
+        cost += pitAvoidPenalty;
+      } else if (pitNeed > 0.04) {
+        // Prioritize pit strips continuously by how much integrity is missing (up to -260 at 0% integrity)
+        cost -= 25 + pitNeed * 235;
+      }
     }
 
     // 2. Terrain incline & climbability check (Torque + Power + Lift aware!)
@@ -411,13 +453,15 @@ function scoreCandidateLane(
     prevSlope = fwdSlope;
 
     // 3. Cornering & banked-turn line optimization (Handling aware!)
+    // Yield corner apex bias when actively prioritizing a pit strip at low integrity.
     if (cornerSharpness > 0.22 && i === 1 && approachBiasLane === null) {
+      const cornerPriority = (pitBiasLane !== null && pitNeed > 0.25) ? Math.max(0.15, 1 - pitNeed * 0.85) : 1.0;
       const apexLane = turnDir * 24;
       const bankLane = -turnDir * 16;
       if (handlingFactor >= 1.0) {
-        cost += Math.abs(lane - apexLane) * 0.36 * cornerSharpness;
+        cost += Math.abs(lane - apexLane) * 0.36 * cornerSharpness * cornerPriority;
       } else {
-        cost += Math.abs(lane - bankLane) * 0.24 * cornerSharpness;
+        cost += Math.abs(lane - bankLane) * 0.24 * cornerSharpness * cornerPriority;
       }
     }
   }
@@ -451,6 +495,138 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const push = cruisePush(spec);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const branches = track.branches || [];
+  const jumps = track.jumps || [];
+
+  // -------------------------------------------------------------------------
+  // 0. Jump Missed / Go-Around Recovery & Approaching-Jump Detection
+  // -------------------------------------------------------------------------
+  if (ai.reverseRunupTimer > 0) {
+    ai.reverseRunupTimer = Math.max(0, ai.reverseRunupTimer - dt);
+  }
+
+  let guideT = racer.trackT;
+  if (ai.goAroundSplineIdx >= 0) {
+    const gc = track.findClosestSpline(racer.x, racer.y, ai.goAroundSplineIdx);
+    ai.goAroundSplineIdx = gc.index;
+    guideT = gc.t;
+    // Exit go-around once racer.trackT has synced onto the lower/alternate pass
+    if (Math.abs(forwardDeltaT(gc.t, racer.trackT)) < 0.045) {
+      ai.goAroundSplineIdx = -1;
+      guideT = racer.trackT;
+    }
+  } else if (!racer.airborne && !racer.finished && jumps.length > 0) {
+    // Detect if this bot missed a jump (landed short inside the gap below clearance height,
+    // or is grounded right in front of a barrier wall blocking the jump spline).
+    for (let i = 0; i < jumps.length; i++) {
+      const jp = jumps[i];
+      const gapSpanT = Math.max(0.004, forwardDeltaT(jp.lipT, jp.landT));
+      const dFromLip = forwardDeltaT(jp.lipT, racer.trackT);
+      const inGap = dFromLip >= -0.003 && dFromLip <= gapSpanT + 0.004;
+      const belowClearance = racer.z < jp.clearZ - 1.0;
+
+      if (inGap && belowClearance) {
+        if (jp.underpassIdx >= 0) {
+          const gc = track.findClosestSpline(racer.x, racer.y, jp.underpassIdx);
+          ai.goAroundSplineIdx = gc.index;
+          ai.activeBranchIdx = -1;
+          ai.branchHintIdx = -1;
+          guideT = gc.t;
+        } else if (ai.reverseRunupTimer <= 0) {
+          ai.reverseRunupTimer = 1.4;
+        }
+        break;
+      }
+    }
+  }
+
+  let approachingJump = null;
+  let distToJumpLipT = Infinity;
+  if (ai.goAroundSplineIdx < 0 && ai.activeBranchIdx < 0 && !racer.finished && jumps.length > 0) {
+    for (let i = 0; i < jumps.length; i++) {
+      const jp = jumps[i];
+      const dToLip = forwardDeltaT(guideT, jp.lipT);
+      if (dToLip > 0 && dToLip <= jp.approachSpanT && dToLip < distToJumpLipT) {
+        distToJumpLipT = dToLip;
+        approachingJump = jp;
+      }
+    }
+  }
+
+  const totalLaps = (Number.isFinite(totalLapsOverride) && totalLapsOverride > 0)
+    ? totalLapsOverride
+    : ((track.mapDef && track.mapDef.laps) || 3);
+  const onFinalLapSprint = racer.lap >= totalLaps && guideT > 0.72;
+
+  // Need to boost for an upcoming jump?
+  // Stay off pit strips and boost immediately when we have enough integrity;
+  // only allow a brief pit recharge if we arrive critically low (< 20) while still well before the ramp.
+  const needsJumpBoost = Boolean(
+    approachingJump &&
+    (racer.speed < approachingJump.targetLaunchSpeed || (spec.topSpeed || 160) < approachingJump.targetLaunchSpeed * 1.05)
+  );
+  let readyToBoostForJump = false;
+  let mustAvoidPitForJump = false;
+  if (approachingJump && needsJumpBoost) {
+    const remDist = distToJumpLipT * (track.totalLength || 3000);
+    const inFinalRunway = remDist <= 185;
+    const critLowEarly = racer.integrity < 20 && !inFinalRunway;
+    readyToBoostForJump = !critLowEarly && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR + 2;
+    mustAvoidPitForJump = !critLowEarly;
+  }
+  const pitAvoidPenalty = mustAvoidPitForJump
+    ? 180
+    : ((racer.integrity >= 92 || (onFinalLapSprint && racer.integrity > 45)) ? 32 : 0);
+
+  // Continuous pit-strip priority based on how much integrity is missing (0 at 100% -> 1.0 at 0%)
+  const missingIntFrac = clamp((100 - racer.integrity) / 100, 0, 1);
+  const rawPitNeed = Math.pow(missingIntFrac, 1.25);
+  const pitNeed = mustAvoidPitForJump
+    ? 0
+    : (onFinalLapSprint && racer.integrity > 35 ? rawPitNeed * 0.35 : rawPitNeed);
+
+  // Detect an available pit strip ahead or alongside us on the main track so bots line up early
+  let targetPit = null;
+  let inTargetPit = false;
+  if (
+    ai.activeBranchIdx < 0 &&
+    ai.goAroundSplineIdx < 0 &&
+    !racer.finished &&
+    !mustAvoidPitForJump &&
+    pitNeed > 0.06 &&
+    track.pitStrips &&
+    track.pitStrips.length > 0
+  ) {
+    const pitApproachSpanT = clamp(260 / Math.max(1200, track.totalLength || 3000), 0.055, 0.13);
+    let bestPitDistT = Infinity;
+    for (let i = 0; i < track.pitStrips.length; i++) {
+      const pit = track.pitStrips[i];
+      // Skip pit strips that sit directly on a jump's boost runway when we already have enough integrity to jump
+      let pitBlocksJump = false;
+      if (racer.integrity >= 20 && jumps.length > 0) {
+        for (let j = 0; j < jumps.length; j++) {
+          const dPitToLip = forwardDeltaT(pit.tStart, jumps[j].lipT);
+          if (dPitToLip >= 0 && dPitToLip <= jumps[j].approachSpanT) {
+            pitBlocksJump = true;
+            break;
+          }
+        }
+      }
+      if (pitBlocksJump) continue;
+      const pitLenT = Math.max(0.01, forwardDeltaT(pit.tStart, pit.tEnd));
+      const dFromStart = forwardDeltaT(pit.tStart, guideT);
+      const isInside = dFromStart >= 0 && dFromStart <= pitLenT;
+      if (isInside) {
+        targetPit = pit;
+        inTargetPit = true;
+        break;
+      }
+      const dToStart = forwardDeltaT(guideT, pit.tStart);
+      if (dToStart > 0 && dToStart <= pitApproachSpanT && dToStart < bestPitDistT) {
+        bestPitDistT = dToStart;
+        targetPit = pit;
+      }
+    }
+  }
 
   // -------------------------------------------------------------------------
   // 1. Branch Route Planning & State Transitions
@@ -578,10 +754,17 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // Standard main-spline lookahead (normalized by track.totalLength so 1.5x Blue Square maps
     // have the same world-space lookahead as 1.0x Green Circle maps!)
     const lenScale = 3000 / Math.max(1800, track.totalLength || 3000);
-    const lookAheadT = (0.025 + clamp(racer.speed / 5400, 0, 0.025)) * lenScale;
-    const nearSample = track.sampleAtT(racer.trackT + 0.012 * lenScale);
-    targetSample = track.sampleAtT(racer.trackT + lookAheadT);
-    const farSample = track.sampleAtT(racer.trackT + lookAheadT * 1.85);
+    const baseLookAheadT = (0.025 + clamp(racer.speed / 5400, 0, 0.025)) * lenScale;
+    // Shorten lookahead when decisively changing lanes (pulling off a pit strip to boost for a jump,
+    // or snapping onto an available pit strip while missing significant integrity).
+    const snappingOffPit = mustAvoidPitForJump && racer.surface === SURFACE_TYPES.PIT_STRIP;
+    const snappingOntoPit = inTargetPit && pitNeed > 0.35 && racer.surface !== SURFACE_TYPES.PIT_STRIP;
+    const lookAheadT = snappingOffPit
+      ? baseLookAheadT * 0.45
+      : (snappingOntoPit ? baseLookAheadT * 0.65 : baseLookAheadT);
+    const nearSample = track.sampleAtT(guideT + 0.012 * lenScale);
+    targetSample = track.sampleAtT(guideT + lookAheadT);
+    const farSample = track.sampleAtT(guideT + baseLookAheadT * 1.85);
 
     const signedCorner = wrapAngle(farSample.heading - nearSample.heading);
     cornerSharpness = Math.abs(signedCorner);
@@ -597,16 +780,21 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
 
     const lookOffsets = [0.010 * lenScale, 0.022 * lenScale, 0.036 * lenScale];
-    const sampleLookFn = (idx) => track.sampleAtT(racer.trackT + lookOffsets[idx]);
-    const midPointFn = () => track.sampleAtT(racer.trackT + 0.018 * lenScale);
+    const sampleLookFn = (idx) => track.sampleAtT(guideT + lookOffsets[idx]);
+    const midPointFn = () => track.sampleAtT(guideT + 0.018 * lenScale);
 
     if (!racer.startedRace) {
       // Hold assigned staggered grid lane off the line to prevent start-grid collisions
       bestLane = ai.preferredLane;
     } else {
+      const pitBiasLane = targetPit ? targetPit.lateral : null;
+      const pitBiasWeight = targetPit ? pitNeed * (inTargetPit ? 2.5 : 1.65) : 0;
+      const candidateLanes = targetPit
+        ? [...MAIN_CANDIDATE_LANES, targetPit.lateral]
+        : MAIN_CANDIDATE_LANES;
       let bestCost = Infinity;
-      for (let i = 0; i < MAIN_CANDIDATE_LANES.length; i++) {
-        const lane = MAIN_CANDIDATE_LANES[i];
+      for (let i = 0; i < candidateLanes.length; i++) {
+        const lane = candidateLanes[i];
         const c = scoreCandidateLane(
           lane,
           racer,
@@ -616,7 +804,12 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
           cornerSharpness,
           sampleLookFn,
           midPointFn,
-          approachBiasLane
+          approachBiasLane,
+          pitAvoidPenalty,
+          approachingJump,
+          pitNeed,
+          pitBiasLane,
+          pitBiasWeight
         );
         if (c < bestCost) {
           bestCost = c;
@@ -638,8 +831,14 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     ai.stuckTimer = Math.max(0, ai.stuckTimer - dt * 2);
   }
 
-  // Smoothly transition toward the chosen optimal lane (faster on branches or when avoiding a wall/hill)
-  const laneRate = ai.stuckTimer > 0.35 ? 7.2 : (ai.activeBranchIdx >= 0 ? 6.5 : 5.2);
+  // Smoothly transition toward the chosen optimal lane (faster when pulling off a pit strip to boost for a jump,
+  // lining up for an available pit strip when damaged, on branches, or when avoiding a wall/hill)
+  let laneRate = ai.stuckTimer > 0.35 ? 7.2 : (ai.activeBranchIdx >= 0 ? 6.5 : 5.2);
+  if (mustAvoidPitForJump && racer.surface === SURFACE_TYPES.PIT_STRIP) {
+    laneRate = 9.5;
+  } else if (targetPit && pitNeed > 0.25) {
+    laneRate = Math.max(laneRate, 6.5 + pitNeed * 2.8);
+  }
   ai.currentLane += (bestLane - ai.currentLane) * Math.min(1, laneRate * dt);
 
   const tx = targetSample.x + targetSample.nx * ai.currentLane;
@@ -706,9 +905,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     brake = 0.55;
   }
 
-  // If facing a steep climb or recovering from rollback, stay on full throttle!
+  // If facing a steep climb, approaching a jump, or recovering from rollback, stay on full throttle!
   const aheadSlope = track.getSlopeAlong(racer.x, racer.y, fx, fy, 3.5);
-  if (aheadSlope > 0.08 || ai.stuckTimer > 0.2) {
+  if (aheadSlope > 0.08 || ai.stuckTimer > 0.2 || (approachingJump && Math.abs(headingErr) < 0.38)) {
     throttle = 1.0;
     brake = 0;
   }
@@ -717,7 +916,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let pitAhead = false;
   if (ai.activeBranchIdx < 0 && track.mapDef && track.mapDef.pitStrips) {
     for (const pit of track.mapDef.pitStrips) {
-      const dPit = forwardDeltaT(racer.trackT, pit.tStart);
+      const dPit = forwardDeltaT(guideT, pit.tStart);
       if (dPit > 0.005 && dPit < 0.11) {
         pitAhead = true;
         break;
@@ -726,16 +925,15 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   }
 
   // Smart aggressive turbo boost:
+  //  - Never boosts mid-air (boost is a boost to engine power, not mid-air thrust).
+  //  - Never boosts while on a Pit Strip (boost is disabled on Pit Strips).
+  //  - Always boosts when heading toward a jump if below target launch speed!
   //  - Heavy lifted builds save integrity offroad and spend it boosting on pavement straights!
   //  - Low-lift builds preserve enough integrity to survive rough dirt/rock sections without wrecking!
   //  - Keeps extra integrity buffer when in close traffic so pack bumps don't cause wrecks!
   //  - Burns extra integrity when approaching a Pit Strip, trailing the player, or sprinting to the finish!
   ai.boostCooldown -= dt;
   const aiLiftArmor = clamp(spec.liftArmor ?? (aiLiftFactor * 0.78), 0, 0.92);
-  const totalLaps = (Number.isFinite(totalLapsOverride) && totalLapsOverride > 0)
-    ? totalLapsOverride
-    : ((track.mapDef && track.mapDef.laps) || 3);
-  const onFinalLapSprint = racer.lap >= totalLaps && racer.trackT > 0.72;
 
   let inTraffic = false;
   for (const other of allRacers) {
@@ -762,29 +960,64 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     boostIntFloor = Math.min(boostIntFloor, sprintFloor);
   }
 
+  const canBoostNow = !racer.airborne && racer.surface !== SURFACE_TYPES.PIT_STRIP && !racer.finished;
   let boost = false;
-  if (ai.stuckTimer > 0.45 && racer.integrity > 28) {
-    boost = true;
-  } else if (
-    aheadSlope > 0.14 &&
-    push < 0.95 &&
-    Math.abs(headingErr) < 0.30 &&
-    racer.integrity > 56 &&
-    (!aiOffroad || aiLiftFactor >= 0.30)
-  ) {
-    boost = true;
-  } else if (
-    ai.boostCooldown <= 0 &&
-    !sharpCorner &&
-    Math.abs(headingErr) < 0.24 &&
-    racer.integrity > boostIntFloor &&
-    (!aiOffroad || aiLiftArmor >= 0.35)
-  ) {
-    boost = true;
-    if (racer.integrity < boostIntFloor + 8) {
-      ai.boostCooldown = (aiLiftArmor > 0.60 && !aiOffroad)
-        ? (0.9 + nextAiRand(ai) * 0.9)
-        : (2.0 + nextAiRand(ai) * 1.5);
+  if (canBoostNow) {
+    if (
+      approachingJump &&
+      needsJumpBoost &&
+      readyToBoostForJump &&
+      racer.speed < approachingJump.targetLaunchSpeed * 1.05 &&
+      Math.abs(headingErr) < 0.36 &&
+      racer.integrity > LOW_INTEGRITY_ACTION_FLOOR + 2
+    ) {
+      boost = true;
+    } else if (ai.stuckTimer > 0.45 && racer.integrity > 28 && Math.abs(headingErr) < 0.35) {
+      boost = true;
+    } else if (
+      aheadSlope > 0.14 &&
+      push < 0.95 &&
+      Math.abs(headingErr) < 0.30 &&
+      racer.integrity > 56 &&
+      (!aiOffroad || aiLiftFactor >= 0.30)
+    ) {
+      boost = true;
+    } else if (
+      ai.boostCooldown <= 0 &&
+      !sharpCorner &&
+      !(inTargetPit && pitNeed > 0.30) &&
+      Math.abs(headingErr) < 0.24 &&
+      racer.integrity > boostIntFloor &&
+      (!aiOffroad || aiLiftArmor >= 0.35)
+    ) {
+      boost = true;
+      if (racer.integrity < boostIntFloor + 8) {
+        ai.boostCooldown = (aiLiftArmor > 0.60 && !aiOffroad)
+          ? (0.9 + nextAiRand(ai) * 0.9)
+          : (2.0 + nextAiRand(ai) * 1.5);
+      }
+    }
+  }
+
+  // 3-point turn / wall-escape reverse when recovering from a missed jump (or standalone jump run-up)
+  let reverse = false;
+  let finalSteer = steer;
+  if (!racer.finished && !racer.airborne) {
+    const wallAhead =
+      track.getSurfaceAt(racer.x + fx * 9, racer.y + fy * 9) === SURFACE_TYPES.WALL ||
+      track.getSurfaceAt(racer.x + fx * 16, racer.y + fy * 16) === SURFACE_TYPES.WALL;
+    if (ai.reverseRunupTimer > 0) {
+      throttle = 0;
+      brake = 1.0;
+      reverse = true;
+      boost = false;
+      finalSteer = -clamp(headingErr * 1.5, -0.6, 0.6);
+    } else if (ai.goAroundSplineIdx >= 0 && Math.abs(headingErr) > 0.65 && wallAhead) {
+      throttle = 0;
+      brake = 1.0;
+      reverse = true;
+      boost = false;
+      finalSteer = -Math.sign(headingErr || 1);
     }
   }
 
@@ -821,9 +1054,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   return {
     throttle,
     brake,
-    steer,
+    reverse,
+    steer: finalSteer,
     lean: Math.abs(headingErr) > 0.25 ? Math.sign(headingErr) * 0.35 : 0,
-    drift: allowAiDrift && canSafelyDrift && sharpCorner && Math.abs(headingErr) > 0.18 && racer.speed > 78 && handlingFactor >= 0.50,
+    drift: !reverse && allowAiDrift && canSafelyDrift && sharpCorner && Math.abs(headingErr) > 0.18 && racer.speed > 78 && handlingFactor >= 0.50,
     boost,
     toggle4wd,
   };

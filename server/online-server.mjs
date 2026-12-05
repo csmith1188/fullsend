@@ -26,6 +26,7 @@ import {
   selectActiveBuild,
   recordTournamentWin,
   commitBrokenPartUids,
+  pitGirlRepairSingleBrokenRequiredPart,
   resolveFacePlaceSales,
   refreshFacePlaceListings,
 } from './player-service.mjs';
@@ -788,12 +789,13 @@ class OnlineRaceRoom {
     return this._commitBrokenPartsForClient(client);
   }
 
-  async _applyPostRaceConsequences(client, { payout = 0, refreshFacePlace = false } = {}) {
+  async _applyPostRaceConsequences(client, { payout = 0, refreshFacePlace = false, allowPitGirlRepair = false } = {}) {
     if (!client || client.userId == null || !this.dbGet || !this.dbRun) {
-      return { brokenParts: [], facePlaceSales: null, listings: null, player: null, playerMoney: null };
+      return { brokenParts: [], pitGirlRepairedPart: null, facePlaceSales: null, listings: null, player: null, playerMoney: null };
     }
     const db = { get: this.dbGet, run: this.dbRun };
     let brokenParts = [];
+    let pitGirlRepairedPart = null;
     let latestPlayer = null;
     try {
       if (this._shouldBreakPartsForClient(client)) {
@@ -801,11 +803,20 @@ class OnlineRaceRoom {
         brokenParts = brk.brokenParts || [];
         latestPlayer = brk.player || null;
       }
+      if (allowPitGirlRepair) {
+        const repairRes = await pitGirlRepairSingleBrokenRequiredPart(db, client.userId, client.buildId);
+        if (repairRes && repairRes.repairedPart) {
+          pitGirlRepairedPart = repairRes.repairedPart;
+          brokenParts = brokenParts.filter((bp) => bp.uid !== pitGirlRepairedPart.uid);
+          latestPlayer = repairRes.player || latestPlayer;
+        }
+      }
       const saleRes = await resolveFacePlaceSales(db, client.userId);
       latestPlayer = saleRes.player;
       const listings = refreshFacePlace ? refreshFacePlaceListings(client.userId) : null;
       return {
         brokenParts,
+        pitGirlRepairedPart,
         facePlaceSales: {
           sold: saleRes.sold,
           soldBuilds: saleRes.soldBuilds,
@@ -818,7 +829,7 @@ class OnlineRaceRoom {
       };
     } catch (err) {
       console.error('[Online] Post-race consequence error:', err.message);
-      return { brokenParts: [], facePlaceSales: null, listings: null, player: null, playerMoney: null };
+      return { brokenParts: [], pitGirlRepairedPart: null, facePlaceSales: null, listings: null, player: null, playerMoney: null };
     }
   }
 
@@ -895,7 +906,13 @@ class OnlineRaceRoom {
 
         for (const c of this.clients.values()) {
           if (!c.connected) continue;
-          const post = await this._applyPostRaceConsequences(c, { payout: 0, refreshFacePlace: false });
+          const rRes = roundRacerById.get(c.racerId);
+          const playerFinished = Boolean(rRes && rRes.finished && !rRes.exploded && !(c.racer && c.racer.exploded));
+          const post = await this._applyPostRaceConsequences(c, {
+            payout: 0,
+            refreshFacePlace: false,
+            allowPitGirlRepair: playerFinished,
+          });
 
           let carBroken = false;
           let eliminatedNoVehicle = false;
@@ -913,7 +930,11 @@ class OnlineRaceRoom {
               checkBuildClassEligibility(curBuild, this.classId).eligible
             );
 
-            if (!curEligible) {
+            if (curEligible) {
+              c.build = curBuild;
+              c.stats = curStats;
+              c.spec = applyBuildToSpec(c.baseSpec || c.spec, curStats);
+            } else {
               carBroken = true;
               post.player.builds.forEach((b, idx) => {
                 if (!b || b.listedForSale) return;
@@ -952,6 +973,7 @@ class OnlineRaceRoom {
               raceStandings,
               standings,
               brokenParts: post.brokenParts,
+              pitGirlRepairedPart: post.pitGirlRepairedPart || null,
               carBroken,
               eliminatedNoVehicle,
               backupBuildIndices,

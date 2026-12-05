@@ -5,6 +5,9 @@
 - FacePlace -> FaceSpace Marketplace
 
 # Features
+
+- Trucks need power boost
+
 - Aspect Ratio settings
 - 8 or 10 drivers in a race
 - Faceplace sells named stock with all standard parts but one part missing

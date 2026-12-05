@@ -61,6 +61,10 @@ export const TORQUE_ACCEL_SCALE = (159.375 * 0.42) / (FIRST_GEAR_RATIO - ROLL_RE
 
 /** Manual turbo boost integrity drain per second before Wear Armor. */
 export const MANUAL_BOOST_WEAR_RATE = 25.5;
+/** Engine power multiplier while boosting (grounded). Boost is a boost to power, never mid-air speed. */
+export const BOOST_POWER_MULT = 3.0;
+/** Engine power multiplier while boosting during a drift. */
+export const DRIFT_BOOST_POWER_MULT = 1.65;
 /** Base drift wear rate (Integrity/s) at light-car weightFactor (0.72) before Wear Armor. */
 export const DRIFT_WEAR_BASE_RATE = 9.0;
 /** Reference light-car weightFactor (light cars pay low drift wear; heavier rigs scale steeply). */
@@ -738,10 +742,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     ? (racer.fourWdEngaged ? '4WD' : 'RWD')
     : baseDriveMode;
 
-  // Manual F-Zero turbo boost (consumes Integrity, mitigated by Wear Armor; disabled while on Pit Strips, at low Integrity, or with no power output!)
+  // Manual F-Zero turbo boost (consumes Integrity, mitigated by Wear Armor;
+  // disabled while airborne, on Pit Strips, at low Integrity, or with no power output!)
   racer.manualBoosting = false;
   const onPitStrip = surface === SURFACE_TYPES.PIT_STRIP;
-  if (!noPowerOutput && input.boost && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
+  if (!racer.airborne && !noPowerOutput && input.boost && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
     racer.manualBoosting = true;
     racer.integrity = Math.max(0, racer.integrity - MANUAL_BOOST_WEAR_RATE * wearMitigation * dt);
   }
@@ -764,7 +769,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     applyIntegrityDamage(wearDamageRate * dt, DNF_REASONS.WEAR);
   }
 
-  const isBoosting = (racer.boostTimer > 0 || racer.manualBoosting) && !onPitStrip;
+  const isBoosting = !racer.airborne && (racer.boostTimer > 0 || racer.manualBoosting) && !onPitStrip;
 
   // Estimate current forward speed for steering authority
   const oldFx = Math.cos(racer.heading);
@@ -992,18 +997,19 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   let isReversing = false;
 
   if (racer.airborne) {
-    // Airborne horizontal physics: minimal air drag, no surface slowdown!
+    // Airborne horizontal physics: minimal air drag, no surface slowdown, and no mid-air boost thrust
+    // (boost increases engine power, which only drives the vehicle when wheels are grounded).
     const airDrag = input.brake > 0 ? 0.22 : 0.08;
     fwdSpeed -= fwdSpeed * airDrag * dt;
-    if (isBoosting && !racer.inReverse && fwdSpeed < spec.topSpeed * 1.26) {
-      fwdSpeed += 98.5 * dt;
-    }
     latSpeed *= Math.exp(-0.9 * dt);
   } else {
     // Grounded acceleration, braking, lift damage, slope gravity & boost.
-    // The gearbox converts engine power into wheel torque. That torque has to beat
-    // weight, rolling resistance, grade, and dirt before the car accelerates.
-    const enginePower = spec.enginePower ?? spec.powerFactor ?? 1.0;
+    // The gearbox converts engine power into wheel torque. Boost multiplies engine power
+    // so acceleration, climb push, and dirt push all scale naturally with gearing, mass, and traction.
+    const baseEnginePower = spec.enginePower ?? spec.powerFactor ?? 1.0;
+    const isDriftBoosting = isBoosting && driftActive;
+    const boostPowerMult = isBoosting ? (isDriftBoosting ? DRIFT_BOOST_POWER_MULT : BOOST_POWER_MULT) : 1.0;
+    const enginePower = baseEnginePower * boostPowerMult;
     const torqueFlat = spec.torqueFlat ?? 0;
     const weightFactor = clamp(spec.weightFactor ?? 1.0, 0.65, 1.85);
     const mass = effectiveMass(weightFactor, spec.overweightRatio ?? 0);
@@ -1118,7 +1124,6 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       onDirt,
     });
     let accel = noPowerOutput ? 0 : (torqueAccel(delivered, resistance, mass) * lugMult * powerCurve);
-    const isDriftBoosting = isBoosting && driftActive;
     if (isBoosting) {
       const boostCapFrac = isDriftBoosting
         ? Math.min(1.11, gearCfg.maxSpeedFrac * 1.12)
@@ -1126,14 +1131,15 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       const boostMaxMult = isDriftBoosting ? 1.10 : 1.22;
       activeGearCap = spec.topSpeed * boostCapFrac;
       maxSpd = Math.max(maxSpd * boostMaxMult, spec.topSpeed * surfSpeedMult * boostCapFrac);
-      accel *= isDriftBoosting ? 1.35 : 1.85;
     }
 
     // Cap forward acceleration by total speed so lateral slip cannot stack orthogonally with
     // forward throttle/boost to exceed maxSpd (especially while drifting + boosting).
     const maxFwdForTotalSpeed = Math.sqrt(Math.max(0, maxSpd * maxSpd - latSpeed * latSpeed));
 
-    const effectiveThrottle = noPowerOutput ? 0 : input.throttle;
+    const effectiveThrottle = noPowerOutput
+      ? 0
+      : (isBoosting && !racer.inReverse && input.brake <= 0 ? Math.max(input.throttle, 1) : input.throttle);
     let reverseAccel = 0;
     let reverseShortfall = 0;
     const weightBrakeMult = Math.pow(1 / weightFactor, 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
@@ -1145,7 +1151,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const applyReverseDrive = (driveInput) => {
       isReversing = true;
       racer.inReverse = true;
-      const revWheel = wheelTorque(enginePower, torqueFlat, REVERSE_GEAR_RATIO);
+      const revWheel = wheelTorque(baseEnginePower, torqueFlat, REVERSE_GEAR_RATIO);
       const revSurfMult = Math.max(0.72, surfAccelMult);
       const revResist = driveResistance({
         weight: mass,
@@ -1219,11 +1225,6 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
           fwdSpeed -= (fwdSpeed - maxSpd) * surfaceBleedRate * dt;
         }
       }
-    }
-
-    if (isBoosting && !racer.inReverse && input.brake <= 0 && fwdSpeed < maxFwdForTotalSpeed) {
-      const boostThrust = isDriftBoosting ? 85.0 : 192.2;
-      fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + boostThrust * dt);
     }
 
     // Light rear-brake speed scrub when pulling the handbrake/drift at speed without regular brake
