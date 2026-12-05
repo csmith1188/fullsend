@@ -922,7 +922,7 @@ function createProceduralPartIcon(partId) {
  * Generate a 192x48 sprite sheet (4 distinct 48x48 16-bit faceted canyon boulder sprites)
  * with crisp 1px dark retro outlines, lit top facets, shaded lower faces, and rock cracks.
  */
-function createBoulderSpriteSheet() {
+export function createBoulderSpriteSheet() {
   const frameW = 48;
   const frameH = 48;
   const frames = 4;
@@ -1085,7 +1085,7 @@ function applyPixelOutline(ctx, w, h, outlineRGB = [20, 26, 20]) {
  * Generate a 256x80 sprite sheet (4 distinct 64x80 16-bit pine & canyon evergreen tree sprites)
  * with shaded trunks, tiered jagged foliage boughs, sunlit top-left highlights, and 1px dark outlines.
  */
-function createTreeSpriteSheet() {
+export function createTreeSpriteSheet() {
   const frameW = 64;
   const frameH = 80;
   const frames = 4;
@@ -1230,7 +1230,7 @@ function createTreeSpriteSheet() {
  * Generate a 192x32 sprite sheet (4 distinct 48x32 16-bit grass / scrub tuft sprites)
  * with fanned blades, sunlit tips, dark grounded base, and crisp 1px outlines.
  */
-function createGrassTuftSpriteSheet() {
+export function createGrassTuftSpriteSheet() {
   const frameW = 48;
   const frameH = 32;
   const frames = 4;

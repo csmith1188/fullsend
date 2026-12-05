@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Full Send — Standalone Map Editor</title>
+  <link rel="stylesheet" href="editor.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">FULL SEND</span>
+      <span class="brand-sub">MAP EDITOR</span>
+    </div>
+
+    <div class="topbar-group">
+      <select id="map-select" title="Select a Game Map or Custom Map"></select>
+      <button id="btn-load-map" class="btn">Load</button>
+      <button id="btn-new-map" class="btn btn-accent">+ New Custom</button>
+    </div>
+
+    <div class="topbar-group">
+      <button id="btn-save-custom" class="btn btn-primary">Save Custom</button>
+      <button id="btn-save-as-custom" class="btn">Save As Custom…</button>
+      <button id="btn-overwrite-game" class="btn btn-danger" disabled>Overwrite Game Map</button>
+    </div>
+
+    <div class="topbar-group topbar-right">
+      <button id="btn-undo" class="btn" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="btn-redo" class="btn" title="Redo (Ctrl+Y)">Redo</button>
+      <button id="btn-fit-view" class="btn">Fit 2D</button>
+      <button id="btn-toggle-3d" class="btn btn-active">3D View</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Sidebar: Modes, Brushes, Layers -->
+    <aside class="sidebar sidebar-left">
+      <section class="panel">
+        <div class="panel-title">Edit Mode / Layer</div>
+        <div class="mode-grid" id="mode-buttons">
+          <button class="mode-btn active" data-mode="track">Track Paint</button>
+          <button class="mode-btn" data-mode="height">Heightmap</button>
+          <button class="mode-btn" data-mode="mud">Mud Layer</button>
+          <button class="mode-btn" data-mode="scenery">Scenery</button>
+          <button class="mode-btn" data-mode="spline">Splines</button>
+          <button class="mode-btn" data-mode="camera">3D Cam Pos</button>
+        </div>
+        <div class="divider"></div>
+        <div class="field-row" style="margin-bottom:0">
+          <label>Wall Lock (All Tools)</label>
+          <select id="global-wall-mask">
+            <option value="all">Unlocked (Edit Anywhere)</option>
+            <option value="lock_walls">Lock Walls (Edit Non-Walls)</option>
+            <option value="only_walls">Lock Non-Walls (Edit Walls Only)</option>
+          </select>
+        </div>
+      </section>
+
+      <!-- Track / Texture Paint Controls -->
+      <section class="panel tool-section" data-for-mode="track">
+        <div class="panel-title">Texture Brush</div>
+        <div class="submode-grid" id="track-tool-buttons" style="margin-bottom:8px">
+          <button class="sub-btn active" data-ttool="brush">Brush</button>
+          <button class="sub-btn" data-ttool="fill">Fill (Bucket)</button>
+        </div>
+        <div class="field-row">
+          <label>Target</label>
+          <select id="track-paint-target">
+            <option value="paired">Paired (Surface + Visual)</option>
+            <option value="surface">Surface Only (*-surface.png)</option>
+            <option value="visual">Visual Only (*-map.png)</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Brush Size <span id="val-track-radius">24</span>px</label>
+          <input id="track-radius" type="range" min="2" max="160" value="24" />
+        </div>
+        <div class="field-row">
+          <label>Hardness <span id="val-track-hardness">85</span>%</label>
+          <input id="track-hardness" type="range" min="10" max="100" value="85" />
+        </div>
+        <div class="swatch-grid" id="surface-swatches"></div>
+        <p class="hint">Alt+Click to pick surface under cursor.</p>
+      </section>
+
+      <!-- Heightmap Controls -->
+      <section class="panel tool-section hidden" data-for-mode="height">
+        <div class="panel-title">Heightmap Sculpt &amp; Gradients</div>
+        <div class="submode-grid" id="height-tool-buttons">
+          <button class="sub-btn active" data-htool="raise">Raise</button>
+          <button class="sub-btn" data-htool="lower">Lower</button>
+          <button class="sub-btn" data-htool="flatten">Flatten</button>
+          <button class="sub-btn" data-htool="smooth">Blend / Smooth</button>
+          <button class="sub-btn" data-htool="linear">Linear Grad</button>
+          <button class="sub-btn" data-htool="radial">Radial Grad</button>
+        </div>
+
+        <div id="height-brush-opts">
+          <div class="field-row">
+            <label>Radius <span id="val-height-radius">36</span>px</label>
+            <input id="height-radius" type="range" min="4" max="180" value="36" />
+          </div>
+          <div class="field-row">
+            <label>Strength <span id="val-height-strength">35</span>%</label>
+            <input id="height-strength" type="range" min="5" max="100" value="35" />
+          </div>
+          <div class="field-row">
+            <label>Target Elevation (Flatten)</label>
+            <input id="height-target" type="number" step="0.5" min="0" max="200" value="12" />
+          </div>
+        </div>
+
+        <div id="height-grad-opts" class="hidden">
+          <div class="field-row">
+            <label>Start / Center Elev.</label>
+            <input id="grad-start-h" type="number" step="0.5" min="0" max="200" value="24" />
+          </div>
+          <div class="field-row">
+            <label>End / Edge Elev.</label>
+            <input id="grad-end-h" type="number" step="0.5" min="0" max="200" value="10" />
+          </div>
+          <div class="field-row" id="grad-width-row">
+            <label>Strip Width (0 = full)</label>
+            <input id="grad-strip-width" type="number" step="4" min="0" max="600" value="120" />
+          </div>
+          <div class="field-row">
+            <label>Blend</label>
+            <select id="grad-blend-mode">
+              <option value="set">Set Elevation</option>
+              <option value="add">Additive Raise/Lower</option>
+            </select>
+          </div>
+          <label class="check-row">
+            <input id="grad-auto-sample" type="checkbox" />
+            Auto-sample Start/End from canvas
+          </label>
+        </div>
+
+        <div class="divider"></div>
+        <div class="field-row">
+          <label>Height View</label>
+          <select id="height-vis-mode">
+            <option value="heatmap">Color Heatmap + Contours</option>
+            <option value="grayscale">Raw Grayscale</option>
+          </select>
+        </div>
+        <p class="hint">Shift inverts Raise/Lower. Alt+Click samples elevation.</p>
+      </section>
+
+      <!-- Mud Layer Controls -->
+      <section class="panel tool-section hidden" data-for-mode="mud">
+        <div class="panel-title">Rain Mud Layer (*-mud.png)</div>
+        <div class="submode-grid" id="mud-tool-buttons">
+          <button class="sub-btn active" data-mud="paint">Paint Mud</button>
+          <button class="sub-btn" data-mud="erase">Erase Mud</button>
+        </div>
+        <div class="field-row">
+          <label>Brush Size <span id="val-mud-radius">22</span>px</label>
+          <input id="mud-radius" type="range" min="3" max="140" value="22" />
+        </div>
+        <p class="hint">Mud pixels trigger wet mud physics in Rain/Hell weather.</p>
+      </section>
+
+      <!-- Scenery Layer Controls -->
+      <section class="panel tool-section hidden" data-for-mode="scenery">
+        <div class="panel-title">Scenery Layer (*-scenery.png)</div>
+        <div class="swatch-grid" id="scenery-swatches"></div>
+        <div class="field-row">
+          <label>Stamp / Brush Size <span id="val-scenery-radius">6</span>px</label>
+          <input id="scenery-radius" type="range" min="2" max="80" value="6" />
+        </div>
+        <p class="hint">Boulders &amp; Trees stamp discrete sprites; Water Pools paint freely.</p>
+      </section>
+
+      <!-- Spline Controls -->
+      <section class="panel tool-section hidden" data-for-mode="spline">
+        <div class="panel-title">Spline Controls</div>
+        <p class="hint">
+          Drag points to reshape.<br />
+          Click any segment to insert a point.<br />
+          Right-click a point to delete it.<br />
+          Shift+Click to append to main loop.
+        </p>
+        <div class="field-row">
+          <label>Stamp Surface</label>
+          <select id="stamp-road-surface">
+            <option value="PAVEMENT">Pavement</option>
+            <option value="DIRT">Dirt</option>
+          </select>
+        </div>
+        <button id="btn-stamp-spline" class="btn btn-full">Stamp Spline to Track</button>
+      </section>
+
+      <!-- 3D Camera Teleport Mode -->
+      <section class="panel tool-section hidden" data-for-mode="camera">
+        <div class="panel-title">3D Camera Placement</div>
+        <p class="hint">Click anywhere on the 2D map to teleport the 3D fly-through camera there.</p>
+        <button id="btn-snap-start-left" class="btn btn-full">Snap to Start Grid</button>
+      </section>
+
+      <!-- Layer Visibility & Opacity -->
+      <section class="panel">
+        <div class="panel-title">Layers &amp; Opacity</div>
+        <div class="layer-list" id="layer-controls">
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="map" checked /> Visual Map</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="map" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="surface" /> Surface Codes</label>
+            <input type="range" min="0" max="100" value="55" data-layer-op="surface" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="height" /> Heightmap</label>
+            <input type="range" min="0" max="100" value="65" data-layer-op="height" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="mud" checked /> Mud Overlay</label>
+            <input type="range" min="0" max="100" value="85" data-layer-op="mud" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="scenery" checked /> Scenery</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="scenery" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="spline" checked /> Splines</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="spline" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="grid" /> 64px Grid</label>
+            <span></span>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Center Split Area: 2D Canvas + Live 3D Fly-Through Viewport -->
+    <section class="center-stage">
+      <div class="viewport-2d-wrap" id="viewport-2d-wrap">
+        <canvas id="canvas-2d"></canvas>
+      </div>
+
+      <div class="viewport-3d-pane" id="viewport-3d-pane">
+        <div class="vp3d-header">
+          <span class="vp3d-title">3D IN-GAME CAMERA</span>
+          <div class="vp3d-actions">
+            <select id="vp3d-weather" title="Preview Weather">
+              <option value="clear">Clear</option>
+              <option value="rain">Rain (Mud)</option>
+              <option value="night">Night</option>
+              <option value="hell">Hell</option>
+            </select>
+            <button id="btn-snap-start" class="btn btn-sm">Start Grid</button>
+            <button id="btn-expand-3d" class="btn btn-sm">Expand</button>
+          </div>
+        </div>
+        <div class="vp3d-canvas-wrap">
+          <canvas id="canvas-3d" width="480" height="270"></canvas>
+        </div>
+        <div class="vp3d-footer">
+          <span id="vp3d-coords">X: 0 Y: 0 Z: 0</span>
+          <span class="vp3d-hint">Hold LMB+Drag: Look &bull; WASD: Fly/Strafe &bull; Q/E: Altitude &bull; Shift: Fast</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: track-data.js Inspector -->
+    <aside class="sidebar sidebar-right">
+      <section class="panel">
+        <div class="panel-title">track-data.js Metadata</div>
+        <div class="meta-grid">
+          <div class="field-row">
+            <label>Map ID</label>
+            <input id="meta-id" type="text" readonly />
+          </div>
+          <div class="field-row">
+            <label>Name</label>
+            <input id="meta-name" type="text" />
+          </div>
+          <div class="field-row">
+            <label>Badge</label>
+            <input id="meta-badge" type="text" />
+          </div>
+          <div class="field-row">
+            <label>Subtitle</label>
+            <input id="meta-subtitle" type="text" />
+          </div>
+          <div class="field-row">
+            <label>Cup</label>
+            <select id="meta-cup"></select>
+          </div>
+          <div class="field-2col">
+            <div class="field-row">
+              <label>Laps</label>
+              <input id="meta-laps" type="number" min="1" max="20" />
+            </div>
+            <div class="field-row">
+              <label>Par Time (s)</label>
+              <input id="meta-partime" type="number" min="10" max="600" />
+            </div>
+          </div>
+          <div class="field-2col">
+            <div class="field-row">
+              <label>Road Half-W</label>
+              <input id="meta-halfwidth" type="number" min="12" max="120" />
+            </div>
+            <div class="field-row">
+              <label>Wall Offset</label>
+              <input id="meta-walloffset" type="number" min="20" max="180" />
+            </div>
+          </div>
+          <div class="field-2col">
+            <div class="field-row">
+              <label>Max Height</label>
+              <input id="meta-maxheight" type="number" min="10" max="200" />
+            </div>
+            <div class="field-row">
+              <label>Map Size</label>
+              <input id="meta-size" type="number" readonly />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head-row">
+          <div class="panel-title">Branches (<span id="branch-count">0</span>)</div>
+          <button id="btn-add-branch" class="btn btn-sm">+ Add</button>
+        </div>
+        <div id="branches-list" class="item-list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head-row">
+          <div class="panel-title">Pit Strips (<span id="pit-count">0</span>)</div>
+          <button id="btn-add-pit" class="btn btn-sm">+ Add</button>
+        </div>
+        <div id="pits-list" class="item-list"></div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-source">No map loaded</span>
+    <span id="status-cursor">X: — Y: —</span>
+    <span id="status-surface">Surface: —</span>
+    <span id="status-elev">Elev: —</span>
+    <span id="status-zoom">Zoom: 100%</span>
+  </footer>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- New Custom Map Modal -->
+  <div id="modal-new" class="modal hidden">
+    <div class="modal-card">
+      <h3>New Custom Map</h3>
+      <div class="field-row">
+        <label>Map ID (folder name in custom-maps/)</label>
+        <input id="new-map-id" type="text" placeholder="e.g. desert-loop" />
+      </div>
+      <div class="field-row">
+        <label>Display Name</label>
+        <input id="new-map-name" type="text" placeholder="e.g. DESERT LOOP" />
+      </div>
+      <div class="field-2col">
+        <div class="field-row">
+          <label>Size</label>
+          <select id="new-map-size">
+            <option value="1024">1024 x 1024 (Green Circle)</option>
+            <option value="1536">1536 x 1536 (Blue / Black)</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Max Height</label>
+          <input id="new-map-maxh" type="number" value="44" min="16" max="160" />
+        </div>
+      </div>
+      <div class="field-row">
+        <label>Starter Surface</label>
+        <select id="new-map-surface">
+          <option value="PAVEMENT">Pavement Oval</option>
+          <option value="DIRT">Dirt Oval</option>
+          <option value="BLANK">Blank Grass Canvas</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" data-close-modal="modal-new">Cancel</button>
+        <button id="btn-confirm-new" class="btn btn-primary">Create Map</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save As Custom Modal -->
+  <div id="modal-save-as" class="modal hidden">
+    <div class="modal-card">
+      <h3>Save As Custom Map</h3>
+      <div class="field-row">
+        <label>Custom Map ID (saved to custom-maps/&lt;id&gt;/)</label>
+        <input id="save-as-id" type="text" placeholder="my-custom-track" />
+      </div>
+      <div class="modal-actions">
+        <button class="btn" data-close-modal="modal-save-as">Cancel</button>
+        <button id="btn-confirm-save-as" class="btn btn-primary">Save to custom-maps/</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Overwrite Game Map Confirmation Modal -->
+  <div id="modal-overwrite" class="modal hidden">
+    <div class="modal-card">
+      <h3>Overwrite Built-In Game Map?</h3>
+      <p class="modal-warn">This will directly overwrite the game's assets and patch <code>public/src/track-data.js</code>:</p>
+      <ul id="overwrite-file-list" class="file-list"></ul>
+      <div class="modal-actions">
+        <button class="btn" data-close-modal="modal-overwrite">Cancel</button>
+        <button id="btn-confirm-overwrite" class="btn btn-danger">Overwrite Game Files</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="editor.js"></script>
+</body>
+</html>

@@ -1,0 +1,93 @@
+{
+  "id": "canyon-rally-custom",
+  "cup": "green-circle",
+  "name": "CANYON RALLYCROSS",
+  "badge": "BALANCED 50/50",
+  "subtitle": "Classic half asphalt, half canyon dirt & rocks.",
+  "size": 1024,
+  "laps": 3,
+  "parTime": 68,
+  "maxHeight": 44,
+  "trackHalfWidth": 46,
+  "wallOffset": 76,
+  "controlPoints": [
+    {
+      "x": 220,
+      "y": 660
+    },
+    {
+      "x": 220,
+      "y": 420
+    },
+    {
+      "x": 235,
+      "y": 215
+    },
+    {
+      "x": 380,
+      "y": 135
+    },
+    {
+      "x": 600,
+      "y": 150
+    },
+    {
+      "x": 785,
+      "y": 210
+    },
+    {
+      "x": 855,
+      "y": 365
+    },
+    {
+      "x": 735,
+      "y": 475
+    },
+    {
+      "x": 840,
+      "y": 615
+    },
+    {
+      "x": 830,
+      "y": 805
+    },
+    {
+      "x": 660,
+      "y": 880
+    },
+    {
+      "x": 515,
+      "y": 765
+    },
+    {
+      "x": 405,
+      "y": 870
+    },
+    {
+      "x": 255,
+      "y": 825
+    }
+  ],
+  "branches": [],
+  "pitStrips": [
+    {
+      "tStart": 0.015,
+      "tEnd": 0.115,
+      "lateral": 29,
+      "halfWid": 9
+    },
+    {
+      "tStart": 0.675,
+      "tEnd": 0.745,
+      "lateral": -27,
+      "halfWid": 9
+    }
+  ],
+  "assets": {
+    "map": "canyon-rally-custom-map.png",
+    "surface": "canyon-rally-custom-surface.png",
+    "height": "canyon-rally-custom-height.png",
+    "mud": "canyon-rally-custom-mud.png",
+    "scenery": "canyon-rally-custom-scenery.png"
+  }
+}

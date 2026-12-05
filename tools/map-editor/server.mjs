@@ -1,0 +1,332 @@
+// Standalone Local Map Editor Server for Full Send
+// Run via: npm run map-editor (default http://127.0.0.1:3002)
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import express from 'express';
+import { patchGameMapInTrackData } from './track-data-writer.mjs';
+
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
+const PUBLIC_SRC_DIR = path.join(ROOT, 'public', 'src');
+const PUBLIC_DATA_DIR = path.join(ROOT, 'public', 'data');
+const GAME_ASSETS_DIR = path.join(ROOT, 'public', 'assets');
+const CUSTOM_MAPS_DIR = path.join(ROOT, 'custom-maps');
+const EDITOR_PUBLIC_DIR = path.join(import.meta.dirname, 'public');
+const TRACK_DATA_PATH = path.join(PUBLIC_SRC_DIR, 'track-data.js');
+
+const PORT = Number(process.env.MAP_EDITOR_PORT) || 3002;
+const HOST = process.env.MAP_EDITOR_HOST || '127.0.0.1';
+
+fs.mkdirSync(CUSTOM_MAPS_DIR, { recursive: true });
+
+const MAP_ID_RE = /^[a-z0-9][a-z0-9-_]{0,63}$/;
+
+async function loadFreshTrackData() {
+  const url = `${pathToFileURL(TRACK_DATA_PATH).href}?v=${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return import(url);
+}
+
+function getGameAssetRelPaths(mapDef) {
+  const assets = mapDef.assets || {};
+  const id = mapDef.id;
+  const isLegacy = id === 'canyon-rally';
+  return {
+    map: assets.map || (isLegacy ? 'assets/track-map.png' : `assets/maps/${id}-map.png`),
+    surface: assets.surface || (isLegacy ? 'assets/track-surface.png' : `assets/maps/${id}-surface.png`),
+    height: assets.height || (isLegacy ? 'assets/track-height.png' : `assets/maps/${id}-height.png`),
+    mud: assets.mud || (isLegacy ? 'assets/track-mud.png' : `assets/maps/${id}-mud.png`),
+    scenery: assets.scenery || (isLegacy ? 'assets/track-scenery.png' : `assets/maps/${id}-scenery.png`),
+  };
+}
+
+function assetRelToFsPath(relPath) {
+  const stripped = String(relPath || '').replace(/^assets[\\/]/, '');
+  return path.join(GAME_ASSETS_DIR, stripped);
+}
+
+function assetRelToUrl(relPath) {
+  const stripped = String(relPath || '').replace(/^assets[\\/]/, '');
+  return `/game-assets/${stripped.replace(/\\/g, '/')}`;
+}
+
+function decodeBase64Png(dataUrlOrBase64) {
+  if (typeof dataUrlOrBase64 !== 'string' || !dataUrlOrBase64.length) return null;
+  const cleaned = dataUrlOrBase64.replace(/^data:image\/png;base64,/, '');
+  const buf = Buffer.from(cleaned, 'base64');
+  // Verify PNG signature
+  if (buf.length < 8 || buf[0] !== 137 || buf[1] !== 80 || buf[2] !== 78 || buf[3] !== 71) {
+    throw new Error('Invalid PNG payload');
+  }
+  return buf;
+}
+
+function serializeEditableMapDef(mapDef) {
+  return {
+    id: mapDef.id,
+    cup: mapDef.cup || 'green-circle',
+    name: mapDef.name || mapDef.id.toUpperCase(),
+    badge: mapDef.badge || '',
+    subtitle: mapDef.subtitle || '',
+    size: mapDef.size || 1024,
+    laps: mapDef.laps || 3,
+    parTime: mapDef.parTime || 68,
+    maxHeight: mapDef.maxHeight || 44,
+    trackHalfWidth: mapDef.trackHalfWidth || 46,
+    wallOffset: mapDef.wallOffset || 76,
+    controlPoints: Array.isArray(mapDef.controlPoints)
+      ? mapDef.controlPoints.map((p) => ({ x: p.x, y: p.y }))
+      : [],
+    branches: Array.isArray(mapDef.branches)
+      ? mapDef.branches.map((b) => ({
+          surface: b.surface || 'DIRT',
+          halfWidth: b.halfWidth ?? 26,
+          wallOffset: b.wallOffset ?? 44,
+          rocky: Boolean(b.rocky),
+          windingLow: Boolean(b.windingLow),
+          crestHeight: b.crestHeight || 0,
+          points: Array.isArray(b.points) ? b.points.map((p) => ({ x: p.x, y: p.y })) : [],
+        }))
+      : [],
+    pitStrips: Array.isArray(mapDef.pitStrips)
+      ? mapDef.pitStrips.map((p) => ({
+          tStart: p.tStart,
+          tEnd: p.tEnd,
+          lateral: p.lateral,
+          halfWid: p.halfWid ?? 9,
+        }))
+      : [],
+  };
+}
+
+function listCustomMaps() {
+  if (!fs.existsSync(CUSTOM_MAPS_DIR)) return [];
+  const entries = fs.readdirSync(CUSTOM_MAPS_DIR, { withFileTypes: true });
+  const results = [];
+  for (const ent of entries) {
+    if (!ent.isDirectory()) continue;
+    const id = ent.name;
+    if (!MAP_ID_RE.test(id)) continue;
+    const jsonPath = path.join(CUSTOM_MAPS_DIR, id, 'track-data.json');
+    if (!fs.existsSync(jsonPath)) continue;
+    try {
+      const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      results.push({
+        id,
+        name: data.name || id.toUpperCase(),
+        cup: data.cup || 'custom',
+        size: data.size || 1024,
+        laps: data.laps || 3,
+      });
+    } catch {
+      // Skip malformed custom map folders
+    }
+  }
+  results.sort((a, b) => a.id.localeCompare(b.id));
+  return results;
+}
+
+const app = express();
+app.use(express.json({ limit: '60mb' }));
+
+// Static mounts
+app.use('/shared', express.static(PUBLIC_SRC_DIR));
+app.use('/data', express.static(PUBLIC_DATA_DIR));
+app.use('/game-assets', express.static(GAME_ASSETS_DIR));
+app.use('/custom-assets', express.static(CUSTOM_MAPS_DIR));
+app.use('/', express.static(EDITOR_PUBLIC_DIR));
+
+// List all game maps + custom maps
+app.get('/api/maps', async (req, res) => {
+  try {
+    const mod = await loadFreshTrackData();
+    const gameMaps = (mod.MAPS || []).map((m) => ({
+      id: m.id,
+      name: m.name,
+      cup: m.cup || 'green-circle',
+      size: m.size || 1024,
+      laps: m.laps || 3,
+    }));
+    const customMaps = listCustomMaps();
+    const cups = (mod.CUPS || []).map((c) => ({ id: c.id, name: c.name, shortName: c.shortName }));
+    res.json({ gameMaps, customMaps, cups });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Load a specific game or custom map
+app.get('/api/maps/:source/:id', async (req, res) => {
+  try {
+    const { source, id } = req.params;
+    const cacheBust = `?v=${Date.now()}`;
+
+    if (source === 'game') {
+      const mod = await loadFreshTrackData();
+      const mapDef = (mod.MAPS || []).find((m) => m.id === id);
+      if (!mapDef) return res.status(404).json({ error: `Game map '${id}' not found` });
+      const relPaths = getGameAssetRelPaths(mapDef);
+      const layerUrls = {};
+      const layerExists = {};
+      for (const key of ['map', 'surface', 'height', 'mud', 'scenery']) {
+        const fsPath = assetRelToFsPath(relPaths[key]);
+        layerExists[key] = fs.existsSync(fsPath);
+        layerUrls[key] = layerExists[key] ? `${assetRelToUrl(relPaths[key])}${cacheBust}` : null;
+      }
+      return res.json({
+        source: 'game',
+        mapDef: serializeEditableMapDef(mapDef),
+        layerUrls,
+        layerExists,
+        fileTargets: {
+          trackData: 'public/src/track-data.js',
+          ...Object.fromEntries(
+            Object.entries(relPaths).map(([k, rel]) => [k, `public/${rel}`])
+          ),
+        },
+      });
+    }
+
+    if (source === 'custom') {
+      if (!MAP_ID_RE.test(id)) return res.status(400).json({ error: 'Invalid custom map ID' });
+      const dir = path.join(CUSTOM_MAPS_DIR, id);
+      const jsonPath = path.join(dir, 'track-data.json');
+      if (!fs.existsSync(jsonPath)) {
+        return res.status(404).json({ error: `Custom map '${id}' not found` });
+      }
+      const mapDef = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      const layerUrls = {};
+      const layerExists = {};
+      for (const key of ['map', 'surface', 'height', 'mud', 'scenery']) {
+        const fileName = `${id}-${key}.png`;
+        const fsPath = path.join(dir, fileName);
+        layerExists[key] = fs.existsSync(fsPath);
+        layerUrls[key] = layerExists[key] ? `/custom-assets/${id}/${fileName}${cacheBust}` : null;
+      }
+      return res.json({
+        source: 'custom',
+        mapDef: serializeEditableMapDef(mapDef),
+        layerUrls,
+        layerExists,
+        fileTargets: {
+          trackData: `custom-maps/${id}/track-data.json`,
+          map: `custom-maps/${id}/${id}-map.png`,
+          surface: `custom-maps/${id}/${id}-surface.png`,
+          height: `custom-maps/${id}/${id}-height.png`,
+          mud: `custom-maps/${id}/${id}-mud.png`,
+          scenery: `custom-maps/${id}/${id}-scenery.png`,
+        },
+      });
+    }
+
+    return res.status(400).json({ error: 'Invalid map source (must be game or custom)' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Overwrite a built-in game map (5 PNGs + public/src/track-data.js)
+app.post('/api/maps/game/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { mapDef, layers } = req.body || {};
+    if (!mapDef || !layers) {
+      return res.status(400).json({ error: 'Missing mapDef or layers in request body' });
+    }
+
+    const mod = await loadFreshTrackData();
+    const existing = (mod.MAPS || []).find((m) => m.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: `Game map '${id}' not found in track-data.js` });
+    }
+
+    // Validate & decode PNG buffers first so we fail before partial writes
+    const relPaths = getGameAssetRelPaths(existing);
+    const decodedBuffers = {};
+    for (const key of ['map', 'surface', 'height', 'mud', 'scenery']) {
+      if (layers[key]) {
+        decodedBuffers[key] = decodeBase64Png(layers[key]);
+      }
+    }
+
+    // Patch track-data.js (validates ESM syntax before writing)
+    const patchResult = patchGameMapInTrackData(id, mapDef);
+
+    // Write PNG layers
+    const writtenFiles = ['public/src/track-data.js'];
+    for (const [key, buf] of Object.entries(decodedBuffers)) {
+      const targetFs = assetRelToFsPath(relPaths[key]);
+      fs.mkdirSync(path.dirname(targetFs), { recursive: true });
+      fs.writeFileSync(targetFs, buf);
+      writtenFiles.push(`public/${relPaths[key]}`);
+    }
+
+    res.json({
+      ok: true,
+      source: 'game',
+      id,
+      writtenFiles,
+      parTimeSynced: patchResult.parTimeSynced,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Create or overwrite a custom map in custom-maps/<id>/
+app.post('/api/maps/custom/:id', (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!MAP_ID_RE.test(id)) {
+      return res.status(400).json({
+        error: 'Custom map ID must be lowercase alphanumeric with hyphens/underscores (1-64 chars)',
+      });
+    }
+    const { mapDef, layers } = req.body || {};
+    if (!mapDef || !layers) {
+      return res.status(400).json({ error: 'Missing mapDef or layers in request body' });
+    }
+
+    const decodedBuffers = {};
+    for (const key of ['map', 'surface', 'height', 'mud', 'scenery']) {
+      if (layers[key]) {
+        decodedBuffers[key] = decodeBase64Png(layers[key]);
+      }
+    }
+
+    const dir = path.join(CUSTOM_MAPS_DIR, id);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const serialized = serializeEditableMapDef({ ...mapDef, id });
+    serialized.assets = {
+      map: `${id}-map.png`,
+      surface: `${id}-surface.png`,
+      height: `${id}-height.png`,
+      mud: `${id}-mud.png`,
+      scenery: `${id}-scenery.png`,
+    };
+    const jsonPath = path.join(dir, 'track-data.json');
+    fs.writeFileSync(jsonPath, `${JSON.stringify(serialized, null, 2)}\n`, 'utf8');
+
+    const writtenFiles = [`custom-maps/${id}/track-data.json`];
+    for (const [key, buf] of Object.entries(decodedBuffers)) {
+      const fileName = `${id}-${key}.png`;
+      fs.writeFileSync(path.join(dir, fileName), buf);
+      writtenFiles.push(`custom-maps/${id}/${fileName}`);
+    }
+
+    res.json({
+      ok: true,
+      source: 'custom',
+      id,
+      writtenFiles,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`Full Send Map Editor running at http://${HOST}:${PORT}`);
+  console.log(`Custom maps folder: ${CUSTOM_MAPS_DIR}`);
+});

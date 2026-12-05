@@ -283,14 +283,33 @@ export const MAPS = [
       surface: 'assets/track-surface.png',
       height: 'assets/track-height.png',
     },
-    controlPoints: TRACK_CONTROL_POINTS,
+    controlPoints: [
+      { x: 220, y: 660 },
+      { x: 220, y: 420 },
+      { x: 235, y: 215 },
+      { x: 380, y: 135 },
+      { x: 600, y: 150 },
+      { x: 785, y: 210 },
+      { x: 855, y: 365 },
+      { x: 735, y: 475 },
+      { x: 840, y: 615 },
+      { x: 830, y: 805 },
+      { x: 660, y: 880 },
+      { x: 515, y: 765 },
+      { x: 405, y: 870 },
+      { x: 255, y: 825 },
+    ],
     dirtRanges: [[0.48, 0.96]],
     branches: [],
     boostPads: [],
     rockPatches: ROCK_PATCH_SPOTS,
     dirtCrests: DIRT_CREST_SPOTS,
-    pitStrips: PIT_STRIP_SPOTS,
+    pitStrips: [
+      { tStart: 0.015, tEnd: 0.115, lateral: 29, halfWid: 9 },
+      { tStart: 0.675, tEnd: 0.745, lateral: -27, halfWid: 9 },
+    ],
     parTime: 68,
+    maxHeight: 44,
   },
   {
     id: 'shortcut-circuit',
@@ -311,12 +330,10 @@ export const MAPS = [
       { x: 185, y: 700 },
       { x: 185, y: 420 },
       { x: 210, y: 170 },
-      // Wide northern asphalt outer loop (Shortcut A cuts beneath this!)
       { x: 460, y: 120 },
       { x: 775, y: 145 },
       { x: 880, y: 315 },
       { x: 760, y: 460 },
-      // Mid-east asphalt chicane into wide south-east loop (Shortcut B cuts across!)
       { x: 870, y: 650 },
       { x: 830, y: 865 },
       { x: 585, y: 890 },
@@ -326,7 +343,6 @@ export const MAPS = [
     dirtRanges: [[0.73, 0.92]],
     branches: [
       {
-        // Difficult rocky dirt shortcut across the north-east asphalt loop
         surface: 'DIRT',
         halfWidth: 25,
         wallOffset: 44,
@@ -336,21 +352,20 @@ export const MAPS = [
           { x: 295, y: 165 },
           { x: 460, y: 275 },
           { x: 645, y: 345 },
-          { x: 770, y: 440 },
+          { x: 740.8, y: 420.2 },
         ],
       },
       {
-        // Difficult rocky dirt shortcut across the south-east hairpin
         surface: 'DIRT',
         halfWidth: 25,
         wallOffset: 44,
         rocky: true,
-        crestHeight: 6.0,
+        crestHeight: 6,
         points: [
-          { x: 810, y: 555 },
+          { x: 769.9, y: 570.2 },
           { x: 675, y: 685 },
-          { x: 525, y: 785 },
-          { x: 405, y: 860 },
+          { x: 468.5, y: 814.8 },
+          { x: 285, y: 849.8 },
         ],
       },
     ],
@@ -367,6 +382,7 @@ export const MAPS = [
       { tStart: 0.52, tEnd: 0.59, lateral: -26, halfWid: 9 },
     ],
     parTime: 65,
+    maxHeight: 44,
   },
   {
     id: 'baja-bypass',
@@ -384,10 +400,8 @@ export const MAPS = [
       height: 'assets/maps/baja-bypass-height.png',
     },
     controlPoints: [
-      // Short asphalt start straight
       { x: 255, y: 660 },
       { x: 255, y: 420 },
-      // Cuts directly across the northern & eastern canyon dirt/rocks
       { x: 325, y: 245 },
       { x: 545, y: 270 },
       { x: 670, y: 400 },
@@ -399,37 +413,29 @@ export const MAPS = [
     dirtRanges: [[0.14, 0.93]],
     branches: [
       {
-        // Very long outer northern/eastern smooth asphalt bypass with boost pads!
         surface: 'PAVEMENT',
         halfWidth: 32,
         wallOffset: 54,
-        rocky: false,
-        crestHeight: 0,
-        boostSpots: [],
         points: [
           { x: 310, y: 250 },
           { x: 430, y: 110 },
           { x: 720, y: 115 },
           { x: 905, y: 265 },
           { x: 905, y: 545 },
-          { x: 795, y: 695 },
-          { x: 680, y: 600 },
+          { x: 806.4, y: 685.6 },
+          { x: 670.9, y: 643.4 },
         ],
       },
       {
-        // Long southern outer smooth asphalt bypass with boost pads!
         surface: 'PAVEMENT',
         halfWidth: 30,
         wallOffset: 52,
-        rocky: false,
-        crestHeight: 0,
-        boostSpots: [],
         points: [
-          { x: 615, y: 670 },
+          { x: 630.2, y: 709 },
           { x: 660, y: 875 },
           { x: 440, y: 910 },
           { x: 225, y: 880 },
-          { x: 260, y: 775 },
+          { x: 241.3, y: 770.1 },
         ],
       },
     ],
@@ -450,9 +456,10 @@ export const MAPS = [
     ],
     pitStrips: [
       { tStart: 0.015, tEnd: 0.105, lateral: 27, halfWid: 9 },
-      { tStart: 0.52, tEnd: 0.60, lateral: -26, halfWid: 9 },
+      { tStart: 0.52, tEnd: 0.6, lateral: -26, halfWid: 9 },
     ],
     parTime: 62,
+    maxHeight: 44,
   },
   {
     id: 'switchback-gorge',

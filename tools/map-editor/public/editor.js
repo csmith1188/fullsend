@@ -1,0 +1,1691 @@
+// Full Send Standalone Map Editor — Main Workspace Controller
+
+import { SURFACE_TYPES, SURFACE_COLORS, SCENERY_TYPES } from '/shared/track-data.js';
+import {
+  SURFACE_PALETTE,
+  SCENERY_PALETTE,
+  classifySurfaceRGB,
+  paintTextureDab,
+  floodFillTexture,
+  paintMudDab,
+  paintSceneryDab,
+  paintHeightDab,
+  applyLinearHeightGradient,
+  applyRadialHeightGradient,
+  syncHeightFloatToImageData,
+  renderHeightHeatmap,
+  stampSplineToTrackLayers,
+  sampleVisualTextureRGB,
+} from './brushes.js';
+import { SplineEditor } from './spline-editor.js';
+import { Viewport3D } from './viewport-3d.js';
+
+const $ = (id) => document.getElementById(id);
+
+function createOffscreen(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return { canvas: c, ctx: c.getContext('2d', { willReadFrequently: true }) };
+}
+
+function loadImg(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`Failed to load ${url}`));
+    img.src = url;
+  });
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function showToast(msg, duration = 2600) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => el.classList.add('hidden'), duration);
+}
+
+// ---------------------------------------------------------------------------
+// Global Editor State
+// ---------------------------------------------------------------------------
+const state = {
+  source: 'game', // 'game' | 'custom'
+  fileTargets: {},
+  cups: [],
+  mapDef: null,
+  dirty: false,
+
+  width: 1024,
+  height: 1024,
+
+  mapCanvas: null,
+  mapCtx: null,
+  mapImageData: null,
+
+  surfaceCanvas: null,
+  surfaceCtx: null,
+  surfaceImageData: null,
+
+  heightCanvas: null,
+  heightCtx: null,
+  heightImageData: null,
+  heightFloat: null,
+
+  heightHeatCanvas: null,
+  heightHeatCtx: null,
+  heightHeatImageData: null,
+  heightHeatDirty: true,
+
+  mudCanvas: null,
+  mudCtx: null,
+  mudImageData: null,
+
+  sceneryCanvas: null,
+  sceneryCtx: null,
+  sceneryImageData: null,
+
+  // Active mode & tool settings
+  mode: 'track', // 'track' | 'height' | 'mud' | 'scenery' | 'spline' | 'camera'
+  trackTool: 'brush', // 'brush' | 'fill'
+  trackPaintTarget: 'paired', // 'paired' | 'surface' | 'visual'
+  surfaceType: SURFACE_TYPES.PAVEMENT,
+  trackRadius: 24,
+  trackHardness: 0.85,
+
+  heightTool: 'raise', // 'raise' | 'lower' | 'flatten' | 'smooth' | 'linear' | 'radial'
+  heightRadius: 36,
+  heightStrength: 0.35,
+  heightTarget: 12,
+  gradStartH: 24,
+  gradEndH: 10,
+  gradStripWidth: 120,
+  gradBlendMode: 'set',
+  gradAutoSample: false,
+  heightWallMask: 'all', // 'all' | 'lock_walls' | 'only_walls'
+  heightVisMode: 'heatmap', // 'heatmap' | 'grayscale'
+
+  mudTool: 'paint', // 'paint' | 'erase'
+  mudRadius: 22,
+
+  sceneryType: SCENERY_TYPES.STATIC_BOULDER,
+  sceneryRadius: 6,
+
+  // Layer visibility & opacity
+  layers: {
+    map: { visible: true, opacity: 1.0 },
+    surface: { visible: false, opacity: 0.55 },
+    height: { visible: false, opacity: 0.65 },
+    mud: { visible: true, opacity: 0.85 },
+    scenery: { visible: true, opacity: 1.0 },
+    spline: { visible: true, opacity: 1.0 },
+    grid: { visible: false, opacity: 0.35 },
+  },
+
+  // 2D viewport camera
+  view: {
+    panX: 0,
+    panY: 0,
+    zoom: 0.7,
+  },
+
+  // Pointer & active interaction
+  pointerWorld: { x: -1, y: -1, inside: false },
+  spaceDown: false,
+  panning: false,
+  panStart: null,
+  painting: false,
+  lastPaintPos: null,
+  gradDrag: null, // { ax, ay, bx, by }
+
+  // Undo / Redo
+  undoStack: [],
+  redoStack: [],
+  pendingSnapshot: null,
+  last3DSyncTime: 0,
+};
+
+const splineEditor = new SplineEditor();
+const canvas2D = $('canvas-2d');
+const ctx2D = canvas2D.getContext('2d');
+const viewport2DWrap = $('viewport-2d-wrap');
+
+const viewport3D = new Viewport3D($('canvas-3d'), {
+  onCameraMove: () => {
+    render2D();
+  },
+  onStatusChange: (cam, backend) => {
+    const deg = Math.round(((cam.angle * 180) / Math.PI + 360) % 360);
+    $('vp3d-coords').textContent = `X:${Math.round(cam.x)} Y:${Math.round(cam.y)} Z:${cam.z.toFixed(1)} Yaw:${deg}° (${backend})`;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Buffer Initialization & Undo/Redo Snapshots
+// ---------------------------------------------------------------------------
+function allocateBuffers(w, h) {
+  state.width = w;
+  state.height = h;
+
+  const m = createOffscreen(w, h);
+  state.mapCanvas = m.canvas;
+  state.mapCtx = m.ctx;
+  state.mapImageData = m.ctx.createImageData(w, h);
+
+  const s = createOffscreen(w, h);
+  state.surfaceCanvas = s.canvas;
+  state.surfaceCtx = s.ctx;
+  state.surfaceImageData = s.ctx.createImageData(w, h);
+
+  const hg = createOffscreen(w, h);
+  state.heightCanvas = hg.canvas;
+  state.heightCtx = hg.ctx;
+  state.heightImageData = hg.ctx.createImageData(w, h);
+  state.heightFloat = new Float32Array(w * h);
+
+  const hh = createOffscreen(w, h);
+  state.heightHeatCanvas = hh.canvas;
+  state.heightHeatCtx = hh.ctx;
+  state.heightHeatImageData = hh.ctx.createImageData(w, h);
+  state.heightHeatDirty = true;
+
+  const md = createOffscreen(w, h);
+  state.mudCanvas = md.canvas;
+  state.mudCtx = md.ctx;
+  state.mudImageData = md.ctx.createImageData(w, h);
+
+  const sc = createOffscreen(w, h);
+  state.sceneryCanvas = sc.canvas;
+  state.sceneryCtx = sc.ctx;
+  state.sceneryImageData = sc.ctx.createImageData(w, h);
+}
+
+function flushAllImageDataToCanvases() {
+  state.mapCtx.putImageData(state.mapImageData, 0, 0);
+  state.surfaceCtx.putImageData(state.surfaceImageData, 0, 0);
+  state.heightCtx.putImageData(state.heightImageData, 0, 0);
+  state.mudCtx.putImageData(state.mudImageData, 0, 0);
+  state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0);
+  state.heightHeatDirty = true;
+}
+
+function flushDirtyRect(layerKeys, rect) {
+  if (!rect) return;
+  const x = rect.x0;
+  const y = rect.y0;
+  const rw = rect.x1 - rect.x0 + 1;
+  const rh = rect.y1 - rect.y0 + 1;
+  if (rw <= 0 || rh <= 0) return;
+
+  for (const key of layerKeys) {
+    if (key === 'map') state.mapCtx.putImageData(state.mapImageData, 0, 0, x, y, rw, rh);
+    else if (key === 'surface') state.surfaceCtx.putImageData(state.surfaceImageData, 0, 0, x, y, rw, rh);
+    else if (key === 'height') {
+      state.heightCtx.putImageData(state.heightImageData, 0, 0, x, y, rw, rh);
+      state.heightHeatDirty = true;
+    } else if (key === 'mud') state.mudCtx.putImageData(state.mudImageData, 0, 0, x, y, rw, rh);
+    else if (key === 'scenery') state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0, x, y, rw, rh);
+  }
+}
+
+function captureSnapshot(layersToSave) {
+  const snap = { layers: {} };
+  for (const key of layersToSave) {
+    if (key === 'map') snap.layers.map = new Uint8ClampedArray(state.mapImageData.data);
+    else if (key === 'surface') snap.layers.surface = new Uint8ClampedArray(state.surfaceImageData.data);
+    else if (key === 'height') snap.layers.height = new Float32Array(state.heightFloat);
+    else if (key === 'mud') snap.layers.mud = new Uint8ClampedArray(state.mudImageData.data);
+    else if (key === 'scenery') snap.layers.scenery = new Uint8ClampedArray(state.sceneryImageData.data);
+    else if (key === 'mapDef') snap.layers.mapDef = structuredClone(state.mapDef);
+  }
+  return snap;
+}
+
+function restoreSnapshot(snap) {
+  const keys = Object.keys(snap.layers);
+  for (const key of keys) {
+    if (key === 'map') {
+      state.mapImageData.data.set(snap.layers.map);
+      state.mapCtx.putImageData(state.mapImageData, 0, 0);
+    } else if (key === 'surface') {
+      state.surfaceImageData.data.set(snap.layers.surface);
+      state.surfaceCtx.putImageData(state.surfaceImageData, 0, 0);
+    } else if (key === 'height') {
+      state.heightFloat.set(snap.layers.height);
+      syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
+      state.heightCtx.putImageData(state.heightImageData, 0, 0);
+      state.heightHeatDirty = true;
+    } else if (key === 'mud') {
+      state.mudImageData.data.set(snap.layers.mud);
+      state.mudCtx.putImageData(state.mudImageData, 0, 0);
+    } else if (key === 'scenery') {
+      state.sceneryImageData.data.set(snap.layers.scenery);
+      state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0);
+    } else if (key === 'mapDef') {
+      state.mapDef = structuredClone(snap.layers.mapDef);
+      populateInspector();
+    }
+  }
+  sync3D(true);
+  render2D();
+}
+
+function pushUndo(beforeSnap) {
+  if (!beforeSnap) return;
+  const keys = Object.keys(beforeSnap.layers);
+  const afterSnap = captureSnapshot(keys);
+  state.undoStack.push({ before: beforeSnap, after: afterSnap });
+  if (state.undoStack.length > 24) state.undoStack.shift();
+  state.redoStack.length = 0;
+  state.dirty = true;
+  updateStatusSource();
+}
+
+function doUndo() {
+  if (!state.undoStack.length) return;
+  const entry = state.undoStack.pop();
+  state.redoStack.push(entry);
+  restoreSnapshot(entry.before);
+  showToast('Undid last action', 1200);
+}
+
+function doRedo() {
+  if (!state.redoStack.length) return;
+  const entry = state.redoStack.pop();
+  state.undoStack.push(entry);
+  restoreSnapshot(entry.after);
+  showToast('Redid action', 1200);
+}
+
+function sync3D(rebuildScenery = false) {
+  viewport3D.syncFromEditorState(state, { rebuildScenery });
+}
+
+function sync3DThrottled(rebuildScenery = false) {
+  const now = performance.now();
+  if (now - state.last3DSyncTime > 120) {
+    state.last3DSyncTime = now;
+    sync3D(rebuildScenery);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2D Viewport Coordinate Transforms & Rendering
+// ---------------------------------------------------------------------------
+function resize2DCanvas() {
+  const rect = viewport2DWrap.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas2D.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas2D.height = Math.max(1, Math.floor(rect.height * dpr));
+  render2D();
+}
+
+function fit2DView() {
+  const rect = viewport2DWrap.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const pad = 28;
+  const scale = Math.min(
+    (rect.width - pad * 2) / state.width,
+    (rect.height - pad * 2) / state.height
+  );
+  state.view.zoom = clamp(scale, 0.18, 4.0);
+  state.view.panX = (rect.width - state.width * state.view.zoom) * 0.5;
+  state.view.panY = (rect.height - state.height * state.view.zoom) * 0.5;
+  $('status-zoom').textContent = `Zoom: ${Math.round(state.view.zoom * 100)}%`;
+  render2D();
+}
+
+function screenToWorld(clientX, clientY) {
+  const rect = canvas2D.getBoundingClientRect();
+  const sx = clientX - rect.left;
+  const sy = clientY - rect.top;
+  return {
+    x: (sx - state.view.panX) / state.view.zoom,
+    y: (sy - state.view.panY) / state.view.zoom,
+  };
+}
+
+function render2D() {
+  if (!state.mapCanvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cw = canvas2D.width;
+  const ch = canvas2D.height;
+
+  ctx2D.save();
+  ctx2D.setTransform(1, 0, 0, 1, 0, 0);
+  ctx2D.clearRect(0, 0, cw, ch);
+
+  ctx2D.setTransform(
+    state.view.zoom * dpr,
+    0,
+    0,
+    state.view.zoom * dpr,
+    state.view.panX * dpr,
+    state.view.panY * dpr
+  );
+  ctx2D.imageSmoothingEnabled = state.view.zoom < 1.5;
+
+  // Map border backdrop
+  ctx2D.fillStyle = '#04060b';
+  ctx2D.fillRect(0, 0, state.width, state.height);
+
+  // 1. Visual Map
+  if (state.layers.map.visible && state.layers.map.opacity > 0) {
+    ctx2D.globalAlpha = state.layers.map.opacity;
+    ctx2D.drawImage(state.mapCanvas, 0, 0);
+  }
+
+  // 2. Surface Codes
+  if (state.layers.surface.visible && state.layers.surface.opacity > 0) {
+    ctx2D.globalAlpha = state.layers.surface.opacity;
+    ctx2D.drawImage(state.surfaceCanvas, 0, 0);
+  }
+
+  // 3. Heightmap
+  if (state.layers.height.visible && state.layers.height.opacity > 0) {
+    ctx2D.globalAlpha = state.layers.height.opacity;
+    if (state.heightVisMode === 'heatmap') {
+      if (state.heightHeatDirty) {
+        renderHeightHeatmap(state, state.heightHeatImageData, true);
+        state.heightHeatCtx.putImageData(state.heightHeatImageData, 0, 0);
+        state.heightHeatDirty = false;
+      }
+      ctx2D.drawImage(state.heightHeatCanvas, 0, 0);
+    } else {
+      ctx2D.drawImage(state.heightCanvas, 0, 0);
+    }
+  }
+
+  // 4. Rain Mud Overlay
+  if (state.layers.mud.visible && state.layers.mud.opacity > 0) {
+    ctx2D.globalAlpha = state.layers.mud.opacity;
+    ctx2D.drawImage(state.mudCanvas, 0, 0);
+  }
+
+  // 5. Scenery Layer
+  if (state.layers.scenery.visible && state.layers.scenery.opacity > 0) {
+    ctx2D.globalAlpha = state.layers.scenery.opacity;
+    ctx2D.drawImage(state.sceneryCanvas, 0, 0);
+  }
+
+  ctx2D.globalAlpha = 1;
+
+  // 6. Optional 64px grid
+  if (state.layers.grid.visible) {
+    ctx2D.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx2D.lineWidth = 1 / Math.max(0.25, state.view.zoom);
+    ctx2D.beginPath();
+    for (let x = 0; x <= state.width; x += 64) {
+      ctx2D.moveTo(x, 0);
+      ctx2D.lineTo(x, state.height);
+    }
+    for (let y = 0; y <= state.height; y += 64) {
+      ctx2D.moveTo(0, y);
+      ctx2D.lineTo(state.width, y);
+    }
+    ctx2D.stroke();
+  }
+
+  // 7. Spline overlay
+  if (state.layers.spline.visible && state.mapDef) {
+    splineEditor.drawOverlay(ctx2D, state.mapDef, state.view.zoom, state.mode === 'spline');
+  }
+
+  // 8. 3D Camera Position + FOV Cone
+  if (viewport3D.active) {
+    splineEditor.drawCameraIndicator(ctx2D, viewport3D.camera, state.view.zoom);
+  }
+
+  // 9. Active Gradient Drag Preview
+  if (state.gradDrag) {
+    const { ax, ay, bx, by } = state.gradDrag;
+    const invZ = 1 / Math.max(0.25, state.view.zoom);
+    ctx2D.save();
+    ctx2D.strokeStyle = '#00f0ff';
+    ctx2D.lineWidth = 2 * invZ;
+    if (state.heightTool === 'linear') {
+      ctx2D.beginPath();
+      ctx2D.moveTo(ax, ay);
+      ctx2D.lineTo(bx, by);
+      ctx2D.stroke();
+      const sw = Number(state.gradStripWidth || 0);
+      if (sw > 0) {
+        const len = Math.hypot(bx - ax, by - ay) || 1;
+        const nx = -(by - ay) / len;
+        const ny = (bx - ax) / len;
+        const hw = sw * 0.5;
+        ctx2D.setLineDash([5 * invZ, 4 * invZ]);
+        ctx2D.beginPath();
+        ctx2D.moveTo(ax + nx * hw, ay + ny * hw);
+        ctx2D.lineTo(bx + nx * hw, by + ny * hw);
+        ctx2D.lineTo(bx - nx * hw, by - ny * hw);
+        ctx2D.lineTo(ax - nx * hw, ay - ny * hw);
+        ctx2D.closePath();
+        ctx2D.stroke();
+      }
+    } else if (state.heightTool === 'radial') {
+      const r = Math.hypot(bx - ax, by - ay);
+      ctx2D.beginPath();
+      ctx2D.arc(ax, ay, r, 0, Math.PI * 2);
+      ctx2D.stroke();
+      ctx2D.beginPath();
+      ctx2D.moveTo(ax, ay);
+      ctx2D.lineTo(bx, by);
+      ctx2D.stroke();
+    }
+    ctx2D.restore();
+  }
+
+  // 10. Brush Cursor Ring
+  if (state.pointerWorld.inside && !state.panning && !state.gradDrag) {
+    let radius = 0;
+    if (state.mode === 'track' && state.trackTool === 'brush') radius = state.trackRadius;
+    else if (state.mode === 'mud') radius = state.mudRadius;
+    else if (state.mode === 'scenery') radius = state.sceneryRadius;
+    else if (state.mode === 'height' && !['linear', 'radial'].includes(state.heightTool)) {
+      radius = state.heightRadius;
+    }
+
+    if (radius > 0) {
+      const invZ = 1 / Math.max(0.25, state.view.zoom);
+      ctx2D.save();
+      ctx2D.beginPath();
+      ctx2D.arc(state.pointerWorld.x, state.pointerWorld.y, radius, 0, Math.PI * 2);
+      ctx2D.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx2D.lineWidth = 1.4 * invZ;
+      ctx2D.stroke();
+      ctx2D.restore();
+    }
+  }
+
+  // Outer frame border
+  ctx2D.strokeStyle = '#36496e';
+  ctx2D.lineWidth = 1.5 / Math.max(0.25, state.view.zoom);
+  ctx2D.strokeRect(0, 0, state.width, state.height);
+
+  ctx2D.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Painting & Tool Application
+// ---------------------------------------------------------------------------
+function applyBrushAt(wx, wy, shiftKey) {
+  if (state.mode === 'track') {
+    const paintSurface = state.trackPaintTarget === 'paired' || state.trackPaintTarget === 'surface';
+    const paintVisual = state.trackPaintTarget === 'paired' || state.trackPaintTarget === 'visual';
+    const rect = paintTextureDab(state, wx, wy, {
+      radius: state.trackRadius,
+      surfaceType: state.surfaceType,
+      hardness: state.trackHardness,
+      paintSurface,
+      paintVisual,
+      wallMask: state.heightWallMask,
+    });
+    const keys = ['map'];
+    if (paintSurface) keys.push('surface');
+    flushDirtyRect(keys, rect);
+    sync3DThrottled(false);
+  } else if (state.mode === 'mud') {
+    const rect = paintMudDab(state, wx, wy, {
+      radius: state.mudRadius,
+      erase: state.mudTool === 'erase' || shiftKey,
+      wallMask: state.heightWallMask,
+    });
+    flushDirtyRect(['mud'], rect);
+    sync3DThrottled(false);
+  } else if (state.mode === 'scenery') {
+    const rect = paintSceneryDab(state, wx, wy, {
+      radius: state.sceneryRadius,
+      sceneryType: state.sceneryType,
+      erase: state.sceneryType === 'ERASE' || shiftKey,
+      wallMask: state.heightWallMask,
+    });
+    flushDirtyRect(['scenery'], rect);
+  } else if (state.mode === 'height') {
+    let tool = state.heightTool;
+    if (shiftKey && tool === 'raise') tool = 'lower';
+    else if (shiftKey && tool === 'lower') tool = 'raise';
+    const rect = paintHeightDab(state, wx, wy, {
+      radius: state.heightRadius,
+      strength: state.heightStrength,
+      mode: tool,
+      targetHeight: state.heightTarget,
+      wallMask: state.heightWallMask,
+    });
+    flushDirtyRect(['height'], rect);
+    sync3DThrottled(false);
+  }
+}
+
+function paintLine(ax, ay, bx, by, shiftKey) {
+  const dist = Math.hypot(bx - ax, by - ay);
+  let r = 10;
+  if (state.mode === 'track') r = state.trackRadius;
+  else if (state.mode === 'mud') r = state.mudRadius;
+  else if (state.mode === 'scenery') r = state.sceneryRadius;
+  else if (state.mode === 'height') r = state.heightRadius;
+
+  const step = Math.max(1.5, r * 0.25);
+  const count = Math.max(1, Math.ceil(dist / step));
+  for (let i = 1; i <= count; i++) {
+    const t = i / count;
+    applyBrushAt(ax + (bx - ax) * t, ay + (by - ay) * t, shiftKey);
+  }
+}
+
+function getAffectedLayersForCurrentMode() {
+  if (state.mode === 'track') return ['map', 'surface'];
+  if (state.mode === 'height') return ['height'];
+  if (state.mode === 'mud') return ['mud'];
+  if (state.mode === 'scenery') return ['scenery'];
+  if (state.mode === 'spline') return ['mapDef'];
+  return [];
+}
+
+// ---------------------------------------------------------------------------
+// 2D Canvas Pointer & Wheel Events
+// ---------------------------------------------------------------------------
+canvas2D.addEventListener('contextmenu', (e) => e.preventDefault());
+
+canvas2D.addEventListener('mousedown', (e) => {
+  if (!state.mapDef) return;
+
+  // Middle click or Space+Left click -> pan
+  if (e.button === 1 || (e.button === 0 && state.spaceDown)) {
+    state.panning = true;
+    state.panStart = { x: e.clientX - state.view.panX, y: e.clientY - state.view.panY };
+    canvas2D.style.cursor = 'grabbing';
+    e.preventDefault();
+    return;
+  }
+
+  const w = screenToWorld(e.clientX, e.clientY);
+
+  // Alt+Click eyedropper
+  if (e.altKey && e.button === 0) {
+    const ix = clamp(Math.floor(w.x), 0, state.width - 1);
+    const iy = clamp(Math.floor(w.y), 0, state.height - 1);
+    if (state.mode === 'track') {
+      const idx = (iy * state.width + ix) * 4;
+      const d = state.surfaceImageData.data;
+      state.surfaceType = classifySurfaceRGB(d[idx], d[idx + 1], d[idx + 2]);
+      updateSurfaceSwatchUI();
+      showToast(`Picked surface: ${state.surfaceType}`, 1400);
+    } else if (state.mode === 'height') {
+      const elev = Math.round(state.heightFloat[iy * state.width + ix] * 10) / 10;
+      state.heightTarget = elev;
+      $('height-target').value = elev;
+      showToast(`Sampled elevation: ${elev.toFixed(1)}`, 1400);
+    }
+    return;
+  }
+
+  // 3D Camera Teleport mode
+  if (state.mode === 'camera' && e.button === 0) {
+    viewport3D.teleportTo(w.x, w.y);
+    render2D();
+    showToast(`3D Camera moved to (${Math.round(w.x)}, ${Math.round(w.y)})`, 1200);
+    return;
+  }
+
+  // Spline editing mode
+  if (state.mode === 'spline') {
+    const beforeSnap = captureSnapshot(['mapDef']);
+    const res = splineEditor.onPointerDown(state.mapDef, w.x, w.y, state.view.zoom, e.button, e.shiftKey);
+    if (res.changed) {
+      pushUndo(beforeSnap);
+      populateInspector();
+      sync3D(false);
+    } else if (splineEditor.dragging) {
+      state.pendingSnapshot = beforeSnap;
+    }
+    render2D();
+    return;
+  }
+
+  if (e.button !== 0) return;
+
+  // Track Paint flood fill (bucket)
+  if (state.mode === 'track' && state.trackTool === 'fill') {
+    const paintSurface = state.trackPaintTarget === 'paired' || state.trackPaintTarget === 'surface';
+    const paintVisual = state.trackPaintTarget === 'paired' || state.trackPaintTarget === 'visual';
+    const beforeSnap = captureSnapshot(['map', 'surface']);
+    const rect = floodFillTexture(state, w.x, w.y, {
+      surfaceType: state.surfaceType,
+      paintSurface,
+      paintVisual,
+      wallMask: state.heightWallMask,
+    });
+    if (rect) {
+      const keys = ['map'];
+      if (paintSurface) keys.push('surface');
+      flushDirtyRect(keys, rect);
+      pushUndo(beforeSnap);
+      sync3D(false);
+      render2D();
+    }
+    return;
+  }
+
+  // Height gradient drag tools
+  if (state.mode === 'height' && (state.heightTool === 'linear' || state.heightTool === 'radial')) {
+    state.pendingSnapshot = captureSnapshot(['height']);
+    state.gradDrag = { ax: w.x, ay: w.y, bx: w.x, by: w.y };
+    render2D();
+    return;
+  }
+
+  // Scenery stamp mode (single click per boulder/tree/grass tuft)
+  const scItem = SCENERY_PALETTE.find((s) => s.type === state.sceneryType);
+  if (state.mode === 'scenery' && scItem && scItem.mode === 'stamp' && !e.shiftKey) {
+    const beforeSnap = captureSnapshot(['scenery']);
+    applyBrushAt(w.x, w.y, false);
+    pushUndo(beforeSnap);
+    sync3D(true);
+    render2D();
+    return;
+  }
+
+  // Continuous brush stroke
+  state.pendingSnapshot = captureSnapshot(getAffectedLayersForCurrentMode());
+  state.painting = true;
+  state.lastPaintPos = { x: w.x, y: w.y };
+  applyBrushAt(w.x, w.y, e.shiftKey);
+  render2D();
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (state.panning && state.panStart) {
+    state.view.panX = e.clientX - state.panStart.x;
+    state.view.panY = e.clientY - state.panStart.y;
+    render2D();
+    return;
+  }
+
+  const rect = canvas2D.getBoundingClientRect();
+  const inside =
+    e.clientX >= rect.left &&
+    e.clientX <= rect.right &&
+    e.clientY >= rect.top &&
+    e.clientY <= rect.bottom;
+
+  const w = screenToWorld(e.clientX, e.clientY);
+  state.pointerWorld = { x: w.x, y: w.y, inside };
+
+  if (inside && state.mapDef) {
+    updateCursorStatus(w.x, w.y);
+  }
+
+  if (state.mode === 'spline' && state.mapDef) {
+    const res = splineEditor.onPointerMove(state.mapDef, w.x, w.y, state.view.zoom);
+    if (res.changed) {
+      render2D();
+    } else if (inside) {
+      render2D();
+    }
+    return;
+  }
+
+  if (state.gradDrag) {
+    state.gradDrag.bx = w.x;
+    state.gradDrag.by = w.y;
+    render2D();
+    return;
+  }
+
+  if (state.painting && state.lastPaintPos) {
+    paintLine(state.lastPaintPos.x, state.lastPaintPos.y, w.x, w.y, e.shiftKey);
+    state.lastPaintPos = { x: w.x, y: w.y };
+    render2D();
+    return;
+  }
+
+  if (inside) render2D();
+});
+
+window.addEventListener('mouseup', () => {
+  if (state.panning) {
+    state.panning = false;
+    state.panStart = null;
+    canvas2D.style.cursor = state.spaceDown ? 'grab' : 'crosshair';
+    return;
+  }
+
+  if (state.mode === 'spline') {
+    const wasDragging = splineEditor.onPointerUp();
+    if (wasDragging && state.pendingSnapshot) {
+      pushUndo(state.pendingSnapshot);
+      state.pendingSnapshot = null;
+      populateInspector();
+      sync3D(false);
+    }
+    return;
+  }
+
+  if (state.gradDrag) {
+    const { ax, ay, bx, by } = state.gradDrag;
+    state.gradDrag = null;
+    let startH = state.gradStartH;
+    let endH = state.gradEndH;
+    if (state.gradAutoSample) {
+      const ix0 = clamp(Math.floor(ax), 0, state.width - 1);
+      const iy0 = clamp(Math.floor(ay), 0, state.height - 1);
+      const ix1 = clamp(Math.floor(bx), 0, state.width - 1);
+      const iy1 = clamp(Math.floor(by), 0, state.height - 1);
+      startH = state.heightFloat[iy0 * state.width + ix0];
+      endH = state.heightFloat[iy1 * state.width + ix1];
+    }
+
+    let dirtyRect = null;
+    if (state.heightTool === 'linear') {
+      dirtyRect = applyLinearHeightGradient(state, ax, ay, bx, by, {
+        startHeight: startH,
+        endHeight: endH,
+        stripWidth: state.gradStripWidth,
+        blendMode: state.gradBlendMode,
+        wallMask: state.heightWallMask,
+      });
+    } else {
+      const radius = Math.hypot(bx - ax, by - ay);
+      dirtyRect = applyRadialHeightGradient(state, ax, ay, radius, {
+        centerHeight: startH,
+        edgeHeight: endH,
+        blendMode: state.gradBlendMode,
+        wallMask: state.heightWallMask,
+      });
+    }
+    if (dirtyRect) {
+      flushDirtyRect(['height'], dirtyRect);
+      pushUndo(state.pendingSnapshot);
+      sync3D(true);
+    }
+    state.pendingSnapshot = null;
+    render2D();
+    return;
+  }
+
+  if (state.painting) {
+    state.painting = false;
+    state.lastPaintPos = null;
+    pushUndo(state.pendingSnapshot);
+    state.pendingSnapshot = null;
+    sync3D(state.mode === 'scenery' || state.mode === 'height');
+    render2D();
+  }
+});
+
+canvas2D.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const rect = canvas2D.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  const beforeX = (sx - state.view.panX) / state.view.zoom;
+  const beforeY = (sy - state.view.panY) / state.view.zoom;
+
+  const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+  state.view.zoom = clamp(state.view.zoom * factor, 0.15, 8.0);
+  state.view.panX = sx - beforeX * state.view.zoom;
+  state.view.panY = sy - beforeY * state.view.zoom;
+
+  $('status-zoom').textContent = `Zoom: ${Math.round(state.view.zoom * 100)}%`;
+  render2D();
+}, { passive: false });
+
+// Global keyboard shortcuts
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement && document.activeElement.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+  if (e.code === 'Space' && document.activeElement !== $('canvas-3d')) {
+    state.spaceDown = true;
+    canvas2D.style.cursor = 'grab';
+    e.preventDefault();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    if (e.shiftKey) doRedo();
+    else doUndo();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    doRedo();
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') {
+    state.spaceDown = false;
+    if (!state.panning) canvas2D.style.cursor = 'crosshair';
+  }
+});
+
+function updateCursorStatus(wx, wy) {
+  const ix = Math.floor(wx);
+  const iy = Math.floor(wy);
+  if (ix < 0 || iy < 0 || ix >= state.width || iy >= state.height) {
+    $('status-cursor').textContent = 'X: — Y: —';
+    $('status-surface').textContent = 'Surface: —';
+    $('status-elev').textContent = 'Elev: —';
+    return;
+  }
+  const idx = (iy * state.width + ix) * 4;
+  const d = state.surfaceImageData.data;
+  const surf = classifySurfaceRGB(d[idx], d[idx + 1], d[idx + 2]);
+  const elev = state.heightFloat[iy * state.width + ix] || 0;
+  $('status-cursor').textContent = `X: ${ix}  Y: ${iy}`;
+  $('status-surface').textContent = `Surface: ${surf}`;
+  $('status-elev').textContent = `Elev: ${elev.toFixed(1)}`;
+}
+
+function updateStatusSource() {
+  if (!state.mapDef) return;
+  const tag = state.source === 'game' ? 'GAME MAP' : 'CUSTOM MAP';
+  const star = state.dirty ? ' *' : '';
+  $('status-source').textContent = `[${tag}] ${state.mapDef.id}${star}`;
+  $('btn-overwrite-game').disabled = state.source !== 'game';
+}
+
+// ---------------------------------------------------------------------------
+// API: List, Load, New, Save Custom, Overwrite Game Map
+// ---------------------------------------------------------------------------
+async function refreshMapList(selectValue = null) {
+  const res = await fetch('/api/maps');
+  const data = await res.json();
+  state.cups = data.cups || [];
+
+  const sel = $('map-select');
+  sel.innerHTML = '';
+
+  const gameGroup = document.createElement('optgroup');
+  gameGroup.label = 'Built-in Game Maps';
+  for (const m of data.gameMaps || []) {
+    const opt = document.createElement('option');
+    opt.value = `game:${m.id}`;
+    opt.textContent = `${m.name} (${m.id}) — ${m.size}px`;
+    gameGroup.appendChild(opt);
+  }
+  sel.appendChild(gameGroup);
+
+  const customGroup = document.createElement('optgroup');
+  customGroup.label = 'Custom Maps (custom-maps/)';
+  if ((data.customMaps || []).length === 0) {
+    const opt = document.createElement('option');
+    opt.disabled = true;
+    opt.textContent = '(No custom maps yet)';
+    customGroup.appendChild(opt);
+  } else {
+    for (const m of data.customMaps) {
+      const opt = document.createElement('option');
+      opt.value = `custom:${m.id}`;
+      opt.textContent = `${m.name} (${m.id}) — ${m.size}px`;
+      customGroup.appendChild(opt);
+    }
+  }
+  sel.appendChild(customGroup);
+
+  if (selectValue) sel.value = selectValue;
+
+  // Populate cup dropdown in inspector
+  const cupSel = $('meta-cup');
+  cupSel.innerHTML = '';
+  for (const c of state.cups) {
+    const opt = document.createElement('option');
+    opt.value = c.id;
+    opt.textContent = c.name;
+    cupSel.appendChild(opt);
+  }
+  const customCupOpt = document.createElement('option');
+  customCupOpt.value = 'custom';
+  customCupOpt.textContent = 'Custom';
+  cupSel.appendChild(customCupOpt);
+}
+
+async function loadMap(source, id) {
+  showToast(`Loading ${source}:${id}…`, 1500);
+  const res = await fetch(`/api/maps/${encodeURIComponent(source)}/${encodeURIComponent(id)}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    showToast(`Load failed: ${err.error || res.status}`, 3500);
+    return;
+  }
+  const data = await res.json();
+  state.source = data.source;
+  state.mapDef = data.mapDef;
+  state.fileTargets = data.fileTargets || {};
+  state.dirty = false;
+  state.undoStack.length = 0;
+  state.redoStack.length = 0;
+
+  const size = state.mapDef.size || 1024;
+  allocateBuffers(size, size);
+
+  const loadLayerInto = async (url, ctx, targetImageData, fallbackFill = null) => {
+    ctx.clearRect(0, 0, size, size);
+    if (url) {
+      const img = await loadImg(url);
+      ctx.drawImage(img, 0, 0, size, size);
+      const loaded = ctx.getImageData(0, 0, size, size);
+      targetImageData.data.set(loaded.data);
+    } else if (fallbackFill) {
+      fallbackFill();
+      ctx.putImageData(targetImageData, 0, 0);
+    }
+  };
+
+  await Promise.all([
+    loadLayerInto(data.layerUrls.map, state.mapCtx, state.mapImageData),
+    loadLayerInto(data.layerUrls.surface, state.surfaceCtx, state.surfaceImageData),
+    loadLayerInto(data.layerUrls.height, state.heightCtx, state.heightImageData, () => {
+      const g = Math.round((10 / (state.mapDef.maxHeight || 44)) * 255);
+      const d = state.heightImageData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = g;
+        d[i + 1] = g;
+        d[i + 2] = g;
+        d[i + 3] = 255;
+      }
+    }),
+    loadLayerInto(data.layerUrls.mud, state.mudCtx, state.mudImageData),
+    loadLayerInto(data.layerUrls.scenery, state.sceneryCtx, state.sceneryImageData),
+  ]);
+
+  // Populate heightFloat from loaded heightImageData
+  const maxH = state.mapDef.maxHeight || 44;
+  const hd = state.heightImageData.data;
+  for (let i = 0; i < state.heightFloat.length; i++) {
+    state.heightFloat[i] = (hd[i * 4] / 255) * maxH;
+  }
+  state.heightHeatDirty = true;
+
+  populateInspector();
+  updateStatusSource();
+  fit2DView();
+  sync3D(true);
+  viewport3D.snapToStartGrid(state.mapDef);
+  render2D();
+  showToast(`Loaded ${state.mapDef.name}`, 1800);
+}
+
+function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
+  const half = size * 0.5;
+  const rx = size * 0.34;
+  const ry = size * 0.30;
+  const controlPoints = [];
+  const count = 10;
+  for (let i = 0; i < count; i++) {
+    const ang = -Math.PI * 0.5 + (i / count) * Math.PI * 2;
+    controlPoints.push({
+      x: Math.round(half + Math.cos(ang) * rx),
+      y: Math.round(half + Math.sin(ang) * ry),
+    });
+  }
+
+  state.source = 'custom';
+  state.mapDef = {
+    id,
+    cup: 'custom',
+    name: name || id.toUpperCase(),
+    badge: 'CUSTOM TRACK',
+    subtitle: 'Created with Full Send Map Editor.',
+    size,
+    laps: 3,
+    parTime: size > 1024 ? 110 : 68,
+    maxHeight,
+    trackHalfWidth: 46,
+    wallOffset: 76,
+    controlPoints,
+    branches: [],
+    pitStrips: [],
+  };
+  state.fileTargets = {
+    trackData: `custom-maps/${id}/track-data.json`,
+    map: `custom-maps/${id}/${id}-map.png`,
+    surface: `custom-maps/${id}/${id}-surface.png`,
+    height: `custom-maps/${id}/${id}-height.png`,
+    mud: `custom-maps/${id}/${id}-mud.png`,
+    scenery: `custom-maps/${id}/${id}-scenery.png`,
+  };
+  state.dirty = true;
+  state.undoStack.length = 0;
+  state.redoStack.length = 0;
+
+  allocateBuffers(size, size);
+
+  // Base flat elevation (10 world units)
+  state.heightFloat.fill(10);
+  syncHeightFloatToImageData(state, 0, 0, size - 1, size - 1);
+
+  if (starterSurface === 'BLANK') {
+    const grassRGB = SURFACE_COLORS.GRASS;
+    const sData = state.surfaceImageData.data;
+    const mData = state.mapImageData.data;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const idx = (y * size + x) * 4;
+        sData[idx] = grassRGB[0];
+        sData[idx + 1] = grassRGB[1];
+        sData[idx + 2] = grassRGB[2];
+        sData[idx + 3] = 255;
+        const [vr, vg, vb] = sampleVisualTextureRGB(SURFACE_TYPES.GRASS, x, y);
+        mData[idx] = vr;
+        mData[idx + 1] = vg;
+        mData[idx + 2] = vb;
+        mData[idx + 3] = 255;
+      }
+    }
+  } else {
+    stampSplineToTrackLayers(
+      state,
+      starterSurface === 'DIRT' ? SURFACE_TYPES.DIRT : SURFACE_TYPES.PAVEMENT
+    );
+  }
+
+  flushAllImageDataToCanvases();
+  populateInspector();
+  updateStatusSource();
+  fit2DView();
+  sync3D(true);
+  viewport3D.snapToStartGrid(state.mapDef);
+  render2D();
+  showToast(`Created new custom map '${id}' (unsaved)`, 2400);
+}
+
+function collectLayerPngPayloads() {
+  flushAllImageDataToCanvases();
+  return {
+    map: state.mapCanvas.toDataURL('image/png'),
+    surface: state.surfaceCanvas.toDataURL('image/png'),
+    height: state.heightCanvas.toDataURL('image/png'),
+    mud: state.mudCanvas.toDataURL('image/png'),
+    scenery: state.sceneryCanvas.toDataURL('image/png'),
+  };
+}
+
+async function saveCustomMap(targetId) {
+  const id = String(targetId || '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-_]{0,63}$/.test(id)) {
+    showToast('Invalid ID: use lowercase letters, numbers, hyphens, underscores', 3200);
+    return;
+  }
+  showToast(`Saving custom-maps/${id}/…`, 2000);
+  const res = await fetch(`/api/maps/custom/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mapDef: { ...state.mapDef, id },
+      layers: collectLayerPngPayloads(),
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(`Save failed: ${data.error || res.status}`, 3800);
+    return;
+  }
+  state.source = 'custom';
+  state.mapDef.id = id;
+  state.dirty = false;
+  populateInspector();
+  updateStatusSource();
+  await refreshMapList(`custom:${id}`);
+  showToast(`Saved to custom-maps/${id}/ (${data.writtenFiles.length} files)`, 3000);
+}
+
+async function overwriteGameMap() {
+  if (state.source !== 'game' || !state.mapDef) return;
+  const id = state.mapDef.id;
+  showToast(`Overwriting game map '${id}'…`, 2000);
+  const res = await fetch(`/api/maps/game/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mapDef: state.mapDef,
+      layers: collectLayerPngPayloads(),
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(`Overwrite failed: ${data.error || res.status}`, 4000);
+    return;
+  }
+  state.dirty = false;
+  updateStatusSource();
+  await refreshMapList(`game:${id}`);
+  showToast(`Overwrote game map '${id}' + patched track-data.js`, 3200);
+}
+
+// ---------------------------------------------------------------------------
+// Inspector & UI Wiring
+// ---------------------------------------------------------------------------
+function populateInspector() {
+  const m = state.mapDef;
+  if (!m) return;
+  $('meta-id').value = m.id || '';
+  $('meta-name').value = m.name || '';
+  $('meta-badge').value = m.badge || '';
+  $('meta-subtitle').value = m.subtitle || '';
+  $('meta-cup').value = m.cup || 'green-circle';
+  $('meta-laps').value = m.laps ?? 3;
+  $('meta-partime').value = m.parTime ?? 68;
+  $('meta-halfwidth').value = m.trackHalfWidth ?? 46;
+  $('meta-walloffset').value = m.wallOffset ?? 76;
+  $('meta-maxheight').value = m.maxHeight ?? 44;
+  $('meta-size').value = m.size ?? 1024;
+
+  renderBranchesInspector();
+  renderPitsInspector();
+}
+
+function renderBranchesInspector() {
+  const list = $('branches-list');
+  const branches = (state.mapDef && state.mapDef.branches) || [];
+  $('branch-count').textContent = String(branches.length);
+  list.innerHTML = '';
+
+  branches.forEach((br, idx) => {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    card.innerHTML = `
+      <div class="item-card-head">
+        <span>Branch #${idx + 1} (${(br.points || []).length} pts)</span>
+        <button class="btn btn-sm btn-danger" data-del-branch="${idx}">Del</button>
+      </div>
+      <div class="field-2col">
+        <div class="field-row">
+          <label>Surface</label>
+          <select data-br-idx="${idx}" data-br-key="surface">
+            <option value="DIRT" ${br.surface !== 'PAVEMENT' ? 'selected' : ''}>DIRT</option>
+            <option value="PAVEMENT" ${br.surface === 'PAVEMENT' ? 'selected' : ''}>PAVEMENT</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Half-W</label>
+          <input type="number" min="12" max="80" value="${br.halfWidth ?? 26}" data-br-idx="${idx}" data-br-key="halfWidth" />
+        </div>
+      </div>
+      <div class="field-2col">
+        <div class="field-row">
+          <label>Wall Off</label>
+          <input type="number" min="18" max="120" value="${br.wallOffset ?? 44}" data-br-idx="${idx}" data-br-key="wallOffset" />
+        </div>
+        <div class="field-row">
+          <label>Crest H</label>
+          <input type="number" step="0.5" min="0" max="30" value="${br.crestHeight ?? 0}" data-br-idx="${idx}" data-br-key="crestHeight" />
+        </div>
+      </div>
+      <label class="check-row">
+        <input type="checkbox" ${br.rocky ? 'checked' : ''} data-br-idx="${idx}" data-br-key="rocky" />
+        Rocky shortcut (low-lift AI avoids)
+      </label>
+    `;
+    list.appendChild(card);
+  });
+
+  list.querySelectorAll('[data-del-branch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const before = captureSnapshot(['mapDef']);
+      state.mapDef.branches.splice(Number(btn.dataset.delBranch), 1);
+      pushUndo(before);
+      renderBranchesInspector();
+      render2D();
+    });
+  });
+
+  list.querySelectorAll('[data-br-key]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const before = captureSnapshot(['mapDef']);
+      const idx = Number(el.dataset.brIdx);
+      const key = el.dataset.brKey;
+      const br = state.mapDef.branches[idx];
+      if (!br) return;
+      if (el.type === 'checkbox') br[key] = el.checked;
+      else if (el.type === 'number') br[key] = Number(el.value);
+      else br[key] = el.value;
+      pushUndo(before);
+      render2D();
+    });
+  });
+}
+
+function renderPitsInspector() {
+  const list = $('pits-list');
+  const pits = (state.mapDef && state.mapDef.pitStrips) || [];
+  $('pit-count').textContent = String(pits.length);
+  list.innerHTML = '';
+
+  pits.forEach((pit, idx) => {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    card.innerHTML = `
+      <div class="item-card-head">
+        <span>Pit Strip #${idx + 1}</span>
+        <button class="btn btn-sm btn-danger" data-del-pit="${idx}">Del</button>
+      </div>
+      <div class="field-2col">
+        <div class="field-row">
+          <label>tStart</label>
+          <input type="number" step="0.01" min="0" max="1" value="${pit.tStart}" data-pit-idx="${idx}" data-pit-key="tStart" />
+        </div>
+        <div class="field-row">
+          <label>tEnd</label>
+          <input type="number" step="0.01" min="0" max="1" value="${pit.tEnd}" data-pit-idx="${idx}" data-pit-key="tEnd" />
+        </div>
+      </div>
+      <div class="field-2col">
+        <div class="field-row">
+          <label>Lateral</label>
+          <input type="number" step="1" min="-80" max="80" value="${pit.lateral}" data-pit-idx="${idx}" data-pit-key="lateral" />
+        </div>
+        <div class="field-row">
+          <label>Half-Wid</label>
+          <input type="number" step="1" min="4" max="30" value="${pit.halfWid ?? 9}" data-pit-idx="${idx}" data-pit-key="halfWid" />
+        </div>
+      </div>
+    `;
+    list.appendChild(card);
+  });
+
+  list.querySelectorAll('[data-del-pit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const before = captureSnapshot(['mapDef']);
+      state.mapDef.pitStrips.splice(Number(btn.dataset.delPit), 1);
+      pushUndo(before);
+      renderPitsInspector();
+      render2D();
+    });
+  });
+
+  list.querySelectorAll('[data-pit-key]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const before = captureSnapshot(['mapDef']);
+      const idx = Number(el.dataset.pitIdx);
+      const key = el.dataset.pitKey;
+      if (state.mapDef.pitStrips[idx]) {
+        state.mapDef.pitStrips[idx][key] = Number(el.value);
+        pushUndo(before);
+        render2D();
+      }
+    });
+  });
+}
+
+function buildSwatches() {
+  const surfWrap = $('surface-swatches');
+  surfWrap.innerHTML = '';
+  for (const item of SURFACE_PALETTE) {
+    const btn = document.createElement('button');
+    btn.className = 'swatch-btn';
+    btn.dataset.surf = item.type;
+    btn.innerHTML = `<span class="swatch-dot" style="background:${item.color}"></span><span>${item.label}</span>`;
+    btn.addEventListener('click', () => {
+      state.surfaceType = item.type;
+      updateSurfaceSwatchUI();
+    });
+    surfWrap.appendChild(btn);
+  }
+  updateSurfaceSwatchUI();
+
+  const scWrap = $('scenery-swatches');
+  scWrap.innerHTML = '';
+  for (const item of SCENERY_PALETTE) {
+    const btn = document.createElement('button');
+    btn.className = 'swatch-btn';
+    btn.dataset.scenery = item.type;
+    btn.innerHTML = `<span class="swatch-dot" style="background:${item.color}"></span><span>${item.label}</span>`;
+    btn.addEventListener('click', () => {
+      state.sceneryType = item.type;
+      state.sceneryRadius = item.defaultRadius;
+      $('scenery-radius').value = item.defaultRadius;
+      $('val-scenery-radius').textContent = String(item.defaultRadius);
+      updateScenerySwatchUI();
+    });
+    scWrap.appendChild(btn);
+  }
+  updateScenerySwatchUI();
+}
+
+function updateSurfaceSwatchUI() {
+  document.querySelectorAll('#surface-swatches .swatch-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.surf === state.surfaceType);
+  });
+}
+
+function updateScenerySwatchUI() {
+  document.querySelectorAll('#scenery-swatches .swatch-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.scenery === state.sceneryType);
+  });
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  document.querySelectorAll('#mode-buttons .mode-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === mode);
+  });
+  document.querySelectorAll('.tool-section').forEach((sec) => {
+    sec.classList.toggle('hidden', sec.dataset.forMode !== mode);
+  });
+
+  // Auto-enable helpful layer visibility when switching to height/mud/scenery/spline
+  if (mode === 'height' && !state.layers.height.visible) {
+    setLayerVis('height', true);
+  } else if (mode === 'mud' && !state.layers.mud.visible) {
+    setLayerVis('mud', true);
+  } else if (mode === 'scenery' && !state.layers.scenery.visible) {
+    setLayerVis('scenery', true);
+  } else if (mode === 'spline' && !state.layers.spline.visible) {
+    setLayerVis('spline', true);
+  }
+  render2D();
+}
+
+function setLayerVis(key, visible) {
+  state.layers[key].visible = visible;
+  const cb = document.querySelector(`[data-layer-vis="${key}"]`);
+  if (cb) cb.checked = visible;
+}
+
+function bindUI() {
+  buildSwatches();
+
+  // Mode buttons
+  document.querySelectorAll('#mode-buttons .mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  });
+
+  // Track brush controls
+  document.querySelectorAll('#track-tool-buttons .sub-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.trackTool = btn.dataset.ttool;
+      document.querySelectorAll('#track-tool-buttons .sub-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.ttool === state.trackTool);
+      });
+      render2D();
+    });
+  });
+  $('track-paint-target').addEventListener('change', (e) => {
+    state.trackPaintTarget = e.target.value;
+  });
+  $('track-radius').addEventListener('input', (e) => {
+    state.trackRadius = Number(e.target.value);
+    $('val-track-radius').textContent = e.target.value;
+  });
+  $('track-hardness').addEventListener('input', (e) => {
+    state.trackHardness = Number(e.target.value) / 100;
+    $('val-track-hardness').textContent = e.target.value;
+  });
+
+  // Heightmap tool controls
+  document.querySelectorAll('#height-tool-buttons .sub-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.heightTool = btn.dataset.htool;
+      document.querySelectorAll('#height-tool-buttons .sub-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.htool === state.heightTool);
+      });
+      const isGrad = state.heightTool === 'linear' || state.heightTool === 'radial';
+      $('height-brush-opts').classList.toggle('hidden', isGrad);
+      $('height-grad-opts').classList.toggle('hidden', !isGrad);
+      $('grad-width-row').classList.toggle('hidden', state.heightTool !== 'linear');
+    });
+  });
+  $('height-radius').addEventListener('input', (e) => {
+    state.heightRadius = Number(e.target.value);
+    $('val-height-radius').textContent = e.target.value;
+  });
+  $('height-strength').addEventListener('input', (e) => {
+    state.heightStrength = Number(e.target.value) / 100;
+    $('val-height-strength').textContent = e.target.value;
+  });
+  $('height-target').addEventListener('change', (e) => {
+    state.heightTarget = Number(e.target.value);
+  });
+  $('grad-start-h').addEventListener('change', (e) => { state.gradStartH = Number(e.target.value); });
+  $('grad-end-h').addEventListener('change', (e) => { state.gradEndH = Number(e.target.value); });
+  $('grad-strip-width').addEventListener('change', (e) => { state.gradStripWidth = Number(e.target.value); });
+  $('grad-blend-mode').addEventListener('change', (e) => { state.gradBlendMode = e.target.value; });
+  $('grad-auto-sample').addEventListener('change', (e) => { state.gradAutoSample = e.target.checked; });
+  $('global-wall-mask').addEventListener('change', (e) => {
+    state.heightWallMask = e.target.value;
+  });
+  $('height-vis-mode').addEventListener('change', (e) => {
+    state.heightVisMode = e.target.value;
+    render2D();
+  });
+
+  // Mud controls
+  document.querySelectorAll('#mud-tool-buttons .sub-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.mudTool = btn.dataset.mud;
+      document.querySelectorAll('#mud-tool-buttons .sub-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mud === state.mudTool);
+      });
+    });
+  });
+  $('mud-radius').addEventListener('input', (e) => {
+    state.mudRadius = Number(e.target.value);
+    $('val-mud-radius').textContent = e.target.value;
+  });
+
+  // Scenery radius
+  $('scenery-radius').addEventListener('input', (e) => {
+    state.sceneryRadius = Number(e.target.value);
+    $('val-scenery-radius').textContent = e.target.value;
+  });
+
+  // Layer visibility & opacity
+  document.querySelectorAll('[data-layer-vis]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      state.layers[cb.dataset.layerVis].visible = cb.checked;
+      render2D();
+    });
+  });
+  document.querySelectorAll('[data-layer-op]').forEach((slider) => {
+    slider.addEventListener('input', () => {
+      state.layers[slider.dataset.layerOp].opacity = Number(slider.value) / 100;
+      render2D();
+    });
+  });
+
+  // Topbar actions
+  $('btn-load-map').addEventListener('click', () => {
+    const val = $('map-select').value;
+    if (!val || !val.includes(':')) return;
+    const [source, id] = val.split(':');
+    loadMap(source, id);
+  });
+
+  $('btn-new-map').addEventListener('click', () => {
+    $('new-map-id').value = '';
+    $('new-map-name').value = '';
+    $('modal-new').classList.remove('hidden');
+  });
+  $('btn-confirm-new').addEventListener('click', () => {
+    const id = $('new-map-id').value.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-_]{0,63}$/.test(id)) {
+      showToast('Enter a valid lowercase ID (e.g. desert-loop)', 2800);
+      return;
+    }
+    const name = $('new-map-name').value.trim() || id.toUpperCase();
+    const size = Number($('new-map-size').value) || 1024;
+    const maxHeight = Number($('new-map-maxh').value) || 44;
+    const starterSurface = $('new-map-surface').value;
+    $('modal-new').classList.add('hidden');
+    createNewCustomMap({ id, name, size, maxHeight, starterSurface });
+  });
+
+  $('btn-save-custom').addEventListener('click', () => {
+    if (!state.mapDef) return;
+    if (state.source === 'custom') {
+      saveCustomMap(state.mapDef.id);
+    } else {
+      $('save-as-id').value = `${state.mapDef.id}-custom`;
+      $('modal-save-as').classList.remove('hidden');
+    }
+  });
+
+  $('btn-save-as-custom').addEventListener('click', () => {
+    if (!state.mapDef) return;
+    $('save-as-id').value = state.source === 'custom' ? state.mapDef.id : `${state.mapDef.id}-custom`;
+    $('modal-save-as').classList.remove('hidden');
+  });
+
+  $('btn-confirm-save-as').addEventListener('click', () => {
+    const id = $('save-as-id').value.trim().toLowerCase();
+    $('modal-save-as').classList.add('hidden');
+    saveCustomMap(id);
+  });
+
+  $('btn-overwrite-game').addEventListener('click', () => {
+    if (state.source !== 'game' || !state.mapDef) return;
+    const ul = $('overwrite-file-list');
+    ul.innerHTML = '';
+    for (const file of Object.values(state.fileTargets)) {
+      const li = document.createElement('li');
+      li.textContent = file;
+      ul.appendChild(li);
+    }
+    $('modal-overwrite').classList.remove('hidden');
+  });
+
+  $('btn-confirm-overwrite').addEventListener('click', () => {
+    $('modal-overwrite').classList.add('hidden');
+    overwriteGameMap();
+  });
+
+  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $(btn.dataset.closeModal).classList.add('hidden');
+    });
+  });
+
+  $('btn-undo').addEventListener('click', doUndo);
+  $('btn-redo').addEventListener('click', doRedo);
+  $('btn-fit-view').addEventListener('click', fit2DView);
+
+  // 3D viewport buttons
+  $('btn-toggle-3d').addEventListener('click', () => {
+    const pane = $('viewport-3d-pane');
+    const willShow = pane.classList.contains('hidden');
+    pane.classList.toggle('hidden', !willShow);
+    $('btn-toggle-3d').classList.toggle('btn-active', willShow);
+    viewport3D.setVisible(willShow);
+    resize2DCanvas();
+  });
+
+  $('btn-expand-3d').addEventListener('click', () => {
+    const pane = $('viewport-3d-pane');
+    const exp = pane.classList.toggle('expanded');
+    $('btn-expand-3d').textContent = exp ? 'Dock' : 'Expand';
+  });
+
+  $('vp3d-weather').addEventListener('change', (e) => {
+    viewport3D.setWeather(e.target.value);
+  });
+
+  const snapStart = () => {
+    viewport3D.snapToStartGrid(state.mapDef);
+    render2D();
+  };
+  $('btn-snap-start').addEventListener('click', snapStart);
+  $('btn-snap-start-left').addEventListener('click', snapStart);
+
+  // Stamp spline to track
+  $('btn-stamp-spline').addEventListener('click', () => {
+    if (!state.mapDef) return;
+    const before = captureSnapshot(['map', 'surface']);
+    const surf = $('stamp-road-surface').value;
+    const rect = stampSplineToTrackLayers(state, surf);
+    flushDirtyRect(['map', 'surface'], rect);
+    pushUndo(before);
+    sync3D(false);
+    render2D();
+    showToast(`Stamped spline as ${surf} onto visual + surface layers`, 2200);
+  });
+
+  // Inspector metadata bindings
+  const bindMeta = (elId, key, isNum = false) => {
+    $(elId).addEventListener('change', (e) => {
+      if (!state.mapDef) return;
+      const before = captureSnapshot(['mapDef']);
+      state.mapDef[key] = isNum ? Number(e.target.value) : e.target.value;
+      if (key === 'maxHeight') {
+        syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
+        state.heightCtx.putImageData(state.heightImageData, 0, 0);
+        state.heightHeatDirty = true;
+      }
+      pushUndo(before);
+      sync3D(key === 'maxHeight');
+      render2D();
+    });
+  };
+  bindMeta('meta-name', 'name');
+  bindMeta('meta-badge', 'badge');
+  bindMeta('meta-subtitle', 'subtitle');
+  bindMeta('meta-cup', 'cup');
+  bindMeta('meta-laps', 'laps', true);
+  bindMeta('meta-partime', 'parTime', true);
+  bindMeta('meta-halfwidth', 'trackHalfWidth', true);
+  bindMeta('meta-walloffset', 'wallOffset', true);
+  bindMeta('meta-maxheight', 'maxHeight', true);
+
+  // Add Branch / Add Pit Strip
+  $('btn-add-branch').addEventListener('click', () => {
+    if (!state.mapDef) return;
+    const before = captureSnapshot(['mapDef']);
+    const c = state.width * 0.5;
+    state.mapDef.branches.push({
+      surface: 'DIRT',
+      halfWidth: 26,
+      wallOffset: 44,
+      rocky: true,
+      windingLow: false,
+      crestHeight: 5,
+      points: [
+        { x: Math.round(c - 120), y: Math.round(c - 60) },
+        { x: Math.round(c), y: Math.round(c) },
+        { x: Math.round(c + 120), y: Math.round(c + 60) },
+      ],
+    });
+    pushUndo(before);
+    renderBranchesInspector();
+    setMode('spline');
+    render2D();
+  });
+
+  $('btn-add-pit').addEventListener('click', () => {
+    if (!state.mapDef) return;
+    const before = captureSnapshot(['mapDef']);
+    state.mapDef.pitStrips.push({
+      tStart: 0.02,
+      tEnd: 0.10,
+      lateral: 26,
+      halfWid: 9,
+    });
+    pushUndo(before);
+    renderPitsInspector();
+    render2D();
+  });
+
+  window.addEventListener('resize', resize2DCanvas);
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+async function boot() {
+  bindUI();
+  resize2DCanvas();
+  await refreshMapList();
+  const firstVal = $('map-select').value;
+  if (firstVal && firstVal.includes(':')) {
+    const [source, id] = firstVal.split(':');
+    await loadMap(source, id);
+  }
+}
+
+boot().catch((err) => {
+  console.error(err);
+  showToast(`Init error: ${err.message}`, 5000);
+});
