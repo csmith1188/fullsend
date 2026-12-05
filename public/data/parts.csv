@@ -56,3 +56,4 @@ opt_roll_cage,options,false,Roll Cage,,,,680,180,2,1,0,0,0,1,2
 opt_skid_plate,options,false,Skid Plate,,,,420,130,1,0,1,0,0,2,0
 opt_light_bar,options,false,Light Bar,,,,380,25,1,0,0,0,0,0,0
 opt_cucaracha_horn,options,false,La Cucaracha Horn,,,,280,15,0,0,0,0,0,0,0
+opt_snorkel,options,false,Snorkel,,,,420,20,1,0,0,0,0,0,0

@@ -155,6 +155,7 @@ function serializeRacerSnapshot(r) {
     liftFactor: r.spec ? (r.spec.liftFactor ?? 0.5) : 0.5,
     hasLightBar: Boolean(r.hasLightBar),
     hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
+    hasSnorkel: Boolean(r.hasSnorkel),
     brokenPartLabels: Array.isArray(r.brokenPartLabels) ? r.brokenPartLabels : [],
     splineIdx: r.splineIdx,
     trackT: r.trackT,

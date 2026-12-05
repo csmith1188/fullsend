@@ -526,6 +526,30 @@ export class Track {
   }
 
   /**
+   * Look up the self-levelling water surface elevation at world coordinates (x, y),
+   * or -1 if no water pool covers that point.
+   */
+  getWaterLevelAt(x, y) {
+    if (!this.waterLevelMap) return -1;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    if (ix < 0 || iy < 0 || ix >= this.width || iy >= this.height) {
+      return -1;
+    }
+    return this.waterLevelMap[iy * this.width + ix];
+  }
+
+  /**
+   * Water depth above the terrain floor at world coordinates (x, y), in world units (0 if dry).
+   */
+  getWaterDepthAt(x, y) {
+    const wl = this.getWaterLevelAt(x, y);
+    if (wl < 0) return 0;
+    const terrainH = this.getHeightAt(x, y);
+    return wl > terrainH ? wl - terrainH : 0;
+  }
+
+  /**
    * Look up the surface type at world coordinates (x, y) from assets/track-surface.png.
    */
   getSurfaceAt(x, y) {
@@ -544,6 +568,10 @@ export class Track {
     if (r > 200 && g < 60 && b > 200) return SURFACE_TYPES.PIT_STRIP;
     if (r < 60 && g > 200 && b > 200) return SURFACE_TYPES.BOOST;
     if (r < 60 && g > 200 && b < 60) return SURFACE_TYPES.START_FINISH;
+    if (this.waterLevelMap) {
+      const wl = this.waterLevelMap[iy * this.width + ix];
+      if (wl >= 0 && wl > this.getHeightAt(x, y)) return SURFACE_TYPES.WATER;
+    }
     if (this.mudData && this.mudData[idx + 3] > 128) return SURFACE_TYPES.MUD;
     if (r > 200 && g > 120 && b < 60) return SURFACE_TYPES.DIRT;
     if (r > 90 && r < 180 && g > 150 && b < 80) return SURFACE_TYPES.GRASS;

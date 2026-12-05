@@ -835,6 +835,43 @@ function createProceduralPartIcon(partId) {
     ctx.fillRect(46, 19, 3, 3);
     ctx.fillRect(20, 44, 3, 3);
     ctx.fillRect(41, 44, 3, 3);
+  } else if (partId === 'opt_snorkel') {
+    // Raised offroad A-pillar snorkel intake with ram-air scoop and water wave accent
+    ctx.strokeStyle = '#2e3848';
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(16, 46);
+    ctx.lineTo(34, 46);
+    ctx.lineTo(40, 18);
+    ctx.lineTo(46, 18);
+    ctx.stroke();
+    // Highlight pipe sheen
+    ctx.strokeStyle = '#6f85a6';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(18, 44);
+    ctx.lineTo(33, 44);
+    ctx.lineTo(39, 17);
+    ctx.stroke();
+    // Top ram-air intake head + grille
+    ctx.fillStyle = '#1d2430';
+    ctx.fillRect(40, 11, 14, 11);
+    ctx.strokeStyle = '#dce8ff';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(40, 11, 14, 11);
+    ctx.fillStyle = '#52e5ff';
+    ctx.fillRect(49, 13, 3, 7);
+    // Water wave accent at base
+    ctx.strokeStyle = '#38b6ff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(10, 54);
+    ctx.quadraticCurveTo(18, 50, 26, 54);
+    ctx.quadraticCurveTo(34, 58, 42, 54);
+    ctx.quadraticCurveTo(48, 51, 54, 54);
+    ctx.stroke();
   } else if (partId.startsWith('drivetrain_')) {
     // Top-down 16-bit drivetrain schematic (4 wheels, axles, driveshaft, center diff/transfer case)
     const isFwd = partId === 'drivetrain_fwd';

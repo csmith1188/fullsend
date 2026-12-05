@@ -5636,7 +5636,7 @@ export class CanvasMenuUI {
       } else if (r.exploded) {
         ctx.textAlign = 'right';
         ctx.fillStyle = COL.red;
-        ctx.fillText(getDnfShortLabel(r.dnfReason), rightX, midY);
+        ctx.fillText(this._fitText(ctx, getDnfShortLabel(r.dnfReason), rightReserve - 6), rightX, midY);
       } else if (r.finished) {
         ctx.textAlign = 'right';
         ctx.fillStyle = COL.green;

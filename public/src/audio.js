@@ -576,6 +576,11 @@ class SurfaceVoice {
       terrainFreq = 260 + speedNorm * 220;
       terrainQ = 1.9;
       terrainRate = 0.52 + speedNorm * 0.45;
+    } else if (surf === SURFACE_TYPES.WATER) {
+      terrainVol = speedNorm * 0.22;
+      terrainFreq = 460 + speedNorm * 360;
+      terrainQ = 1.35;
+      terrainRate = 0.68 + speedNorm * 0.55;
     }
 
     this.terrainFilter.frequency.setTargetAtTime(terrainFreq, now, 0.04);
@@ -605,7 +610,8 @@ class SurfaceVoice {
       surf === SURFACE_TYPES.ROCKS ||
       surf === SURFACE_TYPES.OFFROAD ||
       surf === SURFACE_TYPES.GRASS ||
-      surf === SURFACE_TYPES.MUD;
+      surf === SURFACE_TYPES.MUD ||
+      surf === SURFACE_TYPES.WATER;
 
     if (slip > 0.02) {
       if (!isLooseSurface) {
@@ -626,7 +632,7 @@ class SurfaceVoice {
         this.skidFilter.Q.setTargetAtTime(1.05, now, 0.04);
         this.skidNoise.playbackRate.setTargetAtTime(1.15 + slip * 0.45, now, 0.04);
         this.skidNoiseGain.gain.setTargetAtTime(slip * 0.16, now, 0.035);
-      } else if (surf === SURFACE_TYPES.MUD) {
+      } else if (surf === SURFACE_TYPES.MUD || surf === SURFACE_TYPES.WATER) {
         // Thick wet mud squelch/slush slide
         this.screechGain.gain.setTargetAtTime(0, now, 0.03);
         this.skidFilter.frequency.setTargetAtTime(420 + slip * 280, now, 0.035);

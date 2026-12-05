@@ -2,7 +2,7 @@
 // Handles pavement vs. dirt/rock grip, L/R lean-drift, boost pads,
 // shield/turbo energy, wall bounces, car-to-car collisions, and lap progress.
 
-import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, applyBuildToSpec } from './config.js';
+import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, applyBuildToSpec, getVehicleHeight } from './config.js';
 import { SURFACE_TYPES, SCENERY_TYPES } from './track-data.js';
 import {
   REQUIRED_SLOTS,
@@ -16,6 +16,14 @@ import {
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Water speed multiplier proportional to how deep the car is submerged (0 = dry/mud, 1 = fully under).
+ */
+export function computeWaterSpeedScale(submersionRatio) {
+  const sub = clamp(submersionRatio || 0, 0, 1);
+  return 1.0 - sub * 0.72;
 }
 
 /**
@@ -323,6 +331,8 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     drivetrainMode: vehicleSpec.drivetrainMode || 'AWD',
     hasLightBar: Boolean(vehicleSpec.hasLightBar),
     hasCucarachaHorn: Boolean(vehicleSpec.hasCucarachaHorn),
+    hasSnorkel: Boolean(vehicleSpec.hasSnorkel),
+    waterSubmersion: 0,
     fourWdEngaged: vehicleSpec.drivetrainMode === '4WD',
     drivetrainCooldown: 0,
     gear: startGear,
@@ -527,6 +537,8 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   racer.drivetrainMode = newSpec.drivetrainMode;
   racer.hasLightBar = Boolean(newSpec.hasLightBar);
   racer.hasCucarachaHorn = Boolean(newSpec.hasCucarachaHorn);
+  racer.hasSnorkel = Boolean(newSpec.hasSnorkel);
+  racer.hasSnorkel = Boolean(newSpec.hasSnorkel);
   if (newSpec.drivetrainMode !== 'SELECT_4WD') {
     racer.fourWdEngaged = newSpec.drivetrainMode === '4WD';
   }
@@ -794,7 +806,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const lBonus = (liftFactor - 0.5) * 1.05;
   const isDirtLike = surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.OFFROAD;
   const isRocks = surface === SURFACE_TYPES.ROCKS;
-  const isMud = surface === SURFACE_TYPES.MUD;
+  const carHeight = getVehicleHeight(spec);
+  const waterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
+  const submergedDepth = waterLevel >= 0 ? Math.max(0, waterLevel - racer.z) : 0;
+  const submersionRatio = carHeight > 0 ? submergedDepth / carHeight : 0;
+  racer.waterSubmersion = clamp(submersionRatio, 0, 1.5);
+  const isWater = surface === SURFACE_TYPES.WATER && submergedDepth > 0;
+  const isMud = surface === SURFACE_TYPES.MUD || isWater;
   const isGrass = surface === SURFACE_TYPES.GRASS;
   const isPavedSurface =
     surface === SURFACE_TYPES.PAVEMENT ||
@@ -1042,6 +1060,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     let surfSpeedMult = surfCfg.speedMult;
     let surfAccelMult = surfCfg.accelMult;
     let surfDrag = surfCfg.drag;
+
+    // Water behaves as mud, but cuts speed proportionally to how deep the car is submerged
+    if (isWater) {
+      const clampedSub = clamp(submersionRatio, 0, 1);
+      surfSpeedMult *= computeWaterSpeedScale(clampedSub);
+      surfAccelMult *= Math.max(0.45, 1.0 - clampedSub * 0.50);
+      surfDrag *= 1.0 + clampedSub * 2.2;
+    }
 
     // Drivetrain traction scaling on loose/off-road surfaces
     if (isOffroadSurface || isMud) {
@@ -1741,6 +1767,21 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     racer.vy *= 0.85;
   }
 
+  // Half-height underwater DNF ("Attempted Fishing Minigame") unless equipped with a Snorkel.
+  // Treated identically to a normal wreck.
+  if (!racer.finished && !racer.exploded) {
+    const postWaterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
+    const postSubmergedDepth = postWaterLevel >= 0 ? Math.max(0, postWaterLevel - racer.z) : 0;
+    const postSubmersion = carHeight > 0 ? postSubmergedDepth / carHeight : 0;
+    racer.waterSubmersion = clamp(postSubmersion, 0, 1.5);
+    const hasSnorkel = Boolean(racer.hasSnorkel || (spec && spec.hasSnorkel));
+    if (!hasSnorkel && postSubmergedDepth >= carHeight * 0.5) {
+      racer.surface = SURFACE_TYPES.WATER;
+      explodeRacer(racer, particles, DNF_REASONS.FISHING);
+      return;
+    }
+  }
+
   // Suspension bounce & camera rumble on dirt/rocks (silent while airborne!)
   const targetRumble = racer.airborne ? 0 : surfCfg.rumble * clamp(racer.speed / 117, 0, 1);
   racer.rumble += (targetRumble - racer.rumble) * Math.min(1, 10 * dt);
@@ -1755,11 +1796,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   if (!racer.airborne && surfCfg.dust && racer.speed > 31 && Math.random() < 0.65) {
     const dustColor = surface === SURFACE_TYPES.GRASS
       ? '#6da84e'
-      : surface === SURFACE_TYPES.MUD
-        ? '#6e4a26'
-        : surface === SURFACE_TYPES.ROCKS
-          ? '#c2b6a8'
-          : '#d69c63';
+      : surface === SURFACE_TYPES.WATER
+        ? '#9ee4ff'
+        : surface === SURFACE_TYPES.MUD
+          ? '#6e4a26'
+          : surface === SURFACE_TYPES.ROCKS
+            ? '#c2b6a8'
+            : '#d69c63';
     spawnParticle(
       particles,
       racer.x - nfx * 6 + (Math.random() - 0.5) * 6,

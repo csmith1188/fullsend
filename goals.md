@@ -7,9 +7,8 @@
 
 # Features
 - Aspect Ratio settings
-- Water slow / snorkel, fishing minigame
+- fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
 - Tools decrease questions needed for a specific task (remove, install, repair)
-- engine mileage and maintenance wear
 
 # Story
 - Trophy Room / Office shows calender, win record, earnings vs entry fees, money spent of parts/services, reciept list and awards.
@@ -26,6 +25,13 @@
 - Must become champion in X days to "Win" storymode. Inifnite play after becoming champion. Can't play contests, tournaments, jobs, or advance the day if lost, but get infinite questions per day. Restart game any time. 
 - Pit Girl works for the sponsor, but helps you win races
 
+# Maps
+- Custom Heightmap proportions editabble in editor. Switchback mountain (initial d style) with steep shortcuts
+- Lake in center/one edge of map with bridge
+- Star cross
+- Tunnels?
+- Large puddles S curve with snorkel shortcut
+
 # Characters
 - Gravel: Shop to pay to repair instead of doing it yourself. Half of retail price to repair.
 - David: Recolors your car. Will reduce all checks by one question (minimum 1) if you buy him a case of beer.
@@ -34,16 +40,15 @@
 - Pit Girl: ...? Just in your garage?
 
 # Ideas
-- 6 and 10 speed transmissions for supercars and truck acceleration
-- Menu is drivable map (with buildings). No car == drive your mom's menuvan
-- Amazon is a money sink, scrapyard is a item sink, facespace is player to player
 - Nitro?
+- 6 and 10 speed transmissions for supercars and truck acceleration
+- engine mileage and maintenance wear
+- Menu is drivable map (with buildings). No car == drive your mom's menuvan
 - Scrapping parts to trade up?
+- Amazon is a money sink, scrapyard is a item sink, facespace is player to player
 - Grand Prix vs Custom tournaments
-- Trophy Room
-- Switchback mountain
 - Tow Challenge
-- Rock climbing mode
+- Rock climbing mode/map
 - Stock Class
 - Facespace sells named stock with all standard parts but one part missing
 - Named cars w/ stock parts. Stock parts have special effects (inline 6 durability)

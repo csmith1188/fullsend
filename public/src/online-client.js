@@ -77,6 +77,7 @@ function applySnapshotToRacer(r, s) {
   if (s.stuckSteer !== undefined) r.stuckSteer = s.stuckSteer;
   if (s.hasLightBar !== undefined) r.hasLightBar = Boolean(s.hasLightBar);
   if (s.hasCucarachaHorn !== undefined) r.hasCucarachaHorn = Boolean(s.hasCucarachaHorn);
+  if (s.hasSnorkel !== undefined) r.hasSnorkel = Boolean(s.hasSnorkel);
   if (Array.isArray(s.brokenPartLabels)) r.brokenPartLabels = s.brokenPartLabels;
   if (r.spec) {
     if (s.drivetrainMode !== undefined) r.spec.drivetrainMode = s.drivetrainMode;

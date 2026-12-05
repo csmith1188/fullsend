@@ -115,6 +115,7 @@ Vehicles use a **Manual (5-speed + R)**, **Automatic (4-speed + R)**, or **Overd
 | **Rough Off-Track** | `0.40×–1.10×` (Lift-scaled) | `0.62×` (Lift-scaled) | `2.1` | `1.70` | **2×** Dirt Lift Damage; rough rumble & slowdown. |
 | **Grass (Slip)** | `0.93×` | `0.90×` | `0.85` | `0.72` | Minimal speed loss, zero Lift Damage, but very slippery (`0.58×` steer, poor high-speed braking). |
 | **Mud** | `0.78×` | `0.74×` | `1.45` | `1.35` | Slick surface, zero Lift Damage, uses **100% Lift** for handling. |
+| **Water** | `0.22×–0.78×` (depth-scaled) | `0.33×–0.74×` (depth-scaled) | `1.45` | `1.35×`–`4.32×` | Runtime surface override over water pools. Behaves as Mud, but cuts speed proportionally to how deep the car is submerged. Driving half the car's height underwater without an intact **Snorkel** causes an instant DNF (`ATTEMPTED FISHING MINIGAME`), treated as a normal wreck. |
 | **Boost Pad** | `1.38×` | `1.40×` | `6.5` | `0.35` | Triggers a free `0.85s` speed boost (`0.6s` cooldown) when grounded. |
 | **Pit Strip (+)** | `0.98×` | `0.98×` | `7.0` | `0.55` | Restores Integrity at **+42/s** while grounded; manual boost disabled here. |
 | **Barrier Wall** | `0.45×` | `0.50×` | `4.0` | `2.50` | Car-height physical wall (`7.5` units tall). Bounces car back toward road center and deals weight- and speed-scaled **Impact Damage** (`6 × weightFactor^1.35 × speedMult`, `0.35s` cooldown; heavier cars take more damage). Can be jumped over if airborne above wall top. |
@@ -181,9 +182,9 @@ Builds have three independent damage-mitigation stats:
 - All maps populate biome-appropriate scenery outside the track area (`OUT_OF_BOUNDS`). Collision is **never** calculated for scenery outside the track zone, grass tufts, or water pools; only static boulders and trees placed inside the track zone enter `track.collidableScenery`.
 
 ### Progressive Part Breakage & Wrecking
-- Touching **Out of Bounds** still explodes the vehicle immediately (DNF, 0 Tournament points).
+- Touching **Out of Bounds** or submerging half the vehicle's height in **Water** without an intact **Snorkel** (`ATTEMPTED FISHING MINIGAME`) explodes the vehicle immediately (treated as a normal wreck: DNF, 0 Tournament points).
 - Dropping below **0 Integrity** (non-OOB) does **not** immediately wreck the vehicle. Instead, **1 random intact installed part** (required or optional) breaks, an on-screen HUD alert announces the broken part and its effect, and the vehicle regains **+25 Integrity** (for a required part) or **+10 Integrity** (for an optional part). This repeats until no intact parts remain, at which point the vehicle officially wrecks (`WRECKED!` / `BREAK DOWN!`).
-- **Broken Part Stat Rule**: Every broken part loses all positive (`+`) stat benefits and special features (e.g., Light Bar / La Cucaracha Horn), keeps all negative (`-`) stat penalties, and keeps its full weight.
+- **Broken Part Stat Rule**: Every broken part loses all positive (`+`) stat benefits and special features (e.g., Light Bar / La Cucaracha Horn / Snorkel), keeps all negative (`-`) stat penalties, and keeps its full weight.
 - **Per-Slot Mechanical Failures**:
   - **Engine**: No power/torque output, `0.0K RPM`, and engine audio is silenced.
   - **Transmission**: Automatics lose all power/torque output; Manuals lose **1 random gear (1–5)** and automatically skip over the lost gear when shifting.
@@ -256,6 +257,9 @@ A build has **11 Required Slots** (1 part each) and **1 Unlimited Options Slot**
   - *Cold Air Intake* (`+1 PWR`, 25 lbs, C0)
   - *Roll Cage* (`+1 HND, +1 WEAR ARM, +2 IMP ARM`, 180 lbs, C2)
   - *Skid Plate* (`+1 LIFT, +2 WEAR ARM`, 130 lbs, C1)
+  - *Light Bar* (`WIDE LED BEAM`, 25 lbs, C1)
+  - *La Cucaracha Horn* (`LA CUCARACHA HORN`, 15 lbs, C0)
+  - *Snorkel* (`DEEP WATER INTAKE` — prevents underwater DNF when submerged ≥ half vehicle height, 20 lbs, C1)
 
 ### Weight & Stat Scaling
 - Raw stat totals are converted into normalized `0..1` physics factors (`Handling`, `Lift`, `Power`, `Torque`) via `STAT_NORM_CONFIG`, and displayed **1.0★–5.0★** ratings map directly from those same physics norms (`1.0★` = physics floor, `5.0★` = physics cap): `Handling` (`-12.5` to `+17.2`), `Lift` (`-5.8` to `+15.0`), `Power` (`-7.3` to `+13.8`), and `Torque` (`-8.3` to `+15.5`).

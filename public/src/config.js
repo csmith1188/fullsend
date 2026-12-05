@@ -115,6 +115,19 @@ export const SPRITE_SHEET = {
   frameH: 48,
 };
 
+// Vehicle world-space heights matching the Mode 7 projected sprite heights for each chassis body.
+export const VEHICLE_BODY_HEIGHTS = {
+  car: 6.9,
+  cherokee: 8.7,
+  suv: 9.2,
+  truck: 9.5,
+};
+
+export function getVehicleHeight(spec) {
+  const body = (spec && spec.body) || 'cherokee';
+  return VEHICLE_BODY_HEIGHTS[body] ?? 8.5;
+}
+
 // Vehicle roster (currently sharing the generic test SUV sprite sheet with
 // distinct paint liveries; ready for dedicated brand-name SUV sheets later).
 export const VEHICLES = [
@@ -351,6 +364,7 @@ export function applyBuildToSpec(baseSpec, buildStats) {
     rearBrakeFactor: buildStats.rearBrakeFactor ?? 1.0,
     hasLightBar: Boolean(buildStats.hasLightBar),
     hasCucarachaHorn: Boolean(buildStats.hasCucarachaHorn),
+    hasSnorkel: Boolean(buildStats.hasSnorkel),
     engineBroken: Boolean(buildStats.engineBroken),
     transmissionBroken: Boolean(buildStats.transmissionBroken),
     transmissionMissing: Boolean(buildStats.transmissionMissing),
@@ -699,6 +713,18 @@ export const SURFACE_PHYSICS = {
     wearRate: 0.0,
     dust: true,
   },
+  WATER: {
+    label: 'WATER',
+    color: '#38b6ff',
+    speedMult: 0.78,     // Mud baseline; physics.js cuts speed proportionally to submersion depth
+    accelMult: 0.74,
+    lateralGrip: 1.45,
+    steerMult: 0.85,
+    drag: 1.35,
+    rumble: 0.35,
+    wearRate: 0.0,
+    dust: true,
+  },
   OFFROAD: {
     label: 'ROUGH OFF-TRACK',
     color: '#ff7d54',
@@ -757,6 +783,7 @@ export const DNF_REASONS = {
   IMPACT: 'impact',
   WEAR: 'wear',
   OOB: 'oob',
+  FISHING: 'fishing',
   QUIT: 'quit',
   FORFEIT: 'forfeit',
 };
@@ -767,6 +794,8 @@ export function getDnfBannerText(reason) {
       return 'BREAK DOWN!';
     case DNF_REASONS.OOB:
       return 'OUT OF BOUNDS!';
+    case DNF_REASONS.FISHING:
+      return 'ATTEMPTED FISHING MINIGAME';
     case DNF_REASONS.QUIT:
       return 'QUIT!';
     case DNF_REASONS.FORFEIT:
@@ -783,6 +812,8 @@ export function getDnfShortLabel(reason) {
       return 'BREAK DOWN';
     case DNF_REASONS.OOB:
       return 'OUT OF BOUNDS';
+    case DNF_REASONS.FISHING:
+      return 'ATTEMPTED FISHING MINIGAME';
     case DNF_REASONS.QUIT:
       return 'QUIT';
     case DNF_REASONS.FORFEIT:

@@ -7,7 +7,7 @@
 //    and track-height.png to avoid unclimbable hills, rapid-incline damage, rocks,
 //    grass, and walls while hugging optimal corners and pit strips.
 
-import { SURFACE_PHYSICS, GEAR_RATIOS } from './config.js';
+import { SURFACE_PHYSICS, GEAR_RATIOS, getVehicleHeight } from './config.js';
 import { SURFACE_TYPES } from './track-data.js';
 import {
   drivePush,
@@ -16,6 +16,7 @@ import {
   lowLiftVulnerability,
   computeDriftWearRate,
   wetPavementHandlingMult,
+  computeWaterSpeedScale,
   LOW_INTEGRITY_ACTION_FLOOR,
 } from './physics.js';
 
@@ -150,7 +151,14 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
         surf === SURFACE_TYPES.DIRT ||
         surf === SURFACE_TYPES.ROCKS ||
         surf === SURFACE_TYPES.OFFROAD;
-      const isMud = surf === SURFACE_TYPES.MUD;
+      const isWater = surf === SURFACE_TYPES.WATER;
+      const isMud = surf === SURFACE_TYPES.MUD || isWater;
+      const carHeight = getVehicleHeight(spec);
+      const waterDepth = isWater && track.getWaterDepthAt ? track.getWaterDepthAt(wx, wy) : 0;
+      const hasSnorkel = Boolean(racer.hasSnorkel || (spec && spec.hasSnorkel));
+      if (isWater && !hasSnorkel && waterDepth >= carHeight * 0.5) {
+        continue;
+      }
 
       const fwdSlope = track.getSlopeAlong(wx, wy, pt.tx, pt.ty, 3.5);
       const hHere = track.getHeightAt(wx, wy);
@@ -166,6 +174,9 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
       // Estimate surface speed & lift damage matching physics.js.
       // Smooth dirt uses the groove blend; rocks and shoulders stay lift-gated.
       let surfSpeedMult = surfCfg.speedMult;
+      if (isWater && waterDepth > 0) {
+        surfSpeedMult *= computeWaterSpeedScale(waterDepth / carHeight);
+      }
       let estLiftDamageRate = 0;
       if (isOffroad) {
         const surfLiftMult = (surf === SURFACE_TYPES.ROCKS || surf === SURFACE_TYPES.OFFROAD) ? 2.0 : 1.0;
@@ -388,6 +399,18 @@ function scoreCandidateLane(
       // Mud has low friction, no lift damage, and uses full lift handling bonuses
       const mudPenalty = 34 * (1.25 - liftFactor * 0.85);
       cost += Math.max(8, mudPenalty);
+    } else if (surf === SURFACE_TYPES.WATER) {
+      // Water behaves like mud with depth-proportional slowdown and half-height DNF without snorkel
+      const carHeight = getVehicleHeight(spec);
+      const waterDepth = track.getWaterDepthAt ? track.getWaterDepthAt(wx, wy) : 0;
+      const hasSnorkel = Boolean(racer.hasSnorkel || (spec && spec.hasSnorkel));
+      if (!hasSnorkel && waterDepth >= carHeight * 0.5) {
+        cost += 480;
+        continue;
+      }
+      const sub = clamp(carHeight > 0 ? waterDepth / carHeight : 0, 0, 1);
+      const mudPenalty = 34 * (1.25 - liftFactor * 0.85);
+      cost += Math.max(8, mudPenalty) + sub * 75;
     } else if (surf === SURFACE_TYPES.OFFROAD) {
       // Rough off-track deals 2x dirt lift damage & slows low-lift rigs
       const wearRisk = liftMitigation * lowIntegrityMult;
@@ -860,7 +883,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     aiSurf === SURFACE_TYPES.BOOST ||
     aiSurf === SURFACE_TYPES.PIT_STRIP;
   const aiWetPaved = Boolean(track && track.isRain) && aiPaved;
-  const effHandlingForCorner = aiSurf === SURFACE_TYPES.MUD
+  const effHandlingForCorner = (aiSurf === SURFACE_TYPES.MUD || aiSurf === SURFACE_TYPES.WATER)
     ? clamp(1.0 + aiLBonus, 0.55, 1.55)
     : (aiOffroad
         ? clamp(1.0 + aiHBonus * 0.5 + aiLBonus * 0.75, 0.55, 1.55)
@@ -1043,6 +1066,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       racer.surface === SURFACE_TYPES.DIRT ||
       racer.surface === SURFACE_TYPES.ROCKS ||
       racer.surface === SURFACE_TYPES.MUD ||
+      racer.surface === SURFACE_TYPES.WATER ||
       racer.surface === SURFACE_TYPES.OFFROAD ||
       racer.surface === SURFACE_TYPES.GRASS ||
       (racer.prevFwdSlope || 0) > 0.10;

@@ -496,6 +496,8 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
     tokens.push('WIDE LED BEAM');
   } else if (partId === 'opt_cucaracha_horn') {
     tokens.push('LA CUCARACHA HORN');
+  } else if (partId === 'opt_snorkel') {
+    tokens.push('DEEP WATER INTAKE');
   }
   for (const [k, v] of Object.entries(adj)) {
     const sign = v > 0 ? '+' : '';
@@ -679,6 +681,7 @@ export function computeBuildStats(build) {
 
   let hasLightBar = false;
   let hasCucarachaHorn = false;
+  let hasSnorkel = false;
   for (const slot of OPTIONAL_SLOTS) {
     const installed = getInstalledPartsForSlot(build, slot.key);
     for (const inst of installed) {
@@ -694,6 +697,8 @@ export function computeBuildStats(build) {
           hasLightBar = true;
         } else if (inst.partId === 'opt_cucaracha_horn') {
           hasCucarachaHorn = true;
+        } else if (inst.partId === 'opt_snorkel') {
+          hasSnorkel = true;
         }
       }
     }
@@ -785,6 +790,7 @@ export function computeBuildStats(build) {
     rearBrakeFactor: rearBrakesBroken ? 0 : rearBrakeFactor,
     hasLightBar,
     hasCucarachaHorn,
+    hasSnorkel,
     brokenSlots,
     engineBroken,
     transmissionBroken,
