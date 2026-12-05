@@ -6,17 +6,19 @@
 
 # Features
 - Aspect Ratio settings
+- 8 or 10 drivers in a race
 - Faceplace sells named stock with all standard parts but one part missing
 - mileage and maintenance wear
 - Trees and water in the track (fishing minigame?)
 - Client desyncing (playing its own game)
 - Shop to pay to repair instead of doing it yourself
-- Tools decrease questions needed per task
+- Tools decrease questions needed for a specific task (remove, install, repair)
 - Automatics have 4 speeds, seperate overdrive parts
 
 # Ideas
 - 6 and 10 speed transmissions for supercars and truck acceleration
 - Nitro?
+- Scrapping parts to trade up?
 - Amazon is a money sink, scrapyard is a item sink, faceplace is player to player
 - Grand Prix vs Custom tournaments
 - Trophy Room
@@ -24,6 +26,5 @@
 - Map editor
 - Tow Challenge
 - Rock climbing mode
-- Scrapping parts to trade up?
 - Stock Class
 - Named cars w/ stock parts. Stock parts have special effects (inline 6 durability)

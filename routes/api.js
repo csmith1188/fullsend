@@ -735,7 +735,7 @@ router.post('/quiz/answer', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Mechanic Job Quiz Endpoints (Endless Shift: $50 credited directly in SQLite)
+// Mechanic Job Quiz Endpoints (Endless Shift: default $25 credited directly in SQLite)
 // ---------------------------------------------------------------------------
 
 const JOB_MAX_MISS_STREAK = 3;
@@ -1135,14 +1135,17 @@ router.post('/races/time-trial/wreck', async (req, res) => {
     }
 
     const { playerService } = await loadEsmModules();
-    if (!session.wreckBreakPromise) {
-      session.wreckBreakPromise = playerService.breakRandomPartsOnExplosion(db, userId, session.buildId)
-        .catch((err) => {
-          session.wreckBreakPromise = null;
-          throw err;
-        });
+    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
+    if (uids.length === 0) {
+      return res.json({ brokenParts: [], player: null });
     }
-    const brk = await session.wreckBreakPromise;
+    if (!Array.isArray(session.committedBreakUids)) session.committedBreakUids = [];
+    for (const u of uids) {
+      if (typeof u === 'string' && !session.committedBreakUids.includes(u)) {
+        session.committedBreakUids.push(u);
+      }
+    }
+    const brk = await playerService.commitBrokenPartUids(db, userId, session.buildId, session.committedBreakUids);
     return res.json({
       brokenParts: brk.brokenParts || [],
       player: brk.player || null,
@@ -1166,6 +1169,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
     activeTimeTrials.delete(String(userId));
 
     const { playerService, replayVerifier } = await loadEsmModules();
+    const isForfeit = Boolean(req.body?.forfeit);
     const replay = replayVerifier.replaySinglePlayerRace({
       mapId: session.mapId,
       build: session.buildSnapshot,
@@ -1177,6 +1181,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
       p1InputsRLE: req.body?.p1Inputs,
       p2InputsRLE: req.body?.p2Inputs,
       checkpoints: req.body?.checkpoints,
+      forfeit: isForfeit,
     });
 
     if (!replay.ok) {
@@ -1184,12 +1189,14 @@ router.post('/races/time-trial/finish', async (req, res) => {
     }
 
     let brokenParts = [];
-    if (!session.player2Active && session.wreckBreakPromise) {
-      const brk = await session.wreckBreakPromise;
-      brokenParts = brk.brokenParts || [];
-    } else if (!session.player2Active && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
-      const brk = await playerService.breakRandomPartsOnExplosion(db, userId, session.buildId);
-      brokenParts = brk.brokenParts;
+    if (!session.player2Active) {
+      const verifiedUids = Array.isArray(replay.p1?.brokenPartUids) ? replay.p1.brokenPartUids : [];
+      const priorUids = Array.isArray(session.committedBreakUids) ? session.committedBreakUids : [];
+      const allUids = Array.from(new Set([...priorUids, ...verifiedUids]));
+      if (allUids.length > 0) {
+        const brk = await playerService.commitBrokenPartUids(db, userId, session.buildId, allUids);
+        brokenParts = brk.brokenParts || [];
+      }
     }
 
     const isWetBool = Boolean(session.isRain);
@@ -1468,16 +1475,20 @@ router.post('/races/tournament/wreck', async (req, res) => {
     }
 
     const { playerService } = await loadEsmModules();
-    if (t.wreckBreakRound !== t.round || !t.wreckBreakPromise) {
-      t.wreckBreakRound = t.round;
-      t.wreckBreakPromise = playerService.breakRandomPartsOnExplosion(db, userId, t.buildId)
-        .catch((err) => {
-          t.wreckBreakRound = -1;
-          t.wreckBreakPromise = null;
-          throw err;
-        });
+    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
+    if (uids.length === 0) {
+      return res.json({ brokenParts: [], player: null });
     }
-    const brk = await t.wreckBreakPromise;
+    if (t.wreckBreakRound !== t.round || !Array.isArray(t.committedBreakUids)) {
+      t.wreckBreakRound = t.round;
+      t.committedBreakUids = [];
+    }
+    for (const u of uids) {
+      if (typeof u === 'string' && !t.committedBreakUids.includes(u)) {
+        t.committedBreakUids.push(u);
+      }
+    }
+    const brk = await playerService.commitBrokenPartUids(db, userId, t.buildId, t.committedBreakUids);
     return res.json({
       brokenParts: brk.brokenParts || [],
       player: brk.player || null,
@@ -1537,14 +1548,16 @@ router.post('/races/tournament/round-finish', async (req, res) => {
     const champTable = Array.from(t.standings.values()).sort((a, b) => b.points - a.points);
     const isFinalRound = t.round >= t.totalRounds - 1;
 
-    const isForfeitedP1 = Boolean(replay.p1 && replay.p1.dnfReason === 'forfeit');
+    // Commit all parts broken during this round (including on forfeit or finish!)
     let brokenParts = [];
-    if (!t.player2Active && !isForfeitedP1 && t.wreckBreakRound === t.round && t.wreckBreakPromise) {
-      const brk = await t.wreckBreakPromise;
-      brokenParts = brk.brokenParts || [];
-    } else if (!t.player2Active && !isForfeitedP1 && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
-      const brk = await playerService.breakRandomPartsOnExplosion(db, userId, t.buildId);
-      brokenParts = brk.brokenParts;
+    if (!t.player2Active) {
+      const verifiedUids = Array.isArray(replay.p1?.brokenPartUids) ? replay.p1.brokenPartUids : [];
+      const priorUids = (t.wreckBreakRound === t.round && Array.isArray(t.committedBreakUids)) ? t.committedBreakUids : [];
+      const allUids = Array.from(new Set([...priorUids, ...verifiedUids]));
+      if (allUids.length > 0) {
+        const brk = await playerService.commitBrokenPartUids(db, userId, t.buildId, allUids);
+        brokenParts = brk.brokenParts || [];
+      }
     }
 
     const saleRes = await playerService.resolveFacePlaceSales(db, userId);
@@ -1722,14 +1735,17 @@ router.post('/races/contest/wreck', async (req, res) => {
     }
 
     const { playerService } = await loadEsmModules();
-    if (!c.wreckBreakPromise) {
-      c.wreckBreakPromise = playerService.breakRandomPartsOnExplosion(db, userId, c.buildId)
-        .catch((err) => {
-          c.wreckBreakPromise = null;
-          throw err;
-        });
+    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
+    if (uids.length === 0) {
+      return res.json({ brokenParts: [], player: null });
     }
-    const brk = await c.wreckBreakPromise;
+    if (!Array.isArray(c.committedBreakUids)) c.committedBreakUids = [];
+    for (const u of uids) {
+      if (typeof u === 'string' && !c.committedBreakUids.includes(u)) {
+        c.committedBreakUids.push(u);
+      }
+    }
+    const brk = await playerService.commitBrokenPartUids(db, userId, c.buildId, c.committedBreakUids);
     return res.json({
       brokenParts: brk.brokenParts || [],
       player: brk.player || null,
@@ -1774,14 +1790,16 @@ router.post('/races/contest/finish', async (req, res) => {
       return res.status(400).json({ error: replay.error || 'Contest replay verification failed.' });
     }
 
-    const isForfeitedP1 = Boolean(replay.p1 && replay.p1.dnfReason === 'forfeit');
+    // Commit all parts broken during this contest (including on forfeit or finish!)
     let brokenParts = [];
-    if (!c.player2Active && !isForfeitedP1 && c.wreckBreakPromise) {
-      const brk = await c.wreckBreakPromise;
-      brokenParts = brk.brokenParts || [];
-    } else if (!c.player2Active && !isForfeitedP1 && replay.p1.exploded && !(replay.p1.finishTime > 0)) {
-      const brk = await playerService.breakRandomPartsOnExplosion(db, userId, c.buildId);
-      brokenParts = brk.brokenParts || [];
+    if (!c.player2Active) {
+      const verifiedUids = Array.isArray(replay.p1?.brokenPartUids) ? replay.p1.brokenPartUids : [];
+      const priorUids = Array.isArray(c.committedBreakUids) ? c.committedBreakUids : [];
+      const allUids = Array.from(new Set([...priorUids, ...verifiedUids]));
+      if (allUids.length > 0) {
+        const brk = await playerService.commitBrokenPartUids(db, userId, c.buildId, allUids);
+        brokenParts = brk.brokenParts || [];
+      }
     }
 
     const p1Won = Boolean(replay.p1 && replay.p1.finished && !replay.p1.exploded && replay.p1.rank === 1);

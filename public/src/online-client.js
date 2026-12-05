@@ -64,10 +64,32 @@ function applySnapshotToRacer(r, s) {
   r.driftExitTimer = s.driftExitTimer;
   r.rumble = s.rumble;
   r.gear = s.gear;
+  if (s.maxGears !== undefined) r.maxGears = s.maxGears;
+  if (s.inReverse !== undefined) r.inReverse = Boolean(s.inReverse);
   r.rpm = s.rpm;
   r.shiftCooldown = s.shiftCooldown;
   if (s.fourWdEngaged !== undefined) r.fourWdEngaged = Boolean(s.fourWdEngaged);
   if (s.drivetrainCooldown !== undefined) r.drivetrainCooldown = s.drivetrainCooldown;
+  if (s.drivetrainMode !== undefined) r.drivetrainMode = s.drivetrainMode;
+  if (s.lostGear !== undefined) r.lostGear = s.lostGear;
+  if (s.tireDragSide !== undefined) r.tireDragSide = s.tireDragSide;
+  if (s.stuckSteer !== undefined) r.stuckSteer = s.stuckSteer;
+  if (s.hasLightBar !== undefined) r.hasLightBar = Boolean(s.hasLightBar);
+  if (s.hasCucarachaHorn !== undefined) r.hasCucarachaHorn = Boolean(s.hasCucarachaHorn);
+  if (Array.isArray(s.brokenPartLabels)) r.brokenPartLabels = s.brokenPartLabels;
+  if (r.spec) {
+    if (s.drivetrainMode !== undefined) r.spec.drivetrainMode = s.drivetrainMode;
+    if (s.engineBroken !== undefined) r.spec.engineBroken = Boolean(s.engineBroken);
+    if (s.noPowerOutput !== undefined) r.spec.noPowerOutput = Boolean(s.noPowerOutput);
+    if (s.steeringBroken !== undefined) r.spec.steeringBroken = Boolean(s.steeringBroken);
+    if (s.frontBrakesBroken !== undefined) r.spec.frontBrakesBroken = Boolean(s.frontBrakesBroken);
+    if (s.rearBrakesBroken !== undefined) r.spec.rearBrakesBroken = Boolean(s.rearBrakesBroken);
+    if (s.tiresBroken !== undefined) r.spec.tiresBroken = Boolean(s.tiresBroken);
+    if (s.suspensionBroken !== undefined) r.spec.suspensionBroken = Boolean(s.suspensionBroken);
+    if (s.wearArmor !== undefined) r.spec.wearArmor = s.wearArmor;
+    if (s.liftArmor !== undefined) r.spec.liftArmor = s.liftArmor;
+    if (s.liftFactor !== undefined) r.spec.liftFactor = s.liftFactor;
+  }
   r.splineIdx = s.splineIdx;
   r.trackT = s.trackT;
   r.lap = s.lap;
@@ -184,6 +206,7 @@ export class OnlineClient {
     const cleanInput = {
       throttle: raw.throttle,
       brake: raw.brake,
+      reverse: Boolean(raw.reverse),
       steer: raw.steer,
       lean: 0,
       drift: Boolean(raw.drift),
@@ -345,6 +368,13 @@ export class OnlineClient {
       const rtt = Math.max(0, Date.now() - Number(msg.t || 0));
       this.rttMs = this.rttMs === 0 ? rtt : Math.round(lerp(this.rttMs, rtt, 0.25));
       this._updateClockSync(msg.serverTime, rtt, true);
+      return;
+    }
+
+    if (msg.type === 'part_broken') {
+      if (this.callbacks.onPartBroken && Array.isArray(msg.events)) {
+        this.callbacks.onPartBroken(msg.events);
+      }
       return;
     }
 
@@ -650,6 +680,7 @@ export class OnlineClient {
       const cleanInput = {
         throttle: input.throttle,
         brake: input.brake,
+        reverse: Boolean(input.reverse),
         steer: input.steer,
         lean: 0,
         drift: Boolean(input.drift),

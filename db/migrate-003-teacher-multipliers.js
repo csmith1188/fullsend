@@ -17,7 +17,7 @@ db.all('PRAGMA table_info(class_settings)', (err, rows) => {
     alters.push('ALTER TABLE class_settings ADD COLUMN complexity_multiplier REAL NOT NULL DEFAULT 1');
   }
   if (!cols.has('job_reward')) {
-    alters.push('ALTER TABLE class_settings ADD COLUMN job_reward INTEGER NOT NULL DEFAULT 100');
+    alters.push('ALTER TABLE class_settings ADD COLUMN job_reward INTEGER NOT NULL DEFAULT 25');
   }
 
   if (alters.length === 0) {

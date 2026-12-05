@@ -16,7 +16,7 @@ When the player goes under 0 integrity, instead of immediately wrecking, a rando
 - tires: pick a side at random. the car drags to that side.
 - suspension: negates all lift and lift armor
 
-Players can enter Practice without required parts. random break effects are rerolled at start.
+Players can enter Practice without required parts. random break effects are rerolled at start. Parts broken during practice are restore on exit or disconnect.
 
 in addition, a broken part loses all benefits, keeps all negatives, and keeps its weight.
 

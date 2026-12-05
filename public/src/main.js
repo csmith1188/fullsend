@@ -31,6 +31,7 @@ import {
   getChassisColorIdx,
   getBuildColorIdx,
   getRainforestPrice,
+  getRainforestToolPrice,
   RAINFOREST_CATEGORIES,
   getRainforestCatalogItems,
   getAllInstalledParts,
@@ -128,6 +129,8 @@ const gameState = {
   boulders: [],
   particles: [],
   dnfAnnouncements: [],
+  partBreakAlerts: [],
+  p2PartBreakAlerts: [],
   raceTime: 0,
   countdownTimer: 3.0,
   onlinePingMs: null,
@@ -252,6 +255,11 @@ const menuUI = new CanvasMenuUI(uiCanvas, {
 });
 
 const onlineClient = new OnlineClient({
+  onPartBroken: (events) => {
+    for (const ev of events) {
+      pushPartBreakAlert(1, ev);
+    }
+  },
   onMatchStart: (msg) => {
     startOnlineMatch(msg);
   },
@@ -429,7 +437,7 @@ function syncQuizQuestionState() {
     } else {
       const jobPay = Number.isFinite(Number(activeQuiz.rewardPerCorrect))
         ? Number(activeQuiz.rewardPerCorrect)
-        : (Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 100);
+        : (Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 25);
       quizState.actionLabel = `MECHANIC JOB • $${jobPay.toLocaleString()} / CORRECT`;
       quizState.correctCount = activeQuiz.correctCount || 0;
       quizState.earnedCash = activeQuiz.earnedCash || 0;
@@ -457,7 +465,7 @@ async function openJobQuiz() {
   quizChoiceIdx = 0;
 
   const hasJobInitial = playerStore.hasJob !== false;
-  const initialJobPay = Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 100;
+  const initialJobPay = Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 25;
   quizState = {
     isJob: true,
     hasJob: hasJobInitial,
@@ -982,13 +990,13 @@ function openLastOnlineMenu() {
   }
 }
 
-function getLegalVehicleEntries({ maxClassId = null } = {}) {
+function getLegalVehicleEntries({ maxClassId = null, allowIncomplete = false } = {}) {
   const builds = playerStore.getBuilds();
   const entries = [];
   builds.forEach((build, buildIdx) => {
     if (!build || build.listedForSale) return;
     const stats = computeBuildStats(build);
-    if (!stats.isRaceReady) return;
+    if (!allowIncomplete && !stats.isRaceReady) return;
     const classCheck = maxClassId ? checkBuildClassEligibility(build, maxClassId) : null;
     if (classCheck && !classCheck.eligible) return;
     const eff = applyBuildToSpec(VEHICLES[0], stats);
@@ -1013,6 +1021,7 @@ function openVehicleSelectModal({
   subtitle = 'SELECT A RACE-READY VEHICLE TO START',
   rightPill = '',
   maxClassId = null,
+  allowIncomplete = false,
   entryFee = 0,
   emptyMessage = '',
   canGoToGarage = true,
@@ -1023,7 +1032,7 @@ function openVehicleSelectModal({
   onCancel = null,
   onGarage = null,
 } = {}) {
-  const entries = getLegalVehicleEntries({ maxClassId });
+  const entries = getLegalVehicleEntries({ maxClassId, allowIncomplete });
   const fee = Math.max(0, Number(entryFee) || 0);
   const errorText = (fee > 0 && playerStore.getMoney() < fee)
     ? `Insufficient cash for $${fee.toLocaleString()} entry fee (you have $${playerStore.getMoney().toLocaleString()}).`
@@ -1031,7 +1040,9 @@ function openVehicleSelectModal({
 
   let resolvedEmpty = emptyMessage;
   if (!resolvedEmpty) {
-    if (maxClassId && getLegalVehicleEntries().length > 0) {
+    if (allowIncomplete) {
+      resolvedEmpty = 'No vehicles in your Garage. Buy a chassis from Rainforest.com or FacePlace.';
+    } else if (maxClassId && getLegalVehicleEntries().length > 0) {
       const cupClass = getCupClassById(maxClassId);
       resolvedEmpty = `None of your race-ready vehicles meet the ${cupClass.fullLabel} limit (max ${cupClass.label} quality parts online).`;
     } else {
@@ -1043,7 +1054,7 @@ function openVehicleSelectModal({
     badge,
     title,
     subtitle,
-    rightPill: rightPill || `${entries.length} LEGAL`,
+    rightPill: rightPill || (allowIncomplete ? `${entries.length} OWNED` : `${entries.length} LEGAL`),
     maxClassId,
     entryFee: fee,
     entries,
@@ -1101,13 +1112,14 @@ function goToGarageFromVehicleSelect() {
   else openGarage(returnMode);
 }
 
-function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, onStart }) {
+function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, allowIncomplete = false, onStart }) {
   if (!gameState.player2Active) {
     openVehicleSelectModal({
       title,
       subtitle,
       rightPill,
       entryFee,
+      allowIncomplete,
       onSelect: () => onStart(),
     });
     return;
@@ -1120,6 +1132,7 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, onS
       subtitle: `PLAYER 1: ${subtitle}`,
       rightPill,
       entryFee,
+      allowIncomplete,
       playerNum: 1,
       syncBuildOnSelect: true,
       onSelect: (p1BuildIdx) => {
@@ -1129,6 +1142,7 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, onS
           subtitle: 'PLAYER 2: CHOOSE ANY GARAGE VEHICLE (SAME CAR AS P1 ALLOWED)',
           rightPill: rightPill || '2P SPLIT SCREEN',
           entryFee,
+          allowIncomplete,
           playerNum: 2,
           p1PickedBuildIdx: p1BuildIdx,
           syncBuildOnSelect: false,
@@ -1149,7 +1163,8 @@ function promptPracticeVehicle(weatherId = 'clear') {
   const w = getWeatherMode(weatherId);
   promptRaceVehicles({
     title: `PRACTICE • CANYON RALLYCROSS (${w.label})`,
-    subtitle: `FREE RUN  •  ${w.desc}  •  SELECT A RACE-READY VEHICLE`,
+    subtitle: `FREE RUN  •  ${w.desc}  •  MISSING/BROKEN PARTS ALLOWED (RESTORED ON EXIT)`,
+    allowIncomplete: true,
     onStart: () => startPractice(w.id),
   });
 }
@@ -1526,12 +1541,19 @@ function getValidBuildIndices() {
     .map(({ idx }) => idx);
 }
 
-function getPlayer2BuildInfo() {
+function getPlayer2BuildInfo(allowIncomplete = false) {
   const p1Info = garage.getActiveBuildWithStats();
   const p2Idx = gameState.player2BuildIdx;
+  const permitIncomplete = Boolean(allowIncomplete || gameState.sessionMode === 'PRACTICE');
   if (Number.isInteger(p2Idx) && p2Idx >= 0) {
     const candidate = garage.getBuildWithStats(p2Idx);
-    if (candidate && candidate.build && !candidate.build.listedForSale && candidate.stats && candidate.stats.isRaceReady) {
+    if (
+      candidate &&
+      candidate.build &&
+      !candidate.build.listedForSale &&
+      candidate.stats &&
+      (permitIncomplete || candidate.stats.isRaceReady)
+    ) {
       return { ...candidate, buildIdx: p2Idx };
     }
   }
@@ -1625,6 +1647,8 @@ function setupRacers(includeAI, seed = null) {
   gameState.boulders = spawnTrackBoulders(gameState.track, seed);
   gameState.particles = [];
   gameState.dnfAnnouncements = [];
+  gameState.partBreakAlerts = [];
+  gameState.p2PartBreakAlerts = [];
   gameState.player = null;
   gameState.player2 = null;
 
@@ -1644,30 +1668,36 @@ function setupRacers(includeAI, seed = null) {
     const isP2 = p2Active && i === 1;
     const isHuman = isP1 || isP2;
     let spec;
+    let baseSpec;
+    let racerBuild = null;
     let slotIdx;
 
     if (isP1) {
-      spec = applyBuildToSpec(
-        { ...VEHICLES[0], name: build.name, color: info.color },
-        stats
-      );
+      baseSpec = { ...VEHICLES[0], name: build.name, color: info.color };
+      spec = applyBuildToSpec(baseSpec, stats);
+      racerBuild = build;
       slotIdx = p1GridIndex;
     } else if (isP2) {
-      spec = applyBuildToSpec(
-        { ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${p2Build.name} (P2)`, color: p2Color },
-        p2Stats
-      );
+      baseSpec = { ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${p2Build.name} (P2)`, color: p2Color };
+      spec = applyBuildToSpec(baseSpec, p2Stats);
+      racerBuild = p2Build;
       slotIdx = p2GridIndex;
     } else {
       const aiBase = VEHICLES[aiVehicleIdx++];
       spec = buildAiRacerSpec(aiBase, activeClassId);
+      baseSpec = spec._baseSpec;
+      racerBuild = spec._build;
       slotIdx = aiSlot++;
     }
 
     const slot = grid[slotIdx];
     const initialZ = gameState.track.getHeightAt(slot.x, slot.y);
     const transMode = isP1 ? stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
-    const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode);
+    const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode, {
+      build: racerBuild,
+      baseSpec,
+      seed: Number.isFinite(seed) ? seed : 1337,
+    });
     racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
     if (!isHuman) initAIProfile(racer, slotIdx, aiDifficulty, seed);
     gameState.racers.push(racer);
@@ -1699,29 +1729,29 @@ function resetRaceInputLog(meta = null) {
     : null;
 }
 
-function maybeTriggerImmediateWreckBreakage() {
-  if (!isLoggedIn || gameState.player2Active) return;
+function maybeCommitSinglePartBreak(uid) {
+  if (!uid || !isLoggedIn || gameState.player2Active) return;
   if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'TOURNAMENT' && gameState.sessionMode !== 'CONTEST') return;
   const sess = activeRaceSession;
-  const p = gameState.player;
-  if (!sess || sess.wreckBreakTriggered) return;
-  if (!p || !p.exploded || p.finishTime > 0) return;
+  if (!sess) return;
+  if (!Array.isArray(sess.committedBreakUids)) sess.committedBreakUids = [];
+  if (sess.committedBreakUids.includes(uid)) return;
+  sess.committedBreakUids.push(uid);
 
   let url = null;
   let payload = null;
   if (gameState.sessionMode === 'TIME_TRIAL' && sess.raceId) {
     url = '/api/races/time-trial/wreck';
-    payload = { raceId: sess.raceId };
+    payload = { raceId: sess.raceId, brokenPartUids: [...sess.committedBreakUids] };
   } else if (gameState.sessionMode === 'TOURNAMENT' && sess.tournamentId) {
     url = '/api/races/tournament/wreck';
-    payload = { tournamentId: sess.tournamentId, round: sess.round };
+    payload = { tournamentId: sess.tournamentId, round: sess.round, brokenPartUids: [...sess.committedBreakUids] };
   } else if (gameState.sessionMode === 'CONTEST' && sess.contestId) {
     url = '/api/races/contest/wreck';
-    payload = { contestId: sess.contestId };
+    payload = { contestId: sess.contestId, brokenPartUids: [...sess.committedBreakUids] };
   }
   if (!url || !payload) return;
 
-  sess.wreckBreakTriggered = true;
   sess.wreckBreakPromise = fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1746,9 +1776,17 @@ function maybeTriggerImmediateWreckBreakage() {
       return data;
     })
     .catch((err) => {
-      console.error('Failed to commit immediate wreck part breakage:', err);
+      console.error('Failed to commit immediate part breakage:', err);
       return null;
     });
+}
+
+function maybeTriggerImmediateWreckBreakage() {
+  const p = gameState.player;
+  if (!p || !Array.isArray(p.brokenPartUids) || p.brokenPartUids.length === 0) return;
+  for (const uid of p.brokenPartUids) {
+    maybeCommitSinglePartBreak(uid);
+  }
 }
 
 async function awaitPendingWreckBreakage(sess = activeRaceSession) {
@@ -1778,6 +1816,7 @@ function recordRaceInputFrame(rleArr, input) {
     (input.boost ? 2 : 0) |
     (input.shiftUp ? 4 : 0) |
     (input.shiftDown ? 8 : 0) |
+    (input.reverse ? 16 : 0) |
     (input.toggle4wd ? 32 : 0);
 
   const last = rleArr.length > 0 ? rleArr[rleArr.length - 1] : null;
@@ -1789,7 +1828,14 @@ function recordRaceInputFrame(rleArr, input) {
 }
 
 async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed = null, isRain = null, weather = null }) {
-  if (!gameState.assets || !checkActiveBuildReady()) return;
+  const allowIncomplete = sessionMode === 'PRACTICE';
+  if (!gameState.assets) return;
+  if (allowIncomplete) {
+    const activeBuild = playerStore.getActiveBuild();
+    if (!activeBuild || activeBuild.listedForSale) return;
+  } else if (!checkActiveBuildReady()) {
+    return;
+  }
   audio.unlock();
   audio.resetRaceTracking();
   const weatherMode = weather
@@ -2291,16 +2337,18 @@ function showOnlineFinishScreen(msg) {
 }
 
 async function startPractice(weatherId = gameState.weather || 'clear') {
-  if (!checkActiveBuildReady()) return;
+  if (!playerStore.getActiveBuild()) return;
   gameState.tournament = null;
   gameState.contest = null;
   resetRaceInputLog(null);
   const mapDef = MAPS[0]; // Always default map (Canyon Rallycross)
+  const seed = Math.floor(Math.random() * 0x7fffffff);
   await launchSession({
     sessionMode: 'PRACTICE',
     mapDef,
     includeAI: false,
     totalLaps: Infinity,
+    seed,
     weather: weatherId,
   });
 }
@@ -2622,10 +2670,54 @@ function requestForfeitTournamentRound() {
     badge: 'FORFEIT ROUND?',
     rightPill: `RD ${(t.round || 0) + 1}/${t.totalRounds}`,
     title: `FORFEIT ${mapName}?`,
-    desc: 'Retire from this round with a DNF (0 PTS). Your vehicle will not take part breakage.',
+    desc: 'Retire from this round with a DNF (0 PTS). Any parts broken during the race will NOT be restored.',
     confirmLabel: 'FORFEIT',
     confirmVariant: 'danger',
     onConfirm: () => { forfeitTournamentRound(); },
+  });
+}
+
+async function forfeitTimeTrial() {
+  if (gameState.sessionMode !== 'TIME_TRIAL') return;
+  const p = gameState.player;
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+
+  if (p && !p.finished && !p.exploded) {
+    p.finished = true;
+    p.exploded = true;
+    p.dnfReason = DNF_REASONS.FORFEIT;
+    p.speed = 0;
+    p.vx = 0;
+    p.vy = 0;
+  }
+  if (p2 && !p2.finished && !p2.exploded) {
+    p2.finished = true;
+    p2.exploded = true;
+    p2.dnfReason = DNF_REASONS.FORFEIT;
+    p2.speed = 0;
+    p2.vx = 0;
+    p2.vy = 0;
+  }
+  if (activeRaceSession) {
+    activeRaceSession.forfeited = true;
+  }
+
+  const sorted = updateRankings();
+  gameState.mode = 'FINISHED';
+  syncUICanvasVisibility();
+  await showFinishScreen(sorted);
+}
+
+function requestForfeitTimeTrial() {
+  if (gameState.sessionMode !== 'TIME_TRIAL') return;
+  const mapName = (gameState.currentMap && gameState.currentMap.name) || 'TIME TRIAL';
+  openConfirmModal({
+    badge: 'FORFEIT TIME TRIAL?',
+    title: `FORFEIT ${mapName}?`,
+    desc: 'Retire from this Time Trial with a DNF. Any parts broken during the run will NOT be restored.',
+    confirmLabel: 'FORFEIT',
+    confirmVariant: 'danger',
+    onConfirm: () => { forfeitTimeTrial(); },
   });
 }
 
@@ -2670,8 +2762,8 @@ function requestForfeitContest() {
     rightPill: fee > 0 ? `$${fee} ENTRY` : '',
     title: `FORFEIT ${mapName}?`,
     desc: fee > 0
-      ? `Retire from this contest with a DNF ($0 prize). Your $${fee} entry fee will NOT be refunded and your vehicle will not take part breakage.`
-      : 'Retire from this contest with a DNF ($0 prize). Your vehicle will not take part breakage.',
+      ? `Retire from this contest with a DNF ($0 prize). Your $${fee} entry fee will NOT be refunded and any parts broken during the race will NOT be restored.`
+      : 'Retire from this contest with a DNF ($0 prize). Any parts broken during the race will NOT be restored.',
     confirmLabel: 'FORFEIT',
     confirmVariant: 'danger',
     onConfirm: () => { forfeitContest(); },
@@ -2741,6 +2833,7 @@ async function showFinishScreen(sortedRacers) {
           p1Inputs: sess.p1InputsRLE,
           p2Inputs: sess.p2InputsRLE,
           checkpoints: sess.checkpoints,
+          forfeit: Boolean(sess.forfeited),
         }),
       });
       if (resp.status === 401) {
@@ -3448,7 +3541,7 @@ function handleBuyRfTool(tool) {
     notices.rf = `Garage is already at maximum capacity (${MAX_GARAGE_BAYS} bays).`;
     return;
   }
-  const price = tool.price;
+  const price = getRainforestToolPrice(tool, playerStore.getGarageBays());
   if (playerStore.getMoney() < price) {
     audio.playMenuError();
     notices.rf = `Need $${price.toLocaleString()} (you have $${playerStore.getMoney().toLocaleString()}).`;
@@ -3883,6 +3976,7 @@ const uiActions = {
   },
   forfeitRound: () => {
     if (gameState.sessionMode === 'CONTEST') requestForfeitContest();
+    else if (gameState.sessionMode === 'TIME_TRIAL') requestForfeitTimeTrial();
     else requestForfeitTournamentRound();
   },
   answerQuiz: (idx) => handleQuizAnswer(idx),
@@ -4821,6 +4915,7 @@ function handleGamepadMenuActions(pads) {
         else if (menuNav.pauseIdx === 1) {
           if (gameState.sessionMode === 'TOURNAMENT') requestForfeitTournamentRound();
           else if (gameState.sessionMode === 'CONTEST') requestForfeitContest();
+          else if (gameState.sessionMode === 'TIME_TRIAL') requestForfeitTimeTrial();
           else { audio.playMenuSelect(); restartCurrentSession(); }
         }
         else if (menuNav.pauseIdx === 2) { audio.playMenuSelect(); openGarage('PAUSED'); }
@@ -5183,10 +5278,11 @@ function readOnlineInput() {
     pendingOnlineShiftUp = false;
     pendingOnlineShiftDown = false;
     pendingOnlineToggle4wd = false;
-    return { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
+    return { throttle: 0, brake: 0, reverse: false, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
   }
   const kbThrottle = (keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0;
   const kbBrake = (keys.has('KeyS') || keys.has('ArrowDown')) ? 1 : 0;
+  const kbReverse = keys.has('KeyQ') || keys.has('BracketLeft') || (keys.has('KeyS') && keys.has('ArrowDown'));
   let kbSteer = 0;
   if (keys.has('KeyA') || keys.has('ArrowLeft')) kbSteer -= 1;
   if (keys.has('KeyD') || keys.has('ArrowRight')) kbSteer += 1;
@@ -5197,6 +5293,7 @@ function readOnlineInput() {
   const pad = latestPad;
   const throttle = Math.max(kbThrottle, pad.throttle);
   const brake = Math.max(kbBrake, pad.brake);
+  const reverse = Boolean(kbReverse || pad.reverseHeld);
   const steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
   const drift = kbDrift || pad.drift;
   const boost = kbBoost || pad.boost;
@@ -5208,12 +5305,13 @@ function readOnlineInput() {
   pendingOnlineShiftDown = false;
   pendingOnlineToggle4wd = false;
 
-  return { throttle, brake, steer, lean: 0, drift, boost, shiftUp, shiftDown, toggle4wd };
+  return { throttle, brake, reverse, steer, lean: 0, drift, boost, shiftUp, shiftDown, toggle4wd };
 }
 
 function readPlayerInput() {
   const kbThrottle = (keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0;
   const kbBrake = (keys.has('KeyS') || keys.has('ArrowDown')) ? 1 : 0;
+  const kbReverse = keys.has('KeyQ') || keys.has('BracketLeft') || (keys.has('KeyS') && keys.has('ArrowDown'));
   let kbSteer = 0;
   if (keys.has('KeyA') || keys.has('ArrowLeft')) kbSteer -= 1;
   if (keys.has('KeyD') || keys.has('ArrowRight')) kbSteer += 1;
@@ -5224,6 +5322,7 @@ function readPlayerInput() {
   const pad = latestPad;
   const throttle = Math.max(kbThrottle, pad.throttle);
   const brake = Math.max(kbBrake, pad.brake);
+  const reverse = Boolean(kbReverse || pad.reverseHeld);
   const steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
   const drift = kbDrift || pad.drift;
   const boost = kbBoost || pad.boost;
@@ -5235,7 +5334,7 @@ function readPlayerInput() {
   pendingShiftDown = false;
   pendingToggle4wd = false;
 
-  return { throttle, brake, steer, lean: 0, drift, boost, shiftUp, shiftDown, toggle4wd };
+  return { throttle, brake, reverse, steer, lean: 0, drift, boost, shiftUp, shiftDown, toggle4wd };
 }
 
 function readPlayer2Input() {
@@ -5250,6 +5349,7 @@ function readPlayer2Input() {
   return {
     throttle: pad.throttle,
     brake: pad.brake,
+    reverse: Boolean(pad.reverseHeld),
     steer: pad.steer,
     lean: 0,
     drift: pad.drift,
@@ -5337,6 +5437,52 @@ function updateDnfAnnouncements(dt) {
   }
 }
 
+function pushPartBreakAlert(playerNum, ev) {
+  if (!ev) return;
+  const list = playerNum === 2 ? gameState.p2PartBreakAlerts : gameState.partBreakAlerts;
+  const partLabel = String(ev.partName || ev.partId || ev.slotKey || 'PART').toUpperCase();
+  const detail = String(ev.detail || 'PART BROKEN').toUpperCase();
+  list.unshift({
+    title: `BROKEN: ${partLabel}`,
+    detail,
+    timer: 4.2,
+    maxTimer: 4.2,
+  });
+  if (list.length > 3) list.length = 3;
+  const pan = gameState.player2Active ? (playerNum === 2 ? 0.35 : -0.35) : 0;
+  audio.playPartBreak(pan, playerNum === 2 ? 'p2' : 'p1', Boolean(ev.causedDead));
+}
+
+function updatePartBreakAlerts(dt) {
+  for (const list of [gameState.partBreakAlerts, gameState.p2PartBreakAlerts]) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      list[i].timer -= dt;
+      if (list[i].timer <= 0) list.splice(i, 1);
+    }
+  }
+  const p1 = gameState.player;
+  if (p1 && Array.isArray(p1.brokenEvents) && p1.brokenEvents.length > 0) {
+    const events = p1.brokenEvents.splice(0, p1.brokenEvents.length);
+    for (const ev of events) {
+      pushPartBreakAlert(1, ev);
+      if (ev.uid) maybeCommitSinglePartBreak(ev.uid);
+    }
+  }
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+  if (p2 && Array.isArray(p2.brokenEvents) && p2.brokenEvents.length > 0) {
+    const events = p2.brokenEvents.splice(0, p2.brokenEvents.length);
+    for (const ev of events) {
+      pushPartBreakAlert(2, ev);
+    }
+  }
+  // Clear AI brokenEvents so queues don't grow unbounded
+  for (const r of gameState.racers) {
+    if (r !== p1 && r !== p2 && Array.isArray(r.brokenEvents) && r.brokenEvents.length > 0) {
+      r.brokenEvents.length = 0;
+    }
+  }
+}
+
 function stepSimulation(dt) {
   if (gameState.mode === 'GARAGE') {
     garage.tick(dt);
@@ -5411,6 +5557,7 @@ function stepSimulation(dt) {
     onlineClient.applyBoulderSync(gameState.boulders, dt, gameState.track, gameState.particles);
     updateParticles(gameState.particles, dt);
     updateDnfAnnouncements(dt);
+    updatePartBreakAlerts(dt);
     updateCamera(dt);
     return;
   }
@@ -5464,6 +5611,7 @@ function stepSimulation(dt) {
     }
     updateParticles(gameState.particles, dt);
     updateDnfAnnouncements(dt);
+    updatePartBreakAlerts(dt);
     const sorted = updateRankings();
     updateCamera(dt);
 

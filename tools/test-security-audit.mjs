@@ -119,7 +119,7 @@ async function testServerEconomyAndGarage() {
   assert.equal(initial.money, 2500);
   assert.equal(initial.garageBays, 1);
 
-  // Cannot buy $10,000 garage bay with $2,500
+  // Cannot buy $4,000 garage bay with $2,500
   const bayFail = await buyRainforestTool(db, userId, { toolId: 'garage_bay' });
   assert.equal(bayFail.ok, false, 'Should reject unaffordable garage bay');
 

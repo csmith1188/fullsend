@@ -159,7 +159,22 @@ export const CHASSIS_GARAGE_SPACE = 8;
 export const PART_GARAGE_SPACE = 1;
 export const STARTING_GARAGE_BAYS = 1;
 export const MAX_GARAGE_BAYS = 5;
-export const GARAGE_BAY_PRICE = 10000;
+export const GARAGE_BAY_PRICE = 4000;
+export const GARAGE_BAY_PRICE_STEP = 4000;
+
+export function getGarageBayUpgradePrice(currentBays = STARTING_GARAGE_BAYS) {
+  const bays = Math.max(STARTING_GARAGE_BAYS, Math.round(Number(currentBays) || STARTING_GARAGE_BAYS));
+  const upgradesBought = bays - STARTING_GARAGE_BAYS;
+  return GARAGE_BAY_PRICE + upgradesBought * GARAGE_BAY_PRICE_STEP;
+}
+
+export function getRainforestToolPrice(tool, currentBays = STARTING_GARAGE_BAYS) {
+  if (!tool) return 0;
+  if (tool.id === 'garage_bay') {
+    return getGarageBayUpgradePrice(currentBays);
+  }
+  return tool.price;
+}
 
 export const RAINFOREST_TOOLS = [
   {
@@ -399,6 +414,11 @@ export function parsePartsCsv(csvText) {
       part.transmissionMode = transmissionMode;
     }
 
+    const maxGearsRaw = String(rec.maxGears || '').trim();
+    if (maxGearsRaw) {
+      part.maxGears = parseNum(maxGearsRaw, 5);
+    }
+
     const drivetrainMode = String(rec.drivetrainMode || '').trim();
     if (drivetrainMode) {
       part.drivetrainMode = drivetrainMode;
@@ -591,9 +611,10 @@ export function computeBuildStats(build) {
     impactArmor: 0,
   };
 
-  const addEffects = (raw, quality) => {
+  const addEffects = (raw, quality, negativesOnly = false) => {
     const adj = getAdjustedEffects(raw, quality);
     for (const [k, v] of Object.entries(adj)) {
+      if (negativesOnly && v > 0) continue;
       if (k in totals) totals[k] += v;
     }
   };
@@ -603,27 +624,47 @@ export function computeBuildStats(build) {
   let totalWeight = chassisDef.baseWeight || 2800;
   const maxWeight = chassisDef.maxWeight || 5000;
 
-  // 2. Installed parts contribution & missing required check
+  // 2. Installed parts contribution & missing/broken required check
   const parts = build.parts || {};
   const missingRequired = [];
+  const brokenSlots = {};
   let transmissionMode = 'AUTO';
-  let drivetrainMode = 'AWD';
+  let maxGears = 4;
+  let transmissionMissing = false;
+  let baseDrivetrainMode = 'AWD';
   let frontBrakeFactor = 1.0;
   let rearBrakeFactor = 1.0;
 
   for (const slot of REQUIRED_SLOTS) {
     const inst = parts[slot.key];
-    if (!inst || inst.broken || !PARTS_CATALOG[inst.partId]) {
+    const def = inst ? PARTS_CATALOG[inst.partId] : null;
+    if (!inst || !def) {
       missingRequired.push(slot.label);
-    } else {
-      const def = PARTS_CATALOG[inst.partId];
-      addEffects(def.effects, inst.quality);
+      brokenSlots[slot.key] = true;
+      if (slot.key === 'transmission') transmissionMissing = true;
+    } else if (inst.broken) {
+      // Broken parts lose all positive benefits, keep all negative effects, and keep their weight.
+      missingRequired.push(slot.label);
+      brokenSlots[slot.key] = true;
+      addEffects(def.effects, inst.quality, true);
       totalWeight += def.weight || 0;
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
+        maxGears = def.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
       }
       if (slot.key === 'drivetrain' && def.drivetrainMode) {
-        drivetrainMode = def.drivetrainMode;
+        baseDrivetrainMode = def.drivetrainMode;
+      }
+    } else {
+      brokenSlots[slot.key] = false;
+      addEffects(def.effects, inst.quality, false);
+      totalWeight += def.weight || 0;
+      if (slot.key === 'transmission' && def.transmissionMode) {
+        transmissionMode = def.transmissionMode;
+        maxGears = def.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
+      }
+      if (slot.key === 'drivetrain' && def.drivetrainMode) {
+        baseDrivetrainMode = def.drivetrainMode;
       }
       if (slot.key === 'frontBrakes') {
         frontBrakeFactor = computeBrakeFactor(inst.partId, inst.quality);
@@ -639,10 +680,14 @@ export function computeBuildStats(build) {
   for (const slot of OPTIONAL_SLOTS) {
     const installed = getInstalledPartsForSlot(build, slot.key);
     for (const inst of installed) {
-      if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
-        const def = PARTS_CATALOG[inst.partId];
-        addEffects(def.effects, inst.quality);
-        totalWeight += def.weight || 0;
+      if (!inst || !PARTS_CATALOG[inst.partId]) continue;
+      const def = PARTS_CATALOG[inst.partId];
+      totalWeight += def.weight || 0;
+      if (inst.broken) {
+        // Broken optional parts lose benefits & special features, keep negatives & weight.
+        addEffects(def.effects, inst.quality, true);
+      } else {
+        addEffects(def.effects, inst.quality, false);
         if (inst.partId === 'opt_light_bar') {
           hasLightBar = true;
         } else if (inst.partId === 'opt_cucaracha_horn') {
@@ -652,13 +697,47 @@ export function computeBuildStats(build) {
     }
   }
 
+  // Per-slot mechanical failure flags
+  const engineBroken = Boolean(brokenSlots.engine);
+  const transmissionBroken = Boolean(brokenSlots.transmission);
+  const steeringBroken = Boolean(brokenSlots.steering);
+  const frontAxleBroken = Boolean(brokenSlots.frontAxle);
+  const rearAxleBroken = Boolean(brokenSlots.rearAxle);
+  const drivetrainBroken = Boolean(brokenSlots.drivetrain);
+  const frontBrakesBroken = Boolean(brokenSlots.frontBrakes);
+  const rearBrakesBroken = Boolean(brokenSlots.rearBrakes);
+  const tiresBroken = Boolean(brokenSlots.tires);
+  const suspensionBroken = Boolean(brokenSlots.frontSuspension || brokenSlots.rearSuspension);
+
+  // Axle breakage changes driven-axle behavior and negates all wear armor
+  let drivetrainMode = baseDrivetrainMode;
+  let axleNoPower = false;
+  if (frontAxleBroken && rearAxleBroken) {
+    axleNoPower = true;
+  } else if (frontAxleBroken) {
+    if (baseDrivetrainMode === 'FWD') {
+      axleNoPower = true;
+    } else if (baseDrivetrainMode === 'AWD' || baseDrivetrainMode === '4WD' || baseDrivetrainMode === 'SELECT_4WD') {
+      drivetrainMode = 'RWD';
+    }
+  } else if (rearAxleBroken) {
+    if (baseDrivetrainMode === 'RWD') {
+      axleNoPower = true;
+    } else if (baseDrivetrainMode === 'AWD' || baseDrivetrainMode === '4WD' || baseDrivetrainMode === 'SELECT_4WD') {
+      drivetrainMode = 'FWD';
+    }
+  }
+
+  const transNoPower = transmissionBroken && (transmissionMissing || transmissionMode !== 'MANUAL');
+  const noPowerOutput = engineBroken || drivetrainBroken || transNoPower || axleNoPower;
+
   const weightRatio = maxWeight > 0 ? totalWeight / maxWeight : 1;
   const isOverweight = totalWeight > maxWeight;
   const overweightRatio = isOverweight ? (totalWeight - maxWeight) / maxWeight : 0;
 
   // Convert raw point totals into decoupled normalized gameplay factors (0..1)
   const handlingNorm = normalizeStat('handling', totals.handling);
-  const liftNorm = normalizeStat('lift', totals.lift);
+  const liftNorm = suspensionBroken ? 0 : normalizeStat('lift', totals.lift);
   const powerNorm = normalizeStat('power', totals.power);
   const torqueNorm = normalizeStat('torque', totals.torque);
 
@@ -671,12 +750,12 @@ export function computeBuildStats(build) {
   };
 
   // Three specialized armor types:
-  //  - liftArmor: reduces dirt/rock lift damage (derived from Lift stat)
+  //  - liftArmor: reduces dirt/rock lift damage (derived from Lift stat; negated if suspension broken)
   //  - impactArmor: reduces wall, unclimbable hill, and car collision damage
-  //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain
-  const liftArmor = clamp(liftNorm * 0.78, 0, 0.92);
+  //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain (negated if either axle broken)
+  const liftArmor = suspensionBroken ? 0 : clamp(liftNorm * 0.78, 0, 0.92);
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
-  const wearArmor = clamp(totals.wearArmor * 0.065, 0, 0.70);
+  const wearArmor = (frontAxleBroken || rearAxleBroken) ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
 
   return {
     chassisDef,
@@ -697,11 +776,26 @@ export function computeBuildStats(build) {
     wearArmor,
     damageResistance: wearArmor,
     transmissionMode,
+    maxGears,
     drivetrainMode,
-    frontBrakeFactor,
-    rearBrakeFactor,
+    baseDrivetrainMode,
+    frontBrakeFactor: frontBrakesBroken ? 0 : frontBrakeFactor,
+    rearBrakeFactor: rearBrakesBroken ? 0 : rearBrakeFactor,
     hasLightBar,
     hasCucarachaHorn,
+    brokenSlots,
+    engineBroken,
+    transmissionBroken,
+    transmissionMissing,
+    steeringBroken,
+    frontAxleBroken,
+    rearAxleBroken,
+    drivetrainBroken,
+    frontBrakesBroken,
+    rearBrakesBroken,
+    tiresBroken,
+    suspensionBroken,
+    noPowerOutput,
     missingRequired,
     isRaceReady: missingRequired.length === 0,
   };
@@ -710,4 +804,43 @@ export function computeBuildStats(build) {
 export function formatDrivetrainLabel(mode) {
   if (mode === 'SELECT_4WD') return '2/4WD';
   return mode || 'AWD';
+}
+
+/**
+ * Deep-clone a build's chassis and parts for ephemeral in-race damage mutation.
+ */
+export function cloneBuildForRace(build) {
+  if (!build) return null;
+  const clonedParts = {};
+  const srcParts = build.parts || {};
+  for (const [k, v] of Object.entries(srcParts)) {
+    if (Array.isArray(v)) {
+      clonedParts[k] = v.filter(Boolean).map((p) => ({ ...p }));
+    } else if (v) {
+      clonedParts[k] = { ...v };
+    } else {
+      clonedParts[k] = null;
+    }
+  }
+  return {
+    id: build.id,
+    name: build.name,
+    chassisId: build.chassisId,
+    chassisQuality: build.chassisQuality || 'STANDARD',
+    colorIdx: build.colorIdx,
+    parts: clonedParts,
+  };
+}
+
+/**
+ * Deterministic 32-bit xorshift PRNG helper for isomorphic part-break rolls.
+ * Returns { value in [0, 1), nextState }.
+ */
+export function nextSeededRand(state) {
+  let x = (Number(state) | 0) || 0x6d2b79f5;
+  x ^= x << 13;
+  x ^= x >>> 17;
+  x ^= x << 5;
+  const unsigned = x >>> 0;
+  return { value: unsigned / 4294967296, nextState: unsigned || 1 };
 }

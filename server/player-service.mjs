@@ -21,6 +21,7 @@ import {
   getChassisColorIdx,
   getPartsForSlot,
   getRainforestPrice,
+  getRainforestToolPrice,
   getFacePlaceSellPrice,
   getFacePlaceChassisSellPrice,
   getRequiredQuestions,
@@ -537,20 +538,21 @@ export async function buyRainforestTool(db, userId, { toolId }) {
         error: `Garage is already at maximum capacity (${MAX_GARAGE_BAYS} bays).`,
       };
     }
-    if (state.money < tool.price) {
+    const price = getRainforestToolPrice(tool, state.garageBays);
+    if (state.money < price) {
       return {
         ok: false,
         status: 400,
-        error: `Need $${tool.price.toLocaleString()} (you have $${state.money.toLocaleString()}).`,
+        error: `Need $${price.toLocaleString()} (you have $${state.money.toLocaleString()}).`,
       };
     }
 
-    state.money = Math.round(state.money - tool.price);
+    state.money = Math.round(state.money - price);
     if (tool.id === 'garage_bay') {
       state.garageBays = Math.min(MAX_GARAGE_BAYS, state.garageBays + 1);
     }
     const saved = await savePlayerStateRaw(db, userId, state);
-    return { ok: true, price: tool.price, tool, garageBays: saved.garageBays, player: saved };
+    return { ok: true, price, tool, garageBays: saved.garageBays, player: saved };
   });
 }
 
@@ -1141,6 +1143,58 @@ export async function breakDownBuild(db, userId, buildId) {
 // ---------------------------------------------------------------------------
 // Race Consequences: Explosion Breakage & Cash Adjustments
 // ---------------------------------------------------------------------------
+
+/**
+ * Commit specific installed part UIDs as broken on a player's build in SQLite.
+ * Idempotent: already-broken parts are preserved and still reported in brokenParts
+ * if requested in `uids`.
+ */
+export async function commitBrokenPartUids(db, userId, buildId = null, uids = []) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const build = buildId
+      ? state.builds.find((b) => b.id === buildId)
+      : state.builds[state.activeBuildIdx];
+    if (!build || !build.parts || !Array.isArray(uids) || uids.length === 0) {
+      return { brokenParts: [], player: state };
+    }
+
+    const uidSet = new Set(uids.filter((u) => typeof u === 'string' && u.length > 0));
+    if (uidSet.size === 0) {
+      return { brokenParts: [], player: state };
+    }
+
+    const brokenParts = [];
+    let changed = false;
+    const visit = (part) => {
+      if (!part || !part.uid || !uidSet.has(part.uid)) return;
+      if (!part.broken) {
+        part.broken = true;
+        changed = true;
+      }
+      brokenParts.push({
+        uid: part.uid,
+        partId: part.partId,
+        name: PARTS_CATALOG[part.partId]?.name || part.partId,
+      });
+    };
+
+    for (const slot of REQUIRED_SLOTS) {
+      visit(build.parts[slot.key]);
+    }
+    for (const slot of OPTIONAL_SLOTS) {
+      const val = build.parts[slot.key];
+      if (Array.isArray(val)) {
+        for (const item of val) visit(item);
+      } else {
+        visit(val);
+      }
+    }
+
+    const saved = changed ? await savePlayerStateRaw(db, userId, state) : state;
+    return { brokenParts, player: saved };
+  });
+}
 
 export async function breakRandomPartsOnExplosion(db, userId, buildId = null) {
   return withUserLock(userId, async () => {

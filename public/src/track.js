@@ -544,14 +544,20 @@ export class Track {
   }
 
   /**
-   * Generate a staggered starting grid on the asphalt straight just behind t = 0.
-   * Uses arc-length spacing (consistent across short and long tracks) and distinct
-   * lateral lanes (> 9.5u car collision width) so racers can launch and boost off
-   * the line without rear-ending the row ahead.
+   * Generate a staggered 4-lane starting grid on the asphalt straight just behind t = 0.
+   * Splits the road into 4 equal lanes (1..4 left-to-right): Row 1 uses lanes 1 & 3,
+   * Row 2 uses lanes 2 & 4, Row 3 uses lanes 1 & 3, alternating for any number of cars.
    */
   getStartGrid(count) {
     const pts = this.spline;
     const n = pts.length;
+    const halfWidth = this.mapDef.trackHalfWidth || 46;
+    const lanes = [
+      -0.75 * halfWidth, // Lane 1 (far left)
+      -0.25 * halfWidth, // Lane 2 (center-left)
+      0.25 * halfWidth,  // Lane 3 (center-right)
+      0.75 * halfWidth,  // Lane 4 (far right)
+    ];
 
     const sampleBackDist = (dist) => {
       let rem = dist;
@@ -575,7 +581,6 @@ export class Track {
       return this.sampleAtT(0.99);
     };
 
-    const sixLanes = [-28, 28, -17, 17, -6, 6];
     const slots = [];
     for (let i = 0; i < count; i++) {
       const row = Math.floor(i / 2);
@@ -588,7 +593,7 @@ export class Track {
       } else if (count === 2) {
         lane = col === 0 ? -14 : 14;
       } else {
-        lane = sixLanes[i % sixLanes.length];
+        lane = lanes[col * 2 + (row % 2)];
       }
       slots.push({
         x: pt.x + pt.nx * lane,

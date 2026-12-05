@@ -297,11 +297,25 @@ export function applyBuildToSpec(baseSpec, buildStats) {
     impactArmor: buildStats.impactArmor || 0,
     wearArmor: buildStats.wearArmor || 0,
     transmissionMode: buildStats.transmissionMode || 'AUTO',
+    maxGears: buildStats.maxGears ?? (buildStats.transmissionMode === 'MANUAL' ? 5 : 4),
     drivetrainMode: buildStats.drivetrainMode || 'AWD',
+    baseDrivetrainMode: buildStats.baseDrivetrainMode || buildStats.drivetrainMode || 'AWD',
     frontBrakeFactor: buildStats.frontBrakeFactor ?? 1.0,
     rearBrakeFactor: buildStats.rearBrakeFactor ?? 1.0,
     hasLightBar: Boolean(buildStats.hasLightBar),
     hasCucarachaHorn: Boolean(buildStats.hasCucarachaHorn),
+    engineBroken: Boolean(buildStats.engineBroken),
+    transmissionBroken: Boolean(buildStats.transmissionBroken),
+    transmissionMissing: Boolean(buildStats.transmissionMissing),
+    steeringBroken: Boolean(buildStats.steeringBroken),
+    frontAxleBroken: Boolean(buildStats.frontAxleBroken),
+    rearAxleBroken: Boolean(buildStats.rearAxleBroken),
+    drivetrainBroken: Boolean(buildStats.drivetrainBroken),
+    frontBrakesBroken: Boolean(buildStats.frontBrakesBroken),
+    rearBrakesBroken: Boolean(buildStats.rearBrakesBroken),
+    tiresBroken: Boolean(buildStats.tiresBroken),
+    suspensionBroken: Boolean(buildStats.suspensionBroken),
+    noPowerOutput: Boolean(buildStats.noPowerOutput),
     offroadGrip: baseSpec.offroadGrip * Math.max(0.72, (1 + dHandling * 0.10) * handlingWeightMult),
   };
 }
@@ -428,7 +442,10 @@ export function buildAiRacerSpec(aiVehicle, classId = 'STANDARD') {
     color: aiBase.color,
     body: stats.body,
   };
-  return applyBuildToSpec(baseSpec, stats);
+  const spec = applyBuildToSpec(baseSpec, stats);
+  spec._build = build;
+  spec._baseSpec = baseSpec;
+  return spec;
 }
 
 // Surface physics multipliers

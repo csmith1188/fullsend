@@ -12,6 +12,7 @@ const config = require('./lib/config');
 const { get, run } = require('./lib/db');
 const { verifyFormbarToken, fetchLiveFormbarActiveClass, fetchUserActiveClass } = require('./lib/formbar-auth');
 const {
+  DEFAULT_JOB_REWARD,
   getEffectiveClassSettings,
   hasAnyOnlineClassOnlyEnabled,
   getTeacherQuizBypass,
@@ -287,7 +288,7 @@ app.get('/', async (req, res) => {
       isTeacher: false,
       onlineClassOnly: false,
       complexityMultiplier: 1,
-      jobReward: 25,
+      jobReward: DEFAULT_JOB_REWARD,
       allPlayersQuizBypass: false,
       quizBypassEnabled: false,
     });
@@ -309,7 +310,7 @@ app.get('/', async (req, res) => {
 
   let onlineClassOnly = false;
   let complexityMultiplier = 1;
-  let jobReward = 100;
+  let jobReward = DEFAULT_JOB_REWARD;
   let allPlayersQuizBypass = false;
   let quizBypassEnabled = false;
   try {
@@ -344,12 +345,12 @@ app.get('/', async (req, res) => {
     const classSettings = await getEffectiveClassSettings(resolvedActiveClass);
     onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
     complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
-    jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward)) ? Number(classSettings.jobReward) : 100;
+    jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward)) ? Number(classSettings.jobReward) : DEFAULT_JOB_REWARD;
     allPlayersQuizBypass = Boolean(classSettings && classSettings.allPlayersQuizBypass);
   } catch {
     onlineClassOnly = false;
     complexityMultiplier = 1;
-    jobReward = 100;
+    jobReward = DEFAULT_JOB_REWARD;
     allPlayersQuizBypass = false;
   }
   if (res.locals.isTeacher && req.session.userId != null) {

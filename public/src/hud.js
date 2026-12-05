@@ -253,6 +253,16 @@ export function renderHUD(ctx, state, assets) {
   // --- Lap completion banner ("X LAPS REMAINING" / "FINAL LAP") ---
   drawLapBanner(ctx, player, totalLaps, raceTime, mode, 32 + activeDnfs * 17, false);
 
+  // --- Part Break Alerts (single-part breakage notification) ---
+  renderPartBreakAlerts(ctx, state.partBreakAlerts, {
+    startY: 54 + activeDnfs * 17,
+    boxH: 24,
+    gap: 3,
+    maxW: 256,
+    maxVisible: 2,
+    compact: false,
+  });
+
   // --- Top-right: Integrity Bar (restored ONLY on F-Zero Pit Strips) ---
   drawPanel(ctx, SCREEN_W - 134, 6, 126, 36);
   ctx.font = 'bold 9px "Courier New", monospace';
@@ -280,12 +290,22 @@ export function renderHUD(ctx, state, assets) {
   ctx.lineWidth = 1;
   ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
+  // --- Right side under Integrity: Persistent vertical list of broken parts ---
+  renderBrokenPartsList(ctx, player, {
+    x: SCREEN_W - 134,
+    y: 45,
+    w: 126,
+    maxRows: 8,
+    compact: false,
+  });
+
   // --- Bottom-left: Speedometer + Gear + Drivetrain + Live Tachometer (RPM) ---
   drawPanel(ctx, 8, SCREEN_H - 64, 170, 56);
   const mph = Math.round(player.speed * SPEED_TO_MPH);
   const rpm = Math.max(0, Math.min(1, player.rpm ?? 0.14));
   const isManual = player.transmission === 'MANUAL';
-  const shiftAlert = isManual && rpm > (player.gear === 4 ? 0.95 : 0.90) && player.gear < 5;
+  const maxGears = player.maxGears || (isManual ? 5 : 4);
+  const shiftAlert = isManual && !player.inReverse && rpm > (player.gear === 4 ? 0.95 : 0.90) && player.gear < maxGears;
 
   // Gear indicator box
   ctx.fillStyle = shiftAlert && (Math.floor(raceTime * 10) & 1) ? '#ff3b3b' : '#101b30';
@@ -294,7 +314,7 @@ export function renderHUD(ctx, state, assets) {
   ctx.lineWidth = 1;
   ctx.strokeRect(13.5, SCREEN_H - 58.5, 41, 24);
 
-  const gearChar = (player.vx * Math.cos(player.heading) + player.vy * Math.sin(player.heading)) < -4
+  const gearChar = player.inReverse
     ? 'R'
     : String(player.gear || 1);
   ctx.font = 'bold 17px "Courier New", monospace';
@@ -309,13 +329,14 @@ export function renderHUD(ctx, state, assets) {
   const driveMode = player.drivetrainMode || (player.spec && player.spec.drivetrainMode) || 'AWD';
   const isSelect4wd = driveMode === 'SELECT_4WD';
   const engaged = Boolean(player.fourWdEngaged);
-  const activeDriveLabel = isSelect4wd ? (engaged ? '4WD' : '2WD') : driveMode;
+  const noPower = Boolean(player.spec && player.spec.noPowerOutput);
+  const activeDriveLabel = noPower ? 'DEAD' : (isSelect4wd ? (engaged ? '4WD' : '2WD') : driveMode);
   const driveBoxX = 13;
   const driveBoxY = SCREEN_H - 32;
   const driveBoxW = 42;
   const driveBoxH = 21;
 
-  if (isSelect4wd) {
+  if (isSelect4wd && !noPower) {
     ctx.fillStyle = engaged ? 'rgba(12, 52, 78, 0.92)' : 'rgba(12, 20, 36, 0.85)';
     ctx.fillRect(driveBoxX, driveBoxY, driveBoxW, driveBoxH);
     ctx.strokeStyle = engaged ? '#52ffff' : 'rgba(92, 165, 224, 0.72)';
@@ -329,16 +350,20 @@ export function renderHUD(ctx, state, assets) {
     ctx.fillStyle = '#ffe047';
     ctx.fillText('[F/Y]', driveBoxX + driveBoxW * 0.5, driveBoxY + 12);
   } else {
-    ctx.fillStyle = 'rgba(12, 20, 36, 0.78)';
+    ctx.fillStyle = noPower ? 'rgba(58, 12, 18, 0.90)' : 'rgba(12, 20, 36, 0.78)';
     ctx.fillRect(driveBoxX, driveBoxY, driveBoxW, driveBoxH);
-    ctx.strokeStyle = activeDriveLabel === '4WD'
-      ? 'rgba(82, 255, 255, 0.65)'
-      : (activeDriveLabel === 'AWD' ? 'rgba(56, 232, 120, 0.55)' : 'rgba(110, 145, 190, 0.50)');
+    ctx.strokeStyle = noPower
+      ? 'rgba(255, 77, 77, 0.90)'
+      : activeDriveLabel === '4WD'
+        ? 'rgba(82, 255, 255, 0.65)'
+        : (activeDriveLabel === 'AWD' ? 'rgba(56, 232, 120, 0.55)' : 'rgba(110, 145, 190, 0.50)');
     ctx.lineWidth = 1;
     ctx.strokeRect(driveBoxX + 0.5, driveBoxY + 0.5, driveBoxW - 1, driveBoxH - 1);
 
     ctx.font = 'bold 12px "Courier New", monospace';
-    ctx.fillStyle = activeDriveLabel === '4WD' ? '#52ffff' : (activeDriveLabel === 'AWD' ? '#38e878' : '#b7d4ff');
+    ctx.fillStyle = noPower
+      ? '#ff4d4d'
+      : (activeDriveLabel === '4WD' ? '#52ffff' : (activeDriveLabel === 'AWD' ? '#38e878' : '#b7d4ff'));
     ctx.fillText(activeDriveLabel, driveBoxX + driveBoxW * 0.5, driveBoxY + 5);
   }
   ctx.textAlign = 'left';
@@ -351,15 +376,16 @@ export function renderHUD(ctx, state, assets) {
   ctx.fillStyle = '#8fa9cc';
   ctx.fillText('MPH', 102, SCREEN_H - 50);
 
-  // RPM numeric readout (x1000)
-  const rpmVal = (1 + rpm * 7).toFixed(1);
+  // RPM numeric readout (x1000; 0.0K when engine is broken)
+  const engineDead = Boolean(player.spec && player.spec.engineBroken);
+  const rpmVal = engineDead ? '0.0' : (1 + rpm * 7).toFixed(1);
   ctx.font = 'bold 8px "Courier New", monospace';
-  ctx.fillStyle = rpm > 0.86 ? '#ff4d4d' : '#b7d4ff';
+  ctx.fillStyle = engineDead ? '#ff4d4d' : (rpm > 0.86 ? '#ff4d4d' : '#b7d4ff');
   ctx.fillText(`${rpmVal}K RPM`, 128, SCREEN_H - 50);
 
   // Segmented Arcade Tachometer Bar (20 LED segments)
   const segCount = 20;
-  const litSegs = Math.round(rpm * segCount);
+  const litSegs = engineDead ? 0 : Math.round(rpm * segCount);
   const barX0 = 61;
   const barY0 = SCREEN_H - 34;
   const segW = 4;
@@ -592,6 +618,99 @@ function renderDnfAnnouncements(ctx, announcements, opts) {
   ctx.restore();
 }
 
+function renderPartBreakAlerts(ctx, alerts, opts) {
+  if (!alerts || alerts.length === 0) return;
+  const { startY, boxH, gap, maxW, maxVisible, compact } = opts;
+  const visible = alerts.slice(0, maxVisible);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+
+  for (let i = 0; i < visible.length; i++) {
+    const al = visible[i];
+    const fade = al.timer < 0.7 ? Math.max(0, al.timer / 0.7) : 1;
+    const flash = al.timer > (al.maxTimer - 0.55) && (Math.floor(al.timer * 14) & 1);
+    const titleFont = compact ? 'bold 8px "Courier New", monospace' : 'bold 9px "Courier New", monospace';
+    const subFont = compact ? 'bold 7px "Courier New", monospace' : 'bold 8px "Courier New", monospace';
+
+    ctx.font = titleFont;
+    const titleTxt = fitHudText(ctx, al.title, maxW - 14);
+    const titleW = ctx.measureText(titleTxt).width;
+    ctx.font = subFont;
+    const subTxt = al.detail ? fitHudText(ctx, al.detail, maxW - 14) : '';
+    const subW = subTxt ? ctx.measureText(subTxt).width : 0;
+
+    const boxW = Math.max(compact ? 136 : 164, Math.min(maxW, Math.ceil(Math.max(titleW, subW)) + 16));
+    const bx = Math.round(SCREEN_W * 0.5 - boxW * 0.5);
+    const by = startY + i * (boxH + gap);
+
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = flash ? 'rgba(92, 18, 12, 0.92)' : 'rgba(34, 10, 14, 0.88)';
+    ctx.fillRect(bx, by, boxW, boxH);
+    ctx.strokeStyle = flash ? '#ffe047' : '#ff5544';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
+
+    ctx.font = titleFont;
+    ctx.fillStyle = '#ff6b57';
+    ctx.fillText(titleTxt, SCREEN_W * 0.5, by + (compact ? 2 : 3));
+
+    if (subTxt) {
+      ctx.font = subFont;
+      ctx.fillStyle = '#ffe047';
+      ctx.fillText(subTxt, SCREEN_W * 0.5, by + (compact ? 11 : 13));
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderBrokenPartsList(ctx, racer, opts) {
+  if (!racer) return;
+  const labels = Array.isArray(racer.brokenPartLabels) ? racer.brokenPartLabels : [];
+  if (labels.length === 0) return;
+
+  const { x, y, w, maxRows = 8, compact = false } = opts;
+  const cardH = compact ? 11 : 12;
+  const gap = 2;
+  const padX = 5;
+  const textOffsetY = compact ? 2 : 2;
+  const overflow = labels.length > maxRows;
+  const shown = overflow ? labels.slice(0, maxRows - 1) : labels;
+  const items = overflow ? [...shown, `+${labels.length - shown.length} MORE`] : shown;
+  const rightEdge = x + w;
+
+  ctx.save();
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'right';
+  ctx.font = compact ? 'bold 7px "Courier New", monospace' : 'bold 8px "Courier New", monospace';
+
+  const maxTextW = w - padX * 2;
+  let ry = y;
+
+  for (let i = 0; i < items.length; i++) {
+    const isExtra = overflow && i === items.length - 1;
+    const txt = fitHudText(ctx, items[i], maxTextW);
+    const textW = Math.ceil(ctx.measureText(txt).width);
+    const cardW = Math.min(w, textW + padX * 2);
+    const cx = rightEdge - cardW;
+
+    ctx.fillStyle = 'rgba(42, 10, 14, 0.84)';
+    ctx.fillRect(cx, ry, cardW, cardH);
+    ctx.strokeStyle = 'rgba(255, 85, 68, 0.82)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx + 0.5, ry + 0.5, cardW - 1, cardH - 1);
+
+    ctx.fillStyle = isExtra ? '#ff9a8b' : '#ffe047';
+    ctx.fillText(txt, rightEdge - padX, ry + textOffsetY);
+
+    ry += cardH + gap;
+  }
+
+  ctx.restore();
+}
+
 function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   if (!racer) return;
   const { racers, raceTime, mode } = state;
@@ -693,6 +812,17 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   // --- Lap completion banner ("X LAPS REMAINING" / "FINAL LAP") ---
   drawLapBanner(ctx, racer, totalLaps, raceTime, mode, 24 + activeSplitDnfs * 15, true);
 
+  // --- Per-player Part Break Alerts ---
+  const splitBreakAlerts = playerNum === 1 ? state.partBreakAlerts : state.p2PartBreakAlerts;
+  renderPartBreakAlerts(ctx, splitBreakAlerts, {
+    startY: 41 + activeSplitDnfs * 15,
+    boxH: 20,
+    gap: 2,
+    maxW: 224,
+    maxVisible: 1,
+    compact: true,
+  });
+
   // --- Top-right: Compact Integrity Bar (clear of the right-edge shared minimap) ---
   const intPanelX = SCREEN_W - 176;
   drawPanel(ctx, intPanelX, 4, 108, 25);
@@ -720,12 +850,22 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   ctx.lineWidth = 1;
   ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
+  // --- Under Integrity (right-aligned): Persistent vertical list of broken parts ---
+  renderBrokenPartsList(ctx, racer, {
+    x: intPanelX,
+    y: 32,
+    w: 108,
+    maxRows: 6,
+    compact: true,
+  });
+
   // --- Bottom-left: Compact Speedometer + Gear + Drivetrain + Tachometer ---
   drawPanel(ctx, 6, vpH - 46, 138, 42);
   const mph = Math.round(racer.speed * SPEED_TO_MPH);
   const rpm = Math.max(0, Math.min(1, racer.rpm ?? 0.14));
   const isManual = racer.transmission === 'MANUAL';
-  const shiftAlert = isManual && rpm > (racer.gear === 4 ? 0.95 : 0.90) && racer.gear < 5;
+  const maxGears = racer.maxGears || (isManual ? 5 : 4);
+  const shiftAlert = isManual && !racer.inReverse && rpm > (racer.gear === 4 ? 0.95 : 0.90) && racer.gear < maxGears;
 
   ctx.fillStyle = shiftAlert && (Math.floor(raceTime * 10) & 1) ? '#ff3b3b' : '#101b30';
   ctx.fillRect(10, vpH - 42, 32, 19);
@@ -733,7 +873,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   ctx.lineWidth = 1;
   ctx.strokeRect(10.5, vpH - 41.5, 31, 18);
 
-  const gearChar = (racer.vx * Math.cos(racer.heading) + racer.vy * Math.sin(racer.heading)) < -4
+  const gearChar = racer.inReverse
     ? 'R'
     : String(racer.gear || 1);
   ctx.font = 'bold 12px "Courier New", monospace';
@@ -790,8 +930,9 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   ctx.fillText('MPH', 82, vpH - 34);
 
   // Compact 16-LED Tachometer Bar
+  const splitEngineDead = Boolean(racer.spec && racer.spec.engineBroken);
   const segCount = 16;
-  const litSegs = Math.round(rpm * segCount);
+  const litSegs = splitEngineDead ? 0 : Math.round(rpm * segCount);
   const barX0 = 47;
   const barY0 = vpH - 20;
   const segW = 4;

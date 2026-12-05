@@ -25,7 +25,7 @@ import {
   makeStarterBuild,
   selectActiveBuild,
   recordTournamentWin,
-  breakRandomPartsOnExplosion,
+  commitBrokenPartUids,
   resolveFacePlaceSales,
   refreshFacePlaceListings,
 } from './player-service.mjs';
@@ -57,11 +57,12 @@ function clamp(v, lo, hi) {
 
 function sanitizeInput(raw) {
   if (!raw || typeof raw !== 'object') {
-    return { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
+    return { throttle: 0, brake: 0, reverse: false, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
   }
   return {
     throttle: clamp(Number(raw.throttle) || 0, 0, 1),
     brake: clamp(Number(raw.brake) || 0, 0, 1),
+    reverse: Boolean(raw.reverse),
     steer: clamp(Number(raw.steer) || 0, -1, 1),
     lean: 0,
     drift: Boolean(raw.drift),
@@ -122,10 +123,29 @@ function serializeRacerSnapshot(r) {
     driftExitTimer: r.driftExitTimer,
     rumble: r.rumble,
     gear: r.gear,
+    maxGears: r.maxGears || 4,
+    inReverse: Boolean(r.inReverse),
     rpm: r.rpm,
     shiftCooldown: r.shiftCooldown,
     fourWdEngaged: Boolean(r.fourWdEngaged),
     drivetrainCooldown: r.drivetrainCooldown || 0,
+    drivetrainMode: r.drivetrainMode || (r.spec && r.spec.drivetrainMode) || 'AWD',
+    lostGear: r.lostGear ?? null,
+    tireDragSide: r.tireDragSide || 0,
+    stuckSteer: r.stuckSteer ?? null,
+    engineBroken: Boolean(r.spec && r.spec.engineBroken),
+    noPowerOutput: Boolean(r.spec && r.spec.noPowerOutput),
+    steeringBroken: Boolean(r.spec && r.spec.steeringBroken),
+    frontBrakesBroken: Boolean(r.spec && r.spec.frontBrakesBroken),
+    rearBrakesBroken: Boolean(r.spec && r.spec.rearBrakesBroken),
+    tiresBroken: Boolean(r.spec && r.spec.tiresBroken),
+    suspensionBroken: Boolean(r.spec && r.spec.suspensionBroken),
+    wearArmor: r.spec ? (r.spec.wearArmor || 0) : 0,
+    liftArmor: r.spec ? (r.spec.liftArmor || 0) : 0,
+    liftFactor: r.spec ? (r.spec.liftFactor ?? 0.5) : 0.5,
+    hasLightBar: Boolean(r.hasLightBar),
+    hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
+    brokenPartLabels: Array.isArray(r.brokenPartLabels) ? r.brokenPartLabels : [],
     splineIdx: r.splineIdx,
     trackT: r.trackT,
     lap: r.lap,
@@ -208,11 +228,13 @@ class OnlineRaceRoom {
         const h = humans[slotIdx];
         const racerId = `human_${slotIdx}_${h.clientId}`;
         const vehicleId = `online_${racerId}`;
-        const spec = applyBuildToSpec(
-          { ...VEHICLES[0], id: vehicleId, name: h.buildName, color: h.color },
-          h.stats
-        );
-        const racer = createRacer(spec, slot, true, slotIdx, initialZ, h.stats.transmissionMode);
+        const baseSpec = { ...VEHICLES[0], id: vehicleId, name: h.buildName, color: h.color };
+        const spec = applyBuildToSpec(baseSpec, h.stats);
+        const racer = createRacer(spec, slot, true, slotIdx, initialZ, h.stats.transmissionMode, {
+          build: h.build || null,
+          baseSpec,
+          seed: this.seed || Math.floor(Math.random() * 0x7fffffff),
+        });
         racer.id = racerId;
         racer.vehicleId = vehicleId;
         racer.isHuman = true;
@@ -226,6 +248,7 @@ class OnlineRaceRoom {
         this.clients.set(racerId, {
           clientId: h.clientId,
           userId: h.userId,
+          build: h.build || null,
           buildId: h.buildId || null,
           racerId,
           ws: h.ws,
@@ -233,6 +256,7 @@ class OnlineRaceRoom {
           buildName: h.buildName,
           stats: h.stats,
           color: h.color,
+          baseSpec,
           spec,
           playerMoney: h.playerMoney,
           connected: true,
@@ -335,7 +359,11 @@ class OnlineRaceRoom {
       const client = prev.isHuman ? this.clients.get(prev.id) : null;
 
       if (client) {
-        const racer = createRacer(client.spec, slot, true, slotIdx, initialZ, client.stats.transmissionMode);
+        const racer = createRacer(client.spec, slot, true, slotIdx, initialZ, client.stats.transmissionMode, {
+          build: client.build || null,
+          baseSpec: client.baseSpec || client.spec,
+          seed: this.seed || Math.floor(Math.random() * 0x7fffffff),
+        });
         racer.id = client.racerId;
         racer.vehicleId = prev.vehicleId;
         racer.isHuman = true;
@@ -615,10 +643,20 @@ class OnlineRaceRoom {
       resolveBoulderCollisions(this.racers, this.boulders, this.dummyParticles);
       stepBoulders(this.boulders, this.track, dt, this.dummyParticles);
 
-      // Immediately commit part breakage on any human DNF so leaving/disconnecting early cannot bypass damage
+      // Immediately commit & broadcast any mid-race single-part breaks for human clients
       for (const c of this.clients.values()) {
-        if (this._shouldBreakPartsForClient(c)) {
-          this._ensureExplosionBreakage(c);
+        if (c.racer && Array.isArray(c.racer.brokenEvents) && c.racer.brokenEvents.length > 0) {
+          const events = c.racer.brokenEvents.splice(0, c.racer.brokenEvents.length);
+          if (c.connected && c.ws && c.ws.readyState === WebSocket.OPEN) {
+            sendJson(c.ws, { type: 'part_broken', events });
+          }
+          this._commitBrokenPartsForClient(c);
+        }
+      }
+      // Drain AI brokenEvents so queues don't grow
+      for (const r of this.racers) {
+        if (!r.isHuman && Array.isArray(r.brokenEvents) && r.brokenEvents.length > 0) {
+          r.brokenEvents.length = 0;
         }
       }
 
@@ -725,28 +763,29 @@ class OnlineRaceRoom {
       this.dbGet &&
       this.dbRun &&
       client.racer &&
-      client.racer.exploded &&
-      !(client.racer.finishTime > 0) &&
-      client.racer.dnfReason !== DNF_REASONS.QUIT
+      Array.isArray(client.racer.brokenPartUids) &&
+      client.racer.brokenPartUids.length > 0
     );
   }
 
-  _ensureExplosionBreakage(client) {
+  _commitBrokenPartsForClient(client) {
     if (!this._shouldBreakPartsForClient(client)) {
       return Promise.resolve({ brokenParts: [], player: null });
     }
-    if (client.roundBreakageRound === this.round && client.roundBreakagePromise) {
-      return client.roundBreakagePromise;
-    }
+    const uids = [...client.racer.brokenPartUids];
     const db = { get: this.dbGet, run: this.dbRun };
     client.roundBreakageRound = this.round;
-    const promise = breakRandomPartsOnExplosion(db, client.userId, client.buildId)
+    const promise = commitBrokenPartUids(db, client.userId, client.buildId, uids)
       .catch((err) => {
-        console.error('[Online] Immediate explosion breakage error:', err.message);
+        console.error('[Online] Immediate part breakage error:', err.message);
         return { brokenParts: [], player: null };
       });
     client.roundBreakagePromise = promise;
     return promise;
+  }
+
+  _ensureExplosionBreakage(client) {
+    return this._commitBrokenPartsForClient(client);
   }
 
   async _applyPostRaceConsequences(client, { payout = 0, refreshFacePlace = false } = {}) {
@@ -1106,14 +1145,13 @@ class OnlineRaceRoom {
             const colorIdx = getBuildColorIdx(nextBuild);
             const color = LIVERY_RGB[colorIdx] || LIVERY_RGB[0];
             const vehicleId = (c.racer && c.racer.vehicleId) || `online_${c.racerId}`;
+            c.build = nextBuild;
             c.buildId = nextBuild.id;
             c.buildName = nextBuild.name;
             c.stats = nextStats;
             c.color = color;
-            c.spec = applyBuildToSpec(
-              { ...VEHICLES[0], id: vehicleId, name: nextBuild.name, color },
-              nextStats
-            );
+            c.baseSpec = { ...VEHICLES[0], id: vehicleId, name: nextBuild.name, color };
+            c.spec = applyBuildToSpec(c.baseSpec, nextStats);
             const stEntry = this.tournamentStandings.get(c.racerId);
             if (stEntry) stEntry.buildName = nextBuild.name;
           } else {
@@ -1398,6 +1436,7 @@ export function attachOnlineServer({
             });
             continue;
           }
+          p.build = freshInfo.build;
           p.buildId = freshInfo.buildId;
           p.buildName = freshInfo.buildName;
           p.stats = freshInfo.stats;
@@ -1429,6 +1468,7 @@ export function attachOnlineServer({
             sendJson(p.ws, { type: 'queue_error', error: 'Selected build is no longer race-ready.' });
             continue;
           }
+          p.build = freshInfo.build;
           p.buildId = freshInfo.buildId;
           p.buildName = freshInfo.buildName;
           p.stats = freshInfo.stats;

@@ -45,6 +45,13 @@ const RADIO_CLIP_IDS = [
   'youre-dead-last',
   'you-need-to-shift-up',
   'you-need-to-shift-down',
+  'something-fell-off',
+  'fix-that-later',
+  'doesnt-sound-good',
+  'done-today',
+  'not-gonna-go',
+  'send-a-tow',
+  'pack-it-up',
 ];
 
 const RADIO_CLIP_TEXT = Object.freeze({
@@ -74,6 +81,13 @@ const RADIO_CLIP_TEXT = Object.freeze({
   'youre-dead-last': "You're dead last. Hurry up!",
   'you-need-to-shift-up': 'You need to shift up!',
   'you-need-to-shift-down': 'You need to shift down',
+  'something-fell-off': 'Something fell off!',
+  'fix-that-later': "I'm gonna have to fix that later.",
+  'doesnt-sound-good': "That doesn't sound good.",
+  'done-today': "Looks like we're done today",
+  'not-gonna-go': "She's not gonna go any further",
+  'send-a-tow': "We'll send in a tow for you.",
+  'pack-it-up': "Pack it up. It's over.",
 });
 
 const RADIO_POOLS = {
@@ -83,6 +97,8 @@ const RADIO_POOLS = {
   lowIntegrity: ['watch-yourself', 'falling-apart', 'dont-break-it-yet', 'get-to-the-pit'],
   pitTopped: ['topped-off', 'get-back-out-there', 'good-to-go'],
   wrongWay: ['got-turned-around', 'turn-it-around-champ', 'goin-the-wrong-way'],
+  partBroken: ['something-fell-off', 'fix-that-later', 'doesnt-sound-good'],
+  partDead: ['done-today', 'not-gonna-go', 'send-a-tow', 'pack-it-up'],
 };
 
 function createPlayerRadioState() {
@@ -1152,6 +1168,20 @@ export class RetroAudioEngine {
     this._playTone({ freq: 130, endFreq: 32, duration: 0.42, volume: 0.26, wave: 'square' });
   }
 
+  playPartBreak(pan = 0, target = 'p1', causedDead = false) {
+    if (this.ctx && this.sfxBus) {
+      // Metallic snap + mechanical clunk
+      this._playTone({ freq: 520, endFreq: 140, duration: 0.11, volume: 0.24, wave: 'sawtooth', pan });
+      this._playTone({ freq: 210, endFreq: 68, startOffset: 0.045, duration: 0.19, volume: 0.22, wave: 'square', pan });
+      this._playTone({ freq: 980, endFreq: 310, startOffset: 0.015, duration: 0.075, volume: 0.14, wave: 'pulse25', pan });
+    }
+    const poolKey = causedDead ? 'partDead' : 'partBroken';
+    const clip = this._pickRandom(poolKey, RADIO_POOLS[poolKey]);
+    if (clip) {
+      this.queueRadioClips([clip], pan, { interrupt: true, target });
+    }
+  }
+
   playImpact(damageLost = 5, pan = 0) {
     if (!this._canPlay() || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
@@ -1619,7 +1649,7 @@ export class RetroAudioEngine {
     const gear = racer.gear || 1;
 
     // Redlining for more than 3 seconds (in gears 1-4)
-    if (isManual && gear < 5 && rpm > 0.86) {
+    if (isManual && !racer.inReverse && gear < 5 && rpm > 0.86) {
       radioState.redlineTimer += dt;
       if (radioState.redlineTimer > 3 && radioState.shiftUpCooldown <= 0) {
         this.queueRadioClips(['you-need-to-shift-up'], pan, { target });
@@ -1631,7 +1661,7 @@ export class RetroAudioEngine {
 
     // Below 4k RPM while accelerator is pressed for 3 seconds (in gears 2-5)
     const rpmK = 1 + rpm * 7;
-    if (isManual && gear > 1 && throttle > 0.1 && rpmK < 4.0) {
+    if (isManual && !racer.inReverse && gear > 1 && throttle > 0.1 && rpmK < 4.0) {
       radioState.lugTimer += dt;
       if (radioState.lugTimer >= 3 && radioState.shiftDownCooldown <= 0) {
         this.queueRadioClips(['you-need-to-shift-down'], pan, { target });
@@ -1775,19 +1805,24 @@ export class RetroAudioEngine {
         this.p1PrevIntegrity = p1.integrity;
       }
 
+      const p1EngineBroken = Boolean(p1.spec && p1.spec.engineBroken);
       const p1Boosting = !isCountdown && (p1.boostTimer > 0 || p1.manualBoosting);
-      const p1Vol = isCountdown ? (0.14 + (this.p1RevHold - 0.14) * 0.16) : (0.19 + clamp(this.p1RevHold, 0, 1) * 0.14);
-      this.p1Voice.update({
-        rpm: this.p1RevHold,
-        gear: p1.gear || 1,
-        isBoosting: p1Boosting,
-        throttle: p1Throttle,
-        volume: p1Vol,
-        pan: p1Pan,
-        doppler: 1.0,
-        pitchMult: 1.0,
-        distMuffle: 1.0,
-      }, now);
+      if (p1EngineBroken) {
+        this.p1Voice.silence(now, 0.04);
+      } else {
+        const p1Vol = isCountdown ? (0.14 + (this.p1RevHold - 0.14) * 0.16) : (0.19 + clamp(this.p1RevHold, 0, 1) * 0.14);
+        this.p1Voice.update({
+          rpm: this.p1RevHold,
+          gear: p1.gear || 1,
+          isBoosting: p1Boosting,
+          throttle: p1Throttle,
+          volume: p1Vol,
+          pan: p1Pan,
+          doppler: 1.0,
+          pitchMult: 1.0,
+          distMuffle: 1.0,
+        }, now);
+      }
       if (this.p1Surface) {
         if (isCountdown) this.p1Surface.silence(now, 0.04);
         else this.p1Surface.update(p1, p1Pan, dt, now);
@@ -1851,19 +1886,24 @@ export class RetroAudioEngine {
         this.p2PrevIntegrity = p2.integrity;
       }
 
+      const p2EngineBroken = Boolean(p2.spec && p2.spec.engineBroken);
       const p2Boosting = !isCountdown && (p2.boostTimer > 0 || p2.manualBoosting);
-      const p2Vol = isCountdown ? (0.13 + (this.p2RevHold - 0.14) * 0.14) : (0.18 + clamp(this.p2RevHold, 0, 1) * 0.13);
-      this.p2Voice.update({
-        rpm: this.p2RevHold,
-        gear: p2.gear || 1,
-        isBoosting: p2Boosting,
-        throttle: p2Throttle,
-        volume: p2Vol,
-        pan: 0.35,
-        doppler: 1.0,
-        pitchMult: 1.06,
-        distMuffle: 1.0,
-      }, now);
+      if (p2EngineBroken) {
+        this.p2Voice.silence(now, 0.04);
+      } else {
+        const p2Vol = isCountdown ? (0.13 + (this.p2RevHold - 0.14) * 0.14) : (0.18 + clamp(this.p2RevHold, 0, 1) * 0.13);
+        this.p2Voice.update({
+          rpm: this.p2RevHold,
+          gear: p2.gear || 1,
+          isBoosting: p2Boosting,
+          throttle: p2Throttle,
+          volume: p2Vol,
+          pan: 0.35,
+          doppler: 1.0,
+          pitchMult: 1.06,
+          distMuffle: 1.0,
+        }, now);
+      }
       if (this.p2Surface) {
         if (isCountdown) this.p2Surface.silence(now, 0.04);
         else this.p2Surface.update(p2, 0.35, dt, now);
@@ -1942,6 +1982,11 @@ export class RetroAudioEngine {
 
       const pitchMult = RIVAL_PITCH_MULTS[(other.index || 0) % RIVAL_PITCH_MULTS.length];
       const distMuffle = 0.35 + proximity * 0.65;
+
+      if (other.spec && other.spec.engineBroken) {
+        voice.silence(now, 0.06);
+        continue;
+      }
 
       voice.update({
         rpm: isCountdown ? 0.16 : (other.rpm ?? 0.2),

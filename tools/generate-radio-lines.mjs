@@ -68,6 +68,17 @@ export const RADIO_LINES = [
   // Manual transmission shift reminders
   { name: 'you-need-to-shift-up', text: 'You need to shift up!' },
   { name: 'you-need-to-shift-down', text: 'You need to shift down' },
+
+  // Part broken
+  { name: 'something-fell-off', text: 'Something fell off!' },
+  { name: 'fix-that-later', text: "I'm gonna have to fix that later." },
+  { name: 'doesnt-sound-good', text: "That doesn't sound good." },
+
+  // Part break results in DEAD (no power/torque output)
+  { name: 'done-today', text: "Looks like we're done today" },
+  { name: 'not-gonna-go', text: "She's not gonna go any further" },
+  { name: 'send-a-tow', text: "We'll send in a tow for you." },
+  { name: 'pack-it-up', text: "Pack it up. It's over." },
 ];
 
 function slugify(str) {

@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS class_settings (
     quiz_override_enabled INTEGER NOT NULL DEFAULT 0,
     quiz_override_url TEXT NOT NULL DEFAULT '',
     complexity_multiplier REAL NOT NULL DEFAULT 1,
-    job_reward INTEGER NOT NULL DEFAULT 100,
+    job_reward INTEGER NOT NULL DEFAULT 25,
     all_players_quiz_bypass INTEGER NOT NULL DEFAULT 0,
     updated_by INTEGER,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,

@@ -32,6 +32,7 @@ function makeEmptyPadState() {
     boost: false,
     shiftUpHeld: false,
     shiftDownHeld: false,
+    reverseHeld: false,
     select: false,
     anyInput: false,
     held: {
@@ -235,6 +236,7 @@ export class GamepadManager {
       boost: xDown,
       shiftUpHeld: dpadUp || rStickUpNow,
       shiftDownHeld: dpadDown || rStickDownNow,
+      reverseHeld: downActive || rStickDownNow,
       select: selectDown,
       anyInput,
       held: {

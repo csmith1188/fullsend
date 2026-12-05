@@ -2,8 +2,17 @@
 // Handles pavement vs. dirt/rock grip, L/R lean-drift, boost pads,
 // shield/turbo energy, wall bounces, car-to-car collisions, and lap progress.
 
-import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS } from './config.js';
+import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, applyBuildToSpec } from './config.js';
 import { SURFACE_TYPES, SCENERY_TYPES } from './track-data.js';
+import {
+  REQUIRED_SLOTS,
+  OPTIONAL_SLOTS,
+  PARTS_CATALOG,
+  computeBuildStats,
+  cloneBuildForRace,
+  nextSeededRand,
+  getInstalledPartsForSlot,
+} from './parts-data.js';
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -64,6 +73,10 @@ export const DRIFT_WEAR_MIN_SPEED = 25;
 export const DRIFT_WEAR_FULL_SPEED = 110;
 /** Minimum Integrity required to engage manual boost or drift. */
 export const LOW_INTEGRITY_ACTION_FLOOR = 8;
+/** Max Integrity/s wear from pinning RPM at redline in a Manual transmission (before Wear Armor). */
+export const MANUAL_REDLINE_WEAR_RATE = 4.8;
+/** Max Integrity/s wear from bogging/lugging the engine in a Manual transmission (before Wear Armor). */
+export const MANUAL_BOG_WEAR_RATE = 3.6;
 
 /** Wet-pavement lateral grip and braking multipliers during rain. */
 export const WET_PAVEMENT_GRIP_MULT = 0.68;
@@ -196,7 +209,97 @@ export function dirtResistance(liftFactor, roughness, push) {
   };
 }
 
-export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, transmission = 'AUTO') {
+function nextValidManualGear(curGear, dir, lostGear, maxGears = GEAR_RATIOS.length) {
+  let g = curGear + dir;
+  if (lostGear != null && g === lostGear) {
+    g += dir;
+  }
+  if (g < 0 || g > maxGears) return curGear;
+  return g;
+}
+
+const BROKEN_SLOT_SHORT_LABELS = {
+  frontSuspension: 'FRONT SUSP.',
+  rearSuspension: 'REAR SUSP.',
+  frontAxle: 'FRONT AXLE',
+  rearAxle: 'REAR AXLE',
+  frontBrakes: 'FRONT BRAKES',
+  rearBrakes: 'REAR BRAKES',
+  steering: 'STEERING',
+  engine: 'ENGINE',
+  tires: 'TIRES',
+  transmission: 'TRANS',
+  drivetrain: 'DRIVETRAIN',
+};
+
+function computeBrokenPartLabels(liveBuild, lostGear = null, tireDragSide = 0) {
+  if (!liveBuild || !liveBuild.parts) return [];
+  const labels = [];
+  for (const slot of REQUIRED_SLOTS) {
+    const inst = liveBuild.parts[slot.key];
+    const def = inst ? PARTS_CATALOG[inst.partId] : null;
+    if (!inst || !def || inst.broken) {
+      let label = BROKEN_SLOT_SHORT_LABELS[slot.key] || slot.label;
+      if (slot.key === 'transmission' && lostGear != null) {
+        label = `TRANS (NO G${lostGear})`;
+      } else if (slot.key === 'tires' && tireDragSide !== 0) {
+        label = `TIRES (${tireDragSide < 0 ? 'LEFT' : 'RIGHT'})`;
+      }
+      labels.push(label);
+    }
+  }
+  for (const slot of OPTIONAL_SLOTS) {
+    const installed = getInstalledPartsForSlot(liveBuild, slot.key);
+    for (const inst of installed) {
+      if (inst && inst.broken && PARTS_CATALOG[inst.partId]) {
+        labels.push(String(PARTS_CATALOG[inst.partId].name || inst.partId).toUpperCase());
+      }
+    }
+  }
+  return labels;
+}
+
+export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, transmission = 'AUTO', options = null) {
+  const rawBuild = (options && options.build) || (vehicleSpec && vehicleSpec._build) || null;
+  const liveBuild = rawBuild ? cloneBuildForRace(rawBuild) : null;
+  const baseSpec = (options && options.baseSpec) || (vehicleSpec && vehicleSpec._baseSpec) || { ...vehicleSpec };
+  const baseSeed = Number.isFinite(options?.seed) ? (options.seed | 0) : 1337;
+  let rngState = (((baseSeed * 1664525) + ((index + 1) * 1013904223)) >>> 0) || 1;
+
+  const rollRand = () => {
+    const res = nextSeededRand(rngState);
+    rngState = res.nextState;
+    return res.value;
+  };
+
+  const effTransMode = isPlayer ? transmission : 'AUTO';
+  const maxGears = clamp(
+    vehicleSpec.maxGears ?? (effTransMode === 'MANUAL' ? GEAR_RATIOS.length : 4),
+    1,
+    GEAR_RATIOS.length
+  );
+
+  // Pre-roll random break effects for any parts that start missing or already broken (e.g. Practice mode)
+  let lostGear = null;
+  if (
+    vehicleSpec.transmissionBroken &&
+    !vehicleSpec.transmissionMissing &&
+    (vehicleSpec.transmissionMode === 'MANUAL' || transmission === 'MANUAL')
+  ) {
+    lostGear = 1 + Math.floor(rollRand() * maxGears);
+  }
+  let tireDragSide = 0;
+  if (vehicleSpec.tiresBroken) {
+    tireDragSide = rollRand() < 0.5 ? -1 : 1;
+  }
+  let stuckSteer = null;
+  if (vehicleSpec.steeringBroken) {
+    stuckSteer = Number(((rollRand() * 2) - 1).toFixed(3));
+  }
+
+  const startGear = lostGear === 1 ? 2 : 1;
+  const startRpm = vehicleSpec.engineBroken ? 0 : 0.14;
+
   return {
     id: vehicleSpec.id,
     vehicleId: vehicleSpec.id,
@@ -204,18 +307,33 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     brand: vehicleSpec.brand,
     color: vehicleSpec.color,
     spec: vehicleSpec,
+    baseSpec,
+    liveBuild,
+    rngState,
     isPlayer,
     index,
-    transmission: isPlayer ? transmission : 'AUTO',
+    transmission: effTransMode,
+    maxGears,
     drivetrainMode: vehicleSpec.drivetrainMode || 'AWD',
     hasLightBar: Boolean(vehicleSpec.hasLightBar),
     hasCucarachaHorn: Boolean(vehicleSpec.hasCucarachaHorn),
     fourWdEngaged: vehicleSpec.drivetrainMode === '4WD',
     drivetrainCooldown: 0,
-    gear: 1,
-    rpm: 0.14,
+    gear: startGear,
+    inReverse: false,
+    rpm: startRpm,
     shiftCooldown: 0,
     headlightsOn: true,
+
+    // Progressive single-part breakage state
+    brokenPartUids: [],
+    brokenPartLabels: computeBrokenPartLabels(liveBuild, lostGear, tireDragSide),
+    brokenEvents: [],
+    lostGear,
+    tireDragSide,
+    stuckSteer,
+    lastSteerInput: 0,
+    aiForfeitTimer: 0,
 
     x: slot.x,
     y: slot.y,
@@ -326,8 +444,178 @@ function explodeRacer(racer, particles, reason = DNF_REASONS.IMPACT) {
   }
 }
 
+function forfeitAiRacer(racer) {
+  if (racer.exploded || racer.finished) return;
+  racer.exploded = true;
+  racer.dnfReason = DNF_REASONS.FORFEIT;
+  racer.explodeTimer = 1.2; // Skip explosion animation since AI forfeited
+  racer.finished = true;
+  racer.vx = 0;
+  racer.vy = 0;
+  racer.vz = 0;
+  racer.speed = 0;
+  racer.recharging = false;
+  racer.totalProgress = -100;
+}
+
+/**
+ * Progressive single-part breakage on < 0 integrity:
+ * Breaks 1 random intact installed part (required or optional) using the racer's
+ * deterministic seeded PRNG, restores 25 integrity (required) or 10 (optional),
+ * recomputes live vehicle stats & mechanical failure flags, and queues a break event.
+ * If no intact parts remain, officially wrecks the vehicle via explodeRacer().
+ */
+export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.IMPACT) {
+  if (racer.exploded || racer.finished) return false;
+  if (!racer.liveBuild || !racer.liveBuild.parts) {
+    explodeRacer(racer, particles, reason);
+    return true;
+  }
+
+  const intact = [];
+  for (const slot of REQUIRED_SLOTS) {
+    const inst = racer.liveBuild.parts[slot.key];
+    if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
+      intact.push({ slotKey: slot.key, inst, isOptional: false });
+    }
+  }
+  for (const slot of OPTIONAL_SLOTS) {
+    const installed = getInstalledPartsForSlot(racer.liveBuild, slot.key);
+    for (const inst of installed) {
+      if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
+        intact.push({ slotKey: slot.key, inst, isOptional: true });
+      }
+    }
+  }
+
+  if (intact.length === 0) {
+    explodeRacer(racer, particles, reason);
+    return true;
+  }
+
+  const rollRand = () => {
+    const res = nextSeededRand(racer.rngState);
+    racer.rngState = res.nextState;
+    return res.value;
+  };
+
+  const pickIdx = Math.min(intact.length - 1, Math.floor(rollRand() * intact.length));
+  const chosen = intact[pickIdx];
+  const def = PARTS_CATALOG[chosen.inst.partId];
+  const prevDrive = racer.spec ? racer.spec.drivetrainMode : racer.drivetrainMode;
+  const wasNoPower = Boolean(racer.spec && racer.spec.noPowerOutput);
+
+  chosen.inst.broken = true;
+  if (chosen.inst.uid && !racer.brokenPartUids.includes(chosen.inst.uid)) {
+    racer.brokenPartUids.push(chosen.inst.uid);
+  }
+
+  // Restore 25 integrity for required parts, 10 integrity for optional parts
+  const restoreIntegrity = chosen.isOptional ? 10 : 25;
+  racer.integrity = restoreIntegrity;
+
+  // Recompute live stats & mechanical failure flags from mutated build
+  const newStats = computeBuildStats(racer.liveBuild);
+  const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
+  racer.spec = newSpec;
+  racer.drivetrainMode = newSpec.drivetrainMode;
+  racer.hasLightBar = Boolean(newSpec.hasLightBar);
+  racer.hasCucarachaHorn = Boolean(newSpec.hasCucarachaHorn);
+  if (newSpec.drivetrainMode !== 'SELECT_4WD') {
+    racer.fourWdEngaged = newSpec.drivetrainMode === '4WD';
+  }
+
+  let detail = 'BENEFITS LOST';
+  if (chosen.slotKey === 'engine') {
+    racer.rpm = 0;
+    detail = 'NO POWER / NO ENGINE';
+  } else if (chosen.slotKey === 'transmission') {
+    if (racer.transmission === 'MANUAL' || newSpec.transmissionMode === 'MANUAL') {
+      const mGears = clamp(racer.maxGears ?? newSpec.maxGears ?? GEAR_RATIOS.length, 1, GEAR_RATIOS.length);
+      const lostGear = 1 + Math.floor(rollRand() * mGears);
+      racer.lostGear = lostGear;
+      if (racer.gear === lostGear) {
+        racer.gear = lostGear < mGears ? lostGear + 1 : lostGear - 1;
+      }
+      detail = `LOST GEAR ${lostGear}`;
+    } else {
+      detail = 'NO POWER OUTPUT';
+    }
+  } else if (chosen.slotKey === 'steering') {
+    racer.stuckSteer = clamp(racer.lastSteerInput ?? 0, -1, 1);
+    detail = 'STEERING LOCKED';
+  } else if (chosen.slotKey === 'frontAxle') {
+    if (newSpec.noPowerOutput) {
+      detail = 'NO POWER • NO WEAR ARMOR';
+    } else if (prevDrive !== newSpec.drivetrainMode) {
+      detail = '2WD ONLY • NO WEAR ARMOR';
+    } else {
+      detail = 'NO WEAR ARMOR';
+    }
+  } else if (chosen.slotKey === 'rearAxle') {
+    if (newSpec.noPowerOutput) {
+      detail = 'NO POWER • NO WEAR ARMOR';
+    } else if (prevDrive !== newSpec.drivetrainMode) {
+      detail = 'FWD ONLY • NO WEAR ARMOR';
+    } else {
+      detail = 'NO WEAR ARMOR';
+    }
+  } else if (chosen.slotKey === 'drivetrain') {
+    detail = 'NO POWER OUTPUT';
+  } else if (chosen.slotKey === 'frontBrakes') {
+    detail = 'NO BRAKING';
+  } else if (chosen.slotKey === 'rearBrakes') {
+    detail = 'NO DRIFTING';
+  } else if (chosen.slotKey === 'tires') {
+    const side = rollRand() < 0.5 ? -1 : 1;
+    racer.tireDragSide = side;
+    detail = side < 0 ? 'PULLING LEFT' : 'PULLING RIGHT';
+  } else if (chosen.slotKey === 'frontSuspension' || chosen.slotKey === 'rearSuspension') {
+    detail = 'NO LIFT / LIFT ARMOR';
+  } else if (chosen.isOptional) {
+    detail = 'BENEFITS LOST (+10 INT)';
+  }
+
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer.lostGear, racer.tireDragSide);
+
+  racer.brokenEvents.push({
+    uid: chosen.inst.uid || null,
+    slotKey: chosen.slotKey,
+    partId: chosen.inst.partId,
+    partName: (def && def.name) || chosen.inst.partId,
+    detail,
+    isOptional: chosen.isOptional,
+    restoreIntegrity,
+    causedDead: Boolean(newSpec.noPowerOutput && !wasNoPower),
+  });
+
+  // Tactile feedback: brief rumble + metallic debris/smoke burst
+  racer.rumble = Math.max(racer.rumble, 3.2);
+  if (particles) {
+    const cols = ['#ffffff', '#ffdd55', '#ff8833', '#555866'];
+    for (let i = 0; i < 12; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 16 + Math.random() * 42;
+      spawnParticle(
+        particles,
+        racer.x + (Math.random() - 0.5) * 5,
+        racer.y + (Math.random() - 0.5) * 5,
+        racer.z + 2 + Math.random() * 3,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        12 + Math.random() * 24,
+        2.5 + Math.random() * 2.2,
+        cols[i % cols.length],
+        0.35 + Math.random() * 0.25
+      );
+    }
+  }
+  return false;
+}
+
 export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS) {
   if (racer.exploded) {
+    racer.inReverse = false;
     racer.explodeTimer += dt;
     racer.rumble *= Math.exp(-3.5 * dt);
     if (racer.explodeTimer < 0.9 && Math.random() < 0.45) {
@@ -352,6 +640,30 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   racer.surface = surface;
   const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
   const prevGroundZ = track.getHeightAt(racer.x, racer.y);
+
+  // Track raw steer input so if steering breaks mid-frame/collision we lock to that exact position
+  racer.lastSteerInput = input.steer ?? 0;
+
+  // Per-slot mechanical failure flags
+  const engineBroken = Boolean(spec.engineBroken);
+  const noPowerOutput = Boolean(spec.noPowerOutput);
+  const steeringBroken = Boolean(spec.steeringBroken);
+  const frontBrakesBroken = Boolean(spec.frontBrakesBroken);
+  const rearBrakesBroken = Boolean(spec.rearBrakesBroken);
+  const tiresBroken = Boolean(spec.tiresBroken);
+
+  // AI will always forfeit 3 seconds after losing power/torque output or steering
+  if (!racer.isPlayer && !racer.finished && !racer.exploded) {
+    if (noPowerOutput || steeringBroken) {
+      racer.aiForfeitTimer = (racer.aiForfeitTimer || 0) + dt;
+      if (racer.aiForfeitTimer >= 3.0) {
+        forfeitAiRacer(racer);
+        return;
+      }
+    } else {
+      racer.aiForfeitTimer = 0;
+    }
+  }
 
   // Cooldowns & boost pad trigger (only trigger boost pads when grounded)
   if (racer.boostPadCooldown > 0) racer.boostPadCooldown -= dt;
@@ -426,16 +738,17 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     ? (racer.fourWdEngaged ? '4WD' : 'RWD')
     : baseDriveMode;
 
-  // Manual F-Zero turbo boost (consumes Integrity, mitigated by Wear Armor; disabled while on Pit Strips or at low Integrity!)
+  // Manual F-Zero turbo boost (consumes Integrity, mitigated by Wear Armor; disabled while on Pit Strips, at low Integrity, or with no power output!)
   racer.manualBoosting = false;
   const onPitStrip = surface === SURFACE_TYPES.PIT_STRIP;
-  if (input.boost && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
+  if (!noPowerOutput && input.boost && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
     racer.manualBoosting = true;
     racer.integrity = Math.max(0, racer.integrity - MANUAL_BOOST_WEAR_RATE * wearMitigation * dt);
   }
 
-  // Drift is also disabled at low Integrity (<= 8), just like manual boost.
-  const driftActive = Boolean(input.drift) && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished;
+  // Drift is disabled when Rear Brakes are broken or at low Integrity (<= 8).
+  const driftActive = !rearBrakesBroken && Boolean(input.drift) && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished;
+  const effBrakeInput = frontBrakesBroken ? 0 : (input.brake ?? 0);
 
   // Drift wear damage over time (scales steeply with vehicle weight, mitigated by Wear Armor)
   if (racer.startedRace && !racer.airborne && driftActive && racer.speed > DRIFT_WEAR_MIN_SPEED) {
@@ -522,8 +835,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const understeerMult = speedTurnMult * grassHighSpeedUndersteer;
   // Gentle trail-brake turn-in when straight; fades out as lateral slip grows so regular braking doesn't worsen oversteer
   const slipFade = 1.0 - clamp((Math.abs(oldLatSpeed) - 10) / 25, 0, 1);
-  const trailBrakeTurnBonus = (!racer.airborne && !driftActive && input.brake > 0 && oldFwdSpeed > 25)
-    ? (1.0 + input.brake * 0.10 * slipFade)
+  const trailBrakeTurnBonus = (!racer.airborne && !driftActive && effBrakeInput > 0 && oldFwdSpeed > 25)
+    ? (1.0 + effBrakeInput * 0.10 * slipFade)
     : 1.0;
   const rawDriftTurnBonus =
     activeDrive === 'FWD' ? 1.28 :
@@ -540,7 +853,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const steerDir = oldFwdSpeed < -12.5 ? -1 : 1;
   const handlingTurnScale = effHandlingFactor / Math.max(0.4, baseHandlingFactor);
   const turnRate = spec.handling * handlingTurnScale * driveTurnMult * driftTurnBonus * trailBrakeTurnBonus * understeerMult * speedRatio * airControlMult;
-  const dHeading = (input.steer * turnRate + input.lean * 0.6 * airControlMult) * steerDir * dt;
+
+  // Steering lock (broken steering) & broken tire pull (drags car to one random side)
+  let effectiveSteer = steeringBroken ? (racer.stuckSteer ?? 0) : (input.steer ?? 0);
+  if (tiresBroken && racer.tireDragSide !== 0 && !racer.airborne && oldSpeed > 6) {
+    const tirePull = racer.tireDragSide * 0.42 * clamp(oldSpeed / 45, 0.25, 1.0);
+    effectiveSteer = clamp(effectiveSteer + tirePull, -1.25, 1.25);
+  }
+  const dHeading = (effectiveSteer * turnRate + input.lean * 0.6 * airControlMult) * steerDir * dt;
   racer.heading += dHeading;
 
   // New basis vectors AFTER steering
@@ -582,11 +902,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       activeDrive === 'AWD' ? 0.60 :
       activeDrive === '4WD' ? 0.55 :
       0.25;
-    if (Math.abs(input.steer) > 0.12) {
+    if (Math.abs(effectiveSteer) > 0.12) {
       // Tail kick-out (opposite steer direction) so rear-brake drifting trades control for angle
       // without injecting free kinetic energy into total speed
       const preKickSpeed = Math.hypot(fwdSpeed, latSpeed);
-      latSpeed -= input.steer * 106 * kickMult * rearBrakeFactor * dt;
+      latSpeed -= effectiveSteer * 106 * kickMult * rearBrakeFactor * dt;
       const postKickSpeed = Math.hypot(fwdSpeed, latSpeed);
       if (postKickSpeed > preKickSpeed && postKickSpeed > 0.001) {
         const kickScale = preKickSpeed / postKickSpeed;
@@ -603,10 +923,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   // Regular braking corrects oversteer by aligning the nose back toward the velocity vector
-  // (stronger & crisper with better Front Brakes)
-  if (!racer.airborne && !driftActive && input.brake > 0 && Math.abs(latSpeed) > 10 && fwdSpeed > 20) {
+  // (stronger & crisper with better Front Brakes; disabled if Front Brakes are broken)
+  if (!racer.airborne && !driftActive && effBrakeInput > 0 && Math.abs(latSpeed) > 10 && fwdSpeed > 20) {
     const slipNorm = clamp((Math.abs(latSpeed) - 10) / 40, 0, 1);
-    racer.heading += Math.sign(latSpeed) * input.brake * 1.05 * frontBrakeFactor * slipNorm * dt;
+    racer.heading += Math.sign(latSpeed) * effBrakeInput * 1.05 * frontBrakeFactor * slipNorm * dt;
   }
 
   // Track genuine drift exit window (ONLY after releasing the Drift button from a real slide; not on FWD!)
@@ -618,25 +938,41 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // Visual drift/slip yaw spans multiple 16-angle SUV frames when sliding sideways!
   const slipAngle = Math.atan2(latSpeed, Math.max(39, Math.abs(fwdSpeed)));
-  const targetVisualYaw = clamp(input.steer * 0.24 + input.lean * 0.20 - slipAngle * 0.85, -0.72, 0.72);
+  const targetVisualYaw = clamp(effectiveSteer * 0.24 + input.lean * 0.20 - slipAngle * 0.85, -0.72, 0.72);
   racer.visualYaw += (targetVisualYaw - racer.visualYaw) * Math.min(1, 11 * dt);
 
-  // --- 5-Speed Transmission & Tachometer (Manual or Automatic) ---
+  // --- Transmission & Tachometer (Manual 5-Speed, Auto 4-Speed, or Overdrive Auto 5-Speed) ---
   if (racer.shiftCooldown > 0) racer.shiftCooldown = Math.max(0, racer.shiftCooldown - dt);
-  if (racer.transmission === 'MANUAL') {
-    if (input.shiftUp && racer.gear < GEAR_RATIOS.length && racer.shiftCooldown <= 0) {
-      racer.gear += 1;
-      racer.shiftCooldown = 0.06;
-    } else if (input.shiftDown && racer.gear > 1 && racer.shiftCooldown <= 0) {
-      racer.gear -= 1;
-      racer.shiftCooldown = 0.06;
+  const isManualTrans = racer.transmission === 'MANUAL';
+  const maxGears = clamp(
+    racer.maxGears ?? spec.maxGears ?? (isManualTrans ? GEAR_RATIOS.length : 4),
+    1,
+    GEAR_RATIOS.length
+  );
+  if (racer.gear > maxGears) racer.gear = maxGears;
+  if (racer.lostGear != null && racer.gear === racer.lostGear) {
+    racer.gear = racer.lostGear < maxGears ? racer.lostGear + 1 : racer.lostGear - 1;
+  }
+  if (isManualTrans) {
+    if (input.shiftUp && racer.shiftCooldown <= 0) {
+      const nextG = nextValidManualGear(racer.gear, 1, racer.lostGear, maxGears);
+      if (nextG !== racer.gear) {
+        racer.gear = nextG;
+        racer.shiftCooldown = 0.06;
+      }
+    } else if (input.shiftDown && racer.shiftCooldown <= 0) {
+      const nextG = nextValidManualGear(racer.gear, -1, racer.lostGear, maxGears);
+      if (nextG !== racer.gear && (nextG > 0 || oldFwdSpeed <= 20)) {
+        racer.gear = nextG;
+        racer.shiftCooldown = 0.06;
+      }
     }
   } else if (!racer.airborne && racer.shiftCooldown <= 0) {
-    // Automatic transmission: upshift near redline (only enter 5th overdrive on flat/downhill straights),
+    // Automatic transmission: upshift near redline (only enter 5th overdrive on flat/downhill straights if equipped),
     // downshift when slowing, climbing grades, or dropping out of overdrive powerband
     const upshiftRpm = racer.gear === 4 ? 0.95 : 0.91;
     const canEnterOverdrive = racer.gear < 4 || racer.prevFwdSlope < 0.04;
-    if (racer.rpm > upshiftRpm && racer.gear < GEAR_RATIOS.length && oldFwdSpeed > 24 && canEnterOverdrive) {
+    if (racer.rpm > upshiftRpm && racer.gear < maxGears && oldFwdSpeed > 24 && canEnterOverdrive) {
       racer.gear += 1;
       racer.shiftCooldown = 0.22;
     } else if (
@@ -652,12 +988,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
   }
   const gearCfg = GEAR_RATIOS[clamp(racer.gear - 1, 0, GEAR_RATIOS.length - 1)];
+  racer.inReverse = isManualTrans ? (racer.gear === 0) : false;
+  let isReversing = false;
 
   if (racer.airborne) {
     // Airborne horizontal physics: minimal air drag, no surface slowdown!
     const airDrag = input.brake > 0 ? 0.22 : 0.08;
     fwdSpeed -= fwdSpeed * airDrag * dt;
-    if (isBoosting && fwdSpeed < spec.topSpeed * 1.26) {
+    if (isBoosting && !racer.inReverse && fwdSpeed < spec.topSpeed * 1.26) {
       fwdSpeed += 98.5 * dt;
     }
     latSpeed *= Math.exp(-0.9 * dt);
@@ -755,7 +1093,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
 
     // Gear top-speed ceiling & acceleration curve (lugging penalty if too high a gear at low RPM)
-    const steerMag = Math.abs(input.steer);
+    const steerMag = Math.abs(effectiveSteer);
     // Higher effective handling maintains more forward (nose) momentum through both normal turns and drifts!
     const turnMomentumAssist = effHandlingQuality * (driftActive ? 0.88 : 0.68);
     const cornerSpeedCapMult = 1.0 - steerMag * 0.09 * (1.0 - turnMomentumAssist);
@@ -772,14 +1110,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const gearProg = clamp(Math.max(0, fwdSpeed) / Math.max(1, maxSpd), 0, 1);
     const powerCurve = 1.0 - 0.28 * gearProg * gearProg;
     const onDirt = surface === SURFACE_TYPES.DIRT;
-    const delivered = gearWheel * surfAccelMult;
+    const delivered = noPowerOutput ? 0 : (gearWheel * surfAccelMult);
     const resistance = driveResistance({
       weight: mass,
       slope: clampedSlope,
       roughness,
       onDirt,
     });
-    let accel = torqueAccel(delivered, resistance, mass) * lugMult * powerCurve;
+    let accel = noPowerOutput ? 0 : (torqueAccel(delivered, resistance, mass) * lugMult * powerCurve);
     const isDriftBoosting = isBoosting && driftActive;
     if (isBoosting) {
       const boostCapFrac = isDriftBoosting
@@ -795,8 +1133,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // forward throttle/boost to exceed maxSpd (especially while drifting + boosting).
     const maxFwdForTotalSpeed = Math.sqrt(Math.max(0, maxSpd * maxSpd - latSpeed * latSpeed));
 
-    const effectiveThrottle = input.throttle;
-    let isReversing = false;
+    const effectiveThrottle = noPowerOutput ? 0 : input.throttle;
     let reverseAccel = 0;
     let reverseShortfall = 0;
     const weightBrakeMult = Math.pow(1 / weightFactor, 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
@@ -805,71 +1142,86 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const wetPaveBrakePenalty = isWetPavement ? WET_PAVEMENT_BRAKE_MULT : 1.0;
     const baseBrakePower = (spec.baseAccel ?? 159.375) * surfAccelMult * weightBrakeMult * handlingBrakeMult * grassBrakePenalty * wetPaveBrakePenalty;
 
+    const applyReverseDrive = (driveInput) => {
+      isReversing = true;
+      racer.inReverse = true;
+      const revWheel = wheelTorque(enginePower, torqueFlat, REVERSE_GEAR_RATIO);
+      const revSurfMult = Math.max(0.72, surfAccelMult);
+      const revResist = driveResistance({
+        weight: mass,
+        slope: Math.max(0, -clampedSlope),
+        roughness,
+        onDirt,
+      });
+      const revProg = clamp(Math.max(0, -fwdSpeed) / 61, 0, 1);
+      const revPowerCurve = 1.0 - 0.18 * revProg * revProg;
+      reverseAccel = torqueAccel(revWheel * revSurfMult, revResist, mass) * revPowerCurve;
+      reverseShortfall = Math.max(0, revResist - revWheel * revSurfMult) / mass * TORQUE_ACCEL_SCALE;
+      fwdSpeed -= driveInput * reverseAccel * dt;
+    };
+
     if (input.brake > 0) {
       // Regular braking always takes priority over throttle (supports pressing B while thumb is still on A).
       // Softer progressive deceleration scaled primarily by Front Brakes and Vehicle Weight.
-      // When correcting an oversteer slide, part of the front braking effort goes into straightening
-      // the chassis rather than dumping forward momentum.
+      // Disabled when Front Brakes are broken (frontBrakesBroken -> effBrakeInput === 0).
       const brakePower = baseBrakePower * frontBrakeFactor;
       if (fwdSpeed > 12.5) {
-        const speedBrakeTaper = 0.65 + 0.35 * clamp(fwdSpeed / 110, 0, 1);
-        const oversteerBrakeRelief = (!driftActive && Math.abs(latSpeed) > 12)
-          ? (1.0 - clamp((Math.abs(latSpeed) - 12) / 50, 0, 1) * 0.38)
-          : 1.0;
-        fwdSpeed -= input.brake * brakePower * 0.62 * speedBrakeTaper * oversteerBrakeRelief * dt;
-      } else if (effectiveThrottle > 0) {
-        // Holding brake with throttle slows smoothly to a stop without engaging reverse
-        if (fwdSpeed > 0) {
-          fwdSpeed = Math.max(0, fwdSpeed - input.brake * brakePower * 0.38 * dt);
+        if (effBrakeInput > 0) {
+          const speedBrakeTaper = 0.65 + 0.35 * clamp(fwdSpeed / 110, 0, 1);
+          const oversteerBrakeRelief = (!driftActive && Math.abs(latSpeed) > 12)
+            ? (1.0 - clamp((Math.abs(latSpeed) - 12) / 50, 0, 1) * 0.38)
+            : 1.0;
+          fwdSpeed -= effBrakeInput * brakePower * 0.62 * speedBrakeTaper * oversteerBrakeRelief * dt;
+        }
+      } else if (isManualTrans || !input.reverse || effectiveThrottle > 0 || noPowerOutput) {
+        // Brake to a stop (forward or backward) without engaging reverse
+        if (effBrakeInput > 0) {
+          if (fwdSpeed > 0) {
+            fwdSpeed = Math.max(0, fwdSpeed - effBrakeInput * brakePower * 0.55 * dt);
+          } else if (fwdSpeed < 0) {
+            fwdSpeed = Math.min(0, fwdSpeed + effBrakeInput * brakePower * 0.55 * dt);
+          }
         }
       } else {
-        // Dedicated high-torque reverse gear (shorter ratio than 1st, low top speed)
-        isReversing = true;
-        const revWheel = wheelTorque(enginePower, torqueFlat, REVERSE_GEAR_RATIO);
-        const revSurfMult = Math.max(0.72, surfAccelMult);
-        const revResist = driveResistance({
-          weight: mass,
-          slope: Math.max(0, -clampedSlope),
-          roughness,
-          onDirt,
-        });
-        const revProg = clamp(Math.max(0, -fwdSpeed) / 61, 0, 1);
-        const revPowerCurve = 1.0 - 0.18 * revProg * revProg;
-        reverseAccel = torqueAccel(revWheel * revSurfMult, revResist, mass) * revPowerCurve;
-        reverseShortfall = Math.max(0, revResist - revWheel * revSurfMult) / mass * TORQUE_ACCEL_SCALE;
-        fwdSpeed -= input.brake * reverseAccel * dt;
+        // Automatic transmission: holding Brake + Down at low/zero speed engages high-torque reverse gear
+        applyReverseDrive(input.brake);
       }
     } else if (effectiveThrottle > 0) {
-      // 1st gear crawls when torque is close to the grade. A no-torque car still stalls.
-      const gradeResist = Math.max(0, clampedSlope) * GRADE_RESIST * mass;
-      const liftClearanceEarly = (liftFactor - 0.5) * 0.22;
-      const paveClimbBonusEarly = isPavedClimb ? 0.20 : 0;
-      const driveClimbBonusEarly = activeDrive === '4WD' ? 0.08 : 0;
-      const climbLimit = Math.max(0.42, 0.36 + clamp(push, 0.55, 1.75) * 0.28 + liftClearanceEarly + paveClimbBonusEarly + driveClimbBonusEarly);
-      if (
-        racer.gear === 1 &&
-        fwdSpeed < 24 &&
-        clampedSlope > 0.02 &&
-        stepSlope <= climbLimit &&
-        delivered > gradeResist * 0.45 &&
-        delivered < gradeResist * 1.25
-      ) {
-        const crawl = torqueAccel(delivered, resistance - gradeResist, mass) * lugMult * powerCurve * 0.35;
-        accel = Math.max(accel, crawl);
-      }
-      if (fwdSpeed < maxFwdForTotalSpeed) {
-        fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + effectiveThrottle * accel * dt);
-      } else if (fwdSpeed > activeGearCap) {
-        // Soft rev-limiter engine braking when over the current gear's speed cap
-        fwdSpeed -= (fwdSpeed - activeGearCap) * 5.2 * dt;
-      } else if (fwdSpeed > maxSpd) {
-        // Carrying momentum onto a slower surface (e.g. pavement -> dirt): bleed speed gradually
-        const surfaceBleedRate = Math.max(0.75, surfDrag * 0.90);
-        fwdSpeed -= (fwdSpeed - maxSpd) * surfaceBleedRate * dt;
+      if (isManualTrans && racer.gear === 0) {
+        // Manual transmission shifted into R: throttle drives in reverse
+        applyReverseDrive(effectiveThrottle);
+      } else {
+        // 1st gear crawls when torque is close to the grade. A no-torque car still stalls.
+        const gradeResist = Math.max(0, clampedSlope) * GRADE_RESIST * mass;
+        const liftClearanceEarly = (liftFactor - 0.5) * 0.22;
+        const paveClimbBonusEarly = isPavedClimb ? 0.20 : 0;
+        const driveClimbBonusEarly = activeDrive === '4WD' ? 0.08 : 0;
+        const climbLimit = Math.max(0.42, 0.36 + clamp(push, 0.55, 1.75) * 0.28 + liftClearanceEarly + paveClimbBonusEarly + driveClimbBonusEarly);
+        if (
+          racer.gear === 1 &&
+          fwdSpeed < 24 &&
+          clampedSlope > 0.02 &&
+          stepSlope <= climbLimit &&
+          delivered > gradeResist * 0.45 &&
+          delivered < gradeResist * 1.25
+        ) {
+          const crawl = torqueAccel(delivered, resistance - gradeResist, mass) * lugMult * powerCurve * 0.35;
+          accel = Math.max(accel, crawl);
+        }
+        if (fwdSpeed < maxFwdForTotalSpeed) {
+          fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + effectiveThrottle * accel * dt);
+        } else if (fwdSpeed > activeGearCap) {
+          // Soft rev-limiter engine braking when over the current gear's speed cap
+          fwdSpeed -= (fwdSpeed - activeGearCap) * 5.2 * dt;
+        } else if (fwdSpeed > maxSpd) {
+          // Carrying momentum onto a slower surface (e.g. pavement -> dirt): bleed speed gradually
+          const surfaceBleedRate = Math.max(0.75, surfDrag * 0.90);
+          fwdSpeed -= (fwdSpeed - maxSpd) * surfaceBleedRate * dt;
+        }
       }
     }
 
-    if (isBoosting && input.brake <= 0 && fwdSpeed < maxFwdForTotalSpeed) {
+    if (isBoosting && !racer.inReverse && input.brake <= 0 && fwdSpeed < maxFwdForTotalSpeed) {
       const boostThrust = isDriftBoosting ? 85.0 : 192.2;
       fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + boostThrust * dt);
     }
@@ -884,7 +1236,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // A throttle that comes up short rolls back only by the missing torque, so a near-miss
     // can downshift instead of being thrown down the grade. Downhill still pulls forward.
     if (clampedSlope > 0.02) {
-      const driving = effectiveThrottle > 0 && input.brake <= 0;
+      const driving = effectiveThrottle > 0 && input.brake <= 0 && !isReversing;
       if (!driving) {
         fwdSpeed -= clampedSlope * 148.0 * dt;
       } else if (accel <= 1) {
@@ -1014,11 +1366,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         0.24;
       grip *= driftGripMult;
     } else {
-      if (input.brake > 0 && fwdSpeed > 15) {
+      if (effBrakeInput > 0 && fwdSpeed > 15) {
         // Regular braking plants the chassis and strongly damps lateral slip to correct oversteer
-        grip *= 1 + input.brake * (0.50 + 0.45 * frontBrakeFactor);
+        grip *= 1 + effBrakeInput * (0.50 + 0.45 * frontBrakeFactor);
       }
-      if (Math.abs(input.steer) < 0.08) {
+      if (Math.abs(effectiveSteer) < 0.08) {
         // Caster self-centering: when steering returns to center, wheels straighten and
         // settle lateral slide cleanly even on low-Handling builds!
         grip = Math.max(grip * 1.45, isWetPavement ? 2.6 : 3.2);
@@ -1026,7 +1378,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
 
     // High-speed oversteer kick on low effective-handling cars ONLY while actively steering hard into a corner
-    if (!driftActive && input.brake < 0.1 && activeDrive !== 'FWD' && Math.abs(input.steer) > 0.15 && effHandlingFactor < 0.85 && Math.abs(latSpeed) > 40.5 && highSpeedNorm > 0.65) {
+    if (!driftActive && effBrakeInput < 0.1 && activeDrive !== 'FWD' && Math.abs(effectiveSteer) > 0.15 && effHandlingFactor < 0.85 && Math.abs(latSpeed) > 40.5 && highSpeedNorm > 0.65) {
       const oversteerScale = activeDrive === 'RWD' ? 1.0 : 0.55;
       racer.heading -= Math.sign(latSpeed) * (0.85 - effHandlingFactor) * 0.9 * oversteerScale * dt;
     }
@@ -1083,7 +1435,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   racer.vy = nfy * fwdSpeed + nry * latSpeed;
   racer.speed = Math.hypot(racer.vx, racer.vy);
   if (!racer.airborne) {
-    const steerMagCap = Math.abs(input.steer);
+    const steerMagCap = Math.abs(effectiveSteer);
     const tmCap = effHandlingQuality * (driftActive ? 0.88 : 0.68);
     const turnMultCap = 1.0 - steerMagCap * 0.16 * (1.0 - tmCap);
     const boostGearFrac = isBoosting
@@ -1103,12 +1455,52 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
   }
 
-  // Live engine RPM tachometer (0.12 idle .. 1.00 redline)
-  const gearRefTop = Math.max(39, spec.topSpeed * gearCfg.maxSpeedFrac);
-  const wheelRpm = clamp(Math.abs(fwdSpeed) / gearRefTop, 0, 1.05);
-  const revFlare = (racer.airborne && input.throttle > 0) ? 0.88 : ((input.throttle > 0 || (input.brake > 0 && fwdSpeed <= 0)) ? 0.14 : 0);
-  const targetRpm = clamp(0.12 + wheelRpm * 0.86 + (wheelRpm < 0.25 ? revFlare * 0.45 : 0), 0.12, 1.0);
-  racer.rpm += (targetRpm - racer.rpm) * Math.min(1, 14 * dt);
+  // Live engine RPM tachometer (0 when engine is broken, free-rev in neutral when other parts cause DEAD, otherwise 0.12 idle .. 1.00 redline)
+  if (engineBroken) {
+    racer.rpm = 0;
+  } else if (noPowerOutput) {
+    const gas = clamp(input.throttle ?? 0, 0, 1);
+    const targetRpm = 0.12 + gas * 0.86;
+    const revRate = targetRpm > racer.rpm ? 10 : 5.5;
+    racer.rpm += (targetRpm - racer.rpm) * Math.min(1, revRate * dt);
+  } else {
+    const gearRefTop = racer.inReverse ? 61 : Math.max(39, spec.topSpeed * gearCfg.maxSpeedFrac);
+    const drivenSpeed = racer.inReverse ? Math.max(0, -fwdSpeed) : Math.max(0, fwdSpeed);
+    const wheelRpm = clamp(drivenSpeed / gearRefTop, 0, 1.05);
+    const revFlare = (racer.airborne && input.throttle > 0) ? 0.88 : ((input.throttle > 0 || isReversing) ? 0.14 : 0);
+    const targetRpm = clamp(0.12 + wheelRpm * 0.86 + (wheelRpm < 0.25 ? revFlare * 0.45 : 0), 0.12, 1.0);
+    racer.rpm += (targetRpm - racer.rpm) * Math.min(1, 14 * dt);
+  }
+
+  // Manual transmission engine wear: maxing RPM at redline or bogging/lugging under throttle
+  if (isManualTrans && racer.startedRace && !racer.finished && !engineBroken && !noPowerOutput) {
+    const throttleIn = input.throttle ?? 0;
+    const brakeIn = input.brake ?? 0;
+    let engineWearRate = 0;
+
+    // 1) Redline / over-rev wear: pinning RPM at/above 95% with throttle, or over-revving >= 97%
+    if ((racer.rpm >= 0.95 && throttleIn > 0.1) || racer.rpm >= 0.97) {
+      const redlineSeverity = clamp((racer.rpm - 0.94) / 0.06, 0, 1);
+      engineWearRate += MANUAL_REDLINE_WEAR_RATE * redlineSeverity;
+    }
+
+    // 2) Bogging / lugging wear: pressing throttle in gears 2-5 below the gear's powerband RPM while grounded
+    if (!racer.airborne && !racer.inReverse && racer.gear >= 2 && throttleIn > 0.1 && brakeIn <= 0) {
+      const bogRpm =
+        racer.gear >= 5 ? 0.60 :
+        racer.gear === 4 ? 0.48 :
+        racer.gear === 3 ? 0.36 :
+        0.28;
+      if (racer.rpm < bogRpm) {
+        const bogSeverity = clamp((bogRpm - racer.rpm) / Math.max(0.12, bogRpm - 0.12), 0, 1);
+        engineWearRate += MANUAL_BOG_WEAR_RATE * bogSeverity * throttleIn;
+      }
+    }
+
+    if (engineWearRate > 0) {
+      applyIntegrityDamage(engineWearRate * wearMitigation * dt, DNF_REASONS.WEAR);
+    }
+  }
 
   // Integrate horizontal position
   const nextX = racer.x + racer.vx * dt;
@@ -1187,10 +1579,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     if (racer.exploded) return;
   }
 
-  // Explode & wreck the vehicle if Integrity drops below 0!
+  // Break a random part (or officially wreck if no intact parts remain) when Integrity drops below 0!
   if (racer.integrity < 0 && !racer.finished) {
-    explodeRacer(racer, particles, fatalDamageReason || DNF_REASONS.IMPACT);
-    return;
+    if (handleIntegrityDepleted(racer, particles, fatalDamageReason || DNF_REASONS.IMPACT)) {
+      return;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1303,8 +1696,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
           racer.speed = Math.hypot(racer.vx, racer.vy);
         }
         if (racer.integrity < 0 && !racer.finished) {
-          explodeRacer(racer, particles, fatalDamageReason || DNF_REASONS.IMPACT);
-          return;
+          if (handleIntegrityDepleted(racer, particles, fatalDamageReason || DNF_REASONS.IMPACT)) {
+            return;
+          }
         }
       }
 
@@ -1504,7 +1898,7 @@ export function resolveRacerCollisions(racers, particles) {
             a.integrity -= dmgA;
             a.collisionDamageCooldown = 0.22;
             a.rumble = Math.max(a.rumble, Math.min(3.4, 1.2 + dmgA * 0.12));
-            if (a.integrity < 0) explodeRacer(a, particles, DNF_REASONS.IMPACT);
+            if (a.integrity < 0) handleIntegrityDepleted(a, particles, DNF_REASONS.IMPACT);
           }
 
           if (b.collisionDamageCooldown <= 0 && !b.finished) {
@@ -1513,7 +1907,7 @@ export function resolveRacerCollisions(racers, particles) {
             b.integrity -= dmgB;
             b.collisionDamageCooldown = 0.22;
             b.rumble = Math.max(b.rumble, Math.min(3.4, 1.2 + dmgB * 0.12));
-            if (b.integrity < 0) explodeRacer(b, particles, DNF_REASONS.IMPACT);
+            if (b.integrity < 0) handleIntegrityDepleted(b, particles, DNF_REASONS.IMPACT);
           }
 
           // Sparks on bump
@@ -1720,7 +2114,7 @@ export function resolveBoulderCollisions(racers, boulders, particles) {
         r.integrity -= dmg;
         r.collisionDamageCooldown = 0.22;
         r.rumble = Math.max(r.rumble, Math.min(3.6, 0.7 + dmg * 0.14));
-        if (r.integrity < 0) explodeRacer(r, particles, DNF_REASONS.IMPACT);
+        if (r.integrity < 0) handleIntegrityDepleted(r, particles, DNF_REASONS.IMPACT);
       } else {
         r.rumble = Math.max(r.rumble, clamp(0.6 + carShare * 1.8, 0.6, 2.6));
       }
@@ -1821,8 +2215,9 @@ export function resolveSceneryCollisions(racer, track, particles = null) {
       racer.collisionDamageCooldown = 0.24;
       racer.rumble = Math.max(racer.rumble, Math.min(3.6, 0.8 + dmg * 0.14));
       if (racer.integrity < 0) {
-        explodeRacer(racer, particles, DNF_REASONS.IMPACT);
-        return;
+        if (handleIntegrityDepleted(racer, particles, DNF_REASONS.IMPACT)) {
+          return;
+        }
       }
     } else {
       racer.rumble = Math.max(racer.rumble, 1.4);

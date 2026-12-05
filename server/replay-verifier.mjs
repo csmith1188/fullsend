@@ -33,6 +33,7 @@ function makeNeutralInput() {
   return {
     throttle: 0,
     brake: 0,
+    reverse: false,
     steer: 0,
     lean: 0,
     drift: false,
@@ -45,7 +46,7 @@ function makeNeutralInput() {
 
 /**
  * Decode RLE input array: [[count, throttle, brake, steer, flags], ...]
- * flags bitmask: 1=drift, 2=boost, 4=shiftUp, 8=shiftDown, 32=toggle4wd
+ * flags bitmask: 1=drift, 2=boost, 4=shiftUp, 8=shiftDown, 16=reverse, 32=toggle4wd
  */
 export function decodeInputsRLE(rle, maxTicks = MAX_REPLAY_TICKS) {
   if (!Array.isArray(rle)) return [];
@@ -63,6 +64,7 @@ export function decodeInputsRLE(rle, maxTicks = MAX_REPLAY_TICKS) {
     const frame = {
       throttle,
       brake,
+      reverse: Boolean(flags & 16),
       steer,
       lean: 0,
       drift: Boolean(flags & 1),
@@ -138,24 +140,36 @@ export function replaySinglePlayerRace({
     const isP2 = p2On && i === 1;
     const isHuman = isP1 || isP2;
     let spec;
+    let baseSpec;
+    let racerBuild = null;
     let slotIdx;
 
     if (isP1) {
-      spec = applyBuildToSpec({ ...VEHICLES[0], name: build.name }, stats);
+      baseSpec = { ...VEHICLES[0], name: build.name };
+      spec = applyBuildToSpec(baseSpec, stats);
+      racerBuild = build;
       slotIdx = p1GridIndex;
     } else if (isP2) {
-      spec = applyBuildToSpec({ ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${effectiveP2Build.name} (P2)` }, p2Stats);
+      baseSpec = { ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${effectiveP2Build.name} (P2)` };
+      spec = applyBuildToSpec(baseSpec, p2Stats);
+      racerBuild = effectiveP2Build;
       slotIdx = p2GridIndex;
     } else {
       const aiBase = VEHICLES[aiVehicleIdx++];
       spec = buildAiRacerSpec(aiBase, cupClass.id);
+      baseSpec = spec._baseSpec;
+      racerBuild = spec._build;
       slotIdx = aiSlot++;
     }
 
     const slot = grid[slotIdx];
     const initialZ = track.getHeightAt(slot.x, slot.y);
     const transMode = isP1 ? stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
-    const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode);
+    const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode, {
+      build: racerBuild,
+      baseSpec,
+      seed,
+    });
     racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
     if (!isHuman) {
       initAIProfile(racer, slotIdx, aiDifficulty, seed);
@@ -324,6 +338,7 @@ export function replaySinglePlayerRace({
     rank: r.rank,
     roundPoints: r.exploded ? 0 : (TOURNAMENT_POINTS[r.rank - 1] || 0),
     extrapolated: Boolean(r.extrapolated),
+    brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
   });
 
   return {

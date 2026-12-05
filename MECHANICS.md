@@ -10,8 +10,8 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 
 ### Modes
 - **Build Submenu**: Accessed from the Title Screen (`BUILD`), containing **Garage**, **FacePlace Marketplace**, **Rainforest.com**, **Practice**, and **Job**.
-- **Practice**: Endless solo (or 2P) free-run on the default track (*Canyon Rallycross*) with no lap limit—just a **Best Lap** counter. No cash payout, no leaderboard submission, and wrecking does **not** break parts (wrecking opens a modal to **Restart** or return to **Menu**).
-- **Job**: Players start the game with a job. Endless QuizBank mastery quiz shift paying **$50 per correct answer** (`$0` on wrong answers; shift continues until leaving). Missing **3 questions in a row** gets the player **fired**; while fired, the Job card becomes **Find New Job**, requiring **5 correct answers in a row** (unpaid) to get hired again.
+- **Practice**: Endless solo (or 2P) free-run on the default track (*Canyon Rallycross*) with no lap limit—just a **Best Lap** counter. Players can enter Practice **without required parts** (missing or already-broken parts apply their mechanical failure effects, with random break effects rerolled at start). No cash payout, no leaderboard submission, and any parts broken during Practice are automatically restored on exit, restart, or disconnect.
+- **Job**: Players start the game with a job. Endless QuizBank mastery quiz shift paying **$25 per correct answer** by default (`$0` on wrong answers; shift continues until leaving). Missing **3 questions in a row** gets the player **fired**; while fired, the Job card becomes **Find New Job**, requiring **5 correct answers in a row** (unpaid) to get hired again.
 - **Time Trial**: Solo 3-lap run on any track from either cup against a shared top-6 leaderboard (seeded with 5 rival times). No cash payout; refreshes FacePlace listings.
 - **Contest**: Single winner-takes-all race against 5 AI rivals on a **random map** from the selected Cup (**Green Circle**, **Blue Square**, or **Black Diamond**) using the selected **Low**, **Std**, or **High** tournament class rules for AI bots (and cup lap counts). Requires a small upfront entry fee; players must finish in **1st place** to win the cash prize (2nd–6th and DNF pay `$0`). Refreshes FacePlace listings and resolves FacePlace sales.
 - **Championship Tournament**: Multi-round cup against 5 AI rivals (6 rounds × **7 laps** in **Green Circle Cup**, 6 rounds × 3 laps in **Blue Square Cup**, 6 rounds × 3 laps in **Black Diamond Cup**). Each cup offers **Low**, **Std**, and **High** classes where all AI bots run all Low, all Std, or all High quality parts respectively. Offline, any race-ready player build may enter any class; entry fee is paid upfront and payouts are awarded only at the end of the tournament.
@@ -74,25 +74,25 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 - Regular braking is **progressive and softer** (with a low-speed taper to prevent sudden stops), scaled primarily by **Front Brakes** (Low Drum `0.75×` → Std Drum `0.85×` → High Drum / Low Disc `0.95×` → Std Disc `1.08×` → High Disc `1.25×`), **vehicle weight**, modest **effective handling** (`0.75 + effHandling × 0.25`), and surface grip.
 - Regular braking stabilizes the chassis and **corrects oversteer** (boosted lateral grip, yaw realignment toward travel direction, and suppressed high-speed oversteer kick).
 - High-speed braking on **Grass** is heavily degraded.
-- **High-Torque Reverse Gear**: Releasing throttle and holding **B** / `S` / `Down` at low/zero speed engages a dedicated short reverse ratio (`2.35×`, stronger than 1st gear) in the same wheel-torque formula, with a `26 MPH` speed cap.
+- **High-Torque Reverse Gear**: Dedicated short reverse ratio (`2.35×`, stronger than 1st gear) in the same wheel-torque formula, with a `26 MPH` speed cap. On **Automatic** transmissions, releasing throttle and holding **B + Down** (or Brake + Shift Down on keyboard) at low/zero speed engages Reverse; holding **B** alone only brakes to a stop. On **Manual** transmissions, **B** / `S` / `Down` only brakes — downshift from **1** into **R** (at low/zero speed) and press throttle to reverse.
 
-### 5-Speed Transmission & Tachometer
-Vehicles use either an **Automatic** or **Manual** 5-speed transmission determined by the installed transmission part.
+### Transmission & Tachometer
+Vehicles use a **Manual (5-speed + R)**, **Automatic (4-speed + R)**, or **Overdrive Automatic (5-speed + R)** transmission determined by the installed transmission part.
 
 | Gear | Top Speed Cap (% of Top Speed) | Torque Ratio | Role |
 | --- | --- | --- | --- |
 | **1** | 28% | `1.85×` | Punchy launch & steep hill crawling |
 | **2** | 50% | `1.48×` | Low-speed acceleration & tight hairpins |
 | **3** | 75% | `1.15×` | Mid-range cornering ceiling |
-| **4** | 102% | `0.90×` | Full rated top speed on standard straights |
-| **5** | 138% | `0.65×` | Tall low-torque overdrive for long straights, downhills, or boost |
+| **4** | 102% | `0.90×` | Full rated top speed on standard straights (top gear on 4-speed Auto) |
+| **5 (OD)** | 138% | `0.65×` | Tall low-torque overdrive for long straights, downhills, or boost (Manual & Overdrive Auto only) |
 
 - **Lugging**: Shifting into 3rd–5th gear below its powerband RPM reduces acceleration down to as low as `40%`.
 - **Gears convert power into torque** for every surface. Wheel torque is `enginePower × torqueRatio + torqueFlat`. `enginePower` is `max(0.45, 1 + powerDelta × 0.55)` from flat power points. `torqueFlat` is `torqueDelta × 0.40` from flat torque points (zero on a neutral build, and not multiplied by the gear). Acceleration is `max(0, wheelTorque × surfaceGrip − resistance) / weight × (159.375 × 0.42) / (1.85 − 0.22)`, times lugging and the upper-RPM taper. Resistance is weight times rolling (`0.22`), uphill grade (`slope × 1.85`), and dirt roughness above `0.12` (`× 0.35`). Surface grip is that surface's accel multiplier. A neutral 4,600 lb car in 1st still launches at `159.375 × 0.42` world units/s². 5th runs out of torque before the 138% cap when the car is heavy or torque-negative.
 - **Rated top speed** (garage MPH) is the 4th-gear asphalt number. Drive ratio is `(enginePower × 0.90 + torqueFlat) / 0.90`, then `driveScale = 1 + (driveRatio − 1) × (0.21 / 0.55)`, and top speed is `baseTop × driveScale × weight^(−0.45) × (1 − overweight × 0.28)`. Engine power still swings acceleration by `±55%`, and only the old `±21%` slice of that swing reaches top speed. Neutral points and neutral weight keep the chassis base. Each gear's cap is still that top speed times its speed fraction times the surface speed multiplier.
 - **Rev-Limiter Engine Braking**: Exceeding the current gear's speed cap applies soft engine braking.
 - **Auto Shifting**: Upshifts near redline (`91%` RPM, `95%` into 5th only on flat/downhill grades) and downshifts when RPM drops or when climbing steep grades.
-- **Manual Shifting**: Gives direct control over gear selection (a flashing `SHIFT!` alert appears near redline on the HUD).
+- **Manual Shifting**: Gives direct control over gear selection (a flashing `SHIFT!` alert appears near redline on the HUD). Pinning RPM at redline (`>= 95%` under throttle or `>= 97%` over-rev, up to `4.8`/s) or bogging/lugging the engine under throttle in gears 2–5 below its powerband (`28% / 36% / 48% / 60%` RPM, up to `3.6`/s) deals continuous **Wear** Integrity damage (mitigated by **Wear Armor**).
 
 ### Elevation, Slopes & Airborne Physics
 - Tracks use a bilinearly interpolated heightmap (`track-height.png`) to compute forward slope, step slope, and lateral banking.
@@ -180,9 +180,25 @@ Builds have three independent damage-mitigation stats:
   - **Water Pools** (`[30, 144, 255]` dodger blue): Flat horizontal water planes placed outside the driveable area (`OUT_OF_BOUNDS`) with no collision. Each pool **self-levels** by dropping its flat plane elevation to the minimum terrain height along its rim edges so all edges sit cleanly under the terrain surface.
 - All maps populate biome-appropriate scenery outside the track area (`OUT_OF_BOUNDS`). Collision is **never** calculated for scenery outside the track zone, grass tufts, or water pools; only static boulders and trees placed inside the track zone enter `track.collidableScenery`.
 
-### Wrecking / Explosion
-- Dropping below **0 Integrity** or touching **Out of Bounds** explodes the vehicle immediately (DNF, 0 Tournament points).
-- When the player's vehicle explodes, **1 to 3 random intact installed parts** (always including at least 1 required slot when intact) are marked **Broken** and stay attached to the build. Because a required slot is now broken, the vehicle is ineligible until the player removes the broken part to inventory (requiring free garage space) and repairs or replaces it in the Garage—however, during a **Tournament** (offline or online), if the player owns another eligible race-ready build in their Garage, they can select a backup car on the finish screen and continue to the next round.
+### Progressive Part Breakage & Wrecking
+- Touching **Out of Bounds** still explodes the vehicle immediately (DNF, 0 Tournament points).
+- Dropping below **0 Integrity** (non-OOB) does **not** immediately wreck the vehicle. Instead, **1 random intact installed part** (required or optional) breaks, an on-screen HUD alert announces the broken part and its effect, and the vehicle regains **+25 Integrity** (for a required part) or **+10 Integrity** (for an optional part). This repeats until no intact parts remain, at which point the vehicle officially wrecks (`WRECKED!` / `BREAK DOWN!`).
+- **Broken Part Stat Rule**: Every broken part loses all positive (`+`) stat benefits and special features (e.g., Light Bar / La Cucaracha Horn), keeps all negative (`-`) stat penalties, and keeps its full weight.
+- **Per-Slot Mechanical Failures**:
+  - **Engine**: No power/torque output, `0.0K RPM`, and engine audio is silenced.
+  - **Transmission**: Automatics lose all power/torque output; Manuals lose **1 random gear (1–5)** and automatically skip over the lost gear when shifting.
+  - **Steering**: Steering locks at the exact steering input position when it broke (randomized at start in Practice).
+  - **Front / Rear Axle**: Negates all **Wear Armor** (`0%`). Additionally changes driven-axle behavior:
+    - *Front Axle*: `FWD` loses all power/torque; `AWD`/`4WD`/`2/4WD` becomes `RWD` (`2WD`).
+    - *Rear Axle*: `RWD` loses all power/torque; `AWD`/`4WD`/`2/4WD` becomes `FWD`.
+    - *Both Axles*: All drivetrains lose power/torque.
+  - **Drivetrain**: No power/torque output.
+  - **Front Brakes**: No braking deceleration or brake oversteer recovery.
+  - **Rear Brakes**: No drifting.
+  - **Tires**: Randomly pulls/drags the car toward the left or right side while moving.
+  - **Front or Rear Suspension**: Breaking either suspension negates all **Lift** and **Lift Armor** (`0%`).
+- **AI Auto-Forfeit**: AI rivals automatically forfeit **3 seconds** after losing power/torque output or steering.
+- **Persistence & Forfeit**: Parts broken during Time Trial, Contest, Tournament, or Online races remain broken on your career save even if you **Forfeit** or finish the race. Broken parts stay attached to the build until removed or repaired in the Garage (and in Tournaments you can switch to another eligible backup rig between rounds).
 
 ---
 
@@ -216,7 +232,7 @@ A build has **11 Required Slots** (1 part each) and **1 Unlimited Options Slot**
 - **Steering**: *Rack and Pinion* (`+2 HND, -1 LIFT`, 40 lbs, C2), *Pitman Arm* (`+1 LIFT, +1 WEAR ARM`, 75 lbs, C1), *Hydraulic Assist Steering* (`+1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, 110 lbs, C3)
 - **Engine**: *Inline-4 Engine* (`+1 HND, +2 PWR, +1 TRQ`, 310 lbs, C1), *V6 Engine* (`+3 PWR, +3 TRQ`, 490 lbs, C2), *Performance V8 Engine* (`-1 HND, +5 PWR, +3 TRQ`, 660 lbs, C3), *Heavy Diesel Engine* (`-2 HND, +2 PWR, +6 TRQ, +1 WEAR ARM`, 860 lbs, C3)
 - **Tires**: *28" Street Tires* (`+2 HND, -1 LIFT, -1 TRQ`, 160 lbs, C0), *32" All-Terrain Tires* (`+1 LIFT`, 260 lbs, C1), *36" Mud-Terrain Tires* (`-2 HND, +2 LIFT, +2 TRQ, +1 WEAR ARM`, 400 lbs, C2), *40" Crawler Tires* (`-3 HND, +3 LIFT, +3 TRQ, +1 WEAR ARM, +1 IMP ARM`, 560 lbs, C3)
-- **Transmission** (Manual = 160 lbs, C1; Auto = 240 lbs, C2, higher cost):
+- **Transmission** (Manual = 5-speed + R, 160 lbs, C1; Auto = 4-speed + R, 240 lbs, C2; Overdrive Auto = 5-speed + R, 240 lbs, C2, higher cost):
   - *High-Gear* (`+3 PWR, -3 TRQ`)
   - *Med-Gear* (Neutral)
   - *Low-Gear* (`-3 PWR, +3 TRQ`)
@@ -259,7 +275,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - Players can own at most **5 vehicles** at a time, regardless of how much garage space is available.
 - For single-part (required) slots, an installed part must be removed before a new part can be installed in that slot.
 - Broken parts stay attached to the vehicle and offer two options: **Remove** (into inventory, requiring free garage space, for standard repair) or **Repair In-Place** (without removing, using the same question streak as removing: **1 to 4** in a row).
-- Additional **Garage Bay** upgrades can be purchased for **$10,000** each under the **Tools** tab on **Rainforest.com** (up to **5 bays** max / `60` part spaces).
+- Additional **Garage Bay** upgrades can be purchased under the **Tools** tab on **Rainforest.com** starting at **$4,000** and increasing by **+$4,000** each level (`$4,000` / `$8,000` / `$12,000` / `$16,000`, up to **5 bays** max / `60` part spaces).
 
 ### Skill Check Rules
 - **Installing**, **Removing**, or **Repairing** a part triggers a **Mechanic Skill Check** backed by QuizBank mastery questions.
@@ -284,10 +300,10 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 
 ### Rainforest.com (New Retail)
 - Sells any individual part or bare chassis on demand in **Low**, **Standard**, or **High** quality (plus any of the 6 livery colors for chassis) at a steep **`1.85×`** retail markup.
-- **Tools Tab**: Sells **Garage Bay** upgrades (**$10,000** each, `+12` part spaces per bay).
+- **Tools Tab**: Sells **Garage Bay** upgrades (`+12` part spaces per bay), starting at **$4,000** and increasing by **+$4,000** per level (`$4,000` / `$8,000` / `$12,000` / `$16,000`).
 
 ### Race Cash Payouts & Job Income
-- **Job (Build Submenu)**: Players start with a job. Endless QuizBank shift earning **`$50`** per correct answer (`$0` on incorrect answers). Missing **3 questions in a row** fires the player; getting hired again (**Find New Job**) requires **5 correct answers in a row** with no cash payout.
+- **Job (Build Submenu)**: Players start with a job. Endless QuizBank shift earning **`$25`** per correct answer by default (`$0` on incorrect answers). Missing **3 questions in a row** fires the player; getting hired again (**Find New Job**) requires **5 correct answers in a row** with no cash payout.
 - **Time Trial & Practice**: **`$0`** (no cash payout).
 - **Online Play (Online Tournament & Online Contest)**: **`$0`** entry fee and **`$0`** payout.
 - **Contests (Single Random-Map Race, Winner Takes All)**: Entry fee is paid upfront; **1st place** wins `3×` entry fee (`$0` for 2nd–6th or DNF), scaled by cup (`1×`/`2×`/`4×`) and class (**Low** `0.60×`, **Std** `1.00×`, **High** `1.70×`):

@@ -34,6 +34,7 @@ import {
   formatDrivetrainLabel,
   getBuildColorIdx,
   getRainforestPrice,
+  getRainforestToolPrice,
   getFacePlaceSellPrice,
   getFacePlaceChassisSellPrice,
   getRequiredQuestions,
@@ -1916,7 +1917,7 @@ export class CanvasMenuUI {
         icon: 'job',
         sub: vm.hasJob === false
           ? 'FIRED! ANSWER 5 IN A ROW TO GET HIRED'
-          : `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 100).toLocaleString()} EACH`,
+          : `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 25).toLocaleString()} EACH`,
         disabled: false,
         onClick: vm.actions.openJob,
       },
@@ -4003,9 +4004,12 @@ export class CanvasMenuUI {
     const wearArmorPct = Math.round((stats.wearArmor ?? 0) * 100);
 
     this._drawSubPanel(ctx, x + 6, curY, w - 12, 160, '#091129', '#243659');
+    const transLabel = stats.transmissionMode === 'MANUAL'
+      ? `MAN ${stats.maxGears || 5}`
+      : ((stats.maxGears || 4) >= 5 ? 'AUTO 5 OD' : 'AUTO 4');
     const specLines = [
       ['TOP SPEED', `${topMph} MPH`, COL.cyan],
-      ['TRANS / DRV', `${stats.transmissionMode} • ${formatDrivetrainLabel(stats.drivetrainMode)}`, COL.gold],
+      ['TRANS / DRV', `${transLabel} • ${formatDrivetrainLabel(stats.drivetrainMode)}`, COL.gold],
       ['LIFT ARMOR', `-${liftArmorPct}%`, COL.purple],
       ['IMPACT ARMOR', `-${impactArmorPct}%`, COL.green],
       ['WEAR ARMOR', `-${wearArmorPct}%`, '#7ad8ff'],
@@ -5201,8 +5205,9 @@ export class CanvasMenuUI {
 
       if (item.kind === 'tool') {
         const tool = item.data;
-        const price = tool.price;
         const sp = vm.garageSpace || { bays: 1, used: 0, capacity: GARAGE_BAY_CAPACITY };
+        const atMaxBays = tool.id === 'garage_bay' && sp.bays >= MAX_GARAGE_BAYS;
+        const price = getRainforestToolPrice(tool, sp.bays);
 
         // Procedural 16-bit Garage Bay Icon Box
         this._drawSubPanel(ctx, bx + 8, by + 8, 66, 66, '#091129', COL.gold);
@@ -5240,11 +5245,10 @@ export class CanvasMenuUI {
         ctx.textBaseline = 'top';
         ctx.fillText(this._fitText(ctx, `${tool.name} UPGRADE`, iw - 120), ix, by + 8);
 
-        ctx.fillStyle = COL.green;
+        ctx.fillStyle = atMaxBays ? COL.textDim : COL.green;
         ctx.textAlign = 'right';
-        ctx.fillText(`$${price.toLocaleString()}`, bx + cardW - 10, by + 8);
+        ctx.fillText(atMaxBays ? 'MAXED' : `$${price.toLocaleString()}`, bx + cardW - 10, by + 8);
 
-        const atMaxBays = tool.id === 'garage_bay' && sp.bays >= MAX_GARAGE_BAYS;
         ctx.font = FONT.SMALL;
         ctx.fillStyle = atMaxBays ? COL.textDim : COL.gold;
         ctx.textAlign = 'left';
@@ -5398,7 +5402,7 @@ export class CanvasMenuUI {
   // -------------------------------------------------------------------------
   _renderPause(ctx, vm, focusId) {
     const isOnline = vm.sessionMode === 'ONLINE';
-    const isForfeitable = vm.sessionMode === 'TOURNAMENT' || vm.sessionMode === 'CONTEST';
+    const isForfeitable = vm.sessionMode === 'TOURNAMENT' || vm.sessionMode === 'CONTEST' || vm.sessionMode === 'TIME_TRIAL';
     const fw = isOnline ? 720 : 820;
     const fh = 240;
     const fx = Math.round((UI_W - fw) * 0.5);

@@ -403,11 +403,12 @@
         <div class="field-group">
           <label class="field-label" for="job-reward">Money Per Job Question ($)</label>
           <div class="input-row">
-            <input type="number" id="job-reward" min="0" max="1000000" step="1" value="100" />
+            <input type="number" id="job-reward" min="0" max="1000000" step="1" value="25" />
           </div>
           <div class="quick-row">
+            <button type="button" class="quick" data-job-reward="25">$25 (Default)</button>
             <button type="button" class="quick" data-job-reward="50">$50</button>
-            <button type="button" class="quick" data-job-reward="100">$100 (Default)</button>
+            <button type="button" class="quick" data-job-reward="100">$100</button>
             <button type="button" class="quick" data-job-reward="250">$250</button>
             <button type="button" class="quick" data-job-reward="500">$500</button>
           </div>
@@ -652,7 +653,7 @@
         quizOverrideUrlEl.value = data.quizOverrideUrl || '';
         quizOverrideEnabledEl.checked = Boolean(data.quizOverrideEnabled);
         setComplexitySliderByValue(data.complexityMultiplier ?? 1);
-        jobRewardEl.value = Number.isFinite(Number(data.jobReward)) ? Math.floor(Number(data.jobReward)) : 100;
+        jobRewardEl.value = Number.isFinite(Number(data.jobReward)) ? Math.floor(Number(data.jobReward)) : 25;
         allPlayersQuizBypassEl.checked = Boolean(data.allPlayersQuizBypass);
         quizBypassEnabledEl.checked = Boolean(data.quizBypassEnabled);
         teacherMoneyEl.value = Number.isFinite(Number(data.money)) ? Math.floor(Number(data.money)) : 0;
@@ -713,7 +714,7 @@
 
     document.querySelectorAll('button.quick[data-job-reward]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        jobRewardEl.value = btn.getAttribute('data-job-reward') || '100';
+        jobRewardEl.value = btn.getAttribute('data-job-reward') || '25';
       });
     });
 
@@ -790,7 +791,7 @@
         }
         updateScopeBadge(data);
         setComplexitySliderByValue(data.complexityMultiplier ?? 1);
-        jobRewardEl.value = data.jobReward ?? 100;
+        jobRewardEl.value = data.jobReward ?? 25;
         teacherMoneyEl.value = data.money;
         let cashSummary = 'Cash $' + Number(data.money || 0).toLocaleString();
         if (data.moneyTarget && !data.moneyTarget.isSelf) {

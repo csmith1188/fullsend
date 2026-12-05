@@ -1,7 +1,7 @@
 // Mechanic Skill Check & Job Quiz Engine (Server-Authoritative)
 // - Garage skill checks are bound to a concrete pending garage action via POST /api/garage/action/start.
 // - Server verifies teacher status, computes requiredStreak, rolls breakage on failure, and mutates SQLite.
-// - Mechanic Job credits $50 directly in SQLite on each correct answer.
+// - Mechanic Job credits the configured job reward (default $25) directly in SQLite on each correct answer.
 
 import { getRequiredQuestions } from './parts-data.js';
 
@@ -193,7 +193,7 @@ export class JobQuizSession {
     this.earnedCash = 0;
     const defaultReward = (typeof window !== 'undefined' && window.FULL_SEND_USER && Number.isFinite(Number(window.FULL_SEND_USER.jobReward)))
       ? Number(window.FULL_SEND_USER.jobReward)
-      : 100;
+      : 25;
     this.rewardPerCorrect = defaultReward;
     this.done = false;
   }
