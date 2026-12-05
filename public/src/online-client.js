@@ -11,6 +11,8 @@ const MAX_EXTRAPOLATION_SEC = 0.08;
 const SNAP_ERROR_THRESHOLD = 25;
 const MAX_SNAPSHOTS = 24;
 const MAX_PENDING_INPUTS = 90;
+const MAX_PENDING_AGE_MS = 400;
+const INPUT_PUMP_MS = 33; // 30 Hz input transmission decoupled from requestAnimationFrame
 const RACER_COLLISION_DIST = 9.5; // Matches resolveRacerCollisions in physics.js
 
 function lerp(a, b, t) {
@@ -118,6 +120,10 @@ export class OnlineClient {
     this.latestPhase = 'COUNTDOWN';
     this.latestCountdownTimer = 3.0;
     this.latestRaceTime = 0;
+    this.latestFinishGraceTimer = null;
+    this.authFinished = false;
+    this.authExploded = false;
+    this.smoothedFrameDt = FIXED_DT;
 
     this.inputSeq = 0;
     this.pendingInputs = [];
@@ -126,9 +132,12 @@ export class OnlineClient {
     this.dummyParticles = [];
     this.pendingReconcile = null;
     this.pendingBoulderUpdates = null;
+    this.inputPumpInterval = null;
+    this.inputReader = null;
   }
 
   _resetMatchBuffers() {
+    this.stopInputPump();
     this.inputSeq = 0;
     this.pendingInputs = [];
     this.snapshots = [];
@@ -138,6 +147,71 @@ export class OnlineClient {
     this.latestPhase = 'COUNTDOWN';
     this.latestCountdownTimer = 3.0;
     this.latestRaceTime = 0;
+    this.latestFinishGraceTimer = null;
+    this.authFinished = false;
+    this.authExploded = false;
+  }
+
+  /**
+   * Decoupled 30 Hz input pump so low-FPS render frames never starve the server.
+   */
+  startInputPump(readInputFn) {
+    this.stopInputPump();
+    if (typeof readInputFn !== 'function') return;
+    this.inputReader = readInputFn;
+    this.inputPumpInterval = setInterval(() => this._pumpInput(), INPUT_PUMP_MS);
+  }
+
+  stopInputPump() {
+    if (this.inputPumpInterval) {
+      clearInterval(this.inputPumpInterval);
+      this.inputPumpInterval = null;
+    }
+    this.inputReader = null;
+  }
+
+  flushInputNow() {
+    this._pumpInput();
+  }
+
+  _pumpInput() {
+    if (!this.connected || !this.inputReader) return;
+    if (this.latestPhase !== 'RACING' || this.authFinished || this.authExploded) return;
+    const raw = this.inputReader();
+    if (!raw) return;
+
+    this.inputSeq++;
+    const cleanInput = {
+      throttle: raw.throttle,
+      brake: raw.brake,
+      steer: raw.steer,
+      lean: 0,
+      drift: Boolean(raw.drift),
+      boost: Boolean(raw.boost),
+      shiftUp: Boolean(raw.shiftUp),
+      shiftDown: Boolean(raw.shiftDown),
+      toggle4wd: Boolean(raw.toggle4wd),
+    };
+
+    this._send({
+      type: 'input',
+      seq: this.inputSeq,
+      input: cleanInput,
+    });
+
+    this.pendingInputs.push({
+      seq: this.inputSeq,
+      input: cleanInput,
+      sentAt: performance.now(),
+    });
+    if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
+      this.pendingInputs.shift();
+    }
+  }
+
+  updateFrameMetrics(rawFrameDt) {
+    const clamped = Math.max(0.004, Math.min(0.25, Number(rawFrameDt) || FIXED_DT));
+    this.smoothedFrameDt = lerp(this.smoothedFrameDt, clamped, 0.15);
   }
 
   connectAndQueue({ mode = 'single', cupId = 'blue-square', classId = 'STANDARD', scope = 'global', anyEligible = false } = {}) {
@@ -201,6 +275,7 @@ export class OnlineClient {
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return;
       this.connected = false;
+      this.stopInputPump();
       if (this.pingInterval) {
         clearInterval(this.pingInterval);
         this.pingInterval = null;
@@ -327,10 +402,17 @@ export class OnlineClient {
       this.latestPhase = msg.phase;
       this.latestCountdownTimer = msg.countdownTimer;
       this.latestRaceTime = msg.raceTime;
+      this.latestFinishGraceTimer = msg.finishGraceTimer != null ? Number(msg.finishGraceTimer) : null;
 
       const byId = new Map();
       for (const r of msg.racers || []) {
         byId.set(r.id, r);
+      }
+
+      const authSelf = this.yourRacerId ? byId.get(this.yourRacerId) : null;
+      if (authSelf) {
+        this.authFinished = Boolean(authSelf.finished);
+        this.authExploded = Boolean(authSelf.exploded);
       }
 
       const snap = {
@@ -362,12 +444,14 @@ export class OnlineClient {
 
     if (msg.type === 'round_finished') {
       this.latestPhase = 'INTERMISSION';
+      this.stopInputPump();
       if (this.callbacks.onRoundFinished) this.callbacks.onRoundFinished(msg);
       return;
     }
 
     if (msg.type === 'match_finished') {
       this.latestPhase = 'FINISHED';
+      this.stopInputPump();
       if (this.callbacks.onMatchFinished) this.callbacks.onMatchFinished(msg);
     }
   }
@@ -380,6 +464,7 @@ export class OnlineClient {
 
   /**
    * Reconcile local player with latest authoritative snapshot and replay unacknowledged inputs.
+   * Caps prediction replay on low-FPS clients so they stay synced with authoritative server state.
    */
   reconcileLocalPlayer(localRacer, track, totalLaps) {
     if (!this.pendingReconcile || !localRacer || !track) return;
@@ -389,8 +474,15 @@ export class OnlineClient {
     const auth = snap.byId.get(this.yourRacerId);
     if (!auth) return;
 
+    this.authFinished = Boolean(auth.finished);
+    this.authExploded = Boolean(auth.exploded);
+
+    const nowMs = performance.now();
     const ackSeq = Number(snap.acks[this.yourRacerId] || 0);
-    while (this.pendingInputs.length > 0 && this.pendingInputs[0].seq <= ackSeq) {
+    while (
+      this.pendingInputs.length > 0 &&
+      (this.pendingInputs[0].seq <= ackSeq || (nowMs - this.pendingInputs[0].sentAt) > MAX_PENDING_AGE_MS)
+    ) {
       this.pendingInputs.shift();
     }
 
@@ -403,22 +495,46 @@ export class OnlineClient {
     // Reset to authoritative server state
     applySnapshotToRacer(localRacer, auth);
 
-    // Replay unacknowledged local inputs only while racing and not finished
-    if (snap.phase === 'RACING' && !localRacer.finished && !localRacer.exploded) {
+    // Dynamically cap replay ticks when client FPS is struggling so the player
+    // sees where the server actually has their car instead of diverging locally.
+    let maxReplayTicks = 8;
+    if (this.smoothedFrameDt > 0.05) {
+      maxReplayTicks = 0; // < 20 FPS: lock tightly to server pose
+    } else if (this.smoothedFrameDt > 0.035) {
+      maxReplayTicks = 4; // 20-28 FPS: short prediction window
+    }
+
+    // Replay unacknowledged local inputs only while racing and not authoritatively done
+    if (snap.phase === 'RACING' && !this.authFinished && !this.authExploded && maxReplayTicks > 0) {
       this.dummyParticles.length = 0;
-      for (let i = 0; i < this.pendingInputs.length; i++) {
+      let replayedTicks = 0;
+      for (let i = 0; i < this.pendingInputs.length && replayedTicks < maxReplayTicks; i++) {
         const item = this.pendingInputs[i];
-        stepRacerPhysics(
-          localRacer,
-          item.input,
-          track,
-          FIXED_DT,
-          snap.raceTime + (i + 1) * FIXED_DT,
-          this.dummyParticles,
-          totalLaps
-        );
+        const nextTimeMs = (i + 1 < this.pendingInputs.length) ? this.pendingInputs[i + 1].sentAt : nowMs;
+        const spanSec = Math.max(FIXED_DT, Math.min(0.05, (nextTimeMs - item.sentAt) / 1000));
+        const ticksForItem = Math.max(1, Math.min(maxReplayTicks - replayedTicks, Math.round(spanSec / FIXED_DT)));
+        for (let t = 0; t < ticksForItem; t++) {
+          const stepInput = t === 0
+            ? item.input
+            : { ...item.input, shiftUp: false, shiftDown: false, toggle4wd: false };
+          replayedTicks++;
+          stepRacerPhysics(
+            localRacer,
+            stepInput,
+            track,
+            FIXED_DT,
+            snap.raceTime + replayedTicks * FIXED_DT,
+            this.dummyParticles,
+            totalLaps
+          );
+          // Never allow client prediction to mark the player finished before server confirms
+          if (localRacer.finished && !this.authFinished) {
+            localRacer.finished = false;
+            localRacer.finishTime = 0;
+          }
+        }
       }
-    } else {
+    } else if (this.authFinished || this.authExploded || snap.phase !== 'RACING') {
       this.pendingInputs.length = 0;
     }
 
@@ -518,7 +634,8 @@ export class OnlineClient {
   }
 
   /**
-   * Predict local player physics for one 60Hz fixed tick and transmit stamped input to server.
+   * Predict local player physics for one 60Hz fixed tick.
+   * Network input transmission is handled independently by the 30 Hz input pump.
    */
   stepLocalPrediction(localRacer, input, track, dt, raceTime, particles, totalLaps, racers = null, boulders = null) {
     if (!localRacer || !track) return;
@@ -529,8 +646,7 @@ export class OnlineClient {
     localRacer.z -= this.visualErr.z;
     localRacer.heading -= this.visualErr.heading;
 
-    if (this.latestPhase === 'RACING' && !localRacer.finished && !localRacer.exploded) {
-      this.inputSeq++;
+    if (this.latestPhase === 'RACING' && !this.authFinished && !this.authExploded) {
       const cleanInput = {
         throttle: input.throttle,
         brake: input.brake,
@@ -543,26 +659,48 @@ export class OnlineClient {
         toggle4wd: Boolean(input.toggle4wd),
       };
 
-      this._send({
-        type: 'input',
-        seq: this.inputSeq,
-        input: cleanInput,
-      });
-
-      this.pendingInputs.push({ seq: this.inputSeq, input: cleanInput, raceTime });
-      if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
-        this.pendingInputs.shift();
-      }
-
       stepRacerPhysics(localRacer, cleanInput, track, dt, raceTime, particles, totalLaps);
+      // Gate finish strictly on authoritative server state so local prediction
+      // never falsely finishes the car or halts input before the server confirms.
+      if (localRacer.finished && !this.authFinished) {
+        localRacer.finished = false;
+        localRacer.finishTime = 0;
+      }
       this._predictLocalCollisions(localRacer, racers, particles);
       if (boulders && boulders.length > 0) {
         resolveBoulderCollisions([localRacer], boulders, particles);
       }
     }
 
-    // Exponentially decay visual smoothing offset
-    const decay = Math.exp(-14 * dt);
+    // Re-apply smooth visual offset for rendering & camera
+    localRacer.x += this.visualErr.x;
+    localRacer.y += this.visualErr.y;
+    localRacer.z += this.visualErr.z;
+    localRacer.heading += this.visualErr.heading;
+  }
+
+  /**
+   * Decay visual reconciliation offset once per render frame using real elapsed time
+   * so low-FPS clients don't smooth corrections in slow motion.
+   */
+  decayVisualError(localRacer, rawDt) {
+    if (!localRacer) return;
+    if (
+      this.visualErr.x === 0 &&
+      this.visualErr.y === 0 &&
+      this.visualErr.z === 0 &&
+      this.visualErr.heading === 0
+    ) {
+      return;
+    }
+
+    localRacer.x -= this.visualErr.x;
+    localRacer.y -= this.visualErr.y;
+    localRacer.z -= this.visualErr.z;
+    localRacer.heading -= this.visualErr.heading;
+
+    const clampedDt = Math.max(0.001, Math.min(0.25, Number(rawDt) || FIXED_DT));
+    const decay = Math.exp(-14 * clampedDt);
     this.visualErr.x *= decay;
     this.visualErr.y *= decay;
     this.visualErr.z *= decay;
@@ -572,7 +710,6 @@ export class OnlineClient {
     if (Math.abs(this.visualErr.z) < 0.01) this.visualErr.z = 0;
     if (Math.abs(this.visualErr.heading) < 0.001) this.visualErr.heading = 0;
 
-    // Re-apply smooth visual offset for rendering & camera
     localRacer.x += this.visualErr.x;
     localRacer.y += this.visualErr.y;
     localRacer.z += this.visualErr.z;

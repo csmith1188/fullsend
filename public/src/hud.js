@@ -473,6 +473,26 @@ export function renderHUD(ctx, state, assets) {
     ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#ffd24d';
     ctx.fillText('DNF', SCREEN_W * 0.5, 90);
+    if (sessionMode === 'ONLINE' && state.onlineFinishGraceTimer != null) {
+      const graceSec = Math.max(0, Math.ceil(state.onlineFinishGraceTimer));
+      ctx.font = 'bold 10px "Courier New", monospace';
+      ctx.fillStyle = '#dce8ff';
+      ctx.fillText(`RACE ENDING IN ${graceSec}S`, SCREEN_W * 0.5, 108);
+    }
+    ctx.textAlign = 'left';
+  } else if (mode === 'RACING' && sessionMode === 'ONLINE' && state.onlineAuthFinished) {
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 22px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5 + 1, 59);
+    ctx.fillStyle = '#ffe047';
+    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5, 58);
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = '#dce8ff';
+    const subTxt = state.onlineFinishGraceTimer != null
+      ? `RACE ENDING IN ${Math.max(0, Math.ceil(state.onlineFinishGraceTimer))}S`
+      : 'WAITING FOR RACERS...';
+    ctx.fillText(subTxt, SCREEN_W * 0.5, 84);
     ctx.textAlign = 'left';
   } else if (mode === 'RACING' && player.wrongWay) {
     if (Math.floor(raceTime * 6) % 2 === 0) {
@@ -482,6 +502,32 @@ export function renderHUD(ctx, state, assets) {
       ctx.fillText('WRONG WAY!', SCREEN_W * 0.5, 52);
       ctx.textAlign = 'left';
     }
+  }
+
+  // Online finish grace countdown for still-racing players
+  if (
+    mode === 'RACING' &&
+    sessionMode === 'ONLINE' &&
+    !state.onlineAuthFinished &&
+    !player.exploded &&
+    state.onlineFinishGraceTimer != null
+  ) {
+    const graceSec = Math.max(0, Math.ceil(state.onlineFinishGraceTimer));
+    const urgent = graceSec <= 5;
+    const label = `FINISH IN ${graceSec}S`;
+    ctx.font = 'bold 10px "Courier New", monospace';
+    const boxW = Math.ceil(ctx.measureText(label).width) + 16;
+    const bx = Math.round(SCREEN_W * 0.5 - boxW * 0.5);
+    const by = player.wrongWay ? 74 : 46;
+    ctx.fillStyle = urgent ? 'rgba(80, 12, 16, 0.85)' : 'rgba(8, 14, 26, 0.82)';
+    ctx.fillRect(bx, by, boxW, 15);
+    ctx.strokeStyle = urgent ? '#ff4d4d' : '#ffe047';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, 14);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = urgent ? '#ff6b6b' : '#ffe047';
+    ctx.fillText(label, SCREEN_W * 0.5, by + 3);
+    ctx.textAlign = 'left';
   }
 
   ctx.restore();

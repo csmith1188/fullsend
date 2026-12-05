@@ -130,6 +130,8 @@ const gameState = {
   raceTime: 0,
   countdownTimer: 3.0,
   onlinePingMs: null,
+  onlineFinishGraceTimer: null,
+  onlineAuthFinished: false,
   camera: {
     x: 0,
     y: 0,
@@ -1489,6 +1491,9 @@ function pauseRace() {
   if (gameState.mode !== 'RACING' && gameState.mode !== 'COUNTDOWN') return;
   pausedFromMode = gameState.mode;
   gameState.mode = 'PAUSED';
+  if (gameState.sessionMode === 'ONLINE') {
+    onlineClient.flushInputNow();
+  }
   menuNav.pauseIdx = 0;
   audio.silenceEngines(0.03);
   audio.playPause(true);
@@ -1891,7 +1896,10 @@ async function startOnlineMatch(msg) {
   initCameraBehindRacer(gameState.camera, gameState.player);
   gameState.raceTime = 0;
   gameState.countdownTimer = msg.countdownTimer ?? 3.0;
+  gameState.onlineFinishGraceTimer = null;
+  gameState.onlineAuthFinished = false;
   gameState.mode = 'COUNTDOWN';
+  onlineClient.startInputPump(readOnlineInput);
   syncUICanvasVisibility();
 }
 
@@ -2219,11 +2227,12 @@ function showOnlineFinishScreen(msg) {
       onSecondary: null,
     };
   } else {
+    const hasExtrapolated = standings.some((s) => s.extrapolated);
     badge = `ONLINE CONTEST  •  ${(msg && msg.mapName) || gameState.currentMap.name}`;
     rankTitle = me
       ? (me.exploded ? getDnfBannerText(me.dnfReason) : `${ordinal(me.rank)} PLACE!`)
       : 'MATCH COMPLETE';
-    subtitle = 'SERVER-AUTHORITATIVE ONLINE CONTEST  •  NO ENTRY FEE / NO PAYOUT';
+    subtitle = `SERVER-AUTHORITATIVE ONLINE CONTEST${hasExtrapolated ? '  •  ~ SIMULATED' : ''}  •  NO ENTRY FEE / NO PAYOUT`;
 
     rows = standings.map((s) => {
       const isMe = s.id === localId;
@@ -2237,7 +2246,7 @@ function showOnlineFinishScreen(msg) {
       } else {
         timeTxt = s.exploded
           ? `DNF (${getDnfShortLabel(s.dnfReason)})`
-          : (s.finishTime != null ? formatTime(s.finishTime) : 'DNF');
+          : (s.finishTime != null ? `${s.extrapolated ? '~' : ''}${formatTime(s.finishTime)}` : 'DNF');
       }
       const rObj = racerById.get(s.id);
       return {
@@ -4855,6 +4864,9 @@ const keys = new Set();
 let pendingShiftUp = false;
 let pendingShiftDown = false;
 let pendingToggle4wd = false;
+let pendingOnlineShiftUp = false;
+let pendingOnlineShiftDown = false;
+let pendingOnlineToggle4wd = false;
 let pendingP2ShiftUp = false;
 let pendingP2ShiftDown = false;
 let pendingP2Toggle4wd = false;
@@ -5086,12 +5098,23 @@ window.addEventListener('keydown', (e) => {
 
   const m = gameState.mode;
   if (m === 'RACING' || m === 'COUNTDOWN') {
-    if (isNewPress && (e.code === 'KeyE' || e.code === 'BracketRight')) pendingShiftUp = true;
-    else if (isNewPress && (e.code === 'KeyQ' || e.code === 'BracketLeft')) pendingShiftDown = true;
-    else if (isNewPress && e.code === 'KeyF') pendingToggle4wd = true;
-    else if (isNewPress && e.code === 'KeyH') triggerLightOrHorn(gameState.player);
+    if (isNewPress && (e.code === 'KeyE' || e.code === 'BracketRight')) {
+      pendingShiftUp = true;
+      pendingOnlineShiftUp = true;
+    } else if (isNewPress && (e.code === 'KeyQ' || e.code === 'BracketLeft')) {
+      pendingShiftDown = true;
+      pendingOnlineShiftDown = true;
+    } else if (isNewPress && e.code === 'KeyF') {
+      pendingToggle4wd = true;
+      pendingOnlineToggle4wd = true;
+    } else if (isNewPress && e.code === 'KeyH') {
+      triggerLightOrHorn(gameState.player);
+    }
 
     if (e.code === 'Escape' || e.code === 'KeyP') pauseRace();
+    else if (isNewPress && gameState.sessionMode === 'ONLINE' && m === 'RACING') {
+      onlineClient.flushInputNow();
+    }
   } else if (m === 'PAUSED') {
     if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
     else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
@@ -5122,10 +5145,16 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('keyup', (e) => {
   keys.delete(e.code);
+  if (gameState.sessionMode === 'ONLINE' && gameState.mode === 'RACING') {
+    onlineClient.flushInputNow();
+  }
 });
 
 window.addEventListener('blur', () => {
   keys.clear();
+  if (gameState.sessionMode === 'ONLINE' && gameState.mode === 'RACING') {
+    onlineClient.flushInputNow();
+  }
 });
 
 function triggerLightOrHorn(racer) {
@@ -5141,6 +5170,39 @@ function triggerLightOrHorn(racer) {
     racer.headlightsOn = racer.headlightsOn === false ? true : false;
     audio.playHeadlightClick(racer.headlightsOn);
   }
+}
+
+function readOnlineInput() {
+  if (gameState.mode !== 'RACING' || onlineClient.latestPhase !== 'RACING') {
+    pendingOnlineShiftUp = false;
+    pendingOnlineShiftDown = false;
+    pendingOnlineToggle4wd = false;
+    return { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
+  }
+  const kbThrottle = (keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0;
+  const kbBrake = (keys.has('KeyS') || keys.has('ArrowDown')) ? 1 : 0;
+  let kbSteer = 0;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) kbSteer -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) kbSteer += 1;
+
+  const kbDrift = keys.has('ShiftLeft') || keys.has('ShiftRight');
+  const kbBoost = keys.has('Space');
+
+  const pad = latestPad;
+  const throttle = Math.max(kbThrottle, pad.throttle);
+  const brake = Math.max(kbBrake, pad.brake);
+  const steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
+  const drift = kbDrift || pad.drift;
+  const boost = kbBoost || pad.boost;
+
+  const shiftUp = pendingOnlineShiftUp;
+  const shiftDown = pendingOnlineShiftDown;
+  const toggle4wd = pendingOnlineToggle4wd;
+  pendingOnlineShiftUp = false;
+  pendingOnlineShiftDown = false;
+  pendingOnlineToggle4wd = false;
+
+  return { throttle, brake, steer, lean: 0, drift, boost, shiftUp, shiftDown, toggle4wd };
 }
 
 function readPlayerInput() {
@@ -5294,7 +5356,8 @@ function stepSimulation(dt) {
     return;
   }
 
-  // Server-authoritative Online simulation (prediction + reconciliation + interpolation)
+  // Server-authoritative Online simulation (fixed-step local prediction + boulder/particle/camera)
+  // Snapshot reconciliation, visual error decay, and remote interpolation run once per render frame in loop().
   if (
     gameState.sessionMode === 'ONLINE' &&
     (gameState.mode === 'COUNTDOWN' ||
@@ -5303,6 +5366,8 @@ function stepSimulation(dt) {
       gameState.mode === 'FINISHED')
   ) {
     gameState.onlinePingMs = onlineClient.rttMs;
+    gameState.onlineFinishGraceTimer = onlineClient.latestFinishGraceTimer;
+    gameState.onlineAuthFinished = onlineClient.authFinished;
     gameState.countdownTimer = onlineClient.latestCountdownTimer;
     if (onlineClient.latestPhase === 'RACING') {
       gameState.raceTime = Math.max(onlineClient.latestRaceTime, gameState.raceTime + dt);
@@ -5320,9 +5385,6 @@ function stepSimulation(dt) {
         pausedFromMode = 'RACING';
       }
     }
-
-    onlineClient.reconcileLocalPlayer(gameState.player, gameState.track, gameState.totalLaps);
-    onlineClient.applyRemoteInterpolation(gameState.racers);
 
     const neutralInput = { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
     const localInput = (gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING')
@@ -5682,7 +5744,8 @@ const FIXED_DT = 1 / 60;
 
 function loop(now) {
   if (!lastTime) lastTime = now;
-  const frameDt = Math.min(0.05, (now - lastTime) / 1000);
+  const rawFrameDt = Math.min(0.25, Math.max(0, (now - lastTime) / 1000));
+  const frameDt = Math.min(0.05, rawFrameDt);
   lastTime = now;
 
   latestPads = gamepad.pollAll(frameDt);
@@ -5696,9 +5759,18 @@ function loop(now) {
     if (gameState.player2Active && latestPad2.justPressed.y) triggerLightOrHorn(gameState.player2);
   }
   if (gameState.mode === 'RACING') {
-    if (latestPad.justPressed.shiftUp) pendingShiftUp = true;
-    if (latestPad.justPressed.shiftDown) pendingShiftDown = true;
-    if (latestPad.justPressed.lb) pendingToggle4wd = true;
+    if (latestPad.justPressed.shiftUp) {
+      pendingShiftUp = true;
+      pendingOnlineShiftUp = true;
+    }
+    if (latestPad.justPressed.shiftDown) {
+      pendingShiftDown = true;
+      pendingOnlineShiftDown = true;
+    }
+    if (latestPad.justPressed.lb) {
+      pendingToggle4wd = true;
+      pendingOnlineToggle4wd = true;
+    }
     if (latestPad2.justPressed.shiftUp) pendingP2ShiftUp = true;
     if (latestPad2.justPressed.shiftDown) pendingP2ShiftDown = true;
     if (latestPad2.justPressed.lb) pendingP2Toggle4wd = true;
@@ -5706,16 +5778,38 @@ function loop(now) {
     pendingShiftUp = false;
     pendingShiftDown = false;
     pendingToggle4wd = false;
+    pendingOnlineShiftUp = false;
+    pendingOnlineShiftDown = false;
+    pendingOnlineToggle4wd = false;
     pendingP2ShiftUp = false;
     pendingP2ShiftDown = false;
     pendingP2Toggle4wd = false;
   }
   handleGamepadMenuActions(latestPads);
 
+  const isOnlineActive =
+    gameState.sessionMode === 'ONLINE' &&
+    (gameState.mode === 'COUNTDOWN' ||
+      gameState.mode === 'RACING' ||
+      gameState.mode === 'PAUSED' ||
+      gameState.mode === 'FINISHED');
+
+  if (isOnlineActive) {
+    onlineClient.updateFrameMetrics(rawFrameDt);
+    onlineClient.reconcileLocalPlayer(gameState.player, gameState.track, gameState.totalLaps);
+  }
+
   accumulator += frameDt;
   while (accumulator >= FIXED_DT) {
     stepSimulation(FIXED_DT);
     accumulator -= FIXED_DT;
+  }
+
+  if (isOnlineActive) {
+    onlineClient.decayVisualError(gameState.player, rawFrameDt);
+    onlineClient.applyRemoteInterpolation(gameState.racers);
+    gameState.onlineFinishGraceTimer = onlineClient.latestFinishGraceTimer;
+    gameState.onlineAuthFinished = onlineClient.authFinished;
   }
 
   const p1LiveThrottle = Math.max((keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0, latestPad.throttle || 0);

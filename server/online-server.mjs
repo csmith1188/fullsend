@@ -35,8 +35,9 @@ const MIN_PLAYERS = 2;
 const WAIT_FOR_MORE_MS = 15000;
 const FIXED_DT = 1 / 60;
 const SNAPSHOT_EVERY_TICKS = 2; // 30 Hz snapshots from 60 Hz sim for tight position & collision sync
-const MAX_INPUT_QUEUE = 4; // Keep server-side input latency minimal while absorbing jitter
-const MAX_INPUTS_PER_SEC = 90;
+const MAX_INPUTS_PER_SEC = 120;
+const FINISH_GRACE_SEC = 25; // Seconds after 1st connected human finishes before race concludes
+const MAX_RACE_TIME_SEC = 300; // Hard 5-minute race cap so a room can never hang indefinitely
 const WS_MAX_PAYLOAD_BYTES = 16 * 1024;
 const TOURNAMENT_POINTS = [10, 7, 5, 3, 2, 1];
 const ROUND_INTERMISSION_MS = 10000;
@@ -166,6 +167,7 @@ class OnlineRaceRoom {
     this.phase = 'COUNTDOWN'; // COUNTDOWN | RACING | INTERMISSION | FINISHED
     this.countdownTimer = 3.0;
     this.raceTime = 0;
+    this.finishGraceTimer = null;
     this.intermissionTimer = null;
     this.tickCount = 0;
     this.closed = false;
@@ -235,9 +237,12 @@ class OnlineRaceRoom {
           playerMoney: h.playerMoney,
           connected: true,
           racer,
-          inputQueue: [],
-          lastInput: sanitizeInput(null),
+          latestInput: sanitizeInput(null),
+          latestReceivedSeq: 0,
           lastProcessedSeq: 0,
+          pendingShiftUp: false,
+          pendingShiftDown: false,
+          pendingToggle4wd: false,
           roundBreakageRound: -1,
           roundBreakagePromise: null,
           carBroken: false,
@@ -347,9 +352,12 @@ class OnlineRaceRoom {
           racer.totalProgress = -100;
         }
         client.racer = racer;
-        client.inputQueue = [];
-        client.lastInput = sanitizeInput(null);
+        client.latestInput = sanitizeInput(null);
+        client.latestReceivedSeq = 0;
         client.lastProcessedSeq = 0;
+        client.pendingShiftUp = false;
+        client.pendingShiftDown = false;
+        client.pendingToggle4wd = false;
         client.roundBreakageRound = -1;
         client.roundBreakagePromise = null;
 
@@ -464,24 +472,19 @@ class OnlineRaceRoom {
     const client = this.clients.get(racerId);
     if (!client || !client.connected) return;
     const seq = Number(msg.seq) | 0;
-    if (seq <= client.lastProcessedSeq) return;
-    const lastQueued = client.inputQueue.length > 0
-      ? client.inputQueue[client.inputQueue.length - 1].seq
-      : client.lastProcessedSeq;
-    if (seq <= lastQueued) return;
+    if (seq <= client.latestReceivedSeq) return;
 
     const input = sanitizeInput(msg.input);
-    client.inputQueue.push({ seq, input });
-
-    // Keep queue tightly bounded so bursty packets never accumulate permanent input lag,
-    // while preserving one-shot shiftUp/shiftDown/toggle4wd edges from trimmed frames.
-    while (client.inputQueue.length > MAX_INPUT_QUEUE) {
-      const dropped = client.inputQueue.shift();
-      client.lastProcessedSeq = Math.max(client.lastProcessedSeq, dropped.seq);
-      if (dropped.input.shiftUp) client.inputQueue[0].input.shiftUp = true;
-      if (dropped.input.shiftDown) client.inputQueue[0].input.shiftDown = true;
-      if (dropped.input.toggle4wd) client.inputQueue[0].input.toggle4wd = true;
-    }
+    client.latestReceivedSeq = seq;
+    client.latestInput = {
+      ...input,
+      shiftUp: false,
+      shiftDown: false,
+      toggle4wd: false,
+    };
+    if (input.shiftUp) client.pendingShiftUp = true;
+    if (input.shiftDown) client.pendingShiftDown = true;
+    if (input.toggle4wd) client.pendingToggle4wd = true;
   }
 
   handleSelectTournamentBuild(racerId, buildIdx) {
@@ -589,20 +592,16 @@ class OnlineRaceRoom {
         let input;
         const client = r.isHuman ? this.clients.get(r.id) : null;
         if (client && client.connected && !r.finished) {
-          if (client.inputQueue.length > 0) {
-            const next = client.inputQueue.shift();
-            client.lastProcessedSeq = next.seq;
-            client.lastInput = next.input;
-            input = next.input;
-          } else {
-            // Reuse held continuous controls, clear one-shot gear shifts & 4WD toggle
-            input = {
-              ...client.lastInput,
-              shiftUp: false,
-              shiftDown: false,
-              toggle4wd: false,
-            };
-          }
+          client.lastProcessedSeq = client.latestReceivedSeq;
+          input = {
+            ...client.latestInput,
+            shiftUp: client.pendingShiftUp,
+            shiftDown: client.pendingShiftDown,
+            toggle4wd: client.pendingToggle4wd,
+          };
+          client.pendingShiftUp = false;
+          client.pendingShiftDown = false;
+          client.pendingToggle4wd = false;
         } else if (!r.exploded && !r.disconnected) {
           input = computeAIInput(r, this.track, this.racers, leadHuman, dt, this.totalLaps);
         } else {
@@ -627,8 +626,9 @@ class OnlineRaceRoom {
       sorted.forEach((r, idx) => { r.rank = idx + 1; });
 
       // Check finish condition for connected humans:
-      // Online races NEVER end early — even if someone leaves or only 1 player remains,
-      // wait until every remaining connected human finishes or wrecks.
+      // Finish once all connected humans are done, OR once the post-winner finish grace
+      // timer expires, OR once the hard race time cap is reached (prevents stuck rooms
+      // if a low-FPS or tabbed-out client cannot complete the track).
       const connectedHumans = Array.from(this.clients.values()).filter((c) => c.connected);
       if (connectedHumans.length === 0) {
         this.close();
@@ -636,7 +636,24 @@ class OnlineRaceRoom {
       }
       const allHumansDone = connectedHumans.every((c) => isRacerDone(c.racer));
 
-      if (allHumansDone) {
+      if (!allHumansDone && this.finishGraceTimer === null) {
+        const anyHumanFinished = connectedHumans.some((c) => c.racer && c.racer.finished && !c.racer.exploded);
+        if (anyHumanFinished) {
+          this.finishGraceTimer = FINISH_GRACE_SEC;
+        }
+      }
+
+      let graceExpired = false;
+      if (this.finishGraceTimer !== null) {
+        this.finishGraceTimer = Math.max(0, this.finishGraceTimer - dt);
+        if (this.finishGraceTimer <= 0) {
+          graceExpired = true;
+        }
+      }
+
+      const maxTimeExpired = this.raceTime >= MAX_RACE_TIME_SEC;
+
+      if (allHumansDone || graceExpired || maxTimeExpired) {
         this._finishMatch(sorted);
         return;
       }
@@ -683,6 +700,7 @@ class OnlineRaceRoom {
       phase: this.phase,
       countdownTimer: this.countdownTimer,
       raceTime: this.raceTime,
+      finishGraceTimer: this.finishGraceTimer,
       acks,
       racers: this.racers.map(serializeRacerSnapshot),
       boulders: hitBoulders,
@@ -1002,7 +1020,15 @@ class OnlineRaceRoom {
 
     // Single Race mode (no entry fee, no cash payout, still resolves explosion breakage & FacePlace sales)
     this.phase = 'FINISHED';
-    const standings = sortedRacers.map((r, idx) => {
+    const extrapolatedSingle = extrapolateUnfinishedRacers({
+      racers: this.racers,
+      track: this.track,
+      boulders: this.boulders,
+      raceTime: this.raceTime,
+      totalLaps: this.totalLaps,
+      seed: this.seed,
+    });
+    const standings = extrapolatedSingle.map((r, idx) => {
       const c = this.clients.get(r.id);
       const isDisconnected = Boolean((c && !c.connected) || r.disconnected || r.dnfReason === DNF_REASONS.QUIT);
       return {
@@ -1019,6 +1045,7 @@ class OnlineRaceRoom {
         finished: Boolean(r.finished),
         finishTime: r.finished && !r.exploded ? r.finishTime : null,
         bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
+        extrapolated: Boolean(r.extrapolated),
       };
     });
 
@@ -1123,6 +1150,7 @@ class OnlineRaceRoom {
     this.phase = 'COUNTDOWN';
     this.countdownTimer = 3.0;
     this.raceTime = 0;
+    this.finishGraceTimer = null;
     this.boulders = spawnTrackBoulders(this.track);
     this._resetRacersForNextRound();
     this._broadcastMatchStart();
