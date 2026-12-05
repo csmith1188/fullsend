@@ -1,6 +1,6 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
-import { SCREEN_W, SCREEN_H, TOTAL_LAPS, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getWeatherMode } from './config.js';
+import { SCREEN_W, SCREEN_H, TOTAL_LAPS, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode } from './config.js';
 
 function getHudWeatherDisplay(state) {
   const wm = getWeatherMode(state.weather, Boolean(state.isRain));
@@ -1008,26 +1008,76 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
     drawRadioSubtitle(ctx, splitSub, 6, vpH - 50, 138, 210, true);
   }
 
-  // --- Per-viewport alerts ---
-  if (mode === 'RACING' && racer.exploded) {
-    const dnfBanner = getDnfBannerText(racer.dnfReason);
+  // --- Per-viewport alerts / live scoreboard when this player is done while other human races ---
+  if (mode === 'RACING' && (racer.exploded || racer.finished)) {
+    const otherTag = playerNum === 1 ? 'P2' : 'P1';
+    const isDnf = Boolean(racer.exploded);
+    const panelW = 304;
+    const panelX = Math.round((SCREEN_W - panelW) * 0.5) - 24;
+    const panelY = 6;
+    const panelH = vpH - 12;
+
+    ctx.fillStyle = 'rgba(6, 12, 28, 0.92)';
+    ctx.fillRect(panelX, panelY, panelW, panelH);
+    ctx.strokeStyle = isDnf ? '#ff4d4d' : '#35d0ff';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(panelX + 0.5, panelY + 0.5, panelW - 1, panelH - 1);
+
+    const bannerTxt = isDnf
+      ? `${getDnfBannerText(racer.dnfReason)} (DNF) • WAITING FOR ${otherTag}`
+      : `FINISHED ${ordinal(racer.rank)} (${formatTime(racer.finishTime)}) • WAITING FOR ${otherTag}`;
     ctx.textAlign = 'center';
-    ctx.font = 'bold 15px "Courier New", monospace';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-    ctx.fillText(dnfBanner, SCREEN_W * 0.5 + 1, 46);
-    ctx.fillStyle = '#ff3b3b';
-    ctx.fillText(dnfBanner, SCREEN_W * 0.5, 45);
-    ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && racer.finished) {
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 16px "Courier New", monospace';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-    ctx.fillText(`FINISHED! ${ordinal(racer.rank)}`, SCREEN_W * 0.5 + 1, 45);
-    ctx.fillStyle = '#ffe047';
-    ctx.fillText(`FINISHED! ${ordinal(racer.rank)}`, SCREEN_W * 0.5, 44);
-    ctx.font = 'bold 10px "Courier New", monospace';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(formatTime(racer.finishTime), SCREEN_W * 0.5, 64);
+    ctx.font = 'bold 9px "Courier New", monospace';
+    ctx.fillStyle = isDnf ? '#ff6b6b' : '#ffe047';
+    ctx.fillText(bannerTxt, panelX + panelW * 0.5, panelY + 5);
+
+    const sortedLive = [...racers].sort((a, b) => {
+      if (a.exploded && !b.exploded) return 1;
+      if (!a.exploded && b.exploded) return -1;
+      const ra = a.rank || 99;
+      const rb = b.rank || 99;
+      if (ra !== rb) return ra - rb;
+      return (b.totalProgress || 0) - (a.totalProgress || 0);
+    });
+
+    const listY = panelY + 18;
+    const rowH = Math.min(16, Math.floor((panelH - 22) / Math.max(1, Math.min(6, sortedLive.length))));
+    const totalLaps = state.totalLaps || TOTAL_LAPS;
+    sortedLive.slice(0, 6).forEach((rc, idx) => {
+      const ry = listY + idx * rowH;
+      const isP1Row = rc.playerNum === 1;
+      const isP2Row = rc.playerNum === 2;
+      if (isP1Row) {
+        ctx.fillStyle = 'rgba(53, 208, 255, 0.20)';
+        ctx.fillRect(panelX + 3, ry, panelW - 6, rowH - 1);
+      } else if (isP2Row) {
+        ctx.fillStyle = 'rgba(255, 136, 48, 0.22)';
+        ctx.fillRect(panelX + 3, ry, panelW - 6, rowH - 1);
+      }
+      ctx.font = 'bold 8px "Courier New", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = rc.exploded ? '#ff6b6b' : (rc.rank === 1 ? '#ffe047' : '#dce8ff');
+      const placeStr = rc.exploded ? 'DNF' : ordinal(rc.rank || (idx + 1));
+      ctx.fillText(placeStr, panelX + 7, ry + 3);
+
+      const label = String(rc.name || 'RACER').slice(0, 18);
+      ctx.fillStyle = isP1Row ? '#7de3ff' : (isP2Row ? '#ffb866' : (rc.exploded ? '#7a8ba3' : '#ffffff'));
+      ctx.fillText(label, panelX + 36, ry + 3);
+
+      ctx.textAlign = 'right';
+      if (rc.exploded) {
+        ctx.fillStyle = '#ff6b6b';
+        ctx.fillText(getDnfShortLabel(rc.dnfReason), panelX + panelW - 7, ry + 3);
+      } else if (rc.finished) {
+        ctx.fillStyle = '#52ff9b';
+        ctx.fillText(`FIN ${formatTime(rc.finishTime || 0)}`, panelX + panelW - 7, ry + 3);
+      } else {
+        const lapStr = Number.isFinite(totalLaps) ? `L${Math.min(rc.lap || 1, totalLaps)}/${totalLaps}` : `L${rc.lap || 1}`;
+        const hpPct = Math.max(0, Math.min(100, Math.round(rc.integrity || 0)));
+        ctx.fillStyle = '#dce8ff';
+        ctx.fillText(`${lapStr} ${hpPct}%`, panelX + panelW - 7, ry + 3);
+      }
+    });
     ctx.textAlign = 'left';
   } else if (mode === 'RACING' && racer.wrongWay) {
     if (Math.floor(raceTime * 6) % 2 === 0) {

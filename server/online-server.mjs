@@ -94,7 +94,7 @@ function sendJson(ws, payload) {
 }
 
 function isRacerDone(r) {
-  return Boolean(r && r.finished && (!r.exploded || r.explodeTimer >= 1.15));
+  return Boolean(r && (r.finished || r.exploded));
 }
 
 function serializeRacerSnapshot(r) {
@@ -541,6 +541,36 @@ class OnlineRaceRoom {
     client.pendingBackupIdx = idx;
     if (client.ws && client.ws.readyState === WebSocket.OPEN) {
       sendJson(client.ws, { type: 'tournament_build_selected', buildIdx: idx });
+    }
+  }
+
+  handleForfeit(racerId) {
+    if (this.closed || (this.phase !== 'COUNTDOWN' && this.phase !== 'RACING')) return;
+    const client = this.clients.get(racerId);
+    if (!client || !client.connected || !client.racer) return;
+    const r = client.racer;
+    if (r.finished || r.exploded) return;
+
+    r.finished = true;
+    r.exploded = true;
+    r.dnfReason = DNF_REASONS.FORFEIT;
+    r.explodeTimer = 1.2;
+    r.speed = 0;
+    r.vx = 0;
+    r.vy = 0;
+    r.vz = 0;
+    r.recharging = false;
+    r.manualBoosting = false;
+    r.boostTimer = 0;
+
+    const sorted = [...this.racers].sort((a, b) => b.totalProgress - a.totalProgress);
+    sorted.forEach((rc, idx) => { rc.rank = idx + 1; });
+
+    this._broadcastSnapshot();
+
+    const connectedHumans = Array.from(this.clients.values()).filter((c) => c.connected);
+    if (connectedHumans.length > 0 && connectedHumans.every((c) => isRacerDone(c.racer))) {
+      this._finishMatch(sorted);
     }
   }
 
@@ -1987,6 +2017,10 @@ export function attachOnlineServer({
       } else if (msg.type === 'select_tournament_build') {
         if (entry.room && entry.racerId) {
           entry.room.handleSelectTournamentBuild(entry.racerId, msg.buildIdx);
+        }
+      } else if (msg.type === 'forfeit') {
+        if (entry.room && entry.racerId) {
+          entry.room.handleForfeit(entry.racerId);
         }
       } else if (msg.type === 'input') {
         const now = Date.now();

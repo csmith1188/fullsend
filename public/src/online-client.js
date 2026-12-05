@@ -342,6 +342,10 @@ export class OnlineClient {
     this._send({ type: 'select_tournament_build', buildIdx });
   }
 
+  sendForfeit() {
+    this._send({ type: 'forfeit' });
+  }
+
   _send(payload) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));

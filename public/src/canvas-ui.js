@@ -4,7 +4,7 @@
 // in a single fixed 1280x720 logical canvas space for 100% consistent typography
 // and element sizing across every screen.
 
-import { VEHICLES, RACE_GRID_SIZE, SPEED_TO_MPH, applyBuildToSpec, getDnfShortLabel } from './config.js';
+import { VEHICLES, RACE_GRID_SIZE, SPEED_TO_MPH, applyBuildToSpec, getDnfShortLabel, getDnfBannerText } from './config.js';
 import {
   MAPS,
   CUPS,
@@ -5442,12 +5442,20 @@ export class CanvasMenuUI {
       ctx.fillText('MATCH CONTINUES LIVE ON SERVER', UI_W * 0.5, fy + 76);
     }
 
+    const canOnlineForfeit = isOnline && !vm.onlinePlayerDone;
     const btns = isOnline
-      ? [
-          { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
-          { id: 'pause-1', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
-          { id: 'pause-2', label: 'LEAVE MATCH', variant: 'danger', onClick: vm.actions.quitToMenu },
-        ]
+      ? (canOnlineForfeit
+        ? [
+            { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
+            { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound },
+            { id: 'pause-2', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
+            { id: 'pause-3', label: 'LEAVE MATCH', variant: 'danger', onClick: vm.actions.quitToMenu },
+          ]
+        : [
+            { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
+            { id: 'pause-1', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
+            { id: 'pause-2', label: 'LEAVE MATCH', variant: 'danger', onClick: vm.actions.quitToMenu },
+          ])
       : [
           { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
           isForfeitable
@@ -5458,7 +5466,7 @@ export class CanvasMenuUI {
           { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },
         ];
     const gap = 12;
-    const bw = isOnline ? 200 : 144;
+    const bw = isOnline ? (canOnlineForfeit ? 170 : 200) : 144;
     const totalW = btns.length * bw + (btns.length - 1) * gap;
     const sx = Math.round((UI_W - totalW) * 0.5);
     const by = fy + 118;
@@ -5535,12 +5543,16 @@ export class CanvasMenuUI {
     ctx.fillText(this._fitText(ctx, subLine, innerW), innerX, cursorY);
     cursorY += 24;
 
-    // Locked status banner when online player has finished or DNF'd
+    // Locked status banner when online player has finished, wrecked, or forfeited
     if (rs.locked && rs.localStatus) {
       const isDnf = Boolean(rs.localStatus.exploded);
-      const bannerText = isDnf
-        ? 'WRECKED (DNF) • WAITING FOR RACE TO END'
-        : `FINISHED ${ordinal(rs.localStatus.rank)} • WAITING FOR RACE TO END`;
+      const graceTxt = rs.finishGraceTimer != null
+        ? ` (${Math.max(0, Math.ceil(rs.finishGraceTimer))}S)`
+        : '';
+      const statusPrefix = isDnf
+        ? `${getDnfBannerText(rs.localStatus.dnfReason)} (DNF)`
+        : `FINISHED ${ordinal(rs.localStatus.rank)}`;
+      const bannerText = `${statusPrefix} • WAITING FOR PLAYERS${graceTxt}`;
       this._drawPill(ctx, innerX, cursorY, innerW, 32, bannerText, {
         bg: isDnf ? '#2e0c14' : '#0b2919',
         border: isDnf ? COL.red : COL.green,

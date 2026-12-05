@@ -217,7 +217,7 @@ async function testDeterministicReplayVerification() {
       }
     }
     stepRacerPhysics(simRacer, input, track, FIXED_DT, raceTime, particles, totalLaps);
-    if (simRacer.finished && (!simRacer.exploded || simRacer.explodeTimer >= 1.15)) {
+    if (simRacer.finished || simRacer.exploded) {
       break;
     }
   }

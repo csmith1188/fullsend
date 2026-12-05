@@ -1913,6 +1913,14 @@ router.post('/races/contest/finish', async (req, res) => {
     });
 
     if (!replay.ok) {
+      console.warn('[API] POST /api/races/contest/finish replay rejected:', {
+        userId,
+        mapId: c.mapId,
+        classId: c.classId,
+        isRain: Boolean(c.isRain),
+        forfeit: isForfeit,
+        error: replay.error,
+      });
       return res.status(400).json({ error: replay.error || 'Contest replay verification failed.' });
     }
 

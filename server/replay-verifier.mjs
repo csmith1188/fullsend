@@ -36,7 +36,7 @@ function clamp(v, lo, hi) {
 }
 
 function isRacerDone(r) {
-  return Boolean(r && r.finished && (!r.exploded || r.explodeTimer >= 1.15));
+  return Boolean(r && (r.finished || r.exploded));
 }
 
 function makeNeutralInput() {
