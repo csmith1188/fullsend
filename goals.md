@@ -1,16 +1,18 @@
 # Bugs
 
+# Maps
+- Dirt Gap Pavement paths
+- Gates?
+- Square + rotate with mouse wheel
+
 # Features
-
-- Trucks need power boost
-
 - Aspect Ratio settings
 - Water slow / snorkel, fishing minigame
 - Tools decrease questions needed for a specific task (remove, install, repair)
 - engine mileage and maintenance wear
 
 # Story
-- Trophy Room shows calender, win record, earnings vs entry fees, money spent of parts/services, and awards.
+- Trophy Room / Office shows calender, win record, earnings vs entry fees, money spent of parts/services, reciept list and awards.
 - Answer X questions per day.
 - Contests and tournaments ends the day. If you can't afford either, the contest button intead ends the day.
 - Time trials and practice are inifinite.
@@ -26,9 +28,9 @@
 
 # Characters
 - Gravel: Shop to pay to repair instead of doing it yourself. Half of retail price to repair.
-- David: Recolors your car
+- David: Recolors your car. Will reduce all checks by one question (minimum 1) if you buy him a case of beer.
 - Mark: Sells high end. Amazon only sells low and std
-- Ace: Autoparts store is more expnsive but instant
+- Ace: Autoparts store is more expnsive low and standard but instant
 - Pit Girl: ...? Just in your garage?
 
 # Ideas
