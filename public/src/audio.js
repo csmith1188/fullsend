@@ -593,6 +593,15 @@ export class RetroAudioEngine {
     this.radioQueue = [];
     this.radioSource = null;
     this.radioGapTimeout = null;
+    this.radioActiveTarget = null;
+    this.radioPortrait = {
+      p1: 0,
+      p2: 0,
+    };
+    this.radioPortraitHold = {
+      p1: 0,
+      p2: 0,
+    };
     this.radioSubtitles = {
       p1: null,
       p2: null,
@@ -1380,12 +1389,28 @@ export class RetroAudioEngine {
   }
 
   _tickRadioSubtitles(dt) {
+    const slideInSec = 0.28;
+    const slideOutSec = 0.32;
+    const hasAudioLine = Boolean(this.radioSource || this.radioGapTimeout !== null || this.radioQueue.length > 0);
     for (const key of ['p1', 'p2']) {
       const sub = this.radioSubtitles[key];
-      if (!sub) continue;
-      sub.remaining -= dt;
-      if (sub.remaining <= 0) {
-        this.radioSubtitles[key] = null;
+      if (sub) {
+        sub.remaining -= dt;
+        if (sub.remaining <= 0) {
+          this.radioSubtitles[key] = null;
+        }
+      }
+
+      if (this.radioPortraitHold[key] > 0) {
+        this.radioPortraitHold[key] = Math.max(0, this.radioPortraitHold[key] - dt);
+      }
+
+      const isActive = (hasAudioLine && this.radioActiveTarget === key) || this.radioPortraitHold[key] > 0;
+      const cur = this.radioPortrait[key] || 0;
+      if (isActive) {
+        this.radioPortrait[key] = Math.min(1, cur + dt / slideInSec);
+      } else {
+        this.radioPortrait[key] = Math.max(0, cur - dt / slideOutSec);
       }
     }
   }
@@ -1400,6 +1425,10 @@ export class RetroAudioEngine {
     gameState.radioSubtitles = {
       p1: toView(this.radioSubtitles.p1),
       p2: toView(this.radioSubtitles.p2),
+    };
+    gameState.radioPortrait = {
+      p1: this.radioPortrait.p1 || 0,
+      p2: this.radioPortrait.p2 || 0,
     };
   }
 
@@ -1418,8 +1447,13 @@ export class RetroAudioEngine {
       }
       this.radioSource = null;
     }
+    this.radioActiveTarget = null;
+    this.radioPortraitHold.p1 = 0;
+    this.radioPortraitHold.p2 = 0;
     if (clearSubtitles) {
       this._clearRadioSubtitles();
+      this.radioPortrait.p1 = 0;
+      this.radioPortrait.p2 = 0;
     }
   }
 
@@ -1438,6 +1472,7 @@ export class RetroAudioEngine {
       const text = cleanIds.map((id) => RADIO_CLIP_TEXT[id]).filter(Boolean).join(' ');
       if (text) {
         this._setRadioSubtitle(target, text, Math.max(2.2, cleanIds.length * 1.6));
+        this.radioPortraitHold[key] = Math.max(1.6, cleanIds.length * 1.3);
       }
       return;
     }
@@ -1466,6 +1501,7 @@ export class RetroAudioEngine {
     if (!this._canPlay() || this.radioQueue.length === 0) {
       this.radioQueue.length = 0;
       this.radioSource = null;
+      this.radioActiveTarget = null;
       return;
     }
 
@@ -1500,6 +1536,7 @@ export class RetroAudioEngine {
     }
 
     this.radioSource = src;
+    this.radioActiveTarget = item.target === 'p2' ? 'p2' : 'p1';
     src.onended = () => {
       if (this.radioSource !== src) return;
       this.radioSource = null;
@@ -1512,6 +1549,8 @@ export class RetroAudioEngine {
         } else {
           this._playNextRadioClip();
         }
+      } else {
+        this.radioActiveTarget = null;
       }
     };
     src.start(now);

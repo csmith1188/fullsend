@@ -47,6 +47,26 @@ export function ordinal(n) {
   return `${n}TH`;
 }
 
+function drawRadioPortrait(ctx, img, progress, bottomY, targetW) {
+  if (!img || !Number.isFinite(progress) || progress <= 0.001) return;
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (!imgW || !imgH) return;
+
+  const t = Math.max(0, Math.min(1, progress));
+  const eased = 1 - Math.pow(1 - t, 3);
+  const drawW = targetW;
+  const drawH = Math.round(drawW * (imgH / imgW));
+  const x = Math.round(-drawW + eased * drawW);
+  const y = bottomY - drawH;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, x, y, drawW, drawH);
+  ctx.restore();
+}
+
 function drawRadioSubtitle(ctx, subtitle, x, bottomY, minW, maxW, compact = false) {
   if (!subtitle || !subtitle.text || subtitle.alpha <= 0.01) return;
 
@@ -167,6 +187,11 @@ export function renderHUD(ctx, state, assets) {
 
   ctx.save();
   ctx.textBaseline = 'top';
+
+  // --- Radio Crew Portrait (slides in from bottom-left behind HUD elements) ---
+  if (assets && assets.pitGirlRadioImg && state.radioPortrait && state.radioPortrait.p1 > 0.001) {
+    drawRadioPortrait(ctx, assets.pitGirlRadioImg, state.radioPortrait.p1, SCREEN_H, 161);
+  }
 
   // --- Top-left: Mode / Rank & Lap ---
   const sessionMode = state.sessionMode || 'TOURNAMENT';
@@ -711,7 +736,7 @@ function renderBrokenPartsList(ctx, racer, opts) {
   ctx.restore();
 }
 
-function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
+function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) {
   if (!racer) return;
   const { racers, raceTime, mode } = state;
   const sessionMode = state.sessionMode || 'TOURNAMENT';
@@ -724,6 +749,14 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH) {
   ctx.clip();
   ctx.translate(0, vpY);
   ctx.textBaseline = 'top';
+
+  // --- Radio Crew Portrait (slides in from bottom-left behind HUD elements) ---
+  const splitPortrait = state.radioPortrait
+    ? (playerNum === 2 ? state.radioPortrait.p2 : state.radioPortrait.p1)
+    : 0;
+  if (assets && assets.pitGirlRadioImg && splitPortrait > 0.001) {
+    drawRadioPortrait(ctx, assets.pitGirlRadioImg, splitPortrait, vpH, 95);
+  }
 
   // --- Top-left: P1/P2 Tag + Rank/Mode + Lap + Time ---
   drawPanel(ctx, 6, 4, 136, 30);
@@ -995,8 +1028,8 @@ export function renderSplitScreenHUD(ctx, state, assets) {
   const halfH = Math.floor(SCREEN_H / 2);
 
   // Per-player HUDs
-  renderSplitViewportHUD(ctx, state.player, 1, state, 0, halfH);
-  renderSplitViewportHUD(ctx, state.player2, 2, state, halfH, SCREEN_H - halfH);
+  renderSplitViewportHUD(ctx, state.player, 1, state, 0, halfH, assets);
+  renderSplitViewportHUD(ctx, state.player2, 2, state, halfH, SCREEN_H - halfH, assets);
 
   ctx.save();
   ctx.textBaseline = 'top';

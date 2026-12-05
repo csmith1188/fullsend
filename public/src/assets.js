@@ -1325,7 +1325,7 @@ function countMapAssetFiles(mapDef) {
 
 export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
   const mapDef = initialMap || MAPS[0];
-  bootProgressTotal = PARTS_LIST.length + countMapAssetFiles(mapDef) + 6;
+  bootProgressTotal = PARTS_LIST.length + countMapAssetFiles(mapDef) + 7;
   bootProgressDone = 0;
   bootProgressCb = onProgress || null;
   if (bootProgressCb) {
@@ -1339,13 +1339,14 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
       .catch(() => [part.id, null])
   );
 
-  const [carSheetImg, suvSheetImg, cherokeeSheetImg, truckSheetImg, controlsSnesImg, controlsKeyboardImg, mapBundle, iconEntries] = await Promise.all([
+  const [carSheetImg, suvSheetImg, cherokeeSheetImg, truckSheetImg, controlsSnesImg, controlsKeyboardImg, pitGirlRadioImg, mapBundle, iconEntries] = await Promise.all([
     loadImage('assets/car-sprites.png'),
     loadImage('assets/suv-sprites.png'),
     loadImage('assets/cherokee-sprites.png'),
     loadImage('assets/truck-sprites.png'),
     loadImage('assets/ui/controls-snes.png').catch(() => null),
     loadImage('assets/ui/controls-keyboard.png').catch(() => null),
+    loadImage('assets/gfx/pit_girl_radio_cropped.png').catch(() => null),
     loadMapBundle(initialMap),
     Promise.all(partIconPromises),
   ]);
@@ -1376,6 +1377,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     partIcons,
     controlsSnesImg,
     controlsKeyboardImg,
+    pitGirlRadioImg,
     boulderSheet: createBoulderSpriteSheet(),
     treeSheet: createTreeSpriteSheet(),
     grassTuftSheet: createGrassTuftSpriteSheet(),

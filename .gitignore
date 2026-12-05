@@ -3,3 +3,4 @@ node_modules/
 db/database.db
 db/sessions.db
 *.log
+assets/dirtshark/Backup
