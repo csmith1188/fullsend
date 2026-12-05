@@ -5599,7 +5599,34 @@ function stepSimulation(dt) {
     }
 
     if (gameState.racers.length > 1) {
-      resolveRacerCollisions(gameState.racers, gameState.particles);
+      const collisionEvents = gameState.mode === 'RACING' ? [] : null;
+      resolveRacerCollisions(gameState.racers, gameState.particles, collisionEvents);
+      if (collisionEvents && collisionEvents.length > 0) {
+        const p1 = gameState.player;
+        const p2 = gameState.player2Active ? gameState.player2 : null;
+        for (let i = 0; i < collisionEvents.length; i++) {
+          const { a, b, dmgA, dmgB } = collisionEvents[i];
+          const aIsP1 = a === p1;
+          const bIsP1 = b === p1;
+          const aIsP2 = Boolean(p2 && a === p2);
+          const bIsP2 = Boolean(p2 && b === p2);
+          const aIsHuman = aIsP1 || aIsP2;
+          const bIsHuman = bIsP1 || bIsP2;
+          if (aIsHuman === bIsHuman) continue; // Ignore AI-vs-AI or P1-vs-P2
+
+          const rival = aIsHuman ? b : a;
+          const playerDmg = aIsHuman ? dmgA : dmgB;
+          const rivalDmg = aIsHuman ? dmgB : dmgA;
+          const target = (aIsP2 || bIsP2) ? 'p2' : 'p1';
+          const pan = p2 ? (target === 'p2' ? 0.35 : -0.35) : 0;
+
+          if (rivalDmg > playerDmg) {
+            audio.triggerRivalRadio('you_hit_them', rival, pan, target);
+          } else if (playerDmg > rivalDmg) {
+            audio.triggerRivalRadio('they_hit_you', rival, pan, target);
+          }
+        }
+      }
     }
     resolveBoulderCollisions(gameState.racers, gameState.boulders, gameState.particles);
     stepBoulders(gameState.boulders, gameState.track, dt, gameState.particles);

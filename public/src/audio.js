@@ -52,6 +52,27 @@ const RADIO_CLIP_IDS = [
   'not-gonna-go',
   'send-a-tow',
   'pack-it-up',
+  // Rival radio lines (4 male voices x 5 triggers)
+  'rival-gravel-passes-you',
+  'rival-david-passes-you',
+  'rival-mark-passes-you',
+  'rival-ace-passes-you',
+  'rival-gravel-pass-them',
+  'rival-david-pass-them',
+  'rival-mark-pass-them',
+  'rival-ace-pass-them',
+  'rival-gravel-you-hit-them',
+  'rival-david-you-hit-them',
+  'rival-mark-you-hit-them',
+  'rival-ace-you-hit-them',
+  'rival-gravel-they-hit-you',
+  'rival-david-they-hit-you',
+  'rival-mark-they-hit-you',
+  'rival-ace-they-hit-you',
+  'rival-gravel-forfeit',
+  'rival-david-forfeit',
+  'rival-mark-forfeit',
+  'rival-ace-forfeit',
 ];
 
 const RADIO_CLIP_TEXT = Object.freeze({
@@ -88,7 +109,75 @@ const RADIO_CLIP_TEXT = Object.freeze({
   'not-gonna-go': "She's not gonna go any further",
   'send-a-tow': "We'll send in a tow for you.",
   'pack-it-up': "Pack it up. It's over.",
+  // Rival radio subtitles
+  'rival-gravel-passes-you': 'GRAVEL: Get outta my way!',
+  'rival-david-passes-you': 'DAVID: Eat my dust!',
+  'rival-mark-passes-you': 'MARK: Better luck next time.',
+  'rival-ace-passes-you': 'ACE: See ya never!',
+  'rival-gravel-pass-them': "GRAVEL: I'm coming for ya!",
+  'rival-david-pass-them': 'DAVID: Get back here!',
+  'rival-mark-pass-them': 'MARK: Ah dang!',
+  'rival-ace-pass-them': 'ACE: Hmph!',
+  'rival-gravel-you-hit-them': "GRAVEL: You'll pay for that!",
+  'rival-david-you-hit-them': 'DAVID: Watch it, pal!',
+  'rival-mark-you-hit-them': 'MARK: Watch the sportsmanship!',
+  'rival-ace-you-hit-them': 'ACE: I just had this wrapped!',
+  'rival-gravel-they-hit-you': 'GRAVEL: See you in hell!',
+  'rival-david-they-hit-you': 'DAVID: Have fun fixing that!',
+  'rival-mark-they-hit-you': 'MARK: Sorry about that!',
+  'rival-ace-they-hit-you': 'ACE: Get off the road!',
+  'rival-gravel-forfeit': 'GRAVEL: Goddammit!',
+  'rival-david-forfeit': 'DAVID: Not another one!',
+  'rival-mark-forfeit': 'MARK: I did my best.',
+  'rival-ace-forfeit': 'ACE: My beautiful car!',
 });
+
+const RIVAL_VOICES = ['gravel', 'david', 'mark', 'ace'];
+const RIVAL_VOICE_BY_CHASSIS_ID = Object.freeze({
+  truck: 'gravel',       // FULL-SIZE TRUCK
+  suv_4dr: 'david',      // 4-DOOR SUV
+  compact_2dr: 'mark',   // 2-DOOR COMPACT
+  cars: 'ace',           // CARS
+});
+const RIVAL_VOICE_BY_BODY = Object.freeze({
+  truck: 'gravel',       // FULL-SIZE TRUCK
+  cherokee: 'david',     // 4-DOOR SUV
+  suv: 'mark',           // 2-DOOR COMPACT
+  car: 'ace',            // CARS
+});
+const RIVAL_TRIGGER_CLIP_SUFFIX = Object.freeze({
+  passes_you: 'passes-you',
+  pass_them: 'pass-them',
+  you_hit_them: 'you-hit-them',
+  they_hit_you: 'they-hit-you',
+  forfeit: 'forfeit',
+});
+const RIVAL_PLAY_CHANCE = 0.5;
+const RIVAL_GLOBAL_COOLDOWN_SEC = 5.0;
+const RIVAL_PASS_HYSTERESIS = 0.0015;
+
+function createRivalCooldowns() {
+  return {
+    passes_you: 0,
+    pass_them: 0,
+    you_hit_them: 0,
+    they_hit_you: 0,
+    forfeit: 0,
+  };
+}
+
+function resolveRivalVoice(racer) {
+  if (!racer) return RIVAL_VOICES[0];
+  const chassisId = racer.build?.chassisId || racer.spec?._build?.chassisId;
+  if (chassisId && RIVAL_VOICE_BY_CHASSIS_ID[chassisId]) {
+    return RIVAL_VOICE_BY_CHASSIS_ID[chassisId];
+  }
+  const body = racer.body || racer.spec?.body;
+  if (body && RIVAL_VOICE_BY_BODY[body]) {
+    return RIVAL_VOICE_BY_BODY[body];
+  }
+  return RIVAL_VOICES[0];
+}
 
 const RADIO_POOLS = {
   finalLapFollowup: ['full-send', 'drive-home', 'use-it-or-lose-it'],
@@ -602,6 +691,11 @@ export class RetroAudioEngine {
       p1: 0,
       p2: 0,
     };
+    this.radioCurrentIsRival = false;
+    this.rivalTriggerCooldowns = createRivalCooldowns();
+    this.p1RivalPassState = new Map();
+    this.p2RivalPassState = new Map();
+    this.rivalForfeitAnnounced = new Set();
     this.radioSubtitles = {
       p1: null,
       p2: null,
@@ -1373,13 +1467,14 @@ export class RetroAudioEngine {
     return pick;
   }
 
-  _setRadioSubtitle(target, text, durationSec = 2.4) {
+  _setRadioSubtitle(target, text, durationSec = 2.4, { isRival = false } = {}) {
     if (!text) return;
     const key = target === 'p2' ? 'p2' : 'p1';
     this.radioSubtitles[key] = {
       text,
       remaining: Math.max(0.8, durationSec),
       fadeSec: 0.3,
+      isRival,
     };
   }
 
@@ -1434,6 +1529,7 @@ export class RetroAudioEngine {
 
   stopRadio({ clearSubtitles = false } = {}) {
     this.radioQueue.length = 0;
+    this.radioCurrentIsRival = false;
     if (this.radioGapTimeout !== null) {
       clearTimeout(this.radioGapTimeout);
       this.radioGapTimeout = null;
@@ -1457,31 +1553,41 @@ export class RetroAudioEngine {
     }
   }
 
-  queueRadioClips(clipIds, pan = 0, { interrupt = false, target = 'p1' } = {}) {
-    if (!clipIds || clipIds.length === 0) return;
+  queueRadioClips(clipIds, pan = 0, { interrupt = false, target = 'p1', isRival = false } = {}) {
+    if (!clipIds || clipIds.length === 0) return false;
     const cleanIds = clipIds.filter(Boolean);
-    if (cleanIds.length === 0) return;
+    if (cleanIds.length === 0) return false;
 
     const canPlayAudio = this._canPlay() && this.volumes.radio > 0.001;
     const valid = canPlayAudio ? cleanIds.filter((id) => this.radioBuffers.has(id)) : [];
 
+    // Pit-girl radio ALWAYS takes priority over rival voice lines and interrupts them.
+    // Rival voice lines are subordinate to all other voice lines and never interrupt.
+    const shouldInterruptRival = !isRival && this.radioCurrentIsRival;
+
     if (valid.length === 0) {
       // Still show subtitles even when radio audio is muted or buffers aren't loaded yet
       const key = target === 'p2' ? 'p2' : 'p1';
-      if (!interrupt && this.radioSubtitles[key]) return;
+      const activeSub = this.radioSubtitles[key];
+      if (isRival && activeSub) return false;
+      if (!interrupt && activeSub && !activeSub.isRival) return false;
       const text = cleanIds.map((id) => RADIO_CLIP_TEXT[id]).filter(Boolean).join(' ');
       if (text) {
-        this._setRadioSubtitle(target, text, Math.max(2.2, cleanIds.length * 1.6));
+        this._setRadioSubtitle(target, text, Math.max(2.2, cleanIds.length * 1.6), { isRival });
         this.radioPortraitHold[key] = Math.max(1.6, cleanIds.length * 1.3);
+        return true;
       }
-      return;
+      return false;
     }
 
-    if (interrupt) {
+    const radioBusy = Boolean(this.radioSource || this.radioQueue.length > 0 || this.radioGapTimeout !== null);
+    if (isRival) {
+      if (radioBusy) return false;
+    } else if (interrupt || shouldInterruptRival) {
       this.stopRadio();
-    } else if (this.radioSource || this.radioQueue.length > 0) {
-      // Avoid piling up stale chatter while a transmission is already playing
-      return;
+    } else if (radioBusy) {
+      // Avoid piling up stale chatter while a pit-girl transmission is already playing
+      return false;
     }
 
     for (let i = 0; i < valid.length; i++) {
@@ -1489,11 +1595,66 @@ export class RetroAudioEngine {
         id: valid[i],
         pan,
         target,
+        isRival,
         gapMs: i < valid.length - 1 ? 75 : 0,
       });
     }
     if (!this.radioSource && this.radioGapTimeout === null) {
       this._playNextRadioClip();
+    }
+    return true;
+  }
+
+  triggerRivalRadio(triggerType, rivalRacer, pan = 0, target = 'p1') {
+    const suffix = RIVAL_TRIGGER_CLIP_SUFFIX[triggerType];
+    if (!suffix || !rivalRacer) return false;
+
+    // 5-second global cooldown for all characters of the same trigger type
+    if ((this.rivalTriggerCooldowns[triggerType] || 0) > 0) return false;
+
+    // Subordinate to all other voice lines: do not interrupt or play while radio is busy
+    if (this.radioSource || this.radioQueue.length > 0 || this.radioGapTimeout !== null) {
+      return false;
+    }
+
+    // 50% chance to play when triggered
+    if (Math.random() >= RIVAL_PLAY_CHANCE) return false;
+
+    const voice = resolveRivalVoice(rivalRacer);
+    const clipId = `rival-${voice}-${suffix}`;
+    const played = this.queueRadioClips([clipId], pan, { interrupt: false, target, isRival: true });
+    if (played) {
+      this.rivalTriggerCooldowns[triggerType] = RIVAL_GLOBAL_COOLDOWN_SEC;
+    }
+    return played;
+  }
+
+  _updateRivalPassRadio(player, racers, passStateMap, p1, p2, pan, target, isCountdown) {
+    if (!player || player.exploded || player.finished) return;
+    const playerProg = player.totalProgress ?? 0;
+
+    for (let i = 0; i < racers.length; i++) {
+      const rival = racers[i];
+      if (!rival || rival === p1 || rival === p2) continue;
+      if (rival.exploded || rival.finished) {
+        passStateMap.delete(rival.id);
+        continue;
+      }
+
+      const diff = playerProg - (rival.totalProgress ?? 0);
+      if (isCountdown || !passStateMap.has(rival.id)) {
+        passStateMap.set(rival.id, diff >= 0 ? 'ahead' : 'behind');
+        continue;
+      }
+
+      const prev = passStateMap.get(rival.id);
+      if (prev === 'behind' && diff > RIVAL_PASS_HYSTERESIS) {
+        passStateMap.set(rival.id, 'ahead');
+        this.triggerRivalRadio('pass_them', rival, pan, target);
+      } else if (prev === 'ahead' && diff < -RIVAL_PASS_HYSTERESIS) {
+        passStateMap.set(rival.id, 'behind');
+        this.triggerRivalRadio('passes_you', rival, pan, target);
+      }
     }
   }
 
@@ -1502,6 +1663,7 @@ export class RetroAudioEngine {
       this.radioQueue.length = 0;
       this.radioSource = null;
       this.radioActiveTarget = null;
+      this.radioCurrentIsRival = false;
       return;
     }
 
@@ -1512,9 +1674,16 @@ export class RetroAudioEngine {
       return;
     }
 
+    this.radioCurrentIsRival = Boolean(item.isRival);
+
     const subtitleText = RADIO_CLIP_TEXT[item.id];
     if (subtitleText) {
-      this._setRadioSubtitle(item.target, subtitleText, Math.max(buffer.duration + 0.75, 1.8));
+      this._setRadioSubtitle(
+        item.target,
+        subtitleText,
+        Math.max(buffer.duration + 0.75, 1.8),
+        { isRival: Boolean(item.isRival) }
+      );
     }
 
     const now = this.ctx.currentTime;
@@ -1551,6 +1720,7 @@ export class RetroAudioEngine {
         }
       } else {
         this.radioActiveTarget = null;
+        this.radioCurrentIsRival = false;
       }
     };
     src.start(now);
@@ -1725,6 +1895,10 @@ export class RetroAudioEngine {
     this.p2ImpactCooldown = 0;
     this.p1Radio = createPlayerRadioState();
     this.p2Radio = createPlayerRadioState();
+    this.rivalTriggerCooldowns = createRivalCooldowns();
+    this.p1RivalPassState.clear();
+    this.p2RivalPassState.clear();
+    this.rivalForfeitAnnounced.clear();
     this.stopRadio({ clearSubtitles: true });
     this.lastCountdownStep = null;
     this.p1RevHold = 0.14;
@@ -1766,12 +1940,21 @@ export class RetroAudioEngine {
         this.p2ImpactCooldown = 0;
         this.p1Radio = createPlayerRadioState();
         this.p2Radio = createPlayerRadioState();
+        this.rivalTriggerCooldowns = createRivalCooldowns();
+        this.p1RivalPassState.clear();
+        this.p2RivalPassState.clear();
+        this.rivalForfeitAnnounced.clear();
       }
       this._syncRadioSubtitles(gameState);
       return;
     }
 
     this._tickRadioSubtitles(dt);
+    for (const k of Object.keys(this.rivalTriggerCooldowns)) {
+      if (this.rivalTriggerCooldowns[k] > 0) {
+        this.rivalTriggerCooldowns[k] = Math.max(0, this.rivalTriggerCooldowns[k] - dt);
+      }
+    }
 
     // Countdown 16-bit beeps (3, 2, 1, GO!)
     if (gameState.mode === 'COUNTDOWN') {
@@ -1956,6 +2139,27 @@ export class RetroAudioEngine {
       this.p2PrevIntegrity = p2 ? p2.integrity : null;
       this.p2Voice.silence(now, 0.04);
       if (this.p2Surface) this.p2Surface.silence(now, 0.04);
+    }
+
+    // --- Subordinate Rival Radio Callouts (Pass / Overtake & Forfeit) ---
+    if (gameState.sessionMode !== 'TIME_TRIAL' && racers.length > 1) {
+      const p1Pan = p2 ? -0.35 : 0;
+      if (p1 && !p1.exploded) {
+        this._updateRivalPassRadio(p1, racers, this.p1RivalPassState, p1, p2, p1Pan, 'p1', isCountdown);
+      }
+      if (p2 && !p2.exploded) {
+        this._updateRivalPassRadio(p2, racers, this.p2RivalPassState, p1, p2, 0.35, 'p2', isCountdown);
+      }
+      if (!isCountdown) {
+        for (let i = 0; i < racers.length; i++) {
+          const r = racers[i];
+          if (!r || r === p1 || r === p2) continue;
+          if (r.exploded && r.dnfReason === 'forfeit' && !this.rivalForfeitAnnounced.has(r.id)) {
+            this.rivalForfeitAnnounced.add(r.id);
+            this.triggerRivalRadio('forfeit', r, 0, 'p1');
+          }
+        }
+      }
     }
 
     // --- Nearby Cars (Spatial Stereo + Doppler + Distance Attenuation) ---

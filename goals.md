@@ -13,7 +13,9 @@
 - Client desyncing (playing its own game)
 - Shop to pay to repair instead of doing it yourself
 - Tools decrease questions needed for a specific task (remove, install, repair)
-- Automatics have 4 speeds, seperate overdrive parts
+- Menu is drivable map (with buildings). No car == drive your mom's menuvan
+- Autoparts store is more expnsive but instant. Rainforest takes races to get delivered
+- Walls always set height. heightmap adds height from their (black by default)
 
 # Ideas
 - 6 and 10 speed transmissions for supercars and truck acceleration

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Generates lo-fi 16-bit radio voice callouts using Windows SpeechSynthesizer
-// (Microsoft Zira Desktop by default) + a 16-bit SNES/Genesis-style radio DSP chain.
+// (SAPI5 or OneCore WinRT voices) + a 16-bit SNES/Genesis-style radio DSP chain.
 //
 // Usage:
 //   node tools/generate-radio-lines.mjs
-//   node tools/generate-radio-lines.mjs --text "Final lap!" --name final-lap
+//   node tools/generate-radio-lines.mjs --rival
+//   node tools/generate-radio-lines.mjs --list-presets
+//   node tools/generate-radio-lines.mjs --preset david --text "It's nice to meet you" --name test-david
 //   node tools/generate-radio-lines.mjs --voice "Microsoft Zira Desktop" --rate 2 --out public/assets/radio
 
 import { execFileSync } from 'node:child_process';
@@ -21,6 +23,63 @@ const DEFAULT_OUT_DIR = path.join(ROOT_DIR, 'public', 'assets', 'radio');
 const DEFAULT_VOICE = 'Microsoft Zira Desktop';
 const DEFAULT_RATE = 2;
 const SAMPLE_RATE = 22050;
+
+export const VOICE_PRESETS = {
+  zira: {
+    label: 'Zira (Female — Default Spotter)',
+    engine: 'sapi',
+    voice: 'Microsoft Zira Desktop',
+    rate: 2,
+    pitch: 1.0,
+    formant: 1.0,
+    dsp: { hpFreq: 390, lpFreq: 2900, peakFreq: 1650, peakQ: 1.35, peakGainDb: 5.5, drive: 2.55 },
+  },
+  david: {
+    label: 'David (Male — Classic Crew Chief)',
+    engine: 'onecore',
+    voice: 'Microsoft David',
+    speakingRate: 1.15,
+    pitch: 1.0,
+    formant: 1.0,
+    dsp: { hpFreq: 320, lpFreq: 2850, peakFreq: 1500, peakQ: 1.25, peakGainDb: 5.0, drive: 2.5 },
+  },
+  mark: {
+    label: 'Mark (Male — Crisp Race Engineer)',
+    engine: 'onecore',
+    voice: 'Microsoft Mark',
+    speakingRate: 1.15,
+    pitch: 1.0,
+    formant: 1.0,
+    dsp: { hpFreq: 350, lpFreq: 3000, peakFreq: 1750, peakQ: 1.3, peakGainDb: 5.5, drive: 2.4 },
+  },
+  gravel: {
+    label: 'Gravel (Male — Deep Veteran Baritone)',
+    engine: 'onecore',
+    voice: 'Microsoft David',
+    speakingRate: 1.22,
+    pitch: 0.78,
+    formant: 0.90,
+    dsp: {
+      hpFreq: 250,
+      lpFreq: 2550,
+      warmFreq: 420,
+      warmGainDb: 3.5,
+      peakFreq: 1350,
+      peakQ: 1.2,
+      peakGainDb: 4.5,
+      drive: 3.1,
+    },
+  },
+  ace: {
+    label: 'Ace (Male — Young Energetic Tenor)',
+    engine: 'onecore',
+    voice: 'Microsoft Mark',
+    speakingRate: 1.16,
+    pitch: 1.14,
+    formant: 1.06,
+    dsp: { hpFreq: 410, lpFreq: 3150, peakFreq: 1950, peakQ: 1.35, peakGainDb: 6.0, drive: 2.3 },
+  },
+};
 
 export const RADIO_LINES = [
   // General / Wreck
@@ -81,6 +140,38 @@ export const RADIO_LINES = [
   { name: 'pack-it-up', text: "Pack it up. It's over." },
 ];
 
+export const RIVAL_RADIO_LINES = [
+  // Passes you
+  { preset: 'gravel', name: 'rival-gravel-passes-you', text: 'Get outta my way!' },
+  { preset: 'david', name: 'rival-david-passes-you', text: 'Eat my dust!' },
+  { preset: 'mark', name: 'rival-mark-passes-you', text: 'Better luck next time.' },
+  { preset: 'ace', name: 'rival-ace-passes-you', text: 'See ya never!' },
+
+  // Pass them
+  { preset: 'gravel', name: 'rival-gravel-pass-them', text: "I'm coming for ya!" },
+  { preset: 'david', name: 'rival-david-pass-them', text: 'Get back here!' },
+  { preset: 'mark', name: 'rival-mark-pass-them', text: 'Ah dang!' },
+  { preset: 'ace', name: 'rival-ace-pass-them', text: 'Hmph!' },
+
+  // You hit them (more damage to them than to you)
+  { preset: 'gravel', name: 'rival-gravel-you-hit-them', text: "You'll pay for that!" },
+  { preset: 'david', name: 'rival-david-you-hit-them', text: 'Watch it, pal!' },
+  { preset: 'mark', name: 'rival-mark-you-hit-them', text: 'Watch the sportsmanship!' },
+  { preset: 'ace', name: 'rival-ace-you-hit-them', text: 'I just had this wrapped!' },
+
+  // They hit you (more damage to you than to them)
+  { preset: 'gravel', name: 'rival-gravel-they-hit-you', text: 'See you in hell!' },
+  { preset: 'david', name: 'rival-david-they-hit-you', text: 'Have fun fixing that!' },
+  { preset: 'mark', name: 'rival-mark-they-hit-you', text: 'Sorry about that!' },
+  { preset: 'ace', name: 'rival-ace-they-hit-you', text: 'Get off the road!' },
+
+  // They forfeit
+  { preset: 'gravel', name: 'rival-gravel-forfeit', text: 'Goddammit!' },
+  { preset: 'david', name: 'rival-david-forfeit', text: 'Not another one!' },
+  { preset: 'mark', name: 'rival-mark-forfeit', text: 'I did my best.' },
+  { preset: 'ace', name: 'rival-ace-forfeit', text: 'My beautiful car!' },
+];
+
 function slugify(str) {
   return String(str)
     .toLowerCase()
@@ -100,23 +191,37 @@ function parseArgs(argv) {
   const opts = {
     text: null,
     name: null,
-    voice: DEFAULT_VOICE,
-    rate: DEFAULT_RATE,
+    preset: null,
+    rival: false,
+    listPresets: false,
+    engine: null,
+    voice: null,
+    rate: null,
+    speakingRate: null,
+    pitch: null,
+    formant: null,
     outDir: DEFAULT_OUT_DIR,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--text' && argv[i + 1]) opts.text = argv[++i];
     else if (arg === '--name' && argv[i + 1]) opts.name = argv[++i];
+    else if (arg === '--preset' && argv[i + 1]) opts.preset = argv[++i].toLowerCase();
+    else if (arg === '--rival') opts.rival = true;
+    else if (arg === '--list-presets') opts.listPresets = true;
+    else if (arg === '--engine' && argv[i + 1]) opts.engine = argv[++i].toLowerCase();
     else if (arg === '--voice' && argv[i + 1]) opts.voice = argv[++i];
     else if (arg === '--rate' && argv[i + 1]) opts.rate = Number(argv[++i]);
+    else if (arg === '--speaking-rate' && argv[i + 1]) opts.speakingRate = Number(argv[++i]);
+    else if (arg === '--pitch' && argv[i + 1]) opts.pitch = Number(argv[++i]);
+    else if (arg === '--formant' && argv[i + 1]) opts.formant = Number(argv[++i]);
     else if (arg === '--out' && argv[i + 1]) opts.outDir = path.resolve(process.cwd(), argv[++i]);
   }
   return opts;
 }
 
-// Synthesize one or more lines in a single Windows PowerShell System.Speech invocation
-function synthesizeRawWavs(jobs, voice, rate, tmpDir) {
+// Synthesize one or more lines using Windows SAPI5 (System.Speech)
+function synthesizeRawWavsSapi(jobs, voice, rate, tmpDir) {
   const manifestPath = path.join(tmpDir, 'tts-jobs.json');
   const psScriptPath = path.join(tmpDir, 'run-tts.ps1');
 
@@ -143,6 +248,66 @@ foreach ($job in $jobs) {
   $synth.Speak($job.text)
 }
 $synth.SetOutputToNull()
+$synth.Dispose()
+`;
+  fs.writeFileSync(psScriptPath, psScript, 'utf8');
+
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psScriptPath], {
+    stdio: 'inherit',
+  });
+}
+
+// Synthesize one or more lines using Windows OneCore (WinRT Windows.Media.SpeechSynthesis)
+// Supports Microsoft David, Microsoft Mark, Microsoft Zira + native AudioPitch & SpeakingRate
+function synthesizeRawWavsOneCore(jobs, voice, speakingRate, pitch, tmpDir) {
+  const manifestPath = path.join(tmpDir, 'tts-jobs.json');
+  const psScriptPath = path.join(tmpDir, 'run-tts-onecore.ps1');
+
+  const manifest = jobs.map((j) => ({
+    text: j.text,
+    rawPath: j.rawPath,
+  }));
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+
+  const safeVoice = voice.replace(/'/g, "''");
+  const safeManifest = manifestPath.replace(/'/g, "''");
+  const clampedRate = Math.max(0.5, Math.min(6.0, Number.isFinite(speakingRate) ? speakingRate : 1.15));
+  const clampedPitch = Math.max(0.5, Math.min(2.0, Number.isFinite(pitch) ? pitch : 1.0));
+
+  const psScript = `
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
+function Await($WinRtTask, $ResultType) {
+  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+  $netTask = $asTask.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  $netTask.Result
+}
+[Windows.Media.SpeechSynthesis.SpeechSynthesizer, Windows.Media.SpeechSynthesis, ContentType=WindowsRuntime] | Out-Null
+
+$jobs = Get-Content -Raw -Path '${safeManifest}' | ConvertFrom-Json
+$synth = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer
+$chosen = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices | Where-Object { $_.DisplayName -eq '${safeVoice}' -or $_.Id -like '*${safeVoice}*' } | Select-Object -First 1
+if (-not $chosen) {
+  throw "OneCore voice not found: ${safeVoice}"
+}
+$synth.Voice = $chosen
+$synth.Options.SpeakingRate = ${clampedRate}
+$synth.Options.AudioPitch = ${clampedPitch}
+$synth.Options.AudioVolume = 1.0
+
+foreach ($job in $jobs) {
+  $stream = Await ($synth.SynthesizeTextToStreamAsync($job.text)) ([Windows.Media.SpeechSynthesis.SpeechSynthesisStream])
+  $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+  $fs = [System.IO.File]::Create($job.rawPath)
+  try {
+    $netStream.CopyTo($fs)
+  } finally {
+    $fs.Dispose()
+    $netStream.Dispose()
+    $stream.Dispose()
+  }
+}
 $synth.Dispose()
 `;
   fs.writeFileSync(psScriptPath, psScript, 'utf8');
@@ -281,8 +446,42 @@ function writeMonoWav(filePath, sampleRate, samples) {
   return buf.length;
 }
 
-function processRadio16Bit(rawPath, outPath, seedKey) {
-  const { sampleRate, samples: raw } = readMonoWav(rawPath);
+// Linear resampling to SAMPLE_RATE (22050 Hz) with optional formant/pitch speed factor.
+// formantShift < 1.0 deepens vocal-tract formants & pitch; > 1.0 tightens/raises them.
+function resampleForRadio(samples, inSampleRate, targetSampleRate, formantShift = 1.0) {
+  const step = (inSampleRate / targetSampleRate) * formantShift;
+  if (Math.abs(step - 1) < 1e-6) return samples;
+  const outLen = Math.max(1, Math.floor((samples.length - 1) / step));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * step;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = samples[idx] ?? 0;
+    const s1 = samples[idx + 1] ?? s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
+function processRadio16Bit(rawPath, outPath, seedKey, voiceProfile = {}) {
+  const { sampleRate: inSampleRate, samples: rawInput } = readMonoWav(rawPath);
+  const formantShift = Number.isFinite(voiceProfile.formant) ? voiceProfile.formant : 1.0;
+  const dsp = {
+    hpFreq: 390,
+    lpFreq: 2900,
+    warmFreq: null,
+    warmGainDb: 0,
+    peakFreq: 1650,
+    peakQ: 1.35,
+    peakGainDb: 5.5,
+    drive: 2.55,
+    ...(voiceProfile.dsp || {}),
+  };
+
+  // Resample to canonical 22050 Hz + optional formant/vocal-tract shift
+  const raw = resampleForRadio(rawInput, inSampleRate, SAMPLE_RATE, formantShift);
+  const sampleRate = SAMPLE_RATE;
 
   // Trim leading & trailing silence
   const trimThresh = 0.012;
@@ -303,14 +502,18 @@ function processRadio16Bit(rawPath, outPath, seedKey) {
   for (let i = 0; i < speech.length; i++) normSpeech[i] = speech[i] * normScale;
 
   // Narrowband cockpit radio EQ + soft-clipping overdrive
-  let v = applyFilter(normSpeech, makeBiquad('highpass', sampleRate, 390, 0.85));
-  v = applyFilter(v, makeBiquad('lowpass', sampleRate, 2900, 0.9));
-  v = applyFilter(v, makeBiquad('peaking', sampleRate, 1650, 1.35, 5.5));
-  for (let i = 0; i < v.length; i++) {
-    v[i] = Math.tanh(v[i] * 2.55) / Math.tanh(2.55);
+  let v = applyFilter(normSpeech, makeBiquad('highpass', sampleRate, dsp.hpFreq, 0.85));
+  v = applyFilter(v, makeBiquad('lowpass', sampleRate, dsp.lpFreq, 0.9));
+  if (dsp.warmFreq && dsp.warmGainDb) {
+    v = applyFilter(v, makeBiquad('peaking', sampleRate, dsp.warmFreq, 1.0, dsp.warmGainDb));
   }
-  v = applyFilter(v, makeBiquad('highpass', sampleRate, 360, 0.75));
-  v = applyFilter(v, makeBiquad('lowpass', sampleRate, 3100, 0.85));
+  v = applyFilter(v, makeBiquad('peaking', sampleRate, dsp.peakFreq, dsp.peakQ, dsp.peakGainDb));
+  const driveNorm = Math.tanh(dsp.drive);
+  for (let i = 0; i < v.length; i++) {
+    v[i] = Math.tanh(v[i] * dsp.drive) / driveNorm;
+  }
+  v = applyFilter(v, makeBiquad('highpass', sampleRate, Math.max(220, dsp.hpFreq - 30), 0.75));
+  v = applyFilter(v, makeBiquad('lowpass', sampleRate, dsp.lpFreq + 200, 0.85));
 
   // Timeline: [lead-in mic click + chirp] + [voice + static bed] + [closing squelch tail]
   const leadSamples = Math.floor(sampleRate * 0.085);
@@ -404,26 +607,78 @@ function processRadio16Bit(rawPath, outPath, seedKey) {
   };
 }
 
+function resolveVoiceConfig(opts) {
+  const basePreset = opts.preset ? VOICE_PRESETS[opts.preset] : VOICE_PRESETS.zira;
+  if (opts.preset && !basePreset) {
+    const names = Object.keys(VOICE_PRESETS).join(', ');
+    throw new Error(`Unknown preset "${opts.preset}". Available presets: ${names}`);
+  }
+  const engine = opts.engine || basePreset.engine || 'sapi';
+  const voice = opts.voice || basePreset.voice || DEFAULT_VOICE;
+  const rate = opts.rate !== null ? opts.rate : (basePreset.rate ?? DEFAULT_RATE);
+  const speakingRate = opts.speakingRate !== null ? opts.speakingRate : (basePreset.speakingRate ?? 1.15);
+  const pitch = opts.pitch !== null ? opts.pitch : (basePreset.pitch ?? 1.0);
+  const formant = opts.formant !== null ? opts.formant : (basePreset.formant ?? 1.0);
+  return {
+    presetName: opts.preset || 'zira',
+    engine,
+    voice,
+    rate,
+    speakingRate,
+    pitch,
+    formant,
+    dsp: basePreset.dsp || {},
+  };
+}
+
+function runBatch(lines, cfg, outDir, tmpDir) {
+  const jobs = lines.map((line) => ({
+    ...line,
+    rawPath: path.join(tmpDir, `${line.name}.raw.wav`),
+    outPath: path.join(outDir, `${line.name}.wav`),
+  }));
+
+  if (cfg.engine === 'onecore') {
+    synthesizeRawWavsOneCore(jobs, cfg.voice, cfg.speakingRate, cfg.pitch, tmpDir);
+  } else {
+    synthesizeRawWavsSapi(jobs, cfg.voice, cfg.rate, tmpDir);
+  }
+
+  for (const job of jobs) {
+    const info = processRadio16Bit(job.rawPath, job.outPath, job.name, cfg);
+    const rel = path.relative(ROOT_DIR, job.outPath).replace(/\\/g, '/');
+    console.log(`Generated ${rel} (${info.durationSec}s, ${info.bytes} bytes) [${cfg.presetName}] — "${job.text}"`);
+  }
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const lines = opts.text
-    ? [{ name: opts.name ? slugify(opts.name) : slugify(opts.text), text: opts.text }]
-    : RADIO_LINES;
+  if (opts.listPresets) {
+    for (const [id, p] of Object.entries(VOICE_PRESETS)) {
+      console.log(`${id.padEnd(8)} — ${p.label} [engine=${p.engine}, voice="${p.voice}", pitch=${p.pitch}, formant=${p.formant}]`);
+    }
+    return;
+  }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'offroadzero-radio-'));
   try {
-    const jobs = lines.map((line) => ({
-      ...line,
-      rawPath: path.join(tmpDir, `${line.name}.raw.wav`),
-      outPath: path.join(opts.outDir, `${line.name}.wav`),
-    }));
-
-    synthesizeRawWavs(jobs, opts.voice, opts.rate, tmpDir);
-
-    for (const job of jobs) {
-      const info = processRadio16Bit(job.rawPath, job.outPath, job.name);
-      const rel = path.relative(ROOT_DIR, job.outPath).replace(/\\/g, '/');
-      console.log(`Generated ${rel} (${info.durationSec}s, ${info.bytes} bytes) — "${job.text}"`);
+    if (opts.rival) {
+      const byPreset = new Map();
+      for (const line of RIVAL_RADIO_LINES) {
+        if (opts.preset && line.preset !== opts.preset) continue;
+        if (!byPreset.has(line.preset)) byPreset.set(line.preset, []);
+        byPreset.get(line.preset).push(line);
+      }
+      for (const [presetName, group] of byPreset.entries()) {
+        const cfg = resolveVoiceConfig({ ...opts, preset: presetName });
+        runBatch(group, cfg, opts.outDir, tmpDir);
+      }
+    } else {
+      const cfg = resolveVoiceConfig(opts);
+      const lines = opts.text
+        ? [{ name: opts.name ? slugify(opts.name) : slugify(opts.text), text: opts.text }]
+        : RADIO_LINES;
+      runBatch(lines, cfg, opts.outDir, tmpDir);
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

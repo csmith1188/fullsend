@@ -1842,7 +1842,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 }
 
-export function resolveRacerCollisions(racers, particles) {
+export function resolveRacerCollisions(racers, particles, collisionEvents = null) {
   // Matches the projected visual SUV footprint (~9.5 world units wide)
   const minDist = 9.5;
   const minDist2 = minDist * minDist;
@@ -1892,9 +1892,12 @@ export function resolveRacerCollisions(racers, particles) {
           // Heavier vehicles take less damage; lighter vehicles take more damage.
           const baseDamage = clamp(5.65 + impactSpeed * 0.182, 6, 27);
 
+          let dmgA = 0;
+          let dmgB = 0;
+
           if (a.collisionDamageCooldown <= 0 && !a.finished) {
             const impactMitA = 1.0 - clamp(a.spec.impactArmor ?? 0, 0, 0.70);
-            const dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
+            dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
             a.integrity -= dmgA;
             a.collisionDamageCooldown = 0.22;
             a.rumble = Math.max(a.rumble, Math.min(3.4, 1.2 + dmgA * 0.12));
@@ -1903,11 +1906,15 @@ export function resolveRacerCollisions(racers, particles) {
 
           if (b.collisionDamageCooldown <= 0 && !b.finished) {
             const impactMitB = 1.0 - clamp(b.spec.impactArmor ?? 0, 0, 0.70);
-            const dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
+            dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
             b.integrity -= dmgB;
             b.collisionDamageCooldown = 0.22;
             b.rumble = Math.max(b.rumble, Math.min(3.4, 1.2 + dmgB * 0.12));
             if (b.integrity < 0) handleIntegrityDepleted(b, particles, DNF_REASONS.IMPACT);
+          }
+
+          if (collisionEvents && (dmgA > 0 || dmgB > 0)) {
+            collisionEvents.push({ a, b, dmgA, dmgB });
           }
 
           // Sparks on bump
