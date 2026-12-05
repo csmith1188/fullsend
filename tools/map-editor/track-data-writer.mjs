@@ -1,0 +1,362 @@
+// Safe, syntax-validated patcher for map entries inside public/src/track-data.js
+// and MAP_PAR_TIMES inside routes/api.js.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
+const TRACK_DATA_PATH = path.join(ROOT, 'public', 'src', 'track-data.js');
+const API_ROUTES_PATH = path.join(ROOT, 'routes', 'api.js');
+
+/**
+ * Scan JS source from `startIdx` (pointing at an opening delimiter `{` or `[`)
+ * and return the index of the matching closing delimiter, respecting strings and comments.
+ */
+function findMatchingDelimiter(src, startIdx, openCh, closeCh) {
+  let depth = 0;
+  let i = startIdx;
+  const len = src.length;
+  while (i < len) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    // Single-line comment
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && src[i] !== '\n') i++;
+      continue;
+    }
+    // Block comment
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    // Strings
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const quote = ch;
+      i++;
+      while (i < len) {
+        if (src[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (src[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === openCh) depth++;
+    else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+}
+
+/**
+ * Locate the `{ ... }` range of the map object with `id: '<mapId>'` inside `export const MAPS = [...]`.
+ */
+function findMapObjectRange(src, mapId) {
+  const mapsMarker = /export\s+const\s+MAPS\s*=\s*\[/;
+  const match = mapsMarker.exec(src);
+  if (!match) {
+    throw new Error('Could not find `export const MAPS = [` in public/src/track-data.js');
+  }
+  const arrayStart = match.index + match[0].length - 1;
+  const arrayEnd = findMatchingDelimiter(src, arrayStart, '[', ']');
+  if (arrayEnd < 0) {
+    throw new Error('Could not find closing `]` for MAPS array');
+  }
+
+  let i = arrayStart + 1;
+  while (i < arrayEnd) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < arrayEnd && src[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < arrayEnd && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '{') {
+      const objEnd = findMatchingDelimiter(src, i, '{', '}');
+      if (objEnd < 0 || objEnd > arrayEnd) break;
+      const objText = src.slice(i, objEnd + 1);
+      const idMatch = objText.match(/\bid\s*:\s*['"]([^'"]+)['"]/);
+      if (idMatch && idMatch[1] === mapId) {
+        return { start: i, end: objEnd };
+      }
+      i = objEnd + 1;
+      continue;
+    }
+    i++;
+  }
+  return null;
+}
+
+/**
+ * Parse top-level property ranges inside a JS object literal string `{ ... }`.
+ * Returns a Map<propName, { keyStart, valStart, valEnd }>.
+ */
+function parseTopLevelProps(objSrc) {
+  const props = new Map();
+  let i = 1; // skip leading '{'
+  const end = objSrc.length - 1; // before trailing '}'
+
+  const skipWSAndComments = () => {
+    while (i < end) {
+      const ch = objSrc[i];
+      const next = objSrc[i + 1];
+      if (/\s/.test(ch)) {
+        i++;
+      } else if (ch === '/' && next === '/') {
+        i += 2;
+        while (i < end && objSrc[i] !== '\n') i++;
+      } else if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < end && !(objSrc[i] === '*' && objSrc[i + 1] === '/')) i++;
+        i += 2;
+      } else {
+        break;
+      }
+    }
+  };
+
+  while (i < end) {
+    skipWSAndComments();
+    if (i >= end) break;
+    if (objSrc[i] === ',') {
+      i++;
+      continue;
+    }
+
+    const keyStart = i;
+    let keyName = '';
+    if (objSrc[i] === '\'' || objSrc[i] === '"') {
+      const q = objSrc[i++];
+      while (i < end && objSrc[i] !== q) {
+        if (objSrc[i] === '\\') i++;
+        keyName += objSrc[i++];
+      }
+      i++;
+    } else if (/[A-Za-z_$]/.test(objSrc[i])) {
+      while (i < end && /[A-Za-z0-9_$]/.test(objSrc[i])) {
+        keyName += objSrc[i++];
+      }
+    } else {
+      // Unexpected token; bail safely
+      i++;
+      continue;
+    }
+
+    skipWSAndComments();
+    if (objSrc[i] !== ':') continue;
+    i++; // skip ':'
+    skipWSAndComments();
+
+    const valStart = i;
+    let depthParen = 0;
+    let depthBrace = 0;
+    let depthBracket = 0;
+
+    while (i < end) {
+      const ch = objSrc[i];
+      const next = objSrc[i + 1];
+
+      if (ch === '/' && next === '/') {
+        i += 2;
+        while (i < end && objSrc[i] !== '\n') i++;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < end && !(objSrc[i] === '*' && objSrc[i + 1] === '/')) i++;
+        i += 2;
+        continue;
+      }
+      if (ch === '\'' || ch === '"' || ch === '`') {
+        const q = ch;
+        i++;
+        while (i < end) {
+          if (objSrc[i] === '\\') {
+            i += 2;
+            continue;
+          }
+          if (objSrc[i] === q) {
+            i++;
+            break;
+          }
+          i++;
+        }
+        continue;
+      }
+
+      if (ch === '(') depthParen++;
+      else if (ch === ')') depthParen--;
+      else if (ch === '{') depthBrace++;
+      else if (ch === '}') depthBrace--;
+      else if (ch === '[') depthBracket++;
+      else if (ch === ']') depthBracket--;
+      else if (ch === ',' && depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+        break;
+      }
+      i++;
+    }
+
+    // Trim trailing whitespace/comments from value range
+    let valEnd = i;
+    while (valEnd > valStart && /\s/.test(objSrc[valEnd - 1])) valEnd--;
+
+    props.set(keyName, { keyStart, valStart, valEnd });
+    if (objSrc[i] === ',') i++;
+  }
+
+  return props;
+}
+
+function formatString(str) {
+  return `'${String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
+function roundNum(n, digits = 3) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 0;
+  const f = 10 ** digits;
+  return Math.round(num * f) / f;
+}
+
+function formatControlPoints(points, indent = '    ') {
+  if (!Array.isArray(points) || points.length === 0) return '[]';
+  const lines = points.map((p) => `${indent}  { x: ${roundNum(p.x, 1)}, y: ${roundNum(p.y, 1)} },`);
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+function formatBranches(branches, indent = '    ') {
+  if (!Array.isArray(branches) || branches.length === 0) return '[]';
+  const items = branches.map((b) => {
+    const inner = `${indent}    `;
+    const props = [];
+    props.push(`${inner}surface: ${formatString(b.surface || 'DIRT')},`);
+    props.push(`${inner}halfWidth: ${roundNum(b.halfWidth ?? 26, 1)},`);
+    props.push(`${inner}wallOffset: ${roundNum(b.wallOffset ?? 44, 1)},`);
+    if (b.rocky) props.push(`${inner}rocky: true,`);
+    if (b.windingLow) props.push(`${inner}windingLow: true,`);
+    if (Number.isFinite(Number(b.crestHeight)) && Number(b.crestHeight) !== 0) {
+      props.push(`${inner}crestHeight: ${roundNum(b.crestHeight, 2)},`);
+    }
+    const ptsLines = (b.points || []).map(
+      (p) => `${inner}  { x: ${roundNum(p.x, 1)}, y: ${roundNum(p.y, 1)} },`
+    );
+    props.push(`${inner}points: [\n${ptsLines.join('\n')}\n${inner}],`);
+    return `${indent}  {\n${props.join('\n')}\n${indent}  },`;
+  });
+  return `[\n${items.join('\n')}\n${indent}]`;
+}
+
+function formatPitStrips(pitStrips, indent = '    ') {
+  if (!Array.isArray(pitStrips) || pitStrips.length === 0) return '[]';
+  const lines = pitStrips.map(
+    (p) =>
+      `${indent}  { tStart: ${roundNum(p.tStart, 4)}, tEnd: ${roundNum(p.tEnd, 4)}, lateral: ${roundNum(p.lateral, 1)}, halfWid: ${roundNum(p.halfWid ?? 9, 1)} },`
+  );
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+/**
+ * Validate ESM syntax via `node --input-type=module --check` without writing temp files.
+ */
+export function validateEsmSyntax(sourceText) {
+  const res = spawnSync(process.execPath, ['--input-type=module', '--check'], {
+    input: sourceText,
+    encoding: 'utf8',
+  });
+  if (res.status !== 0) {
+    throw new Error(`Generated track-data.js failed syntax check:\n${res.stderr || res.stdout}`);
+  }
+}
+
+/**
+ * Patch an existing game map inside public/src/track-data.js and sync MAP_PAR_TIMES in routes/api.js.
+ */
+export function patchGameMapInTrackData(mapId, updates) {
+  const src = fs.readFileSync(TRACK_DATA_PATH, 'utf8');
+  const range = findMapObjectRange(src, mapId);
+  if (!range) {
+    throw new Error(`Map '${mapId}' not found in public/src/track-data.js`);
+  }
+
+  let objSrc = src.slice(range.start, range.end + 1);
+
+  const formattedEntries = [];
+  if (typeof updates.cup === 'string') formattedEntries.push(['cup', formatString(updates.cup)]);
+  if (typeof updates.name === 'string') formattedEntries.push(['name', formatString(updates.name)]);
+  if (typeof updates.badge === 'string') formattedEntries.push(['badge', formatString(updates.badge)]);
+  if (typeof updates.subtitle === 'string') formattedEntries.push(['subtitle', formatString(updates.subtitle)]);
+  if (Number.isFinite(Number(updates.size))) formattedEntries.push(['size', String(Math.round(Number(updates.size)))]);
+  if (Number.isFinite(Number(updates.laps))) formattedEntries.push(['laps', String(Math.max(1, Math.round(Number(updates.laps))))]);
+  if (Number.isFinite(Number(updates.maxHeight))) formattedEntries.push(['maxHeight', String(roundNum(updates.maxHeight, 2))]);
+  if (Number.isFinite(Number(updates.trackHalfWidth))) formattedEntries.push(['trackHalfWidth', String(roundNum(updates.trackHalfWidth, 1))]);
+  if (Number.isFinite(Number(updates.wallOffset))) formattedEntries.push(['wallOffset', String(roundNum(updates.wallOffset, 1))]);
+  if (Number.isFinite(Number(updates.parTime))) formattedEntries.push(['parTime', String(roundNum(updates.parTime, 1))]);
+  if (Array.isArray(updates.controlPoints)) formattedEntries.push(['controlPoints', formatControlPoints(updates.controlPoints)]);
+  if (Array.isArray(updates.branches)) formattedEntries.push(['branches', formatBranches(updates.branches)]);
+  if (Array.isArray(updates.pitStrips)) formattedEntries.push(['pitStrips', formatPitStrips(updates.pitStrips)]);
+
+  // Apply replacements one at a time (re-parsing offsets each step keeps positions exact)
+  for (const [key, formattedVal] of formattedEntries) {
+    const props = parseTopLevelProps(objSrc);
+    if (props.has(key)) {
+      const { valStart, valEnd } = props.get(key);
+      objSrc = objSrc.slice(0, valStart) + formattedVal + objSrc.slice(valEnd);
+    } else {
+      // Insert before closing brace
+      const insertPos = objSrc.lastIndexOf('}');
+      const before = objSrc.slice(0, insertPos).trimEnd();
+      const needsComma = !before.endsWith(',') && !before.endsWith('{');
+      objSrc = `${before}${needsComma ? ',' : ''}\n    ${key}: ${formattedVal},\n  }`;
+    }
+  }
+
+  const updatedSrc = src.slice(0, range.start) + objSrc + src.slice(range.end + 1);
+  validateEsmSyntax(updatedSrc);
+  fs.writeFileSync(TRACK_DATA_PATH, updatedSrc, 'utf8');
+
+  let parTimeSynced = false;
+  if (Number.isFinite(Number(updates.parTime))) {
+    parTimeSynced = syncRouteParTime(mapId, roundNum(updates.parTime, 1));
+  }
+
+  return { trackDataPath: TRACK_DATA_PATH, parTimeSynced };
+}
+
+/**
+ * Sync MAP_PAR_TIMES[mapId] in routes/api.js if present.
+ */
+export function syncRouteParTime(mapId, parTime) {
+  if (!fs.existsSync(API_ROUTES_PATH)) return false;
+  const src = fs.readFileSync(API_ROUTES_PATH, 'utf8');
+  const escapedId = mapId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(['"]${escapedId}['"]\\s*:\\s*)([0-9]+(?:\\.[0-9]+)?)`);
+  if (!re.test(src)) return false;
+  const updated = src.replace(re, `$1${parTime}`);
+  if (updated === src) return false;
+  const check = spawnSync(process.execPath, ['--check'], { input: updated, encoding: 'utf8' });
+  if (check.status !== 0) {
+    throw new Error(`routes/api.js syntax check failed after MAP_PAR_TIMES update:\n${check.stderr}`);
+  }
+  fs.writeFileSync(API_ROUTES_PATH, updated, 'utf8');
+  return true;
+}

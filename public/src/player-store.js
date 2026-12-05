@@ -15,6 +15,8 @@ import {
   MAX_GARAGE_BAYS,
 } from './parts-data.js';
 
+import { openFormbarLogin } from './auth-client.js';
+
 export const MAX_BUILDS = 5;
 export const STARTING_CASH = 2500;
 
@@ -25,8 +27,8 @@ async function apiJson(url, options = {}) {
     ...options,
   });
   if (resp.status === 401) {
-    window.location.href = '/login';
-    throw new Error('Session expired. Redirecting to Formbar login...');
+    openFormbarLogin({ fallbackToRedirect: false });
+    throw new Error('Session expired. Please log in with Formbar.');
   }
   let data = null;
   try {

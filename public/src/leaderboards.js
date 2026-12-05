@@ -2,6 +2,7 @@
 // entries are inserted exclusively by server-verified Time Trial replays).
 
 import { MAPS } from './track-data.js';
+import { openFormbarLogin } from './auth-client.js';
 
 export const LEADERBOARD_WEATHERS = ['clear', 'rain', 'night', 'hell'];
 
@@ -65,7 +66,7 @@ export class LeaderboardStore {
     try {
       const resp = await fetch('/api/leaderboards', { credentials: 'same-origin' });
       if (resp.status === 401) {
-        window.location.href = '/login';
+        openFormbarLogin({ fallbackToRedirect: false });
         return;
       }
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);

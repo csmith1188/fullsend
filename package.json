@@ -8,7 +8,8 @@
     "start": "node app.js",
     "init-db": "node db/init-db.js",
     "migrate": "node db/migrate-all.js",
-    "generate-assets": "node tools/generate-assets.mjs"
+    "generate-assets": "node tools/generate-assets.mjs",
+    "map-editor": "node tools/map-editor/server.mjs"
   },
   "dependencies": {
     "connect-sqlite3": "^0.9.16",

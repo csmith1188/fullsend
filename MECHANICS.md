@@ -152,8 +152,8 @@ Winding dirt sections are a depressed rut with rippled mounds on either side. Bo
 - **Pit Strips** are the **only** way to restore Integrity during a race (`+42/s` while grounded).
 
 ### Turbo Boost
-- **Manual Boost**: Available off Pit Strips and while Integrity `> 8`. Consumes **25.5 Integrity/s** (reduced by **Wear Armor**, up to `70%`) while boosting top speed (`~1.22×–1.24×`) and acceleration (`1.85×`). Boosting while **Drifting** is allowed, but with a toned-down effect (`~1.10×–1.11×` top speed, `1.35×` acceleration, and reduced boost thrust) and stacks with weight-scaled **Drift Wear**.
-- **Boost Pads**: Grant `0.85s` of free boost with zero Integrity cost.
+- **Manual Boost**: Available while grounded, off Pit Strips, and with Integrity `> 8`. Consumes **25.5 Integrity/s** (reduced by **Wear Armor**, up to `70%`) while multiplying engine power (`3.0×`, or `1.65×` while **Drifting**) through the drivetrain—scaling wheel torque, acceleration, hill-climb push, and dirt resistance naturally with gearing, mass, and surface traction up to a boosted gear speed cap (`~1.22×–1.24×`, or `~1.10×–1.11×` while drifting). Boost never adds speed mid-air.
+- **Boost Pads**: Grant `0.85s` of free grounded power boost with zero Integrity cost.
 
 ### Armor Types
 Builds have three independent damage-mitigation stats:
@@ -199,6 +199,7 @@ Builds have three independent damage-mitigation stats:
   - **Front or Rear Suspension**: Breaking either suspension negates all **Lift** and **Lift Armor** (`0%`).
 - **AI Auto-Forfeit**: AI rivals automatically forfeit **3 seconds** after losing power/torque output or steering.
 - **Persistence & Forfeit**: Parts broken during Time Trial, Contest, Tournament, or Online races remain broken on your career save even if you **Forfeit** or finish the race. Broken parts stay attached to the build until removed or repaired in the Garage (and in Tournaments you can switch to another eligible backup rig between rounds).
+- **Tournament Pit Girl Repair**: Between Tournament rounds (offline or online), if you **finish the race** (without wrecking, OOB, or forfeiting) with **only 1 broken required part**, Pit Girl fixes that required part for you before checking eligibility for the next round (any broken optional parts remain broken). If you have **2 or more broken required parts** (or did not finish the race), no parts are fixed and that vehicle is ineligible for the next round.
 
 ---
 
@@ -367,5 +368,6 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 Tournaments feature 5 distinct AI rivals (*Canyon Runner*, *Dune Hawk*, *Ridge Crawler*, *Moab Viper*, *Apex Nomad*), each running a real weight-legal vehicle build across all 10 required slots + options whose chassis and every installed part match the selected competition class (**Low**, **Std**, or **High** quality). AI driving skill also scales by cup (**Green Circle** `1.00×`, **Blue Square** `1.05×`, **Black Diamond** `1.10×`).
 
 - **Build-Aware Route Planning**: At track forks (rocky dirt shortcuts or smooth asphalt bypasses), each AI simulates traversal time, expected Integrity wear, and stall risk using its own build stats and current Integrity to choose the optimal route (e.g., low-lift street builds avoid rocky shortcuts; lifted crawlers cut through them).
-- **Lookahead Lane & Overtake Optimization**: Evaluates candidate lateral lanes ahead using both the surface map and heightmap to avoid walls, grass, rocks, and unclimbable slopes, actively target Boost Pads, hug corner apexes/banking, cleanly pass nearby rivals, and steer onto Pit Strips when Integrity is low.
-- **High-Pace Cornering & Smart Boosting**: AI carries higher entry speeds into corners using drift carving and true braking zones, and aggressively uses turbo boost on straights, approaching Pit Strips, trailing the player, and during final-lap sprints while keeping a safety buffer in close traffic and on rough offroad terrain. Leaders stay on pace (only lightly easing if more than `0.55` laps ahead).
+- **Lookahead Lane & Overtake Optimization**: Evaluates candidate lateral lanes ahead using both the surface map and heightmap to avoid walls, grass, rocks, and unclimbable slopes, actively target Boost Pads, hug corner apexes/banking, cleanly pass nearby rivals, and proactively line up for available Pit Strips with priority scaling continuously by missing Integrity (including favoring main-track routes over shortcuts when low on Integrity).
+- **High-Pace Cornering & Smart Boosting**: AI carries higher entry speeds into corners using drift carving and true braking zones, and aggressively uses turbo boost on straights, approaching Pit Strips, trailing the player, and during final-lap sprints while keeping a safety buffer in close traffic and on rough offroad terrain. Bots never boost mid-air or while on Pit Strips, and leaders stay on pace (only lightly easing if more than `0.55` laps ahead).
+- **General Ramp & Jump Awareness**: `Track` automatically detects ramps, wall-crossing jumps, and intersecting underpasses from surface and heightmap geometry. Bots boost while heading toward jumps, steer off Pit Strips during jump approaches so boost is not blocked, and detect missed jumps to recover and go around again (following intersecting underpasses or backing up for a run-up).

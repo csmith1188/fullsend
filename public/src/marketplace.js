@@ -2,6 +2,8 @@
 //   1. FaceSpace: Rotating used builds generated on the server (refreshed after verified races).
 //   2. Rainforest.com: Individual parts, bare chassis, and garage tools validated and priced on the server.
 
+import { openFormbarLogin } from './auth-client.js';
+
 async function shopPost(url, body) {
   const resp = await fetch(url, {
     method: 'POST',
@@ -10,8 +12,8 @@ async function shopPost(url, body) {
     body: JSON.stringify(body || {}),
   });
   if (resp.status === 401) {
-    window.location.href = '/login';
-    return { ok: false, reason: 'Session expired. Redirecting to Formbar login...' };
+    openFormbarLogin({ fallbackToRedirect: false });
+    return { ok: false, reason: 'Session expired. Please log in with Formbar.' };
   }
   let data = null;
   try {
@@ -44,7 +46,7 @@ export class MarketplaceManager {
     try {
       const resp = await fetch('/api/shop/facespace', { credentials: 'same-origin' });
       if (resp.status === 401) {
-        window.location.href = '/login';
+        openFormbarLogin({ fallbackToRedirect: false });
         return;
       }
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);

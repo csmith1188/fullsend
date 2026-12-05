@@ -158,12 +158,23 @@ const RIVAL_PASS_HYSTERESIS = 0.0015;
 
 function createRivalCooldowns() {
   return {
-    passes_you: 0,
-    pass_them: 0,
-    you_hit_them: 0,
-    they_hit_you: 0,
-    forfeit: 0,
+    passes_you: RIVAL_GLOBAL_COOLDOWN_SEC,
+    pass_them: RIVAL_GLOBAL_COOLDOWN_SEC,
+    you_hit_them: RIVAL_GLOBAL_COOLDOWN_SEC,
+    they_hit_you: RIVAL_GLOBAL_COOLDOWN_SEC,
+    forfeit: RIVAL_GLOBAL_COOLDOWN_SEC,
   };
+}
+
+function isHumanRacer(racer) {
+  if (!racer) return false;
+  return Boolean(
+    racer.isHuman ||
+    racer.isPlayer ||
+    racer.isLocalPlayer ||
+    racer.playerNum === 1 ||
+    racer.playerNum === 2
+  );
 }
 
 function resolveRivalVoice(racer) {
@@ -177,6 +188,14 @@ function resolveRivalVoice(racer) {
     return RIVAL_VOICE_BY_BODY[body];
   }
   return RIVAL_VOICES[0];
+}
+
+function resolveRadioCharacter(clipId) {
+  if (typeof clipId === 'string') {
+    const match = /^rival-(gravel|david|mark|ace)-/.exec(clipId);
+    if (match) return match[1];
+  }
+  return 'pit_girl';
 }
 
 const RADIO_POOLS = {
@@ -686,6 +705,14 @@ export class RetroAudioEngine {
     this.radioPortrait = {
       p1: 0,
       p2: 0,
+    };
+    this.radioPortraitChar = {
+      p1: 'pit_girl',
+      p2: 'pit_girl',
+    };
+    this.radioPortraitNextChar = {
+      p1: null,
+      p2: null,
     };
     this.radioPortraitHold = {
       p1: 0,
@@ -1483,9 +1510,23 @@ export class RetroAudioEngine {
     this.radioSubtitles.p2 = null;
   }
 
+  _setRadioPortraitCharacter(key, nextChar) {
+    const resolved = nextChar || 'pit_girl';
+    const cur = this.radioPortrait[key] || 0;
+    if (cur > 0.01 && this.radioPortraitChar[key] !== resolved) {
+      // Different character taking over while current portrait is on screen:
+      // slide current character out first, then slide the new character in.
+      this.radioPortraitNextChar[key] = resolved;
+    } else {
+      this.radioPortraitChar[key] = resolved;
+      this.radioPortraitNextChar[key] = null;
+    }
+  }
+
   _tickRadioSubtitles(dt) {
     const slideInSec = 0.28;
     const slideOutSec = 0.32;
+    const swapOutSec = 0.16;
     const hasAudioLine = Boolean(this.radioSource || this.radioGapTimeout !== null || this.radioQueue.length > 0);
     for (const key of ['p1', 'p2']) {
       const sub = this.radioSubtitles[key];
@@ -1502,7 +1543,14 @@ export class RetroAudioEngine {
 
       const isActive = (hasAudioLine && this.radioActiveTarget === key) || this.radioPortraitHold[key] > 0;
       const cur = this.radioPortrait[key] || 0;
-      if (isActive) {
+      if (this.radioPortraitNextChar[key]) {
+        const nextVal = Math.max(0, cur - dt / swapOutSec);
+        this.radioPortrait[key] = nextVal;
+        if (nextVal <= 0) {
+          this.radioPortraitChar[key] = this.radioPortraitNextChar[key];
+          this.radioPortraitNextChar[key] = null;
+        }
+      } else if (isActive) {
         this.radioPortrait[key] = Math.min(1, cur + dt / slideInSec);
       } else {
         this.radioPortrait[key] = Math.max(0, cur - dt / slideOutSec);
@@ -1524,6 +1572,10 @@ export class RetroAudioEngine {
     gameState.radioPortrait = {
       p1: this.radioPortrait.p1 || 0,
       p2: this.radioPortrait.p2 || 0,
+    };
+    gameState.radioPortraitChar = {
+      p1: this.radioPortraitChar.p1 || 'pit_girl',
+      p2: this.radioPortraitChar.p2 || 'pit_girl',
     };
   }
 
@@ -1550,10 +1602,14 @@ export class RetroAudioEngine {
       this._clearRadioSubtitles();
       this.radioPortrait.p1 = 0;
       this.radioPortrait.p2 = 0;
+      this.radioPortraitChar.p1 = 'pit_girl';
+      this.radioPortraitChar.p2 = 'pit_girl';
+      this.radioPortraitNextChar.p1 = null;
+      this.radioPortraitNextChar.p2 = null;
     }
   }
 
-  queueRadioClips(clipIds, pan = 0, { interrupt = false, target = 'p1', isRival = false } = {}) {
+  queueRadioClips(clipIds, pan = 0, { interrupt = false, target = 'p1', isRival = false, character = null } = {}) {
     if (!clipIds || clipIds.length === 0) return false;
     const cleanIds = clipIds.filter(Boolean);
     if (cleanIds.length === 0) return false;
@@ -1574,6 +1630,7 @@ export class RetroAudioEngine {
       const text = cleanIds.map((id) => RADIO_CLIP_TEXT[id]).filter(Boolean).join(' ');
       if (text) {
         this._setRadioSubtitle(target, text, Math.max(2.2, cleanIds.length * 1.6), { isRival });
+        this._setRadioPortraitCharacter(key, character || resolveRadioCharacter(cleanIds[0]));
         this.radioPortraitHold[key] = Math.max(1.6, cleanIds.length * 1.3);
         return true;
       }
@@ -1596,6 +1653,7 @@ export class RetroAudioEngine {
         pan,
         target,
         isRival,
+        character: character || resolveRadioCharacter(valid[i]),
         gapMs: i < valid.length - 1 ? 75 : 0,
       });
     }
@@ -1607,7 +1665,7 @@ export class RetroAudioEngine {
 
   triggerRivalRadio(triggerType, rivalRacer, pan = 0, target = 'p1') {
     const suffix = RIVAL_TRIGGER_CLIP_SUFFIX[triggerType];
-    if (!suffix || !rivalRacer) return false;
+    if (!suffix || !rivalRacer || isHumanRacer(rivalRacer)) return false;
 
     // 5-second global cooldown for all characters of the same trigger type
     if ((this.rivalTriggerCooldowns[triggerType] || 0) > 0) return false;
@@ -1617,12 +1675,18 @@ export class RetroAudioEngine {
       return false;
     }
 
-    // 50% chance to play when triggered
-    if (Math.random() >= RIVAL_PLAY_CHANCE) return false;
+    // 100% chance when a bot wrecks/forfeits; 50% chance for other rival triggers
+    const playChance = triggerType === 'forfeit' ? 1.0 : RIVAL_PLAY_CHANCE;
+    if (playChance < 1.0 && Math.random() >= playChance) return false;
 
     const voice = resolveRivalVoice(rivalRacer);
     const clipId = `rival-${voice}-${suffix}`;
-    const played = this.queueRadioClips([clipId], pan, { interrupt: false, target, isRival: true });
+    const played = this.queueRadioClips([clipId], pan, {
+      interrupt: false,
+      target,
+      isRival: true,
+      character: voice,
+    });
     if (played) {
       this.rivalTriggerCooldowns[triggerType] = RIVAL_GLOBAL_COOLDOWN_SEC;
     }
@@ -1635,7 +1699,7 @@ export class RetroAudioEngine {
 
     for (let i = 0; i < racers.length; i++) {
       const rival = racers[i];
-      if (!rival || rival === p1 || rival === p2) continue;
+      if (!rival || rival === p1 || rival === p2 || isHumanRacer(rival)) continue;
       if (rival.exploded || rival.finished) {
         passStateMap.delete(rival.id);
         continue;
@@ -1705,7 +1769,9 @@ export class RetroAudioEngine {
     }
 
     this.radioSource = src;
-    this.radioActiveTarget = item.target === 'p2' ? 'p2' : 'p1';
+    const targetKey = item.target === 'p2' ? 'p2' : 'p1';
+    this.radioActiveTarget = targetKey;
+    this._setRadioPortraitCharacter(targetKey, item.character || resolveRadioCharacter(item.id));
     src.onended = () => {
       if (this.radioSource !== src) return;
       this.radioSource = null;
@@ -1950,9 +2016,11 @@ export class RetroAudioEngine {
     }
 
     this._tickRadioSubtitles(dt);
-    for (const k of Object.keys(this.rivalTriggerCooldowns)) {
-      if (this.rivalTriggerCooldowns[k] > 0) {
-        this.rivalTriggerCooldowns[k] = Math.max(0, this.rivalTriggerCooldowns[k] - dt);
+    if (gameState.mode === 'RACING') {
+      for (const k of Object.keys(this.rivalTriggerCooldowns)) {
+        if (this.rivalTriggerCooldowns[k] > 0) {
+          this.rivalTriggerCooldowns[k] = Math.max(0, this.rivalTriggerCooldowns[k] - dt);
+        }
       }
     }
 
@@ -2153,8 +2221,8 @@ export class RetroAudioEngine {
       if (!isCountdown) {
         for (let i = 0; i < racers.length; i++) {
           const r = racers[i];
-          if (!r || r === p1 || r === p2) continue;
-          if (r.exploded && r.dnfReason === 'forfeit' && !this.rivalForfeitAnnounced.has(r.id)) {
+          if (!r || r === p1 || r === p2 || isHumanRacer(r)) continue;
+          if (r.exploded && r.dnfReason !== 'quit' && !this.rivalForfeitAnnounced.has(r.id)) {
             this.rivalForfeitAnnounced.add(r.id);
             this.triggerRivalRadio('forfeit', r, 0, 'p1');
           }

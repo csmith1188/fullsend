@@ -922,7 +922,7 @@ function createProceduralPartIcon(partId) {
  * Generate a 192x48 sprite sheet (4 distinct 48x48 16-bit faceted canyon boulder sprites)
  * with crisp 1px dark retro outlines, lit top facets, shaded lower faces, and rock cracks.
  */
-function createBoulderSpriteSheet() {
+export function createBoulderSpriteSheet() {
   const frameW = 48;
   const frameH = 48;
   const frames = 4;
@@ -1085,7 +1085,7 @@ function applyPixelOutline(ctx, w, h, outlineRGB = [20, 26, 20]) {
  * Generate a 256x80 sprite sheet (4 distinct 64x80 16-bit pine & canyon evergreen tree sprites)
  * with shaded trunks, tiered jagged foliage boughs, sunlit top-left highlights, and 1px dark outlines.
  */
-function createTreeSpriteSheet() {
+export function createTreeSpriteSheet() {
   const frameW = 64;
   const frameH = 80;
   const frames = 4;
@@ -1230,7 +1230,7 @@ function createTreeSpriteSheet() {
  * Generate a 192x32 sprite sheet (4 distinct 48x32 16-bit grass / scrub tuft sprites)
  * with fanned blades, sunlit tips, dark grounded base, and crisp 1px outlines.
  */
-function createGrassTuftSpriteSheet() {
+export function createGrassTuftSpriteSheet() {
   const frameW = 48;
   const frameH = 32;
   const frames = 4;
@@ -1339,7 +1339,21 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
       .catch(() => [part.id, null])
   );
 
-  const [carSheetImg, suvSheetImg, cherokeeSheetImg, truckSheetImg, controlsSnesImg, controlsKeyboardImg, pitGirlRadioImg, mapBundle, iconEntries] = await Promise.all([
+  const [
+    carSheetImg,
+    suvSheetImg,
+    cherokeeSheetImg,
+    truckSheetImg,
+    controlsSnesImg,
+    controlsKeyboardImg,
+    pitGirlRadioImg,
+    aceRadioImg,
+    davidRadioImg,
+    gravelRadioImg,
+    markRadioImg,
+    mapBundle,
+    iconEntries,
+  ] = await Promise.all([
     loadImage('assets/car-sprites.png'),
     loadImage('assets/suv-sprites.png'),
     loadImage('assets/cherokee-sprites.png'),
@@ -1347,9 +1361,21 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     loadImage('assets/ui/controls-snes.png').catch(() => null),
     loadImage('assets/ui/controls-keyboard.png').catch(() => null),
     loadImage('assets/gfx/pit_girl_radio_cropped.png').catch(() => null),
+    loadImage('assets/gfx/ace_cropped.png').catch(() => null),
+    loadImage('assets/gfx/david_cropped.png').catch(() => null),
+    loadImage('assets/gfx/gravel_cropped.png').catch(() => null),
+    loadImage('assets/gfx/mark_cropped.png').catch(() => null),
     loadMapBundle(initialMap),
     Promise.all(partIconPromises),
   ]);
+
+  const radioPortraits = {
+    pit_girl: pitGirlRadioImg,
+    ace: aceRadioImg,
+    david: davidRadioImg,
+    gravel: gravelRadioImg,
+    mark: markRadioImg,
+  };
 
   const partIcons = new Map();
   for (const [id, img] of iconEntries) {
@@ -1378,6 +1404,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     controlsSnesImg,
     controlsKeyboardImg,
     pitGirlRadioImg,
+    radioPortraits,
     boulderSheet: createBoulderSpriteSheet(),
     treeSheet: createTreeSpriteSheet(),
     grassTuftSheet: createGrassTuftSpriteSheet(),

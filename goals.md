@@ -1,6 +1,9 @@
 # Bugs
 
 # Features
+
+- Trucks need power boost
+
 - Aspect Ratio settings
 - Water slow / snorkel, fishing minigame
 - Tools decrease questions needed for a specific task (remove, install, repair)
