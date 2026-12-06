@@ -20,9 +20,14 @@ import {
 import { replaySinglePlayerRace } from '../server/replay-verifier.mjs';
 import { loadServerTrack } from '../server/track-loader.mjs';
 import { MAPS } from '../public/src/track-data.js';
-import { VEHICLES, TOTAL_LAPS, applyBuildToSpec } from '../public/src/config.js';
-import { computeBuildStats } from '../public/src/parts-data.js';
-import { createRacer, stepRacerPhysics } from '../public/src/physics.js';
+import { TOTAL_LAPS } from '../public/src/config.js';
+import {
+  buildRaceDescriptor,
+  createRaceSimulation,
+  stepRaceSimulation,
+  normalizeRaceInput,
+  encodeRaceInputFrame,
+} from '../public/src/race-sim.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 
 const require = createRequire(import.meta.url);
@@ -110,6 +115,7 @@ async function testServerEconomyAndGarage() {
       builds_json TEXT NOT NULL,
       inventory_json TEXT NOT NULL,
       cup_clears_json TEXT NOT NULL DEFAULT '{}',
+      has_job INTEGER NOT NULL DEFAULT 1,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
   `);
@@ -167,7 +173,6 @@ async function testServerEconomyAndGarage() {
 async function testDeterministicReplayVerification() {
   const mapDef = MAPS[0]; // canyon-rally
   const build = makeDefaultPlayerSave().builds[0];
-  const stats = computeBuildStats(build);
 
   // 1. Empty input log must be rejected
   const emptyRes = replaySinglePlayerRace({
@@ -180,44 +185,46 @@ async function testDeterministicReplayVerification() {
   });
   assert.equal(emptyRes.ok, false, 'Unfinished/empty replay must be rejected');
 
-  // 2. Simulate a real client Time Trial run driven by AI inputs, record RLE, and verify exact match
+  // 2. Simulate a real client Time Trial run using the shared race-sim module, record RLE, and verify exact match
   const track = loadServerTrack(mapDef);
   const totalLaps = mapDef.laps || TOTAL_LAPS;
-  const grid = track.getStartGrid(1);
-  const spec = applyBuildToSpec({ ...VEHICLES[0], name: build.name }, stats);
-  const simRacer = createRacer(spec, grid[0], true, 0, track.getHeightAt(grid[0].x, grid[0].y), stats.transmissionMode);
+  const descriptor = buildRaceDescriptor({
+    mode: 'TIME_TRIAL',
+    mapId: mapDef.id,
+    weather: 'clear',
+    isRain: false,
+    totalLaps,
+    includeAI: false,
+    seed: 777,
+    player2Active: false,
+    p1Build: build,
+  });
+  const sim = createRaceSimulation(descriptor, track);
+  assert.equal(sim.ok, true);
+  const simRacer = sim.p1;
   initAIProfile(simRacer, 0, 1.0, 777);
 
   const p1RLE = [];
   const particles = [];
-  let raceTime = 0;
   const FIXED_DT = 1 / 60;
 
   for (let tick = 0; tick < 60 * 180; tick++) {
-    raceTime += FIXED_DT;
     particles.length = 0;
-    const raw = computeAIInput(simRacer, track, [simRacer], simRacer, FIXED_DT);
-    const input = {
-      throttle: Math.max(0, Math.min(1, raw.throttle || 0)),
-      brake: Math.max(0, Math.min(1, raw.brake || 0)),
-      steer: Math.max(-1, Math.min(1, raw.steer || 0)),
-      lean: 0,
-      drift: Boolean(raw.drift),
-      boost: Boolean(raw.boost),
-      shiftUp: false,
-      shiftDown: false,
-    };
+    const raw = computeAIInput(simRacer, track, [simRacer], simRacer, FIXED_DT, totalLaps);
+    const input = normalizeRaceInput({
+      ...raw,
+      shiftUp: simRacer.transmission === 'MANUAL' && simRacer.rpm >= 0.9 && simRacer.gear < 5,
+      shiftDown: simRacer.transmission === 'MANUAL' && simRacer.rpm <= 0.35 && simRacer.gear > 1,
+    });
     if (!simRacer.finished) {
-      const flags = (input.drift ? 1 : 0) | (input.boost ? 2 : 0);
-      const last = p1RLE[p1RLE.length - 1];
-      if (last && last[1] === input.throttle && last[2] === input.brake && last[3] === input.steer && last[4] === flags) {
-        last[0] += 1;
-      } else {
-        p1RLE.push([1, input.throttle, input.brake, input.steer, flags]);
-      }
+      encodeRaceInputFrame(p1RLE, input);
     }
-    stepRacerPhysics(simRacer, input, track, FIXED_DT, raceTime, particles, totalLaps);
-    if (simRacer.finished || simRacer.exploded) {
+    const stepRes = stepRaceSimulation(sim, {
+      p1Input: input,
+      isRacing: true,
+      particles,
+    });
+    if (stepRes.allHumansDone) {
       break;
     }
   }
@@ -225,24 +232,22 @@ async function testDeterministicReplayVerification() {
   assert.equal(simRacer.finished, true, 'Simulated client run should finish');
 
   const verified = replaySinglePlayerRace({
-    mapId: mapDef.id,
-    build,
-    includeAI: false,
-    player2Active: false,
-    seed: 777,
+    descriptor,
     p1InputsRLE: p1RLE,
+    reconcileCheckpoints: false,
   });
 
   assert.equal(verified.ok, true, `Replay verification failed: ${verified.error}`);
   assert.equal(verified.p1.exploded, simRacer.exploded);
+  assert.equal(verified.replayTicks, sim.tick, 'Replay must terminate on exact same tick');
   if (!simRacer.exploded) {
     assert.ok(
-      Math.abs(verified.p1.finishTime - simRacer.finishTime) < 0.0001,
+      Math.abs(verified.p1.finishTime - simRacer.finishTime) < 1e-9,
       `Finish time mismatch: server=${verified.p1.finishTime} client=${simRacer.finishTime}`
     );
   }
   console.log(
-    `[PASS] Deterministic Time Trial replay verified (RLE entries: ${p1RLE.length}, time: ${verified.p1.finishTime?.toFixed(2) ?? 'WRECKED'}s)`
+    `[PASS] Deterministic Time Trial replay verified (ticks: ${verified.replayTicks}, RLE entries: ${p1RLE.length}, time: ${verified.p1.finishTime?.toFixed(2) ?? 'WRECKED'}s)`
   );
 }
 

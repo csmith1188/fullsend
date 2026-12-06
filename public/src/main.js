@@ -19,6 +19,23 @@ import {
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
 import { extrapolateUnfinishedRacers } from './race-extrapolator.js';
+import {
+  SIM_PROTOCOL_VERSION,
+  MAX_REPLAY_TICKS,
+  MAX_CHECKPOINTS,
+  REPLAY_CHECKPOINT_INTERVAL,
+  normalizeRaceInput,
+  encodeRaceInputFrame,
+  buildRaceDescriptor,
+  createRaceSimulation,
+  stepRaceSimulation,
+  applyForfeitToSim,
+  buildCheckpointEntry,
+  computeTrackBufferDigest,
+  hashSimulationState,
+  snapshotSimulationState,
+  isRacerDone as simIsRacerDone,
+} from './race-sim.js';
 import { renderHUD, renderSplitScreenHUD, formatTime, ordinal } from './hud.js';
 import {
   CHASSIS_LIST,
@@ -1276,9 +1293,17 @@ function promptTournamentBackupVehicle(t, nextRoundIdx) {
           if (resp.ok) {
             const data = await resp.json();
             if (data.player) playerStore.applyServerState(data.player);
+            if (data.descriptor && t) {
+              t.nextDescriptor = data.descriptor;
+            }
+          } else {
+            audio.playMenuError();
+            return;
           }
         } catch (err) {
           console.error('Failed to switch tournament build:', err);
+          audio.playMenuError();
+          return;
         }
       } else {
         await playerStore.selectBuild(nextIdx);
@@ -1631,108 +1656,113 @@ function initCameraBehindRacer(cam, r) {
   cam.pitchY = 0;
 }
 
-function setupRacers(includeAI, seed = null) {
-  const info = garage.getActiveBuildWithStats();
-  const build = info.build;
-  const stats = info.stats;
-  const p2Active = Boolean(gameState.player2Active);
-  const p2Info = p2Active ? getPlayer2BuildInfo() : null;
-  const p2Build = (p2Info && p2Info.build) || build;
-  const p2Stats = (p2Info && p2Info.stats) || stats;
-  const p2Color = (p2Info && p2Info.colorIdx !== info.colorIdx)
-    ? p2Info.color
-    : getPlayer2Color(info.color);
+function makeClientRequestId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
-  applyPlayerLivery(gameState.assets, info.color, stats.body);
-  if (p2Active) {
+let isStartingRace = false;
+let pendingFinishSubmission = null;
+
+function setupRacers(includeAI, seed = null, { descriptor = null, allowIncomplete = false } = {}) {
+  const info = garage.getActiveBuildWithStats();
+  const p2Active = descriptor ? Boolean(descriptor.player2Active) : Boolean(gameState.player2Active);
+  const p2Info = p2Active ? getPlayer2BuildInfo() : null;
+
+  const p1Build = (descriptor && descriptor.p1Build) || info.build;
+  const p1Stats = computeBuildStats(p1Build);
+  const p1ColorIdx = getBuildColorIdx(p1Build);
+  const p1Color = (LIVERY_COLORS[p1ColorIdx] || LIVERY_COLORS[0]).rgb;
+
+  const p2Build = p2Active ? ((descriptor && descriptor.p2Build) || (p2Info && p2Info.build) || p1Build) : null;
+  const p2Stats = p2Active ? computeBuildStats(p2Build) : null;
+  const p2ColorIdx = p2Active ? getBuildColorIdx(p2Build) : p1ColorIdx;
+  const p2Color = p2Active
+    ? (p2ColorIdx !== p1ColorIdx
+        ? (LIVERY_COLORS[p2ColorIdx] || LIVERY_COLORS[0]).rgb
+        : getPlayer2Color(p1Color))
+    : null;
+
+  applyPlayerLivery(gameState.assets, p1Color, p1Stats.body);
+  if (p2Active && p2Stats) {
     applyPlayer2Livery(gameState.assets, p2Color, p2Stats.body);
   }
 
-  const count = includeAI ? RACE_GRID_SIZE : (p2Active ? 2 : 1);
-  const grid = gameState.track.getStartGrid(count);
-  gameState.racers = [];
-  gameState.boulders = spawnTrackBoulders(gameState.track, seed);
+  const activeClassId = (descriptor && descriptor.classId)
+    || (gameState.tournament && gameState.tournament.classId)
+    || (gameState.contest && gameState.contest.classId)
+    || 'STANDARD';
+  const aiVehicleIds = (descriptor && Array.isArray(descriptor.aiVehicleIds) && descriptor.aiVehicleIds.length > 0)
+    ? descriptor.aiVehicleIds
+    : (gameState.tournament && Array.isArray(gameState.tournament.aiVehicleIds) && gameState.tournament.aiVehicleIds.length > 0
+        ? gameState.tournament.aiVehicleIds
+        : null);
+
+  const effectiveDescriptor = descriptor
+    ? {
+        ...descriptor,
+        p1Color,
+        p2Color,
+      }
+    : buildRaceDescriptor({
+        mode: gameState.sessionMode || 'TIME_TRIAL',
+        mapId: gameState.currentMap ? gameState.currentMap.id : MAPS[0].id,
+        weather: gameState.weather || 'clear',
+        isRain: Boolean(gameState.isRain),
+        totalLaps: gameState.totalLaps || TOTAL_LAPS,
+        includeAI: Boolean(includeAI),
+        classId: activeClassId,
+        seed: Number.isFinite(seed) ? seed : 1337,
+        player2Active: p2Active,
+        p1Build,
+        p2Build,
+        aiVehicleIds,
+        p1Color,
+        p2Color,
+      });
+
+  const sim = createRaceSimulation(effectiveDescriptor, gameState.track, { allowIncomplete });
+  if (!sim.ok) {
+    console.error('Failed to initialize shared race simulation:', sim.error);
+    return false;
+  }
+
+  gameState.simState = sim;
+  gameState.racers = sim.racers;
+  gameState.boulders = sim.boulders;
   gameState.particles = [];
   gameState.dnfAnnouncements = [];
   gameState.partBreakAlerts = [];
   gameState.p2PartBreakAlerts = [];
-  gameState.player = null;
-  gameState.player2 = null;
+  gameState.player = sim.p1;
+  gameState.player2 = sim.p2;
+  gameState.totalLaps = sim.totalLaps;
 
-  const p1GridIndex = includeAI ? (p2Active ? count - 2 : count - 1) : 0;
-  const p2GridIndex = includeAI ? count - 1 : 1;
-  let aiSlot = 0;
-  let aiVehicleIdx = 0;
-
-  const humanChassisIds = p2Active
-    ? [build.chassisId || stats.body, p2Build.chassisId || p2Stats.body]
-    : [build.chassisId || stats.body];
-  let aiVehicles = [];
-  if (includeAI) {
-    if (gameState.tournament && Array.isArray(gameState.tournament.aiVehicleIds) && gameState.tournament.aiVehicleIds.length > 0) {
-      aiVehicles = getAiVehiclesByIds(gameState.tournament.aiVehicleIds);
+  if (typeof window !== 'undefined' && window.__FULLSEND_DEBUG__) {
+    const dbg = window.__FULLSEND_DEBUG__;
+    dbg.lastDescriptor = effectiveDescriptor;
+    dbg.lastTrackDigest = computeTrackBufferDigest(gameState.track);
+    if (dbg.captureTrace) {
+      dbg.trace = {
+        descriptor: effectiveDescriptor,
+        trackDigest: dbg.lastTrackDigest,
+        initialSnapshot: snapshotSimulationState(sim),
+        tickHashes: [],
+        finalSnapshot: null,
+      };
     }
-    if (aiVehicles.length < count - humanChassisIds.length) {
-      aiVehicles = selectBalancedAiVehicles(humanChassisIds, count);
-    }
-  }
-
-  const cupDef = gameState.currentMap ? getCupById(gameState.currentMap.cup) : null;
-  const aiDifficulty = (cupDef && cupDef.aiDifficulty) || 1.0;
-  const activeClassId = (gameState.tournament && gameState.tournament.classId)
-    || (gameState.contest && gameState.contest.classId)
-    || 'STANDARD';
-
-  for (let i = 0; i < count; i++) {
-    const isP1 = i === 0;
-    const isP2 = p2Active && i === 1;
-    const isHuman = isP1 || isP2;
-    let spec;
-    let baseSpec;
-    let racerBuild = null;
-    let slotIdx;
-
-    if (isP1) {
-      baseSpec = { ...VEHICLES[0], name: build.name, color: info.color };
-      spec = applyBuildToSpec(baseSpec, stats);
-      racerBuild = build;
-      slotIdx = p1GridIndex;
-    } else if (isP2) {
-      baseSpec = { ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${p2Build.name} (P2)`, color: p2Color };
-      spec = applyBuildToSpec(baseSpec, p2Stats);
-      racerBuild = p2Build;
-      slotIdx = p2GridIndex;
-    } else {
-      const aiBase = aiVehicles[aiVehicleIdx++] || VEHICLES[1];
-      spec = buildAiRacerSpec(aiBase, activeClassId);
-      baseSpec = spec._baseSpec;
-      racerBuild = spec._build;
-      slotIdx = aiSlot++;
-    }
-
-    const slot = grid[slotIdx];
-    const initialZ = gameState.track.getHeightAt(slot.x, slot.y);
-    const transMode = isP1 ? stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
-    const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode, {
-      build: racerBuild,
-      baseSpec,
-      seed: Number.isFinite(seed) ? seed : 1337,
-    });
-    racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
-    if (!isHuman) initAIProfile(racer, slotIdx, aiDifficulty, seed);
-    gameState.racers.push(racer);
-    if (isP1) gameState.player = racer;
-    if (isP2) gameState.player2 = racer;
   }
 
   initCameraBehindRacer(gameState.camera, gameState.player);
   if (gameState.player2) {
     initCameraBehindRacer(gameState.camera2, gameState.player2);
   }
+  return true;
 }
 
-let activeRaceSession = null; // { mode: 'TIME_TRIAL'|'TOURNAMENT', raceId, seed, p1InputsRLE, p2InputsRLE, tickCount, checkpoints }
-const REPLAY_CHECKPOINT_INTERVAL = 120; // Every 2s at 60 Hz — prevents cross-engine float drift over long races
+let activeRaceSession = null; // { mode: 'TIME_TRIAL'|'TOURNAMENT'|'CONTEST', raceId, seed, descriptor, p1InputsRLE, p2InputsRLE, tickCount, checkpoints }
 
 function resetRaceInputLog(meta = null) {
   activeRaceSession = meta
@@ -1743,8 +1773,10 @@ function resetRaceInputLog(meta = null) {
         tickCount: 0,
         checkpoints: [],
         wreckBreakTriggered: false,
-        wreckBreakPromise: null,
+        wreckBreakChain: Promise.resolve(),
+        committedBreakUids: [],
         brokenParts: [],
+        settled: false,
       }
     : null;
 }
@@ -1753,7 +1785,7 @@ function maybeCommitSinglePartBreak(uid) {
   if (!uid || !isLoggedIn || gameState.player2Active) return;
   if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'TOURNAMENT' && gameState.sessionMode !== 'CONTEST') return;
   const sess = activeRaceSession;
-  if (!sess) return;
+  if (!sess || sess.settled) return;
   if (!Array.isArray(sess.committedBreakUids)) sess.committedBreakUids = [];
   if (sess.committedBreakUids.includes(uid)) return;
   sess.committedBreakUids.push(uid);
@@ -1772,33 +1804,36 @@ function maybeCommitSinglePartBreak(uid) {
   }
   if (!url || !payload) return;
 
-  sess.wreckBreakPromise = fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
-    keepalive: true,
-    body: JSON.stringify(payload),
-  })
-    .then(async (resp) => {
+  // Serialize wreck-break writes in strict order so earlier responses never race or get dropped
+  sess.wreckBreakChain = (sess.wreckBreakChain || Promise.resolve()).then(async () => {
+    if (sess.settled) return null;
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        keepalive: true,
+        body: JSON.stringify(payload),
+      });
       if (resp.status === 401) {
         openFormbarLogin({ fallbackToRedirect: false });
         return null;
       }
       if (!resp.ok) return null;
       const data = await resp.json().catch(() => null);
-      if (data && data.player) {
+      if (data && data.player && !sess.settled) {
         playerStore.applyServerState(data.player);
         garage.syncUI();
       }
-      if (data && Array.isArray(data.brokenParts)) {
+      if (data && Array.isArray(data.brokenParts) && data.brokenParts.length > 0) {
         sess.brokenParts = data.brokenParts;
       }
       return data;
-    })
-    .catch((err) => {
+    } catch (err) {
       console.error('Failed to commit immediate part breakage:', err);
       return null;
-    });
+    }
+  });
 }
 
 function maybeTriggerImmediateWreckBreakage() {
@@ -1810,8 +1845,8 @@ function maybeTriggerImmediateWreckBreakage() {
 }
 
 async function awaitPendingWreckBreakage(sess = activeRaceSession) {
-  if (sess && sess.wreckBreakPromise) {
-    await sess.wreckBreakPromise;
+  if (sess && sess.wreckBreakChain) {
+    await sess.wreckBreakChain;
   }
 }
 
@@ -1819,55 +1854,39 @@ function recordRaceCheckpoint(sess, racers) {
   if (!sess || !Array.isArray(sess.checkpoints) || !Array.isArray(racers)) return;
   sess.tickCount = (sess.tickCount || 0) + 1;
   if (sess.tickCount % REPLAY_CHECKPOINT_INTERVAL !== 0) return;
-  if (sess.checkpoints.length >= 600) return; // Cap at 20 minutes
-  sess.checkpoints.push([
-    sess.tickCount,
-    racers.map((r) => [r.x, r.y, r.z, r.vx, r.vy, r.vz, r.heading, r.speed, r.integrity]),
-  ]);
+  if (sess.checkpoints.length >= MAX_CHECKPOINTS) return;
+  sess.checkpoints.push(buildCheckpointEntry(sess.tickCount, racers));
 }
 
 function recordRaceInputFrame(rleArr, input) {
-  if (!rleArr || !input) return;
-  const t = Math.max(0, Math.min(1, Number(input.throttle) || 0));
-  const b = Math.max(0, Math.min(1, Number(input.brake) || 0));
-  const s = Math.max(-1, Math.min(1, Number(input.steer) || 0));
-  const flags =
-    (input.drift ? 1 : 0) |
-    (input.boost ? 2 : 0) |
-    (input.shiftUp ? 4 : 0) |
-    (input.shiftDown ? 8 : 0) |
-    (input.reverse ? 16 : 0) |
-    (input.toggle4wd ? 32 : 0);
-
-  const last = rleArr.length > 0 ? rleArr[rleArr.length - 1] : null;
-  if (last && last[1] === t && last[2] === b && last[3] === s && last[4] === flags) {
-    last[0] += 1;
-  } else {
-    rleArr.push([1, t, b, s, flags]);
-  }
+  encodeRaceInputFrame(rleArr, input, MAX_REPLAY_TICKS);
 }
 
-async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed = null, isRain = null, weather = null }) {
+async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed = null, isRain = null, weather = null, descriptor = null }) {
   const allowIncomplete = sessionMode === 'PRACTICE';
   if (!gameState.assets) return;
   if (allowIncomplete) {
     const activeBuild = playerStore.getActiveBuild();
     if (!activeBuild || activeBuild.listedForSale) return;
-  } else if (!checkActiveBuildReady()) {
+  } else if (!descriptor && !checkActiveBuildReady()) {
     return;
   }
   audio.unlock();
   audio.resetRaceTracking();
-  const weatherMode = weather
-    ? getWeatherMode(weather)
-    : getWeatherMode(null, isRain != null ? Boolean(isRain) : (Math.random() < RAIN_CHANCE));
+  const effectiveWeather = (descriptor && descriptor.weather) || weather;
+  const effectiveIsRain = descriptor ? Boolean(descriptor.isRain) : isRain;
+  const weatherMode = effectiveWeather
+    ? getWeatherMode(effectiveWeather, effectiveIsRain != null ? Boolean(effectiveIsRain) : undefined)
+    : getWeatherMode(null, effectiveIsRain != null ? Boolean(effectiveIsRain) : (Math.random() < RAIN_CHANCE));
   gameState.weather = weatherMode.id;
   await ensureMapLoaded(mapDef, weatherMode.isRain);
   gameState.sessionMode = sessionMode;
-  gameState.totalLaps = totalLaps;
+  gameState.totalLaps = (descriptor && descriptor.totalLaps) || totalLaps;
   finishData = null;
+  pendingFinishSubmission = null;
   finishScreenSeq += 1;
-  setupRacers(includeAI, seed);
+  const ok = setupRacers(includeAI, descriptor ? descriptor.seed : seed, { descriptor, allowIncomplete });
+  if (!ok) return;
   gameState.raceTime = 0;
   gameState.countdownTimer = 3.0;
   gameState.mode = 'COUNTDOWN';
@@ -2393,30 +2412,32 @@ async function startPractice(weatherId = gameState.weather || 'clear') {
 }
 
 async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = 'clear') {
+  if (isStartingRace) return;
   if (!checkActiveBuildReady()) return;
-  gameState.tournament = null;
-  gameState.contest = null;
-  const cupMaps = getMapsByCup(gameState.selectedTTCupId);
-  const mapDef = cupMaps[mapIdx] || cupMaps[0];
-  const weather = normalizeLeaderboardWeather(weatherId, false);
-  const weatherMode = getWeatherMode(weather);
-  if (!isLoggedIn) {
-    const seed = Math.floor(Math.random() * 0x7fffffff);
-    resetRaceInputLog(null);
-    await launchSession({
-      sessionMode: 'TIME_TRIAL',
-      mapDef,
-      includeAI: false,
-      totalLaps: mapDef.laps || TOTAL_LAPS,
-      seed,
-      weather: weatherMode.id,
-      isRain: Boolean(weatherMode.isRain),
-    });
-    return;
-  }
-  const p2Active = Boolean(gameState.player2Active);
-  const p2Info = p2Active ? getPlayer2BuildInfo() : null;
+  isStartingRace = true;
   try {
+    gameState.tournament = null;
+    gameState.contest = null;
+    const cupMaps = getMapsByCup(gameState.selectedTTCupId);
+    const mapDef = cupMaps[mapIdx] || cupMaps[0];
+    const weather = normalizeLeaderboardWeather(weatherId, false);
+    const weatherMode = getWeatherMode(weather);
+    if (!isLoggedIn) {
+      const seed = Math.floor(Math.random() * 0x7fffffff);
+      resetRaceInputLog(null);
+      await launchSession({
+        sessionMode: 'TIME_TRIAL',
+        mapDef,
+        includeAI: false,
+        totalLaps: mapDef.laps || TOTAL_LAPS,
+        seed,
+        weather: weatherMode.id,
+        isRain: Boolean(weatherMode.isRain),
+      });
+      return;
+    }
+    const p2Active = Boolean(gameState.player2Active);
+    const p2Info = p2Active ? getPlayer2BuildInfo() : null;
     const resp = await fetch('/api/races/time-trial/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2426,32 +2447,42 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = '
         weather: weatherMode.id,
         player2Active: p2Active,
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
+        clientRequestId: makeClientRequestId(),
       }),
     });
     if (resp.status === 401) {
       openFormbarLogin({ fallbackToRedirect: false });
       return;
     }
-    const data = await resp.json();
+    const data = await resp.json().catch(() => null);
     if (!resp.ok || !data || !data.raceId) {
       audio.playMenuError();
       return;
     }
-    const serverWeather = normalizeLeaderboardWeather(data.weather ?? weatherMode.id, Boolean(data.isRain));
-    const serverWeatherMode = getWeatherMode(serverWeather, Boolean(data.isRain));
-    resetRaceInputLog({ mode: 'TIME_TRIAL', raceId: data.raceId, seed: data.seed });
+    const descriptor = data.descriptor || null;
+    const serverWeather = normalizeLeaderboardWeather((descriptor && descriptor.weather) ?? data.weather ?? weatherMode.id, Boolean((descriptor && descriptor.isRain) ?? data.isRain));
+    const serverWeatherMode = getWeatherMode(serverWeather, Boolean((descriptor && descriptor.isRain) ?? data.isRain));
+    resetRaceInputLog({
+      mode: 'TIME_TRIAL',
+      raceId: data.raceId,
+      seed: (descriptor && descriptor.seed) || data.seed,
+      descriptor,
+    });
     await launchSession({
       sessionMode: 'TIME_TRIAL',
       mapDef,
       includeAI: false,
-      totalLaps: mapDef.laps || TOTAL_LAPS,
-      seed: data.seed,
+      totalLaps: (descriptor && descriptor.totalLaps) || mapDef.laps || TOTAL_LAPS,
+      seed: (descriptor && descriptor.seed) || data.seed,
       weather: serverWeatherMode.id,
       isRain: Boolean(serverWeatherMode.isRain),
+      descriptor,
     });
   } catch (err) {
     console.error('Failed to start Time Trial session:', err);
     audio.playMenuError();
+  } finally {
+    isStartingRace = false;
   }
 }
 
@@ -2459,6 +2490,7 @@ async function startTournament(
   cupId = gameState.selectedTournCupId,
   classId = gameState.selectedTournClassId
 ) {
+  if (isStartingRace) return;
   if (!checkActiveBuildReady()) return;
   const cup = getCupById(cupId);
   const cupClass = getCupClassById(classId);
@@ -2468,10 +2500,11 @@ async function startTournament(
     return;
   }
 
-  const p2Active = Boolean(gameState.player2Active);
-  const p2Info = p2Active ? getPlayer2BuildInfo() : null;
-  let startData;
+  isStartingRace = true;
   try {
+    const p2Active = Boolean(gameState.player2Active);
+    const p2Info = p2Active ? getPlayer2BuildInfo() : null;
+    let startData;
     const resp = await fetch('/api/races/tournament/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2481,89 +2514,101 @@ async function startTournament(
         classId: cupClass.id,
         player2Active: p2Active,
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
+        clientRequestId: makeClientRequestId(),
       }),
     });
     if (resp.status === 401) {
       openFormbarLogin({ fallbackToRedirect: false });
       return;
     }
-    startData = await resp.json();
+    startData = await resp.json().catch(() => null);
     if (!resp.ok || !startData || !startData.tournamentId) {
       audio.playMenuError();
       return;
     }
+
+    if (startData.player) {
+      playerStore.applyServerState(startData.player);
+      garage.syncUI();
+    }
+    if (entryFee > 0) {
+      audio.playMenuCash();
+    }
+
+    const cupMaps = getMapsByCup(cup.id);
+    const descriptor = startData.descriptor || null;
+    const build = (descriptor && descriptor.p1Build) || playerStore.getActiveBuild();
+    const p2BuildName = (descriptor && descriptor.p2Build && descriptor.p2Build.name)
+      || (p2Info && p2Info.build && p2Info.build.name)
+      || build.name;
+    const standings = new Map();
+    standings.set(VEHICLES[0].id, {
+      id: VEHICLES[0].id,
+      name: p2Active ? `${build.name} (P1)` : build.name,
+      isPlayer: true,
+      playerNum: 1,
+      points: 0,
+    });
+    if (p2Active) {
+      standings.set(PLAYER2_VEHICLE_ID, {
+        id: PLAYER2_VEHICLE_ID,
+        name: `${p2BuildName} (P2)`,
+        isPlayer: true,
+        playerNum: 2,
+        points: 0,
+      });
+    }
+    const humanChassisIds = p2Active
+      ? [build.chassisId, (descriptor && descriptor.p2Build && descriptor.p2Build.chassisId) || (p2Info && p2Info.build && p2Info.build.chassisId) || build.chassisId]
+      : [build.chassisId];
+    const aiVehicleIdsFromServer = (descriptor && Array.isArray(descriptor.aiVehicleIds) && descriptor.aiVehicleIds.length > 0)
+      ? descriptor.aiVehicleIds
+      : startData.aiVehicleIds;
+    const aiVehicles = (Array.isArray(aiVehicleIdsFromServer) && aiVehicleIdsFromServer.length > 0)
+      ? getAiVehiclesByIds(aiVehicleIdsFromServer)
+      : selectBalancedAiVehicles(humanChassisIds, RACE_GRID_SIZE);
+    for (const aiVeh of aiVehicles) {
+      standings.set(aiVeh.id, {
+        id: aiVeh.id,
+        name: aiVeh.name,
+        isPlayer: false,
+        playerNum: 0,
+        points: 0,
+      });
+    }
+    gameState.tournament = {
+      tournamentId: startData.tournamentId,
+      cupId: cup.id,
+      cup,
+      classId: cupClass.id,
+      cupClass,
+      entryFee,
+      maps: cupMaps,
+      round: 0,
+      totalRounds: cupMaps.length,
+      seed: (descriptor && descriptor.seed) || startData.seed,
+      isRain: Boolean((descriptor && descriptor.isRain) ?? startData.isRain),
+      aiVehicleIds: aiVehicles.map((v) => v.id),
+      nextDescriptor: descriptor,
+      standings,
+      completed: false,
+    };
+    gameState.contest = null;
+    isStartingRace = false;
+    await startTournamentRound(0);
   } catch (err) {
     console.error('Failed to start Tournament session:', err);
     audio.playMenuError();
-    return;
+  } finally {
+    isStartingRace = false;
   }
-
-  if (startData.player) {
-    playerStore.applyServerState(startData.player);
-    garage.syncUI();
-  }
-  if (entryFee > 0) {
-    audio.playMenuCash();
-  }
-
-  const cupMaps = getMapsByCup(cup.id);
-  const build = playerStore.getActiveBuild();
-  const p2BuildName = (p2Info && p2Info.build && p2Info.build.name) || build.name;
-  const standings = new Map();
-  standings.set(VEHICLES[0].id, {
-    id: VEHICLES[0].id,
-    name: p2Active ? `${build.name} (P1)` : build.name,
-    isPlayer: true,
-    playerNum: 1,
-    points: 0,
-  });
-  if (p2Active) {
-    standings.set(PLAYER2_VEHICLE_ID, {
-      id: PLAYER2_VEHICLE_ID,
-      name: `${p2BuildName} (P2)`,
-      isPlayer: true,
-      playerNum: 2,
-      points: 0,
-    });
-  }
-  const humanChassisIds = p2Active
-    ? [build.chassisId, (p2Info && p2Info.build && p2Info.build.chassisId) || build.chassisId]
-    : [build.chassisId];
-  const aiVehicles = (Array.isArray(startData.aiVehicleIds) && startData.aiVehicleIds.length > 0)
-    ? getAiVehiclesByIds(startData.aiVehicleIds)
-    : selectBalancedAiVehicles(humanChassisIds, RACE_GRID_SIZE);
-  for (const aiVeh of aiVehicles) {
-    standings.set(aiVeh.id, {
-      id: aiVeh.id,
-      name: aiVeh.name,
-      isPlayer: false,
-      playerNum: 0,
-      points: 0,
-    });
-  }
-  gameState.tournament = {
-    tournamentId: startData.tournamentId,
-    cupId: cup.id,
-    cup,
-    classId: cupClass.id,
-    cupClass,
-    entryFee,
-    maps: cupMaps,
-    round: 0,
-    totalRounds: cupMaps.length,
-    seed: startData.seed,
-    isRain: Boolean(startData.isRain),
-    aiVehicleIds: aiVehicles.map((v) => v.id),
-    standings,
-  };
-  gameState.contest = null;
-  await startTournamentRound(0);
 }
 
 async function startContest(
   cupId = gameState.selectedContestCupId,
   classId = gameState.selectedContestClassId
 ) {
+  if (isStartingRace) return;
   if (!checkActiveBuildReady()) return;
   const cup = getCupById(cupId);
   const cupClass = getCupClassById(classId);
@@ -2574,10 +2619,10 @@ async function startContest(
     return;
   }
 
-  const p2Active = Boolean(gameState.player2Active);
-  const p2Info = p2Active ? getPlayer2BuildInfo() : null;
-  let startData;
+  isStartingRace = true;
   try {
+    const p2Active = Boolean(gameState.player2Active);
+    const p2Info = p2Active ? getPlayer2BuildInfo() : null;
     const resp = await fetch('/api/races/contest/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2587,63 +2632,70 @@ async function startContest(
         classId: cupClass.id,
         player2Active: p2Active,
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
+        clientRequestId: makeClientRequestId(),
       }),
     });
     if (resp.status === 401) {
       openFormbarLogin({ fallbackToRedirect: false });
       return;
     }
-    startData = await resp.json();
+    const startData = await resp.json().catch(() => null);
     if (!resp.ok || !startData || !startData.contestId) {
       audio.playMenuError();
       return;
     }
+
+    if (startData.player) {
+      playerStore.applyServerState(startData.player);
+      garage.syncUI();
+    }
+    if (entryFee > 0) {
+      audio.playMenuCash();
+    }
+
+    const descriptor = startData.descriptor || null;
+    const cupMaps = getMapsByCup(cup.id);
+    const mapId = (descriptor && descriptor.mapId) || startData.mapId;
+    const mapDef = MAPS.find((m) => m.id === mapId) || cupMaps[0] || MAPS[0];
+    const weatherMode = getWeatherMode((descriptor && descriptor.weather) || startData.weather, Boolean((descriptor && descriptor.isRain) ?? startData.isRain));
+    gameState.tournament = null;
+    gameState.contest = {
+      contestId: startData.contestId,
+      cupId: cup.id,
+      cup,
+      classId: cupClass.id,
+      cupClass,
+      entryFee: Number(startData.entryFee ?? entryFee) || 0,
+      prize: Number(startData.prize ?? prize) || 0,
+      mapDef,
+      seed: (descriptor && descriptor.seed) || startData.seed || 1,
+      weather: weatherMode.id,
+      isRain: Boolean(weatherMode.isRain),
+      descriptor,
+    };
+
+    resetRaceInputLog({
+      mode: 'CONTEST',
+      contestId: startData.contestId,
+      seed: gameState.contest.seed,
+      descriptor,
+    });
+    await launchSession({
+      sessionMode: 'CONTEST',
+      mapDef,
+      includeAI: true,
+      totalLaps: (descriptor && descriptor.totalLaps) || getTournamentLaps(cup, mapDef),
+      seed: gameState.contest.seed,
+      weather: gameState.contest.weather,
+      isRain: gameState.contest.isRain,
+      descriptor,
+    });
   } catch (err) {
     console.error('Failed to start Contest session:', err);
     audio.playMenuError();
-    return;
+  } finally {
+    isStartingRace = false;
   }
-
-  if (startData.player) {
-    playerStore.applyServerState(startData.player);
-    garage.syncUI();
-  }
-  if (entryFee > 0) {
-    audio.playMenuCash();
-  }
-
-  const cupMaps = getMapsByCup(cup.id);
-  const mapDef = MAPS.find((m) => m.id === startData.mapId) || cupMaps[0] || MAPS[0];
-  const weatherMode = getWeatherMode(startData.weather, Boolean(startData.isRain));
-  gameState.tournament = null;
-  gameState.contest = {
-    contestId: startData.contestId,
-    cupId: cup.id,
-    cup,
-    classId: cupClass.id,
-    cupClass,
-    entryFee: Number(startData.entryFee ?? entryFee) || 0,
-    prize: Number(startData.prize ?? prize) || 0,
-    mapDef,
-    seed: startData.seed || 1,
-    weather: weatherMode.id,
-    isRain: Boolean(weatherMode.isRain),
-  };
-
-  resetRaceInputLog({
-    mode: 'CONTEST',
-    contestId: startData.contestId,
-    seed: gameState.contest.seed,
-  });
-  await launchSession({
-    sessionMode: 'CONTEST',
-    mapDef,
-    includeAI: true,
-    totalLaps: getTournamentLaps(cup, mapDef),
-    seed: gameState.contest.seed,
-    weather: gameState.contest.weather,
-    isRain: gameState.contest.isRain,
-  });
 }
 
 async function startTournamentRound(roundIdx) {
@@ -2661,52 +2713,61 @@ async function startTournamentRound(roundIdx) {
     }
     return;
   }
-  const cupMaps = (gameState.tournament && gameState.tournament.maps) || MAPS;
-  const mapDef = cupMaps[roundIdx] || cupMaps[0];
-  gameState.tournament.round = roundIdx;
-  const roundSeed = gameState.tournament.seed || 1;
+  const t = gameState.tournament;
+  const cupMaps = t.maps || MAPS;
+  const descriptor = (t.nextDescriptor && t.nextDescriptor.round === roundIdx) ? t.nextDescriptor : null;
+  const mapDef = (descriptor && MAPS.find((m) => m.id === descriptor.mapId)) || cupMaps[roundIdx] || cupMaps[0];
+  t.round = roundIdx;
+  const roundSeed = (descriptor && descriptor.seed) || t.seed || 1;
+  const roundIsRain = descriptor ? Boolean(descriptor.isRain) : Boolean(t.isRain);
   resetRaceInputLog({
     mode: 'TOURNAMENT',
-    tournamentId: gameState.tournament.tournamentId,
+    tournamentId: t.tournamentId,
     round: roundIdx,
     seed: roundSeed,
+    descriptor,
   });
   await launchSession({
     sessionMode: 'TOURNAMENT',
     mapDef,
     includeAI: true,
-    totalLaps: getTournamentLaps(gameState.tournament.cupId || mapDef.cup, mapDef),
+    totalLaps: (descriptor && descriptor.totalLaps) || getTournamentLaps(t.cupId || mapDef.cup, mapDef),
     seed: roundSeed,
-    isRain: Boolean(gameState.tournament.isRain),
+    isRain: roundIsRain,
+    descriptor,
   });
 }
 
 async function forfeitTournamentRound() {
   if (gameState.sessionMode !== 'TOURNAMENT' || !gameState.tournament) return;
-  const p = gameState.player;
-  const p2 = gameState.player2Active ? gameState.player2 : null;
-
-  if (p && !p.finished && !p.exploded) {
-    p.finished = true;
-    p.exploded = true;
-    p.dnfReason = DNF_REASONS.FORFEIT;
-    p.speed = 0;
-    p.vx = 0;
-    p.vy = 0;
-  }
-  if (p2 && !p2.finished && !p2.exploded) {
-    p2.finished = true;
-    p2.exploded = true;
-    p2.dnfReason = DNF_REASONS.FORFEIT;
-    p2.speed = 0;
-    p2.vx = 0;
-    p2.vy = 0;
+  let sorted;
+  if (gameState.simState) {
+    sorted = applyForfeitToSim(gameState.simState);
+  } else {
+    const p = gameState.player;
+    const p2 = gameState.player2Active ? gameState.player2 : null;
+    if (p && !p.finished && !p.exploded) {
+      p.finished = true;
+      p.exploded = true;
+      p.dnfReason = DNF_REASONS.FORFEIT;
+      p.speed = 0;
+      p.vx = 0;
+      p.vy = 0;
+    }
+    if (p2 && !p2.finished && !p2.exploded) {
+      p2.finished = true;
+      p2.exploded = true;
+      p2.dnfReason = DNF_REASONS.FORFEIT;
+      p2.speed = 0;
+      p2.vx = 0;
+      p2.vy = 0;
+    }
+    sorted = updateRankings();
   }
   if (activeRaceSession) {
     activeRaceSession.forfeited = true;
   }
 
-  const sorted = updateRankings();
   gameState.mode = 'FINISHED';
   syncUICanvasVisibility();
   await showFinishScreen(sorted);
@@ -2729,30 +2790,34 @@ function requestForfeitTournamentRound() {
 
 async function forfeitTimeTrial() {
   if (gameState.sessionMode !== 'TIME_TRIAL') return;
-  const p = gameState.player;
-  const p2 = gameState.player2Active ? gameState.player2 : null;
-
-  if (p && !p.finished && !p.exploded) {
-    p.finished = true;
-    p.exploded = true;
-    p.dnfReason = DNF_REASONS.FORFEIT;
-    p.speed = 0;
-    p.vx = 0;
-    p.vy = 0;
-  }
-  if (p2 && !p2.finished && !p2.exploded) {
-    p2.finished = true;
-    p2.exploded = true;
-    p2.dnfReason = DNF_REASONS.FORFEIT;
-    p2.speed = 0;
-    p2.vx = 0;
-    p2.vy = 0;
+  let sorted;
+  if (gameState.simState) {
+    sorted = applyForfeitToSim(gameState.simState);
+  } else {
+    const p = gameState.player;
+    const p2 = gameState.player2Active ? gameState.player2 : null;
+    if (p && !p.finished && !p.exploded) {
+      p.finished = true;
+      p.exploded = true;
+      p.dnfReason = DNF_REASONS.FORFEIT;
+      p.speed = 0;
+      p.vx = 0;
+      p.vy = 0;
+    }
+    if (p2 && !p2.finished && !p2.exploded) {
+      p2.finished = true;
+      p2.exploded = true;
+      p2.dnfReason = DNF_REASONS.FORFEIT;
+      p2.speed = 0;
+      p2.vx = 0;
+      p2.vy = 0;
+    }
+    sorted = updateRankings();
   }
   if (activeRaceSession) {
     activeRaceSession.forfeited = true;
   }
 
-  const sorted = updateRankings();
   gameState.mode = 'FINISHED';
   syncUICanvasVisibility();
   await showFinishScreen(sorted);
@@ -2773,30 +2838,34 @@ function requestForfeitTimeTrial() {
 
 async function forfeitContest() {
   if (gameState.sessionMode !== 'CONTEST' || !gameState.contest) return;
-  const p = gameState.player;
-  const p2 = gameState.player2Active ? gameState.player2 : null;
-
-  if (p && !p.finished && !p.exploded) {
-    p.finished = true;
-    p.exploded = true;
-    p.dnfReason = DNF_REASONS.FORFEIT;
-    p.speed = 0;
-    p.vx = 0;
-    p.vy = 0;
-  }
-  if (p2 && !p2.finished && !p2.exploded) {
-    p2.finished = true;
-    p2.exploded = true;
-    p2.dnfReason = DNF_REASONS.FORFEIT;
-    p2.speed = 0;
-    p2.vx = 0;
-    p2.vy = 0;
+  let sorted;
+  if (gameState.simState) {
+    sorted = applyForfeitToSim(gameState.simState);
+  } else {
+    const p = gameState.player;
+    const p2 = gameState.player2Active ? gameState.player2 : null;
+    if (p && !p.finished && !p.exploded) {
+      p.finished = true;
+      p.exploded = true;
+      p.dnfReason = DNF_REASONS.FORFEIT;
+      p.speed = 0;
+      p.vx = 0;
+      p.vy = 0;
+    }
+    if (p2 && !p2.finished && !p2.exploded) {
+      p2.finished = true;
+      p2.exploded = true;
+      p2.dnfReason = DNF_REASONS.FORFEIT;
+      p2.speed = 0;
+      p2.vx = 0;
+      p2.vy = 0;
+    }
+    sorted = updateRankings();
   }
   if (activeRaceSession) {
     activeRaceSession.forfeited = true;
   }
 
-  const sorted = updateRankings();
   gameState.mode = 'FINISHED';
   syncUICanvasVisibility();
   await showFinishScreen(sorted);
@@ -2884,6 +2953,71 @@ async function showFinishScreen(sortedRacers) {
   const seq = ++finishScreenSeq;
   const p = gameState.player;
   const p2 = gameState.player2Active ? gameState.player2 : null;
+  const sess = activeRaceSession;
+
+  const needsTTVerify = Boolean(gameState.sessionMode === 'TIME_TRIAL' && sess && sess.raceId);
+  const needsTournVerify = Boolean(gameState.sessionMode === 'TOURNAMENT' && gameState.tournament && sess && sess.tournamentId);
+  const needsContestVerify = Boolean(gameState.sessionMode === 'CONTEST' && gameState.contest && sess && sess.contestId);
+  const needsServerVerify = needsTTVerify || needsTournVerify || needsContestVerify;
+
+  // Freeze/cache provisional extrapolation ONCE using deep-cloning extrapolator so live state is never mutated.
+  let cachedProvisionalTourn = null;
+  if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+    const t = gameState.tournament;
+    const extrapolated = extrapolateUnfinishedRacers({
+      racers: gameState.racers,
+      track: gameState.track,
+      boulders: gameState.boulders,
+      raceTime: gameState.raceTime,
+      totalLaps: gameState.totalLaps,
+      seed: t.seed || 1,
+    });
+    const roundPointsObj = {};
+    const roundStandings = extrapolated.map((r, idx) => {
+      const pts = r.exploded ? 0 : (TOURNAMENT_POINTS[idx] || 0);
+      roundPointsObj[r.id] = pts;
+      return {
+        id: r.id,
+        name: r.name,
+        playerNum: r.playerNum || 0,
+        isHuman: Boolean(r.playerNum),
+        finished: Boolean(r.finished),
+        exploded: Boolean(r.exploded),
+        dnfReason: r.dnfReason || null,
+        finishTime: r.finished && !r.exploded ? r.finishTime : null,
+        bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
+        rank: idx + 1,
+        roundPoints: pts,
+        extrapolated: Boolean(r.extrapolated),
+      };
+    });
+    cachedProvisionalTourn = { roundStandings, roundPointsObj };
+  }
+
+  let cachedProvisionalContest = null;
+  if (gameState.sessionMode === 'CONTEST' && gameState.contest) {
+    const c = gameState.contest;
+    const extrapolated = extrapolateUnfinishedRacers({
+      racers: gameState.racers,
+      track: gameState.track,
+      boulders: gameState.boulders,
+      raceTime: gameState.raceTime,
+      totalLaps: gameState.totalLaps,
+      seed: c.seed || 1,
+    });
+    cachedProvisionalContest = extrapolated.map((r, idx) => ({
+      id: r.id,
+      name: r.name,
+      playerNum: r.playerNum || 0,
+      isHuman: Boolean(r.playerNum),
+      finished: Boolean(r.finished),
+      exploded: Boolean(r.exploded),
+      dnfReason: r.dnfReason || null,
+      finishTime: r.finished && !r.exploded ? r.finishTime : null,
+      rank: r.rank || (idx + 1),
+      extrapolated: Boolean(r.extrapolated),
+    }));
+  }
 
   const formatSaleSummary = (saleRes) => {
     if (!saleRes) return '';
@@ -2897,8 +3031,12 @@ async function showFinishScreen(sortedRacers) {
     return `FaceSpace Sold: ${soldNames} (+$${Number(saleRes.totalEarned || 0).toLocaleString()})`;
   };
 
+  // Pure builder: NEVER mutates gameState.tournament, gameState.contest, or gameState.racers.
   const buildFinishPayloads = ({
-    verifying = false,
+    verificationStatus = null, // null | 'VERIFYING' | 'VERIFIED_FINISH' | 'VERIFIED_DNF' | 'REJECTED' | 'RETRYABLE_ERROR'
+    errorText = '',
+    errorCode = '',
+    onRetry = null,
     brokenNames = [],
     pitGirlRepairedName = '',
     facePlaceSaleSummary = '',
@@ -2906,188 +3044,219 @@ async function showFinishScreen(sortedRacers) {
     serverTournRes = null,
     serverContestRes = null,
   } = {}) => {
-  const brokenSummary = brokenNames.length > 0
-    ? `Broken parts (remove in Garage to repair): ${brokenNames.join(', ')}`
-    : '';
-  const pitGirlSummary = pitGirlRepairedName
-    ? `Pit Girl fixed your ${pitGirlRepairedName}!`
-    : '';
-  const stillReady = checkActiveBuildReady();
+    const isVerifying = verificationStatus === 'VERIFYING';
+    const isRejected = verificationStatus === 'REJECTED';
+    const isRetryableError = verificationStatus === 'RETRYABLE_ERROR';
+    const isVerified = verificationStatus === 'VERIFIED_FINISH' || verificationStatus === 'VERIFIED_DNF';
+    const isFailed = isRejected || isRetryableError;
 
-  let badge = 'FINISH';
-  let rankTitle = 'FINISH';
-  let subtitle = '';
-  const rows = [];
-  let primaryLabel = 'RACE AGAIN';
-  let onPrimary = () => restartCurrentSession();
-  let showSecondary = false;
-  let secondaryLabel = 'TRACKS';
-  let onSecondary = () => openMainMenu();
-  let backupBuildIndices = null;
-  let selectedBackupIdx = null;
-  let nextRoundNum = null;
+    const brokenSummary = brokenNames.length > 0
+      ? `Broken parts (remove in Garage to repair): ${brokenNames.join(', ')}`
+      : '';
+    const pitGirlSummary = pitGirlRepairedName
+      ? `Pit Girl fixed your ${pitGirlRepairedName}!`
+      : '';
+    const stillReady = checkActiveBuildReady();
 
-  let tournamentRaceResults = null;
-  let tournamentFinalPayout = 0;
-  let tournamentIsFinalRound = false;
-  let contestPayout = 0;
+    let badge = 'FINISH';
+    let rankTitle = 'FINISH';
+    let subtitle = '';
+    const rows = [];
+    let primaryLabel = 'RACE AGAIN';
+    let onPrimary = () => restartCurrentSession();
+    let showSecondary = false;
+    let secondaryLabel = 'TRACKS';
+    let onSecondary = () => openMainMenu();
+    let backupBuildIndices = null;
+    let selectedBackupIdx = null;
+    let nextRoundNum = null;
 
-  if (gameState.sessionMode === 'PRACTICE') {
-    const mapDef = gameState.currentMap;
-    badge = p2 ? `2P PRACTICE • ${mapDef.name}` : `PRACTICE • ${mapDef.name}`;
-    if (p2) {
-      rankTitle = 'PRACTICE WRECKED!';
-      subtitle = `P1: ${getDnfShortLabel(p.dnfReason)}  |  P2: ${getDnfShortLabel(p2.dnfReason)}  •  No parts broken`;
-      rows.push({
-        left: `P1  ${p.name}`,
-        right: `BEST LAP ${formatTime(p.bestLapTime)}`,
-        rowClass: 'player-row',
-        body: p.body || 'suv',
-        color: p.color || [45, 165, 255],
-      });
-      rows.push({
-        left: `P2  ${p2.name}`,
-        right: `BEST LAP ${formatTime(p2.bestLapTime)}`,
-        rowClass: 'player2-row',
-        body: p2.body || 'suv',
-        color: p2.color || [255, 128, 36],
-      });
-    } else {
-      rankTitle = `${getDnfBannerText(p.dnfReason)} — WRECKED!`;
-      subtitle = `Best Lap: ${formatTime(p.bestLapTime)}  •  No parts broken in Practice`;
-      rows.push({
-        left: `P1  ${p.name}`,
-        right: `BEST LAP ${formatTime(p.bestLapTime)}`,
-        rowClass: 'player-row',
-        body: p.body || 'suv',
-        color: p.color || [45, 165, 255],
-      });
-    }
+    let tournamentRaceResults = null;
+    let tournamentFinalPayout = 0;
+    let tournamentIsFinalRound = false;
+    let contestPayout = 0;
 
-    primaryLabel = 'RESTART';
-    onPrimary = () => restartCurrentSession();
-    showSecondary = false;
-  } else if (gameState.sessionMode === 'TIME_TRIAL') {
-    const mapDef = gameState.currentMap;
-    const boardWeather = normalizeLeaderboardWeather(
-      (serverTTRes && serverTTRes.weather) ?? gameState.weather,
-      serverTTRes && serverTTRes.isWet != null
-        ? Boolean(serverTTRes.isWet)
-        : Boolean(gameState.isRain)
-    );
-    const weatherTag = boardWeather === 'rain'
-      ? ' • WET LEADERBOARD'
-      : boardWeather === 'night'
-        ? ' • NIGHT LEADERBOARD'
-        : boardWeather === 'hell'
-          ? ' • HELL LEADERBOARD'
-          : '';
-    badge = p2 ? `2P TIME TRIAL • ${mapDef.name}${weatherTag}` : `TIME TRIAL • ${mapDef.name}${weatherTag}`;
-
-    if (p2) {
-      const bestRank = serverTTRes ? serverTTRes.bestRank : null;
-      if (p.exploded && p2.exploded) {
-        rankTitle = 'BOTH DNF!';
-        subtitle = brokenSummary || `P1: ${getDnfShortLabel(p.dnfReason)}  |  P2: ${getDnfShortLabel(p2.dnfReason)}`;
+    if (gameState.sessionMode === 'PRACTICE') {
+      const mapDef = gameState.currentMap;
+      badge = p2 ? `2P PRACTICE • ${mapDef.name}` : `PRACTICE • ${mapDef.name}`;
+      if (p2) {
+        rankTitle = 'PRACTICE WRECKED!';
+        subtitle = `P1: ${getDnfShortLabel(p.dnfReason)}  |  P2: ${getDnfShortLabel(p2.dnfReason)}  •  No parts broken`;
+        rows.push({
+          left: `P1  ${p.name}`,
+          right: `BEST LAP ${formatTime(p.bestLapTime)}`,
+          rowClass: 'player-row',
+          body: p.body || 'suv',
+          color: p.color || [45, 165, 255],
+        });
+        rows.push({
+          left: `P2  ${p2.name}`,
+          right: `BEST LAP ${formatTime(p2.bestLapTime)}`,
+          rowClass: 'player2-row',
+          body: p2.body || 'suv',
+          color: p2.color || [255, 128, 36],
+        });
       } else {
-        const winner = p.exploded ? 'P2' : (p2.exploded ? 'P1' : (p.finishTime <= p2.finishTime ? 'P1' : 'P2'));
-        rankTitle = bestRank ? `${winner} WINS! (#${bestRank} RECORD)` : `${winner} WINS!`;
-        const p1Txt = p.exploded ? `DNF (${getDnfShortLabel(p.dnfReason)})` : formatTime(p.finishTime);
-        const p2Txt = p2.exploded ? `DNF (${getDnfShortLabel(p2.dnfReason)})` : formatTime(p2.finishTime);
-        subtitle = `P1: ${p1Txt}  |  P2: ${p2Txt}`;
+        rankTitle = `${getDnfBannerText(p.dnfReason)} — WRECKED!`;
+        subtitle = `Best Lap: ${formatTime(p.bestLapTime)}  •  No parts broken in Practice`;
+        rows.push({
+          left: `P1  ${p.name}`,
+          right: `BEST LAP ${formatTime(p.bestLapTime)}`,
+          rowClass: 'player-row',
+          body: p.body || 'suv',
+          color: p.color || [45, 165, 255],
+        });
       }
-    } else if (p.exploded) {
-      rankTitle = `${getDnfBannerText(p.dnfReason)} — DNF!`;
-      subtitle = brokenSummary || `${getDnfShortLabel(p.dnfReason)} at ${formatTime(gameState.raceTime)}`;
-    } else {
-      const rank = serverTTRes ? serverTTRes.rank : null;
-      rankTitle = rank ? `NEW #${rank} RECORD!` : 'RUN COMPLETE!';
-      subtitle = isLoggedIn
-        ? `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}`
-        : `Total: ${formatTime(p.finishTime)}  |  Best Lap: ${formatTime(p.bestLapTime)}  •  GUEST (NOT SAVED)`;
-    }
 
-    const board = (serverTTRes && Array.isArray(serverTTRes.board))
-      ? serverTTRes.board
-      : leaderboards.getBoard(mapDef.id, boardWeather);
-    const playerBuilds = playerStore.getBuilds();
-    board.forEach((entry, idx) => {
-      let vBody = null;
-      let vColor = null;
-      if (entry.isPlayer && Array.isArray(playerBuilds)) {
-        const entryBuildNorm = String(entry.build || '').replace(/\s*\(P[12]\)\s*$/i, '').trim().toUpperCase();
-        const matchedBuild = playerBuilds.find((b) => b && b.name && b.name.trim().toUpperCase() === entryBuildNorm);
-        if (matchedBuild) {
-          vBody = computeBuildStats(matchedBuild).body;
-          vColor = (LIVERY_COLORS[getBuildColorIdx(matchedBuild)] || LIVERY_COLORS[0]).rgb;
+      primaryLabel = 'RESTART';
+      onPrimary = () => restartCurrentSession();
+      showSecondary = false;
+    } else if (gameState.sessionMode === 'TIME_TRIAL') {
+      const mapDef = gameState.currentMap;
+      const verifiedTT = Boolean(isVerified && serverTTRes && serverTTRes.verified);
+      const authP1 = (verifiedTT && serverTTRes.p1) ? serverTTRes.p1 : p;
+      const authP2 = p2 ? ((verifiedTT && serverTTRes.p2) ? serverTTRes.p2 : p2) : null;
+      const boardWeather = normalizeLeaderboardWeather(
+        (verifiedTT && serverTTRes.weather) ?? gameState.weather,
+        verifiedTT && serverTTRes.isWet != null
+          ? Boolean(serverTTRes.isWet)
+          : Boolean(gameState.isRain)
+      );
+      const weatherTag = boardWeather === 'rain'
+        ? ' • WET LEADERBOARD'
+        : boardWeather === 'night'
+          ? ' • NIGHT LEADERBOARD'
+          : boardWeather === 'hell'
+            ? ' • HELL LEADERBOARD'
+            : '';
+      badge = p2 ? `2P TIME TRIAL • ${mapDef.name}${weatherTag}` : `TIME TRIAL • ${mapDef.name}${weatherTag}`;
+
+      if (isRejected) {
+        rankTitle = 'VERIFICATION REJECTED';
+        subtitle = `${errorText || 'Server rejected Time Trial replay.'}${errorCode ? ` (${errorCode})` : ''}`;
+      } else if (isRetryableError) {
+        rankTitle = 'SAVE FAILED — RETRY';
+        subtitle = `${errorText || 'Could not reach server. Your replay is saved — press RETRY SAVE.'}`;
+      } else if (p2 && authP2) {
+        const bestRank = verifiedTT ? serverTTRes.bestRank : null;
+        if (authP1.exploded && authP2.exploded) {
+          rankTitle = 'BOTH DNF!';
+          subtitle = brokenSummary || `P1: ${getDnfShortLabel(authP1.dnfReason)}  |  P2: ${getDnfShortLabel(authP2.dnfReason)}`;
+        } else {
+          const winner = authP1.exploded ? 'P2' : (authP2.exploded ? 'P1' : ((authP1.finishTime || 0) <= (authP2.finishTime || 0) ? 'P1' : 'P2'));
+          rankTitle = bestRank ? `${winner} WINS! (#${bestRank} RECORD)` : `${winner} WINS!`;
+          const p1Txt = authP1.exploded ? `DNF (${getDnfShortLabel(authP1.dnfReason)})` : formatTime(authP1.finishTime);
+          const p2Txt = authP2.exploded ? `DNF (${getDnfShortLabel(authP2.dnfReason)})` : formatTime(authP2.finishTime);
+          subtitle = `P1: ${p1Txt}  |  P2: ${p2Txt}`;
+        }
+      } else if (authP1.exploded) {
+        rankTitle = `${getDnfBannerText(authP1.dnfReason)} — DNF!`;
+        const localDiscrepancy = verifiedTT && !p.exploded ? ' (Server verified DNF)' : '';
+        subtitle = (brokenSummary || `${getDnfShortLabel(authP1.dnfReason)} at ${formatTime(gameState.raceTime)}`) + localDiscrepancy;
+      } else {
+        const rank = verifiedTT ? serverTTRes.rank : null;
+        rankTitle = isVerifying
+          ? 'PROVISIONAL FINISH'
+          : (rank ? `NEW #${rank} RECORD!` : 'RUN COMPLETE!');
+        subtitle = isLoggedIn
+          ? `Total: ${formatTime(authP1.finishTime)}  |  Best Lap: ${formatTime(authP1.bestLapTime)}${isVerifying ? '  •  UNVERIFIED' : ''}`
+          : `Total: ${formatTime(authP1.finishTime)}  |  Best Lap: ${formatTime(authP1.bestLapTime)}  •  GUEST (NOT SAVED)`;
+      }
+
+      const board = (verifiedTT && Array.isArray(serverTTRes.board))
+        ? serverTTRes.board
+        : leaderboards.getBoard(mapDef.id, boardWeather);
+      const playerBuilds = playerStore.getBuilds();
+      board.forEach((entry, idx) => {
+        let vBody = null;
+        let vColor = null;
+        if (entry.isPlayer && Array.isArray(playerBuilds)) {
+          const entryBuildNorm = String(entry.build || '').replace(/\s*\(P[12]\)\s*$/i, '').trim().toUpperCase();
+          const matchedBuild = playerBuilds.find((b) => b && b.name && b.name.trim().toUpperCase() === entryBuildNorm);
+          if (matchedBuild) {
+            vBody = computeBuildStats(matchedBuild).body;
+            vColor = (LIVERY_COLORS[getBuildColorIdx(matchedBuild)] || LIVERY_COLORS[0]).rgb;
+          }
+        }
+        if (!vBody) {
+          const matchedVehicle = VEHICLES.find((v) => v.name.toUpperCase() === String(entry.name || '').toUpperCase());
+          vBody = entry.isPlayer ? (p.body || 'suv') : (matchedVehicle ? matchedVehicle.body : VEHICLES[(idx + 1) % VEHICLES.length].body);
+          vColor = entry.isPlayer ? (p.color || [45, 165, 255]) : (matchedVehicle ? matchedVehicle.color : VEHICLES[(idx + 1) % VEHICLES.length].color);
+        }
+        const entryWeather = normalizeLeaderboardWeather(entry.weather ?? boardWeather, Boolean(entry.isWet));
+        rows.push({
+          left: `${ordinal(idx + 1)}  ${entry.name} (${entry.build})`,
+          right: formatTime(entry.time),
+          weather: entryWeather,
+          isWet: Boolean(entry.isWet) || entryWeather === 'rain' || entryWeather === 'hell',
+          rowClass: entry.isPlayer ? 'player-row' : '',
+          body: vBody,
+          color: vColor,
+        });
+      });
+
+      if (isFailed) {
+        primaryLabel = isRejected ? 'RETRY VERIFY' : 'RETRY SAVE';
+        onPrimary = onRetry;
+        showSecondary = true;
+        secondaryLabel = 'TRACKS';
+        onSecondary = () => {
+          pendingFinishSubmission = null;
+          resetRaceInputLog(null);
+          openTimeTrialMenu();
+        };
+      } else {
+        const hasLegalVehicle = getLegalVehicleEntries().length > 0;
+        if (!stillReady && !hasLegalVehicle) {
+          primaryLabel = 'REPAIR IN GARAGE';
+          onPrimary = () => openGarage('TITLE');
+        } else {
+          primaryLabel = 'RETRY TRACK';
+          onPrimary = () => promptTimeTrialVehicle(gameState.selectedTTMapIdx);
+        }
+        showSecondary = true;
+        secondaryLabel = 'TRACKS';
+        onSecondary = () => openTimeTrialMenu();
+      }
+    } else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+      const t = gameState.tournament;
+      const cup = t.cup || getCupById(t.cupId);
+      const cupMaps = t.maps || MAPS;
+      const verifiedTourn = Boolean(isVerified && serverTournRes && serverTournRes.verified);
+      const isFinalRound = verifiedTourn ? Boolean(serverTournRes.isFinalRound) : (t.round >= t.totalRounds - 1);
+      tournamentIsFinalRound = isFinalRound;
+
+      // Always clone standingsMap so buildFinishPayloads NEVER mutates t.standings!
+      const standingsMap = new Map(Array.from(t.standings.entries()).map(([id, e]) => [id, { ...e }]));
+      const roundPoints = new Map();
+      let roundStandings = null;
+
+      if (verifiedTourn && serverTournRes.roundPoints) {
+        for (const [id, pts] of Object.entries(serverTournRes.roundPoints)) {
+          roundPoints.set(id, pts);
+        }
+        if (Array.isArray(serverTournRes.roundStandings) && serverTournRes.roundStandings.length > 0) {
+          roundStandings = serverTournRes.roundStandings;
+        }
+        if (Array.isArray(serverTournRes.champTable)) {
+          standingsMap.clear();
+          for (const e of serverTournRes.champTable) {
+            standingsMap.set(e.id, { ...e });
+          }
+        }
+      } else if (cachedProvisionalTourn) {
+        roundStandings = cachedProvisionalTourn.roundStandings;
+        for (const [id, pts] of Object.entries(cachedProvisionalTourn.roundPointsObj)) {
+          roundPoints.set(id, pts);
+          if (!isFailed) {
+            const entry = standingsMap.get(id);
+            if (entry) entry.points += pts;
+          }
         }
       }
-      if (!vBody) {
-        const matchedVehicle = VEHICLES.find((v) => v.name.toUpperCase() === String(entry.name || '').toUpperCase());
-        vBody = entry.isPlayer ? (p.body || 'suv') : (matchedVehicle ? matchedVehicle.body : VEHICLES[(idx + 1) % VEHICLES.length].body);
-        vColor = entry.isPlayer ? (p.color || [45, 165, 255]) : (matchedVehicle ? matchedVehicle.color : VEHICLES[(idx + 1) % VEHICLES.length].color);
-      }
-      const entryWeather = normalizeLeaderboardWeather(entry.weather ?? boardWeather, Boolean(entry.isWet));
-      rows.push({
-        left: `${ordinal(idx + 1)}  ${entry.name} (${entry.build})`,
-        right: formatTime(entry.time),
-        weather: entryWeather,
-        isWet: Boolean(entry.isWet) || entryWeather === 'rain' || entryWeather === 'hell',
-        rowClass: entry.isPlayer ? 'player-row' : '',
-        body: vBody,
-        color: vColor,
-      });
-    });
 
-    const hasLegalVehicle = getLegalVehicleEntries().length > 0;
-    if (!stillReady && !hasLegalVehicle) {
-      primaryLabel = 'REPAIR IN GARAGE';
-      onPrimary = () => openGarage('TITLE');
-    } else {
-      primaryLabel = 'RETRY TRACK';
-      onPrimary = () => promptTimeTrialVehicle(gameState.selectedTTMapIdx);
-    }
-    showSecondary = true;
-    secondaryLabel = 'TRACKS';
-    onSecondary = () => openTimeTrialMenu();
-  } else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
-    const t = gameState.tournament;
-    const cup = t.cup || getCupById(t.cupId);
-    const cupMaps = t.maps || MAPS;
-    const isFinalRound = serverTournRes ? Boolean(serverTournRes.isFinalRound) : (t.round >= t.totalRounds - 1);
-    tournamentIsFinalRound = isFinalRound;
-    const roundPoints = new Map();
-    let roundStandings = null;
-
-    const standingsMap = verifying
-      ? new Map(Array.from(t.standings.entries()).map(([id, e]) => [id, { ...e }]))
-      : t.standings;
-
-    if (serverTournRes && serverTournRes.roundPoints) {
-      for (const [id, pts] of Object.entries(serverTournRes.roundPoints)) {
-        roundPoints.set(id, pts);
-      }
-      if (Array.isArray(serverTournRes.roundStandings) && serverTournRes.roundStandings.length > 0) {
-        roundStandings = serverTournRes.roundStandings;
-      }
-      if (Array.isArray(serverTournRes.champTable)) {
-        t.standings = new Map(serverTournRes.champTable.map((e) => [e.id, { ...e }]));
-      }
-    } else {
-      const extrapolated = extrapolateUnfinishedRacers({
-        racers: gameState.racers,
-        track: gameState.track,
-        boulders: gameState.boulders,
-        raceTime: gameState.raceTime,
-        totalLaps: gameState.totalLaps,
-        seed: t.seed || 1,
-      });
-      roundStandings = extrapolated.map((r, idx) => {
-        const pts = r.exploded ? 0 : (TOURNAMENT_POINTS[idx] || 0);
-        roundPoints.set(r.id, pts);
-        const entry = standingsMap.get(r.id);
-        if (entry) entry.points += pts;
-        return {
+      if (!roundStandings) {
+        roundStandings = sortedRacers.map((r, idx) => ({
           id: r.id,
           name: r.name,
           playerNum: r.playerNum || 0,
@@ -3098,342 +3267,357 @@ async function showFinishScreen(sortedRacers) {
           finishTime: r.finished && !r.exploded ? r.finishTime : null,
           bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
           rank: idx + 1,
-          roundPoints: pts,
-          extrapolated: Boolean(r.extrapolated),
+          roundPoints: roundPoints.get(r.id) || 0,
+          extrapolated: false,
+        }));
+      }
+
+      const roundStandingsById = new Map(roundStandings.map((r) => [r.id, r]));
+      const p1Race = roundStandingsById.get(p.id) || { rank: p.rank, exploded: p.exploded, dnfReason: p.dnfReason, roundPoints: roundPoints.get(p.id) || 0 };
+      const p2Race = p2 ? (roundStandingsById.get(p2.id) || { rank: p2.rank, exploded: p2.exploded, dnfReason: p2.dnfReason, roundPoints: roundPoints.get(p2.id) || 0 }) : null;
+
+      const champTable = Array.from(standingsMap.values()).sort((a, b) => b.points - a.points);
+      const p1ChampRank = champTable.findIndex((e) => e.playerNum === 1 || (e.isPlayer && !e.playerNum)) + 1;
+      const p2ChampRank = p2 ? champTable.findIndex((e) => e.playerNum === 2) + 1 : Infinity;
+      const bestChampRank = Math.min(p1ChampRank, p2ChampRank);
+
+      const p1RoundPts = roundPoints.get(p.id) || 0;
+      const p2RoundPts = p2 ? (roundPoints.get(p2.id) || 0) : 0;
+
+      if (isRejected) {
+        badge = `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • REJECTED`;
+        rankTitle = 'ROUND NOT VERIFIED';
+        subtitle = `${errorText || 'Server rejected round replay. Round did not advance.'}${errorCode ? ` (${errorCode})` : ''}`;
+      } else if (isRetryableError) {
+        badge = `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • SAVE FAILED`;
+        rankTitle = 'SAVE FAILED — RETRY';
+        subtitle = `${errorText || 'Network/server error. Replay retained — press RETRY SAVE to continue.'}`;
+      } else if (isFinalRound) {
+        const clsLabel = (t.cupClass || getCupClassById(t.classId)).fullLabel;
+        badge = p2 ? `2P ${cup.name} • ${clsLabel} COMPLETE` : `${cup.name} • ${clsLabel} COMPLETE`;
+        if (verifiedTourn) {
+          const finalPayout = Number(serverTournRes.finalPayout || 0);
+          tournamentFinalPayout = finalPayout;
+          const isPodium = bestChampRank <= 3;
+          const payoutTag = isPodium
+            ? `+$${finalPayout.toLocaleString()}`
+            : `+$${finalPayout.toLocaleString()} ENTRY REFUND`;
+          if (p2) {
+            const champWinner = p1ChampRank === 1 ? 'P1 CHAMPION!' : p2ChampRank === 1 ? 'P2 CHAMPION!' : `${ordinal(bestChampRank)} OVERALL`;
+            rankTitle = `${champWinner} (${payoutTag})`;
+            subtitle = brokenSummary || `P1: ${ordinal(p1ChampRank)}  |  P2: ${ordinal(p2ChampRank)}`;
+          } else {
+            rankTitle = p1ChampRank === 1
+              ? `CHAMPION! (${payoutTag})`
+              : `${ordinal(p1ChampRank)} OVERALL (${payoutTag})`;
+            subtitle = brokenSummary
+              || `Final Round: ${p1Race.exploded ? `DNF (${getDnfShortLabel(p1Race.dnfReason)})` : ordinal(p1Race.rank)} (+${p1RoundPts} PTS)`;
+          }
+        } else {
+          // Provisional only — NEVER display predicted cash as awarded!
+          rankTitle = `${ordinal(bestChampRank)} OVERALL (UNVERIFIED)`;
+          subtitle = 'Verifying final round with server before awarding payout...';
+        }
+      } else {
+        badge = `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • ${gameState.currentMap.name}`;
+        if (p2) {
+          const p1Res = p1Race.exploded ? `DNF (${getDnfShortLabel(p1Race.dnfReason)})` : `${ordinal(p1Race.rank)} (+${p1RoundPts})`;
+          const p2Res = p2Race.exploded ? `DNF (${getDnfShortLabel(p2Race.dnfReason)})` : `${ordinal(p2Race.rank)} (+${p2RoundPts})`;
+          rankTitle = `P1 ${p1Res} | P2 ${p2Res}`;
+        } else {
+          rankTitle = p1Race.exploded
+            ? `${getDnfBannerText(p1Race.dnfReason)} (0 PTS)`
+            : `${ordinal(p1Race.rank)} PLACE! (+${p1RoundPts} PTS)`;
+        }
+        if (isVerifying) {
+          subtitle = 'Verifying round results with server...';
+        } else if (pitGirlSummary && brokenSummary) {
+          subtitle = `${pitGirlSummary}  •  ${brokenSummary}`;
+        } else if (pitGirlSummary) {
+          subtitle = `${pitGirlSummary}  •  Next: ${cupMaps[t.round + 1].name}`;
+        } else if (brokenSummary) {
+          subtitle = brokenSummary;
+        } else {
+          subtitle = `Next: ${cupMaps[t.round + 1].name}  •  Payouts at Tournament End`;
+        }
+      }
+
+      const roundRacerById = new Map(gameState.racers.map((r) => [r.id, r]));
+      champTable.forEach((entry, idx) => {
+        const gain = isFailed ? 0 : (roundPoints.get(entry.id) || 0);
+        const rObj = roundRacerById.get(entry.id);
+        const rRes = roundStandingsById.get(entry.id);
+        const exploded = Boolean((rRes && rRes.exploded) || (rObj && rObj.exploded));
+        const dnfReason = (rRes && rRes.dnfReason) || (rObj && rObj.dnfReason) || null;
+        const tag = !p2 && entry.isPlayer ? ' (YOU)' : '';
+        const roundTag = isFailed ? 'UNSAVED' : (exploded ? `DNF (${getDnfShortLabel(dnfReason)})` : `+${gain}`);
+        rows.push({
+          left: `${ordinal(idx + 1)}  ${entry.name}${tag}`,
+          right: `${roundTag} | ${entry.points} PTS`,
+          rowClass: entry.playerNum === 2 ? 'player2-row' : (entry.isPlayer ? 'player-row' : ''),
+          body: (rObj && rObj.body) || 'suv',
+          color: (rObj && rObj.color) || [180, 200, 230],
+        });
+      });
+
+      const hasExtrapolated = roundStandings.some((r) => r.extrapolated);
+      const raceRows = roundStandings.map((r) => {
+        const rObj = roundRacerById.get(r.id);
+        const entry = standingsMap.get(r.id);
+        const displayName = (entry && entry.name) || r.name || (rObj && rObj.name) || 'RACER';
+        const isP1Row = r.playerNum === 1 || (entry && entry.isPlayer && entry.playerNum !== 2);
+        const isP2Row = r.playerNum === 2 || (entry && entry.playerNum === 2);
+        const tag = !p2 && isP1Row ? ' (YOU)' : '';
+        return {
+          left: `${ordinal(r.rank)}  ${displayName}${tag}`,
+          right: formatRaceResultRight(r),
+          rowClass: isP2Row ? 'player2-row' : (isP1Row ? 'player-row' : ''),
+          body: (rObj && rObj.body) || 'suv',
+          color: (rObj && rObj.color) || [180, 200, 230],
         };
       });
-    }
 
-    if (!roundStandings) {
-      roundStandings = sortedRacers.map((r, idx) => ({
-        id: r.id,
-        name: r.name,
-        playerNum: r.playerNum || 0,
-        isHuman: Boolean(r.playerNum),
-        finished: Boolean(r.finished),
-        exploded: Boolean(r.exploded),
-        dnfReason: r.dnfReason || null,
-        finishTime: r.finished && !r.exploded ? r.finishTime : null,
-        bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
-        rank: idx + 1,
-        roundPoints: roundPoints.get(r.id) || 0,
-        extrapolated: false,
-      }));
-    }
-
-    const roundStandingsById = new Map(roundStandings.map((r) => [r.id, r]));
-    const p1Race = roundStandingsById.get(p.id) || { rank: p.rank, exploded: p.exploded, dnfReason: p.dnfReason, roundPoints: roundPoints.get(p.id) || 0 };
-    const p2Race = p2 ? (roundStandingsById.get(p2.id) || { rank: p2.rank, exploded: p2.exploded, dnfReason: p2.dnfReason, roundPoints: roundPoints.get(p2.id) || 0 }) : null;
-
-    const effectiveStandings = (serverTournRes && Array.isArray(serverTournRes.champTable)) ? t.standings : standingsMap;
-    const champTable = Array.from(effectiveStandings.values()).sort((a, b) => b.points - a.points);
-    const p1ChampRank = champTable.findIndex((e) => e.playerNum === 1 || (e.isPlayer && !e.playerNum)) + 1;
-    const p2ChampRank = p2 ? champTable.findIndex((e) => e.playerNum === 2) + 1 : Infinity;
-    const bestChampRank = Math.min(p1ChampRank, p2ChampRank);
-
-    const p1RoundPts = roundPoints.get(p.id) || 0;
-    const p2RoundPts = p2 ? (roundPoints.get(p2.id) || 0) : 0;
-
-    if (isFinalRound) {
-      t.completed = true;
-      const finalPayout = serverTournRes
-        ? Number(serverTournRes.finalPayout || 0)
-        : getTournamentPayout(cup, bestChampRank, t.classId || 'STANDARD');
-      tournamentFinalPayout = finalPayout;
-      const clsLabel = (t.cupClass || getCupClassById(t.classId)).fullLabel;
-      const isPodium = bestChampRank <= 3;
-      const payoutTag = isPodium
-        ? `+$${finalPayout.toLocaleString()}`
-        : `+$${finalPayout.toLocaleString()} ENTRY REFUND`;
-
-      badge = p2 ? `2P ${cup.name} • ${clsLabel} COMPLETE` : `${cup.name} • ${clsLabel} COMPLETE`;
-      if (p2) {
-        const champWinner = p1ChampRank === 1 ? 'P1 CHAMPION!' : p2ChampRank === 1 ? 'P2 CHAMPION!' : `${ordinal(bestChampRank)} OVERALL`;
-        rankTitle = `${champWinner} (${payoutTag})`;
-        subtitle = brokenSummary
-          ? brokenSummary
-          : `P1: ${ordinal(p1ChampRank)}  |  P2: ${ordinal(p2ChampRank)}`;
-      } else {
-        rankTitle = p1ChampRank === 1
-          ? `CHAMPION! (${payoutTag})`
-          : `${ordinal(p1ChampRank)} OVERALL (${payoutTag})`;
-        subtitle = brokenSummary
-          ? brokenSummary
-          : `Final Round: ${p1Race.exploded ? `DNF (${getDnfShortLabel(p1Race.dnfReason)})` : ordinal(p1Race.rank)} (+${p1RoundPts} PTS)`;
-      }
-    } else {
-      badge = `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • ${gameState.currentMap.name}`;
-      if (p2) {
+      let raceRankTitle;
+      if (isRejected) {
+        raceRankTitle = 'ROUND NOT VERIFIED';
+      } else if (isRetryableError) {
+        raceRankTitle = 'SAVE FAILED — RETRY';
+      } else if (p2) {
         const p1Res = p1Race.exploded ? `DNF (${getDnfShortLabel(p1Race.dnfReason)})` : `${ordinal(p1Race.rank)} (+${p1RoundPts})`;
         const p2Res = p2Race.exploded ? `DNF (${getDnfShortLabel(p2Race.dnfReason)})` : `${ordinal(p2Race.rank)} (+${p2RoundPts})`;
-        rankTitle = `P1 ${p1Res} | P2 ${p2Res}`;
+        raceRankTitle = `P1 ${p1Res} | P2 ${p2Res}`;
       } else {
-        rankTitle = p1Race.exploded
+        raceRankTitle = p1Race.exploded
           ? `${getDnfBannerText(p1Race.dnfReason)} (0 PTS)`
           : `${ordinal(p1Race.rank)} PLACE! (+${p1RoundPts} PTS)`;
       }
-      if (pitGirlSummary && brokenSummary) {
-        subtitle = `${pitGirlSummary}  •  ${brokenSummary}`;
-      } else if (pitGirlSummary) {
-        subtitle = `${pitGirlSummary}  •  Next: ${cupMaps[t.round + 1].name}`;
-      } else if (brokenSummary) {
-        subtitle = brokenSummary;
+
+      if (!isFailed) {
+        tournamentRaceResults = {
+          badge: `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • RACE RESULTS`,
+          rankTitle: raceRankTitle,
+          subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}${pitGirlSummary ? `  •  ${pitGirlSummary}` : ''}${isVerifying ? '  •  UNVERIFIED' : '  •  Press NEXT for Tournament Standings'}`,
+          rows: raceRows,
+          primaryLabel: isVerifying ? 'SAVING...' : 'NEXT',
+          onPrimary: null,
+          showSecondary: false,
+          secondaryLabel: '',
+          onSecondary: null,
+          verificationStatus,
+        };
+      }
+
+      if (isFailed) {
+        // NEVER unlock next round, backup vehicle, or awards on failure!
+        primaryLabel = isRejected ? 'RETRY VERIFY' : 'RETRY SAVE';
+        onPrimary = onRetry;
+        showSecondary = true;
+        secondaryLabel = 'ABANDON';
+        onSecondary = () => {
+          pendingFinishSubmission = null;
+          resetRaceInputLog(null);
+          gameState.tournament = null;
+          openMainMenu();
+        };
+      } else if (isVerifying) {
+        primaryLabel = 'SAVING...';
+        onPrimary = null;
+        showSecondary = false;
       } else {
-        subtitle = `Next: ${cupMaps[t.round + 1].name}  •  Payouts at Tournament End`;
+        const nextRoundIdx = t.round + 1;
+        const needsBackupOrRepair = !stillReady && !isFinalRound;
+        const validBackupIndices = needsBackupOrRepair ? getValidBuildIndices() : [];
+        const canContinueWithBackup = validBackupIndices.length > 0;
+
+        if (needsBackupOrRepair && canContinueWithBackup) {
+          primaryLabel = `BACKUP CAR (RD ${nextRoundIdx + 1})`;
+          onPrimary = () => promptTournamentBackupVehicle(t, nextRoundIdx);
+          showSecondary = true;
+          secondaryLabel = 'GARAGE';
+          onSecondary = () => {
+            requestQuitSession(() => {
+              gameState.tournament = null;
+              openGarage('BUILD_MENU');
+            }, 'GARAGE');
+          };
+        } else if (needsBackupOrRepair) {
+          primaryLabel = 'REPAIR IN GARAGE';
+          onPrimary = () => {
+            requestQuitSession(() => {
+              gameState.tournament = null;
+              openGarage('BUILD_MENU');
+            }, 'GARAGE');
+          };
+        } else if (isFinalRound) {
+          primaryLabel = 'NEW TOURNAMENT';
+          onPrimary = () => promptTournamentVehicle(cup.id, t.classId || 'STANDARD');
+        } else {
+          primaryLabel = `NEXT: RD ${nextRoundIdx + 1}`;
+          onPrimary = () => startTournamentRound(nextRoundIdx);
+        }
+      }
+    } else if (gameState.sessionMode === 'CONTEST' && gameState.contest) {
+      const c = gameState.contest;
+      const cup = c.cup || getCupById(c.cupId);
+      const cls = c.cupClass || getCupClassById(c.classId || 'STANDARD');
+      const mapDef = gameState.currentMap;
+      const verifiedContest = Boolean(isVerified && serverContestRes && serverContestRes.verified);
+
+      const contestStandings = (verifiedContest && Array.isArray(serverContestRes.standings) && serverContestRes.standings.length > 0)
+        ? serverContestRes.standings
+        : (cachedProvisionalContest || []);
+
+      const racerById = new Map(gameState.racers.map((r) => [r.id, r]));
+      const p1Res = contestStandings.find((r) => r.playerNum === 1 || r.id === p.id) || p;
+      const p2Res = p2 ? (contestStandings.find((r) => r.playerNum === 2 || r.id === p2.id) || p2) : null;
+      const p1Won = Boolean(!p1Res.exploded && p1Res.rank === 1);
+      const p2Won = Boolean(p2Res && !p2Res.exploded && p2Res.rank === 1);
+
+      // NEVER display predicted cash as awarded until server verifies!
+      const won = verifiedContest ? Boolean(serverContestRes.won) : false;
+      contestPayout = verifiedContest ? (Number(serverContestRes.payout) || 0) : 0;
+
+      const hasExtrapolated = contestStandings.some((r) => r.extrapolated);
+      const weatherMode = getWeatherMode(c.weather, Boolean(c.isRain));
+      const weatherTag = weatherMode.id !== 'clear' ? ` • ${weatherMode.label}` : '';
+      badge = `CONTEST • ${cup.shortName} • ${cls.fullLabel} • ${mapDef ? mapDef.name : ''}${weatherTag}`;
+
+      if (isRejected) {
+        rankTitle = 'VERIFICATION REJECTED';
+        subtitle = `${errorText || 'Server rejected Contest replay. No prize awarded.'}${errorCode ? ` (${errorCode})` : ''}`;
+      } else if (isRetryableError) {
+        rankTitle = 'SAVE FAILED — RETRY';
+        subtitle = `${errorText || 'Network/server error. Replay retained — press RETRY SAVE.'}`;
+      } else if (isVerifying) {
+        rankTitle = p1Won || p2Won ? '1ST PLACE (VERIFYING...)' : `${p1Res.exploded ? 'DNF' : ordinal(p1Res.rank)} (VERIFYING...)`;
+        subtitle = 'Verifying race replay with server before awarding prize...';
+      } else if (won && contestPayout > 0) {
+        const winnerPrefix = p2 ? (p1Won ? 'P1 WINS CONTEST!' : 'P2 WINS CONTEST!') : '1ST PLACE!';
+        rankTitle = `${winnerPrefix} (+$${contestPayout.toLocaleString()})`;
+        const baseSub = `Entry: $${(c.entryFee || 0).toLocaleString()}  •  1st Place Prize: $${(c.prize || 0).toLocaleString()}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}`;
+        subtitle = brokenSummary ? `${brokenSummary}  •  ${baseSub}` : baseSub;
+      } else if (p2) {
+        const p1Txt = p1Res.exploded ? `DNF (${getDnfShortLabel(p1Res.dnfReason)})` : ordinal(p1Res.rank);
+        const p2Txt = p2Res.exploded ? `DNF (${getDnfShortLabel(p2Res.dnfReason)})` : ordinal(p2Res.rank);
+        rankTitle = `P1 ${p1Txt} | P2 ${p2Txt} ($0)`;
+        const baseSub = `Entry: $${(c.entryFee || 0).toLocaleString()}  •  1st Place Prize: $${(c.prize || 0).toLocaleString()}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}`;
+        subtitle = brokenSummary ? `${brokenSummary}  •  ${baseSub}` : baseSub;
+      } else if (p1Res.exploded) {
+        rankTitle = `${getDnfBannerText(p1Res.dnfReason)} — NO PRIZE ($0)`;
+        const baseSub = `Entry: $${(c.entryFee || 0).toLocaleString()}  •  1st Place Prize: $${(c.prize || 0).toLocaleString()}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}`;
+        subtitle = brokenSummary ? `${brokenSummary}  •  ${baseSub}` : baseSub;
+      } else {
+        rankTitle = `${ordinal(p1Res.rank)} PLACE — NO PRIZE ($0)`;
+        const baseSub = `Entry: $${(c.entryFee || 0).toLocaleString()}  •  1st Place Prize: $${(c.prize || 0).toLocaleString()}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}`;
+        subtitle = brokenSummary ? `${brokenSummary}  •  ${baseSub}` : baseSub;
+      }
+
+      contestStandings.forEach((r) => {
+        const rObj = racerById.get(r.id);
+        const isP1Row = r.playerNum === 1 || r.id === p.id;
+        const isP2Row = Boolean(p2 && (r.playerNum === 2 || r.id === p2.id));
+        const baseName = r.name || (rObj && rObj.name) || 'RACER';
+        const tag = !p2 && isP1Row ? ' (YOU)' : '';
+        const rightTxt = r.exploded
+          ? `DNF (${getDnfShortLabel(r.dnfReason)})`
+          : (r.finishTime != null ? `${r.extrapolated ? '~' : ''}${formatTime(r.finishTime)}` : 'DNF');
+        const prizeSuffix = (verifiedContest && r.rank === 1 && !r.exploded && (isP1Row || isP2Row) && contestPayout > 0)
+          ? `  +$${contestPayout.toLocaleString()}`
+          : '';
+        rows.push({
+          left: `${ordinal(r.rank)}  ${baseName}${tag}`,
+          right: `${rightTxt}${prizeSuffix}`,
+          rowClass: isP2Row ? 'player2-row' : (isP1Row ? 'player-row' : ''),
+          body: (rObj && rObj.body) || 'suv',
+          color: (rObj && rObj.color) || [180, 200, 230],
+        });
+      });
+
+      if (isFailed) {
+        primaryLabel = isRejected ? 'RETRY VERIFY' : 'RETRY SAVE';
+        onPrimary = onRetry;
+        showSecondary = true;
+        secondaryLabel = 'CONTEST MENU';
+        onSecondary = () => {
+          pendingFinishSubmission = null;
+          resetRaceInputLog(null);
+          openContestMenu();
+        };
+      } else {
+        const hasLegalVehicle = getLegalVehicleEntries().length > 0;
+        const canAffordNext = playerStore.getMoney() >= getContestEntryFee(cup, cls.id);
+        if (!stillReady && !hasLegalVehicle) {
+          primaryLabel = 'REPAIR IN GARAGE';
+          onPrimary = () => openGarage('BUILD_MENU');
+          showSecondary = true;
+          secondaryLabel = 'CONTEST MENU';
+          onSecondary = () => openContestMenu();
+        } else if (canAffordNext) {
+          primaryLabel = 'NEW CONTEST';
+          onPrimary = () => promptContestVehicle(cup.id, cls.id);
+          showSecondary = true;
+          secondaryLabel = 'CONTEST MENU';
+          onSecondary = () => openContestMenu();
+        } else {
+          primaryLabel = 'CONTEST MENU';
+          onPrimary = () => openContestMenu();
+          showSecondary = false;
+        }
       }
     }
 
-    const roundRacerById = new Map(gameState.racers.map((r) => [r.id, r]));
-    champTable.forEach((entry, idx) => {
-      const gain = roundPoints.get(entry.id) || 0;
-      const rObj = roundRacerById.get(entry.id);
-      const rRes = roundStandingsById.get(entry.id);
-      const exploded = Boolean((rRes && rRes.exploded) || (rObj && rObj.exploded));
-      const dnfReason = (rRes && rRes.dnfReason) || (rObj && rObj.dnfReason) || null;
-      const tag = !p2 && entry.isPlayer ? ' (YOU)' : '';
-      const roundTag = exploded ? `DNF (${getDnfShortLabel(dnfReason)})` : `+${gain}`;
-      rows.push({
-        left: `${ordinal(idx + 1)}  ${entry.name}${tag}`,
-        right: `${roundTag} | ${entry.points} PTS`,
-        rowClass: entry.playerNum === 2 ? 'player2-row' : (entry.isPlayer ? 'player-row' : ''),
-        body: (rObj && rObj.body) || 'suv',
-        color: (rObj && rObj.color) || [180, 200, 230],
-      });
-    });
-
-    const hasExtrapolated = roundStandings.some((r) => r.extrapolated);
-    const raceRows = roundStandings.map((r) => {
-      const rObj = roundRacerById.get(r.id);
-      const entry = t.standings.get(r.id);
-      const displayName = (entry && entry.name) || r.name || (rObj && rObj.name) || 'RACER';
-      const isP1Row = r.playerNum === 1 || (entry && entry.isPlayer && entry.playerNum !== 2);
-      const isP2Row = r.playerNum === 2 || (entry && entry.playerNum === 2);
-      const tag = !p2 && isP1Row ? ' (YOU)' : '';
-      return {
-        left: `${ordinal(r.rank)}  ${displayName}${tag}`,
-        right: formatRaceResultRight(r),
-        rowClass: isP2Row ? 'player2-row' : (isP1Row ? 'player-row' : ''),
-        body: (rObj && rObj.body) || 'suv',
-        color: (rObj && rObj.color) || [180, 200, 230],
-      };
-    });
-
-    let raceRankTitle;
-    if (p2) {
-      const p1Res = p1Race.exploded ? `DNF (${getDnfShortLabel(p1Race.dnfReason)})` : `${ordinal(p1Race.rank)} (+${p1RoundPts})`;
-      const p2Res = p2Race.exploded ? `DNF (${getDnfShortLabel(p2Race.dnfReason)})` : `${ordinal(p2Race.rank)} (+${p2RoundPts})`;
-      raceRankTitle = `P1 ${p1Res} | P2 ${p2Res}`;
-    } else {
-      raceRankTitle = p1Race.exploded
-        ? `${getDnfBannerText(p1Race.dnfReason)} (0 PTS)`
-        : `${ordinal(p1Race.rank)} PLACE! (+${p1RoundPts} PTS)`;
+    if (facePlaceSaleSummary && !isFailed) {
+      subtitle = subtitle ? `${subtitle}  |  ${facePlaceSaleSummary}` : facePlaceSaleSummary;
     }
 
-    tournamentRaceResults = {
-      badge: `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • RACE RESULTS`,
-      rankTitle: raceRankTitle,
-      subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}${pitGirlSummary ? `  •  ${pitGirlSummary}` : ''}  •  Press NEXT for Tournament Standings`,
-      rows: raceRows,
-      primaryLabel: 'NEXT',
-      onPrimary: null,
-      showSecondary: false,
-      secondaryLabel: '',
-      onSecondary: null,
+    const standingsFinishData = {
+      _step: 'standings',
+      verificationStatus,
+      badge,
+      rankTitle,
+      subtitle,
+      rows,
+      primaryLabel: isVerifying ? 'SAVING...' : primaryLabel,
+      onPrimary: isVerifying ? null : onPrimary,
+      showSecondary: isVerifying ? false : showSecondary,
+      secondaryLabel,
+      onSecondary: isVerifying ? null : onSecondary,
+      backupBuildIndices,
+      selectedBackupIdx,
+      nextRoundNum,
+      onSelectBackup: (idx) => {
+        if (isVerifying || isFailed) return;
+        if (!finishData || !finishData.backupBuildIndices || !finishData.backupBuildIndices.includes(idx)) return;
+        audio.playMenuSelect();
+        finishData.selectedBackupIdx = idx;
+      },
     };
 
-    const nextRoundIdx = t.round + 1;
-    const needsBackupOrRepair = !stillReady && !isFinalRound;
-    const validBackupIndices = needsBackupOrRepair
-      ? getValidBuildIndices()
-      : [];
-    const canContinueWithBackup = validBackupIndices.length > 0;
-
-    if (needsBackupOrRepair && canContinueWithBackup) {
-      primaryLabel = `BACKUP CAR (RD ${nextRoundIdx + 1})`;
-      onPrimary = () => promptTournamentBackupVehicle(t, nextRoundIdx);
-      showSecondary = true;
-      secondaryLabel = 'GARAGE';
-      onSecondary = () => {
-        requestQuitSession(() => {
-          gameState.tournament = null;
-          openGarage('BUILD_MENU');
-        }, 'GARAGE');
-      };
-    } else if (needsBackupOrRepair) {
-      primaryLabel = 'REPAIR IN GARAGE';
-      onPrimary = () => {
-        requestQuitSession(() => {
-          gameState.tournament = null;
-          openGarage('BUILD_MENU');
-        }, 'GARAGE');
-      };
-    } else if (isFinalRound) {
-      primaryLabel = 'NEW TOURNAMENT';
-      onPrimary = () => promptTournamentVehicle(cup.id, t.classId || 'STANDARD');
-    } else {
-      primaryLabel = `NEXT: RD ${nextRoundIdx + 1}`;
-      onPrimary = () => startTournamentRound(nextRoundIdx);
-    }
-  } else if (gameState.sessionMode === 'CONTEST' && gameState.contest) {
-    const c = gameState.contest;
-    const cup = c.cup || getCupById(c.cupId);
-    const cls = c.cupClass || getCupClassById(c.classId || 'STANDARD');
-    const mapDef = gameState.currentMap;
-
-    let contestStandings = null;
-    if (serverContestRes && Array.isArray(serverContestRes.standings) && serverContestRes.standings.length > 0) {
-      contestStandings = serverContestRes.standings;
-    } else {
-      const extrapolated = extrapolateUnfinishedRacers({
-        racers: gameState.racers,
-        track: gameState.track,
-        boulders: gameState.boulders,
-        raceTime: gameState.raceTime,
-        totalLaps: gameState.totalLaps,
-        seed: c.seed || 1,
-      });
-      contestStandings = extrapolated.map((r, idx) => ({
-        id: r.id,
-        name: r.name,
-        playerNum: r.playerNum || 0,
-        isHuman: Boolean(r.playerNum),
-        finished: Boolean(r.finished),
-        exploded: Boolean(r.exploded),
-        dnfReason: r.dnfReason || null,
-        finishTime: r.finished && !r.exploded ? r.finishTime : null,
-        rank: r.rank || (idx + 1),
-        extrapolated: Boolean(r.extrapolated),
-      }));
+    if (tournamentRaceResults) {
+      tournamentRaceResults._step = 'race';
+      tournamentRaceResults.onPrimary = isVerifying
+        ? null
+        : () => showTournamentStandingsStep(standingsFinishData, {
+            playCashSound: isVerified && tournamentIsFinalRound && tournamentFinalPayout > 0,
+          });
     }
 
-    const racerById = new Map(gameState.racers.map((r) => [r.id, r]));
-    const p1Res = contestStandings.find((r) => r.playerNum === 1 || r.id === p.id) || p;
-    const p2Res = p2 ? (contestStandings.find((r) => r.playerNum === 2 || r.id === p2.id) || p2) : null;
-    const p1Won = Boolean(!p1Res.exploded && p1Res.rank === 1);
-    const p2Won = Boolean(p2Res && !p2Res.exploded && p2Res.rank === 1);
-    const won = serverContestRes ? Boolean(serverContestRes.won) : (p1Won || p2Won);
-    contestPayout = serverContestRes ? (Number(serverContestRes.payout) || 0) : (won ? c.prize : 0);
-
-    const hasExtrapolated = contestStandings.some((r) => r.extrapolated);
-    const weatherMode = getWeatherMode(c.weather, Boolean(c.isRain));
-    const weatherTag = weatherMode.id !== 'clear' ? ` • ${weatherMode.label}` : '';
-    badge = `CONTEST • ${cup.shortName} • ${cls.fullLabel} • ${mapDef ? mapDef.name : ''}${weatherTag}`;
-    if (won && contestPayout > 0) {
-      const winnerPrefix = p2 ? (p1Won ? 'P1 WINS CONTEST!' : 'P2 WINS CONTEST!') : '1ST PLACE!';
-      rankTitle = `${winnerPrefix} (+$${contestPayout.toLocaleString()})`;
-    } else if (p2) {
-      const p1Txt = p1Res.exploded ? `DNF (${getDnfShortLabel(p1Res.dnfReason)})` : ordinal(p1Res.rank);
-      const p2Txt = p2Res.exploded ? `DNF (${getDnfShortLabel(p2Res.dnfReason)})` : ordinal(p2Res.rank);
-      rankTitle = `P1 ${p1Txt} | P2 ${p2Txt} ($0)`;
-    } else if (p1Res.exploded) {
-      rankTitle = `${getDnfBannerText(p1Res.dnfReason)} — NO PRIZE ($0)`;
-    } else {
-      rankTitle = `${ordinal(p1Res.rank)} PLACE — NO PRIZE ($0)`;
-    }
-
-    const baseSub = `Entry: $${(c.entryFee || 0).toLocaleString()}  •  1st Place Prize: $${(c.prize || 0).toLocaleString()}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}`;
-    subtitle = brokenSummary ? `${brokenSummary}  •  ${baseSub}` : baseSub;
-
-    contestStandings.forEach((r) => {
-      const rObj = racerById.get(r.id);
-      const isP1Row = r.playerNum === 1 || r.id === p.id;
-      const isP2Row = Boolean(p2 && (r.playerNum === 2 || r.id === p2.id));
-      const baseName = r.name || (rObj && rObj.name) || 'RACER';
-      const tag = !p2 && isP1Row ? ' (YOU)' : '';
-      const rightTxt = r.exploded
-        ? `DNF (${getDnfShortLabel(r.dnfReason)})`
-        : (r.finishTime != null ? `${r.extrapolated ? '~' : ''}${formatTime(r.finishTime)}` : 'DNF');
-      const prizeSuffix = (r.rank === 1 && !r.exploded && (isP1Row || isP2Row) && contestPayout > 0)
-        ? `  +$${contestPayout.toLocaleString()}`
-        : '';
-      rows.push({
-        left: `${ordinal(r.rank)}  ${baseName}${tag}`,
-        right: `${rightTxt}${prizeSuffix}`,
-        rowClass: isP2Row ? 'player2-row' : (isP1Row ? 'player-row' : ''),
-        body: (rObj && rObj.body) || 'suv',
-        color: (rObj && rObj.color) || [180, 200, 230],
-      });
-    });
-
-    const hasLegalVehicle = getLegalVehicleEntries().length > 0;
-    const canAffordNext = playerStore.getMoney() >= getContestEntryFee(cup, cls.id);
-    if (!stillReady && !hasLegalVehicle) {
-      primaryLabel = 'REPAIR IN GARAGE';
-      onPrimary = () => openGarage('BUILD_MENU');
-      showSecondary = true;
-      secondaryLabel = 'CONTEST MENU';
-      onSecondary = () => openContestMenu();
-    } else if (canAffordNext) {
-      primaryLabel = 'NEW CONTEST';
-      onPrimary = () => promptContestVehicle(cup.id, cls.id);
-      showSecondary = true;
-      secondaryLabel = 'CONTEST MENU';
-      onSecondary = () => openContestMenu();
-    } else {
-      primaryLabel = 'CONTEST MENU';
-      onPrimary = () => openContestMenu();
-      showSecondary = false;
-    }
-  }
-
-  if (facePlaceSaleSummary) {
-    subtitle = subtitle ? `${subtitle}  |  ${facePlaceSaleSummary}` : facePlaceSaleSummary;
-  }
-
-  const standingsFinishData = {
-    _step: 'standings',
-    badge,
-    rankTitle,
-    subtitle,
-    rows,
-    primaryLabel: verifying ? 'SAVING...' : primaryLabel,
-    onPrimary: verifying ? null : onPrimary,
-    showSecondary: verifying ? false : showSecondary,
-    secondaryLabel,
-    onSecondary: verifying ? null : onSecondary,
-    backupBuildIndices,
-    selectedBackupIdx,
-    nextRoundNum,
-    onSelectBackup: (idx) => {
-      if (!finishData || !finishData.backupBuildIndices || !finishData.backupBuildIndices.includes(idx)) return;
-      audio.playMenuSelect();
-      finishData.selectedBackupIdx = idx;
-    },
+    return {
+      tournamentRaceResults,
+      standingsFinishData,
+      backupBuildIndices,
+      contestPayout,
+      tournamentFinalPayout,
+    };
   };
-
-  if (tournamentRaceResults) {
-    tournamentRaceResults._step = 'race';
-    tournamentRaceResults.onPrimary = () => showTournamentStandingsStep(standingsFinishData, {
-      playCashSound: !verifying && tournamentIsFinalRound && tournamentFinalPayout > 0,
-    });
-  }
-
-  return {
-    tournamentRaceResults,
-    standingsFinishData,
-    backupBuildIndices,
-    contestPayout,
-  };
-  };
-
-  const sess = activeRaceSession;
-  const needsTTVerify = Boolean(gameState.sessionMode === 'TIME_TRIAL' && sess && sess.raceId);
-  const needsTournVerify = Boolean(gameState.sessionMode === 'TOURNAMENT' && gameState.tournament && sess && sess.tournamentId);
-  const needsContestVerify = Boolean(gameState.sessionMode === 'CONTEST' && gameState.contest && sess && sess.contestId);
-  const needsServerVerify = needsTTVerify || needsTournVerify || needsContestVerify;
 
   let brokenNames = (sess && Array.isArray(sess.brokenParts) && sess.brokenParts.length > 0)
     ? sess.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId)
     : [];
-  let pitGirlRepairedName = '';
-  let facePlaceSaleSummary = '';
-  let serverTTRes = null;
-  let serverTournRes = null;
-  let serverContestRes = null;
 
-  // Immediately render the current race's instant-simulated finish screen with ZERO delay
+  // Immediately render the provisional finish screen with ZERO delay (unverified until server responds)
   const initialPayloads = buildFinishPayloads({
-    verifying: needsServerVerify,
+    verificationStatus: needsServerVerify ? 'VERIFYING' : null,
     brokenNames,
   });
   if (initialPayloads.tournamentRaceResults) {
@@ -3447,169 +3631,256 @@ async function showFinishScreen(sortedRacers) {
   }
   audio.silenceEngines(0.08);
   const allWrecked = p2 ? (p.exploded && p2.exploded) : p.exploded;
-  if (!needsServerVerify && initialPayloads.contestPayout > 0) audio.playMenuCash();
-  else if (allWrecked) audio.playMenuError();
-  else audio.playMenuSuccess();
+  if (!needsServerVerify) {
+    if (allWrecked) audio.playMenuError();
+    else audio.playMenuSuccess();
+  }
   syncUICanvasVisibility();
 
   if (!needsServerVerify) return;
 
-  resetRaceInputLog(null);
-  await awaitPendingWreckBreakage(sess);
-  if (Array.isArray(sess.brokenParts) && sess.brokenParts.length > 0) {
-    brokenNames = sess.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+  // Build an immutable pending finish submission retaining the full replay log for safe retries.
+  const endpoint = needsTTVerify
+    ? '/api/races/time-trial/finish'
+    : needsTournVerify
+      ? '/api/races/tournament/round-finish'
+      : '/api/races/contest/finish';
+
+  const requestBody = {
+    ...(needsTTVerify ? { raceId: sess.raceId } : {}),
+    ...(needsTournVerify ? { tournamentId: sess.tournamentId, round: sess.round } : {}),
+    ...(needsContestVerify ? { contestId: sess.contestId } : {}),
+    p1Inputs: sess.p1InputsRLE.map((e) => [...e]),
+    p2Inputs: sess.p2InputsRLE.map((e) => [...e]),
+    checkpoints: sess.checkpoints.map((cp) => [cp[0], cp[1].map((s) => [...s])]),
+    forfeit: Boolean(sess.forfeited),
+    protocolVersion: SIM_PROTOCOL_VERSION,
+    clientClaim: {
+      p1Finished: Boolean(p && p.finished),
+      p1Exploded: Boolean(p && p.exploded),
+      p1FinishTime: p && p.finished && !p.exploded ? p.finishTime : null,
+      p1Rank: p ? p.rank : null,
+      tickCount: sess.tickCount || 0,
+    },
+  };
+
+  const pending = {
+    seq,
+    mode: gameState.sessionMode,
+    endpoint,
+    raceId: sess.raceId || sess.tournamentId || sess.contestId,
+    round: needsTournVerify ? sess.round : 0,
+    bodyJson: JSON.stringify(requestBody),
+    attempts: 0,
+    inFlight: false,
+    sess,
+  };
+  pendingFinishSubmission = pending;
+
+  if (typeof window !== 'undefined' && window.__FULLSEND_DEBUG__) {
+    window.__FULLSEND_DEBUG__.lastPendingFinish = pending;
   }
 
-  if (needsTTVerify) {
-    try {
-      const resp = await fetch('/api/races/time-trial/finish', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({
-          raceId: sess.raceId,
-          p1Inputs: sess.p1InputsRLE,
-          p2Inputs: sess.p2InputsRLE,
-          checkpoints: sess.checkpoints,
-          forfeit: Boolean(sess.forfeited),
-        }),
-      });
-      if (resp.status === 401) {
-        openFormbarLogin({ fallbackToRedirect: false });
-        return;
-      }
-      if (resp.ok) {
-        serverTTRes = await resp.json();
-        if (serverTTRes.player) playerStore.applyServerState(serverTTRes.player);
-        if (Array.isArray(serverTTRes.listings)) marketplace.applyServerListings(serverTTRes.listings);
-        if (Array.isArray(serverTTRes.board)) {
-          const boardWeather = normalizeLeaderboardWeather(
-            serverTTRes.weather ?? gameState.weather,
-            serverTTRes.isWet != null ? Boolean(serverTTRes.isWet) : Boolean(gameState.isRain)
-          );
-          leaderboards.setBoardFromServer(gameState.currentMap.id, serverTTRes.board, boardWeather);
-        }
-        if (Array.isArray(serverTTRes.brokenParts) && serverTTRes.brokenParts.length > 0) {
-          brokenNames = serverTTRes.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
-        }
-        facePlaceSaleSummary = formatSaleSummary(serverTTRes.facePlaceSales);
-        garage.syncUI();
-      }
-    } catch (err) {
-      console.error('Failed to verify Time Trial finish on server:', err);
-    }
-  } else if (needsTournVerify) {
-    try {
-      const resp = await fetch('/api/races/tournament/round-finish', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({
-          tournamentId: sess.tournamentId,
-          round: sess.round,
-          p1Inputs: sess.p1InputsRLE,
-          p2Inputs: sess.p2InputsRLE,
-          checkpoints: sess.checkpoints,
-          forfeit: Boolean(sess.forfeited),
-        }),
-      });
-      if (resp.status === 401) {
-        openFormbarLogin({ fallbackToRedirect: false });
-        return;
-      }
-      if (resp.ok) {
-        serverTournRes = await resp.json();
-        if (serverTournRes.player) playerStore.applyServerState(serverTournRes.player);
-        if (Array.isArray(serverTournRes.listings)) marketplace.applyServerListings(serverTournRes.listings);
-        if (serverTournRes.nextSeed != null && gameState.tournament) {
-          gameState.tournament.seed = serverTournRes.nextSeed;
-        }
-        if (serverTournRes.nextIsRain != null && gameState.tournament) {
-          gameState.tournament.isRain = Boolean(serverTournRes.nextIsRain);
-        }
-        if (Array.isArray(serverTournRes.brokenParts)) {
-          brokenNames = serverTournRes.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
-        }
-        if (serverTournRes.pitGirlRepairedPart) {
-          const rp = serverTournRes.pitGirlRepairedPart;
-          pitGirlRepairedName = rp.name || PARTS_CATALOG[rp.partId]?.name || rp.partId;
-        }
-        facePlaceSaleSummary = formatSaleSummary(serverTournRes.facePlaceSales);
-        garage.syncUI();
+  const applyPayloadsToScreen = (payloads) => {
+    if (payloads.tournamentRaceResults) {
+      if (finishData && finishData._step === 'standings') {
+        finishData = payloads.standingsFinishData;
+        menuNav.finishRow = (Array.isArray(payloads.backupBuildIndices) && payloads.backupBuildIndices.length > 1) ? 1 : 0;
       } else {
-        const errBody = await resp.json().catch(() => ({}));
-        console.error('Tournament round-finish rejected by server:', resp.status, errBody.error || resp.statusText);
-        await playerStore.loadFromServer().catch(() => {});
-        garage.syncUI();
+        finishData = payloads.tournamentRaceResults;
       }
-    } catch (err) {
-      console.error('Failed to verify Tournament round on server:', err);
-    }
-  } else if (needsContestVerify) {
-    try {
-      const resp = await fetch('/api/races/contest/finish', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({
-          contestId: sess.contestId,
-          p1Inputs: sess.p1InputsRLE,
-          p2Inputs: sess.p2InputsRLE,
-          checkpoints: sess.checkpoints,
-          forfeit: Boolean(sess.forfeited),
-        }),
-      });
-      if (resp.status === 401) {
-        openFormbarLogin({ fallbackToRedirect: false });
-        return;
-      }
-      if (resp.ok) {
-        serverContestRes = await resp.json();
-        if (serverContestRes.player) playerStore.applyServerState(serverContestRes.player);
-        if (Array.isArray(serverContestRes.listings)) marketplace.applyServerListings(serverContestRes.listings);
-        if (Array.isArray(serverContestRes.brokenParts) && serverContestRes.brokenParts.length > 0) {
-          brokenNames = serverContestRes.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
-        }
-        facePlaceSaleSummary = formatSaleSummary(serverContestRes.facePlaceSales);
-        garage.syncUI();
-      } else {
-        const errBody = await resp.json().catch(() => ({}));
-        console.error('Contest finish rejected by server:', resp.status, errBody.error || resp.statusText);
-        serverContestRes = { won: false, payout: 0, rejected: true, error: errBody.error || resp.statusText };
-        await playerStore.loadFromServer().catch(() => {});
-        garage.syncUI();
-      }
-    } catch (err) {
-      console.error('Failed to verify Contest finish on server:', err);
-    }
-  }
-
-  // Ignore stale verification responses if user left the finish screen or started another race
-  if (seq !== finishScreenSeq || gameState.mode !== 'FINISHED') return;
-
-  const verifiedPayloads = buildFinishPayloads({
-    verifying: false,
-    brokenNames,
-    pitGirlRepairedName,
-    facePlaceSaleSummary,
-    serverTTRes,
-    serverTournRes,
-    serverContestRes,
-  });
-
-  if (verifiedPayloads.tournamentRaceResults) {
-    if (finishData && finishData._step === 'standings') {
-      finishData = verifiedPayloads.standingsFinishData;
-      menuNav.finishRow = (Array.isArray(verifiedPayloads.backupBuildIndices) && verifiedPayloads.backupBuildIndices.length > 1) ? 1 : 0;
     } else {
-      finishData = verifiedPayloads.tournamentRaceResults;
+      finishData = payloads.standingsFinishData;
+      menuNav.finishRow = (Array.isArray(payloads.backupBuildIndices) && payloads.backupBuildIndices.length > 1) ? 1 : 0;
     }
-  } else {
-    finishData = verifiedPayloads.standingsFinishData;
-    menuNav.finishRow = (Array.isArray(verifiedPayloads.backupBuildIndices) && verifiedPayloads.backupBuildIndices.length > 1) ? 1 : 0;
-  }
-  if (verifiedPayloads.contestPayout > 0) audio.playMenuCash();
-  syncUICanvasVisibility();
+    syncUICanvasVisibility();
+  };
+
+  const submitPending = async () => {
+    if (pending.inFlight) return;
+    if (seq !== finishScreenSeq || gameState.mode !== 'FINISHED') return;
+    pending.inFlight = true;
+    pending.attempts += 1;
+
+    applyPayloadsToScreen(buildFinishPayloads({
+      verificationStatus: 'VERIFYING',
+      brokenNames,
+    }));
+
+    try {
+      await awaitPendingWreckBreakage(sess);
+      if (Array.isArray(sess.brokenParts) && sess.brokenParts.length > 0) {
+        brokenNames = sess.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+      }
+
+      const resp = await fetch(pending.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: pending.bodyJson,
+      });
+
+      // Stale response guard BEFORE any state mutation!
+      if (seq !== finishScreenSeq || gameState.mode !== 'FINISHED') {
+        pending.inFlight = false;
+        return;
+      }
+
+      if (resp.status === 401) {
+        pending.inFlight = false;
+        openFormbarLogin({ fallbackToRedirect: false });
+        applyPayloadsToScreen(buildFinishPayloads({
+          verificationStatus: 'RETRYABLE_ERROR',
+          errorCode: 'AUTH_REQUIRED',
+          errorText: 'Session expired. Log back in, then press RETRY SAVE.',
+          onRetry: () => submitPending(),
+          brokenNames,
+        }));
+        return;
+      }
+
+      const contentType = resp.headers.get('content-type') || '';
+      const rawBody = contentType.includes('application/json')
+        ? await resp.json().catch(() => null)
+        : null;
+
+      if (!resp.ok) {
+        pending.inFlight = false;
+        const errCode = (rawBody && rawBody.code) || (resp.status === 413 ? 'PAYLOAD_TOO_LARGE' : `HTTP_${resp.status}`);
+        const errMsg = (rawBody && rawBody.error) || resp.statusText || `HTTP ${resp.status}`;
+        const isRetryable = resp.status >= 500 || resp.status === 429 || resp.status === 408;
+
+        console.error(`[FinishVerify] ${pending.mode} failed (${resp.status} ${errCode}):`, errMsg);
+        audio.playMenuError();
+        if (!isRetryable) {
+          await playerStore.loadFromServer().catch(() => {});
+          garage.syncUI();
+        }
+        applyPayloadsToScreen(buildFinishPayloads({
+          verificationStatus: isRetryable ? 'RETRYABLE_ERROR' : 'REJECTED',
+          errorCode: errCode,
+          errorText: errMsg,
+          onRetry: () => submitPending(),
+          brokenNames,
+        }));
+        return;
+      }
+
+      if (!rawBody || rawBody.verified !== true) {
+        pending.inFlight = false;
+        audio.playMenuError();
+        applyPayloadsToScreen(buildFinishPayloads({
+          verificationStatus: 'REJECTED',
+          errorCode: 'UNVERIFIED_RESPONSE',
+          errorText: 'Server returned an unverified finish response.',
+          onRetry: () => submitPending(),
+          brokenNames,
+        }));
+        return;
+      }
+
+      // Guard tournament round/ID match before mutating tournament state
+      if (needsTournVerify) {
+        const t = gameState.tournament;
+        if (!t || rawBody.tournamentId !== t.tournamentId || rawBody.round !== pending.round) {
+          pending.inFlight = false;
+          audio.playMenuError();
+          applyPayloadsToScreen(buildFinishPayloads({
+            verificationStatus: 'REJECTED',
+            errorCode: 'RECEIPT_MISMATCH',
+            errorText: 'Server receipt did not match active tournament round.',
+            onRetry: () => submitPending(),
+            brokenNames,
+          }));
+          return;
+        }
+      }
+
+      // Authoritative settlement succeeded! Now mark session settled and apply server state.
+      sess.settled = true;
+      pending.inFlight = false;
+      pendingFinishSubmission = null;
+      resetRaceInputLog(null);
+
+      if (typeof window !== 'undefined' && window.__FULLSEND_DEBUG__) {
+        window.__FULLSEND_DEBUG__.lastServerResult = rawBody;
+      }
+
+      if (rawBody.player) playerStore.applyServerState(rawBody.player);
+      if (Array.isArray(rawBody.listings)) marketplace.applyServerListings(rawBody.listings);
+      if (Array.isArray(rawBody.brokenParts)) {
+        brokenNames = rawBody.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+      }
+      const pitGirlRepairedName = rawBody.pitGirlRepairedPart
+        ? (rawBody.pitGirlRepairedPart.name || PARTS_CATALOG[rawBody.pitGirlRepairedPart.partId]?.name || rawBody.pitGirlRepairedPart.partId)
+        : '';
+      const facePlaceSaleSummary = formatSaleSummary(rawBody.facePlaceSales);
+
+      if (needsTTVerify && Array.isArray(rawBody.board)) {
+        const boardWeather = normalizeLeaderboardWeather(
+          rawBody.weather ?? gameState.weather,
+          rawBody.isWet != null ? Boolean(rawBody.isWet) : Boolean(gameState.isRain)
+        );
+        leaderboards.setBoardFromServer(gameState.currentMap.id, rawBody.board, boardWeather);
+      }
+
+      if (needsTournVerify && gameState.tournament) {
+        const t = gameState.tournament;
+        if (Array.isArray(rawBody.champTable)) {
+          t.standings = new Map(rawBody.champTable.map((e) => [e.id, { ...e }]));
+        }
+        if (rawBody.isFinalRound) {
+          t.completed = true;
+          t.nextDescriptor = null;
+        } else {
+          if (rawBody.nextSeed != null) t.seed = rawBody.nextSeed;
+          if (rawBody.nextIsRain != null) t.isRain = Boolean(rawBody.nextIsRain);
+          if (rawBody.nextDescriptor) t.nextDescriptor = rawBody.nextDescriptor;
+        }
+      }
+
+      garage.syncUI();
+
+      const authP1Exploded = Boolean(rawBody.p1 && rawBody.p1.exploded);
+      const authP2Exploded = Boolean(p2 && rawBody.p2 && rawBody.p2.exploded);
+      const authAllWrecked = p2 ? (authP1Exploded && authP2Exploded) : authP1Exploded;
+      const verifiedStatus = authAllWrecked ? 'VERIFIED_DNF' : 'VERIFIED_FINISH';
+
+      const verifiedPayloads = buildFinishPayloads({
+        verificationStatus: verifiedStatus,
+        brokenNames,
+        pitGirlRepairedName,
+        facePlaceSaleSummary,
+        serverTTRes: needsTTVerify ? rawBody : null,
+        serverTournRes: needsTournVerify ? rawBody : null,
+        serverContestRes: needsContestVerify ? rawBody : null,
+      });
+
+      applyPayloadsToScreen(verifiedPayloads);
+
+      if (verifiedPayloads.contestPayout > 0) {
+        audio.playMenuCash();
+      } else if (authAllWrecked) {
+        audio.playMenuError();
+      } else {
+        audio.playMenuSuccess();
+      }
+    } catch (err) {
+      pending.inFlight = false;
+      if (seq !== finishScreenSeq || gameState.mode !== 'FINISHED') return;
+      console.error(`[FinishVerify] ${pending.mode} network error:`, err);
+      audio.playMenuError();
+      applyPayloadsToScreen(buildFinishPayloads({
+        verificationStatus: 'RETRYABLE_ERROR',
+        errorCode: 'NETWORK_ERROR',
+        errorText: 'Network error while saving race. Press RETRY SAVE to try again.',
+        onRetry: () => submitPending(),
+        brokenNames,
+      }));
+    }
+  };
+
+  await submitPending();
 }
 
 // ---------------------------------------------------------------------------
@@ -5766,47 +6037,45 @@ function stepSimulation(dt) {
   }
 
   if (gameState.mode === 'RACING' || gameState.mode === 'FINISHED') {
-    if (gameState.mode === 'RACING') gameState.raceTime += dt;
+    const isRacing = gameState.mode === 'RACING';
+    let p1NormInput = null;
+    let p2NormInput = null;
 
-    let leadHuman = gameState.player;
-    if (
-      gameState.player2Active &&
-      gameState.player2 &&
-      !gameState.player2.finished &&
-      (gameState.player.finished || gameState.player2.totalProgress > gameState.player.totalProgress)
-    ) {
-      leadHuman = gameState.player2;
+    if (isRacing && gameState.player && !gameState.player.finished) {
+      p1NormInput = normalizeRaceInput(readPlayerInput());
+      if (activeRaceSession) recordRaceInputFrame(activeRaceSession.p1InputsRLE, p1NormInput);
+    }
+    if (isRacing && gameState.player2Active && gameState.player2 && !gameState.player2.finished) {
+      p2NormInput = normalizeRaceInput(readPlayer2Input());
+      if (activeRaceSession) recordRaceInputFrame(activeRaceSession.p2InputsRLE, p2NormInput);
     }
 
-    for (const r of gameState.racers) {
-      let input;
-      if (r.playerNum === 1 && gameState.mode === 'RACING' && !r.finished) {
-        input = readPlayerInput();
-        if (activeRaceSession) recordRaceInputFrame(activeRaceSession.p1InputsRLE, input);
-      } else if (r.playerNum === 2 && gameState.mode === 'RACING' && !r.finished) {
-        input = readPlayer2Input();
-        if (activeRaceSession) recordRaceInputFrame(activeRaceSession.p2InputsRLE, input);
-      } else {
-        input = computeAIInput(r, gameState.track, gameState.racers, leadHuman, dt, gameState.totalLaps);
-      }
-      stepRacerPhysics(r, input, gameState.track, dt, gameState.raceTime, gameState.particles, gameState.totalLaps);
-    }
+    let sorted;
+    let allHumansDone;
+    if (gameState.simState) {
+      const stepRes = stepRaceSimulation(gameState.simState, {
+        p1Input: p1NormInput,
+        p2Input: p2NormInput,
+        isRacing,
+        particles: gameState.particles,
+        collectCollisionEvents: isRacing,
+      });
+      gameState.raceTime = gameState.simState.raceTime;
+      sorted = stepRes.sorted;
+      allHumansDone = stepRes.allHumansDone;
 
-    if (gameState.racers.length > 1) {
-      const collisionEvents = gameState.mode === 'RACING' ? [] : null;
-      resolveRacerCollisions(gameState.racers, gameState.particles, collisionEvents);
-      if (collisionEvents && collisionEvents.length > 0) {
+      if (stepRes.collisionEvents && stepRes.collisionEvents.length > 0) {
         const p1 = gameState.player;
         const p2 = gameState.player2Active ? gameState.player2 : null;
-        for (let i = 0; i < collisionEvents.length; i++) {
-          const { a, b, dmgA, dmgB } = collisionEvents[i];
+        for (let i = 0; i < stepRes.collisionEvents.length; i++) {
+          const { a, b, dmgA, dmgB } = stepRes.collisionEvents[i];
           const aIsP1 = a === p1;
           const bIsP1 = b === p1;
           const aIsP2 = Boolean(p2 && a === p2);
           const bIsP2 = Boolean(p2 && b === p2);
           const aIsHuman = aIsP1 || aIsP2;
           const bIsHuman = bIsP1 || bIsP2;
-          if (aIsHuman === bIsHuman) continue; // Ignore AI-vs-AI or P1-vs-P2
+          if (aIsHuman === bIsHuman) continue;
 
           const rival = aIsHuman ? b : a;
           const playerDmg = aIsHuman ? dmgA : dmgB;
@@ -5821,26 +6090,52 @@ function stepSimulation(dt) {
           }
         }
       }
+
+      if (isRacing && typeof window !== 'undefined' && window.__FULLSEND_DEBUG__ && window.__FULLSEND_DEBUG__.captureTrace && window.__FULLSEND_DEBUG__.trace) {
+        window.__FULLSEND_DEBUG__.trace.tickHashes.push(hashSimulationState(gameState.simState));
+      }
+    } else {
+      if (isRacing) gameState.raceTime += dt;
+      let leadHuman = gameState.player;
+      if (
+        gameState.player2Active &&
+        gameState.player2 &&
+        !gameState.player2.finished &&
+        (gameState.player.finished || gameState.player2.totalProgress > gameState.player.totalProgress)
+      ) {
+        leadHuman = gameState.player2;
+      }
+      for (const r of gameState.racers) {
+        let input;
+        if (r.playerNum === 1 && isRacing && !r.finished) input = p1NormInput;
+        else if (r.playerNum === 2 && isRacing && !r.finished) input = p2NormInput;
+        else input = computeAIInput(r, gameState.track, gameState.racers, leadHuman, dt, gameState.totalLaps);
+        stepRacerPhysics(r, input, gameState.track, dt, gameState.raceTime, gameState.particles, gameState.totalLaps);
+      }
+      if (gameState.racers.length > 1) resolveRacerCollisions(gameState.racers, gameState.particles);
+      resolveBoulderCollisions(gameState.racers, gameState.boulders, gameState.particles);
+      stepBoulders(gameState.boulders, gameState.track, dt, gameState.particles);
+      sorted = updateRankings();
+      allHumansDone = gameState.player2Active && gameState.player2
+        ? (simIsRacerDone(gameState.player) && simIsRacerDone(gameState.player2))
+        : simIsRacerDone(gameState.player);
     }
-    resolveBoulderCollisions(gameState.racers, gameState.boulders, gameState.particles);
-    stepBoulders(gameState.boulders, gameState.track, dt, gameState.particles);
-    if (gameState.mode === 'RACING') {
+
+    if (isRacing) {
       maybeTriggerImmediateWreckBreakage();
     }
-    if (gameState.mode === 'RACING' && activeRaceSession) {
+    if (isRacing && activeRaceSession) {
       recordRaceCheckpoint(activeRaceSession, gameState.racers);
     }
     updateParticles(gameState.particles, dt);
     updateDnfAnnouncements(dt);
     updatePartBreakAlerts(dt);
-    const sorted = updateRankings();
     updateCamera(dt);
 
-    const allHumansDone = gameState.player2Active && gameState.player2
-      ? (isRacerDone(gameState.player) && isRacerDone(gameState.player2))
-      : isRacerDone(gameState.player);
-
-    if (gameState.mode === 'RACING' && allHumansDone) {
+    if (isRacing && allHumansDone) {
+      if (typeof window !== 'undefined' && window.__FULLSEND_DEBUG__ && window.__FULLSEND_DEBUG__.captureTrace && window.__FULLSEND_DEBUG__.trace && gameState.simState) {
+        window.__FULLSEND_DEBUG__.trace.finalSnapshot = snapshotSimulationState(gameState.simState);
+      }
       gameState.mode = 'FINISHED';
       syncUICanvasVisibility();
       showFinishScreen(sorted);

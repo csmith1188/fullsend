@@ -496,6 +496,36 @@ app.get('/asset-manifest.json', async (req, res) => {
 const apiRouter = require('./routes/api');
 app.use('/api', isAuthenticated, apiRouter);
 
+// Return structured JSON for body-parser errors (e.g. HTTP 413 Payload Too Large) on /api/*
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (req.originalUrl && req.originalUrl.startsWith('/api/')) {
+    if (err.type === 'entity.too.large' || err.status === 413) {
+      return res.status(413).json({
+        ok: false,
+        verified: false,
+        code: 'PAYLOAD_TOO_LARGE',
+        error: 'Race replay payload exceeded server size limit.',
+      });
+    }
+    if (err.type === 'entity.parse.failed' || err.status === 400) {
+      return res.status(400).json({
+        ok: false,
+        verified: false,
+        code: 'INVALID_JSON',
+        error: 'Malformed JSON request payload.',
+      });
+    }
+    return res.status(err.status || 500).json({
+      ok: false,
+      verified: false,
+      code: 'SERVER_ERROR',
+      error: err.message || 'Internal server error.',
+    });
+  }
+  return next(err);
+});
+
 // Teacher settings panel (pure HTML page, teacher-only)
 app.get('/teacher', isAuthenticated, (req, res) => {
   if (!res.locals.isTeacher) {

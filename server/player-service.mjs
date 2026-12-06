@@ -307,6 +307,16 @@ export function getGarageSpaceInfo(state) {
   return { bays, maxBays: MAX_GARAGE_BAYS, capacity, used, free, chassisCount, chassisSpace, partCount, partSpace, canRemovePart };
 }
 
+const userSaveRevisions = new Map();
+
+function nextSaveRevision(userId, currentRev = 0) {
+  const key = String(userId);
+  const prev = Math.max(userSaveRevisions.get(key) || 0, Number(currentRev) || 0);
+  const next = prev + 1;
+  userSaveRevisions.set(key, next);
+  return next;
+}
+
 async function savePlayerStateRaw(db, userId, state) {
   const money = Number.isFinite(Number(state.money)) ? Math.max(0, Math.round(Number(state.money))) : STARTING_CASH;
   const garageBays = Number.isFinite(Number(state.garageBays))
@@ -317,30 +327,60 @@ async function savePlayerStateRaw(db, userId, state) {
   const activeBuildIdx = Math.max(0, Math.min(Number(state.activeBuildIdx) || 0, Math.max(0, builds.length - 1)));
   const cupClears = sanitizeCupClears(state.cupClears);
   const hasJob = state.hasJob !== false;
+  const saveRevision = nextSaveRevision(userId, state.saveRevision);
 
-  await db.run(
-    `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-     ON CONFLICT(user_id) DO UPDATE SET
-       money = excluded.money,
-       garage_bays = excluded.garage_bays,
-       active_build_idx = excluded.active_build_idx,
-       builds_json = excluded.builds_json,
-       inventory_json = excluded.inventory_json,
-       cup_clears_json = excluded.cup_clears_json,
-       has_job = excluded.has_job,
-       updated_at = CURRENT_TIMESTAMP`,
-    [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0]
-  );
+  try {
+    await db.run(
+      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, save_revision, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(user_id) DO UPDATE SET
+         money = excluded.money,
+         garage_bays = excluded.garage_bays,
+         active_build_idx = excluded.active_build_idx,
+         builds_json = excluded.builds_json,
+         inventory_json = excluded.inventory_json,
+         cup_clears_json = excluded.cup_clears_json,
+         has_job = excluded.has_job,
+         save_revision = excluded.save_revision,
+         updated_at = CURRENT_TIMESTAMP`,
+      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, saveRevision]
+    );
+  } catch (err) {
+    // Graceful fallback for minimal test schemas without save_revision column
+    if (!String(err && err.message || '').includes('save_revision')) throw err;
+    await db.run(
+      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(user_id) DO UPDATE SET
+         money = excluded.money,
+         garage_bays = excluded.garage_bays,
+         active_build_idx = excluded.active_build_idx,
+         builds_json = excluded.builds_json,
+         inventory_json = excluded.inventory_json,
+         cup_clears_json = excluded.cup_clears_json,
+         has_job = excluded.has_job,
+         updated_at = CURRENT_TIMESTAMP`,
+      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0]
+    );
+  }
 
-  return { money, garageBays, activeBuildIdx, builds, inventory, cupClears, hasJob };
+  return { money, garageBays, activeBuildIdx, builds, inventory, cupClears, hasJob, saveRevision };
 }
 
 async function loadPlayerStateRaw(db, userId) {
-  const row = await db.get(
-    'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job FROM player_saves WHERE user_id = ?',
-    [userId]
-  );
+  let row;
+  try {
+    row = await db.get(
+      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, save_revision FROM player_saves WHERE user_id = ?',
+      [userId]
+    );
+  } catch (err) {
+    if (!String(err && err.message || '').includes('save_revision')) throw err;
+    row = await db.get(
+      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job FROM player_saves WHERE user_id = ?',
+      [userId]
+    );
+  }
 
   if (!row) {
     const starter = makeDefaultPlayerSave();
@@ -379,6 +419,11 @@ async function loadPlayerStateRaw(db, userId) {
     : [];
 
   const cupClears = sanitizeCupClears(rawClears);
+  const persistedRev = Number.isFinite(Number(row.save_revision)) ? Number(row.save_revision) : 0;
+  const memRev = userSaveRevisions.get(String(userId)) || 0;
+  const saveRevision = Math.max(persistedRev, memRev);
+  userSaveRevisions.set(String(userId), saveRevision);
+
   const state = {
     money: Number.isFinite(Number(row.money)) ? Math.max(0, Math.round(Number(row.money))) : STARTING_CASH,
     garageBays: Number.isFinite(Number(row.garage_bays))
@@ -389,6 +434,7 @@ async function loadPlayerStateRaw(db, userId) {
     inventory,
     cupClears,
     hasJob: row.has_job == null ? true : Boolean(row.has_job),
+    saveRevision,
   };
 
   // Persist server-side migration/sanitization if JSON changed
@@ -399,10 +445,18 @@ async function loadPlayerStateRaw(db, userId) {
     || JSON.stringify(inventory) !== row.inventory_json
     || clearsJson !== storedClears
   ) {
-    await savePlayerStateRaw(db, userId, state);
+    return await savePlayerStateRaw(db, userId, state);
   }
 
   return state;
+}
+
+export async function loadPlayerStateUnlocked(db, userId) {
+  return loadPlayerStateRaw(db, userId);
+}
+
+export async function savePlayerStateUnlocked(db, userId, state) {
+  return savePlayerStateRaw(db, userId, state);
 }
 
 export async function loadPlayerSave(db, userId) {
@@ -746,55 +800,67 @@ export async function cancelBuildSale(db, userId, buildId) {
   });
 }
 
+export function applyFaceSpaceSalesToState(state) {
+  const sold = [];
+  const soldBuilds = [];
+  let totalEarned = 0;
+  const remainingParts = [];
+
+  for (const part of state.inventory) {
+    if (part.listedForSale && Math.random() < 0.5) {
+      const price = getFaceSpaceSellPrice(part.partId, part.quality, part.broken);
+      totalEarned += price;
+      sold.push({ part, price });
+    } else {
+      remainingParts.push(part);
+    }
+  }
+
+  const activeBuildId = state.builds[state.activeBuildIdx]?.id;
+  const remainingBuilds = [];
+  let buildsLeft = state.builds.length;
+  for (const b of state.builds) {
+    if (b.listedForSale && isBuildBare(b) && buildsLeft > 1 && Math.random() < 0.5) {
+      const price = getFaceSpaceChassisSellPrice(b.chassisId, b.chassisQuality);
+      totalEarned += price;
+      soldBuilds.push({ build: b, price });
+      buildsLeft--;
+    } else {
+      remainingBuilds.push(b);
+    }
+  }
+
+  let changed = false;
+  if (sold.length > 0 || soldBuilds.length > 0) {
+    state.inventory = remainingParts;
+    state.builds = remainingBuilds;
+    const newActiveIdx = remainingBuilds.findIndex((b) => b.id === activeBuildId);
+    state.activeBuildIdx = newActiveIdx >= 0
+      ? newActiveIdx
+      : Math.max(0, Math.min(state.activeBuildIdx, remainingBuilds.length - 1));
+    state.money = Math.max(0, Math.round(state.money + totalEarned));
+    changed = true;
+  }
+
+  const remainingListed =
+    remainingParts.filter((p) => Boolean(p.listedForSale)).length +
+    remainingBuilds.filter((b) => Boolean(b.listedForSale)).length;
+
+  return { sold, soldBuilds, totalEarned, remainingListed, changed };
+}
+
 export async function resolveFaceSpaceSales(db, userId) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    const sold = [];
-    const soldBuilds = [];
-    let totalEarned = 0;
-    const remainingParts = [];
-
-    for (const part of state.inventory) {
-      if (part.listedForSale && Math.random() < 0.5) {
-        const price = getFaceSpaceSellPrice(part.partId, part.quality, part.broken);
-        totalEarned += price;
-        sold.push({ part, price });
-      } else {
-        remainingParts.push(part);
-      }
-    }
-
-    const activeBuildId = state.builds[state.activeBuildIdx]?.id;
-    const remainingBuilds = [];
-    let buildsLeft = state.builds.length;
-    for (const b of state.builds) {
-      if (b.listedForSale && isBuildBare(b) && buildsLeft > 1 && Math.random() < 0.5) {
-        const price = getFaceSpaceChassisSellPrice(b.chassisId, b.chassisQuality);
-        totalEarned += price;
-        soldBuilds.push({ build: b, price });
-        buildsLeft--;
-      } else {
-        remainingBuilds.push(b);
-      }
-    }
-
-    let saved = state;
-    if (sold.length > 0 || soldBuilds.length > 0) {
-      state.inventory = remainingParts;
-      state.builds = remainingBuilds;
-      const newActiveIdx = remainingBuilds.findIndex((b) => b.id === activeBuildId);
-      state.activeBuildIdx = newActiveIdx >= 0
-        ? newActiveIdx
-        : Math.max(0, Math.min(state.activeBuildIdx, remainingBuilds.length - 1));
-      state.money = Math.max(0, Math.round(state.money + totalEarned));
-      saved = await savePlayerStateRaw(db, userId, state);
-    }
-
-    const remainingListed =
-      remainingParts.filter((p) => Boolean(p.listedForSale)).length +
-      remainingBuilds.filter((b) => Boolean(b.listedForSale)).length;
-
-    return { sold, soldBuilds, totalEarned, remainingListed, player: saved };
+    const res = applyFaceSpaceSalesToState(state);
+    const saved = res.changed ? await savePlayerStateRaw(db, userId, state) : state;
+    return {
+      sold: res.sold,
+      soldBuilds: res.soldBuilds,
+      totalEarned: res.totalEarned,
+      remainingListed: res.remainingListed,
+      player: saved,
+    };
   });
 }
 
@@ -1149,51 +1215,89 @@ export async function breakDownBuild(db, userId, buildId) {
  * Idempotent: already-broken parts are preserved and still reported in brokenParts
  * if requested in `uids`.
  */
+export function applyBrokenPartUidsToState(state, buildId = null, uids = []) {
+  const build = buildId
+    ? state.builds.find((b) => b.id === buildId)
+    : state.builds[state.activeBuildIdx];
+  if (!build || !build.parts || !Array.isArray(uids) || uids.length === 0) {
+    return { brokenParts: [], changed: false };
+  }
+
+  const uidSet = new Set(uids.filter((u) => typeof u === 'string' && u.length > 0));
+  if (uidSet.size === 0) {
+    return { brokenParts: [], changed: false };
+  }
+
+  const brokenParts = [];
+  let changed = false;
+  const visit = (part) => {
+    if (!part || !part.uid || !uidSet.has(part.uid)) return;
+    if (!part.broken) {
+      part.broken = true;
+      changed = true;
+    }
+    brokenParts.push({
+      uid: part.uid,
+      partId: part.partId,
+      name: PARTS_CATALOG[part.partId]?.name || part.partId,
+    });
+  };
+
+  for (const slot of REQUIRED_SLOTS) {
+    visit(build.parts[slot.key]);
+  }
+  for (const slot of OPTIONAL_SLOTS) {
+    const val = build.parts[slot.key];
+    if (Array.isArray(val)) {
+      for (const item of val) visit(item);
+    } else {
+      visit(val);
+    }
+  }
+
+  return { brokenParts, changed };
+}
+
 export async function commitBrokenPartUids(db, userId, buildId = null, uids = []) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    const build = buildId
-      ? state.builds.find((b) => b.id === buildId)
-      : state.builds[state.activeBuildIdx];
-    if (!build || !build.parts || !Array.isArray(uids) || uids.length === 0) {
-      return { brokenParts: [], player: state };
-    }
-
-    const uidSet = new Set(uids.filter((u) => typeof u === 'string' && u.length > 0));
-    if (uidSet.size === 0) {
-      return { brokenParts: [], player: state };
-    }
-
-    const brokenParts = [];
-    let changed = false;
-    const visit = (part) => {
-      if (!part || !part.uid || !uidSet.has(part.uid)) return;
-      if (!part.broken) {
-        part.broken = true;
-        changed = true;
-      }
-      brokenParts.push({
-        uid: part.uid,
-        partId: part.partId,
-        name: PARTS_CATALOG[part.partId]?.name || part.partId,
-      });
-    };
-
-    for (const slot of REQUIRED_SLOTS) {
-      visit(build.parts[slot.key]);
-    }
-    for (const slot of OPTIONAL_SLOTS) {
-      const val = build.parts[slot.key];
-      if (Array.isArray(val)) {
-        for (const item of val) visit(item);
-      } else {
-        visit(val);
-      }
-    }
-
+    const { brokenParts, changed } = applyBrokenPartUidsToState(state, buildId, uids);
     const saved = changed ? await savePlayerStateRaw(db, userId, state) : state;
     return { brokenParts, player: saved };
   });
+}
+
+export function applyPitGirlRepairToState(state, buildId = null) {
+  const build = buildId
+    ? state.builds.find((b) => b.id === buildId)
+    : state.builds[state.activeBuildIdx];
+  if (!build || !build.parts) {
+    return { repairedPart: null, changed: false };
+  }
+
+  const brokenRequired = [];
+  for (const slot of REQUIRED_SLOTS) {
+    const part = build.parts[slot.key];
+    if (part && part.broken) {
+      brokenRequired.push({ slotKey: slot.key, part });
+    }
+  }
+
+  if (brokenRequired.length !== 1) {
+    return { repairedPart: null, changed: false };
+  }
+
+  const { slotKey, part } = brokenRequired[0];
+  part.broken = false;
+  return {
+    repairedPart: {
+      uid: part.uid,
+      partId: part.partId,
+      slotKey,
+      name: PARTS_CATALOG[part.partId]?.name || part.partId,
+    },
+    changed: true,
+  };
 }
 
 /**
@@ -1204,37 +1308,9 @@ export async function commitBrokenPartUids(db, userId, buildId = null, uids = []
 export async function pitGirlRepairSingleBrokenRequiredPart(db, userId, buildId = null) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    const build = buildId
-      ? state.builds.find((b) => b.id === buildId)
-      : state.builds[state.activeBuildIdx];
-    if (!build || !build.parts) {
-      return { repairedPart: null, player: state };
-    }
-
-    const brokenRequired = [];
-    for (const slot of REQUIRED_SLOTS) {
-      const part = build.parts[slot.key];
-      if (part && part.broken) {
-        brokenRequired.push({ slotKey: slot.key, part });
-      }
-    }
-
-    if (brokenRequired.length !== 1) {
-      return { repairedPart: null, player: state };
-    }
-
-    const { slotKey, part } = brokenRequired[0];
-    part.broken = false;
-    const saved = await savePlayerStateRaw(db, userId, state);
-    return {
-      repairedPart: {
-        uid: part.uid,
-        partId: part.partId,
-        slotKey,
-        name: PARTS_CATALOG[part.partId]?.name || part.partId,
-      },
-      player: saved,
-    };
+    const { repairedPart, changed } = applyPitGirlRepairToState(state, buildId);
+    const saved = changed ? await savePlayerStateRaw(db, userId, state) : state;
+    return { repairedPart, player: saved };
   });
 }
 
@@ -1311,14 +1387,22 @@ export async function breakRandomPartsOnExplosion(db, userId, buildId = null) {
   });
 }
 
+export function applyCupClearToState(state, cupId, classId) {
+  const nextClears = addCupClear(state.cupClears, cupId, classId);
+  if (JSON.stringify(nextClears) === JSON.stringify(state.cupClears || {})) {
+    return { changed: false };
+  }
+  state.cupClears = nextClears;
+  return { changed: true };
+}
+
 export async function recordTournamentWin(db, userId, cupId, classId) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    const nextClears = addCupClear(state.cupClears, cupId, classId);
-    if (JSON.stringify(nextClears) === JSON.stringify(state.cupClears || {})) {
+    const { changed } = applyCupClearToState(state, cupId, classId);
+    if (!changed) {
       return { ok: false, player: state };
     }
-    state.cupClears = nextClears;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player: saved, cupId, classId };
   });

@@ -5899,16 +5899,37 @@ export class CanvasMenuUI {
       padX: 32,
       maxW: fw - 36,
     });
+    const statusStyles = {
+      VERIFYING: { label: 'UNVERIFIED • SAVING...', bg: '#2b2208', border: '#f0b830', color: '#ffd866' },
+      VERIFIED_FINISH: { label: 'VERIFIED', bg: '#0c2a1a', border: '#38d67a', color: '#7dffb2' },
+      VERIFIED_DNF: { label: 'VERIFIED DNF', bg: '#261b12', border: '#e08b36', color: '#ffbe7a' },
+      REJECTED: { label: 'REJECTED', bg: '#310d12', border: '#ff4d5a', color: '#ff8a93' },
+      RETRYABLE_ERROR: { label: 'NETWORK ERROR', bg: '#301d0a', border: '#ff9638', color: '#ffc27a' },
+    };
+    const st = f.verificationStatus ? statusStyles[f.verificationStatus] : null;
     this._drawPill(ctx, Math.round(UI_W * 0.5 - finishBadgeW * 0.5), fy + 16, finishBadgeW, 34, finishBadge, {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
       font: FONT.SMALL,
     });
+    if (st) {
+      const stW = this._measurePillWidth(ctx, st.label, FONT.SMALL, { minW: 110, padX: 16, maxW: 210 });
+      this._drawPill(ctx, fx + fw - stW - 14, fy + 18, stW, 30, st.label, {
+        bg: st.bg,
+        border: st.border,
+        color: st.color,
+        font: FONT.SMALL,
+      });
+    }
 
     // Rank Title
     ctx.font = FONT.TITLE;
-    ctx.fillStyle = COL.gold;
+    ctx.fillStyle = f.verificationStatus === 'REJECTED'
+      ? '#ff6b78'
+      : f.verificationStatus === 'RETRYABLE_ERROR'
+        ? '#ffb357'
+        : COL.gold;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.fillText(this._fitText(ctx, f.rankTitle || 'FINISH', fw - 32), UI_W * 0.5, fy + 60);

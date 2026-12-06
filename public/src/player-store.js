@@ -83,11 +83,19 @@ export class PlayerStore {
     this.inventory = [];
     this.cupClears = {};
     this.hasJob = true;
+    this.saveRevision = 0;
     this._hydrated = false;
   }
 
-  applyServerState(data) {
+  applyServerState(data, { force = false } = {}) {
     if (!data || typeof data !== 'object') return;
+    const incomingRev = Number(data.saveRevision);
+    if (!force && Number.isFinite(incomingRev) && incomingRev > 0 && this.saveRevision > 0 && incomingRev < this.saveRevision) {
+      return;
+    }
+    if (Number.isFinite(incomingRev) && incomingRev >= 0) {
+      this.saveRevision = force ? incomingRev : Math.max(this.saveRevision, incomingRev);
+    }
     if (Number.isFinite(Number(data.money))) {
       this.money = Math.max(0, Math.round(Number(data.money)));
     }
@@ -123,6 +131,7 @@ export class PlayerStore {
     this.inventory = [];
     this.cupClears = {};
     this.hasJob = true;
+    this.saveRevision = 0;
     this._hydrated = true;
     if (this.onChange) this.onChange();
   }

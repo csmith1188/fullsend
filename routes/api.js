@@ -85,12 +85,14 @@ function loadEsmModules() {
     _esmPromise = Promise.all([
       import('../server/player-service.mjs'),
       import('../server/replay-verifier.mjs'),
+      import('../server/race-settlement.mjs'),
       import('../public/src/parts-data.js'),
       import('../public/src/track-data.js'),
       import('../public/src/config.js'),
-    ]).then(([playerService, replayVerifier, partsData, trackData, gameConfig]) => ({
+    ]).then(([playerService, replayVerifier, raceSettlement, partsData, trackData, gameConfig]) => ({
       playerService,
       replayVerifier,
+      raceSettlement,
       partsData,
       trackData,
       gameConfig,
@@ -99,10 +101,20 @@ function loadEsmModules() {
   return _esmPromise;
 }
 
-// Server-side in-memory active race sessions (keyed by userId)
-const activeTimeTrials = new Map();
-const activeTournaments = new Map();
-const activeContests = new Map();
+function sendSettlementResult(res, result) {
+  if (result.ok) {
+    return res.status(result.status || 200).json(result.data);
+  }
+  const body = {
+    ok: false,
+    verified: false,
+    code: result.code || 'ERROR',
+    error: result.error || 'Request failed.',
+  };
+  if (result.expectedRound != null) body.expectedRound = result.expectedRound;
+  if (result.diagnostics) body.diagnostics = result.diagnostics;
+  return res.status(result.status || 400).json(body);
+}
 
 function randomSeed32() {
   return crypto.randomBytes(4).readUInt32BE(0) || 1;
@@ -1171,588 +1183,155 @@ router.get('/leaderboards', async (req, res) => {
 router.post('/races/time-trial/start', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
     const mapId = String(req.body?.mapId || '').trim();
     if (!Object.prototype.hasOwnProperty.call(MAP_PAR_TIMES, mapId)) {
-      return res.status(400).json({ error: 'Unknown mapId' });
+      return res.status(400).json({ code: 'UNKNOWN_MAP', error: 'Unknown mapId' });
     }
 
-    const { playerService, partsData, gameConfig } = await loadEsmModules();
-    const state = await playerService.loadPlayerSave(db, userId);
-    const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
-    const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
-    if (!activeBuild || !stats || !stats.isRaceReady) {
-      return res.status(400).json({ error: 'Active build is not race-ready.' });
-    }
-
-    const raceId = crypto.randomBytes(12).toString('hex');
-    const seed = randomSeed32();
-    const weather = normalizeLeaderboardWeather(req.body?.weather, false); // Defaults to 'clear'
-    const isRain = Boolean(gameConfig.getWeatherMode(weather).isRain);
-    const player2Active = Boolean(req.body?.player2Active);
-    let p2BuildSnapshot = null;
-    if (player2Active) {
-      const reqP2Idx = Number.isInteger(req.body?.player2BuildIdx) ? req.body.player2BuildIdx : state.activeBuildIdx;
-      const p2Build = state.builds[reqP2Idx] || activeBuild;
-      const p2Stats = p2Build ? partsData.computeBuildStats(p2Build) : null;
-      if (!p2Build || p2Build.listedForSale || !p2Stats || !p2Stats.isRaceReady) {
-        return res.status(400).json({ error: 'Player 2 build is not race-ready.' });
-      }
-      p2BuildSnapshot = JSON.parse(JSON.stringify(p2Build));
-    }
-
-    activeTimeTrials.set(String(userId), {
-      raceId,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.startTimeTrialSession(db, {
+      userId,
       mapId,
-      buildId: activeBuild.id,
-      buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
-      p2BuildSnapshot,
-      player2Active,
-      seed,
-      weather,
-      isRain,
-      startedAt: Date.now(),
-      wreckBreakPromise: null,
+      weather: req.body?.weather,
+      player2Active: Boolean(req.body?.player2Active),
+      player2BuildIdx: req.body?.player2BuildIdx,
+      clientRequestId: req.body?.clientRequestId,
     });
-
-    return res.json({ raceId, seed, mapId, weather, isRain });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/time-trial/start error:', err);
-    return res.status(500).json({ error: 'Failed to start Time Trial session' });
+    return res.status(500).json({ code: 'START_FAILED', error: 'Failed to start Time Trial session' });
   }
 });
 
 router.post('/races/time-trial/wreck', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const session = activeTimeTrials.get(String(userId));
-    if (!session || !req.body?.raceId || req.body.raceId !== session.raceId) {
-      return res.status(400).json({ error: 'Invalid or expired Time Trial session.' });
-    }
-    if (session.player2Active) {
-      return res.json({ brokenParts: [], player: null });
-    }
-
-    const { playerService } = await loadEsmModules();
-    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
-    if (uids.length === 0) {
-      return res.json({ brokenParts: [], player: null });
-    }
-    if (!Array.isArray(session.committedBreakUids)) session.committedBreakUids = [];
-    for (const u of uids) {
-      if (typeof u === 'string' && !session.committedBreakUids.includes(u)) {
-        session.committedBreakUids.push(u);
-      }
-    }
-    const brk = await playerService.commitBrokenPartUids(db, userId, session.buildId, session.committedBreakUids);
-    return res.json({
-      brokenParts: brk.brokenParts || [],
-      player: brk.player || null,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.commitRaceWreckDamage(db, {
+      userId,
+      mode: 'TIME_TRIAL',
+      raceId: req.body?.raceId,
+      round: 0,
+      brokenPartUids: req.body?.brokenPartUids,
     });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/time-trial/wreck error:', err);
-    return res.status(500).json({ error: 'Failed to commit Time Trial wreck damage' });
+    return res.status(500).json({ code: 'WRECK_FAILED', error: 'Failed to commit Time Trial wreck damage' });
   }
 });
 
 router.post('/races/time-trial/finish', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const session = activeTimeTrials.get(String(userId));
-    if (!session || !req.body?.raceId || req.body.raceId !== session.raceId) {
-      return res.status(400).json({ error: 'Invalid or expired Time Trial session.' });
-    }
-    // Consume session immediately so it cannot be submitted twice
-    activeTimeTrials.delete(String(userId));
-
-    const { playerService, replayVerifier } = await loadEsmModules();
-    const isForfeit = Boolean(req.body?.forfeit);
-    const replay = replayVerifier.replaySinglePlayerRace({
-      mapId: session.mapId,
-      build: session.buildSnapshot,
-      p2Build: session.p2BuildSnapshot || session.buildSnapshot,
-      includeAI: false,
-      player2Active: session.player2Active,
-      seed: session.seed,
-      isRain: Boolean(session.isRain),
-      p1InputsRLE: req.body?.p1Inputs,
-      p2InputsRLE: req.body?.p2Inputs,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.settleTimeTrialFinish(db, {
+      userId,
+      playerName: req.session.user || 'PLAYER',
+      raceId: req.body?.raceId,
+      p1Inputs: req.body?.p1Inputs,
+      p2Inputs: req.body?.p2Inputs,
       checkpoints: req.body?.checkpoints,
-      forfeit: isForfeit,
+      forfeit: Boolean(req.body?.forfeit),
+      protocolVersion: req.body?.protocolVersion,
+      clientClaim: req.body?.clientClaim,
+      ensureMapRivalsSeeded,
+      getBoardForMap,
     });
-
-    if (!replay.ok) {
-      return res.status(400).json({ error: replay.error || 'Time Trial replay verification failed.' });
-    }
-
-    let brokenParts = [];
-    if (!session.player2Active) {
-      const verifiedUids = Array.isArray(replay.p1?.brokenPartUids) ? replay.p1.brokenPartUids : [];
-      const priorUids = Array.isArray(session.committedBreakUids) ? session.committedBreakUids : [];
-      const allUids = Array.from(new Set([...priorUids, ...verifiedUids]));
-      if (allUids.length > 0) {
-        const brk = await playerService.commitBrokenPartUids(db, userId, session.buildId, allUids);
-        brokenParts = brk.brokenParts || [];
-      }
-    }
-
-    const weather = normalizeLeaderboardWeather(session.weather, Boolean(session.isRain));
-    const isWetBool = weather === 'rain' || weather === 'hell';
-    const isWet = isWetBool ? 1 : 0;
-    await ensureMapRivalsSeeded(session.mapId, weather);
-    const buildNameBase = String(session.buildSnapshot.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
-    const p2BuildNameBase = String((session.p2BuildSnapshot || session.buildSnapshot).name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
-    const playerName = String(req.session.user || 'PLAYER').slice(0, 32);
-
-    let rank = null;
-    let bestRank = null;
-
-    if (session.player2Active) {
-      const insertedIds = [];
-      if (replay.p1.finished && !replay.p1.exploded && replay.p1.finishTime > 0) {
-        const bestLap = Number.isFinite(replay.p1.bestLapTime) ? replay.p1.bestLapTime : replay.p1.finishTime / 3;
-        const ins = await run(
-          `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
-           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-          [session.mapId, userId, playerName, `${buildNameBase} (P1)`.slice(0, 32), replay.p1.finishTime, bestLap, isWet, weather]
-        );
-        insertedIds.push(ins.lastID);
-      }
-      if (replay.p2 && replay.p2.finished && !replay.p2.exploded && replay.p2.finishTime > 0) {
-        const bestLap = Number.isFinite(replay.p2.bestLapTime) ? replay.p2.bestLapTime : replay.p2.finishTime / 3;
-        const ins = await run(
-          `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
-           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-          [session.mapId, userId, playerName, `${p2BuildNameBase} (P2)`.slice(0, 32), replay.p2.finishTime, bestLap, isWet, weather]
-        );
-        insertedIds.push(ins.lastID);
-      }
-      const board = await getBoardForMap(session.mapId, userId, weather);
-      for (const id of insertedIds) {
-        const idx = board.findIndex((e) => e.id === id);
-        if (idx >= 0 && (bestRank == null || idx + 1 < bestRank)) {
-          bestRank = idx + 1;
-        }
-      }
-      rank = bestRank;
-
-      const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
-      const listings = playerService.refreshFaceSpaceListings(userId);
-      return res.json({
-        verified: true,
-        p1: replay.p1,
-        p2: replay.p2,
-        rank,
-        bestRank,
-        weather,
-        isWet: isWetBool,
-        board,
-        brokenParts,
-        facePlaceSales: {
-          sold: saleRes.sold,
-          soldBuilds: saleRes.soldBuilds,
-          totalEarned: saleRes.totalEarned,
-          remainingListed: saleRes.remainingListed,
-        },
-        listings,
-        player: saleRes.player,
-      });
-    }
-
-    if (replay.p1.finished && !replay.p1.exploded && replay.p1.finishTime > 0) {
-      const bestLap = Number.isFinite(replay.p1.bestLapTime) ? replay.p1.bestLapTime : replay.p1.finishTime / 3;
-      const ins = await run(
-        `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-        [session.mapId, userId, playerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet, weather]
-      );
-      const board = await getBoardForMap(session.mapId, userId, weather);
-      const rankIdx = board.findIndex((e) => e.id === ins.lastID);
-      rank = rankIdx >= 0 ? rankIdx + 1 : null;
-      bestRank = rank;
-
-      const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
-      const listings = playerService.refreshFaceSpaceListings(userId);
-      return res.json({
-        verified: true,
-        p1: replay.p1,
-        p2: null,
-        rank,
-        bestRank,
-        weather,
-        isWet: isWetBool,
-        board,
-        brokenParts,
-        facePlaceSales: {
-          sold: saleRes.sold,
-          soldBuilds: saleRes.soldBuilds,
-          totalEarned: saleRes.totalEarned,
-          remainingListed: saleRes.remainingListed,
-        },
-        listings,
-        player: saleRes.player,
-      });
-    }
-
-    const board = await getBoardForMap(session.mapId, userId, weather);
-    const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
-    const listings = playerService.refreshFaceSpaceListings(userId);
-    return res.json({
-      verified: true,
-      p1: replay.p1,
-      p2: null,
-      rank: null,
-      bestRank: null,
-      weather,
-      isWet: isWetBool,
-      board,
-      brokenParts,
-      facePlaceSales: {
-        sold: saleRes.sold,
-        soldBuilds: saleRes.soldBuilds,
-        totalEarned: saleRes.totalEarned,
-        remainingListed: saleRes.remainingListed,
-      },
-      listings,
-      player: saleRes.player,
-    });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/time-trial/finish error:', err);
-    return res.status(500).json({ error: 'Failed to verify Time Trial run' });
+    return res.status(500).json({ code: 'SETTLEMENT_FAILED', error: 'Failed to verify Time Trial run' });
   }
 });
 
 router.post('/races/tournament/start', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const { playerService, partsData, trackData, gameConfig, replayVerifier } = await loadEsmModules();
-    const cup = trackData.getCupById(req.body?.cupId || 'blue-square');
-    if (!cup) return res.status(400).json({ error: 'Unknown cupId' });
-    const cupClass = trackData.getCupClassById(req.body?.classId || 'STANDARD');
-
-    const state = await playerService.loadPlayerSave(db, userId);
-    const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
-    const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
-    if (!activeBuild || !stats || !stats.isRaceReady) {
-      return res.status(400).json({ error: 'Active build is not race-ready.' });
-    }
-
-    const player2Active = Boolean(req.body?.player2Active);
-    let p2Build = null;
-    if (player2Active) {
-      const reqP2Idx = Number.isInteger(req.body?.player2BuildIdx) ? req.body.player2BuildIdx : state.activeBuildIdx;
-      p2Build = state.builds[reqP2Idx] || activeBuild;
-      const p2Stats = p2Build ? partsData.computeBuildStats(p2Build) : null;
-      if (!p2Build || p2Build.listedForSale || !p2Stats || !p2Stats.isRaceReady) {
-        return res.status(400).json({ error: 'Player 2 build is not race-ready.' });
-      }
-    }
-
-    const entryFee = trackData.getCupEntryFee(cup, cupClass.id);
-    const deductRes = await playerService.deductMoney(db, userId, entryFee);
-    if (!deductRes.ok) {
-      return res.status(400).json({ error: deductRes.error });
-    }
-
-    const cupMaps = trackData.getMapsByCup(cup.id);
-    const standings = new Map();
-    standings.set(gameConfig.VEHICLES[0].id, {
-      id: gameConfig.VEHICLES[0].id,
-      name: player2Active ? `${activeBuild.name} (P1)` : activeBuild.name,
-      isPlayer: true,
-      playerNum: 1,
-      points: 0,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.startTournamentSession(db, {
+      userId,
+      cupId: req.body?.cupId || 'blue-square',
+      classId: req.body?.classId || 'STANDARD',
+      player2Active: Boolean(req.body?.player2Active),
+      player2BuildIdx: req.body?.player2BuildIdx,
+      clientRequestId: req.body?.clientRequestId,
     });
-    if (player2Active) {
-      standings.set(replayVerifier.PLAYER2_VEHICLE_ID, {
-        id: replayVerifier.PLAYER2_VEHICLE_ID,
-        name: `${(p2Build || activeBuild).name} (P2)`,
-        isPlayer: true,
-        playerNum: 2,
-        points: 0,
-      });
-    }
-    const humanChassisIds = player2Active
-      ? [activeBuild.chassisId, (p2Build || activeBuild).chassisId]
-      : [activeBuild.chassisId];
-    const aiVehicles = gameConfig.selectBalancedAiVehicles(humanChassisIds, gameConfig.RACE_GRID_SIZE);
-    const aiVehicleIds = aiVehicles.map((v) => v.id);
-    for (const aiVeh of aiVehicles) {
-      standings.set(aiVeh.id, {
-        id: aiVeh.id,
-        name: aiVeh.name,
-        isPlayer: false,
-        playerNum: 0,
-        points: 0,
-      });
-    }
-
-    const tournamentId = crypto.randomBytes(12).toString('hex');
-    const seed = randomSeed32();
-    const isRain = crypto.randomInt(5) === 0; // 1-in-5 chance of rain
-
-    activeTournaments.set(String(userId), {
-      tournamentId,
-      cupId: cup.id,
-      cup,
-      classId: cupClass.id,
-      entryFee,
-      maps: cupMaps.map((m) => m.id),
-      round: 0,
-      totalRounds: cupMaps.length,
-      player2Active,
-      buildId: activeBuild.id,
-      buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
-      p2BuildId: p2Build ? p2Build.id : null,
-      p2BuildSnapshot: p2Build ? JSON.parse(JSON.stringify(p2Build)) : null,
-      aiVehicleIds,
-      standings,
-      seed,
-      isRain,
-      startedAt: Date.now(),
-      wreckBreakRound: -1,
-      wreckBreakPromise: null,
-    });
-
-    return res.json({
-      tournamentId,
-      cupId: cup.id,
-      classId: cupClass.id,
-      entryFee,
-      round: 0,
-      seed,
-      isRain,
-      aiVehicleIds,
-      player: deductRes.player,
-    });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/tournament/start error:', err);
-    return res.status(500).json({ error: 'Failed to start Tournament' });
+    return res.status(500).json({ code: 'START_FAILED', error: 'Failed to start Tournament' });
   }
 });
 
 router.post('/races/tournament/select-build', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const t = activeTournaments.get(String(userId));
-    if (!t || !req.body?.tournamentId || req.body.tournamentId !== t.tournamentId) {
-      return res.status(400).json({ error: 'Invalid or expired Tournament session.' });
-    }
-
-    const { playerService, partsData } = await loadEsmModules();
-    const selRes = await playerService.selectActiveBuild(db, userId, req.body?.buildIdx);
-    if (!selRes.ok) return res.status(400).json({ error: selRes.error });
-
-    const activeBuild = selRes.player.builds[selRes.player.activeBuildIdx];
-    const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
-    if (!activeBuild || !stats || !stats.isRaceReady) {
-      return res.status(400).json({ error: 'Selected backup build is not race-ready.' });
-    }
-
-    t.buildId = activeBuild.id;
-    t.buildSnapshot = JSON.parse(JSON.stringify(activeBuild));
-    t.wreckBreakRound = -1;
-    t.wreckBreakPromise = null;
-    return res.json({ ok: true, player: selRes.player });
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.selectTournamentBackupBuild(db, {
+      userId,
+      tournamentId: req.body?.tournamentId,
+      buildIdx: req.body?.buildIdx,
+    });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/tournament/select-build error:', err);
-    return res.status(500).json({ error: 'Failed to switch tournament build' });
+    return res.status(500).json({ code: 'SELECT_BUILD_FAILED', error: 'Failed to switch tournament build' });
   }
 });
 
 router.post('/races/tournament/wreck', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const t = activeTournaments.get(String(userId));
-    if (!t || !req.body?.tournamentId || req.body.tournamentId !== t.tournamentId) {
-      return res.status(400).json({ error: 'Invalid or expired Tournament session.' });
-    }
-    const reqRound = parseInt(req.body?.round, 10);
-    if (reqRound !== t.round) {
-      return res.status(400).json({ error: 'Tournament round mismatch.' });
-    }
-    if (t.player2Active) {
-      return res.json({ brokenParts: [], player: null });
-    }
-
-    const { playerService } = await loadEsmModules();
-    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
-    if (uids.length === 0) {
-      return res.json({ brokenParts: [], player: null });
-    }
-    if (t.wreckBreakRound !== t.round || !Array.isArray(t.committedBreakUids)) {
-      t.wreckBreakRound = t.round;
-      t.committedBreakUids = [];
-    }
-    for (const u of uids) {
-      if (typeof u === 'string' && !t.committedBreakUids.includes(u)) {
-        t.committedBreakUids.push(u);
-      }
-    }
-    const brk = await playerService.commitBrokenPartUids(db, userId, t.buildId, t.committedBreakUids);
-    return res.json({
-      brokenParts: brk.brokenParts || [],
-      player: brk.player || null,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.commitRaceWreckDamage(db, {
+      userId,
+      mode: 'TOURNAMENT',
+      raceId: req.body?.tournamentId,
+      round: req.body?.round,
+      brokenPartUids: req.body?.brokenPartUids,
     });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/tournament/wreck error:', err);
-    return res.status(500).json({ error: 'Failed to commit Tournament wreck damage' });
+    return res.status(500).json({ code: 'WRECK_FAILED', error: 'Failed to commit Tournament wreck damage' });
   }
 });
 
 router.post('/races/tournament/round-finish', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const t = activeTournaments.get(String(userId));
-    if (!t || !req.body?.tournamentId || req.body.tournamentId !== t.tournamentId) {
-      return res.status(400).json({ error: 'Invalid or expired Tournament session.' });
-    }
-
-    const reqRound = parseInt(req.body?.round, 10);
-    if (reqRound !== t.round) {
-      return res.status(400).json({ error: 'Tournament round mismatch.' });
-    }
-
-    const { playerService, replayVerifier, trackData } = await loadEsmModules();
-    const mapId = t.maps[t.round];
-    const mapDef = trackData.MAPS.find((m) => m.id === mapId) || null;
-    const isForfeit = Boolean(req.body?.forfeit);
-    const replay = replayVerifier.replaySinglePlayerRace({
-      mapId,
-      build: t.buildSnapshot,
-      p2Build: t.p2BuildSnapshot || t.buildSnapshot,
-      includeAI: true,
-      player2Active: t.player2Active,
-      classId: t.classId || 'STANDARD',
-      seed: t.seed,
-      isRain: Boolean(t.isRain),
-      totalLaps: trackData.getTournamentLaps(t.cup || t.cupId, mapDef),
-      aiVehicleIds: t.aiVehicleIds || null,
-      p1InputsRLE: req.body?.p1Inputs,
-      p2InputsRLE: req.body?.p2Inputs,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.settleTournamentRoundFinish(db, {
+      userId,
+      tournamentId: req.body?.tournamentId,
+      round: req.body?.round,
+      p1Inputs: req.body?.p1Inputs,
+      p2Inputs: req.body?.p2Inputs,
       checkpoints: req.body?.checkpoints,
-      forfeit: isForfeit,
+      forfeit: Boolean(req.body?.forfeit),
+      protocolVersion: req.body?.protocolVersion,
+      clientClaim: req.body?.clientClaim,
     });
-
-    if (!replay.ok) {
-      return res.status(400).json({ error: replay.error || 'Tournament round replay verification failed.' });
-    }
-
-    const roundPoints = {};
-    for (const r of replay.standings) {
-      roundPoints[r.id] = r.roundPoints;
-      const entry = t.standings.get(r.id);
-      if (entry) entry.points += r.roundPoints;
-    }
-
-    const champTable = Array.from(t.standings.values()).sort((a, b) => b.points - a.points);
-    const isFinalRound = t.round >= t.totalRounds - 1;
-
-    // Commit all parts broken during this round (including on forfeit or finish!)
-    let brokenParts = [];
-    let pitGirlRepairedPart = null;
-    if (!t.player2Active) {
-      const verifiedUids = Array.isArray(replay.p1?.brokenPartUids) ? replay.p1.brokenPartUids : [];
-      const priorUids = (t.wreckBreakRound === t.round && Array.isArray(t.committedBreakUids)) ? t.committedBreakUids : [];
-      const allUids = Array.from(new Set([...priorUids, ...verifiedUids]));
-      if (allUids.length > 0) {
-        const brk = await playerService.commitBrokenPartUids(db, userId, t.buildId, allUids);
-        brokenParts = brk.brokenParts || [];
-      }
-
-      // If the player finished a non-final tournament round with exactly 1 broken required part,
-      // Pit Girl fixes it before checking eligibility for the next race.
-      const p1Finished = !isForfeit && Boolean(replay.p1 && replay.p1.finished && !replay.p1.exploded);
-      if (!isFinalRound && p1Finished) {
-        const repairRes = await playerService.pitGirlRepairSingleBrokenRequiredPart(db, userId, t.buildId);
-        if (repairRes && repairRes.repairedPart) {
-          pitGirlRepairedPart = repairRes.repairedPart;
-          brokenParts = brokenParts.filter((bp) => bp.uid !== pitGirlRepairedPart.uid);
-        }
-      }
-    }
-
-    const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
-    let latestPlayer = saleRes.player;
-    const updatedBuild = latestPlayer && Array.isArray(latestPlayer.builds)
-      ? latestPlayer.builds.find((b) => b.id === t.buildId)
-      : null;
-    if (updatedBuild) {
-      t.buildSnapshot = JSON.parse(JSON.stringify(updatedBuild));
-    }
-    let finalPayout = 0;
-    let nextSeed = null;
-    let nextIsRain = false;
-
-    if (isFinalRound) {
-      activeTournaments.delete(String(userId));
-      const p1ChampRank = champTable.findIndex((e) => e.playerNum === 1 || (e.isPlayer && !e.playerNum)) + 1;
-      const p2ChampRank = t.player2Active ? champTable.findIndex((e) => e.playerNum === 2) + 1 : Infinity;
-      const bestChampRank = Math.min(p1ChampRank, p2ChampRank);
-      const p1Won = p1ChampRank === 1;
-      const p2Won = p2ChampRank === 1;
-      finalPayout = trackData.getTournamentPayout(t.cup, bestChampRank, t.classId || 'STANDARD');
-      if (finalPayout > 0) {
-        const creditRes = await playerService.creditMoney(db, userId, finalPayout);
-        latestPlayer = creditRes.player;
-      }
-      if (p1Won || p2Won) {
-        const winRes = await playerService.recordTournamentWin(
-          db,
-          userId,
-          (t.cup && t.cup.id) || t.cupId,
-          t.classId || 'STANDARD'
-        );
-        if (winRes && winRes.player) latestPlayer = winRes.player;
-      }
-    } else {
-      t.round += 1;
-      t.seed = randomSeed32();
-      t.isRain = crypto.randomInt(5) === 0; // 1-in-5 chance of rain for next round
-      nextSeed = t.seed;
-      nextIsRain = t.isRain;
-    }
-
-    const listings = playerService.refreshFaceSpaceListings(userId);
-    return res.json({
-      verified: true,
-      isFinalRound,
-      round: reqRound,
-      p1: replay.p1,
-      p2: replay.p2,
-      roundStandings: replay.standings,
-      roundPoints,
-      champTable,
-      finalPayout,
-      brokenParts,
-      pitGirlRepairedPart,
-      facePlaceSales: {
-        sold: saleRes.sold,
-        soldBuilds: saleRes.soldBuilds,
-        totalEarned: saleRes.totalEarned,
-        remainingListed: saleRes.remainingListed,
-      },
-      listings,
-      nextSeed,
-      nextIsRain,
-      player: latestPlayer,
-    });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/tournament/round-finish error:', err);
-    return res.status(500).json({ error: 'Failed to verify Tournament round' });
+    return res.status(500).json({ code: 'SETTLEMENT_FAILED', error: 'Failed to verify Tournament round' });
   }
 });
 
@@ -1762,215 +1341,64 @@ router.post('/races/tournament/round-finish', async (req, res) => {
 router.post('/races/contest/start', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const { playerService, partsData, trackData, gameConfig } = await loadEsmModules();
-    const cup = trackData.getCupById(req.body?.cupId || 'green-circle');
-    if (!cup) return res.status(400).json({ error: 'Unknown cupId' });
-    const cupClass = trackData.getCupClassById(req.body?.classId || 'STANDARD');
-
-    const state = await playerService.loadPlayerSave(db, userId);
-    const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
-    const stats = activeBuild ? partsData.computeBuildStats(activeBuild) : null;
-    if (!activeBuild || !stats || !stats.isRaceReady) {
-      return res.status(400).json({ error: 'Active build is not race-ready.' });
-    }
-
-    const player2Active = Boolean(req.body?.player2Active);
-    let p2Build = null;
-    if (player2Active) {
-      const reqP2Idx = Number.isInteger(req.body?.player2BuildIdx) ? req.body.player2BuildIdx : state.activeBuildIdx;
-      p2Build = state.builds[reqP2Idx] || activeBuild;
-      const p2Stats = p2Build ? partsData.computeBuildStats(p2Build) : null;
-      if (!p2Build || p2Build.listedForSale || !p2Stats || !p2Stats.isRaceReady) {
-        return res.status(400).json({ error: 'Player 2 build is not race-ready.' });
-      }
-    }
-
-    const entryFee = trackData.getContestEntryFee(cup, cupClass.id);
-    const prize = trackData.getContestPrize(cup, cupClass.id);
-    const deductRes = await playerService.deductMoney(db, userId, entryFee);
-    if (!deductRes.ok) {
-      return res.status(400).json({ error: deductRes.error });
-    }
-
-    const cupMaps = trackData.getMapsByCup(cup.id);
-    const chosenMap = cupMaps[crypto.randomInt(cupMaps.length)] || cupMaps[0];
-    const contestId = crypto.randomBytes(12).toString('hex');
-    const seed = randomSeed32();
-    // Contest weather roll: 55% clear, 20% rain, 15% night, 10% hell
-    const weatherRoll = crypto.randomInt(100);
-    const weather = weatherRoll < 55
-      ? 'clear'
-      : weatherRoll < 75
-        ? 'rain'
-        : weatherRoll < 90
-          ? 'night'
-          : 'hell';
-    const isRain = Boolean(gameConfig.getWeatherMode(weather).isRain);
-
-    activeContests.set(String(userId), {
-      contestId,
-      cupId: cup.id,
-      cup,
-      classId: cupClass.id,
-      mapId: chosenMap.id,
-      entryFee,
-      prize,
-      player2Active,
-      buildId: activeBuild.id,
-      buildSnapshot: JSON.parse(JSON.stringify(activeBuild)),
-      p2BuildId: p2Build ? p2Build.id : null,
-      p2BuildSnapshot: p2Build ? JSON.parse(JSON.stringify(p2Build)) : null,
-      seed,
-      weather,
-      isRain,
-      startedAt: Date.now(),
-      wreckBreakPromise: null,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.startContestSession(db, {
+      userId,
+      cupId: req.body?.cupId || 'green-circle',
+      classId: req.body?.classId || 'STANDARD',
+      player2Active: Boolean(req.body?.player2Active),
+      player2BuildIdx: req.body?.player2BuildIdx,
+      clientRequestId: req.body?.clientRequestId,
     });
-
-    return res.json({
-      contestId,
-      cupId: cup.id,
-      classId: cupClass.id,
-      mapId: chosenMap.id,
-      entryFee,
-      prize,
-      seed,
-      weather,
-      isRain,
-      player: deductRes.player,
-    });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/contest/start error:', err);
-    return res.status(500).json({ error: 'Failed to start Contest' });
+    return res.status(500).json({ code: 'START_FAILED', error: 'Failed to start Contest' });
   }
 });
 
 router.post('/races/contest/wreck', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const c = activeContests.get(String(userId));
-    if (!c || !req.body?.contestId || req.body.contestId !== c.contestId) {
-      return res.status(400).json({ error: 'Invalid or expired Contest session.' });
-    }
-    if (c.player2Active) {
-      return res.json({ brokenParts: [], player: null });
-    }
-
-    const { playerService } = await loadEsmModules();
-    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
-    if (uids.length === 0) {
-      return res.json({ brokenParts: [], player: null });
-    }
-    if (!Array.isArray(c.committedBreakUids)) c.committedBreakUids = [];
-    for (const u of uids) {
-      if (typeof u === 'string' && !c.committedBreakUids.includes(u)) {
-        c.committedBreakUids.push(u);
-      }
-    }
-    const brk = await playerService.commitBrokenPartUids(db, userId, c.buildId, c.committedBreakUids);
-    return res.json({
-      brokenParts: brk.brokenParts || [],
-      player: brk.player || null,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.commitRaceWreckDamage(db, {
+      userId,
+      mode: 'CONTEST',
+      raceId: req.body?.contestId,
+      round: 0,
+      brokenPartUids: req.body?.brokenPartUids,
     });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/contest/wreck error:', err);
-    return res.status(500).json({ error: 'Failed to commit Contest wreck damage' });
+    return res.status(500).json({ code: 'WRECK_FAILED', error: 'Failed to commit Contest wreck damage' });
   }
 });
 
 router.post('/races/contest/finish', async (req, res) => {
   try {
     const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
-    const c = activeContests.get(String(userId));
-    if (!c || !req.body?.contestId || req.body.contestId !== c.contestId) {
-      return res.status(400).json({ error: 'Invalid or expired Contest session.' });
-    }
-    activeContests.delete(String(userId));
-
-    const { playerService, replayVerifier, trackData } = await loadEsmModules();
-    const mapDef = trackData.MAPS.find((m) => m.id === c.mapId) || null;
-    const isForfeit = Boolean(req.body?.forfeit);
-    const replay = replayVerifier.replaySinglePlayerRace({
-      mapId: c.mapId,
-      build: c.buildSnapshot,
-      p2Build: c.p2BuildSnapshot || c.buildSnapshot,
-      includeAI: true,
-      player2Active: c.player2Active,
-      classId: c.classId || 'STANDARD',
-      seed: c.seed,
-      isRain: Boolean(c.isRain),
-      totalLaps: trackData.getTournamentLaps(c.cup || c.cupId, mapDef),
-      p1InputsRLE: req.body?.p1Inputs,
-      p2InputsRLE: req.body?.p2Inputs,
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.settleContestFinish(db, {
+      userId,
+      contestId: req.body?.contestId,
+      p1Inputs: req.body?.p1Inputs,
+      p2Inputs: req.body?.p2Inputs,
       checkpoints: req.body?.checkpoints,
-      forfeit: isForfeit,
+      forfeit: Boolean(req.body?.forfeit),
+      protocolVersion: req.body?.protocolVersion,
+      clientClaim: req.body?.clientClaim,
     });
-
-    if (!replay.ok) {
-      console.warn('[API] POST /api/races/contest/finish replay rejected:', {
-        userId,
-        mapId: c.mapId,
-        classId: c.classId,
-        isRain: Boolean(c.isRain),
-        forfeit: isForfeit,
-        error: replay.error,
-      });
-      return res.status(400).json({ error: replay.error || 'Contest replay verification failed.' });
-    }
-
-    // Commit all parts broken during this contest (including on forfeit or finish!)
-    let brokenParts = [];
-    if (!c.player2Active) {
-      const verifiedUids = Array.isArray(replay.p1?.brokenPartUids) ? replay.p1.brokenPartUids : [];
-      const priorUids = Array.isArray(c.committedBreakUids) ? c.committedBreakUids : [];
-      const allUids = Array.from(new Set([...priorUids, ...verifiedUids]));
-      if (allUids.length > 0) {
-        const brk = await playerService.commitBrokenPartUids(db, userId, c.buildId, allUids);
-        brokenParts = brk.brokenParts || [];
-      }
-    }
-
-    const p1Won = Boolean(replay.p1 && replay.p1.finished && !replay.p1.exploded && replay.p1.rank === 1);
-    const p2Won = Boolean(c.player2Active && replay.p2 && replay.p2.finished && !replay.p2.exploded && replay.p2.rank === 1);
-    const won = p1Won || p2Won;
-    const payout = won ? c.prize : 0;
-
-    const saleRes = await playerService.resolveFaceSpaceSales(db, userId);
-    let latestPlayer = saleRes.player;
-    if (payout > 0) {
-      const creditRes = await playerService.creditMoney(db, userId, payout);
-      latestPlayer = creditRes.player;
-    }
-
-    const listings = playerService.refreshFaceSpaceListings(userId);
-    return res.json({
-      verified: true,
-      won,
-      payout,
-      entryFee: c.entryFee,
-      prize: c.prize,
-      p1: replay.p1,
-      p2: replay.p2,
-      standings: replay.standings,
-      brokenParts,
-      facePlaceSales: {
-        sold: saleRes.sold,
-        soldBuilds: saleRes.soldBuilds,
-        totalEarned: saleRes.totalEarned,
-        remainingListed: saleRes.remainingListed,
-      },
-      listings,
-      player: latestPlayer,
-    });
+    return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/contest/finish error:', err);
-    return res.status(500).json({ error: 'Failed to verify Contest finish' });
+    return res.status(500).json({ code: 'SETTLEMENT_FAILED', error: 'Failed to verify Contest finish' });
   }
 });
 

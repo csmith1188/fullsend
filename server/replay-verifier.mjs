@@ -1,101 +1,84 @@
-// Server-Authoritative Deterministic Replay Verifier for Single-Player Time Trials & Tournaments.
-// Re-simulates 60 Hz client input logs using the exact shared physics and seeded AI modules.
+// Server-Authoritative Deterministic Replay Verifier for Single-Player Time Trials,
+// Contests, and Offline Tournaments.
+// Re-simulates 60 Hz client input logs using the exact shared isomorphic race-sim module.
 
+import { performance } from 'node:perf_hooks';
 import {
-  VEHICLES,
-  TOTAL_LAPS,
-  RACE_GRID_SIZE,
+  SIM_PROTOCOL_VERSION,
+  FIXED_DT,
+  MAX_REPLAY_TICKS,
+  MAX_CHECKPOINTS,
+  PLAYER2_VEHICLE_ID,
   TOURNAMENT_POINTS,
-  DNF_REASONS,
-  applyBuildToSpec,
-  buildAiRacerSpec,
-  selectBalancedAiVehicles,
-  getAiVehiclesByIds,
-} from '../public/src/config.js';
-import { MAPS, getCupById, getCupClassById, getTournamentLaps } from '../public/src/track-data.js';
-import { computeBuildStats } from '../public/src/parts-data.js';
-import {
-  createRacer,
-  stepRacerPhysics,
-  resolveRacerCollisions,
-  spawnTrackBoulders,
-  resolveBoulderCollisions,
-  stepBoulders,
-} from '../public/src/physics.js';
-import { initAIProfile, computeAIInput } from '../public/src/ai.js';
+  makeNeutralInput,
+  decodeInputsRLEStrict,
+  decodeInputsRLE,
+  buildRaceDescriptor,
+  createRaceSimulation,
+  stepRaceSimulation,
+  applyForfeitToSim,
+  computeTrackBufferDigest,
+  hashSimulationState,
+  snapshotSimulationState,
+} from '../public/src/race-sim.js';
 import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
 import { loadServerTrack } from './track-loader.mjs';
 
-export const FIXED_DT = 1 / 60;
-export const MAX_REPLAY_TICKS = 60 * 60 * 15; // 15 minutes max per race
-export const PLAYER2_VEHICLE_ID = 'player-suv-2';
-export { TOURNAMENT_POINTS };
+export {
+  SIM_PROTOCOL_VERSION,
+  FIXED_DT,
+  MAX_REPLAY_TICKS,
+  PLAYER2_VEHICLE_ID,
+  TOURNAMENT_POINTS,
+  decodeInputsRLE,
+  decodeInputsRLEStrict,
+};
 
-function clamp(v, lo, hi) {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-function isRacerDone(r) {
-  return Boolean(r && (r.finished || r.exploded));
-}
-
-function makeNeutralInput() {
-  return {
-    throttle: 0,
-    brake: 0,
-    reverse: false,
-    steer: 0,
-    lean: 0,
-    drift: false,
-    boost: false,
-    shiftUp: false,
-    shiftDown: false,
-    toggle4wd: false,
-  };
-}
-
-/**
- * Decode RLE input array: [[count, throttle, brake, steer, flags], ...]
- * flags bitmask: 1=drift, 2=boost, 4=shiftUp, 8=shiftDown, 16=reverse, 32=toggle4wd
- */
-export function decodeInputsRLE(rle, maxTicks = MAX_REPLAY_TICKS) {
-  if (!Array.isArray(rle)) return [];
-  const frames = [];
-  for (let i = 0; i < rle.length; i++) {
-    const entry = rle[i];
-    if (!Array.isArray(entry) || entry.length < 5) continue;
-    const count = Math.max(0, Math.min(maxTicks - frames.length, Math.floor(Number(entry[0]) || 0)));
-    if (count <= 0) continue;
-
-    const throttle = clamp(Number(entry[1]) || 0, 0, 1);
-    const brake = clamp(Number(entry[2]) || 0, 0, 1);
-    const steer = clamp(Number(entry[3]) || 0, -1, 1);
-    const flags = Number(entry[4]) | 0;
-    const frame = {
-      throttle,
-      brake,
-      reverse: Boolean(flags & 16),
-      steer,
-      lean: 0,
-      drift: Boolean(flags & 1),
-      boost: Boolean(flags & 2),
-      shiftUp: Boolean(flags & 4),
-      shiftDown: Boolean(flags & 8),
-      toggle4wd: Boolean(flags & 32),
-    };
-
-    for (let k = 0; k < count; k++) {
-      frames.push(frame);
-      if (frames.length >= maxTicks) return frames;
-    }
+function validateCheckpoints(checkpoints) {
+  const checkpointMap = new Map();
+  let count = 0;
+  let lastTick = 0;
+  if (checkpoints == null) {
+    return { ok: true, checkpointMap, count: 0 };
   }
-  return frames;
+  if (!Array.isArray(checkpoints)) {
+    return { ok: false, code: 'INVALID_CHECKPOINTS', error: 'Checkpoints must be an array.' };
+  }
+  if (checkpoints.length > MAX_CHECKPOINTS) {
+    return {
+      ok: false,
+      code: 'INVALID_CHECKPOINTS',
+      error: `Too many checkpoints (max ${MAX_CHECKPOINTS}).`,
+    };
+  }
+  for (let i = 0; i < checkpoints.length; i++) {
+    const entry = checkpoints[i];
+    if (!Array.isArray(entry) || entry.length < 2) {
+      return { ok: false, code: 'INVALID_CHECKPOINTS', error: `Malformed checkpoint at index ${i}.` };
+    }
+    const cpTick = entry[0];
+    if (typeof cpTick !== 'number' || !Number.isInteger(cpTick) || cpTick <= lastTick || cpTick > MAX_REPLAY_TICKS) {
+      return {
+        ok: false,
+        code: 'INVALID_CHECKPOINTS',
+        error: `Invalid or non-monotonic checkpoint tick at index ${i}.`,
+      };
+    }
+    if (!Array.isArray(entry[1])) {
+      return { ok: false, code: 'INVALID_CHECKPOINTS', error: `Invalid checkpoint state array at index ${i}.` };
+    }
+    lastTick = cpTick;
+    checkpointMap.set(cpTick, entry[1]);
+    count += 1;
+  }
+  return { ok: true, checkpointMap, count };
 }
 
 /**
- * Deterministically replay a Time Trial or Offline Tournament round on the server.
+ * Deterministically replay a Time Trial, Contest, or Offline Tournament round on the server.
  */
 export function replaySinglePlayerRace({
+  descriptor: inputDescriptor = null,
   mapId,
   build,
   p2Build = null,
@@ -104,164 +87,153 @@ export function replaySinglePlayerRace({
   classId = 'STANDARD',
   seed = 1,
   isRain = false,
+  weather = null,
   totalLaps: totalLapsOverride = null,
   aiVehicleIds = null,
   p1InputsRLE = [],
   p2InputsRLE = [],
   checkpoints = [],
   forfeit = false,
+  protocolVersion = null,
+  reconcileCheckpoints = true,
+  collectTrace = false,
 }) {
-  const mapDef = MAPS.find((m) => m.id === mapId);
-  if (!mapDef) {
-    return { ok: false, error: 'Unknown mapId' };
+  const t0 = performance.now();
+
+  if (protocolVersion != null && Number(protocolVersion) !== SIM_PROTOCOL_VERSION) {
+    return {
+      ok: false,
+      code: 'VERSION_MISMATCH',
+      error: `Simulation protocol mismatch (client=${protocolVersion}, server=${SIM_PROTOCOL_VERSION}). Please reload the page.`,
+    };
   }
 
-  const stats = computeBuildStats(build);
-  if (!stats || !stats.isRaceReady) {
-    return { ok: false, error: 'Build is not race-ready' };
+  const descriptor = inputDescriptor
+    ? { ...inputDescriptor }
+    : buildRaceDescriptor({
+        mode: includeAI ? 'TOURNAMENT' : 'TIME_TRIAL',
+        mapId,
+        weather: weather || (isRain ? 'rain' : 'clear'),
+        isRain: Boolean(isRain),
+        totalLaps: totalLapsOverride,
+        includeAI: Boolean(includeAI),
+        classId,
+        seed,
+        player2Active: Boolean(player2Active),
+        p1Build: build,
+        p2Build,
+        aiVehicleIds,
+      });
+
+  const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
+  const trackDigest = computeTrackBufferDigest(track);
+  const sim = createRaceSimulation(descriptor, track);
+  if (!sim.ok) {
+    return {
+      ok: false,
+      code: sim.code || 'INVALID_DESCRIPTOR',
+      error: sim.error || 'Failed to initialize race simulation.',
+      diagnostics: { trackDigest, cpuMs: performance.now() - t0 },
+    };
   }
 
-  const track = loadServerTrack(mapDef, Boolean(isRain));
-  const totalLaps = (Number.isFinite(totalLapsOverride) && totalLapsOverride > 0)
-    ? totalLapsOverride
-    : (includeAI ? getTournamentLaps(mapDef.cup, mapDef) : (mapDef.laps || TOTAL_LAPS));
-  const p2On = Boolean(player2Active);
-  const effectiveP2Build = p2On ? (p2Build || build) : null;
-  const p2Stats = p2On ? computeBuildStats(effectiveP2Build) : null;
-  if (p2On && (!p2Stats || !p2Stats.isRaceReady)) {
-    return { ok: false, error: 'Player 2 build is not race-ready' };
-  }
-  const count = includeAI ? RACE_GRID_SIZE : (p2On ? 2 : 1);
-  const grid = track.getStartGrid(count);
-
-  const p1GridIndex = includeAI ? (p2On ? count - 2 : count - 1) : 0;
-  const p2GridIndex = includeAI ? count - 1 : 1;
-  let aiSlot = 0;
-  let aiVehicleIdx = 0;
-  const humanChassisIds = p2On
-    ? [build.chassisId || stats.body, effectiveP2Build.chassisId || p2Stats.body]
-    : [build.chassisId || stats.body];
-  let aiVehicles = [];
-  if (includeAI) {
-    if (Array.isArray(aiVehicleIds) && aiVehicleIds.length > 0) {
-      aiVehicles = getAiVehiclesByIds(aiVehicleIds);
-    }
-    if (aiVehicles.length < count - humanChassisIds.length) {
-      aiVehicles = selectBalancedAiVehicles(humanChassisIds, count);
-    }
-  }
-  const cupDef = getCupById(mapDef.cup);
-  const aiDifficulty = (cupDef && cupDef.aiDifficulty) || 1.0;
-  const cupClass = getCupClassById(classId);
-
-  const racers = [];
-  let p1 = null;
-  let p2 = null;
-
-  for (let i = 0; i < count; i++) {
-    const isP1 = i === 0;
-    const isP2 = p2On && i === 1;
-    const isHuman = isP1 || isP2;
-    let spec;
-    let baseSpec;
-    let racerBuild = null;
-    let slotIdx;
-
-    if (isP1) {
-      baseSpec = { ...VEHICLES[0], name: build.name };
-      spec = applyBuildToSpec(baseSpec, stats);
-      racerBuild = build;
-      slotIdx = p1GridIndex;
-    } else if (isP2) {
-      baseSpec = { ...VEHICLES[0], id: PLAYER2_VEHICLE_ID, name: `${effectiveP2Build.name} (P2)` };
-      spec = applyBuildToSpec(baseSpec, p2Stats);
-      racerBuild = effectiveP2Build;
-      slotIdx = p2GridIndex;
-    } else {
-      const aiBase = aiVehicles[aiVehicleIdx++] || VEHICLES[1];
-      spec = buildAiRacerSpec(aiBase, cupClass.id);
-      baseSpec = spec._baseSpec;
-      racerBuild = spec._build;
-      slotIdx = aiSlot++;
-    }
-
-    const slot = grid[slotIdx];
-    const initialZ = track.getHeightAt(slot.x, slot.y);
-    const transMode = isP1 ? stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
-    const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode, {
-      build: racerBuild,
-      baseSpec,
-      seed,
-    });
-    racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
-    if (!isHuman) {
-      initAIProfile(racer, slotIdx, aiDifficulty, seed);
-    }
-    racers.push(racer);
-    if (isP1) p1 = racer;
-    if (isP2) p2 = racer;
+  const p1Decoded = decodeInputsRLEStrict(p1InputsRLE, MAX_REPLAY_TICKS);
+  if (!p1Decoded.ok) {
+    return {
+      ok: false,
+      code: p1Decoded.code,
+      error: `P1 ${p1Decoded.error}`,
+      diagnostics: { trackDigest, cpuMs: performance.now() - t0 },
+    };
   }
 
-  const p1Frames = decodeInputsRLE(p1InputsRLE, MAX_REPLAY_TICKS);
-  const p2Frames = p2On ? decodeInputsRLE(p2InputsRLE, MAX_REPLAY_TICKS) : [];
+  const p2Decoded = sim.player2Active
+    ? decodeInputsRLEStrict(p2InputsRLE, MAX_REPLAY_TICKS)
+    : { ok: true, frames: [], totalTicks: 0 };
+  if (!p2Decoded.ok) {
+    return {
+      ok: false,
+      code: p2Decoded.code,
+      error: `P2 ${p2Decoded.error}`,
+      diagnostics: { trackDigest, cpuMs: performance.now() - t0 },
+    };
+  }
+
+  const cpCheck = validateCheckpoints(checkpoints);
+  if (!cpCheck.ok) {
+    return {
+      ok: false,
+      code: cpCheck.code,
+      error: cpCheck.error,
+      diagnostics: { trackDigest, cpuMs: performance.now() - t0 },
+    };
+  }
+
+  const p1Frames = p1Decoded.frames;
+  const p2Frames = p2Decoded.frames;
   const maxInputLen = Math.max(p1Frames.length, p2Frames.length);
-  // Allow up to 150 trailing ticks after last human input for explosion animation (1.15s = 69 ticks),
-  // except on forfeit where the race ends cleanly at the exact pause tick.
-  const tickLimit = Math.min(MAX_REPLAY_TICKS, forfeit ? maxInputLen : maxInputLen + 150);
 
-  const dummyParticles = [];
-  const boulders = spawnTrackBoulders(track, seed);
-  const checkpointMap = new Map();
-  if (Array.isArray(checkpoints)) {
-    const maxCps = Math.min(checkpoints.length, 600);
-    for (let i = 0; i < maxCps; i++) {
-      const entry = checkpoints[i];
-      if (!Array.isArray(entry) || entry.length < 2) continue;
-      const cpTick = Math.floor(Number(entry[0]) || 0);
-      if (cpTick > 0 && Array.isArray(entry[1])) {
-        checkpointMap.set(cpTick, entry[1]);
-      }
-    }
+  if (maxInputLen === 0 && !forfeit) {
+    return {
+      ok: false,
+      code: 'REPLAY_INCOMPLETE',
+      error: 'Input log is empty and race was not forfeited.',
+      diagnostics: {
+        trackDigest,
+        p1DecodedTicks: 0,
+        p2DecodedTicks: 0,
+        replayTicks: 0,
+        cpuMs: performance.now() - t0,
+      },
+    };
   }
-  let raceTime = 0;
+
+  const tickLimit = Math.min(MAX_REPLAY_TICKS, maxInputLen);
+  const dummyParticles = [];
+  const checkpointMap = cpCheck.checkpointMap;
+
   let p1InputCursor = 0;
   let p2InputCursor = 0;
   let completed = false;
-  let sorted = racers;
+  let sorted = sim.racers;
+
+  let firstDiscrepancy = null;
+  let maxPosErr = 0;
+  let maxIntErr = 0;
+  let reconciledCount = 0;
+  let skippedOutOfBoundsCount = 0;
+
+  const trace = collectTrace
+    ? {
+        initialSnapshot: snapshotSimulationState(sim),
+        tickHashes: [],
+      }
+    : null;
 
   for (let tick = 0; tick < tickLimit; tick++) {
-    raceTime += FIXED_DT;
     dummyParticles.length = 0;
 
-    let leadHuman = p1;
-    if (p2On && p2 && !p2.finished && (p1.finished || p2.totalProgress > p1.totalProgress)) {
-      leadHuman = p2;
-    }
+    const p1Input = (sim.p1 && !sim.p1.finished)
+      ? (p1InputCursor < p1Frames.length ? p1Frames[p1InputCursor++] : makeNeutralInput())
+      : null;
+    const p2Input = (sim.player2Active && sim.p2 && !sim.p2.finished)
+      ? (p2InputCursor < p2Frames.length ? p2Frames[p2InputCursor++] : makeNeutralInput())
+      : null;
 
-    for (const r of racers) {
-      let input;
-      if (r.playerNum === 1 && !r.finished) {
-        input = p1InputCursor < p1Frames.length ? p1Frames[p1InputCursor++] : makeNeutralInput();
-      } else if (r.playerNum === 2 && !r.finished) {
-        input = p2InputCursor < p2Frames.length ? p2Frames[p2InputCursor++] : makeNeutralInput();
-      } else {
-        input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps);
-      }
-      stepRacerPhysics(r, input, track, FIXED_DT, raceTime, dummyParticles, totalLaps);
-    }
+    const stepRes = stepRaceSimulation(sim, {
+      p1Input,
+      p2Input,
+      isRacing: true,
+      particles: dummyParticles,
+      collectCollisionEvents: false,
+    });
+    sorted = stepRes.sorted;
 
-    if (racers.length > 1) {
-      resolveRacerCollisions(racers, dummyParticles);
-    }
-    resolveBoulderCollisions(racers, boulders, dummyParticles);
-    stepBoulders(boulders, track, FIXED_DT, dummyParticles);
-
-    // Bounded checkpoint reconciliation prevents cross-engine float ULP drift from
-    // compounding over multi-lap races while preserving tight anti-cheat tolerances.
-    const cpStates = checkpointMap.get(tick + 1);
-    if (cpStates && cpStates.length === racers.length) {
-      for (let i = 0; i < racers.length; i++) {
-        const r = racers[i];
+    // Diagnostic checkpoint comparison (and bounded reconciliation when enabled)
+    const cpStates = checkpointMap.get(sim.tick);
+    if (cpStates && cpStates.length === sim.racers.length) {
+      for (let i = 0; i < sim.racers.length; i++) {
+        const r = sim.racers[i];
         if (r.exploded || r.finished) continue;
         const s = cpStates[i];
         if (!Array.isArray(s) || s.length < 9) continue;
@@ -271,81 +243,123 @@ export function replaySinglePlayerRace({
           !Number.isFinite(cvx) || !Number.isFinite(cvy) || !Number.isFinite(cvz) ||
           !Number.isFinite(ch) || !Number.isFinite(cspd) || !Number.isFinite(cint)
         ) continue;
+
         const posErr = Math.hypot(cx - r.x, cy - r.y);
         const zErr = Math.abs(cz - r.z);
         const velErr = Math.hypot(cvx - r.vx, cvy - r.vy);
+        const vzErr = Math.abs(cvz - r.vz);
+        const spdErr = Math.abs(cspd - r.speed);
         let dh = ch - r.heading;
         while (dh > Math.PI) dh -= Math.PI * 2;
         while (dh < -Math.PI) dh += Math.PI * 2;
+        const headingErr = Math.abs(dh);
         const intErr = Math.abs(cint - r.integrity);
-        if (posErr <= 2.5 && zErr <= 2.0 && velErr <= 6.0 && Math.abs(dh) <= 0.15 && intErr <= 2.5) {
-          r.x = cx;
-          r.y = cy;
-          r.z = cz;
-          r.vx = cvx;
-          r.vy = cvy;
-          r.vz = cvz;
-          r.heading = ch;
-          r.speed = cspd;
-          r.integrity = cint;
+
+        if (posErr > maxPosErr) maxPosErr = posErr;
+        if (intErr > maxIntErr) maxIntErr = intErr;
+
+        if (
+          !firstDiscrepancy &&
+          (posErr > 1e-4 || zErr > 1e-4 || velErr > 1e-4 || vzErr > 1e-4 || headingErr > 1e-4 || intErr > 1e-4)
+        ) {
+          firstDiscrepancy = {
+            tick: sim.tick,
+            racerIdx: i,
+            racerId: r.id,
+            posErr,
+            zErr,
+            velErr,
+            vzErr,
+            spdErr,
+            headingErr,
+            intErr,
+          };
+        }
+
+        if (reconcileCheckpoints) {
+          if (
+            posErr <= 2.5 &&
+            zErr <= 2.0 &&
+            velErr <= 6.0 &&
+            vzErr <= 6.0 &&
+            spdErr <= 6.0 &&
+            headingErr <= 0.15 &&
+            intErr <= 2.5
+          ) {
+            r.x = cx;
+            r.y = cy;
+            r.z = cz;
+            r.vx = cvx;
+            r.vy = cvy;
+            r.vz = cvz;
+            r.heading = ch;
+            r.speed = cspd;
+            r.integrity = cint;
+            reconciledCount += 1;
+          } else {
+            skippedOutOfBoundsCount += 1;
+          }
         }
       }
     }
 
-    sorted = [...racers].sort((a, b) => b.totalProgress - a.totalProgress);
-    sorted.forEach((r, idx) => { r.rank = idx + 1; });
+    if (trace) {
+      trace.tickHashes.push(hashSimulationState(sim));
+      if (sim.tick === 1) {
+        trace.tick1Snapshot = snapshotSimulationState(sim);
+      }
+    }
 
-    const allHumansDone = p2On && p2
-      ? (isRacerDone(p1) && isRacerDone(p2))
-      : isRacerDone(p1);
-
-    if (allHumansDone) {
+    if (stepRes.allHumansDone) {
       completed = true;
       break;
     }
   }
 
   if (!completed && forfeit) {
-    if (!p1.finished && !p1.exploded) {
-      p1.finished = true;
-      p1.exploded = true;
-      p1.dnfReason = DNF_REASONS.FORFEIT;
-      p1.speed = 0;
-      p1.vx = 0;
-      p1.vy = 0;
-    }
-    if (p2On && p2 && !p2.finished && !p2.exploded) {
-      p2.finished = true;
-      p2.exploded = true;
-      p2.dnfReason = DNF_REASONS.FORFEIT;
-      p2.speed = 0;
-      p2.vx = 0;
-      p2.vy = 0;
-    }
+    sorted = applyForfeitToSim(sim);
     completed = true;
   }
+
+  const diagnostics = {
+    protocolVersion: SIM_PROTOCOL_VERSION,
+    trackDigest,
+    p1DecodedTicks: p1Frames.length,
+    p2DecodedTicks: p2Frames.length,
+    replayTicks: sim.tick,
+    checkpointCount: cpCheck.count,
+    firstDiscrepancy,
+    maxPosErr,
+    maxIntErr,
+    reconciledCount,
+    skippedOutOfBoundsCount,
+    cpuMs: Math.round((performance.now() - t0) * 100) / 100,
+    ...(trace ? { trace: { ...trace, finalSnapshot: snapshotSimulationState(sim) } } : {}),
+  };
 
   if (!completed) {
     return {
       ok: false,
+      code: 'REPLAY_INCOMPLETE',
       error: 'Race replay did not reach a verified finish or wreck state.',
+      diagnostics,
     };
   }
 
   let finalSorted = sorted;
-  let finalP1 = p1;
-  let finalP2 = p2;
-  if (includeAI) {
+  let finalP1 = sim.p1;
+  let finalP2 = sim.p2;
+  if (sim.includeAI) {
     finalSorted = extrapolateUnfinishedRacers({
-      racers,
+      racers: sim.racers,
       track,
-      boulders,
-      raceTime,
-      totalLaps,
-      seed,
+      boulders: sim.boulders,
+      raceTime: sim.raceTime,
+      totalLaps: sim.totalLaps,
+      seed: sim.seed,
     });
-    finalP1 = finalSorted.find((r) => r.id === p1.id) || p1;
-    finalP2 = p2 ? (finalSorted.find((r) => r.id === p2.id) || p2) : null;
+    finalP1 = finalSorted.find((r) => r.id === sim.p1.id) || sim.p1;
+    finalP2 = sim.p2 ? (finalSorted.find((r) => r.id === sim.p2.id) || sim.p2) : null;
   }
 
   const mapRacerSummary = (r) => ({
@@ -367,9 +381,11 @@ export function replaySinglePlayerRace({
   return {
     ok: true,
     completed: true,
-    raceTime,
+    raceTime: sim.raceTime,
+    replayTicks: sim.tick,
     p1: mapRacerSummary(finalP1),
     p2: finalP2 ? mapRacerSummary(finalP2) : null,
     standings: finalSorted.map(mapRacerSummary),
+    diagnostics,
   };
 }

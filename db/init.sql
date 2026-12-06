@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS player_saves (
     inventory_json TEXT NOT NULL,
     cup_clears_json TEXT NOT NULL DEFAULT '{}',
     has_job INTEGER NOT NULL DEFAULT 1,
+    save_revision INTEGER NOT NULL DEFAULT 0,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -57,5 +58,44 @@ CREATE TABLE IF NOT EXISTS teacher_preferences (
     user_id INTEGER PRIMARY KEY,
     quiz_bypass_enabled INTEGER NOT NULL DEFAULT 1,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS race_sessions (
+    user_id INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    race_id TEXT NOT NULL,
+    round INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'STARTED',
+    client_request_id TEXT,
+    descriptor_json TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    committed_break_uids_json TEXT NOT NULL DEFAULT '[]',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, mode, race_id, round),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_race_sessions_user_mode_status
+    ON race_sessions(user_id, mode, status);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_race_sessions_client_req
+    ON race_sessions(user_id, mode, client_request_id)
+    WHERE client_request_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS race_settlement_receipts (
+    user_id INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    race_id TEXT NOT NULL,
+    round INTEGER NOT NULL DEFAULT 0,
+    input_digest TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payout INTEGER NOT NULL DEFAULT 0,
+    balance_before INTEGER,
+    balance_after INTEGER,
+    response_json TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, mode, race_id, round),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );

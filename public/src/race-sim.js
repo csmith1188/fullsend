@@ -1,0 +1,865 @@
+// Shared Isomorphic Race Simulation Module (Browser + Node.js)
+// Single source of truth for race initialization, normalized inputs, RLE codec,
+// fixed-timestep 60 Hz simulation stepping, track buffer digests, and state diagnostics.
+
+import {
+  VEHICLES,
+  TOTAL_LAPS,
+  RACE_GRID_SIZE,
+  TOURNAMENT_POINTS,
+  DNF_REASONS,
+  applyBuildToSpec,
+  buildAiRacerSpec,
+  selectBalancedAiVehicles,
+  getAiVehiclesByIds,
+  getWeatherMode,
+} from './config.js';
+import { MAPS, getCupById, getCupClassById, getTournamentLaps } from './track-data.js';
+import { computeBuildStats, cloneBuildForRace } from './parts-data.js';
+import {
+  createRacer,
+  stepRacerPhysics,
+  resolveRacerCollisions,
+  spawnTrackBoulders,
+  resolveBoulderCollisions,
+  stepBoulders,
+} from './physics.js';
+import { initAIProfile, computeAIInput } from './ai.js';
+
+export const SIM_PROTOCOL_VERSION = 2;
+export const FIXED_DT = 1 / 60;
+export const MAX_REPLAY_TICKS = 60 * 60 * 15; // 15 minutes max per race
+export const MAX_CHECKPOINTS = 600;
+export const REPLAY_CHECKPOINT_INTERVAL = 120;
+export const PLAYER2_VEHICLE_ID = 'player-suv-2';
+export { TOURNAMENT_POINTS };
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Quantize analog axis to deterministic 1/1000 precision before simulation and encoding.
+ * Ensures identical IEEE-754 values across JSON serialization and improves RLE compression.
+ */
+function quantizeAxis(v, lo, hi) {
+  const num = Number(v);
+  if (!Number.isFinite(num)) return 0;
+  const clamped = clamp(num, lo, hi);
+  const q = Math.round(clamped * 1000) / 1000;
+  return Object.is(q, -0) ? 0 : q;
+}
+
+export function isRacerDone(r) {
+  return Boolean(r && (r.finished || r.exploded));
+}
+
+export function makeNeutralInput() {
+  return {
+    throttle: 0,
+    brake: 0,
+    reverse: false,
+    steer: 0,
+    lean: 0,
+    drift: false,
+    boost: false,
+    shiftUp: false,
+    shiftDown: false,
+    toggle4wd: false,
+  };
+}
+
+/**
+ * Normalize raw keyboard/gamepad/AI input into the exact canonical input object
+ * consumed by both physics and RLE recording.
+ */
+export function normalizeRaceInput(raw, { quantize = true } = {}) {
+  if (!raw || typeof raw !== 'object') return makeNeutralInput();
+  const normAxis = (v, lo, hi) => {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 0;
+    const c = clamp(num, lo, hi);
+    if (!quantize) return Object.is(c, -0) ? 0 : c;
+    const q = Math.round(c * 1000) / 1000;
+    return Object.is(q, -0) ? 0 : q;
+  };
+  return {
+    throttle: normAxis(raw.throttle, 0, 1),
+    brake: normAxis(raw.brake, 0, 1),
+    reverse: Boolean(raw.reverse),
+    steer: normAxis(raw.steer, -1, 1),
+    lean: 0,
+    drift: Boolean(raw.drift),
+    boost: Boolean(raw.boost),
+    shiftUp: Boolean(raw.shiftUp),
+    shiftDown: Boolean(raw.shiftDown),
+    toggle4wd: Boolean(raw.toggle4wd),
+  };
+}
+
+export function encodeInputFlags(input) {
+  return (
+    (input.drift ? 1 : 0) |
+    (input.boost ? 2 : 0) |
+    (input.shiftUp ? 4 : 0) |
+    (input.shiftDown ? 8 : 0) |
+    (input.reverse ? 16 : 0) |
+    (input.toggle4wd ? 32 : 0)
+  );
+}
+
+/**
+ * Append one normalized input frame to an RLE array:
+ *   [[count, throttle, brake, steer, flags], ...]
+ * Enforces MAX_REPLAY_TICKS cap if tickCounter is tracked.
+ */
+export function encodeRaceInputFrame(rleArr, normalizedInput, maxTicks = MAX_REPLAY_TICKS) {
+  if (!Array.isArray(rleArr) || !normalizedInput) return false;
+  const t = quantizeAxis(normalizedInput.throttle, 0, 1);
+  const b = quantizeAxis(normalizedInput.brake, 0, 1);
+  const s = quantizeAxis(normalizedInput.steer, -1, 1);
+  const flags = encodeInputFlags(normalizedInput);
+
+  // Track total encoded ticks on a non-enumerable or helper count when needed;
+  // callers also cap by sess.tickCount <= maxTicks.
+  const last = rleArr.length > 0 ? rleArr[rleArr.length - 1] : null;
+  if (last && last[1] === t && last[2] === b && last[3] === s && last[4] === flags) {
+    if (last[0] < maxTicks) {
+      last[0] += 1;
+      return true;
+    }
+    return false;
+  }
+  rleArr.push([1, t, b, s, flags]);
+  return true;
+}
+
+/**
+ * Strictly decode RLE input array. Rejects malformed entries, non-finite numbers,
+ * negative/zero counts, unknown flag bits, or tick counts exceeding maxTicks.
+ */
+export function decodeInputsRLEStrict(rle, maxTicks = MAX_REPLAY_TICKS) {
+  if (!Array.isArray(rle)) {
+    return { ok: false, code: 'INVALID_INPUT_LOG', error: 'Input log must be an array.', frames: [], totalTicks: 0 };
+  }
+  const frames = [];
+  let totalTicks = 0;
+
+  for (let i = 0; i < rle.length; i++) {
+    const entry = rle[i];
+    if (!Array.isArray(entry) || entry.length !== 5) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT_LOG',
+        error: `Malformed RLE entry at index ${i}.`,
+        frames: [],
+        totalTicks: 0,
+      };
+    }
+
+    const rawCount = entry[0];
+    const rawThrottle = entry[1];
+    const rawBrake = entry[2];
+    const rawSteer = entry[3];
+    const rawFlags = entry[4];
+
+    if (
+      typeof rawCount !== 'number' || !Number.isInteger(rawCount) || rawCount <= 0 ||
+      typeof rawThrottle !== 'number' || !Number.isFinite(rawThrottle) || rawThrottle < 0 || rawThrottle > 1 ||
+      typeof rawBrake !== 'number' || !Number.isFinite(rawBrake) || rawBrake < 0 || rawBrake > 1 ||
+      typeof rawSteer !== 'number' || !Number.isFinite(rawSteer) || rawSteer < -1 || rawSteer > 1 ||
+      typeof rawFlags !== 'number' || !Number.isInteger(rawFlags) || rawFlags < 0 || (rawFlags & ~63) !== 0
+    ) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT_LOG',
+        error: `Out-of-range or non-finite RLE values at index ${i}.`,
+        frames: [],
+        totalTicks: 0,
+      };
+    }
+
+    if (totalTicks + rawCount > maxTicks) {
+      return {
+        ok: false,
+        code: 'INPUT_LOG_TOO_LONG',
+        error: `Input log exceeds maximum allowed ticks (${maxTicks}).`,
+        frames: [],
+        totalTicks: 0,
+      };
+    }
+
+    const frame = {
+      throttle: Object.is(rawThrottle, -0) ? 0 : rawThrottle,
+      brake: Object.is(rawBrake, -0) ? 0 : rawBrake,
+      reverse: Boolean(rawFlags & 16),
+      steer: Object.is(rawSteer, -0) ? 0 : rawSteer,
+      lean: 0,
+      drift: Boolean(rawFlags & 1),
+      boost: Boolean(rawFlags & 2),
+      shiftUp: Boolean(rawFlags & 4),
+      shiftDown: Boolean(rawFlags & 8),
+      toggle4wd: Boolean(rawFlags & 32),
+    };
+
+    for (let k = 0; k < rawCount; k++) {
+      frames.push(frame);
+    }
+    totalTicks += rawCount;
+  }
+
+  return { ok: true, frames, totalTicks };
+}
+
+/**
+ * Legacy-compatible wrapper returning the decoded frames array (empty on invalid input).
+ */
+export function decodeInputsRLE(rle, maxTicks = MAX_REPLAY_TICKS) {
+  const res = decodeInputsRLEStrict(rle, maxTicks);
+  return res.ok ? res.frames : [];
+}
+
+/**
+ * Fast deterministic FNV-1a 32-bit hash helper (isomorphic).
+ */
+function fnv1aUpdateByte(h, byte) {
+  h ^= (byte & 0xff);
+  return Math.imul(h, 0x01000193) >>> 0;
+}
+
+function fnv1aUpdateInt32(h, val) {
+  const v = val | 0;
+  h = fnv1aUpdateByte(h, v & 0xff);
+  h = fnv1aUpdateByte(h, (v >>> 8) & 0xff);
+  h = fnv1aUpdateByte(h, (v >>> 16) & 0xff);
+  h = fnv1aUpdateByte(h, (v >>> 24) & 0xff);
+  return h;
+}
+
+const _f64Buf = new ArrayBuffer(8);
+const _f64View = new Float64Array(_f64Buf);
+const _u32View = new Uint32Array(_f64Buf);
+
+function fnv1aUpdateFloat64(h, num) {
+  const v = Number.isFinite(num) ? (Object.is(num, -0) ? 0 : num) : 0;
+  _f64View[0] = v;
+  h = fnv1aUpdateInt32(h, _u32View[0]);
+  h = fnv1aUpdateInt32(h, _u32View[1]);
+  return h;
+}
+
+function fnv1aUpdateString(h, str) {
+  const s = String(str ?? '');
+  h = fnv1aUpdateInt32(h, s.length);
+  for (let i = 0; i < s.length; i++) {
+    h = fnv1aUpdateByte(h, s.charCodeAt(i));
+  }
+  return h;
+}
+
+function fnv1aUpdateBytes(h, data) {
+  if (!data) return fnv1aUpdateInt32(h, -1);
+  const len = data.length >>> 0;
+  h = fnv1aUpdateInt32(h, len);
+  for (let i = 0; i < len; i++) {
+    h = fnv1aUpdateByte(h, data[i]);
+  }
+  return h;
+}
+
+/**
+ * Compute a deterministic digest of the Track's physics-relevant decoded buffers
+ * (surfaceData, heightValues, mudData, collidableScenery, dimensions).
+ * Used to verify byte-level parity between Browser canvas decoding and Node pngjs decoding.
+ */
+export function computeTrackBufferDigest(track) {
+  if (!track) return null;
+  let hSurf = 0x811c9dc5;
+  hSurf = fnv1aUpdateInt32(hSurf, track.width || 0);
+  hSurf = fnv1aUpdateInt32(hSurf, track.height || 0);
+  hSurf = fnv1aUpdateBytes(hSurf, track.surfaceData);
+
+  let hHeight = 0x811c9dc5;
+  hHeight = fnv1aUpdateInt32(hHeight, track.heightW || 0);
+  hHeight = fnv1aUpdateInt32(hHeight, track.heightH || 0);
+  if (track.heightValues) {
+    hHeight = fnv1aUpdateInt32(hHeight, track.heightValues.length);
+    for (let i = 0; i < track.heightValues.length; i++) {
+      // Quantize to integer 1/1024 to be immune to float32 vs float64 representation noise
+      hHeight = fnv1aUpdateInt32(hHeight, Math.round(track.heightValues[i] * 1024));
+    }
+  }
+
+  let hMud = 0x811c9dc5;
+  hMud = fnv1aUpdateInt32(hMud, track.isRain ? 1 : 0);
+  hMud = fnv1aUpdateBytes(hMud, track.mudData);
+
+  let hScenery = 0x811c9dc5;
+  const sc = Array.isArray(track.collidableScenery) ? track.collidableScenery : [];
+  hScenery = fnv1aUpdateInt32(hScenery, sc.length);
+  for (let i = 0; i < sc.length; i++) {
+    const item = sc[i];
+    hScenery = fnv1aUpdateInt32(hScenery, Math.round((item.x || 0) * 16));
+    hScenery = fnv1aUpdateInt32(hScenery, Math.round((item.y || 0) * 16));
+    hScenery = fnv1aUpdateInt32(hScenery, Math.round((item.radius || 0) * 16));
+    hScenery = fnv1aUpdateString(hScenery, item.type || '');
+  }
+
+  const combined = `${hSurf.toString(16).padStart(8, '0')}:${hHeight.toString(16).padStart(8, '0')}:${hMud.toString(16).padStart(8, '0')}:${hScenery.toString(16).padStart(8, '0')}`;
+  return {
+    mapId: track.mapDef ? track.mapDef.id : null,
+    isRain: Boolean(track.isRain),
+    width: track.width || 0,
+    height: track.height || 0,
+    sceneryCount: sc.length,
+    surfaceHash: hSurf.toString(16).padStart(8, '0'),
+    heightHash: hHeight.toString(16).padStart(8, '0'),
+    mudHash: hMud.toString(16).padStart(8, '0'),
+    sceneryHash: hScenery.toString(16).padStart(8, '0'),
+    combined,
+  };
+}
+
+/**
+ * Build a canonical race descriptor shared verbatim between server and client.
+ */
+export function buildRaceDescriptor({
+  mode = 'TIME_TRIAL',
+  raceId = null,
+  round = 0,
+  mapId,
+  weather = 'clear',
+  isRain = null,
+  totalLaps = null,
+  includeAI = false,
+  classId = 'STANDARD',
+  seed = 1,
+  player2Active = false,
+  p1Build,
+  p2Build = null,
+  aiVehicleIds = null,
+  p1Color = null,
+  p2Color = null,
+}) {
+  const mapDef = MAPS.find((m) => m.id === mapId) || MAPS[0];
+  const weatherMode = getWeatherMode(weather, isRain != null ? Boolean(isRain) : undefined);
+  const effectiveLaps = (Number.isFinite(totalLaps) && totalLaps > 0)
+    ? Math.floor(totalLaps)
+    : (includeAI ? getTournamentLaps(mapDef.cup, mapDef) : (mapDef.laps || TOTAL_LAPS));
+  const p2On = Boolean(player2Active);
+  const frozenP1 = cloneBuildForRace(p1Build);
+  const frozenP2 = p2On ? cloneBuildForRace(p2Build || p1Build) : null;
+
+  const p1Stats = frozenP1 ? computeBuildStats(frozenP1) : null;
+  const p2Stats = frozenP2 ? computeBuildStats(frozenP2) : null;
+
+  let resolvedAiIds = [];
+  if (includeAI) {
+    const count = RACE_GRID_SIZE;
+    const humanChassisIds = p2On
+      ? [(frozenP1?.chassisId || p1Stats?.body), (frozenP2?.chassisId || p2Stats?.body)]
+      : [(frozenP1?.chassisId || p1Stats?.body)];
+    let aiVehicles = [];
+    if (Array.isArray(aiVehicleIds) && aiVehicleIds.length > 0) {
+      aiVehicles = getAiVehiclesByIds(aiVehicleIds);
+    }
+    if (aiVehicles.length < count - humanChassisIds.length) {
+      aiVehicles = selectBalancedAiVehicles(humanChassisIds, count);
+    }
+    resolvedAiIds = aiVehicles.map((v) => v.id);
+  }
+
+  return {
+    version: SIM_PROTOCOL_VERSION,
+    mode,
+    raceId,
+    round: Number.isInteger(round) ? round : 0,
+    mapId: mapDef.id,
+    weather: weatherMode.id,
+    isRain: Boolean(weatherMode.isRain),
+    totalLaps: effectiveLaps,
+    includeAI: Boolean(includeAI),
+    classId: getCupClassById(classId).id,
+    seed: Number.isFinite(Number(seed)) ? (Number(seed) >>> 0 || 1) : 1,
+    player2Active: p2On,
+    p1Build: frozenP1,
+    p2Build: frozenP2,
+    aiVehicleIds: resolvedAiIds,
+    p1Color: Array.isArray(p1Color) ? [...p1Color] : null,
+    p2Color: Array.isArray(p2Color) ? [...p2Color] : null,
+  };
+}
+
+/**
+ * Deterministically create a race simulation state solely from a RaceDescriptor and Track.
+ * Never reads global garage/playerStore state.
+ */
+export function createRaceSimulation(descriptor, track, { allowIncomplete = false } = {}) {
+  if (!descriptor || !track) {
+    return { ok: false, code: 'INVALID_DESCRIPTOR', error: 'Missing race descriptor or track.' };
+  }
+  const mapDef = MAPS.find((m) => m.id === descriptor.mapId);
+  if (!mapDef) {
+    return { ok: false, code: 'UNKNOWN_MAP', error: `Unknown mapId: ${descriptor.mapId}` };
+  }
+
+  const p1Build = cloneBuildForRace(descriptor.p1Build);
+  const p1Stats = p1Build ? computeBuildStats(p1Build) : null;
+  if (!p1Build || !p1Stats || (!allowIncomplete && !p1Stats.isRaceReady)) {
+    return { ok: false, code: 'BUILD_NOT_READY', error: 'Player 1 build is not race-ready.' };
+  }
+
+  const p2On = Boolean(descriptor.player2Active);
+  const p2Build = p2On ? cloneBuildForRace(descriptor.p2Build || p1Build) : null;
+  const p2Stats = p2On ? computeBuildStats(p2Build) : null;
+  if (p2On && (!p2Build || !p2Stats || (!allowIncomplete && !p2Stats.isRaceReady))) {
+    return { ok: false, code: 'BUILD_NOT_READY', error: 'Player 2 build is not race-ready.' };
+  }
+
+  const includeAI = Boolean(descriptor.includeAI);
+  const seed = Number.isFinite(Number(descriptor.seed)) ? Number(descriptor.seed) : 1337;
+  const totalLaps = (Number.isFinite(descriptor.totalLaps) && descriptor.totalLaps > 0)
+    ? Math.floor(descriptor.totalLaps)
+    : (includeAI ? getTournamentLaps(mapDef.cup, mapDef) : (mapDef.laps || TOTAL_LAPS));
+
+  const count = includeAI ? RACE_GRID_SIZE : (p2On ? 2 : 1);
+  const grid = track.getStartGrid(count);
+  const p1GridIndex = includeAI ? (p2On ? count - 2 : count - 1) : 0;
+  const p2GridIndex = includeAI ? count - 1 : 1;
+
+  const humanChassisIds = p2On
+    ? [p1Build.chassisId || p1Stats.body, p2Build.chassisId || p2Stats.body]
+    : [p1Build.chassisId || p1Stats.body];
+
+  let aiVehicles = [];
+  if (includeAI) {
+    if (Array.isArray(descriptor.aiVehicleIds) && descriptor.aiVehicleIds.length > 0) {
+      aiVehicles = getAiVehiclesByIds(descriptor.aiVehicleIds);
+    }
+    if (aiVehicles.length < count - humanChassisIds.length) {
+      aiVehicles = selectBalancedAiVehicles(humanChassisIds, count);
+    }
+  }
+
+  const cupDef = getCupById(mapDef.cup);
+  const aiDifficulty = (cupDef && cupDef.aiDifficulty) || 1.0;
+  const cupClass = getCupClassById(descriptor.classId || 'STANDARD');
+
+  const racers = [];
+  let p1 = null;
+  let p2 = null;
+  let aiSlot = 0;
+  let aiVehicleIdx = 0;
+
+  for (let i = 0; i < count; i++) {
+    const isP1 = i === 0;
+    const isP2 = p2On && i === 1;
+    const isHuman = isP1 || isP2;
+    let spec;
+    let baseSpec;
+    let racerBuild = null;
+    let slotIdx;
+
+    if (isP1) {
+      baseSpec = {
+        ...VEHICLES[0],
+        name: p1Build.name,
+        ...(Array.isArray(descriptor.p1Color) ? { color: [...descriptor.p1Color] } : {}),
+      };
+      spec = applyBuildToSpec(baseSpec, p1Stats);
+      racerBuild = p1Build;
+      slotIdx = p1GridIndex;
+    } else if (isP2) {
+      baseSpec = {
+        ...VEHICLES[0],
+        id: PLAYER2_VEHICLE_ID,
+        name: `${p2Build.name} (P2)`,
+        ...(Array.isArray(descriptor.p2Color) ? { color: [...descriptor.p2Color] } : {}),
+      };
+      spec = applyBuildToSpec(baseSpec, p2Stats);
+      racerBuild = p2Build;
+      slotIdx = p2GridIndex;
+    } else {
+      const aiBase = aiVehicles[aiVehicleIdx++] || VEHICLES[1];
+      spec = buildAiRacerSpec(aiBase, cupClass.id);
+      baseSpec = spec._baseSpec;
+      racerBuild = spec._build;
+      slotIdx = aiSlot++;
+    }
+
+    const slot = grid[slotIdx];
+    const initialZ = track.getHeightAt(slot.x, slot.y);
+    const transMode = isP1 ? p1Stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
+    const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode, {
+      build: racerBuild,
+      baseSpec,
+      seed,
+    });
+    racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
+    if (!isHuman) {
+      initAIProfile(racer, slotIdx, aiDifficulty, seed);
+    }
+    racers.push(racer);
+    if (isP1) p1 = racer;
+    if (isP2) p2 = racer;
+  }
+
+  const boulders = spawnTrackBoulders(track, seed);
+
+  return {
+    ok: true,
+    descriptor,
+    track,
+    mapDef,
+    racers,
+    p1,
+    p2,
+    boulders,
+    totalLaps,
+    includeAI,
+    player2Active: p2On,
+    seed,
+    raceTime: 0,
+    tick: 0,
+    sorted: [...racers],
+    allHumansDone: false,
+  };
+}
+
+/**
+ * Deterministic rankings sort (breaks ties by original racer index/id).
+ */
+export function sortRacersByProgress(racers) {
+  const sorted = [...racers].sort((a, b) => {
+    const diff = (b.totalProgress || 0) - (a.totalProgress || 0);
+    if (diff !== 0) return diff;
+    return (a.index || 0) - (b.index || 0);
+  });
+  for (let i = 0; i < sorted.length; i++) {
+    sorted[i].rank = i + 1;
+  }
+  return sorted;
+}
+
+function q6(v) {
+  if (!Number.isFinite(v)) return 0;
+  const r = Math.round(v * 1e6) / 1e6;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+/**
+ * Snap continuous kinematic state to 1e-6 deterministic precision at tick boundaries
+ * identically on both client and server so 1-ULP transcendental differences (Math.sin/cos/exp/pow)
+ * across JS engines can never compound over multi-lap races.
+ */
+function quantizeSimBoundaries(simState) {
+  const racers = simState.racers;
+  for (let i = 0; i < racers.length; i++) {
+    const r = racers[i];
+    r.x = q6(r.x);
+    r.y = q6(r.y);
+    r.z = q6(r.z);
+    r.vx = q6(r.vx);
+    r.vy = q6(r.vy);
+    r.vz = q6(r.vz);
+    r.heading = q6(r.heading);
+    r.speed = q6(r.speed);
+    r.integrity = q6(r.integrity);
+    r.totalProgress = q6(r.totalProgress);
+    r.rpm = q6(r.rpm);
+    r.airTime = q6(r.airTime);
+    if (r.finishTime != null && Number.isFinite(r.finishTime)) {
+      r.finishTime = q6(r.finishTime);
+    }
+    if (r.bestLapTime != null && Number.isFinite(r.bestLapTime)) {
+      r.bestLapTime = q6(r.bestLapTime);
+    }
+  }
+  const boulders = simState.boulders;
+  if (Array.isArray(boulders)) {
+    for (let i = 0; i < boulders.length; i++) {
+      const b = boulders[i];
+      b.x = q6(b.x);
+      b.y = q6(b.y);
+      b.z = q6(b.z);
+      b.vx = q6(b.vx || 0);
+      b.vy = q6(b.vy || 0);
+    }
+  }
+}
+
+/**
+ * Advance the race simulation by exactly one fixed 1/60s tick.
+ * Shared verbatim between Browser client and Node replay verifier.
+ */
+export function stepRaceSimulation(
+  simState,
+  {
+    p1Input = null,
+    p2Input = null,
+    isRacing = true,
+    particles = null,
+    collectCollisionEvents = false,
+  } = {}
+) {
+  const { racers, p1, p2, track, boulders, totalLaps, player2Active } = simState;
+
+  if (isRacing) {
+    simState.tick += 1;
+    simState.raceTime += FIXED_DT;
+  }
+
+  let leadHuman = p1;
+  if (
+    player2Active &&
+    p2 &&
+    !p2.finished &&
+    (p1.finished || p2.totalProgress > p1.totalProgress)
+  ) {
+    leadHuman = p2;
+  }
+
+  const normP1 = p1Input ? normalizeRaceInput(p1Input, { quantize: false }) : makeNeutralInput();
+  const normP2 = p2Input ? normalizeRaceInput(p2Input, { quantize: false }) : makeNeutralInput();
+
+  for (let i = 0; i < racers.length; i++) {
+    const r = racers[i];
+    let input;
+    if (r.playerNum === 1 && isRacing && !r.finished) {
+      input = normP1;
+    } else if (r.playerNum === 2 && isRacing && !r.finished) {
+      input = normP2;
+    } else {
+      input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps);
+    }
+    stepRacerPhysics(r, input, track, FIXED_DT, simState.raceTime, particles, totalLaps);
+  }
+
+  const collisionEvents = collectCollisionEvents ? [] : null;
+  if (racers.length > 1) {
+    resolveRacerCollisions(racers, particles, collisionEvents);
+  }
+  resolveBoulderCollisions(racers, boulders, particles);
+  stepBoulders(boulders, track, FIXED_DT, particles);
+  quantizeSimBoundaries(simState);
+
+  const sorted = sortRacersByProgress(racers);
+  simState.sorted = sorted;
+
+  const allHumansDone = player2Active && p2
+    ? (isRacerDone(p1) && isRacerDone(p2))
+    : isRacerDone(p1);
+  simState.allHumansDone = allHumansDone;
+
+  return {
+    tick: simState.tick,
+    raceTime: simState.raceTime,
+    sorted,
+    allHumansDone,
+    collisionEvents,
+  };
+}
+
+/**
+ * Apply explicit forfeit to unfinished human racers.
+ */
+export function applyForfeitToSim(simState) {
+  const { p1, p2, player2Active } = simState;
+  if (p1 && !p1.finished && !p1.exploded) {
+    p1.finished = true;
+    p1.exploded = true;
+    p1.dnfReason = DNF_REASONS.FORFEIT;
+    p1.speed = 0;
+    p1.vx = 0;
+    p1.vy = 0;
+  }
+  if (player2Active && p2 && !p2.finished && !p2.exploded) {
+    p2.finished = true;
+    p2.exploded = true;
+    p2.dnfReason = DNF_REASONS.FORFEIT;
+    p2.speed = 0;
+    p2.vx = 0;
+    p2.vy = 0;
+  }
+  simState.sorted = sortRacersByProgress(simState.racers);
+  simState.allHumansDone = true;
+  return simState.sorted;
+}
+
+/**
+ * Build a checkpoint tuple for diagnostic comparison.
+ */
+export function buildCheckpointEntry(tick, racers) {
+  return [
+    tick,
+    racers.map((r) => [r.x, r.y, r.z, r.vx, r.vy, r.vz, r.heading, r.speed, r.integrity]),
+  ];
+}
+
+/**
+ * Capture a structured, JSON-serializable snapshot of all simulation-relevant state
+ * for tick-by-tick differential testing and first-divergence diagnosis.
+ */
+export function snapshotSimulationState(simState) {
+  return {
+    tick: simState.tick,
+    raceTime: simState.raceTime,
+    racers: simState.racers.map((r) => ({
+      id: r.id,
+      playerNum: r.playerNum || 0,
+      x: r.x,
+      y: r.y,
+      z: r.z,
+      vx: r.vx,
+      vy: r.vy,
+      vz: r.vz,
+      heading: r.heading,
+      speed: r.speed,
+      integrity: r.integrity,
+      lap: r.lap,
+      sector: r.sector,
+      totalProgress: r.totalProgress,
+      splineIndex: r.splineIndex,
+      gear: r.gear,
+      rpm: r.rpm,
+      airborne: Boolean(r.airborne),
+      airTime: r.airTime,
+      boostTimer: r.boostTimer,
+      boostPadCooldown: r.boostPadCooldown,
+      collisionDamageCooldown: r.collisionDamageCooldown,
+      inclineDamageCooldown: r.inclineDamageCooldown,
+      finished: Boolean(r.finished),
+      exploded: Boolean(r.exploded),
+      finishTime: r.finishTime,
+      dnfReason: r.dnfReason || null,
+      breakRngState: r.breakRngState ?? null,
+      brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
+      activeDrivetrain: r.activeDrivetrain || null,
+      aiRngState: r.ai ? (r.ai.rngState ?? null) : null,
+      aiBranch: r.ai ? (r.ai.activeBranch ?? null) : null,
+    })),
+    boulders: (simState.boulders || []).map((b) => ({
+      x: b.x,
+      y: b.y,
+      z: b.z,
+      vx: b.vx || 0,
+      vy: b.vy || 0,
+      hit: Boolean(b.hit),
+      despawned: Boolean(b.despawned),
+    })),
+  };
+}
+
+/**
+ * Fast FNV-1a hash of the full simulation state for lightweight per-tick parity checks.
+ */
+export function hashSimulationState(simState) {
+  let h = 0x811c9dc5;
+  h = fnv1aUpdateInt32(h, simState.tick || 0);
+  for (let i = 0; i < simState.racers.length; i++) {
+    const r = simState.racers[i];
+    h = fnv1aUpdateFloat64(h, r.x);
+    h = fnv1aUpdateFloat64(h, r.y);
+    h = fnv1aUpdateFloat64(h, r.z);
+    h = fnv1aUpdateFloat64(h, r.vx);
+    h = fnv1aUpdateFloat64(h, r.vy);
+    h = fnv1aUpdateFloat64(h, r.vz);
+    h = fnv1aUpdateFloat64(h, r.heading);
+    h = fnv1aUpdateFloat64(h, r.speed);
+    h = fnv1aUpdateFloat64(h, r.integrity);
+    h = fnv1aUpdateInt32(h, r.lap || 0);
+    h = fnv1aUpdateInt32(h, r.sector || 0);
+    h = fnv1aUpdateFloat64(h, r.totalProgress);
+    h = fnv1aUpdateInt32(h, r.gear || 1);
+    h = fnv1aUpdateInt32(h, r.airborne ? 1 : 0);
+    h = fnv1aUpdateInt32(h, r.finished ? 1 : 0);
+    h = fnv1aUpdateInt32(h, r.exploded ? 1 : 0);
+    h = fnv1aUpdateInt32(h, r.breakRngState || 0);
+    h = fnv1aUpdateInt32(h, Array.isArray(r.brokenPartUids) ? r.brokenPartUids.length : 0);
+    if (r.ai) {
+      h = fnv1aUpdateInt32(h, r.ai.rngState || 0);
+    }
+  }
+  const boulders = simState.boulders || [];
+  h = fnv1aUpdateInt32(h, boulders.length);
+  for (let i = 0; i < boulders.length; i++) {
+    const b = boulders[i];
+    h = fnv1aUpdateFloat64(h, b.x);
+    h = fnv1aUpdateFloat64(h, b.y);
+    h = fnv1aUpdateInt32(h, (b.hit ? 1 : 0) | (b.despawned ? 2 : 0));
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/**
+ * Compare two snapshots from snapshotSimulationState and return the first difference,
+ * or null if identical within floatEps.
+ */
+export function diffSimulationSnapshots(a, b, floatEps = 1e-9) {
+  if (!a || !b) return { field: 'snapshot', a: Boolean(a), b: Boolean(b) };
+  if (a.tick !== b.tick) return { field: 'tick', a: a.tick, b: b.tick };
+  if (a.racers.length !== b.racers.length) {
+    return { field: 'racers.length', a: a.racers.length, b: b.racers.length };
+  }
+  const numFields = [
+    'x', 'y', 'z', 'vx', 'vy', 'vz', 'heading', 'speed', 'integrity',
+    'totalProgress', 'rpm', 'airTime', 'boostTimer', 'boostPadCooldown',
+    'collisionDamageCooldown', 'inclineDamageCooldown', 'finishTime',
+  ];
+  const exactFields = [
+    'id', 'playerNum', 'lap', 'sector', 'splineIndex', 'gear', 'airborne',
+    'finished', 'exploded', 'dnfReason', 'breakRngState', 'activeDrivetrain',
+    'aiRngState', 'aiBranch',
+  ];
+  for (let i = 0; i < a.racers.length; i++) {
+    const ra = a.racers[i];
+    const rb = b.racers[i];
+    for (const f of exactFields) {
+      if (ra[f] !== rb[f]) {
+        return { tick: a.tick, racerIdx: i, racerId: ra.id, field: f, a: ra[f], b: rb[f] };
+      }
+    }
+    if (JSON.stringify(ra.brokenPartUids) !== JSON.stringify(rb.brokenPartUids)) {
+      return {
+        tick: a.tick,
+        racerIdx: i,
+        racerId: ra.id,
+        field: 'brokenPartUids',
+        a: ra.brokenPartUids,
+        b: rb.brokenPartUids,
+      };
+    }
+    for (const f of numFields) {
+      const va = ra[f];
+      const vb = rb[f];
+      if (va == null && vb == null) continue;
+      if (va == null || vb == null || Math.abs(va - vb) > floatEps) {
+        return {
+          tick: a.tick,
+          racerIdx: i,
+          racerId: ra.id,
+          field: f,
+          a: va,
+          b: vb,
+          delta: (va != null && vb != null) ? (va - vb) : null,
+        };
+      }
+    }
+  }
+  if (a.boulders.length !== b.boulders.length) {
+    return { tick: a.tick, field: 'boulders.length', a: a.boulders.length, b: b.boulders.length };
+  }
+  for (let i = 0; i < a.boulders.length; i++) {
+    const ba = a.boulders[i];
+    const bb = b.boulders[i];
+    if (ba.hit !== bb.hit || ba.despawned !== bb.despawned) {
+      return { tick: a.tick, boulderIdx: i, field: 'state', a: ba, b: bb };
+    }
+    for (const f of ['x', 'y', 'z', 'vx', 'vy']) {
+      if (Math.abs(ba[f] - bb[f]) > floatEps) {
+        return { tick: a.tick, boulderIdx: i, field: f, a: ba[f], b: bb[f], delta: ba[f] - bb[f] };
+      }
+    }
+  }
+  return null;
+}

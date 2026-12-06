@@ -9,15 +9,32 @@ import {
   resolveBoulderCollisions,
   stepBoulders,
 } from './physics.js';
+import { cloneBuildForRace } from './parts-data.js';
 import { initAIProfile, computeAIInput } from './ai.js';
 
 const DEFAULT_DT = 1 / 60;
 const DEFAULT_MAX_SIM_SEC = 180;
 
+function deepClonePlain(val) {
+  if (val == null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map((item) => deepClonePlain(item));
+  const out = {};
+  for (const key of Object.keys(val)) {
+    out[key] = deepClonePlain(val[key]);
+  }
+  return out;
+}
+
 function cloneRacerForSim(r, slotIdx, seed) {
   const copy = {
     ...r,
     color: Array.isArray(r.color) ? [...r.color] : r.color,
+    spec: r.spec ? deepClonePlain(r.spec) : r.spec,
+    baseSpec: r.baseSpec ? deepClonePlain(r.baseSpec) : r.baseSpec,
+    liveBuild: r.liveBuild ? cloneBuildForRace(r.liveBuild) : r.liveBuild,
+    brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
+    brokenPartLabels: Array.isArray(r.brokenPartLabels) ? [...r.brokenPartLabels] : [],
+    brokenEvents: Array.isArray(r.brokenEvents) ? r.brokenEvents.map((e) => ({ ...e })) : [],
     ai: r.ai
       ? {
           ...r.ai,
@@ -40,13 +57,16 @@ export function compareRaceResults(a, b) {
   const aDone = Boolean(a.finished && !a.exploded);
   const bDone = Boolean(b.finished && !b.exploded);
   if (aDone && bDone) {
-    return (a.finishTime || 0) - (b.finishTime || 0);
+    const dt = (a.finishTime || 0) - (b.finishTime || 0);
+    if (dt !== 0) return dt;
   }
   if (aDone !== bDone) return aDone ? -1 : 1;
   if (Boolean(a.exploded) !== Boolean(b.exploded)) {
     return a.exploded ? 1 : -1;
   }
-  return (b.totalProgress || 0) - (a.totalProgress || 0);
+  const progDiff = (b.totalProgress || 0) - (a.totalProgress || 0);
+  if (progDiff !== 0) return progDiff;
+  return String(a.id || '').localeCompare(String(b.id || ''));
 }
 
 /**
