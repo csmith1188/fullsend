@@ -680,6 +680,8 @@ export class RetroAudioEngine {
     this.nearbyVoices = [];
 
     this.muted = false;
+    this.settingsPersistence = null;
+    this.settingsSaveTimer = null;
     try {
       this.muted = localStorage.getItem(STORAGE_MUTE_KEY) === '1';
     } catch {
@@ -780,6 +782,65 @@ export class RetroAudioEngine {
     }
   }
 
+  getSettings() {
+    return { muted: this.muted, volumes: this.getVolumes() };
+  }
+
+  applySettings(settings, { resetMissing = false } = {}) {
+    if (!settings || typeof settings !== 'object') return;
+    if (resetMissing) {
+      this.muted = false;
+      this.volumes = { ...DEFAULT_VOLUMES };
+    }
+    if (typeof settings.muted === 'boolean') this.muted = settings.muted;
+    if (settings.volumes && typeof settings.volumes === 'object') {
+      for (const key of Object.keys(DEFAULT_VOLUMES)) {
+        const value = Number(settings.volumes[key]);
+        if (Number.isFinite(value)) {
+          this.volumes[key] = clamp(Math.round(value * 100) / 100, 0, 1);
+        }
+      }
+    }
+    try {
+      localStorage.setItem(STORAGE_MUTE_KEY, this.muted ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    this._saveVolumes();
+    this._applyBusGains();
+    if (this.muted) this.stopRadio();
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.42, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  setSettingsPersistence(saveSettings) {
+    if (this.settingsSaveTimer !== null) {
+      clearTimeout(this.settingsSaveTimer);
+      this.settingsSaveTimer = null;
+    }
+    this.settingsPersistence = typeof saveSettings === 'function' ? saveSettings : null;
+  }
+
+  _persistSettings() {
+    this._saveVolumes();
+    try {
+      localStorage.setItem(STORAGE_MUTE_KEY, this.muted ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    if (!this.settingsPersistence) return;
+    if (this.settingsSaveTimer !== null) clearTimeout(this.settingsSaveTimer);
+    this.settingsSaveTimer = setTimeout(() => {
+      this.settingsSaveTimer = null;
+      const saveSettings = this.settingsPersistence;
+      if (!saveSettings) return;
+      Promise.resolve(saveSettings(this.getSettings())).catch((err) => {
+        console.error('Failed to save audio settings:', err);
+      });
+    }, 200);
+  }
+
   _applyBusGains() {
     if (this.ctx) {
       const now = this.ctx.currentTime;
@@ -807,7 +868,7 @@ export class RetroAudioEngine {
     if (this.muted && next > 0) {
       this.setMuted(false);
     }
-    this._saveVolumes();
+    this._persistSettings();
     this._applyBusGains();
     if (channel === 'radio' && next <= 0.001) {
       this.stopRadio();
@@ -824,7 +885,7 @@ export class RetroAudioEngine {
     if (this.muted) {
       this.setMuted(false);
     }
-    this._saveVolumes();
+    this._persistSettings();
     this._applyBusGains();
     return this.getVolumes();
   }
@@ -919,11 +980,7 @@ export class RetroAudioEngine {
 
   setMuted(flag) {
     this.muted = Boolean(flag);
-    try {
-      localStorage.setItem(STORAGE_MUTE_KEY, this.muted ? '1' : '0');
-    } catch {
-      // Ignore storage errors
-    }
+    this._persistSettings();
     if (this.muted) {
       this.stopRadio();
     }

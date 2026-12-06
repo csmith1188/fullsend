@@ -104,6 +104,42 @@ const marketplace = new MarketplaceManager();
 const leaderboards = new LeaderboardStore();
 const gamepad = new GamepadManager();
 const audio = new RetroAudioEngine();
+function setAudioSettingsPersistence(enabled) {
+  audio.setSettingsPersistence(enabled ? async (settings) => {
+    const response = await fetch('/api/player/settings', {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audio: settings }),
+    });
+    if (!response.ok) {
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      throw new Error((data && data.error) || `HTTP ${response.status}`);
+    }
+  } : null);
+}
+
+async function loadAudioSettings() {
+  if (!isLoggedIn) return;
+  const response = await fetch('/api/player/settings', { credentials: 'same-origin' });
+  if (!response.ok) {
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    throw new Error((data && data.error) || `HTTP ${response.status}`);
+  }
+  const data = await response.json();
+  audio.applySettings((data && data.settings && data.settings.audio) || {}, { resetMissing: true });
+}
+setAudioSettingsPersistence(isLoggedIn);
 let latestPads = gamepad.pollAll();
 let latestPad = latestPads.p1;
 let latestPad2 = latestPads.p2;
@@ -6704,6 +6740,7 @@ function applyGuestSession() {
     window.FULL_SEND_USER.username = currentUser.username;
   }
   playerStore.resetToGuest();
+  setAudioSettingsPersistence(false);
   marketplace.facePlaceListings = [];
   if (gameState.assets) garage.syncUI();
 }
@@ -6713,6 +6750,7 @@ async function applyAuthenticatedSession(user) {
   const prevUserId = currentUser.userId;
 
   isLoggedIn = true;
+  setAudioSettingsPersistence(true);
   currentUser.isLoggedIn = true;
   currentUser.userId = user.userId ?? null;
   currentUser.formbarId = user.formbarId ?? null;
@@ -6750,6 +6788,7 @@ async function applyAuthenticatedSession(user) {
   if (needsHydrate && gameState.mode !== 'LOADING') {
     await Promise.all([
       playerStore.loadFromServer().catch((err) => console.error('Failed to load career after login:', err)),
+      loadAudioSettings().catch((err) => console.error('Failed to load audio settings after login:', err)),
       leaderboards.loadFromServer().catch((err) => console.error('Failed to load leaderboards after login:', err)),
       marketplace.loadFacePlaceFromServer().catch((err) => console.error('Failed to load FacePlace after login:', err)),
     ]);
@@ -6906,7 +6945,7 @@ async function boot() {
     let imageLoaded = 0;
     let imageTotal = 0;
     let serverDone = 0;
-    const serverSteps = 3;
+    const serverSteps = 4;
     const publishBoot = (label) => {
       if (bootFailed || gameState.boot.phase === 'error' || gameState.boot.phase === 'ready') return;
       gameState.boot.phase = 'assets';
@@ -6936,6 +6975,7 @@ async function boot() {
         loadedAssets = assets;
       }),
       trackServer('CAREER', playerStore.loadFromServer()),
+      trackServer('SETTINGS', loadAudioSettings()),
       trackServer('LEADERBOARDS', leaderboards.loadFromServer()),
       trackServer('FACEPLACE', marketplace.loadFaceSpaceFromServer()),
     ]);

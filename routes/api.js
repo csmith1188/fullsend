@@ -412,6 +412,65 @@ router.get('/player', async (req, res) => {
   }
 });
 
+router.get('/player/settings', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const row = await get('SELECT settings_json FROM user_settings WHERE user_id = ?', [userId]);
+    let settings = {};
+    if (row) settings = JSON.parse(row.settings_json);
+    return res.json({ settings });
+  } catch (err) {
+    console.error('[API] GET /api/player/settings error:', err);
+    return res.status(500).json({ error: 'Failed to load user settings' });
+  }
+});
+
+router.patch('/player/settings', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const audio = req.body && req.body.audio;
+    if (!audio || typeof audio !== 'object' || Array.isArray(audio)) {
+      return res.status(400).json({ error: 'Audio settings are required' });
+    }
+    const settings = {};
+    if (typeof audio.muted === 'boolean') settings.muted = audio.muted;
+    if (audio.volumes && typeof audio.volumes === 'object' && !Array.isArray(audio.volumes)) {
+      settings.volumes = {};
+      for (const key of ['bgm', 'sfx', 'radio', 'engine']) {
+        if (audio.volumes[key] === undefined) continue;
+        const value = Number(audio.volumes[key]);
+        if (!Number.isFinite(value) || value < 0 || value > 1) {
+          return res.status(400).json({ error: `Invalid audio volume: ${key}` });
+        }
+        settings.volumes[key] = Math.round(value * 100) / 100;
+      }
+    } else {
+      return res.status(400).json({ error: 'Audio volumes are required' });
+    }
+    if (Object.keys(settings.volumes).length !== 4 || settings.muted === undefined) {
+      return res.status(400).json({ error: 'Complete audio settings are required' });
+    }
+
+    const row = await get('SELECT settings_json FROM user_settings WHERE user_id = ?', [userId]);
+    const stored = row ? JSON.parse(row.settings_json) : {};
+    stored.audio = settings;
+    await run(
+      `INSERT INTO user_settings (user_id, settings_json, updated_at)
+       VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(user_id) DO UPDATE SET
+         settings_json = excluded.settings_json,
+         updated_at = CURRENT_TIMESTAMP`,
+      [userId, JSON.stringify(stored)]
+    );
+    return res.json({ ok: true, settings: stored });
+  } catch (err) {
+    console.error('[API] PATCH /api/player/settings error:', err);
+    return res.status(500).json({ error: 'Failed to save user settings' });
+  }
+});
+
 router.patch('/player/active-build', async (req, res) => {
   try {
     const userId = req.session.userId;
