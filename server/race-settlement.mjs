@@ -230,6 +230,7 @@ export async function startTimeTrialSession(db, {
     const meta = {
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
+      liveAuthority: true,
       startedAt: Date.now(),
     };
 
@@ -416,6 +417,7 @@ export async function startTournamentSession(db, {
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
       standings,
+      liveAuthority: true,
       startedAt: Date.now(),
     };
 
@@ -587,6 +589,7 @@ export async function startContestSession(db, {
       prize,
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
+      liveAuthority: true,
       startedAt: Date.now(),
     };
 

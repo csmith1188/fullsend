@@ -1407,6 +1407,7 @@ export class CanvasMenuUI {
 
     if (isRaceStatus) this._renderRaceStatusOverlay(ctx, vm);
     else if (m === 'LOADING' || m === 'GATE') this._renderBoot(ctx, vm, bgFocusId);
+    else if (m === 'RACE_LOADING') this._renderRaceLoading(ctx, vm);
     else if (m === 'TITLE') this._renderTitle(ctx, vm, bgFocusId);
     else if (m === 'BUILD_MENU') this._renderBuildMenu(ctx, vm, bgFocusId);
     else if (m === 'ONLINE_SINGLE_MENU') this._renderOnlineSingleMenu(ctx, vm, bgFocusId);
@@ -1588,6 +1589,46 @@ export class CanvasMenuUI {
         onClick: vm.actions.retryBoot,
       });
     }
+  }
+
+  _renderRaceLoading(ctx, vm) {
+    const loading = vm.raceLoading || { progress: 0, label: 'PREPARING RACE' };
+    const fw = 980;
+    const fh = 430;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    const barW = 720;
+    const barH = 28;
+    const barX = Math.round((UI_W - barW) * 0.5);
+    const barY = fy + 300;
+    const progress = Math.max(0, Math.min(1, Number(loading.progress) || 0));
+
+    this._drawFrame(ctx, fx, fy, fw, fh);
+    this._drawWordmark(ctx, fy + 100);
+    this._drawRacingStripe(ctx, fy + 150, 640);
+
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('PREPARING YOUR RACE', UI_W * 0.5, fy + 210);
+
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(barX + 4, barY + 4, barW, barH);
+    ctx.fillStyle = '#091129';
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = COL.gold;
+    ctx.fillRect(barX + 3, barY + 3, Math.round((barW - 6) * progress), barH - 6);
+    ctx.strokeStyle = '#fff2a6';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(barX + 1, barY + 1, barW - 2, barH - 2);
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(this._fitText(ctx, String(loading.label || 'PREPARING RACE').toUpperCase(), barW), UI_W * 0.5, barY + 64);
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.textDim;
+    ctx.fillText(`${Math.round(progress * 100)}%`, UI_W * 0.5, barY + 98);
   }
 
   _renderGateAuthModal(ctx, vm, focusId) {

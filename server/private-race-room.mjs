@@ -479,7 +479,24 @@ export class PrivateRaceRoom {
         disconnected: !this.clients.get(r.playerNum === 1 ? 'P1' : 'P2')?.connected,
         rank: r.rank,
       })),
-      boulders: [],
+      boulders: this.sim.boulders.map((b) => ({
+        id: b.id,
+        x: b.x,
+        y: b.y,
+        z: b.z,
+        groundZ: b.groundZ,
+        vx: b.vx || 0,
+        vy: b.vy || 0,
+        vz: b.vz || 0,
+        size: b.size,
+        radius: b.radius,
+        height: b.height,
+        weightFactor: b.weightFactor,
+        variant: b.variant || 0,
+        hit: Boolean(b.hit),
+        stoppedTimer: b.stoppedTimer || 0,
+        despawned: Boolean(b.despawned),
+      })),
     };
     for (const client of this.clients.values()) {
       if (client.connected) sendJson(client.ws, payload);

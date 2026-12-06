@@ -146,6 +146,10 @@ let latestPad2 = latestPads.p2;
 
 const gameState = {
   mode: 'LOADING',
+  raceLoading: {
+    progress: 0,
+    label: 'PREPARING RACE',
+  },
   boot: {
     phase: 'manifest',
     loaded: 0,
@@ -319,15 +323,19 @@ const onlineClient = new OnlineClient({
   onMatchStart: (msg) => {
     if (msg.authorityMode === 'private') {
       if (activeRaceSession) activeRaceSession.liveAuthority = true;
-      gameState.mode = 'COUNTDOWN';
       gameState.countdownTimer = msg.countdownTimer ?? 3;
       onlineClient.startInputPump(
         readOnlineInput,
         gameState.player2Active ? readPlayer2Input : null
       );
-      syncUICanvasVisibility();
+      finishRaceLoading();
     } else {
-      startOnlineMatch(msg);
+      beginRaceLoading('LOADING ONLINE RACE', 0.18);
+      startOnlineMatch(msg).catch((err) => {
+        console.error('Failed to load online race:', err);
+        cancelRaceLoading();
+        audio.playMenuError();
+      });
     }
   },
   onPlayerDisconnected: (racerId) => {
@@ -368,6 +376,11 @@ const onlineClient = new OnlineClient({
     await showFinishScreen(gameState.racers);
   },
   onDisconnect: () => {
+    if (gameState.mode === 'RACE_LOADING' && raceLoadingAwaitingServerSync) {
+      cancelRaceLoading(true);
+      audio.playMenuError();
+      return;
+    }
     if (gameState.sessionMode === 'ONLINE' && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING' || gameState.mode === 'PAUSED')) {
       openMainMenu();
     }
@@ -1125,6 +1138,7 @@ function openVehicleSelectModal({
   emptyMessage = '',
   canGoToGarage = true,
   syncBuildOnSelect = true,
+  loadingOnSelect = false,
   playerNum = 1,
   p1PickedBuildIdx = null,
   onSelect = null,
@@ -1161,6 +1175,7 @@ function openVehicleSelectModal({
     errorText,
     canGoToGarage: Boolean(canGoToGarage),
     syncBuildOnSelect: syncBuildOnSelect !== false,
+    loadingOnSelect: Boolean(loadingOnSelect),
     playerNum: playerNum === 2 ? 2 : 1,
     p1PickedBuildIdx: Number.isInteger(p1PickedBuildIdx) ? p1PickedBuildIdx : null,
     busy: false,
@@ -1189,13 +1204,22 @@ async function confirmVehicleSelect(entryIdx) {
   const modal = vehicleSelectModal;
   modal.busy = true;
   audio.playMenuSelect();
-  if (modal.syncBuildOnSelect) {
-    await playerStore.selectBuild(entry.buildIdx);
-    garage.syncUI();
-  }
   vehicleSelectModal = null;
-  if (modal.onSelect) {
-    await modal.onSelect(entry.buildIdx);
+  if (modal.loadingOnSelect) {
+    beginRaceLoading('SYNCING VEHICLE', 0.08);
+  }
+  try {
+    if (modal.syncBuildOnSelect) {
+      await playerStore.selectBuild(entry.buildIdx);
+      garage.syncUI();
+    }
+    if (modal.onSelect) {
+      await modal.onSelect(entry.buildIdx);
+    }
+  } catch (err) {
+    console.error('Failed to start race from vehicle selection:', err);
+    cancelRaceLoading();
+    audio.playMenuError();
   }
 }
 
@@ -1219,6 +1243,7 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, all
       rightPill,
       entryFee,
       allowIncomplete,
+      loadingOnSelect: true,
       onSelect: () => onStart(),
     });
     return;
@@ -1245,6 +1270,7 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, all
           playerNum: 2,
           p1PickedBuildIdx: p1BuildIdx,
           syncBuildOnSelect: false,
+          loadingOnSelect: true,
           onSelect: (p2BuildIdx) => {
             gameState.player2BuildIdx = p2BuildIdx;
             return onStart();
@@ -1356,6 +1382,7 @@ function promptTournamentBackupVehicle(t, nextRoundIdx) {
     subtitle: 'YOUR CAR BROKE! SELECT A BACKUP VEHICLE TO CONTINUE THE TOURNAMENT',
     canGoToGarage: false,
     syncBuildOnSelect: false,
+    loadingOnSelect: true,
     onSelect: async (nextIdx) => {
       if (t && t.tournamentId) {
         try {
@@ -1746,6 +1773,40 @@ function makeClientRequestId() {
 
 let isStartingRace = false;
 let pendingFinishSubmission = null;
+let raceLoadingReturnMode = null;
+let raceLoadingAwaitingServerSync = false;
+
+function beginRaceLoading(label = 'PREPARING RACE', progress = 0.08) {
+  if (gameState.mode !== 'RACE_LOADING') {
+    raceLoadingReturnMode = gameState.mode;
+    raceLoadingAwaitingServerSync = false;
+  }
+  gameState.raceLoading = { progress, label };
+  gameState.mode = 'RACE_LOADING';
+  syncUICanvasVisibility();
+}
+
+function updateRaceLoading(label, progress) {
+  if (gameState.mode !== 'RACE_LOADING') return;
+  gameState.raceLoading = { progress: Math.max(0, Math.min(1, progress)), label };
+}
+
+function cancelRaceLoading(force = false) {
+  if (gameState.mode !== 'RACE_LOADING') return;
+  if (raceLoadingAwaitingServerSync && !force) return;
+  gameState.mode = raceLoadingReturnMode || 'TITLE';
+  raceLoadingReturnMode = null;
+  raceLoadingAwaitingServerSync = false;
+  syncUICanvasVisibility();
+}
+
+function finishRaceLoading() {
+  updateRaceLoading('RACE GRID READY', 1);
+  gameState.mode = 'COUNTDOWN';
+  raceLoadingReturnMode = null;
+  raceLoadingAwaitingServerSync = false;
+  syncUICanvasVisibility();
+}
 
 function setupRacers(includeAI, seed = null, { descriptor = null, allowIncomplete = false } = {}) {
   const info = garage.getActiveBuildWithStats();
@@ -1943,14 +2004,26 @@ function recordRaceInputFrame(rleArr, input) {
   encodeRaceInputFrame(rleArr, input, MAX_REPLAY_TICKS);
 }
 
-async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed = null, isRain = null, weather = null, descriptor = null }) {
+async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed = null, isRain = null, weather = null, descriptor = null, waitForServerSync = false }) {
   const allowIncomplete = sessionMode === 'PRACTICE';
-  if (!gameState.assets) return;
+  if (!gameState.assets) {
+    cancelRaceLoading();
+    return;
+  }
   if (allowIncomplete) {
     const activeBuild = playerStore.getActiveBuild();
-    if (!activeBuild || activeBuild.listedForSale) return;
+    if (!activeBuild || activeBuild.listedForSale) {
+      cancelRaceLoading();
+      return;
+    }
   } else if (!descriptor && !checkActiveBuildReady()) {
+    cancelRaceLoading();
     return;
+  }
+  if (gameState.mode === 'RACE_LOADING') {
+    updateRaceLoading('LOADING TRACK', Math.max(gameState.raceLoading.progress, 0.58));
+  } else {
+    beginRaceLoading('LOADING TRACK', 0.48);
   }
   audio.unlock();
   audio.resetRaceTracking();
@@ -1960,28 +2033,54 @@ async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed =
     ? getWeatherMode(effectiveWeather, effectiveIsRain != null ? Boolean(effectiveIsRain) : undefined)
     : getWeatherMode(null, effectiveIsRain != null ? Boolean(effectiveIsRain) : (Math.random() < RAIN_CHANCE));
   gameState.weather = weatherMode.id;
-  await ensureMapLoaded(mapDef, weatherMode.isRain);
+  try {
+    await ensureMapLoaded(mapDef, weatherMode.isRain);
+  } catch (err) {
+    cancelRaceLoading();
+    throw err;
+  }
+  updateRaceLoading('BUILDING RACE GRID', 0.76);
   gameState.sessionMode = sessionMode;
   gameState.totalLaps = (descriptor && descriptor.totalLaps) || totalLaps;
   finishData = null;
   pendingFinishSubmission = null;
   finishScreenSeq += 1;
-  const ok = setupRacers(includeAI, descriptor ? descriptor.seed : seed, { descriptor, allowIncomplete });
-  if (!ok) return;
+  let ok;
+  try {
+    ok = setupRacers(includeAI, descriptor ? descriptor.seed : seed, { descriptor, allowIncomplete });
+  } catch (err) {
+    cancelRaceLoading();
+    throw err;
+  }
+  if (!ok) {
+    cancelRaceLoading();
+    return;
+  }
+  updateRaceLoading('SYNCING RACERS', 0.94);
   gameState.raceTime = 0;
   gameState.countdownTimer = 3.0;
-  gameState.mode = 'COUNTDOWN';
-  syncUICanvasVisibility();
+  if (waitForServerSync) {
+    raceLoadingAwaitingServerSync = true;
+    updateRaceLoading('WAITING FOR SERVER SYNC', 0.98);
+  } else {
+    finishRaceLoading();
+  }
 }
 
 async function startOnlineMatch(msg) {
-  if (!gameState.assets || !msg) return;
+  if (!gameState.assets || !msg) {
+    cancelRaceLoading();
+    return;
+  }
+  beginRaceLoading('LOADING ONLINE RACE', 0.18);
   const mapDef = MAPS.find((m) => m.id === msg.mapId) || MAPS[0];
   audio.unlock();
   audio.resetRaceTracking();
   const rainActive = Boolean(msg.isRain);
   gameState.weather = rainActive ? 'rain' : 'clear';
+  updateRaceLoading('LOADING TRACK', 0.48);
   await ensureMapLoaded(mapDef, rainActive);
+  updateRaceLoading('BUILDING PLAYER GRID', 0.76);
 
   if (msg.playerMoney != null) {
     playerStore.setMoneyFromServer(msg.playerMoney);
@@ -2075,9 +2174,9 @@ async function startOnlineMatch(msg) {
   gameState.countdownTimer = msg.countdownTimer ?? 3.0;
   gameState.onlineFinishGraceTimer = null;
   gameState.onlineAuthFinished = false;
-  gameState.mode = 'COUNTDOWN';
+  updateRaceLoading('SYNCING PLAYERS', 0.94);
   onlineClient.startInputPump(readOnlineInput);
-  syncUICanvasVisibility();
+  finishRaceLoading();
 }
 
 function handleOnlinePlayerDisconnected(racerId) {
@@ -2476,25 +2575,38 @@ function showOnlineFinishScreen(msg) {
 }
 
 async function startPractice(weatherId = gameState.weather || 'clear') {
-  if (!playerStore.getActiveBuild()) return;
+  if (!playerStore.getActiveBuild()) {
+    cancelRaceLoading();
+    return;
+  }
+  beginRaceLoading('PREPARING PRACTICE RACE', 0.16);
   gameState.tournament = null;
   gameState.contest = null;
   resetRaceInputLog(null);
   const mapDef = MAPS[0]; // Always default map (Canyon Rallycross)
   const seed = Math.floor(Math.random() * 0x7fffffff);
-  await launchSession({
-    sessionMode: 'PRACTICE',
-    mapDef,
-    includeAI: false,
-    totalLaps: Infinity,
-    seed,
-    weather: weatherId,
-  });
+  try {
+    await launchSession({
+      sessionMode: 'PRACTICE',
+      mapDef,
+      includeAI: false,
+      totalLaps: Infinity,
+      seed,
+      weather: weatherId,
+    });
+  } catch (err) {
+    console.error('Failed to start Practice session:', err);
+    cancelRaceLoading();
+    audio.playMenuError();
+  }
 }
 
 async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = 'clear') {
-  if (isStartingRace) return;
-  if (!checkActiveBuildReady()) return;
+  if (isStartingRace || !checkActiveBuildReady()) {
+    cancelRaceLoading();
+    return;
+  }
+  beginRaceLoading('CONTACTING RACE SERVER', 0.16);
   isStartingRace = true;
   try {
     gameState.tournament = null;
@@ -2506,6 +2618,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = '
     if (!isLoggedIn) {
       const seed = Math.floor(Math.random() * 0x7fffffff);
       resetRaceInputLog(null);
+      updateRaceLoading('PREPARING TIME TRIAL', 0.34);
       await launchSession({
         sessionMode: 'TIME_TRIAL',
         mapDef,
@@ -2517,6 +2630,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = '
       });
       return;
     }
+    updateRaceLoading('CONTACTING RACE SERVER', 0.28);
     const p2Active = Boolean(gameState.player2Active);
     const p2Info = p2Active ? getPlayer2BuildInfo() : null;
     const resp = await fetch('/api/races/time-trial/start', {
@@ -2540,6 +2654,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = '
       audio.playMenuError();
       return;
     }
+    updateRaceLoading('RACE DATA RECEIVED', 0.52);
     const descriptor = data.descriptor || null;
     const serverWeather = normalizeLeaderboardWeather((descriptor && descriptor.weather) ?? data.weather ?? weatherMode.id, Boolean((descriptor && descriptor.isRain) ?? data.isRain));
     const serverWeatherMode = getWeatherMode(serverWeather, Boolean((descriptor && descriptor.isRain) ?? data.isRain));
@@ -2559,15 +2674,18 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = '
       weather: serverWeatherMode.id,
       isRain: Boolean(serverWeatherMode.isRain),
       descriptor,
+      waitForServerSync: data.authorityMode === 'live',
     });
     if (data.authorityMode === 'live') {
       onlineClient.connectPrivateRace(data.raceId, 0);
     }
   } catch (err) {
     console.error('Failed to start Time Trial session:', err);
+    cancelRaceLoading(true);
     audio.playMenuError();
   } finally {
     isStartingRace = false;
+    cancelRaceLoading();
   }
 }
 
@@ -2575,21 +2693,26 @@ async function startTournament(
   cupId = gameState.selectedTournCupId,
   classId = gameState.selectedTournClassId
 ) {
-  if (isStartingRace) return;
-  if (!checkActiveBuildReady()) return;
+  if (isStartingRace || !checkActiveBuildReady()) {
+    cancelRaceLoading();
+    return;
+  }
   const cup = getCupById(cupId);
   const cupClass = getCupClassById(classId);
   const entryFee = getCupEntryFee(cup, cupClass.id);
   if (entryFee > 0 && playerStore.getMoney() < entryFee) {
+    cancelRaceLoading();
     audio.playMenuError();
     return;
   }
 
+  beginRaceLoading('CONTACTING RACE SERVER', 0.16);
   isStartingRace = true;
   try {
     const p2Active = Boolean(gameState.player2Active);
     const p2Info = p2Active ? getPlayer2BuildInfo() : null;
     let startData;
+    updateRaceLoading('CONTACTING RACE SERVER', 0.28);
     const resp = await fetch('/api/races/tournament/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2611,6 +2734,7 @@ async function startTournament(
       audio.playMenuError();
       return;
     }
+    updateRaceLoading('RACE DATA RECEIVED', 0.52);
 
     if (startData.player) {
       playerStore.applyServerState(startData.player);
@@ -2684,9 +2808,11 @@ async function startTournament(
     await startTournamentRound(0);
   } catch (err) {
     console.error('Failed to start Tournament session:', err);
+    cancelRaceLoading(true);
     audio.playMenuError();
   } finally {
     isStartingRace = false;
+    cancelRaceLoading();
   }
 }
 
@@ -2694,21 +2820,26 @@ async function startContest(
   cupId = gameState.selectedContestCupId,
   classId = gameState.selectedContestClassId
 ) {
-  if (isStartingRace) return;
-  if (!checkActiveBuildReady()) return;
+  if (isStartingRace || !checkActiveBuildReady()) {
+    cancelRaceLoading();
+    return;
+  }
   const cup = getCupById(cupId);
   const cupClass = getCupClassById(classId);
   const entryFee = getContestEntryFee(cup, cupClass.id);
   const prize = getContestPrize(cup, cupClass.id);
   if (entryFee > 0 && playerStore.getMoney() < entryFee) {
+    cancelRaceLoading();
     audio.playMenuError();
     return;
   }
 
+  beginRaceLoading('CONTACTING RACE SERVER', 0.16);
   isStartingRace = true;
   try {
     const p2Active = Boolean(gameState.player2Active);
     const p2Info = p2Active ? getPlayer2BuildInfo() : null;
+    updateRaceLoading('CONTACTING RACE SERVER', 0.28);
     const resp = await fetch('/api/races/contest/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2730,6 +2861,7 @@ async function startContest(
       audio.playMenuError();
       return;
     }
+    updateRaceLoading('RACE DATA RECEIVED', 0.52);
 
     if (startData.player) {
       playerStore.applyServerState(startData.player);
@@ -2777,20 +2909,26 @@ async function startContest(
       weather: gameState.contest.weather,
       isRain: gameState.contest.isRain,
       descriptor,
+      waitForServerSync: Boolean(gameState.contest.liveAuthority),
     });
     if (gameState.contest.liveAuthority) {
       onlineClient.connectPrivateRace(startData.contestId, 0);
     }
   } catch (err) {
     console.error('Failed to start Contest session:', err);
+    cancelRaceLoading(true);
     audio.playMenuError();
   } finally {
     isStartingRace = false;
+    cancelRaceLoading();
   }
 }
 
 async function startTournamentRound(roundIdx) {
-  if (!gameState.tournament) return;
+  if (!gameState.tournament) {
+    cancelRaceLoading();
+    return;
+  }
   if (!checkActiveBuildReady()) {
     const validBackups = getValidBuildIndices();
     if (validBackups.length > 0) {
@@ -2805,6 +2943,11 @@ async function startTournamentRound(roundIdx) {
     return;
   }
   const t = gameState.tournament;
+  if (gameState.mode === 'RACE_LOADING') {
+    updateRaceLoading('PREPARING TOURNAMENT ROUND', Math.max(gameState.raceLoading.progress, 0.56));
+  } else {
+    beginRaceLoading('PREPARING TOURNAMENT ROUND', 0.22);
+  }
   const cupMaps = t.maps || MAPS;
   const descriptor = (t.nextDescriptor && t.nextDescriptor.round === roundIdx) ? t.nextDescriptor : null;
   const mapDef = (descriptor && MAPS.find((m) => m.id === descriptor.mapId)) || cupMaps[roundIdx] || cupMaps[0];
@@ -2827,6 +2970,7 @@ async function startTournamentRound(roundIdx) {
     seed: roundSeed,
     isRain: roundIsRain,
     descriptor,
+    waitForServerSync: Boolean(t.liveAuthority),
   });
   if (t.liveAuthority) {
     onlineClient.connectPrivateRace(t.tournamentId, roundIdx);
@@ -6481,6 +6625,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
   return {
     mode: gameState.mode,
     boot: gameState.boot,
+    raceLoading: gameState.raceLoading,
     gateAuthOpen,
     gateAuthIdx,
     gateAuthError,

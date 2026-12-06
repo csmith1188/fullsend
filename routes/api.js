@@ -105,6 +105,11 @@ function sendSettlementResult(res, result) {
   if (result.ok) {
     return res.status(result.status || 200).json(result.data);
   }
+
+  function liveAuthorityEnabled(envName) {
+    const raw = process.env[envName];
+    return raw == null ? true : raw !== '0' && String(raw).trim().toLowerCase() !== 'false';
+  }
   const body = {
     ok: false,
     verified: false,
@@ -1258,7 +1263,7 @@ router.post('/races/time-trial/start', async (req, res) => {
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
     });
-    if (result.ok && process.env.LIVE_AUTHORITY_TIME_TRIAL === '1') {
+    if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TIME_TRIAL')) {
       result.data.authorityMode = 'live';
     }
     return sendSettlementResult(res, result);
@@ -1371,6 +1376,25 @@ router.post('/races/time-trial/finish', async (req, res) => {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
+    if (req.body?.raceId) {
+      const liveSession = await db.get(
+        `SELECT meta_json FROM race_sessions
+         WHERE user_id = ? AND mode = 'TIME_TRIAL' AND race_id = ? AND round = 0`,
+        [userId, req.body.raceId]
+      );
+      if (liveSession) {
+        let meta = {};
+        try { meta = JSON.parse(liveSession.meta_json || '{}'); } catch {}
+        if (meta.liveAuthority) {
+          return res.status(409).json({
+            ok: false,
+            code: 'LIVE_AUTHORITY_REQUIRED',
+            error: 'This race is live-authoritative. Submit or replay evidence is not accepted.',
+          });
+        }
+      }
+    }
+
     const { raceSettlement } = await loadEsmModules();
     const result = await raceSettlement.settleTimeTrialFinish(db, {
       userId,
@@ -1406,7 +1430,7 @@ router.post('/races/tournament/start', async (req, res) => {
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
     });
-    if (result.ok && process.env.LIVE_AUTHORITY_TOURNAMENT === '1') {
+    if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TOURNAMENT')) {
       result.data.authorityMode = 'live';
     }
     return sendSettlementResult(res, result);
@@ -1459,6 +1483,26 @@ router.post('/races/tournament/round-finish', async (req, res) => {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
+    if (req.body?.tournamentId) {
+      const round = Number(req.body.round) || 0;
+      const liveSession = await db.get(
+        `SELECT meta_json FROM race_sessions
+         WHERE user_id = ? AND mode = 'TOURNAMENT' AND race_id = ? AND round = ?`,
+        [userId, req.body.tournamentId, round]
+      );
+      if (liveSession) {
+        let meta = {};
+        try { meta = JSON.parse(liveSession.meta_json || '{}'); } catch {}
+        if (meta.liveAuthority) {
+          return res.status(409).json({
+            ok: false,
+            code: 'LIVE_AUTHORITY_REQUIRED',
+            error: 'This tournament round is live-authoritative. Replay evidence is not accepted.',
+          });
+        }
+      }
+    }
+
     const { raceSettlement } = await loadEsmModules();
     const result = await raceSettlement.settleTournamentRoundFinish(db, {
       userId,
@@ -1495,7 +1539,7 @@ router.post('/races/contest/start', async (req, res) => {
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
     });
-    if (result.ok && process.env.LIVE_AUTHORITY_CONTEST === '1') {
+    if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_CONTEST')) {
       result.data.authorityMode = 'live';
     }
     return sendSettlementResult(res, result);
@@ -1529,6 +1573,25 @@ router.post('/races/contest/finish', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
+
+    if (req.body?.contestId) {
+      const liveSession = await db.get(
+        `SELECT meta_json FROM race_sessions
+         WHERE user_id = ? AND mode = 'CONTEST' AND race_id = ? AND round = 0`,
+        [userId, req.body.contestId]
+      );
+      if (liveSession) {
+        let meta = {};
+        try { meta = JSON.parse(liveSession.meta_json || '{}'); } catch {}
+        if (meta.liveAuthority) {
+          return res.status(409).json({
+            ok: false,
+            code: 'LIVE_AUTHORITY_REQUIRED',
+            error: 'This contest is live-authoritative. Replay evidence is not accepted.',
+          });
+        }
+      }
+    }
 
     const { raceSettlement } = await loadEsmModules();
     const result = await raceSettlement.settleContestFinish(db, {
