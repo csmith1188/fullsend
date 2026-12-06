@@ -7,7 +7,7 @@ import { RACE_GRID_SIZE } from './config.js';
 import { stepRacerPhysics, resolveBoulderCollisions, stepBoulders, spawnParticle } from './physics.js';
 
 const FIXED_DT = 1 / 60;
-const INTERP_DELAY_MS = 50; // 1.5x the 30Hz snapshot interval for tight position & collision alignment
+const INTERP_DELAY_MS = 50;
 const MAX_EXTRAPOLATION_SEC = 0.08;
 const SNAP_ERROR_THRESHOLD = 25;
 const MAX_SNAPSHOTS = 24;
@@ -156,6 +156,7 @@ export class OnlineClient {
     this.pendingInputsP2 = [];
     this.snapshots = [];
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
+    this.visualErrP2 = { x: 0, y: 0, z: 0, heading: 0 };
     this.dummyParticles = [];
     this.pendingReconcile = null;
     this.pendingBoulderUpdates = null;
@@ -171,6 +172,7 @@ export class OnlineClient {
     this.pendingInputsP2 = [];
     this.snapshots = [];
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
+    this.visualErrP2 = { x: 0, y: 0, z: 0, heading: 0 };
     this.pendingReconcile = null;
     this.pendingBoulderUpdates = null;
     this.latestPhase = 'COUNTDOWN';
@@ -181,15 +183,20 @@ export class OnlineClient {
     this.authExploded = false;
   }
 
+  _visualErrorFor(racerId) {
+    return this.privateRaceId && racerId === 'P2' ? this.visualErrP2 : this.visualErr;
+  }
+
   /**
-   * Decoupled 30 Hz input pump so low-FPS render frames never starve the server.
+   * Decoupled input pump so low-FPS render frames never starve the server.
    */
   startInputPump(readInputFn, readInputP2Fn = null) {
     this.stopInputPump();
     if (typeof readInputFn !== 'function') return;
     this.inputReader = readInputFn;
     this.inputReaderP2 = readInputP2Fn;
-    this.inputPumpInterval = setInterval(() => this._pumpInput(), INPUT_PUMP_MS);
+    const pumpMs = this.privateRaceId ? 16 : INPUT_PUMP_MS;
+    this.inputPumpInterval = setInterval(() => this._pumpInput(), pumpMs);
   }
 
   stopInputPump() {
@@ -663,6 +670,8 @@ export class OnlineClient {
     // Reset to authoritative server state
     applySnapshotToRacer(localRacer, auth);
 
+    const visualErr = this._visualErrorFor(racerId);
+
     // Dynamically cap replay ticks when client FPS is struggling so the player
     // sees where the server actually has their car instead of diverging locally.
     let maxReplayTicks = 8;
@@ -673,12 +682,12 @@ export class OnlineClient {
     }
 
     // Replay unacknowledged local inputs only while racing and not authoritatively done
-    if (!this.privateRaceId && snap.phase === 'RACING' && !this.authFinished && !this.authExploded && maxReplayTicks > 0) {
+    if (snap.phase === 'RACING' && !this.authFinished && !this.authExploded && maxReplayTicks > 0) {
       this.dummyParticles.length = 0;
       let replayedTicks = 0;
-      for (let i = 0; i < this.pendingInputs.length && replayedTicks < maxReplayTicks; i++) {
-        const item = this.pendingInputs[i];
-        const nextTimeMs = (i + 1 < this.pendingInputs.length) ? this.pendingInputs[i + 1].sentAt : nowMs;
+      for (let i = 0; i < pendingForRacer.length && replayedTicks < maxReplayTicks; i++) {
+        const item = pendingForRacer[i];
+        const nextTimeMs = (i + 1 < pendingForRacer.length) ? pendingForRacer[i + 1].sentAt : nowMs;
         const spanSec = Math.max(FIXED_DT, Math.min(0.05, (nextTimeMs - item.sentAt) / 1000));
         const ticksForItem = Math.max(1, Math.min(maxReplayTicks - replayedTicks, Math.round(spanSec / FIXED_DT)));
         for (let t = 0; t < ticksForItem; t++) {
@@ -703,8 +712,7 @@ export class OnlineClient {
         }
       }
     } else if (this.authFinished || this.authExploded || snap.phase !== 'RACING') {
-      if (racerId === 'P2') this.pendingInputsP2.length = 0;
-      else this.pendingInputs.length = 0;
+      pendingForRacer.length = 0;
     }
 
     // Smooth visual error offset so minor corrections don't jitter
@@ -714,15 +722,15 @@ export class OnlineClient {
     const dHeading = wrapAngle(prevVisHeading - localRacer.heading);
 
     if (Math.hypot(dx, dy) > SNAP_ERROR_THRESHOLD || localRacer.exploded) {
-      this.visualErr.x = 0;
-      this.visualErr.y = 0;
-      this.visualErr.z = 0;
-      this.visualErr.heading = 0;
+      visualErr.x = 0;
+      visualErr.y = 0;
+      visualErr.z = 0;
+      visualErr.heading = 0;
     } else {
-      this.visualErr.x = dx;
-      this.visualErr.y = dy;
-      this.visualErr.z = dz;
-      this.visualErr.heading = dHeading;
+      visualErr.x = dx;
+      visualErr.y = dy;
+      visualErr.z = dz;
+      visualErr.heading = dHeading;
       localRacer.x += dx;
       localRacer.y += dy;
       localRacer.z += dz;
@@ -804,16 +812,17 @@ export class OnlineClient {
 
   /**
    * Predict local player physics for one 60Hz fixed tick.
-   * Network input transmission is handled independently by the 30 Hz input pump.
+   * Network input transmission is handled independently by the input pump.
    */
-  stepLocalPrediction(localRacer, input, track, dt, raceTime, particles, totalLaps, racers = null, boulders = null, authoritativeDone = null) {
+  stepLocalPrediction(localRacer, input, track, dt, raceTime, particles, totalLaps, racers = null, boulders = null, authoritativeDone = null, racerId = 'P1') {
     if (!localRacer || !track) return;
+    const visualErr = this._visualErrorFor(racerId);
 
     // Strip visual error so physics runs strictly on pure predicted state
-    localRacer.x -= this.visualErr.x;
-    localRacer.y -= this.visualErr.y;
-    localRacer.z -= this.visualErr.z;
-    localRacer.heading -= this.visualErr.heading;
+    localRacer.x -= visualErr.x;
+    localRacer.y -= visualErr.y;
+    localRacer.z -= visualErr.z;
+    localRacer.heading -= visualErr.heading;
 
     const authDone = authoritativeDone == null ? (this.authFinished || this.authExploded) : authoritativeDone;
     if (this.latestPhase === 'RACING' && !authDone) {
@@ -837,54 +846,56 @@ export class OnlineClient {
         localRacer.finished = false;
         localRacer.finishTime = 0;
       }
-      this._predictLocalCollisions(localRacer, racers, particles);
+      // Private rooms already resolve racer collisions on the authoritative server.
+      if (!this.privateRaceId) this._predictLocalCollisions(localRacer, racers, particles);
       if (boulders && boulders.length > 0) {
         resolveBoulderCollisions([localRacer], boulders, particles);
       }
     }
 
     // Re-apply smooth visual offset for rendering & camera
-    localRacer.x += this.visualErr.x;
-    localRacer.y += this.visualErr.y;
-    localRacer.z += this.visualErr.z;
-    localRacer.heading += this.visualErr.heading;
+    localRacer.x += visualErr.x;
+    localRacer.y += visualErr.y;
+    localRacer.z += visualErr.z;
+    localRacer.heading += visualErr.heading;
   }
 
   /**
    * Decay visual reconciliation offset once per render frame using real elapsed time
    * so low-FPS clients don't smooth corrections in slow motion.
    */
-  decayVisualError(localRacer, rawDt) {
+  decayVisualError(localRacer, rawDt, racerId = 'P1') {
     if (!localRacer) return;
+    const visualErr = this._visualErrorFor(racerId);
     if (
-      this.visualErr.x === 0 &&
-      this.visualErr.y === 0 &&
-      this.visualErr.z === 0 &&
-      this.visualErr.heading === 0
+      visualErr.x === 0 &&
+      visualErr.y === 0 &&
+      visualErr.z === 0 &&
+      visualErr.heading === 0
     ) {
       return;
     }
 
-    localRacer.x -= this.visualErr.x;
-    localRacer.y -= this.visualErr.y;
-    localRacer.z -= this.visualErr.z;
-    localRacer.heading -= this.visualErr.heading;
+    localRacer.x -= visualErr.x;
+    localRacer.y -= visualErr.y;
+    localRacer.z -= visualErr.z;
+    localRacer.heading -= visualErr.heading;
 
     const clampedDt = Math.max(0.001, Math.min(0.25, Number(rawDt) || FIXED_DT));
     const decay = Math.exp(-14 * clampedDt);
-    this.visualErr.x *= decay;
-    this.visualErr.y *= decay;
-    this.visualErr.z *= decay;
-    this.visualErr.heading *= decay;
-    if (Math.abs(this.visualErr.x) < 0.01) this.visualErr.x = 0;
-    if (Math.abs(this.visualErr.y) < 0.01) this.visualErr.y = 0;
-    if (Math.abs(this.visualErr.z) < 0.01) this.visualErr.z = 0;
-    if (Math.abs(this.visualErr.heading) < 0.001) this.visualErr.heading = 0;
+    visualErr.x *= decay;
+    visualErr.y *= decay;
+    visualErr.z *= decay;
+    visualErr.heading *= decay;
+    if (Math.abs(visualErr.x) < 0.01) visualErr.x = 0;
+    if (Math.abs(visualErr.y) < 0.01) visualErr.y = 0;
+    if (Math.abs(visualErr.z) < 0.01) visualErr.z = 0;
+    if (Math.abs(visualErr.heading) < 0.001) visualErr.heading = 0;
 
-    localRacer.x += this.visualErr.x;
-    localRacer.y += this.visualErr.y;
-    localRacer.z += this.visualErr.z;
-    localRacer.heading += this.visualErr.heading;
+    localRacer.x += visualErr.x;
+    localRacer.y += visualErr.y;
+    localRacer.z += visualErr.z;
+    localRacer.heading += visualErr.heading;
   }
 
   /**
@@ -940,6 +951,24 @@ export class OnlineClient {
             r.bounceOffset = lerp(a.bounceOffset, b.bounceOffset, t);
             r.rpm = lerp(a.rpm, b.rpm, t);
           }
+        } else if (renderServerTime < this.snapshots[0].serverTime) {
+          const earliest = this.snapshots[0].byId.get(r.id);
+          if (earliest) {
+            r.x = earliest.x;
+            r.y = earliest.y;
+            r.z = earliest.z;
+            r.groundZ = earliest.groundZ;
+            r.heading = earliest.heading;
+            r.speed = earliest.speed;
+            r.visualYaw = earliest.visualYaw;
+            r.bounceOffset = earliest.bounceOffset;
+            r.rpm = earliest.rpm;
+          }
+        } else if (renderServerTime > latest.serverTime && !latestState.exploded) {
+          const extrapSec = Math.min(MAX_EXTRAPOLATION_SEC, (renderServerTime - latest.serverTime) / 1000);
+          r.x = latestState.x + latestState.vx * extrapSec;
+          r.y = latestState.y + latestState.vy * extrapSec;
+          r.z = Math.max(latestState.groundZ, latestState.z + latestState.vz * extrapSec);
         }
       } else if (foundBracket) {
         const a = s0.byId.get(r.id);

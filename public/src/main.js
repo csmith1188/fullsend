@@ -6355,6 +6355,52 @@ function stepSimulation(dt) {
       }
     }
 
+    if (activeRaceSession && activeRaceSession.liveAuthority) {
+      const neutralInput = { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
+      const latestSnapshot = onlineClient.snapshots[onlineClient.snapshots.length - 1];
+      const p1Auth = latestSnapshot && latestSnapshot.byId.get('P1');
+      const p1AuthDone = Boolean(p1Auth && (p1Auth.finished || p1Auth.exploded));
+      const p1Input = gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING'
+        ? readPlayerInput()
+        : neutralInput;
+      onlineClient.stepLocalPrediction(
+        gameState.player,
+        p1Input,
+        gameState.track,
+        dt,
+        gameState.raceTime,
+        gameState.particles,
+        gameState.totalLaps,
+        gameState.racers,
+        gameState.boulders,
+        p1AuthDone,
+        'P1'
+      );
+      if (gameState.player2Active && gameState.player2) {
+        const p2Input = gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING'
+          ? readPlayer2Input()
+          : neutralInput;
+        let p2AuthDone = false;
+        if (latestSnapshot) {
+          const p2Auth = latestSnapshot.byId.get('P2');
+          p2AuthDone = Boolean(p2Auth && (p2Auth.finished || p2Auth.exploded));
+        }
+        onlineClient.stepLocalPrediction(
+          gameState.player2,
+          p2Input,
+          gameState.track,
+          dt,
+          gameState.raceTime,
+          gameState.particles,
+          gameState.totalLaps,
+          gameState.racers,
+          gameState.boulders,
+          p2AuthDone,
+          'P2'
+        );
+      }
+    }
+
     onlineClient.applyBoulderSync(gameState.boulders, dt, gameState.track, gameState.particles);
     updateParticles(gameState.particles, dt);
     updateDnfAnnouncements(dt);
@@ -6830,6 +6876,9 @@ function loop(now) {
 
   if (isOnlineActive) {
     onlineClient.decayVisualError(gameState.player, rawFrameDt);
+    if (gameState.player2Active && gameState.player2) {
+      onlineClient.decayVisualError(gameState.player2, rawFrameDt, 'P2');
+    }
     onlineClient.applyRemoteInterpolation(gameState.racers);
     gameState.onlineFinishGraceTimer = onlineClient.latestFinishGraceTimer;
     gameState.onlineAuthFinished = onlineClient.authFinished;

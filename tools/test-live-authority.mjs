@@ -128,11 +128,18 @@ async function main() {
     p1Build: twoPlayerBuild,
     p2Build: twoPlayerBuild,
   });
+  const roomMessages = [];
+  const roomSocket = {
+    readyState: 3,
+    send(message) {
+      roomMessages.push(JSON.parse(message));
+    },
+  };
   const twoPlayerRoom = new PrivateRaceRoom({
     id: 'live-2p-room-test',
     descriptor: twoPlayerDescriptor,
     userId: 1,
-    ws: { readyState: 3, send() {} },
+    ws: roomSocket,
     username: 'LiveTest',
     dbGet: async () => null,
     dbRun: async () => ({ changes: 0 }),
@@ -159,6 +166,19 @@ async function main() {
     input: { throttle: 1, brake: 0, steer: 1 },
   });
   assert.equal(twoPlayerRoom.clients.get('P2').latestSeq, 7);
+  twoPlayerRoom.clients.get('P2').connected = false;
+  roomSocket.readyState = 1;
+  twoPlayerRoom._broadcastSnapshot();
+  const roomSnapshot = roomMessages.find((message) => message.type === 'state_snapshot');
+  assert.ok(roomSnapshot, 'Private room snapshot was not broadcast');
+  assert.equal(roomSnapshot.racers.find((r) => r.id === 'P1').disconnected, false);
+  assert.equal(roomSnapshot.racers.find((r) => r.id === 'P2').disconnected, true);
+  const snapshotAiRacers = roomSnapshot.racers.filter((r) => r.id !== 'P1' && r.id !== 'P2');
+  assert.ok(snapshotAiRacers.length > 0, 'Private race snapshot must include AI racers');
+  assert.ok(
+    snapshotAiRacers.every((r) => !r.disconnected),
+    'AI racers must not be marked disconnected'
+  );
   twoPlayerRoom.close();
 
   const contestStart = await startContestSession(db, {

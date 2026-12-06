@@ -516,7 +516,8 @@ export class PrivateRaceRoom {
         exploded: r.exploded,
         explodeTimer: r.explodeTimer,
         dnfReason: r.dnfReason || null,
-        disconnected: !this.clients.get(r.playerNum === 1 ? 'P1' : 'P2')?.connected,
+        disconnected: (r.playerNum === 1 || r.playerNum === 2) &&
+          !this.clients.get(r.playerNum === 1 ? 'P1' : 'P2')?.connected,
         rank: r.rank,
       })),
       boulders: this.sim.boulders.map((b) => ({
