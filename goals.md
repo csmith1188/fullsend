@@ -1,6 +1,4 @@
 # Bugs
-- [No. Leaderboard is wrong] Map shapes mean players start OOB and die as soon as the map loads. Show starting positions in map editor
-- Scoreboard is wrong. only shows 6 players. says two of them have died immediately
 - Garage isn't synced with client during race? engine blown, no voiceline, no garage
 - tournament results page shows wrong amount gained @bug1
 
@@ -10,7 +8,7 @@
 - Square + rotate with mouse wheel
 
 # Features
-- add new colors to amazon
+- add new colors to rainforest
 - fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
 - Tools decrease questions needed for a specific task (remove, install, repair)
 - Split screen games. Team scoring. Player (P1) and Player (P2) in online.

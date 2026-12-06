@@ -667,6 +667,7 @@ export class RetroAudioEngine {
     this.engineBus = null;
     this.sfxBus = null;
     this.radioBus = null;
+    this.bgmBus = null;
     this.dacFilter = null;
     this.compressor = null;
     this.pulse25 = null;
@@ -689,8 +690,12 @@ export class RetroAudioEngine {
     }
 
     this.volumes = this._loadVolumes();
-    this.bgmEl = null;
-    this.bgmPlayPending = false;
+    this.bgmBuffer = null;
+    this.bgmLoadPromise = null;
+    this.bgmSource = null;
+    this.bgmOffset = 0;
+    this.bgmStartedAt = 0;
+    this.bgmWanted = false;
     this.audioPreviewActive = false;
 
     this.lastMoveSoundAt = 0;
@@ -747,6 +752,7 @@ export class RetroAudioEngine {
         if (this.pageHidden) {
           if (this.ctx) this.silenceEngines(0.02);
           this.stopRadio();
+          this.bgmWanted = false;
           this._pauseBgm(false);
         }
       });
@@ -894,18 +900,26 @@ export class RetroAudioEngine {
     this.audioPreviewActive = Boolean(active);
   }
 
-  _ensureBgmElement() {
-    if (this.bgmEl || typeof Audio === 'undefined') return this.bgmEl;
-    try {
-      const el = new Audio(BGM_TRACK_URL);
-      el.loop = true;
-      el.preload = 'auto';
-      el.volume = this._getEffectiveBgmVolume();
-      this.bgmEl = el;
-    } catch {
-      this.bgmEl = null;
-    }
-    return this.bgmEl;
+  _ensureBgmBuffer() {
+    if (this.bgmBuffer) return Promise.resolve(this.bgmBuffer);
+    if (this.bgmLoadPromise) return this.bgmLoadPromise;
+    if (!this.ctx || typeof fetch !== 'function') return Promise.resolve(null);
+
+    this.bgmLoadPromise = fetch(BGM_TRACK_URL)
+      .then((response) => {
+        if (!response.ok) throw new Error(`Failed to load background music (${response.status})`);
+        return response.arrayBuffer();
+      })
+      .then((data) => this.ctx.decodeAudioData(data))
+      .then((buffer) => {
+        this.bgmBuffer = buffer;
+        return buffer;
+      })
+      .catch((error) => {
+        console.warn('Unable to load background music:', error);
+        return null;
+      });
+    return this.bgmLoadPromise;
   }
 
   _getEffectiveBgmVolume() {
@@ -914,26 +928,39 @@ export class RetroAudioEngine {
   }
 
   _syncBgmVolume() {
-    if (!this.bgmEl) return;
-    const vol = this._getEffectiveBgmVolume();
-    this.bgmEl.volume = vol;
-    if (vol <= 0.001 && !this.bgmEl.paused) {
-      this.bgmEl.pause();
-    }
+    if (!this.bgmBus || !this.ctx) return;
+    this.bgmBus.gain.setTargetAtTime(this._getEffectiveBgmVolume(), this.ctx.currentTime, 0.02);
   }
 
   _pauseBgm(resetTime = false) {
-    if (!this.bgmEl) return;
-    if (!this.bgmEl.paused) {
-      this.bgmEl.pause();
-    }
-    if (resetTime && this.bgmEl.currentTime !== 0) {
-      try {
-        this.bgmEl.currentTime = 0;
-      } catch {
-        // Ignore seek errors before metadata loads
+    if (this.bgmSource) {
+      if (this.bgmBuffer && this.ctx) {
+        const elapsed = this.ctx.currentTime - this.bgmStartedAt;
+        this.bgmOffset = (this.bgmOffset + elapsed) % this.bgmBuffer.duration;
       }
+      try {
+        this.bgmSource.stop();
+        this.bgmSource.disconnect();
+      } catch {
+        // Ignore an already-stopped source
+      }
+      this.bgmSource = null;
     }
+    if (resetTime) {
+      this.bgmOffset = 0;
+    }
+  }
+
+  _playBgm() {
+    if (!this.bgmWanted || !this.ctx || !this.bgmBuffer || this.bgmSource || this.ctx.state !== 'running') return;
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.bgmBuffer;
+    source.loop = true;
+    source.connect(this.bgmBus || this.masterGain);
+    this.bgmSource = source;
+    this.bgmStartedAt = this.ctx.currentTime;
+    source.start(0, this.bgmOffset);
+    this._syncBgmVolume();
   }
 
   _updateRaceBgm(gameState) {
@@ -948,25 +975,18 @@ export class RetroAudioEngine {
       (isRacing || inPausedPreview);
 
     if (shouldPlay) {
-      const el = this._ensureBgmElement();
-      if (!el) return;
-      el.volume = this._getEffectiveBgmVolume();
-      if (el.paused && !this.bgmPlayPending) {
-        this.bgmPlayPending = true;
-        const p = el.play();
-        if (p && typeof p.then === 'function') {
-          p.then(() => {
-            this.bgmPlayPending = false;
-          }).catch(() => {
-            this.bgmPlayPending = false;
-          });
-        } else {
-          this.bgmPlayPending = false;
-        }
+      this.bgmWanted = true;
+      if (this.bgmBuffer) {
+        this._playBgm();
+      } else {
+        this._ensureBgmBuffer().then((buffer) => {
+          if (buffer && this.bgmWanted && !this.muted && !this.pageHidden) this._playBgm();
+        });
       }
       return;
     }
 
+    this.bgmWanted = false;
     const inRaceContext =
       isRacing ||
       mode === 'PAUSED' ||
@@ -1038,6 +1058,10 @@ export class RetroAudioEngine {
       this.radioBus.gain.value = this.volumes.radio;
       this.radioBus.connect(this.masterGain);
 
+      this.bgmBus = this.ctx.createGain();
+      this.bgmBus.gain.value = this._getEffectiveBgmVolume();
+      this.bgmBus.connect(this.masterGain);
+
       this.masterGain.connect(this.dacFilter);
       this.dacFilter.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
@@ -1065,7 +1089,7 @@ export class RetroAudioEngine {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    this._ensureBgmElement();
+    this._ensureBgmBuffer();
     this._preloadRadioClips();
     return true;
   }

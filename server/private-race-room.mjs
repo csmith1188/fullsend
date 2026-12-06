@@ -488,6 +488,7 @@ export class PrivateRaceRoom {
         wasDrifting: r.wasDrifting,
         driftExitTimer: r.driftExitTimer,
         rumble: r.rumble,
+        controllerRumble: r.controllerRumble || 0,
         engineBroken: Boolean(r.spec && r.spec.engineBroken),
         noPowerOutput: Boolean(r.spec && r.spec.noPowerOutput),
         steeringBroken: Boolean(r.spec && r.spec.steeringBroken),

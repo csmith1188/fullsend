@@ -5624,10 +5624,10 @@ export class CanvasMenuUI {
     const racers = rs.racers || [];
     const raceListY = cursorY + 28;
     const raceListH = racePanelH - 34;
-    const raceRowCount = Math.max(1, Math.min(6, racers.length));
+    const raceRowCount = Math.max(1, Math.min(RACE_GRID_SIZE, racers.length));
     const raceRowH = Math.min(showTourn ? 42 : 52, Math.floor(raceListH / raceRowCount));
 
-    racers.slice(0, 6).forEach((r, idx) => {
+    racers.slice(0, RACE_GRID_SIZE).forEach((r, idx) => {
       const ry = raceListY + idx * raceRowH;
       const boxH = Math.max(24, raceRowH - 4);
       const midY = ry + boxH * 0.5 + 1;
@@ -5737,10 +5737,10 @@ export class CanvasMenuUI {
       const tRows = rs.tournamentInfo.standings;
       const tListY = tournY + 28;
       const tListH = tournH - 34;
-      const tRowCount = Math.max(1, Math.min(6, tRows.length));
+      const tRowCount = Math.max(1, Math.min(RACE_GRID_SIZE, tRows.length));
       const tRowH = Math.min(40, Math.floor(tListH / tRowCount));
 
-      tRows.slice(0, 6).forEach((entry, idx) => {
+      tRows.slice(0, RACE_GRID_SIZE).forEach((entry, idx) => {
         const ry = tListY + idx * tRowH;
         const boxH = Math.max(22, tRowH - 4);
         const midY = ry + boxH * 0.5 + 1;
@@ -6985,7 +6985,7 @@ export class CanvasMenuUI {
 
     const isGamepad = vm.lastInputDevice === 'gamepad';
 
-    // Top Header: Badge + Scheme Tabs + Auto-Switch Indicator + Close
+    // Top header: test controls and input-device selector.
     this._drawPill(ctx, fx + 18, fy + 16, 164, 38, 'CONTROLS', {
       bg: '#1c1808',
       border: COL.gold,
@@ -6994,36 +6994,66 @@ export class CanvasMenuUI {
     });
 
     this._drawButton(ctx, {
-      id: 'controls-mode-gamepad',
-      x: fx + 198,
-      y: fy + 16,
-      w: 214,
+      id: 'controls-test-btn',
+      x: fx + 191,
+      y: fy + 58,
+      w: 126,
       h: 38,
-      label: 'SNES CONTROLLER',
-      variant: isGamepad ? 'gold' : 'secondary',
+      label: vm.controlsTestMode ? 'TEST: ON' : 'TEST',
+      variant: vm.controlsTestMode ? 'gold' : 'secondary',
       font: FONT.SMALL,
+      disabled: vm.controlsTestMode,
       focusId,
-      onClick: () => vm.actions.setControlScheme('gamepad'),
+      onClick: vm.actions.toggleControlsTest,
     });
 
     this._drawButton(ctx, {
-      id: 'controls-mode-keyboard',
-      x: fx + 422,
-      y: fy + 16,
-      w: 156,
+      id: 'controls-swap-btn',
+      x: fx + 325,
+      y: fy + 58,
+      w: 220,
       h: 38,
-      label: 'KEYBOARD',
-      variant: !isGamepad ? 'gold' : 'secondary',
+      label: `SWAP A/B + X/Y: ${vm.swapABXY ? 'ON' : 'OFF'}`,
+      variant: vm.swapABXY ? 'gold' : 'secondary',
       font: FONT.SMALL,
+      disabled: vm.controlsTestMode,
       focusId,
-      onClick: () => vm.actions.setControlScheme('keyboard'),
+      onClick: vm.actions.toggleABXYSwap,
+    });
+
+    this._drawButton(ctx, {
+      id: 'controls-onehanded-btn',
+      x: fx + 553,
+      y: fy + 58,
+      w: 190,
+      h: 38,
+      label: `ONE-HANDED: ${vm.oneHandedControls ? 'ON' : 'OFF'}`,
+      variant: vm.oneHandedControls ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      disabled: vm.controlsTestMode,
+      focusId,
+      onClick: vm.actions.toggleOneHandedControls,
+    });
+
+    this._drawButton(ctx, {
+      id: 'controls-rumble-btn',
+      x: fx + 751,
+      y: fy + 58,
+      w: 218,
+      h: 38,
+      label: `RUMBLE: ${vm.rumbleEnabled ? 'ON' : 'OFF'}`,
+      variant: vm.rumbleEnabled ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      disabled: vm.controlsTestMode,
+      focusId,
+      onClick: vm.actions.toggleRumble,
     });
 
     ctx.font = FONT.SMALL;
     ctx.fillStyle = COL.textDim;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('AUTO-SWITCHES ON LAST INPUT', fx + 596, fy + 36);
+    ctx.fillText('AUTO-SWITCHES ON LAST INPUT', fx + 198, fy + 36);
 
     this._drawButton(ctx, {
       id: 'controls-close-btn',
@@ -7031,7 +7061,7 @@ export class CanvasMenuUI {
       y: fy + 16,
       w: 120,
       h: 38,
-      label: 'CLOSE',
+      label: vm.controlsTestMode ? 'CANCEL' : 'CLOSE',
       variant: 'danger',
       font: FONT.SMALL,
       focusId,
@@ -7040,9 +7070,9 @@ export class CanvasMenuUI {
 
     // Diagram Arena
     const panelX = fx + 18;
-    const panelY = fy + 68;
+    const panelY = fy + 108;
     const panelW = fw - 36;
-    const panelH = fh - 122;
+    const panelH = fh - 162;
     this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#060b18', '#2d4c94');
 
     // Subtle 16-bit pixel grid inside arena
@@ -7059,7 +7089,44 @@ export class CanvasMenuUI {
     const heldPad = vm.heldPad || {};
     const heldKeys = vm.heldKeys || new Set();
 
-    if (isGamepad) {
+    if (vm.oneHandedControls && !vm.controlsTestMode) {
+      const leftX = panelX + 34;
+      const rightX = panelX + Math.round(panelW * 0.53);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = COL.gold;
+      ctx.fillText('IN A RACE', leftX, panelY + 36);
+      ctx.fillText('IN MENUS', rightX, panelY + 36);
+
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.text;
+      const raceRows = [
+        'LEFT / RIGHT + X / B: STEER',
+        'UP / DOWN + Y / A: GAS / BRAKE',
+        'LB / RB: DRIFT',
+        'TAP + HOLD UP / Y: BOOST UNTIL RELEASE',
+        'AFTER BOOST: TAP TO RE-ARM; NEXT HOLD BOOSTS',
+        'LT + LB: DRIVE   •   LT + RB: LIGHT',
+        'RT + LB: HORN',
+        'LT / RT + UP / Y: SHIFT UP',
+        'LT / RT + DOWN / A: SHIFT DOWN',
+      ];
+      const menuRows = [
+        'A / B / X / Y: DOWN / RIGHT / LEFT / UP',
+        'LB / RB: ACCEPT / CONFIRM',
+        'LT / RT: CANCEL / BACK',
+        '',
+        'BUTTON SWAP APPLIES TO THIS SCHEME',
+      ];
+      const rowY = panelY + 76;
+      for (let i = 0; i < raceRows.length; i++) {
+        ctx.fillText(raceRows[i], leftX, rowY + i * 32);
+      }
+      for (let i = 0; i < menuRows.length; i++) {
+        ctx.fillText(menuRows[i], rightX, rowY + i * 32);
+      }
+    } else if (isGamepad) {
       const img = vm.assets && vm.assets.controlsSnesImg;
       const imgW = 590;
       const imgH = 256;
@@ -7312,9 +7379,11 @@ export class CanvasMenuUI {
     ctx.fillStyle = COL.cyan;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const footText = isGamepad
-      ? 'LEFT STICK ALSO STEERS • R-STICK UP/DN SHIFTS • PRESS ANY KEY TO VIEW KEYBOARD'
-      : 'ARROW KEYS ALSO DRIVE/STEER • [ / ] ALSO SHIFT • PRESS ANY CONTROLLER BUTTON TO SWITCH';
+    const footText = vm.controlsSettingsSaveError || (vm.controlsTestMode
+      ? 'TEST ACTIVE • PRESS B TO STOP TESTING'
+      : isGamepad
+        ? 'LEFT STICK ALSO STEERS • R-STICK UP/DN SHIFTS • PRESS ANY KEY TO VIEW KEYBOARD'
+        : 'ARROW KEYS ALSO DRIVE/STEER • [ / ] ALSO SHIFT • PRESS ANY CONTROLLER BUTTON TO SWITCH');
     ctx.fillText(footText, UI_W * 0.5, footY);
   }
 

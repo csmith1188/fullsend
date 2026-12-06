@@ -1,6 +1,6 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
-import { SCREEN_W, SCREEN_H, TOTAL_LAPS, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode } from './config.js';
+import { SCREEN_W, SCREEN_H, TOTAL_LAPS, RACE_GRID_SIZE, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode } from './config.js';
 
 function getHudWeatherDisplay(state) {
   const wm = getWeatherMode(state.weather, Boolean(state.isRain));
@@ -1041,9 +1041,9 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
     });
 
     const listY = panelY + 18;
-    const rowH = Math.min(16, Math.floor((panelH - 22) / Math.max(1, Math.min(6, sortedLive.length))));
+    const rowH = Math.min(16, Math.floor((panelH - 22) / Math.max(1, Math.min(RACE_GRID_SIZE, sortedLive.length))));
     const totalLaps = state.totalLaps || TOTAL_LAPS;
-    sortedLive.slice(0, 6).forEach((rc, idx) => {
+    sortedLive.slice(0, RACE_GRID_SIZE).forEach((rc, idx) => {
       const ry = listY + idx * rowH;
       const isP1Row = rc.playerNum === 1;
       const isP2Row = rc.playerNum === 2;

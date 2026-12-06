@@ -10,6 +10,7 @@ import {
   LEGACY_OPTIONAL_SLOT_KEYS,
   CHASSIS_CATALOG,
   CHASSIS_LIST,
+  MAX_LIVERY_COLORS,
   PARTS_CATALOG,
   QUALITIES,
   REPAIR_IN_PLACE_BREAK_CHANCE,
@@ -36,7 +37,6 @@ import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
 
 export const STARTING_CASH = 2500;
 export const MAX_BUILDS = 5;
-export const MAX_LIVERY_COLORS = 6;
 
 const STOCK_DRIVETRAIN = {
   frontAxle: 'front_axle_straight',

@@ -2,8 +2,10 @@
 //   A (btn 0)                      -> Gas / Confirm
 //   B (btn 1)                      -> Brake / Reverse / Back
 //   X (btn 2)                      -> Turbo Boost
-//   LB (btn 4)                     -> Clutch (disengage power / coast)
+//   Y (btn 3)                      -> Headlights / Horn
+//   LB (btn 4)                     -> 4WD Toggle
 //   RB (btn 5)                     -> Drift
+//   LT (btn 6)                     -> Brake
 //   Select / Menu (btn 8)          -> Hold during race for Standings & Full Map
 //   Start (btn 9)                  -> Pause / Resume (or Start from Title)
 //   Left Stick / D-Pad             -> Steer & Menu Navigation
@@ -42,6 +44,8 @@ function makeEmptyPadState() {
       y: false,
       lb: false,
       rb: false,
+      lt: false,
+      rt: false,
       start: false,
       select: false,
       dpadUp: false,
@@ -56,6 +60,8 @@ function makeEmptyPadState() {
       y: false,
       lb: false,
       rb: false,
+      lt: false,
+      rt: false,
       shiftUp: false,
       shiftDown: false,
       start: false,
@@ -75,6 +81,10 @@ function createSlotState() {
   return {
     connectedName: null,
     prevButtons: new Map(),
+    rumbleNextAt: 0,
+    rumbleRequestedAt: 0,
+    lastRumbleStrong: 0,
+    lastRumbleWeak: 0,
     navRepeat: {
       up: { held: false, timer: 0 },
       down: { held: false, timer: 0 },
@@ -132,6 +142,70 @@ export class GamepadManager {
     this.connectedName = this.slots[0].connectedName;
   }
 
+  /**
+   * Trigger controller vibration for one player slot.
+   * Uses the standard dual-rumble actuator API when available.
+   */
+  rumble(slotIndex, strong = 0, weak = 0, duration = 100) {
+    const idx = slotIndex === 1 ? 1 : 0;
+    const connected = this._getConnectedGamepads();
+    const gp = connected[idx];
+    const slot = this.slots[idx];
+    if (!gp) return;
+
+    const strongMagnitude = Math.max(0, Math.min(1, strong));
+    const weakMagnitude = Math.max(0, Math.min(1, weak));
+    if (strongMagnitude <= 0 && weakMagnitude <= 0) {
+      this.stopRumble(idx);
+      return;
+    }
+
+    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const changed = Math.abs(strongMagnitude - slot.lastRumbleStrong) > 0.12 ||
+      Math.abs(weakMagnitude - slot.lastRumbleWeak) > 0.12;
+    if (!changed && now < slot.rumbleNextAt) return;
+
+    slot.lastRumbleStrong = strongMagnitude;
+    slot.lastRumbleWeak = weakMagnitude;
+    slot.rumbleRequestedAt = now;
+    slot.rumbleNextAt = now + Math.max(45, duration * 0.75);
+
+    if (gp.vibrationActuator) {
+      if (typeof gp.vibrationActuator.reset === 'function') {
+        gp.vibrationActuator.reset();
+      }
+      if (typeof gp.vibrationActuator.playEffect === 'function') {
+        gp.vibrationActuator.playEffect('dual-rumble', {
+          duration: Math.max(40, duration),
+          startDelay: 0,
+          strongMagnitude,
+          weakMagnitude,
+        }).catch?.(() => {});
+        return;
+      }
+    }
+
+    if (gp.hapticActuators && gp.hapticActuators.length > 0 &&
+      typeof gp.hapticActuators[0].pulse === 'function') {
+      gp.hapticActuators[0].pulse(Math.max(strongMagnitude, weakMagnitude), Math.max(40, duration));
+    }
+  }
+
+  stopRumble(slotIndex) {
+    const idx = slotIndex === 1 ? 1 : 0;
+    const slot = this.slots[idx];
+    slot.lastRumbleStrong = 0;
+    slot.lastRumbleWeak = 0;
+    slot.rumbleNextAt = 0;
+
+    const connected = this._getConnectedGamepads();
+    const gp = connected[idx];
+    if (!gp) return;
+    if (gp.vibrationActuator && typeof gp.vibrationActuator.reset === 'function') {
+      gp.vibrationActuator.reset();
+    }
+  }
+
   _stepNavDir(slot, key, active, dt) {
     const state = slot.navRepeat[key];
     if (!active) {
@@ -172,7 +246,10 @@ export class GamepadManager {
     const rbDown = isBtnDown(gp, 5);
     const ltBtn = gp.buttons && gp.buttons[6];
     const ltVal = ltBtn ? (ltBtn.value > 0.1 ? ltBtn.value : (ltBtn.pressed ? 1 : 0)) : 0;
-    const rtDown = isBtnDown(gp, 7);
+    const rtBtn = gp.buttons && gp.buttons[7];
+    const rtVal = rtBtn ? (rtBtn.value > 0.1 ? rtBtn.value : (rtBtn.pressed ? 1 : 0)) : 0;
+    const ltDown = ltVal > 0.1;
+    const rtDown = rtVal > 0.1;
     const selectDown = isBtnDown(gp, 8);
     const startDown = isBtnDown(gp, 9);
     const dpadUp = isBtnDown(gp, 12);
@@ -246,6 +323,8 @@ export class GamepadManager {
         y: yDown,
         lb: lbDown,
         rb: rbDown,
+        lt: ltDown,
+        rt: rtDown,
         start: startDown,
         select: selectDown,
         dpadUp,
@@ -260,11 +339,15 @@ export class GamepadManager {
         y: edge('y', yDown),
         lb: edge('lb', lbDown),
         rb: edge('rb', rbDown),
+        lt: edge('lt', ltDown),
+        rt: edge('rt', rtDown),
         shiftUp: dpadUpPressed || rStickUpPressed,
         shiftDown: dpadDownPressed || rStickDownPressed,
         start: edge('start', startDown),
         select: edge('select', selectDown),
       },
+      lt: ltVal,
+      rt: rtVal,
       nav: {
         up: this._stepNavDir(slot, 'up', upActive, dt),
         down: this._stepNavDir(slot, 'down', downActive, dt),
@@ -295,5 +378,169 @@ export class GamepadManager {
    */
   poll(dt = 1 / 60) {
     return this.pollAll(dt).p1;
+  }
+}
+
+export class GamepadControlsMapper {
+  constructor() {
+    this.boost = { previous: false, ready: true, boostedHold: false, tapCandidate: false, heldFor: 0 };
+    this.combos = { up: false, down: false, drive: false, light: false, horn: false };
+    this.menuNav = {
+      up: { held: false, timer: 0 },
+      down: { held: false, timer: 0 },
+      left: { held: false, timer: 0 },
+      right: { held: false, timer: 0 },
+    };
+  }
+
+  map(rawPad, { swapABXY = false, oneHanded = false, inRace = false, dt = 1 / 60 } = {}) {
+    const held = { ...rawPad.held };
+    const justPressed = { ...rawPad.justPressed };
+    if (swapABXY) {
+      [held.a, held.b] = [held.b, held.a];
+      [held.x, held.y] = [held.y, held.x];
+      [justPressed.a, justPressed.b] = [justPressed.b, justPressed.a];
+      [justPressed.x, justPressed.y] = [justPressed.y, justPressed.x];
+    }
+
+    const pad = {
+      ...rawPad,
+      held,
+      physicalHeld: rawPad.held,
+      justPressed,
+      throttle: held.a ? 1 : 0,
+      brake: Math.max(held.b ? 1 : 0, rawPad.lt || 0),
+      boost: held.x,
+      drift: held.rb,
+      faceJustPressed: { ...justPressed },
+      justPressed: {
+        ...justPressed,
+        selectDrive: false,
+        selectLight: false,
+        selectHorn: false,
+      },
+    };
+
+    if (!oneHanded || !inRace) {
+      this.resetRaceState();
+      return pad;
+    }
+
+    const triggerHeld = held.lt || held.rt;
+    const upHeld = held.dpadUp || held.y;
+    const downHeld = held.dpadDown || held.a;
+    const boostState = this.boost;
+    if (upHeld && !boostState.previous) {
+      if (boostState.ready) {
+        boostState.boostedHold = true;
+        boostState.ready = false;
+      } else {
+        boostState.tapCandidate = true;
+        boostState.heldFor = 0;
+      }
+    }
+    if (upHeld) {
+      boostState.heldFor += dt;
+      if (boostState.tapCandidate && boostState.heldFor > 0.25) {
+        boostState.tapCandidate = false;
+      }
+    } else if (boostState.previous) {
+      if (boostState.tapCandidate && boostState.heldFor <= 0.25) {
+        boostState.ready = true;
+      }
+      boostState.boostedHold = false;
+      boostState.tapCandidate = false;
+      boostState.heldFor = 0;
+    }
+    boostState.previous = upHeld;
+
+    const shiftUpNow = triggerHeld && upHeld;
+    const shiftDownNow = triggerHeld && downHeld;
+    const selectDriveNow = held.lt && held.lb;
+    const selectLightNow = held.lt && held.rb;
+    const selectHornNow = held.rt && held.lb;
+    pad.justPressed.shiftUp = shiftUpNow && !this.combos.up;
+    pad.justPressed.shiftDown = shiftDownNow && !this.combos.down;
+    pad.justPressed.selectDrive = selectDriveNow && !this.combos.drive;
+    pad.justPressed.selectLight = selectLightNow && !this.combos.light;
+    pad.justPressed.selectHorn = selectHornNow && !this.combos.horn;
+    this.combos.up = shiftUpNow;
+    this.combos.down = shiftDownNow;
+    this.combos.drive = selectDriveNow;
+    this.combos.light = selectLightNow;
+    this.combos.horn = selectHornNow;
+
+    let steer = rawPad.steer;
+    const steerLeft = held.dpadLeft || held.x;
+    const steerRight = held.dpadRight || held.b;
+    if (steerLeft !== steerRight) steer = steerLeft ? -1 : 1;
+
+    pad.throttle = !triggerHeld && upHeld ? 1 : 0;
+    pad.brake = !triggerHeld && downHeld ? 1 : 0;
+    pad.reverseHeld = !triggerHeld && downHeld;
+    pad.steer = steer;
+    pad.drift = held.lb || held.rb;
+    pad.boost = !triggerHeld && boostState.boostedHold;
+    pad.shiftUpHeld = shiftUpNow;
+    pad.shiftDownHeld = shiftDownNow;
+    return pad;
+  }
+
+  mapMenu(pad, dt = 1 / 60) {
+    const held = pad.held;
+    const justPressed = { ...pad.justPressed };
+    justPressed.a = pad.justPressed.lb || pad.justPressed.rb;
+    justPressed.b = pad.justPressed.lt || pad.justPressed.rt;
+    return {
+      ...pad,
+      justPressed,
+      nav: {
+        ...pad.nav,
+        up: pad.nav.up || this._stepMenuNav('up', held.y, dt),
+        down: pad.nav.down || this._stepMenuNav('down', held.a, dt),
+        left: pad.nav.left || this._stepMenuNav('left', held.x, dt),
+        right: pad.nav.right || this._stepMenuNav('right', held.b, dt),
+      },
+    };
+  }
+
+  resetMenuNav() {
+    for (const dir of Object.values(this.menuNav)) {
+      dir.held = false;
+      dir.timer = 0;
+    }
+  }
+
+  resetRaceState() {
+    this.boost.previous = false;
+    this.boost.ready = true;
+    this.boost.boostedHold = false;
+    this.boost.tapCandidate = false;
+    this.boost.heldFor = 0;
+    this.combos.up = false;
+    this.combos.down = false;
+    this.combos.drive = false;
+    this.combos.light = false;
+    this.combos.horn = false;
+  }
+
+  _stepMenuNav(direction, active, dt) {
+    const state = this.menuNav[direction];
+    if (!active) {
+      state.held = false;
+      state.timer = 0;
+      return false;
+    }
+    if (!state.held) {
+      state.held = true;
+      state.timer = NAV_REPEAT_DELAY;
+      return true;
+    }
+    state.timer -= dt;
+    if (state.timer <= 0) {
+      state.timer = NAV_REPEAT_RATE;
+      return true;
+    }
+    return false;
   }
 }

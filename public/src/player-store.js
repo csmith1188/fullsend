@@ -7,6 +7,7 @@ import {
   REQUIRED_SLOTS,
   getPartsForSlot,
   getChassisColorIdx,
+  MAX_LIVERY_COLORS,
   isBuildBare,
   GARAGE_BAY_CAPACITY,
   CHASSIS_GARAGE_SPACE,
@@ -271,7 +272,7 @@ export class PlayerStore {
       .catch((err) => console.error('Failed to sync build name:', err));
   }
 
-  cycleActiveBuildColor(dir = 1, maxColors = 6) {
+  cycleActiveBuildColor(dir = 1, maxColors = MAX_LIVERY_COLORS) {
     const b = this.getActiveBuild();
     if (!b) return;
     const nextColor = ((b.colorIdx || 0) + dir + maxColors) % maxColors;

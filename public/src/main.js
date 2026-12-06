@@ -63,7 +63,7 @@ import { MechanicQuizSession, JobQuizSession } from './quiz.js';
 import { MarketplaceManager } from './marketplace.js';
 import { GarageController, LIVERY_COLORS } from './garage.js';
 import { LeaderboardStore, normalizeLeaderboardWeather } from './leaderboards.js';
-import { GamepadManager } from './gamepad.js';
+import { GamepadManager, GamepadControlsMapper } from './gamepad.js';
 import { RetroAudioEngine } from './audio.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { OnlineClient } from './online-client.js';
@@ -103,6 +103,7 @@ const playerStore = new PlayerStore();
 const marketplace = new MarketplaceManager();
 const leaderboards = new LeaderboardStore();
 const gamepad = new GamepadManager();
+const gamepadMapper = new GamepadControlsMapper();
 const audio = new RetroAudioEngine();
 function setAudioSettingsPersistence(enabled) {
   audio.setSettingsPersistence(enabled ? async (settings) => {
@@ -124,8 +125,9 @@ function setAudioSettingsPersistence(enabled) {
   } : null);
 }
 
-async function loadAudioSettings() {
+async function loadUserSettings() {
   if (!isLoggedIn) return;
+  const userId = currentUser.userId;
   const response = await fetch('/api/player/settings', { credentials: 'same-origin' });
   if (!response.ok) {
     let data = null;
@@ -137,7 +139,15 @@ async function loadAudioSettings() {
     throw new Error((data && data.error) || `HTTP ${response.status}`);
   }
   const data = await response.json();
-  audio.applySettings((data && data.settings && data.settings.audio) || {}, { resetMissing: true });
+  if (!isLoggedIn || currentUser.userId !== userId) return;
+  const settings = data && data.settings && typeof data.settings === 'object' ? data.settings : {};
+  audio.applySettings(settings.audio || {}, { resetMissing: true });
+  const controls = settings.controls;
+  if (controls && typeof controls === 'object') {
+    if (typeof controls.swapABXY === 'boolean') swapABXY = controls.swapABXY;
+    if (typeof controls.oneHandedControls === 'boolean') oneHandedControls = controls.oneHandedControls;
+    if (typeof controls.rumbleEnabled === 'boolean') rumbleEnabled = controls.rumbleEnabled;
+  }
 }
 setAudioSettingsPersistence(isLoggedIn);
 let latestPads = gamepad.pollAll();
@@ -259,8 +269,22 @@ const AUDIO_MODAL_CHANNELS = ['bgm', 'sfx', 'radio', 'engine'];
 let audioSettingsModal = false;
 let audioModalIdx = 0;
 let controlsModal = false;
+let controlsTestMode = false;
 let lastInputDevice = 'keyboard'; // 'keyboard' | 'gamepad'
+let swapABXY = false;
+let oneHandedControls = false;
+let rumbleEnabled = true;
+let controlsSettingsSaveError = '';
+let controlsFocusIdx = 0;
 let garageInspectorLocked = false;
+let controlsSettingsSaveQueue = Promise.resolve();
+const CONTROLS_FOCUS_IDS = [
+  'controls-test-btn',
+  'controls-swap-btn',
+  'controls-onehanded-btn',
+  'controls-rumble-btn',
+  'controls-close-btn',
+];
 
 function openAudioSettingsModal() {
   audioSettingsModal = true;
@@ -275,10 +299,55 @@ function closeAudioSettingsModal() {
 
 function openControlsModal() {
   controlsModal = true;
+  controlsTestMode = false;
+  controlsFocusIdx = 0;
 }
 
 function closeControlsModal() {
   controlsModal = false;
+  controlsTestMode = false;
+}
+
+function resetControlSettings() {
+  swapABXY = false;
+  oneHandedControls = false;
+  rumbleEnabled = true;
+  controlsSettingsSaveError = '';
+}
+
+function persistControlSettings() {
+  if (!isLoggedIn) return;
+  const userId = currentUser.userId;
+  const controls = { swapABXY, oneHandedControls, rumbleEnabled };
+  controlsSettingsSaveError = '';
+  controlsSettingsSaveQueue = controlsSettingsSaveQueue
+    .catch((err) => {
+      console.error('Failed to save control settings:', err);
+    })
+    .then(async () => {
+      if (!isLoggedIn || currentUser.userId !== userId) return;
+      const response = await fetch('/api/player/settings', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ controls }),
+      });
+      if (!response.ok) {
+        let data = null;
+        try {
+          data = await response.json();
+        } catch {
+          data = null;
+        }
+        throw new Error((data && data.error) || `HTTP ${response.status}`);
+      }
+    })
+    .catch((err) => {
+      console.error('Failed to save control settings:', err);
+      if (isLoggedIn && currentUser.userId === userId) {
+        controlsSettingsSaveError = 'CONTROL SETTINGS NOT SAVED';
+      }
+    });
 }
 
 const garage = new GarageController(playerStore, {
@@ -4429,14 +4498,31 @@ const uiActions = {
   },
   closeControls: () => {
     audio.playMenuBack();
-    closeControlsModal();
+    if (controlsTestMode) controlsTestMode = false;
+    else closeControlsModal();
   },
-  setControlScheme: (scheme) => {
-    const next = scheme === 'gamepad' ? 'gamepad' : 'keyboard';
-    if (lastInputDevice !== next) {
-      lastInputDevice = next;
-      audio.playMenuMove();
+  toggleControlsTest: () => {
+    controlsTestMode = !controlsTestMode;
+    audio.playMenuSelect();
+  },
+  toggleABXYSwap: () => {
+    swapABXY = !swapABXY;
+    audio.playMenuSelect();
+    persistControlSettings();
+  },
+  toggleOneHandedControls: () => {
+    oneHandedControls = !oneHandedControls;
+    audio.playMenuSelect();
+    persistControlSettings();
+  },
+  toggleRumble: () => {
+    rumbleEnabled = !rumbleEnabled;
+    if (!rumbleEnabled) {
+      gamepad.stopRumble(0);
+      gamepad.stopRumble(1);
     }
+    audio.playMenuSelect();
+    persistControlSettings();
   },
   openOnline: () => {
     audio.playMenuSelect();
@@ -5053,7 +5139,7 @@ function computeCurrentFocusId(showFocus) {
     return `practice-weather-${practiceWeatherIdx}`;
   }
   if (controlsModal) {
-    return 'controls-close-btn';
+    return CONTROLS_FOCUS_IDS[controlsFocusIdx] || CONTROLS_FOCUS_IDS[0];
   }
   if (audioSettingsModal) {
     audioModalIdx = Math.max(0, Math.min(6, audioModalIdx));
@@ -5281,7 +5367,27 @@ function handleGamepadMenuActions(pads) {
   }
 
   if (controlsModal) {
-    if (jp.b || jp.start) {
+    if (controlsTestMode) {
+      if (pad.faceJustPressed && pad.faceJustPressed.b) {
+        controlsTestMode = false;
+        audio.playMenuBack();
+      }
+      return;
+    }
+    if (nav.left || nav.up) {
+      controlsFocusIdx = (controlsFocusIdx + CONTROLS_FOCUS_IDS.length - 1) % CONTROLS_FOCUS_IDS.length;
+      audio.playMenuMove();
+    } else if (nav.right || nav.down) {
+      controlsFocusIdx = (controlsFocusIdx + 1) % CONTROLS_FOCUS_IDS.length;
+      audio.playMenuMove();
+    }
+    if (jp.a) {
+      const focused = CONTROLS_FOCUS_IDS[controlsFocusIdx];
+      if (focused === 'controls-test-btn') uiActions.toggleControlsTest();
+      else if (focused === 'controls-swap-btn') uiActions.toggleABXYSwap();
+      else if (focused === 'controls-onehanded-btn') uiActions.toggleOneHandedControls();
+      else if (focused === 'controls-close-btn') uiActions.closeControls();
+    } else if (jp.b || jp.start) {
       handleMenuBack();
     }
     return;
@@ -5844,7 +5950,8 @@ window.addEventListener('keydown', (e) => {
     }
     if (e.code === 'Escape') {
       audio.playMenuBack();
-      closeControlsModal();
+      if (controlsTestMode) controlsTestMode = false;
+      else closeControlsModal();
     }
     return;
   }
@@ -6079,14 +6186,24 @@ function triggerLightOrHorn(racer) {
   if (!racer || racer.exploded) return;
   const wm = getWeatherMode(gameState.weather, gameState.isRain);
   if (!wm.headlights) {
-    if (racer.hasCucarachaHorn || (racer.spec && racer.spec.hasCucarachaHorn)) {
-      audio.playLaCucarachaHorn();
-    } else {
-      audio.playHorn();
-    }
+    triggerHorn(racer);
   } else {
-    racer.headlightsOn = racer.headlightsOn === false ? true : false;
-    audio.playHeadlightClick(racer.headlightsOn);
+    toggleHeadlights(racer);
+  }
+}
+
+function toggleHeadlights(racer) {
+  if (!racer || racer.exploded) return;
+  racer.headlightsOn = racer.headlightsOn === false ? true : false;
+  audio.playHeadlightClick(racer.headlightsOn);
+}
+
+function triggerHorn(racer) {
+  if (!racer || racer.exploded) return;
+  if (racer.hasCucarachaHorn || (racer.spec && racer.spec.hasCucarachaHorn)) {
+    audio.playLaCucarachaHorn();
+  } else {
+    audio.playHorn();
   }
 }
 
@@ -6209,7 +6326,13 @@ function updateCameraForRacer(cam, p, dt) {
   const targetPitchY = p.airborne ? Math.max(-14, Math.min(16, -p.vz * 0.25)) : 0;
   cam.pitchY += (targetPitchY - cam.pitchY) * Math.min(1, 6 * dt);
 
-  cam.rumbleY = p.rumble > 0.05 ? (Math.random() - 0.5) * p.rumble * 1.6 : 0;
+  if (p.rumble <= 0.05) {
+    cam.rumbleY = 0;
+  } else {
+    const isHeavyHit = p.rumble >= 2.5;
+    const shakeAmplitude = isHeavyHit ? 2.4 : 1.05;
+    cam.rumbleY = (Math.random() - 0.5) * p.rumble * shakeAmplitude;
+  }
 }
 
 function updateCamera(dt) {
@@ -6789,9 +6912,14 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     audioSettingsModal,
     audioVolumes: audio.getVolumes(),
     controlsModal,
+    controlsTestMode,
+    swapABXY,
+    oneHandedControls,
+    rumbleEnabled,
+    controlsSettingsSaveError,
     lastInputDevice,
-    heldKeys: keys,
-    heldPad: latestPad.held,
+    heldKeys: controlsTestMode ? keys : new Set(),
+    heldPad: controlsTestMode ? latestPad.physicalHeld : {},
     onlineModeModal,
     onlineModeIdx,
     practiceWeatherModal,
@@ -6815,16 +6943,62 @@ function loop(now) {
   lastTime = now;
 
   latestPads = gamepad.pollAll(frameDt);
-  latestPad = latestPads.p1;
   latestPad2 = latestPads.p2;
+  const inRaceMode = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN';
+  latestPad = gamepadMapper.map(latestPads.p1, {
+    swapABXY,
+    oneHanded: oneHandedControls,
+    inRace: inRaceMode,
+    dt: frameDt,
+  });
+  if (oneHandedControls && !inRaceMode) latestPad = gamepadMapper.mapMenu(latestPad, frameDt);
+  else gamepadMapper.resetMenuNav();
+  latestPads = { ...latestPads, p1: latestPad };
+  if (rumbleEnabled && inRaceMode) {
+    if (gameState.player) {
+      const intensity = gameState.player.rumble || 0;
+      if (intensity >= 2.5) {
+        gamepad.rumble(0, 0.82, 0.70, 180);
+      } else if ((gameState.player.controllerRumble || 0) > 0.05 && gameState.player.integrity < 30) {
+        gamepad.rumble(0, 0.12, 0.28, 110);
+      } else {
+        gamepad.stopRumble(0);
+      }
+    } else {
+      gamepad.stopRumble(0);
+    }
+    if (gameState.player2Active && gameState.player2) {
+      const intensity = gameState.player2.rumble || 0;
+      if (intensity >= 2.5) {
+        gamepad.rumble(1, 0.82, 0.70, 180);
+      } else if ((gameState.player2.controllerRumble || 0) > 0.05 && gameState.player2.integrity < 30) {
+        gamepad.rumble(1, 0.12, 0.28, 110);
+      } else {
+        gamepad.stopRumble(1);
+      }
+    } else {
+      gamepad.stopRumble(1);
+    }
+  } else {
+    gamepad.stopRumble(0);
+    gamepad.stopRumble(1);
+  }
   if (latestPad.anyInput || latestPad2.anyInput) {
     lastInputDevice = 'gamepad';
   }
-  if (gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN') {
-    if (latestPad.justPressed.y) triggerLightOrHorn(gameState.player);
+  if (inRaceMode) {
+    if (!oneHandedControls && latestPad.justPressed.y) triggerLightOrHorn(gameState.player);
+    if (oneHandedControls && latestPad.justPressed.selectLight) toggleHeadlights(gameState.player);
+    if (oneHandedControls && latestPad.justPressed.selectHorn) triggerHorn(gameState.player);
     if (gameState.player2Active && latestPad2.justPressed.y) triggerLightOrHorn(gameState.player2);
   }
   if (gameState.mode === 'RACING') {
+    if (oneHandedControls) {
+      if (latestPad.justPressed.selectDrive) {
+        pendingToggle4wd = true;
+        pendingOnlineToggle4wd = true;
+      }
+    }
     if (latestPad.justPressed.shiftUp) {
       pendingShiftUp = true;
       pendingOnlineShiftUp = true;
@@ -6833,7 +7007,7 @@ function loop(now) {
       pendingShiftDown = true;
       pendingOnlineShiftDown = true;
     }
-    if (latestPad.justPressed.lb) {
+    if (!oneHandedControls && latestPad.justPressed.lb) {
       pendingToggle4wd = true;
       pendingOnlineToggle4wd = true;
     }
@@ -6968,6 +7142,7 @@ function applyGuestSession() {
   currentUser.allPlayersQuizBypass = false;
   currentUser.quizBypassEnabled = false;
   currentUser.username = generateGuestName();
+  resetControlSettings();
   if (window.FULL_SEND_USER) {
     window.FULL_SEND_USER.isLoggedIn = false;
     window.FULL_SEND_USER.userId = null;
@@ -7026,10 +7201,11 @@ async function applyAuthenticatedSession(user) {
   }
 
   const needsHydrate = !prevLoggedIn || prevUserId !== currentUser.userId;
+  if (needsHydrate) resetControlSettings();
   if (needsHydrate && gameState.mode !== 'LOADING') {
     await Promise.all([
       playerStore.loadFromServer().catch((err) => console.error('Failed to load career after login:', err)),
-      loadAudioSettings().catch((err) => console.error('Failed to load audio settings after login:', err)),
+      loadUserSettings().catch((err) => console.error('Failed to load user settings after login:', err)),
       leaderboards.loadFromServer().catch((err) => console.error('Failed to load leaderboards after login:', err)),
       marketplace.loadFacePlaceFromServer().catch((err) => console.error('Failed to load FacePlace after login:', err)),
     ]);
@@ -7216,7 +7392,7 @@ async function boot() {
         loadedAssets = assets;
       }),
       trackServer('CAREER', playerStore.loadFromServer()),
-      trackServer('SETTINGS', loadAudioSettings()),
+      trackServer('SETTINGS', loadUserSettings()),
       trackServer('LEADERBOARDS', leaderboards.loadFromServer()),
       trackServer('FACEPLACE', marketplace.loadFaceSpaceFromServer()),
     ]);

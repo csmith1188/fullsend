@@ -65,6 +65,7 @@ function applySnapshotToRacer(r, s) {
   r.wasDrifting = s.wasDrifting;
   r.driftExitTimer = s.driftExitTimer;
   r.rumble = s.rumble;
+  r.controllerRumble = s.controllerRumble || 0;
   r.gear = s.gear;
   if (s.maxGears !== undefined) r.maxGears = s.maxGears;
   if (s.inReverse !== undefined) r.inReverse = Boolean(s.inReverse);
@@ -784,7 +785,7 @@ export class OnlineClient {
           localRacer.vx -= nx * impulse;
           localRacer.vy -= ny * impulse;
           localRacer.speed = Math.hypot(localRacer.vx, localRacer.vy);
-          localRacer.rumble = Math.max(localRacer.rumble, Math.min(2.8, 1.0 + impactSpeed * 0.02));
+          localRacer.rumble = Math.max(localRacer.rumble, Math.min(4.2, 1.8 + impactSpeed * 0.16));
 
           if (particles) {
             const mx = (localRacer.x + ox) * 0.5;

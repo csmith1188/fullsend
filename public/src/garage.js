@@ -24,6 +24,9 @@ export const LIVERY_COLORS = [
   { name: 'TOXIC', rgb: [62, 224, 96], hex: '#3ee060' },
   { name: 'AMETHYST', rgb: [186, 86, 255], hex: '#ba56ff' },
   { name: 'TANGERINE', rgb: [255, 128, 36], hex: '#ff8024' },
+  { name: 'BAJA TEAL', rgb: [48, 214, 206], hex: '#30d6ce' },
+  { name: 'RALLY MAGENTA', rgb: [245, 76, 172], hex: '#f54cac' },
+  { name: 'ARCTIC SILVER', rgb: [212, 226, 244], hex: '#d4e2f4' },
 ];
 
 export class GarageController {

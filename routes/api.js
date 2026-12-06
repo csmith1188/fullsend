@@ -453,32 +453,58 @@ router.patch('/player/settings', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
-    const audio = req.body && req.body.audio;
-    if (!audio || typeof audio !== 'object' || Array.isArray(audio)) {
-      return res.status(400).json({ error: 'Audio settings are required' });
+    const body = req.body || {};
+    const hasAudio = Object.prototype.hasOwnProperty.call(body, 'audio');
+    const hasControls = Object.prototype.hasOwnProperty.call(body, 'controls');
+    if (!hasAudio && !hasControls) {
+      return res.status(400).json({ error: 'Audio or control settings are required' });
     }
-    const settings = {};
-    if (typeof audio.muted === 'boolean') settings.muted = audio.muted;
-    if (audio.volumes && typeof audio.volumes === 'object' && !Array.isArray(audio.volumes)) {
-      settings.volumes = {};
-      for (const key of ['bgm', 'sfx', 'radio', 'engine']) {
-        if (audio.volumes[key] === undefined) continue;
-        const value = Number(audio.volumes[key]);
-        if (!Number.isFinite(value) || value < 0 || value > 1) {
-          return res.status(400).json({ error: `Invalid audio volume: ${key}` });
-        }
-        settings.volumes[key] = Math.round(value * 100) / 100;
+
+    const updates = {};
+    if (hasAudio) {
+      const audio = body.audio;
+      if (!audio || typeof audio !== 'object' || Array.isArray(audio)) {
+        return res.status(400).json({ error: 'Audio settings are required' });
       }
-    } else {
-      return res.status(400).json({ error: 'Audio volumes are required' });
+      const audioSettings = {};
+      if (typeof audio.muted === 'boolean') audioSettings.muted = audio.muted;
+      if (audio.volumes && typeof audio.volumes === 'object' && !Array.isArray(audio.volumes)) {
+        audioSettings.volumes = {};
+        for (const key of ['bgm', 'sfx', 'radio', 'engine']) {
+          if (audio.volumes[key] === undefined) continue;
+          const value = Number(audio.volumes[key]);
+          if (!Number.isFinite(value) || value < 0 || value > 1) {
+            return res.status(400).json({ error: `Invalid audio volume: ${key}` });
+          }
+          audioSettings.volumes[key] = Math.round(value * 100) / 100;
+        }
+      } else {
+        return res.status(400).json({ error: 'Audio volumes are required' });
+      }
+      if (Object.keys(audioSettings.volumes).length !== 4 || audioSettings.muted === undefined) {
+        return res.status(400).json({ error: 'Complete audio settings are required' });
+      }
+      updates.audio = audioSettings;
     }
-    if (Object.keys(settings.volumes).length !== 4 || settings.muted === undefined) {
-      return res.status(400).json({ error: 'Complete audio settings are required' });
+
+    if (hasControls) {
+      const controls = body.controls;
+      if (!controls || typeof controls !== 'object' || Array.isArray(controls)) {
+        return res.status(400).json({ error: 'Control settings are required' });
+      }
+      const controlSettings = {};
+      for (const key of ['swapABXY', 'oneHandedControls', 'rumbleEnabled']) {
+        if (typeof controls[key] !== 'boolean') {
+          return res.status(400).json({ error: `Invalid control setting: ${key}` });
+        }
+        controlSettings[key] = controls[key];
+      }
+      updates.controls = controlSettings;
     }
 
     const row = await get('SELECT settings_json FROM user_settings WHERE user_id = ?', [userId]);
     const stored = row ? JSON.parse(row.settings_json) : {};
-    stored.audio = settings;
+    Object.assign(stored, updates);
     await run(
       `INSERT INTO user_settings (user_id, settings_json, updated_at)
        VALUES (?, ?, CURRENT_TIMESTAMP)

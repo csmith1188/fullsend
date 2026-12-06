@@ -156,6 +156,8 @@ export function getBuildColorIdx(build) {
 
 export const CHASSIS_LIST = Object.values(CHASSIS_CATALOG);
 
+export const MAX_LIVERY_COLORS = 9;
+
 export const GARAGE_BAY_CAPACITY = 12;
 export const CHASSIS_GARAGE_SPACE = 8;
 export const PART_GARAGE_SPACE = 1;

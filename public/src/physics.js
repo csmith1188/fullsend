@@ -385,6 +385,7 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     wasDrifting: false,
     driftExitTimer: 0,
     rumble: 0,
+    controllerRumble: 0,
 
     // Lap & ranking state
     splineIdx: -1,
@@ -632,6 +633,7 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
 }
 
 export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true) {
+  racer.controllerRumble = 0;
   if (racer.exploded) {
     racer.inReverse = false;
     racer.explodeTimer += dt;
@@ -784,6 +786,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   const isBoosting = !racer.airborne && (racer.boostTimer > 0 || racer.manualBoosting) && !onPitStrip;
+  if (driftActive && !racer.airborne && racer.speed > 55 && racer.integrity < 30) {
+    racer.rumble = Math.max(racer.rumble, 0.75);
+    racer.controllerRumble = 0.75;
+  }
+  if (isBoosting && racer.integrity < 30) {
+    racer.rumble = Math.max(racer.rumble, 0.85);
+    racer.controllerRumble = 0.85;
+  }
 
   // Estimate current forward speed for steering authority
   const oldFx = Math.cos(racer.heading);
@@ -1296,7 +1306,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         if (impactDmg >= 1.5) {
           applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
           racer.inclineDamageCooldown = 0.35;
-          racer.rumble = Math.max(racer.rumble, Math.min(3.2, 0.9 + impactDmg * 0.12));
+          racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + impactDmg * 0.16));
           const sparkCount = impactDmg > 6 ? 5 : 2;
           for (let s = 0; s < sparkCount; s++) {
             spawnParticle(
@@ -1338,7 +1348,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
           if (impactDmg >= 1.5) {
             applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
             racer.inclineDamageCooldown = 0.35;
-            racer.rumble = Math.max(racer.rumble, Math.min(3.2, 0.8 + impactDmg * 0.12));
+            racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + impactDmg * 0.16));
             const sparkCount = impactDmg > 6 ? 4 : 2;
             for (let s = 0; s < sparkCount; s++) {
               spawnParticle(
@@ -1579,7 +1589,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT);
       racer.collisionDamageCooldown = 0.35;
     }
-    racer.rumble = 2.8;
+    racer.rumble = 3.8;
 
     // Emit barrier sparks at current elevation
     for (let s = 0; s < 4; s++) {
@@ -1714,7 +1724,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         const impactDmg = Math.min(12, impactV * liftVuln * impactMitigation * 0.08);
         if (impactDmg >= 1.5) {
           applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
-          racer.rumble = Math.max(racer.rumble, Math.min(3.4, 0.7 + impactDmg * 0.1));
+          racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + impactDmg * 0.16));
         }
         const scrub = clamp((impactV - 18) * (1.15 - liftFactor) * 0.007, 0, 0.28);
         if (scrub > 0) {
@@ -1782,15 +1792,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
   }
 
-  // Suspension bounce & camera rumble on dirt/rocks (silent while airborne!)
-  const targetRumble = racer.airborne ? 0 : surfCfg.rumble * clamp(racer.speed / 117, 0, 1);
-  racer.rumble += (targetRumble - racer.rumble) * Math.min(1, 10 * dt);
+  // No continuous controller or camera terrain rumble; only explicit impacts/drift/boost use shake.
   if (!racer.airborne && racer.speed > 22 && surfCfg.rumble > 0.2) {
     racer.bouncePhase += dt * (16 + racer.speed * 0.13);
     racer.bounceOffset = Math.abs(Math.sin(racer.bouncePhase)) * surfCfg.rumble * 1.4;
   } else {
     racer.bounceOffset *= 0.82;
   }
+  racer.rumble *= Math.exp(-4.5 * dt);
 
   // Emit dirt/rock/grass/mud dust plumes (only when grounded) or turbo exhaust sparks
   if (!racer.airborne && surfCfg.dust && racer.speed > 31 && Math.random() < 0.65) {
@@ -1946,7 +1955,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
             dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
             a.integrity -= dmgA;
             a.collisionDamageCooldown = 0.22;
-            a.rumble = Math.max(a.rumble, Math.min(3.4, 1.2 + dmgA * 0.12));
+            a.rumble = Math.max(a.rumble, Math.min(4.2, 1.8 + dmgA * 0.16));
             if (a.integrity < 0) handleIntegrityDepleted(a, particles, DNF_REASONS.IMPACT);
           }
 
@@ -1955,7 +1964,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
             dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
             b.integrity -= dmgB;
             b.collisionDamageCooldown = 0.22;
-            b.rumble = Math.max(b.rumble, Math.min(3.4, 1.2 + dmgB * 0.12));
+            b.rumble = Math.max(b.rumble, Math.min(4.2, 1.8 + dmgB * 0.16));
             if (b.integrity < 0) handleIntegrityDepleted(b, particles, DNF_REASONS.IMPACT);
           }
 
@@ -2166,10 +2175,10 @@ export function resolveBoulderCollisions(racers, boulders, particles) {
         const dmg = Math.min(42, baseDamage * weightRatio * impactMit);
         r.integrity -= dmg;
         r.collisionDamageCooldown = 0.22;
-        r.rumble = Math.max(r.rumble, Math.min(3.6, 0.7 + dmg * 0.14));
+        r.rumble = Math.max(r.rumble, Math.min(4.2, 1.8 + dmg * 0.16));
         if (r.integrity < 0) handleIntegrityDepleted(r, particles, DNF_REASONS.IMPACT);
       } else {
-        r.rumble = Math.max(r.rumble, clamp(0.6 + carShare * 1.8, 0.6, 2.6));
+        r.rumble = Math.max(r.rumble, clamp(1.8 + carShare * 1.8, 1.8, 3.6));
       }
 
       // Rock chips, dust, and impact sparks
@@ -2266,14 +2275,14 @@ export function resolveSceneryCollisions(racer, track, particles = null) {
       const dmg = Math.min(44, baseDamage * impactMit);
       racer.integrity -= dmg;
       racer.collisionDamageCooldown = 0.24;
-      racer.rumble = Math.max(racer.rumble, Math.min(3.6, 0.8 + dmg * 0.14));
+      racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + dmg * 0.16));
       if (racer.integrity < 0) {
         if (handleIntegrityDepleted(racer, particles, DNF_REASONS.IMPACT)) {
           return;
         }
       }
     } else {
-      racer.rumble = Math.max(racer.rumble, 1.4);
+      racer.rumble = Math.max(racer.rumble, 3.6);
     }
 
     // Impact debris particles (rock chips for static boulders, bark & foliage for trees)

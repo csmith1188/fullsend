@@ -133,6 +133,7 @@ function serializeRacerSnapshot(r) {
     wasDrifting: r.wasDrifting,
     driftExitTimer: r.driftExitTimer,
     rumble: r.rumble,
+    controllerRumble: r.controllerRumble || 0,
     gear: r.gear,
     maxGears: r.maxGears || 4,
     inReverse: Boolean(r.inReverse),
