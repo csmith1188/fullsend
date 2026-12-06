@@ -2046,7 +2046,7 @@ function maybeCommitSinglePartBreak(uid) {
   if (!uid || !isLoggedIn || gameState.player2Active) return;
   if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'TOURNAMENT' && gameState.sessionMode !== 'CONTEST') return;
   const sess = activeRaceSession;
-  if (!sess || sess.settled) return;
+  if (!sess || sess.settled || sess.liveAuthority) return;
   if (!Array.isArray(sess.committedBreakUids)) sess.committedBreakUids = [];
   if (sess.committedBreakUids.includes(uid)) return;
   sess.committedBreakUids.push(uid);

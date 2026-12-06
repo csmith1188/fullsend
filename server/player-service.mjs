@@ -130,6 +130,7 @@ export function makeDefaultPlayerSave() {
     inventory: [],
     cupClears: {},
     hasJob: true,
+    jobMissStreak: 0,
   };
 }
 
@@ -327,11 +328,33 @@ async function savePlayerStateRaw(db, userId, state) {
   const activeBuildIdx = Math.max(0, Math.min(Number(state.activeBuildIdx) || 0, Math.max(0, builds.length - 1)));
   const cupClears = sanitizeCupClears(state.cupClears);
   const hasJob = state.hasJob !== false;
+  const jobMissStreak = Number.isFinite(Number(state.jobMissStreak))
+    ? Math.max(0, Math.floor(Number(state.jobMissStreak)))
+    : 0;
   const saveRevision = nextSaveRevision(userId, state.saveRevision);
 
   try {
     await db.run(
-      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, save_revision, updated_at)
+      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, save_revision, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(user_id) DO UPDATE SET
+         money = excluded.money,
+         garage_bays = excluded.garage_bays,
+         active_build_idx = excluded.active_build_idx,
+         builds_json = excluded.builds_json,
+         inventory_json = excluded.inventory_json,
+         cup_clears_json = excluded.cup_clears_json,
+         has_job = excluded.has_job,
+         job_miss_streak = excluded.job_miss_streak,
+         save_revision = excluded.save_revision,
+         updated_at = CURRENT_TIMESTAMP`,
+      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, saveRevision]
+    );
+  } catch (err) {
+    // Graceful fallback for minimal test schemas without save_revision column
+    if (!String(err && err.message || '').includes('save_revision')) throw err;
+    await db.run(
+      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
        ON CONFLICT(user_id) DO UPDATE SET
          money = excluded.money,
@@ -341,43 +364,26 @@ async function savePlayerStateRaw(db, userId, state) {
          inventory_json = excluded.inventory_json,
          cup_clears_json = excluded.cup_clears_json,
          has_job = excluded.has_job,
-         save_revision = excluded.save_revision,
+         job_miss_streak = excluded.job_miss_streak,
          updated_at = CURRENT_TIMESTAMP`,
-      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, saveRevision]
-    );
-  } catch (err) {
-    // Graceful fallback for minimal test schemas without save_revision column
-    if (!String(err && err.message || '').includes('save_revision')) throw err;
-    await db.run(
-      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-       ON CONFLICT(user_id) DO UPDATE SET
-         money = excluded.money,
-         garage_bays = excluded.garage_bays,
-         active_build_idx = excluded.active_build_idx,
-         builds_json = excluded.builds_json,
-         inventory_json = excluded.inventory_json,
-         cup_clears_json = excluded.cup_clears_json,
-         has_job = excluded.has_job,
-         updated_at = CURRENT_TIMESTAMP`,
-      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0]
+      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak]
     );
   }
 
-  return { money, garageBays, activeBuildIdx, builds, inventory, cupClears, hasJob, saveRevision };
+  return { money, garageBays, activeBuildIdx, builds, inventory, cupClears, hasJob, jobMissStreak, saveRevision };
 }
 
 async function loadPlayerStateRaw(db, userId) {
   let row;
   try {
     row = await db.get(
-      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, save_revision FROM player_saves WHERE user_id = ?',
+      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, save_revision FROM player_saves WHERE user_id = ?',
       [userId]
     );
   } catch (err) {
     if (!String(err && err.message || '').includes('save_revision')) throw err;
     row = await db.get(
-      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job FROM player_saves WHERE user_id = ?',
+      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak FROM player_saves WHERE user_id = ?',
       [userId]
     );
   }
@@ -434,6 +440,9 @@ async function loadPlayerStateRaw(db, userId) {
     inventory,
     cupClears,
     hasJob: row.has_job == null ? true : Boolean(row.has_job),
+    jobMissStreak: Number.isFinite(Number(row.job_miss_streak))
+      ? Math.max(0, Math.floor(Number(row.job_miss_streak)))
+      : 0,
     saveRevision,
   };
 
@@ -1412,8 +1421,20 @@ export async function setJobStatus(db, userId, hasJob) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     state.hasJob = Boolean(hasJob);
+    if (state.hasJob) state.jobMissStreak = 0;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, hasJob: saved.hasJob, player: saved };
+  });
+}
+
+export async function setJobMissStreak(db, userId, missStreak) {
+  const streak = Number.isFinite(Number(missStreak))
+    ? Math.max(0, Math.floor(Number(missStreak)))
+    : 0;
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    state.jobMissStreak = streak;
+    return savePlayerStateRaw(db, userId, state);
   });
 }
 

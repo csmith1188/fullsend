@@ -16,6 +16,8 @@ import {
   deductMoney,
   creditMoney,
   makeDefaultPlayerSave,
+  setJobMissStreak,
+  setJobStatus,
 } from '../server/player-service.mjs';
 import { replaySinglePlayerRace } from '../server/replay-verifier.mjs';
 import { loadServerTrack } from '../server/track-loader.mjs';
@@ -116,6 +118,7 @@ async function testServerEconomyAndGarage() {
       inventory_json TEXT NOT NULL,
       cup_clears_json TEXT NOT NULL DEFAULT '{}',
       has_job INTEGER NOT NULL DEFAULT 1,
+      job_miss_streak INTEGER NOT NULL DEFAULT 0,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
   `);
@@ -124,6 +127,14 @@ async function testServerEconomyAndGarage() {
   const initial = await loadPlayerSave(db, userId);
   assert.equal(initial.money, 2500);
   assert.equal(initial.garageBays, 1);
+  assert.equal(initial.jobMissStreak, 0);
+
+  await setJobMissStreak(db, userId, 2);
+  assert.equal((await loadPlayerSave(db, userId)).jobMissStreak, 2, 'Job misses should persist in the player save');
+  await setJobStatus(db, userId, false);
+  assert.equal((await loadPlayerSave(db, userId)).jobMissStreak, 2, 'Firing should retain the final miss streak');
+  await setJobStatus(db, userId, true);
+  assert.equal((await loadPlayerSave(db, userId)).jobMissStreak, 0, 'Getting rehired should clear the old miss streak');
 
   // Cannot buy $4,000 garage bay with $2,500
   const bayFail = await buyRainforestTool(db, userId, { toolId: 'garage_bay' });

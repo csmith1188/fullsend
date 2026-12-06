@@ -817,6 +817,7 @@ export class OnlineClient {
    */
   stepLocalPrediction(localRacer, input, track, dt, raceTime, particles, totalLaps, racers = null, boulders = null, authoritativeDone = null, racerId = 'P1') {
     if (!localRacer || !track) return;
+    localRacer.deferPartBreakageToServer = true;
     const visualErr = this._visualErrorFor(racerId);
 
     // Strip visual error so physics runs strictly on pure predicted state

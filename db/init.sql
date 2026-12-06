@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS player_saves (
     inventory_json TEXT NOT NULL,
     cup_clears_json TEXT NOT NULL DEFAULT '{}',
     has_job INTEGER NOT NULL DEFAULT 1,
+    job_miss_streak INTEGER NOT NULL DEFAULT 0,
     save_revision INTEGER NOT NULL DEFAULT 0,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE

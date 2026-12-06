@@ -962,6 +962,7 @@ router.post('/quiz/job/start', async (req, res) => {
     const playerState = await playerService.loadPlayerSave(db, userId);
     const hasJob = playerState.hasJob !== false;
     const mode = hasJob ? 'WORK' : 'JOB_HUNT';
+    const missStreak = hasJob ? playerState.jobMissStreak : 0;
 
     const activeClass = await resolveSessionActiveClass(req);
     const classSettings = await getEffectiveClassSettings(activeClass);
@@ -981,7 +982,7 @@ router.post('/quiz/job/start', async (req, res) => {
         isTeacherPrompt: Boolean(res.locals.isTeacher),
         hasJob,
         mode,
-        missStreak: 0,
+        missStreak,
         maxMisses: JOB_MAX_MISS_STREAK,
         hireStreak: 0,
         requiredHireStreak: JOB_HIRE_STREAK,
@@ -1002,7 +1003,7 @@ router.post('/quiz/job/start', async (req, res) => {
           sessionId,
           hasJob,
           mode,
-          missStreak: 0,
+          missStreak,
           maxMisses: JOB_MAX_MISS_STREAK,
           hireStreak: 0,
           requiredHireStreak: JOB_HIRE_STREAK,
@@ -1027,7 +1028,7 @@ router.post('/quiz/job/start', async (req, res) => {
       teacherMode: false,
       hasJob,
       mode,
-      missStreak: 0,
+      missStreak,
       maxMisses: JOB_MAX_MISS_STREAK,
       hireStreak: 0,
       requiredHireStreak: JOB_HIRE_STREAK,
@@ -1049,7 +1050,7 @@ router.post('/quiz/job/start', async (req, res) => {
         sessionId,
         hasJob,
         mode,
-        missStreak: 0,
+        missStreak,
         maxMisses: JOB_MAX_MISS_STREAK,
         hireStreak: 0,
         requiredHireStreak: JOB_HIRE_STREAK,
@@ -1149,6 +1150,7 @@ router.post('/quiz/job/answer', async (req, res) => {
     } else {
       if (isCorrect) {
         active.missStreak = 0;
+        await playerService.setJobMissStreak(db, userId, 0);
         reward = rewardPerCorrect;
         active.correctCount += 1;
         active.earnedCash += reward;
@@ -1156,6 +1158,7 @@ router.post('/quiz/job/answer', async (req, res) => {
         playerMoney = creditRes.money;
       } else {
         active.missStreak = (active.missStreak || 0) + 1;
+        await playerService.setJobMissStreak(db, userId, active.missStreak);
         if (active.missStreak >= maxMisses) {
           await playerService.setJobStatus(db, userId, false);
           req.session.activeJobQuiz = null;

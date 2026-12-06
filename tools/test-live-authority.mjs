@@ -18,6 +18,10 @@ import {
 import { PrivateRaceRoom } from '../server/private-race-room.mjs';
 import { buildRaceDescriptor } from '../public/src/race-sim.js';
 import { makeStarterBuild } from '../server/player-service.mjs';
+import { VEHICLES, applyBuildToSpec } from '../public/src/config.js';
+import { computeBuildStats } from '../public/src/parts-data.js';
+import { createRacer, handleIntegrityDepleted } from '../public/src/physics.js';
+import { OnlineClient } from '../public/src/online-client.js';
 
 function createTempDb() {
   const tmpFile = path.join(os.tmpdir(), `fullsend-live-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
@@ -47,6 +51,35 @@ function createTempDb() {
 }
 
 async function main() {
+  const predictionBuild = makeStarterBuild();
+  const predictionSpec = applyBuildToSpec(
+    { ...VEHICLES[0], id: 'prediction-authority-test' },
+    computeBuildStats(predictionBuild)
+  );
+  const predictionRacer = createRacer(
+    predictionSpec,
+    { x: 0, y: 0, heading: 0 },
+    true,
+    0,
+    0,
+    'AUTO',
+    { build: predictionBuild, seed: 123 }
+  );
+  const predictionClient = new OnlineClient();
+  predictionClient.latestPhase = 'COUNTDOWN';
+  predictionClient.stepLocalPrediction(predictionRacer, {}, {}, 1 / 60, 0, [], 1);
+  predictionRacer.integrity = -1;
+  const hadBrokenEventsBeforePrediction = predictionRacer.brokenEvents.length;
+  assert.equal(handleIntegrityDepleted(predictionRacer, []), true);
+  assert.equal(predictionRacer.integrity, 0, 'Client prediction should wait for the authoritative break result');
+  assert.equal(predictionRacer.brokenPartUids.length, 0, 'Client prediction must not choose a part to break');
+  assert.equal(
+    predictionRacer.brokenEvents.length,
+    hadBrokenEventsBeforePrediction,
+    'Client prediction must not emit a local part-break event'
+  );
+  assert.equal(predictionRacer.exploded, false, 'Client prediction must wait for the authoritative wreck state');
+
   const db = createTempDb();
   await db.exec(fs.readFileSync(path.resolve('db/init.sql'), 'utf8'));
   await db.run('INSERT INTO users (id, username, formbar_id) VALUES (1, ?, ?)', ['LiveTest', 9001]);

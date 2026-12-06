@@ -484,6 +484,10 @@ function forfeitAiRacer(racer) {
  */
 export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.IMPACT) {
   if (racer.exploded || racer.finished) return false;
+  if (racer.deferPartBreakageToServer) {
+    racer.integrity = 0;
+    return true;
+  }
   if (!racer.liveBuild || !racer.liveBuild.parts) {
     explodeRacer(racer, particles, reason);
     return true;
