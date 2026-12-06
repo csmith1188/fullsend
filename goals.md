@@ -9,6 +9,8 @@
 - Aspect Ratio settings
 - fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
 - Tools decrease questions needed for a specific task (remove, install, repair)
+- Split screen games. Team scoring. Player (P1) and Player (P2) in online.
+- Scanlines, vignette, pixel denisity consistency, screen buzz
 
 # Story
 - Trophy Room / Office shows calender, win record, earnings vs entry fees, money spent of parts/services, reciept list and awards.

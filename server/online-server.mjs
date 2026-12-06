@@ -29,6 +29,7 @@ import {
 } from '../public/src/physics.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
+import { PrivateRaceRoom } from './private-race-room.mjs';
 import { loadServerTrack } from './track-loader.mjs';
 import {
   loadPlayerSave,
@@ -1280,6 +1281,7 @@ export function attachOnlineServer({
   sessionMiddleware,
   dbGet,
   dbRun,
+  dbAll,
   onlineClassOnly = false,
   hasAnyOnlineClassOnlyEnabled = null,
   getEffectiveClassSettings = null,
@@ -1290,7 +1292,51 @@ export function attachOnlineServer({
     console.error('[Online] WebSocketServer error:', err && err.message ? err.message : err);
   });
   const activeRooms = new Map();
+  const privateRooms = new Map();
   const db = { get: dbGet, run: dbRun };
+  // Recover persisted live terminal results on process startup. This only
+  // retries terminal jobs that reached FINISHING; it never recreates an active room.
+  setImmediate(async () => {
+    if (!dbGet || !dbRun || !dbAll) return;
+    try {
+      const resultRows = await dbAll(
+        `SELECT user_id, mode, race_id, round, meta_json
+         FROM race_sessions
+         WHERE status = 'FINISHING'
+         LIMIT 200`
+      );
+      if (resultRows.length === 0) return;
+      const raceSettlement = await import('./race-settlement.mjs');
+      for (const row of resultRows) {
+        let meta = {};
+        try { meta = JSON.parse(row.meta_json || '{}'); } catch {}
+        if (!meta.liveTerminal) continue;
+        if (row.mode === 'TIME_TRIAL') {
+          await raceSettlement.settleLiveTimeTrialFinish(db, {
+            userId: row.user_id,
+            playerName: 'PLAYER',
+            raceId: row.race_id,
+            terminalResult: meta.liveTerminal,
+          });
+        } else if (row.mode === 'CONTEST') {
+          await raceSettlement.settleLiveContestFinish(db, {
+            userId: row.user_id,
+            contestId: row.race_id,
+            terminalResult: meta.liveTerminal,
+          });
+        } else if (row.mode === 'TOURNAMENT') {
+          await raceSettlement.settleLiveTournamentRoundFinish(db, {
+            userId: row.user_id,
+            tournamentId: row.race_id,
+            round: row.round,
+            terminalResult: meta.liveTerminal,
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[Online] Pending live terminal recovery scan failed:', err?.message || err);
+    }
+  });
   const validCupIds = new Set(CUPS.map((c) => c.id));
   const staticClassOnly = Boolean(onlineClassOnly);
 
@@ -1993,6 +2039,72 @@ export function attachOnlineServer({
 
       if (msg.type === 'ping') {
         sendJson(ws, { type: 'pong', t: msg.t, serverTime: Date.now() });
+      } else if (msg.type === 'join_private_race') {
+        const raceId = String(msg.raceId || '').slice(0, 64);
+        const round = Number(msg.round);
+        if (!raceId || !Number.isInteger(round) || round < 0) {
+          sendJson(ws, { type: 'private_join_error', code: 'ROUND_MISMATCH', error: 'Invalid private race identity.' });
+        } else {
+          dbGet(
+            'SELECT status, mode, descriptor_json FROM race_sessions WHERE user_id = ? AND race_id = ? AND round = ?',
+            [entry.userId, raceId, round]
+          ).then((row) => {
+            if (!row) {
+              sendJson(ws, { type: 'private_join_error', code: 'SESSION_MISSING', error: 'Private race session not found.' });
+              return;
+            }
+            let descriptor;
+            try { descriptor = JSON.parse(row.descriptor_json); } catch { descriptor = null; }
+            if (!descriptor || String(descriptor.raceId) !== raceId) {
+              sendJson(ws, { type: 'private_join_error', code: 'ROUND_MISMATCH', error: 'Race descriptor mismatch.' });
+              return;
+            }
+            let room = privateRooms.get(raceId);
+            if (room) {
+              room.bindSocket(ws, descriptor.player2Active ? ['P1', 'P2'] : ['P1']);
+            } else {
+              if (row.status === 'SETTLED') {
+                sendJson(ws, { type: 'race_finished', authorityMode: 'live', raceId, round, settlementStatus: 'SETTLED' });
+                return;
+              }
+              room = new PrivateRaceRoom({
+                id: raceId,
+                descriptor,
+                userId: entry.userId,
+                ws,
+                username: entry.username,
+                dbGet,
+                dbRun,
+                onClose: (closedId) => privateRooms.delete(closedId),
+              });
+              privateRooms.set(raceId, room);
+              dbRun(
+                `UPDATE race_sessions
+                 SET owner_token = ?, owner_heartbeat = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                 WHERE user_id = ? AND race_id = ? AND round = ?`,
+                [room.ownerToken, entry.userId, raceId, round]
+              ).catch((err) => console.warn('[Online] Failed to claim private room owner:', err?.message || err));
+              room.handleJoin(ws);
+            }
+            entry.room = room;
+            entry.racerId = 'P1';
+          }).catch((err) => {
+            console.error('[Online] Private race join failed:', err.message);
+            sendJson(ws, { type: 'private_join_error', code: 'SESSION_MISSING', error: 'Unable to join private race.' });
+          });
+        }
+      } else if (msg.type === 'ready') {
+        if (entry.room && typeof entry.room.handleReady === 'function') {
+          entry.room.handleReady(ws);
+        }
+      } else if (msg.type === 'pause_request') {
+        if (entry.room && typeof entry.room.handlePause === 'function') {
+          entry.room.handlePause(ws, msg.commandId);
+        }
+      } else if (msg.type === 'resume_request') {
+        if (entry.room && typeof entry.room.handleResume === 'function') {
+          entry.room.handleResume(ws, msg.commandId);
+        }
       } else if (msg.type === 'join_queue') {
         joinLobby(
           entry,
@@ -2010,7 +2122,11 @@ export function attachOnlineServer({
         entry.joinAttemptId += 1;
         removeFromAllLobbies(entry);
         if (entry.room && entry.racerId) {
-          entry.room.handleDisconnect(entry.racerId);
+          if (entry.room instanceof PrivateRaceRoom) {
+            entry.room.handleDisconnect();
+          } else {
+            entry.room.handleDisconnect(entry.racerId);
+          }
           entry.room = null;
           entry.racerId = null;
         }
@@ -2020,7 +2136,13 @@ export function attachOnlineServer({
         }
       } else if (msg.type === 'forfeit') {
         if (entry.room && entry.racerId) {
-          entry.room.handleForfeit(entry.racerId);
+          if (typeof entry.room.handleForfeit === 'function') {
+            if (entry.room instanceof PrivateRaceRoom) {
+              entry.room.handleForfeit(ws);
+            } else {
+              entry.room.handleForfeit(entry.racerId);
+            }
+          }
         }
       } else if (msg.type === 'input') {
         const now = Date.now();
@@ -2033,7 +2155,11 @@ export function attachOnlineServer({
           return;
         }
         if (entry.room && entry.racerId) {
-          entry.room.handleInput(entry.racerId, msg);
+          if (entry.room instanceof PrivateRaceRoom) {
+            entry.room.handleInput(msg.racerId === 'P2' ? 'P2' : 'P1', msg);
+          } else {
+            entry.room.handleInput(entry.racerId, msg);
+          }
         }
       }
     });
@@ -2042,7 +2168,11 @@ export function attachOnlineServer({
       entry.joinAttemptId += 1;
       removeFromAllLobbies(entry);
       if (entry.room && entry.racerId) {
-        entry.room.handleDisconnect(entry.racerId);
+        if (entry.room instanceof PrivateRaceRoom) {
+          entry.room.handleDisconnect();
+        } else {
+          entry.room.handleDisconnect(entry.racerId);
+        }
         entry.room = null;
         entry.racerId = null;
       }

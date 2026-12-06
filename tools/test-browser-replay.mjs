@@ -308,16 +308,26 @@ async function startTestHttpServer(db) {
     res.status(r.status || 200).json(r.ok ? r.data : r);
   });
   app.post('/api/races/contest/finish', async (req, res) => {
-    const r = await settleContestFinish(db, { userId, ...req.body });
-    res.status(r.status || 200).json(r.ok ? r.data : r);
+    try {
+      const r = await settleContestFinish(db, { userId, ...req.body });
+      res.status(r.status || 200).json(r.ok ? r.data : r);
+    } catch (err) {
+      console.error('[BrowserHarness] Contest settlement error:', err);
+      res.status(500).json({ ok: false, code: 'SETTLEMENT_FAILED', error: err?.message || String(err) });
+    }
   });
   app.post('/api/races/tournament/start', async (req, res) => {
     const r = await startTournamentSession(db, { userId, ...req.body });
     res.status(r.status || 200).json(r.ok ? r.data : r);
   });
   app.post('/api/races/tournament/round-finish', async (req, res) => {
-    const r = await settleTournamentRoundFinish(db, { userId, ...req.body });
-    res.status(r.status || 200).json(r.ok ? r.data : r);
+    try {
+      const r = await settleTournamentRoundFinish(db, { userId, ...req.body });
+      res.status(r.status || 200).json(r.ok ? r.data : r);
+    } catch (err) {
+      console.error('[BrowserHarness] Tournament settlement error:', err);
+      res.status(500).json({ ok: false, code: 'SETTLEMENT_FAILED', error: err?.message || String(err) });
+    }
   });
 
   const server = http.createServer(app);

@@ -281,7 +281,18 @@ const onlineClient = new OnlineClient({
     }
   },
   onMatchStart: (msg) => {
-    startOnlineMatch(msg);
+    if (msg.authorityMode === 'private') {
+      if (activeRaceSession) activeRaceSession.liveAuthority = true;
+      gameState.mode = 'COUNTDOWN';
+      gameState.countdownTimer = msg.countdownTimer ?? 3;
+      onlineClient.startInputPump(
+        readOnlineInput,
+        gameState.player2Active ? readPlayer2Input : null
+      );
+      syncUICanvasVisibility();
+    } else {
+      startOnlineMatch(msg);
+    }
   },
   onPlayerDisconnected: (racerId) => {
     handleOnlinePlayerDisconnected(racerId);
@@ -291,6 +302,34 @@ const onlineClient = new OnlineClient({
   },
   onMatchFinished: (msg) => {
     showOnlineFinishScreen(msg);
+  },
+  onRaceFinished: async (msg) => {
+    if (!activeRaceSession || !activeRaceSession.liveAuthority) return;
+    if (msg.settlementStatus === 'SETTLED' && msg.receiptId) {
+      try {
+        const resp = await fetch(`/api/races/${encodeURIComponent(activeRaceSession.raceId)}/rounds/0/result`, {
+          credentials: 'same-origin',
+        });
+        if (resp.ok) {
+          const receipt = await resp.json();
+          if (receipt.player) {
+            playerStore.applyServerState(receipt.player);
+            garage.syncUI();
+          }
+          activeRaceSession.settled = true;
+          activeRaceSession.liveReceipt = receipt;
+          activeRaceSession.liveTerminal = msg.terminal || null;
+        }
+      } catch (err) {
+        console.error('Failed to retrieve live race receipt:', err);
+        activeRaceSession.liveError = 'SAVE_RETRYABLE_ERROR';
+      }
+    } else if (msg.settlementStatus === 'SAVE_RETRYABLE_ERROR') {
+      activeRaceSession.liveError = msg.result?.error || 'Live terminal result could not be persisted.';
+    }
+    gameState.mode = 'FINISHED';
+    syncUICanvasVisibility();
+    await showFinishScreen(gameState.racers);
   },
   onDisconnect: () => {
     if (gameState.sessionMode === 'ONLINE' && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING' || gameState.mode === 'PAUSED')) {
@@ -1542,6 +1581,9 @@ function pauseRace() {
   if (gameState.sessionMode === 'ONLINE') {
     onlineClient.flushInputNow();
   }
+  if (activeRaceSession && activeRaceSession.liveAuthority) {
+    onlineClient.sendPrivatePause();
+  }
   menuNav.pauseIdx = 0;
   audio.silenceEngines(0.03);
   audio.playPause(true);
@@ -1553,6 +1595,9 @@ function resumeRace() {
   closeAudioSettingsModal();
   closeControlsModal();
   gameState.mode = pausedFromMode;
+  if (activeRaceSession && activeRaceSession.liveAuthority) {
+    onlineClient.sendPrivateResume();
+  }
   audio.playPause(false);
   syncUICanvasVisibility();
 }
@@ -2467,6 +2512,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = '
       raceId: data.raceId,
       seed: (descriptor && descriptor.seed) || data.seed,
       descriptor,
+      liveAuthority: data.authorityMode === 'live',
     });
     await launchSession({
       sessionMode: 'TIME_TRIAL',
@@ -2478,6 +2524,9 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = '
       isRain: Boolean(serverWeatherMode.isRain),
       descriptor,
     });
+    if (data.authorityMode === 'live') {
+      onlineClient.connectPrivateRace(data.raceId, 0);
+    }
   } catch (err) {
     console.error('Failed to start Time Trial session:', err);
     audio.playMenuError();
@@ -2592,6 +2641,7 @@ async function startTournament(
       nextDescriptor: descriptor,
       standings,
       completed: false,
+      liveAuthority: startData.authorityMode === 'live',
     };
     gameState.contest = null;
     isStartingRace = false;
@@ -2672,6 +2722,7 @@ async function startContest(
       weather: weatherMode.id,
       isRain: Boolean(weatherMode.isRain),
       descriptor,
+      liveAuthority: startData.authorityMode === 'live',
     };
 
     resetRaceInputLog({
@@ -2679,6 +2730,7 @@ async function startContest(
       contestId: startData.contestId,
       seed: gameState.contest.seed,
       descriptor,
+      liveAuthority: Boolean(gameState.contest.liveAuthority),
     });
     await launchSession({
       sessionMode: 'CONTEST',
@@ -2690,6 +2742,9 @@ async function startContest(
       isRain: gameState.contest.isRain,
       descriptor,
     });
+    if (gameState.contest.liveAuthority) {
+      onlineClient.connectPrivateRace(startData.contestId, 0);
+    }
   } catch (err) {
     console.error('Failed to start Contest session:', err);
     audio.playMenuError();
@@ -2726,6 +2781,7 @@ async function startTournamentRound(roundIdx) {
     round: roundIdx,
     seed: roundSeed,
     descriptor,
+    liveAuthority: Boolean(t.liveAuthority),
   });
   await launchSession({
     sessionMode: 'TOURNAMENT',
@@ -2736,10 +2792,17 @@ async function startTournamentRound(roundIdx) {
     isRain: roundIsRain,
     descriptor,
   });
+  if (t.liveAuthority) {
+    onlineClient.connectPrivateRace(t.tournamentId, roundIdx);
+  }
 }
 
 async function forfeitTournamentRound() {
   if (gameState.sessionMode !== 'TOURNAMENT' || !gameState.tournament) return;
+  if (activeRaceSession && activeRaceSession.liveAuthority) {
+    onlineClient.sendForfeit();
+    return;
+  }
   let sorted;
   if (gameState.simState) {
     sorted = applyForfeitToSim(gameState.simState);
@@ -2790,6 +2853,10 @@ function requestForfeitTournamentRound() {
 
 async function forfeitTimeTrial() {
   if (gameState.sessionMode !== 'TIME_TRIAL') return;
+  if (activeRaceSession && activeRaceSession.liveAuthority) {
+    onlineClient.sendForfeit();
+    return;
+  }
   let sorted;
   if (gameState.simState) {
     sorted = applyForfeitToSim(gameState.simState);
@@ -2838,6 +2905,10 @@ function requestForfeitTimeTrial() {
 
 async function forfeitContest() {
   if (gameState.sessionMode !== 'CONTEST' || !gameState.contest) return;
+  if (activeRaceSession && activeRaceSession.liveAuthority) {
+    onlineClient.sendForfeit();
+    return;
+  }
   let sorted;
   if (gameState.simState) {
     sorted = applyForfeitToSim(gameState.simState);
@@ -2955,9 +3026,26 @@ async function showFinishScreen(sortedRacers) {
   const p2 = gameState.player2Active ? gameState.player2 : null;
   const sess = activeRaceSession;
 
-  const needsTTVerify = Boolean(gameState.sessionMode === 'TIME_TRIAL' && sess && sess.raceId);
-  const needsTournVerify = Boolean(gameState.sessionMode === 'TOURNAMENT' && gameState.tournament && sess && sess.tournamentId);
-  const needsContestVerify = Boolean(gameState.sessionMode === 'CONTEST' && gameState.contest && sess && sess.contestId);
+  const needsTTVerify = Boolean(
+    gameState.sessionMode === 'TIME_TRIAL' &&
+    sess &&
+    sess.raceId &&
+    !sess.liveAuthority
+  );
+  const needsTournVerify = Boolean(
+    gameState.sessionMode === 'TOURNAMENT' &&
+    gameState.tournament &&
+    sess &&
+    sess.tournamentId &&
+    !sess.liveAuthority
+  );
+  const needsContestVerify = Boolean(
+    gameState.sessionMode === 'CONTEST' &&
+    gameState.contest &&
+    sess &&
+    sess.contestId &&
+    !sess.liveAuthority
+  );
   const needsServerVerify = needsTTVerify || needsTournVerify || needsContestVerify;
 
   // Freeze/cache provisional extrapolation ONCE using deep-cloning extrapolator so live state is never mutated.
@@ -3490,7 +3578,7 @@ async function showFinishScreen(sortedRacers) {
         subtitle = `${errorText || 'Network/server error. Replay retained — press RETRY SAVE.'}`;
       } else if (isVerifying) {
         rankTitle = p1Won || p2Won ? '1ST PLACE (VERIFYING...)' : `${p1Res.exploded ? 'DNF' : ordinal(p1Res.rank)} (VERIFYING...)`;
-        subtitle = 'Verifying race replay with server before awarding prize...';
+        subtitle = 'Judges are reviewing the footage and determining result...';
       } else if (won && contestPayout > 0) {
         const winnerPrefix = p2 ? (p1Won ? 'P1 WINS CONTEST!' : 'P2 WINS CONTEST!') : '1ST PLACE!';
         rankTitle = `${winnerPrefix} (+$${contestPayout.toLocaleString()})`;
@@ -3573,7 +3661,9 @@ async function showFinishScreen(sortedRacers) {
     const standingsFinishData = {
       _step: 'standings',
       verificationStatus,
-      badge,
+      badge: isVerifying
+        ? `${gameState.sessionMode.replace(/_/g, ' ')} • VERIFYING`
+        : badge,
       rankTitle,
       subtitle,
       rows,
@@ -3616,8 +3706,30 @@ async function showFinishScreen(sortedRacers) {
     : [];
 
   // Immediately render the provisional finish screen with ZERO delay (unverified until server responds)
+  const liveStatus = sess && sess.liveAuthority && sess.liveReceipt
+    ? 'VERIFIED_FINISH'
+    : (sess && sess.liveAuthority && sess.liveError
+      ? 'RETRYABLE_ERROR'
+      : (needsServerVerify ? 'VERIFYING' : null));
   const initialPayloads = buildFinishPayloads({
-    verificationStatus: needsServerVerify ? 'VERIFYING' : null,
+    verificationStatus: liveStatus,
+    errorText: sess && sess.liveError ? sess.liveError : '',
+    onRetry: sess && sess.liveAuthority ? async () => {
+      const resp = await fetch(`/api/races/${encodeURIComponent(sess.raceId || sess.contestId || sess.tournamentId)}/rounds/${encodeURIComponent(sess.round || 0)}/result`, { credentials: 'same-origin' });
+      if (resp.ok) {
+        const receipt = await resp.json();
+        sess.liveReceipt = receipt;
+        sess.liveError = null;
+        if (receipt.player) playerStore.applyServerState(receipt.player);
+        garage.syncUI();
+        gameState.mode = 'FINISHED';
+        syncUICanvasVisibility();
+        await showFinishScreen(gameState.racers);
+      }
+    } : null,
+    serverTTRes: sess && sess.liveReceipt && gameState.sessionMode === 'TIME_TRIAL' ? sess.liveReceipt : null,
+    serverContestRes: sess && sess.liveReceipt && gameState.sessionMode === 'CONTEST' ? sess.liveReceipt : null,
+    serverTournRes: sess && sess.liveReceipt && gameState.sessionMode === 'TOURNAMENT' ? sess.liveReceipt : null,
     brokenNames,
   });
   if (initialPayloads.tournamentRaceResults) {
@@ -6110,7 +6222,16 @@ function stepSimulation(dt) {
         if (r.playerNum === 1 && isRacing && !r.finished) input = p1NormInput;
         else if (r.playerNum === 2 && isRacing && !r.finished) input = p2NormInput;
         else input = computeAIInput(r, gameState.track, gameState.racers, leadHuman, dt, gameState.totalLaps);
-        stepRacerPhysics(r, input, gameState.track, dt, gameState.raceTime, gameState.particles, gameState.totalLaps);
+        stepRacerPhysics(
+          r,
+          input,
+          gameState.track,
+          dt,
+          gameState.raceTime,
+          gameState.particles,
+          gameState.totalLaps,
+          gameState.sessionMode !== 'PRACTICE'
+        );
       }
       if (gameState.racers.length > 1) resolveRacerCollisions(gameState.racers, gameState.particles);
       resolveBoulderCollisions(gameState.racers, gameState.boulders, gameState.particles);
@@ -6132,7 +6253,7 @@ function stepSimulation(dt) {
     updatePartBreakAlerts(dt);
     updateCamera(dt);
 
-    if (isRacing && allHumansDone) {
+    if (isRacing && allHumansDone && !(activeRaceSession && activeRaceSession.liveAuthority)) {
       if (typeof window !== 'undefined' && window.__FULLSEND_DEBUG__ && window.__FULLSEND_DEBUG__.captureTrace && window.__FULLSEND_DEBUG__.trace && gameState.simState) {
         window.__FULLSEND_DEBUG__.trace.finalSnapshot = snapshotSimulationState(gameState.simState);
       }
@@ -6462,7 +6583,7 @@ function loop(now) {
   handleGamepadMenuActions(latestPads);
 
   const isOnlineActive =
-    gameState.sessionMode === 'ONLINE' &&
+    (gameState.sessionMode === 'ONLINE' || (activeRaceSession && activeRaceSession.liveAuthority)) &&
     (gameState.mode === 'COUNTDOWN' ||
       gameState.mode === 'RACING' ||
       gameState.mode === 'PAUSED' ||

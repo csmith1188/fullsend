@@ -1199,6 +1199,9 @@ router.post('/races/time-trial/start', async (req, res) => {
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
     });
+    if (result.ok && process.env.LIVE_AUTHORITY_TIME_TRIAL === '1') {
+      result.data.authorityMode = 'live';
+    }
     return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/time-trial/start error:', err);
@@ -1223,6 +1226,84 @@ router.post('/races/time-trial/wreck', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/races/time-trial/wreck error:', err);
     return res.status(500).json({ code: 'WRECK_FAILED', error: 'Failed to commit Time Trial wreck damage' });
+  }
+});
+
+router.get('/races/:raceId/rounds/:round/result', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
+
+    const round = Number(req.params.round);
+    if (!Number.isInteger(round) || round < 0) {
+      return res.status(400).json({ code: 'ROUND_MISMATCH', error: 'Invalid round.' });
+    }
+
+    const raceId = String(req.params.raceId || '').slice(0, 64);
+    if (!raceId) {
+      return res.status(400).json({ code: 'SESSION_MISSING', error: 'Invalid raceId.' });
+    }
+
+    const receipt = await db.get(
+      `SELECT mode, status, payout, balance_before, balance_after, response_json
+       FROM race_settlement_receipts
+       WHERE user_id = ? AND race_id = ? AND round = ?`,
+      [userId, raceId, round]
+    );
+    if (receipt) {
+      let response = null;
+      try { response = JSON.parse(receipt.response_json); } catch { response = null; }
+      if (response) {
+        return res.status(200).json({ ...response, persistedStatus: 'SETTLED' });
+      }
+    }
+
+    const session = await db.get(
+      `SELECT status, mode, meta_json, descriptor_json
+       FROM race_sessions
+       WHERE user_id = ? AND race_id = ? AND round = ?`,
+      [userId, raceId, round]
+    );
+    if (!session) {
+      return res.status(404).json({ code: 'SESSION_MISSING', error: 'Race result not found.' });
+    }
+    if (session.status === 'FINISHING') {
+      try {
+        let meta = {};
+        try { meta = JSON.parse(session.meta_json || '{}'); } catch {}
+        if (meta.liveTerminal) {
+          const { raceSettlement } = await loadEsmModules();
+          let recovery = null;
+          if (session.mode === 'TIME_TRIAL') {
+            recovery = await raceSettlement.settleLiveTimeTrialFinish(db, {
+              userId,
+              playerName: req.session.user || 'PLAYER',
+              raceId,
+              terminalResult: meta.liveTerminal,
+            });
+          } else if (session.mode === 'CONTEST') {
+            recovery = await raceSettlement.settleLiveContestFinish(db, { userId, contestId: raceId, terminalResult: meta.liveTerminal });
+          } else if (session.mode === 'TOURNAMENT') {
+            recovery = await raceSettlement.settleLiveTournamentRoundFinish(db, {
+              userId,
+              tournamentId: raceId,
+              round,
+              terminalResult: meta.liveTerminal,
+            });
+          }
+          if (recovery && recovery.ok) {
+            return res.status(200).json({ ...recovery.data, persistedStatus: 'SETTLED' });
+          }
+        }
+      } catch (err) {
+        console.error('[API] Live terminal recovery failed:', err);
+      }
+      return res.status(202).json({ ok: false, code: 'RESULT_PENDING', status: 'PENDING', error: 'Authoritative result is awaiting persistence.' });
+    }
+    return res.status(409).json({ ok: false, code: 'RESULT_NOT_SETTLED', status: session.status, error: 'Race result is not yet committed.' });
+  } catch (err) {
+    console.error('[API] GET race result error:', err);
+    return res.status(500).json({ code: 'RECEIPT_LOOKUP_FAILED', error: 'Failed to look up race result.' });
   }
 });
 
@@ -1266,6 +1347,9 @@ router.post('/races/tournament/start', async (req, res) => {
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
     });
+    if (result.ok && process.env.LIVE_AUTHORITY_TOURNAMENT === '1') {
+      result.data.authorityMode = 'live';
+    }
     return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/tournament/start error:', err);
@@ -1352,6 +1436,9 @@ router.post('/races/contest/start', async (req, res) => {
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
     });
+    if (result.ok && process.env.LIVE_AUTHORITY_CONTEST === '1') {
+      result.data.authorityMode = 'live';
+    }
     return sendSettlementResult(res, result);
   } catch (err) {
     console.error('[API] POST /api/races/contest/start error:', err);

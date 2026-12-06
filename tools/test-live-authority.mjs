@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import sqlite3 from 'sqlite3';
+
+process.env.SILENCE_RACE_AUDIT_LOGS = '1';
+
+import {
+  startTimeTrialSession,
+  startContestSession,
+  startTournamentSession,
+  settleLiveTimeTrialFinish,
+  settleLiveContestFinish,
+  settleLiveTournamentRoundFinish,
+} from '../server/race-settlement.mjs';
+import { PrivateRaceRoom } from '../server/private-race-room.mjs';
+import { buildRaceDescriptor } from '../public/src/race-sim.js';
+import { makeStarterBuild } from '../server/player-service.mjs';
+
+function createTempDb() {
+  const tmpFile = path.join(os.tmpdir(), `fullsend-live-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
+  const rawDb = new sqlite3.Database(tmpFile);
+  const run = (sql, params = []) => new Promise((resolve, reject) => {
+    rawDb.run(sql, params, function (err) {
+      if (err) reject(err);
+      else resolve({ lastID: this.lastID, changes: this.changes });
+    });
+  });
+  const get = (sql, params = []) => new Promise((resolve, reject) => {
+    rawDb.get(sql, params, (err, row) => err ? reject(err) : resolve(row));
+  });
+  const all = (sql, params = []) => new Promise((resolve, reject) => {
+    rawDb.all(sql, params, (err, rows) => err ? reject(err) : resolve(rows || []));
+  });
+  const exec = (sql) => new Promise((resolve, reject) => {
+    rawDb.exec(sql, (err) => err ? reject(err) : resolve());
+  });
+  const close = () => new Promise((resolve) => {
+    rawDb.close(() => {
+      try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+      resolve();
+    });
+  });
+  return { run, get, all, exec, close };
+}
+
+async function main() {
+  const db = createTempDb();
+  await db.exec(fs.readFileSync(path.resolve('db/init.sql'), 'utf8'));
+  await db.run('INSERT INTO users (id, username, formbar_id) VALUES (1, ?, ?)', ['LiveTest', 9001]);
+
+  const start = await startTimeTrialSession(db, {
+    userId: 1,
+    mapId: 'canyon-rally',
+    weather: 'clear',
+    player2Active: false,
+    clientRequestId: 'live-authority-test',
+  });
+  assert.equal(start.ok, true, 'Time Trial start failed');
+
+  const terminal = {
+    raceId: start.data.raceId,
+    round: 0,
+    terminalTick: 360,
+    raceTime: 6,
+    mode: 'TIME_TRIAL',
+    reason: 'COMPLETE',
+    standings: [],
+    p1: {
+      id: 'P1',
+      playerNum: 1,
+      finished: true,
+      exploded: false,
+      dnfReason: null,
+      finishTime: 6,
+      bestLapTime: 6,
+      rank: 1,
+      brokenPartUids: [],
+    },
+    p2: null,
+  };
+
+  const first = await settleLiveTimeTrialFinish(db, {
+    userId: 1,
+    playerName: 'LiveTest',
+    raceId: start.data.raceId,
+    terminalResult: terminal,
+  });
+  assert.equal(first.ok, true, first.error);
+  assert.equal(first.data.receiptId, `live-tt:${start.data.raceId}:0`);
+
+  const duplicate = await settleLiveTimeTrialFinish(db, {
+    userId: 1,
+    playerName: 'LiveTest',
+    raceId: start.data.raceId,
+    terminalResult: terminal,
+  });
+  assert.equal(duplicate.ok, true, duplicate.error);
+  assert.equal(duplicate.data.receiptId, first.data.receiptId);
+
+  const receiptCount = await db.get(
+    `SELECT COUNT(*) AS count FROM race_settlement_receipts WHERE user_id = 1 AND mode = 'LIVE_TIME_TRIAL' AND race_id = ?`,
+    [start.data.raceId]
+  );
+  assert.equal(receiptCount.count, 1, 'Live receipt was duplicated');
+
+  const boardCount = await db.get(
+    `SELECT COUNT(*) AS count FROM leaderboard_entries WHERE user_id = 1 AND map_id = 'canyon-rally'`,
+    []
+  );
+  assert.equal(boardCount.count, 1, 'Live terminal finish must insert exactly one board row');
+
+  const twoPlayerBuild = makeStarterBuild();
+  const twoPlayerDescriptor = buildRaceDescriptor({
+    mode: 'CONTEST',
+    raceId: 'live-2p-room-test',
+    round: 0,
+    mapId: 'canyon-rally',
+    weather: 'clear',
+    isRain: false,
+    totalLaps: 3,
+    includeAI: true,
+    classId: 'STANDARD',
+    seed: 9001,
+    player2Active: true,
+    p1Build: twoPlayerBuild,
+    p2Build: twoPlayerBuild,
+  });
+  const twoPlayerRoom = new PrivateRaceRoom({
+    id: 'live-2p-room-test',
+    descriptor: twoPlayerDescriptor,
+    userId: 1,
+    ws: { readyState: 3, send() {} },
+    username: 'LiveTest',
+    dbGet: async () => null,
+    dbRun: async () => ({ changes: 0 }),
+  });
+  twoPlayerRoom.phase = 'RACING';
+  twoPlayerRoom.handleInput('P1', {
+    raceId: 'live-2p-room-test',
+    round: 0,
+    seq: 11,
+    input: { throttle: 0.4, brake: 0, steer: 0.2 },
+  });
+  twoPlayerRoom.handleInput('P2', {
+    raceId: 'live-2p-room-test',
+    round: 0,
+    seq: 7,
+    input: { throttle: 0.8, brake: 0, steer: -0.3 },
+  });
+  assert.equal(twoPlayerRoom.clients.get('P1').latestSeq, 11);
+  assert.equal(twoPlayerRoom.clients.get('P2').latestSeq, 7);
+  twoPlayerRoom.handleInput('P2', {
+    raceId: 'live-2p-room-test',
+    round: 0,
+    seq: 6,
+    input: { throttle: 1, brake: 0, steer: 1 },
+  });
+  assert.equal(twoPlayerRoom.clients.get('P2').latestSeq, 7);
+  twoPlayerRoom.close();
+
+  const contestStart = await startContestSession(db, {
+    userId: 1,
+    cupId: 'green-circle',
+    classId: 'LOW',
+    player2Active: true,
+    clientRequestId: 'live-contest-test',
+  });
+  assert.equal(contestStart.ok, true, contestStart.error);
+  const contestTerminal = {
+    raceId: contestStart.data.contestId,
+    round: 0,
+    terminalTick: 500,
+    raceTime: 8,
+    mode: 'CONTEST',
+    standings: [
+      { id: 'P2', rank: 1, finished: true, exploded: false, finishTime: 8 },
+      { id: 'P1', rank: 2, finished: true, exploded: false, finishTime: 9 },
+    ],
+    p1: { id: 'P1', playerNum: 1, finished: true, exploded: false, rank: 2, finishTime: 9, brokenPartUids: ['ignored'] },
+    p2: { id: 'P2', playerNum: 2, finished: true, exploded: false, rank: 1, finishTime: 8, brokenPartUids: [] },
+  };
+  const contestFirst = await settleLiveContestFinish(db, {
+    userId: 1,
+    contestId: contestStart.data.contestId,
+    terminalResult: contestTerminal,
+  });
+  assert.equal(contestFirst.ok, true, contestFirst.error);
+  assert.equal(contestFirst.data.won, true);
+  assert.equal(contestFirst.data.payout, contestStart.data.prize);
+  const contestDuplicate = await settleLiveContestFinish(db, {
+    userId: 1,
+    contestId: contestStart.data.contestId,
+    terminalResult: contestTerminal,
+  });
+  assert.equal(contestDuplicate.data.receiptId, contestFirst.data.receiptId);
+
+  const tournStart = await startTournamentSession(db, {
+    userId: 1,
+    cupId: 'green-circle',
+    classId: 'LOW',
+    player2Active: false,
+    clientRequestId: 'live-tournament-test',
+  });
+  assert.equal(tournStart.ok, true, tournStart.error);
+  let payoutReceipts = 0;
+  let finalPayout = 0;
+  for (let round = 0; round < 6; round++) {
+    const terminal = {
+      raceId: tournStart.data.tournamentId,
+      round,
+      terminalTick: 600 + round,
+      raceTime: 10 + round,
+      mode: 'TOURNAMENT',
+      standings: [{ id: 'P1', rank: 1, finished: true, exploded: false, finishTime: 10 + round }],
+      p1: { id: 'P1', playerNum: 1, finished: true, exploded: false, rank: 1, finishTime: 10 + round, brokenPartUids: [] },
+      p2: null,
+    };
+    const settled = await settleLiveTournamentRoundFinish(db, {
+      userId: 1,
+      tournamentId: tournStart.data.tournamentId,
+      round,
+      terminalResult: terminal,
+    });
+    assert.equal(settled.ok, true, settled.error);
+    payoutReceipts++;
+    if (round === 5) finalPayout = settled.data.finalPayout;
+  }
+  assert.equal(payoutReceipts, 6);
+  assert.equal(finalPayout, 900);
+
+  console.log('[PASS] Live authority terminal persistence and duplicate receipt');
+  await db.close();
+}
+
+main().catch(async (err) => {
+  console.error(err);
+  process.exit(1);
+});

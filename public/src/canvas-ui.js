@@ -5900,7 +5900,6 @@ export class CanvasMenuUI {
       maxW: fw - 36,
     });
     const statusStyles = {
-      VERIFYING: { label: 'UNVERIFIED • SAVING...', bg: '#2b2208', border: '#f0b830', color: '#ffd866' },
       VERIFIED_FINISH: { label: 'VERIFIED', bg: '#0c2a1a', border: '#38d67a', color: '#7dffb2' },
       VERIFIED_DNF: { label: 'VERIFIED DNF', bg: '#261b12', border: '#e08b36', color: '#ffbe7a' },
       REJECTED: { label: 'REJECTED', bg: '#310d12', border: '#ff4d5a', color: '#ff8a93' },

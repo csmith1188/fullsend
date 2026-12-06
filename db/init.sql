@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS race_sessions (
     descriptor_json TEXT NOT NULL,
     meta_json TEXT NOT NULL DEFAULT '{}',
     committed_break_uids_json TEXT NOT NULL DEFAULT '[]',
+    owner_token TEXT,
+    owner_heartbeat DATETIME,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, mode, race_id, round),

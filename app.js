@@ -9,7 +9,7 @@ const session = require('express-session');
 const SQLiteStore = require('connect-sqlite3')(session);
 
 const config = require('./lib/config');
-const { get, run } = require('./lib/db');
+const { get, run, all } = require('./lib/db');
 const { verifyFormbarToken, fetchLiveFormbarActiveClass, fetchUserActiveClass } = require('./lib/formbar-auth');
 const {
   DEFAULT_JOB_REWARD,
@@ -571,6 +571,7 @@ import('./server/online-server.mjs')
       sessionMiddleware,
       dbGet: get,
       dbRun: run,
+      dbAll: all,
       hasAnyOnlineClassOnlyEnabled,
       getEffectiveClassSettings,
       fetchLiveFormbarActiveClass,

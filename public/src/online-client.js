@@ -150,7 +150,9 @@ export class OnlineClient {
     this.smoothedFrameDt = FIXED_DT;
 
     this.inputSeq = 0;
+    this.inputSeqP2 = 0;
     this.pendingInputs = [];
+    this.pendingInputsP2 = [];
     this.snapshots = [];
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
     this.dummyParticles = [];
@@ -163,7 +165,9 @@ export class OnlineClient {
   _resetMatchBuffers() {
     this.stopInputPump();
     this.inputSeq = 0;
+    this.inputSeqP2 = 0;
     this.pendingInputs = [];
+    this.pendingInputsP2 = [];
     this.snapshots = [];
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
     this.pendingReconcile = null;
@@ -179,10 +183,11 @@ export class OnlineClient {
   /**
    * Decoupled 30 Hz input pump so low-FPS render frames never starve the server.
    */
-  startInputPump(readInputFn) {
+  startInputPump(readInputFn, readInputP2Fn = null) {
     this.stopInputPump();
     if (typeof readInputFn !== 'function') return;
     this.inputReader = readInputFn;
+    this.inputReaderP2 = readInputP2Fn;
     this.inputPumpInterval = setInterval(() => this._pumpInput(), INPUT_PUMP_MS);
   }
 
@@ -192,6 +197,7 @@ export class OnlineClient {
       this.inputPumpInterval = null;
     }
     this.inputReader = null;
+    this.inputReaderP2 = null;
   }
 
   flushInputNow() {
@@ -220,6 +226,9 @@ export class OnlineClient {
 
     this._send({
       type: 'input',
+      raceId: this.privateRaceId || undefined,
+      round: this.privateRound || 0,
+      racerId: 'P1',
       seq: this.inputSeq,
       input: cleanInput,
     });
@@ -232,11 +241,112 @@ export class OnlineClient {
     if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
       this.pendingInputs.shift();
     }
+
+    if (this.inputReaderP2) {
+      const rawP2 = this.inputReaderP2();
+      if (rawP2) {
+        this.inputSeqP2++;
+        const cleanP2 = {
+          throttle: rawP2.throttle,
+          brake: rawP2.brake,
+          reverse: Boolean(rawP2.reverse),
+          steer: rawP2.steer,
+          lean: 0,
+          drift: Boolean(rawP2.drift),
+          boost: Boolean(rawP2.boost),
+          shiftUp: Boolean(rawP2.shiftUp),
+          shiftDown: Boolean(rawP2.shiftDown),
+          toggle4wd: Boolean(rawP2.toggle4wd),
+        };
+        this._send({
+          type: 'input',
+          raceId: this.privateRaceId || undefined,
+          round: this.privateRound || 0,
+          racerId: 'P2',
+          seq: this.inputSeqP2,
+          input: cleanP2,
+        });
+        this.pendingInputsP2.push({
+          seq: this.inputSeqP2,
+          input: cleanP2,
+          sentAt: performance.now(),
+        });
+        if (this.pendingInputsP2.length > MAX_PENDING_INPUTS) {
+          this.pendingInputsP2.shift();
+        }
+      }
+    }
   }
 
   updateFrameMetrics(rawFrameDt) {
     const clamped = Math.max(0.004, Math.min(0.25, Number(rawFrameDt) || FIXED_DT));
     this.smoothedFrameDt = lerp(this.smoothedFrameDt, clamped, 0.15);
+  }
+
+  connectPrivateRace(raceId, round = 0) {
+    this.disconnect();
+    this._resetMatchBuffers();
+    this.queueConfig = { mode: 'time-trial', cupId: null, classId: null, scope: 'private', anyEligible: false };
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/online`);
+    this.ws = ws;
+    this.privateRaceId = String(raceId);
+    this.privateRound = Number(round) || 0;
+
+    ws.addEventListener('open', () => {
+      if (this.ws !== ws) return;
+      this.connected = true;
+      this._sendPing();
+      this.pingInterval = setInterval(() => this._sendPing(), 2000);
+      this._send({
+        type: 'join_private_race',
+        raceId: this.privateRaceId,
+        round: this.privateRound,
+        protocolVersion: 3,
+      });
+    });
+    ws.addEventListener('message', (ev) => {
+      if (this.ws !== ws) return;
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      this._handleMessage(msg);
+    });
+    ws.addEventListener('close', () => {
+      if (this.ws !== ws) return;
+      this.connected = false;
+      this.stopInputPump();
+      if (this.pingInterval) {
+        clearInterval(this.pingInterval);
+        this.pingInterval = null;
+      }
+      if (this.callbacks.onDisconnect) this.callbacks.onDisconnect();
+    });
+  }
+
+  sendPrivateReady() {
+    this._send({
+      type: 'ready',
+      raceId: this.privateRaceId,
+      round: this.privateRound,
+    });
+  }
+
+  sendPrivatePause(commandId = null) {
+    this._send({
+      type: 'pause_request',
+      raceId: this.privateRaceId,
+      round: this.privateRound,
+      commandId,
+    });
+  }
+
+  sendPrivateResume(commandId = null) {
+    this._send({
+      type: 'resume_request',
+      raceId: this.privateRaceId,
+      round: this.privateRound,
+      commandId,
+    });
   }
 
   connectAndQueue({ mode = 'single', cupId = 'blue-square', classId = 'STANDARD', scope = 'global', anyEligible = false } = {}) {
@@ -335,6 +445,8 @@ export class OnlineClient {
     }
     this.connected = false;
     this.yourRacerId = null;
+    this.privateRaceId = null;
+    this.privateRound = 0;
     this._resetMatchBuffers();
   }
 
@@ -428,6 +540,7 @@ export class OnlineClient {
       this.latestCountdownTimer = msg.countdownTimer;
       this.latestPhase = 'COUNTDOWN';
       if (this.callbacks.onMatchStart) this.callbacks.onMatchStart(msg);
+      if (msg.authorityMode === 'private') this.sendPrivateReady();
       return;
     }
 
@@ -475,6 +588,13 @@ export class OnlineClient {
       if (this.callbacks.onPlayerDisconnected) {
         this.callbacks.onPlayerDisconnected(msg.racerId);
       }
+      return;
+    }
+
+    if (msg.type === 'race_finished') {
+      this.latestPhase = 'FINISHED';
+      this.stopInputPump();
+      if (this.callbacks.onRaceFinished) this.callbacks.onRaceFinished(msg);
       return;
     }
 

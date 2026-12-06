@@ -418,9 +418,12 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
 
   const includeAI = Boolean(descriptor.includeAI);
   const seed = Number.isFinite(Number(descriptor.seed)) ? Number(descriptor.seed) : 1337;
-  const totalLaps = (Number.isFinite(descriptor.totalLaps) && descriptor.totalLaps > 0)
-    ? Math.floor(descriptor.totalLaps)
-    : (includeAI ? getTournamentLaps(mapDef.cup, mapDef) : (mapDef.laps || TOTAL_LAPS));
+  const isPractice = descriptor.mode === 'PRACTICE';
+  const totalLaps = isPractice
+    ? Infinity
+    : ((Number.isFinite(descriptor.totalLaps) && descriptor.totalLaps > 0)
+        ? Math.floor(descriptor.totalLaps)
+        : (includeAI ? getTournamentLaps(mapDef.cup, mapDef) : (mapDef.laps || TOTAL_LAPS)));
 
   const count = includeAI ? RACE_GRID_SIZE : (p2On ? 2 : 1);
   const grid = track.getStartGrid(count);
@@ -516,6 +519,7 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
     p2,
     boulders,
     totalLaps,
+    countLaps: !isPractice,
     includeAI,
     player2Active: p2On,
     seed,
@@ -632,7 +636,7 @@ export function stepRaceSimulation(
     } else {
       input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps);
     }
-    stepRacerPhysics(r, input, track, FIXED_DT, simState.raceTime, particles, totalLaps);
+    stepRacerPhysics(r, input, track, FIXED_DT, simState.raceTime, particles, totalLaps, simState.countLaps !== false);
   }
 
   const collisionEvents = collectCollisionEvents ? [] : null;

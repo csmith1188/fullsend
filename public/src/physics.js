@@ -631,7 +631,7 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   return false;
 }
 
-export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS) {
+export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true) {
   if (racer.exploded) {
     racer.inReverse = false;
     racer.explodeTimer += dt;
@@ -1868,7 +1868,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
           racer.finished = true;
           racer.finishTime = raceTime;
         }
-      } else {
+      } else if (countLaps) {
         racer.lap += 1;
       }
     }
