@@ -498,6 +498,23 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
       baseSpec,
       seed,
     });
+    if (isP1) {
+      racer.id = 'P1';
+      racer.vehicleId = 'player_suv';
+      racer.isPlayer = true;
+      racer.isHuman = true;
+      racer.isLocalPlayer = true;
+    } else if (isP2) {
+      racer.id = 'P2';
+      racer.vehicleId = 'player2_suv';
+      racer.isPlayer = true;
+      racer.isHuman = true;
+      racer.isLocalPlayer = true;
+    } else {
+      racer.isPlayer = false;
+      racer.isHuman = false;
+      racer.isLocalPlayer = false;
+    }
     racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
     if (!isHuman) {
       initAIProfile(racer, slotIdx, aiDifficulty, seed);

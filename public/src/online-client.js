@@ -32,6 +32,7 @@ function lerpAngle(a, b, t) {
 }
 
 function applySnapshotToRacer(r, s) {
+  if (!r || !s) return;
   r.x = s.x;
   r.y = s.y;
   r.z = s.z;
@@ -533,6 +534,16 @@ export class OnlineClient {
       return;
     }
 
+    if (msg.type === 'private_join_error') {
+      if (this.callbacks.onPrivateJoinError) {
+        this.callbacks.onPrivateJoinError({
+          code: msg.code || 'PRIVATE_JOIN_FAILED',
+          error: msg.error || 'Unable to join the private race.',
+        });
+      }
+      return;
+    }
+
     if (msg.type === 'match_start') {
       this._resetMatchBuffers();
       this._updateClockSync(msg.serverTime, this.rttMs);
@@ -622,24 +633,25 @@ export class OnlineClient {
    * Reconcile local player with latest authoritative snapshot and replay unacknowledged inputs.
    * Caps prediction replay on low-FPS clients so they stay synced with authoritative server state.
    */
-  reconcileLocalPlayer(localRacer, track, totalLaps) {
+  reconcileLocalPlayer(localRacer, track, totalLaps, racerId = this.yourRacerId) {
     if (!this.pendingReconcile || !localRacer || !track) return;
     const snap = this.pendingReconcile;
     this.pendingReconcile = null;
 
-    const auth = snap.byId.get(this.yourRacerId);
+    const auth = snap.byId.get(racerId);
     if (!auth) return;
 
     this.authFinished = Boolean(auth.finished);
     this.authExploded = Boolean(auth.exploded);
 
     const nowMs = performance.now();
-    const ackSeq = Number(snap.acks[this.yourRacerId] || 0);
+    const ackSeq = Number(snap.acks[racerId] || 0);
+    const pendingForRacer = racerId === 'P2' ? this.pendingInputsP2 : this.pendingInputs;
     while (
-      this.pendingInputs.length > 0 &&
-      (this.pendingInputs[0].seq <= ackSeq || (nowMs - this.pendingInputs[0].sentAt) > MAX_PENDING_AGE_MS)
+      pendingForRacer.length > 0 &&
+      (pendingForRacer[0].seq <= ackSeq || (nowMs - pendingForRacer[0].sentAt) > MAX_PENDING_AGE_MS)
     ) {
-      this.pendingInputs.shift();
+      pendingForRacer.shift();
     }
 
     // Capture current smooth visual pose before resetting to authoritative state
@@ -661,7 +673,7 @@ export class OnlineClient {
     }
 
     // Replay unacknowledged local inputs only while racing and not authoritatively done
-    if (snap.phase === 'RACING' && !this.authFinished && !this.authExploded && maxReplayTicks > 0) {
+    if (!this.privateRaceId && snap.phase === 'RACING' && !this.authFinished && !this.authExploded && maxReplayTicks > 0) {
       this.dummyParticles.length = 0;
       let replayedTicks = 0;
       for (let i = 0; i < this.pendingInputs.length && replayedTicks < maxReplayTicks; i++) {
@@ -691,7 +703,8 @@ export class OnlineClient {
         }
       }
     } else if (this.authFinished || this.authExploded || snap.phase !== 'RACING') {
-      this.pendingInputs.length = 0;
+      if (racerId === 'P2') this.pendingInputsP2.length = 0;
+      else this.pendingInputs.length = 0;
     }
 
     // Smooth visual error offset so minor corrections don't jitter
@@ -793,7 +806,7 @@ export class OnlineClient {
    * Predict local player physics for one 60Hz fixed tick.
    * Network input transmission is handled independently by the 30 Hz input pump.
    */
-  stepLocalPrediction(localRacer, input, track, dt, raceTime, particles, totalLaps, racers = null, boulders = null) {
+  stepLocalPrediction(localRacer, input, track, dt, raceTime, particles, totalLaps, racers = null, boulders = null, authoritativeDone = null) {
     if (!localRacer || !track) return;
 
     // Strip visual error so physics runs strictly on pure predicted state
@@ -802,7 +815,8 @@ export class OnlineClient {
     localRacer.z -= this.visualErr.z;
     localRacer.heading -= this.visualErr.heading;
 
-    if (this.latestPhase === 'RACING' && !this.authFinished && !this.authExploded) {
+    const authDone = authoritativeDone == null ? (this.authFinished || this.authExploded) : authoritativeDone;
+    if (this.latestPhase === 'RACING' && !authDone) {
       const cleanInput = {
         throttle: input.throttle,
         brake: input.brake,
@@ -819,7 +833,7 @@ export class OnlineClient {
       stepRacerPhysics(localRacer, cleanInput, track, dt, raceTime, particles, totalLaps);
       // Gate finish strictly on authoritative server state so local prediction
       // never falsely finishes the car or halts input before the server confirms.
-      if (localRacer.finished && !this.authFinished) {
+      if (localRacer.finished && !authDone) {
         localRacer.finished = false;
         localRacer.finishTime = 0;
       }
@@ -898,6 +912,7 @@ export class OnlineClient {
 
     for (const r of racers) {
       if (r.id === this.yourRacerId) continue;
+      if (this.privateRaceId && r.id === 'P2') continue;
 
       const latestState = latest.byId.get(r.id);
       if (!latestState) continue;
@@ -905,7 +920,28 @@ export class OnlineClient {
       // Sync discrete / HUD / status fields from latest authoritative snapshot
       applySnapshotToRacer(r, latestState);
 
-      if (foundBracket) {
+      if (this.privateRaceId) {
+        if (foundBracket) {
+          const a = s0.byId.get(r.id);
+          const b = s1.byId.get(r.id);
+          if (a && b) {
+            const span = Math.max(1, s1.serverTime - s0.serverTime);
+            const t = Math.max(0, Math.min(1, (renderServerTime - s0.serverTime) / span));
+            r.x = lerp(a.x, b.x, t);
+            r.y = lerp(a.y, b.y, t);
+            r.z = lerp(a.z, b.z, t);
+            r.groundZ = lerp(a.groundZ, b.groundZ, t);
+            r.vx = lerp(a.vx, b.vx, t);
+            r.vy = lerp(a.vy, b.vy, t);
+            r.vz = lerp(a.vz, b.vz, t);
+            r.heading = lerpAngle(a.heading, b.heading, t);
+            r.speed = lerp(a.speed, b.speed, t);
+            r.visualYaw = lerp(a.visualYaw, b.visualYaw, t);
+            r.bounceOffset = lerp(a.bounceOffset, b.bounceOffset, t);
+            r.rpm = lerp(a.rpm, b.rpm, t);
+          }
+        }
+      } else if (foundBracket) {
         const a = s0.byId.get(r.id);
         const b = s1.byId.get(r.id);
         if (a && b) {

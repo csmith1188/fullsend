@@ -101,14 +101,32 @@ function loadEsmModules() {
   return _esmPromise;
 }
 
+function liveAuthorityEnabled(envName) {
+  const raw = process.env[envName];
+  if (raw == null) return false;
+  const normalized = String(raw).trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+
+async function markLiveAuthoritySession(mode, raceId, round, enabled) {
+  if (!enabled) return;
+  const row = await db.get(
+    'SELECT meta_json FROM race_sessions WHERE mode = ? AND race_id = ? AND round = ?',
+    [mode, raceId, round]
+  );
+  if (!row) return;
+  let meta = {};
+  try { meta = JSON.parse(row.meta_json || '{}'); } catch {}
+  meta.liveAuthority = true;
+  await db.run(
+    'UPDATE race_sessions SET meta_json = ?, updated_at = CURRENT_TIMESTAMP WHERE mode = ? AND race_id = ? AND round = ?',
+    [JSON.stringify(meta), mode, raceId, round]
+  );
+}
+
 function sendSettlementResult(res, result) {
   if (result.ok) {
     return res.status(result.status || 200).json(result.data);
-  }
-
-  function liveAuthorityEnabled(envName) {
-    const raw = process.env[envName];
-    return raw == null ? true : raw !== '0' && String(raw).trim().toLowerCase() !== 'false';
   }
   const body = {
     ok: false,
@@ -1265,6 +1283,7 @@ router.post('/races/time-trial/start', async (req, res) => {
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TIME_TRIAL')) {
       result.data.authorityMode = 'live';
+      await markLiveAuthoritySession('TIME_TRIAL', result.data.raceId, 0, true);
     }
     return sendSettlementResult(res, result);
   } catch (err) {
@@ -1432,6 +1451,7 @@ router.post('/races/tournament/start', async (req, res) => {
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TOURNAMENT')) {
       result.data.authorityMode = 'live';
+      await markLiveAuthoritySession('TOURNAMENT', result.data.tournamentId, 0, true);
     }
     return sendSettlementResult(res, result);
   } catch (err) {
@@ -1541,6 +1561,7 @@ router.post('/races/contest/start', async (req, res) => {
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_CONTEST')) {
       result.data.authorityMode = 'live';
+      await markLiveAuthoritySession('CONTEST', result.data.contestId, 0, true);
     }
     return sendSettlementResult(res, result);
   } catch (err) {
@@ -1566,6 +1587,25 @@ router.post('/races/contest/wreck', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/races/contest/wreck error:', err);
     return res.status(500).json({ code: 'WRECK_FAILED', error: 'Failed to commit Contest wreck damage' });
+  }
+});
+
+router.post('/races/:raceId/cancel', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
+    const mode = String(req.body?.mode || '').toUpperCase();
+    if (!['CONTEST', 'TOURNAMENT'].includes(mode)) {
+      return res.status(400).json({ code: 'INVALID_CANCEL_MODE', error: 'Invalid race mode.' });
+    }
+    const raceId = String(req.params.raceId || '').slice(0, 64);
+    const round = Number(req.body?.round) || 0;
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.cancelRaceSession(db, { userId, mode, raceId, round });
+    return sendSettlementResult(res, result);
+  } catch (err) {
+    console.error('[API] POST /api/races/:raceId/cancel error:', err);
+    return res.status(500).json({ code: 'CANCEL_FAILED', error: 'Failed to refund and cancel the race.' });
   }
 });
 

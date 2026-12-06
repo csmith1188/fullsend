@@ -13,6 +13,7 @@ import {
   settleLiveTimeTrialFinish,
   settleLiveContestFinish,
   settleLiveTournamentRoundFinish,
+  cancelRaceSession,
 } from '../server/race-settlement.mjs';
 import { PrivateRaceRoom } from '../server/private-race-room.mjs';
 import { buildRaceDescriptor } from '../public/src/race-sim.js';
@@ -168,6 +169,33 @@ async function main() {
     clientRequestId: 'live-contest-test',
   });
   assert.equal(contestStart.ok, true, contestStart.error);
+  const beforeCancel = await db.get('SELECT money FROM player_saves WHERE user_id = 1');
+  const canceledStart = await startContestSession(db, {
+    userId: 1,
+    cupId: 'blue-square',
+    classId: 'LOW',
+    player2Active: false,
+    clientRequestId: 'live-contest-cancel-test',
+  });
+  assert.equal(canceledStart.ok, true, canceledStart.error);
+  const canceled = await cancelRaceSession(db, {
+    userId: 1,
+    mode: 'CONTEST',
+    raceId: canceledStart.data.contestId,
+    round: 0,
+  });
+  assert.equal(canceled.ok, true, canceled.error);
+  assert.equal(canceled.data.refunded, canceledStart.data.entryFee);
+  const canceledAgain = await cancelRaceSession(db, {
+    userId: 1,
+    mode: 'CONTEST',
+    raceId: canceledStart.data.contestId,
+    round: 0,
+  });
+  assert.equal(canceledAgain.ok, true);
+  assert.equal(canceledAgain.data.refunded, canceledStart.data.entryFee);
+  const afterCancel = await db.get('SELECT money FROM player_saves WHERE user_id = 1');
+  assert.equal(afterCancel.money, beforeCancel.money);
   const contestTerminal = {
     raceId: contestStart.data.contestId,
     round: 0,

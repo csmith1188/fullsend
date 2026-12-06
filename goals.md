@@ -1,4 +1,7 @@
 # Bugs
+- Map shapes mean players start OOB and die as soon as the map loads. Show starting positions in map editor
+- Garage isn't synced with client? engine blown, no voiceline, no garage
+- tournament results page shows wrong amount gained @bug1
 
 # Maps
 - Dirt Gap Pavement paths

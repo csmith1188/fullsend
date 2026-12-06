@@ -230,7 +230,6 @@ export async function startTimeTrialSession(db, {
     const meta = {
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
-      liveAuthority: true,
       startedAt: Date.now(),
     };
 
@@ -408,6 +407,11 @@ export async function startTournamentSession(db, {
       aiVehicleIds,
     });
 
+    const track = loadServerTrack(firstMap, isRain);
+    if (!track) {
+      return { ok: false, status: 500, code: 'TRACK_LOAD_FAILED', error: 'Failed to load the tournament track.' };
+    }
+
     const meta = {
       cupId: cup.id,
       classId: cupClass.id,
@@ -417,7 +421,6 @@ export async function startTournamentSession(db, {
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
       standings,
-      liveAuthority: true,
       startedAt: Date.now(),
     };
 
@@ -434,7 +437,6 @@ export async function startTournamentSession(db, {
       );
     });
 
-    const track = loadServerTrack(firstMap, isRain);
     logRaceEvent('race.start', {
       correlationId,
       userId,
@@ -565,6 +567,10 @@ export async function startContestSession(db, {
           ? 'night'
           : 'hell';
     const isRain = Boolean(getWeatherMode(weather).isRain);
+    const track = loadServerTrack(chosenMap, isRain);
+    if (!track) {
+      return { ok: false, status: 500, code: 'TRACK_LOAD_FAILED', error: 'Failed to load the contest track.' };
+    }
 
     const descriptor = buildRaceDescriptor({
       mode: 'CONTEST',
@@ -589,7 +595,6 @@ export async function startContestSession(db, {
       prize,
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
-      liveAuthority: true,
       startedAt: Date.now(),
     };
 
@@ -606,7 +611,6 @@ export async function startContestSession(db, {
       );
     });
 
-    const track = loadServerTrack(chosenMap, isRain);
     logRaceEvent('race.start', {
       correlationId,
       userId,
@@ -648,6 +652,112 @@ export async function startContestSession(db, {
         player: savedPlayer,
       },
     };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Failed Start Cancellation / Entry-Fee Refund
+// ---------------------------------------------------------------------------
+
+export async function cancelRaceSession(db, {
+  userId,
+  mode,
+  raceId,
+  round = 0,
+}) {
+  const normalizedMode = String(mode || '').toUpperCase();
+  if (!['CONTEST', 'TOURNAMENT'].includes(normalizedMode)) {
+    return { ok: false, status: 400, code: 'INVALID_CANCEL_MODE', error: 'Only Contest or Tournament entry fees can be canceled.' };
+  }
+  if (!raceId) {
+    return { ok: false, status: 400, code: 'SESSION_MISSING', error: 'Missing raceId.' };
+  }
+
+  return withUserLock(userId, async () => {
+    const existing = await db.get(
+      `SELECT status, payout, balance_before, balance_after, response_json
+       FROM race_settlement_receipts
+       WHERE user_id = ? AND mode = ? AND race_id = ? AND round = ?`,
+      [userId, `CANCELLED_${normalizedMode}`, raceId, round]
+    );
+    if (existing) {
+      let response = null;
+      try { response = JSON.parse(existing.response_json); } catch {}
+      return {
+        ok: true,
+        status: 200,
+        data: response || {
+          canceled: true,
+          refunded: existing.payout,
+          playerMoney: existing.balance_after,
+          alreadyRefunded: true,
+        },
+      };
+    }
+
+    const sess = await db.get(
+      `SELECT status, meta_json FROM race_sessions
+       WHERE user_id = ? AND mode = ? AND race_id = ? AND round = ?`,
+      [userId, normalizedMode, raceId, round]
+    );
+    if (!sess) {
+      return { ok: false, status: 404, code: 'SESSION_MISSING', error: 'Race session not found.' };
+    }
+    if (sess.status === 'SETTLED') {
+      return { ok: false, status: 409, code: 'RACE_ALREADY_SETTLED', error: 'A settled race cannot be refunded as a failed start.' };
+    }
+    if (sess.status === 'CANCELLED') {
+      const player = await loadPlayerStateUnlocked(db, userId);
+      return { ok: true, status: 200, data: { canceled: true, refunded: 0, player, alreadyRefunded: true } };
+    }
+
+    let meta = {};
+    try { meta = JSON.parse(sess.meta_json || '{}'); } catch {}
+    const entryFee = Math.max(0, Number(meta.entryFee) || 0);
+
+    let savedPlayer = null;
+    let balanceBefore = 0;
+    let balanceAfter = 0;
+    let responsePayload = null;
+    await withDbTransaction(db, async () => {
+      const state = await loadPlayerStateUnlocked(db, userId);
+      balanceBefore = state.money;
+      if (entryFee > 0) {
+        state.money = Math.max(0, Math.round(state.money + entryFee));
+        savedPlayer = await savePlayerStateUnlocked(db, userId, state);
+      } else {
+        savedPlayer = state;
+      }
+      balanceAfter = savedPlayer.money;
+
+      responsePayload = {
+        canceled: true,
+        refunded: entryFee,
+        receiptId: `cancel-${normalizedMode.toLowerCase()}:${raceId}:${round}`,
+        raceId,
+        mode: normalizedMode,
+        round,
+        player: savedPlayer,
+      };
+      const digest = crypto.createHash('sha256')
+        .update(`cancel:${normalizedMode}:${raceId}:${round}:${entryFee}`)
+        .digest('hex');
+
+      await db.run(
+        `INSERT INTO race_settlement_receipts
+           (user_id, mode, race_id, round, input_digest, status, payout, balance_before, balance_after, response_json)
+         VALUES (?, ?, ?, ?, ?, 'CANCELLED', ?, ?, ?, ?)`,
+        [userId, `CANCELLED_${normalizedMode}`, raceId, round, digest, entryFee, balanceBefore, balanceAfter, JSON.stringify(responsePayload)]
+      );
+      await db.run(
+        `UPDATE race_sessions
+         SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = ? AND mode = ? AND race_id = ? AND round = ?`,
+        [userId, normalizedMode, raceId, round]
+      );
+    });
+
+    return { ok: true, status: 200, data: responsePayload };
   });
 }
 

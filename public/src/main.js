@@ -349,9 +349,22 @@ const onlineClient = new OnlineClient({
   },
   onRaceFinished: async (msg) => {
     if (!activeRaceSession || !activeRaceSession.liveAuthority) return;
+    const liveRaceId = activeRaceSession.raceId
+      || activeRaceSession.contestId
+      || activeRaceSession.tournamentId;
+    if (!liveRaceId) return;
     if (msg.settlementStatus === 'SETTLED' && msg.receiptId) {
+      if (msg.result && msg.result.verified) {
+        activeRaceSession.liveReceipt = msg.result;
+        activeRaceSession.settled = true;
+        activeRaceSession.liveTerminal = msg.terminal || null;
+        if (msg.result.player) {
+          playerStore.applyServerState(msg.result.player);
+          garage.syncUI();
+        }
+      }
       try {
-        const resp = await fetch(`/api/races/${encodeURIComponent(activeRaceSession.raceId)}/rounds/0/result`, {
+        const resp = await fetch(`/api/races/${encodeURIComponent(liveRaceId)}/rounds/${encodeURIComponent(activeRaceSession.round || msg.round || 0)}/result`, {
           credentials: 'same-origin',
         });
         if (resp.ok) {
@@ -375,8 +388,24 @@ const onlineClient = new OnlineClient({
     syncUICanvasVisibility();
     await showFinishScreen(gameState.racers);
   },
+  onPrivateJoinError: async (err) => {
+    cancelRaceLoading(true);
+    const sess = activeRaceSession;
+    if (sess && sess.mode === 'CONTEST') {
+      await cancelFailedPaidRace('CONTEST', sess.contestId);
+    } else if (sess && sess.mode === 'TOURNAMENT') {
+      await cancelFailedPaidRace('TOURNAMENT', sess.tournamentId, sess.round || 0);
+    }
+    audio.playMenuError();
+  },
   onDisconnect: () => {
     if (gameState.mode === 'RACE_LOADING' && raceLoadingAwaitingServerSync) {
+      const sess = activeRaceSession;
+      if (sess?.mode === 'CONTEST') {
+        cancelFailedPaidRace('CONTEST', sess.contestId, 0);
+      } else if (sess?.mode === 'TOURNAMENT') {
+        cancelFailedPaidRace('TOURNAMENT', sess.tournamentId, sess.round || 0);
+      }
       cancelRaceLoading(true);
       audio.playMenuError();
       return;
@@ -1800,6 +1829,27 @@ function cancelRaceLoading(force = false) {
   syncUICanvasVisibility();
 }
 
+async function cancelFailedPaidRace(mode, raceId, round = 0) {
+  if (!raceId) return null;
+  try {
+    const resp = await fetch(`/api/races/${encodeURIComponent(raceId)}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ mode, round }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data?.player) {
+      playerStore.applyServerState(data.player);
+      garage.syncUI();
+    }
+    return resp.ok ? data : null;
+  } catch (err) {
+    console.error('Failed to refund failed paid race:', err);
+    return null;
+  }
+}
+
 function finishRaceLoading() {
   updateRaceLoading('RACE GRID READY', 1);
   gameState.mode = 'COUNTDOWN';
@@ -2708,10 +2758,11 @@ async function startTournament(
 
   beginRaceLoading('CONTACTING RACE SERVER', 0.16);
   isStartingRace = true;
+  let tournamentStartData = null;
   try {
     const p2Active = Boolean(gameState.player2Active);
     const p2Info = p2Active ? getPlayer2BuildInfo() : null;
-    let startData;
+    let startData = null;
     updateRaceLoading('CONTACTING RACE SERVER', 0.28);
     const resp = await fetch('/api/races/tournament/start', {
       method: 'POST',
@@ -2730,6 +2781,7 @@ async function startTournament(
       return;
     }
     startData = await resp.json().catch(() => null);
+    tournamentStartData = startData;
     if (!resp.ok || !startData || !startData.tournamentId) {
       audio.playMenuError();
       return;
@@ -2808,6 +2860,9 @@ async function startTournament(
     await startTournamentRound(0);
   } catch (err) {
     console.error('Failed to start Tournament session:', err);
+    if (tournamentStartData?.tournamentId) {
+      await cancelFailedPaidRace('TOURNAMENT', tournamentStartData.tournamentId, 0);
+    }
     cancelRaceLoading(true);
     audio.playMenuError();
   } finally {
@@ -2836,6 +2891,7 @@ async function startContest(
 
   beginRaceLoading('CONTACTING RACE SERVER', 0.16);
   isStartingRace = true;
+  let contestStartData = null;
   try {
     const p2Active = Boolean(gameState.player2Active);
     const p2Info = p2Active ? getPlayer2BuildInfo() : null;
@@ -2857,6 +2913,7 @@ async function startContest(
       return;
     }
     const startData = await resp.json().catch(() => null);
+    contestStartData = startData;
     if (!resp.ok || !startData || !startData.contestId) {
       audio.playMenuError();
       return;
@@ -2916,6 +2973,9 @@ async function startContest(
     }
   } catch (err) {
     console.error('Failed to start Contest session:', err);
+    if (contestStartData?.contestId) {
+      await cancelFailedPaidRace('CONTEST', contestStartData.contestId, 0);
+    }
     cancelRaceLoading(true);
     audio.playMenuError();
   } finally {
@@ -6268,7 +6328,7 @@ function stepSimulation(dt) {
   // Server-authoritative Online simulation (fixed-step local prediction + boulder/particle/camera)
   // Snapshot reconciliation, visual error decay, and remote interpolation run once per render frame in loop().
   if (
-    gameState.sessionMode === 'ONLINE' &&
+    (gameState.sessionMode === 'ONLINE' || (activeRaceSession && activeRaceSession.liveAuthority)) &&
     (gameState.mode === 'COUNTDOWN' ||
       gameState.mode === 'RACING' ||
       gameState.mode === 'PAUSED' ||
@@ -6295,22 +6355,6 @@ function stepSimulation(dt) {
       }
     }
 
-    const neutralInput = { throttle: 0, brake: 0, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
-    const localInput = (gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING')
-      ? readPlayerInput()
-      : neutralInput;
-
-    onlineClient.stepLocalPrediction(
-      gameState.player,
-      localInput,
-      gameState.track,
-      dt,
-      gameState.raceTime,
-      gameState.particles,
-      gameState.totalLaps,
-      gameState.racers,
-      gameState.boulders
-    );
     onlineClient.applyBoulderSync(gameState.boulders, dt, gameState.track, gameState.particles);
     updateParticles(gameState.particles, dt);
     updateDnfAnnouncements(dt);
@@ -6773,6 +6817,9 @@ function loop(now) {
   if (isOnlineActive) {
     onlineClient.updateFrameMetrics(rawFrameDt);
     onlineClient.reconcileLocalPlayer(gameState.player, gameState.track, gameState.totalLaps);
+    if (gameState.player2Active && gameState.player2) {
+      onlineClient.reconcileLocalPlayer(gameState.player2, gameState.track, gameState.totalLaps, 'P2');
+    }
   }
 
   accumulator += frameDt;
