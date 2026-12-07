@@ -46,6 +46,11 @@ import {
   recordServerRaceLeaderboardEntry,
 } from './leaderboard-service.mjs';
 import { loadServerTrack } from './track-loader.mjs';
+import {
+  enqueueDigipogRewardUnlocked,
+  dispatchDigipogReward,
+  getDigipogRewardStatus,
+} from './digipog-reward-service.mjs';
 
 // Per-DB connection transaction queue to prevent nested BEGIN IMMEDIATE errors on SQLite
 const dbTxQueues = new WeakMap();
@@ -939,10 +944,21 @@ async function checkExistingReceipt(db, { userId, mode, raceId, round, inputDige
     }
     const stored = safeJsonParse(receipt.response_json, null);
     if (stored) {
+      const liveReward = await getDigipogRewardStatus(db, {
+        receiptId: stored.receiptId || null,
+        userId,
+        mode,
+        raceId,
+        round,
+      });
       return {
         ok: true,
         status: 200,
-        data: { ...stored, idempotentReplay: true },
+        data: {
+          ...stored,
+          ...(liveReward ? { digipogReward: liveReward } : {}),
+          idempotentReplay: true,
+        },
       };
     }
   }
@@ -1480,6 +1496,7 @@ export async function settleLiveTournamentRoundFinish(db, {
   terminalResult,
   serverInputLog = null,
   faultHook = null,
+  digipogDeps = null,
 }) {
   const correlationId = makeCorrelationId();
   const reqRound = parseInt(round, 10);
@@ -1619,6 +1636,8 @@ export async function settleLiveTournamentRoundFinish(db, {
     let balanceBefore = 0;
     let balanceAfter = 0;
     let finalPayout = 0;
+    let pendingDigipogReward = null;
+    const liveTournReceiptId = `live-tourn:${tournamentId}:${reqRound}`;
 
     try {
       await withDbTransaction(db, async () => {
@@ -1709,6 +1728,20 @@ export async function settleLiveTournamentRoundFinish(db, {
               cupCleared = true;
               stateChanged = true;
             }
+            if (finalPayout > 0) {
+              pendingDigipogReward = await enqueueDigipogRewardUnlocked(db, {
+                userId,
+                mode: 'LIVE_TOURNAMENT',
+                raceId: tournamentId,
+                round: reqRound,
+                receiptId: liveTournReceiptId,
+                payout: finalPayout,
+                ...(digipogDeps && digipogDeps.rewardPercent !== undefined
+                  ? { rewardPercent: digipogDeps.rewardPercent }
+                  : {}),
+                ...(digipogDeps && digipogDeps.logFn ? { logFn: digipogDeps.logFn } : {}),
+              });
+            }
           }
         } else {
           const nextRound = reqRound + 1;
@@ -1753,7 +1786,7 @@ export async function settleLiveTournamentRoundFinish(db, {
           verified: true,
           liveAuthority: true,
           tournamentId,
-          receiptId: `live-tourn:${tournamentId}:${reqRound}`,
+          receiptId: liveTournReceiptId,
           isFinalRound,
           round: reqRound,
           terminalTick: terminalResult.terminalTick,
@@ -1763,6 +1796,7 @@ export async function settleLiveTournamentRoundFinish(db, {
           roundPoints,
           champTable,
           finalPayout,
+          digipogReward: pendingDigipogReward,
           cupCleared,
           brokenParts,
           pitGirlRepairedPart,
@@ -1806,6 +1840,17 @@ export async function settleLiveTournamentRoundFinish(db, {
       return { ok: false, status: 500, code: 'SETTLEMENT_FAILED', error: 'Live tournament result failed to settle. Please retry.' };
     }
 
+    if (pendingDigipogReward && pendingDigipogReward.receiptId) {
+      const resolvedReward = await dispatchDigipogReward(
+        db,
+        pendingDigipogReward.receiptId,
+        digipogDeps || {}
+      );
+      if (resolvedReward) {
+        responsePayload.digipogReward = resolvedReward;
+      }
+    }
+
     logRaceEvent('race.settle', {
       correlationId,
       userId,
@@ -1833,6 +1878,7 @@ export async function settleTournamentRoundFinish(db, {
   protocolVersion = null,
   clientClaim = null,
   faultHook = null,
+  digipogDeps = null,
 }) {
   const correlationId = makeCorrelationId();
   if (!tournamentId) {
@@ -1935,6 +1981,8 @@ export async function settleTournamentRoundFinish(db, {
     let balanceBefore = 0;
     let balanceAfter = 0;
     let finalPayout = 0;
+    let pendingDigipogReward = null;
+    const tournReceiptId = `tourn:${tournamentId}:${reqRound}`;
 
     try {
       await withDbTransaction(db, async () => {
@@ -1991,6 +2039,20 @@ export async function settleTournamentRoundFinish(db, {
               cupCleared = true;
               stateChanged = true;
             }
+            if (finalPayout > 0) {
+              pendingDigipogReward = await enqueueDigipogRewardUnlocked(db, {
+                userId,
+                mode: 'TOURNAMENT',
+                raceId: tournamentId,
+                round: reqRound,
+                receiptId: tournReceiptId,
+                payout: finalPayout,
+                ...(digipogDeps && digipogDeps.rewardPercent !== undefined
+                  ? { rewardPercent: digipogDeps.rewardPercent }
+                  : {}),
+                ...(digipogDeps && digipogDeps.logFn ? { logFn: digipogDeps.logFn } : {}),
+              });
+            }
           }
         } else {
           const nextRound = reqRound + 1;
@@ -2041,7 +2103,7 @@ export async function settleTournamentRoundFinish(db, {
         responsePayload = {
           verified: true,
           tournamentId,
-          receiptId: `tourn:${tournamentId}:${reqRound}`,
+          receiptId: tournReceiptId,
           isFinalRound,
           round: reqRound,
           p1: replay.p1,
@@ -2050,6 +2112,7 @@ export async function settleTournamentRoundFinish(db, {
           roundPoints,
           champTable,
           finalPayout,
+          digipogReward: pendingDigipogReward,
           cupCleared,
           brokenParts,
           pitGirlRepairedPart,
@@ -2104,6 +2167,17 @@ export async function settleTournamentRoundFinish(db, {
     const listings = refreshFaceSpaceListings(userId);
     responsePayload.listings = listings;
 
+    if (pendingDigipogReward && pendingDigipogReward.receiptId) {
+      const resolvedReward = await dispatchDigipogReward(
+        db,
+        pendingDigipogReward.receiptId,
+        digipogDeps || {}
+      );
+      if (resolvedReward) {
+        responsePayload.digipogReward = resolvedReward;
+      }
+    }
+
     logRaceEvent('race.settle', {
       correlationId,
       userId,
@@ -2137,6 +2211,7 @@ export async function settleLiveContestFinish(db, {
   terminalResult,
   serverInputLog = null,
   faultHook = null,
+  digipogDeps = null,
 }) {
   const correlationId = makeCorrelationId();
   if (!contestId || !terminalResult) {
@@ -2232,6 +2307,8 @@ export async function settleLiveContestFinish(db, {
     let responsePayload = null;
     let balanceBefore = 0;
     let balanceAfter = 0;
+    let pendingDigipogReward = null;
+    const liveContestReceiptId = `live-contest:${contestId}:0`;
     try {
       await withDbTransaction(db, async () => {
         const state = await loadPlayerStateUnlocked(db, userId);
@@ -2291,6 +2368,20 @@ export async function settleLiveContestFinish(db, {
         if (payout > 0) {
           state.money = Math.max(0, Math.round(state.money + payout));
           stateChanged = true;
+          if (won) {
+            pendingDigipogReward = await enqueueDigipogRewardUnlocked(db, {
+              userId,
+              mode: 'LIVE_CONTEST',
+              raceId: contestId,
+              round: 0,
+              receiptId: liveContestReceiptId,
+              payout,
+              ...(digipogDeps && digipogDeps.rewardPercent !== undefined
+                ? { rewardPercent: digipogDeps.rewardPercent }
+                : {}),
+              ...(digipogDeps && digipogDeps.logFn ? { logFn: digipogDeps.logFn } : {}),
+            });
+          }
         }
 
         if (faultHook) await faultHook('before_save');
@@ -2302,10 +2393,11 @@ export async function settleLiveContestFinish(db, {
           verified: true,
           liveAuthority: true,
           contestId,
-          receiptId: `live-contest:${contestId}:0`,
+          receiptId: liveContestReceiptId,
           terminalTick: terminalResult.terminalTick,
           won,
           payout,
+          digipogReward: pendingDigipogReward,
           entryFee: meta.entryFee || 0,
           p1: terminalResult.p1,
           p2: terminalResult.p2,
@@ -2348,6 +2440,17 @@ export async function settleLiveContestFinish(db, {
       return { ok: false, status: 500, code: 'SETTLEMENT_FAILED', error: 'Live contest result failed to settle. Please retry.' };
     }
 
+    if (pendingDigipogReward && pendingDigipogReward.receiptId) {
+      const resolvedReward = await dispatchDigipogReward(
+        db,
+        pendingDigipogReward.receiptId,
+        digipogDeps || {}
+      );
+      if (resolvedReward) {
+        responsePayload.digipogReward = resolvedReward;
+      }
+    }
+
     logRaceEvent('race.settle', {
       correlationId,
       userId,
@@ -2374,6 +2477,7 @@ export async function settleContestFinish(db, {
   protocolVersion = null,
   clientClaim = null,
   faultHook = null,
+  digipogDeps = null,
 }) {
   const correlationId = makeCorrelationId();
   if (!contestId) {
@@ -2447,6 +2551,8 @@ export async function settleContestFinish(db, {
     let responsePayload = null;
     let balanceBefore = 0;
     let balanceAfter = 0;
+    let pendingDigipogReward = null;
+    const contestReceiptId = `contest:${contestId}:0`;
 
     try {
       await withDbTransaction(db, async () => {
@@ -2471,6 +2577,20 @@ export async function settleContestFinish(db, {
         if (payout > 0) {
           state.money = Math.max(0, Math.round(state.money + payout));
           stateChanged = true;
+          if (won) {
+            pendingDigipogReward = await enqueueDigipogRewardUnlocked(db, {
+              userId,
+              mode: 'CONTEST',
+              raceId: contestId,
+              round: 0,
+              receiptId: contestReceiptId,
+              payout,
+              ...(digipogDeps && digipogDeps.rewardPercent !== undefined
+                ? { rewardPercent: digipogDeps.rewardPercent }
+                : {}),
+              ...(digipogDeps && digipogDeps.logFn ? { logFn: digipogDeps.logFn } : {}),
+            });
+          }
         }
 
         if (faultHook) await faultHook('before_save');
@@ -2482,9 +2602,10 @@ export async function settleContestFinish(db, {
         responsePayload = {
           verified: true,
           contestId,
-          receiptId: `contest:${contestId}:0`,
+          receiptId: contestReceiptId,
           won,
           payout,
+          digipogReward: pendingDigipogReward,
           entryFee: meta.entryFee || 0,
           prize: meta.prize || 0,
           p1: replay.p1,
@@ -2538,6 +2659,17 @@ export async function settleContestFinish(db, {
 
     const listings = refreshFaceSpaceListings(userId);
     responsePayload.listings = listings;
+
+    if (pendingDigipogReward && pendingDigipogReward.receiptId) {
+      const resolvedReward = await dispatchDigipogReward(
+        db,
+        pendingDigipogReward.receiptId,
+        digipogDeps || {}
+      );
+      if (resolvedReward) {
+        responsePayload.digipogReward = resolvedReward;
+      }
+    }
 
     logRaceEvent('race.settle', {
       correlationId,

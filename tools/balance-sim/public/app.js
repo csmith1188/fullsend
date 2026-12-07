@@ -11,6 +11,8 @@ import {
 } from '/shared/parts-data.js';
 import {
   MAX_SIM_CARS,
+  DEFAULT_DRIVER_SKILL,
+  DRIVER_SKILL_PRESETS,
   CAR_PALETTE,
   CHASSIS_ORDER,
   CHASSIS_SHORT_NAMES,
@@ -42,6 +44,7 @@ const btnInstantFinish = document.getElementById('btn-instant-finish');
 const btnExportJson = document.getElementById('btn-export-json');
 const btnCopyJson = document.getElementById('btn-copy-json');
 const trailModeSelect = document.getElementById('trail-mode-select');
+const btnBoulders = document.getElementById('btn-boulders');
 const btnOvSurface = document.getElementById('btn-ov-surface');
 const btnOvHeight = document.getElementById('btn-ov-height');
 const btnOvSplines = document.getElementById('btn-ov-splines');
@@ -60,6 +63,8 @@ const inspColorDot = document.getElementById('insp-color-dot');
 const inspName = document.getElementById('insp-name');
 const inspChassis = document.getElementById('insp-chassis');
 const inspChassisQuality = document.getElementById('insp-chassis-quality');
+const inspSkillPreset = document.getElementById('insp-skill-preset');
+const inspSkillNum = document.getElementById('insp-skill-num');
 const editPendingBanner = document.getElementById('edit-pending-banner');
 
 const telStatusBadge = document.getElementById('tel-status-badge');
@@ -161,6 +166,19 @@ function initStaticSelects() {
     opt.textContent = q.label;
     inspChassisQuality.appendChild(opt);
   }
+
+  // Driver skill presets
+  inspSkillPreset.innerHTML = '';
+  for (const preset of DRIVER_SKILL_PRESETS) {
+    const opt = document.createElement('option');
+    opt.value = preset.value.toFixed(2);
+    opt.textContent = preset.label;
+    inspSkillPreset.appendChild(opt);
+  }
+  const customOpt = document.createElement('option');
+  customOpt.value = 'custom';
+  customOpt.textContent = 'Custom';
+  inspSkillPreset.appendChild(customOpt);
 
   // Optional parts dropdown
   const optParts = getPartsForSlot('options');
@@ -523,6 +541,7 @@ function renderInspector() {
   inspName.value = entry.name;
   inspChassis.value = entry.build.chassisId;
   inspChassisQuality.value = entry.build.chassisQuality || 'STANDARD';
+  syncSkillInputs(entry.driverSkill ?? DEFAULT_DRIVER_SKILL);
   editPendingBanner.classList.toggle('hidden', !buildDirtyDuringRace);
 
   renderInspectorStats();
@@ -776,6 +795,13 @@ trailModeSelect.addEventListener('change', () => {
   mapView.setTrailMode(trailModeSelect.value);
 });
 
+btnBoulders.addEventListener('click', () => {
+  const active = !btnBoulders.classList.contains('active');
+  btnBoulders.classList.toggle('active', active);
+  engine.setBouldersEnabled(active);
+  resetSimulation();
+});
+
 function wireOverlayBtn(btn, key) {
   btn.addEventListener('click', () => {
     const active = !btn.classList.contains('active');
@@ -816,10 +842,37 @@ inspChassis.addEventListener('change', () => {
   markBuildEdited();
 });
 
+function syncSkillInputs(skillVal) {
+  const clamped = Math.max(0.80, Math.min(1.25, Number(skillVal) || DEFAULT_DRIVER_SKILL));
+  const formatted = clamped.toFixed(2);
+  inspSkillNum.value = formatted;
+  const hasPreset = DRIVER_SKILL_PRESETS.some((p) => p.value.toFixed(2) === formatted);
+  inspSkillPreset.value = hasPreset ? formatted : 'custom';
+}
+
 inspChassisQuality.addEventListener('change', () => {
   const entry = getSelectedEntry();
   if (!entry) return;
   entry.build.chassisQuality = inspChassisQuality.value;
+  markBuildEdited();
+});
+
+inspSkillPreset.addEventListener('change', () => {
+  const entry = getSelectedEntry();
+  if (!entry || inspSkillPreset.value === 'custom') return;
+  const val = Number(inspSkillPreset.value);
+  if (!Number.isFinite(val)) return;
+  entry.driverSkill = val;
+  syncSkillInputs(val);
+  markBuildEdited();
+});
+
+inspSkillNum.addEventListener('change', () => {
+  const entry = getSelectedEntry();
+  if (!entry) return;
+  const val = Math.max(0.80, Math.min(1.25, Number(inspSkillNum.value) || DEFAULT_DRIVER_SKILL));
+  entry.driverSkill = Number(val.toFixed(2));
+  syncSkillInputs(entry.driverSkill);
   markBuildEdited();
 });
 

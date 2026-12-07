@@ -18,6 +18,7 @@ import {
   wetPavementHandlingMult,
   computeWaterSpeedScale,
   LOW_INTEGRITY_ACTION_FLOOR,
+  MANUAL_BOOST_WEAR_RATE,
 } from './physics.js';
 
 // 4th gear: the ratio a clean run wants to hold when estimating resistance.
@@ -71,13 +72,21 @@ function nextAiRand(ai) {
 export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
   const laneOffsets = [-28, 28, -17, 17, -6, 6, -22, 22];
   const skillTiers = [1.02, 1.01, 1.00, 0.992, 0.985, 0.978, 0.972];
+  const slotSkill = skillTiers[slotIndex % skillTiers.length];
   const diffBoost = 1 + Math.max(0, difficulty - 1.0) * 0.45;
+  // Scale drift-boost willingness across cups (1.0 Green -> 1.05 Blue -> 1.10 Black Diamond)
+  // and bot skill tiers so all bots can drift-boost, with higher-tier rivals pushing harder.
+  const diffAggro = clamp((difficulty - 0.95) / 0.18, 0.25, 0.85);
+  const slotAggro = clamp((slotSkill - 0.972) * 3.2, 0, 0.16);
+  const driftBoostAggression = clamp(diffAggro + slotAggro, 0.22, 1.0);
   racer.ai = {
     preferredLane: laneOffsets[slotIndex % laneOffsets.length],
     currentLane: laneOffsets[slotIndex % laneOffsets.length],
-    skill: skillTiers[slotIndex % skillTiers.length] * diffBoost,
+    skill: slotSkill * diffBoost,
     difficulty,
     boostCooldown: 0.7 + slotIndex * 0.4,
+    driftBoostCooldown: 0.4 + slotIndex * 0.25,
+    driftBoostAggression,
     stuckTimer: 0,
     activeBranchIdx: -1,
     branchHintIdx: -1,
@@ -947,7 +956,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
   }
 
-  // Smart aggressive turbo boost:
+  // Smart aggressive turbo boost & drift-boosting:
   //  - Never boosts mid-air (boost is a boost to engine power, not mid-air thrust).
   //  - Never boosts while on a Pit Strip (boost is disabled on Pit Strips).
   //  - Always boosts when heading toward a jump if below target launch speed!
@@ -955,8 +964,38 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   //  - Low-lift builds preserve enough integrity to survive rough dirt/rock sections without wrecking!
   //  - Keeps extra integrity buffer when in close traffic so pack bumps don't cause wrecks!
   //  - Burns extra integrity when approaching a Pit Strip, trailing the player, or sprinting to the finish!
+  //  - Drift-boosts through corners when off the brake and clear of walls, budgeting combined
+  //    boost + drift wear (scaled by Wear Armor, vehicle weight, and cup difficulty/skill).
   ai.boostCooldown -= dt;
+  ai.driftBoostCooldown = Math.max(0, (ai.driftBoostCooldown ?? 0) - dt);
   const aiLiftArmor = clamp(spec.liftArmor ?? (aiLiftFactor * 0.78), 0, 0.92);
+  const aiWearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
+  const driftBoostAggro = clamp(ai.driftBoostAggression ?? 0.5, 0.22, 1.0);
+  const driveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
+
+  const wallAhead = !racer.finished && !racer.airborne && (
+    track.getSurfaceAt(racer.x + fx * 9, racer.y + fy * 9) === SURFACE_TYPES.WALL ||
+    track.getSurfaceAt(racer.x + fx * 16, racer.y + fy * 16) === SURFACE_TYPES.WALL
+  );
+
+  const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, aiWearArmor);
+  const driftIntFloor = clamp(
+    Math.round(24 + (1 - aiLiftArmor) * 26 + driftWearRate * 0.35),
+    28,
+    72
+  );
+  const canSafelyDrift = !racer.finished && racer.integrity > driftIntFloor;
+  const allowAiDrift = driveMode !== 'FWD' || Math.abs(headingErr) > 0.42;
+  const rearBrakesBroken = Boolean(spec.rearBrakesBroken);
+  const wantsDrift =
+    !racer.airborne &&
+    !rearBrakesBroken &&
+    allowAiDrift &&
+    canSafelyDrift &&
+    sharpCorner &&
+    Math.abs(headingErr) > 0.18 &&
+    racer.speed > 78 &&
+    handlingFactor >= 0.50;
 
   let inTraffic = false;
   for (const other of allRacers) {
@@ -983,6 +1022,27 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     boostIntFloor = Math.min(boostIntFloor, sprintFloor);
   }
 
+  const manualBoostWearRate = MANUAL_BOOST_WEAR_RATE * (1.0 - aiWearArmor);
+  const combinedDriftBoostWear = manualBoostWearRate + driftWearRate;
+  // Keep a margin above straight-boost floor so bots preserve integrity for higher-efficiency
+  // 3.0x straightaway boosts, while spending surplus integrity (or pre-pit / final-lap reserves)
+  // on 1.65x corner drift-boosts.
+  const straightReserveMargin = (pitAhead || onFinalLapSprint) ? 4 : 10;
+  let driftBoostIntFloor =
+    boostIntFloor +
+    straightReserveMargin +
+    Math.round(combinedDriftBoostWear * 0.24) +
+    Math.round((1.0 - driftBoostAggro) * 14);
+  if (approachingJump && needsJumpBoost) {
+    // Preserve integrity for an upcoming jump ramp instead of spending it mid-corner
+    driftBoostIntFloor = Math.max(driftBoostIntFloor, 72);
+  }
+  driftBoostIntFloor = clamp(
+    Math.max(driftIntFloor + 10, driftBoostIntFloor),
+    Math.max(LOW_INTEGRITY_ACTION_FLOOR + 20, 34),
+    88
+  );
+
   const canBoostNow = !racer.airborne && racer.surface !== SURFACE_TYPES.PIT_STRIP && !racer.finished;
   let boost = false;
   if (canBoostNow) {
@@ -1006,6 +1066,26 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     ) {
       boost = true;
     } else if (
+      wantsDrift &&
+      driveMode !== 'FWD' &&
+      brake <= 0 &&
+      !wallAhead &&
+      ai.driftBoostCooldown <= 0 &&
+      !(inTargetPit && pitNeed > 0.30) &&
+      Math.abs(headingErr) < 0.42 &&
+      racer.speed < (spec.topSpeed || 160) * 1.07 &&
+      racer.speed <= cornerSafeSpeed * (0.98 + driftBoostAggro * 0.08) &&
+      racer.integrity > driftBoostIntFloor &&
+      (!aiOffroad || aiLiftArmor >= 0.35)
+    ) {
+      boost = true;
+      throttle = 1.0;
+      if (racer.integrity < driftBoostIntFloor + 10) {
+        const wearCool = clamp(combinedDriftBoostWear / 24, 0.65, 2.2);
+        const aggroCool = 1.35 - driftBoostAggro * 0.70;
+        ai.driftBoostCooldown = (0.55 + nextAiRand(ai) * 0.65) * wearCool * aggroCool;
+      }
+    } else if (
       ai.boostCooldown <= 0 &&
       !sharpCorner &&
       !(inTargetPit && pitNeed > 0.30) &&
@@ -1026,9 +1106,6 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let reverse = false;
   let finalSteer = steer;
   if (!racer.finished && !racer.airborne) {
-    const wallAhead =
-      track.getSurfaceAt(racer.x + fx * 9, racer.y + fy * 9) === SURFACE_TYPES.WALL ||
-      track.getSurfaceAt(racer.x + fx * 16, racer.y + fy * 16) === SURFACE_TYPES.WALL;
     if (ai.reverseRunupTimer > 0) {
       throttle = 0;
       brake = 1.0;
@@ -1049,15 +1126,6 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     boost = false;
   }
 
-  const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, spec.wearArmor ?? 0);
-  const driftIntFloor = clamp(
-    Math.round(24 + (1 - aiLiftArmor) * 26 + driftWearRate * 0.35),
-    28,
-    72
-  );
-  const canSafelyDrift = !racer.finished && racer.integrity > driftIntFloor;
-  const driveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
-
   // AI with Selectable 4WD engages 4WD on loose/offroad surfaces or steep climbs,
   // and disengages to 2WD (RWD) on flat/downhill pavement for sharper cornering & drifting.
   let toggle4wd = false;
@@ -1073,15 +1141,13 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     toggle4wd = looseOrSteep !== Boolean(racer.fourWdEngaged);
   }
 
-  const allowAiDrift = driveMode !== 'FWD' || Math.abs(headingErr) > 0.42;
-
   return {
     throttle,
     brake,
     reverse,
     steer: finalSteer,
     lean: Math.abs(headingErr) > 0.25 ? Math.sign(headingErr) * 0.35 : 0,
-    drift: !reverse && allowAiDrift && canSafelyDrift && sharpCorner && Math.abs(headingErr) > 0.18 && racer.speed > 78 && handlingFactor >= 0.50,
+    drift: !reverse && wantsDrift,
     boost,
     toggle4wd,
   };

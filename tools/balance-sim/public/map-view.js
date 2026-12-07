@@ -397,8 +397,14 @@ export class MapView {
     ctx.lineWidth = Math.max(1, 1.5 / this.zoom);
     ctx.strokeRect(0, 0, mapSize, mapSize);
 
-    // 1. Draw selected car's speed-color-coded recent trail
+    // 0. Draw active boulders for the selected car (or first car) when present
     const selectedCar = this._lastSimCars.find((sc) => sc.carId === selectedCarId) || null;
+    const boulderSource = selectedCar || this._lastSimCars[0] || null;
+    if (boulderSource && Array.isArray(boulderSource.boulders) && boulderSource.boulders.length > 0) {
+      this._drawBoulders(ctx, boulderSource.boulders);
+    }
+
+    // 1. Draw selected car's speed-color-coded recent trail
     if (selectedCar && selectedCar.trail.length >= 2) {
       this._drawSpeedTrail(ctx, selectedCar.trail);
     }
@@ -453,6 +459,24 @@ export class MapView {
       }
       ctx.restore();
     }
+  }
+
+  _drawBoulders(ctx, boulders) {
+    const invZoom = 1 / this.zoom;
+    ctx.save();
+    for (let i = 0; i < boulders.length; i++) {
+      const b = boulders[i];
+      if (!b || b.despawned) continue;
+      const rad = Math.max(b.radius || 4, 3 * invZoom);
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, rad, 0, Math.PI * 2);
+      ctx.fillStyle = b.hit ? 'rgba(249, 115, 22, 0.85)' : 'rgba(168, 162, 158, 0.92)';
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, 1.4 * invZoom);
+      ctx.strokeStyle = b.hit ? '#fff7ed' : '#1c1917';
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   _drawSpeedTrail(ctx, trail) {

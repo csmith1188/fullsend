@@ -319,6 +319,7 @@ app.get('/debug', isAuthenticated, async (req, res) => {
       QUIZBANK_URL: config.quizbankUrl,
       DEFAULT_URL_PICK: config.defaultUrlPick || null,
       API_KEY_SET: !!config.apiKey,
+      DIGIPOG_REWARD_PERCENT: config.digipogRewardPercent,
       oauthUrl,
     },
     session: req.session
@@ -584,6 +585,11 @@ import('./server/online-server.mjs')
     }
     server.listen(config.port, () => {
       console.log(`Full Send server is running at http://localhost:${config.port}`);
+      import('./server/digipog-reward-service.mjs')
+        .then(({ flushPendingDigipogRewards }) => flushPendingDigipogRewards({ get, run, all }))
+        .catch((err) => {
+          console.warn('[FullSend] Startup digipog reward flush error:', err && err.message ? err.message : err);
+        });
     });
   })
   .catch((err) => {

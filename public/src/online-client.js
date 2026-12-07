@@ -7,10 +7,10 @@ import { RACE_GRID_SIZE } from './config.js';
 import { stepRacerPhysics, stepBoulders } from './physics.js';
 
 const FIXED_DT = 1 / 60;
-const MIN_INTERP_DELAY_MS = 34; // ~2 frames at 60Hz
-const MAX_INTERP_DELAY_MS = 110;
-const SNAP_ERROR_THRESHOLD = 18;
-const CONTACT_VEL_SNAP_THRESHOLD = 18;
+const MIN_INTERP_DELAY_MS = 24; // ~1.5 frames at 60Hz for tight collision alignment
+const MAX_INTERP_DELAY_MS = 75;
+const SNAP_ERROR_THRESHOLD = 28;
+const CONTACT_VEL_SNAP_THRESHOLD = 28;
 const MAX_SNAPSHOTS = 30;
 const MAX_PENDING_INPUTS = 90;
 const MAX_PENDING_AGE_MS = 400;
@@ -157,8 +157,8 @@ export class OnlineClient {
     this.pendingInputsP2 = [];
     this.snapshots = [];
     this.lastSnapshotReceivedAt = 0;
-    this.snapshotJitterMs = 4;
-    this.adaptiveInterpDelayMs = 42;
+    this.snapshotJitterMs = 3;
+    this.adaptiveInterpDelayMs = 28;
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
     this.visualErrP2 = { x: 0, y: 0, z: 0, heading: 0 };
     this.dummyParticles = [];
@@ -176,8 +176,8 @@ export class OnlineClient {
     this.pendingInputsP2 = [];
     this.snapshots = [];
     this.lastSnapshotReceivedAt = 0;
-    this.snapshotJitterMs = 4;
-    this.adaptiveInterpDelayMs = 42;
+    this.snapshotJitterMs = 3;
+    this.adaptiveInterpDelayMs = 28;
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
     this.visualErrP2 = { x: 0, y: 0, z: 0, heading: 0 };
     this.pendingReconcile = null;
@@ -695,7 +695,7 @@ export class OnlineClient {
       pendingForRacer.shift();
     }
 
-    // Capture current smooth visual pose & velocity before resetting to authoritative state
+    // Capture current smooth visual pose, velocity & cosmetic bounce before resetting to authoritative state
     const prevVisX = localRacer.x;
     const prevVisY = localRacer.y;
     const prevVisZ = localRacer.z;
@@ -703,72 +703,74 @@ export class OnlineClient {
     const prevVx = localRacer.vx || 0;
     const prevVy = localRacer.vy || 0;
     const prevCollisionCd = localRacer.collisionDamageCooldown || 0;
+    const prevBounceOffset = localRacer.bounceOffset || 0;
+    const prevBouncePhase = localRacer.bouncePhase || 0;
+    const prevRumble = localRacer.rumble || 0;
 
     // Reset to authoritative server state
     applySnapshotToRacer(localRacer, auth);
 
-    const serverContact =
-      (auth.collisionDamageCooldown || 0) > prevCollisionCd + 0.01 ||
-      Math.hypot((auth.vx || 0) - prevVx, (auth.vy || 0) - prevVy) > CONTACT_VEL_SNAP_THRESHOLD;
-
+    const serverCollisionHit = (auth.collisionDamageCooldown || 0) > prevCollisionCd + 0.01;
     const visualErr = this._visualErrorFor(racerId);
 
     // Dynamically cap replay ticks when client FPS is struggling so the player
     // sees where the server actually has their car instead of diverging locally.
-    let maxReplayTicks = 8;
+    let maxReplayTicks = 15; // Up to 250ms RTT at 60Hz without rubberbanding
     if (this.smoothedFrameDt > 0.05) {
       maxReplayTicks = 0; // < 20 FPS: lock tightly to server pose
     } else if (this.smoothedFrameDt > 0.035) {
-      maxReplayTicks = 4; // 20-28 FPS: short prediction window
+      maxReplayTicks = 6; // 20-28 FPS: short prediction window
     }
 
-    // Replay unacknowledged local inputs only while racing and not authoritatively done
+    // Replay each unacknowledged 60Hz input as exactly 1 fixed tick (avoids setInterval timestamp jitter)
     if (snap.phase === 'RACING' && !this.authFinished && !this.authExploded && maxReplayTicks > 0) {
       this.dummyParticles.length = 0;
-      let replayedTicks = 0;
-      for (let i = 0; i < pendingForRacer.length && replayedTicks < maxReplayTicks; i++) {
+      const replayCount = Math.min(pendingForRacer.length, maxReplayTicks);
+      for (let i = 0; i < replayCount; i++) {
         const item = pendingForRacer[i];
-        const nextTimeMs = (i + 1 < pendingForRacer.length) ? pendingForRacer[i + 1].sentAt : nowMs;
-        const spanSec = Math.max(FIXED_DT, Math.min(0.05, (nextTimeMs - item.sentAt) / 1000));
-        const ticksForItem = Math.max(1, Math.min(maxReplayTicks - replayedTicks, Math.round(spanSec / FIXED_DT)));
-        for (let t = 0; t < ticksForItem; t++) {
-          const stepInput = t === 0
-            ? item.input
-            : { ...item.input, shiftUp: false, shiftDown: false, toggle4wd: false };
-          replayedTicks++;
-          stepRacerPhysics(
-            localRacer,
-            stepInput,
-            track,
-            FIXED_DT,
-            snap.raceTime + replayedTicks * FIXED_DT,
-            this.dummyParticles,
-            totalLaps
-          );
-          // Never allow client prediction to mark the player finished before server confirms
-          if (localRacer.finished && !this.authFinished) {
-            localRacer.finished = false;
-            localRacer.finishTime = 0;
-          }
+        stepRacerPhysics(
+          localRacer,
+          item.input,
+          track,
+          FIXED_DT,
+          snap.raceTime + (i + 1) * FIXED_DT,
+          this.dummyParticles,
+          totalLaps
+        );
+        // Never allow client prediction to mark the player finished before server confirms
+        if (localRacer.finished && !this.authFinished) {
+          localRacer.finished = false;
+          localRacer.finishTime = 0;
         }
       }
     } else if (this.authFinished || this.authExploded || snap.phase !== 'RACING') {
       pendingForRacer.length = 0;
     }
 
-    // Snap immediately on server-detected collisions/contacts or large errors so cars never
-    // blend/phase through each other; smooth out only minor sub-threshold drift.
+    // Keep cosmetic suspension bounce continuous and never let older snapshots cause micro-rumble
+    localRacer.bouncePhase = prevBouncePhase;
+    localRacer.bounceOffset = lerp(prevBounceOffset, localRacer.bounceOffset || 0, 0.25);
+    localRacer.rumble = Math.max(prevRumble, auth.rumble || 0);
+
+    // Compare POST-replay velocity against previous predicted velocity (both at client time T)
+    // so normal acceleration/braking/turning never false-triggers a hard snap under RTT.
+    const postReplayVelErr = Math.hypot((localRacer.vx || 0) - prevVx, (localRacer.vy || 0) - prevVy);
+    const serverContact = serverCollisionHit || postReplayVelErr > CONTACT_VEL_SNAP_THRESHOLD;
+
+    // Snap immediately on genuine server-detected collisions or large errors so cars never
+    // blend/phase through each other; smooth out minor sub-threshold drift.
     const dx = prevVisX - localRacer.x;
     const dy = prevVisY - localRacer.y;
     const dz = prevVisZ - localRacer.z;
     const dHeading = wrapAngle(prevVisHeading - localRacer.heading);
+    const posErr = Math.hypot(dx, dy);
 
-    if (serverContact || Math.hypot(dx, dy) > SNAP_ERROR_THRESHOLD || localRacer.exploded) {
+    if (serverContact || posErr > SNAP_ERROR_THRESHOLD || localRacer.exploded) {
       visualErr.x = 0;
       visualErr.y = 0;
       visualErr.z = 0;
       visualErr.heading = 0;
-    } else {
+    } else if (posErr > 0.12 || Math.abs(dz) > 0.12 || Math.abs(dHeading) > 0.005) {
       visualErr.x = dx;
       visualErr.y = dy;
       visualErr.z = dz;
@@ -777,6 +779,11 @@ export class OnlineClient {
       localRacer.y += dy;
       localRacer.z += dz;
       localRacer.heading += dHeading;
+    } else {
+      visualErr.x = 0;
+      visualErr.y = 0;
+      visualErr.z = 0;
+      visualErr.heading = 0;
     }
   }
 

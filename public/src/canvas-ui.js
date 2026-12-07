@@ -5983,20 +5983,40 @@ export class CanvasMenuUI {
     ctx.fillStyle = '#dce8ff';
     ctx.fillText(this._fitText(ctx, f.subtitle || '', fw - 32), UI_W * 0.5, fy + 108);
 
+    // Optional Formbar Digipog Reward Banner (distinguishing confirmed vs pending)
+    const dp = f.digipogReward && Number(f.digipogReward.amount) > 0 ? f.digipogReward : null;
+    if (dp) {
+      const dpAwarded = dp.status === 'AWARDED';
+      const dpLabel = dpAwarded
+        ? `FORMBAR BONUS: +${Number(dp.amount).toLocaleString()} DIGIPOGS AWARDED`
+        : `FORMBAR BONUS: +${Number(dp.amount).toLocaleString()} DIGIPOGS PENDING`;
+      const dpW = this._measurePillWidth(ctx, dpLabel, FONT.SMALL, {
+        minW: 380,
+        padX: 28,
+        maxW: fw - 44,
+      });
+      this._drawPill(ctx, Math.round(UI_W * 0.5 - dpW * 0.5), fy + 138, dpW, 26, dpLabel, {
+        bg: dpAwarded ? '#0c2a1a' : '#2e2108',
+        border: dpAwarded ? '#38d67a' : '#ffb347',
+        color: dpAwarded ? '#7dffb2' : '#ffd479',
+        font: FONT.SMALL,
+      });
+    }
+
     // Standings list
     const backupIndices = Array.isArray(f.backupBuildIndices) ? f.backupBuildIndices : [];
     const hasBackupPicker = backupIndices.length > 0;
     const listX = fx + 18;
-    const listY = fy + 144;
+    const listY = dp ? fy + 172 : fy + 144;
     const listW = fw - 36;
-    const listH = hasBackupPicker ? 264 : 348;
+    const listH = hasBackupPicker ? 264 : (dp ? 320 : 348);
     this._drawSubPanel(ctx, listX, listY, listW, listH, '#091129', '#2d4c94');
 
     const rows = f.rows || [];
-    const rowStep = hasBackupPicker ? 31 : 42;
-    const rowH = hasBackupPicker ? 28 : 36;
-    const previewH = hasBackupPicker ? 26 : 34;
-    const previewW = hasBackupPicker ? 36 : 46;
+    const rowStep = hasBackupPicker ? 31 : (dp ? 38 : 42);
+    const rowH = hasBackupPicker ? 28 : (dp ? 33 : 36);
+    const previewH = hasBackupPicker ? 26 : (dp ? 30 : 34);
+    const previewW = hasBackupPicker ? 36 : (dp ? 42 : 46);
     rows.slice(0, RACE_GRID_SIZE).forEach((row, idx) => {
       const ry = listY + 6 + idx * rowStep;
       const isDisconnected = Boolean(row.disconnected || row.rowClass === 'disconnected-row');

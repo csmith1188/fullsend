@@ -2,13 +2,16 @@
 // Uses the exact shared Track, Parts, Config, Physics, and AI modules from /shared/.
 
 import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '/shared/config.js';
-import { MAX_TERRAIN_HEIGHT, SURFACE_TYPES } from '/shared/track-data.js';
+import { MAX_TERRAIN_HEIGHT, SURFACE_TYPES, getCupById } from '/shared/track-data.js';
 import { Track } from '/shared/track.js';
 import { computeBuildStats } from '/shared/parts-data.js';
 import {
   createRacer,
   stepRacerPhysics,
   MANUAL_BOOST_WEAR_RATE,
+  spawnTrackBoulders,
+  resolveBoulderCollisions,
+  stepBoulders,
 } from '/shared/physics.js';
 import { initAIProfile, computeAIInput } from '/shared/ai.js';
 
@@ -83,6 +86,7 @@ export class BalanceSimEngine {
     this.mapBundle = null; // { source, mapDef, mapImg, rainCanvas, surfaceData, heightObj, mudData, sceneryData }
     this.track = null;
     this.weather = 'clear'; // 'clear' | 'rain'
+    this.bouldersEnabled = true;
     this.totalLaps = 3;
     this.seed = 1337;
 
@@ -160,6 +164,10 @@ export class BalanceSimEngine {
     }
   }
 
+  setBouldersEnabled(enabled) {
+    this.bouldersEnabled = Boolean(enabled);
+  }
+
   setTotalLaps(laps) {
     const n = Math.max(1, Math.min(20, Math.round(Number(laps) || 3)));
     this.totalLaps = n;
@@ -195,13 +203,25 @@ export class BalanceSimEngine {
         seed: this.seed,
       });
 
-      // Normalize AI skill, preferred lane, and RNG seed across all cars
-      // so slot position never creates an unfair advantage.
-      initAIProfile(racer, 0, 1.0, this.seed);
-      racer.ai.skill = 1.0;
+      // Use per-car driver skill (defaults to 1.05 Blue Square Std class), with
+      // slotIndex = 2 (standard 1.00 baseline tier) and neutral lane so slot order never biases results.
+      const driverSkill = Number.isFinite(Number(entry.driverSkill))
+        ? Math.max(0.80, Math.min(1.25, Number(entry.driverSkill)))
+        : 1.05;
+      initAIProfile(racer, 2, driverSkill, this.seed);
+      if (driverSkill < 1.0) {
+        racer.ai.skill = driverSkill;
+      }
       racer.ai.preferredLane = 0;
       racer.ai.currentLane = 0;
       racer.ai.boostCooldown = 0.7;
+      if ('driftBoostCooldown' in racer.ai) {
+        racer.ai.driftBoostCooldown = 0.4;
+      }
+
+      // Give each car its own independent copy of track boulders (when enabled) so cars
+      // experience identical scenery hazards without clearing boulders for one another.
+      const boulders = this.bouldersEnabled ? spawnTrackBoulders(this.track, this.seed) : [];
 
       const startSurface = this.track.getSurfaceAt(slot.x, slot.y);
       racer.surface = startSurface;
@@ -212,6 +232,7 @@ export class BalanceSimEngine {
         stats,
         spec,
         racer,
+        boulders,
         trail: [
           {
             x: racer.x,
@@ -237,6 +258,8 @@ export class BalanceSimEngine {
           manualBoostFrames: 0,
           padBoostFrames: 0,
           brakeFrames: 0,
+          fourWdToggles: 0,
+          boulderHits: 0,
           airTimeTotal: 0,
           airEvents: 0,
           wasAirborne: false,
@@ -282,9 +305,20 @@ export class BalanceSimEngine {
       const prevY = r.y;
       const prevZ = r.z;
 
-      // Pass [r] and player=null so AI neither swerves for other cars nor rubber-bands.
+      // Pass [r] and player=null so AI uses full in-race route/branch/pit/jump/4WD logic
+      // without car-to-car avoidance or player rubber-banding.
       const input = computeAIInput(r, this.track, [r], null, FIXED_DT, this.totalLaps);
+      if (input.toggle4wd) t.fourWdToggles++;
       stepRacerPhysics(r, input, this.track, FIXED_DT, this.raceTime, this.particles, this.totalLaps, true);
+
+      // Step independent track boulders for this car (matches in-race scenery physics)
+      if (sc.boulders && sc.boulders.length > 0) {
+        const hitBefore = sc.boulders.reduce((n, b) => n + (b.hit ? 1 : 0), 0);
+        resolveBoulderCollisions([r], sc.boulders, this.particles);
+        stepBoulders(sc.boulders, this.track, FIXED_DT, this.particles);
+        const hitAfter = sc.boulders.reduce((n, b) => n + (b.hit ? 1 : 0), 0);
+        if (hitAfter > hitBefore) t.boulderHits += (hitAfter - hitBefore);
+      }
 
       // Keep particle array bounded
       if (this.particles.length > 200) {
@@ -535,14 +569,20 @@ export class BalanceSimEngine {
           brokenPartsInRace: brokenInRace,
         },
         driving: {
+          driverSkill: r2(r.ai ? r.ai.difficulty : (sc.entry.driverSkill ?? 1.05)),
+          effectiveAiSkill: r2(r.ai ? r.ai.skill : 1.0),
+          driftBoostAggression: r2(r.ai && Number.isFinite(r.ai.driftBoostAggression) ? r.ai.driftBoostAggression : 0),
           driftTimeSec: r2(t.driftFrames * FIXED_DT),
           manualBoostTimeSec: r2(t.manualBoostFrames * FIXED_DT),
           padBoostTimeSec: r2(t.padBoostFrames * FIXED_DT),
           brakeTimeSec: r2(t.brakeFrames * FIXED_DT),
+          fourWdToggles: t.fourWdToggles,
+          boulderHits: t.boulderHits,
           airEvents: t.airEvents,
           airTimeSec: r2(t.airTimeTotal),
           branchTimeSec: r2(t.branchFrames * FIXED_DT),
           branchSharePct: t.totalFrames > 0 ? r1((t.branchFrames / t.totalFrames) * 100) : 0,
+          branchDecisions: r.ai && r.ai.branchDecisions ? { ...r.ai.branchDecisions } : {},
           surfaceBreakdown,
         },
         build: {
@@ -598,10 +638,11 @@ export class BalanceSimEngine {
             }
           : null,
         weather: this.weather,
+        bouldersEnabled: this.bouldersEnabled,
         seed: this.seed,
         collisionsEnabled: false,
         sameStartSlot: true,
-        normalizedAiSkill: 1.0,
+        aiDifficulty: (mapDef && getCupById(mapDef.cup)?.aiDifficulty) || 1.0,
         simDurationSec: r2(this.raceTime),
         carCount: carsReport.length,
       },

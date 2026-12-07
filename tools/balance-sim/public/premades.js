@@ -4,6 +4,16 @@
 import { CHASSIS_CATALOG } from '/shared/parts-data.js';
 
 export const MAX_SIM_CARS = 8;
+export const DEFAULT_DRIVER_SKILL = 1.05; // Blue Square / Std class default
+
+export const DRIVER_SKILL_PRESETS = [
+  { value: 0.90, label: 'Rookie (0.90)' },
+  { value: 0.95, label: 'Amateur (0.95)' },
+  { value: 1.00, label: 'Green Circle (1.00)' },
+  { value: 1.05, label: 'Blue Square Std (1.05)' },
+  { value: 1.10, label: 'Black Diamond (1.10)' },
+  { value: 1.15, label: 'Ace (1.15)' },
+];
 
 export const CAR_PALETTE = [
   '#38bdf8', // 1. Sky Cyan
@@ -290,6 +300,7 @@ export function createCarEntryFromPremade(chassisId, tier = 'STANDARD', colorHex
     id: `car_${seq}`,
     name: build.name,
     color: colorHex || CAR_PALETTE[(seq - 1) % CAR_PALETTE.length],
+    driverSkill: DEFAULT_DRIVER_SKILL,
     sourcePremade: { chassisId: build.chassisId, tier: build.chassisQuality },
     build,
   };
@@ -311,6 +322,7 @@ export function cloneCarEntry(srcEntry, colorHex = null) {
     id: `car_${seq}`,
     name: `${srcEntry.name} (Copy)`,
     color: colorHex || CAR_PALETTE[(seq - 1) % CAR_PALETTE.length],
+    driverSkill: Number.isFinite(srcEntry.driverSkill) ? srcEntry.driverSkill : DEFAULT_DRIVER_SKILL,
     sourcePremade: srcEntry.sourcePremade ? { ...srcEntry.sourcePremade } : null,
     build: {
       name: `${srcEntry.name} (Copy)`,

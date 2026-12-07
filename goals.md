@@ -15,6 +15,8 @@
 
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 
+- Power doesn't seem to make much of a difference. What does torque do? Where does it come from? how do tires work?
+
 - Advanced bots need to learn to drift boost
 - variable heightmaps per map in editor
 - pit stops don't need programmed? paint only? how does it affect bots? can it be removed?

@@ -46,6 +46,7 @@
         <option value="speed" selected>Trail: Speed</option>
         <option value="integrity">Trail: Integrity</option>
       </select>
+      <button id="btn-boulders" class="btn btn-toggle active" title="Toggle Track Boulders (spawn &amp; show)">Boulders</button>
       <button id="btn-ov-surface" class="btn btn-toggle" title="Toggle Surface Code Overlay">Surface</button>
       <button id="btn-ov-height" class="btn btn-toggle" title="Toggle Heightmap Overlay">Height</button>
       <button id="btn-ov-splines" class="btn btn-toggle" title="Toggle Spline & Branch Overlay">Splines</button>
@@ -110,6 +111,16 @@
             <div class="field-row">
               <label>Chassis Quality</label>
               <select id="insp-chassis-quality"></select>
+            </div>
+          </div>
+          <div class="field-2col" style="margin-top:8px;">
+            <div class="field-row">
+              <label>Driver Skill Preset</label>
+              <select id="insp-skill-preset"></select>
+            </div>
+            <div class="field-row">
+              <label>Skill Value (0.80–1.25)</label>
+              <input id="insp-skill-num" type="number" min="0.80" max="1.25" step="0.01" value="1.05" />
             </div>
           </div>
           <div id="edit-pending-banner" class="pending-banner hidden">

@@ -86,13 +86,15 @@ function loadEsmModules() {
       import('../server/player-service.mjs'),
       import('../server/replay-verifier.mjs'),
       import('../server/race-settlement.mjs'),
+      import('../server/digipog-reward-service.mjs'),
       import('../public/src/parts-data.js'),
       import('../public/src/track-data.js'),
       import('../public/src/config.js'),
-    ]).then(([playerService, replayVerifier, raceSettlement, partsData, trackData, gameConfig]) => ({
+    ]).then(([playerService, replayVerifier, raceSettlement, digipogRewardService, partsData, trackData, gameConfig]) => ({
       playerService,
       replayVerifier,
       raceSettlement,
+      digipogRewardService,
       partsData,
       trackData,
       gameConfig,
@@ -1371,7 +1373,19 @@ router.get('/races/:raceId/rounds/:round/result', async (req, res) => {
       let response = null;
       try { response = JSON.parse(receipt.response_json); } catch { response = null; }
       if (response) {
-        return res.status(200).json({ ...response, persistedStatus: 'SETTLED' });
+        const { digipogRewardService } = await loadEsmModules();
+        const liveReward = await digipogRewardService.getDigipogRewardStatus(db, {
+          receiptId: response.receiptId || null,
+          userId,
+          mode: receipt.mode,
+          raceId,
+          round,
+        });
+        return res.status(200).json({
+          ...response,
+          ...(liveReward ? { digipogReward: liveReward } : {}),
+          persistedStatus: 'SETTLED',
+        });
       }
     }
 

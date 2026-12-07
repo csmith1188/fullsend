@@ -3638,6 +3638,7 @@ async function showFinishScreen(sortedRacers) {
     let tournamentFinalPayout = 0;
     let tournamentIsFinalRound = false;
     let contestPayout = 0;
+    let digipogReward = null;
 
     if (gameState.sessionMode === 'PRACTICE') {
       const mapDef = gameState.currentMap;
@@ -3865,6 +3866,12 @@ async function showFinishScreen(sortedRacers) {
         if (verifiedTourn) {
           const finalPayout = Number(serverTournRes.finalPayout || 0);
           tournamentFinalPayout = finalPayout;
+          if (serverTournRes.digipogReward && Number(serverTournRes.digipogReward.amount) > 0) {
+            digipogReward = {
+              amount: Number(serverTournRes.digipogReward.amount),
+              status: serverTournRes.digipogReward.status === 'AWARDED' ? 'AWARDED' : 'PENDING',
+            };
+          }
           const isPodium = bestChampRank <= 3;
           const payoutTag = isPodium
             ? `+$${finalPayout.toLocaleString()}`
@@ -4059,6 +4066,12 @@ async function showFinishScreen(sortedRacers) {
       // NEVER display predicted cash as awarded until server verifies!
       const won = verifiedContest ? Boolean(serverContestRes.won) : false;
       contestPayout = verifiedContest ? (Number(serverContestRes.payout) || 0) : 0;
+      if (verifiedContest && serverContestRes.digipogReward && Number(serverContestRes.digipogReward.amount) > 0) {
+        digipogReward = {
+          amount: Number(serverContestRes.digipogReward.amount),
+          status: serverContestRes.digipogReward.status === 'AWARDED' ? 'AWARDED' : 'PENDING',
+        };
+      }
 
       const hasExtrapolated = contestStandings.some((r) => r.extrapolated);
       const weatherMode = getWeatherMode(c.weather, Boolean(c.isRain));
@@ -4148,6 +4161,7 @@ async function showFinishScreen(sortedRacers) {
         : badge,
       rankTitle,
       subtitle,
+      digipogReward: (isVerifying || isFailed) ? null : digipogReward,
       rows,
       buttons: isVerifying ? [{ label: 'SAVING...', variant: 'secondary', disabled: true, onClick: null }] : buttons,
       primaryLabel: isVerifying ? 'SAVING...' : primaryLabel,

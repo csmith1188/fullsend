@@ -110,3 +110,28 @@ CREATE TABLE IF NOT EXISTS race_settlement_receipts (
     PRIMARY KEY (user_id, mode, race_id, round),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS digipog_rewards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    receipt_id TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL,
+    recipient_formbar_id INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    race_id TEXT NOT NULL,
+    round INTEGER NOT NULL DEFAULT 0,
+    payout INTEGER NOT NULL,
+    reward_percent REAL NOT NULL,
+    amount INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_http_status INTEGER,
+    last_error TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    awarded_at DATETIME,
+    UNIQUE (user_id, mode, race_id, round),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_digipog_rewards_status
+    ON digipog_rewards(status, updated_at);
