@@ -175,9 +175,14 @@ export class CanvasMenuUI {
   }
 
   resize() {
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.canvas.width = Math.round(UI_W * this.dpr);
-    this.canvas.height = Math.round(UI_H * this.dpr);
+    const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+    const nextWidth = Math.round(UI_W * nextDpr);
+    const nextHeight = Math.round(UI_H * nextDpr);
+    const changed = this.dpr !== nextDpr || this.canvas.width !== nextWidth || this.canvas.height !== nextHeight;
+    this.dpr = nextDpr;
+    if (this.canvas.width !== nextWidth) this.canvas.width = nextWidth;
+    if (this.canvas.height !== nextHeight) this.canvas.height = nextHeight;
+    return changed;
   }
 
   _clientToLogical(clientX, clientY) {
@@ -205,7 +210,6 @@ export class CanvasMenuUI {
   }
 
   _bindEvents() {
-    window.addEventListener('resize', () => this.resize());
     window.addEventListener('pointerup', () => {
       this.activeDragItem = null;
     });
@@ -6667,7 +6671,7 @@ export class CanvasMenuUI {
     this._drawFrame(ctx, fx, fy, fw, fh);
 
     // Header badge + global Mute toggle
-    this._drawPill(ctx, fx + 18, fy + 16, 232, 38, 'AUDIO SETTINGS', {
+    this._drawPill(ctx, fx + 18, fy + 16, 232, 38, 'GAME SETTINGS', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
@@ -6840,12 +6844,12 @@ export class CanvasMenuUI {
     }
 
     // Bottom action buttons
-    const btnW = 190;
-    const btnGap = 12;
+    const btnW = 134;
+    const btnGap = 8;
     const btnY = fy + fh - 64;
     this._drawButton(ctx, {
       id: 'audio-restart-btn',
-      x: Math.round(UI_W * 0.5 - btnW * 1.5 - btnGap),
+      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5),
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
@@ -6857,25 +6861,49 @@ export class CanvasMenuUI {
     });
     this._drawButton(ctx, {
       id: 'audio-reset-btn',
-      x: Math.round(UI_W * 0.5 - btnW * 0.5),
+      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5) + btnW + btnGap,
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
-      label: 'RESET DEFAULTS',
+      label: 'RESET AUDIO',
       variant: 'secondary',
-      font: FONT.BODY,
+      font: FONT.SMALL,
       focusId,
       onClick: vm.actions.resetAudioVolumes,
     });
     this._drawButton(ctx, {
+      id: 'audio-display-reset-btn',
+      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5) + (btnW + btnGap) * 2,
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'RESET DISPLAY',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.resetDisplay,
+    });
+    this._drawButton(ctx, {
+      id: 'audio-reload-btn',
+      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5) + (btnW + btnGap) * 3,
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'RELOAD GAME',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.reloadGame,
+    });
+    this._drawButton(ctx, {
       id: 'audio-close-btn',
-      x: Math.round(UI_W * 0.5 + btnW * 0.5 + btnGap),
+      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5) + (btnW + btnGap) * 4,
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
       label: 'DONE',
       variant: 'secondary',
-      font: FONT.BODY,
+      font: FONT.SMALL,
       focusId,
       onClick: vm.actions.closeAudioSettings,
     });

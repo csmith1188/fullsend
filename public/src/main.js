@@ -66,6 +66,7 @@ import { LeaderboardStore, normalizeLeaderboardWeather } from './leaderboards.js
 import { GamepadManager, GamepadControlsMapper } from './gamepad.js';
 import { RetroAudioEngine } from './audio.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
+import { ViewportManager } from './viewport.js';
 import { OnlineClient } from './online-client.js';
 import { authClient, openFormbarLogin } from './auth-client.js';
 
@@ -381,6 +382,16 @@ const menuUI = new CanvasMenuUI(uiCanvas, {
   onBuildNameCommit: (newName) => {
     garage.setActiveBuildName(newName);
   },
+});
+
+const viewportManager = new ViewportManager({
+  app: document.getElementById('app'),
+  viewport: document.getElementById('viewport'),
+  gameCanvas: canvas,
+  hudCanvas,
+  uiCanvas,
+  getMenuUI: () => menuUI,
+  getRenderer: () => gameState.renderer,
 });
 
 const onlineClient = new OnlineClient({
@@ -4497,6 +4508,12 @@ const uiActions = {
       if (recovered) audio.playMenuSelect();
     });
   },
+  resetDisplay: () => {
+    viewportManager.resetDisplay();
+  },
+  reloadGame: () => {
+    window.location.reload();
+  },
   openControls: () => {
     audio.playMenuSelect();
     openControlsModal();
@@ -5147,11 +5164,13 @@ function computeCurrentFocusId(showFocus) {
     return CONTROLS_FOCUS_IDS[controlsFocusIdx] || CONTROLS_FOCUS_IDS[0];
   }
   if (audioSettingsModal) {
-    audioModalIdx = Math.max(0, Math.min(7, audioModalIdx));
+    audioModalIdx = Math.max(0, Math.min(9, audioModalIdx));
     if (audioModalIdx < 4) return `audio-row-${audioModalIdx}`;
     if (audioModalIdx === 4) return 'audio-mute-btn';
     if (audioModalIdx === 5) return 'audio-restart-btn';
     if (audioModalIdx === 6) return 'audio-reset-btn';
+    if (audioModalIdx === 7) return 'audio-display-reset-btn';
+    if (audioModalIdx === 8) return 'audio-reload-btn';
     return 'audio-close-btn';
   }
   if (quizState) {
@@ -5401,22 +5420,26 @@ function handleGamepadMenuActions(pads) {
 
   if (audioSettingsModal) {
     if (nav.up) {
-      audioModalIdx = (audioModalIdx + 7) % 8;
+      audioModalIdx = (audioModalIdx + 9) % 10;
     } else if (nav.down) {
-      audioModalIdx = (audioModalIdx + 1) % 8;
+      audioModalIdx = (audioModalIdx + 1) % 10;
     } else if (nav.left || nav.right) {
       if (audioModalIdx < 4) {
         const delta = nav.left ? -0.05 : 0.05;
         uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
       } else if (audioModalIdx >= 5) {
-        audioModalIdx = audioModalIdx === 5 ? 6 : audioModalIdx === 6 ? 7 : 5;
+        audioModalIdx = nav.left
+          ? (audioModalIdx === 5 ? 9 : audioModalIdx - 1)
+          : (audioModalIdx === 9 ? 5 : audioModalIdx + 1);
       }
     }
     if (jp.a || jp.start) {
       if (audioModalIdx === 4) uiActions.toggleMute();
       else if (audioModalIdx === 5) uiActions.restartAudio();
       else if (audioModalIdx === 6) uiActions.resetAudioVolumes();
-      else if (audioModalIdx === 7) uiActions.closeAudioSettings();
+      else if (audioModalIdx === 7) uiActions.resetDisplay();
+      else if (audioModalIdx === 8) uiActions.reloadGame();
+      else if (audioModalIdx === 9) uiActions.closeAudioSettings();
     } else if (jp.b) {
       handleMenuBack();
     }
@@ -5983,12 +6006,12 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') { audio.playMenuBack(); closeAudioSettingsModal(); return; }
     if (e.code === 'ArrowUp' || e.code === 'KeyW') {
       e.preventDefault();
-      audioModalIdx = (audioModalIdx + 7) % 8;
+      audioModalIdx = (audioModalIdx + 9) % 10;
       return;
     }
     if (e.code === 'ArrowDown' || e.code === 'KeyS') {
       e.preventDefault();
-      audioModalIdx = (audioModalIdx + 1) % 8;
+      audioModalIdx = (audioModalIdx + 1) % 10;
       return;
     }
     if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD') {
@@ -5997,7 +6020,10 @@ window.addEventListener('keydown', (e) => {
         const delta = (e.code === 'ArrowLeft' || e.code === 'KeyA') ? -0.05 : 0.05;
         uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
       } else if (audioModalIdx >= 5) {
-        audioModalIdx = audioModalIdx === 5 ? 6 : audioModalIdx === 6 ? 7 : 5;
+        const moveLeft = e.code === 'ArrowLeft' || e.code === 'KeyA';
+        audioModalIdx = moveLeft
+          ? (audioModalIdx === 5 ? 9 : audioModalIdx - 1)
+          : (audioModalIdx === 9 ? 5 : audioModalIdx + 1);
       }
       return;
     }
@@ -6006,7 +6032,9 @@ window.addEventListener('keydown', (e) => {
       if (audioModalIdx === 4) uiActions.toggleMute();
       else if (audioModalIdx === 5) uiActions.restartAudio();
       else if (audioModalIdx === 6) uiActions.resetAudioVolumes();
-      else if (audioModalIdx === 7) uiActions.closeAudioSettings();
+      else if (audioModalIdx === 7) uiActions.resetDisplay();
+      else if (audioModalIdx === 8) uiActions.reloadGame();
+      else if (audioModalIdx === 9) uiActions.closeAudioSettings();
       return;
     }
     return;

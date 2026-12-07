@@ -462,6 +462,11 @@ export class WebGLMode7Renderer {
     });
   }
 
+  resize() {
+    if (this.contextLost) return;
+    this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+  }
+
   _initPrograms() {
     const gl = this.gl;
 
