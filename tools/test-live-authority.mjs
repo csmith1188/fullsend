@@ -17,7 +17,7 @@ import {
 } from '../server/race-settlement.mjs';
 import { PrivateRaceRoom } from '../server/private-race-room.mjs';
 import { buildRaceDescriptor } from '../public/src/race-sim.js';
-import { makeStarterBuild } from '../server/player-service.mjs';
+import { makeStarterBuild, loadPlayerSave } from '../server/player-service.mjs';
 import { VEHICLES, applyBuildToSpec } from '../public/src/config.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { createRacer, handleIntegrityDepleted } from '../public/src/physics.js';
@@ -311,7 +311,64 @@ async function main() {
   assert.equal(payoutReceipts, 6);
   assert.equal(finalPayout, 900);
 
-  console.log('[PASS] Live authority terminal persistence and duplicate receipt');
+  // Verify PrivateRaceRoom immediately persists broken parts to SQLite before finish/disconnect/forfeit
+  const breakStart = await startTimeTrialSession(db, {
+    userId: 1,
+    mapId: 'canyon-rally',
+    weather: 'clear',
+    player2Active: false,
+    clientRequestId: 'live-immediate-break-test',
+  });
+  assert.equal(breakStart.ok, true, breakStart.error);
+
+  const breakSent = [];
+  const breakWs = {
+    readyState: 1,
+    send(raw) { breakSent.push(JSON.parse(raw)); },
+  };
+  const breakRoom = new PrivateRaceRoom({
+    id: breakStart.data.raceId,
+    descriptor: breakStart.data.descriptor,
+    userId: 1,
+    ws: breakWs,
+    username: 'LiveTest',
+    dbGet: db.get,
+    dbRun: db.run,
+    dbAll: db.all,
+    onClose: () => {},
+  });
+  try {
+    breakRoom.phase = 'RACING';
+    breakRoom.sim.p1.integrity = -1;
+    assert.equal(handleIntegrityDepleted(breakRoom.sim.p1, []), false, 'Breaking a part restores integrity without exploding');
+    assert.equal(breakRoom.sim.p1.brokenPartUids.length, 1, 'Expected exactly 1 broken part UID');
+    const brokenUid = breakRoom.sim.p1.brokenPartUids[0];
+    breakRoom._emitBrokenPartEvents();
+    await breakRoom._breakCommitChain;
+
+    // Simulate player disconnecting / closing tab immediately without finishing or waiting for grace timeout
+    breakRoom.handleDisconnect();
+    breakRoom.close();
+
+    assert.ok(
+      breakSent.some((m) => m.type === 'part_broken' && Array.isArray(m.events) && m.events.length === 1),
+      'Client must receive part_broken alert immediately'
+    );
+    assert.ok(
+      breakSent.some((m) => m.type === 'player_state_sync' && m.player && Array.isArray(m.brokenParts) && m.brokenParts.some((bp) => bp.uid === brokenUid)),
+      'Client must receive player_state_sync with persisted broken part'
+    );
+
+    const persistedPlayer = await loadPlayerSave(db, 1);
+    const activeBuild = persistedPlayer.builds[persistedPlayer.activeBuildIdx];
+    const allParts = Object.values(activeBuild.parts || {}).flat().filter(Boolean);
+    const persistedBroken = allParts.find((p) => p.uid === brokenUid);
+    assert.ok(persistedBroken && persistedBroken.broken === true, 'Broken part must already be persisted in SQLite after immediate disconnect');
+  } finally {
+    breakRoom.close();
+  }
+
+  console.log('[PASS] Live authority terminal persistence, immediate breakage persistence, and duplicate receipt');
   await db.close();
 }
 

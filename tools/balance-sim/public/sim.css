@@ -429,6 +429,20 @@ select:focus, input:focus {
   color: #ff7b86;
 }
 
+.icon-btn.trail {
+  width: auto;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  border-color: var(--border);
+}
+
+.icon-btn.trail.active {
+  background: #1f395e;
+  border-color: var(--primary);
+  color: #bfe0ff;
+}
+
 .car-card-meta {
   display: flex;
   align-items: center;

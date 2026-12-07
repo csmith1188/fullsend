@@ -518,6 +518,13 @@ export class OnlineClient {
       return;
     }
 
+    if (msg.type === 'player_state_sync') {
+      if (this.callbacks.onPlayerStateSync && msg.player) {
+        this.callbacks.onPlayerStateSync(msg.player, Array.isArray(msg.brokenParts) ? msg.brokenParts : []);
+      }
+      return;
+    }
+
     if (msg.type === 'lobby_state') {
       this._updateClockSync(msg.serverTime, this.rttMs);
       this.lobbyState = {

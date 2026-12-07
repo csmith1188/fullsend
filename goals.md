@@ -17,7 +17,6 @@
 
 - Power doesn't seem to make much of a difference. What does torque do? Where does it come from? how do tires work?
 
-- Advanced bots need to learn to drift boost
 - variable heightmaps per map in editor
 - pit stops don't need programmed? paint only? how does it affect bots? can it be removed?
 - fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
@@ -56,6 +55,7 @@
 - Pit Girl: Will trailor one vehicle to a tournament
 
 # Ideas
+- Plugin system for parts and events.
 - NPC behavior (truck ramming you, cars speeding away)
 - Speed lines while going fast
 - Nitro?

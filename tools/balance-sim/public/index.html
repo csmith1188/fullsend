@@ -76,8 +76,12 @@
 
       <section class="panel roster-panel">
         <div class="panel-head-row">
-          <div class="panel-title">Cars &amp; Standings (<span id="car-count">0</span>/8)</div>
-          <span class="muted-note" id="roster-mode-tag">GRID</span>
+          <div class="panel-title">Cars (<span id="car-count">0</span>/8)</div>
+          <div class="bulk-q-row">
+            <button id="btn-trails-all" class="btn btn-xs" title="Show trails for all cars">All Trails</button>
+            <button id="btn-trails-none" class="btn btn-xs" title="Hide trails for all cars">None</button>
+            <span class="muted-note" id="roster-mode-tag">GRID</span>
+          </div>
         </div>
         <div id="car-roster" class="car-roster"></div>
       </section>

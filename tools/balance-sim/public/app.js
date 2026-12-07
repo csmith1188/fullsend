@@ -54,6 +54,8 @@ const addChassisSelect = document.getElementById('add-chassis-select');
 const btnPreset4Std = document.getElementById('btn-preset-4std');
 const btnClearCars = document.getElementById('btn-clear-cars');
 const carCountEl = document.getElementById('car-count');
+const btnTrailsAll = document.getElementById('btn-trails-all');
+const btnTrailsNone = document.getElementById('btn-trails-none');
 const rosterModeTag = document.getElementById('roster-mode-tag');
 const carRosterEl = document.getElementById('car-roster');
 
@@ -414,6 +416,7 @@ function createRosterCard(entry) {
       <span class="color-dot"></span>
       <span class="car-card-name"></span>
       <div class="car-card-actions">
+        <button class="icon-btn trail" title="Toggle Trail">TR</button>
         <button class="icon-btn dup" title="Duplicate Car">+</button>
         <button class="icon-btn del" title="Remove Car">&times;</button>
       </div>
@@ -431,6 +434,11 @@ function createRosterCard(entry) {
     if (e.button !== 0 || e.target.closest('button')) return;
     selectCar(entry.id);
   });
+  card.querySelector('.trail').addEventListener('click', (e) => {
+    e.stopPropagation();
+    entry.showTrail = !entry.showTrail;
+    renderRoster();
+  });
   card.querySelector('.dup').addEventListener('click', (e) => {
     e.stopPropagation();
     duplicateCar(entry.id);
@@ -445,6 +453,7 @@ function createRosterCard(entry) {
     rankEl: card.querySelector('.rank-badge'),
     dotEl: card.querySelector('.color-dot'),
     nameEl: card.querySelector('.car-card-name'),
+    trailBtn: card.querySelector('.trail'),
     subEl: card.querySelector('.car-card-sub'),
     statusEl: card.querySelector('.car-card-status'),
     barEl: card.querySelector('.mini-bar-fill'),
@@ -510,6 +519,7 @@ function renderRoster() {
     const chassisShort = CHASSIS_SHORT_NAMES[entry.build.chassisId] || entry.build.chassisId;
 
     refs.card.classList.toggle('selected', entry.id === selectedCarId);
+    refs.trailBtn.classList.toggle('active', Boolean(entry.showTrail));
     refs.rankEl.textContent = hasSim ? `#${rank}` : `C${i + 1}`;
     refs.rankEl.classList.toggle('rank-1', hasSim && rank === 1);
     refs.dotEl.style.background = entry.color;
@@ -825,6 +835,16 @@ btnClearCars.addEventListener('click', () => {
   cars = [];
   selectedCarId = null;
   onRosterChanged();
+});
+
+btnTrailsAll.addEventListener('click', () => {
+  for (const c of cars) c.showTrail = true;
+  renderRoster();
+});
+
+btnTrailsNone.addEventListener('click', () => {
+  for (const c of cars) c.showTrail = false;
+  renderRoster();
 });
 
 inspName.addEventListener('input', () => {

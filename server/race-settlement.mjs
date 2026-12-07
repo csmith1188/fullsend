@@ -1113,9 +1113,11 @@ export async function settleLiveTimeTrialFinish(db, {
               validUids.add(val.uid);
             }
           }
-          const serverUids = Array.isArray(p1.brokenPartUids)
-            ? p1.brokenPartUids.filter((uid) => validUids.has(uid))
-            : [];
+          const priorBreakUids = safeJsonParse(sessRow.committed_break_uids_json, []);
+          const serverUids = Array.from(new Set([
+            ...(Array.isArray(priorBreakUids) ? priorBreakUids : []),
+            ...(Array.isArray(p1.brokenPartUids) ? p1.brokenPartUids : []),
+          ])).filter((uid) => validUids.has(uid));
           if (serverUids.length > 0) {
             const brk = applyBrokenPartUidsToState(state, meta.buildId, serverUids);
             brokenParts.push(...brk.brokenParts);
@@ -1654,9 +1656,11 @@ export async function settleLiveTournamentRoundFinish(db, {
               for (const item of val) if (item?.uid) validUids.add(item.uid);
             } else if (val?.uid) validUids.add(val.uid);
           }
-          const serverUids = Array.isArray(terminalResult.p1?.brokenPartUids)
-            ? terminalResult.p1.brokenPartUids.filter((uid) => validUids.has(uid))
-            : [];
+          const priorBreakUids = safeJsonParse(sessRow.committed_break_uids_json, []);
+          const serverUids = Array.from(new Set([
+            ...(Array.isArray(priorBreakUids) ? priorBreakUids : []),
+            ...(Array.isArray(terminalResult.p1?.brokenPartUids) ? terminalResult.p1.brokenPartUids : []),
+          ])).filter((uid) => validUids.has(uid));
           if (serverUids.length > 0) {
             const brk = applyBrokenPartUidsToState(state, meta.buildId, serverUids);
             brokenParts = brk.brokenParts;
@@ -2323,9 +2327,11 @@ export async function settleLiveContestFinish(db, {
               for (const item of val) if (item?.uid) validUids.add(item.uid);
             } else if (val?.uid) validUids.add(val.uid);
           }
-          const serverUids = Array.isArray(terminalResult.p1?.brokenPartUids)
-            ? terminalResult.p1.brokenPartUids.filter((uid) => validUids.has(uid))
-            : [];
+          const priorBreakUids = safeJsonParse(sessRow.committed_break_uids_json, []);
+          const serverUids = Array.from(new Set([
+            ...(Array.isArray(priorBreakUids) ? priorBreakUids : []),
+            ...(Array.isArray(terminalResult.p1?.brokenPartUids) ? terminalResult.p1.brokenPartUids : []),
+          ])).filter((uid) => validUids.has(uid));
           if (serverUids.length > 0) {
             const brk = applyBrokenPartUidsToState(state, meta.buildId, serverUids);
             brokenParts = brk.brokenParts;

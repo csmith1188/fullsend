@@ -400,6 +400,15 @@ const onlineClient = new OnlineClient({
       pushPartBreakAlert(1, ev);
     }
   },
+  onPlayerStateSync: (player, brokenParts) => {
+    if (player) {
+      playerStore.applyServerState(player);
+      garage.syncUI();
+    }
+    if (activeRaceSession && Array.isArray(brokenParts) && brokenParts.length > 0) {
+      activeRaceSession.brokenParts = brokenParts;
+    }
+  },
   onMatchStart: (msg) => {
     if (msg.authorityMode === 'private') {
       if (activeRaceSession) activeRaceSession.liveAuthority = true;
@@ -1299,7 +1308,8 @@ function confirmOnlineModeSelect(idx) {
 function openMainMenu({ reopenOnlineModal = false } = {}) {
   gateAuthOpen = false;
   gateAuthError = '';
-  const wasOnline = gameState.sessionMode === 'ONLINE';
+  const wasLiveOrOnline = gameState.sessionMode === 'ONLINE' || Boolean(activeRaceSession && activeRaceSession.liveAuthority);
+  maybeTriggerImmediateWreckBreakage();
   menuUI.commitBuildNameEdit();
   stopOnlineLobbiesPolling();
   onlineClient.disconnect();
@@ -1321,10 +1331,10 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
     openOnlineModeModal(lastOnlineModalKind, { preserveIdx: true });
   }
   syncUICanvasVisibility();
-  if (wasOnline) {
+  if (wasLiveOrOnline) {
     playerStore.loadFromServer().then(() => garage.syncUI());
   }
-  const pendingWreck = activeRaceSession && activeRaceSession.wreckBreakPromise;
+  const pendingWreck = activeRaceSession && activeRaceSession.wreckBreakChain;
   resetRaceInputLog(null);
   if (pendingWreck) {
     pendingWreck.then(() => garage.syncUI());
@@ -2248,7 +2258,11 @@ function maybeCommitSinglePartBreak(uid) {
         openFormbarLogin({ fallbackToRedirect: false });
         return null;
       }
-      if (!resp.ok) return null;
+      if (!resp.ok) {
+        const idx = sess.committedBreakUids.indexOf(uid);
+        if (idx >= 0) sess.committedBreakUids.splice(idx, 1);
+        return null;
+      }
       const data = await resp.json().catch(() => null);
       if (data && data.player && !sess.settled) {
         playerStore.applyServerState(data.player);
@@ -2259,10 +2273,53 @@ function maybeCommitSinglePartBreak(uid) {
       }
       return data;
     } catch (err) {
+      const idx = sess.committedBreakUids.indexOf(uid);
+      if (idx >= 0) sess.committedBreakUids.splice(idx, 1);
       console.error('Failed to commit immediate part breakage:', err);
       return null;
     }
   });
+}
+
+function flushBrokenPartsOnUnload() {
+  if (!isLoggedIn || gameState.player2Active) return;
+  if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'TOURNAMENT' && gameState.sessionMode !== 'CONTEST') return;
+  const sess = activeRaceSession;
+  if (!sess || sess.settled || sess.liveAuthority) return;
+  const p = gameState.player;
+  if (!p || !Array.isArray(p.brokenPartUids) || p.brokenPartUids.length === 0) return;
+
+  let url = null;
+  let payload = null;
+  if (gameState.sessionMode === 'TIME_TRIAL' && sess.raceId) {
+    url = '/api/races/time-trial/wreck';
+    payload = { raceId: sess.raceId, brokenPartUids: [...p.brokenPartUids] };
+  } else if (gameState.sessionMode === 'TOURNAMENT' && sess.tournamentId) {
+    url = '/api/races/tournament/wreck';
+    payload = { tournamentId: sess.tournamentId, round: sess.round, brokenPartUids: [...p.brokenPartUids] };
+  } else if (gameState.sessionMode === 'CONTEST' && sess.contestId) {
+    url = '/api/races/contest/wreck';
+    payload = { contestId: sess.contestId, brokenPartUids: [...p.brokenPartUids] };
+  }
+  if (!url || !payload) return;
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+      if (navigator.sendBeacon(url, blob)) return;
+    }
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      keepalive: true,
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  } catch {}
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushBrokenPartsOnUnload);
 }
 
 function maybeTriggerImmediateWreckBreakage() {

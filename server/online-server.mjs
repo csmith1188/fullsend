@@ -578,6 +578,8 @@ class OnlineRaceRoom {
     r.manualBoosting = false;
     r.boostTimer = 0;
 
+    this._commitBrokenPartsForClient(client);
+
     const sorted = [...this.racers].sort((a, b) => b.totalProgress - a.totalProgress);
     sorted.forEach((rc, idx) => { rc.rank = idx + 1; });
 
@@ -612,10 +614,9 @@ class OnlineRaceRoom {
         r.manualBoosting = false;
         r.boostTimer = 0;
         r.totalProgress = -100;
-      } else if (r.exploded) {
-        // Player already DNF'd before leaving -> ensure part breakage is committed even if they disconnect early
-        this._ensureExplosionBreakage(client);
       }
+      // Always ensure any parts broken before disconnect are committed to SQLite
+      this._commitBrokenPartsForClient(client);
     }
 
     const anyConnected = Array.from(this.clients.values()).some((c) => c.connected);
@@ -957,7 +958,19 @@ class OnlineRaceRoom {
     const uids = [...client.racer.brokenPartUids];
     const db = { get: this.dbGet, run: this.dbRun };
     client.roundBreakageRound = this.round;
-    const promise = commitBrokenPartUids(db, client.userId, client.buildId, uids)
+    const prev = client.roundBreakagePromise || Promise.resolve();
+    const promise = prev
+      .then(() => commitBrokenPartUids(db, client.userId, client.buildId, uids))
+      .then((res) => {
+        if (res && res.player && client.connected && client.ws && client.ws.readyState === WebSocket.OPEN) {
+          sendJson(client.ws, {
+            type: 'player_state_sync',
+            player: res.player,
+            brokenParts: res.brokenParts || [],
+          });
+        }
+        return res;
+      })
       .catch((err) => {
         console.error('[Online] Immediate part breakage error:', err.message);
         return { brokenParts: [], player: null };

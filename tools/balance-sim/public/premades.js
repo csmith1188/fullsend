@@ -301,6 +301,7 @@ export function createCarEntryFromPremade(chassisId, tier = 'STANDARD', colorHex
     name: build.name,
     color: colorHex || CAR_PALETTE[(seq - 1) % CAR_PALETTE.length],
     driverSkill: DEFAULT_DRIVER_SKILL,
+    showTrail: false,
     sourcePremade: { chassisId: build.chassisId, tier: build.chassisQuality },
     build,
   };
@@ -323,6 +324,7 @@ export function cloneCarEntry(srcEntry, colorHex = null) {
     name: `${srcEntry.name} (Copy)`,
     color: colorHex || CAR_PALETTE[(seq - 1) % CAR_PALETTE.length],
     driverSkill: Number.isFinite(srcEntry.driverSkill) ? srcEntry.driverSkill : DEFAULT_DRIVER_SKILL,
+    showTrail: Boolean(srcEntry.showTrail),
     sourcePremade: srcEntry.sourcePremade ? { ...srcEntry.sourcePremade } : null,
     build: {
       name: `${srcEntry.name} (Copy)`,

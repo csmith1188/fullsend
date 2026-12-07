@@ -20,6 +20,7 @@ import {
   stepHumanFinishWindow,
   computeOfficialStandingsSnapshot,
 } from './race-room-core.mjs';
+import { commitRaceWreckDamage } from './race-settlement.mjs';
 
 const RECONNECT_GRACE_MS = 60 * 1000;
 const MAX_INPUTS_PER_SEC = 180;
@@ -64,6 +65,8 @@ export class PrivateRaceRoom {
     this.disconnectAt = null;
     this.reconnectGraceTimer = null;
     this.inputRecorder = new ServerInputRecorder();
+    this._breakCommitChain = Promise.resolve();
+    this._committedBreakUids = new Set();
 
     const mapDef = MAPS.find((m) => m.id === descriptor.mapId) || MAPS[0];
     this.track = loadServerTrack(mapDef, Boolean(descriptor.isRain));
@@ -167,6 +170,7 @@ export class PrivateRaceRoom {
   }
 
   handleDisconnect() {
+    this._commitBrokenPartsNow();
     for (const client of this.clients.values()) {
       client.connected = false;
       client.ws = null;
@@ -235,6 +239,7 @@ export class PrivateRaceRoom {
 
   handleForfeit(ws, reason = DNF_REASONS.FORFEIT) {
     if (this.closed || this.finishLatched) return;
+    this._commitBrokenPartsNow();
     for (const racer of this.sim.racers) {
       if (racer.playerNum === 1 || (this.descriptor.player2Active && racer.playerNum === 2)) {
         if (!racer.finished && !racer.exploded) {
@@ -274,12 +279,58 @@ export class PrivateRaceRoom {
     }
   }
 
+  _commitBrokenPartsNow() {
+    if (this.descriptor.player2Active || !this.dbGet || !this.dbRun || this.userId == null) {
+      return Promise.resolve(null);
+    }
+    const p1 = this.sim && this.sim.p1;
+    if (!p1 || !Array.isArray(p1.brokenPartUids) || p1.brokenPartUids.length === 0) {
+      return Promise.resolve(null);
+    }
+    const hasNew = p1.brokenPartUids.some((uid) => uid && !this._committedBreakUids.has(uid));
+    if (!hasNew) return this._breakCommitChain;
+
+    const uidsToCommit = [...p1.brokenPartUids];
+    this._breakCommitChain = this._breakCommitChain.then(async () => {
+      try {
+        const db = { get: this.dbGet, run: this.dbRun, all: this.dbAll };
+        const res = await commitRaceWreckDamage(db, {
+          userId: this.userId,
+          mode: this.descriptor.mode,
+          raceId: this.id,
+          round: this.round,
+          brokenPartUids: uidsToCommit,
+        });
+        if (res && res.ok) {
+          for (const uid of uidsToCommit) this._committedBreakUids.add(uid);
+          if (res.data && res.data.player) {
+            const p1Client = this.clients.get('P1');
+            if (p1Client && p1Client.connected && p1Client.ws) {
+              sendJson(p1Client.ws, {
+                type: 'player_state_sync',
+                player: res.data.player,
+                brokenParts: res.data.brokenParts || [],
+              });
+            }
+          }
+        }
+        return res;
+      } catch (err) {
+        console.error('[PrivateRace] Immediate part breakage commit error:', err?.message || err);
+        return null;
+      }
+    });
+    return this._breakCommitChain;
+  }
+
   _emitBrokenPartEvents() {
     const sentSockets = new Set();
+    let p1BrokePart = false;
     for (const racer of this.sim.racers) {
       if (racer.isHuman && Array.isArray(racer.brokenEvents) && racer.brokenEvents.length > 0) {
         const events = racer.brokenEvents.splice(0, racer.brokenEvents.length);
         const key = racer.playerNum === 2 ? 'P2' : 'P1';
+        if (key === 'P1') p1BrokePart = true;
         const client = this.clients.get(key);
         if (client && client.connected && client.ws && !sentSockets.has(client.ws)) {
           sentSockets.add(client.ws);
@@ -288,6 +339,9 @@ export class PrivateRaceRoom {
       } else if (!racer.isHuman && Array.isArray(racer.brokenEvents) && racer.brokenEvents.length > 0) {
         racer.brokenEvents.length = 0;
       }
+    }
+    if (p1BrokePart) {
+      this._commitBrokenPartsNow();
     }
   }
 
@@ -532,6 +586,10 @@ export class PrivateRaceRoom {
     this.settlementStatus = 'PERSISTING';
     this._clearInputs();
     this._broadcastSnapshot();
+
+    // Ensure any in-flight immediate part breakage commits finish before settlement
+    this._commitBrokenPartsNow();
+    try { await this._breakCommitChain; } catch {}
 
     const terminal = this._buildOfficialTerminalResult();
     terminal.reason = reason;

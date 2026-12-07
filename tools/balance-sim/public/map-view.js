@@ -404,8 +404,13 @@ export class MapView {
       this._drawBoulders(ctx, boulderSource.boulders);
     }
 
-    // 1. Draw selected car's speed-color-coded recent trail
-    if (selectedCar && selectedCar.trail.length >= 2) {
+    // 1. Draw trails for all cars with showTrail enabled (selected car's trail on top)
+    const trailCars = this._lastSimCars.filter((sc) => sc.entry && sc.entry.showTrail && sc.trail.length >= 2);
+    for (const sc of trailCars) {
+      if (sc.carId === selectedCarId) continue;
+      this._drawSpeedTrail(ctx, sc.trail);
+    }
+    if (selectedCar && selectedCar.entry && selectedCar.entry.showTrail && selectedCar.trail.length >= 2) {
       this._drawSpeedTrail(ctx, selectedCar.trail);
     }
 
@@ -422,9 +427,13 @@ export class MapView {
 
     ctx.restore();
 
-    // On-canvas Speed Trail Legend when a car is selected
-    if (selectedCar) {
-      this._drawSpeedLegend(ctx, w, h, selectedCar);
+    // On-canvas Trail Legend whenever at least one car's trail is visible
+    const activeTrailCars = this._lastSimCars.filter((sc) => sc.entry && sc.entry.showTrail);
+    if (activeTrailCars.length > 0) {
+      const legendLabel = activeTrailCars.length === 1
+        ? activeTrailCars[0].entry.name
+        : `${activeTrailCars.length} cars`;
+      this._drawSpeedLegend(ctx, w, h, legendLabel);
     }
   }
 
@@ -616,7 +625,7 @@ export class MapView {
     ctx.restore();
   }
 
-  _drawSpeedLegend(ctx, viewW, viewH, selectedCar) {
+  _drawSpeedLegend(ctx, viewW, viewH, legendLabel) {
     const boxW = 236;
     const boxH = 62;
     const x = 12;
@@ -637,7 +646,7 @@ export class MapView {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillText(
-      `${isIntegrity ? 'INTEGRITY TRAIL (%)' : 'SPEED TRAIL (MPH)'} — ${selectedCar.entry.name}`,
+      `${isIntegrity ? 'INTEGRITY TRAIL (%)' : 'SPEED TRAIL (MPH)'} — ${legendLabel}`,
       x + 8,
       y + 6
     );
