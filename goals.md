@@ -1,6 +1,10 @@
 # Bugs
 - Garage isn't synced with client during race? engine blown, no voiceline, no garage
+    - just broke brakes, no voiceline, not show in garage. did show broken after
+- Winning first race of the tournament shows you win +12 points, but the second total scorebaord shows 0. The following race jumps to Go! and freezes. Can't be forfeited
 - tournament results page shows wrong amount gained @bug1
+
+- Garage multiple yellow highlights is confusing
 
 # Maps
 - Dirt Gap Pavement paths
@@ -8,7 +12,8 @@
 - Square + rotate with mouse wheel
 
 # Features
-- add new colors to rainforest
+- variable heightmaps per map in editor
+- pit stops don't need programmed? paint only? how does it affect bots? can it be removed?
 - fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
 - Tools decrease questions needed for a specific task (remove, install, repair)
 - Split screen games. Team scoring. Player (P1) and Player (P2) in online.
@@ -45,6 +50,7 @@
 - Pit Girl: Will trailor one vehicle to a tournament
 
 # Ideas
+- Speed lines while going fast
 - Nitro?
 - 6 and 10 speed transmissions for supercars and truck acceleration
 - engine mileage and maintenance wear
