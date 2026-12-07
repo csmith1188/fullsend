@@ -4492,6 +4492,11 @@ const uiActions = {
     audio.resetVolumes();
     audio.playMenuSelect();
   },
+  restartAudio: () => {
+    audio.restartAudio().then((recovered) => {
+      if (recovered) audio.playMenuSelect();
+    });
+  },
   openControls: () => {
     audio.playMenuSelect();
     openControlsModal();
@@ -5142,10 +5147,11 @@ function computeCurrentFocusId(showFocus) {
     return CONTROLS_FOCUS_IDS[controlsFocusIdx] || CONTROLS_FOCUS_IDS[0];
   }
   if (audioSettingsModal) {
-    audioModalIdx = Math.max(0, Math.min(6, audioModalIdx));
+    audioModalIdx = Math.max(0, Math.min(7, audioModalIdx));
     if (audioModalIdx < 4) return `audio-row-${audioModalIdx}`;
     if (audioModalIdx === 4) return 'audio-mute-btn';
-    if (audioModalIdx === 5) return 'audio-reset-btn';
+    if (audioModalIdx === 5) return 'audio-restart-btn';
+    if (audioModalIdx === 6) return 'audio-reset-btn';
     return 'audio-close-btn';
   }
   if (quizState) {
@@ -5395,21 +5401,22 @@ function handleGamepadMenuActions(pads) {
 
   if (audioSettingsModal) {
     if (nav.up) {
-      audioModalIdx = (audioModalIdx + 6) % 7;
+      audioModalIdx = (audioModalIdx + 7) % 8;
     } else if (nav.down) {
-      audioModalIdx = (audioModalIdx + 1) % 7;
+      audioModalIdx = (audioModalIdx + 1) % 8;
     } else if (nav.left || nav.right) {
       if (audioModalIdx < 4) {
         const delta = nav.left ? -0.05 : 0.05;
         uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
-      } else if (audioModalIdx === 5 || audioModalIdx === 6) {
-        audioModalIdx = audioModalIdx === 5 ? 6 : 5;
+      } else if (audioModalIdx >= 5) {
+        audioModalIdx = audioModalIdx === 5 ? 6 : audioModalIdx === 6 ? 7 : 5;
       }
     }
     if (jp.a || jp.start) {
       if (audioModalIdx === 4) uiActions.toggleMute();
-      else if (audioModalIdx === 5) uiActions.resetAudioVolumes();
-      else if (audioModalIdx === 6) uiActions.closeAudioSettings();
+      else if (audioModalIdx === 5) uiActions.restartAudio();
+      else if (audioModalIdx === 6) uiActions.resetAudioVolumes();
+      else if (audioModalIdx === 7) uiActions.closeAudioSettings();
     } else if (jp.b) {
       handleMenuBack();
     }
@@ -5976,12 +5983,12 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') { audio.playMenuBack(); closeAudioSettingsModal(); return; }
     if (e.code === 'ArrowUp' || e.code === 'KeyW') {
       e.preventDefault();
-      audioModalIdx = (audioModalIdx + 6) % 7;
+      audioModalIdx = (audioModalIdx + 7) % 8;
       return;
     }
     if (e.code === 'ArrowDown' || e.code === 'KeyS') {
       e.preventDefault();
-      audioModalIdx = (audioModalIdx + 1) % 7;
+      audioModalIdx = (audioModalIdx + 1) % 8;
       return;
     }
     if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD') {
@@ -5989,16 +5996,17 @@ window.addEventListener('keydown', (e) => {
       if (audioModalIdx < 4) {
         const delta = (e.code === 'ArrowLeft' || e.code === 'KeyA') ? -0.05 : 0.05;
         uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
-      } else if (audioModalIdx === 5 || audioModalIdx === 6) {
-        audioModalIdx = audioModalIdx === 5 ? 6 : 5;
+      } else if (audioModalIdx >= 5) {
+        audioModalIdx = audioModalIdx === 5 ? 6 : audioModalIdx === 6 ? 7 : 5;
       }
       return;
     }
     if (e.code === 'Enter' || e.code === 'Space') {
       e.preventDefault();
       if (audioModalIdx === 4) uiActions.toggleMute();
-      else if (audioModalIdx === 5) uiActions.resetAudioVolumes();
-      else if (audioModalIdx === 6) uiActions.closeAudioSettings();
+      else if (audioModalIdx === 5) uiActions.restartAudio();
+      else if (audioModalIdx === 6) uiActions.resetAudioVolumes();
+      else if (audioModalIdx === 7) uiActions.closeAudioSettings();
       return;
     }
     return;

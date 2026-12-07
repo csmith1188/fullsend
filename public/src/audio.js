@@ -17,6 +17,10 @@ const DEFAULT_VOLUMES = Object.freeze({
 });
 const MAX_NEARBY_VOICES = 3;
 const MAX_HEAR_DIST = 195;
+// WebKit audio lifecycle regressions: bugs.webkit.org/show_bug.cgi?id=291892,
+// 295518, 263627, and 273511.
+const AUDIO_OPERATION_TIMEOUT_MS = 1800;
+const AUDIO_CLOCK_STALL_MS = 1200;
 
 const RADIO_CLIP_IDS = [
   'racer-is-out',
@@ -745,17 +749,289 @@ export class RetroAudioEngine {
     this.p1RevHold = 0.14;
     this.p2RevHold = 0.14;
     this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
+    this.recoveryPromise = null;
+    this.lastAudioClock = null;
+    this.lastAudioClockProgressAt = 0;
+    this.lastHealthCheckAt = 0;
+    this.lastRecoveryAttemptAt = 0;
+    this.radioCurrentItem = null;
+    this.radioStartedAt = 0;
+    this._installLifecycleHandlers();
+  }
 
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        this.pageHidden = document.hidden;
-        if (this.pageHidden) {
-          if (this.ctx) this.silenceEngines(0.02);
-          this.stopRadio();
-          this.bgmWanted = false;
-          this._pauseBgm(false);
+  _installLifecycleHandlers() {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const recoverWhenVisible = (reason) => {
+      this.pageHidden = document.hidden;
+      if (this.pageHidden) {
+        if (this.ctx) this.silenceEngines(0.02);
+        this._pauseBgm(false);
+        this._suspendRadioPlayback();
+        return;
+      }
+      this._requestAudioRecovery(reason);
+    };
+    document.addEventListener('visibilitychange', () => recoverWhenVisible('visibilitychange'));
+    window.addEventListener('pageshow', () => recoverWhenVisible('pageshow'));
+    window.addEventListener('focus', () => recoverWhenVisible('focus'));
+    const recoverFromInteraction = () => {
+      if (!document.hidden) this.unlock();
+    };
+    document.addEventListener('pointerdown', recoverFromInteraction, { passive: true });
+    document.addEventListener('touchend', recoverFromInteraction, { passive: true });
+    document.addEventListener('keydown', recoverFromInteraction);
+
+    const audioSession = typeof navigator !== 'undefined' && navigator.audioSession;
+    if (audioSession && 'type' in audioSession) {
+      try {
+        audioSession.type = 'playback';
+        console.info('[Audio] Audio Session API playback mode enabled');
+      } catch (error) {
+        console.warn('[Audio] Unable to set Audio Session API playback mode:', error);
+      }
+    }
+  }
+
+  _withAudioTimeout(operation, label) {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error(`${label} timed out`)), AUDIO_OPERATION_TIMEOUT_MS);
+      Promise.resolve(operation).then(
+        (value) => {
+          clearTimeout(timeout);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timeout);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  _isAudioClockStalled() {
+    if (!this.ctx || this.ctx.state !== 'running' || this.pageHidden) return false;
+    const now = performance.now();
+    const audioTime = this.ctx.currentTime;
+    if (this.lastAudioClock === null || audioTime > this.lastAudioClock + 0.001) {
+      this.lastAudioClock = audioTime;
+      this.lastAudioClockProgressAt = now;
+      return false;
+    }
+    return now - this.lastAudioClockProgressAt >= AUDIO_CLOCK_STALL_MS;
+  }
+
+  _requestAudioRecovery(reason, { forceRecreate = false, forceRecovery = false, userGesture = false } = {}) {
+    if (this.recoveryPromise) {
+      if (forceRecreate || forceRecovery) {
+        return this.recoveryPromise.then(() => (
+          this._requestAudioRecovery(reason, { forceRecreate, forceRecovery, userGesture })
+        ));
+      }
+      return this.recoveryPromise;
+    }
+    if (!this.ctx && !forceRecreate) return Promise.resolve(false);
+    if (!forceRecreate && !forceRecovery && !this._isAudioClockStalled() && this.ctx.state === 'running') {
+      return Promise.resolve(true);
+    }
+    if (!userGesture && !forceRecreate && performance.now() - this.lastRecoveryAttemptAt < 2500) {
+      return Promise.resolve(false);
+    }
+
+    this.lastRecoveryAttemptAt = performance.now();
+    this.recoveryPromise = this._recoverAudio(reason, forceRecreate)
+      .catch((error) => {
+        console.error(`[Audio] Recovery failed (${reason}):`, error);
+        return false;
+      })
+      .finally(() => {
+        this.recoveryPromise = null;
+      });
+    return this.recoveryPromise;
+  }
+
+  async _recoverAudio(reason, forceRecreate) {
+    const ctx = this.ctx;
+    console.info(`[Audio] Recovery requested (${reason}); state=${ctx ? ctx.state : 'uninitialized'}`);
+    if (!forceRecreate && ctx && ctx.state !== 'closed') {
+      try {
+        const clockStalled = this._isAudioClockStalled();
+        if (clockStalled || ctx.state === 'running') {
+          await this._withAudioTimeout(ctx.suspend(), 'AudioContext.suspend');
+        }
+        await this._withAudioTimeout(ctx.resume(), 'AudioContext.resume');
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        if (ctx.state === 'running' && !this._isAudioClockStalled()) {
+          this._syncBgmVolume();
+          this._playBgm();
+          this._playNextRadioClip();
+          console.info(`[Audio] Recovery succeeded (${reason}); state=${ctx.state}`);
+          return true;
+        }
+        await this._withAudioTimeout(ctx.suspend(), 'AudioContext.suspend');
+        await this._withAudioTimeout(ctx.resume(), 'AudioContext.resume after suspend');
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        if (ctx.state === 'running' && !this._isAudioClockStalled()) {
+          this._syncBgmVolume();
+          this._playBgm();
+          this._playNextRadioClip();
+          console.info(`[Audio] Suspend/resume recovery succeeded (${reason})`);
+          return true;
+        }
+        throw new Error(`Audio clock did not advance after recovery; state=${ctx.state}`);
+      } catch (error) {
+        console.warn(`[Audio] Resume recovery failed (${reason}):`, error);
+      }
+    }
+
+    await this._recreateAudioGraph(reason);
+    return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
+  async _recreateAudioGraph(reason) {
+    const oldContext = this.ctx;
+    if (this.bgmSource) this._pauseBgm(false);
+    if (this.radioSource && this.radioCurrentItem) {
+      const currentItem = { ...this.radioCurrentItem };
+      if (oldContext && this.radioStartedAt) {
+        currentItem.offset =
+          (currentItem.offset || 0) + Math.max(0, oldContext.currentTime - this.radioStartedAt);
+      }
+      this.radioQueue.unshift(currentItem);
+    }
+    if (this.radioGapTimeout !== null) {
+      clearTimeout(this.radioGapTimeout);
+      this.radioGapTimeout = null;
+    }
+    if (this.radioSource) {
+      this.radioSource.onended = null;
+      try { this.radioSource.stop(); } catch {}
+      this.radioSource = null;
+    }
+    this.radioCurrentItem = null;
+    this._clearAudioGraphReferences();
+    if (oldContext && oldContext.state !== 'closed') {
+      try {
+        await this._withAudioTimeout(oldContext.close(), 'AudioContext.close');
+      } catch (error) {
+        console.warn(`[Audio] Closing previous context failed (${reason}):`, error);
+      }
+    }
+
+    if (!this._createAudioContext()) {
+      throw new Error('AudioContext recreation is unavailable');
+    }
+    this._createAudioGraph();
+    this.lastAudioClock = null;
+    this.lastAudioClockProgressAt = performance.now();
+    this._ensureBgmBuffer();
+    this._preloadRadioClips();
+    if (this.ctx.state !== 'running') {
+      await this._withAudioTimeout(this.ctx.resume(), 'AudioContext.resume after recreation');
+    }
+    const recreatedContext = this.ctx;
+    const timeBeforeResume = recreatedContext.currentTime;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (recreatedContext.state !== 'running' || recreatedContext.currentTime <= timeBeforeResume) {
+      throw new Error(`Recreated AudioContext did not advance; state=${recreatedContext.state}`);
+    }
+    this._syncBgmVolume();
+    this._playBgm();
+    this._playNextRadioClip();
+    console.info(`[Audio] Audio graph recreated (${reason}); state=${this.ctx.state}`);
+  }
+
+  _createAudioContext() {
+    if (typeof window === 'undefined') return false;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      console.warn('[Audio] Web Audio API is unavailable');
+      return false;
+    }
+    try {
+      this.ctx = new AudioCtx();
+      const context = this.ctx;
+      context.addEventListener('statechange', () => {
+        console.info(`[Audio] AudioContext state: ${context.state}`);
+        if (context === this.ctx && context.state !== 'running' && !this.pageHidden) {
+          this._requestAudioRecovery(`AudioContext state ${context.state}`);
         }
       });
+      this.lastAudioClock = null;
+      this.lastAudioClockProgressAt = performance.now();
+      return true;
+    } catch (error) {
+      console.error('[Audio] Unable to create AudioContext:', error);
+      this.ctx = null;
+      return false;
+    }
+  }
+
+  _clearAudioGraphReferences() {
+    this.masterGain = null;
+    this.engineBus = null;
+    this.sfxBus = null;
+    this.radioBus = null;
+    this.bgmBus = null;
+    this.dacFilter = null;
+    this.compressor = null;
+    this.pulse25 = null;
+    this.pulse12 = null;
+    this.noiseBuffer = null;
+    this.p1Voice = null;
+    this.p2Voice = null;
+    this.p1Surface = null;
+    this.p2Surface = null;
+    this.nearbyVoices = [];
+    this.bgmSource = null;
+    this.bgmLoadPromise = null;
+    this.radioSource = null;
+    this.radioPreloadStarted = false;
+  }
+
+  _createAudioGraph() {
+    this.compressor = this.ctx.createDynamicsCompressor();
+    this.compressor.threshold.value = -14;
+    this.compressor.knee.value = 12;
+    this.compressor.ratio.value = 4;
+    this.compressor.attack.value = 0.005;
+    this.compressor.release.value = 0.12;
+
+    this.dacFilter = this.ctx.createBiquadFilter();
+    this.dacFilter.type = 'lowpass';
+    this.dacFilter.frequency.value = 7200;
+    this.dacFilter.Q.value = 0.7;
+
+    this.masterGain = this.ctx.createGain();
+    this.masterGain.gain.value = this.muted ? 0 : 0.42;
+    this.engineBus = this.ctx.createGain();
+    this.engineBus.gain.value = this.volumes.engine;
+    this.engineBus.connect(this.masterGain);
+    this.sfxBus = this.ctx.createGain();
+    this.sfxBus.gain.value = this.volumes.sfx;
+    this.sfxBus.connect(this.masterGain);
+    this.radioBus = this.ctx.createGain();
+    this.radioBus.gain.value = this.volumes.radio;
+    this.radioBus.connect(this.masterGain);
+    this.bgmBus = this.ctx.createGain();
+    this.bgmBus.gain.value = this._getEffectiveBgmVolume();
+    this.bgmBus.connect(this.masterGain);
+    this.masterGain.connect(this.dacFilter);
+    this.dacFilter.connect(this.compressor);
+    this.compressor.connect(this.ctx.destination);
+
+    this.pulse25 = createPulseWave(this.ctx, 0.25, 28);
+    this.pulse12 = createPulseWave(this.ctx, 0.125, 28);
+    this.noiseBuffer = createNoiseBuffer(this.ctx, 2.0, 3);
+    this.p1Voice = new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' });
+    this.p2Voice = new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' });
+    this.p1Surface = new SurfaceVoice(this.ctx, this.sfxBus, this.noiseBuffer, this.pulse25);
+    this.p2Surface = new SurfaceVoice(this.ctx, this.sfxBus, this.noiseBuffer, this.pulse25);
+    this.nearbyVoices = [];
+    for (let i = 0; i < MAX_NEARBY_VOICES; i++) {
+      this.nearbyVoices.push(new EngineVoice(this.ctx, this.engineBus, {
+        isPlayer: false,
+        waveform: i % 2 === 0 ? 'square' : 'sawtooth',
+      }));
     }
   }
 
@@ -905,12 +1181,13 @@ export class RetroAudioEngine {
     if (this.bgmLoadPromise) return this.bgmLoadPromise;
     if (!this.ctx || typeof fetch !== 'function') return Promise.resolve(null);
 
-    this.bgmLoadPromise = fetch(BGM_TRACK_URL)
+    const ctx = this.ctx;
+    const loadPromise = fetch(BGM_TRACK_URL)
       .then((response) => {
         if (!response.ok) throw new Error(`Failed to load background music (${response.status})`);
         return response.arrayBuffer();
       })
-      .then((data) => this.ctx.decodeAudioData(data))
+      .then((data) => ctx.decodeAudioData(data))
       .then((buffer) => {
         this.bgmBuffer = buffer;
         return buffer;
@@ -918,8 +1195,12 @@ export class RetroAudioEngine {
       .catch((error) => {
         console.warn('Unable to load background music:', error);
         return null;
+      })
+      .finally(() => {
+        if (this.bgmLoadPromise === loadPromise) this.bgmLoadPromise = null;
       });
-    return this.bgmLoadPromise;
+    this.bgmLoadPromise = loadPromise;
+    return loadPromise;
   }
 
   _getEffectiveBgmVolume() {
@@ -959,7 +1240,7 @@ export class RetroAudioEngine {
     source.connect(this.bgmBus || this.masterGain);
     this.bgmSource = source;
     this.bgmStartedAt = this.ctx.currentTime;
-    source.start(0, this.bgmOffset);
+    source.start(0, this.bgmOffset % this.bgmBuffer.duration);
     this._syncBgmVolume();
   }
 
@@ -968,14 +1249,18 @@ export class RetroAudioEngine {
     const mode = gameState.mode;
     const isRacing = mode === 'RACING';
     const inPausedPreview = mode === 'PAUSED' && this.audioPreviewActive;
-    const shouldPlay =
+    const wantsMusic =
       !this.muted &&
-      !this.pageHidden &&
       this.volumes.bgm > 0.001 &&
       (isRacing || inPausedPreview);
 
-    if (shouldPlay) {
-      this.bgmWanted = true;
+    this.bgmWanted = wantsMusic;
+    if (this.pageHidden) {
+      this._pauseBgm(false);
+      return;
+    }
+
+    if (wantsMusic) {
       if (this.bgmBuffer) {
         this._playBgm();
       } else {
@@ -1022,76 +1307,22 @@ export class RetroAudioEngine {
   unlock() {
     if (typeof window === 'undefined') return false;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return false;
-      try {
-        this.ctx = new AudioCtx();
-      } catch {
-        return false;
-      }
-
-      this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -14;
-      this.compressor.knee.value = 12;
-      this.compressor.ratio.value = 4;
-      this.compressor.attack.value = 0.005;
-      this.compressor.release.value = 0.12;
-
-      // Emulate warm 16-bit SNES DAC rolloff
-      this.dacFilter = this.ctx.createBiquadFilter();
-      this.dacFilter.type = 'lowpass';
-      this.dacFilter.frequency.value = 7200;
-      this.dacFilter.Q.value = 0.7;
-
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.42;
-
-      this.engineBus = this.ctx.createGain();
-      this.engineBus.gain.value = this.volumes.engine;
-      this.engineBus.connect(this.masterGain);
-
-      this.sfxBus = this.ctx.createGain();
-      this.sfxBus.gain.value = this.volumes.sfx;
-      this.sfxBus.connect(this.masterGain);
-
-      this.radioBus = this.ctx.createGain();
-      this.radioBus.gain.value = this.volumes.radio;
-      this.radioBus.connect(this.masterGain);
-
-      this.bgmBus = this.ctx.createGain();
-      this.bgmBus.gain.value = this._getEffectiveBgmVolume();
-      this.bgmBus.connect(this.masterGain);
-
-      this.masterGain.connect(this.dacFilter);
-      this.dacFilter.connect(this.compressor);
-      this.compressor.connect(this.ctx.destination);
-
-      this.pulse25 = createPulseWave(this.ctx, 0.25, 28);
-      this.pulse12 = createPulseWave(this.ctx, 0.125, 28);
-      this.noiseBuffer = createNoiseBuffer(this.ctx, 2.0, 3);
-
-      // Persistent engine & surface voice pool
-      this.p1Voice = new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' });
-      this.p2Voice = new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' });
-      this.p1Surface = new SurfaceVoice(this.ctx, this.sfxBus, this.noiseBuffer, this.pulse25);
-      this.p2Surface = new SurfaceVoice(this.ctx, this.sfxBus, this.noiseBuffer, this.pulse25);
-      this.nearbyVoices = [];
-      for (let i = 0; i < MAX_NEARBY_VOICES; i++) {
-        this.nearbyVoices.push(
-          new EngineVoice(this.ctx, this.engineBus, {
-            isPlayer: false,
-            waveform: i % 2 === 0 ? 'square' : 'sawtooth',
-          })
-        );
-      }
+      if (!this._createAudioContext()) return false;
+      this._createAudioGraph();
     }
 
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
+    this._requestAudioRecovery('user interaction', { userGesture: true });
     this._ensureBgmBuffer();
     this._preloadRadioClips();
     return true;
+  }
+
+  restartAudio() {
+    if (!this.ctx && !this._createAudioContext()) {
+      return Promise.resolve(false);
+    }
+    if (this.ctx && !this.masterGain) this._createAudioGraph();
+    return this._requestAudioRecovery('manual restart', { forceRecovery: true, userGesture: true });
   }
 
   _canPlay() {
@@ -1555,12 +1786,14 @@ export class RetroAudioEngine {
   _preloadRadioClips() {
     if (this.radioPreloadStarted || !this.ctx || typeof fetch !== 'function') return;
     this.radioPreloadStarted = true;
+    const ctx = this.ctx;
     for (const id of RADIO_CLIP_IDS) {
+      if (this.radioBuffers.has(id)) continue;
       fetch(`assets/radio/${id}.wav`)
         .then((res) => (res.ok ? res.arrayBuffer() : null))
-        .then((arr) => (arr && this.ctx ? this.ctx.decodeAudioData(arr) : null))
+        .then((arr) => (arr && ctx ? ctx.decodeAudioData(arr) : null))
         .then((buf) => {
-          if (buf) this.radioBuffers.set(id, buf);
+          if (buf && this.ctx === ctx) this.radioBuffers.set(id, buf);
         })
         .catch(() => {
           // Ignore missing/failed radio clip loads
@@ -1595,6 +1828,19 @@ export class RetroAudioEngine {
   _clearRadioSubtitles() {
     this.radioSubtitles.p1 = null;
     this.radioSubtitles.p2 = null;
+  }
+
+  _suspendRadioPlayback() {
+    if (!this.radioSource) return;
+    if (this.radioCurrentItem && this.ctx) {
+      this.radioCurrentItem.offset =
+        (this.radioCurrentItem.offset || 0) + Math.max(0, this.ctx.currentTime - this.radioStartedAt);
+      this.radioQueue.unshift(this.radioCurrentItem);
+    }
+    this.radioSource.onended = null;
+    try { this.radioSource.stop(); } catch {}
+    this.radioSource = null;
+    this.radioCurrentItem = null;
   }
 
   _setRadioPortraitCharacter(key, nextChar) {
@@ -1682,6 +1928,7 @@ export class RetroAudioEngine {
       }
       this.radioSource = null;
     }
+    this.radioCurrentItem = null;
     this.radioActiveTarget = null;
     this.radioPortraitHold.p1 = 0;
     this.radioPortraitHold.p2 = 0;
@@ -1810,9 +2057,12 @@ export class RetroAudioEngine {
   }
 
   _playNextRadioClip() {
+    if (this.pageHidden) return;
+    if (this.radioSource) return;
     if (!this._canPlay() || this.radioQueue.length === 0) {
       this.radioQueue.length = 0;
       this.radioSource = null;
+      this.radioCurrentItem = null;
       this.radioActiveTarget = null;
       this.radioCurrentIsRival = false;
       return;
@@ -1821,6 +2071,10 @@ export class RetroAudioEngine {
     const item = this.radioQueue.shift();
     const buffer = this.radioBuffers.get(item.id);
     if (!buffer) {
+      this._playNextRadioClip();
+      return;
+    }
+    if ((item.offset || 0) >= buffer.duration) {
       this._playNextRadioClip();
       return;
     }
@@ -1856,12 +2110,15 @@ export class RetroAudioEngine {
     }
 
     this.radioSource = src;
+    this.radioCurrentItem = item;
+    this.radioStartedAt = now;
     const targetKey = item.target === 'p2' ? 'p2' : 'p1';
     this.radioActiveTarget = targetKey;
     this._setRadioPortraitCharacter(targetKey, item.character || resolveRadioCharacter(item.id));
     src.onended = () => {
       if (this.radioSource !== src) return;
       this.radioSource = null;
+      this.radioCurrentItem = null;
       if (this.radioQueue.length > 0) {
         if (item.gapMs > 0) {
           this.radioGapTimeout = setTimeout(() => {
@@ -1876,7 +2133,7 @@ export class RetroAudioEngine {
         this.radioCurrentIsRival = false;
       }
     };
-    src.start(now);
+    src.start(now, Math.max(0, item.offset || 0));
   }
 
   _updatePlayerRadio(
@@ -2072,6 +2329,15 @@ export class RetroAudioEngine {
   }
 
   updateRaceAudio(gameState, p1Throttle = 0, p2Throttle = 0, dt = 1 / 60) {
+    const healthNow = performance.now();
+    if (this.ctx && !this.pageHidden && healthNow - this.lastHealthCheckAt >= 500) {
+      this.lastHealthCheckAt = healthNow;
+      if (this.ctx.state !== 'running') {
+        this._requestAudioRecovery(`AudioContext state ${this.ctx.state}`);
+      } else if (this._isAudioClockStalled()) {
+        this._requestAudioRecovery('stalled AudioContext clock');
+      }
+    }
     this._updateRaceBgm(gameState);
     if (!this.ctx || !this.p1Voice) return;
     const now = this.ctx.currentTime;

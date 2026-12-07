@@ -6840,11 +6840,24 @@ export class CanvasMenuUI {
     }
 
     // Bottom action buttons
-    const btnW = 220;
+    const btnW = 190;
+    const btnGap = 12;
     const btnY = fy + fh - 64;
     this._drawButton(ctx, {
+      id: 'audio-restart-btn',
+      x: Math.round(UI_W * 0.5 - btnW * 1.5 - btnGap),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'RESTART AUDIO',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.restartAudio,
+    });
+    this._drawButton(ctx, {
       id: 'audio-reset-btn',
-      x: Math.round(UI_W * 0.5 - btnW - 12),
+      x: Math.round(UI_W * 0.5 - btnW * 0.5),
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
@@ -6856,7 +6869,7 @@ export class CanvasMenuUI {
     });
     this._drawButton(ctx, {
       id: 'audio-close-btn',
-      x: Math.round(UI_W * 0.5 + 12),
+      x: Math.round(UI_W * 0.5 + btnW * 0.5 + btnGap),
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,

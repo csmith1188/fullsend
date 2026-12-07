@@ -42,13 +42,26 @@
 - David: Recolors your car. Will reduce all checks by one question (minimum 1) if you buy him a case of beer.
 - Mark: Sells high end. Amazon only sells low and std
 - Ace: Autoparts store is more expnsive low and standard but instant
-- Pit Girl: ...? Just in your garage?
+- Pit Girl: Will trailor one vehicle to a tournament
 
 # Ideas
 - Nitro?
 - 6 and 10 speed transmissions for supercars and truck acceleration
 - engine mileage and maintenance wear
 - Menu is drivable map (with buildings). No car == drive your mom's menuvan
+    - Default map is Cedar Valley Track
+    - moves in real time
+    - the act of driving to each "menu" is a time penatly
+    - answering questions costs time, regardless of success
+    - NPCs have schedules.
+        - see/hear them on the road
+        - they will practice on the course for money (invincible on the track)
+        - Hitting them outside of the course is a penatly
+    - must get your vehicles to the tournament on time, legally
+    - illegal shortcuts or illegal parts get you stopped by cops (og nascar cop chase?)
+    - can buy a trailer and load up a vehicle
+    - can trailer parts to the race. if you have the part, you can swap it out between races and stay in
+    - garage has computer. shop in real time. computer gives tutorials and tips an metube
 - Scrapping parts to trade up?
 - Amazon is a money sink, scrapyard is a item sink, facespace is player to player
 - Grand Prix vs Custom tournaments
