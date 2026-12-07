@@ -421,6 +421,102 @@ const onlineClient = new OnlineClient({
   onPlayerDisconnected: (racerId) => {
     handleOnlinePlayerDisconnected(racerId);
   },
+  onRoundHumansDone: (msg) => {
+    // All humans have finished/DNF'd a tournament round while AI are still racing live.
+    // Open Tournament Screen 1 immediately with NEXT wired to fast-forward the official AI result.
+    if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+      const t = gameState.tournament;
+      const cup = t.cup || getCupById(t.cupId);
+      const liveRows = (msg.liveStandings || []).map((r) => {
+        const isP1Row = r.playerNum === 1 || r.id === 'P1';
+        const isP2Row = r.playerNum === 2 || r.id === 'P2';
+        const tag = !gameState.player2Active && isP1Row ? ' (YOU)' : '';
+        const rightTxt = r.exploded
+          ? `DNF (${getDnfShortLabel(r.dnfReason)})`
+          : (r.finished && r.finishTime != null ? `${formatTime(r.finishTime)} | +${r.roundPoints || 0} PTS` : 'RACING...');
+        return {
+          left: `${ordinal(r.rank)}  ${r.name || r.id}${tag}`,
+          right: rightTxt,
+          rowClass: isP2Row ? 'player2-row' : (isP1Row ? 'player-row' : ''),
+          body: r.body || 'suv',
+          color: r.color || [180, 200, 230],
+        };
+      });
+      const p1Row = (msg.liveStandings || []).find((r) => r.playerNum === 1 || r.id === 'P1');
+      const rankTitle = p1Row && p1Row.exploded
+        ? `${getDnfBannerText(p1Row.dnfReason)} (0 PTS)`
+        : (p1Row ? `${ordinal(p1Row.rank)} PLACE! (+${p1Row.roundPoints || 0} PTS)` : 'FINISH');
+      if (activeRaceSession) activeRaceSession.awaitingFastForward = true;
+      finishData = {
+        _step: 'race',
+        _liveRaceWait: true,
+        badge: `${cup ? cup.shortName : 'TOURNAMENT'} • RD ${t.round + 1}/${t.totalRounds} • RACE RESULTS`,
+        rankTitle,
+        subtitle: `${gameState.currentMap ? gameState.currentMap.name : ''}  •  Press NEXT to finish remaining AI & view Tournament Standings`,
+        rows: liveRows,
+        buttons: [
+          {
+            label: 'NEXT',
+            variant: 'active',
+            onClick: () => {
+              if (activeRaceSession) activeRaceSession.autoOpenStandings = true;
+              if (finishData) {
+                finishData.subtitle = 'Calculating official standings...';
+                finishData.buttons = [{ label: 'FINISHING...', variant: 'secondary', disabled: true, onClick: null }];
+              }
+              onlineClient.sendFastForwardRound();
+            },
+          },
+        ],
+      };
+      gameState.mode = 'FINISHED';
+      menuNav.finishIdx = 0;
+      menuNav.finishRow = 0;
+      audio.silenceEngines(0.08);
+      syncUICanvasVisibility();
+    } else if (gameState.sessionMode === 'ONLINE' && msg.mode === 'tournament') {
+      const liveRows = (msg.liveStandings || []).map((r) => {
+        const isMe = r.id === onlineClient.yourRacerId;
+        const tag = isMe ? ' (YOU)' : (r.isHuman ? '' : ' [BOT]');
+        const rightTxt = r.exploded
+          ? `DNF (${getDnfShortLabel(r.dnfReason)})`
+          : (r.finished && r.finishTime != null ? `${formatTime(r.finishTime)} | +${r.roundPoints || 0} PTS` : 'RACING...');
+        return {
+          left: `${ordinal(r.rank)}  ${r.displayName || r.id}${tag}`,
+          right: rightTxt,
+          rowClass: isMe ? 'player-row' : (r.isHuman ? 'player2-row' : ''),
+          body: r.body || 'suv',
+          color: r.color || [180, 200, 230],
+        };
+      });
+      finishData = {
+        _step: 'race',
+        _liveRaceWait: true,
+        badge: `ONLINE TOURNAMENT • RD ${(msg.round || 0) + 1} • RACE RESULTS`,
+        rankTitle: 'ALL HUMANS FINISHED',
+        subtitle: 'Press NEXT to fast-forward remaining AI for official standings',
+        rows: liveRows,
+        buttons: [
+          {
+            label: 'NEXT',
+            variant: 'active',
+            onClick: () => {
+              if (finishData) {
+                finishData.subtitle = 'Calculating official standings...';
+                finishData.buttons = [{ label: 'FINISHING...', variant: 'secondary', disabled: true, onClick: null }];
+              }
+              onlineClient.sendFastForwardRound();
+            },
+          },
+        ],
+      };
+      gameState.mode = 'FINISHED';
+      menuNav.finishIdx = 0;
+      menuNav.finishRow = 0;
+      audio.silenceEngines(0.08);
+      syncUICanvasVisibility();
+    }
+  },
   onRoundFinished: (msg) => {
     showOnlineRoundFinished(msg);
   },
@@ -433,34 +529,53 @@ const onlineClient = new OnlineClient({
       || activeRaceSession.contestId
       || activeRaceSession.tournamentId;
     if (!liveRaceId) return;
+    let receipt = null;
     if (msg.settlementStatus === 'SETTLED' && msg.receiptId) {
       if (msg.result && msg.result.verified) {
-        activeRaceSession.liveReceipt = msg.result;
-        activeRaceSession.settled = true;
-        activeRaceSession.liveTerminal = msg.terminal || null;
-        if (msg.result.player) {
-          playerStore.applyServerState(msg.result.player);
-          garage.syncUI();
-        }
+        receipt = msg.result;
       }
       try {
         const resp = await fetch(`/api/races/${encodeURIComponent(liveRaceId)}/rounds/${encodeURIComponent(activeRaceSession.round || msg.round || 0)}/result`, {
           credentials: 'same-origin',
         });
         if (resp.ok) {
-          const receipt = await resp.json();
-          if (receipt.player) {
-            playerStore.applyServerState(receipt.player);
-            garage.syncUI();
-          }
-          activeRaceSession.settled = true;
-          activeRaceSession.liveReceipt = receipt;
-          activeRaceSession.liveTerminal = msg.terminal || null;
+          receipt = await resp.json();
         }
       } catch (err) {
-        console.error('Failed to retrieve live race receipt:', err);
-        activeRaceSession.liveError = 'SAVE_RETRYABLE_ERROR';
+        if (!receipt) {
+          console.error('Failed to retrieve live race receipt:', err);
+          activeRaceSession.liveError = 'SAVE_RETRYABLE_ERROR';
+        }
       }
+      if (receipt) {
+        if (receipt.player) {
+          playerStore.applyServerState(receipt.player);
+          garage.syncUI();
+        }
+        activeRaceSession.settled = true;
+        activeRaceSession.liveReceipt = receipt;
+        activeRaceSession.liveTerminal = msg.terminal || null;
+        activeRaceSession.liveError = null;
+        if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+          const t = gameState.tournament;
+          if (Array.isArray(receipt.champTable)) {
+            t.standings = new Map(receipt.champTable.map((e) => [e.id, { ...e }]));
+          }
+          if (receipt.nextDescriptor) t.nextDescriptor = receipt.nextDescriptor;
+          if (receipt.nextSeed != null) t.seed = receipt.nextSeed;
+          if (receipt.nextIsRain != null) t.isRain = Boolean(receipt.nextIsRain);
+        }
+        if (gameState.sessionMode === 'TIME_TRIAL' && Array.isArray(receipt.board) && gameState.currentMap) {
+          if (typeof leaderboards.setBoard === 'function') {
+            leaderboards.setBoard(gameState.currentMap.id, receipt.weather || gameState.weather, receipt.board);
+          } else {
+            leaderboards.refreshFromServer().catch(() => {});
+          }
+        }
+      }
+    } else if (msg.settlementStatus === 'REJECTED') {
+      activeRaceSession.liveRejected = true;
+      activeRaceSession.liveError = msg.result?.error || 'Race result withheld by anti-cheat audit.';
     } else if (msg.settlementStatus === 'SAVE_RETRYABLE_ERROR') {
       activeRaceSession.liveError = msg.result?.error || 'Live terminal result could not be persisted.';
     }
@@ -495,6 +610,48 @@ const onlineClient = new OnlineClient({
     }
   },
 });
+
+function refreshLiveWaitFinishRows() {
+  if (!finishData || !finishData._liveRaceWait || !Array.isArray(gameState.racers) || gameState.racers.length === 0) return;
+  const isPublicOnline = gameState.sessionMode === 'ONLINE';
+  const sorted = [...gameState.racers].sort((a, b) => {
+    const aFin = Boolean(a.finished && !a.exploded);
+    const bFin = Boolean(b.finished && !b.exploded);
+    if (aFin && bFin) return (a.finishTime || Infinity) - (b.finishTime || Infinity);
+    if (aFin) return -1;
+    if (bFin) return 1;
+    if (Boolean(a.exploded) !== Boolean(b.exploded)) return a.exploded ? 1 : -1;
+    return (b.totalProgress || 0) - (a.totalProgress || 0);
+  });
+
+  const totalLaps = Math.max(1, Number(gameState.totalLaps) || 3);
+  finishData.rows = sorted.map((r, idx) => {
+    const rank = idx + 1;
+    const pts = r.exploded ? 0 : (TOURNAMENT_POINTS[idx] || 0);
+    const isP1Row = isPublicOnline ? (r.id === onlineClient.yourRacerId) : (r.playerNum === 1 || r.id === 'P1');
+    const isP2Row = isPublicOnline ? Boolean(r.isHuman && !isP1Row) : (r.playerNum === 2 || r.id === 'P2');
+    const tag = isPublicOnline
+      ? (isP1Row ? ' (YOU)' : (r.isHuman ? '' : ' [BOT]'))
+      : (!gameState.player2Active && isP1Row ? ' (YOU)' : '');
+    const displayName = r.displayName || r.name || r.id;
+    let rightTxt;
+    if (r.exploded) {
+      rightTxt = `DNF (${getDnfShortLabel(r.dnfReason)})`;
+    } else if (r.finished && r.finishTime != null && r.finishTime > 0) {
+      rightTxt = `${formatTime(r.finishTime)} | +${pts} PTS`;
+    } else {
+      const lapNum = Math.min(totalLaps, Math.max(1, (r.lap || 0) + 1));
+      rightTxt = `LAP ${lapNum}/${totalLaps} • RACING`;
+    }
+    return {
+      left: `${ordinal(rank)}  ${displayName}${tag}`,
+      right: rightTxt,
+      rowClass: isP2Row ? 'player2-row' : (isP1Row ? 'player-row' : ''),
+      body: r.body || 'suv',
+      color: r.color || [180, 200, 230],
+    };
+  });
+}
 
 function isOnlinePostFinishLocked() {
   return (
@@ -2680,18 +2837,15 @@ function showOnlineFinishScreen(msg) {
       };
     });
 
-    onPrimary = () => promptOnlineSingleVehicle();
     gameState.onlineTournament = null;
     finishData = {
       badge,
       rankTitle,
       subtitle,
       rows,
-      primaryLabel: 'PLAY AGAIN',
-      onPrimary,
-      showSecondary: false,
-      secondaryLabel: '',
-      onSecondary: null,
+      buttons: [
+        { label: 'MENU', variant: 'danger', onClick: () => openMainMenu() },
+      ],
     };
   }
 
@@ -3475,6 +3629,7 @@ async function showFinishScreen(sortedRacers) {
     let showSecondary = false;
     let secondaryLabel = 'TRACKS';
     let onSecondary = () => openMainMenu();
+    let buttons = null;
     let backupBuildIndices = null;
     let selectedBackupIdx = null;
     let nextRoundNum = null;
@@ -3571,9 +3726,9 @@ async function showFinishScreen(sortedRacers) {
           : `Total: ${formatTime(authP1.finishTime)}  |  Best Lap: ${formatTime(authP1.bestLapTime)}  •  GUEST (NOT SAVED)`;
       }
 
-      const board = (verifiedTT && Array.isArray(serverTTRes.board))
+      const board = ((verifiedTT && Array.isArray(serverTTRes.board))
         ? serverTTRes.board
-        : leaderboards.getBoard(mapDef.id, boardWeather);
+        : leaderboards.getBoard(mapDef.id, boardWeather)).slice(0, 5);
       const playerBuilds = playerStore.getBuilds();
       board.forEach((entry, idx) => {
         let vBody = null;
@@ -3604,27 +3759,31 @@ async function showFinishScreen(sortedRacers) {
       });
 
       if (isFailed) {
-        primaryLabel = isRejected ? 'RETRY VERIFY' : 'RETRY SAVE';
-        onPrimary = onRetry;
-        showSecondary = true;
-        secondaryLabel = 'TRACKS';
-        onSecondary = () => {
-          pendingFinishSubmission = null;
-          resetRaceInputLog(null);
-          openTimeTrialMenu();
-        };
+        buttons = [
+          { label: isRejected ? 'RETRY VERIFY' : 'RETRY SAVE', variant: 'secondary', onClick: onRetry },
+          {
+            label: 'CHANGE TRACK',
+            variant: 'secondary',
+            onClick: () => {
+              pendingFinishSubmission = null;
+              resetRaceInputLog(null);
+              openTimeTrialMenu();
+            },
+          },
+          { label: 'MENU', variant: 'danger', onClick: () => openMainMenu() },
+        ];
       } else {
-        const hasLegalVehicle = getLegalVehicleEntries().length > 0;
-        if (!stillReady && !hasLegalVehicle) {
-          primaryLabel = 'REPAIR IN GARAGE';
-          onPrimary = () => openGarage('TITLE');
-        } else {
-          primaryLabel = 'RETRY TRACK';
-          onPrimary = () => promptTimeTrialVehicle(gameState.selectedTTMapIdx);
-        }
-        showSecondary = true;
-        secondaryLabel = 'TRACKS';
-        onSecondary = () => openTimeTrialMenu();
+        buttons = [
+          { label: 'CHANGE TRACK', variant: 'secondary', onClick: () => openTimeTrialMenu() },
+          { label: 'CHANGE CAR', variant: 'secondary', onClick: () => promptTimeTrialVehicle(gameState.selectedTTMapIdx) },
+          {
+            label: 'RETRY',
+            variant: 'active',
+            disabled: !stillReady,
+            onClick: stillReady ? () => startTimeTrial(gameState.selectedTTMapIdx, boardWeather) : null,
+          },
+          { label: 'MENU', variant: 'danger', onClick: () => openMainMenu() },
+        ];
       }
     } else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
       const t = gameState.tournament;
@@ -3806,62 +3965,78 @@ async function showFinishScreen(sortedRacers) {
           rankTitle: raceRankTitle,
           subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}${pitGirlSummary ? `  •  ${pitGirlSummary}` : ''}${isVerifying ? '  •  UNVERIFIED' : '  •  Press NEXT for Tournament Standings'}`,
           rows: raceRows,
-          primaryLabel: isVerifying ? 'SAVING...' : 'NEXT',
-          onPrimary: null,
-          showSecondary: false,
-          secondaryLabel: '',
-          onSecondary: null,
+          buttons: [
+            {
+              label: isVerifying ? 'SAVING...' : 'NEXT',
+              variant: 'active',
+              disabled: isVerifying,
+              onClick: null,
+            },
+          ],
           verificationStatus,
         };
       }
 
       if (isFailed) {
         // NEVER unlock next round, backup vehicle, or awards on failure!
-        primaryLabel = isRejected ? 'RETRY VERIFY' : 'RETRY SAVE';
-        onPrimary = onRetry;
-        showSecondary = true;
-        secondaryLabel = 'ABANDON';
-        onSecondary = () => {
-          pendingFinishSubmission = null;
-          resetRaceInputLog(null);
-          gameState.tournament = null;
-          openMainMenu();
-        };
+        buttons = [
+          { label: isRejected ? 'RETRY VERIFY' : 'RETRY SAVE', variant: 'secondary', onClick: onRetry },
+          {
+            label: 'QUIT',
+            variant: 'danger',
+            onClick: () => {
+              pendingFinishSubmission = null;
+              resetRaceInputLog(null);
+              gameState.tournament = null;
+              openMainMenu();
+            },
+          },
+        ];
       } else if (isVerifying) {
-        primaryLabel = 'SAVING...';
-        onPrimary = null;
-        showSecondary = false;
+        buttons = [
+          { label: 'SAVING...', variant: 'secondary', disabled: true, onClick: null },
+        ];
       } else {
         const nextRoundIdx = t.round + 1;
         const needsBackupOrRepair = !stillReady && !isFinalRound;
         const validBackupIndices = needsBackupOrRepair ? getValidBuildIndices() : [];
         const canContinueWithBackup = validBackupIndices.length > 0;
+        const hasNextDescriptor = Boolean(t.nextDescriptor && t.nextDescriptor.round === nextRoundIdx);
 
-        if (needsBackupOrRepair && canContinueWithBackup) {
-          primaryLabel = `BACKUP CAR (RD ${nextRoundIdx + 1})`;
-          onPrimary = () => promptTournamentBackupVehicle(t, nextRoundIdx);
-          showSecondary = true;
-          secondaryLabel = 'GARAGE';
-          onSecondary = () => {
-            requestQuitSession(() => {
-              gameState.tournament = null;
-              openGarage('BUILD_MENU');
-            }, 'GARAGE');
-          };
-        } else if (needsBackupOrRepair) {
-          primaryLabel = 'REPAIR IN GARAGE';
-          onPrimary = () => {
-            requestQuitSession(() => {
-              gameState.tournament = null;
-              openGarage('BUILD_MENU');
-            }, 'GARAGE');
-          };
-        } else if (isFinalRound) {
-          primaryLabel = 'NEW TOURNAMENT';
-          onPrimary = () => promptTournamentVehicle(cup.id, t.classId || 'STANDARD');
+        if (isFinalRound) {
+          buttons = [
+            {
+              label: 'QUIT',
+              variant: 'danger',
+              onClick: () => {
+                gameState.tournament = null;
+                openMainMenu();
+              },
+            },
+          ];
         } else {
-          primaryLabel = `NEXT: RD ${nextRoundIdx + 1}`;
-          onPrimary = () => startTournamentRound(nextRoundIdx);
+          buttons = [];
+          if (needsBackupOrRepair && canContinueWithBackup) {
+            buttons.push({
+              label: 'CHOOSE VEHICLE',
+              variant: 'secondary',
+              onClick: () => promptTournamentBackupVehicle(t, nextRoundIdx),
+            });
+          }
+          buttons.push({
+            label: 'NEXT RACE',
+            variant: 'active',
+            disabled: !stillReady || !hasNextDescriptor,
+            onClick: (stillReady && hasNextDescriptor) ? () => startTournamentRound(nextRoundIdx) : null,
+          });
+          buttons.push({
+            label: 'QUIT',
+            variant: 'danger',
+            onClick: () => {
+              gameState.tournament = null;
+              openMainMenu();
+            },
+          });
         }
       }
     } else if (gameState.sessionMode === 'CONTEST' && gameState.contest) {
@@ -3942,35 +4117,22 @@ async function showFinishScreen(sortedRacers) {
       });
 
       if (isFailed) {
-        primaryLabel = isRejected ? 'RETRY VERIFY' : 'RETRY SAVE';
-        onPrimary = onRetry;
-        showSecondary = true;
-        secondaryLabel = 'CONTEST MENU';
-        onSecondary = () => {
-          pendingFinishSubmission = null;
-          resetRaceInputLog(null);
-          openContestMenu();
-        };
+        buttons = [
+          { label: isRejected ? 'RETRY VERIFY' : 'RETRY SAVE', variant: 'secondary', onClick: onRetry },
+          {
+            label: 'MENU',
+            variant: 'danger',
+            onClick: () => {
+              pendingFinishSubmission = null;
+              resetRaceInputLog(null);
+              openMainMenu();
+            },
+          },
+        ];
       } else {
-        const hasLegalVehicle = getLegalVehicleEntries().length > 0;
-        const canAffordNext = playerStore.getMoney() >= getContestEntryFee(cup, cls.id);
-        if (!stillReady && !hasLegalVehicle) {
-          primaryLabel = 'REPAIR IN GARAGE';
-          onPrimary = () => openGarage('BUILD_MENU');
-          showSecondary = true;
-          secondaryLabel = 'CONTEST MENU';
-          onSecondary = () => openContestMenu();
-        } else if (canAffordNext) {
-          primaryLabel = 'NEW CONTEST';
-          onPrimary = () => promptContestVehicle(cup.id, cls.id);
-          showSecondary = true;
-          secondaryLabel = 'CONTEST MENU';
-          onSecondary = () => openContestMenu();
-        } else {
-          primaryLabel = 'CONTEST MENU';
-          onPrimary = () => openContestMenu();
-          showSecondary = false;
-        }
+        buttons = [
+          { label: 'MENU', variant: 'danger', onClick: () => openMainMenu() },
+        ];
       }
     }
 
@@ -3987,6 +4149,7 @@ async function showFinishScreen(sortedRacers) {
       rankTitle,
       subtitle,
       rows,
+      buttons: isVerifying ? [{ label: 'SAVING...', variant: 'secondary', disabled: true, onClick: null }] : buttons,
       primaryLabel: isVerifying ? 'SAVING...' : primaryLabel,
       onPrimary: isVerifying ? null : onPrimary,
       showSecondary: isVerifying ? false : showSecondary,
@@ -4005,11 +4168,16 @@ async function showFinishScreen(sortedRacers) {
 
     if (tournamentRaceResults) {
       tournamentRaceResults._step = 'race';
-      tournamentRaceResults.onPrimary = isVerifying
+      const openStandings = isVerifying
         ? null
         : () => showTournamentStandingsStep(standingsFinishData, {
             playCashSound: isVerified && tournamentIsFinalRound && tournamentFinalPayout > 0,
           });
+      tournamentRaceResults.onPrimary = openStandings;
+      if (Array.isArray(tournamentRaceResults.buttons) && tournamentRaceResults.buttons[0]) {
+        tournamentRaceResults.buttons[0].onClick = openStandings;
+        tournamentRaceResults.buttons[0].disabled = isVerifying;
+      }
     }
 
     return {
@@ -4028,9 +4196,15 @@ async function showFinishScreen(sortedRacers) {
   // Immediately render the provisional finish screen with ZERO delay (unverified until server responds)
   const liveStatus = sess && sess.liveAuthority && sess.liveReceipt
     ? 'VERIFIED_FINISH'
-    : (sess && sess.liveAuthority && sess.liveError
-      ? 'RETRYABLE_ERROR'
-      : (needsServerVerify ? 'VERIFYING' : null));
+    : (sess && sess.liveAuthority && sess.liveRejected
+      ? 'REJECTED'
+      : (sess && sess.liveAuthority && sess.liveError
+        ? 'RETRYABLE_ERROR'
+        : (needsServerVerify ? 'VERIFYING' : null)));
+  const livePitGirlName = sess?.liveReceipt?.pitGirlRepairedPart?.name || '';
+  const liveBrokenNames = Array.isArray(sess?.liveReceipt?.brokenParts) && sess.liveReceipt.brokenParts.length > 0
+    ? sess.liveReceipt.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId)
+    : brokenNames;
   const initialPayloads = buildFinishPayloads({
     verificationStatus: liveStatus,
     errorText: sess && sess.liveError ? sess.liveError : '',
@@ -4050,13 +4224,15 @@ async function showFinishScreen(sortedRacers) {
     serverTTRes: sess && sess.liveReceipt && gameState.sessionMode === 'TIME_TRIAL' ? sess.liveReceipt : null,
     serverContestRes: sess && sess.liveReceipt && gameState.sessionMode === 'CONTEST' ? sess.liveReceipt : null,
     serverTournRes: sess && sess.liveReceipt && gameState.sessionMode === 'TOURNAMENT' ? sess.liveReceipt : null,
-    brokenNames,
+    brokenNames: liveBrokenNames,
+    pitGirlRepairedName: livePitGirlName,
   });
-  if (initialPayloads.tournamentRaceResults) {
+  if (initialPayloads.tournamentRaceResults && !(sess && sess.autoOpenStandings)) {
     finishData = initialPayloads.tournamentRaceResults;
     menuNav.finishIdx = 0;
     menuNav.finishRow = 0;
   } else {
+    if (sess) sess.autoOpenStandings = false;
     finishData = initialPayloads.standingsFinishData;
     menuNav.finishIdx = 0;
     menuNav.finishRow = (Array.isArray(initialPayloads.backupBuildIndices) && initialPayloads.backupBuildIndices.length > 1) ? 1 : 0;
@@ -4979,6 +5155,9 @@ function getShopGridCount(mode) {
 
 function getFinishBtnCount() {
   if (!finishData) return 1;
+  if (Array.isArray(finishData.buttons) && finishData.buttons.length > 0) {
+    return finishData.buttons.length;
+  }
   return finishData.showSecondary ? 3 : 2;
 }
 
@@ -7092,6 +7271,9 @@ function loop(now) {
     onlineClient.applyRemoteInterpolation(gameState.racers);
     gameState.onlineFinishGraceTimer = onlineClient.latestFinishGraceTimer;
     gameState.onlineAuthFinished = onlineClient.authFinished;
+    if (gameState.mode === 'FINISHED' && finishData && finishData._liveRaceWait) {
+      refreshLiveWaitFinishRows();
+    }
   }
 
   const p1LiveThrottle = Math.max((keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0, latestPad.throttle || 0);

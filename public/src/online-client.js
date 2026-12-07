@@ -4,17 +4,17 @@
 // - Remote entity interpolation (100ms jitter buffer + short extrapolation fallback)
 
 import { RACE_GRID_SIZE } from './config.js';
-import { stepRacerPhysics, resolveBoulderCollisions, stepBoulders, spawnParticle } from './physics.js';
+import { stepRacerPhysics, stepBoulders } from './physics.js';
 
 const FIXED_DT = 1 / 60;
-const INTERP_DELAY_MS = 50;
-const MAX_EXTRAPOLATION_SEC = 0.08;
-const SNAP_ERROR_THRESHOLD = 25;
-const MAX_SNAPSHOTS = 24;
+const MIN_INTERP_DELAY_MS = 34; // ~2 frames at 60Hz
+const MAX_INTERP_DELAY_MS = 110;
+const SNAP_ERROR_THRESHOLD = 18;
+const CONTACT_VEL_SNAP_THRESHOLD = 18;
+const MAX_SNAPSHOTS = 30;
 const MAX_PENDING_INPUTS = 90;
 const MAX_PENDING_AGE_MS = 400;
-const INPUT_PUMP_MS = 33; // 30 Hz input transmission decoupled from requestAnimationFrame
-const RACER_COLLISION_DIST = 9.5; // Matches resolveRacerCollisions in physics.js
+const INPUT_PUMP_MS = 16; // 60 Hz input transmission decoupled from requestAnimationFrame
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
@@ -156,6 +156,9 @@ export class OnlineClient {
     this.pendingInputs = [];
     this.pendingInputsP2 = [];
     this.snapshots = [];
+    this.lastSnapshotReceivedAt = 0;
+    this.snapshotJitterMs = 4;
+    this.adaptiveInterpDelayMs = 42;
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
     this.visualErrP2 = { x: 0, y: 0, z: 0, heading: 0 };
     this.dummyParticles = [];
@@ -172,6 +175,9 @@ export class OnlineClient {
     this.pendingInputs = [];
     this.pendingInputsP2 = [];
     this.snapshots = [];
+    this.lastSnapshotReceivedAt = 0;
+    this.snapshotJitterMs = 4;
+    this.adaptiveInterpDelayMs = 42;
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
     this.visualErrP2 = { x: 0, y: 0, z: 0, heading: 0 };
     this.pendingReconcile = null;
@@ -196,8 +202,15 @@ export class OnlineClient {
     if (typeof readInputFn !== 'function') return;
     this.inputReader = readInputFn;
     this.inputReaderP2 = readInputP2Fn;
-    const pumpMs = this.privateRaceId ? 16 : INPUT_PUMP_MS;
-    this.inputPumpInterval = setInterval(() => this._pumpInput(), pumpMs);
+    this.inputPumpInterval = setInterval(() => this._pumpInput(), INPUT_PUMP_MS);
+  }
+
+  sendFastForwardRound() {
+    this._send({
+      type: 'fast_forward_round',
+      raceId: this.privateRaceId || undefined,
+      round: this.privateRound || 0,
+    });
   }
 
   stopInputPump() {
@@ -564,9 +577,22 @@ export class OnlineClient {
     }
 
     if (msg.type === 'state_snapshot') {
+      const receivedAt = Date.now();
       if (!this.hasClockSync) {
         this._updateClockSync(msg.serverTime, this.rttMs);
       }
+      if (this.lastSnapshotReceivedAt > 0) {
+        const deltaMs = receivedAt - this.lastSnapshotReceivedAt;
+        const expectedMs = 1000 / 60;
+        const instJitter = Math.min(60, Math.abs(deltaMs - expectedMs));
+        this.snapshotJitterMs = lerp(this.snapshotJitterMs, instJitter, 0.15);
+        this.adaptiveInterpDelayMs = Math.max(
+          MIN_INTERP_DELAY_MS,
+          Math.min(MAX_INTERP_DELAY_MS, MIN_INTERP_DELAY_MS + this.snapshotJitterMs * 2.0)
+        );
+      }
+      this.lastSnapshotReceivedAt = receivedAt;
+
       this.latestPhase = msg.phase;
       this.latestCountdownTimer = msg.countdownTimer;
       this.latestRaceTime = msg.raceTime;
@@ -585,7 +611,7 @@ export class OnlineClient {
 
       const snap = {
         serverTime: msg.serverTime,
-        receivedAt: Date.now(),
+        receivedAt,
         phase: msg.phase,
         countdownTimer: msg.countdownTimer,
         raceTime: msg.raceTime,
@@ -600,6 +626,13 @@ export class OnlineClient {
       if (Array.isArray(msg.boulders)) {
         this.pendingBoulderUpdates = msg.boulders;
       }
+      return;
+    }
+
+    if (msg.type === 'round_humans_done') {
+      this.latestPhase = 'ROUND_WAIT_NEXT';
+      this.stopInputPump();
+      if (this.callbacks.onRoundHumansDone) this.callbacks.onRoundHumansDone(msg);
       return;
     }
 
@@ -662,14 +695,21 @@ export class OnlineClient {
       pendingForRacer.shift();
     }
 
-    // Capture current smooth visual pose before resetting to authoritative state
+    // Capture current smooth visual pose & velocity before resetting to authoritative state
     const prevVisX = localRacer.x;
     const prevVisY = localRacer.y;
     const prevVisZ = localRacer.z;
     const prevVisHeading = localRacer.heading;
+    const prevVx = localRacer.vx || 0;
+    const prevVy = localRacer.vy || 0;
+    const prevCollisionCd = localRacer.collisionDamageCooldown || 0;
 
     // Reset to authoritative server state
     applySnapshotToRacer(localRacer, auth);
+
+    const serverContact =
+      (auth.collisionDamageCooldown || 0) > prevCollisionCd + 0.01 ||
+      Math.hypot((auth.vx || 0) - prevVx, (auth.vy || 0) - prevVy) > CONTACT_VEL_SNAP_THRESHOLD;
 
     const visualErr = this._visualErrorFor(racerId);
 
@@ -716,13 +756,14 @@ export class OnlineClient {
       pendingForRacer.length = 0;
     }
 
-    // Smooth visual error offset so minor corrections don't jitter
+    // Snap immediately on server-detected collisions/contacts or large errors so cars never
+    // blend/phase through each other; smooth out only minor sub-threshold drift.
     const dx = prevVisX - localRacer.x;
     const dy = prevVisY - localRacer.y;
     const dz = prevVisZ - localRacer.z;
     const dHeading = wrapAngle(prevVisHeading - localRacer.heading);
 
-    if (Math.hypot(dx, dy) > SNAP_ERROR_THRESHOLD || localRacer.exploded) {
+    if (serverContact || Math.hypot(dx, dy) > SNAP_ERROR_THRESHOLD || localRacer.exploded) {
       visualErr.x = 0;
       visualErr.y = 0;
       visualErr.z = 0;
@@ -740,80 +781,8 @@ export class OnlineClient {
   }
 
   /**
-   * Lightweight client-side collision prediction against remote racers' estimated
-   * server-now positions so the local player feels immediate bounce & sparks on contact
-   * without ghosting through opponents. Server remains 100% authoritative on integrity/wrecks.
-   */
-  _predictLocalCollisions(localRacer, racers, particles) {
-    if (!racers || racers.length < 2 || this.snapshots.length === 0) return;
-    if (localRacer.exploded || localRacer.finished) return;
-
-    const latest = this.snapshots[this.snapshots.length - 1];
-    const estServerNow = Date.now() + this.clockOffsetMs;
-    const leadSec = Math.max(0, Math.min(MAX_EXTRAPOLATION_SEC, (estServerNow - latest.serverTime) / 1000));
-    const minDist = RACER_COLLISION_DIST;
-    const minDist2 = minDist * minDist;
-
-    for (const other of racers) {
-      if (other.id === this.yourRacerId || other.exploded) continue;
-      const s = latest.byId.get(other.id);
-      if (!s || s.exploded) continue;
-
-      const ox = s.x + s.vx * leadSec;
-      const oy = s.y + s.vy * leadSec;
-      const oz = Math.max(s.groundZ, s.z + s.vz * leadSec);
-
-      if (Math.abs(localRacer.z - oz) > 10) continue;
-      const dx = ox - localRacer.x;
-      const dy = oy - localRacer.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 > 0.0001 && d2 < minDist2) {
-        const d = Math.sqrt(d2);
-        const nx = dx / d;
-        const ny = dy / d;
-        const overlap = (minDist - d) * 0.52;
-
-        localRacer.x -= nx * overlap;
-        localRacer.y -= ny * overlap;
-
-        const rvx = s.vx - localRacer.vx;
-        const rvy = s.vy - localRacer.vy;
-        const relNorm = rvx * nx + rvy * ny;
-        if (relNorm < 0) {
-          const impactSpeed = -relNorm;
-          const impulse = impactSpeed * 0.65 + 14;
-          localRacer.vx -= nx * impulse;
-          localRacer.vy -= ny * impulse;
-          localRacer.speed = Math.hypot(localRacer.vx, localRacer.vy);
-          localRacer.rumble = Math.max(localRacer.rumble, Math.min(4.2, 1.8 + impactSpeed * 0.16));
-
-          if (particles) {
-            const mx = (localRacer.x + ox) * 0.5;
-            const my = (localRacer.y + oy) * 0.5;
-            const sparkCount = impactSpeed > 45 ? 5 : 2;
-            for (let k = 0; k < sparkCount; k++) {
-              spawnParticle(
-                particles,
-                mx,
-                my,
-                (localRacer.z + oz) * 0.5 + 4,
-                (Math.random() - 0.5) * 55,
-                (Math.random() - 0.5) * 55,
-                12,
-                2.2,
-                '#fff07a',
-                0.24
-              );
-            }
-          }
-        }
-      }
-    }
-  }
-
-  /**
    * Predict local player physics for one 60Hz fixed tick.
-   * Network input transmission is handled independently by the input pump.
+   * No client-side racer or boulder collisions are simulated — server snapshots are authoritative.
    */
   stepLocalPrediction(localRacer, input, track, dt, raceTime, particles, totalLaps, racers = null, boulders = null, authoritativeDone = null, racerId = 'P1') {
     if (!localRacer || !track) return;
@@ -847,11 +816,6 @@ export class OnlineClient {
       if (localRacer.finished && !authDone) {
         localRacer.finished = false;
         localRacer.finishTime = 0;
-      }
-      // Private rooms already resolve racer collisions on the authoritative server.
-      if (!this.privateRaceId) this._predictLocalCollisions(localRacer, racers, particles);
-      if (boulders && boulders.length > 0) {
-        resolveBoulderCollisions([localRacer], boulders, particles);
       }
     }
 
@@ -901,13 +865,14 @@ export class OnlineClient {
   }
 
   /**
-   * Interpolate all remote racers (other humans & server bots) from the snapshot buffer.
+   * Interpolate all remote racers (other humans & server bots) strictly from buffered snapshots.
+   * If a snapshot is late, holds the last authoritative pose without extrapolating forward.
    */
   applyRemoteInterpolation(racers) {
     if (this.snapshots.length === 0) return;
 
     const latest = this.snapshots[this.snapshots.length - 1];
-    const renderServerTime = Date.now() + this.clockOffsetMs - INTERP_DELAY_MS;
+    const renderServerTime = Date.now() + this.clockOffsetMs - this.adaptiveInterpDelayMs;
 
     // Find bracketing snapshots s0 <= renderServerTime <= s1
     let s0 = this.snapshots[0];
@@ -933,46 +898,7 @@ export class OnlineClient {
       // Sync discrete / HUD / status fields from latest authoritative snapshot
       applySnapshotToRacer(r, latestState);
 
-      if (this.privateRaceId) {
-        if (foundBracket) {
-          const a = s0.byId.get(r.id);
-          const b = s1.byId.get(r.id);
-          if (a && b) {
-            const span = Math.max(1, s1.serverTime - s0.serverTime);
-            const t = Math.max(0, Math.min(1, (renderServerTime - s0.serverTime) / span));
-            r.x = lerp(a.x, b.x, t);
-            r.y = lerp(a.y, b.y, t);
-            r.z = lerp(a.z, b.z, t);
-            r.groundZ = lerp(a.groundZ, b.groundZ, t);
-            r.vx = lerp(a.vx, b.vx, t);
-            r.vy = lerp(a.vy, b.vy, t);
-            r.vz = lerp(a.vz, b.vz, t);
-            r.heading = lerpAngle(a.heading, b.heading, t);
-            r.speed = lerp(a.speed, b.speed, t);
-            r.visualYaw = lerp(a.visualYaw, b.visualYaw, t);
-            r.bounceOffset = lerp(a.bounceOffset, b.bounceOffset, t);
-            r.rpm = lerp(a.rpm, b.rpm, t);
-          }
-        } else if (renderServerTime < this.snapshots[0].serverTime) {
-          const earliest = this.snapshots[0].byId.get(r.id);
-          if (earliest) {
-            r.x = earliest.x;
-            r.y = earliest.y;
-            r.z = earliest.z;
-            r.groundZ = earliest.groundZ;
-            r.heading = earliest.heading;
-            r.speed = earliest.speed;
-            r.visualYaw = earliest.visualYaw;
-            r.bounceOffset = earliest.bounceOffset;
-            r.rpm = earliest.rpm;
-          }
-        } else if (renderServerTime > latest.serverTime && !latestState.exploded) {
-          const extrapSec = Math.min(MAX_EXTRAPOLATION_SEC, (renderServerTime - latest.serverTime) / 1000);
-          r.x = latestState.x + latestState.vx * extrapSec;
-          r.y = latestState.y + latestState.vy * extrapSec;
-          r.z = Math.max(latestState.groundZ, latestState.z + latestState.vz * extrapSec);
-        }
-      } else if (foundBracket) {
+      if (foundBracket) {
         const a = s0.byId.get(r.id);
         const b = s1.byId.get(r.id);
         if (a && b) {
@@ -991,14 +917,7 @@ export class OnlineClient {
           r.bounceOffset = lerp(a.bounceOffset, b.bounceOffset, t);
           r.rpm = lerp(a.rpm, b.rpm, t);
         }
-      } else if (renderServerTime > latest.serverTime && !latestState.exploded) {
-        // Short velocity extrapolation if a packet is slightly late
-        const extrapSec = Math.min(MAX_EXTRAPOLATION_SEC, (renderServerTime - latest.serverTime) / 1000);
-        r.x = latestState.x + latestState.vx * extrapSec;
-        r.y = latestState.y + latestState.vy * extrapSec;
-        r.z = Math.max(latestState.groundZ, latestState.z + latestState.vz * extrapSec);
       } else if (renderServerTime < this.snapshots[0].serverTime) {
-        // Clamp to earliest buffered snapshot instead of jumping forward to latestState
         const earliest = this.snapshots[0].byId.get(r.id);
         if (earliest) {
           r.x = earliest.x;
@@ -1012,6 +931,7 @@ export class OnlineClient {
           r.rpm = earliest.rpm;
         }
       }
+      // If renderServerTime > latest.serverTime: hold latestState pose (no extrapolation).
     }
   }
 

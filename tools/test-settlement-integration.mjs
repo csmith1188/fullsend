@@ -40,7 +40,13 @@ import {
   settleTimeTrialFinish,
   settleTournamentRoundFinish,
   settleContestFinish,
+  settleLiveTimeTrialFinish,
+  settleLiveTournamentRoundFinish,
+  settleLiveContestFinish,
 } from '../server/race-settlement.mjs';
+import { auditLiveServerRace } from '../server/replay-verifier.mjs';
+import { stepHumanFinishWindow, FINISH_GRACE_SEC } from '../server/race-room-core.mjs';
+import { recordServerRaceLeaderboardEntry, TOP_REPLAYS_LIMIT } from '../server/leaderboard-service.mjs';
 import { getCupById, getCupEntryFee, getContestEntryFee, getContestPrize, getTournamentPayout } from '../public/src/track-data.js';
 
 function createTempDb() {
@@ -554,8 +560,12 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
       false,
       'Next round descriptor must reflect Pit Girl repair'
     );
+    currentDescriptor = r0Res.data.nextDescriptor;
+  } else {
+    const sw0 = await selectTournamentBackupBuild(db, { userId, tournamentId, buildIdx: 1 });
+    assert.equal(sw0.ok, true);
+    currentDescriptor = sw0.data.descriptor;
   }
-  currentDescriptor = r0Res.data.nextDescriptor;
 
   // 3. Round 1: forfeit with 2 broken parts -> switch to backup build (idx 1) for Round 2!
   const reqUidA = currentDescriptor.p1Build.parts.engine.uid;
@@ -641,6 +651,170 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
   console.log(`[PASS] Full 6-round Tournament (rejection, Pit Girl repair, backup switch, final payout=$${expectedPayout}, idempotent retry)`);
 }
 
+async function testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db) {
+  const insUser = await db.run("INSERT INTO users (username) VALUES ('live_authority_user')");
+  const userId = insUser.lastID;
+  await creditMoney(db, userId, 8000);
+  const tmpReplaysDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fullsend-replays-'));
+  const prevReplaysDir = process.env.FULLSEND_REPLAYS_DIR;
+  process.env.FULLSEND_REPLAYS_DIR = tmpReplaysDir;
+
+  try {
+    // 1. Live Contest settles once without strict client replay + posts to leaderboard
+    const contestStart = await startContestSession(db, {
+      userId,
+      cupId: 'green-circle',
+      classId: 'LOW',
+      clientRequestId: 'live-contest-1',
+    });
+    assert.equal(contestStart.ok, true);
+    const { contestId, descriptor: contestDesc } = contestStart.data;
+    const beforeContest = await loadPlayerSave(db, userId);
+
+    const liveContestTerminal = {
+      raceId: contestId,
+      round: 0,
+      terminalTick: 3600,
+      raceTime: 60.0,
+      mode: 'CONTEST',
+      p1: { id: 'P1', vehicleId: 'player_suv', playerNum: 1, finished: true, exploded: false, finishTime: 58.5, bestLapTime: 19.2, rank: 1, brokenPartUids: [] },
+      p2: null,
+      standings: [
+        { id: 'P1', vehicleId: 'player_suv', playerNum: 1, isHuman: true, rank: 1, finished: true, exploded: false, finishTime: 58.5, bestLapTime: 19.2 },
+      ],
+    };
+    const [c1, c2] = await Promise.all([
+      settleLiveContestFinish(db, { userId, playerName: 'LIVE_RACER', contestId, terminalResult: liveContestTerminal }),
+      settleLiveContestFinish(db, { userId, playerName: 'LIVE_RACER', contestId, terminalResult: liveContestTerminal }),
+    ]);
+    assert.equal(c1.ok, true);
+    assert.equal(c2.ok, true);
+    assert.equal(c1.data.won, true);
+    const expectedPrize = getContestPrize(getCupById('green-circle'), 'LOW');
+    assert.equal(c1.data.payout, expectedPrize);
+    const afterContest = await loadPlayerSave(db, userId);
+    assert.equal(afterContest.money, beforeContest.money + expectedPrize, 'Live contest pays exactly once');
+
+    // 2. Grace-window DNF breaks NO parts (60s window)
+    const p1Done = { id: 'P1', finished: true, exploded: false, disconnected: false, brokenPartUids: [] };
+    const p2Slow = { id: 'P2', finished: false, exploded: false, disconnected: false, brokenPartUids: ['uid_existing'] };
+    let graceRes = stepHumanFinishWindow({ humanRacers: [p1Done, p2Slow], finishGraceTimer: null, dt: 1 / 60 });
+    assert.equal(graceRes.allHumansDone, false);
+    assert.ok(Math.abs(graceRes.finishGraceTimer - (FINISH_GRACE_SEC - 1 / 60)) < 0.05, '60s grace window starts on first human finish');
+    graceRes = stepHumanFinishWindow({ humanRacers: [p1Done, p2Slow], finishGraceTimer: 0.01, dt: 0.02 });
+    assert.equal(graceRes.allHumansDone, true);
+    assert.equal(graceRes.graceExpired, true);
+    assert.equal(p2Slow.exploded, true);
+    assert.equal(p2Slow.graceTimeoutDnf, true);
+    assert.deepEqual(p2Slow.brokenPartUids, ['uid_existing'], 'Grace timeout DNF must NOT break any parts');
+
+    // 3. Live Tournament adds points across Round 0 and Round 1 (no 0-point reset bug!)
+    const tStart = await startTournamentSession(db, {
+      userId,
+      cupId: 'green-circle',
+      classId: 'LOW',
+      clientRequestId: 'live-tourn-1',
+    });
+    assert.equal(tStart.ok, true);
+    const { tournamentId } = tStart.data;
+    const makeWinTerminal = (round) => ({
+      raceId: tournamentId,
+      round,
+      terminalTick: 3600,
+      raceTime: 60.0,
+      mode: 'TOURNAMENT',
+      p1: { id: 'P1', vehicleId: 'player_suv', playerNum: 1, finished: true, exploded: false, finishTime: 57.1 + round, bestLapTime: 18.8, rank: 1, brokenPartUids: [] },
+      p2: null,
+      standings: [
+        { id: 'P1', vehicleId: 'player_suv', playerNum: 1, isHuman: true, rank: 1, finished: true, exploded: false, finishTime: 57.1 + round, bestLapTime: 18.8 },
+      ],
+    });
+    const r0 = await settleLiveTournamentRoundFinish(db, {
+      userId,
+      playerName: 'LIVE_RACER',
+      tournamentId,
+      round: 0,
+      terminalResult: makeWinTerminal(0),
+    });
+    assert.equal(r0.ok, true);
+    const p1AfterR0 = r0.data.champTable.find((e) => e.playerNum === 1);
+    assert.ok(p1AfterR0 && p1AfterR0.points > 0, `Round 0 must credit P1 points (got ${p1AfterR0?.points})`);
+    const ptsR0 = p1AfterR0.points;
+    assert.ok(r0.data.nextDescriptor && r0.data.nextDescriptor.round === 1, 'Next round descriptor must be created');
+
+    const r1 = await settleLiveTournamentRoundFinish(db, {
+      userId,
+      playerName: 'LIVE_RACER',
+      tournamentId,
+      round: 1,
+      terminalResult: makeWinTerminal(1),
+    });
+    assert.equal(r1.ok, true);
+    const p1AfterR1 = r1.data.champTable.find((e) => e.playerNum === 1);
+    assert.equal(p1AfterR1.points, ptsR0 * 2, `Round 1 must accumulate P1 points (${ptsR0} + ${ptsR0} = ${ptsR0 * 2}, got ${p1AfterR1.points})`);
+
+    // 4. Fast forgiving audit: passes small drift, rejects grossly impossible finish time
+    const ttStart = await startTimeTrialSession(db, { userId, mapId: 'canyon-rally', weather: 'clear', clientRequestId: 'audit-tt-1' });
+    assert.equal(ttStart.ok, true);
+    const ttDesc = ttStart.data.descriptor;
+    const simRun = simulateDescriptorToFinish(ttDesc);
+    const simP1 = simRun.sim.p1;
+    assert.equal(simP1.finished && !simP1.exploded, true, 'Simulated TT should finish cleanly');
+
+    const smallDriftAudit = auditLiveServerRace({
+      descriptor: ttDesc,
+      serverInputLog: { P1: simRun.p1RLE },
+      liveTerminal: {
+        terminalTick: simRun.ticks,
+        raceTime: simRun.raceTime,
+        p1: { finished: true, exploded: false, finishTime: Math.max(2, simP1.finishTime - 1.2) },
+      },
+    });
+    assert.equal(smallDriftAudit.ok, true, `Small drift must pass audit (got ${smallDriftAudit.code}: ${smallDriftAudit.error})`);
+
+    const grossCheatAudit = auditLiveServerRace({
+      descriptor: ttDesc,
+      serverInputLog: { P1: simRun.p1RLE },
+      liveTerminal: {
+        terminalTick: simRun.ticks,
+        raceTime: simRun.raceTime,
+        p1: { finished: true, exploded: false, finishTime: 5.0 },
+      },
+    });
+    assert.equal(grossCheatAudit.ok, false, 'Grossly impossible 5s finish must be rejected by audit');
+    assert.equal(grossCheatAudit.verdict, 'GROSS_MISMATCH');
+
+    // 5. Top-5 disk replays per track & weather (6th slower/displaced run pruned from disk)
+    const times = [70, 68, 66, 64, 62, 60];
+    for (const t of times) {
+      await recordServerRaceLeaderboardEntry(db, {
+        mapId: 'baja-bypass',
+        weather: 'night',
+        isWet: false,
+        userId,
+        playerName: 'LIVE_RACER',
+        buildName: 'TEST RIG',
+        finishTime: t,
+        bestLapTime: t / 3,
+        replayPayload: { mode: 'TIME_TRIAL', raceId: `r-${t}`, serverInputLog: { P1: [[10, 1, 0, 0, 0, 0, 0, 0, 0, 0]] } },
+      });
+    }
+    const savedRows = await db.all(
+      `SELECT id, total_time, replay_path FROM leaderboard_entries WHERE map_id = 'baja-bypass' AND weather = 'night' AND is_rival = 0 AND replay_path IS NOT NULL ORDER BY total_time ASC`
+    );
+    assert.equal(savedRows.length, TOP_REPLAYS_LIMIT, `Must keep exactly ${TOP_REPLAYS_LIMIT} replay files on disk`);
+    for (const row of savedRows) {
+      assert.equal(fs.existsSync(path.join(tmpReplaysDir, row.replay_path)), true, `Replay file must exist: ${row.replay_path}`);
+    }
+
+    console.log('[PASS] Live authority (contest payout, 60s no-break grace DNF, cumulative tournament points, fast forgiving audit, top-5 disk replays)');
+  } finally {
+    if (prevReplaysDir === undefined) delete process.env.FULLSEND_REPLAYS_DIR;
+    else process.env.FULLSEND_REPLAYS_DIR = prevReplaysDir;
+    fs.rmSync(tmpReplaysDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const db = createTempDb();
   try {
@@ -649,6 +823,7 @@ async function main() {
     await testTimeTrialLifecycleAndIdempotency(db);
     await testContestAtomicityAndConcurrency(db);
     await testFullTournamentWithRejectionRepairAndBackup(db);
+    await testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db);
     console.log('\nAll settlement & integration tests passed.');
   } finally {
     await db.close();

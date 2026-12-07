@@ -12,6 +12,10 @@
 - Square + rotate with mouse wheel
 
 # Features
+
+- Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
+
+- Advanced bots need to learn to drift boost
 - variable heightmaps per map in editor
 - pit stops don't need programmed? paint only? how does it affect bots? can it be removed?
 - fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
@@ -50,6 +54,7 @@
 - Pit Girl: Will trailor one vehicle to a tournament
 
 # Ideas
+- NPC behavior (truck ramming you, cars speeding away)
 - Speed lines while going fast
 - Nitro?
 - 6 and 10 speed transmissions for supercars and truck acceleration

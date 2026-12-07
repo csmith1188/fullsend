@@ -39,7 +39,12 @@ import {
   applyCupClearToState,
   refreshFaceSpaceListings,
 } from './player-service.mjs';
-import { replaySinglePlayerRace } from './replay-verifier.mjs';
+import { replaySinglePlayerRace, auditLiveServerRace } from './replay-verifier.mjs';
+import {
+  ensureMapRivalsSeeded as ensureMapRivalsSeededShared,
+  getBoardForMap as getBoardForMapShared,
+  recordServerRaceLeaderboardEntry,
+} from './leaderboard-service.mjs';
 import { loadServerTrack } from './track-loader.mjs';
 
 // Per-DB connection transaction queue to prevent nested BEGIN IMMEDIATE errors on SQLite
@@ -953,8 +958,9 @@ export async function settleLiveTimeTrialFinish(db, {
   playerName = 'PLAYER',
   raceId,
   terminalResult,
-  ensureMapRivalsSeeded,
-  getBoardForMap,
+  serverInputLog = null,
+  ensureMapRivalsSeeded = null,
+  getBoardForMap = null,
   faultHook = null,
 }) {
   const correlationId = makeCorrelationId();
@@ -996,6 +1002,30 @@ export async function settleLiveTimeTrialFinish(db, {
     }
     const meta = safeJsonParse(sessRow.meta_json, {});
 
+    // Secondary fast forgiving anti-cheat audit against the server's applied input log.
+    // Only withholds results on gross mismatch; passes drift and audit errors.
+    const audit = serverInputLog
+      ? auditLiveServerRace({ descriptor, serverInputLog, liveTerminal: terminalResult })
+      : { ok: true, verdict: 'AUDIT_SKIPPED_NO_LOG' };
+    if (!audit.ok) {
+      logRaceEvent('race.audit_reject', {
+        correlationId,
+        userId,
+        mode: 'LIVE_TIME_TRIAL',
+        raceId,
+        round: 0,
+        code: audit.code,
+        error: audit.error,
+        cpuMs: audit.cpuMs,
+      });
+      return {
+        ok: false,
+        status: 400,
+        code: audit.code || 'AUDIT_GROSS_MISMATCH',
+        error: audit.error || 'Race result withheld by anti-cheat audit.',
+      };
+    }
+
     // First durability milestone: freeze the server-produced terminal state
     // before entering the economic transaction or notifying the client.
     try {
@@ -1025,6 +1055,8 @@ export async function settleLiveTimeTrialFinish(db, {
     const isWet = (weather === 'rain' || weather === 'hell') ? 1 : 0;
     if (typeof ensureMapRivalsSeeded === 'function') {
       await ensureMapRivalsSeeded(descriptor.mapId, weather);
+    } else if (typeof db.all === 'function') {
+      await ensureMapRivalsSeededShared(db, descriptor.mapId, weather);
     }
 
     const p1 = terminalResult.p1 || {};
@@ -1032,6 +1064,18 @@ export async function settleLiveTimeTrialFinish(db, {
     const buildNameBase = String(descriptor.p1Build?.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
     const p2BuildNameBase = String((descriptor.p2Build || descriptor.p1Build)?.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
     const safePlayerName = String(playerName || 'PLAYER').slice(0, 32);
+
+    const replayPayload = serverInputLog
+      ? {
+          mode: 'TIME_TRIAL',
+          raceId,
+          round: 0,
+          descriptor,
+          serverInputLog,
+          terminalTick: terminalResult.terminalTick,
+          raceTime: terminalResult.raceTime,
+        }
+      : null;
 
     let responsePayload = null;
     let balanceBefore = 0;
@@ -1066,14 +1110,19 @@ export async function settleLiveTimeTrialFinish(db, {
         const insertedIds = [];
         const insertFinish = async (buildName, racer) => {
           if (!racer?.finished || racer.exploded || !(racer.finishTime > 0)) return;
-          const finishTime = Number(racer.finishTime);
-          const bestLap = Number.isFinite(racer.bestLapTime) ? racer.bestLapTime : finishTime / 3;
-          const ins = await db.run(
-            `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
-             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-            [descriptor.mapId, userId, safePlayerName, buildName.slice(0, 32), finishTime, bestLap, isWet, weather]
-          );
-          insertedIds.push(ins.lastID);
+          const rec = await recordServerRaceLeaderboardEntry(db, {
+            mapId: descriptor.mapId,
+            weather,
+            isWet: Boolean(isWet),
+            userId,
+            playerName: safePlayerName,
+            buildName,
+            finishTime: Number(racer.finishTime),
+            bestLapTime: racer.bestLapTime,
+            totalLaps: descriptor.totalLaps || 3,
+            replayPayload,
+          });
+          if (rec.insertedId) insertedIds.push(rec.insertedId);
         };
 
         if (descriptor.player2Active) {
@@ -1092,7 +1141,7 @@ export async function settleLiveTimeTrialFinish(db, {
 
         const board = typeof getBoardForMap === 'function'
           ? await getBoardForMap(descriptor.mapId, userId, weather)
-          : [];
+          : (typeof db.all === 'function' ? await getBoardForMapShared(db, descriptor.mapId, userId, weather) : []);
         let bestRank = null;
         for (const id of insertedIds) {
           const idx = board.findIndex((e) => e.id === id);
@@ -1117,6 +1166,7 @@ export async function settleLiveTimeTrialFinish(db, {
           isWet: Boolean(isWet),
           board,
           brokenParts,
+          auditVerdict: audit.verdict,
           facePlaceSales: {
             sold: saleRes.sold,
             soldBuilds: saleRes.soldBuilds,
@@ -1424,9 +1474,11 @@ export async function settleTimeTrialFinish(db, {
 
 export async function settleLiveTournamentRoundFinish(db, {
   userId,
+  playerName = 'PLAYER',
   tournamentId,
   round,
   terminalResult,
+  serverInputLog = null,
   faultHook = null,
 }) {
   const correlationId = makeCorrelationId();
@@ -1470,6 +1522,28 @@ export async function settleLiveTournamentRoundFinish(db, {
       return { ok: false, status: 409, code: 'ROUND_MISMATCH', error: 'Tournament terminal result does not match the descriptor.' };
     }
 
+    const audit = serverInputLog
+      ? auditLiveServerRace({ descriptor, serverInputLog, liveTerminal: terminalResult })
+      : { ok: true, verdict: 'AUDIT_SKIPPED_NO_LOG' };
+    if (!audit.ok) {
+      logRaceEvent('race.audit_reject', {
+        correlationId,
+        userId,
+        mode: 'LIVE_TOURNAMENT',
+        raceId: tournamentId,
+        round: reqRound,
+        code: audit.code,
+        error: audit.error,
+        cpuMs: audit.cpuMs,
+      });
+      return {
+        ok: false,
+        status: 400,
+        code: audit.code || 'AUDIT_GROSS_MISMATCH',
+        error: audit.error || 'Tournament round result withheld by anti-cheat audit.',
+      };
+    }
+
     await withDbTransaction(db, async () => {
       await db.run(
         `UPDATE race_sessions
@@ -1484,16 +1558,62 @@ export async function settleLiveTournamentRoundFinish(db, {
     const isFinalRound = reqRound >= totalRounds - 1;
     const standingsCopy = (Array.isArray(meta.standings) ? meta.standings : []).map((e) => ({ ...e }));
     const standingsMap = new Map(standingsCopy.map((e) => [e.id, e]));
+    const findStandingsEntry = (r) => {
+      if (!r) return null;
+      if (standingsMap.has(r.id)) return standingsMap.get(r.id);
+      if (r.vehicleId && standingsMap.has(r.vehicleId)) return standingsMap.get(r.vehicleId);
+      if (r.playerNum === 1 || r.id === 'P1') {
+        return standingsCopy.find((e) => e.playerNum === 1 || e.id === VEHICLES[0].id || (e.isPlayer && !e.playerNum)) || null;
+      }
+      if (r.playerNum === 2 || r.id === 'P2') {
+        return standingsCopy.find((e) => e.playerNum === 2 || e.id === PLAYER2_VEHICLE_ID) || null;
+      }
+      return null;
+    };
     const roundPoints = {};
 
     const ordered = [...(terminalResult.standings || [])].sort((a, b) => (a.rank || 999) - (b.rank || 999));
-    ordered.forEach((r, idx) => {
+    const enrichedRoundStandings = ordered.map((r, idx) => {
       const points = r.exploded ? 0 : (TOURNAMENT_POINTS[idx] || 0);
+      const entry = findStandingsEntry(r);
       roundPoints[r.id] = points;
-      const entry = standingsMap.get(r.id);
-      if (entry) entry.points = Number(entry.points || 0) + points;
+      if (entry) {
+        roundPoints[entry.id] = points;
+        entry.points = Number(entry.points || 0) + points;
+        if (r.body) entry.body = r.body;
+        if (r.color) entry.color = r.color;
+        if (r.name && !entry.name) entry.name = r.name;
+      }
+      return {
+        ...r,
+        id: entry ? entry.id : r.id,
+        racerId: r.id,
+        name: r.name || (entry && entry.name) || r.id,
+        playerNum: r.playerNum ?? (entry ? entry.playerNum : 0),
+        isPlayer: Boolean(r.isPlayer || r.isHuman || (entry && entry.isPlayer)),
+        rank: idx + 1,
+        roundPoints: points,
+        totalPoints: entry ? entry.points : points,
+      };
     });
     const champTable = Array.from(standingsMap.values()).sort((a, b) => (b.points || 0) - (a.points || 0));
+
+    const weather = normalizeLeaderboardWeather(descriptor.weather, Boolean(descriptor.isRain));
+    const isWet = (weather === 'rain' || weather === 'hell');
+    const buildNameBase = String(descriptor.p1Build?.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
+    const p2BuildNameBase = String((descriptor.p2Build || descriptor.p1Build)?.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
+    const safePlayerName = String(playerName || 'PLAYER').slice(0, 32);
+    const replayPayload = serverInputLog
+      ? {
+          mode: 'TOURNAMENT',
+          raceId: tournamentId,
+          round: reqRound,
+          descriptor,
+          serverInputLog,
+          terminalTick: terminalResult.terminalTick,
+          raceTime: terminalResult.raceTime,
+        }
+      : null;
 
     let responsePayload = null;
     let balanceBefore = 0;
@@ -1532,6 +1652,36 @@ export async function settleLiveTournamentRoundFinish(db, {
               stateChanged = true;
             }
           }
+        }
+
+        // Post clean human finish times from tournament rounds to the track+weather leaderboard & top-5 replays
+        if (terminalResult.p1?.finished && !terminalResult.p1?.exploded && terminalResult.p1?.finishTime > 0) {
+          await recordServerRaceLeaderboardEntry(db, {
+            mapId: descriptor.mapId,
+            weather,
+            isWet,
+            userId,
+            playerName: safePlayerName,
+            buildName: descriptor.player2Active ? `${buildNameBase} (P1)` : buildNameBase,
+            finishTime: Number(terminalResult.p1.finishTime),
+            bestLapTime: terminalResult.p1.bestLapTime,
+            totalLaps: descriptor.totalLaps || 3,
+            replayPayload,
+          });
+        }
+        if (descriptor.player2Active && terminalResult.p2?.finished && !terminalResult.p2?.exploded && terminalResult.p2?.finishTime > 0) {
+          await recordServerRaceLeaderboardEntry(db, {
+            mapId: descriptor.mapId,
+            weather,
+            isWet,
+            userId,
+            playerName: safePlayerName,
+            buildName: `${p2BuildNameBase} (P2)`,
+            finishTime: Number(terminalResult.p2.finishTime),
+            bestLapTime: terminalResult.p2.bestLapTime,
+            totalLaps: descriptor.totalLaps || 3,
+            replayPayload,
+          });
         }
 
         const saleRes = applyFaceSpaceSalesToState(state);
@@ -1590,7 +1740,7 @@ export async function settleLiveTournamentRoundFinish(db, {
           await db.run(
             `INSERT INTO race_sessions (user_id, mode, race_id, round, status, descriptor_json, meta_json, committed_break_uids_json)
              VALUES (?, 'TOURNAMENT', ?, ?, 'STARTED', ?, ?, '[]')`,
-            [userId, tournamentId, nextRound, JSON.stringify(nextDescriptor), JSON.stringify({ ...meta, standings: champTable })]
+            [userId, tournamentId, nextRound, JSON.stringify(nextDescriptor), JSON.stringify({ ...meta, liveAuthority: true, standings: champTable })]
           );
         }
 
@@ -1609,13 +1759,14 @@ export async function settleLiveTournamentRoundFinish(db, {
           terminalTick: terminalResult.terminalTick,
           p1: terminalResult.p1,
           p2: terminalResult.p2,
-          roundStandings: ordered,
+          roundStandings: enrichedRoundStandings,
           roundPoints,
           champTable,
           finalPayout,
           cupCleared,
           brokenParts,
           pitGirlRepairedPart,
+          auditVerdict: audit.verdict,
           facePlaceSales: {
             sold: saleRes.sold,
             soldBuilds: saleRes.soldBuilds,
@@ -1981,8 +2132,10 @@ export async function settleTournamentRoundFinish(db, {
 
 export async function settleLiveContestFinish(db, {
   userId,
+  playerName = 'PLAYER',
   contestId,
   terminalResult,
+  serverInputLog = null,
   faultHook = null,
 }) {
   const correlationId = makeCorrelationId();
@@ -2023,6 +2176,28 @@ export async function settleLiveContestFinish(db, {
       return { ok: false, status: 409, code: 'ROUND_MISMATCH', error: 'Contest terminal result does not match the descriptor.' };
     }
 
+    const audit = serverInputLog
+      ? auditLiveServerRace({ descriptor, serverInputLog, liveTerminal: terminalResult })
+      : { ok: true, verdict: 'AUDIT_SKIPPED_NO_LOG' };
+    if (!audit.ok) {
+      logRaceEvent('race.audit_reject', {
+        correlationId,
+        userId,
+        mode: 'LIVE_CONTEST',
+        raceId: contestId,
+        round: 0,
+        code: audit.code,
+        error: audit.error,
+        cpuMs: audit.cpuMs,
+      });
+      return {
+        ok: false,
+        status: 400,
+        code: audit.code || 'AUDIT_GROSS_MISMATCH',
+        error: audit.error || 'Contest result withheld by anti-cheat audit.',
+      };
+    }
+
     await withDbTransaction(db, async () => {
       await db.run(
         `UPDATE race_sessions
@@ -2036,6 +2211,23 @@ export async function settleLiveContestFinish(db, {
     const p2Won = Boolean(descriptor.player2Active && terminalResult.p2?.finished && !terminalResult.p2?.exploded && terminalResult.p2?.rank === 1);
     const won = p1Won || p2Won;
     const payout = won ? (Number(meta.prize) || 0) : 0;
+
+    const weather = normalizeLeaderboardWeather(descriptor.weather, Boolean(descriptor.isRain));
+    const isWet = (weather === 'rain' || weather === 'hell');
+    const buildNameBase = String(descriptor.p1Build?.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
+    const p2BuildNameBase = String((descriptor.p2Build || descriptor.p1Build)?.name || 'CUSTOM 4X4').trim().slice(0, 26) || 'CUSTOM 4X4';
+    const safePlayerName = String(playerName || 'PLAYER').slice(0, 32);
+    const replayPayload = serverInputLog
+      ? {
+          mode: 'CONTEST',
+          raceId: contestId,
+          round: 0,
+          descriptor,
+          serverInputLog,
+          terminalTick: terminalResult.terminalTick,
+          raceTime: terminalResult.raceTime,
+        }
+      : null;
 
     let responsePayload = null;
     let balanceBefore = 0;
@@ -2064,6 +2256,36 @@ export async function settleLiveContestFinish(db, {
           }
         }
 
+        // Post clean human finish times from contests to the track+weather leaderboard & top-5 replays
+        if (terminalResult.p1?.finished && !terminalResult.p1?.exploded && terminalResult.p1?.finishTime > 0) {
+          await recordServerRaceLeaderboardEntry(db, {
+            mapId: descriptor.mapId,
+            weather,
+            isWet,
+            userId,
+            playerName: safePlayerName,
+            buildName: descriptor.player2Active ? `${buildNameBase} (P1)` : buildNameBase,
+            finishTime: Number(terminalResult.p1.finishTime),
+            bestLapTime: terminalResult.p1.bestLapTime,
+            totalLaps: descriptor.totalLaps || 3,
+            replayPayload,
+          });
+        }
+        if (descriptor.player2Active && terminalResult.p2?.finished && !terminalResult.p2?.exploded && terminalResult.p2?.finishTime > 0) {
+          await recordServerRaceLeaderboardEntry(db, {
+            mapId: descriptor.mapId,
+            weather,
+            isWet,
+            userId,
+            playerName: safePlayerName,
+            buildName: `${p2BuildNameBase} (P2)`,
+            finishTime: Number(terminalResult.p2.finishTime),
+            bestLapTime: terminalResult.p2.bestLapTime,
+            totalLaps: descriptor.totalLaps || 3,
+            replayPayload,
+          });
+        }
+
         const saleRes = applyFaceSpaceSalesToState(state);
         if (saleRes.changed) stateChanged = true;
         if (payout > 0) {
@@ -2089,6 +2311,7 @@ export async function settleLiveContestFinish(db, {
           p2: terminalResult.p2,
           standings: terminalResult.standings,
           brokenParts,
+          auditVerdict: audit.verdict,
           facePlaceSales: {
             sold: saleRes.sold,
             soldBuilds: saleRes.soldBuilds,

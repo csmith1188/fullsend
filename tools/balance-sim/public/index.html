@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Full Send — Balance Simulator</title>
+  <link rel="stylesheet" href="sim.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">FULL SEND</span>
+      <span class="brand-sub">BALANCE SIM</span>
+    </div>
+
+    <div class="topbar-group">
+      <select id="map-select" title="Select Map"></select>
+      <select id="weather-select" title="Weather Mode">
+        <option value="clear">Clear</option>
+        <option value="rain">Rain (Mud)</option>
+      </select>
+      <label class="inline-field" title="Race Laps">
+        <span>Laps</span>
+        <input id="laps-input" type="number" min="1" max="20" value="3" />
+      </label>
+    </div>
+
+    <div class="topbar-group">
+      <button id="btn-play-pause" class="btn btn-primary">Start Race</button>
+      <button id="btn-reset" class="btn">Reset</button>
+      <button id="btn-step" class="btn" title="Advance 1 tick (1/60s)">Step</button>
+      <select id="speed-select" title="Simulation Speed">
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1x</option>
+        <option value="2">2x</option>
+        <option value="4">4x</option>
+        <option value="8">8x</option>
+      </select>
+      <button id="btn-instant-finish" class="btn btn-accent" title="Run full race immediately">Instant Finish</button>
+      <button id="btn-export-json" class="btn" disabled title="Download race analysis JSON (available when race finishes)">Export JSON</button>
+      <button id="btn-copy-json" class="btn" disabled title="Copy race analysis JSON to clipboard (available when race finishes)">Copy JSON</button>
+    </div>
+
+    <div class="topbar-group topbar-right">
+      <select id="trail-mode-select" title="Selected Car Trail Color Mode">
+        <option value="speed" selected>Trail: Speed</option>
+        <option value="integrity">Trail: Integrity</option>
+      </select>
+      <button id="btn-ov-surface" class="btn btn-toggle" title="Toggle Surface Code Overlay">Surface</button>
+      <button id="btn-ov-height" class="btn btn-toggle" title="Toggle Heightmap Overlay">Height</button>
+      <button id="btn-ov-splines" class="btn btn-toggle" title="Toggle Spline & Branch Overlay">Splines</button>
+      <button id="btn-fit-view" class="btn">Fit</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Sidebar: Premade Adder & 8-Car Roster / Live Standings -->
+    <aside class="sidebar sidebar-left">
+      <section class="panel">
+        <div class="panel-title">Add Car from Premade</div>
+        <div class="field-row">
+          <label>Chassis</label>
+          <select id="add-chassis-select"></select>
+        </div>
+        <div class="tier-btn-row">
+          <button class="btn btn-tier tier-low" data-add-tier="LOW">+ LOW</button>
+          <button class="btn btn-tier tier-std" data-add-tier="STANDARD">+ STD</button>
+          <button class="btn btn-tier tier-high" data-add-tier="HIGH">+ HIGH</button>
+        </div>
+        <div class="quick-preset-row">
+          <button id="btn-preset-4std" class="btn btn-sm">4 Chassis (STD)</button>
+          <button id="btn-clear-cars" class="btn btn-sm btn-danger-outline">Clear All</button>
+        </div>
+      </section>
+
+      <section class="panel roster-panel">
+        <div class="panel-head-row">
+          <div class="panel-title">Cars &amp; Standings (<span id="car-count">0</span>/8)</div>
+          <span class="muted-note" id="roster-mode-tag">GRID</span>
+        </div>
+        <div id="car-roster" class="car-roster"></div>
+      </section>
+    </aside>
+
+    <!-- Center Stage: Top-Down 2D Minimap Viewport -->
+    <section class="center-stage">
+      <div class="viewport-wrap" id="viewport-wrap">
+        <canvas id="map-canvas"></canvas>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: Selected Car Telemetry, Stats & Individual Part Editor -->
+    <aside class="sidebar sidebar-right">
+      <div id="inspector-empty" class="empty-inspector">
+        Select a car from the left list or click one on the map to inspect telemetry, speed trail, and edit parts.
+      </div>
+
+      <div id="inspector-content" class="hidden">
+        <!-- Car Identity -->
+        <section class="panel">
+          <div class="car-header-row">
+            <span id="insp-color-dot" class="color-dot-lg"></span>
+            <input id="insp-name" type="text" class="name-input" placeholder="Car Name" />
+          </div>
+          <div class="field-2col" style="margin-top:8px;">
+            <div class="field-row">
+              <label>Chassis</label>
+              <select id="insp-chassis"></select>
+            </div>
+            <div class="field-row">
+              <label>Chassis Quality</label>
+              <select id="insp-chassis-quality"></select>
+            </div>
+          </div>
+          <div id="edit-pending-banner" class="pending-banner hidden">
+            Build edited — click Reset or Start Race to apply to simulation.
+          </div>
+        </section>
+
+        <!-- Live Telemetry -->
+        <section class="panel">
+          <div class="panel-head-row">
+            <div class="panel-title">Live Telemetry</div>
+            <span id="tel-status-badge" class="status-pill">READY</span>
+          </div>
+          <div class="telemetry-grid">
+            <div class="tel-cell">
+              <span class="tel-lbl">Speed</span>
+              <span class="tel-val" id="tel-speed">0 MPH</span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-lbl">Peak MPH</span>
+              <span class="tel-val" id="tel-max-speed">0 MPH</span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-lbl">Gear / RPM</span>
+              <span class="tel-val" id="tel-gear">G1 / 0%</span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-lbl">Surface</span>
+              <span class="tel-val" id="tel-surface">—</span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-lbl">Elev / Slope</span>
+              <span class="tel-val" id="tel-elev">0.0 / 0%</span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-lbl">Route / Air</span>
+              <span class="tel-val" id="tel-route">Main • 0 air</span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-lbl">Avg Pave / Off</span>
+              <span class="tel-val" id="tel-avgs">0 / 0 MPH</span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-lbl">Wall Hits</span>
+              <span class="tel-val" id="tel-walls">0</span>
+            </div>
+          </div>
+
+          <div class="int-row">
+            <div class="int-head">
+              <span>Integrity</span>
+              <span id="tel-int-pct">100%</span>
+            </div>
+            <div class="bar-track">
+              <div id="tel-int-bar" class="bar-fill" style="width:100%"></div>
+            </div>
+            <div class="dmg-sub" id="tel-dmg-breakdown">Dmg: 0 • Boost: 0 • Pit: +0</div>
+          </div>
+
+          <div class="laps-row">
+            <span class="tel-lbl">Lap Splits</span>
+            <div id="tel-laps" class="lap-chips">—</div>
+          </div>
+        </section>
+
+        <!-- Computed Build Stats -->
+        <section class="panel">
+          <div class="panel-head-row">
+            <div class="panel-title">Build Stats</div>
+            <span id="stat-weight-badge" class="weight-pill">0 / 0 lbs</span>
+          </div>
+          <div class="stats-grid" id="insp-stats-grid"></div>
+        </section>
+
+        <!-- Individual Part Editor -->
+        <section class="panel">
+          <div class="panel-head-row">
+            <div class="panel-title">Required Parts (11)</div>
+            <div class="bulk-q-row">
+              <span class="muted-note">All:</span>
+              <button class="btn btn-xs" data-bulk-q="LOW">L</button>
+              <button class="btn btn-xs" data-bulk-q="STANDARD">S</button>
+              <button class="btn btn-xs" data-bulk-q="HIGH">H</button>
+              <button id="btn-reset-premade" class="btn btn-xs" title="Reset parts to source premade">Reset</button>
+            </div>
+          </div>
+          <div id="required-parts-list" class="parts-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head-row">
+            <div class="panel-title">Optional Parts (<span id="opt-count">0</span>)</div>
+          </div>
+          <div class="add-opt-row">
+            <select id="add-opt-select"></select>
+            <button id="btn-add-opt" class="btn btn-sm">+ Add</button>
+          </div>
+          <div id="optional-parts-list" class="parts-list"></div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-clock">Time: 0.00s</span>
+    <span id="status-map">Map: —</span>
+    <span id="status-cursor">X: — Y: —</span>
+    <span id="status-surface">Surface: —</span>
+    <span id="status-elev">Elev: —</span>
+    <span id="status-hint" class="status-right">Scroll: Zoom &bull; Drag: Pan &bull; Click Car: Select &amp; Trail</span>
+  </footer>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

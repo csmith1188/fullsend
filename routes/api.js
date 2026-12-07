@@ -31,7 +31,7 @@ const {
 
 const router = express.Router();
 
-const LEADERBOARD_LIMIT = 6;
+const LEADERBOARD_LIMIT = 5;
 const LEADERBOARD_WEATHERS = ['clear', 'rain', 'night', 'hell'];
 const WEATHER_PAR_MULT = {
   clear: 1.0,
@@ -103,9 +103,9 @@ function loadEsmModules() {
 
 function liveAuthorityEnabled(envName) {
   const raw = process.env[envName];
-  if (raw == null) return false;
+  if (raw == null) return true;
   const normalized = String(raw).trim().toLowerCase();
-  return normalized === '1' || normalized === 'true';
+  return normalized !== '0' && normalized !== 'false';
 }
 
 async function markLiveAuthoritySession(mode, raceId, round, enabled) {
@@ -302,6 +302,10 @@ function ensureLeaderboardSchema() {
           "UPDATE leaderboard_entries SET weather = 'rain' WHERE is_wet = 1 AND (weather IS NULL OR weather = '' OR weather = 'clear')"
         );
       }
+      const hasReplayPath = Array.isArray(cols) && cols.some((col) => col.name === 'replay_path');
+      if (!hasReplayPath) {
+        await run('ALTER TABLE leaderboard_entries ADD COLUMN replay_path TEXT');
+      }
       await run(
         'CREATE INDEX IF NOT EXISTS idx_leaderboard_map_weather_time ON leaderboard_entries(map_id, weather, total_time ASC)'
       );
@@ -369,6 +373,7 @@ function formatLeaderboardRow(row, currentUserId) {
     isRival: Boolean(row.is_rival),
     isWet: Boolean(row.is_wet) || weather === 'rain' || weather === 'hell',
     weather,
+    hasReplay: Boolean(row.replay_path),
     isPlayer: currentUserId != null && Number(row.user_id) === Number(currentUserId),
   };
 }
@@ -377,7 +382,7 @@ async function getBoardForMap(mapId, currentUserId, weather = 'clear') {
   const w = normalizeLeaderboardWeather(weather);
   await ensureMapRivalsSeeded(mapId, w);
   const rows = await all(
-    `SELECT id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather
+    `SELECT id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path
      FROM leaderboard_entries
      WHERE map_id = ? AND weather = ?
      ORDER BY total_time ASC, id ASC
@@ -1249,7 +1254,7 @@ router.get('/leaderboards', async (req, res) => {
   try {
     await ensureAllMapRivalsSeeded();
     const rows = await all(
-      `SELECT id, map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather
+      `SELECT id, map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path
        FROM leaderboard_entries
        ORDER BY map_id ASC, weather ASC, total_time ASC, id ASC`
     );

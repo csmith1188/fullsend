@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS leaderboard_entries (
     is_rival INTEGER NOT NULL DEFAULT 0,
     is_wet INTEGER NOT NULL DEFAULT 0,
     weather TEXT NOT NULL DEFAULT 'clear',
+    replay_path TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 );

@@ -8,14 +8,22 @@ import {
   isRacerDone,
   FIXED_DT,
 } from '../public/src/race-sim.js';
-import { DNF_REASONS } from '../public/src/config.js';
+import { DNF_REASONS, TOURNAMENT_POINTS } from '../public/src/config.js';
 import { MAPS } from '../public/src/track-data.js';
 import { loadServerTrack } from './track-loader.mjs';
+import {
+  SNAPSHOT_EVERY_TICKS,
+  MAX_RACE_TIME_SEC,
+  serializeRacerSnapshot,
+  serializeBouldersSnapshot,
+  ServerInputRecorder,
+  stepHumanFinishWindow,
+  computeOfficialStandingsSnapshot,
+} from './race-room-core.mjs';
 
-const SNAPSHOT_EVERY_TICKS = 2;
 const RECONNECT_GRACE_MS = 60 * 1000;
-const MAX_RACE_TIME_SEC = 900;
-const MAX_INPUTS_PER_SEC = 120;
+const MAX_INPUTS_PER_SEC = 180;
+const POST_FINISH_AI_MAX_SEC = 90;
 
 function sendJson(ws, payload) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -29,28 +37,33 @@ function isFiniteInput(raw) {
 }
 
 export class PrivateRaceRoom {
-  constructor({ id, descriptor, userId, ws, username, dbGet, dbRun, onClose }) {
+  constructor({ id, descriptor, userId, ws, username, dbGet, dbRun, dbAll, onClose }) {
     this.id = id;
     this.descriptor = descriptor;
     this.userId = userId;
     this.username = username || 'PLAYER';
     this.dbGet = dbGet;
     this.dbRun = dbRun;
+    this.dbAll = dbAll;
     this.onClose = onClose;
     this.ownerToken = crypto.randomBytes(16).toString('hex');
     this.closed = false;
-    this.phase = 'COUNTDOWN';
+    this.phase = 'COUNTDOWN'; // COUNTDOWN | RACING | PAUSED | ROUND_WAIT_NEXT | FINISHING | POST_FINISH_AI | FINISHED
     this.round = descriptor.round || 0;
     this.countdownTimer = 3;
     this.raceTime = 0;
+    this.finishGraceTimer = null;
+    this.postFinishAiTimer = 0;
     this.tickCount = 0;
     this.accumulator = 0;
     this.lastHrMs = performance.now();
     this.finishLatched = false;
+    this.humansDoneNotified = false;
     this.settlementStatus = 'NONE';
     this.receipt = null;
     this.disconnectAt = null;
     this.reconnectGraceTimer = null;
+    this.inputRecorder = new ServerInputRecorder();
 
     const mapDef = MAPS.find((m) => m.id === descriptor.mapId) || MAPS[0];
     this.track = loadServerTrack(mapDef, Boolean(descriptor.isRain));
@@ -58,8 +71,6 @@ export class PrivateRaceRoom {
     if (!this.sim.ok) throw new Error(this.sim.error);
 
     this.clients = new Map();
-    const racerIds = ['P1'];
-    if (descriptor.player2Active) racerIds.push('P2');
     this.clients.set('P1', this._makeClient('P1', ws));
     if (descriptor.player2Active) this.clients.set('P2', this._makeClient('P2', ws));
 
@@ -115,6 +126,17 @@ export class PrivateRaceRoom {
       this._clearInputs();
     }
     this._broadcastMatchStart();
+    if (this.finishLatched && this.receipt) {
+      sendJson(ws, {
+        type: 'race_finished',
+        authorityMode: 'live',
+        raceId: this.id,
+        round: this.round,
+        settlementStatus: this.settlementStatus,
+        receiptId: this.receipt?.receiptId || null,
+        result: this.receipt,
+      });
+    }
   }
 
   handleJoin(ws) {
@@ -122,16 +144,13 @@ export class PrivateRaceRoom {
   }
 
   handleReady(ws) {
-    if (this.phase !== 'COUNTDOWN') {
-      sendJson(ws, { type: 'private_ready_ack', raceId: this.id, round: this.round, phase: this.phase });
-      return;
-    }
     sendJson(ws, { type: 'private_ready_ack', raceId: this.id, round: this.round, phase: this.phase });
   }
 
   handlePause(ws, commandId) {
-    if (this.closed || this.phase === 'FINISHED' || this.phase === 'FINISHING') return;
+    if (this.closed || this.finishLatched || this.phase === 'ROUND_WAIT_NEXT' || this.phase === 'POST_FINISH_AI') return;
     if (this.phase === 'RACING' || this.phase === 'COUNTDOWN') {
+      this._prePausePhase = this.phase;
       this.phase = 'PAUSED';
       this._clearInputs();
       this._broadcastSnapshot();
@@ -141,7 +160,7 @@ export class PrivateRaceRoom {
 
   handleResume(ws, commandId) {
     if (this.closed || this.phase !== 'PAUSED') return;
-    this.phase = 'RACING';
+    this.phase = this._prePausePhase || 'RACING';
     this._clearInputs();
     this._broadcastSnapshot();
     sendJson(ws, { type: 'resume_ack', raceId: this.id, round: this.round, commandId: commandId || null, paused: false });
@@ -153,7 +172,12 @@ export class PrivateRaceRoom {
       client.ws = null;
       client.latestInput = makeNeutralInput();
     }
+    if (this.phase === 'POST_FINISH_AI' || this.phase === 'FINISHED') {
+      this.close();
+      return;
+    }
     if (this.phase === 'RACING' || this.phase === 'COUNTDOWN') {
+      this._prePausePhase = this.phase;
       this.phase = 'PAUSED';
     }
     this.disconnectAt = Date.now();
@@ -197,8 +221,20 @@ export class PrivateRaceRoom {
     if (input.toggle4wd) client.pendingToggle4wd = true;
   }
 
+  handleFastForward() {
+    if (this.closed) return;
+    if (this.finishLatched) {
+      // Already settled; re-emit race_finished so the client advances cleanly
+      this._broadcastRaceFinished();
+      return;
+    }
+    if (this.phase === 'ROUND_WAIT_NEXT') {
+      this._freezeTerminal('FAST_FORWARD');
+    }
+  }
+
   handleForfeit(ws, reason = DNF_REASONS.FORFEIT) {
-    if (this.closed || this.phase === 'FINISHED' || this.phase === 'FINISHING') return;
+    if (this.closed || this.finishLatched) return;
     for (const racer of this.sim.racers) {
       if (racer.playerNum === 1 || (this.descriptor.player2Active && racer.playerNum === 2)) {
         if (!racer.finished && !racer.exploded) {
@@ -235,6 +271,23 @@ export class PrivateRaceRoom {
       this._stepFixed(FIXED_DT);
       this.accumulator -= FIXED_DT;
       steps++;
+    }
+  }
+
+  _emitBrokenPartEvents() {
+    const sentSockets = new Set();
+    for (const racer of this.sim.racers) {
+      if (racer.isHuman && Array.isArray(racer.brokenEvents) && racer.brokenEvents.length > 0) {
+        const events = racer.brokenEvents.splice(0, racer.brokenEvents.length);
+        const key = racer.playerNum === 2 ? 'P2' : 'P1';
+        const client = this.clients.get(key);
+        if (client && client.connected && client.ws && !sentSockets.has(client.ws)) {
+          sentSockets.add(client.ws);
+          sendJson(client.ws, { type: 'part_broken', racerId: key, events });
+        }
+      } else if (!racer.isHuman && Array.isArray(racer.brokenEvents) && racer.brokenEvents.length > 0) {
+        racer.brokenEvents.length = 0;
+      }
     }
   }
 
@@ -276,56 +329,200 @@ export class PrivateRaceRoom {
         p2.appliedSeq = p2.latestSeq;
       }
 
+      if (this.sim.p1 && !this.sim.p1.finished) {
+        this.inputRecorder.record('P1', p1Input);
+      }
+      if (this.descriptor.player2Active && this.sim.p2 && !this.sim.p2.finished) {
+        this.inputRecorder.record('P2', p2Input);
+      }
+
       stepRaceSimulation(this.sim, {
         p1Input,
         p2Input: this.descriptor.player2Active ? p2Input : null,
         isRacing: true,
         particles: [],
       });
+      this._emitBrokenPartEvents();
 
-      if (this.sim.allHumansDone || this.raceTime >= MAX_RACE_TIME_SEC) {
-        this._freezeTerminal(this.sim.allHumansDone ? 'COMPLETE' : 'TIME_LIMIT');
+      const humanRacers = this.descriptor.player2Active && this.sim.p2
+        ? [this.sim.p1, this.sim.p2]
+        : [this.sim.p1];
+      const winCheck = stepHumanFinishWindow({
+        humanRacers,
+        finishGraceTimer: this.finishGraceTimer,
+        dt,
+      });
+      this.finishGraceTimer = winCheck.finishGraceTimer;
+
+      if (winCheck.allHumansDone || this.raceTime >= MAX_RACE_TIME_SEC) {
+        const anyAiRunning = this.sim.racers.some((r) => !r.isHuman && !isRacerDone(r));
+        if (this.descriptor.mode === 'TOURNAMENT' && anyAiRunning && this.raceTime < MAX_RACE_TIME_SEC) {
+          this.phase = 'ROUND_WAIT_NEXT';
+          this._clearInputs();
+          this._broadcastRoundHumansDone();
+        } else {
+          this._freezeTerminal(winCheck.allHumansDone ? 'COMPLETE' : 'TIME_LIMIT');
+          return;
+        }
+      }
+    } else if (this.phase === 'ROUND_WAIT_NEXT') {
+      // Humans are done; keep AI racing live until either all AI finish naturally or player clicks Next.
+      this.tickCount++;
+      this.raceTime += dt;
+      stepRaceSimulation(this.sim, {
+        p1Input: makeNeutralInput(),
+        p2Input: this.descriptor.player2Active ? makeNeutralInput() : null,
+        isRacing: true,
+        particles: [],
+      });
+      this._emitBrokenPartEvents();
+
+      const anyAiRunning = this.sim.racers.some((r) => !r.isHuman && !isRacerDone(r));
+      if (!anyAiRunning || this.raceTime >= MAX_RACE_TIME_SEC) {
+        this._freezeTerminal('AI_NATURAL_COMPLETE');
         return;
+      }
+    } else if (this.phase === 'POST_FINISH_AI') {
+      // Official result is already frozen & settled; keep ticking AI visually for the client!
+      this.tickCount++;
+      this.raceTime += dt;
+      this.postFinishAiTimer += dt;
+      stepRaceSimulation(this.sim, {
+        p1Input: makeNeutralInput(),
+        p2Input: this.descriptor.player2Active ? makeNeutralInput() : null,
+        isRacing: true,
+        particles: [],
+      });
+      this._emitBrokenPartEvents();
+      const anyAiRunning = this.sim.racers.some((r) => !r.isHuman && !isRacerDone(r));
+      if (!anyAiRunning || this.postFinishAiTimer >= POST_FINISH_AI_MAX_SEC) {
+        this.phase = 'FINISHED';
       }
     }
 
     if (this.tickCount % SNAPSHOT_EVERY_TICKS === 0) this._broadcastSnapshot();
   }
 
-  _terminalResult() {
-    const sorted = [...this.sim.racers].sort((a, b) => b.totalProgress - a.totalProgress);
-    sorted.forEach((r, idx) => { r.rank = idx + 1; });
-    const p1 = sorted.find((r) => r.playerNum === 1);
-    const p2 = this.descriptor.player2Active ? sorted.find((r) => r.playerNum === 2) : null;
-    const resultRacer = (r) => r ? {
+  _broadcastRoundHumansDone() {
+    if (this.humansDoneNotified) return;
+    this.humansDoneNotified = true;
+    const sorted = [...this.sim.racers].sort((a, b) => {
+      const aFin = a.finished && !a.exploded;
+      const bFin = b.finished && !b.exploded;
+      if (aFin && bFin) return (a.finishTime || Infinity) - (b.finishTime || Infinity);
+      if (aFin) return -1;
+      if (bFin) return 1;
+      return (b.totalProgress || 0) - (a.totalProgress || 0);
+    });
+    const liveStandings = sorted.map((r, idx) => ({
       id: r.id,
-      playerNum: r.playerNum,
+      vehicleId: r.vehicleId || r.id,
+      name: r.name,
+      playerNum: r.playerNum || 0,
+      isHuman: Boolean(r.isHuman),
+      body: r.body || 'suv',
+      color: r.color || [180, 200, 230],
+      rank: idx + 1,
       finished: Boolean(r.finished),
       exploded: Boolean(r.exploded),
       dnfReason: r.dnfReason || null,
+      finishTime: r.finished && !r.exploded ? r.finishTime : null,
+      roundPoints: r.exploded ? 0 : (TOURNAMENT_POINTS[idx] || 0),
+    }));
+
+    const sent = new Set();
+    for (const client of this.clients.values()) {
+      if (!client.connected || !client.ws || sent.has(client.ws)) continue;
+      sent.add(client.ws);
+      sendJson(client.ws, {
+        type: 'round_humans_done',
+        authorityMode: 'live',
+        raceId: this.id,
+        round: this.round,
+        canFastForward: true,
+        liveStandings,
+      });
+    }
+  }
+
+  _buildOfficialTerminalResult() {
+    const officialSorted = this.descriptor.includeAI
+      ? computeOfficialStandingsSnapshot({
+          racers: this.sim.racers,
+          track: this.track,
+          boulders: this.sim.boulders,
+          raceTime: this.raceTime,
+          totalLaps: this.sim.totalLaps,
+          seed: this.sim.seed,
+        })
+      : [...this.sim.racers]
+          .sort((a, b) => (b.totalProgress || 0) - (a.totalProgress || 0))
+          .map((r, idx) => ({ ...r, rank: idx + 1, extrapolated: false }));
+
+    const p1 = officialSorted.find((r) => r.playerNum === 1) || this.sim.p1;
+    const p2 = this.descriptor.player2Active
+      ? (officialSorted.find((r) => r.playerNum === 2) || this.sim.p2)
+      : null;
+
+    const resultRacer = (r) => r ? {
+      id: r.id,
+      vehicleId: r.vehicleId || r.id,
+      name: r.name,
+      playerNum: r.playerNum || 0,
+      finished: Boolean(r.finished),
+      exploded: Boolean(r.exploded),
+      dnfReason: r.dnfReason || null,
+      graceTimeoutDnf: Boolean(r.graceTimeoutDnf),
       finishTime: r.finished && !r.exploded ? r.finishTime : null,
       bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
       rank: r.rank,
       brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
     } : null;
+
     return {
       raceId: this.id,
       round: this.round,
-      terminalTick: this.tickCount,
+      terminalTick: this.sim.tick || this.tickCount,
       raceTime: this.raceTime,
       mode: this.descriptor.mode,
-      standings: sorted.map((r) => ({
+      standings: officialSorted.map((r, idx) => ({
         id: r.id,
-        rank: r.rank,
+        vehicleId: r.vehicleId || r.id,
+        name: r.name,
+        playerNum: r.playerNum || 0,
+        isHuman: Boolean(r.isHuman),
+        body: r.body || 'suv',
+        color: r.color || [180, 200, 230],
+        rank: r.rank || (idx + 1),
         finished: Boolean(r.finished),
         exploded: Boolean(r.exploded),
         dnfReason: r.dnfReason || null,
         finishTime: r.finished && !r.exploded ? r.finishTime : null,
-        extrapolated: false,
+        bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
+        extrapolated: Boolean(r.extrapolated),
       })),
       p1: resultRacer(p1),
       p2: resultRacer(p2),
     };
+  }
+
+  _broadcastRaceFinished(terminal = null) {
+    const sent = new Set();
+    for (const client of this.clients.values()) {
+      if (!client.connected || !client.ws || sent.has(client.ws)) continue;
+      sent.add(client.ws);
+      sendJson(client.ws, {
+        type: 'race_finished',
+        authorityMode: 'live',
+        raceId: this.id,
+        round: this.round,
+        terminalTick: terminal?.terminalTick ?? this.sim.tick,
+        settlementStatus: this.settlementStatus,
+        receiptId: this.receipt?.receiptId || null,
+        terminal,
+        result: this.receipt,
+      });
+    }
   }
 
   async _freezeTerminal(reason) {
@@ -336,25 +533,30 @@ export class PrivateRaceRoom {
     this._clearInputs();
     this._broadcastSnapshot();
 
-    const terminal = this._terminalResult();
+    const terminal = this._buildOfficialTerminalResult();
     terminal.reason = reason;
+    const serverInputLog = this.inputRecorder.toJSON();
 
     try {
       const raceSettlement = await import('./race-settlement.mjs');
-      const db = { get: this.dbGet, run: this.dbRun };
+      const db = { get: this.dbGet, run: this.dbRun, all: this.dbAll };
       let result;
       if (this.descriptor.mode === 'CONTEST') {
         result = await raceSettlement.settleLiveContestFinish(db, {
           userId: this.userId,
+          playerName: this.username,
           contestId: this.id,
           terminalResult: terminal,
+          serverInputLog,
         });
       } else if (this.descriptor.mode === 'TOURNAMENT') {
         result = await raceSettlement.settleLiveTournamentRoundFinish(db, {
           userId: this.userId,
+          playerName: this.username,
           tournamentId: this.id,
           round: this.round,
           terminalResult: terminal,
+          serverInputLog,
         });
       } else {
         result = await raceSettlement.settleLiveTimeTrialFinish(db, {
@@ -362,37 +564,24 @@ export class PrivateRaceRoom {
           playerName: this.username,
           raceId: this.id,
           terminalResult: terminal,
+          serverInputLog,
         });
       }
       if (result.ok) {
         this.receipt = result.data;
-        this.phase = 'FINISHED';
         this.settlementStatus = 'SETTLED';
       } else {
-        this.phase = 'FINISHED';
-        this.settlementStatus = 'SAVE_RETRYABLE_ERROR';
+        this.settlementStatus = result.code && result.code.startsWith('AUDIT_') ? 'REJECTED' : 'SAVE_RETRYABLE_ERROR';
         this.receipt = { code: result.code, error: result.error };
       }
     } catch (err) {
-      this.phase = 'FINISHED';
       this.settlementStatus = 'SAVE_RETRYABLE_ERROR';
       this.receipt = { code: 'SETTLEMENT_FAILED', error: err?.message || 'Settlement failed.' };
     }
 
-    for (const client of this.clients.values()) {
-      if (!client.connected) continue;
-      sendJson(client.ws, {
-        type: 'race_finished',
-        authorityMode: 'live',
-        raceId: this.id,
-        round: this.round,
-        terminalTick: terminal.terminalTick,
-        settlementStatus: this.settlementStatus,
-        receiptId: this.receipt?.receiptId || null,
-        terminal,
-        result: this.receipt,
-      });
-    }
+    const anyAiRunning = this.sim.racers.some((r) => !r.isHuman && !isRacerDone(r));
+    this.phase = anyAiRunning ? 'POST_FINISH_AI' : 'FINISHED';
+    this._broadcastRaceFinished(terminal);
   }
 
   _broadcastMatchStart(targets = null) {
@@ -425,6 +614,10 @@ export class PrivateRaceRoom {
         color: r.color,
       })),
     };
+    if (Array.isArray(targets)) {
+      for (const ws of targets) sendJson(ws, payload);
+      return;
+    }
     const sent = new Set();
     for (const client of this.clients.values()) {
       if (!client.connected || sent.has(client.ws)) continue;
@@ -446,102 +639,22 @@ export class PrivateRaceRoom {
       phase: this.phase,
       countdownTimer: this.countdownTimer,
       raceTime: this.raceTime,
+      finishGraceTimer: this.finishGraceTimer,
       acks,
-      racers: this.sim.racers.map((r) => ({
-        id: r.playerNum === 1 ? 'P1' : (r.playerNum === 2 ? 'P2' : r.id),
-        x: r.x,
-        y: r.y,
-        z: r.z,
-        groundZ: r.groundZ,
-        vx: r.vx,
-        vy: r.vy,
-        vz: r.vz,
-        heading: r.heading,
-        speed: r.speed,
-        visualYaw: r.visualYaw,
-        bounceOffset: r.bounceOffset,
-        bouncePhase: r.bouncePhase,
-        airborne: r.airborne,
-        airTime: r.airTime,
-        recentClimbVz: r.recentClimbVz,
-        landingBoostFlash: r.landingBoostFlash,
-        prevFwdSlope: r.prevFwdSlope,
-        inclineDamageCooldown: r.inclineDamageCooldown,
-        collisionDamageCooldown: r.collisionDamageCooldown,
-        surface: r.surface,
-        integrity: r.integrity,
-        recharging: r.recharging,
-        gear: r.gear,
-        maxGears: r.maxGears,
-        inReverse: Boolean(r.inReverse),
-        rpm: r.rpm,
-        shiftCooldown: r.shiftCooldown,
-        fourWdEngaged: Boolean(r.fourWdEngaged),
-        drivetrainCooldown: r.drivetrainCooldown || 0,
-        drivetrainMode: r.drivetrainMode || (r.spec && r.spec.drivetrainMode) || 'AWD',
-        lostGear: r.lostGear ?? null,
-        tireDragSide: r.tireDragSide || 0,
-        stuckSteer: r.stuckSteer ?? null,
-        boostTimer: r.boostTimer,
-        boostPadCooldown: r.boostPadCooldown,
-        manualBoosting: r.manualBoosting,
-        wasDrifting: r.wasDrifting,
-        driftExitTimer: r.driftExitTimer,
-        rumble: r.rumble,
-        controllerRumble: r.controllerRumble || 0,
-        engineBroken: Boolean(r.spec && r.spec.engineBroken),
-        noPowerOutput: Boolean(r.spec && r.spec.noPowerOutput),
-        steeringBroken: Boolean(r.spec && r.spec.steeringBroken),
-        frontBrakesBroken: Boolean(r.spec && r.spec.frontBrakesBroken),
-        rearBrakesBroken: Boolean(r.spec && r.spec.rearBrakesBroken),
-        tiresBroken: Boolean(r.spec && r.spec.tiresBroken),
-        suspensionBroken: Boolean(r.spec && r.spec.suspensionBroken),
-        wearArmor: r.spec ? (r.spec.wearArmor || 0) : 0,
-        liftArmor: r.spec ? (r.spec.liftArmor || 0) : 0,
-        liftFactor: r.spec ? (r.spec.liftFactor ?? 0.5) : 0.5,
-        hasLightBar: Boolean(r.hasLightBar),
-        hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
-        hasSnorkel: Boolean(r.hasSnorkel),
-        brokenPartLabels: Array.isArray(r.brokenPartLabels) ? r.brokenPartLabels : [],
-        splineIdx: r.splineIdx,
-        trackT: r.trackT,
-        lap: r.lap,
-        sectorPassed: r.sectorPassed,
-        totalProgress: r.totalProgress,
-        startedRace: r.startedRace,
-        finished: r.finished,
-        finishTime: r.finishTime,
-        lapStartTime: r.lapStartTime,
-        bestLapTime: r.bestLapTime,
-        wrongWay: r.wrongWay,
-        exploded: r.exploded,
-        explodeTimer: r.explodeTimer,
-        dnfReason: r.dnfReason || null,
-        disconnected: (r.playerNum === 1 || r.playerNum === 2) &&
-          !this.clients.get(r.playerNum === 1 ? 'P1' : 'P2')?.connected,
-        rank: r.rank,
-      })),
-      boulders: this.sim.boulders.map((b) => ({
-        id: b.id,
-        x: b.x,
-        y: b.y,
-        z: b.z,
-        groundZ: b.groundZ,
-        vx: b.vx || 0,
-        vy: b.vy || 0,
-        vz: b.vz || 0,
-        size: b.size,
-        radius: b.radius,
-        height: b.height,
-        weightFactor: b.weightFactor,
-        variant: b.variant || 0,
-        hit: Boolean(b.hit),
-        stoppedTimer: b.stoppedTimer || 0,
-        despawned: Boolean(b.despawned),
-      })),
+      racers: this.sim.racers.map((r) => {
+        const key = r.playerNum === 1 ? 'P1' : (r.playerNum === 2 ? 'P2' : r.id);
+        const disconnected = (r.playerNum === 1 || r.playerNum === 2) &&
+          !this.clients.get(key)?.connected;
+        return serializeRacerSnapshot(r, { idOverride: key, disconnected });
+      }),
+      boulders: serializeBouldersSnapshot(this.sim.boulders, { hitOnly: true }),
     };
+    const sent = new Set();
     for (const client of this.clients.values()) {
-      if (client.connected) sendJson(client.ws, payload);
+      if (client.connected && client.ws && !sent.has(client.ws)) {
+        sent.add(client.ws);
+        sendJson(client.ws, payload);
+      }
     }
   }
 
@@ -551,6 +664,6 @@ export class PrivateRaceRoom {
     if (this.interval) clearInterval(this.interval);
     if (this.ownerHeartbeatInterval) clearInterval(this.ownerHeartbeatInterval);
     if (this.reconnectGraceTimer) clearTimeout(this.reconnectGraceTimer);
-    if (this.onClose) this.onClose(this.id);
+    if (this.onClose) this.onClose(`${this.id}:${this.round}`);
   }
 }

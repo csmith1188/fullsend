@@ -389,3 +389,185 @@ export function replaySinglePlayerRace({
     diagnostics,
   };
 }
+
+/**
+ * Fast, forgiving secondary anti-cheat audit of a live server-simulated race.
+ * Replays ONLY the inputs the server actually applied (from ServerInputRecorder)
+ * against the same frozen descriptor & seed, and compares ONLY the human racer(s)
+ * against the live terminal outcome.
+ *
+ * - Passes small drift (up to max(2.5s, 3%)).
+ * - Passes if the audit itself encounters an internal error (logged, never blocks legit players).
+ * - Flags GROSS_MISMATCH only if a human's live outcome is grossly better than the replay
+ *   (impossibly fast finish, or clean finish against a replay wreck / far-incomplete run).
+ */
+export function auditLiveServerRace({
+  descriptor,
+  serverInputLog = null,
+  liveTerminal = null,
+  track = null,
+}) {
+  const t0 = performance.now();
+  try {
+    if (!descriptor || !liveTerminal) {
+      return {
+        ok: true,
+        verdict: 'AUDIT_SKIPPED',
+        cpuMs: Math.round((performance.now() - t0) * 100) / 100,
+        reason: 'Missing descriptor or liveTerminal for audit.',
+      };
+    }
+
+    const p1Live = liveTerminal.p1 || null;
+    const p2Live = descriptor.player2Active ? (liveTerminal.p2 || null) : null;
+    const anyCleanHumanFinish =
+      Boolean(p1Live && p1Live.finished && !p1Live.exploded) ||
+      Boolean(p2Live && p2Live.finished && !p2Live.exploded);
+
+    // Forfeits / wrecks / DNFs never need to be withheld by anti-cheat
+    if (!anyCleanHumanFinish) {
+      return {
+        ok: true,
+        verdict: 'PASS_NON_FINISH',
+        cpuMs: Math.round((performance.now() - t0) * 100) / 100,
+      };
+    }
+
+    const p1RLE = serverInputLog && Array.isArray(serverInputLog.P1) ? serverInputLog.P1 : null;
+    const p2RLE = serverInputLog && Array.isArray(serverInputLog.P2) ? serverInputLog.P2 : [];
+    if (!p1RLE || p1RLE.length === 0) {
+      return {
+        ok: true,
+        verdict: 'AUDIT_SKIPPED_NO_LOG',
+        cpuMs: Math.round((performance.now() - t0) * 100) / 100,
+      };
+    }
+
+    const p1Decoded = decodeInputsRLEStrict(p1RLE, MAX_REPLAY_TICKS);
+    const p2Decoded = descriptor.player2Active
+      ? decodeInputsRLEStrict(p2RLE, MAX_REPLAY_TICKS)
+      : { ok: true, frames: [] };
+    if (!p1Decoded.ok || !p2Decoded.ok) {
+      return {
+        ok: true,
+        verdict: 'AUDIT_ERROR_PASSED',
+        cpuMs: Math.round((performance.now() - t0) * 100) / 100,
+        reason: 'Could not decode server input log.',
+      };
+    }
+
+    const resolvedTrack = track || loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
+    const sim = createRaceSimulation(descriptor, resolvedTrack);
+    if (!sim.ok) {
+      return {
+        ok: true,
+        verdict: 'AUDIT_ERROR_PASSED',
+        cpuMs: Math.round((performance.now() - t0) * 100) / 100,
+        reason: sim.error || 'Audit sim init failed.',
+      };
+    }
+
+    const p1Frames = p1Decoded.frames;
+    const p2Frames = p2Decoded.frames;
+    const maxTicks = Math.min(
+      MAX_REPLAY_TICKS,
+      Math.max(Number(liveTerminal.terminalTick) || 0, p1Frames.length, p2Frames.length) + 180
+    );
+
+    const dummyParticles = [];
+    let p1Cursor = 0;
+    let p2Cursor = 0;
+    for (let tick = 0; tick < maxTicks; tick++) {
+      dummyParticles.length = 0;
+      const p1Input = (sim.p1 && !sim.p1.finished)
+        ? (p1Cursor < p1Frames.length ? p1Frames[p1Cursor++] : makeNeutralInput())
+        : null;
+      const p2Input = (sim.player2Active && sim.p2 && !sim.p2.finished)
+        ? (p2Cursor < p2Frames.length ? p2Frames[p2Cursor++] : makeNeutralInput())
+        : null;
+
+      const stepRes = stepRaceSimulation(sim, {
+        p1Input,
+        p2Input,
+        isRacing: true,
+        particles: dummyParticles,
+        collectCollisionEvents: false,
+      });
+      if (stepRes.allHumansDone) break;
+    }
+
+    const checkHuman = (label, live, replayRacer) => {
+      if (!live || !live.finished || live.exploded) return null;
+      const liveTime = Number(live.finishTime);
+      if (!Number.isFinite(liveTime) || liveTime < 1.0) {
+        return {
+          racer: label,
+          code: 'IMPOSSIBLE_FINISH_TIME',
+          detail: `${label} live finish time (${liveTime}s) is impossibly fast.`,
+        };
+      }
+      if (!replayRacer) return null;
+      if (replayRacer.exploded) {
+        return {
+          racer: label,
+          code: 'LIVE_FINISH_REPLAY_WRECK',
+          detail: `${label} live clean finish (${liveTime.toFixed(2)}s) vs replay wreck (${replayRacer.dnfReason || 'wreck'}).`,
+        };
+      }
+      if (replayRacer.finished && Number.isFinite(replayRacer.finishTime)) {
+        const replayTime = Number(replayRacer.finishTime);
+        const allowedDrift = Math.max(2.5, replayTime * 0.03);
+        if (replayTime - liveTime > allowedDrift) {
+          return {
+            racer: label,
+            code: 'LIVE_TIME_TOO_FAST',
+            detail: `${label} live time (${liveTime.toFixed(2)}s) faster than replay (${replayTime.toFixed(2)}s) beyond tolerance (${allowedDrift.toFixed(2)}s).`,
+          };
+        }
+        return null;
+      }
+      // Replay did not finish within tick budget — only fail if grossly short of finish line
+      const totalLaps = Number(descriptor.totalLaps) || 3;
+      const progressShortfall = totalLaps - (Number(replayRacer.totalProgress) || 0);
+      if (progressShortfall > 0.35) {
+        return {
+          racer: label,
+          code: 'REPLAY_FAR_INCOMPLETE',
+          detail: `${label} live finished (${liveTime.toFixed(2)}s) but replay was ${progressShortfall.toFixed(2)} laps short.`,
+        };
+      }
+      return null;
+    };
+
+    const mismatch =
+      checkHuman('P1', p1Live, sim.p1) ||
+      (descriptor.player2Active ? checkHuman('P2', p2Live, sim.p2) : null);
+
+    const cpuMs = Math.round((performance.now() - t0) * 100) / 100;
+    if (mismatch) {
+      return {
+        ok: false,
+        verdict: 'GROSS_MISMATCH',
+        code: mismatch.code,
+        error: mismatch.detail,
+        cpuMs,
+        replayTicks: sim.tick,
+      };
+    }
+
+    return {
+      ok: true,
+      verdict: 'PASS',
+      cpuMs,
+      replayTicks: sim.tick,
+    };
+  } catch (err) {
+    console.warn('[Audit] Live audit error (passing live result):', err?.message || err);
+    return {
+      ok: true,
+      verdict: 'AUDIT_ERROR_PASSED',
+      cpuMs: Math.round((performance.now() - t0) * 100) / 100,
+      reason: err?.message || String(err),
+    };
+  }
+}

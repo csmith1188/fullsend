@@ -10,6 +10,7 @@
     "migrate": "node db/migrate-all.js",
     "generate-assets": "node tools/generate-assets.mjs",
     "map-editor": "node tools/map-editor/server.mjs",
+    "balance-sim": "node tools/balance-sim/server.mjs",
     "test:gamepad-controls": "node tools/test-gamepad-controls.mjs",
     "test:live-authority": "node tools/test-live-authority.mjs",
     "test:live-load": "node tools/test-live-load.mjs"

@@ -30,6 +30,17 @@ import {
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
 import { PrivateRaceRoom } from './private-race-room.mjs';
+import {
+  SNAPSHOT_EVERY_TICKS,
+  FINISH_GRACE_SEC,
+  MAX_RACE_TIME_SEC,
+  serializeRacerSnapshot as serializeRacerSnapshotCore,
+  serializeBouldersSnapshot,
+  ServerInputRecorder,
+  stepHumanFinishWindow,
+  computeOfficialStandingsSnapshot,
+} from './race-room-core.mjs';
+import { recordServerRaceLeaderboardEntry } from './leaderboard-service.mjs';
 import { loadServerTrack } from './track-loader.mjs';
 import {
   loadPlayerSave,
@@ -46,10 +57,7 @@ const MAX_PLAYERS = RACE_GRID_SIZE;
 const MIN_PLAYERS = 2;
 const WAIT_FOR_MORE_MS = 15000;
 const FIXED_DT = 1 / 60;
-const SNAPSHOT_EVERY_TICKS = 2; // 30 Hz snapshots from 60 Hz sim for tight position & collision sync
-const MAX_INPUTS_PER_SEC = 120;
-const FINISH_GRACE_SEC = 25; // Seconds after 1st connected human finishes before race concludes
-const MAX_RACE_TIME_SEC = 300; // Hard 5-minute race cap so a room can never hang indefinitely
+const MAX_INPUTS_PER_SEC = 180;
 const WS_MAX_PAYLOAD_BYTES = 16 * 1024;
 const ROUND_INTERMISSION_MS = 10000;
 
@@ -185,6 +193,11 @@ class OnlineRaceRoom {
     this.entryFee = 0;
     this.dbGet = options && options.dbGet ? options.dbGet : null;
     this.dbRun = options && options.dbRun ? options.dbRun : null;
+    this.dbAll = options && options.dbAll ? options.dbAll : null;
+    this.seed = crypto.randomBytes(4).readUInt32BE(0) || 1;
+    this.inputRecorder = new ServerInputRecorder();
+    this.finishLatched = false;
+    this.humansDoneNotified = false;
     const singleMapPool = getMapsByCup('blue-square');
     this.maps = this.mode === 'tournament'
       ? getMapsByCup(this.cup.id)
@@ -710,42 +723,164 @@ class OnlineRaceRoom {
       const sorted = [...this.racers].sort((a, b) => b.totalProgress - a.totalProgress);
       sorted.forEach((r, idx) => { r.rank = idx + 1; });
 
-      // Check finish condition for connected humans:
-      // Finish once all connected humans are done, OR once the post-winner finish grace
-      // timer expires, OR once the hard race time cap is reached (prevents stuck rooms
-      // if a low-FPS or tabbed-out client cannot complete the track).
+      // Record server-applied inputs for humans for top-5 disk replays
+      for (const c of this.clients.values()) {
+        if (c.racer && !c.racer.finished && !c.racer.exploded) {
+          this.inputRecorder.record(c.racerId, c.latestInput);
+        }
+      }
+
+      // Check finish condition for connected humans (60s grace window -> no-part-break DNF)
       const connectedHumans = Array.from(this.clients.values()).filter((c) => c.connected);
       if (connectedHumans.length === 0) {
         this.close();
         return;
       }
-      const allHumansDone = connectedHumans.every((c) => isRacerDone(c.racer));
 
-      if (!allHumansDone && this.finishGraceTimer === null) {
-        const anyHumanFinished = connectedHumans.some((c) => c.racer && c.racer.finished && !c.racer.exploded);
-        if (anyHumanFinished) {
-          this.finishGraceTimer = FINISH_GRACE_SEC;
-        }
-      }
-
-      let graceExpired = false;
-      if (this.finishGraceTimer !== null) {
-        this.finishGraceTimer = Math.max(0, this.finishGraceTimer - dt);
-        if (this.finishGraceTimer <= 0) {
-          graceExpired = true;
-        }
-      }
+      const winCheck = stepHumanFinishWindow({
+        humanRacers: connectedHumans.map((c) => c.racer).filter(Boolean),
+        finishGraceTimer: this.finishGraceTimer,
+        dt,
+      });
+      this.finishGraceTimer = winCheck.finishGraceTimer;
 
       const maxTimeExpired = this.raceTime >= MAX_RACE_TIME_SEC;
 
-      if (allHumansDone || graceExpired || maxTimeExpired) {
-        this._finishMatch(sorted);
+      if (winCheck.allHumansDone || maxTimeExpired) {
+        const anyAiRunning = this.racers.some((r) => !r.isHuman && !isRacerDone(r));
+        if (this.mode === 'tournament' && anyAiRunning && !maxTimeExpired) {
+          this.phase = 'ROUND_WAIT_NEXT';
+          this._broadcastRoundHumansDone();
+        } else {
+          this._finishMatch(sorted);
+          return;
+        }
+      }
+    } else if (this.phase === 'ROUND_WAIT_NEXT') {
+      // Humans are done; AI continue racing live until all finish or any human clicks Next.
+      this.tickCount++;
+      this.raceTime += dt;
+      for (const r of this.racers) {
+        if (!r.isHuman && !r.exploded && !r.finished) {
+          const input = computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps);
+          stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
+        }
+      }
+      resolveRacerCollisions(this.racers, this.dummyParticles);
+      resolveBoulderCollisions(this.racers, this.boulders, this.dummyParticles);
+      stepBoulders(this.boulders, this.track, dt, this.dummyParticles);
+      const anyAiRunning = this.racers.some((r) => !r.isHuman && !isRacerDone(r));
+      if (!anyAiRunning || this.raceTime >= MAX_RACE_TIME_SEC) {
+        this._finishMatch([...this.racers].sort((a, b) => b.totalProgress - a.totalProgress));
         return;
+      }
+    } else if (this.phase === 'POST_FINISH_AI' || this.phase === 'INTERMISSION') {
+      // Keep AI visually racing in clients after official result is locked
+      const anyAiRunning = this.racers.some((r) => !r.isHuman && !isRacerDone(r));
+      if (anyAiRunning) {
+        this.tickCount++;
+        this.raceTime += dt;
+        for (const r of this.racers) {
+          if (!r.isHuman && !r.exploded && !r.finished) {
+            const input = computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps);
+            stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
+          }
+        }
+        resolveRacerCollisions(this.racers, this.dummyParticles);
+        resolveBoulderCollisions(this.racers, this.boulders, this.dummyParticles);
+        stepBoulders(this.boulders, this.track, dt, this.dummyParticles);
       }
     }
 
     if (this.tickCount % SNAPSHOT_EVERY_TICKS === 0) {
       this._broadcastSnapshot();
+    }
+  }
+
+  handleFastForward() {
+    if (this.closed || this.finishLatched) return;
+    if (this.phase === 'ROUND_WAIT_NEXT') {
+      this._finishMatch([...this.racers].sort((a, b) => b.totalProgress - a.totalProgress));
+    }
+  }
+
+  _broadcastRoundHumansDone() {
+    if (this.humansDoneNotified) return;
+    this.humansDoneNotified = true;
+    const sorted = [...this.racers].sort((a, b) => {
+      const aFin = a.finished && !a.exploded;
+      const bFin = b.finished && !b.exploded;
+      if (aFin && bFin) return (a.finishTime || Infinity) - (b.finishTime || Infinity);
+      if (aFin) return -1;
+      if (bFin) return 1;
+      return (b.totalProgress || 0) - (a.totalProgress || 0);
+    });
+    const liveStandings = sorted.map((r, idx) => {
+      const entry = this.tournamentStandings.get(r.id);
+      return {
+        rank: idx + 1,
+        id: r.id,
+        displayName: (entry && entry.displayName) || r.displayName || r.name,
+        buildName: (entry && entry.buildName) || r.buildName || r.name,
+        isHuman: Boolean(entry ? entry.isHuman : r.isHuman),
+        body: r.body || 'suv',
+        color: r.color || LIVERY_RGB[0],
+        finished: Boolean(r.finished),
+        exploded: Boolean(r.exploded),
+        dnfReason: r.dnfReason || null,
+        finishTime: r.finished && !r.exploded ? r.finishTime : null,
+        roundPoints: r.exploded ? 0 : (TOURNAMENT_POINTS[idx] || 0),
+      };
+    });
+    for (const c of this.clients.values()) {
+      if (c.connected && c.ws && c.ws.readyState === WebSocket.OPEN) {
+        sendJson(c.ws, {
+          type: 'round_humans_done',
+          mode: this.mode,
+          round: this.round,
+          canFastForward: true,
+          liveStandings,
+        });
+      }
+    }
+  }
+
+  async _recordPublicLeaderboardFinishes() {
+    if (!this.dbGet || !this.dbRun || !this.dbAll) return;
+    const db = { get: this.dbGet, run: this.dbRun, all: this.dbAll };
+    const weather = this.isRain ? 'rain' : 'clear';
+    const serverInputLog = this.inputRecorder.toJSON();
+    for (const c of this.clients.values()) {
+      const r = c.racer;
+      if (!r || !r.finished || r.exploded || !(r.finishTime > 0)) continue;
+      try {
+        await recordServerRaceLeaderboardEntry(db, {
+          mapId: this.mapDef.id,
+          weather,
+          isWet: Boolean(this.isRain),
+          userId: c.userId ?? null,
+          playerName: c.username || 'PLAYER',
+          buildName: c.buildName || 'CUSTOM 4X4',
+          finishTime: Number(r.finishTime),
+          bestLapTime: r.bestLapTime,
+          totalLaps: this.totalLaps,
+          replayPayload: {
+            mode: this.mode === 'tournament' ? 'ONLINE_TOURNAMENT' : 'ONLINE_CONTEST',
+            raceId: this.id,
+            round: this.round,
+            mapId: this.mapDef.id,
+            weather,
+            isRain: Boolean(this.isRain),
+            seed: this.seed,
+            totalLaps: this.totalLaps,
+            serverInputLog,
+            terminalTick: this.tickCount,
+            raceTime: this.raceTime,
+          },
+        });
+      } catch (err) {
+        console.warn('[Online] Leaderboard record warning:', err?.message || err);
+      }
     }
   }
 
@@ -880,8 +1015,10 @@ class OnlineRaceRoom {
   }
 
   async _finishMatch(sortedRacers) {
-    if (this.phase === 'FINISHED' || this.phase === 'INTERMISSION') return;
+    if (this.finishLatched || this.phase === 'FINISHED' || this.phase === 'INTERMISSION') return;
+    this.finishLatched = true;
     this._broadcastSnapshot();
+    await this._recordPublicLeaderboardFinishes();
 
     if (this.mode === 'tournament') {
       const extrapolatedRacers = extrapolateUnfinishedRacers({
@@ -1257,6 +1394,10 @@ class OnlineRaceRoom {
     this.countdownTimer = 3.0;
     this.raceTime = 0;
     this.finishGraceTimer = null;
+    this.finishLatched = false;
+    this.humansDoneNotified = false;
+    this.seed = crypto.randomBytes(4).readUInt32BE(0) || 1;
+    this.inputRecorder.reset();
     this.boulders = spawnTrackBoulders(this.track);
     this._resetRacersForNextRound();
     this._broadcastMatchStart();
@@ -1294,7 +1435,7 @@ export function attachOnlineServer({
   });
   const activeRooms = new Map();
   const privateRooms = new Map();
-  const db = { get: dbGet, run: dbRun };
+  const db = { get: dbGet, run: dbRun, all: dbAll };
   // Recover persisted live terminal results on process startup. This only
   // retries terminal jobs that reached FINISHING; it never recreates an active room.
   setImmediate(async () => {
@@ -1609,7 +1750,7 @@ export function attachOnlineServer({
     const room = new OnlineRaceRoom(
       roomId,
       eligible,
-      { mode: lobby.mode, cup: lobby.cup, cupClass: lobby.cupClass, classId: cupClass.id, dbGet, dbRun },
+      { mode: lobby.mode, cup: lobby.cup, cupClass: lobby.cupClass, classId: cupClass.id, dbGet, dbRun, dbAll },
       (closedId) => {
         activeRooms.delete(closedId);
       }
@@ -2060,7 +2201,15 @@ export function attachOnlineServer({
               sendJson(ws, { type: 'private_join_error', code: 'ROUND_MISMATCH', error: 'Race descriptor mismatch.' });
               return;
             }
-            let room = privateRooms.get(raceId);
+            const roomKey = `${raceId}:${round}`;
+            // Close any previous round room for the same raceId so round N+1 never reuses round N
+            for (const [existingKey, existingRoom] of privateRooms.entries()) {
+              if (existingKey.startsWith(`${raceId}:`) && existingKey !== roomKey) {
+                existingRoom.close();
+                privateRooms.delete(existingKey);
+              }
+            }
+            let room = privateRooms.get(roomKey);
             if (room) {
               room.bindSocket(ws, descriptor.player2Active ? ['P1', 'P2'] : ['P1']);
             } else {
@@ -2076,9 +2225,10 @@ export function attachOnlineServer({
                 username: entry.username,
                 dbGet,
                 dbRun,
-                onClose: (closedId) => privateRooms.delete(closedId),
+                dbAll,
+                onClose: (closedKey) => privateRooms.delete(closedKey),
               });
-              privateRooms.set(raceId, room);
+              privateRooms.set(roomKey, room);
               dbRun(
                 `UPDATE race_sessions
                  SET owner_token = ?, owner_heartbeat = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
@@ -2105,6 +2255,10 @@ export function attachOnlineServer({
       } else if (msg.type === 'resume_request') {
         if (entry.room && typeof entry.room.handleResume === 'function') {
           entry.room.handleResume(ws, msg.commandId);
+        }
+      } else if (msg.type === 'fast_forward_round') {
+        if (entry.room && typeof entry.room.handleFastForward === 'function') {
+          entry.room.handleFastForward();
         }
       } else if (msg.type === 'join_queue') {
         joinLobby(

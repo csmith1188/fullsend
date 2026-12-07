@@ -6091,16 +6091,27 @@ export class CanvasMenuUI {
     }
 
     // Bottom Action Buttons
-    const btns = [];
-    btns.push({ id: 'finish-0', label: f.primaryLabel || 'RACE AGAIN', variant: 'secondary', onClick: f.onPrimary });
-    if (f.showSecondary) {
-      btns.push({ id: 'finish-1', label: f.secondaryLabel || 'TRACKS', variant: 'secondary', onClick: f.onSecondary });
+    let btns = [];
+    if (Array.isArray(f.buttons) && f.buttons.length > 0) {
+      btns = f.buttons.map((b, idx) => ({
+        id: `finish-${idx}`,
+        label: b.label,
+        variant: b.variant || 'secondary',
+        disabled: Boolean(b.disabled || !b.onClick),
+        onClick: b.disabled ? null : b.onClick,
+      }));
+    } else {
+      btns.push({ id: 'finish-0', label: f.primaryLabel || 'RACE AGAIN', variant: 'secondary', disabled: !f.onPrimary, onClick: f.onPrimary });
+      if (f.showSecondary) {
+        btns.push({ id: 'finish-1', label: f.secondaryLabel || 'TRACKS', variant: 'secondary', disabled: !f.onSecondary, onClick: f.onSecondary });
+      }
+      btns.push({ id: `finish-${btns.length}`, label: 'MENU', variant: 'danger', disabled: false, onClick: vm.actions.quitToMenu });
     }
-    btns.push({ id: `finish-${btns.length}`, label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu });
 
-    const bw = 224;
     const gap = 12;
-    const totalW = btns.length * bw + (btns.length - 1) * gap;
+    const maxRowW = fw - 36;
+    const bw = Math.min(224, Math.floor((maxRowW - gap * Math.max(0, btns.length - 1)) / Math.max(1, btns.length)));
+    const totalW = btns.length * bw + Math.max(0, btns.length - 1) * gap;
     const sx = Math.round((UI_W - totalW) * 0.5);
     const by = fy + fh - 60;
 
@@ -6113,8 +6124,8 @@ export class CanvasMenuUI {
         h: DIM.BTN_H,
         label: b.label,
         variant: b.variant,
-        font: FONT.BODY,
-        disabled: !b.onClick,
+        font: btns.length >= 4 ? FONT.SMALL : FONT.BODY,
+        disabled: Boolean(b.disabled || !b.onClick),
         focusId,
         onClick: b.onClick,
       });

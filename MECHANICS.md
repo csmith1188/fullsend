@@ -363,7 +363,8 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - **Anti-Cheat Sectors**: Each lap requires passing three sequential track progress checkpoints (`t >= 0.22`, `t >= 0.48`, `t >= 0.74`) before crossing the start/finish line.
 - **Wrong Way**: Driving opposite the spline tangent at speed (`> 39` units/s) flashes a `WRONG WAY!` warning.
 - **Tournament Points**: `1st: 10`, `2nd: 7`, `3rd: 5`, `4th: 3`, `5th: 2`, `6th: 1`, `Wrecked (DNF): 0`.
-- **Time Trial Leaderboards**: Persistent per-map top-6 boards stored in SQLite and seeded with 5 AI rival benchmarks (`0.94×` to `1.24×` par time). Separate leaderboards exist for **Clear** (`1.00×` par), **Wet** (`1.08×` par, `WET` badge), **Night** (`1.04×` par, `NIGHT` badge), and **Hell** (`1.14×` par, `HELL` badge)—the Time Trial menu defaults to the Clear board, while the finish screen displays the leaderboard matching the race's weather condition (defaulting to Clear).
+- **Leaderboards & Top-5 Server Replays**: Persistent per-map, per-weather top-5 boards stored in SQLite and seeded with 5 AI rival benchmarks (`0.94×` to `1.24×` par time). Every clean finish from a server-authorized race (Time Trial, Contest, Tournament round, or Public Online) posts to the board matching that track and weather (**Clear** `1.00×`, **Wet** `1.08×`, **Night** `1.04×`, **Hell** `1.14×`). The top 5 real (non-rival) server runs per track and weather are saved as replay JSON files on server disk (`data/replays/`), with older runs pruned as faster runs displace them.
+- **Human Finish Window & AI Fast-Forward**: In multi-racer server-authorized races, once the first human cleanly finishes, remaining humans have **60 seconds** to finish before receiving a **no-part-break DNF**. Once all humans are done or DNF, any player may click **Next** to run an instant headless server simulation for the official AI standings/points/payout while clients continue displaying the AI racing live.
 
 ---
 
