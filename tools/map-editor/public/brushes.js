@@ -239,6 +239,32 @@ export function enforceWallVisualOverrides(state, rect) {
   return anyWall ? { x0, y0, x1, y1 } : rect;
 }
 
+function makeBrushShapeMetrics(radius, shape, angleDeg) {
+  const isSquare = shape === 'square';
+  const rad = ((Number(angleDeg) || 0) * Math.PI) / 180;
+  const cosA = isSquare ? Math.cos(rad) : 1;
+  const sinA = isSquare ? Math.sin(rad) : 0;
+  const extent = isSquare
+    ? Math.ceil(radius * (Math.abs(cosA) + Math.abs(sinA)))
+    : Math.ceil(radius);
+  return { isSquare, cosA, sinA, extent, r2: radius * radius };
+}
+
+/**
+ * Returns normalized distance [0..1] inside brush shape, or > 1 if outside.
+ */
+function brushDistNorm(dx, dy, radius, m) {
+  if (m.isSquare) {
+    const lx = dx * m.cosA + dy * m.sinA;
+    const ly = -dx * m.sinA + dy * m.cosA;
+    const maxAxis = Math.max(Math.abs(lx), Math.abs(ly));
+    return maxAxis / radius;
+  }
+  const d2 = dx * dx + dy * dy;
+  if (d2 > m.r2) return 2;
+  return Math.sqrt(d2) / radius;
+}
+
 /**
  * Paint a paired track/texture dab onto surface and/or visual map buffers.
  * Walls in the surface code always override the visual texture with generated striped walls.
@@ -253,26 +279,24 @@ export function paintTextureDab(state, cx, cy, opts) {
   const hardness = clamp(opts.hardness ?? 0.85, 0.05, 1.0);
   const wallMask = opts.wallMask || 'all';
   const surfRGB = SURFACE_COLORS[surfaceType] || SURFACE_COLORS.OFFROAD;
+  const bm = makeBrushShapeMetrics(radius, opts.shape, opts.angleDeg);
 
-  const rCeil = Math.ceil(radius);
-  const x0 = Math.max(0, Math.floor(cx - rCeil));
-  const y0 = Math.max(0, Math.floor(cy - rCeil));
-  const x1 = Math.min(w - 1, Math.ceil(cx + rCeil));
-  const y1 = Math.min(h - 1, Math.ceil(cy + rCeil));
+  const x0 = Math.max(0, Math.floor(cx - bm.extent));
+  const y0 = Math.max(0, Math.floor(cy - bm.extent));
+  const x1 = Math.min(w - 1, Math.ceil(cx + bm.extent));
+  const y1 = Math.min(h - 1, Math.ceil(cy + bm.extent));
   if (x0 > x1 || y0 > y1) return null;
 
-  const r2 = radius * radius;
   const surfData = state.surfaceImageData.data;
   const mapData = state.mapImageData.data;
 
   for (let y = y0; y <= y1; y++) {
     const dy = y - cy;
-    const dy2 = dy * dy;
     const rowOff = y * w;
     for (let x = x0; x <= x1; x++) {
       const dx = x - cx;
-      const d2 = dx * dx + dy2;
-      if (d2 > r2) continue;
+      const distNorm = brushDistNorm(dx, dy, radius, bm);
+      if (distNorm > 1) continue;
       const pixIdx = rowOff + x;
       if (!passesHeightWallMask(surfData, pixIdx, wallMask)) continue;
 
@@ -286,7 +310,6 @@ export function paintTextureDab(state, cx, cy, opts) {
 
       if (paintVisual) {
         const [vr, vg, vb] = sampleVisualTextureRGB(surfaceType, x, y);
-        const distNorm = Math.sqrt(d2) / radius;
         if (hardness >= 0.99 || distNorm <= hardness) {
           mapData[idx] = vr;
           mapData[idx + 1] = vg;
@@ -428,24 +451,21 @@ export function paintMudDab(state, cx, cy, opts) {
   const erase = Boolean(opts.erase);
   const wallMask = opts.wallMask || 'all';
   const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
-  const rCeil = Math.ceil(radius);
-  const x0 = Math.max(0, Math.floor(cx - rCeil));
-  const y0 = Math.max(0, Math.floor(cy - rCeil));
-  const x1 = Math.min(w - 1, Math.ceil(cx + rCeil));
-  const y1 = Math.min(h - 1, Math.ceil(cy + rCeil));
+  const bm = makeBrushShapeMetrics(radius, opts.shape, opts.angleDeg);
+  const x0 = Math.max(0, Math.floor(cx - bm.extent));
+  const y0 = Math.max(0, Math.floor(cy - bm.extent));
+  const x1 = Math.min(w - 1, Math.ceil(cx + bm.extent));
+  const y1 = Math.min(h - 1, Math.ceil(cy + bm.extent));
   if (x0 > x1 || y0 > y1) return null;
 
-  const r2 = radius * radius;
   const mudData = state.mudImageData.data;
 
   for (let y = y0; y <= y1; y++) {
     const dy = y - cy;
-    const dy2 = dy * dy;
     const rowOff = y * w;
     for (let x = x0; x <= x1; x++) {
       const dx = x - cx;
-      const d2 = dx * dx + dy2;
-      if (d2 > r2) continue;
+      if (brushDistNorm(dx, dy, radius, bm) > 1) continue;
       const pixIdx = rowOff + x;
       if (!passesHeightWallMask(surfData, pixIdx, wallMask)) continue;
 
@@ -479,24 +499,22 @@ export function paintSceneryDab(state, cx, cy, opts) {
   const wallMask = opts.wallMask || 'all';
   const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
   const rgb = SCENERY_COLORS[sceneryType] || [255, 140, 0];
+  const bm = makeBrushShapeMetrics(radius, opts.shape, opts.angleDeg);
 
-  const rCeil = Math.ceil(radius);
-  const x0 = Math.max(0, Math.floor(cx - rCeil));
-  const y0 = Math.max(0, Math.floor(cy - rCeil));
-  const x1 = Math.min(w - 1, Math.ceil(cx + rCeil));
-  const y1 = Math.min(h - 1, Math.ceil(cy + rCeil));
+  const x0 = Math.max(0, Math.floor(cx - bm.extent));
+  const y0 = Math.max(0, Math.floor(cy - bm.extent));
+  const x1 = Math.min(w - 1, Math.ceil(cx + bm.extent));
+  const y1 = Math.min(h - 1, Math.ceil(cy + bm.extent));
   if (x0 > x1 || y0 > y1) return null;
 
-  const r2 = radius * radius;
   const data = state.sceneryImageData.data;
 
   for (let y = y0; y <= y1; y++) {
     const dy = y - cy;
-    const dy2 = dy * dy;
     const rowOff = y * w;
     for (let x = x0; x <= x1; x++) {
       const dx = x - cx;
-      if (dx * dx + dy2 > r2) continue;
+      if (brushDistNorm(dx, dy, radius, bm) > 1) continue;
       const pixIdx = rowOff + x;
       if (!passesHeightWallMask(surfData, pixIdx, wallMask)) continue;
       const idx = pixIdx * 4;
@@ -570,15 +588,13 @@ export function paintHeightDab(state, cx, cy, opts) {
   const mode = opts.mode || 'raise'; // 'raise' | 'lower' | 'flatten' | 'smooth'
   const targetHeight = clamp(opts.targetHeight ?? 12, 0, maxH);
   const wallMask = opts.wallMask || 'all'; // 'all' | 'lock_walls' | 'only_walls'
+  const bm = makeBrushShapeMetrics(radius, opts.shape, opts.angleDeg);
 
-  const rCeil = Math.ceil(radius);
-  const x0 = Math.max(0, Math.floor(cx - rCeil));
-  const y0 = Math.max(0, Math.floor(cy - rCeil));
-  const x1 = Math.min(w - 1, Math.ceil(cx + rCeil));
-  const y1 = Math.min(h - 1, Math.ceil(cy + rCeil));
+  const x0 = Math.max(0, Math.floor(cx - bm.extent));
+  const y0 = Math.max(0, Math.floor(cy - bm.extent));
+  const x1 = Math.min(w - 1, Math.ceil(cx + bm.extent));
+  const y1 = Math.min(h - 1, Math.ceil(cy + bm.extent));
   if (x0 > x1 || y0 > y1) return null;
-
-  const r2 = radius * radius;
 
   if (mode === 'smooth') {
     // Snapshot patch (with extra margin for wide multi-ring kernel)
@@ -606,16 +622,15 @@ export function paintHeightDab(state, cx, cy, opts) {
     const blendRate = clamp(strength * 1.45, 0.25, 1.0);
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
-      const dy2 = dy * dy;
       const row = y * w;
       for (let x = x0; x <= x1; x++) {
         const dx = x - cx;
-        const d2 = dx * dx + dy2;
-        if (d2 > r2) continue;
+        const distNorm = brushDistNorm(dx, dy, radius, bm);
+        if (distNorm > 1) continue;
         const pixIdx = row + x;
         if (!passesHeightWallMask(surfData, pixIdx, wallMask)) continue;
 
-        const t = 1 - Math.sqrt(d2) / radius;
+        const t = 1 - distNorm;
         const falloff = Math.pow(t * t * (3 - 2 * t), 0.55);
 
         let sum = 0;
@@ -640,16 +655,15 @@ export function paintHeightDab(state, cx, cy, opts) {
     const deltaScale = (mode === 'lower' ? -1 : 1) * strength * (maxH * 0.032);
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
-      const dy2 = dy * dy;
       const row = y * w;
       for (let x = x0; x <= x1; x++) {
         const dx = x - cx;
-        const d2 = dx * dx + dy2;
-        if (d2 > r2) continue;
+        const distNorm = brushDistNorm(dx, dy, radius, bm);
+        if (distNorm > 1) continue;
         const pixIdx = row + x;
         if (!passesHeightWallMask(surfData, pixIdx, wallMask)) continue;
 
-        const t = 1 - Math.sqrt(d2) / radius;
+        const t = 1 - distNorm;
         const falloff = t * t * (3 - 2 * t);
         const cur = heightFloat[pixIdx];
         if (mode === 'flatten') {

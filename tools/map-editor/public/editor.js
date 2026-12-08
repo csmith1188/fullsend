@@ -92,6 +92,9 @@ const state = {
 
   // Active mode & tool settings
   mode: 'track', // 'track' | 'height' | 'mud' | 'scenery' | 'spline' | 'camera'
+  splineTarget: 'main', // 'main' | 'branch:<idx>'
+  brushShape: 'circle', // 'circle' | 'square'
+  brushAngleDeg: 0, // 0..90 degrees for square brush
   trackTool: 'brush', // 'brush' | 'fill'
   trackPaintTarget: 'paired', // 'paired' | 'surface' | 'visual'
   surfaceType: SURFACE_TYPES.PAVEMENT,
@@ -433,7 +436,7 @@ function render2D() {
 
   // 7. Spline overlay
   if (state.layers.spline.visible && state.mapDef) {
-    splineEditor.drawOverlay(ctx2D, state.mapDef, state.view.zoom, state.mode === 'spline');
+    splineEditor.drawOverlay(ctx2D, state.mapDef, state.view.zoom, state.mode === 'spline', state.splineTarget);
   }
 
   // 8. 3D Camera Position + FOV Cone
@@ -494,11 +497,17 @@ function render2D() {
     if (radius > 0) {
       const invZ = 1 / Math.max(0.25, state.view.zoom);
       ctx2D.save();
-      ctx2D.beginPath();
-      ctx2D.arc(state.pointerWorld.x, state.pointerWorld.y, radius, 0, Math.PI * 2);
       ctx2D.strokeStyle = 'rgba(255, 255, 255, 0.9)';
       ctx2D.lineWidth = 1.4 * invZ;
-      ctx2D.stroke();
+      if (state.brushShape === 'square') {
+        ctx2D.translate(state.pointerWorld.x, state.pointerWorld.y);
+        ctx2D.rotate((state.brushAngleDeg * Math.PI) / 180);
+        ctx2D.strokeRect(-radius, -radius, radius * 2, radius * 2);
+      } else {
+        ctx2D.beginPath();
+        ctx2D.arc(state.pointerWorld.x, state.pointerWorld.y, radius, 0, Math.PI * 2);
+        ctx2D.stroke();
+      }
       ctx2D.restore();
     }
   }
@@ -525,6 +534,8 @@ function applyBrushAt(wx, wy, shiftKey) {
       paintSurface,
       paintVisual,
       wallMask: state.heightWallMask,
+      shape: state.brushShape,
+      angleDeg: state.brushAngleDeg,
     });
     const keys = ['map'];
     if (paintSurface) keys.push('surface');
@@ -535,6 +546,8 @@ function applyBrushAt(wx, wy, shiftKey) {
       radius: state.mudRadius,
       erase: state.mudTool === 'erase' || shiftKey,
       wallMask: state.heightWallMask,
+      shape: state.brushShape,
+      angleDeg: state.brushAngleDeg,
     });
     flushDirtyRect(['mud'], rect);
     sync3DThrottled(false);
@@ -544,6 +557,8 @@ function applyBrushAt(wx, wy, shiftKey) {
       sceneryType: state.sceneryType,
       erase: state.sceneryType === 'ERASE' || shiftKey,
       wallMask: state.heightWallMask,
+      shape: state.brushShape,
+      angleDeg: state.brushAngleDeg,
     });
     flushDirtyRect(['scenery'], rect);
   } else if (state.mode === 'height') {
@@ -556,6 +571,8 @@ function applyBrushAt(wx, wy, shiftKey) {
       mode: tool,
       targetHeight: state.heightTarget,
       wallMask: state.heightWallMask,
+      shape: state.brushShape,
+      angleDeg: state.brushAngleDeg,
     });
     flushDirtyRect(['height'], rect);
     sync3DThrottled(false);
@@ -637,6 +654,10 @@ canvas2D.addEventListener('mousedown', (e) => {
   if (state.mode === 'spline') {
     const beforeSnap = captureSnapshot(['mapDef']);
     const res = splineEditor.onPointerDown(state.mapDef, w.x, w.y, state.view.zoom, e.button, e.shiftKey);
+    if (res.selected) {
+      state.splineTarget = res.selected.kind === 'branch' ? `branch:${res.selected.branchIdx}` : 'main';
+      syncSplineTargetControls();
+    }
     if (res.changed) {
       pushUndo(beforeSnap);
       populateInspector();
@@ -821,6 +842,43 @@ window.addEventListener('mouseup', () => {
 
 canvas2D.addEventListener('wheel', (e) => {
   e.preventDefault();
+
+  // Ctrl + Mouse Wheel:
+  //  - Circle brush: increase/decrease active brush size
+  //  - Square brush: rotate between 0 and 90 degrees
+  if (e.ctrlKey) {
+    const dir = e.deltaY < 0 ? 1 : -1;
+    if (state.brushShape === 'square') {
+      state.brushAngleDeg = clamp(state.brushAngleDeg + dir * 5, 0, 90);
+      $('brush-angle').value = String(state.brushAngleDeg);
+      $('val-brush-angle').textContent = String(state.brushAngleDeg);
+      render2D();
+      return;
+    }
+
+    // Circle brush -> adjust active mode's brush size
+    const step = dir * 4;
+    if (state.mode === 'track') {
+      state.trackRadius = clamp(state.trackRadius + step, 2, 160);
+      $('track-radius').value = String(state.trackRadius);
+      $('val-track-radius').textContent = String(state.trackRadius);
+    } else if (state.mode === 'height') {
+      state.heightRadius = clamp(state.heightRadius + step, 4, 180);
+      $('height-radius').value = String(state.heightRadius);
+      $('val-height-radius').textContent = String(state.heightRadius);
+    } else if (state.mode === 'mud') {
+      state.mudRadius = clamp(state.mudRadius + step, 3, 140);
+      $('mud-radius').value = String(state.mudRadius);
+      $('val-mud-radius').textContent = String(state.mudRadius);
+    } else if (state.mode === 'scenery') {
+      state.sceneryRadius = clamp(state.sceneryRadius + dir * 2, 2, 80);
+      $('scenery-radius').value = String(state.sceneryRadius);
+      $('val-scenery-radius').textContent = String(state.sceneryRadius);
+    }
+    render2D();
+    return;
+  }
+
   const rect = canvas2D.getBoundingClientRect();
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
@@ -1170,13 +1228,76 @@ function populateInspector() {
   $('meta-cup').value = m.cup || 'green-circle';
   $('meta-laps').value = m.laps ?? 3;
   $('meta-partime').value = m.parTime ?? 68;
-  $('meta-halfwidth').value = m.trackHalfWidth ?? 46;
-  $('meta-walloffset').value = m.wallOffset ?? 76;
-  $('meta-maxheight').value = m.maxHeight ?? 44;
+  const halfW = m.trackHalfWidth ?? 46;
+  const wallOff = m.wallOffset ?? 76;
+  $('meta-halfwidth').value = halfW;
+  $('meta-walloffset').value = wallOff;
+  const maxH = m.maxHeight ?? 44;
+  $('meta-maxheight').value = maxH;
+  $('height-maxheight').value = maxH;
+  $('val-height-ratio').textContent = `${(maxH / 255).toFixed(3)} u/lvl`;
   $('meta-size').value = m.size ?? 1024;
 
   renderBranchesInspector();
   renderPitsInspector();
+  syncSplineTargetControls();
+}
+
+function getActiveSplineTarget() {
+  const m = state.mapDef;
+  if (!m) return { kind: 'main' };
+  const branches = m.branches || [];
+  if (state.splineTarget && state.splineTarget.startsWith('branch:')) {
+    const idx = Number(state.splineTarget.slice(7));
+    if (Number.isInteger(idx) && idx >= 0 && idx < branches.length) {
+      return { kind: 'branch', idx, branch: branches[idx] };
+    }
+  }
+  state.splineTarget = 'main';
+  return { kind: 'main' };
+}
+
+function syncSplineTargetControls() {
+  const m = state.mapDef;
+  const sel = $('spline-target');
+  if (!m || !sel) return;
+  const branches = m.branches || [];
+  const target = getActiveSplineTarget();
+
+  // Rebuild options to match current branches
+  const opts = [`<option value="main">Main Spline</option>`];
+  branches.forEach((br, idx) => {
+    const surf = br.surface === 'PAVEMENT' ? 'PAVEMENT' : 'DIRT';
+    opts.push(`<option value="branch:${idx}">Branch #${idx + 1} (${surf})</option>`);
+  });
+  sel.innerHTML = opts.join('');
+  sel.value = target.kind === 'branch' ? `branch:${target.idx}` : 'main';
+
+  const hwSlider = $('spline-halfwidth');
+  const woSlider = $('spline-walloffset');
+  if (target.kind === 'branch') {
+    const hw = target.branch.halfWidth ?? 26;
+    const wo = target.branch.wallOffset ?? 44;
+    hwSlider.min = '12';
+    hwSlider.max = '80';
+    hwSlider.value = String(hw);
+    $('val-spline-halfwidth').textContent = String(hw);
+    woSlider.min = '18';
+    woSlider.max = '120';
+    woSlider.value = String(wo);
+    $('val-spline-walloffset').textContent = String(wo);
+  } else {
+    const hw = m.trackHalfWidth ?? 46;
+    const wo = m.wallOffset ?? 76;
+    hwSlider.min = '12';
+    hwSlider.max = '120';
+    hwSlider.value = String(hw);
+    $('val-spline-halfwidth').textContent = String(hw);
+    woSlider.min = '20';
+    woSlider.max = '180';
+    woSlider.value = String(wo);
+    $('val-spline-walloffset').textContent = String(wo);
+  }
 }
 
 function renderBranchesInspector() {
@@ -1186,37 +1307,42 @@ function renderBranchesInspector() {
   list.innerHTML = '';
 
   branches.forEach((br, idx) => {
+    const hw = br.halfWidth ?? 26;
+    const wo = br.wallOffset ?? 44;
     const card = document.createElement('div');
     card.className = 'item-card';
+    card.dataset.branchCard = String(idx);
     card.innerHTML = `
       <div class="item-card-head">
         <span>Branch #${idx + 1} (${(br.points || []).length} pts)</span>
-        <button class="btn btn-sm btn-danger" data-del-branch="${idx}">Del</button>
+        <button class="btn btn-sm btn-danger" data-del-branch="${idx}" data-tooltip="Delete this alternate branch from the track.">Del</button>
       </div>
       <div class="field-2col">
-        <div class="field-row">
+        <div class="field-row" data-tooltip="Primary surface type along this branch (DIRT or PAVEMENT). Affects AI route selection and generated road texture.">
           <label>Surface</label>
           <select data-br-idx="${idx}" data-br-key="surface">
             <option value="DIRT" ${br.surface !== 'PAVEMENT' ? 'selected' : ''}>DIRT</option>
             <option value="PAVEMENT" ${br.surface === 'PAVEMENT' ? 'selected' : ''}>PAVEMENT</option>
           </select>
         </div>
-        <div class="field-row">
-          <label>Half-W</label>
-          <input type="number" min="12" max="80" value="${br.halfWidth ?? 26}" data-br-idx="${idx}" data-br-key="halfWidth" />
-        </div>
-      </div>
-      <div class="field-2col">
-        <div class="field-row">
-          <label>Wall Off</label>
-          <input type="number" min="18" max="120" value="${br.wallOffset ?? 44}" data-br-idx="${idx}" data-br-key="wallOffset" />
-        </div>
-        <div class="field-row">
+        <div class="field-row" data-tooltip="Peak hill elevation (world units) added at the branch midpoint as a smooth arch during asset generation.">
           <label>Crest H</label>
           <input type="number" step="0.5" min="0" max="30" value="${br.crestHeight ?? 0}" data-br-idx="${idx}" data-br-key="crestHeight" />
         </div>
       </div>
-      <label class="check-row">
+      <div class="field-2col">
+        <div class="field-row" data-tooltip="Half-width of the branch road in pixels from its centerline (total width = 2x).">
+          <label>Half-W</label>
+          <input type="number" min="12" max="80" value="${hw}" data-br-idx="${idx}" data-br-key="halfWidth" />
+          <input type="range" min="12" max="80" value="${hw}" data-br-idx="${idx}" data-br-slider="halfWidth" />
+        </div>
+        <div class="field-row" data-tooltip="Distance in pixels from the branch centerline to its outer boundary walls.">
+          <label>Wall Off</label>
+          <input type="number" min="18" max="120" value="${wo}" data-br-idx="${idx}" data-br-key="wallOffset" />
+          <input type="range" min="18" max="120" value="${wo}" data-br-idx="${idx}" data-br-slider="wallOffset" />
+        </div>
+      </div>
+      <label class="check-row" data-tooltip="Marks this branch as a rough/rocky shortcut so low-lift AI builds prefer the main road instead.">
         <input type="checkbox" ${br.rocky ? 'checked' : ''} data-br-idx="${idx}" data-br-key="rocky" />
         Rocky shortcut (low-lift AI avoids)
       </label>
@@ -1224,12 +1350,25 @@ function renderBranchesInspector() {
     list.appendChild(card);
   });
 
+  list.querySelectorAll('[data-branch-card]').forEach((card) => {
+    card.addEventListener('pointerdown', () => {
+      const idx = Number(card.dataset.branchCard);
+      if (state.splineTarget !== `branch:${idx}`) {
+        state.splineTarget = `branch:${idx}`;
+        syncSplineTargetControls();
+        render2D();
+      }
+    });
+  });
+
   list.querySelectorAll('[data-del-branch]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       const before = captureSnapshot(['mapDef']);
       state.mapDef.branches.splice(Number(btn.dataset.delBranch), 1);
       pushUndo(before);
       renderBranchesInspector();
+      syncSplineTargetControls();
       render2D();
     });
   });
@@ -1242,10 +1381,47 @@ function renderBranchesInspector() {
       const br = state.mapDef.branches[idx];
       if (!br) return;
       if (el.type === 'checkbox') br[key] = el.checked;
-      else if (el.type === 'number') br[key] = Number(el.value);
-      else br[key] = el.value;
+      else if (el.type === 'number') {
+        let v = Number(el.value);
+        if (key === 'halfWidth') v = clamp(Math.round(v || 26), 12, 80);
+        if (key === 'wallOffset') v = clamp(Math.round(v || 44), 18, 120);
+        br[key] = v;
+        el.value = String(v);
+        const slider = list.querySelector(`[data-br-idx="${idx}"][data-br-slider="${key}"]`);
+        if (slider) slider.value = String(v);
+      } else {
+        br[key] = el.value;
+      }
       pushUndo(before);
+      syncSplineTargetControls();
       render2D();
+    });
+  });
+
+  list.querySelectorAll('[data-br-slider]').forEach((slider) => {
+    let beforeSnap = null;
+    slider.addEventListener('pointerdown', () => {
+      beforeSnap = captureSnapshot(['mapDef']);
+    });
+    slider.addEventListener('input', () => {
+      if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+      const idx = Number(slider.dataset.brIdx);
+      const key = slider.dataset.brSlider;
+      const br = state.mapDef.branches[idx];
+      if (!br) return;
+      const v = Number(slider.value);
+      br[key] = v;
+      const numInput = list.querySelector(`[data-br-idx="${idx}"][data-br-key="${key}"]`);
+      if (numInput) numInput.value = String(v);
+      state.splineTarget = `branch:${idx}`;
+      syncSplineTargetControls();
+      render2D();
+    });
+    slider.addEventListener('change', () => {
+      if (beforeSnap) {
+        pushUndo(beforeSnap);
+        beforeSnap = null;
+      }
     });
   });
 }
@@ -1262,24 +1438,24 @@ function renderPitsInspector() {
     card.innerHTML = `
       <div class="item-card-head">
         <span>Pit Strip #${idx + 1}</span>
-        <button class="btn btn-sm btn-danger" data-del-pit="${idx}">Del</button>
+        <button class="btn btn-sm btn-danger" data-del-pit="${idx}" data-tooltip="Delete this pit repair strip from the track.">Del</button>
       </div>
       <div class="field-2col">
-        <div class="field-row">
+        <div class="field-row" data-tooltip="Normalized start position along the main spline (0.00 = start/finish line, 1.00 = end of lap).">
           <label>tStart</label>
           <input type="number" step="0.01" min="0" max="1" value="${pit.tStart}" data-pit-idx="${idx}" data-pit-key="tStart" />
         </div>
-        <div class="field-row">
+        <div class="field-row" data-tooltip="Normalized end position along the main spline (0.00–1.00).">
           <label>tEnd</label>
           <input type="number" step="0.01" min="0" max="1" value="${pit.tEnd}" data-pit-idx="${idx}" data-pit-key="tEnd" />
         </div>
       </div>
       <div class="field-2col">
-        <div class="field-row">
+        <div class="field-row" data-tooltip="Lateral offset in pixels from the main centerline (negative = left side, positive = right side).">
           <label>Lateral</label>
           <input type="number" step="1" min="-80" max="80" value="${pit.lateral}" data-pit-idx="${idx}" data-pit-key="lateral" />
         </div>
-        <div class="field-row">
+        <div class="field-row" data-tooltip="Half-width of the pit repair strip in pixels (total strip width = 2x).">
           <label>Half-Wid</label>
           <input type="number" step="1" min="4" max="30" value="${pit.halfWid ?? 9}" data-pit-idx="${idx}" data-pit-key="halfWid" />
         </div>
@@ -1393,6 +1569,23 @@ function bindUI() {
   // Mode buttons
   document.querySelectorAll('#mode-buttons .mode-btn').forEach((btn) => {
     btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  });
+
+  // Brush shape & square angle controls
+  document.querySelectorAll('#brush-shape-buttons .sub-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.brushShape = btn.dataset.bshape;
+      document.querySelectorAll('#brush-shape-buttons .sub-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.bshape === state.brushShape);
+      });
+      $('brush-angle-row').classList.toggle('hidden', state.brushShape !== 'square');
+      render2D();
+    });
+  });
+  $('brush-angle').addEventListener('input', (e) => {
+    state.brushAngleDeg = clamp(Number(e.target.value), 0, 90);
+    $('val-brush-angle').textContent = String(state.brushAngleDeg);
+    render2D();
   });
 
   // Track brush controls
@@ -1604,19 +1797,47 @@ function bindUI() {
     showToast(`Stamped spline as ${surf} onto visual + surface layers`, 2200);
   });
 
+  const applyMaxHeightChange = (rawVal) => {
+    if (!state.mapDef) return;
+    const newMaxH = clamp(Number(rawVal) || 44, 4, 300);
+    const oldMaxH = Math.max(1, Number(state.mapDef.maxHeight) || 44);
+    if (Math.abs(newMaxH - oldMaxH) < 1e-4) {
+      $('meta-maxheight').value = newMaxH;
+      $('height-maxheight').value = newMaxH;
+      return;
+    }
+
+    // Preserve the grayscale heightmap PNG ratios (0..255) and rescale world-unit heightFloat
+    const before = captureSnapshot(['mapDef', 'height']);
+    const scale = newMaxH / oldMaxH;
+    state.mapDef.maxHeight = newMaxH;
+    if (state.heightFloat) {
+      for (let i = 0; i < state.heightFloat.length; i++) {
+        state.heightFloat[i] = clamp(state.heightFloat[i] * scale, 0, newMaxH);
+      }
+      syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
+      state.heightCtx.putImageData(state.heightImageData, 0, 0);
+      state.heightHeatDirty = true;
+    }
+
+    $('meta-maxheight').value = newMaxH;
+    $('height-maxheight').value = newMaxH;
+    $('val-height-ratio').textContent = `${(newMaxH / 255).toFixed(3)} u/lvl`;
+
+    pushUndo(before);
+    sync3D(true);
+    render2D();
+    showToast(`Max Height set to ${newMaxH} (${(newMaxH / 255).toFixed(3)} u/lvl)`, 1800);
+  };
+
   // Inspector metadata bindings
   const bindMeta = (elId, key, isNum = false) => {
     $(elId).addEventListener('change', (e) => {
       if (!state.mapDef) return;
       const before = captureSnapshot(['mapDef']);
       state.mapDef[key] = isNum ? Number(e.target.value) : e.target.value;
-      if (key === 'maxHeight') {
-        syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
-        state.heightCtx.putImageData(state.heightImageData, 0, 0);
-        state.heightHeatDirty = true;
-      }
       pushUndo(before);
-      sync3D(key === 'maxHeight');
+      sync3D(false);
       render2D();
     });
   };
@@ -1626,9 +1847,67 @@ function bindUI() {
   bindMeta('meta-cup', 'cup');
   bindMeta('meta-laps', 'laps', true);
   bindMeta('meta-partime', 'parTime', true);
-  bindMeta('meta-halfwidth', 'trackHalfWidth', true);
-  bindMeta('meta-walloffset', 'wallOffset', true);
-  bindMeta('meta-maxheight', 'maxHeight', true);
+  $('spline-target').addEventListener('change', (e) => {
+    state.splineTarget = e.target.value || 'main';
+    syncSplineTargetControls();
+    render2D();
+  });
+
+  const applyMainRoadMetric = (key, rawVal, metaId, minV, maxV) => {
+    if (!state.mapDef) return;
+    const v = clamp(Math.round(Number(rawVal) || minV), minV, maxV);
+    const before = captureSnapshot(['mapDef']);
+    state.mapDef[key] = v;
+    $(metaId).value = v;
+    syncSplineTargetControls();
+    pushUndo(before);
+    render2D();
+  };
+  $('meta-halfwidth').addEventListener('change', (e) => {
+    applyMainRoadMetric('trackHalfWidth', e.target.value, 'meta-halfwidth', 12, 120);
+  });
+  $('meta-walloffset').addEventListener('change', (e) => {
+    applyMainRoadMetric('wallOffset', e.target.value, 'meta-walloffset', 20, 180);
+  });
+
+  const bindSplineSizingSlider = (sliderId, valId, mainKey, branchKey, mainMetaId, mainRange, branchRange) => {
+    let beforeSnap = null;
+    const slider = $(sliderId);
+    slider.addEventListener('pointerdown', () => {
+      if (state.mapDef) beforeSnap = captureSnapshot(['mapDef']);
+    });
+    slider.addEventListener('input', (e) => {
+      if (!state.mapDef) return;
+      if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+      const target = getActiveSplineTarget();
+      if (target.kind === 'branch') {
+        const v = clamp(Math.round(Number(e.target.value) || branchRange[0]), branchRange[0], branchRange[1]);
+        target.branch[branchKey] = v;
+        $(valId).textContent = String(v);
+        const list = $('branches-list');
+        const numInput = list.querySelector(`[data-br-idx="${target.idx}"][data-br-key="${branchKey}"]`);
+        const brSlider = list.querySelector(`[data-br-idx="${target.idx}"][data-br-slider="${branchKey}"]`);
+        if (numInput) numInput.value = String(v);
+        if (brSlider) brSlider.value = String(v);
+      } else {
+        const v = clamp(Math.round(Number(e.target.value) || mainRange[0]), mainRange[0], mainRange[1]);
+        state.mapDef[mainKey] = v;
+        $(mainMetaId).value = String(v);
+        $(valId).textContent = String(v);
+      }
+      render2D();
+    });
+    slider.addEventListener('change', () => {
+      if (beforeSnap) {
+        pushUndo(beforeSnap);
+        beforeSnap = null;
+      }
+    });
+  };
+  bindSplineSizingSlider('spline-halfwidth', 'val-spline-halfwidth', 'trackHalfWidth', 'halfWidth', 'meta-halfwidth', [12, 120], [12, 80]);
+  bindSplineSizingSlider('spline-walloffset', 'val-spline-walloffset', 'wallOffset', 'wallOffset', 'meta-walloffset', [20, 180], [18, 120]);
+  $('meta-maxheight').addEventListener('change', (e) => applyMaxHeightChange(e.target.value));
+  $('height-maxheight').addEventListener('change', (e) => applyMaxHeightChange(e.target.value));
 
   // Add Branch / Add Pit Strip
   $('btn-add-branch').addEventListener('click', () => {
@@ -1648,8 +1927,10 @@ function bindUI() {
         { x: Math.round(c + 120), y: Math.round(c + 60) },
       ],
     });
+    state.splineTarget = `branch:${state.mapDef.branches.length - 1}`;
     pushUndo(before);
     renderBranchesInspector();
+    syncSplineTargetControls();
     setMode('spline');
     render2D();
   });
@@ -1669,6 +1950,77 @@ function bindUI() {
   });
 
   window.addEventListener('resize', resize2DCanvas);
+  bindTooltips();
+}
+
+function bindTooltips() {
+  const tip = $('param-tooltip');
+  if (!tip) return;
+
+  let activeTarget = null;
+
+  const positionTooltip = (target) => {
+    const rect = target.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    const pad = 8;
+
+    // Prefer placing to the left of the right sidebar so it never covers inputs
+    let left = rect.left - tipRect.width - 10;
+    let top = rect.top + (rect.height - tipRect.height) * 0.5;
+
+    if (left < pad) {
+      left = Math.min(window.innerWidth - tipRect.width - pad, Math.max(pad, rect.left));
+      top = rect.top - tipRect.height - 8;
+      if (top < pad) {
+        top = rect.bottom + 8;
+      }
+    }
+
+    top = Math.max(pad, Math.min(window.innerHeight - tipRect.height - pad, top));
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  };
+
+  const show = (target) => {
+    const text = target?.dataset?.tooltip;
+    if (!text) return;
+    activeTarget = target;
+    tip.textContent = text;
+    tip.classList.remove('hidden');
+    positionTooltip(target);
+  };
+
+  const hide = () => {
+    activeTarget = null;
+    tip.classList.add('hidden');
+  };
+
+  document.addEventListener('pointerover', (e) => {
+    const target = e.target?.closest?.('[data-tooltip]');
+    if (target) {
+      if (target !== activeTarget) show(target);
+    } else if (activeTarget) {
+      hide();
+    }
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const target = e.target?.closest?.('[data-tooltip]');
+    if (target) show(target);
+  });
+
+  document.addEventListener('focusout', (e) => {
+    if (activeTarget && (!e.relatedTarget || !activeTarget.contains(e.relatedTarget))) {
+      hide();
+    }
+  });
+
+  document.addEventListener('scroll', () => {
+    if (activeTarget) positionTooltip(activeTarget);
+  }, true);
+
+  document.documentElement.addEventListener('pointerleave', hide);
+  window.addEventListener('blur', hide);
 }
 
 // ---------------------------------------------------------------------------

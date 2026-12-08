@@ -214,6 +214,8 @@ const gameState = {
     focalLength: MODE7.focalLength,
     rumbleY: 0,
     pitchY: 0,
+    speedLineTilt: 0,
+    playerNum: 1,
   },
   camera2: {
     x: 0,
@@ -224,6 +226,8 @@ const gameState = {
     focalLength: MODE7.focalLength,
     rumbleY: 0,
     pitchY: 0,
+    speedLineTilt: 0,
+    playerNum: 2,
   },
 };
 
@@ -2038,6 +2042,8 @@ function initCameraBehindRacer(cam, r) {
   cam.focalLength = MODE7.focalLength;
   cam.rumbleY = 0;
   cam.pitchY = 0;
+  cam.speedLineTilt = 0;
+  cam.playerNum = r.playerNum || 1;
 }
 
 function makeClientRequestId() {
@@ -6597,6 +6603,10 @@ function updateCameraForRacer(cam, p, dt) {
   while (diff < -Math.PI) diff += Math.PI * 2;
   cam.angle += diff * Math.min(1, 9.5 * dt);
 
+  cam.playerNum = p.playerNum || 1;
+  const targetTilt = Math.max(-0.55, Math.min(0.55, (p.visualYaw || 0) * 0.65 + diff * 0.85));
+  cam.speedLineTilt = (cam.speedLineTilt || 0) + (targetTilt - (cam.speedLineTilt || 0)) * Math.min(1, 10 * dt);
+
   const isBoosting = p.boostTimer > 0 || p.manualBoosting;
   const targetFocal = isBoosting ? MODE7.focalLength * 0.90 : MODE7.focalLength;
   cam.focalLength += (targetFocal - cam.focalLength) * Math.min(1, 7 * dt);
@@ -6807,6 +6817,14 @@ function stepSimulation(dt) {
           p2AuthDone,
           'P2'
         );
+      }
+    } else if (gameState.player) {
+      if (gameState.player.exploded || gameState.player.finished) {
+        gameState.player.controllerRumble = 0;
+      }
+      if (gameState.player.rumble > 0) {
+        gameState.player.rumble *= Math.exp(-(gameState.player.exploded ? 3.5 : 4.5) * dt);
+        if (gameState.player.rumble < 0.01) gameState.player.rumble = 0;
       }
     }
 
@@ -7245,7 +7263,7 @@ function loop(now) {
       const intensity = gameState.player.rumble || 0;
       if (intensity >= 2.5) {
         gamepad.rumble(0, 0.82, 0.70, 180);
-      } else if ((gameState.player.controllerRumble || 0) > 0.05 && gameState.player.integrity < 30) {
+      } else if (!gameState.player.exploded && (gameState.player.controllerRumble || 0) > 0.05 && gameState.player.integrity < 30) {
         gamepad.rumble(0, 0.12, 0.28, 110);
       } else {
         gamepad.stopRumble(0);
@@ -7257,7 +7275,7 @@ function loop(now) {
       const intensity = gameState.player2.rumble || 0;
       if (intensity >= 2.5) {
         gamepad.rumble(1, 0.82, 0.70, 180);
-      } else if ((gameState.player2.controllerRumble || 0) > 0.05 && gameState.player2.integrity < 30) {
+      } else if (!gameState.player2.exploded && (gameState.player2.controllerRumble || 0) > 0.05 && gameState.player2.integrity < 30) {
         gamepad.rumble(1, 0.12, 0.28, 110);
       } else {
         gamepad.stopRumble(1);

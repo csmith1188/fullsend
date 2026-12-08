@@ -1078,7 +1078,12 @@ export class WebGLMode7Renderer {
     );
 
     // -----------------------------------------------------------------------
-    // 4. Falling Rain Streaks Overlay
+    // 4. Radial Focal-Point Speed-Line Particles (>90 MPH, tilted by nose/turn/drift)
+    // -----------------------------------------------------------------------
+    this._renderSpeedLines(camera, horizonY, particles, vpW, vpH, yScale);
+
+    // -----------------------------------------------------------------------
+    // 5. Falling Rain Streaks Overlay
     // -----------------------------------------------------------------------
     if (isRain) {
       this._renderRainOverlay(vpW, vpH, camera.angle, timeSec, weatherMode.id === 'hell');
@@ -1223,6 +1228,7 @@ export class WebGLMode7Renderer {
     // Collect 3D particles
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
+      if (p.kind === 'speedline') continue;
       const dx = p.x - camX;
       const dy = p.y - camY;
       const z = dx * fx + dy * fy;
@@ -1545,6 +1551,122 @@ export class WebGLMode7Renderer {
       ctx.fillText(label, sx, py + pillH * 0.5 + 0.5);
     }
     ctx.restore();
+  }
+
+  _renderSpeedLines(camera, horizonY, particles, vpW, vpH, yScale) {
+    if (!particles || particles.length === 0) return;
+    const gl = this.gl;
+    const camOwner = camera.playerNum || 1;
+    const tilt = camera.speedLineTilt || 0;
+    const focalCx = vpW * 0.5 + tilt * vpW * 0.22;
+    const focalCy = horizonY + 42 * yScale;
+    const xAspect = 1.45;
+    const yAspect = 0.65 * yScale + 0.35;
+    const invW = 2.0 / vpW;
+    const invH = 2.0 / vpH;
+
+    let hasLines = false;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      if (p.kind === 'speedline' && (!p.ownerPlayerNum || p.ownerPlayerNum === camOwner)) {
+        hasLines = true;
+        break;
+      }
+    }
+    if (!hasLines) return;
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    gl.useProgram(this.billboardProg);
+    gl.uniform1i(this.bLoc.uTex, 0);
+    gl.uniform3f(this.bLoc.uFogColor, 0, 0, 0);
+    this.quadVertCount = 0;
+    this.quadBoundTex = this.whiteTex;
+
+    const d = this.quadData;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      if (p.kind !== 'speedline') continue;
+      if (p.ownerPlayerNum && p.ownerPlayerNum !== camOwner) continue;
+
+      const t = 1 - clamp(p.life / p.maxLife, 0, 1);
+      const fadeIn = Math.min(1, t / 0.18);
+      const fadeOut = Math.min(1, (1 - t) / 0.32);
+      const alpha = fadeIn * fadeOut * 0.68;
+      if (alpha <= 0.01) continue;
+
+      const ang = p.angle + (tilt - (p.tilt || 0)) * 0.45;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const dist = p.dist;
+      const streakLen = p.len * (0.55 + dist / 140);
+
+      const x0 = focalCx + ca * dist * xAspect;
+      const y0 = focalCy + sa * dist * yAspect;
+      const x1 = x0 + (ca * xAspect + tilt * 0.35) * streakLen;
+      const y1 = y0 + sa * streakLen * yAspect;
+
+      const sdx = x1 - x0;
+      const sdy = y1 - y0;
+      const slen = Math.hypot(sdx, sdy);
+      if (slen < 0.001) continue;
+      const halfThick = (p.size || 1) * 0.5;
+      const nx = (-sdy / slen) * halfThick;
+      const ny = (sdx / slen) * halfThick;
+
+      const ax = (x0 + nx) * invW - 1.0;
+      const ay = 1.0 - (y0 + ny) * invH;
+      const bx = (x0 - nx) * invW - 1.0;
+      const by = 1.0 - (y0 - ny) * invH;
+      const cx = (x1 + nx) * invW - 1.0;
+      const cy = 1.0 - (y1 + ny) * invH;
+      const ex = (x1 - nx) * invW - 1.0;
+      const ey = 1.0 - (y1 - ny) * invH;
+
+      if (this.quadVertCount + 6 > MAX_BATCH_QUADS * 6) {
+        this._flushQuads();
+        this.quadBoundTex = this.whiteTex;
+      }
+
+      const rgb = parseCssColor(p.color);
+      const r = rgb[0];
+      const g = rgb[1];
+      const b = rgb[2];
+      let o = this.quadVertCount * BILLBOARD_STRIDE;
+
+      // Triangle 1: a -> b -> c
+      d[o++] = ax; d[o++] = ay; d[o++] = 0.0; d[o++] = 0; d[o++] = 0;
+      d[o++] = r;  d[o++] = g;  d[o++] = b;   d[o++] = alpha;
+      d[o++] = 1;  d[o++] = 0;  d[o++] = 0;   d[o++] = 0;
+
+      d[o++] = bx; d[o++] = by; d[o++] = 0.0; d[o++] = 0; d[o++] = 1;
+      d[o++] = r;  d[o++] = g;  d[o++] = b;   d[o++] = alpha;
+      d[o++] = 1;  d[o++] = 0;  d[o++] = 0;   d[o++] = 0;
+
+      d[o++] = cx; d[o++] = cy; d[o++] = 0.0; d[o++] = 1; d[o++] = 0;
+      d[o++] = r;  d[o++] = g;  d[o++] = b;   d[o++] = alpha;
+      d[o++] = 1;  d[o++] = 0;  d[o++] = 0;   d[o++] = 0;
+
+      // Triangle 2: c -> b -> e
+      d[o++] = cx; d[o++] = cy; d[o++] = 0.0; d[o++] = 1; d[o++] = 0;
+      d[o++] = r;  d[o++] = g;  d[o++] = b;   d[o++] = alpha;
+      d[o++] = 1;  d[o++] = 0;  d[o++] = 0;   d[o++] = 0;
+
+      d[o++] = bx; d[o++] = by; d[o++] = 0.0; d[o++] = 0; d[o++] = 1;
+      d[o++] = r;  d[o++] = g;  d[o++] = b;   d[o++] = alpha;
+      d[o++] = 1;  d[o++] = 0;  d[o++] = 0;   d[o++] = 0;
+
+      d[o++] = ex; d[o++] = ey; d[o++] = 0.0; d[o++] = 1; d[o++] = 1;
+      d[o++] = r;  d[o++] = g;  d[o++] = b;   d[o++] = alpha;
+      d[o++] = 1;  d[o++] = 0;  d[o++] = 0;   d[o++] = 0;
+
+      this.quadVertCount += 6;
+    }
+
+    this._flushQuads();
   }
 
   _renderRainOverlay(vpW, vpH, camAngle, timeSec, isHell = false) {

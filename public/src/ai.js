@@ -19,6 +19,7 @@ import {
   computeWaterSpeedScale,
   LOW_INTEGRITY_ACTION_FLOOR,
   MANUAL_BOOST_WEAR_RATE,
+  WHEEL_TORQUE_REF_SPEED,
 } from './physics.js';
 
 // 4th gear: the ratio a clean run wants to hold when estimating resistance.
@@ -41,7 +42,7 @@ function grooveNeedFor(liftFactor) {
   return clamp((0.78 - liftFactor) * 1.6, 0, 1.15);
 }
 
-/** 4th-gear wheel torque per unit weight. Route planning treats this as cruise pull. */
+/** 4th-gear wheel torque per unit weight at cruise speed. Route planning treats this as cruise pull. */
 function cruisePush(spec) {
   const enginePower = spec.enginePower ?? spec.powerFactor ?? 1;
   const torqueFlat = spec.torqueFlat ?? 0;
@@ -50,7 +51,22 @@ function cruisePush(spec) {
     torqueFlat,
     CRUISE_TORQUE_MULT,
     spec.weightFactor ?? 1,
-    spec.overweightRatio ?? 0
+    spec.overweightRatio ?? 0,
+    WHEEL_TORQUE_REF_SPEED * 0.55
+  );
+}
+
+/** Low-speed wheel torque per unit weight for hill-climb & berm clearance estimation. */
+function climbPush(spec) {
+  const enginePower = spec.enginePower ?? spec.powerFactor ?? 1;
+  const torqueFlat = spec.torqueFlat ?? 0;
+  return drivePush(
+    enginePower,
+    torqueFlat,
+    CRUISE_TORQUE_MULT,
+    spec.weightFactor ?? 1,
+    spec.overweightRatio ?? 0,
+    0
   );
 }
 
@@ -108,9 +124,10 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
   const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const push = cruisePush(spec);
+  const cPush = climbPush(spec);
   const grooveNeed = grooveNeedFor(liftFactor);
   const liftClearance = (liftFactor - 0.5) * 0.24;
-  const maxClimbSlope = Math.max(0.18, 0.20 + clamp(push, 0.50, 1.65) * 0.28 + liftClearance);
+  const maxClimbSlope = Math.max(0.18, 0.20 + clamp(cPush, 0.50, 1.65) * 0.28 + liftClearance);
 
   const liftMitigation = 1.0 - clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
@@ -350,13 +367,14 @@ function scoreCandidateLane(
 ) {
   const spec = racer.spec;
   const push = cruisePush(spec);
+  const cPush = climbPush(spec);
   const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const liftMitigation = 1.0 - clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
   const grooveNeed = grooveNeedFor(liftFactor);
   const liftClearance = (liftFactor - 0.5) * 0.24;
-  const maxClimbSlope = Math.max(0.18, 0.20 + clamp(push, 0.50, 1.65) * 0.28 + liftClearance);
+  const maxClimbSlope = Math.max(0.18, 0.20 + clamp(cPush, 0.50, 1.65) * 0.28 + liftClearance);
   const safeClimbLimit = maxClimbSlope * 0.80;
   const lowIntegrityMult = racer.integrity < 42 ? 1.85 : (racer.integrity < 65 ? 1.25 : 1.0);
 

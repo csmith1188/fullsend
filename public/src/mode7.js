@@ -285,7 +285,10 @@ export class Mode7Renderer {
     const scenery = options && options.scenery ? options.scenery : null;
     this._renderBillboards(ctx, camera, horizonY, racers, particles, vpW, vpH, focalX, focalY, yScale, boulders, scenery, weatherMode, spotlights);
 
-    // 4. Falling rain streaks overlay when rain weather is active
+    // 4. Radial focal-point speed-line particles (>90 MPH, tilted by nose/turn/drift angle)
+    this._renderSpeedLines(ctx, camera, horizonY, particles, vpW, vpH, yScale);
+
+    // 5. Falling rain streaks overlay when rain weather is active
     if (isRain) {
       this._renderRainOverlay(ctx, vpW, vpH, camera.angle, options.time || 0, weatherMode.id === 'hell');
     }
@@ -410,6 +413,50 @@ export class Mode7Renderer {
     }
     sCtx.globalCompositeOperation = 'source-over';
     ctx.drawImage(this._spriteCanvas, 0, 0, srcW, srcH, drawX, drawY, drawW, drawH);
+  }
+
+  _renderSpeedLines(ctx, camera, horizonY, particles, vpW, vpH, yScale) {
+    if (!particles || particles.length === 0) return;
+    const camOwner = camera.playerNum || 1;
+    const tilt = camera.speedLineTilt || 0;
+    const focalCx = vpW * 0.5 + tilt * vpW * 0.22;
+    const focalCy = horizonY + 42 * yScale;
+    const xAspect = 1.45;
+    const yAspect = 0.65 * yScale + 0.35;
+
+    ctx.save();
+    ctx.lineCap = 'butt';
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      if (p.kind !== 'speedline') continue;
+      if (p.ownerPlayerNum && p.ownerPlayerNum !== camOwner) continue;
+
+      const t = 1 - clamp(p.life / p.maxLife, 0, 1);
+      const fadeIn = Math.min(1, t / 0.18);
+      const fadeOut = Math.min(1, (1 - t) / 0.32);
+      const alpha = fadeIn * fadeOut * 0.68;
+      if (alpha <= 0.01) continue;
+
+      const ang = p.angle + (tilt - (p.tilt || 0)) * 0.45;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const dist = p.dist;
+      const streakLen = p.len * (0.55 + dist / 140);
+
+      const x0 = focalCx + ca * dist * xAspect;
+      const y0 = focalCy + sa * dist * yAspect;
+      const x1 = x0 + (ca * xAspect + tilt * 0.35) * streakLen;
+      const y1 = y0 + sa * streakLen * yAspect;
+
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = p.size;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   _renderRainOverlay(ctx, vpW, vpH, camAngle, timeSec, isHell = false) {
@@ -765,6 +812,7 @@ export class Mode7Renderer {
 
     // Collect 3D dust / spark / boost particles
     for (const p of particles) {
+      if (p.kind === 'speedline') continue;
       const dx = p.x - camX;
       const dy = p.y - camY;
       const z = dx * fx + dy * fy;

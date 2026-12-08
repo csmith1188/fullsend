@@ -713,6 +713,7 @@ export class OnlineClient {
     const prevBounceOffset = localRacer.bounceOffset || 0;
     const prevBouncePhase = localRacer.bouncePhase || 0;
     const prevRumble = localRacer.rumble || 0;
+    const wasExploded = Boolean(localRacer.exploded);
 
     // Reset to authoritative server state
     applySnapshotToRacer(localRacer, auth);
@@ -757,7 +758,17 @@ export class OnlineClient {
     // Keep cosmetic suspension bounce continuous and never let older snapshots cause micro-rumble
     localRacer.bouncePhase = prevBouncePhase;
     localRacer.bounceOffset = lerp(prevBounceOffset, localRacer.bounceOffset || 0, 0.25);
-    localRacer.rumble = Math.max(prevRumble, auth.rumble || 0);
+    const authDone = Boolean(auth.finished || auth.exploded || snap.phase !== 'RACING');
+    if (authDone) {
+      localRacer.controllerRumble = 0;
+      if (wasExploded && auth.exploded) {
+        localRacer.rumble = Math.min(prevRumble, auth.rumble || 0);
+      } else {
+        localRacer.rumble = auth.rumble || 0;
+      }
+    } else {
+      localRacer.rumble = Math.max(prevRumble, auth.rumble || 0);
+    }
 
     // Compare POST-replay velocity against previous predicted velocity (both at client time T)
     // so normal acceleration/braking/turning never false-triggers a hard snap under RTT.
@@ -830,6 +841,12 @@ export class OnlineClient {
       if (localRacer.finished && !authDone) {
         localRacer.finished = false;
         localRacer.finishTime = 0;
+      }
+    } else {
+      localRacer.controllerRumble = 0;
+      if (localRacer.rumble > 0) {
+        localRacer.rumble *= Math.exp(-(localRacer.exploded ? 3.5 : 4.5) * dt);
+        if (localRacer.rumble < 0.01) localRacer.rumble = 0;
       }
     }
 

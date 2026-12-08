@@ -552,3 +552,31 @@ input[type="range"] {
   gap: 8px;
   margin-top: 14px;
 }
+
+/* Parameter Tooltips */
+.sidebar-right [data-tooltip] > label,
+.sidebar-right .panel-title[data-tooltip],
+.sidebar-right .check-row[data-tooltip] {
+  cursor: help;
+}
+
+.sidebar-right [data-tooltip] > label,
+.sidebar-right .panel-title[data-tooltip] {
+  text-decoration: underline dotted rgba(142, 160, 192, 0.55);
+  text-underline-offset: 2px;
+}
+
+.param-tooltip {
+  position: fixed;
+  max-width: 240px;
+  padding: 7px 10px;
+  background: #0f1728;
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  z-index: 200;
+}

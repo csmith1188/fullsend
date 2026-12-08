@@ -23,7 +23,7 @@ steering_hydro,steering,true,Hydraulic Assist Steering,,,,860,110,3,1,1,0,0,1,1
 engine_light,engine,true,Inline-4 Engine,,,,520,310,1,1,0,2,1,0,0
 engine_medium,engine,true,V6 Engine,,,,860,490,2,0,0,3,3,0,0
 engine_v8,engine,true,Performance V8 Engine,,,,1320,660,3,-1,0,5,3,0,0
-engine_diesel,engine,true,Heavy Diesel Engine,,,,1380,860,3,-2,0,4,6,1,0
+engine_diesel,engine,true,Heavy Diesel Engine,,,,1380,860,3,-2,0,8,6,1,0
 tires_28,tires,true,"28"" Street Tires",,,,340,160,0,2,-1,0,-1,0,0
 tires_32,tires,true,"32"" All-Terrain Tires",,,,560,260,1,0,1,0,0,0,0
 tires_36,tires,true,"36"" Mud-Terrain Tires",,,,880,400,2,-2,2,0,2,1,0

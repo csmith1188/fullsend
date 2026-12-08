@@ -47,6 +47,17 @@
           <button class="mode-btn" data-mode="camera">3D Cam Pos</button>
         </div>
         <div class="divider"></div>
+        <div class="field-row">
+          <label>Brush Shape</label>
+          <div class="submode-grid" id="brush-shape-buttons">
+            <button class="sub-btn active" data-bshape="circle">Circle</button>
+            <button class="sub-btn" data-bshape="square">Square</button>
+          </div>
+        </div>
+        <div class="field-row hidden" id="brush-angle-row">
+          <label>Square Angle <span id="val-brush-angle">0</span>&deg;</label>
+          <input id="brush-angle" type="range" min="0" max="90" value="0" />
+        </div>
         <div class="field-row" style="margin-bottom:0">
           <label>Wall Lock (All Tools)</label>
           <select id="global-wall-mask">
@@ -55,6 +66,7 @@
             <option value="only_walls">Lock Non-Walls (Edit Walls Only)</option>
           </select>
         </div>
+        <p class="hint">Ctrl+Wheel: Resize (Circle) / Rotate 0&ndash;90&deg; (Square)</p>
       </section>
 
       <!-- Track / Texture Paint Controls -->
@@ -139,6 +151,10 @@
 
         <div class="divider"></div>
         <div class="field-row">
+          <label>Max Height (Ratio) <span id="val-height-ratio">0.173 u/lvl</span></label>
+          <input id="height-maxheight" type="number" step="1" min="4" max="300" value="44" />
+        </div>
+        <div class="field-row">
           <label>Height View</label>
           <select id="height-vis-mode">
             <option value="heatmap">Color Heatmap + Contours</option>
@@ -182,6 +198,21 @@
           Right-click a point to delete it.<br />
           Shift+Click to append to main loop.
         </p>
+        <div class="divider"></div>
+        <div class="field-row">
+          <label>Editing Spline</label>
+          <select id="spline-target">
+            <option value="main">Main Spline</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Road Half-Width <span id="val-spline-halfwidth">46</span>px</label>
+          <input id="spline-halfwidth" type="range" min="12" max="120" value="46" />
+        </div>
+        <div class="field-row">
+          <label>Wall Offset <span id="val-spline-walloffset">76</span>px</label>
+          <input id="spline-walloffset" type="range" min="20" max="180" value="76" />
+        </div>
         <div class="field-row">
           <label>Stamp Surface</label>
           <select id="stamp-road-surface">
@@ -268,54 +299,54 @@
     <!-- Right Sidebar: track-data.js Inspector -->
     <aside class="sidebar sidebar-right">
       <section class="panel">
-        <div class="panel-title">track-data.js Metadata</div>
+        <div class="panel-title" data-tooltip="Core map properties saved to public/src/track-data.js (or custom-maps/<id>/track-data.json).">track-data.js Metadata</div>
         <div class="meta-grid">
-          <div class="field-row">
+          <div class="field-row" data-tooltip="Unique slug identifier for this map (used in track-data.js, asset filenames, and leaderboards).">
             <label>Map ID</label>
             <input id="meta-id" type="text" readonly />
           </div>
-          <div class="field-row">
+          <div class="field-row" data-tooltip="Display title shown on map select cards, race HUD, and leaderboards.">
             <label>Name</label>
             <input id="meta-name" type="text" />
           </div>
-          <div class="field-row">
+          <div class="field-row" data-tooltip="Short tag shown on the map card (e.g. EASY, RALLY, TECHNICAL).">
             <label>Badge</label>
             <input id="meta-badge" type="text" />
           </div>
-          <div class="field-row">
+          <div class="field-row" data-tooltip="One-line track description displayed under the map title on the map select screen.">
             <label>Subtitle</label>
             <input id="meta-subtitle" type="text" />
           </div>
-          <div class="field-row">
+          <div class="field-row" data-tooltip="Tournament cup / difficulty tier this map belongs to (Green Circle, Blue Square, Black Diamond, etc.).">
             <label>Cup</label>
             <select id="meta-cup"></select>
           </div>
           <div class="field-2col">
-            <div class="field-row">
+            <div class="field-row" data-tooltip="Default number of laps for a race on this track.">
               <label>Laps</label>
               <input id="meta-laps" type="number" min="1" max="20" />
             </div>
-            <div class="field-row">
+            <div class="field-row" data-tooltip="Target total race time in seconds. Used to seed Time Trial rival leaderboards and benchmark balance.">
               <label>Par Time (s)</label>
               <input id="meta-partime" type="number" min="10" max="600" />
             </div>
           </div>
           <div class="field-2col">
-            <div class="field-row">
+            <div class="field-row" data-tooltip="Half-width of the main road in pixels from the centerline (total width = 2x). Also controls start grid lane spacing.">
               <label>Road Half-W</label>
               <input id="meta-halfwidth" type="number" min="12" max="120" />
             </div>
-            <div class="field-row">
+            <div class="field-row" data-tooltip="Distance in pixels from the main centerline to the outer boundary walls (controls shoulder/runoff width).">
               <label>Wall Offset</label>
               <input id="meta-walloffset" type="number" min="20" max="180" />
             </div>
           </div>
           <div class="field-2col">
-            <div class="field-row">
+            <div class="field-row" data-tooltip="Maximum terrain elevation in world units mapped to white (255) on the heightmap PNG.">
               <label>Max Height</label>
-              <input id="meta-maxheight" type="number" min="10" max="200" />
+              <input id="meta-maxheight" type="number" step="1" min="4" max="300" />
             </div>
-            <div class="field-row">
+            <div class="field-row" data-tooltip="Square canvas dimensions in pixels (set on creation: 1024 for Green Circle, 1536 for Blue/Black).">
               <label>Map Size</label>
               <input id="meta-size" type="number" readonly />
             </div>
@@ -325,16 +356,16 @@
 
       <section class="panel">
         <div class="panel-head-row">
-          <div class="panel-title">Branches (<span id="branch-count">0</span>)</div>
-          <button id="btn-add-branch" class="btn btn-sm">+ Add</button>
+          <div class="panel-title" data-tooltip="Alternate routes and shortcuts that split off from and rejoin the main spline.">Branches (<span id="branch-count">0</span>)</div>
+          <button id="btn-add-branch" class="btn btn-sm" data-tooltip="Add a new alternate route branch to the track.">+ Add</button>
         </div>
         <div id="branches-list" class="item-list"></div>
       </section>
 
       <section class="panel">
         <div class="panel-head-row">
-          <div class="panel-title">Pit Strips (<span id="pit-count">0</span>)</div>
-          <button id="btn-add-pit" class="btn btn-sm">+ Add</button>
+          <div class="panel-title" data-tooltip="Repair zones along the main spline where vehicles heal integrity while driving over them.">Pit Strips (<span id="pit-count">0</span>)</div>
+          <button id="btn-add-pit" class="btn btn-sm" data-tooltip="Add a new pit repair strip along the main spline.">+ Add</button>
         </div>
         <div id="pits-list" class="item-list"></div>
       </section>
@@ -351,6 +382,9 @@
 
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden"></div>
+
+  <!-- Parameter Tooltip -->
+  <div id="param-tooltip" class="param-tooltip hidden" role="tooltip"></div>
 
   <!-- New Custom Map Modal -->
   <div id="modal-new" class="modal hidden">

@@ -194,7 +194,7 @@ export class SplineEditor {
    * Draw main spline, road edges, walls, start/finish arrow, branches, pit strips,
    * and draggable control point handles in world coordinates.
    */
-  drawOverlay(ctx, mapDef, zoom, interactive = false) {
+  drawOverlay(ctx, mapDef, zoom, interactive = false, activeTarget = 'main') {
     if (!mapDef || !Array.isArray(mapDef.controlPoints) || mapDef.controlPoints.length < 3) return;
     const invZ = 1 / Math.max(0.25, zoom);
     const spline = buildTrackSpline(20, mapDef);
@@ -203,27 +203,29 @@ export class SplineEditor {
 
     ctx.save();
 
-    // 1. Road edges & wall offset lines
-    const traceOffsetLoop = (offset, stroke, dash, lineW) => {
+    // 1. Road edges & wall offset lines helper (supports closed loops & open branches)
+    const traceOffsetCurve = (pts, offset, stroke, dash, lineW, closed = true) => {
+      if (!pts || pts.length < 2) return;
       ctx.beginPath();
-      for (let i = 0; i < spline.length; i++) {
-        const p = spline[i];
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
         const x = p.x + p.nx * offset;
         const y = p.y + p.ny * offset;
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
-      ctx.closePath();
+      if (closed) ctx.closePath();
       ctx.strokeStyle = stroke;
       ctx.lineWidth = lineW * invZ;
       ctx.setLineDash(dash.map((d) => d * invZ));
       ctx.stroke();
     };
 
-    traceOffsetLoop(halfW, 'rgba(90, 210, 255, 0.55)', [6, 4], 1.2);
-    traceOffsetLoop(-halfW, 'rgba(90, 210, 255, 0.55)', [6, 4], 1.2);
-    traceOffsetLoop(wallOff, 'rgba(255, 85, 85, 0.4)', [4, 6], 1.0);
-    traceOffsetLoop(-wallOff, 'rgba(255, 85, 85, 0.4)', [4, 6], 1.0);
+    const mainActive = activeTarget === 'main';
+    traceOffsetCurve(spline, halfW, mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, true);
+    traceOffsetCurve(spline, -halfW, mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, true);
+    traceOffsetCurve(spline, wallOff, mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, true);
+    traceOffsetCurve(spline, -wallOff, mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, true);
 
     // 2. Main centerline
     ctx.setLineDash([]);
@@ -281,12 +283,52 @@ export class SplineEditor {
       ctx.globalAlpha = 1;
     }
 
-    // 5. Branches
+    // 5. Branches (with road half-width & wall-offset sizing lines matching main spline)
     const branches = mapDef.branches || [];
     for (let bIdx = 0; bIdx < branches.length; bIdx++) {
       const br = branches[bIdx];
       const bPts = buildBranchSpline(br.points || [], 16);
       if (bPts.length < 2) continue;
+
+      const brHalfW = br.halfWidth ?? 26;
+      const brWallOff = br.wallOffset ?? 44;
+      const brActive =
+        activeTarget === `branch:${bIdx}` ||
+        (this.selected && this.selected.kind === 'branch' && this.selected.branchIdx === bIdx);
+
+      // Branch road edges & wall offset lines
+      traceOffsetCurve(
+        bPts,
+        brHalfW,
+        brActive ? 'rgba(90, 210, 255, 0.85)' : 'rgba(90, 210, 255, 0.5)',
+        [6, 4],
+        brActive ? 1.5 : 1.1,
+        false
+      );
+      traceOffsetCurve(
+        bPts,
+        -brHalfW,
+        brActive ? 'rgba(90, 210, 255, 0.85)' : 'rgba(90, 210, 255, 0.5)',
+        [6, 4],
+        brActive ? 1.5 : 1.1,
+        false
+      );
+      traceOffsetCurve(
+        bPts,
+        brWallOff,
+        brActive ? 'rgba(255, 85, 85, 0.7)' : 'rgba(255, 85, 85, 0.38)',
+        [4, 6],
+        brActive ? 1.3 : 1.0,
+        false
+      );
+      traceOffsetCurve(
+        bPts,
+        -brWallOff,
+        brActive ? 'rgba(255, 85, 85, 0.7)' : 'rgba(255, 85, 85, 0.38)',
+        [4, 6],
+        brActive ? 1.3 : 1.0,
+        false
+      );
 
       const brColor = br.surface === 'PAVEMENT' ? '#6ec1ff' : '#ff9933';
       ctx.beginPath();
@@ -295,10 +337,18 @@ export class SplineEditor {
         else ctx.lineTo(bPts[i].x, bPts[i].y);
       }
       ctx.strokeStyle = brColor;
-      ctx.lineWidth = 2.2 * invZ;
+      ctx.lineWidth = (brActive ? 2.8 : 2.1) * invZ;
       ctx.setLineDash([8 * invZ, 4 * invZ]);
       ctx.stroke();
       ctx.setLineDash([]);
+
+      // Branch label at midpoint
+      const midPt = bPts[Math.floor(bPts.length * 0.5)];
+      if (midPt && (interactive || brActive)) {
+        ctx.fillStyle = brActive ? '#ffffff' : brColor;
+        ctx.font = `bold ${Math.round(11 * invZ)}px monospace`;
+        ctx.fillText(`B${bIdx + 1}`, midPt.x + 6 * invZ, midPt.y - 6 * invZ);
+      }
 
       // Branch control handles
       if (interactive) {

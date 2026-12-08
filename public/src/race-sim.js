@@ -26,7 +26,7 @@ import {
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
 
-export const SIM_PROTOCOL_VERSION = 2;
+export const SIM_PROTOCOL_VERSION = 3;
 export const FIXED_DT = 1 / 60;
 export const MAX_REPLAY_TICKS = 60 * 60 * 15; // 15 minutes max per race
 export const MAX_CHECKPOINTS = 600;

@@ -4065,6 +4065,7 @@ export class CanvasMenuUI {
     curY += 82;
     const eff = applyBuildToSpec(VEHICLES[0], stats);
     const topMph = Math.round(eff.topSpeed * SPEED_TO_MPH);
+    const launchMphS = (eff.accel * SPEED_TO_MPH).toFixed(1);
     const liftArmorPct = Math.round((stats.liftArmor ?? stats.liftNorm * 0.68) * 100);
     const impactArmorPct = Math.round((stats.impactArmor ?? 0) * 100);
     const wearArmorPct = Math.round((stats.wearArmor ?? 0) * 100);
@@ -4075,6 +4076,7 @@ export class CanvasMenuUI {
       : ((stats.maxGears || 4) >= 5 ? 'AUTO 5 OD' : 'AUTO 4');
     const specLines = [
       ['TOP SPEED', `${topMph} MPH`, COL.cyan],
+      ['LAUNCH', `${launchMphS} MPH/S`, COL.orange],
       ['TRANS / DRV', `${transLabel} • ${formatDrivetrainLabel(stats.drivetrainMode)}`, COL.gold],
       ['LIFT ARMOR', `-${liftArmorPct}%`, COL.purple],
       ['IMPACT ARMOR', `-${impactArmorPct}%`, COL.green],
@@ -4082,7 +4084,7 @@ export class CanvasMenuUI {
       ['SPARE PARTS', `${invCount} IN INV`, COL.text],
     ];
     specLines.forEach(([k, v, col], idx) => {
-      const sy = curY + 16 + idx * 25;
+      const sy = curY + 14 + idx * 22;
       ctx.font = FONT.SMALL;
       ctx.fillStyle = COL.textDim;
       ctx.textAlign = 'left';
