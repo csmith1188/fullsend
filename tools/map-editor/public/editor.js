@@ -1402,7 +1402,10 @@ function renderBranchesInspector() {
     card.innerHTML = `
       <div class="item-card-head">
         <span>Branch #${idx + 1} (${(br.points || []).length} pts)</span>
-        <button class="btn btn-sm btn-danger" data-del-branch="${idx}" data-tooltip="Delete this alternate branch from the track.">Del</button>
+        <div class="btn-row">
+          <button class="btn btn-sm" data-split-branch="${idx}" data-tooltip="Split this branch into two at the currently selected interior point.">Split</button>
+          <button class="btn btn-sm btn-danger" data-del-branch="${idx}" data-tooltip="Delete this alternate branch from the track.">Del</button>
+        </div>
       </div>
       <div class="field-row" data-tooltip="Pavement-to-Rocky terrain mix (0% = 100% Pavement, 50% = 50/50 like Main Spline, 100% = 100% Rocky). Drives AI build path picking and stamped surface texture.">
         <label>Terrain Mix <span data-br-mix-label="${idx}">${formatTerrainMixLabel(mix)}</span></label>
@@ -1436,6 +1439,43 @@ function renderBranchesInspector() {
         syncSplineTargetControls();
         render2D();
       }
+    });
+  });
+
+  list.querySelectorAll('[data-split-branch]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!state.mapDef) return;
+      const idx = Number(btn.dataset.splitBranch);
+      const br = (state.mapDef.branches || [])[idx];
+      if (!br || !Array.isArray(br.points)) return;
+
+      const sel = splineEditor.selected;
+      if (!sel || sel.kind !== 'branch' || sel.branchIdx !== idx) {
+        showToast(`Select an interior point on Branch #${idx + 1} first to split it`, 2600);
+        return;
+      }
+      if (sel.index <= 0 || sel.index >= br.points.length - 1) {
+        showToast(`Select an interior point (not the first or last point) to split Branch #${idx + 1}`, 2600);
+        return;
+      }
+
+      const before = captureSnapshot(['mapDef']);
+      const firstPts = br.points.slice(0, sel.index + 1).map((p) => ({ ...p }));
+      const secondPts = br.points.slice(sel.index).map((p) => ({ ...p }));
+      br.points = firstPts;
+      const newBranch = {
+        ...br,
+        points: secondPts,
+      };
+      state.mapDef.branches.splice(idx + 1, 0, newBranch);
+      state.splineTarget = `branch:${idx + 1}`;
+      splineEditor.selected = { kind: 'branch', branchIdx: idx + 1, index: 0 };
+      pushUndo(before);
+      renderBranchesInspector();
+      syncSplineTargetControls();
+      render2D();
+      showToast(`Split Branch #${idx + 1} at Pt #${sel.index} into Branch #${idx + 1} & #${idx + 2}`, 2400);
     });
   });
 

@@ -100,15 +100,68 @@
           "terrainMix": 0
         },
         {
+          "x": 1093.5,
+          "y": 581.2,
+          "terrainMix": 0
+        }
+      ]
+    },
+    {
+      "surface": "DIRT",
+      "terrainMix": 1,
+      "halfWidth": 26,
+      "wallOffset": 44,
+      "rocky": true,
+      "windingLow": false,
+      "crestHeight": 5,
+      "points": [
+        {
+          "x": 1060.6,
+          "y": 614.9,
+          "terrainMix": 0
+        },
+        {
           "x": 974.2,
           "y": 709.7,
           "terrainMix": 0
         },
         {
-          "x": 773.2,
-          "y": 1087.6,
+          "x": 888.3,
+          "y": 852.3,
+          "halfWidth": 32,
+          "wallOffset": 71,
+          "terrainMix": 0
+        },
+        {
+          "x": 840.3,
+          "y": 954.4,
+          "halfWidth": 35,
+          "wallOffset": 84,
+          "terrainMix": 0
+        }
+      ]
+    },
+    {
+      "surface": "DIRT",
+      "terrainMix": 1,
+      "halfWidth": 26,
+      "wallOffset": 44,
+      "rocky": true,
+      "windingLow": false,
+      "crestHeight": 5,
+      "points": [
+        {
+          "x": 782.2,
+          "y": 1080.5,
           "halfWidth": 37,
           "wallOffset": 97,
+          "terrainMix": 0
+        },
+        {
+          "x": 758.7,
+          "y": 1144.8,
+          "halfWidth": 40,
+          "wallOffset": 104,
           "terrainMix": 0
         },
         {
@@ -195,13 +248,29 @@
           "terrainMix": 0.5
         },
         {
-          "x": 1070.4,
-          "y": 617.8,
+          "x": 1056.3,
+          "y": 581.1,
+          "terrainMix": 0.5
+        }
+      ]
+    },
+    {
+      "surface": "PAVEMENT",
+      "terrainMix": 0,
+      "halfWidth": 12,
+      "wallOffset": 18,
+      "rocky": false,
+      "windingLow": false,
+      "crestHeight": 5,
+      "points": [
+        {
+          "x": 1078.9,
+          "y": 627.3,
           "terrainMix": 0.5
         },
         {
-          "x": 1141.6,
-          "y": 672.4,
+          "x": 1138.2,
+          "y": 669.5,
           "terrainMix": 0.5
         },
         {
