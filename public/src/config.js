@@ -680,6 +680,17 @@ export const SURFACE_PHYSICS = {
     wearRate: 5.5,    // Integrity wear on rough dirt (heavily mitigated by Lift)
     dust: true,
   },
+  DIRT_TRACK: {
+    label: 'DIRT TRACK',
+    color: '#d4823a',
+    speedMult: 0.95,     // Smooth packed dirt: fast, 50% normal handling, no lift damage or lift benefits
+    accelMult: 0.92,
+    lateralGrip: 4.8,
+    drag: 0.70,
+    rumble: 0.15,
+    wearRate: 0.0,
+    dust: true,
+  },
   ROCKS: {
     label: 'ROCKY TRAIL',
     color: '#d49eff',

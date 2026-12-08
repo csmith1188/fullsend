@@ -862,6 +862,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // Surface-aware effective handling blend:
   //  - Pavement / Boost / Pit: 100% handling bonuses, 0% lift handling bonus
+  //  - Dirt Track (smooth packed dirt): 50% of normal handling, no lift benefits or lift damage
   //  - Dirt / Rocks / Offroad: handling bonuses halved (50%), lift provides partial handling benefits (50%)
   //  - Mud: no handling bonuses (0%), full lift handling bonuses (100%)
   //  - Grass: slick low-friction surface with degraded high-speed turning & braking
@@ -871,6 +872,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const hBonus = baseHandlingFactor - 1.0;
   const lBonus = (liftFactor - 0.5) * 1.05;
   const isDirtLike = surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.OFFROAD;
+  const isDirtTrack = surface === SURFACE_TYPES.DIRT_TRACK;
   const isRocks = surface === SURFACE_TYPES.ROCKS;
   const carHeight = getVehicleHeight(spec);
   const waterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
@@ -890,6 +892,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   let effHandlingFactor = baseHandlingFactor;
   if (isMud) {
     effHandlingFactor = clamp(1.0 + lBonus, 0.45, 1.65);
+  } else if (isDirtTrack) {
+    // Smooth dirt track: 50% of normal handling, no lift benefits or lift damage
+    effHandlingFactor = clamp(baseHandlingFactor * 0.5, 0.35, 1.65);
   } else if (isDirtLike || isRocks) {
     // Handling bonuses are halved on dirt/rocks; Lift provides strong offroad handling benefits
     effHandlingFactor = clamp(1.0 + hBonus * 0.5 + lBonus * 0.75, 0.45, 1.65);
@@ -1823,9 +1828,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       if (landedAirTime > 0.18) {
         racer.rumble = Math.min(2.2, 0.8 + landedAirTime * 1.4);
         // Touchdown suspension dust ring (no free speed boost)
-        const puffColor = (surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.ROCKS || surface === SURFACE_TYPES.OFFROAD)
-          ? '#e0a96d'
-          : '#d8eeff';
+        const puffColor = surface === SURFACE_TYPES.DIRT_TRACK
+          ? '#a86d3b'
+          : (surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.ROCKS || surface === SURFACE_TYPES.OFFROAD)
+            ? '#e0a96d'
+            : '#d8eeff';
         for (let k = 0; k < 6; k++) {
           const ang = (k / 6) * Math.PI * 2;
           spawnParticle(
@@ -1888,9 +1895,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         ? '#9ee4ff'
         : surface === SURFACE_TYPES.MUD
           ? '#6e4a26'
-          : surface === SURFACE_TYPES.ROCKS
-            ? '#c2b6a8'
-            : '#d69c63';
+          : surface === SURFACE_TYPES.DIRT_TRACK
+            ? '#9e683b'
+            : surface === SURFACE_TYPES.ROCKS
+              ? '#c2b6a8'
+              : '#d69c63';
     spawnParticle(
       particles,
       racer.x - nfx * 6 + (Math.random() - 0.5) * 6,

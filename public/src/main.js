@@ -173,6 +173,7 @@ const gameState = {
   player2Active: false,
   player2BuildIdx: null,
   currentMap: MAPS[0],
+  practiceMapDef: null,
   isRain: false,
   weather: 'clear',
   totalLaps: TOTAL_LAPS,
@@ -265,6 +266,10 @@ let onlineModeIdx = 0;
 let lastOnlineModalKind = 'tournament';
 let practiceWeatherModal = null;
 let practiceWeatherIdx = 0;
+let practiceWeatherLtPendingBack = false;
+let practiceCustomMapModal = null;
+let practiceCustomMapIdx = 0;
+let practiceCustomMapReqSeq = 0;
 let lastOnlineMenuMode = 'ONLINE_SINGLE_MENU';
 let onlineOpenLobbies = [];
 let onlineLobbiesTimer = null;
@@ -1267,6 +1272,12 @@ function closeOnlineModeModal() {
   onlineModeModal = null;
 }
 
+function isPracticeCustomMapModifierHeld() {
+  const held = latestPad && (latestPad.held || latestPad.physicalHeld);
+  if (!held) return false;
+  return oneHandedControls ? Boolean(held.lt) : Boolean(held.lb);
+}
+
 function openPracticeWeatherModal({ preserveIdx = false } = {}) {
   if (!requireLoggedIn()) return;
   const options = WEATHER_LIST.map((w) => ({
@@ -1274,6 +1285,8 @@ function openPracticeWeatherModal({ preserveIdx = false } = {}) {
     label: w.label,
     desc: w.desc,
   }));
+  practiceWeatherLtPendingBack = false;
+  practiceCustomMapModal = null;
   practiceWeatherModal = { options };
   if (!preserveIdx || practiceWeatherIdx >= options.length) {
     practiceWeatherIdx = 0;
@@ -1281,7 +1294,78 @@ function openPracticeWeatherModal({ preserveIdx = false } = {}) {
 }
 
 function closePracticeWeatherModal() {
+  practiceWeatherLtPendingBack = false;
   practiceWeatherModal = null;
+}
+
+function openPracticeCustomMapModal(weatherId = 'clear') {
+  if (!requireLoggedIn()) return;
+  const w = getWeatherMode(weatherId);
+  const reqId = ++practiceCustomMapReqSeq;
+  practiceWeatherLtPendingBack = false;
+  practiceWeatherModal = null;
+  practiceCustomMapIdx = 0;
+  menuUI.resetScroll('practiceCustomMaps');
+  practiceCustomMapModal = {
+    weatherId: w.id,
+    weatherLabel: w.label,
+    loading: true,
+    selecting: false,
+    error: '',
+    maps: [],
+  };
+  fetch('/api/custom-maps')
+    .then(async (resp) => {
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || 'Failed to load custom maps');
+      return Array.isArray(data.maps) ? data.maps : [];
+    })
+    .then((maps) => {
+      if (reqId !== practiceCustomMapReqSeq || !practiceCustomMapModal) return;
+      practiceCustomMapModal.loading = false;
+      practiceCustomMapModal.maps = maps;
+      practiceCustomMapIdx = 0;
+    })
+    .catch((err) => {
+      if (reqId !== practiceCustomMapReqSeq || !practiceCustomMapModal) return;
+      practiceCustomMapModal.loading = false;
+      practiceCustomMapModal.error = err && err.message ? err.message : 'Failed to load custom maps';
+    });
+}
+
+function closePracticeCustomMapModal({ reopenWeather = false } = {}) {
+  practiceCustomMapReqSeq += 1;
+  practiceCustomMapModal = null;
+  if (reopenWeather) {
+    openPracticeWeatherModal({ preserveIdx: true });
+  }
+}
+
+async function confirmPracticeCustomMapSelect(idx) {
+  if (!practiceCustomMapModal || practiceCustomMapModal.loading || practiceCustomMapModal.selecting) return;
+  const entry = practiceCustomMapModal.maps[idx];
+  if (!entry) return;
+  const weatherId = practiceCustomMapModal.weatherId;
+  const reqId = ++practiceCustomMapReqSeq;
+  practiceCustomMapIdx = idx;
+  practiceCustomMapModal.selecting = true;
+  practiceCustomMapModal.error = '';
+  audio.playMenuSelect();
+  try {
+    const resp = await fetch(`/api/custom-maps/${encodeURIComponent(entry.id)}`);
+    const data = await resp.json().catch(() => ({}));
+    if (reqId !== practiceCustomMapReqSeq || !practiceCustomMapModal) return;
+    if (!resp.ok || !data.mapDef) {
+      throw new Error(data.error || 'Failed to load custom map');
+    }
+    practiceCustomMapModal = null;
+    promptPracticeVehicle(weatherId, data.mapDef);
+  } catch (err) {
+    if (reqId !== practiceCustomMapReqSeq || !practiceCustomMapModal) return;
+    practiceCustomMapModal.selecting = false;
+    practiceCustomMapModal.error = err && err.message ? err.message : 'Failed to load custom map';
+    audio.playMenuError();
+  }
 }
 
 function confirmPracticeWeatherSelect(idx) {
@@ -1290,8 +1374,14 @@ function confirmPracticeWeatherSelect(idx) {
   if (!opt) return;
   audio.playMenuSelect();
   practiceWeatherIdx = idx;
+  practiceWeatherLtPendingBack = false;
+  const openCustomMaps = isPracticeCustomMapModifierHeld();
   practiceWeatherModal = null;
-  promptPracticeVehicle(opt.id);
+  if (openCustomMaps) {
+    openPracticeCustomMapModal(opt.id);
+  } else {
+    promptPracticeVehicle(opt.id);
+  }
 }
 
 function confirmOnlineModeSelect(idx) {
@@ -1324,6 +1414,8 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   closeControlsModal();
   if (!reopenOnlineModal) onlineModeModal = null;
   practiceWeatherModal = null;
+  practiceWeatherLtPendingBack = false;
+  practiceCustomMapModal = null;
   finishData = null;
   finishScreenSeq += 1;
   gameState.mode = 'TITLE';
@@ -1563,14 +1655,16 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, all
   openP1();
 }
 
-function promptPracticeVehicle(weatherId = 'clear') {
+function promptPracticeVehicle(weatherId = 'clear', mapDef = null) {
   if (!requireLoggedIn()) return;
   const w = getWeatherMode(weatherId);
+  const targetMap = mapDef || MAPS[0];
+  const mapTitle = String(targetMap.name || 'CANYON RALLYCROSS').toUpperCase();
   promptRaceVehicles({
-    title: `PRACTICE • CANYON RALLYCROSS (${w.label})`,
+    title: `PRACTICE • ${mapTitle} (${w.label})`,
     subtitle: `FREE RUN  •  ${w.desc}  •  MISSING/BROKEN PARTS ALLOWED (RESTORED ON EXIT)`,
     allowIncomplete: true,
-    onStart: () => startPractice(w.id),
+    onStart: () => startPractice(w.id, targetMap),
   });
 }
 
@@ -1820,6 +1914,8 @@ function openBuildMenu() {
   if (!requireLoggedIn()) return;
   menuUI.commitBuildNameEdit();
   practiceWeatherModal = null;
+  practiceWeatherLtPendingBack = false;
+  practiceCustomMapModal = null;
   gameState.tournament = null;
   gameState.mode = 'BUILD_MENU';
   menuNav.buildIdx = 0;
@@ -2004,6 +2100,7 @@ async function ensureMapLoaded(mapDef, isRain = false) {
   if (
     gameState.currentMap &&
     gameState.currentMap.id === mapDef.id &&
+    Boolean(gameState.currentMap.isCustom) === Boolean(mapDef.isCustom) &&
     gameState.track &&
     Boolean(gameState.isRain) === rainFlag
   ) {
@@ -2921,7 +3018,7 @@ function showOnlineFinishScreen(msg) {
   syncUICanvasVisibility();
 }
 
-async function startPractice(weatherId = gameState.weather || 'clear') {
+async function startPractice(weatherId = gameState.weather || 'clear', mapDef = null) {
   if (!playerStore.getActiveBuild()) {
     cancelRaceLoading();
     return;
@@ -2930,12 +3027,13 @@ async function startPractice(weatherId = gameState.weather || 'clear') {
   gameState.tournament = null;
   gameState.contest = null;
   resetRaceInputLog(null);
-  const mapDef = MAPS[0]; // Always default map (Canyon Rallycross)
+  const targetMap = mapDef || MAPS[0]; // Default map (Canyon Rallycross) unless a custom map was selected
+  gameState.practiceMapDef = targetMap;
   const seed = Math.floor(Math.random() * 0x7fffffff);
   try {
     await launchSession({
       sessionMode: 'PRACTICE',
-      mapDef,
+      mapDef: targetMap,
       includeAI: false,
       totalLaps: Infinity,
       seed,
@@ -3536,7 +3634,7 @@ function requestForfeitOnlineRace() {
 async function restartCurrentSession() {
   if (gameState.sessionMode === 'ONLINE') return;
   await awaitPendingWreckBreakage();
-  if (gameState.sessionMode === 'PRACTICE') await startPractice(gameState.weather || 'clear');
+  if (gameState.sessionMode === 'PRACTICE') await startPractice(gameState.weather || 'clear', gameState.practiceMapDef || gameState.currentMap || MAPS[0]);
   else if (gameState.sessionMode === 'TIME_TRIAL') {
     if (!checkActiveBuildReady()) {
       if (getLegalVehicleEntries().length > 0) {
@@ -4889,6 +4987,13 @@ const uiActions = {
     audio.playMenuBack();
     closePracticeWeatherModal();
   },
+  selectPracticeCustomMap: (idx) => {
+    confirmPracticeCustomMapSelect(idx);
+  },
+  closePracticeCustomMap: () => {
+    audio.playMenuBack();
+    closePracticeCustomMapModal({ reopenWeather: true });
+  },
   openJob: () => {
     audio.playMenuSelect();
     openJobQuiz();
@@ -5283,6 +5388,11 @@ function handleMenuBack() {
     closeOnlineModeModal();
     return;
   }
+  if (practiceCustomMapModal) {
+    audio.playMenuBack();
+    closePracticeCustomMapModal({ reopenWeather: true });
+    return;
+  }
   if (practiceWeatherModal) {
     audio.playMenuBack();
     closePracticeWeatherModal();
@@ -5409,6 +5519,12 @@ function computeCurrentFocusId(showFocus) {
     if (opts.length === 0) return null;
     onlineModeIdx = Math.max(0, Math.min(opts.length - 1, onlineModeIdx));
     return `online-mode-${onlineModeIdx}`;
+  }
+  if (practiceCustomMapModal) {
+    const maps = practiceCustomMapModal.maps || [];
+    if (maps.length === 0) return null;
+    practiceCustomMapIdx = Math.max(0, Math.min(maps.length - 1, practiceCustomMapIdx));
+    return `practice-custom-map-${practiceCustomMapIdx}`;
   }
   if (practiceWeatherModal) {
     const opts = practiceWeatherModal.options || [];
@@ -5751,6 +5867,27 @@ function handleGamepadMenuActions(pads) {
     return;
   }
 
+  if (practiceCustomMapModal) {
+    const maps = practiceCustomMapModal.maps || [];
+    const len = maps.length;
+    if (len > 0 && !practiceCustomMapModal.loading && !practiceCustomMapModal.selecting) {
+      if (nav.up || nav.left) {
+        practiceCustomMapIdx = (practiceCustomMapIdx + len - 1) % len;
+        audio.playMenuMove();
+      } else if (nav.down || nav.right) {
+        practiceCustomMapIdx = (practiceCustomMapIdx + 1) % len;
+        audio.playMenuMove();
+      }
+      if (jp.a || jp.start) {
+        confirmPracticeCustomMapSelect(practiceCustomMapIdx);
+      }
+    }
+    if (jp.b) {
+      handleMenuBack();
+    }
+    return;
+  }
+
   if (practiceWeatherModal) {
     const opts = practiceWeatherModal.options || [];
     const len = opts.length;
@@ -5763,10 +5900,22 @@ function handleGamepadMenuActions(pads) {
         audio.playMenuMove();
       }
       if (jp.a || jp.start) {
+        practiceWeatherLtPendingBack = false;
         confirmPracticeWeatherSelect(practiceWeatherIdx);
+        return;
       }
     }
-    if (jp.b) {
+    if (oneHandedControls) {
+      if (jp.rt) {
+        practiceWeatherLtPendingBack = false;
+        handleMenuBack();
+      } else if (jp.lt) {
+        practiceWeatherLtPendingBack = true;
+      } else if (practiceWeatherLtPendingBack && !(pad.held && pad.held.lt)) {
+        practiceWeatherLtPendingBack = false;
+        handleMenuBack();
+      }
+    } else if (jp.b) {
       handleMenuBack();
     }
     return;
@@ -6360,6 +6509,38 @@ window.addEventListener('keydown', (e) => {
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         confirmOnlineModeSelect(onlineModeIdx);
+        return;
+      }
+    }
+    return;
+  }
+
+  if (practiceCustomMapModal) {
+    if (e.code === 'Escape') {
+      audio.playMenuBack();
+      closePracticeCustomMapModal({ reopenWeather: true });
+      return;
+    }
+    const maps = practiceCustomMapModal.maps || [];
+    const len = maps.length;
+    if (len > 0 && !practiceCustomMapModal.loading && !practiceCustomMapModal.selecting) {
+      if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+        e.preventDefault();
+        practiceCustomMapIdx = (practiceCustomMapIdx + len - 1) % len;
+        menuUI.ensureItemVisible(`practice-custom-map-${practiceCustomMapIdx}`);
+        audio.playMenuMove();
+        return;
+      }
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+        e.preventDefault();
+        practiceCustomMapIdx = (practiceCustomMapIdx + 1) % len;
+        menuUI.ensureItemVisible(`practice-custom-map-${practiceCustomMapIdx}`);
+        audio.playMenuMove();
+        return;
+      }
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        confirmPracticeCustomMapSelect(practiceCustomMapIdx);
         return;
       }
     }
@@ -7228,6 +7409,8 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     onlineModeIdx,
     practiceWeatherModal,
     practiceWeatherIdx,
+    practiceCustomMapModal,
+    practiceCustomMapIdx,
     vehicleSelectModal,
     vehicleSelectIdx,
     assets: gameState.assets,
@@ -7570,6 +7753,8 @@ function exitToGate() {
   closeControlsModal();
   onlineModeModal = null;
   practiceWeatherModal = null;
+  practiceWeatherLtPendingBack = false;
+  practiceCustomMapModal = null;
   activeConfirm = null;
   gateAuthError = '';
   gateAuthStatus = '';

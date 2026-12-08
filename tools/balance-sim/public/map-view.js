@@ -3,6 +3,48 @@
 // and optional surface / height / spline tuning overlays.
 
 import { SURFACE_TYPES } from '/shared/track-data.js';
+import { computeBuildTerrainPref, evaluateBranchDesirability } from '/shared/ai.js';
+
+function desirabilityToColor(score, alpha = 0.92) {
+  const t = Math.max(0, Math.min(1, Number(score) || 0));
+  // 0.0 = Red (#ef4444), 0.5 = Yellow (#facc15), 1.0 = Green (#22c55e)
+  let r;
+  let g;
+  let b;
+  if (t < 0.5) {
+    const f = t * 2;
+    r = Math.round(239 + (250 - 239) * f);
+    g = Math.round(68 + (204 - 68) * f);
+    b = Math.round(68 + (21 - 68) * f);
+  } else {
+    const f = (t - 0.5) * 2;
+    r = Math.round(250 + (34 - 250) * f);
+    g = Math.round(204 + (197 - 204) * f);
+    b = Math.round(21 + (94 - 21) * f);
+  }
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function surfaceToTerrainMix(surf) {
+  switch (surf) {
+    case SURFACE_TYPES.PAVEMENT:
+    case SURFACE_TYPES.START_FINISH:
+    case SURFACE_TYPES.BOOST:
+    case SURFACE_TYPES.PIT_STRIP:
+      return 0.0;
+    case SURFACE_TYPES.DIRT_TRACK:
+      return 0.5;
+    case SURFACE_TYPES.DIRT:
+      return 0.85;
+    case SURFACE_TYPES.OFFROAD:
+    case SURFACE_TYPES.MUD:
+      return 1.0;
+    case SURFACE_TYPES.GRASS:
+      return 0.65;
+    default:
+      return 0.5;
+  }
+}
 
 const SPEED_STOPS = [
   { mph: 0,   r: 37,  g: 99,  b: 235 }, // Blue (stopped / crawling)
@@ -67,6 +109,7 @@ const SURFACE_VIS_COLORS = {
   [SURFACE_TYPES.OUT_OF_BOUNDS]: [12, 12, 18],
   [SURFACE_TYPES.PAVEMENT]:      [95, 108, 130],
   [SURFACE_TYPES.DIRT]:          [168, 114, 66],
+  [SURFACE_TYPES.DIRT_TRACK]:    [128, 78, 44],
   [SURFACE_TYPES.GRASS]:         [52, 132, 62],
   [SURFACE_TYPES.BOOST]:         [255, 224, 52],
   [SURFACE_TYPES.PIT]:           [56, 224, 152],
@@ -388,8 +431,11 @@ export class MapView {
       ctx.restore();
     }
 
+    const selectedCar = this._lastSimCars.find((sc) => sc.carId === selectedCarId) || null;
+    const splineCar = selectedCar || this._lastSimCars[0] || null;
+
     if (this.overlays.splines && this.track) {
-      this._drawSplines(ctx);
+      this._drawSplines(ctx, splineCar);
     }
 
     // Subtle border around the map
@@ -398,8 +444,7 @@ export class MapView {
     ctx.strokeRect(0, 0, mapSize, mapSize);
 
     // 0. Draw active boulders for the selected car (or first car) when present
-    const selectedCar = this._lastSimCars.find((sc) => sc.carId === selectedCarId) || null;
-    const boulderSource = selectedCar || this._lastSimCars[0] || null;
+    const boulderSource = splineCar;
     if (boulderSource && Array.isArray(boulderSource.boulders) && boulderSource.boulders.length > 0) {
       this._drawBoulders(ctx, boulderSource.boulders);
     }
@@ -427,6 +472,11 @@ export class MapView {
 
     ctx.restore();
 
+    // On-canvas Spline Desirability Legend when Splines overlay is active
+    if (this.overlays.splines && this.track && splineCar) {
+      this._drawSplineLegend(ctx, splineCar.entry ? splineCar.entry.name : 'Car');
+    }
+
     // On-canvas Trail Legend whenever at least one car's trail is visible
     const activeTrailCars = this._lastSimCars.filter((sc) => sc.entry && sc.entry.showTrail);
     if (activeTrailCars.length > 0) {
@@ -437,10 +487,89 @@ export class MapView {
     }
   }
 
-  _drawSplines(ctx) {
+  _drawSplines(ctx, targetCar = null) {
     const spline = this.track.spline;
-    if (spline && spline.length > 1) {
-      ctx.save();
+    if (!spline || spline.length < 2) return;
+
+    const invZ = 1 / this.zoom;
+    const hasCar = Boolean(targetCar && targetCar.racer && targetCar.spec);
+    const buildPref = hasCar ? computeBuildTerrainPref(targetCar.spec) : 0.5;
+    const mainHasCustomMix = (this.track.mapDef?.controlPoints || []).some(
+      (pt) => pt && pt.terrainMix !== undefined && pt.terrainMix !== null && Number.isFinite(Number(pt.terrainMix))
+    );
+
+    const mixToDesirability = (mix, deltaShift = 0) => {
+      const dist = Math.abs(buildPref - mix);
+      // 0 distance -> 1.0 (green), 0.35 -> 0.5 (yellow), >=0.70 -> 0.0 (red)
+      const base = 1 - Math.min(1, dist / 0.70);
+      return Math.max(0, Math.min(1, base + deltaShift));
+    };
+
+    const drawColoredPath = (pts, closed, getScore, lineWidth) => {
+      if (!pts || pts.length < 2) return;
+      // Subtle dark outline so green/yellow/red spline pops over any terrain
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      if (closed) ctx.closePath();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.lineWidth = lineWidth + Math.max(1.5, 2.2 * invZ);
+      ctx.stroke();
+
+      const segCount = closed ? pts.length : pts.length - 1;
+      ctx.lineWidth = lineWidth;
+      for (let i = 0; i < segCount; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const score = getScore(a, b);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.strokeStyle = desirabilityToColor(score, 0.94);
+        ctx.stroke();
+      }
+    };
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (hasCar) {
+      const mainWidth = Math.max(2.2, 3.2 * invZ);
+      drawColoredPath(
+        spline,
+        true,
+        (a, b) => {
+          const mixA = mainHasCustomMix && Number.isFinite(a.terrainMix)
+            ? a.terrainMix
+            : surfaceToTerrainMix(this.track.getSurfaceAt(a.x, a.y));
+          const mixB = mainHasCustomMix && Number.isFinite(b.terrainMix)
+            ? b.terrainMix
+            : surfaceToTerrainMix(this.track.getSurfaceAt(b.x, b.y));
+          return mixToDesirability((mixA + mixB) * 0.5, 0);
+        },
+        mainWidth
+      );
+
+      // Branches: combine per-point terrain affinity + actual AI route cost delta vs main spline
+      const branchWidth = Math.max(2.4, 3.5 * invZ);
+      for (const br of this.track.branches || []) {
+        const pts = (br.pts && br.pts.length >= 2) ? br.pts : (br.points || []);
+        if (pts.length < 2) continue;
+        const evalInfo = evaluateBranchDesirability(targetCar.racer, this.track, br);
+        const deltaShift = Math.max(-0.35, Math.min(0.35, evalInfo.deltaSec / 4.0));
+        drawColoredPath(
+          pts,
+          false,
+          (a, b) => {
+            const mixA = Number.isFinite(a.terrainMix) ? a.terrainMix : evalInfo.branchMix;
+            const mixB = Number.isFinite(b.terrainMix) ? b.terrainMix : evalInfo.branchMix;
+            return mixToDesirability((mixA + mixB) * 0.5, deltaShift);
+          },
+          branchWidth
+        );
+      }
+    } else {
       ctx.beginPath();
       ctx.moveTo(spline[0].x, spline[0].y);
       for (let i = 1; i < spline.length; i++) {
@@ -448,14 +577,13 @@ export class MapView {
       }
       ctx.closePath();
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-      ctx.lineWidth = Math.max(1.2, 2 / this.zoom);
-      ctx.setLineDash([6 / this.zoom, 4 / this.zoom]);
+      ctx.lineWidth = Math.max(1.2, 2 * invZ);
+      ctx.setLineDash([6 * invZ, 4 * invZ]);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Branches
       for (const br of this.track.branches || []) {
-        const pts = br.points || [];
+        const pts = (br.pts && br.pts.length >= 2) ? br.pts : (br.points || []);
         if (pts.length < 2) continue;
         ctx.beginPath();
         ctx.moveTo(pts[0].x, pts[0].y);
@@ -463,11 +591,51 @@ export class MapView {
           ctx.lineTo(pts[i].x, pts[i].y);
         }
         ctx.strokeStyle = 'rgba(250, 204, 21, 0.8)';
-        ctx.lineWidth = Math.max(1.5, 2.2 / this.zoom);
+        ctx.lineWidth = Math.max(1.5, 2.2 * invZ);
         ctx.stroke();
       }
-      ctx.restore();
     }
+
+    ctx.restore();
+  }
+
+  _drawSplineLegend(ctx, carLabel) {
+    const boxW = 200;
+    const boxH = 46;
+    const x = 12;
+    const y = 12;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(13, 18, 30, 0.86)';
+    ctx.strokeStyle = 'rgba(56, 74, 110, 0.85)';
+    ctx.lineWidth = 1;
+    ctx.fillRect(x, y, boxW, boxH);
+    ctx.strokeRect(x + 0.5, y + 0.5, boxW - 1, boxH - 1);
+
+    ctx.fillStyle = '#c8d6ef';
+    ctx.font = 'bold 10px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`Splines — ${carLabel}`, x + 8, y + 6);
+
+    const barX = x + 8;
+    const barY = y + 21;
+    const barW = boxW - 16;
+    const barH = 8;
+    const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+    grad.addColorStop(0.0, desirabilityToColor(0.0, 1));
+    grad.addColorStop(0.5, desirabilityToColor(0.5, 1));
+    grad.addColorStop(1.0, desirabilityToColor(1.0, 1));
+    ctx.fillStyle = grad;
+    ctx.fillRect(barX, barY, barW, barH);
+
+    ctx.fillStyle = '#8ea0c0';
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('Undesirable', barX, barY + barH + 2);
+    ctx.textAlign = 'right';
+    ctx.fillText('Desirable', barX + barW, barY + barH + 2);
+    ctx.restore();
   }
 
   _drawBoulders(ctx, boulders) {

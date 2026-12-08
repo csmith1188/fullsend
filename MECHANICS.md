@@ -48,6 +48,7 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 - **Effective Handling** blends chassis/part Handling with Lift depending on the surface:
   - **Pavement / Boost / Pit (Dry)**: 100% Handling bonus, 0% Lift bonus.
   - **Wet Pavement (Rain)**: Reduced lateral grip (`0.68×`), slightly degraded braking (`0.86×`), and weight-scaled effective handling (`0.84 × (1 / weightFactor)^0.45`, clamped `0.62×–0.96×`), so light, high-handling cars retain crisp wet-asphalt cornering while heavy, low-handling builds understeer, slide wider, and need earlier braking.
+  - **Dirt Track (Smooth Dirt)**: `50%` of normal Handling (`baseHandlingFactor × 0.5`), `0%` Lift bonus, and zero Lift Damage.
   - **Dirt / Rocks / Offroad**: 50% Handling bonus + 75% Lift bonus.
   - **Mud**: 0% Handling bonus + 100% Lift bonus.
   - **Grass**: Slick low-friction surface with strong high-speed understeer and braking penalties.
@@ -111,6 +112,7 @@ Vehicles use a **Manual (5-speed + R)**, **Automatic (4-speed + R)**, or **Overd
 | --- | --- | --- | --- | --- | --- |
 | **Asphalt / Start-Finish** | `1.00×` | `1.00×` | `7.4` | `0.55` | Full Handling bonus; zero wear. |
 | **Canyon Dirt** | `0.42×–0.96×` (groove vs mound) | `0.76×` (Lift-scaled) | `5.2` | `1.15` plus roughness | Smooth groove stays near `0.94×`. Rough mounds fall back to the lift curve and lose more speed unless wheel torque per weight is high. |
+| **Dirt Track** | `0.95×` | `0.92×` | `4.8` | `0.70` | Smooth, darker packed dirt. Cars have **50%** of their normal Handling, zero Lift Damage, and no Lift bonuses. |
 | **Rocky Trail** | `0.38×–1.12×` (Lift-scaled) | `0.60×` (Lift-scaled) | `4.4` | `1.75` | **2×** Dirt Lift Damage; heavy slowdown for low-lift builds. |
 | **Rough Off-Track** | `0.40×–1.10×` (Lift-scaled) | `0.62×` (Lift-scaled) | `2.1` | `1.70` | **2×** Dirt Lift Damage; rough rumble & slowdown. |
 | **Grass (Slip)** | `0.93×` | `0.90×` | `0.85` | `0.72` | Minimal speed loss, zero Lift Damage, but very slippery (`0.58×` steer, poor high-speed braking). |

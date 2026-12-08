@@ -8,6 +8,7 @@ import { computeBuildStats } from '/shared/parts-data.js';
 import {
   createRacer,
   stepRacerPhysics,
+  resolveRacerCollisions,
   MANUAL_BOOST_WEAR_RATE,
   spawnTrackBoulders,
   resolveBoulderCollisions,
@@ -87,6 +88,8 @@ export class BalanceSimEngine {
     this.track = null;
     this.weather = 'clear'; // 'clear' | 'rain'
     this.bouldersEnabled = true;
+    this.collisionsEnabled = false;
+    this.sharedBoulders = [];
     this.totalLaps = 3;
     this.seed = 1337;
 
@@ -168,6 +171,10 @@ export class BalanceSimEngine {
     this.bouldersEnabled = Boolean(enabled);
   }
 
+  setCollisionsEnabled(enabled) {
+    this.collisionsEnabled = Boolean(enabled);
+  }
+
   setTotalLaps(laps) {
     const n = Math.max(1, Math.min(20, Math.round(Number(laps) || 3)));
     this.totalLaps = n;
@@ -191,10 +198,16 @@ export class BalanceSimEngine {
     this.particles = [];
     this.state = 'idle';
 
-    const slot = this.track.getStartGrid(1)[0];
-    const initZ = this.track.getHeightAt(slot.x, slot.y);
+    const grid = this.collisionsEnabled
+      ? this.track.getStartGrid(Math.max(1, carEntries.length))
+      : this.track.getStartGrid(1);
+    this.sharedBoulders = (this.collisionsEnabled && this.bouldersEnabled)
+      ? spawnTrackBoulders(this.track, this.seed)
+      : [];
 
     this.simCars = carEntries.map((entry, idx) => {
+      const slot = this.collisionsEnabled ? (grid[idx] || grid[0]) : grid[0];
+      const initZ = this.track.getHeightAt(slot.x, slot.y);
       const stats = computeBuildStats(entry.build);
       const spec = applyBuildToSpec(VEHICLES[0], stats);
       const racer = createRacer(spec, slot, false, idx, initZ, 'AUTO', {
@@ -202,6 +215,8 @@ export class BalanceSimEngine {
         baseSpec: VEHICLES[0],
         seed: this.seed,
       });
+      racer.vehicleId = entry.id;
+      racer.name = entry.name;
 
       // Use per-car driver skill (defaults to 1.05 Blue Square Std class), with
       // slotIndex = 2 (standard 1.00 baseline tier) and neutral lane so slot order never biases results.
@@ -219,9 +234,11 @@ export class BalanceSimEngine {
         racer.ai.driftBoostCooldown = 0.4;
       }
 
-      // Give each car its own independent copy of track boulders (when enabled) so cars
-      // experience identical scenery hazards without clearing boulders for one another.
-      const boulders = this.bouldersEnabled ? spawnTrackBoulders(this.track, this.seed) : [];
+      // In standard collision mode, all cars share one world boulder set;
+      // in ghost/no-collision mode, each car gets its own independent copy of track boulders.
+      const boulders = this.collisionsEnabled
+        ? this.sharedBoulders
+        : (this.bouldersEnabled ? spawnTrackBoulders(this.track, this.seed) : []);
 
       const startSurface = this.track.getSurfaceAt(slot.x, slot.y);
       racer.surface = startSurface;
@@ -290,6 +307,7 @@ export class BalanceSimEngine {
     let anyActive = false;
     this.tickCount++;
     const sampleTrailNow = this.tickCount % TRAIL_SAMPLE_INTERVAL === 0;
+    const allRacers = this.simCars.map((sc) => sc.racer);
 
     for (const sc of this.simCars) {
       const r = sc.racer;
@@ -305,14 +323,15 @@ export class BalanceSimEngine {
       const prevY = r.y;
       const prevZ = r.z;
 
-      // Pass [r] and player=null so AI uses full in-race route/branch/pit/jump/4WD logic
-      // without car-to-car avoidance or player rubber-banding.
-      const input = computeAIInput(r, this.track, [r], null, FIXED_DT, this.totalLaps);
+      // In collision mode, pass allRacers so bots exhibit real traffic awareness;
+      // in ghost mode, pass [r] so cars never swerve for each other.
+      const visibleRacers = this.collisionsEnabled ? allRacers : [r];
+      const input = computeAIInput(r, this.track, visibleRacers, null, FIXED_DT, this.totalLaps);
       if (input.toggle4wd) t.fourWdToggles++;
       stepRacerPhysics(r, input, this.track, FIXED_DT, this.raceTime, this.particles, this.totalLaps, true);
 
-      // Step independent track boulders for this car (matches in-race scenery physics)
-      if (sc.boulders && sc.boulders.length > 0) {
+      // In ghost mode, step each car's independent track boulders here
+      if (!this.collisionsEnabled && sc.boulders && sc.boulders.length > 0) {
         const hitBefore = sc.boulders.reduce((n, b) => n + (b.hit ? 1 : 0), 0);
         resolveBoulderCollisions([r], sc.boulders, this.particles);
         stepBoulders(sc.boulders, this.track, FIXED_DT, this.particles);
@@ -421,6 +440,16 @@ export class BalanceSimEngine {
         if (sc.trail.length > MAX_TRAIL_POINTS) {
           sc.trail.shift();
         }
+      }
+    }
+
+    if (this.collisionsEnabled && anyActive) {
+      if (allRacers.length > 1) {
+        resolveRacerCollisions(allRacers, this.particles);
+      }
+      if (this.sharedBoulders && this.sharedBoulders.length > 0) {
+        resolveBoulderCollisions(allRacers, this.sharedBoulders, this.particles);
+        stepBoulders(this.sharedBoulders, this.track, FIXED_DT, this.particles);
       }
     }
 
@@ -640,8 +669,8 @@ export class BalanceSimEngine {
         weather: this.weather,
         bouldersEnabled: this.bouldersEnabled,
         seed: this.seed,
-        collisionsEnabled: false,
-        sameStartSlot: true,
+        collisionsEnabled: this.collisionsEnabled,
+        sameStartSlot: !this.collisionsEnabled,
         aiDifficulty: (mapDef && getCupById(mapDef.cup)?.aiDifficulty) || 1.0,
         simDurationSec: r2(this.raceTime),
         carCount: carsReport.length,

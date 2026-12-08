@@ -22,6 +22,7 @@ import {
 } from './premades.js';
 import { BalanceSimEngine, FIXED_DT, getSurfaceName } from './sim-engine.js';
 import { MapView } from './map-view.js';
+import { ChaseView3D } from './chase-3d.js';
 
 // ---------------------------------------------------------------------------
 // State
@@ -29,6 +30,7 @@ import { MapView } from './map-view.js';
 const engine = new BalanceSimEngine();
 let cars = [];
 let selectedCarId = null;
+let chasedCarId = null;
 let simSpeed = 1;
 let buildDirtyDuringRace = false;
 
@@ -45,6 +47,7 @@ const btnExportJson = document.getElementById('btn-export-json');
 const btnCopyJson = document.getElementById('btn-copy-json');
 const trailModeSelect = document.getElementById('trail-mode-select');
 const btnBoulders = document.getElementById('btn-boulders');
+const btnCollisions = document.getElementById('btn-collisions');
 const btnOvSurface = document.getElementById('btn-ov-surface');
 const btnOvHeight = document.getElementById('btn-ov-height');
 const btnOvSplines = document.getElementById('btn-ov-splines');
@@ -98,6 +101,15 @@ const statusCursor = document.getElementById('status-cursor');
 const statusSurface = document.getElementById('status-surface');
 const statusElev = document.getElementById('status-elev');
 const toastEl = document.getElementById('toast');
+
+const viewportWrap = document.getElementById('viewport-wrap');
+const chasePane = document.getElementById('chase-3d-pane');
+const chaseDot = document.getElementById('chase-3d-dot');
+const chaseTitle = document.getElementById('chase-3d-title');
+const chaseHud = document.getElementById('chase-3d-hud');
+const btnChaseExpand = document.getElementById('btn-chase-expand');
+const btnChaseClose = document.getElementById('btn-chase-close');
+const chaseView = new ChaseView3D(document.getElementById('chase-3d-canvas'));
 
 let toastTimer = null;
 function showToast(msg) {
@@ -241,6 +253,7 @@ async function selectAndLoadMap(encodedValue) {
     lapsInput.value = bundle.mapDef.laps || 3;
     engine.setTotalLaps(lapsInput.value);
     mapView.setMap(bundle, engine.track, engine.weather);
+    chaseView.syncMap(bundle, engine.track, engine.weather);
     statusMap.textContent = `Map: ${bundle.mapDef.name} (${bundle.mapDef.size || 1024}px • par ${bundle.mapDef.parTime || '—'}s)`;
     resetSimulation();
   } catch (err) {
@@ -282,7 +295,39 @@ function removeCar(carId) {
   if (selectedCarId === carId) {
     selectedCarId = cars[0] ? cars[0].id : null;
   }
+  if (chasedCarId === carId) {
+    setChasedCar(null);
+  }
   onRosterChanged();
+}
+
+function setChasedCar(carId) {
+  chasedCarId = carId || null;
+  if (!chasedCarId) {
+    chasePane.classList.add('hidden');
+    chasePane.classList.remove('expanded');
+    viewportWrap.classList.remove('hidden');
+    btnChaseExpand.textContent = 'Expand';
+    renderRoster();
+    return;
+  }
+  const entry = cars.find((c) => c.id === chasedCarId);
+  if (!entry) {
+    setChasedCar(null);
+    return;
+  }
+  chaseDot.style.background = entry.color;
+  chaseTitle.textContent = `3D CHASE — ${entry.name}`;
+  chasePane.classList.remove('hidden');
+  const sc = engine.getCarById(chasedCarId);
+  if (sc) {
+    chaseView.snapToRacer(sc.racer, engine.track);
+  }
+  if (selectedCarId !== chasedCarId) {
+    selectCar(chasedCarId);
+  } else {
+    renderRoster();
+  }
 }
 
 function loadFourChassisStdPreset() {
@@ -323,6 +368,10 @@ function resetSimulation() {
   editPendingBanner.classList.add('hidden');
   engine.setTotalLaps(lapsInput.value);
   engine.setupRace(cars);
+  if (chasedCarId) {
+    const sc = engine.getCarById(chasedCarId);
+    if (sc) chaseView.snapToRacer(sc.racer, engine.track);
+  }
   updateTransportButtons();
   renderRoster();
   renderTelemetry();
@@ -416,6 +465,7 @@ function createRosterCard(entry) {
       <span class="color-dot"></span>
       <span class="car-card-name"></span>
       <div class="car-card-actions">
+        <button class="icon-btn cam3d" title="Toggle 3D Chase View">3D</button>
         <button class="icon-btn trail" title="Toggle Trail">TR</button>
         <button class="icon-btn dup" title="Duplicate Car">+</button>
         <button class="icon-btn del" title="Remove Car">&times;</button>
@@ -433,6 +483,10 @@ function createRosterCard(entry) {
   card.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.target.closest('button')) return;
     selectCar(entry.id);
+  });
+  card.querySelector('.cam3d').addEventListener('click', (e) => {
+    e.stopPropagation();
+    setChasedCar(chasedCarId === entry.id ? null : entry.id);
   });
   card.querySelector('.trail').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -453,6 +507,7 @@ function createRosterCard(entry) {
     rankEl: card.querySelector('.rank-badge'),
     dotEl: card.querySelector('.color-dot'),
     nameEl: card.querySelector('.car-card-name'),
+    cam3dBtn: card.querySelector('.cam3d'),
     trailBtn: card.querySelector('.trail'),
     subEl: card.querySelector('.car-card-sub'),
     statusEl: card.querySelector('.car-card-status'),
@@ -519,6 +574,7 @@ function renderRoster() {
     const chassisShort = CHASSIS_SHORT_NAMES[entry.build.chassisId] || entry.build.chassisId;
 
     refs.card.classList.toggle('selected', entry.id === selectedCarId);
+    refs.cam3dBtn.classList.toggle('active', entry.id === chasedCarId);
     refs.trailBtn.classList.toggle('active', Boolean(entry.showTrail));
     refs.rankEl.textContent = hasSim ? `#${rank}` : `C${i + 1}`;
     refs.rankEl.classList.toggle('rank-1', hasSim && rank === 1);
@@ -753,6 +809,7 @@ mapSelect.addEventListener('change', () => selectAndLoadMap(mapSelect.value));
 weatherSelect.addEventListener('change', () => {
   engine.setWeather(weatherSelect.value);
   mapView.setWeather(engine.weather, engine.track);
+  chaseView.syncMap(engine.mapBundle, engine.track, engine.weather);
   resetSimulation();
 });
 
@@ -812,6 +869,13 @@ btnBoulders.addEventListener('click', () => {
   resetSimulation();
 });
 
+btnCollisions.addEventListener('click', () => {
+  const active = !btnCollisions.classList.contains('active');
+  btnCollisions.classList.toggle('active', active);
+  engine.setCollisionsEnabled(active);
+  resetSimulation();
+});
+
 function wireOverlayBtn(btn, key) {
   btn.addEventListener('click', () => {
     const active = !btn.classList.contains('active');
@@ -830,11 +894,22 @@ document.querySelectorAll('[data-add-tier]').forEach((btn) => {
   });
 });
 
-btnPreset4Std.addEventListener('click', loadFourChassisStdPreset);
+btnPreset4Std.addEventListener('click', () => {
+  setChasedCar(null);
+  loadFourChassisStdPreset();
+});
 btnClearCars.addEventListener('click', () => {
+  setChasedCar(null);
   cars = [];
   selectedCarId = null;
   onRosterChanged();
+});
+
+btnChaseClose.addEventListener('click', () => setChasedCar(null));
+btnChaseExpand.addEventListener('click', () => {
+  const expanded = chasePane.classList.toggle('expanded');
+  viewportWrap.classList.toggle('hidden', expanded);
+  btnChaseExpand.textContent = expanded ? 'Split' : 'Expand';
 });
 
 btnTrailsAll.addEventListener('click', () => {
@@ -852,6 +927,9 @@ inspName.addEventListener('input', () => {
   if (!entry) return;
   entry.name = inspName.value || 'Car';
   entry.build.name = entry.name;
+  if (chasedCarId === entry.id) {
+    chaseTitle.textContent = `3D CHASE — ${entry.name}`;
+  }
   renderRoster();
 });
 
@@ -982,7 +1060,18 @@ function frame(now) {
     accumulator = 0;
   }
 
-  mapView.render(engine.simCars, selectedCarId);
+  if (!viewportWrap.classList.contains('hidden')) {
+    mapView.render(engine.simCars, selectedCarId);
+  }
+  if (chasedCarId) {
+    const chasedSc = engine.getCarById(chasedCarId);
+    if (chasedSc) {
+      chaseView.render(chasedSc, engine.simCars, engine.track, engine.weather, engine.particles, dtSec);
+      const r = chasedSc.racer;
+      const t = chasedSc.telemetry;
+      chaseHud.textContent = `${Math.round(t.mph)} MPH • G${r.gear || 1} • ${getSurfaceName(r.surface)} • INT ${Math.max(0, Math.round(r.integrity))}%`;
+    }
+  }
   requestAnimationFrame(frame);
 }
 

@@ -1,0 +1,289 @@
+{
+  "id": "diablobypass",
+  "cup": "blue-square",
+  "name": "Diablo Pypass",
+  "badge": "CUSTOM TRACK",
+  "subtitle": "Created with Full Send Map Editor.",
+  "size": 1536,
+  "laps": 3,
+  "parTime": 110,
+  "maxHeight": 70,
+  "trackHalfWidth": 40,
+  "wallOffset": 80,
+  "controlPoints": [
+    {
+      "x": 214.4,
+      "y": 930.8
+    },
+    {
+      "x": 310.9,
+      "y": 311.7
+    },
+    {
+      "x": 741.1,
+      "y": 279.6,
+      "terrainMix": 1
+    },
+    {
+      "x": 946.1,
+      "y": 404.2,
+      "terrainMix": 1
+    },
+    {
+      "x": 1171.2,
+      "y": 954.9,
+      "terrainMix": 1
+    },
+    {
+      "x": 628.5,
+      "y": 1019.3,
+      "wallOffset": 94,
+      "terrainMix": 1
+    },
+    {
+      "x": 435.5,
+      "y": 1119.8,
+      "wallOffset": 102,
+      "terrainMix": 1
+    },
+    {
+      "x": 306.9,
+      "y": 1216.2,
+      "wallOffset": 112,
+      "terrainMix": 1
+    }
+  ],
+  "branches": [
+    {
+      "surface": "DIRT",
+      "terrainMix": 1,
+      "halfWidth": 26,
+      "wallOffset": 44,
+      "rocky": true,
+      "windingLow": false,
+      "crestHeight": 5,
+      "points": [
+        {
+          "x": 293.5,
+          "y": 300.1,
+          "terrainMix": 0
+        },
+        {
+          "x": 442,
+          "y": 126.9,
+          "terrainMix": 0
+        },
+        {
+          "x": 915.8,
+          "y": 94.2,
+          "halfWidth": 40,
+          "wallOffset": 80,
+          "terrainMix": 0
+        },
+        {
+          "x": 1268.5,
+          "y": 118.6,
+          "halfWidth": 40,
+          "wallOffset": 80,
+          "terrainMix": 0
+        },
+        {
+          "x": 1382.5,
+          "y": 335.7,
+          "halfWidth": 40,
+          "wallOffset": 80,
+          "terrainMix": 0
+        },
+        {
+          "x": 1148.6,
+          "y": 526.5,
+          "terrainMix": 0
+        },
+        {
+          "x": 974.2,
+          "y": 709.7,
+          "terrainMix": 0
+        },
+        {
+          "x": 773.2,
+          "y": 1087.6,
+          "halfWidth": 37,
+          "wallOffset": 97,
+          "terrainMix": 0
+        },
+        {
+          "x": 722.2,
+          "y": 1327,
+          "halfWidth": 42,
+          "wallOffset": 111,
+          "terrainMix": 0
+        },
+        {
+          "x": 457.7,
+          "y": 1387,
+          "halfWidth": 45,
+          "wallOffset": 109,
+          "terrainMix": 0
+        },
+        {
+          "x": 374.6,
+          "y": 1310.7,
+          "wallOffset": 88,
+          "terrainMix": 0
+        },
+        {
+          "x": 293,
+          "y": 1219.3,
+          "halfWidth": 25,
+          "wallOffset": 93,
+          "terrainMix": 0
+        }
+      ]
+    },
+    {
+      "surface": "PAVEMENT",
+      "terrainMix": 0,
+      "halfWidth": 12,
+      "wallOffset": 18,
+      "rocky": false,
+      "windingLow": false,
+      "crestHeight": 5,
+      "points": [
+        {
+          "x": 337,
+          "y": 305.3,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 443.2,
+          "y": 296.2,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 552.5,
+          "y": 256.2,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 664,
+          "y": 233.7,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 754.7,
+          "y": 280.4,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 818.3,
+          "y": 334.5,
+          "terrainMix": 0.49
+        },
+        {
+          "x": 892.7,
+          "y": 401.5,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 953.5,
+          "y": 484.9,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 1029.3,
+          "y": 547.2,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 1070.4,
+          "y": 617.8,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 1141.6,
+          "y": 672.4,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 1160.9,
+          "y": 770,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 1202.5,
+          "y": 852.8,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 1165.1,
+          "y": 928.4,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 1068.5,
+          "y": 1032.9,
+          "terrainMix": 0.49
+        },
+        {
+          "x": 944.9,
+          "y": 1029.5,
+          "halfWidth": 12,
+          "terrainMix": 0.62
+        },
+        {
+          "x": 823.7,
+          "y": 1004.6,
+          "halfWidth": 12
+        },
+        {
+          "x": 625.7,
+          "y": 1012.7,
+          "halfWidth": 12,
+          "wallOffset": 18,
+          "terrainMix": 0.5
+        },
+        {
+          "x": 498.1,
+          "y": 1083.3,
+          "halfWidth": 12,
+          "wallOffset": 18,
+          "terrainMix": 0.49
+        },
+        {
+          "x": 365.2,
+          "y": 1105,
+          "halfWidth": 12,
+          "wallOffset": 18,
+          "terrainMix": 0.5
+        }
+      ]
+    }
+  ],
+  "pitStrips": [
+    {
+      "tStart": 0.02,
+      "tEnd": 0.1,
+      "lateral": 26,
+      "halfWid": 9
+    },
+    {
+      "tStart": 0.3,
+      "tEnd": 0.4,
+      "lateral": 26,
+      "halfWid": 9
+    },
+    {
+      "tStart": 0.75,
+      "tEnd": 0.85,
+      "lateral": 26,
+      "halfWid": 9
+    }
+  ],
+  "assets": {
+    "map": "diablobypass-map.png",
+    "surface": "diablobypass-surface.png",
+    "height": "diablobypass-height.png",
+    "mud": "diablobypass-mud.png",
+    "scenery": "diablobypass-scenery.png"
+  }
+}

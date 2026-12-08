@@ -560,6 +560,11 @@ class SurfaceVoice {
       terrainFreq = 420 + speedNorm * 380;
       terrainQ = 1.1;
       terrainRate = 0.72 + speedNorm * 0.65;
+    } else if (surf === SURFACE_TYPES.DIRT_TRACK) {
+      terrainVol = speedNorm * 0.13;
+      terrainFreq = 360 + speedNorm * 320;
+      terrainQ = 1.0;
+      terrainRate = 0.70 + speedNorm * 0.58;
     } else if (surf === SURFACE_TYPES.OFFROAD) {
       terrainVol = speedNorm * 0.20;
       terrainFreq = 340 + speedNorm * 320;
@@ -611,6 +616,7 @@ class SurfaceVoice {
     // --- Drift / Tire Skid (asphalt screech vs loose-surface slide) ---
     const isLooseSurface =
       surf === SURFACE_TYPES.DIRT ||
+      surf === SURFACE_TYPES.DIRT_TRACK ||
       surf === SURFACE_TYPES.ROCKS ||
       surf === SURFACE_TYPES.OFFROAD ||
       surf === SURFACE_TYPES.GRASS ||

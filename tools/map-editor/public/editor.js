@@ -1,6 +1,6 @@
 // Full Send Standalone Map Editor — Main Workspace Controller
 
-import { SURFACE_TYPES, SURFACE_COLORS, SCENERY_TYPES } from '/shared/track-data.js';
+import { SURFACE_TYPES, SURFACE_COLORS, SCENERY_TYPES, getBranchTerrainMix } from '/shared/track-data.js';
 import {
   SURFACE_PALETTE,
   SCENERY_PALETTE,
@@ -15,6 +15,7 @@ import {
   syncHeightFloatToImageData,
   renderHeightHeatmap,
   stampSplineToTrackLayers,
+  stampPitStripToTrackLayers,
   sampleVisualTextureRGB,
 } from './brushes.js';
 import { SplineEditor } from './spline-editor.js';
@@ -656,8 +657,8 @@ canvas2D.addEventListener('mousedown', (e) => {
     const res = splineEditor.onPointerDown(state.mapDef, w.x, w.y, state.view.zoom, e.button, e.shiftKey);
     if (res.selected) {
       state.splineTarget = res.selected.kind === 'branch' ? `branch:${res.selected.branchIdx}` : 'main';
-      syncSplineTargetControls();
     }
+    syncSplineTargetControls();
     if (res.changed) {
       pushUndo(beforeSnap);
       populateInspector();
@@ -1138,7 +1139,9 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
   } else {
     stampSplineToTrackLayers(
       state,
-      starterSurface === 'DIRT' ? SURFACE_TYPES.DIRT : SURFACE_TYPES.PAVEMENT
+      starterSurface === 'DIRT'
+        ? SURFACE_TYPES.DIRT
+        : (starterSurface === 'DIRT_TRACK' ? SURFACE_TYPES.DIRT_TRACK : SURFACE_TYPES.PAVEMENT)
     );
   }
 
@@ -1257,6 +1260,87 @@ function getActiveSplineTarget() {
   return { kind: 'main' };
 }
 
+function formatTerrainMixLabel(mix) {
+  const rockyPct = Math.round(clamp(Number(mix) || 0, 0, 1) * 100);
+  const pavePct = 100 - rockyPct;
+  return `${pavePct}% Pave / ${rockyPct}% Rock`;
+}
+
+function getSelectedSplinePoint() {
+  const sel = splineEditor.selected;
+  const m = state.mapDef;
+  if (!sel || !m) return null;
+  if (sel.kind === 'main') {
+    const pt = (m.controlPoints || [])[sel.index];
+    if (!pt) return null;
+    return {
+      kind: 'main',
+      index: sel.index,
+      pt,
+      defHalfW: m.trackHalfWidth ?? 46,
+      defWallOff: m.wallOffset ?? 76,
+      defTerrainMix: 0.0,
+      hwRange: [12, 120],
+      woRange: [20, 180],
+      label: `Main Point #${sel.index}`,
+    };
+  }
+  if (sel.kind === 'branch') {
+    const br = (m.branches || [])[sel.branchIdx];
+    const pt = br && (br.points || [])[sel.index];
+    if (!pt) return null;
+    return {
+      kind: 'branch',
+      branchIdx: sel.branchIdx,
+      index: sel.index,
+      pt,
+      defHalfW: br.halfWidth ?? 26,
+      defWallOff: br.wallOffset ?? 44,
+      defTerrainMix: getBranchTerrainMix(br),
+      hwRange: [12, 80],
+      woRange: [18, 120],
+      label: `Branch #${sel.branchIdx + 1} Pt #${sel.index}`,
+    };
+  }
+  return null;
+}
+
+function syncSelectedPointControls() {
+  const box = $('selected-point-controls');
+  if (!box) return;
+  const info = getSelectedSplinePoint();
+  if (!info) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const hwCustom = Number.isFinite(Number(info.pt.halfWidth));
+  const woCustom = Number.isFinite(Number(info.pt.wallOffset));
+  const mxCustom = info.pt.terrainMix !== undefined && info.pt.terrainMix !== null && Number.isFinite(Number(info.pt.terrainMix));
+  const hw = hwCustom ? Number(info.pt.halfWidth) : info.defHalfW;
+  const wo = woCustom ? Number(info.pt.wallOffset) : info.defWallOff;
+  const mx = mxCustom ? clamp(Number(info.pt.terrainMix), 0, 1) : info.defTerrainMix;
+
+  $('selected-point-label').textContent = `${info.label}${(hwCustom || woCustom || mxCustom) ? ' (Custom)' : ' (Default)'}`;
+  const hwSlider = $('point-halfwidth');
+  const woSlider = $('point-walloffset');
+  const mxSlider = $('point-terrainmix');
+  hwSlider.min = String(info.hwRange[0]);
+  hwSlider.max = String(info.hwRange[1]);
+  hwSlider.value = String(Math.round(hw));
+  $('val-point-halfwidth').textContent = String(Math.round(hw));
+
+  woSlider.min = String(info.woRange[0]);
+  woSlider.max = String(info.woRange[1]);
+  woSlider.value = String(Math.round(wo));
+  $('val-point-walloffset').textContent = String(Math.round(wo));
+
+  if (mxSlider) {
+    mxSlider.value = String(Math.round(mx * 100));
+    $('val-point-terrainmix').textContent = formatTerrainMixLabel(mx);
+  }
+}
+
 function syncSplineTargetControls() {
   const m = state.mapDef;
   const sel = $('spline-target');
@@ -1265,10 +1349,10 @@ function syncSplineTargetControls() {
   const target = getActiveSplineTarget();
 
   // Rebuild options to match current branches
-  const opts = [`<option value="main">Main Spline</option>`];
+  const opts = [`<option value="main">Main Spline (100% Pave / 0% Rock)</option>`];
   branches.forEach((br, idx) => {
-    const surf = br.surface === 'PAVEMENT' ? 'PAVEMENT' : 'DIRT';
-    opts.push(`<option value="branch:${idx}">Branch #${idx + 1} (${surf})</option>`);
+    const mixLabel = formatTerrainMixLabel(getBranchTerrainMix(br));
+    opts.push(`<option value="branch:${idx}">Branch #${idx + 1} (${mixLabel})</option>`);
   });
   sel.innerHTML = opts.join('');
   sel.value = target.kind === 'branch' ? `branch:${target.idx}` : 'main';
@@ -1298,6 +1382,7 @@ function syncSplineTargetControls() {
     woSlider.value = String(wo);
     $('val-spline-walloffset').textContent = String(wo);
   }
+  syncSelectedPointControls();
 }
 
 function renderBranchesInspector() {
@@ -1309,6 +1394,8 @@ function renderBranchesInspector() {
   branches.forEach((br, idx) => {
     const hw = br.halfWidth ?? 26;
     const wo = br.wallOffset ?? 44;
+    const mix = getBranchTerrainMix(br);
+    const rockyPct = Math.round(mix * 100);
     const card = document.createElement('div');
     card.className = 'item-card';
     card.dataset.branchCard = String(idx);
@@ -1317,35 +1404,26 @@ function renderBranchesInspector() {
         <span>Branch #${idx + 1} (${(br.points || []).length} pts)</span>
         <button class="btn btn-sm btn-danger" data-del-branch="${idx}" data-tooltip="Delete this alternate branch from the track.">Del</button>
       </div>
-      <div class="field-2col">
-        <div class="field-row" data-tooltip="Primary surface type along this branch (DIRT or PAVEMENT). Affects AI route selection and generated road texture.">
-          <label>Surface</label>
-          <select data-br-idx="${idx}" data-br-key="surface">
-            <option value="DIRT" ${br.surface !== 'PAVEMENT' ? 'selected' : ''}>DIRT</option>
-            <option value="PAVEMENT" ${br.surface === 'PAVEMENT' ? 'selected' : ''}>PAVEMENT</option>
-          </select>
-        </div>
-        <div class="field-row" data-tooltip="Peak hill elevation (world units) added at the branch midpoint as a smooth arch during asset generation.">
-          <label>Crest H</label>
-          <input type="number" step="0.5" min="0" max="30" value="${br.crestHeight ?? 0}" data-br-idx="${idx}" data-br-key="crestHeight" />
-        </div>
+      <div class="field-row" data-tooltip="Pavement-to-Rocky terrain mix (0% = 100% Pavement, 50% = 50/50 like Main Spline, 100% = 100% Rocky). Drives AI build path picking and stamped surface texture.">
+        <label>Terrain Mix <span data-br-mix-label="${idx}">${formatTerrainMixLabel(mix)}</span></label>
+        <input type="range" min="0" max="100" value="${rockyPct}" data-br-idx="${idx}" data-br-mix="1" />
+      </div>
+      <div class="field-row" data-tooltip="Peak hill elevation (world units) added at the branch midpoint as a smooth arch during asset generation.">
+        <label>Crest H</label>
+        <input type="number" step="0.5" min="0" max="30" value="${br.crestHeight ?? 0}" data-br-idx="${idx}" data-br-key="crestHeight" />
       </div>
       <div class="field-2col">
-        <div class="field-row" data-tooltip="Half-width of the branch road in pixels from its centerline (total width = 2x).">
+        <div class="field-row" data-tooltip="Default half-width of the branch road in pixels from its centerline (individual points can override).">
           <label>Half-W</label>
           <input type="number" min="12" max="80" value="${hw}" data-br-idx="${idx}" data-br-key="halfWidth" />
           <input type="range" min="12" max="80" value="${hw}" data-br-idx="${idx}" data-br-slider="halfWidth" />
         </div>
-        <div class="field-row" data-tooltip="Distance in pixels from the branch centerline to its outer boundary walls.">
+        <div class="field-row" data-tooltip="Default distance in pixels from the branch centerline to its outer boundary walls (individual points can override).">
           <label>Wall Off</label>
           <input type="number" min="18" max="120" value="${wo}" data-br-idx="${idx}" data-br-key="wallOffset" />
           <input type="range" min="18" max="120" value="${wo}" data-br-idx="${idx}" data-br-slider="wallOffset" />
         </div>
       </div>
-      <label class="check-row" data-tooltip="Marks this branch as a rough/rocky shortcut so low-lift AI builds prefer the main road instead.">
-        <input type="checkbox" ${br.rocky ? 'checked' : ''} data-br-idx="${idx}" data-br-key="rocky" />
-        Rocky shortcut (low-lift AI avoids)
-      </label>
     `;
     list.appendChild(card);
   });
@@ -1424,6 +1502,34 @@ function renderBranchesInspector() {
       }
     });
   });
+
+  list.querySelectorAll('[data-br-mix]').forEach((slider) => {
+    let beforeSnap = null;
+    slider.addEventListener('pointerdown', () => {
+      beforeSnap = captureSnapshot(['mapDef']);
+    });
+    slider.addEventListener('input', () => {
+      if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+      const idx = Number(slider.dataset.brIdx);
+      const br = state.mapDef.branches[idx];
+      if (!br) return;
+      const mix = clamp(Number(slider.value) / 100, 0, 1);
+      br.terrainMix = Math.round(mix * 100) / 100;
+      br.surface = br.terrainMix <= 0.2 ? 'PAVEMENT' : 'DIRT';
+      br.rocky = br.terrainMix >= 0.75;
+      const lbl = list.querySelector(`[data-br-mix-label="${idx}"]`);
+      if (lbl) lbl.textContent = formatTerrainMixLabel(br.terrainMix);
+      state.splineTarget = `branch:${idx}`;
+      syncSplineTargetControls();
+      render2D();
+    });
+    slider.addEventListener('change', () => {
+      if (beforeSnap) {
+        pushUndo(beforeSnap);
+        beforeSnap = null;
+      }
+    });
+  });
 }
 
 function renderPitsInspector() {
@@ -1438,7 +1544,10 @@ function renderPitsInspector() {
     card.innerHTML = `
       <div class="item-card-head">
         <span>Pit Strip #${idx + 1}</span>
-        <button class="btn btn-sm btn-danger" data-del-pit="${idx}" data-tooltip="Delete this pit repair strip from the track.">Del</button>
+        <div class="btn-row">
+          <button class="btn btn-sm" data-stamp-pit="${idx}" data-tooltip="Stamp this pit strip onto the visual and surface layers.">Stamp</button>
+          <button class="btn btn-sm btn-danger" data-del-pit="${idx}" data-tooltip="Delete this pit repair strip from the track.">Del</button>
+        </div>
       </div>
       <div class="field-2col">
         <div class="field-row" data-tooltip="Normalized start position along the main spline (0.00 = start/finish line, 1.00 = end of lap).">
@@ -1462,6 +1571,20 @@ function renderPitsInspector() {
       </div>
     `;
     list.appendChild(card);
+  });
+
+  list.querySelectorAll('[data-stamp-pit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.mapDef) return;
+      const idx = Number(btn.dataset.stampPit);
+      const before = captureSnapshot(['map', 'surface']);
+      const rect = stampPitStripToTrackLayers(state, idx);
+      flushDirtyRect(['map', 'surface'], rect);
+      pushUndo(before);
+      sync3D(false);
+      render2D();
+      showToast(`Stamped Pit Strip #${idx + 1} onto visual + surface layers`, 2000);
+    });
   });
 
   list.querySelectorAll('[data-del-pit]').forEach((btn) => {
@@ -1784,17 +1907,25 @@ function bindUI() {
   $('btn-snap-start').addEventListener('click', snapStart);
   $('btn-snap-start-left').addEventListener('click', snapStart);
 
-  // Stamp spline to track
+  // Stamp active spline only to track (driven by Point Terrain Mix blend + optional wall heights)
   $('btn-stamp-spline').addEventListener('click', () => {
     if (!state.mapDef) return;
-    const before = captureSnapshot(['map', 'surface']);
-    const surf = $('stamp-road-surface').value;
-    const rect = stampSplineToTrackLayers(state, surf);
-    flushDirtyRect(['map', 'surface'], rect);
+    const addWalls = $('chk-stamp-walls') ? $('chk-stamp-walls').checked : true;
+    const layers = addWalls ? ['map', 'surface', 'height'] : ['map', 'surface'];
+    const before = captureSnapshot(layers);
+    const target = state.splineTarget || 'main';
+    const rect = stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, { addWalls });
+    flushDirtyRect(layers, rect);
     pushUndo(before);
     sync3D(false);
     render2D();
-    showToast(`Stamped spline as ${surf} onto visual + surface layers`, 2200);
+    const label = target.startsWith('branch:') ? `Branch #${Number(target.slice(7)) + 1}` : 'Main Spline';
+    showToast(
+      addWalls
+        ? `Stamped ${label} from Terrain Mix onto visual + surface + wall height layers`
+        : `Stamped ${label} from Terrain Mix (no walls)`,
+      2200
+    );
   });
 
   const applyMaxHeightChange = (rawVal) => {
@@ -1906,6 +2037,73 @@ function bindUI() {
   };
   bindSplineSizingSlider('spline-halfwidth', 'val-spline-halfwidth', 'trackHalfWidth', 'halfWidth', 'meta-halfwidth', [12, 120], [12, 80]);
   bindSplineSizingSlider('spline-walloffset', 'val-spline-walloffset', 'wallOffset', 'wallOffset', 'meta-walloffset', [20, 180], [18, 120]);
+
+  const bindPointSizingSlider = (sliderId, valId, propKey) => {
+    let beforeSnap = null;
+    const slider = $(sliderId);
+    if (!slider) return;
+    slider.addEventListener('pointerdown', () => {
+      if (state.mapDef) beforeSnap = captureSnapshot(['mapDef']);
+    });
+    slider.addEventListener('input', (e) => {
+      const info = getSelectedSplinePoint();
+      if (!info) return;
+      if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+      const range = propKey === 'halfWidth' ? info.hwRange : info.woRange;
+      const v = clamp(Math.round(Number(e.target.value) || range[0]), range[0], range[1]);
+      info.pt[propKey] = v;
+      $(valId).textContent = String(v);
+      $('selected-point-label').textContent = `${info.label} (Custom)`;
+      render2D();
+    });
+    slider.addEventListener('change', () => {
+      if (beforeSnap) {
+        pushUndo(beforeSnap);
+        beforeSnap = null;
+      }
+    });
+  };
+  bindPointSizingSlider('point-halfwidth', 'val-point-halfwidth', 'halfWidth');
+  bindPointSizingSlider('point-walloffset', 'val-point-walloffset', 'wallOffset');
+
+  {
+    let beforeSnap = null;
+    const mxSlider = $('point-terrainmix');
+    if (mxSlider) {
+      mxSlider.addEventListener('pointerdown', () => {
+        if (state.mapDef) beforeSnap = captureSnapshot(['mapDef']);
+      });
+      mxSlider.addEventListener('input', (e) => {
+        const info = getSelectedSplinePoint();
+        if (!info) return;
+        if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+        const mix = Math.round(clamp(Number(e.target.value) / 100, 0, 1) * 100) / 100;
+        info.pt.terrainMix = mix;
+        $('val-point-terrainmix').textContent = formatTerrainMixLabel(mix);
+        $('selected-point-label').textContent = `${info.label} (Custom)`;
+        render2D();
+      });
+      mxSlider.addEventListener('change', () => {
+        if (beforeSnap) {
+          pushUndo(beforeSnap);
+          beforeSnap = null;
+        }
+      });
+    }
+  }
+
+  $('btn-reset-point-sizing')?.addEventListener('click', () => {
+    const info = getSelectedSplinePoint();
+    if (!info) return;
+    const before = captureSnapshot(['mapDef']);
+    delete info.pt.halfWidth;
+    delete info.pt.wallOffset;
+    delete info.pt.terrainMix;
+    pushUndo(before);
+    syncSelectedPointControls();
+    render2D();
+  });
+
   $('meta-maxheight').addEventListener('change', (e) => applyMaxHeightChange(e.target.value));
   $('height-maxheight').addEventListener('change', (e) => applyMaxHeightChange(e.target.value));
 
@@ -1915,6 +2113,7 @@ function bindUI() {
     const before = captureSnapshot(['mapDef']);
     const c = state.width * 0.5;
     state.mapDef.branches.push({
+      terrainMix: 0.75,
       surface: 'DIRT',
       halfWidth: 26,
       wallOffset: 44,

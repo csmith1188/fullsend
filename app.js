@@ -240,6 +240,11 @@ app.use(express.static(path.join(__dirname, 'public'), {
     }
   },
 }));
+app.use('/custom-maps', express.static(path.join(__dirname, 'custom-maps'), {
+  setHeaders(res) {
+    res.setHeader('Cache-Control', 'no-cache');
+  },
+}));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 

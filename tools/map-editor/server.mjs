@@ -61,6 +61,20 @@ function decodeBase64Png(dataUrlOrBase64) {
   return buf;
 }
 
+function serializePoint(p) {
+  const out = { x: p.x, y: p.y };
+  if (p.halfWidth !== undefined && p.halfWidth !== null && Number.isFinite(Number(p.halfWidth))) {
+    out.halfWidth = Number(p.halfWidth);
+  }
+  if (p.wallOffset !== undefined && p.wallOffset !== null && Number.isFinite(Number(p.wallOffset))) {
+    out.wallOffset = Number(p.wallOffset);
+  }
+  if (p.terrainMix !== undefined && p.terrainMix !== null && Number.isFinite(Number(p.terrainMix))) {
+    out.terrainMix = Math.max(0, Math.min(1, Number(p.terrainMix)));
+  }
+  return out;
+}
+
 function serializeEditableMapDef(mapDef) {
   return {
     id: mapDef.id,
@@ -75,18 +89,24 @@ function serializeEditableMapDef(mapDef) {
     trackHalfWidth: mapDef.trackHalfWidth || 46,
     wallOffset: mapDef.wallOffset || 76,
     controlPoints: Array.isArray(mapDef.controlPoints)
-      ? mapDef.controlPoints.map((p) => ({ x: p.x, y: p.y }))
+      ? mapDef.controlPoints.map(serializePoint)
       : [],
     branches: Array.isArray(mapDef.branches)
-      ? mapDef.branches.map((b) => ({
-          surface: b.surface || 'DIRT',
-          halfWidth: b.halfWidth ?? 26,
-          wallOffset: b.wallOffset ?? 44,
-          rocky: Boolean(b.rocky),
-          windingLow: Boolean(b.windingLow),
-          crestHeight: b.crestHeight || 0,
-          points: Array.isArray(b.points) ? b.points.map((p) => ({ x: p.x, y: p.y })) : [],
-        }))
+      ? mapDef.branches.map((b) => {
+          const terrainMix = Number.isFinite(Number(b.terrainMix))
+            ? Math.max(0, Math.min(1, Number(b.terrainMix)))
+            : (b.rocky ? 0.9 : (b.surface === 'PAVEMENT' ? 0.0 : (b.surface === 'DIRT_TRACK' ? 0.35 : 0.65)));
+          return {
+            surface: b.surface || (terrainMix <= 0.2 ? 'PAVEMENT' : 'DIRT'),
+            terrainMix,
+            halfWidth: b.halfWidth ?? 26,
+            wallOffset: b.wallOffset ?? 44,
+            rocky: terrainMix >= 0.75 || Boolean(b.rocky),
+            windingLow: Boolean(b.windingLow),
+            crestHeight: b.crestHeight || 0,
+            points: Array.isArray(b.points) ? b.points.map(serializePoint) : [],
+          };
+        })
       : [],
     pitStrips: Array.isArray(mapDef.pitStrips)
       ? mapDef.pitStrips.map((p) => ({

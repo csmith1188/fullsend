@@ -138,6 +138,7 @@ export class CanvasMenuUI {
       garageInspector: 0,
       facespace: 0,
       rainforest: 0,
+      practiceCustomMaps: 0,
     };
 
     // Inline build name editor state
@@ -351,6 +352,7 @@ export class CanvasMenuUI {
       this.scrollOffsets.garageInspector = 0;
       this.scrollOffsets.facespace = 0;
       this.scrollOffsets.rainforest = 0;
+      this.scrollOffsets.practiceCustomMaps = 0;
     }
   }
 
@@ -1403,6 +1405,7 @@ export class CanvasMenuUI {
       vm.vehicleSelectModal ||
       vm.onlineModeModal ||
       vm.practiceWeatherModal ||
+      vm.practiceCustomMapModal ||
       vm.audioSettingsModal ||
       vm.controlsModal ||
       vm.gateAuthOpen
@@ -1436,6 +1439,11 @@ export class CanvasMenuUI {
       this.hitItems = [];
       this.scrollZones = [];
       this._renderPracticeWeatherModal(ctx, vm, vm.focusId);
+    }
+    if (vm.practiceCustomMapModal) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderPracticeCustomMapModal(ctx, vm, vm.focusId);
     }
     if (vm.vehicleSelectModal) {
       this.hitItems = [];
@@ -2946,6 +2954,143 @@ export class CanvasMenuUI {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     ctx.fillText('ESC / B TO CANCEL', UI_W * 0.5, fy + fh - 12);
+  }
+
+  _renderPracticeCustomMapModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.82)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const modal = vm.practiceCustomMapModal;
+    const maps = (modal && Array.isArray(modal.maps)) ? modal.maps : [];
+    const weatherLabel = (modal && modal.weatherLabel) ? modal.weatherLabel : 'CLEAR';
+
+    const fw = 580;
+    const fh = 520;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    ctx.font = FONT.HEAD;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('CUSTOM PRACTICE MAPS', UI_W * 0.5, fy + 20);
+
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.muted;
+    ctx.fillText(`SELECT A CUSTOM TRACK  •  ${weatherLabel}`, UI_W * 0.5, fy + 56);
+
+    const clip = {
+      x: fx + 24,
+      y: fy + 88,
+      w: fw - 48,
+      h: fh - 134,
+    };
+
+    // Recessed list well
+    ctx.fillStyle = '#070f24';
+    ctx.fillRect(clip.x, clip.y, clip.w, clip.h);
+    ctx.strokeStyle = '#2b4478';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(clip.x + 1, clip.y + 1, clip.w - 2, clip.h - 2);
+
+    if (modal && modal.loading) {
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = COL.gold;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('LOADING CUSTOM MAPS...', UI_W * 0.5, clip.y + clip.h * 0.5);
+    } else if (modal && modal.error && maps.length === 0) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#ff8080';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(modal.error).toUpperCase(), UI_W * 0.5, clip.y + clip.h * 0.5);
+    } else if (maps.length === 0) {
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = COL.muted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('NO CUSTOM MAPS FOUND', UI_W * 0.5, clip.y + clip.h * 0.5 - 12);
+      ctx.font = FONT.TINY;
+      ctx.fillText('ADD TRACK FOLDERS TO custom-maps/', UI_W * 0.5, clip.y + clip.h * 0.5 + 16);
+    } else {
+      const scrollKey = 'practiceCustomMaps';
+      const btnH = 64;
+      const btnGap = 10;
+      const pad = 10;
+      const totalContentH = pad * 2 + maps.length * btnH + Math.max(0, maps.length - 1) * btnGap;
+      const maxScroll = Math.max(0, totalContentH - clip.h);
+      if ((this.scrollOffsets[scrollKey] || 0) > maxScroll) {
+        this.scrollOffsets[scrollKey] = maxScroll;
+      }
+      const scrollTop = this.scrollOffsets[scrollKey] || 0;
+      const hasScrollbar = totalContentH > clip.h;
+      const btnX = clip.x + 10;
+      const btnW = clip.w - 20 - (hasScrollbar ? 12 : 0);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(clip.x + 2, clip.y + 2, clip.w - 4, clip.h - 4);
+      ctx.clip();
+
+      maps.forEach((m, idx) => {
+        const by = clip.y + pad + idx * (btnH + btnGap) - scrollTop;
+        const id = `practice-custom-map-${idx}`;
+        const lit = this._isFocused(id, focusId) || this._isHovered(id);
+        const label = String(m.name || m.id || 'CUSTOM MAP').toUpperCase();
+        const detail = `${String(m.badge || 'CUSTOM TRACK').toUpperCase()}  •  ${m.size || 1024}PX  •  ${m.id}`;
+
+        this._drawButton(ctx, {
+          id,
+          x: btnX,
+          y: by,
+          w: btnW,
+          h: btnH,
+          label,
+          labelOffsetY: -10,
+          variant: 'secondary',
+          font: FONT.BODY,
+          disabled: Boolean(modal && modal.selecting),
+          focusId,
+          clip,
+          scrollKey,
+          scrollBounds: { y: by, h: btnH },
+          onClick: () => vm.actions.selectPracticeCustomMap(idx),
+        });
+
+        ctx.font = FONT.TINY;
+        ctx.fillStyle = lit ? '#ffe8a3' : COL.muted;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(detail, btnX + btnW * 0.5, by + btnH - 16);
+      });
+
+      ctx.restore();
+
+      this.scrollZones.push({ key: scrollKey, x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
+      this._drawScrollbar(ctx, clip.x + clip.w - 10, clip.y + 4, clip.h - 8, scrollTop, totalContentH, clip.h);
+    }
+
+    if (modal && modal.selecting) {
+      ctx.font = FONT.TINY;
+      ctx.fillStyle = COL.gold;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('LOADING TRACK DATA...', UI_W * 0.5, fy + fh - 12);
+    } else if (modal && modal.error && maps.length > 0) {
+      ctx.font = FONT.TINY;
+      ctx.fillStyle = '#ff8080';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(String(modal.error).toUpperCase(), UI_W * 0.5, fy + fh - 12);
+    } else {
+      ctx.font = FONT.TINY;
+      ctx.fillStyle = COL.muted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('SCROLL / UP-DOWN TO BROWSE  •  ESC / B TO BACK', UI_W * 0.5, fy + fh - 12);
+    }
   }
 
   // -------------------------------------------------------------------------

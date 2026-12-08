@@ -206,20 +206,37 @@
           </select>
         </div>
         <div class="field-row">
-          <label>Road Half-Width <span id="val-spline-halfwidth">46</span>px</label>
+          <label>Default Half-Width <span id="val-spline-halfwidth">46</span>px</label>
           <input id="spline-halfwidth" type="range" min="12" max="120" value="46" />
         </div>
         <div class="field-row">
-          <label>Wall Offset <span id="val-spline-walloffset">76</span>px</label>
+          <label>Default Wall Offset <span id="val-spline-walloffset">76</span>px</label>
           <input id="spline-walloffset" type="range" min="20" max="180" value="76" />
         </div>
-        <div class="field-row">
-          <label>Stamp Surface</label>
-          <select id="stamp-road-surface">
-            <option value="PAVEMENT">Pavement</option>
-            <option value="DIRT">Dirt</option>
-          </select>
+        <div id="selected-point-controls" class="hidden">
+          <div class="divider"></div>
+          <div class="field-row">
+            <label id="selected-point-label">Selected Point</label>
+          </div>
+          <div class="field-row">
+            <label>Point Half-Width <span id="val-point-halfwidth">46</span>px</label>
+            <input id="point-halfwidth" type="range" min="12" max="120" value="46" />
+          </div>
+          <div class="field-row">
+            <label>Point Wall Offset <span id="val-point-walloffset">76</span>px</label>
+            <input id="point-walloffset" type="range" min="18" max="180" value="76" />
+          </div>
+          <div class="field-row">
+            <label>Point Terrain Mix <span id="val-point-terrainmix">100% Pave / 0% Rock</span></label>
+            <input id="point-terrainmix" type="range" min="0" max="100" value="0" />
+          </div>
+          <button id="btn-reset-point-sizing" class="btn btn-sm btn-full">Reset Point to Spline Default</button>
         </div>
+        <div class="divider"></div>
+        <label class="check-row">
+          <input id="chk-stamp-walls" type="checkbox" checked />
+          Add walls
+        </label>
         <button id="btn-stamp-spline" class="btn btn-full">Stamp Spline to Track</button>
       </section>
 
@@ -416,6 +433,7 @@
         <select id="new-map-surface">
           <option value="PAVEMENT">Pavement Oval</option>
           <option value="DIRT">Dirt Oval</option>
+          <option value="DIRT_TRACK">Dirt Track Oval</option>
           <option value="BLANK">Blank Grass Canvas</option>
         </select>
       </div>

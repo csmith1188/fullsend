@@ -47,6 +47,7 @@
         <option value="integrity">Trail: Integrity</option>
       </select>
       <button id="btn-boulders" class="btn btn-toggle active" title="Toggle Track Boulders (spawn &amp; show)">Boulders</button>
+      <button id="btn-collisions" class="btn btn-toggle" title="Toggle Standard Starting Grid &amp; Vehicle Collisions">Grid + Collisions</button>
       <button id="btn-ov-surface" class="btn btn-toggle" title="Toggle Surface Code Overlay">Surface</button>
       <button id="btn-ov-height" class="btn btn-toggle" title="Toggle Heightmap Overlay">Height</button>
       <button id="btn-ov-splines" class="btn btn-toggle" title="Toggle Spline & Branch Overlay">Splines</button>
@@ -87,10 +88,27 @@
       </section>
     </aside>
 
-    <!-- Center Stage: Top-Down 2D Minimap Viewport -->
+    <!-- Center Stage: Top-Down 2D Minimap Viewport + Optional 3D Chase View -->
     <section class="center-stage">
       <div class="viewport-wrap" id="viewport-wrap">
         <canvas id="map-canvas"></canvas>
+      </div>
+
+      <div class="chase-3d-pane hidden" id="chase-3d-pane">
+        <div class="chase-3d-header">
+          <div class="chase-3d-title-wrap">
+            <span id="chase-3d-dot" class="color-dot"></span>
+            <span class="chase-3d-title" id="chase-3d-title">3D CHASE CAM</span>
+          </div>
+          <span class="chase-3d-hud" id="chase-3d-hud">0 MPH</span>
+          <div class="chase-3d-actions">
+            <button id="btn-chase-expand" class="btn btn-xs">Expand</button>
+            <button id="btn-chase-close" class="btn btn-xs">&times;</button>
+          </div>
+        </div>
+        <div class="chase-3d-canvas-wrap">
+          <canvas id="chase-3d-canvas" width="480" height="270"></canvas>
+        </div>
       </div>
     </section>
 

@@ -8,6 +8,7 @@ import {
   buildTrackSpline,
   buildBranchSpline,
   sampleSplineAtT,
+  getBranchTerrainMix,
 } from './track-data.js';
 
 export class Track {
@@ -30,7 +31,10 @@ export class Track {
     }
 
     this.branches = (mapDef.branches || []).map((bDef, branchIndex) => {
-      const pts = buildBranchSpline(bDef.points, 24);
+      const defHalfW = bDef.halfWidth ?? 26;
+      const defWallOff = bDef.wallOffset ?? 44;
+      const terrainMix = getBranchTerrainMix(bDef);
+      const pts = buildBranchSpline(bDef.points, 24, { halfWidth: defHalfW, wallOffset: defWallOff, terrainMix });
       let length = 0;
       for (let i = 0; i < pts.length; i++) {
         pts[i].heading = Math.atan2(pts[i].ty, pts[i].tx);
@@ -55,10 +59,11 @@ export class Track {
       return {
         index: branchIndex,
         def: bDef,
-        surface: bDef.surface || 'DIRT',
-        halfWidth: bDef.halfWidth || 26,
-        wallOffset: bDef.wallOffset || 44,
-        rocky: Boolean(bDef.rocky),
+        surface: bDef.surface || (terrainMix <= 0.2 ? 'PAVEMENT' : 'DIRT'),
+        terrainMix,
+        halfWidth: defHalfW,
+        wallOffset: defWallOff,
+        rocky: terrainMix >= 0.75 || Boolean(bDef.rocky),
         crestHeight: bDef.crestHeight || 0,
         pts,
         length,
@@ -574,6 +579,7 @@ export class Track {
     }
     if (this.mudData && this.mudData[idx + 3] > 128) return SURFACE_TYPES.MUD;
     if (r > 200 && g > 120 && b < 60) return SURFACE_TYPES.DIRT;
+    if (r > 155 && r <= 200 && g > 70 && g <= 130 && b < 50) return SURFACE_TYPES.DIRT_TRACK;
     if (r > 90 && r < 180 && g > 150 && b < 80) return SURFACE_TYPES.GRASS;
     if (r > 80 && r < 145 && g > 50 && g < 110 && b < 70) return SURFACE_TYPES.MUD;
     if (r < 110 && g < 110 && b > 200) return SURFACE_TYPES.PAVEMENT;
@@ -735,7 +741,7 @@ export class Track {
   getStartGrid(count) {
     const pts = this.spline;
     const n = pts.length;
-    const halfWidth = this.mapDef.trackHalfWidth || 46;
+    const halfWidth = (pts[0] && pts[0].halfWidth) || this.mapDef.trackHalfWidth || 46;
     const lanes = [
       -0.75 * halfWidth, // Lane 1 (far left)
       -0.25 * halfWidth, // Lane 2 (center-left)

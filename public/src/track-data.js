@@ -767,14 +767,12 @@ export const MAPS = [
       height: 'assets/maps/diablo-bypass-height.png',
     },
     controlPoints: [
-      // Asphalt start straight
       { x: 350, y: 1040 },
       { x: 350, y: 630 },
-      // Cuts through steep, winding canyon dirt interior
       { x: 445, y: 375 },
       { x: 740, y: 415 },
-      { x: 945, y: 590 },
-      { x: 960, y: 865 },
+      { x: 943.5, y: 598.9 },
+      { x: 951.1, y: 865 },
       { x: 780, y: 1040 },
       { x: 545, y: 1085 },
       { x: 365, y: 1175 },
@@ -782,40 +780,24 @@ export const MAPS = [
     dirtRanges: [[0.14, 0.93]],
     branches: [
       {
-        // Long outer northern/eastern asphalt bypass: fast straights & rapid chicanes!
         surface: 'PAVEMENT',
         halfWidth: 34,
         wallOffset: 56,
-        rocky: false,
-        crestHeight: 14.0,
-        boostSpots: [],
+        crestHeight: 14,
         points: [
           { x: 430, y: 390 },
-          { x: 550, y: 165 },
-          { x: 915, y: 165 },
-          { x: 1125, y: 305 },
-          { x: 1345, y: 190 },
-          { x: 1390, y: 485 },
-          { x: 1380, y: 855 },
-          { x: 1175, y: 1030 },
-          { x: 955, y: 870 },
-        ],
-      },
-      {
-        // Long southern outer asphalt bypass: straightaway + rapid S-turn!
-        surface: 'PAVEMENT',
-        halfWidth: 32,
-        wallOffset: 54,
-        rocky: false,
-        crestHeight: 11.0,
-        boostSpots: [],
-        points: [
-          { x: 830, y: 990 },
-          { x: 1015, y: 1320 },
-          { x: 715, y: 1380 },
-          { x: 495, y: 1265 },
-          { x: 300, y: 1365 },
-          { x: 355, y: 1170 },
+          { x: 473.3, y: 215.5 },
+          { x: 912.1, y: 188.2 },
+          { x: 1134.5, y: 385.2 },
+          { x: 1299.2, y: 677.2 },
+          { x: 1272.8, y: 791.7 },
+          { x: 1149.1, y: 799.6 },
+          { x: 823.9, y: 723.3 },
+          { x: 759.4, y: 872 },
+          { x: 889.8, y: 1130 },
+          { x: 550.1, y: 1261.7 },
+          { x: 373.7, y: 1232.7 },
+          { x: 346.1, y: 1170.8 },
         ],
       },
     ],
@@ -836,7 +818,7 @@ export const MAPS = [
     ],
     pitStrips: [
       { tStart: 0.015, tEnd: 0.095, lateral: 28, halfWid: 9 },
-      { tStart: 0.50, tEnd: 0.57, lateral: -28, halfWid: 9 },
+      { tStart: 0.5, tEnd: 0.57, lateral: -28, halfWid: 9 },
     ],
     parTime: 98,
   },
@@ -2063,12 +2045,50 @@ function catmullRom(p0, p1, p2, p3, t) {
   );
 }
 
+function smoothstep01(u) {
+  const t = u < 0 ? 0 : u > 1 ? 1 : u;
+  return t * t * (3 - 2 * t);
+}
+
+function pointMetric(pt, key, fallback) {
+  const v = pt && Number(pt[key]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+function pointTerrainMix(pt, fallback) {
+  const v = pt && pt.terrainMix !== undefined && pt.terrainMix !== null ? Number(pt.terrainMix) : NaN;
+  if (!Number.isFinite(v)) return fallback;
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/**
+ * Continuous 0..1 terrain mix for a branch spline:
+ *   0.0 = 100% Pavement / 0% Rocky
+ *   0.5 = 50% Pavement / 50% Rocky (matches the Main Spline)
+ *   1.0 = 0% Pavement / 100% Rocky
+ * Falls back cleanly from legacy surface/rocky properties when terrainMix is absent.
+ */
+export function getBranchTerrainMix(bDef) {
+  if (bDef && Number.isFinite(Number(bDef.terrainMix))) {
+    const v = Number(bDef.terrainMix);
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+  if (bDef && bDef.rocky) return 0.9;
+  if (bDef && bDef.surface === 'PAVEMENT') return 0.0;
+  if (bDef && bDef.surface === 'DIRT_TRACK') return 0.35;
+  return 0.65;
+}
+
 /**
  * Sample a closed Catmull-Rom track spline into evenly-indexed dense points.
+ * Interpolates optional per-control-point halfWidth and wallOffset smoothly along each segment.
  */
 export function buildTrackSpline(samplesPerSegment = 24, mapDef = MAPS[0]) {
   const pts = mapDef.controlPoints || TRACK_CONTROL_POINTS;
   const dirtRanges = mapDef.dirtRanges || [[0.48, 0.96]];
+  const defHalfW = Number.isFinite(Number(mapDef.trackHalfWidth)) ? Number(mapDef.trackHalfWidth) : TRACK_HALF_WIDTH;
+  const defWallOff = Number.isFinite(Number(mapDef.wallOffset)) ? Number(mapDef.wallOffset) : WALL_OFFSET;
+  const defMix = 0.0;
   const n = pts.length;
   const raw = [];
 
@@ -2077,11 +2097,21 @@ export function buildTrackSpline(samplesPerSegment = 24, mapDef = MAPS[0]) {
     const p1 = pts[i];
     const p2 = pts[(i + 1) % n];
     const p3 = pts[(i + 2) % n];
+    const hw1 = pointMetric(p1, 'halfWidth', defHalfW);
+    const hw2 = pointMetric(p2, 'halfWidth', defHalfW);
+    const wo1 = Math.max(hw1 + 4, pointMetric(p1, 'wallOffset', defWallOff));
+    const wo2 = Math.max(hw2 + 4, pointMetric(p2, 'wallOffset', defWallOff));
+    const mx1 = pointTerrainMix(p1, defMix);
+    const mx2 = pointTerrainMix(p2, defMix);
     for (let s = 0; s < samplesPerSegment; s++) {
       const u = s / samplesPerSegment;
+      const su = smoothstep01(u);
       raw.push({
         x: catmullRom(p0.x, p1.x, p2.x, p3.x, u),
         y: catmullRom(p0.y, p1.y, p2.y, p3.y, u),
+        halfWidth: hw1 + (hw2 - hw1) * su,
+        wallOffset: wo1 + (wo2 - wo1) * su,
+        terrainMix: mx1 + (mx2 - mx1) * su,
       });
     }
   }
@@ -2116,31 +2146,53 @@ export function buildTrackSpline(samplesPerSegment = 24, mapDef = MAPS[0]) {
       t,
       heading: Math.atan2(ty, tx),
       isDirt: isTInDirtRanges(t, dirtRanges),
+      halfWidth: p.halfWidth,
+      wallOffset: p.wallOffset,
+      terrainMix: p.terrainMix,
     };
   });
 }
 
 /**
  * Sample an open Catmull-Rom branch spline (for shortcuts & asphalt bypasses).
+ * Interpolates optional per-control-point halfWidth, wallOffset, and terrainMix smoothly along each segment.
  */
-export function buildBranchSpline(points, samplesPerSegment = 20) {
+export function buildBranchSpline(points, samplesPerSegment = 20, defaults = null) {
   const n = points.length;
   if (n < 2) return [];
+  const defHalfW = defaults && Number.isFinite(Number(defaults.halfWidth)) ? Number(defaults.halfWidth) : 26;
+  const defWallOff = defaults && Number.isFinite(Number(defaults.wallOffset)) ? Number(defaults.wallOffset) : 44;
+  const defMix = defaults && Number.isFinite(Number(defaults.terrainMix))
+    ? Math.max(0, Math.min(1, Number(defaults.terrainMix)))
+    : 0.65;
   const raw = [];
   for (let i = 0; i < n - 1; i++) {
     const p0 = points[Math.max(0, i - 1)];
     const p1 = points[i];
     const p2 = points[i + 1];
     const p3 = points[Math.min(n - 1, i + 2)];
+    const hw1 = pointMetric(p1, 'halfWidth', defHalfW);
+    const hw2 = pointMetric(p2, 'halfWidth', defHalfW);
+    const wo1 = Math.max(hw1 + 4, pointMetric(p1, 'wallOffset', defWallOff));
+    const wo2 = Math.max(hw2 + 4, pointMetric(p2, 'wallOffset', defWallOff));
+    const mx1 = pointTerrainMix(p1, defMix);
+    const mx2 = pointTerrainMix(p2, defMix);
     for (let s = 0; s < samplesPerSegment; s++) {
       const u = s / samplesPerSegment;
+      const su = smoothstep01(u);
       raw.push({
         x: catmullRom(p0.x, p1.x, p2.x, p3.x, u),
         y: catmullRom(p0.y, p1.y, p2.y, p3.y, u),
+        halfWidth: hw1 + (hw2 - hw1) * su,
+        wallOffset: wo1 + (wo2 - wo1) * su,
+        terrainMix: mx1 + (mx2 - mx1) * su,
       });
     }
   }
-  raw.push({ x: points[n - 1].x, y: points[n - 1].y });
+  const lastHw = pointMetric(points[n - 1], 'halfWidth', defHalfW);
+  const lastWo = Math.max(lastHw + 4, pointMetric(points[n - 1], 'wallOffset', defWallOff));
+  const lastMx = pointTerrainMix(points[n - 1], defMix);
+  raw.push({ x: points[n - 1].x, y: points[n - 1].y, halfWidth: lastHw, wallOffset: lastWo, terrainMix: lastMx });
 
   let totalLength = 0;
   const cumLen = [0];
@@ -2165,6 +2217,9 @@ export function buildBranchSpline(points, samplesPerSegment = 20) {
       nx: -ty,
       ny: tx,
       u: totalLength > 0 ? cumLen[i] / totalLength : 0,
+      halfWidth: p.halfWidth,
+      wallOffset: p.wallOffset,
+      terrainMix: p.terrainMix,
     };
   });
 }
@@ -2190,6 +2245,7 @@ export const SURFACE_COLORS = {
   OUT_OF_BOUNDS: [128, 0, 0],
   PAVEMENT: [64, 64, 255],
   DIRT: [255, 170, 0],
+  DIRT_TRACK: [185, 100, 0],
   ROCKS: [170, 85, 255],
   BOOST: [0, 255, 255],
   PIT_STRIP: [255, 0, 255],
@@ -2205,6 +2261,7 @@ export const SURFACE_TYPES = {
   OUT_OF_BOUNDS: 'OUT_OF_BOUNDS',
   PAVEMENT: 'PAVEMENT',
   DIRT: 'DIRT',
+  DIRT_TRACK: 'DIRT_TRACK',
   ROCKS: 'ROCKS',
   BOOST: 'BOOST',
   PIT_STRIP: 'PIT_STRIP',

@@ -176,8 +176,9 @@ export function createTintedSpriteSheet(baseImg, targetRGB) {
 const mapCache = new Map();
 
 export async function loadMapBundle(mapDef) {
-  if (mapCache.has(mapDef.id)) {
-    return mapCache.get(mapDef.id);
+  const cacheKey = mapDef.isCustom ? `custom:${mapDef.id}` : mapDef.id;
+  if (mapCache.has(cacheKey)) {
+    return mapCache.get(cacheKey);
   }
 
   const mudPromise = mapDef.assets && mapDef.assets.mud
@@ -272,7 +273,7 @@ export async function loadMapBundle(mapDef) {
     minimapCanvas,
     minimapRainCanvas,
   };
-  mapCache.set(mapDef.id, bundle);
+  mapCache.set(cacheKey, bundle);
   return bundle;
 }
 

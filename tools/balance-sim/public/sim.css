@@ -218,6 +218,86 @@ select:focus, input:focus {
   overflow: hidden;
 }
 
+.chase-3d-pane {
+  height: 310px;
+  flex-shrink: 0;
+  background: #0b101b;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+.chase-3d-pane.expanded {
+  height: 100%;
+  flex: 1;
+  border-top: none;
+}
+
+.chase-3d-header {
+  height: 30px;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chase-3d-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chase-3d-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chase-3d-hud {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.chase-3d-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chase-3d-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #060910;
+  padding: 4px;
+}
+
+#chase-3d-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 16 / 9;
+  width: auto;
+  height: 100%;
+  image-rendering: pixelated;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #000;
+}
+
 #map-canvas {
   display: block;
   width: 100%;
@@ -441,6 +521,20 @@ select:focus, input:focus {
   background: #1f395e;
   border-color: var(--primary);
   color: #bfe0ff;
+}
+
+.icon-btn.cam3d {
+  width: auto;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  border-color: var(--border);
+}
+
+.icon-btn.cam3d.active {
+  background: #3a3014;
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .car-card-meta {

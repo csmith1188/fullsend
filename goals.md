@@ -7,10 +7,13 @@
 # Maps
 - Dirt Gap Pavement paths
 - Gates?
-- Square + rotate with mouse wheel
 
 # Features
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
+
+- better map splines and lane picking
+
+- job promotions
 
 - variable heightmaps per map in editor
 - pit stops don't need programmed? paint only? how does it affect bots? can it be removed?

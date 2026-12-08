@@ -25,8 +25,23 @@ import {
 // 4th gear: the ratio a clean run wants to hold when estimating resistance.
 const CRUISE_TORQUE_MULT = GEAR_RATIOS[3].torqueMult;
 
-const MAIN_CANDIDATE_LANES = [-32, -22, -12, 0, 12, 22, 32];
+const MAIN_LANE_FRACS = [-0.70, -0.48, -0.26, 0, 0.26, 0.48, 0.70];
 const BRANCH_LANE_FRACS = [-0.62, -0.32, 0, 0.32, 0.62];
+const MAIN_SPLINE_TERRAIN_MIX = 0.50;
+const TERRAIN_AFFINITY_WEIGHT_SEC = 10.0;
+
+/**
+ * Compute a vehicle build's preferred terrain mix in [0, 1] from Handling vs Lift:
+ *   0.0 = 100% Pavement (high handling, low lift — Cars & Compacts)
+ *   0.5 = 50/50 balanced (matches the Main Spline)
+ *   1.0 = 100% Rocky (high lift, low handling — SUVs & Trucks)
+ */
+export function computeBuildTerrainPref(spec) {
+  const handlingFactor = clamp(spec?.handlingFactor ?? 1.0, 0.70, 1.40);
+  const liftFactor = clamp(spec?.liftFactor ?? 0.5, 0, 1);
+  const handlingNorm = clamp((handlingFactor - 0.78) / 0.52, 0, 1);
+  return clamp(0.5 + (liftFactor - handlingNorm) * 0.55, 0, 1);
+}
 
 function wrapAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -137,8 +152,7 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
   if (count < 2) return { cost: Infinity, time: Infinity, wear: 0 };
 
   const segDist = totalDist / (count - 1);
-  const probeSpan = Math.min(halfWidth * 0.55, 22);
-  const probeOffsets = [-probeSpan, 0, probeSpan];
+  const defaultHalfWidth = halfWidth || 44;
 
   let totalTime = entryPenaltySec;
   let totalWear = 0;
@@ -153,6 +167,9 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
     const prevPt = samples[Math.max(0, i - 1)];
     const nextPt = samples[Math.min(count - 1, i + 1)];
     const turnAngle = Math.abs(wrapAngle(nextPt.heading - prevPt.heading));
+    const localHalfW = (pt && Number.isFinite(pt.halfWidth)) ? pt.halfWidth : defaultHalfWidth;
+    const probeSpan = Math.min(localHalfW * 0.55, 22);
+    const probeOffsets = [-probeSpan, 0, probeSpan];
 
     // Pick the best drivable lateral probe at this station (simulating lane weaving)
     let bestProbeScore = Infinity;
@@ -243,11 +260,13 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
         surf === SURFACE_TYPES.PIT_STRIP;
       const effHnd = isMud
         ? clamp(1.0 + lBonus, 0.45, 1.65)
-        : (isOffroad
-            ? clamp(1.0 + hBonus * 0.5 + lBonus * 0.5, 0.45, 1.65)
-            : (track.isRain && isPaved
-                ? clamp(handlingFactor * wetPavementHandlingMult(spec.weightFactor ?? 1.0), 0.45, 1.65)
-                : handlingFactor));
+        : (surf === SURFACE_TYPES.DIRT_TRACK
+            ? clamp(handlingFactor * 0.5, 0.35, 1.65)
+            : (isOffroad
+                ? clamp(1.0 + hBonus * 0.5 + lBonus * 0.5, 0.45, 1.65)
+                : (track.isRain && isPaved
+                    ? clamp(handlingFactor * wetPavementHandlingMult(spec.weightFactor ?? 1.0), 0.45, 1.65)
+                    : handlingFactor)));
       const cornerFactor = 1 / (1 + turnAngle * (0.55 / clamp(effHnd, 0.45, 1.5)));
       const effSpeed = Math.max(18, baseCruiseSpeed * surfSpeedMult * slopeSpeedMult * cornerFactor);
       const segTime = segDist / effSpeed;
@@ -313,12 +332,11 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, entryP
 
 /**
  * Decide whether this AI build should take `branch` or stay on the main track.
+ * Main spline is always 50/50 (0.50); each branch has a continuous terrainMix in [0, 1]
+ * (0 = 100% Pavement, 1 = 100% Rocky). Vehicles favor routes closer to their Handling-vs-Lift
+ * build affinity, blended with actual route geometry (length, slopes, pit strips, integrity).
  */
-export function shouldTakeBranch(racer, track, branch) {
-  // Low-lift street builds should avoid steep rocky dirt shortcuts
-  const liftFactor = clamp(racer.spec.liftFactor ?? 0.5, 0, 1);
-  if (branch.rocky && liftFactor < 0.25) return false;
-
+export function evaluateBranchDesirability(racer, track, branch) {
   const SAMPLES = 22;
   const branchSamples = [];
   for (let i = 0; i < SAMPLES; i++) {
@@ -339,7 +357,43 @@ export function shouldTakeBranch(racer, track, branch) {
   const branchEval = evaluateRouteOption(branchSamples, branch.length, branch.halfWidth, racer, track, entryTurnPenalty);
   const mainEval = evaluateRouteOption(mainSamples, branch.mainSegLength, mainHalfW, racer, track, 0);
 
-  return branchEval.cost < mainEval.cost;
+  const buildPref = computeBuildTerrainPref(racer.spec);
+  const fallbackBranchMix = Number.isFinite(Number(branch.terrainMix))
+    ? clamp(Number(branch.terrainMix), 0, 1)
+    : (branch.rocky ? 0.9 : (branch.surface === 'PAVEMENT' ? 0.0 : 0.65));
+  const mainHasCustomMix = (track.mapDef.controlPoints || []).some(
+    (pt) => pt && pt.terrainMix !== undefined && pt.terrainMix !== null && Number.isFinite(Number(pt.terrainMix))
+  );
+  let branchMixSum = 0;
+  let mainMixSum = 0;
+  for (let i = 0; i < SAMPLES; i++) {
+    const bp = branchSamples[i];
+    const mp = mainSamples[i];
+    branchMixSum += (bp && Number.isFinite(bp.terrainMix)) ? bp.terrainMix : fallbackBranchMix;
+    mainMixSum += (mainHasCustomMix && mp && Number.isFinite(mp.terrainMix)) ? mp.terrainMix : MAIN_SPLINE_TERRAIN_MIX;
+  }
+  const branchMix = clamp(branchMixSum / SAMPLES, 0, 1);
+  const mainMix = clamp(mainMixSum / SAMPLES, 0, 1);
+  const branchDist = Math.abs(buildPref - branchMix);
+  const mainDist = Math.abs(buildPref - mainMix);
+  const affinitySec = (branchDist - mainDist) * TERRAIN_AFFINITY_WEIGHT_SEC;
+
+  const branchCost = branchEval.cost + affinitySec;
+  const mainCost = mainEval.cost;
+  const deltaSec = mainCost - branchCost;
+  return {
+    take: branchCost < mainCost,
+    deltaSec,
+    branchCost,
+    mainCost,
+    branchMix,
+    mainMix,
+    buildPref,
+  };
+}
+
+export function shouldTakeBranch(racer, track, branch) {
+  return evaluateBranchDesirability(racer, track, branch).take;
 }
 
 /**
@@ -692,8 +746,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     } else {
       const bc = track.findClosestBranchPoint(br, racer.x, racer.y, ai.branchHintIdx);
       ai.branchHintIdx = bc.index;
+      const localBrWallOff = (bc.point && Number.isFinite(bc.point.wallOffset)) ? bc.point.wallOffset : br.wallOffset;
       // Exit branch once we reach the merge back onto the main track (or if knocked far off)
-      if (bc.u >= 0.93 || bc.dist > br.wallOffset + 22) {
+      if (bc.u >= 0.93 || bc.dist > localBrWallOff + 22) {
         ai.activeBranchIdx = -1;
         ai.branchHintIdx = -1;
       }
@@ -712,8 +767,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         }
         if (ai.branchDecisions[decisionKey]) {
           const distToEntry = Math.hypot(racer.x - br.entryPoint.x, racer.y - br.entryPoint.y);
+          const entryHalfW = (br.entryPoint && Number.isFinite(br.entryPoint.halfWidth)) ? br.entryPoint.halfWidth : br.halfWidth;
           // Switch onto branch guidance once near the fork mouth
-          if (dT <= 0.022 || distToEntry < br.halfWidth * 1.9) {
+          if (dT <= 0.022 || distToEntry < entryHalfW * 1.9) {
             ai.activeBranchIdx = i;
             ai.branchHintIdx = 0;
             ai.approachingBranchIdx = -1;
@@ -743,9 +799,11 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
 
   if (ai.activeBranchIdx >= 0) {
     const br = branches[ai.activeBranchIdx];
-    activeBranchHalfW = br.halfWidth;
     const bc = track.findClosestBranchPoint(br, racer.x, racer.y, ai.branchHintIdx);
     ai.branchHintIdx = bc.index;
+    const localBrHalfW = (bc.point && Number.isFinite(bc.point.halfWidth)) ? bc.point.halfWidth : br.halfWidth;
+    const localBrWallOff = (bc.point && Number.isFinite(bc.point.wallOffset)) ? bc.point.wallOffset : br.wallOffset;
+    activeBranchHalfW = localBrHalfW;
 
     const lookDist = 30 + clamp(racer.speed * 0.24, 0, 34);
     const lookU = lookDist / Math.max(120, br.length);
@@ -780,7 +838,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const sampleLookFn = (idx) => track.sampleBranchAtU(br, lookUs[idx]);
     const midPointFn = () => track.sampleBranchAtU(br, midU);
 
-    const branchLanes = BRANCH_LANE_FRACS.map((f) => f * br.halfWidth);
+    const maxBrLane = Math.max(6, localBrWallOff - 6);
+    const branchLanes = BRANCH_LANE_FRACS.map((f) => clamp(f * localBrHalfW, -maxBrLane, maxBrLane));
     let bestCost = Infinity;
     for (let i = 0; i < branchLanes.length; i++) {
       const lane = branchLanes[i];
@@ -821,9 +880,14 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     turnDir = Math.sign(signedCorner);
 
     let approachBiasLane = null;
+    const localMainHalfW = (nearSample && Number.isFinite(nearSample.halfWidth))
+      ? nearSample.halfWidth
+      : (track.mapDef.trackHalfWidth || 46);
+    const localMainWallOff = (nearSample && Number.isFinite(nearSample.wallOffset))
+      ? nearSample.wallOffset
+      : (track.mapDef.wallOffset || 76);
     if (approachBranch) {
-      const mainHalfW = track.mapDef.trackHalfWidth || 44;
-      approachBiasLane = clamp(approachBranch.entrySide * (mainHalfW * 0.58), -26, 26);
+      approachBiasLane = clamp(approachBranch.entrySide * (localMainHalfW * 0.58), -(localMainWallOff - 8), localMainWallOff - 8);
       if (approachDistT < 0.06) {
         approachEntrySharpness = Math.abs(approachBranch.entryAngleDiff);
       }
@@ -839,9 +903,11 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     } else {
       const pitBiasLane = targetPit ? targetPit.lateral : null;
       const pitBiasWeight = targetPit ? pitNeed * (inTargetPit ? 2.5 : 1.65) : 0;
+      const maxMainLane = Math.max(8, localMainWallOff - 6);
+      const mainCandidateLanes = MAIN_LANE_FRACS.map((f) => clamp(f * localMainHalfW, -maxMainLane, maxMainLane));
       const candidateLanes = targetPit
-        ? [...MAIN_CANDIDATE_LANES, targetPit.lateral]
-        : MAIN_CANDIDATE_LANES;
+        ? [...mainCandidateLanes, targetPit.lateral]
+        : mainCandidateLanes;
       let bestCost = Infinity;
       for (let i = 0; i < candidateLanes.length; i++) {
         const lane = candidateLanes[i];
@@ -904,6 +970,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const aiLBonus = (aiLiftFactor - 0.5) * 1.05;
   const aiSurf = racer.surface;
   const aiOffroad = aiSurf === SURFACE_TYPES.DIRT || aiSurf === SURFACE_TYPES.ROCKS || aiSurf === SURFACE_TYPES.OFFROAD;
+  const aiDirtTrack = aiSurf === SURFACE_TYPES.DIRT_TRACK;
   const aiPaved =
     aiSurf === SURFACE_TYPES.PAVEMENT ||
     aiSurf === SURFACE_TYPES.START_FINISH ||
@@ -912,17 +979,19 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const aiWetPaved = Boolean(track && track.isRain) && aiPaved;
   const effHandlingForCorner = (aiSurf === SURFACE_TYPES.MUD || aiSurf === SURFACE_TYPES.WATER)
     ? clamp(1.0 + aiLBonus, 0.55, 1.55)
-    : (aiOffroad
-        ? clamp(1.0 + aiHBonus * 0.5 + aiLBonus * 0.75, 0.55, 1.55)
-        : (aiWetPaved
-            ? clamp(handlingFactor * wetPavementHandlingMult(spec.weightFactor ?? 1.0), 0.50, 1.55)
-            : handlingFactor));
+    : (aiDirtTrack
+        ? clamp(handlingFactor * 0.5, 0.45, 1.55)
+        : (aiOffroad
+            ? clamp(1.0 + aiHBonus * 0.5 + aiLBonus * 0.75, 0.55, 1.55)
+            : (aiWetPaved
+                ? clamp(handlingFactor * wetPavementHandlingMult(spec.weightFactor ?? 1.0), 0.50, 1.55)
+                : handlingFactor)));
   const effectiveSharpness = Math.max(cornerSharpness, approachEntrySharpness * 0.9);
   const sharpCorner = effectiveSharpness > 0.34;
   const widthScale = activeBranchHalfW !== null ? clamp(activeBranchHalfW / 38, 0.68, 0.95) : 1.0;
   const hairpinScale = effectiveSharpness > 0.95 ? 0.60 : (effectiveSharpness > 0.68 ? 0.76 : 1.0);
   const skillSpeedScale = clamp(ai.skill, 0.95, 1.08);
-  const cornerSafeSpeed = 138 * clamp(effHandlingForCorner, aiWetPaved ? 0.62 : 0.82, 1.42) * widthScale * hairpinScale * skillSpeedScale;
+  const cornerSafeSpeed = 138 * clamp(effHandlingForCorner, (aiWetPaved || aiDirtTrack) ? 0.62 : 0.82, 1.42) * widthScale * hairpinScale * skillSpeedScale;
 
   // Competitive pacing: keep leaders pushing hard, only lightly ease if >0.55 laps ahead,
   // and ramp up aggression when trailing the player.

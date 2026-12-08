@@ -1,4 +1,6 @@
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const config = require('../lib/config');
 const db = require('../lib/db');
@@ -2096,6 +2098,97 @@ router.post('/teacher/unlock-test-garage', requireTeacher, async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/teacher/unlock-test-garage error:', err);
     return res.status(500).json({ error: 'Failed to unlock test garage' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Custom Practice Maps (scanned from custom-maps/<id>/)
+// ---------------------------------------------------------------------------
+const CUSTOM_MAPS_DIR = path.join(__dirname, '..', 'custom-maps');
+const CUSTOM_MAP_ID_RE = /^[a-z0-9][a-z0-9-_]{0,63}$/;
+
+function resolveCustomMapAssets(id, dir, rawAssets) {
+  const src = rawAssets && typeof rawAssets === 'object' ? rawAssets : {};
+  const resolved = {};
+  for (const key of ['map', 'surface', 'height', 'mud', 'scenery']) {
+    const fileName = path.basename(String(src[key] || `${id}-${key}.png`));
+    const fullPath = path.join(dir, fileName);
+    if (fs.existsSync(fullPath)) {
+      resolved[key] = `/custom-maps/${encodeURIComponent(id)}/${encodeURIComponent(fileName)}`;
+    } else if (key === 'map' || key === 'surface' || key === 'height') {
+      return null;
+    }
+  }
+  return resolved;
+}
+
+router.get('/custom-maps', (req, res) => {
+  try {
+    if (!fs.existsSync(CUSTOM_MAPS_DIR)) {
+      return res.json({ maps: [] });
+    }
+    const entries = fs.readdirSync(CUSTOM_MAPS_DIR, { withFileTypes: true });
+    const maps = [];
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const id = ent.name;
+      if (!CUSTOM_MAP_ID_RE.test(id)) continue;
+      const dir = path.join(CUSTOM_MAPS_DIR, id);
+      const jsonPath = path.join(dir, 'track-data.json');
+      if (!fs.existsSync(jsonPath)) continue;
+      try {
+        const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+        const assets = resolveCustomMapAssets(id, dir, data.assets);
+        if (!assets) continue;
+        maps.push({
+          id,
+          name: String(data.name || id.toUpperCase()),
+          badge: String(data.badge || 'CUSTOM TRACK'),
+          subtitle: String(data.subtitle || ''),
+          cup: String(data.cup || 'custom'),
+          size: Number(data.size) || 1024,
+          laps: Number(data.laps) || 3,
+          parTime: Number(data.parTime) || 68,
+        });
+      } catch {
+        // Skip malformed custom map folders
+      }
+    }
+    maps.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return res.json({ maps });
+  } catch (err) {
+    console.error('[API] GET /api/custom-maps error:', err);
+    return res.status(500).json({ error: 'Failed to list custom maps' });
+  }
+});
+
+router.get('/custom-maps/:id', (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!CUSTOM_MAP_ID_RE.test(id)) {
+      return res.status(400).json({ error: 'Invalid custom map ID' });
+    }
+    const dir = path.join(CUSTOM_MAPS_DIR, id);
+    const jsonPath = path.join(dir, 'track-data.json');
+    if (!fs.existsSync(jsonPath)) {
+      return res.status(404).json({ error: `Custom map '${id}' not found` });
+    }
+    const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    const assets = resolveCustomMapAssets(id, dir, data.assets);
+    if (!assets) {
+      return res.status(404).json({ error: `Custom map '${id}' is missing required PNG layers` });
+    }
+    const mapDef = {
+      ...data,
+      id,
+      name: String(data.name || id.toUpperCase()),
+      isCustom: true,
+      assets,
+    };
+    return res.json({ mapDef });
+  } catch (err) {
+    console.error('[API] GET /api/custom-maps/:id error:', err);
+    return res.status(500).json({ error: 'Failed to load custom map' });
   }
 });
 

@@ -20,6 +20,7 @@ import {
   SCENERY_TYPES,
   buildTrackSpline,
   buildBranchSpline,
+  getBranchTerrainMix,
   sampleSplineAtT,
   isTInDirtRanges,
 } from '../public/src/track-data.js';
@@ -181,9 +182,9 @@ function generateTrackMaps(mapDef) {
     return best;
   }
 
-  function getTrackDimsAtT(t) {
-    let halfWidth = TRACK_HALF_WIDTH;
-    let wallOffset = WALL_OFFSET;
+  function getTrackDimsAtT(t, sp = null) {
+    let halfWidth = (sp && Number.isFinite(sp.halfWidth)) ? sp.halfWidth : TRACK_HALF_WIDTH;
+    let wallOffset = (sp && Number.isFinite(sp.wallOffset)) ? sp.wallOffset : WALL_OFFSET;
     for (let i = 0; i < widthZoneList.length; i++) {
       const wz = widthZoneList[i];
       const fade = wz.fade ?? 0.025;
@@ -305,7 +306,11 @@ function generateTrackMaps(mapDef) {
 
   // Precompute branch splines & spatial grids (for shortcuts & asphalt bypasses)
   const branches = branchDefs.map((bDef, bIdx) => {
-    const pts = buildBranchSpline(bDef.points, 24);
+    const pts = buildBranchSpline(bDef.points, 24, {
+      halfWidth: bDef.halfWidth ?? 26,
+      wallOffset: bDef.wallOffset ?? 44,
+      terrainMix: getBranchTerrainMix(bDef),
+    });
     const bGrid = Array.from({ length: GRID_W * GRID_W }, () => []);
     for (let i = 0; i < pts.length; i++) {
       const gx = clamp(Math.floor(pts[i].x / CELL), 0, GRID_W - 1);
@@ -566,7 +571,7 @@ function generateTrackMaps(mapDef) {
       let dist = Math.sqrt(bestDist2);
       let spIdx = bestIdx;
       let sp = spline[spIdx];
-      let dims = getTrackDimsAtT(sp.t);
+      let dims = getTrackDimsAtT(sp.t, sp);
       let localHalfWidth = dims.halfWidth;
       let localWallOffset = dims.wallOffset;
       let inMainRoad = dist <= localHalfWidth;
@@ -581,8 +586,8 @@ function generateTrackMaps(mapDef) {
         const oDist = overBestIdx >= 0 ? Math.sqrt(overBestDist2) : Infinity;
         const uSp = underBestIdx >= 0 ? spline[underBestIdx] : null;
         const oSp = overBestIdx >= 0 ? spline[overBestIdx] : null;
-        const uDims = uSp ? getTrackDimsAtT(uSp.t) : { halfWidth: TRACK_HALF_WIDTH, wallOffset: WALL_OFFSET };
-        const oDims = oSp ? getTrackDimsAtT(oSp.t) : { halfWidth: TRACK_HALF_WIDTH, wallOffset: WALL_OFFSET };
+        const uDims = uSp ? getTrackDimsAtT(uSp.t, uSp) : { halfWidth: TRACK_HALF_WIDTH, wallOffset: WALL_OFFSET };
+        const oDims = oSp ? getTrackDimsAtT(oSp.t, oSp) : { halfWidth: TRACK_HALF_WIDTH, wallOffset: WALL_OFFSET };
 
         const inUnderRoad = uDist <= uDims.halfWidth;
         const inUnderInterior = uDist <= uDims.wallOffset;
@@ -652,9 +657,11 @@ function generateTrackMaps(mapDef) {
       const baseTrackH = (Number.isFinite(dist) ? trackElev.baseHeight : 12.0) + rampHeightBoost;
       let worldHeight = (Number.isFinite(dist) ? trackElev.height : 10.0) + rampHeightBoost;
 
-      const inBrRoad = bestBr && bestBrDist <= bestBr.def.halfWidth;
-      const inBrInterior = bestBr && bestBrDist <= bestBr.def.wallOffset;
-      const inBrWall = bestBr && bestBrDist > bestBr.def.wallOffset && bestBrDist <= bestBr.def.wallOffset + WALL_THICKNESS;
+      const brLocalHalfW = (bestBrPt && Number.isFinite(bestBrPt.halfWidth)) ? bestBrPt.halfWidth : (bestBr ? bestBr.def.halfWidth : 26);
+      const brLocalWallOff = (bestBrPt && Number.isFinite(bestBrPt.wallOffset)) ? bestBrPt.wallOffset : (bestBr ? bestBr.def.wallOffset : 44);
+      const inBrRoad = bestBr && bestBrDist <= brLocalHalfW;
+      const inBrInterior = bestBr && bestBrDist <= brLocalWallOff;
+      const inBrWall = bestBr && bestBrDist > brLocalWallOff && bestBrDist <= brLocalWallOff + WALL_THICKNESS;
 
       const anyInterior = inMainInterior || inBrInterior;
       const anyWall = !anyInterior && (inMainWall || inBrWall);
@@ -714,11 +721,16 @@ function generateTrackMaps(mapDef) {
         // Branch drivable road surface (shortcut or bypass!)
         const bDef = bestBr.def;
         const bLat = (x - bestBrPt.x) * bestBrPt.nx + (y - bestBrPt.y) * bestBrPt.ny;
-        if (bDef.surface === 'DIRT') {
+        const mix = (bestBrPt && Number.isFinite(bestBrPt.terrainMix)) ? bestBrPt.terrainMix : getBranchTerrainMix(bDef);
+        const hasPointMix = (bDef.points || []).some((pt) => pt && pt.terrainMix !== undefined && pt.terrainMix !== null);
+        const hasExplicitMix = Number.isFinite(Number(bDef.terrainMix)) || hasPointMix;
+        const useDirt = hasExplicitMix ? mix > 0.40 : (bDef.surface === 'DIRT');
+        const useDirtTrack = hasExplicitMix ? (mix > 0.15 && mix <= 0.40) : (bDef.surface === 'DIRT_TRACK');
+        if (useDirt) {
           surfColor = SURFACE_COLORS.DIRT;
           let inBrLow = false;
           if (bDef.windingLow) {
-            const bLatNorm = clamp(bLat / (bDef.halfWidth || 26), -1, 1);
+            const bLatNorm = clamp(bLat / (brLocalHalfW || 26), -1, 1);
             const brLowCenter = Math.sin(bestBrPt.u * Math.PI * 5.0) * 0.62;
             inBrLow = Math.abs(bLatNorm - brLowCenter) < 0.28;
           }
@@ -727,13 +739,21 @@ function generateTrackMaps(mapDef) {
           vg = 110 + lowShade * 0.75 + (n1 - 0.5) * 20 + (n2 - 0.5) * 14;
           vb = 62 + lowShade * 0.5 + (n1 - 0.5) * 14;
           // Difficult shortcuts are studded with rocky patches (kept off the winding low floor)
-          if (bDef.rocky && !inBrLow && n3 > 0.56) {
+          const rockThresh = hasExplicitMix ? (1.0 - clamp((mix - 0.55) / 0.45, 0, 1) * 0.72) : 0.56;
+          if ((hasExplicitMix ? mix > 0.55 : bDef.rocky) && !inBrLow && n3 > rockThresh) {
             surfColor = SURFACE_COLORS.ROCKS;
             const pebble = hash2(x >> 1, y >> 1);
             vr = 118 + pebble * 48 + (n1 - 0.5) * 18;
             vg = 106 + pebble * 44 + (n1 - 0.5) * 16;
             vb = 98 + pebble * 40 + (n1 - 0.5) * 14;
           }
+        } else if (useDirtTrack) {
+          // Smooth darker packed dirt track
+          surfColor = SURFACE_COLORS.DIRT_TRACK;
+          const grain = (n1 - 0.5) * 10 + (n2 - 0.5) * 8;
+          vr = 128 + grain;
+          vg = 78 + grain * 0.78;
+          vb = 44 + grain * 0.55;
         } else {
           // Smooth high-speed asphalt bypass
           surfColor = SURFACE_COLORS.PAVEMENT;

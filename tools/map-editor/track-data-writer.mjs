@@ -238,9 +238,23 @@ function roundNum(n, digits = 3) {
   return Math.round(num * f) / f;
 }
 
+function formatPointObj(p) {
+  const fields = [`x: ${roundNum(p.x, 1)}`, `y: ${roundNum(p.y, 1)}`];
+  if (p.halfWidth !== undefined && p.halfWidth !== null && Number.isFinite(Number(p.halfWidth))) {
+    fields.push(`halfWidth: ${roundNum(p.halfWidth, 1)}`);
+  }
+  if (p.wallOffset !== undefined && p.wallOffset !== null && Number.isFinite(Number(p.wallOffset))) {
+    fields.push(`wallOffset: ${roundNum(p.wallOffset, 1)}`);
+  }
+  if (p.terrainMix !== undefined && p.terrainMix !== null && Number.isFinite(Number(p.terrainMix))) {
+    fields.push(`terrainMix: ${roundNum(Math.max(0, Math.min(1, Number(p.terrainMix))), 2)}`);
+  }
+  return `{ ${fields.join(', ')} }`;
+}
+
 function formatControlPoints(points, indent = '    ') {
   if (!Array.isArray(points) || points.length === 0) return '[]';
-  const lines = points.map((p) => `${indent}  { x: ${roundNum(p.x, 1)}, y: ${roundNum(p.y, 1)} },`);
+  const lines = points.map((p) => `${indent}  ${formatPointObj(p)},`);
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
 
@@ -249,16 +263,20 @@ function formatBranches(branches, indent = '    ') {
   const items = branches.map((b) => {
     const inner = `${indent}    `;
     const props = [];
-    props.push(`${inner}surface: ${formatString(b.surface || 'DIRT')},`);
+    const mix = Number.isFinite(Number(b.terrainMix))
+      ? Math.max(0, Math.min(1, Number(b.terrainMix)))
+      : (b.rocky ? 0.9 : (b.surface === 'PAVEMENT' ? 0.0 : (b.surface === 'DIRT_TRACK' ? 0.35 : 0.65)));
+    props.push(`${inner}terrainMix: ${roundNum(mix, 2)},`);
+    props.push(`${inner}surface: ${formatString(mix <= 0.2 ? 'PAVEMENT' : 'DIRT')},`);
     props.push(`${inner}halfWidth: ${roundNum(b.halfWidth ?? 26, 1)},`);
     props.push(`${inner}wallOffset: ${roundNum(b.wallOffset ?? 44, 1)},`);
-    if (b.rocky) props.push(`${inner}rocky: true,`);
+    if (mix >= 0.75) props.push(`${inner}rocky: true,`);
     if (b.windingLow) props.push(`${inner}windingLow: true,`);
     if (Number.isFinite(Number(b.crestHeight)) && Number(b.crestHeight) !== 0) {
       props.push(`${inner}crestHeight: ${roundNum(b.crestHeight, 2)},`);
     }
     const ptsLines = (b.points || []).map(
-      (p) => `${inner}  { x: ${roundNum(p.x, 1)}, y: ${roundNum(p.y, 1)} },`
+      (p) => `${inner}  ${formatPointObj(p)},`
     );
     props.push(`${inner}points: [\n${ptsLines.join('\n')}\n${inner}],`);
     return `${indent}  {\n${props.join('\n')}\n${indent}  },`;

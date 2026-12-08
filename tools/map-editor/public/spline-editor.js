@@ -5,7 +5,51 @@ import {
   buildTrackSpline,
   buildBranchSpline,
   sampleSplineAtT,
+  getBranchTerrainMix,
 } from '/shared/track-data.js';
+
+function terrainMixColor(mix) {
+  const m = Math.max(0, Math.min(1, Number(mix) || 0));
+  // 0.0 = Pavement blue (#6ec1ff), 0.5 = Dirt amber (#ff9933), 1.0 = Rocky purple (#b86bff)
+  let r, g, b;
+  if (m <= 0.5) {
+    const t = m * 2;
+    r = Math.round(110 + (255 - 110) * t);
+    g = Math.round(193 + (153 - 193) * t);
+    b = Math.round(255 + (51 - 255) * t);
+  } else {
+    const t = (m - 0.5) * 2;
+    r = Math.round(255 + (184 - 255) * t);
+    g = Math.round(153 + (107 - 153) * t);
+    b = Math.round(51 + (255 - 51) * t);
+  }
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function interpolatePointOverrides(a, b, defHalfW, defWallOff, defMix = 0.0) {
+  const out = {};
+  const hasHw = Number.isFinite(Number(a?.halfWidth)) || Number.isFinite(Number(b?.halfWidth));
+  const hasWo = Number.isFinite(Number(a?.wallOffset)) || Number.isFinite(Number(b?.wallOffset));
+  const hasMx =
+    (a?.terrainMix !== undefined && a?.terrainMix !== null && Number.isFinite(Number(a.terrainMix))) ||
+    (b?.terrainMix !== undefined && b?.terrainMix !== null && Number.isFinite(Number(b.terrainMix)));
+  if (hasHw) {
+    const hwA = Number.isFinite(Number(a?.halfWidth)) ? Number(a.halfWidth) : defHalfW;
+    const hwB = Number.isFinite(Number(b?.halfWidth)) ? Number(b.halfWidth) : defHalfW;
+    out.halfWidth = Math.round((hwA + hwB) * 0.5);
+  }
+  if (hasWo) {
+    const woA = Number.isFinite(Number(a?.wallOffset)) ? Number(a.wallOffset) : defWallOff;
+    const woB = Number.isFinite(Number(b?.wallOffset)) ? Number(b.wallOffset) : defWallOff;
+    out.wallOffset = Math.round((woA + woB) * 0.5);
+  }
+  if (hasMx) {
+    const mxA = (a?.terrainMix !== undefined && a?.terrainMix !== null && Number.isFinite(Number(a.terrainMix))) ? Number(a.terrainMix) : defMix;
+    const mxB = (b?.terrainMix !== undefined && b?.terrainMix !== null && Number.isFinite(Number(b.terrainMix))) ? Number(b.terrainMix) : defMix;
+    out.terrainMix = Math.round(((mxA + mxB) * 0.5) * 100) / 100;
+  }
+  return out;
+}
 
 function distToSegment(px, py, ax, ay, bx, by) {
   const vx = bx - ax;
@@ -131,15 +175,23 @@ export class SplineEditor {
       const rx = Math.round(wx * 10) / 10;
       const ry = Math.round(wy * 10) / 10;
       if (seg.kind === 'main-seg') {
+        const pts = mapDef.controlPoints;
+        const a = pts[seg.insertAfter];
+        const b = pts[(seg.insertAfter + 1) % pts.length];
+        const overrides = interpolatePointOverrides(a, b, mapDef.trackHalfWidth ?? 46, mapDef.wallOffset ?? 76, 0.0);
         const idx = seg.insertAfter + 1;
-        mapDef.controlPoints.splice(idx, 0, { x: rx, y: ry });
+        pts.splice(idx, 0, { x: rx, y: ry, ...overrides });
         this.selected = { kind: 'main', index: idx };
         this.dragging = true;
         return { changed: true, action: 'insert-main-point', selected: this.selected };
       }
       if (seg.kind === 'branch-seg') {
+        const br = mapDef.branches[seg.branchIdx];
+        const a = br.points[seg.insertAfter];
+        const b = br.points[seg.insertAfter + 1];
+        const overrides = interpolatePointOverrides(a, b, br.halfWidth ?? 26, br.wallOffset ?? 44, getBranchTerrainMix(br));
         const idx = seg.insertAfter + 1;
-        mapDef.branches[seg.branchIdx].points.splice(idx, 0, { x: rx, y: ry });
+        br.points.splice(idx, 0, { x: rx, y: ry, ...overrides });
         this.selected = { kind: 'branch', branchIdx: seg.branchIdx, index: idx };
         this.dragging = true;
         return { changed: true, action: 'insert-branch-point', selected: this.selected };
@@ -203,14 +255,16 @@ export class SplineEditor {
 
     ctx.save();
 
-    // 1. Road edges & wall offset lines helper (supports closed loops & open branches)
-    const traceOffsetCurve = (pts, offset, stroke, dash, lineW, closed = true) => {
+    // 1. Road edges & wall offset lines helper (supports closed loops, open branches, and per-point offsets)
+    const traceOffsetCurve = (pts, offsetOrFn, stroke, dash, lineW, closed = true) => {
       if (!pts || pts.length < 2) return;
+      const isFn = typeof offsetOrFn === 'function';
       ctx.beginPath();
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
-        const x = p.x + p.nx * offset;
-        const y = p.y + p.ny * offset;
+        const off = isFn ? offsetOrFn(p) : offsetOrFn;
+        const x = p.x + p.nx * off;
+        const y = p.y + p.ny * off;
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
@@ -222,10 +276,10 @@ export class SplineEditor {
     };
 
     const mainActive = activeTarget === 'main';
-    traceOffsetCurve(spline, halfW, mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, true);
-    traceOffsetCurve(spline, -halfW, mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, true);
-    traceOffsetCurve(spline, wallOff, mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, true);
-    traceOffsetCurve(spline, -wallOff, mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, true);
+    traceOffsetCurve(spline, (p) => p.halfWidth ?? halfW, mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, true);
+    traceOffsetCurve(spline, (p) => -(p.halfWidth ?? halfW), mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, true);
+    traceOffsetCurve(spline, (p) => p.wallOffset ?? wallOff, mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, true);
+    traceOffsetCurve(spline, (p) => -(p.wallOffset ?? wallOff), mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, true);
 
     // 2. Main centerline
     ctx.setLineDash([]);
@@ -283,15 +337,16 @@ export class SplineEditor {
       ctx.globalAlpha = 1;
     }
 
-    // 5. Branches (with road half-width & wall-offset sizing lines matching main spline)
+    // 5. Branches (with per-point road half-width & wall-offset sizing lines matching main spline)
     const branches = mapDef.branches || [];
     for (let bIdx = 0; bIdx < branches.length; bIdx++) {
       const br = branches[bIdx];
-      const bPts = buildBranchSpline(br.points || [], 16);
-      if (bPts.length < 2) continue;
-
       const brHalfW = br.halfWidth ?? 26;
       const brWallOff = br.wallOffset ?? 44;
+      const brMix = getBranchTerrainMix(br);
+      const bPts = buildBranchSpline(br.points || [], 16, { halfWidth: brHalfW, wallOffset: brWallOff, terrainMix: brMix });
+      if (bPts.length < 2) continue;
+
       const brActive =
         activeTarget === `branch:${bIdx}` ||
         (this.selected && this.selected.kind === 'branch' && this.selected.branchIdx === bIdx);
@@ -299,7 +354,7 @@ export class SplineEditor {
       // Branch road edges & wall offset lines
       traceOffsetCurve(
         bPts,
-        brHalfW,
+        (p) => p.halfWidth ?? brHalfW,
         brActive ? 'rgba(90, 210, 255, 0.85)' : 'rgba(90, 210, 255, 0.5)',
         [6, 4],
         brActive ? 1.5 : 1.1,
@@ -307,7 +362,7 @@ export class SplineEditor {
       );
       traceOffsetCurve(
         bPts,
-        -brHalfW,
+        (p) => -(p.halfWidth ?? brHalfW),
         brActive ? 'rgba(90, 210, 255, 0.85)' : 'rgba(90, 210, 255, 0.5)',
         [6, 4],
         brActive ? 1.5 : 1.1,
@@ -315,7 +370,7 @@ export class SplineEditor {
       );
       traceOffsetCurve(
         bPts,
-        brWallOff,
+        (p) => p.wallOffset ?? brWallOff,
         brActive ? 'rgba(255, 85, 85, 0.7)' : 'rgba(255, 85, 85, 0.38)',
         [4, 6],
         brActive ? 1.3 : 1.0,
@@ -323,23 +378,23 @@ export class SplineEditor {
       );
       traceOffsetCurve(
         bPts,
-        -brWallOff,
+        (p) => -(p.wallOffset ?? brWallOff),
         brActive ? 'rgba(255, 85, 85, 0.7)' : 'rgba(255, 85, 85, 0.38)',
         [4, 6],
         brActive ? 1.3 : 1.0,
         false
       );
 
-      const brColor = br.surface === 'PAVEMENT' ? '#6ec1ff' : '#ff9933';
-      ctx.beginPath();
-      for (let i = 0; i < bPts.length; i++) {
-        if (i === 0) ctx.moveTo(bPts[i].x, bPts[i].y);
-        else ctx.lineTo(bPts[i].x, bPts[i].y);
-      }
-      ctx.strokeStyle = brColor;
+      const brColor = terrainMixColor(brMix);
       ctx.lineWidth = (brActive ? 2.8 : 2.1) * invZ;
       ctx.setLineDash([8 * invZ, 4 * invZ]);
-      ctx.stroke();
+      for (let i = 0; i < bPts.length - 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(bPts[i].x, bPts[i].y);
+        ctx.lineTo(bPts[i + 1].x, bPts[i + 1].y);
+        ctx.strokeStyle = terrainMixColor(bPts[i].terrainMix ?? brMix);
+        ctx.stroke();
+      }
       ctx.setLineDash([]);
 
       // Branch label at midpoint
@@ -361,7 +416,18 @@ export class SplineEditor {
           const isHov =
             this.hover && this.hover.kind === 'branch' &&
             this.hover.branchIdx === bIdx && this.hover.index === i;
+          const hasOverride =
+            Number.isFinite(Number(p.halfWidth)) ||
+            Number.isFinite(Number(p.wallOffset)) ||
+            (p.terrainMix !== undefined && p.terrainMix !== null && Number.isFinite(Number(p.terrainMix)));
           const r = (isSel ? 7 : isHov ? 6.5 : 5) * invZ;
+          if (hasOverride) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, (r + 3.2 * invZ), 0, Math.PI * 2);
+            ctx.strokeStyle = '#5ad2ff';
+            ctx.lineWidth = 1.6 * invZ;
+            ctx.stroke();
+          }
           ctx.beginPath();
           ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
           ctx.fillStyle = isSel ? '#ffffff' : brColor;
@@ -380,8 +446,19 @@ export class SplineEditor {
         const p = pts[i];
         const isSel = this.selected && this.selected.kind === 'main' && this.selected.index === i;
         const isHov = this.hover && this.hover.kind === 'main' && this.hover.index === i;
+        const hasOverride =
+          Number.isFinite(Number(p.halfWidth)) ||
+          Number.isFinite(Number(p.wallOffset)) ||
+          (p.terrainMix !== undefined && p.terrainMix !== null && Number.isFinite(Number(p.terrainMix)));
         const r = (isSel ? 8 : isHov ? 7 : 5.5) * invZ;
 
+        if (hasOverride) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, (r + 3.4 * invZ), 0, Math.PI * 2);
+          ctx.strokeStyle = '#5ad2ff';
+          ctx.lineWidth = 1.6 * invZ;
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         ctx.fillStyle = i === 0 ? '#00ff66' : (isSel ? '#ffffff' : '#ffe047');
