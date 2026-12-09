@@ -2,6 +2,11 @@
 // and distinct 8-car visual palette for the Balance Simulator.
 
 import { CHASSIS_CATALOG } from '/shared/parts-data.js';
+import {
+  buildPremadeTemplatesMatrix,
+  getAllTemplates,
+  instantiateTemplateBuild,
+} from '/shared/vehicle-templates.js';
 
 export const MAX_SIM_CARS = 8;
 export const DEFAULT_DRIVER_SKILL = 1.05; // Blue Square / Std class default
@@ -46,231 +51,26 @@ function makePart(partId, quality) {
 }
 
 // 12 Premades: 4 chassis x 3 part/quality tiers (LOW, STANDARD, HIGH)
-export const PREMADE_TEMPLATES = {
-  cars: {
-    LOW: {
-      name: 'Car (LOW)',
-      required: {
-        frontSuspension: 'front_spring_shocks',
-        rearSuspension: 'rear_spring_shocks',
-        frontAxle: 'front_axle_independent',
-        rearAxle: 'rear_axle_independent',
-        frontBrakes: 'front_brakes_drum',
-        rearBrakes: 'rear_brakes_drum',
-        steering: 'steering_rack',
-        engine: 'engine_light',
-        tires: 'tires_28',
-        transmission: 'trans_auto_med',
-        drivetrain: 'drivetrain_fwd',
-      },
-      options: ['opt_intake'],
-    },
-    STANDARD: {
-      name: 'Car (STD)',
-      required: {
-        frontSuspension: 'front_coilovers',
-        rearSuspension: 'rear_coilovers',
-        frontAxle: 'front_axle_independent',
-        rearAxle: 'rear_axle_independent',
-        frontBrakes: 'front_brakes_disc',
-        rearBrakes: 'rear_brakes_disc',
-        steering: 'steering_rack',
-        engine: 'engine_medium',
-        tires: 'tires_28',
-        transmission: 'trans_auto_high',
-        drivetrain: 'drivetrain_rwd',
-      },
-      options: ['opt_sway_bars', 'opt_turbo', 'opt_intake'],
-    },
-    HIGH: {
-      name: 'Car (HIGH)',
-      required: {
-        frontSuspension: 'front_coilovers',
-        rearSuspension: 'rear_coilovers',
-        frontAxle: 'front_axle_independent',
-        rearAxle: 'rear_axle_independent',
-        frontBrakes: 'front_brakes_disc',
-        rearBrakes: 'rear_brakes_disc',
-        steering: 'steering_rack',
-        engine: 'engine_medium',
-        tires: 'tires_32',
-        transmission: 'trans_od_high',
-        drivetrain: 'drivetrain_awd',
-      },
-      options: ['opt_turbo', 'opt_intake', 'opt_sye'],
-    },
-  },
+// Loaded from public/data/vehicle-templates.json (editable via Garage Studio).
+export const PREMADE_TEMPLATES = buildPremadeTemplatesMatrix();
 
-  compact_2dr: {
-    LOW: {
-      name: 'Compact (LOW)',
-      required: {
-        frontSuspension: 'front_leaf',
-        rearSuspension: 'rear_leaf',
-        frontAxle: 'front_axle_independent',
-        rearAxle: 'rear_axle_straight',
-        frontBrakes: 'front_brakes_drum',
-        rearBrakes: 'rear_brakes_drum',
-        steering: 'steering_pitman',
-        engine: 'engine_light',
-        tires: 'tires_32',
-        transmission: 'trans_auto_med',
-        drivetrain: 'drivetrain_rwd',
-      },
-      options: ['opt_skid_plate'],
-    },
-    STANDARD: {
-      name: 'Compact (STD)',
-      required: {
-        frontSuspension: 'front_spring_shocks',
-        rearSuspension: 'rear_spring_shocks',
-        frontAxle: 'front_axle_independent',
-        rearAxle: 'rear_axle_straight',
-        frontBrakes: 'front_brakes_disc',
-        rearBrakes: 'rear_brakes_disc',
-        steering: 'steering_rack',
-        engine: 'engine_medium',
-        tires: 'tires_32',
-        transmission: 'trans_auto_med',
-        drivetrain: 'drivetrain_awd',
-      },
-      options: ['opt_sye', 'opt_skid_plate', 'opt_supercharger'],
-    },
-    HIGH: {
-      name: 'Compact (HIGH)',
-      required: {
-        frontSuspension: 'front_bypass',
-        rearSuspension: 'rear_bypass',
-        frontAxle: 'front_axle_independent',
-        rearAxle: 'rear_axle_straight',
-        frontBrakes: 'front_brakes_disc',
-        rearBrakes: 'rear_brakes_disc',
-        steering: 'steering_rack',
-        engine: 'engine_v8',
-        tires: 'tires_32',
-        transmission: 'trans_od_med',
-        drivetrain: 'drivetrain_awd',
-      },
-      options: ['opt_turbo', 'opt_sye', 'opt_intake'],
-    },
-  },
+export function getSavedTemplates() {
+  return getAllTemplates();
+}
 
-  suv_4dr: {
-    LOW: {
-      name: 'SUV (LOW)',
-      required: {
-        frontSuspension: 'front_leaf',
-        rearSuspension: 'rear_leaf',
-        frontAxle: 'front_axle_straight',
-        rearAxle: 'rear_axle_straight',
-        frontBrakes: 'front_brakes_drum',
-        rearBrakes: 'rear_brakes_drum',
-        steering: 'steering_pitman',
-        engine: 'engine_medium',
-        tires: 'tires_32',
-        transmission: 'trans_auto_med',
-        drivetrain: 'drivetrain_awd',
-      },
-      options: ['opt_skid_plate'],
-    },
-    STANDARD: {
-      name: 'SUV (STD)',
-      required: {
-        frontSuspension: 'front_bypass',
-        rearSuspension: 'rear_spring_shocks',
-        frontAxle: 'front_axle_straight',
-        rearAxle: 'rear_axle_straight',
-        frontBrakes: 'front_brakes_disc',
-        rearBrakes: 'rear_brakes_disc',
-        steering: 'steering_pitman',
-        engine: 'engine_v8',
-        tires: 'tires_36',
-        transmission: 'trans_auto_med',
-        drivetrain: 'drivetrain_4wd_select',
-      },
-      options: ['opt_long_arms', 'opt_skid_plate', 'opt_turbo', 'opt_sye'],
-    },
-    HIGH: {
-      name: 'SUV (HIGH)',
-      required: {
-        frontSuspension: 'front_bypass',
-        rearSuspension: 'rear_bypass',
-        frontAxle: 'front_axle_straight',
-        rearAxle: 'rear_axle_straight',
-        frontBrakes: 'front_brakes_disc',
-        rearBrakes: 'rear_brakes_disc',
-        steering: 'steering_hydro',
-        engine: 'engine_v8',
-        tires: 'tires_36',
-        transmission: 'trans_od_med',
-        drivetrain: 'drivetrain_4wd_select',
-      },
-      options: ['opt_long_arms', 'opt_sye', 'opt_turbo', 'opt_supercharger', 'opt_intake'],
-    },
-  },
-
-  truck: {
-    LOW: {
-      name: 'Truck (LOW)',
-      required: {
-        frontSuspension: 'front_leaf',
-        rearSuspension: 'rear_leaf',
-        frontAxle: 'front_axle_straight',
-        rearAxle: 'rear_axle_straight',
-        frontBrakes: 'front_brakes_drum',
-        rearBrakes: 'rear_brakes_drum',
-        steering: 'steering_pitman',
-        engine: 'engine_medium',
-        tires: 'tires_36',
-        transmission: 'trans_auto_low',
-        drivetrain: 'drivetrain_4wd_tcase',
-      },
-      options: ['opt_skid_plate', 'opt_sliders'],
-    },
-    STANDARD: {
-      name: 'Truck (STD)',
-      required: {
-        frontSuspension: 'front_bypass',
-        rearSuspension: 'rear_leaf',
-        frontAxle: 'front_axle_heavy',
-        rearAxle: 'rear_axle_heavy',
-        frontBrakes: 'front_brakes_disc',
-        rearBrakes: 'rear_brakes_disc',
-        steering: 'steering_hydro',
-        engine: 'engine_v8',
-        tires: 'tires_36',
-        transmission: 'trans_auto_med',
-        drivetrain: 'drivetrain_4wd_tcase',
-      },
-      options: ['opt_roll_cage', 'opt_skid_plate', 'opt_sliders', 'opt_supercharger'],
-    },
-    HIGH: {
-      name: 'Truck (HIGH)',
-      required: {
-        frontSuspension: 'front_bypass',
-        rearSuspension: 'rear_bypass',
-        frontAxle: 'front_axle_heavy',
-        rearAxle: 'rear_axle_heavy',
-        frontBrakes: 'front_brakes_disc',
-        rearBrakes: 'rear_brakes_disc',
-        steering: 'steering_hydro',
-        engine: 'engine_diesel',
-        tires: 'tires_40',
-        transmission: 'trans_od_med',
-        drivetrain: 'drivetrain_4wd_select',
-      },
-      options: [
-        'opt_lockers',
-        'opt_skid_plate',
-        'opt_stinger',
-        'opt_roll_cage',
-        'opt_turbo',
-        'opt_supercharger',
-        'opt_sye',
-      ],
-    },
-  },
-};
+export function createCarEntryFromTemplate(tpl, qualityOverride = null, colorHex = null) {
+  const build = instantiateTemplateBuild(tpl, qualityOverride);
+  const seq = nextCarSeq++;
+  return {
+    id: `car_${seq}`,
+    name: build.name,
+    color: colorHex || CAR_PALETTE[(seq - 1) % CAR_PALETTE.length],
+    driverSkill: DEFAULT_DRIVER_SKILL,
+    showTrail: false,
+    sourcePremade: { templateId: tpl.id, chassisId: build.chassisId, tier: build.chassisQuality },
+    build,
+  };
+}
 
 let nextCarSeq = 1;
 

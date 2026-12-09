@@ -378,3 +378,67 @@ Tournaments feature 5 distinct AI rivals (*Canyon Runner*, *Dune Hawk*, *Ridge C
 - **Lookahead Lane & Overtake Optimization**: Evaluates candidate lateral lanes ahead using both the surface map and heightmap to avoid walls, grass, rocks, and unclimbable slopes, actively target Boost Pads, hug corner apexes/banking, cleanly pass nearby rivals, and proactively line up for available Pit Strips with priority scaling continuously by missing Integrity (including favoring main-track routes over shortcuts when low on Integrity).
 - **High-Pace Cornering, Drift-Boosting & Smart Boosting**: AI carries higher entry speeds into corners using drift carving and true braking zones, and aggressively uses turbo boost on straights, approaching Pit Strips, trailing the player, and during final-lap sprints while keeping a safety buffer in close traffic and on rough offroad terrain. Non-FWD bots also utilize simultaneous **drift-boosting** (`1.65×` power / `1.10×` corner cap) when off the brake, aligned around the curve, and clear of walls—budgeting combined manual-boost + weight-scaled drift wear (mitigated by Wear Armor), preserving integrity for upcoming jumps and straightaway boosts, and scaling aggressiveness across cup difficulty and bot skill tiers. Bots never boost mid-air or while on Pit Strips, and leaders stay on pace (only lightly easing if more than `0.55` laps ahead).
 - **General Ramp & Jump Awareness**: `Track` automatically detects ramps, wall-crossing jumps, and intersecting underpasses from surface and heightmap geometry. Bots boost while heading toward jumps, steer off Pit Strips during jump approaches so boost is not blocked, and detect missed jumps to recover and go around again (following intersecting underpasses or backing up for a run-up).
+
+---
+
+## 11. Modular Vehicle Parts Plugin Architecture & Garage Studio
+
+Full Send's vehicle parts are implemented as self-contained, auto-discovered ES modules under `public/src/parts/<category>/<part_id>.js`. Adding a new part requires only dropping a module file into the matching category folder (or creating it in Garage Studio) — no registry edits, switch statements, or core engine changes are needed.
+
+### Directory Layout & Auto-Discovery
+- **Categories**: `suspension/`, `axles/`, `brakes/`, `steering/`, `engines/`, `tires/`, `transmissions/`, `drivetrains/`, `options/`.
+- **Node.js Discovery** (`public/src/parts-registry.js`): Walks `public/src/parts/**/*.js` directly on disk, verifies real paths remain inside the trusted `parts/` root, sorts lexicographically, and imports each module.
+- **Browser Discovery**: Express serves `GET /parts-manifest.json` (`app.js`, `tools/balance-sim/server.mjs`, `tools/garage-studio/server.mjs`); the client validates each relative path against `/^parts\/[a-z0-9_-]+\/[a-z0-9_]+\.js$/` and dynamically imports all modules in parallel.
+- **Startup Validation**: Every module is validated for unique `id` (matching filename stem), valid `slot`, non-negative `baseCost`/`weight`, integer `complexity` (`0..3`), finite `effects`, and valid hook domain/name declarations.
+
+### Part Module Interface (`PartDefinition`)
+Ordinary stat-based parts only need metadata and `effects`:
+- `id` (string, required): Unique identifier matching filename (`<id>.js`) and persisted player saves.
+- `slot` (string, required): Slot key (`frontSuspension`, `rearSuspension`, `frontAxle`, `rearAxle`, `frontBrakes`, `rearBrakes`, `steering`, `engine`, `tires`, `transmission`, `drivetrain`, `options`).
+- `category` (string, required): Category subdirectory name.
+- `required` (boolean, required): `true` for required slots, `false` for `options`.
+- `name` (string, required): Display name.
+- `baseCost` (number, required): Base retail benchmark before quality & Rainforest multipliers.
+- `weight` (number, required): Weight in lbs.
+- `complexity` (integer `0..3`, required): Skill check complexity tier.
+- `effects` (object, optional): `{ handling, lift, power, torque, wearArmor, impactArmor }`.
+- `meta` (object, optional): Slot metadata such as `{ transmissionMode, maxGears }` or `{ drivetrainMode }`.
+- `featureLabels` (string[], optional): Extra UI summary badges shown in Garage & Marketplaces.
+- `capabilities` (object, optional): Declarative flags synced in online snapshots and queryable via `hasRacerCapability()` / `getRacerCapability()` (e.g. `deepWaterIntake`, `ledLightBar`, `customHorn`).
+- `requirements` (object, optional): `{ chassisIds?, minQuality?, incompatiblePartIds? }` checked by `checkPartRequirements()`.
+- `hooks` (object, optional): Separated strictly into `hooks.sim` (authoritative deterministic) and `hooks.cosmetic` (client-only visual/audio).
+
+### Plugin Hook System (`public/src/part-hooks.js`)
+Hooks are compiled once per racer at race init and recompiled only if a part breaks mid-race (`handleIntegrityDepleted()`), ensuring broken parts automatically detach all hooks and capabilities with near-zero 60 Hz overhead.
+
+**Authoritative Simulation Hooks (`hooks.sim`)** — Must be deterministic and isomorphic (never touch DOM, Web Audio, or `Math.random()`):
+- `onComputeBuildStats(ctx, stats)` — Adjusts computed build stats in `computeBuildStats()` (e.g. disc/drum brake factors).
+- `onBuildSpec(ctx, spec)` — Modifies derived vehicle spec in `applyBuildToSpec()`.
+- `onRaceInit(ctx, racer)` — Initializes deterministic per-racer plugin state on `racer.partState`.
+- `onPhysicsStep(ctx, racer)` — Runs at `phase: 'pre'` and `phase: 'post'` of each 60 Hz tick.
+- `onPowerAndTorque(ctx, value)` — Modifies `{ enginePower, torqueFlat, gearWheel, climbWheel }`.
+- `onAccelAndTopSpeed(ctx, value)` — Modifies `{ accel, maxSpd, activeGearCap }`.
+- `onTractionAndHandling(ctx, value)` — Modifies `{ effHandlingFactor, effLateralGrip, frontBrakeFactor, rearBrakeFactor }`.
+- `onSuspensionAndTerrain(ctx, value)` — Modifies `{ phase: 'surface', surfSpeedMult, surfAccelMult, surfDrag }` and `{ phase: 'waterSubmersion', submergedDepth, carHeight, fatalSubmersion }`.
+- `onFuelConsumption(ctx, value)` — Modifies `{ boostDrainRate, fuelBurnRate }` on `phase: 'boost'` or `phase: 'cruise'`.
+- `onDamageAndDurability(ctx, value)` — Modifies incoming `{ amount, reason }` on `phase: 'integrityDamage'` or `{ restoreIntegrity }` on `phase: 'partBreak'`.
+- `onRaceComplete(ctx, result)` — Runs when a racer finishes or wrecks.
+
+**Client-Only Cosmetic Hooks (`hooks.cosmetic`)** — Never executed on the authoritative server and must not mutate physics state:
+- `onVisualEffect(ctx, visual)` — Customizes client rendering (e.g. `kind: 'headlightBeam'` for LED Light Bar).
+- `onAudioEffect(ctx, audioEvent)` — Customizes client audio (e.g. `kind: 'horn'` for La Cucaracha Horn).
+
+### Execution Order, Priorities & Stacking Rules
+Each hook may be a plain function (default `{ priority: 0, mode: 'modify' }`) or `{ priority, mode, handler }`:
+- **Deterministic Sort**: `priority` ascending (`-100..100`) → `SLOT_PRIORITY_ORDER` → ASCII `partId`.
+- **Stacking Modes**:
+  - `override`: Evaluated first in **descending** priority order; the highest-priority override returning a defined (`!== undefined`) value replaces the result and short-circuits.
+  - `add`: Adds numeric delta(s) (scalar or matching object keys) to the running value.
+  - `multiply`: Multiplies numeric factor(s) onto the running value.
+  - `modify`: Receives `(ctx, currentValue, baseValue)` and returns the transformed value.
+
+### Standalone Advanced Garage Studio (`npm run garage-studio`)
+Runs a local workbench (`http://127.0.0.1:3004`, `tools/garage-studio/`) with two tabs:
+- **Vehicle Templates**: Loads, edits, clones, and saves shared templates in `public/data/vehicle-templates.json` (consumed by the main game's `AI_BUILD_TEMPLATES`, teacher test builds, `tools/balance-sim`, and headless balance tests) with live star bars, weight budget gauge, MPH/launch readouts, gearbox torque bars, and active hook badges.
+- **Part Browser & Editor**: Browses all auto-discovered part modules, edits metadata/stats/pricing with live economy previews, creates new part modules, and atomically writes updates back to `public/src/parts/<category>/<id>.js` while preserving custom `hooks` blocks verbatim.
+

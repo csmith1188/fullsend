@@ -47,6 +47,33 @@ export function hash2(x, y) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
 }
 
+function valueNoise2D(x, y, seed = 0) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+
+  const sx = xi + seed * 31;
+  const sy = yi + seed * 17;
+  const v00 = hash2(sx, sy);
+  const v10 = hash2(sx + 1, sy);
+  const v01 = hash2(sx, sy + 1);
+  const v11 = hash2(sx + 1, sy + 1);
+
+  const nx0 = v00 + (v10 - v00) * u;
+  const nx1 = v01 + (v11 - v01) * u;
+  return nx0 + (nx1 - nx0) * v;
+}
+
+function fbmNoise2D(x, y, scale = 18, seed = 0) {
+  const inv = 1 / Math.max(2, scale);
+  const n1 = valueNoise2D(x * inv, y * inv, seed) * 2 - 1;
+  const n2 = valueNoise2D(x * inv * 2.1, y * inv * 2.1, seed + 137) * 2 - 1;
+  return clamp(n1 * 0.68 + n2 * 0.32, -1, 1);
+}
+
 /**
  * Synthesize textured visual pixel RGB for a given surface type at world (x, y),
  * matching the visual aesthetic of tools/generate-assets.mjs.
@@ -548,6 +575,421 @@ export function paintSceneryDab(state, cx, cy, opts) {
   return { x0, y0, x1, y1 };
 }
 
+function isWaterSceneryPixel(data, idx4) {
+  return data[idx4 + 3] > 128 && data[idx4 + 2] > 180 && data[idx4] < 100 && data[idx4 + 1] > 80;
+}
+
+/**
+ * Compute self-levelling water elevation per pixel from sceneryImageData + heightFloat,
+ * matching Track._extractScenery in public/src/track.js.
+ * Returns Float32Array(w * h) where -1 means no water pool, or >= 0 is waterLevel.
+ */
+export function computeWaterLevelMap(sceneryData, heightFloat, w, h) {
+  const total = w * h;
+  const waterLevelMap = new Float32Array(total);
+  waterLevelMap.fill(-1);
+  if (!sceneryData || !heightFloat) return waterLevelMap;
+
+  const visited = new Uint8Array(total);
+  for (let py = 0; py < h; py++) {
+    const rowOff = py * w;
+    for (let px = 0; px < w; px++) {
+      const startIdx = rowOff + px;
+      if (visited[startIdx]) continue;
+      if (!isWaterSceneryPixel(sceneryData, startIdx * 4)) continue;
+
+      const queue = [startIdx];
+      visited[startIdx] = 1;
+      let head = 0;
+      let minEdgeH = Infinity;
+      let minInteriorH = Infinity;
+
+      while (head < queue.length) {
+        const cur = queue[head++];
+        const cx = cur % w;
+        const cy = (cur - cx) / w;
+        const curH = heightFloat[cur] || 0;
+        if (curH < minInteriorH) minInteriorH = curH;
+        let isEdge = false;
+
+        if (cx > 0) {
+          const n = cur - 1;
+          if (isWaterSceneryPixel(sceneryData, n * 4)) {
+            if (!visited[n]) { visited[n] = 1; queue.push(n); }
+          } else {
+            isEdge = true;
+            const nh = heightFloat[n] || 0;
+            if (nh < minEdgeH) minEdgeH = nh;
+          }
+        } else {
+          isEdge = true;
+        }
+        if (cx + 1 < w) {
+          const n = cur + 1;
+          if (isWaterSceneryPixel(sceneryData, n * 4)) {
+            if (!visited[n]) { visited[n] = 1; queue.push(n); }
+          } else {
+            isEdge = true;
+            const nh = heightFloat[n] || 0;
+            if (nh < minEdgeH) minEdgeH = nh;
+          }
+        } else {
+          isEdge = true;
+        }
+        if (cy > 0) {
+          const n = cur - w;
+          if (isWaterSceneryPixel(sceneryData, n * 4)) {
+            if (!visited[n]) { visited[n] = 1; queue.push(n); }
+          } else {
+            isEdge = true;
+            const nh = heightFloat[n] || 0;
+            if (nh < minEdgeH) minEdgeH = nh;
+          }
+        } else {
+          isEdge = true;
+        }
+        if (cy + 1 < h) {
+          const n = cur + w;
+          if (isWaterSceneryPixel(sceneryData, n * 4)) {
+            if (!visited[n]) { visited[n] = 1; queue.push(n); }
+          } else {
+            isEdge = true;
+            const nh = heightFloat[n] || 0;
+            if (nh < minEdgeH) minEdgeH = nh;
+          }
+        } else {
+          isEdge = true;
+        }
+
+        if (isEdge && curH < minEdgeH) minEdgeH = curH;
+      }
+
+      if (queue.length < 4) continue;
+      const waterLevel = Number.isFinite(minEdgeH) ? minEdgeH : minInteriorH;
+      for (let i = 0; i < queue.length; i++) {
+        waterLevelMap[queue[i]] = waterLevel;
+      }
+    }
+  }
+  return waterLevelMap;
+}
+
+/**
+ * Render scenery overlay where water pixels are clipped strictly to the actual submerged
+ * area (`waterLevel > heightFloat`), while boulders/trees/tufts remain visible.
+ */
+export function renderActualSceneryOverlay(state, targetImageData) {
+  const { width: w, height: h, heightFloat } = state;
+  const src = state.sceneryImageData.data;
+  const dst = targetImageData.data;
+  const waterLevelMap = computeWaterLevelMap(src, heightFloat, w, h);
+
+  dst.fill(0);
+  const total = w * h;
+  for (let i = 0; i < total; i++) {
+    const idx4 = i * 4;
+    if (src[idx4 + 3] <= 128) continue;
+
+    if (isWaterSceneryPixel(src, idx4)) {
+      const wl = waterLevelMap[i];
+      const depth = wl - (heightFloat[i] || 0);
+      if (wl >= 0 && depth > 0.05) {
+        const dNorm = clamp(depth / 10, 0, 1);
+        dst[idx4] = Math.round(52 - dNorm * 34);
+        dst[idx4 + 1] = Math.round(168 - dNorm * 90);
+        dst[idx4 + 2] = Math.round(235 - dNorm * 55);
+        dst[idx4 + 3] = Math.round(185 + dNorm * 55);
+      }
+    } else {
+      dst[idx4] = src[idx4];
+      dst[idx4 + 1] = src[idx4 + 1];
+      dst[idx4 + 2] = src[idx4 + 2];
+      dst[idx4 + 3] = src[idx4 + 3];
+    }
+  }
+  return waterLevelMap;
+}
+
+/**
+ * Procedurally scatter boulders, trees, and grass tufts across OUT_OF_BOUNDS pixels
+ * without overlapping walls, track interior, water pools, or existing scenery.
+ */
+export function scatterOobScenery(state) {
+  const { width: w, height: h } = state;
+  const surfData = state.surfaceImageData.data;
+  const scData = state.sceneryImageData.data;
+
+  const isOobPx = (x, y) => {
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix < 6 || iy < 6 || ix >= w - 6 || iy >= h - 6) return false;
+    const idx = (iy * w + ix) * 4;
+    return classifySurfaceRGB(surfData[idx], surfData[idx + 1], surfData[idx + 2]) === SURFACE_TYPES.OUT_OF_BOUNDS;
+  };
+
+  const hasSceneryNearby = (cx, cy, clearR) => {
+    const r = Math.ceil(clearR);
+    const x0 = Math.max(0, Math.floor(cx - r));
+    const y0 = Math.max(0, Math.floor(cy - r));
+    const x1 = Math.min(w - 1, Math.ceil(cx + r));
+    const y1 = Math.min(h - 1, Math.ceil(cy + r));
+    const r2 = clearR * clearR;
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      const row = y * w;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        if (dx * dx + dy * dy > r2) continue;
+        if (scData[(row + x) * 4 + 3] > 128) return true;
+      }
+    }
+    return false;
+  };
+
+  const stampCircle = (cx, cy, radius, rgb) => {
+    const x0 = Math.max(0, Math.floor(cx - radius));
+    const y0 = Math.max(0, Math.floor(cy - radius));
+    const x1 = Math.min(w - 1, Math.ceil(cx + radius));
+    const y1 = Math.min(h - 1, Math.ceil(cy + radius));
+    const r2 = radius * radius;
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      const row = y * w;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        if (dx * dx + dy * dy > r2) continue;
+        const idx = (row + x) * 4;
+        scData[idx] = rgb[0];
+        scData[idx + 1] = rgb[1];
+        scData[idx + 2] = rgb[2];
+        scData[idx + 3] = 255;
+      }
+    }
+  };
+
+  const cell = Math.round(34 * Math.pow(w / 1024, 0.25));
+  let placedCount = 0;
+  let minX = w - 1;
+  let minY = h - 1;
+  let maxX = 0;
+  let maxY = 0;
+
+  for (let gy = 14; gy < h - 14; gy += cell) {
+    for (let gx = 14; gx < w - 14; gx += cell) {
+      if (Math.random() > 0.62) continue;
+      const cx = gx + (0.15 + Math.random() * 0.70) * cell;
+      const cy = gy + (0.15 + Math.random() * 0.70) * cell;
+      if (!isOobPx(cx, cy)) continue;
+
+      const roll = Math.random();
+      let type;
+      let radius;
+      if (roll < 0.44) {
+        type = SCENERY_TYPES.TREE;
+        radius = 3.2 + Math.random() * 2.0;
+      } else if (roll < 0.76) {
+        type = SCENERY_TYPES.GRASS_TUFT;
+        radius = 2.4 + Math.random() * 1.6;
+      } else {
+        type = SCENERY_TYPES.STATIC_BOULDER;
+        radius = 2.8 + Math.random() * 2.0;
+      }
+
+      // Ensure full footprint + 4px margin stays inside OUT_OF_BOUNDS
+      const checkR = radius + 4;
+      if (
+        !isOobPx(cx + checkR, cy) || !isOobPx(cx - checkR, cy) ||
+        !isOobPx(cx, cy + checkR) || !isOobPx(cx, cy - checkR)
+      ) {
+        continue;
+      }
+      if (hasSceneryNearby(cx, cy, radius + 5)) continue;
+
+      const rgb = SCENERY_COLORS[type];
+      stampCircle(cx, cy, radius, rgb);
+      placedCount++;
+      minX = Math.min(minX, Math.max(0, Math.floor(cx - radius)));
+      minY = Math.min(minY, Math.max(0, Math.floor(cy - radius)));
+      maxX = Math.max(maxX, Math.min(w - 1, Math.ceil(cx + radius)));
+      maxY = Math.max(maxY, Math.min(h - 1, Math.ceil(cy + radius)));
+    }
+  }
+
+  return {
+    placedCount,
+    rect: placedCount > 0 ? { x0: minX, y0: minY, x1: maxX, y1: maxY } : null,
+  };
+}
+
+/**
+ * Render the final composited top-down preview map (`*-preview.png`) for in-game
+ * map previews/minimaps and balance-sim 2D MapView.
+ * Composites: visual map + subtle heightmap hillshading + actual submerged water
+ * (self-levelled via waterLevelMap) + top-down shaded scenery (trees, boulders, tufts).
+ */
+export function renderFinalPreviewCanvas(state) {
+  const { width: w, height: h, heightFloat } = state;
+  const mapData = state.mapImageData.data;
+  const scData = state.sceneryImageData ? state.sceneryImageData.data : null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  const outImg = ctx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const waterLevelMap = scData ? computeWaterLevelMap(scData, heightFloat, w, h) : null;
+
+  // 1. Base visual map + subtle NW directional hillshading + actual submerged water
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    const yUp = y > 0 ? y - 1 : 0;
+    const yDn = y + 1 < h ? y + 1 : h - 1;
+    for (let x = 0; x < w; x++) {
+      const idx = row + x;
+      const idx4 = idx * 4;
+      let r = mapData[idx4];
+      let g = mapData[idx4 + 1];
+      let b = mapData[idx4 + 2];
+
+      // Subtle directional relief shading from heightFloat
+      if (heightFloat) {
+        const xL = x > 0 ? x - 1 : 0;
+        const xR = x + 1 < w ? x + 1 : w - 1;
+        const dHx = heightFloat[row + xR] - heightFloat[row + xL];
+        const dHy = heightFloat[yDn * w + x] - heightFloat[yUp * w + x];
+        const shade = clamp(1.0 - (dHx * 0.7 + dHy * 0.7) * 0.045, 0.78, 1.18);
+        r = clamp(Math.round(r * shade), 0, 255);
+        g = clamp(Math.round(g * shade), 0, 255);
+        b = clamp(Math.round(b * shade), 0, 255);
+      }
+
+      // Composite actual submerged water where waterLevel > terrain height
+      if (waterLevelMap) {
+        const wl = waterLevelMap[idx];
+        const depth = wl - (heightFloat ? heightFloat[idx] : 0);
+        if (wl >= 0 && depth > 0.05) {
+          const dNorm = clamp(depth / 10, 0, 1);
+          const alpha = clamp(0.68 + dNorm * 0.28, 0.68, 0.96);
+          const ripple = (hash2(x >> 1, y >> 1) - 0.5) * 14;
+          let wr = 48 - dNorm * 32 + ripple;
+          let wg = 158 - dNorm * 82 + ripple;
+          let wb = 228 - dNorm * 48 + ripple * 0.6;
+          if (depth < 0.75) {
+            // Subtle pale shoreline rim
+            const rim = (1 - depth / 0.75) * 0.45;
+            wr += (210 - wr) * rim;
+            wg += (235 - wg) * rim;
+            wb += (245 - wb) * rim;
+          }
+          r = clamp(Math.round(r + (wr - r) * alpha), 0, 255);
+          g = clamp(Math.round(g + (wg - g) * alpha), 0, 255);
+          b = clamp(Math.round(b + (wb - b) * alpha), 0, 255);
+        }
+      }
+
+      dst[idx4] = r;
+      dst[idx4 + 1] = g;
+      dst[idx4 + 2] = b;
+      dst[idx4 + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(outImg, 0, 0);
+
+  // 2. Render discrete scenery components (trees, boulders, grass tufts) with top-down shading
+  if (scData) {
+    const total = w * h;
+    const visited = new Uint8Array(total);
+    const classifySc = (idx4) => {
+      if (scData[idx4 + 3] <= 128) return 0;
+      const r = scData[idx4];
+      const g = scData[idx4 + 1];
+      const b = scData[idx4 + 2];
+      if (b > 180 && r < 100 && g > 80) return 0; // water handled above
+      if (r > 190 && g > 80 && g < 200 && b < 80) return 1; // boulder
+      if (r < 80 && g > 110 && b < 90) return 2; // tree
+      if (r > 130 && g > 200 && b < 110) return 3; // grass tuft
+      return 0;
+    };
+
+    for (let py = 0; py < h; py++) {
+      const row = py * w;
+      for (let px = 0; px < w; px++) {
+        const startIdx = row + px;
+        if (visited[startIdx]) continue;
+        const code = classifySc(startIdx * 4);
+        if (!code) continue;
+
+        const queue = [startIdx];
+        visited[startIdx] = 1;
+        let head = 0;
+        let sumX = 0;
+        let sumY = 0;
+        while (head < queue.length) {
+          const cur = queue[head++];
+          const cx = cur % w;
+          const cy = (cur - cx) / w;
+          sumX += cx;
+          sumY += cy;
+          if (cx > 0 && !visited[cur - 1] && classifySc((cur - 1) * 4) === code) { visited[cur - 1] = 1; queue.push(cur - 1); }
+          if (cx + 1 < w && !visited[cur + 1] && classifySc((cur + 1) * 4) === code) { visited[cur + 1] = 1; queue.push(cur + 1); }
+          if (cy > 0 && !visited[cur - w] && classifySc((cur - w) * 4) === code) { visited[cur - w] = 1; queue.push(cur - w); }
+          if (cy + 1 < h && !visited[cur + w] && classifySc((cur + w) * 4) === code) { visited[cur + w] = 1; queue.push(cur + w); }
+        }
+        const count = queue.length;
+        if (count < 4) continue;
+        const wx = sumX / count;
+        const wy = sumY / count;
+        const rad = Math.max(2, Math.sqrt(count / Math.PI));
+
+        if (code === 2) {
+          // Tree: soft drop shadow + layered green canopy
+          ctx.fillStyle = 'rgba(10, 20, 12, 0.42)';
+          ctx.beginPath();
+          ctx.arc(wx + 2, wy + 2.5, rad * 1.15, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#1f6e2a';
+          ctx.beginPath();
+          ctx.arc(wx, wy, rad * 1.1, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#389e42';
+          ctx.beginPath();
+          ctx.arc(wx - rad * 0.25, wy - rad * 0.25, rad * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (code === 1) {
+          // Boulder: shadow + warm stone body + highlight
+          ctx.fillStyle = 'rgba(12, 10, 8, 0.42)';
+          ctx.beginPath();
+          ctx.arc(wx + 1.5, wy + 2, rad * 1.05, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#7e766c';
+          ctx.beginPath();
+          ctx.arc(wx, wy, rad, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#a89f93';
+          ctx.beginPath();
+          ctx.arc(wx - rad * 0.25, wy - rad * 0.25, rad * 0.55, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (code === 3) {
+          // Grass tuft: subtle bright green cluster
+          ctx.fillStyle = 'rgba(126, 188, 56, 0.78)';
+          ctx.beginPath();
+          ctx.arc(wx, wy, rad * 0.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  return canvas;
+}
+
 /**
  * Sync Float32Array height buffer (in 0..maxHeight world units) to grayscale ImageData (0..255)
  * for a given dirty rect.
@@ -590,7 +1032,7 @@ function passesHeightWallMask(surfData, pixIdx, wallMask) {
 }
 
 /**
- * Sculpt heightmap with raise, lower, flatten, or blend/smooth brush.
+ * Sculpt heightmap with raise, lower, flatten, plateau, noise, or blend/smooth brush.
  */
 export function paintHeightDab(state, cx, cy, opts) {
   const { width: w, height: h, heightFloat } = state;
@@ -598,8 +1040,11 @@ export function paintHeightDab(state, cx, cy, opts) {
   const maxH = state.mapDef.maxHeight || 44;
   const radius = Math.max(2, opts.radius || 28);
   const strength = clamp(opts.strength ?? 0.35, 0.02, 2.0);
-  const mode = opts.mode || 'raise'; // 'raise' | 'lower' | 'flatten' | 'smooth'
+  const mode = opts.mode || 'raise'; // 'raise' | 'lower' | 'flatten' | 'plateau' | 'noise' | 'smooth'
   const targetHeight = clamp(opts.targetHeight ?? 12, 0, maxH);
+  const hardness = clamp(opts.hardness ?? 0.5, 0.0, 1.0);
+  const noiseScale = Math.max(4, Number(opts.noiseScale) || 18);
+  const noiseSeed = Number(opts.noiseSeed) || 0;
   const wallMask = opts.wallMask || 'all'; // 'all' | 'lock_walls' | 'only_walls'
   const bm = makeBrushShapeMetrics(radius, opts.shape, opts.angleDeg);
 
@@ -662,6 +1107,51 @@ export function paintHeightDab(state, cx, cy, opts) {
         const avg = sum / wSum;
         const cur = heightFloat[pixIdx];
         heightFloat[pixIdx] = clamp(cur + (avg - cur) * blendRate * falloff, 0, maxH);
+      }
+    }
+  } else if (mode === 'plateau') {
+    const rate = clamp(strength, 0.05, 1.0);
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      const row = y * w;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        const distNorm = brushDistNorm(dx, dy, radius, bm);
+        if (distNorm > 1) continue;
+        const pixIdx = row + x;
+        if (!passesHeightWallMask(surfData, pixIdx, wallMask)) continue;
+
+        let falloff;
+        if (hardness >= 0.99) {
+          falloff = 1.0;
+        } else if (hardness <= 0.01) {
+          falloff = 1 - distNorm;
+        } else if (distNorm <= hardness) {
+          falloff = 1.0;
+        } else {
+          const u = (1 - distNorm) / (1 - hardness);
+          falloff = u * u * (3 - 2 * u);
+        }
+        const cur = heightFloat[pixIdx];
+        heightFloat[pixIdx] = clamp(cur + (targetHeight - cur) * rate * falloff, 0, maxH);
+      }
+    }
+  } else if (mode === 'noise') {
+    const amp = strength * (maxH * 0.04);
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      const row = y * w;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        const distNorm = brushDistNorm(dx, dy, radius, bm);
+        if (distNorm > 1) continue;
+        const pixIdx = row + x;
+        if (!passesHeightWallMask(surfData, pixIdx, wallMask)) continue;
+
+        const t = 1 - distNorm;
+        const falloff = t * t * (3 - 2 * t);
+        const n = fbmNoise2D(x, y, noiseScale, noiseSeed);
+        heightFloat[pixIdx] = clamp(heightFloat[pixIdx] + n * amp * falloff, 0, maxH);
       }
     }
   } else {
@@ -875,17 +1365,18 @@ export function renderHeightHeatmap(state, targetImageData, showContours = true)
 }
 
 /**
- * Sample both an absolute surface code and a smoothly blended visual texture RGB
- * for a continuous terrainMix in [0, 1] (0 = 100% Pavement, 0.5 = 50/50 transition, 1.0 = 100% Dirt).
- * - Surface codes remain strictly absolute: PAVEMENT if >50% pavement (mix < 0.5), DIRT if >=50% dirt (mix >= 0.5).
- *   (Rocks, mud, etc. are painted manually.)
+ * Sample both a surface code and a smoothly blended visual texture RGB
+ * for a continuous terrainMix in [0, 1] (0 = 100% Pavement, 0.5 = Dirt Track, 1.0 = 100% Dirt).
+ * - Surface codes: PAVEMENT (< 0.25), DIRT_TRACK (0.25..0.75), DIRT (> 0.75).
  * - Visual layer blends smoothly from PAVEMENT -> DIRT_TRACK (at 0.5) -> DIRT.
  */
 export function sampleTerrainMixPixel(mix, x, y) {
   const m = clamp(Number(mix) || 0, 0, 1);
 
-  // Absolute surface code: 100% PAVEMENT if >50% pavement, 100% DIRT if >=50% dirt
-  const surfaceType = m < 0.5 ? SURFACE_TYPES.PAVEMENT : SURFACE_TYPES.DIRT;
+  let surfaceType;
+  if (m < 0.25) surfaceType = SURFACE_TYPES.PAVEMENT;
+  else if (m <= 0.75) surfaceType = SURFACE_TYPES.DIRT_TRACK;
+  else surfaceType = SURFACE_TYPES.DIRT;
 
   // Smoothly blended visual texture: PAVEMENT (0.0) -> DIRT_TRACK (0.5) -> DIRT (1.0)
   let sA;
@@ -949,12 +1440,16 @@ function isDrivableRoadSurface(sType) {
 function buildSplineSegments(pts, closed, defHalfW, defWallOff, defMix, wallThick) {
   const segs = [];
   const count = closed ? pts.length : pts.length - 1;
+  let cumArc = 0;
   for (let i = 0; i < count; i++) {
     const a = pts[i];
     const b = pts[(i + 1) % pts.length];
     const vx = b.x - a.x;
     const vy = b.y - a.y;
     const len2 = vx * vx + vy * vy;
+    const segLen = Math.sqrt(len2);
+    const arcA = cumArc;
+    cumArc += segLen;
     const hwA = Number.isFinite(a.halfWidth) ? a.halfWidth : defHalfW;
     const hwB = Number.isFinite(b.halfWidth) ? b.halfWidth : defHalfW;
     const woA = Number.isFinite(a.wallOffset) ? a.wallOffset : defWallOff;
@@ -983,6 +1478,8 @@ function buildSplineSegments(pts, closed, defHalfW, defWallOff, defMix, wallThic
       mxB,
       paramA,
       paramB,
+      arcA,
+      arcB: cumArc,
     });
   }
   return segs;
@@ -1018,6 +1515,7 @@ function closestOnSegments(segs, x, y) {
     wallOffset: bestSeg.woA + (bestSeg.woB - bestSeg.woA) * bestFrac,
     terrainMix: bestSeg.mxA + (bestSeg.mxB - bestSeg.mxA) * bestFrac,
     param: bestSeg.paramA + (bestSeg.paramB - bestSeg.paramA) * bestFrac,
+    arcLen: bestSeg.arcA + (bestSeg.arcB - bestSeg.arcA) * bestFrac,
   };
 }
 
@@ -1033,6 +1531,8 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
   const wallOff = mapDef.wallOffset || 76;
   const wallThick = 9;
   const addWalls = options.addWalls !== false;
+  const addCenterMarkings = Boolean(options.addCenterMarkings);
+  const addEdgeStripes = Boolean(options.addEdgeStripes);
 
   const surfData = state.surfaceImageData.data;
   const mapData = state.mapImageData.data;
@@ -1060,6 +1560,12 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
     if (pts.length === 0) return { x0: 0, y0: 0, x1: 0, y1: 0 };
 
     const segs = buildSplineSegments(pts, !isBranch, defHalfW, defWallOff, defMix, addWalls ? wallThick : 0);
+    // Thin start/finish band (~6px along-track each side of t=0), matching generate-assets strip width
+    const START_FINISH_HALF_LEN = 6;
+    const mainTotalArc = !isBranch && segs.length ? (segs[segs.length - 1].arcB || 0) : 0;
+    const startFinishParamHalf = mainTotalArc > 1
+      ? START_FINISH_HALF_LEN / mainTotalArc
+      : 0.002;
 
     // Build interior segment lists for all OTHER splines so walls are never stamped inside other spline areas
     const otherSegLists = [];
@@ -1125,22 +1631,46 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
         let visRGB = null;
         let visAlpha = 1.0;
         if (dist <= localHalfW) {
-          if (!isBranch && (hit.param < 0.008 || hit.param > 0.992)) {
+          if (!isBranch && (hit.param < startFinishParamHalf || hit.param > 1 - startFinishParamHalf)) {
             sType = SURFACE_TYPES.START_FINISH;
           } else {
             const sampled = sampleTerrainMixPixel(hit.terrainMix, x, y);
             sType = sampled.surfaceType;
             visRGB = sampled.visualRGB;
 
-            // Blend visual pixels smoothly into existing road/dirt/track at junctions & lateral overlaps,
-            // while keeping the surface code strictly absolute.
+            // Optional center markings: yellow dashed line on PAVEMENT, wheel-rut trail tracks on DIRT;
+            // DIRT_TRACK remains solid color.
+            if (addCenterMarkings) {
+              if (sType === SURFACE_TYPES.PAVEMENT) {
+                if (dist < 2.0 && ((Math.floor(hit.arcLen / 14)) & 1) === 0) {
+                  visRGB = [240, 205, 60];
+                }
+              } else if (sType === SURFACE_TYPES.DIRT) {
+                const rutCenter = localHalfW * 0.36;
+                const rutWidth = Math.max(3.5, localHalfW * 0.14);
+                const rut = Math.exp(-Math.pow((dist - rutCenter) / rutWidth, 2));
+                visRGB = [
+                  clamp(Math.round(visRGB[0] - rut * 28), 0, 255),
+                  clamp(Math.round(visRGB[1] - rut * 20), 0, 255),
+                  clamp(Math.round(visRGB[2] - rut * 13), 0, 255),
+                ];
+              }
+            }
+
+            // Blend visual pixels smoothly into existing road/dirt/track at junctions & lateral overlaps.
+            // If blending between PAVEMENT and DIRT, place DIRT_TRACK surface codes in the transition zone.
             if (onExistingRoad) {
               const edgeAlpha = clamp((localHalfW - dist) / Math.max(4, localHalfW * 0.35), 0, 1);
               const endAlpha = isBranch
                 ? clamp(Math.min(hit.param, 1 - hit.param) / 0.08, 0, 1)
                 : 1.0;
               visAlpha = Math.min(edgeAlpha, endAlpha);
-              if (visAlpha < 0.5) {
+              const isPaveDirtBlend =
+                (sType === SURFACE_TYPES.PAVEMENT && existingSurf === SURFACE_TYPES.DIRT) ||
+                (sType === SURFACE_TYPES.DIRT && existingSurf === SURFACE_TYPES.PAVEMENT);
+              if (isPaveDirtBlend && visAlpha >= 0.2 && visAlpha <= 0.8) {
+                sType = SURFACE_TYPES.DIRT_TRACK;
+              } else if (visAlpha < 0.5) {
                 sType = existingSurf;
               }
             }
@@ -1152,15 +1682,28 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
           sType = shoulder.surfaceType;
           visRGB = shoulder.visualRGB;
 
-          // Smoothly blend the inner road-to-shoulder edge (first ~6px outside halfWidth)
-          const roadEdgeT = clamp((dist - localHalfW) / 6, 0, 1);
-          if (roadEdgeT < 1) {
-            const roadVis = sampleTerrainMixPixel(hit.terrainMix, x, y).visualRGB;
-            visRGB = [
-              clamp(Math.round(roadVis[0] + (visRGB[0] - roadVis[0]) * roadEdgeT), 0, 255),
-              clamp(Math.round(roadVis[1] + (visRGB[1] - roadVis[1]) * roadEdgeT), 0, 255),
-              clamp(Math.round(roadVis[2] + (visRGB[2] - roadVis[2]) * roadEdgeT), 0, 255),
-            ];
+          // Optional edge stripes / dirt markers right outside the road edge (DIRT_TRACK stays solid)
+          const roadSurfForEdge = hit.terrainMix < 0.25
+            ? SURFACE_TYPES.PAVEMENT
+            : (hit.terrainMix <= 0.75 ? SURFACE_TYPES.DIRT_TRACK : SURFACE_TYPES.DIRT);
+          if (addEdgeStripes && dist <= localHalfW + 6 && roadSurfForEdge !== SURFACE_TYPES.DIRT_TRACK) {
+            const curbStripe = ((Math.floor(hit.arcLen / 11)) & 1) === 0;
+            if (roadSurfForEdge === SURFACE_TYPES.PAVEMENT) {
+              visRGB = curbStripe ? [235, 45, 55] : [240, 240, 245];
+            } else {
+              visRGB = curbStripe ? [130, 88, 54] : [95, 68, 46];
+            }
+          } else {
+            // Smoothly blend the inner road-to-shoulder edge (first ~6px outside halfWidth)
+            const roadEdgeT = clamp((dist - localHalfW) / 6, 0, 1);
+            if (roadEdgeT < 1) {
+              const roadVis = sampleTerrainMixPixel(hit.terrainMix, x, y).visualRGB;
+              visRGB = [
+                clamp(Math.round(roadVis[0] + (visRGB[0] - roadVis[0]) * roadEdgeT), 0, 255),
+                clamp(Math.round(roadVis[1] + (visRGB[1] - roadVis[1]) * roadEdgeT), 0, 255),
+                clamp(Math.round(roadVis[2] + (visRGB[2] - roadVis[2]) * roadEdgeT), 0, 255),
+              ];
+            }
           }
 
           // Blend off-track visual edges smoothly into existing grass/offroad at branch mouths & outer overlaps
@@ -1227,6 +1770,11 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
   const spline = buildTrackSpline(48, mapDef);
   const mainDefaultMix = roadSurface === SURFACE_TYPES.DIRT ? 1.0 : (roadSurface === SURFACE_TYPES.DIRT_TRACK ? 0.5 : 0.0);
   const mainSegs = buildSplineSegments(spline, true, halfW, wallOff, mainDefaultMix, wallThick);
+  const START_FINISH_HALF_LEN_ALL = 6;
+  const mainTotalArcAll = mainSegs.length ? (mainSegs[mainSegs.length - 1].arcB || 0) : 0;
+  const startFinishParamHalfAll = mainTotalArcAll > 1
+    ? START_FINISH_HALF_LEN_ALL / mainTotalArcAll
+    : 0.002;
   const branchSegLists = (mapDef.branches || []).map((b) => {
     const mix = getBranchTerrainMix(b);
     const bHalfW = b.halfWidth ?? 26;
@@ -1261,7 +1809,9 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
       let sType = SURFACE_TYPES.OUT_OF_BOUNDS;
       let visRGB = null;
       if (inMainRoad) {
-        sType = (mainHit.param < 0.008 || mainHit.param > 0.992) ? SURFACE_TYPES.START_FINISH : roadSurface;
+        sType = (mainHit.param < startFinishParamHalfAll || mainHit.param > 1 - startFinishParamHalfAll)
+          ? SURFACE_TYPES.START_FINISH
+          : roadSurface;
       } else if (inBrRoad) {
         const sampled = sampleTerrainMixPixel(bestBrHit.terrainMix, x, y);
         sType = sampled.surfaceType;
@@ -1326,28 +1876,67 @@ export function stampPitStripToTrackLayers(state, pitIdx) {
   const pit = (mapDef && mapDef.pitStrips || [])[pitIdx];
   if (!pit) return { x0: 0, y0: 0, x1: 0, y1: 0 };
 
-  const spline = buildTrackSpline(48, mapDef);
-  if (spline.length < 2) return { x0: 0, y0: 0, x1: 0, y1: 0 };
-
   const tStart = Number(pit.tStart) || 0;
   const tEnd = Number(pit.tEnd) || 0;
   const lateral = Number(pit.lateral) || 0;
   const halfWid = Math.max(2, Number(pit.halfWid) || 9);
 
-  const span = tEnd >= tStart ? (tEnd - tStart) : (1 - tStart + tEnd);
-  if (span <= 1e-4) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+  const branches = mapDef.branches || [];
+  const isBranchPit =
+    Number.isInteger(pit.branchIdx) &&
+    pit.branchIdx >= 0 &&
+    pit.branchIdx < branches.length;
 
-  const steps = Math.max(24, Math.ceil(span * 480));
   const pts = [];
-  for (let i = 0; i <= steps; i++) {
-    const pt = sampleSplineAtT(spline, tStart + (span * i) / steps);
-    pts.push({
-      x: pt.x + pt.nx * lateral,
-      y: pt.y + pt.ny * lateral,
-      halfWidth: halfWid,
-      wallOffset: halfWid,
-      terrainMix: 0,
+  if (isBranchPit) {
+    const br = branches[pit.branchIdx];
+    const bPts = buildBranchSpline(br.points || [], 48, {
+      halfWidth: br.halfWidth ?? 26,
+      wallOffset: br.wallOffset ?? 44,
+      terrainMix: getBranchTerrainMix(br),
     });
+    if (bPts.length < 2) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+    const u0 = clamp(tStart, 0, 1);
+    const u1 = clamp(tEnd, 0, 1);
+    const span = Math.abs(u1 - u0);
+    if (span <= 1e-4) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+    const steps = Math.max(24, Math.ceil(span * 360));
+    const sampleBranchU = (uTarget) => {
+      let lo = 0;
+      let hi = bPts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (bPts[mid].u < uTarget) lo = mid + 1;
+        else hi = mid;
+      }
+      return bPts[lo];
+    };
+    for (let i = 0; i <= steps; i++) {
+      const pt = sampleBranchU(u0 + ((u1 - u0) * i) / steps);
+      pts.push({
+        x: pt.x + pt.nx * lateral,
+        y: pt.y + pt.ny * lateral,
+        halfWidth: halfWid,
+        wallOffset: halfWid,
+        terrainMix: 0,
+      });
+    }
+  } else {
+    const spline = buildTrackSpline(48, mapDef);
+    if (spline.length < 2) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+    const span = tEnd >= tStart ? (tEnd - tStart) : (1 - tStart + tEnd);
+    if (span <= 1e-4) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+    const steps = Math.max(24, Math.ceil(span * 480));
+    for (let i = 0; i <= steps; i++) {
+      const pt = sampleSplineAtT(spline, tStart + (span * i) / steps);
+      pts.push({
+        x: pt.x + pt.nx * lateral,
+        y: pt.y + pt.ny * lateral,
+        halfWidth: halfWid,
+        wallOffset: halfWid,
+        terrainMix: 0,
+      });
+    }
   }
 
   const segs = buildSplineSegments(pts, false, halfWid, halfWid, 0, 0);

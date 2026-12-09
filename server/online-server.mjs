@@ -163,6 +163,7 @@ function serializeRacerSnapshot(r) {
     wearArmor: r.spec ? (r.spec.wearArmor || 0) : 0,
     liftArmor: r.spec ? (r.spec.liftArmor || 0) : 0,
     liftFactor: r.spec ? (r.spec.liftFactor ?? 0.5) : 0.5,
+    capabilities: (r._partHooks && r._partHooks.capabilities) || r.capabilities || (r.spec && r.spec.capabilities) || {},
     hasLightBar: Boolean(r.hasLightBar),
     hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
     hasSnorkel: Boolean(r.hasSnorkel),
@@ -692,7 +693,7 @@ class OnlineRaceRoom {
           client.pendingShiftDown = false;
           client.pendingToggle4wd = false;
         } else if (!r.exploded && !r.disconnected) {
-          input = computeAIInput(r, this.track, this.racers, leadHuman, dt, this.totalLaps);
+          input = computeAIInput(r, this.track, this.racers, leadHuman, dt, this.totalLaps, this.boulders);
         } else {
           input = sanitizeInput(null);
         }
@@ -763,7 +764,7 @@ class OnlineRaceRoom {
       this.raceTime += dt;
       for (const r of this.racers) {
         if (!r.isHuman && !r.exploded && !r.finished) {
-          const input = computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps);
+          const input = computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps, this.boulders);
           stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
         }
       }
@@ -783,7 +784,7 @@ class OnlineRaceRoom {
         this.raceTime += dt;
         for (const r of this.racers) {
           if (!r.isHuman && !r.exploded && !r.finished) {
-            const input = computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps);
+            const input = computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps, this.boulders);
             stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
           }
         }

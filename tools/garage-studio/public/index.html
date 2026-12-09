@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Full Send — Advanced Garage Studio</title>
+  <link rel="stylesheet" href="studio.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">FULL SEND</span>
+      <span class="brand-sub">ADVANCED GARAGE STUDIO</span>
+    </div>
+
+    <nav class="tab-nav">
+      <button id="tab-templates" class="tab-btn active" data-tab="templates">Vehicle Templates</button>
+      <button id="tab-parts" class="tab-btn" data-tab="parts">Part Browser &amp; Editor</button>
+    </nav>
+
+    <div class="topbar-right">
+      <span id="status-pill" class="status-pill">Ready</span>
+      <button id="btn-reload-all" class="btn" title="Reload parts and templates from disk">Reload Disk</button>
+    </div>
+  </header>
+
+  <!-- TAB 1: VEHICLE TEMPLATE BUILDER -->
+  <main id="view-templates" class="workspace">
+    <!-- Left Sidebar: Grouped Template List -->
+    <aside class="sidebar sidebar-left">
+      <div class="panel-header">
+        <div class="panel-title">Vehicle Templates (<span id="tpl-count">0</span>)</div>
+        <div class="btn-row">
+          <button id="btn-tpl-new" class="btn btn-xs btn-primary">+ New</button>
+          <button id="btn-tpl-clone" class="btn btn-xs">Clone</button>
+          <button id="btn-tpl-delete" class="btn btn-xs btn-danger">Delete</button>
+        </div>
+      </div>
+      <div class="search-wrap">
+        <input id="tpl-search" type="search" placeholder="Filter templates..." />
+      </div>
+      <div id="tpl-list" class="tpl-list"></div>
+      <div class="sidebar-footer">
+        <button id="btn-tpl-save" class="btn btn-accent btn-full">Save Templates to Disk</button>
+        <div class="hint-text">Writes <code>public/data/vehicle-templates.json</code> (shared by Game, Balance Sim &amp; Tests)</div>
+      </div>
+    </aside>
+
+    <!-- Center Stage: Build Configurator -->
+    <section class="center-panel">
+      <div class="panel-header">
+        <div class="panel-title" id="tpl-editor-heading">Select a Template</div>
+        <div class="btn-row">
+          <label class="inline-label">
+            <span>Preview Quality</span>
+            <select id="tpl-quality-select">
+              <option value="LOW">LOW</option>
+              <option value="STANDARD" selected>STANDARD</option>
+              <option value="HIGH">HIGH</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div id="tpl-editor-body" class="editor-scroll">
+        <section class="card">
+          <div class="card-title">Template Metadata &amp; Chassis</div>
+          <div class="form-grid-3">
+            <label class="field">
+              <span>Template Name</span>
+              <input id="tpl-name" type="text" />
+            </label>
+            <label class="field">
+              <span>Template ID</span>
+              <input id="tpl-id" type="text" />
+            </label>
+            <label class="field">
+              <span>Group</span>
+              <select id="tpl-group">
+                <option value="ai">AI Opponent</option>
+                <option value="premade">Balance Sim Premade</option>
+                <option value="benchmark">Benchmark / Teacher</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+            <label class="field field-span-2">
+              <span>Description</span>
+              <input id="tpl-desc" type="text" />
+            </label>
+            <label class="field">
+              <span>Chassis</span>
+              <select id="tpl-chassis"></select>
+            </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-title">Required Parts (11 Slots)</div>
+          <div id="tpl-required-slots" class="slots-grid"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-header-row">
+            <div class="card-title">Optional Parts</div>
+            <div class="add-opt-row">
+              <select id="tpl-opt-select"></select>
+              <button id="btn-tpl-add-opt" class="btn btn-xs btn-primary">+ Add Option</button>
+            </div>
+          </div>
+          <div id="tpl-options-chips" class="chips-wrap"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: Live Telemetry Readouts & Bars -->
+    <aside class="sidebar sidebar-right">
+      <div class="panel-header">
+        <div class="panel-title">Live Telemetry &amp; Readouts</div>
+        <span id="tpl-readiness-badge" class="badge badge-ok">READY</span>
+      </div>
+      <div id="tpl-telemetry" class="telemetry-scroll"></div>
+    </aside>
+  </main>
+
+  <!-- TAB 2: PART BROWSER & MODULE EDITOR -->
+  <main id="view-parts" class="workspace workspace-parts hidden">
+    <!-- Left/Center: Filterable Part Browser -->
+    <section class="parts-browser-panel">
+      <div class="panel-header">
+        <div class="panel-title">Part Modules (<span id="parts-count">0</span>)</div>
+        <div class="btn-row">
+          <input id="part-search" type="search" placeholder="Search id, name, slot..." />
+          <button id="btn-part-new" class="btn btn-xs btn-primary">+ New Part Module</button>
+        </div>
+      </div>
+
+      <div id="part-category-tabs" class="cat-tabs"></div>
+
+      <div class="table-scroll">
+        <table class="parts-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Name</th>
+              <th>Slot</th>
+              <th class="num">Cost</th>
+              <th class="num">Lbs</th>
+              <th class="num">Cmp</th>
+              <th class="num">HND</th>
+              <th class="num">LIFT</th>
+              <th class="num">PWR</th>
+              <th class="num">TRQ</th>
+              <th class="num">W.ARM</th>
+              <th class="num">I.ARM</th>
+              <th>Hooks</th>
+            </tr>
+          </thead>
+          <tbody id="parts-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Right: Part Inspector & File Writer -->
+    <aside class="sidebar sidebar-inspector">
+      <div class="panel-header">
+        <div class="panel-title" id="part-inspector-title">Part Inspector</div>
+        <span id="part-file-badge" class="badge">parts/...</span>
+      </div>
+      <div id="part-inspector-body" class="editor-scroll"></div>
+      <div class="sidebar-footer">
+        <button id="btn-part-save" class="btn btn-accent btn-full">Save Part Module File</button>
+        <div class="hint-text">Overwrites <code>public/src/parts/&lt;category&gt;/&lt;id&gt;.js</code> while preserving custom hooks</div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -651,7 +651,7 @@ export function stepRaceSimulation(
     } else if (r.playerNum === 2 && isRacing && !r.finished) {
       input = normP2;
     } else {
-      input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps);
+      input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps, boulders);
     }
     stepRacerPhysics(r, input, track, FIXED_DT, simState.raceTime, particles, totalLaps, simState.countLaps !== false);
   }

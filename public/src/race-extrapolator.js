@@ -123,7 +123,7 @@ export function extrapolateUnfinishedRacers({
     const leadRef = activeRacers[0];
     for (let i = 0; i < activeRacers.length; i++) {
       const r = activeRacers[i];
-      const input = computeAIInput(r, track, activeRacers, leadRef, dt, totalLaps);
+      const input = computeAIInput(r, track, activeRacers, leadRef, dt, totalLaps, simBoulders);
       stepRacerPhysics(r, input, track, dt, simTime, dummyParticles, totalLaps);
     }
 

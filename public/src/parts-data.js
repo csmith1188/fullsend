@@ -1,6 +1,23 @@
 // Complete Chassis, Required Parts, Optional Parts, Quality System,
 // and Build Stat Calculator for Full Send.
 
+import { loadPartsRegistry } from './parts-registry.js';
+import {
+  compilePartHooksFromBuild,
+  runSimHook,
+  runCosmeticHook,
+  hasRacerCapability,
+  getRacerCapability,
+} from './part-hooks.js';
+
+export {
+  compilePartHooksFromBuild,
+  runSimHook,
+  runCosmeticHook,
+  hasRacerCapability,
+  getRacerCapability,
+};
+
 export const QUALITIES = {
   LOW: {
     id: 'LOW',
@@ -302,157 +319,37 @@ export function getAllInstalledParts(build) {
 }
 
 // ---------------------------------------------------------------------------
-// Parts Catalog (loaded from public/data/parts.csv)
+// Parts Catalog (auto-discovered from public/src/parts/<category>/*.js)
 // complexity: 0 (--, 1 Q), 1 (std, 2 Qs), 2 (+, 3 Qs), 3 (++, 4 Qs)
 // baseCost: base retail benchmark before Rainforest markup & quality multiplier
 // ---------------------------------------------------------------------------
-const EFFECT_COLUMNS = [
-  'handling',
-  'lift',
-  'power',
-  'torque',
-  'wearArmor',
-  'impactArmor',
-];
+const initialRegistry = await loadPartsRegistry();
 
-function parseCsvRows(text) {
-  const clean = text.replace(/^\uFEFF/, '');
-  const rows = [];
-  let row = [];
-  let field = '';
-  let inQuotes = false;
+export const PARTS_CATALOG = { ...initialRegistry.catalog };
 
-  for (let i = 0; i < clean.length; i++) {
-    const ch = clean[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (clean[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      row.push(field);
-      field = '';
-    } else if (ch === '\r') {
-      if (clean[i + 1] === '\n') i++;
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = '';
-    } else if (ch === '\n') {
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = '';
-    } else {
-      field += ch;
-    }
-  }
+export const PARTS_LIST = [...initialRegistry.list];
 
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
+export const PARTS_BY_CATEGORY = { ...initialRegistry.byCategory };
 
-  return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
+/**
+ * Hot-reload all part modules from disk / manifest (used by Garage Studio).
+ * Mutates PARTS_CATALOG, PARTS_LIST, and PARTS_BY_CATEGORY in place so all
+ * module consumers immediately see updated definitions.
+ */
+export async function reloadPartsCatalog(cacheBust = String(Date.now())) {
+  const next = await loadPartsRegistry({ cacheBust });
+  for (const k of Object.keys(PARTS_CATALOG)) delete PARTS_CATALOG[k];
+  Object.assign(PARTS_CATALOG, next.catalog);
+  PARTS_LIST.length = 0;
+  PARTS_LIST.push(...next.list);
+  for (const k of Object.keys(PARTS_BY_CATEGORY)) delete PARTS_BY_CATEGORY[k];
+  Object.assign(PARTS_BY_CATEGORY, next.byCategory);
+  return next;
 }
 
-function parseBool(val) {
-  const s = String(val || '').trim().toLowerCase();
-  return s === 'true' || s === '1' || s === 'yes';
+export function getPartById(partId) {
+  return PARTS_CATALOG[partId] || null;
 }
-
-function parseNum(val, fallback = 0) {
-  const s = String(val ?? '').trim();
-  if (s === '') return fallback;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-export function parsePartsCsv(csvText) {
-  const rows = parseCsvRows(csvText);
-  if (rows.length < 2) {
-    throw new Error('parts.csv is empty or missing data rows');
-  }
-
-  const headers = rows[0].map((h) => h.trim());
-  const catalog = {};
-
-  for (let i = 1; i < rows.length; i++) {
-    const cols = rows[i];
-    const rec = {};
-    for (let c = 0; c < headers.length; c++) {
-      rec[headers[c]] = cols[c] ?? '';
-    }
-
-    const id = String(rec.id || '').trim();
-    if (!id) continue;
-
-    const effects = {};
-    for (const key of EFFECT_COLUMNS) {
-      const val = parseNum(rec[key], 0);
-      if (val !== 0) effects[key] = val;
-    }
-
-    const part = {
-      id,
-      slot: String(rec.slot || '').trim(),
-      required: parseBool(rec.required),
-      name: String(rec.name || id).trim(),
-      baseCost: parseNum(rec.baseCost, 0),
-      weight: parseNum(rec.weight, 0),
-      complexity: parseNum(rec.complexity, 1),
-      effects,
-      icon: `assets/parts/${id}.png`,
-    };
-
-    const transmissionMode = String(rec.transmissionMode || '').trim();
-    if (transmissionMode) {
-      part.transmissionMode = transmissionMode;
-    }
-
-    const maxGearsRaw = String(rec.maxGears || '').trim();
-    if (maxGearsRaw) {
-      part.maxGears = parseNum(maxGearsRaw, 5);
-    }
-
-    const drivetrainMode = String(rec.drivetrainMode || '').trim();
-    if (drivetrainMode) {
-      part.drivetrainMode = drivetrainMode;
-    }
-
-    catalog[id] = part;
-  }
-
-  return catalog;
-}
-
-async function loadPartsCatalogFromCsv() {
-  const csvUrl = new URL('../data/parts.csv', import.meta.url);
-  let csvText;
-  if (csvUrl.protocol === 'file:') {
-    const { readFile } = await import('node:fs/promises');
-    csvText = await readFile(csvUrl, 'utf8');
-  } else {
-    const resp = await fetch(csvUrl, { cache: 'no-cache' });
-    if (!resp.ok) {
-      throw new Error(`Failed to load parts CSV (${csvUrl}): HTTP ${resp.status}`);
-    }
-    csvText = await resp.text();
-  }
-  return parsePartsCsv(csvText);
-}
-
-export const PARTS_CATALOG = await loadPartsCatalogFromCsv();
-
-export const PARTS_LIST = Object.values(PARTS_CATALOG);
 
 export function getPartIcon(partId) {
   const def = PARTS_CATALOG[partId];
@@ -461,6 +358,36 @@ export function getPartIcon(partId) {
 
 export function getPartsForSlot(slotKey) {
   return PARTS_LIST.filter((p) => p.slot === slotKey);
+}
+
+/**
+ * Validate optional part `requirements` against a target build.
+ * Returns { ok: boolean, reason?: string }.
+ */
+export function checkPartRequirements(partDef, build, qualityId = 'STANDARD') {
+  if (!partDef || !partDef.requirements || !build) return { ok: true };
+  const req = partDef.requirements;
+  if (Array.isArray(req.chassisIds) && req.chassisIds.length > 0) {
+    if (!req.chassisIds.includes(build.chassisId)) {
+      return { ok: false, reason: `Requires chassis: ${req.chassisIds.join(', ')}` };
+    }
+  }
+  if (req.minQuality) {
+    const minRank = QUALITY_RANK[normalizeQualityId(req.minQuality)] ?? 0;
+    const curRank = QUALITY_RANK[normalizeQualityId(qualityId)] ?? 1;
+    if (curRank < minRank) {
+      return { ok: false, reason: `Requires ${normalizeQualityId(req.minQuality)} quality or higher` };
+    }
+  }
+  if (Array.isArray(req.incompatiblePartIds) && req.incompatiblePartIds.length > 0) {
+    const installed = getAllInstalledParts(build);
+    for (const inst of installed) {
+      if (inst && req.incompatiblePartIds.includes(inst.partId)) {
+        return { ok: false, reason: `Incompatible with ${inst.partId}` };
+      }
+    }
+  }
+  return { ok: true };
 }
 
 /**
@@ -494,12 +421,11 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
     impactArmor: 'IMP ARM',
   };
   const tokens = [];
-  if (partId === 'opt_light_bar') {
-    tokens.push('WIDE LED BEAM');
-  } else if (partId === 'opt_cucaracha_horn') {
-    tokens.push('LA CUCARACHA HORN');
-  } else if (partId === 'opt_snorkel') {
-    tokens.push('DEEP WATER INTAKE');
+  const def = partId ? PARTS_CATALOG[partId] : null;
+  if (def && Array.isArray(def.featureLabels) && def.featureLabels.length > 0) {
+    for (const lbl of def.featureLabels) {
+      tokens.push(lbl);
+    }
   }
   for (const [k, v] of Object.entries(adj)) {
     const sign = v > 0 ? '+' : '';
@@ -591,15 +517,15 @@ function normalizeStat(statKey, rawVal) {
 }
 
 export function computeBrakeFactor(partId, qualityId = 'STANDARD') {
-  if (!partId) return 1.0;
-  const q = normalizeQualityId(qualityId);
-  if (partId.includes('_brakes_disc')) {
-    return q === 'HIGH' ? 1.25 : (q === 'LOW' ? 0.95 : 1.08);
+  const def = partId ? PARTS_CATALOG[partId] : null;
+  if (!def || !def.hooks || !def.hooks.sim || !def.hooks.sim.onComputeBuildStats) {
+    return 1.0;
   }
-  if (partId.includes('_brakes_drum')) {
-    return q === 'HIGH' ? 0.95 : (q === 'LOW' ? 0.75 : 0.85);
-  }
-  return 1.0;
+  const slotKey = def.slot === 'rearBrakes' ? 'rearBrakeFactor' : 'frontBrakeFactor';
+  const tempBuild = { parts: { [def.slot]: { partId, quality: normalizeQualityId(qualityId), broken: false } } };
+  const hooks = compilePartHooksFromBuild(tempBuild, PARTS_CATALOG, { includeCosmetic: false });
+  const res = runSimHook(hooks, 'onComputeBuildStats', { build: tempBuild }, { frontBrakeFactor: 1.0, rearBrakeFactor: 1.0 });
+  return res && Number.isFinite(res[slotKey]) ? res[slotKey] : 1.0;
 }
 
 /**
@@ -638,8 +564,6 @@ export function computeBuildStats(build) {
   let maxGears = 4;
   let transmissionMissing = false;
   let baseDrivetrainMode = 'AWD';
-  let frontBrakeFactor = 1.0;
-  let rearBrakeFactor = 1.0;
 
   for (const slot of REQUIRED_SLOTS) {
     const inst = parts[slot.key];
@@ -672,18 +596,9 @@ export function computeBuildStats(build) {
       if (slot.key === 'drivetrain' && def.drivetrainMode) {
         baseDrivetrainMode = def.drivetrainMode;
       }
-      if (slot.key === 'frontBrakes') {
-        frontBrakeFactor = computeBrakeFactor(inst.partId, inst.quality);
-      }
-      if (slot.key === 'rearBrakes') {
-        rearBrakeFactor = computeBrakeFactor(inst.partId, inst.quality);
-      }
     }
   }
 
-  let hasLightBar = false;
-  let hasCucarachaHorn = false;
-  let hasSnorkel = false;
   for (const slot of OPTIONAL_SLOTS) {
     const installed = getInstalledPartsForSlot(build, slot.key);
     for (const inst of installed) {
@@ -695,16 +610,16 @@ export function computeBuildStats(build) {
         addEffects(def.effects, inst.quality, true);
       } else {
         addEffects(def.effects, inst.quality, false);
-        if (inst.partId === 'opt_light_bar') {
-          hasLightBar = true;
-        } else if (inst.partId === 'opt_cucaracha_horn') {
-          hasCucarachaHorn = true;
-        } else if (inst.partId === 'opt_snorkel') {
-          hasSnorkel = true;
-        }
       }
     }
   }
+
+  // Compile active (intact) part hooks & declarative capabilities
+  const compiledHooks = compilePartHooksFromBuild(build, PARTS_CATALOG, { includeCosmetic: true });
+  const capabilities = compiledHooks.capabilities || {};
+  const hasLightBar = Boolean(capabilities.ledLightBar);
+  const hasCucarachaHorn = capabilities.customHorn === 'la_cucaracha';
+  const hasSnorkel = Boolean(capabilities.deepWaterIntake);
 
   // Per-slot mechanical failure flags
   const engineBroken = Boolean(brokenSlots.engine);
@@ -766,7 +681,7 @@ export function computeBuildStats(build) {
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
   const wearArmor = (frontAxleBroken || rearAxleBroken) ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
 
-  return {
+  let result = {
     chassisDef,
     body: chassisDef.body,
     totals,
@@ -788,8 +703,9 @@ export function computeBuildStats(build) {
     maxGears,
     drivetrainMode,
     baseDrivetrainMode,
-    frontBrakeFactor: frontBrakesBroken ? 0 : frontBrakeFactor,
-    rearBrakeFactor: rearBrakesBroken ? 0 : rearBrakeFactor,
+    frontBrakeFactor: 1.0,
+    rearBrakeFactor: 1.0,
+    capabilities,
     hasLightBar,
     hasCucarachaHorn,
     hasSnorkel,
@@ -808,7 +724,19 @@ export function computeBuildStats(build) {
     noPowerOutput,
     missingRequired,
     isRaceReady: missingRequired.length === 0,
+    _compiledHooks: compiledHooks,
   };
+
+  // Run authoritative onComputeBuildStats hooks (e.g., disc/drum brake factors, custom stat modifiers)
+  if (compiledHooks.sim.onComputeBuildStats) {
+    result = runSimHook(compiledHooks, 'onComputeBuildStats', { build, chassisDef }, result);
+  }
+
+  // Enforce broken-brake zeroing after part hooks
+  if (frontBrakesBroken) result.frontBrakeFactor = 0;
+  if (rearBrakesBroken) result.rearBrakeFactor = 0;
+
+  return result;
 }
 
 export function formatDrivetrainLabel(mode) {

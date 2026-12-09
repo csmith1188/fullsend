@@ -1,0 +1,580 @@
+// Vehicle Template Builder & Live Telemetry Readout Panel for Garage Studio
+
+import {
+  CHASSIS_LIST,
+  CHASSIS_CATALOG,
+  REQUIRED_SLOTS,
+  PARTS_CATALOG,
+  getPartsForSlot,
+  computeBuildStats,
+  formatEffectsSummary,
+  formatDrivetrainLabel,
+  getRainforestPrice,
+  STAT_BOUNDS,
+} from '/shared/parts-data.js';
+import { VEHICLES, GEAR_RATIOS, SPEED_TO_MPH, applyBuildToSpec } from '/shared/config.js';
+import { wheelTorque, effectiveMass } from '/shared/physics.js';
+import { instantiateTemplateBuild } from '/shared/vehicle-templates.js';
+
+const GROUP_ORDER = ['ai', 'premade', 'benchmark', 'custom'];
+const GROUP_LABELS = {
+  ai: 'AI Opponents (Game)',
+  premade: 'Balance Sim Premades',
+  benchmark: 'Benchmark / Teacher Builds',
+  custom: 'Custom Templates',
+};
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function initTemplateEditor({ showToast, setStatus }) {
+  let templates = [];
+  let selectedId = null;
+  let filterText = '';
+  let previewQuality = 'STANDARD';
+  let dirty = false;
+
+  const listEl = document.getElementById('tpl-list');
+  const countEl = document.getElementById('tpl-count');
+  const searchEl = document.getElementById('tpl-search');
+  const headingEl = document.getElementById('tpl-editor-heading');
+  const qualitySel = document.getElementById('tpl-quality-select');
+  const nameInput = document.getElementById('tpl-name');
+  const idInput = document.getElementById('tpl-id');
+  const groupSel = document.getElementById('tpl-group');
+  const descInput = document.getElementById('tpl-desc');
+  const chassisSel = document.getElementById('tpl-chassis');
+  const reqSlotsEl = document.getElementById('tpl-required-slots');
+  const optSelectEl = document.getElementById('tpl-opt-select');
+  const optChipsEl = document.getElementById('tpl-options-chips');
+  const telemetryEl = document.getElementById('tpl-telemetry');
+  const readinessBadge = document.getElementById('tpl-readiness-badge');
+
+  function getSelected() {
+    return templates.find((t) => t.id === selectedId) || null;
+  }
+
+  function markDirty() {
+    dirty = true;
+    setStatus('Unsaved template changes');
+  }
+
+  function populateChassisOptions() {
+    chassisSel.innerHTML = CHASSIS_LIST.map(
+      (c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.baseWeight}/${c.maxWeight} lbs)</option>`
+    ).join('');
+  }
+
+  function populateOptionalDropdown() {
+    const opts = getPartsForSlot('options');
+    optSelectEl.innerHTML = opts
+      .map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${p.weight} lbs)</option>`)
+      .join('');
+  }
+
+  function renderTemplateList() {
+    countEl.textContent = String(templates.length);
+    const q = filterText.trim().toLowerCase();
+    let html = '';
+
+    for (const grp of GROUP_ORDER) {
+      const items = templates.filter((t) => {
+        if ((t.group || 'custom') !== grp) return false;
+        if (!q) return true;
+        return (
+          (t.name || '').toLowerCase().includes(q) ||
+          (t.id || '').toLowerCase().includes(q) ||
+          (t.chassisId || '').toLowerCase().includes(q)
+        );
+      });
+      if (items.length === 0) continue;
+
+      html += `<div class="tpl-group-label">${esc(GROUP_LABELS[grp] || grp)} (${items.length})</div>`;
+      for (const tpl of items) {
+        const active = tpl.id === selectedId ? 'active' : '';
+        const ch = CHASSIS_CATALOG[tpl.chassisId];
+        html += `
+          <button class="tpl-item ${active}" data-tpl-id="${esc(tpl.id)}">
+            <div>
+              <div class="tpl-item-name">${esc(tpl.name)}</div>
+              <div class="tpl-item-meta">${esc(ch ? ch.name : tpl.chassisId)} &bull; ${esc(tpl.quality || 'STANDARD')}</div>
+            </div>
+            <span class="badge">${esc((tpl.options || []).length)} opt</span>
+          </button>`;
+      }
+    }
+
+    listEl.innerHTML = html || '<div class="hint-text">No matching templates.</div>';
+    listEl.querySelectorAll('.tpl-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedId = btn.dataset.tplId;
+        const tpl = getSelected();
+        if (tpl && tpl.quality) {
+          previewQuality = tpl.quality;
+          qualitySel.value = previewQuality;
+        }
+        renderAll();
+      });
+    });
+  }
+
+  function renderEditorForm() {
+    const tpl = getSelected();
+    if (!tpl) {
+      headingEl.textContent = 'Select a Template';
+      return;
+    }
+
+    headingEl.textContent = `Editing: ${tpl.name}`;
+    nameInput.value = tpl.name || '';
+    idInput.value = tpl.id || '';
+    groupSel.value = tpl.group || 'custom';
+    descInput.value = tpl.desc || '';
+    chassisSel.value = tpl.chassisId || 'suv_4dr';
+
+    // Required 11 slots
+    let slotsHtml = '';
+    for (const slot of REQUIRED_SLOTS) {
+      const slotParts = getPartsForSlot(slot.key);
+      const curId = (tpl.required && tpl.required[slot.key]) || '';
+      const curPart = PARTS_CATALOG[curId];
+      const summary = curPart
+        ? formatEffectsSummary(curPart.effects, previewQuality, curPart.weight, curPart.id)
+        : 'MISSING';
+      slotsHtml += `
+        <div class="slot-row">
+          <div class="slot-row-head">
+            <span>${esc(slot.label)}</span>
+            <span class="slot-row-sub">${curPart ? `${curPart.weight} lbs` : '—'}</span>
+          </div>
+          <select data-req-slot="${esc(slot.key)}">
+            ${slotParts
+              .map(
+                (p) =>
+                  `<option value="${esc(p.id)}" ${p.id === curId ? 'selected' : ''}>${esc(p.name)} ($${p.baseCost} • ${p.weight} lb)</option>`
+              )
+              .join('')}
+          </select>
+          <div class="slot-row-sub">${esc(summary)}</div>
+        </div>`;
+    }
+    reqSlotsEl.innerHTML = slotsHtml;
+
+    reqSlotsEl.querySelectorAll('select[data-req-slot]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const cur = getSelected();
+        if (!cur) return;
+        if (!cur.required) cur.required = {};
+        cur.required[sel.dataset.reqSlot] = sel.value;
+        markDirty();
+        renderEditorForm();
+        renderTelemetry();
+      });
+    });
+
+    // Optional parts chips
+    const optIds = Array.isArray(tpl.options) ? tpl.options : [];
+    if (optIds.length === 0) {
+      optChipsEl.innerHTML = '<div class="hint-text">No optional parts equipped.</div>';
+    } else {
+      optChipsEl.innerHTML = optIds
+        .map((pid, idx) => {
+          const p = PARTS_CATALOG[pid];
+          const label = p ? `${p.name} (${p.weight} lb)` : pid;
+          return `<span class="chip">${esc(label)} <button type="button" data-rm-opt="${idx}" title="Remove">&times;</button></span>`;
+        })
+        .join('');
+      optChipsEl.querySelectorAll('button[data-rm-opt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cur = getSelected();
+          if (!cur || !Array.isArray(cur.options)) return;
+          cur.options.splice(Number(btn.dataset.rmOpt), 1);
+          markDirty();
+          renderTemplateList();
+          renderEditorForm();
+          renderTelemetry();
+        });
+      });
+    }
+  }
+
+  function renderTelemetry() {
+    const tpl = getSelected();
+    if (!tpl) {
+      telemetryEl.innerHTML = '<div class="hint-text">Select a template to inspect telemetry.</div>';
+      return;
+    }
+
+    const build = instantiateTemplateBuild(tpl, previewQuality);
+    const stats = computeBuildStats(build);
+    const spec = applyBuildToSpec(VEHICLES[0], stats);
+
+    // Readiness badge
+    if (!stats.isRaceReady) {
+      readinessBadge.textContent = 'INCOMPLETE';
+      readinessBadge.className = 'badge badge-danger';
+    } else if (stats.isOverweight) {
+      readinessBadge.textContent = 'OVERWEIGHT';
+      readinessBadge.className = 'badge badge-warn';
+    } else {
+      readinessBadge.textContent = 'RACE READY';
+      readinessBadge.className = 'badge badge-ok';
+    }
+
+    const topMph = (spec.topSpeed * SPEED_TO_MPH).toFixed(1);
+    const launchAccelVal = spec.accel.toFixed(1);
+    const weightPct = Math.min(100, Math.round((stats.totalWeight / Math.max(1, stats.maxWeight)) * 100));
+    const weightFillClass = stats.isOverweight
+      ? 'fill-danger'
+      : weightPct > 88
+        ? 'fill-warn'
+        : 'fill-ok';
+
+    // Retail cost estimate
+    let retailCost = getRainforestPrice(stats.chassisDef.baseCost, previewQuality);
+    for (const partId of Object.values(tpl.required || {})) {
+      const def = PARTS_CATALOG[partId];
+      if (def) retailCost += getRainforestPrice(def.baseCost, previewQuality);
+    }
+    for (const partId of tpl.options || []) {
+      const def = PARTS_CATALOG[partId];
+      if (def) retailCost += getRainforestPrice(def.baseCost, previewQuality);
+    }
+
+    // Per-gear wheel torque push bars
+    const mass = effectiveMass(spec.weightFactor, spec.overweightRatio);
+    const gearPush = GEAR_RATIOS.slice(0, spec.maxGears || 5).map((g) => {
+      const midSpd = spec.topSpeed * g.maxSpeedFrac * 0.55;
+      const wt = wheelTorque(spec.enginePower, spec.torqueFlat, g.torqueMult, midSpd);
+      return { gear: g.gear, push: wt / mass };
+    });
+    const maxGearPush = Math.max(2.2, ...gearPush.map((g) => g.push));
+
+    // Active plugin hooks & capabilities
+    const hookTags = [];
+    const compiled = stats._compiledHooks;
+    if (compiled) {
+      for (const [hName, entries] of Object.entries(compiled.sim || {})) {
+        for (const e of entries) hookTags.push(`sim:${hName} (${e.partId})`);
+      }
+      for (const [hName, entries] of Object.entries(compiled.cosmetic || {})) {
+        for (const e of entries) hookTags.push(`cosmetic:${hName} (${e.partId})`);
+      }
+    }
+    const capTags = Object.entries(stats.capabilities || {}).map(([k, v]) => `${k}=${String(v)}`);
+
+    const statBar = (label, norm, stars, raw, statKey, fillClass) => {
+      const pct = Math.round(Math.max(0, Math.min(1, norm)) * 100);
+      const b = STAT_BOUNDS[statKey];
+      return `
+        <div class="stat-bar-block">
+          <div class="stat-bar-head">
+            <span class="stat-bar-label">${label} (${stars.toFixed(1)}&#9733;)</span>
+            <span class="stat-bar-val">${raw >= 0 ? '+' : ''}${raw.toFixed(1)} pts [${b.min}..${b.max}]</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill ${fillClass}" style="width:${pct}%"></div></div>
+        </div>`;
+    };
+
+    const armorBar = (label, ratio) => {
+      const pct = Math.round(Math.max(0, Math.min(1, ratio)) * 100);
+      return `
+        <div class="stat-bar-block">
+          <div class="stat-bar-head">
+            <span class="stat-bar-label">${label}</span>
+            <span class="stat-bar-val">${pct}%</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill fill-armor" style="width:${pct}%"></div></div>
+        </div>`;
+    };
+
+    telemetryEl.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">Rated Top Speed</div>
+          <div class="kpi-val">${topMph} MPH</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">1st Launch Accel</div>
+          <div class="kpi-val">${launchAccelVal} u/s&sup2;</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Trans / Drive</div>
+          <div class="kpi-val" style="font-size:13px">${esc(stats.transmissionMode)} ${stats.maxGears}G &bull; ${esc(formatDrivetrainLabel(stats.drivetrainMode))}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Est. Retail Cost</div>
+          <div class="kpi-val">$${retailCost.toLocaleString()}</div>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="card-title">Weight Budget</div>
+        <div class="stat-bar-block" style="margin-bottom:0">
+          <div class="stat-bar-head">
+            <span class="stat-bar-label">${stats.totalWeight.toLocaleString()} / ${stats.maxWeight.toLocaleString()} lbs</span>
+            <span class="stat-bar-val">${weightPct}% (wtFactor ${spec.weightFactor.toFixed(2)})</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill ${weightFillClass}" style="width:${weightPct}%"></div></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Core Ratings (1.0&#9733; &ndash; 5.0&#9733;)</div>
+        ${statBar('LIFT', stats.liftNorm, stats.stars.lift, stats.totals.lift, 'lift', 'fill-lift')}
+        ${statBar('HANDLING', stats.handlingNorm, stats.stars.handling, stats.totals.handling, 'handling', 'fill-handling')}
+        ${statBar('TORQUE', stats.torqueNorm, stats.stars.torque, stats.totals.torque, 'torque', 'fill-torque')}
+        ${statBar('POWER', stats.powerNorm, stats.stars.power, stats.totals.power, 'power', 'fill-power')}
+      </section>
+
+      <section class="card">
+        <div class="card-title">Armor &amp; Braking</div>
+        ${armorBar('Lift Armor', stats.liftArmor)}
+        ${armorBar('Impact Armor', stats.impactArmor)}
+        ${armorBar('Wear Armor', stats.wearArmor)}
+        <div class="kpi-grid" style="margin-top:8px">
+          <div class="kpi-box">
+            <div class="kpi-label">Front Brake Factor</div>
+            <div class="kpi-val" style="font-size:14px">${stats.frontBrakeFactor.toFixed(2)}x</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Rear Brake Factor</div>
+            <div class="kpi-val" style="font-size:14px">${stats.rearBrakeFactor.toFixed(2)}x</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Gearbox Wheel Push (${spec.maxGears}-Speed)</div>
+        <div class="gear-bars">
+          ${gearPush
+            .map((g) => {
+              const h = Math.round(Math.min(100, (g.push / maxGearPush) * 100));
+              return `
+                <div class="gear-col" title="Gear ${g.gear}: ${g.push.toFixed(2)} push">
+                  <div class="gear-bar" style="height:${h}%"></div>
+                  <div class="gear-lbl">G${g.gear}</div>
+                </div>`;
+            })
+            .join('')}
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Active Plugin Hooks &amp; Capabilities</div>
+        <div class="chips-wrap">
+          ${
+            hookTags.length === 0 && capTags.length === 0
+              ? '<span class="hint-text">None (pure stat build)</span>'
+              : [
+                  ...hookTags.map((t) => `<span class="badge badge-hook">${esc(t)}</span>`),
+                  ...capTags.map((t) => `<span class="badge badge-ok">${esc(t)}</span>`),
+                ].join('')
+          }
+        </div>
+      </section>
+    `;
+  }
+
+  function renderAll() {
+    renderTemplateList();
+    renderEditorForm();
+    renderTelemetry();
+  }
+
+  // Wire form events
+  searchEl.addEventListener('input', () => {
+    filterText = searchEl.value;
+    renderTemplateList();
+  });
+
+  qualitySel.addEventListener('change', () => {
+    previewQuality = qualitySel.value;
+    const tpl = getSelected();
+    if (tpl) {
+      tpl.quality = previewQuality;
+      markDirty();
+    }
+    renderAll();
+  });
+
+  nameInput.addEventListener('input', () => {
+    const tpl = getSelected();
+    if (!tpl) return;
+    tpl.name = nameInput.value;
+    markDirty();
+    renderTemplateList();
+    headingEl.textContent = `Editing: ${tpl.name}`;
+  });
+
+  idInput.addEventListener('change', () => {
+    const tpl = getSelected();
+    if (!tpl) return;
+    const clean = idInput.value.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    if (!clean) {
+      idInput.value = tpl.id;
+      return;
+    }
+    if (templates.some((t) => t !== tpl && t.id === clean)) {
+      showToast(`Template ID "${clean}" already exists`, true);
+      idInput.value = tpl.id;
+      return;
+    }
+    tpl.id = clean;
+    selectedId = clean;
+    idInput.value = clean;
+    markDirty();
+    renderTemplateList();
+  });
+
+  groupSel.addEventListener('change', () => {
+    const tpl = getSelected();
+    if (!tpl) return;
+    tpl.group = groupSel.value;
+    markDirty();
+    renderTemplateList();
+  });
+
+  descInput.addEventListener('input', () => {
+    const tpl = getSelected();
+    if (!tpl) return;
+    tpl.desc = descInput.value;
+    markDirty();
+  });
+
+  chassisSel.addEventListener('change', () => {
+    const tpl = getSelected();
+    if (!tpl) return;
+    tpl.chassisId = chassisSel.value;
+    markDirty();
+    renderTemplateList();
+    renderTelemetry();
+  });
+
+  document.getElementById('btn-tpl-add-opt').addEventListener('click', () => {
+    const tpl = getSelected();
+    if (!tpl) return;
+    const pid = optSelectEl.value;
+    if (!pid) return;
+    if (!Array.isArray(tpl.options)) tpl.options = [];
+    tpl.options.push(pid);
+    markDirty();
+    renderTemplateList();
+    renderEditorForm();
+    renderTelemetry();
+  });
+
+  document.getElementById('btn-tpl-new').addEventListener('click', () => {
+    const id = `custom_build_${Date.now().toString(36)}`;
+    const required = {};
+    for (const slot of REQUIRED_SLOTS) {
+      const list = getPartsForSlot(slot.key);
+      if (list[0]) required[slot.key] = list[0].id;
+    }
+    const newTpl = {
+      id,
+      group: 'custom',
+      name: 'NEW CUSTOM BUILD',
+      desc: 'Created in Garage Studio',
+      chassisId: 'suv_4dr',
+      quality: 'STANDARD',
+      colorIdx: 1,
+      required,
+      options: [],
+    };
+    templates.push(newTpl);
+    selectedId = id;
+    previewQuality = 'STANDARD';
+    qualitySel.value = 'STANDARD';
+    markDirty();
+    renderAll();
+  });
+
+  document.getElementById('btn-tpl-clone').addEventListener('click', () => {
+    const cur = getSelected();
+    if (!cur) return;
+    const id = `${cur.id}_copy_${Date.now().toString(36).slice(-4)}`;
+    const copy = {
+      ...cur,
+      id,
+      group: 'custom',
+      name: `${cur.name} (Copy)`,
+      required: { ...(cur.required || {}) },
+      options: [...(cur.options || [])],
+    };
+    templates.push(copy);
+    selectedId = id;
+    markDirty();
+    renderAll();
+  });
+
+  document.getElementById('btn-tpl-delete').addEventListener('click', () => {
+    const cur = getSelected();
+    if (!cur) return;
+    if (cur.group !== 'custom') {
+      showToast('Built-in AI/Premade/Benchmark templates cannot be deleted (edit or clone them instead).', true);
+      return;
+    }
+    templates = templates.filter((t) => t.id !== cur.id);
+    selectedId = templates[0] ? templates[0].id : null;
+    markDirty();
+    renderAll();
+  });
+
+  document.getElementById('btn-tpl-save').addEventListener('click', async () => {
+    try {
+      setStatus('Saving templates...');
+      const resp = await fetch('/api/templates', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templates }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      dirty = false;
+      setStatus(`Saved ${data.count} templates`);
+      showToast(`Saved ${data.count} templates to public/data/vehicle-templates.json`);
+    } catch (err) {
+      setStatus('Save failed');
+      showToast(`Template save failed: ${err.message}`, true);
+    }
+  });
+
+  async function loadFromServer() {
+    populateChassisOptions();
+    populateOptionalDropdown();
+    const resp = await fetch('/api/templates', { cache: 'no-cache' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    templates = Array.isArray(data.templates) ? data.templates : [];
+    if (!selectedId || !templates.some((t) => t.id === selectedId)) {
+      selectedId = templates[0] ? templates[0].id : null;
+    }
+    const sel = getSelected();
+    if (sel && sel.quality) {
+      previewQuality = sel.quality;
+      qualitySel.value = previewQuality;
+    }
+    dirty = false;
+    renderAll();
+  }
+
+  function refreshCatalog() {
+    populateChassisOptions();
+    populateOptionalDropdown();
+    renderAll();
+  }
+
+  return {
+    loadFromServer,
+    refreshCatalog,
+    isDirty: () => dirty,
+  };
+}

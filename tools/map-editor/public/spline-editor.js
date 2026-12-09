@@ -318,17 +318,53 @@ export class SplineEditor {
       ctx.stroke();
     }
 
-    // 4. Pit strips
+    // 4. Pit strips (main spline or associated branch)
+    const sampleBranchAtU = (bPts, uTarget) => {
+      const u = Math.max(0, Math.min(1, uTarget));
+      let lo = 0;
+      let hi = bPts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (bPts[mid].u < u) lo = mid + 1;
+        else hi = mid;
+      }
+      return bPts[lo];
+    };
+    const branchesForPits = mapDef.branches || [];
     for (const pit of mapDef.pitStrips || []) {
       const steps = 16;
-      const span = pit.tEnd >= pit.tStart ? (pit.tEnd - pit.tStart) : (1 - pit.tStart + pit.tEnd);
-      ctx.beginPath();
-      for (let i = 0; i <= steps; i++) {
-        const pt = sampleSplineAtT(spline, pit.tStart + (span * i) / steps);
-        const x = pt.x + pt.nx * (pit.lateral || 0);
-        const y = pt.y + pt.ny * (pit.lateral || 0);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+      const isBranchPit =
+        Number.isInteger(pit.branchIdx) &&
+        pit.branchIdx >= 0 &&
+        pit.branchIdx < branchesForPits.length;
+      if (isBranchPit) {
+        const br = branchesForPits[pit.branchIdx];
+        const bPts = buildBranchSpline(br.points || [], 20, {
+          halfWidth: br.halfWidth ?? 26,
+          wallOffset: br.wallOffset ?? 44,
+          terrainMix: getBranchTerrainMix(br),
+        });
+        if (bPts.length < 2) continue;
+        const u0 = Math.max(0, Math.min(1, Number(pit.tStart) || 0));
+        const u1 = Math.max(0, Math.min(1, Number(pit.tEnd) || 0));
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const pt = sampleBranchAtU(bPts, u0 + ((u1 - u0) * i) / steps);
+          const x = pt.x + pt.nx * (pit.lateral || 0);
+          const y = pt.y + pt.ny * (pit.lateral || 0);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+      } else {
+        const span = pit.tEnd >= pit.tStart ? (pit.tEnd - pit.tStart) : (1 - pit.tStart + pit.tEnd);
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const pt = sampleSplineAtT(spline, pit.tStart + (span * i) / steps);
+          const x = pt.x + pt.nx * (pit.lateral || 0);
+          const y = pt.y + pt.ny * (pit.lateral || 0);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
       }
       ctx.strokeStyle = '#ff4dff';
       ctx.lineWidth = Math.max(3 * invZ, (pit.halfWid || 9) * 1.4);

@@ -1,0 +1,127 @@
+{
+  "id": "test",
+  "cup": "custom",
+  "name": "TEST MAP",
+  "badge": "CUSTOM TRACK",
+  "subtitle": "Created with Full Send Map Editor.",
+  "size": 1024,
+  "laps": 3,
+  "parTime": 68,
+  "maxHeight": 60,
+  "trackHalfWidth": 46,
+  "wallOffset": 76,
+  "controlPoints": [
+    {
+      "x": 341.6,
+      "y": 856
+    },
+    {
+      "x": 196.2,
+      "y": 563.7,
+      "terrainMix": 0
+    },
+    {
+      "x": 173.6,
+      "y": 508.8,
+      "terrainMix": 1
+    },
+    {
+      "x": 113.9,
+      "y": 305.3,
+      "terrainMix": 1
+    },
+    {
+      "x": 123.6,
+      "y": 122.8,
+      "terrainMix": 1
+    },
+    {
+      "x": 501.5,
+      "y": 90.4,
+      "terrainMix": 1
+    },
+    {
+      "x": 892.4,
+      "y": 130.8,
+      "terrainMix": 1
+    },
+    {
+      "x": 917.7,
+      "y": 310.3,
+      "terrainMix": 0.75
+    },
+    {
+      "x": 797.9,
+      "y": 443.3,
+      "terrainMix": 0
+    },
+    {
+      "x": 571,
+      "y": 904.5
+    }
+  ],
+  "branches": [
+    {
+      "surface": "DIRT",
+      "terrainMix": 0.75,
+      "halfWidth": 12,
+      "wallOffset": 18,
+      "rocky": true,
+      "windingLow": false,
+      "crestHeight": 5,
+      "points": [
+        {
+          "x": 206.8,
+          "y": 130.9,
+          "terrainMix": 0.3
+        },
+        {
+          "x": 290.1,
+          "y": 62.6,
+          "terrainMix": 0.41
+        },
+        {
+          "x": 433,
+          "y": 107.3,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 526.2,
+          "y": 57.6,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 634.3,
+          "y": 117.3,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 759.8,
+          "y": 75,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 865.5,
+          "y": 150.8,
+          "terrainMix": 0.25
+        }
+      ]
+    }
+  ],
+  "pitStrips": [
+    {
+      "tStart": 0.7,
+      "tEnd": 0.9,
+      "lateral": 20,
+      "halfWid": 8
+    }
+  ],
+  "assets": {
+    "map": "test-map.png",
+    "preview": "test-preview.png",
+    "surface": "test-surface.png",
+    "height": "test-height.png",
+    "mud": "test-mud.png",
+    "scenery": "test-scenery.png"
+  }
+}

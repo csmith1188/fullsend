@@ -498,6 +498,34 @@ app.get('/asset-manifest.json', async (req, res) => {
   }
 });
 
+async function listPartModuleFiles(dir, srcRoot, out) {
+  const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await listPartModuleFiles(full, srcRoot, out);
+    } else if (entry.isFile() && entry.name.endsWith('.js')) {
+      out.push(path.relative(srcRoot, full).split(path.sep).join('/'));
+    }
+  }
+}
+
+app.get('/parts-manifest.json', async (req, res) => {
+  try {
+    const srcRoot = path.join(__dirname, 'public', 'src');
+    const partsRoot = path.join(srcRoot, 'parts');
+    const files = [];
+    await listPartModuleFiles(partsRoot, srcRoot, files);
+    files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ files });
+  } catch (err) {
+    console.error('[FullSend] Parts manifest error:', err);
+    res.status(500).json({ error: 'Failed to build parts manifest' });
+  }
+});
+
 // Authenticated API routes
 const apiRouter = require('./routes/api');
 app.use('/api', isAuthenticated, apiRouter);

@@ -59,18 +59,19 @@
     <!-- Left Sidebar: Premade Adder & 8-Car Roster / Live Standings -->
     <aside class="sidebar sidebar-left">
       <section class="panel">
-        <div class="panel-title">Add Car from Premade</div>
+        <div class="panel-title">Add Car from Template</div>
         <div class="field-row">
-          <label>Chassis</label>
-          <select id="add-chassis-select"></select>
+          <label>Template</label>
+          <select id="add-template-select"></select>
         </div>
         <div class="tier-btn-row">
-          <button class="btn btn-tier tier-low" data-add-tier="LOW">+ LOW</button>
-          <button class="btn btn-tier tier-std" data-add-tier="STANDARD">+ STD</button>
-          <button class="btn btn-tier tier-high" data-add-tier="HIGH">+ HIGH</button>
+          <button id="btn-add-template-default" class="btn btn-primary" title="Add selected template with its default quality">+ Add</button>
+          <button class="btn btn-tier tier-low" data-add-tier="LOW" title="Add selected template as LOW quality">LOW</button>
+          <button class="btn btn-tier tier-std" data-add-tier="STANDARD" title="Add selected template as STD quality">STD</button>
+          <button class="btn btn-tier tier-high" data-add-tier="HIGH" title="Add selected template as HIGH quality">HIGH</button>
         </div>
         <div class="quick-preset-row">
-          <button id="btn-preset-4std" class="btn btn-sm">4 Chassis (STD)</button>
+          <button id="btn-preset-benchmark" class="btn btn-sm" title="Load Benchmark / Teacher Builds">Benchmark Set</button>
           <button id="btn-clear-cars" class="btn btn-sm btn-danger-outline">Clear All</button>
         </div>
       </section>

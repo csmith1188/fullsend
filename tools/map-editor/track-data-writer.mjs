@@ -267,7 +267,7 @@ function formatBranches(branches, indent = '    ') {
       ? Math.max(0, Math.min(1, Number(b.terrainMix)))
       : (b.rocky ? 0.9 : (b.surface === 'PAVEMENT' ? 0.0 : (b.surface === 'DIRT_TRACK' ? 0.35 : 0.65)));
     props.push(`${inner}terrainMix: ${roundNum(mix, 2)},`);
-    props.push(`${inner}surface: ${formatString(mix <= 0.2 ? 'PAVEMENT' : 'DIRT')},`);
+    props.push(`${inner}surface: ${formatString(mix < 0.25 ? 'PAVEMENT' : (mix <= 0.75 ? 'DIRT_TRACK' : 'DIRT'))},`);
     props.push(`${inner}halfWidth: ${roundNum(b.halfWidth ?? 26, 1)},`);
     props.push(`${inner}wallOffset: ${roundNum(b.wallOffset ?? 44, 1)},`);
     if (mix >= 0.75) props.push(`${inner}rocky: true,`);
@@ -286,10 +286,18 @@ function formatBranches(branches, indent = '    ') {
 
 function formatPitStrips(pitStrips, indent = '    ') {
   if (!Array.isArray(pitStrips) || pitStrips.length === 0) return '[]';
-  const lines = pitStrips.map(
-    (p) =>
-      `${indent}  { tStart: ${roundNum(p.tStart, 4)}, tEnd: ${roundNum(p.tEnd, 4)}, lateral: ${roundNum(p.lateral, 1)}, halfWid: ${roundNum(p.halfWid ?? 9, 1)} },`
-  );
+  const lines = pitStrips.map((p) => {
+    const fields = [
+      `tStart: ${roundNum(p.tStart, 4)}`,
+      `tEnd: ${roundNum(p.tEnd, 4)}`,
+      `lateral: ${roundNum(p.lateral, 1)}`,
+      `halfWid: ${roundNum(p.halfWid ?? 9, 1)}`,
+    ];
+    if (Number.isInteger(p.branchIdx) && p.branchIdx >= 0) {
+      fields.push(`branchIdx: ${p.branchIdx}`);
+    }
+    return `${indent}  { ${fields.join(', ')} },`;
+  });
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
 

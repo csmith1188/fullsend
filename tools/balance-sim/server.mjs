@@ -30,6 +30,7 @@ function getGameAssetRelPaths(mapDef) {
   const isLegacy = id === 'canyon-rally';
   return {
     map: assets.map || (isLegacy ? 'assets/track-map.png' : `assets/maps/${id}-map.png`),
+    preview: assets.preview || (isLegacy ? 'assets/track-preview.png' : `assets/maps/${id}-preview.png`),
     surface: assets.surface || (isLegacy ? 'assets/track-surface.png' : `assets/maps/${id}-surface.png`),
     height: assets.height || (isLegacy ? 'assets/track-height.png' : `assets/maps/${id}-height.png`),
     mud: assets.mud || (isLegacy ? 'assets/track-mud.png' : `assets/maps/${id}-mud.png`),
@@ -92,6 +93,31 @@ app.use('/game-assets', express.static(GAME_ASSETS_DIR));
 app.use('/custom-assets', express.static(CUSTOM_MAPS_DIR));
 app.use('/', express.static(SIM_PUBLIC_DIR));
 
+app.get('/parts-manifest.json', async (req, res) => {
+  try {
+    const partsRoot = path.join(PUBLIC_SRC_DIR, 'parts');
+    const files = [];
+    async function walk(dir) {
+      const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (entry.isFile() && entry.name.endsWith('.js')) {
+          files.push(path.relative(PUBLIC_SRC_DIR, full).split(path.sep).join('/'));
+        }
+      }
+    }
+    await walk(partsRoot);
+    files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ files });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // List all built-in game maps (grouped by Cup) + custom maps
 app.get('/api/maps', async (req, res) => {
   try {
@@ -130,7 +156,7 @@ app.get('/api/maps/:source/:id', async (req, res) => {
       const relPaths = getGameAssetRelPaths(mapDef);
       const layerUrls = {};
       const layerExists = {};
-      for (const key of ['map', 'surface', 'height', 'mud', 'scenery']) {
+      for (const key of ['map', 'preview', 'surface', 'height', 'mud', 'scenery']) {
         const fsPath = assetRelToFsPath(relPaths[key]);
         layerExists[key] = fs.existsSync(fsPath);
         layerUrls[key] = layerExists[key] ? `${assetRelToUrl(relPaths[key])}${cacheBust}` : null;
@@ -153,7 +179,7 @@ app.get('/api/maps/:source/:id', async (req, res) => {
       const mapDef = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
       const layerUrls = {};
       const layerExists = {};
-      for (const key of ['map', 'surface', 'height', 'mud', 'scenery']) {
+      for (const key of ['map', 'preview', 'surface', 'height', 'mud', 'scenery']) {
         const fileName = `${id}-${key}.png`;
         const fsPath = path.join(dir, fileName);
         layerExists[key] = fs.existsSync(fsPath);

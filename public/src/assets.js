@@ -189,12 +189,21 @@ export async function loadMapBundle(mapDef) {
     ? loadImage(mapDef.assets.scenery).catch(() => null)
     : Promise.resolve(null);
 
-  const [trackMapImg, trackSurfaceImg, trackHeightImg, trackMudImg, trackSceneryImg] = await Promise.all([
+  const previewUrl = mapDef.assets && (
+    mapDef.assets.preview ||
+    (mapDef.assets.map ? mapDef.assets.map.replace(/-map\.png$/, '-preview.png') : null)
+  );
+  const previewPromise = previewUrl && previewUrl !== mapDef.assets.map
+    ? loadImage(previewUrl).catch(() => null)
+    : Promise.resolve(null);
+
+  const [trackMapImg, trackSurfaceImg, trackHeightImg, trackMudImg, trackSceneryImg, trackPreviewImg] = await Promise.all([
     loadImage(mapDef.assets.map),
     loadImage(mapDef.assets.surface),
     loadImage(mapDef.assets.height),
     mudPromise,
     sceneryPromise,
+    previewPromise,
   ]);
 
   const trackMap = imageToPixelData(trackMapImg);
@@ -253,7 +262,7 @@ export async function loadMapBundle(mapDef) {
   minimapCanvas.height = 76;
   const mctx = minimapCanvas.getContext('2d');
   mctx.imageSmoothingEnabled = false;
-  mctx.drawImage(trackMapImg, 0, 0, 76, 76);
+  mctx.drawImage(trackPreviewImg || trackMapImg, 0, 0, 76, 76);
 
   const minimapRainCanvas = document.createElement('canvas');
   minimapRainCanvas.width = 76;

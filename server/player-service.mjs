@@ -34,6 +34,7 @@ import {
   computeBuildStats,
 } from '../public/src/parts-data.js';
 import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
+import { getTemplatesByGroup } from '../public/src/vehicle-templates.js';
 
 export const STARTING_CASH = 2500;
 export const MAX_BUILDS = 5;
@@ -1469,94 +1470,25 @@ export async function deductMoney(db, userId, amount) {
 
 // ---------------------------------------------------------------------------
 // Teacher Panel Utility: Unlock All 5 Garages & Populate Starter + Test Builds
+// Loaded from public/data/vehicle-templates.json (group === 'benchmark')
 // ---------------------------------------------------------------------------
 
-const TEACHER_TEST_BUILD_SPECS = [
-  {
-    name: 'STREET CAR',
-    chassisId: 'cars',
-    chassisQuality: 'STANDARD',
-    colorIdx: 3, // Toxic Green
+function getTeacherTestBuildSpecs() {
+  return getTemplatesByGroup('benchmark').map((tpl) => ({
+    name: tpl.name,
+    chassisId: tpl.chassisId,
+    chassisQuality: tpl.quality || 'STANDARD',
+    colorIdx: Number.isInteger(tpl.colorIdx) ? tpl.colorIdx : getChassisColorIdx(tpl.chassisId),
     parts: {
-      frontSuspension: 'front_coilovers',
-      rearSuspension: 'rear_coilovers',
-      frontAxle: 'front_axle_independent',
-      rearAxle: 'rear_axle_independent',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_disc',
-      steering: 'steering_rack',
-      engine: 'engine_light',
-      tires: 'tires_28',
-      transmission: 'trans_auto_high',
-      drivetrain: 'drivetrain_rwd',
-      options: ['opt_sway_bars', 'opt_turbo', 'opt_intake'],
+      ...(tpl.required || {}),
+      options: [...(tpl.options || [])],
     },
-  },
-  {
-    name: 'RALLY COMPACT',
-    chassisId: 'compact_2dr',
-    chassisQuality: 'STANDARD',
-    colorIdx: 2, // Sunburst Yellow
-    parts: {
-      frontSuspension: 'front_spring_shocks',
-      rearSuspension: 'rear_spring_shocks',
-      frontAxle: 'front_axle_independent',
-      rearAxle: 'rear_axle_straight',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_drum',
-      steering: 'steering_rack',
-      engine: 'engine_medium',
-      tires: 'tires_32',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_awd',
-      options: ['opt_sye', 'opt_skid_plate', 'opt_supercharger'],
-    },
-  },
-  {
-    name: 'TRAIL SUV',
-    chassisId: 'suv_4dr',
-    chassisQuality: 'STANDARD',
-    colorIdx: 5, // Tangerine (distinct from starter Crimson Red Ford Explorer)
-    parts: {
-      frontSuspension: 'front_bypass',
-      rearSuspension: 'rear_spring_shocks',
-      frontAxle: 'front_axle_straight',
-      rearAxle: 'rear_axle_straight',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_drum',
-      steering: 'steering_pitman',
-      engine: 'engine_v8',
-      tires: 'tires_32',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_4wd_select',
-      options: ['opt_long_arms', 'opt_roll_cage', 'opt_sliders'],
-    },
-  },
-  {
-    name: 'LIFTED TRUCK',
-    chassisId: 'truck',
-    chassisQuality: 'STANDARD',
-    colorIdx: 0, // Cobalt Blue
-    parts: {
-      frontSuspension: 'front_leaf',
-      rearSuspension: 'rear_leaf',
-      frontAxle: 'front_axle_heavy',
-      rearAxle: 'rear_axle_heavy',
-      frontBrakes: 'front_brakes_drum',
-      rearBrakes: 'rear_brakes_drum',
-      steering: 'steering_hydro',
-      engine: 'engine_diesel',
-      tires: 'tires_40',
-      transmission: 'trans_auto_low',
-      drivetrain: 'drivetrain_4wd_tcase',
-      options: ['opt_lockers', 'opt_sliders', 'opt_stinger', 'opt_armor', 'opt_supercharger'],
-    },
-  },
-];
+  }));
+}
 
 export function makeTeacherTestGarageBuilds() {
   const builds = [makeStarterBuild()];
-  for (const spec of TEACHER_TEST_BUILD_SPECS) {
+  for (const spec of getTeacherTestBuildSpecs()) {
     const parts = {};
     for (const [slotKey, val] of Object.entries(spec.parts)) {
       if (Array.isArray(val)) {

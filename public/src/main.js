@@ -18,6 +18,7 @@ import {
   updateParticles,
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
+import { runCosmeticHook, getRacerCapability } from './part-hooks.js';
 import { extrapolateUnfinishedRacers } from './race-extrapolator.js';
 import {
   SIM_PROTOCOL_VERSION,
@@ -6673,7 +6674,9 @@ function toggleHeadlights(racer) {
 
 function triggerHorn(racer) {
   if (!racer || racer.exploded) return;
-  if (racer.hasCucarachaHorn || (racer.spec && racer.spec.hasCucarachaHorn)) {
+  const res = runCosmeticHook(racer, 'onAudioEffect', { racer, audio }, { kind: 'horn', handled: false });
+  if (res && res.handled) return;
+  if (getRacerCapability(racer, 'customHorn') === 'la_cucaracha' || racer.hasCucarachaHorn || (racer.spec && racer.spec.hasCucarachaHorn)) {
     audio.playLaCucarachaHorn();
   } else {
     audio.playHorn();
@@ -7099,7 +7102,7 @@ function stepSimulation(dt) {
         let input;
         if (r.playerNum === 1 && isRacing && !r.finished) input = p1NormInput;
         else if (r.playerNum === 2 && isRacing && !r.finished) input = p2NormInput;
-        else input = computeAIInput(r, gameState.track, gameState.racers, leadHuman, dt, gameState.totalLaps);
+        else input = computeAIInput(r, gameState.track, gameState.racers, leadHuman, dt, gameState.totalLaps, gameState.boulders);
         stepRacerPhysics(
           r,
           input,

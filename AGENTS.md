@@ -14,7 +14,9 @@ npm start                              # Run Express + WebSocket server (default
 npm run init-db                        # Initialize SQLite schema (db/init.sql -> db/database.db)
 npm run migrate                        # Run init-db + all db/migrate-*.js scripts
 npm run generate-assets                # Regenerate all track PNGs & 16-angle vehicle sprites in public/assets/
+npm run garage-studio                  # Launch standalone Advanced Garage Studio (default http://127.0.0.1:3004)
 node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simulation across Blue Square maps
+node tools/test-part-plugins.mjs       # Verify part auto-discovery, hook stacking, and template parity
 ```
 
 Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `AUTH_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`. Diagnostic endpoint: `GET /debug` (no auth).
@@ -39,7 +41,8 @@ Imported by **both** the browser client and Node.js (`server/*.mjs`, `tools/*.mj
 - `public/src/config.js` — Constants (`SCREEN_W=480`, `SCREEN_H=270`, `SPEED_SCALE=2.34375`, `GEAR_RATIOS`, `SURFACE_PHYSICS`, `VEHICLES`, `applyBuildToSpec`, `applyTuneToSpec`).
 - `public/src/track-data.js` — `CUPS`, `MAPS`, `SURFACE_TYPES`, `SURFACE_COLORS`, spline/branch builders.
 - `public/src/track.js` — Runtime `Track` (surface/heightmap sampling, spline progress, branches, start grid).
-- `public/src/parts-data.js` — Chassis catalog, quality tiers, build stat calculator, and `PARTS_CATALOG` loaded from `public/data/parts.csv`.
+- `public/src/parts-data.js` — Chassis catalog, quality tiers, build stat calculator, and `PARTS_CATALOG` auto-discovered via `public/src/parts-registry.js` from `public/src/parts/<category>/*.js`, with deterministic plugin hooks in `public/src/part-hooks.js`.
+- `public/src/vehicle-templates.js` — Isomorphic shared vehicle template store backed by `public/data/vehicle-templates.json` (used by AI builds, teacher builds, Balance Sim, Garage Studio, and balance tests).
 - `public/src/physics.js` — 60 Hz arcade rallycross physics (`createRacer`, `stepRacerPhysics`, `resolveRacerCollisions`, `updateParticles`).
 - `public/src/ai.js` — Stat-aware AI route planning (branch evaluation), lookahead lane optimization, cornering, and boost logic.
 
@@ -57,7 +60,7 @@ Zero-framework vanilla ES modules with a **dual-canvas** layout:
 
 1. **Keep shared `public/src/` modules isomorphic**: `config.js`, `track-data.js`, `track.js`, `parts-data.js`, `physics.js`, and `ai.js` run in both Browser and Node.js. Never reference `window`, `document`, `Image`, or `localStorage` in these files.
 2. **Mixed CommonJS / ESM**: `package.json` intentionally omits `"type": "module"`. Backend files (`app.js`, `routes/*.js`, `lib/*.js`, `db/*.js`) use CommonJS (`require`/`module.exports`); `server/*.mjs` and `tools/*.mjs` use ESM (`import`/`export`).
-3. **Parts catalog lives in CSV**: `public/data/parts.csv` is the single source of truth for parts. `public/src/parts-data.js` loads it via top-level `await` (`node:fs/promises` in Node, `fetch` in browser). Edit part stats/costs/weights in `parts.csv`, not in JS.
+3. **Parts catalog lives in modular ES files**: `public/src/parts/<category>/<id>.js` is the single source of truth for parts. `public/src/parts-registry.js` auto-discovers and validates them at startup (filesystem walk in Node, `/parts-manifest.json` in browser). Edit parts directly in their module files or via `npm run garage-studio`.
 4. **Regenerate PNGs after track or sprite edits**: Any change to `MAPS`, branches, heights, surfaces, or walls in `public/src/track-data.js` (or sprite drawing in `tools/generate-assets.mjs`) requires running `npm run generate-assets` so `public/assets/` matches runtime spline/collision math.
 5. **Keep map lists in sync**: Adding or renaming a map requires updating both `MAPS` in `public/src/track-data.js` and `MAP_PAR_TIMES` in `routes/api.js` (used for leaderboard validation and rival seeding), then running `npm run generate-assets`.
 6. **Online multiplayer snapshot parity**: If you add or change racer state fields in `public/src/physics.js` that affect physics, collisions, or prediction, update both `serializeRacerSnapshot()` in `server/online-server.mjs` and `applySnapshotToRacer()` in `public/src/online-client.js`.

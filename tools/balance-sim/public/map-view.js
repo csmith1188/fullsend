@@ -404,7 +404,9 @@ export class MapView {
       return;
     }
 
-    const baseImg = this.weather === 'rain' ? this.mapBundle.rainCanvas : this.mapBundle.mapImg;
+    const baseImg = this.weather === 'rain'
+      ? (this.mapBundle.rainPreviewCanvas || this.mapBundle.rainCanvas)
+      : (this.mapBundle.previewImg || this.mapBundle.mapImg);
     const mapSize = baseImg.width;
 
     ctx.save();

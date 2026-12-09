@@ -12,6 +12,8 @@ import {
   cloneBuildForRace,
   nextSeededRand,
   getInstalledPartsForSlot,
+  compilePartHooksFromBuild,
+  runSimHook,
 } from './parts-data.js';
 
 function clamp(v, lo, hi) {
@@ -337,8 +339,15 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
 
   const startGear = lostGear === 1 ? 2 : 1;
   const startRpm = vehicleSpec.engineBroken ? 0 : 0.14;
+  const compiledHooks = liveBuild
+    ? compilePartHooksFromBuild(liveBuild, PARTS_CATALOG, { includeCosmetic: true })
+    : (vehicleSpec._compiledHooks || compilePartHooksFromBuild(null, PARTS_CATALOG, { includeCosmetic: true }));
+  const mergedCapabilities = {
+    ...(vehicleSpec.capabilities || {}),
+    ...(compiledHooks.capabilities || {}),
+  };
 
-  return {
+  const racer = {
     id: vehicleSpec.id,
     vehicleId: vehicleSpec.id,
     name: vehicleSpec.name,
@@ -349,15 +358,19 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     spec: vehicleSpec,
     baseSpec,
     liveBuild,
+    _partHooks: compiledHooks,
+    capabilities: mergedCapabilities,
+    partState: {},
+    fuel: 100,
     rngState,
     isPlayer,
     index,
     transmission: effTransMode,
     maxGears,
     drivetrainMode: vehicleSpec.drivetrainMode || 'AWD',
-    hasLightBar: Boolean(vehicleSpec.hasLightBar),
-    hasCucarachaHorn: Boolean(vehicleSpec.hasCucarachaHorn),
-    hasSnorkel: Boolean(vehicleSpec.hasSnorkel),
+    hasLightBar: Boolean(mergedCapabilities.ledLightBar || vehicleSpec.hasLightBar),
+    hasCucarachaHorn: Boolean(mergedCapabilities.customHorn === 'la_cucaracha' || vehicleSpec.hasCucarachaHorn),
+    hasSnorkel: Boolean(mergedCapabilities.deepWaterIntake || vehicleSpec.hasSnorkel),
     waterSubmersion: 0,
     fourWdEngaged: vehicleSpec.drivetrainMode === '4WD',
     drivetrainCooldown: 0,
@@ -430,6 +443,11 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     // AI tuning (filled by ai.js for non-players)
     ai: null,
   };
+
+  if (compiledHooks && compiledHooks.sim && compiledHooks.sim.onRaceInit) {
+    runSimHook(compiledHooks, 'onRaceInit', { racer, slot, isPlayer, index }, racer);
+  }
+  return racer;
 }
 
 export function spawnParticle(particles, x, y, z, vx, vy, vz, size, color, maxLife) {
@@ -491,6 +509,15 @@ function explodeRacer(racer, particles, reason = DNF_REASONS.IMPACT) {
   racer.rumble = 4.5;
   racer.controllerRumble = 0;
   racer.totalProgress = -100;
+
+  if (racer._partHooks && racer._partHooks.sim && racer._partHooks.sim.onRaceComplete) {
+    runSimHook(
+      racer._partHooks,
+      'onRaceComplete',
+      { racer, finished: false, exploded: true, dnfReason: racer.dnfReason },
+      { finished: false, exploded: true, dnfReason: racer.dnfReason }
+    );
+  }
 
   const colors = ['#ffffff', '#fff275', '#ff9b26', '#ff3b1f', '#3a3a42'];
   for (let i = 0; i < 38; i++) {
@@ -586,15 +613,27 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   const restoreIntegrity = chosen.isOptional ? 10 : 25;
   racer.integrity = restoreIntegrity;
 
-  // Recompute live stats & mechanical failure flags from mutated build
+  // Recompute live stats, hooks & mechanical failure flags from mutated build
   const newStats = computeBuildStats(racer.liveBuild);
   const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
   racer.spec = newSpec;
+  racer._partHooks = newStats._compiledHooks || compilePartHooksFromBuild(racer.liveBuild, PARTS_CATALOG, { includeCosmetic: true });
+  racer.capabilities = { ...(newStats.capabilities || {}) };
   racer.drivetrainMode = newSpec.drivetrainMode;
   racer.hasLightBar = Boolean(newSpec.hasLightBar);
   racer.hasCucarachaHorn = Boolean(newSpec.hasCucarachaHorn);
   racer.hasSnorkel = Boolean(newSpec.hasSnorkel);
-  racer.hasSnorkel = Boolean(newSpec.hasSnorkel);
+  if (racer._partHooks && racer._partHooks.sim && racer._partHooks.sim.onDamageAndDurability) {
+    const breakRes = runSimHook(
+      racer._partHooks,
+      'onDamageAndDurability',
+      { racer, phase: 'partBreak', brokenPartId: chosen.inst.partId, slotKey: chosen.slotKey, reason },
+      { restoreIntegrity }
+    );
+    if (breakRes && Number.isFinite(breakRes.restoreIntegrity)) {
+      racer.integrity = clamp(breakRes.restoreIntegrity, 0, 100);
+    }
+  }
   if (newSpec.drivetrainMode !== 'SELECT_4WD') {
     racer.fourWdEngaged = newSpec.drivetrainMode === '4WD';
   }
@@ -712,10 +751,15 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   const spec = racer.spec;
+  const simHooks = racer._partHooks && racer._partHooks.sim;
   const surface = track.getSurfaceAt(racer.x, racer.y);
   racer.surface = surface;
   const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
   const prevGroundZ = track.getHeightAt(racer.x, racer.y);
+
+  if (simHooks && simHooks.onPhysicsStep) {
+    runSimHook(racer._partHooks, 'onPhysicsStep', { racer, input, track, dt, raceTime, surface, phase: 'pre' }, racer);
+  }
 
   // Track raw steer input so if steering breaks mid-frame/collision we lock to that exact position
   racer.lastSteerInput = input.steer ?? 0;
@@ -791,8 +835,21 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   let fatalDamageReason = null;
   const applyIntegrityDamage = (amount, reason) => {
     if (racer.finished || !(amount > 0)) return;
+    let effAmount = amount;
+    if (simHooks && simHooks.onDamageAndDurability) {
+      const dmgRes = runSimHook(
+        racer._partHooks,
+        'onDamageAndDurability',
+        { racer, track, dt, raceTime, surface, phase: 'integrityDamage', reason },
+        { amount: effAmount, reason }
+      );
+      if (dmgRes && Number.isFinite(dmgRes.amount)) {
+        effAmount = Math.max(0, dmgRes.amount);
+      }
+    }
+    if (!(effAmount > 0)) return;
     const wasAlive = racer.integrity >= 0;
-    racer.integrity -= amount;
+    racer.integrity -= effAmount;
     if (wasAlive && racer.integrity < 0) {
       fatalDamageReason = reason;
     }
@@ -820,7 +877,32 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const onPitStrip = surface === SURFACE_TYPES.PIT_STRIP;
   if (!racer.airborne && !noPowerOutput && input.boost && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
     racer.manualBoosting = true;
-    racer.integrity = Math.max(0, racer.integrity - MANUAL_BOOST_WEAR_RATE * wearMitigation * dt);
+    let boostDrainRate = MANUAL_BOOST_WEAR_RATE * wearMitigation;
+    if (simHooks && simHooks.onFuelConsumption) {
+      const fuelRes = runSimHook(
+        racer._partHooks,
+        'onFuelConsumption',
+        { racer, input, track, dt, raceTime, surface, phase: 'boost' },
+        { boostDrainRate, fuelBurnRate: 0 }
+      );
+      if (fuelRes && Number.isFinite(fuelRes.boostDrainRate)) {
+        boostDrainRate = Math.max(0, fuelRes.boostDrainRate);
+      }
+      if (fuelRes && Number.isFinite(fuelRes.fuelBurnRate) && fuelRes.fuelBurnRate > 0) {
+        racer.fuel = Math.max(0, (racer.fuel ?? 100) - fuelRes.fuelBurnRate * dt);
+      }
+    }
+    racer.integrity = Math.max(0, racer.integrity - boostDrainRate * dt);
+  } else if (simHooks && simHooks.onFuelConsumption && racer.startedRace && !racer.finished) {
+    const fuelRes = runSimHook(
+      racer._partHooks,
+      'onFuelConsumption',
+      { racer, input, track, dt, raceTime, surface, phase: 'cruise' },
+      { boostDrainRate: 0, fuelBurnRate: 0 }
+    );
+    if (fuelRes && Number.isFinite(fuelRes.fuelBurnRate) && fuelRes.fuelBurnRate > 0) {
+      racer.fuel = Math.max(0, (racer.fuel ?? 100) - fuelRes.fuelBurnRate * dt);
+    }
   }
 
   // Drift is disabled when Rear Brakes are broken or at low Integrity (<= 8).
@@ -867,8 +949,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   //  - Mud: no handling bonuses (0%), full lift handling bonuses (100%)
   //  - Grass: slick low-friction surface with degraded high-speed turning & braking
   const baseHandlingFactor = spec.handlingFactor ?? 1.0;
-  const frontBrakeFactor = clamp(spec.frontBrakeFactor ?? 1.0, 0.65, 1.35);
-  const rearBrakeFactor = clamp(spec.rearBrakeFactor ?? 1.0, 0.65, 1.35);
+  let frontBrakeFactor = clamp(spec.frontBrakeFactor ?? 1.0, 0.65, 1.35);
+  let rearBrakeFactor = clamp(spec.rearBrakeFactor ?? 1.0, 0.65, 1.35);
   const hBonus = baseHandlingFactor - 1.0;
   const lBonus = (liftFactor - 0.5) * 1.05;
   const isDirtLike = surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.OFFROAD;
@@ -902,8 +984,22 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // Rain degrades pavement handling, penalizing heavy / low-handling builds much more than light high-handling cars
     effHandlingFactor = clamp(baseHandlingFactor * wetPavementHandlingMult(spec.weightFactor ?? 1.0), 0.45, 1.65);
   }
+  let effLateralGrip = isWetPavement ? surfCfg.lateralGrip * WET_PAVEMENT_GRIP_MULT : surfCfg.lateralGrip;
+  if (simHooks && simHooks.onTractionAndHandling) {
+    const trRes = runSimHook(
+      racer._partHooks,
+      'onTractionAndHandling',
+      { racer, input, track, dt, raceTime, surface, isWetPavement, isMud, isGrass, driftActive, activeDrive },
+      { effHandlingFactor, effLateralGrip, frontBrakeFactor, rearBrakeFactor }
+    );
+    if (trRes) {
+      if (Number.isFinite(trRes.effHandlingFactor)) effHandlingFactor = clamp(trRes.effHandlingFactor, 0.35, 2.0);
+      if (Number.isFinite(trRes.effLateralGrip)) effLateralGrip = Math.max(0.2, trRes.effLateralGrip);
+      if (Number.isFinite(trRes.frontBrakeFactor)) frontBrakeFactor = clamp(trRes.frontBrakeFactor, 0.4, 2.0);
+      if (Number.isFinite(trRes.rearBrakeFactor)) rearBrakeFactor = clamp(trRes.rearBrakeFactor, 0.4, 2.0);
+    }
+  }
   const effHandlingQuality = clamp((effHandlingFactor - 0.55) / 0.95, 0, 1);
-  const effLateralGrip = isWetPavement ? surfCfg.lateralGrip * WET_PAVEMENT_GRIP_MULT : surfCfg.lateralGrip;
 
   // Steering & aggressive drift turn-in:
   // Rotate heading FIRST, then project existing world velocity onto the new basis
@@ -1107,9 +1203,21 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const boostWheelBonus = isBoosting
       ? gearCfg.torqueMult * (boostPowerMult - 1) * baseEnginePower
       : 0;
-    const gearWheel = wheelTorque(baseEnginePower, torqueFlat, gearCfg.torqueMult, fwdSpeed) + boostWheelBonus;
+    let gearWheel = wheelTorque(baseEnginePower, torqueFlat, gearCfg.torqueMult, fwdSpeed) + boostWheelBonus;
+    let climbWheel = wheelTorque(baseEnginePower, torqueFlat, gearCfg.torqueMult, Math.min(Math.max(0, fwdSpeed), 40)) + boostWheelBonus;
+    if (simHooks && simHooks.onPowerAndTorque) {
+      const ptRes = runSimHook(
+        racer._partHooks,
+        'onPowerAndTorque',
+        { racer, input, track, dt, raceTime, surface, gear: racer.gear, rpm: racer.rpm, isBoosting, gearRatio: gearCfg.torqueMult, forwardSpeed: fwdSpeed },
+        { enginePower: baseEnginePower, torqueFlat, gearWheel, climbWheel }
+      );
+      if (ptRes) {
+        if (Number.isFinite(ptRes.gearWheel)) gearWheel = Math.max(0, ptRes.gearWheel);
+        if (Number.isFinite(ptRes.climbWheel)) climbWheel = Math.max(0, ptRes.climbWheel);
+      }
+    }
     const push = gearWheel / mass;
-    const climbWheel = wheelTorque(baseEnginePower, torqueFlat, gearCfg.torqueMult, Math.min(Math.max(0, fwdSpeed), 40)) + boostWheelBonus;
     const climbPush = climbWheel / mass;
     const isOffroadSurface =
       surface === SURFACE_TYPES.DIRT ||
@@ -1212,6 +1320,20 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       surfDrag = Math.max(0.50, surfDrag * (1.0 - mudTorqueRelief));
     }
 
+    if (simHooks && simHooks.onSuspensionAndTerrain) {
+      const stRes = runSimHook(
+        racer._partHooks,
+        'onSuspensionAndTerrain',
+        { racer, input, track, dt, raceTime, surface, liftFactor, roughness, submersionRatio, isMud, isWater, isOffroadSurface },
+        { phase: 'surface', surfSpeedMult, surfAccelMult, surfDrag }
+      );
+      if (stRes) {
+        if (Number.isFinite(stRes.surfSpeedMult)) surfSpeedMult = Math.max(0.05, stRes.surfSpeedMult);
+        if (Number.isFinite(stRes.surfAccelMult)) surfAccelMult = Math.max(0.05, stRes.surfAccelMult);
+        if (Number.isFinite(stRes.surfDrag)) surfDrag = Math.max(0.05, stRes.surfDrag);
+      }
+    }
+
     // Gear top-speed ceiling & acceleration curve (lugging penalty if too high a gear at low RPM)
     const steerMag = Math.abs(effectiveSteer);
     // Higher effective handling maintains more forward (nose) momentum through both normal turns and drifts!
@@ -1251,6 +1373,20 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       const boostMaxMult = isDriftBoosting ? 1.10 : 1.22;
       activeGearCap = spec.topSpeed * boostCapFrac;
       maxSpd = Math.max(maxSpd * boostMaxMult, spec.topSpeed * surfSpeedMult * boostCapFrac);
+    }
+
+    if (simHooks && simHooks.onAccelAndTopSpeed) {
+      const asRes = runSimHook(
+        racer._partHooks,
+        'onAccelAndTopSpeed',
+        { racer, input, track, dt, raceTime, surface, gear: racer.gear, isBoosting, isDriftBoosting },
+        { accel, maxSpd, activeGearCap }
+      );
+      if (asRes) {
+        if (Number.isFinite(asRes.accel)) accel = Math.max(0, asRes.accel);
+        if (Number.isFinite(asRes.maxSpd)) maxSpd = Math.max(1, asRes.maxSpd);
+        if (Number.isFinite(asRes.activeGearCap)) activeGearCap = Math.max(1, asRes.activeGearCap);
+      }
     }
 
     // Cap forward acceleration by total speed so lateral slip cannot stack orthogonally with
@@ -1863,15 +1999,26 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     racer.vy *= 0.85;
   }
 
-  // Half-height underwater DNF ("Attempted Fishing Minigame") unless equipped with a Snorkel.
+  // Half-height underwater DNF ("Attempted Fishing Minigame") unless mitigated by a part hook (e.g. Snorkel).
   // Treated identically to a normal wreck.
   if (!racer.finished && !racer.exploded) {
     const postWaterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
     const postSubmergedDepth = postWaterLevel >= 0 ? Math.max(0, postWaterLevel - racer.z) : 0;
     const postSubmersion = carHeight > 0 ? postSubmergedDepth / carHeight : 0;
     racer.waterSubmersion = clamp(postSubmersion, 0, 1.5);
-    const hasSnorkel = Boolean(racer.hasSnorkel || (spec && spec.hasSnorkel));
-    if (!hasSnorkel && postSubmergedDepth >= carHeight * 0.5) {
+    let fatalSubmersion = postSubmergedDepth >= carHeight * 0.5;
+    if (fatalSubmersion && simHooks && simHooks.onSuspensionAndTerrain) {
+      const subRes = runSimHook(
+        racer._partHooks,
+        'onSuspensionAndTerrain',
+        { racer, track, dt, raceTime, surface: SURFACE_TYPES.WATER },
+        { phase: 'waterSubmersion', submergedDepth: postSubmergedDepth, carHeight, submersionRatio: postSubmersion, fatalSubmersion }
+      );
+      if (subRes && typeof subRes.fatalSubmersion === 'boolean') {
+        fatalSubmersion = subRes.fatalSubmersion;
+      }
+    }
+    if (fatalSubmersion) {
       racer.surface = SURFACE_TYPES.WATER;
       explodeRacer(racer, particles, DNF_REASONS.FISHING);
       return;
@@ -2000,6 +2147,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         if (!racer.finished) {
           racer.finished = true;
           racer.finishTime = raceTime;
+          if (simHooks && simHooks.onRaceComplete) {
+            runSimHook(
+              racer._partHooks,
+              'onRaceComplete',
+              { racer, track, raceTime, finished: true, exploded: false },
+              { finished: true, finishTime: raceTime, bestLapTime: racer.bestLapTime }
+            );
+          }
         }
       } else if (countLaps) {
         racer.lap += 1;
@@ -2018,6 +2173,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     let lapFrac = newT;
     if (racer.sectorPassed === 0 && newT > 0.85) lapFrac = newT - 1;
     racer.totalProgress = (racer.lap - 1) + lapFrac;
+  }
+
+  if (simHooks && simHooks.onPhysicsStep) {
+    runSimHook(racer._partHooks, 'onPhysicsStep', { racer, input, track, dt, raceTime, surface, phase: 'post' }, racer);
   }
 }
 

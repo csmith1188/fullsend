@@ -1,7 +1,8 @@
 // Core configuration, Mode 7 projection parameters, and vehicle presets.
 // Structured so brand-name offroad SUVs/trucks can be expanded cleanly later.
 
-import { computeBuildStats, normalizeQualityId } from './parts-data.js';
+import { computeBuildStats, normalizeQualityId, runSimHook } from './parts-data.js';
+import { buildAiTemplatesMap } from './vehicle-templates.js';
 import {
   enginePowerFromDelta,
   torqueFlatFromDelta,
@@ -338,7 +339,7 @@ export function applyBuildToSpec(baseSpec, buildStats) {
   const handlingWeightMult = Math.pow(1 / weightFactor, 0.16) * (1 - overweight * 0.28);
   const weightWearMult = 1 + overweight * 1.8;
 
-  return {
+  let spec = {
     ...baseSpec,
     baseAccel: baseSpec.accel,
     body: buildStats.body,
@@ -364,6 +365,8 @@ export function applyBuildToSpec(baseSpec, buildStats) {
     baseDrivetrainMode: buildStats.baseDrivetrainMode || buildStats.drivetrainMode || 'AWD',
     frontBrakeFactor: buildStats.frontBrakeFactor ?? 1.0,
     rearBrakeFactor: buildStats.rearBrakeFactor ?? 1.0,
+    capabilities: { ...(buildStats.capabilities || {}) },
+    _compiledHooks: buildStats._compiledHooks || null,
     hasLightBar: Boolean(buildStats.hasLightBar),
     hasCucarachaHorn: Boolean(buildStats.hasCucarachaHorn),
     hasSnorkel: Boolean(buildStats.hasSnorkel),
@@ -381,148 +384,16 @@ export function applyBuildToSpec(baseSpec, buildStats) {
     noPowerOutput: Boolean(buildStats.noPowerOutput),
     offroadGrip: baseSpec.offroadGrip * Math.max(0.72, (1 + dHandling * 0.10) * handlingWeightMult),
   };
+
+  if (buildStats._compiledHooks && buildStats._compiledHooks.sim && buildStats._compiledHooks.sim.onBuildSpec) {
+    spec = runSimHook(buildStats._compiledHooks, 'onBuildSpec', { buildStats, baseSpec }, spec);
+  }
+  return spec;
 }
 
 // Curated weight-legal part build templates for the 8 AI opponents (2 per chassis).
-// Every AI bot runs all LOW, all STANDARD, or all HIGH quality parts matching the cup class.
-export const AI_BUILD_TEMPLATES = {
-  ai_crimson: {
-    chassisId: 'truck',
-    required: {
-      frontSuspension: 'front_bypass',
-      rearSuspension: 'rear_spring_shocks',
-      frontAxle: 'front_axle_straight',
-      rearAxle: 'rear_axle_straight',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_disc',
-      steering: 'steering_hydro',
-      engine: 'engine_v8',
-      tires: 'tires_36',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_4wd_tcase',
-    },
-    options: ['opt_roll_cage', 'opt_skid_plate', 'opt_sliders', 'opt_supercharger'],
-  },
-  ai_gold: {
-    chassisId: 'suv_4dr',
-    required: {
-      frontSuspension: 'front_bypass',
-      rearSuspension: 'rear_bypass',
-      frontAxle: 'front_axle_straight',
-      rearAxle: 'rear_axle_straight',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_disc',
-      steering: 'steering_hydro',
-      engine: 'engine_v8',
-      tires: 'tires_36',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_4wd_select',
-    },
-    options: ['opt_long_arms', 'opt_sye', 'opt_turbo', 'opt_skid_plate'],
-  },
-  ai_emerald: {
-    chassisId: 'suv_4dr',
-    required: {
-      frontSuspension: 'front_bypass',
-      rearSuspension: 'rear_leaf',
-      frontAxle: 'front_axle_straight',
-      rearAxle: 'rear_axle_straight',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_drum',
-      steering: 'steering_hydro',
-      engine: 'engine_diesel',
-      tires: 'tires_36',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_4wd_tcase',
-    },
-    options: ['opt_lockers', 'opt_skid_plate'],
-  },
-  ai_orange: {
-    chassisId: 'cars',
-    required: {
-      frontSuspension: 'front_coilovers',
-      rearSuspension: 'rear_coilovers',
-      frontAxle: 'front_axle_independent',
-      rearAxle: 'rear_axle_independent',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_disc',
-      steering: 'steering_rack',
-      engine: 'engine_medium',
-      tires: 'tires_28',
-      transmission: 'trans_auto_high',
-      drivetrain: 'drivetrain_rwd',
-    },
-    options: ['opt_sway_bars', 'opt_turbo', 'opt_intake', 'opt_skid_plate'],
-  },
-  ai_violet: {
-    chassisId: 'compact_2dr',
-    required: {
-      frontSuspension: 'front_spring_shocks',
-      rearSuspension: 'rear_spring_shocks',
-      frontAxle: 'front_axle_independent',
-      rearAxle: 'rear_axle_straight',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_disc',
-      steering: 'steering_rack',
-      engine: 'engine_medium',
-      tires: 'tires_32',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_awd',
-    },
-    options: ['opt_sye', 'opt_supercharger', 'opt_skid_plate', 'opt_intake'],
-  },
-  ai_teal: {
-    chassisId: 'truck',
-    required: {
-      frontSuspension: 'front_bypass',
-      rearSuspension: 'rear_leaf',
-      frontAxle: 'front_axle_heavy',
-      rearAxle: 'rear_axle_heavy',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_disc',
-      steering: 'steering_hydro',
-      engine: 'engine_diesel',
-      tires: 'tires_40',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_4wd_select',
-    },
-    options: ['opt_lockers', 'opt_skid_plate', 'opt_stinger', 'opt_turbo'],
-  },
-  ai_magenta: {
-    chassisId: 'cars',
-    required: {
-      frontSuspension: 'front_coilovers',
-      rearSuspension: 'rear_coilovers',
-      frontAxle: 'front_axle_independent',
-      rearAxle: 'rear_axle_independent',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_disc',
-      steering: 'steering_rack',
-      engine: 'engine_medium',
-      tires: 'tires_32',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_awd',
-    },
-    options: ['opt_turbo', 'opt_intake', 'opt_sye'],
-  },
-  ai_silver: {
-    chassisId: 'compact_2dr',
-    required: {
-      frontSuspension: 'front_spring_shocks',
-      rearSuspension: 'rear_spring_shocks',
-      frontAxle: 'front_axle_straight',
-      rearAxle: 'rear_axle_straight',
-      frontBrakes: 'front_brakes_disc',
-      rearBrakes: 'rear_brakes_disc',
-      steering: 'steering_pitman',
-      engine: 'engine_medium',
-      tires: 'tires_32',
-      transmission: 'trans_auto_med',
-      drivetrain: 'drivetrain_4wd_select',
-    },
-    options: ['opt_turbo', 'opt_intake'],
-  },
-};
+// Loaded from public/data/vehicle-templates.json (editable via Garage Studio).
+export const AI_BUILD_TEMPLATES = buildAiTemplatesMap();
 
 const BALANCE_CHASSIS_ORDER = ['truck', 'suv_4dr', 'cars', 'compact_2dr'];
 

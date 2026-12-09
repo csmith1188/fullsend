@@ -367,11 +367,11 @@ select:focus, input:focus {
   font-weight: 600;
 }
 
-/* Premade Adder */
+/* Template Adder */
 .tier-btn-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  grid-template-columns: 1.3fr repeat(3, 1fr);
+  gap: 5px;
   margin-bottom: 8px;
 }
 

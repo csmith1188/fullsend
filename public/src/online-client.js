@@ -77,6 +77,7 @@ function applySnapshotToRacer(r, s) {
   if (s.lostGear !== undefined) r.lostGear = s.lostGear;
   if (s.tireDragSide !== undefined) r.tireDragSide = s.tireDragSide;
   if (s.stuckSteer !== undefined) r.stuckSteer = s.stuckSteer;
+  if (s.capabilities && typeof s.capabilities === 'object') r.capabilities = { ...s.capabilities };
   if (s.hasLightBar !== undefined) r.hasLightBar = Boolean(s.hasLightBar);
   if (s.hasCucarachaHorn !== undefined) r.hasCucarachaHorn = Boolean(s.hasCucarachaHorn);
   if (s.hasSnorkel !== undefined) r.hasSnorkel = Boolean(s.hasSnorkel);

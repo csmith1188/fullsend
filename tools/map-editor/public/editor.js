@@ -1,6 +1,6 @@
 // Full Send Standalone Map Editor — Main Workspace Controller
 
-import { SURFACE_TYPES, SURFACE_COLORS, SCENERY_TYPES, getBranchTerrainMix } from '/shared/track-data.js';
+import { SURFACE_TYPES, SURFACE_COLORS, SCENERY_TYPES, getBranchTerrainMix, buildTrackSpline } from '/shared/track-data.js';
 import {
   SURFACE_PALETTE,
   SCENERY_PALETTE,
@@ -9,6 +9,9 @@ import {
   floodFillTexture,
   paintMudDab,
   paintSceneryDab,
+  scatterOobScenery,
+  renderActualSceneryOverlay,
+  renderFinalPreviewCanvas,
   paintHeightDab,
   applyLinearHeightGradient,
   applyRadialHeightGradient,
@@ -91,6 +94,11 @@ const state = {
   sceneryCtx: null,
   sceneryImageData: null,
 
+  actualSceneryCanvas: null,
+  actualSceneryCtx: null,
+  actualSceneryImageData: null,
+  actualSceneryDirty: true,
+
   // Active mode & tool settings
   mode: 'track', // 'track' | 'height' | 'mud' | 'scenery' | 'spline' | 'camera'
   splineTarget: 'main', // 'main' | 'branch:<idx>'
@@ -102,9 +110,12 @@ const state = {
   trackRadius: 24,
   trackHardness: 0.85,
 
-  heightTool: 'raise', // 'raise' | 'lower' | 'flatten' | 'smooth' | 'linear' | 'radial'
+  heightTool: 'raise', // 'raise' | 'lower' | 'flatten' | 'plateau' | 'noise' | 'smooth' | 'linear' | 'radial'
   heightRadius: 36,
   heightStrength: 0.35,
+  heightHardness: 0.50,
+  heightNoiseScale: 18,
+  noiseStrokeSeed: 0,
   heightTarget: 12,
   gradStartH: 24,
   gradEndH: 10,
@@ -207,6 +218,12 @@ function allocateBuffers(w, h) {
   state.sceneryCanvas = sc.canvas;
   state.sceneryCtx = sc.ctx;
   state.sceneryImageData = sc.ctx.createImageData(w, h);
+
+  const asc = createOffscreen(w, h);
+  state.actualSceneryCanvas = asc.canvas;
+  state.actualSceneryCtx = asc.ctx;
+  state.actualSceneryImageData = asc.ctx.createImageData(w, h);
+  state.actualSceneryDirty = true;
 }
 
 function flushAllImageDataToCanvases() {
@@ -216,6 +233,7 @@ function flushAllImageDataToCanvases() {
   state.mudCtx.putImageData(state.mudImageData, 0, 0);
   state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0);
   state.heightHeatDirty = true;
+  state.actualSceneryDirty = true;
 }
 
 function flushDirtyRect(layerKeys, rect) {
@@ -232,8 +250,12 @@ function flushDirtyRect(layerKeys, rect) {
     else if (key === 'height') {
       state.heightCtx.putImageData(state.heightImageData, 0, 0, x, y, rw, rh);
       state.heightHeatDirty = true;
+      state.actualSceneryDirty = true;
     } else if (key === 'mud') state.mudCtx.putImageData(state.mudImageData, 0, 0, x, y, rw, rh);
-    else if (key === 'scenery') state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0, x, y, rw, rh);
+    else if (key === 'scenery') {
+      state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0, x, y, rw, rh);
+      state.actualSceneryDirty = true;
+    }
   }
 }
 
@@ -264,12 +286,14 @@ function restoreSnapshot(snap) {
       syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
       state.heightCtx.putImageData(state.heightImageData, 0, 0);
       state.heightHeatDirty = true;
+      state.actualSceneryDirty = true;
     } else if (key === 'mud') {
       state.mudImageData.data.set(snap.layers.mud);
       state.mudCtx.putImageData(state.mudImageData, 0, 0);
     } else if (key === 'scenery') {
       state.sceneryImageData.data.set(snap.layers.scenery);
       state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0);
+      state.actualSceneryDirty = true;
     } else if (key === 'mapDef') {
       state.mapDef = structuredClone(snap.layers.mapDef);
       populateInspector();
@@ -411,10 +435,19 @@ function render2D() {
     ctx2D.drawImage(state.mudCanvas, 0, 0);
   }
 
-  // 5. Scenery Layer
+  // 5. Scenery Layer (raw paint mask in Scenery mode; actual submerged water area in all other modes)
   if (state.layers.scenery.visible && state.layers.scenery.opacity > 0) {
     ctx2D.globalAlpha = state.layers.scenery.opacity;
-    ctx2D.drawImage(state.sceneryCanvas, 0, 0);
+    if (state.mode === 'scenery') {
+      ctx2D.drawImage(state.sceneryCanvas, 0, 0);
+    } else {
+      if (state.actualSceneryDirty) {
+        renderActualSceneryOverlay(state, state.actualSceneryImageData);
+        state.actualSceneryCtx.putImageData(state.actualSceneryImageData, 0, 0);
+        state.actualSceneryDirty = false;
+      }
+      ctx2D.drawImage(state.actualSceneryCanvas, 0, 0);
+    }
   }
 
   ctx2D.globalAlpha = 1;
@@ -569,6 +602,9 @@ function applyBrushAt(wx, wy, shiftKey) {
     const rect = paintHeightDab(state, wx, wy, {
       radius: state.heightRadius,
       strength: state.heightStrength,
+      hardness: state.heightHardness,
+      noiseScale: state.heightNoiseScale,
+      noiseSeed: state.noiseStrokeSeed,
       mode: tool,
       targetHeight: state.heightTarget,
       wallMask: state.heightWallMask,
@@ -714,6 +750,9 @@ canvas2D.addEventListener('mousedown', (e) => {
   }
 
   // Continuous brush stroke
+  if (state.mode === 'height' && state.heightTool === 'noise') {
+    state.noiseStrokeSeed = Math.floor(Math.random() * 100000);
+  }
   state.pendingSnapshot = captureSnapshot(getAffectedLayersForCurrentMode());
   state.painting = true;
   state.lastPaintPos = { x: w.x, y: w.y };
@@ -1059,6 +1098,7 @@ async function loadMap(source, id) {
     state.heightFloat[i] = (hd[i * 4] / 255) * maxH;
   }
   state.heightHeatDirty = true;
+  state.actualSceneryDirty = true;
 
   populateInspector();
   updateStatusSource();
@@ -1103,6 +1143,7 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
   state.fileTargets = {
     trackData: `custom-maps/${id}/track-data.json`,
     map: `custom-maps/${id}/${id}-map.png`,
+    preview: `custom-maps/${id}/${id}-preview.png`,
     surface: `custom-maps/${id}/${id}-surface.png`,
     height: `custom-maps/${id}/${id}-height.png`,
     mud: `custom-maps/${id}/${id}-mud.png`,
@@ -1157,8 +1198,10 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
 
 function collectLayerPngPayloads() {
   flushAllImageDataToCanvases();
+  const previewCanvas = renderFinalPreviewCanvas(state);
   return {
     map: state.mapCanvas.toDataURL('image/png'),
+    preview: previewCanvas.toDataURL('image/png'),
     surface: state.surfaceCanvas.toDataURL('image/png'),
     height: state.heightCanvas.toDataURL('image/png'),
     mud: state.mudCanvas.toDataURL('image/png'),
@@ -1339,6 +1382,12 @@ function syncSelectedPointControls() {
     mxSlider.value = String(Math.round(mx * 100));
     $('val-point-terrainmix').textContent = formatTerrainMixLabel(mx);
   }
+
+  const makeStartBtn = $('btn-make-start-line');
+  if (makeStartBtn) {
+    const showMakeStart = info.kind === 'main' && info.index > 0;
+    makeStartBtn.classList.toggle('hidden', !showMakeStart);
+  }
 }
 
 function syncSplineTargetControls() {
@@ -1382,7 +1431,212 @@ function syncSplineTargetControls() {
     woSlider.value = String(wo);
     $('val-spline-walloffset').textContent = String(wo);
   }
+  const mainActions = $('spline-main-actions');
+  const branchActions = $('spline-branch-actions');
+  if (mainActions) mainActions.classList.toggle('hidden', target.kind !== 'main');
+  if (branchActions) branchActions.classList.toggle('hidden', target.kind !== 'branch');
+  const joinBtn = $('btn-join-closest-branch');
+  if (joinBtn) joinBtn.disabled = branches.length < 2;
   syncSelectedPointControls();
+}
+
+function splitBranchAtIndex(idx) {
+  if (!state.mapDef) return;
+  const br = (state.mapDef.branches || [])[idx];
+  if (!br || !Array.isArray(br.points)) return;
+
+  const sel = splineEditor.selected;
+  if (!sel || sel.kind !== 'branch' || sel.branchIdx !== idx) {
+    showToast(`Select an interior point on Branch #${idx + 1} first to split it`, 2600);
+    return;
+  }
+  if (sel.index <= 0 || sel.index >= br.points.length - 1) {
+    showToast(`Select an interior point (not the first or last point) to split Branch #${idx + 1}`, 2600);
+    return;
+  }
+
+  const before = captureSnapshot(['mapDef']);
+  const firstPts = br.points.slice(0, sel.index + 1).map((p) => ({ ...p }));
+  const secondPts = br.points.slice(sel.index).map((p) => ({ ...p }));
+  br.points = firstPts;
+  const newBranch = {
+    ...br,
+    points: secondPts,
+  };
+  state.mapDef.branches.splice(idx + 1, 0, newBranch);
+
+  // Remap pit strips pointing to branches after the inserted branch
+  for (const pit of state.mapDef.pitStrips || []) {
+    if (Number.isInteger(pit.branchIdx) && pit.branchIdx > idx) {
+      pit.branchIdx += 1;
+    }
+  }
+
+  state.splineTarget = `branch:${idx + 1}`;
+  splineEditor.selected = { kind: 'branch', branchIdx: idx + 1, index: 0 };
+  pushUndo(before);
+  renderBranchesInspector();
+  renderPitsInspector();
+  syncSplineTargetControls();
+  render2D();
+  showToast(`Split Branch #${idx + 1} at Pt #${sel.index} into Branch #${idx + 1} & #${idx + 2}`, 2400);
+}
+
+function joinClosestBranch(idx) {
+  if (!state.mapDef) return;
+  const branches = state.mapDef.branches || [];
+  if (branches.length < 2 || idx < 0 || idx >= branches.length) {
+    showToast('Need at least 2 branches to join', 2200);
+    return;
+  }
+  const brA = branches[idx];
+  const aPts = brA && Array.isArray(brA.points) ? brA.points : [];
+  if (aPts.length < 2) return;
+
+  // If user specifically selected an endpoint of brA, prioritize joining from that endpoint
+  const sel = splineEditor.selected;
+  const aEnds = [];
+  if (sel && sel.kind === 'branch' && sel.branchIdx === idx && (sel.index === 0 || sel.index === aPts.length - 1)) {
+    aEnds.push(sel.index === 0 ? 'start' : 'end');
+  } else {
+    aEnds.push('start', 'end');
+  }
+
+  let best = null;
+  for (let j = 0; j < branches.length; j++) {
+    if (j === idx) continue;
+    const brB = branches[j];
+    const bPts = brB && Array.isArray(brB.points) ? brB.points : [];
+    if (bPts.length < 2) continue;
+
+    for (const aEnd of aEnds) {
+      const pA = aEnd === 'start' ? aPts[0] : aPts[aPts.length - 1];
+      for (const bEnd of ['start', 'end']) {
+        const pB = bEnd === 'start' ? bPts[0] : bPts[bPts.length - 1];
+        const d = Math.hypot(pA.x - pB.x, pA.y - pB.y);
+        if (!best || d < best.dist) {
+          best = { j, aEnd, bEnd, dist: d };
+        }
+      }
+    }
+  }
+
+  if (!best) return;
+
+  const before = captureSnapshot(['mapDef']);
+  const bPts = branches[best.j].points;
+  const dup = best.dist < 1.0;
+  let merged;
+  if (best.aEnd === 'end' && best.bEnd === 'start') {
+    merged = [...aPts, ...(dup ? bPts.slice(1) : bPts)];
+  } else if (best.aEnd === 'end' && best.bEnd === 'end') {
+    merged = [...aPts, ...(dup ? bPts.slice(0, -1).reverse() : bPts.slice().reverse())];
+  } else if (best.aEnd === 'start' && best.bEnd === 'end') {
+    merged = [...bPts, ...(dup ? aPts.slice(1) : aPts)];
+  } else {
+    merged = [...bPts.slice().reverse(), ...(dup ? aPts.slice(1) : aPts)];
+  }
+
+  brA.points = merged.map((p) => ({ ...p }));
+  branches.splice(best.j, 1);
+
+  const newIdx = best.j < idx ? idx - 1 : idx;
+  for (const pit of state.mapDef.pitStrips || []) {
+    if (!Number.isInteger(pit.branchIdx)) continue;
+    if (pit.branchIdx === best.j) {
+      pit.branchIdx = newIdx;
+    } else if (pit.branchIdx > best.j) {
+      pit.branchIdx -= 1;
+    }
+  }
+
+  state.splineTarget = `branch:${newIdx}`;
+  splineEditor.selected = null;
+  pushUndo(before);
+  renderBranchesInspector();
+  renderPitsInspector();
+  syncSplineTargetControls();
+  render2D();
+  showToast(`Joined Branch #${idx + 1} with closest Branch #${best.j + 1} (${Math.round(best.dist)}px gap)`, 2400);
+}
+
+function flipMainStartDirection() {
+  if (!state.mapDef || !Array.isArray(state.mapDef.controlPoints) || state.mapDef.controlPoints.length < 3) return;
+  const before = captureSnapshot(['mapDef']);
+  const pts = state.mapDef.controlPoints;
+  // Keep controlPoints[0] (start/finish anchor) at index 0 and reverse the remaining loop order
+  state.mapDef.controlPoints = [pts[0], ...pts.slice(1).reverse()];
+
+  // Mirror main-spline pit strips so they stay at the exact same physical road location
+  for (const pit of state.mapDef.pitStrips || []) {
+    if (Number.isInteger(pit.branchIdx)) continue;
+    const oldStart = Number(pit.tStart) || 0;
+    const oldEnd = Number(pit.tEnd) || 0;
+    pit.tStart = Math.round((((1 - oldEnd) % 1) + 1) % 1 * 10000) / 10000;
+    pit.tEnd = Math.round((((1 - oldStart) % 1) + 1) % 1 * 10000) / 10000;
+    pit.lateral = -(Number(pit.lateral) || 0);
+  }
+
+  splineEditor.selected = null;
+  pushUndo(before);
+  renderPitsInspector();
+  syncSplineTargetControls();
+  viewport3D.snapToStartGrid(state.mapDef);
+  render2D();
+  showToast('Flipped main spline start line direction', 2000);
+}
+
+function makeSelectedPointStartingLine() {
+  if (!state.mapDef || !Array.isArray(state.mapDef.controlPoints)) return;
+  const info = getSelectedSplinePoint();
+  if (!info || info.kind !== 'main') {
+    showToast('Select a main spline point first', 2000);
+    return;
+  }
+  if (info.index <= 0) {
+    showToast('Selected point is already the starting line', 1800);
+    return;
+  }
+
+  const pts = state.mapDef.controlPoints;
+  const idx = info.index;
+  if (idx >= pts.length) return;
+
+  // Find the parametric t of the selected point on the current (pre-rotate) spline
+  // so main-spline pit strips can be remapped to the new origin.
+  const oldSpline = buildTrackSpline(24, state.mapDef);
+  const target = pts[idx];
+  let bestT = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < oldSpline.length; i++) {
+    const d = Math.hypot(oldSpline[i].x - target.x, oldSpline[i].y - target.y);
+    if (d < bestDist) {
+      bestDist = d;
+      bestT = oldSpline[i].t ?? 0;
+    }
+  }
+
+  const before = captureSnapshot(['mapDef']);
+  state.mapDef.controlPoints = [...pts.slice(idx), ...pts.slice(0, idx)];
+
+  // Shift main pit strip params so they stay at the same physical road location
+  for (const pit of state.mapDef.pitStrips || []) {
+    if (Number.isInteger(pit.branchIdx)) continue;
+    const remap = (t) => {
+      const v = (((Number(t) || 0) - bestT) % 1 + 1) % 1;
+      return Math.round(v * 10000) / 10000;
+    };
+    pit.tStart = remap(pit.tStart);
+    pit.tEnd = remap(pit.tEnd);
+  }
+
+  splineEditor.selected = { kind: 'main', index: 0 };
+  pushUndo(before);
+  renderPitsInspector();
+  syncSplineTargetControls();
+  viewport3D.snapToStartGrid(state.mapDef);
+  render2D();
+  showToast(`Moved starting line to former Point #${idx}`, 2200);
 }
 
 function renderBranchesInspector() {
@@ -1445,47 +1699,24 @@ function renderBranchesInspector() {
   list.querySelectorAll('[data-split-branch]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (!state.mapDef) return;
-      const idx = Number(btn.dataset.splitBranch);
-      const br = (state.mapDef.branches || [])[idx];
-      if (!br || !Array.isArray(br.points)) return;
-
-      const sel = splineEditor.selected;
-      if (!sel || sel.kind !== 'branch' || sel.branchIdx !== idx) {
-        showToast(`Select an interior point on Branch #${idx + 1} first to split it`, 2600);
-        return;
-      }
-      if (sel.index <= 0 || sel.index >= br.points.length - 1) {
-        showToast(`Select an interior point (not the first or last point) to split Branch #${idx + 1}`, 2600);
-        return;
-      }
-
-      const before = captureSnapshot(['mapDef']);
-      const firstPts = br.points.slice(0, sel.index + 1).map((p) => ({ ...p }));
-      const secondPts = br.points.slice(sel.index).map((p) => ({ ...p }));
-      br.points = firstPts;
-      const newBranch = {
-        ...br,
-        points: secondPts,
-      };
-      state.mapDef.branches.splice(idx + 1, 0, newBranch);
-      state.splineTarget = `branch:${idx + 1}`;
-      splineEditor.selected = { kind: 'branch', branchIdx: idx + 1, index: 0 };
-      pushUndo(before);
-      renderBranchesInspector();
-      syncSplineTargetControls();
-      render2D();
-      showToast(`Split Branch #${idx + 1} at Pt #${sel.index} into Branch #${idx + 1} & #${idx + 2}`, 2400);
+      splitBranchAtIndex(Number(btn.dataset.splitBranch));
     });
   });
 
   list.querySelectorAll('[data-del-branch]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      const delIdx = Number(btn.dataset.delBranch);
       const before = captureSnapshot(['mapDef']);
-      state.mapDef.branches.splice(Number(btn.dataset.delBranch), 1);
+      state.mapDef.branches.splice(delIdx, 1);
+      for (const pit of state.mapDef.pitStrips || []) {
+        if (!Number.isInteger(pit.branchIdx)) continue;
+        if (pit.branchIdx === delIdx) delete pit.branchIdx;
+        else if (pit.branchIdx > delIdx) pit.branchIdx -= 1;
+      }
       pushUndo(before);
       renderBranchesInspector();
+      renderPitsInspector();
       syncSplineTargetControls();
       render2D();
     });
@@ -1555,7 +1786,7 @@ function renderBranchesInspector() {
       if (!br) return;
       const mix = clamp(Number(slider.value) / 100, 0, 1);
       br.terrainMix = Math.round(mix * 100) / 100;
-      br.surface = br.terrainMix <= 0.2 ? 'PAVEMENT' : 'DIRT';
+      br.surface = br.terrainMix < 0.25 ? 'PAVEMENT' : (br.terrainMix <= 0.75 ? 'DIRT_TRACK' : 'DIRT');
       br.rocky = br.terrainMix >= 0.75;
       const lbl = list.querySelector(`[data-br-mix-label="${idx}"]`);
       if (lbl) lbl.textContent = formatTerrainMixLabel(br.terrainMix);
@@ -1575,10 +1806,16 @@ function renderBranchesInspector() {
 function renderPitsInspector() {
   const list = $('pits-list');
   const pits = (state.mapDef && state.mapDef.pitStrips) || [];
+  const branches = (state.mapDef && state.mapDef.branches) || [];
   $('pit-count').textContent = String(pits.length);
   list.innerHTML = '';
 
   pits.forEach((pit, idx) => {
+    const hasBranch = Number.isInteger(pit.branchIdx) && pit.branchIdx >= 0 && pit.branchIdx < branches.length;
+    const splineOpts = [
+      `<option value="main"${!hasBranch ? ' selected' : ''}>Main Spline</option>`,
+      ...branches.map((_, bIdx) => `<option value="${bIdx}"${hasBranch && pit.branchIdx === bIdx ? ' selected' : ''}>Branch #${bIdx + 1}</option>`),
+    ].join('');
     const card = document.createElement('div');
     card.className = 'item-card';
     card.innerHTML = `
@@ -1589,18 +1826,22 @@ function renderPitsInspector() {
           <button class="btn btn-sm btn-danger" data-del-pit="${idx}" data-tooltip="Delete this pit repair strip from the track.">Del</button>
         </div>
       </div>
+      <div class="field-row" data-tooltip="Choose whether this pit repair strip follows the Main Spline or a specific Branch.">
+        <label>Spline</label>
+        <select data-pit-idx="${idx}" data-pit-branch="1">${splineOpts}</select>
+      </div>
       <div class="field-2col">
-        <div class="field-row" data-tooltip="Normalized start position along the main spline (0.00 = start/finish line, 1.00 = end of lap).">
+        <div class="field-row" data-tooltip="Normalized start position along the selected spline (0.00–1.00).">
           <label>tStart</label>
           <input type="number" step="0.01" min="0" max="1" value="${pit.tStart}" data-pit-idx="${idx}" data-pit-key="tStart" />
         </div>
-        <div class="field-row" data-tooltip="Normalized end position along the main spline (0.00–1.00).">
+        <div class="field-row" data-tooltip="Normalized end position along the selected spline (0.00–1.00).">
           <label>tEnd</label>
           <input type="number" step="0.01" min="0" max="1" value="${pit.tEnd}" data-pit-idx="${idx}" data-pit-key="tEnd" />
         </div>
       </div>
       <div class="field-2col">
-        <div class="field-row" data-tooltip="Lateral offset in pixels from the main centerline (negative = left side, positive = right side).">
+        <div class="field-row" data-tooltip="Lateral offset in pixels from the spline centerline (negative = left side, positive = right side).">
           <label>Lateral</label>
           <input type="number" step="1" min="-80" max="80" value="${pit.lateral}" data-pit-idx="${idx}" data-pit-key="lateral" />
         </div>
@@ -1611,6 +1852,22 @@ function renderPitsInspector() {
       </div>
     `;
     list.appendChild(card);
+  });
+
+  list.querySelectorAll('[data-pit-branch]').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      const before = captureSnapshot(['mapDef']);
+      const idx = Number(sel.dataset.pitIdx);
+      const pit = state.mapDef.pitStrips[idx];
+      if (!pit) return;
+      if (sel.value === 'main') {
+        delete pit.branchIdx;
+      } else {
+        pit.branchIdx = Number(sel.value);
+      }
+      pushUndo(before);
+      render2D();
+    });
   });
 
   list.querySelectorAll('[data-stamp-pit]').forEach((btn) => {
@@ -1784,6 +2041,8 @@ function bindUI() {
       $('height-brush-opts').classList.toggle('hidden', isGrad);
       $('height-grad-opts').classList.toggle('hidden', !isGrad);
       $('grad-width-row').classList.toggle('hidden', state.heightTool !== 'linear');
+      $('height-hardness-row').classList.toggle('hidden', state.heightTool !== 'plateau');
+      $('height-noise-scale-row').classList.toggle('hidden', state.heightTool !== 'noise');
     });
   });
   $('height-radius').addEventListener('input', (e) => {
@@ -1793,6 +2052,14 @@ function bindUI() {
   $('height-strength').addEventListener('input', (e) => {
     state.heightStrength = Number(e.target.value) / 100;
     $('val-height-strength').textContent = e.target.value;
+  });
+  $('height-hardness').addEventListener('input', (e) => {
+    state.heightHardness = Number(e.target.value) / 100;
+    $('val-height-hardness').textContent = e.target.value;
+  });
+  $('height-noise-scale').addEventListener('input', (e) => {
+    state.heightNoiseScale = Number(e.target.value);
+    $('val-height-noise-scale').textContent = e.target.value;
   });
   $('height-target').addEventListener('change', (e) => {
     state.heightTarget = Number(e.target.value);
@@ -1824,10 +2091,24 @@ function bindUI() {
     $('val-mud-radius').textContent = e.target.value;
   });
 
-  // Scenery radius
+  // Scenery radius & OOB scatter
   $('scenery-radius').addEventListener('input', (e) => {
     state.sceneryRadius = Number(e.target.value);
     $('val-scenery-radius').textContent = e.target.value;
+  });
+  $('btn-scatter-oob-scenery')?.addEventListener('click', () => {
+    if (!state.mapDef) return;
+    const before = captureSnapshot(['scenery']);
+    const { placedCount, rect } = scatterOobScenery(state);
+    if (placedCount > 0 && rect) {
+      flushDirtyRect(['scenery'], rect);
+      pushUndo(before);
+      sync3D(true);
+      render2D();
+      showToast(`Scattered ${placedCount} scenery items in Out-of-Bounds area`, 2200);
+    } else {
+      showToast('No open Out-of-Bounds space available for scenery', 2200);
+    }
   });
 
   // Layer visibility & opacity
@@ -1947,14 +2228,20 @@ function bindUI() {
   $('btn-snap-start').addEventListener('click', snapStart);
   $('btn-snap-start-left').addEventListener('click', snapStart);
 
-  // Stamp active spline only to track (driven by Point Terrain Mix blend + optional wall heights)
+  // Stamp active spline only to track (driven by Point Terrain Mix blend + optional wall heights & road markings)
   $('btn-stamp-spline').addEventListener('click', () => {
     if (!state.mapDef) return;
     const addWalls = $('chk-stamp-walls') ? $('chk-stamp-walls').checked : true;
+    const addCenterMarkings = $('chk-stamp-center') ? $('chk-stamp-center').checked : false;
+    const addEdgeStripes = $('chk-stamp-edges') ? $('chk-stamp-edges').checked : false;
     const layers = addWalls ? ['map', 'surface', 'height'] : ['map', 'surface'];
     const before = captureSnapshot(layers);
     const target = state.splineTarget || 'main';
-    const rect = stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, { addWalls });
+    const rect = stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, {
+      addWalls,
+      addCenterMarkings,
+      addEdgeStripes,
+    });
     flushDirtyRect(layers, rect);
     pushUndo(before);
     sync3D(false);
@@ -1989,6 +2276,7 @@ function bindUI() {
       syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
       state.heightCtx.putImageData(state.heightImageData, 0, 0);
       state.heightHeatDirty = true;
+      state.actualSceneryDirty = true;
     }
 
     $('meta-maxheight').value = newMaxH;
@@ -2142,6 +2430,27 @@ function bindUI() {
     pushUndo(before);
     syncSelectedPointControls();
     render2D();
+  });
+
+  $('btn-make-start-line')?.addEventListener('click', () => {
+    makeSelectedPointStartingLine();
+  });
+
+  $('btn-flip-start-dir')?.addEventListener('click', () => {
+    if (getActiveSplineTarget().kind !== 'main') return;
+    flipMainStartDirection();
+  });
+
+  $('btn-split-active-branch')?.addEventListener('click', () => {
+    const target = getActiveSplineTarget();
+    if (target.kind !== 'branch') return;
+    splitBranchAtIndex(target.idx);
+  });
+
+  $('btn-join-closest-branch')?.addEventListener('click', () => {
+    const target = getActiveSplineTarget();
+    if (target.kind !== 'branch') return;
+    joinClosestBranch(target.idx);
   });
 
   $('meta-maxheight').addEventListener('change', (e) => applyMaxHeightChange(e.target.value));

@@ -91,7 +91,9 @@ export class Track {
         lateral: spot.lateral,
       };
     });
-    this.pitStrips = mapDef.pitStrips || [];
+    this.pitStrips = (mapDef.pitStrips || [])
+      .filter((p) => !Number.isInteger(p.branchIdx))
+      .map((p) => ({ ...p }));
     this.scenery = [];
     this.collidableScenery = [];
     this.waterPools = [];
@@ -99,7 +101,224 @@ export class Track {
     if (trackScenery && trackScenery.data) {
       this._extractScenery(trackScenery);
     }
+    this._scanRouteStrips();
     this.jumps = this._detectJumps();
+  }
+
+  /**
+   * One-time scan of painted PIT_STRIP and BOOST pixels along the main spline and every branch
+   * so route planning & pit targeting work for both mapDef-declared strips and painted-only strips.
+   */
+  _scanRouteStrips() {
+    const scanCorridor = (pts, isClosed, defaultHalfW) => {
+      const n = pts.length;
+      if (n < 2) return { pitStrips: [], boostPads: [] };
+
+      const pitSpans = [];
+      const boostSpans = [];
+      let curPit = null;
+      let curBoost = null;
+
+      const flushSpan = (span, target) => {
+        if (!span || span.samples < 2) return;
+        const avgLat = span.latSum / span.samples;
+        const halfWid = Math.max(6, (span.maxLat - span.minLat) * 0.5 + 3);
+        target.push({
+          startIdx: span.startIdx,
+          endIdx: span.endIdx,
+          startParam: span.startParam,
+          endParam: span.endParam,
+          lateral: avgLat,
+          halfWid,
+          length: span.length,
+        });
+      };
+
+      for (let i = 0; i < n; i++) {
+        const pt = pts[i];
+        const nextPt = pts[isClosed ? (i + 1) % n : Math.min(n - 1, i + 1)];
+        const segLen = Math.hypot(nextPt.x - pt.x, nextPt.y - pt.y);
+        const hw = Number.isFinite(pt.halfWidth) ? pt.halfWidth : defaultHalfW;
+        const param = isClosed ? pt.t : pt.u;
+
+        let pitCount = 0;
+        let pitLatSum = 0;
+        let pitMinLat = Infinity;
+        let pitMaxLat = -Infinity;
+        let boostCount = 0;
+        let boostLatSum = 0;
+        let boostMinLat = Infinity;
+        let boostMaxLat = -Infinity;
+
+        const steps = 9;
+        for (let s = 0; s < steps; s++) {
+          const frac = (s / (steps - 1)) * 2 - 1; // -1..+1
+          const lat = frac * hw * 0.88;
+          const wx = pt.x + pt.nx * lat;
+          const wy = pt.y + pt.ny * lat;
+          const surf = this.getSurfaceAt(wx, wy);
+          if (surf === SURFACE_TYPES.PIT_STRIP) {
+            pitCount++;
+            pitLatSum += lat;
+            if (lat < pitMinLat) pitMinLat = lat;
+            if (lat > pitMaxLat) pitMaxLat = lat;
+          } else if (surf === SURFACE_TYPES.BOOST) {
+            boostCount++;
+            boostLatSum += lat;
+            if (lat < boostMinLat) boostMinLat = lat;
+            if (lat > boostMaxLat) boostMaxLat = lat;
+          }
+        }
+
+        if (pitCount > 0) {
+          const avgL = pitLatSum / pitCount;
+          if (!curPit) {
+            curPit = {
+              startIdx: i,
+              endIdx: i,
+              startParam: param,
+              endParam: param,
+              latSum: avgL,
+              minLat: pitMinLat,
+              maxLat: pitMaxLat,
+              samples: 1,
+              length: segLen,
+            };
+          } else {
+            curPit.endIdx = i;
+            curPit.endParam = param;
+            curPit.latSum += avgL;
+            if (pitMinLat < curPit.minLat) curPit.minLat = pitMinLat;
+            if (pitMaxLat > curPit.maxLat) curPit.maxLat = pitMaxLat;
+            curPit.samples++;
+            curPit.length += segLen;
+          }
+        } else if (curPit) {
+          flushSpan(curPit, pitSpans);
+          curPit = null;
+        }
+
+        if (boostCount > 0) {
+          const avgL = boostLatSum / boostCount;
+          if (!curBoost) {
+            curBoost = {
+              startIdx: i,
+              endIdx: i,
+              startParam: param,
+              endParam: param,
+              latSum: avgL,
+              minLat: boostMinLat,
+              maxLat: boostMaxLat,
+              samples: 1,
+              length: segLen,
+            };
+          } else {
+            curBoost.endIdx = i;
+            curBoost.endParam = param;
+            curBoost.latSum += avgL;
+            if (boostMinLat < curBoost.minLat) curBoost.minLat = boostMinLat;
+            if (boostMaxLat > curBoost.maxLat) curBoost.maxLat = boostMaxLat;
+            curBoost.samples++;
+            curBoost.length += segLen;
+          }
+        } else if (curBoost) {
+          flushSpan(curBoost, boostSpans);
+          curBoost = null;
+        }
+      }
+
+      if (curPit) flushSpan(curPit, pitSpans);
+      if (curBoost) flushSpan(curBoost, boostSpans);
+      return { pitStrips: pitSpans, boostPads: boostSpans };
+    };
+
+    const mainHalfW = this.mapDef.trackHalfWidth || 46;
+    const mainScanned = scanCorridor(this.spline, true, mainHalfW);
+
+    // Merge painted main-spline pit strips that are not already covered by mapDef.pitStrips
+    for (const sp of mainScanned.pitStrips) {
+      const midT = (sp.startParam + sp.endParam) * 0.5;
+      const alreadyCovered = this.pitStrips.some((existing) => {
+        const s = existing.tStart;
+        const e = existing.tEnd;
+        const inRange = e >= s ? (midT >= s - 0.015 && midT <= e + 0.015) : (midT >= s - 0.015 || midT <= e + 0.015);
+        return inRange && Math.abs((existing.lateral || 0) - sp.lateral) < 20;
+      });
+      if (!alreadyCovered) {
+        this.pitStrips.push({
+          tStart: sp.startParam,
+          tEnd: sp.endParam,
+          lateral: sp.lateral,
+          halfWid: sp.halfWid,
+          length: sp.length,
+        });
+      }
+    }
+
+    // Ensure every main pit strip has an approximate world length
+    for (const pit of this.pitStrips) {
+      if (!Number.isFinite(pit.length) || pit.length <= 0) {
+        let spanT = pit.tEnd - pit.tStart;
+        if (spanT <= 0) spanT += 1;
+        pit.length = spanT * (this.totalLength || 3000);
+      }
+    }
+
+    // Merge painted main-spline boost pads not already listed
+    for (const sp of mainScanned.boostPads) {
+      const midT = (sp.startParam + sp.endParam) * 0.5;
+      const alreadyCovered = this.boostPads.some((existing) => {
+        let dt = Math.abs(existing.t - midT);
+        if (dt > 0.5) dt = 1 - dt;
+        return dt < 0.02;
+      });
+      if (!alreadyCovered) {
+        const pt = sampleSplineAtT(this.spline, midT);
+        this.boostPads.push({
+          x: pt.x + pt.nx * sp.lateral,
+          y: pt.y + pt.ny * sp.lateral,
+          t: midT,
+          lateral: sp.lateral,
+        });
+      }
+    }
+
+    // Scan each branch for painted pit strips and boost pads, and merge explicit branch-associated pitStrips
+    for (let bIdx = 0; bIdx < this.branches.length; bIdx++) {
+      const br = this.branches[bIdx];
+      const scanned = scanCorridor(br.pts, false, br.halfWidth || 26);
+      br.pitStrips = scanned.pitStrips.map((sp) => ({
+        uStart: sp.startParam,
+        uEnd: sp.endParam,
+        lateral: sp.lateral,
+        halfWid: sp.halfWid,
+        length: sp.length,
+      }));
+      const declaredBranchPits = (this.mapDef.pitStrips || []).filter((p) => p.branchIdx === bIdx);
+      for (const dp of declaredBranchPits) {
+        const uStart = Math.min(dp.tStart, dp.tEnd);
+        const uEnd = Math.max(dp.tStart, dp.tEnd);
+        const midU = (uStart + uEnd) * 0.5;
+        const alreadyCovered = br.pitStrips.some((existing) =>
+          midU >= existing.uStart - 0.03 && midU <= existing.uEnd + 0.03 &&
+          Math.abs((existing.lateral || 0) - (dp.lateral || 0)) < 20
+        );
+        if (!alreadyCovered) {
+          br.pitStrips.push({
+            uStart,
+            uEnd,
+            lateral: dp.lateral || 0,
+            halfWid: dp.halfWid ?? 9,
+            length: Math.max(10, (uEnd - uStart) * (br.length || 600)),
+          });
+        }
+      }
+      br.hasPitStrip = br.pitStrips.length > 0;
+      br.boostPads = scanned.boostPads.map((sp) => ({
+        u: (sp.startParam + sp.endParam) * 0.5,
+        lateral: sp.lateral,
+      }));
+    }
   }
 
   /**
@@ -208,19 +427,31 @@ export class Track {
       const targetLaunchSpeed = minLaunchSpeed + 22;
 
       // Detect if an alternate open spline pass crosses through the gap (e.g. underpass road)
-      const midIdx = (lipIdx + Math.max(1, Math.floor(farHazardStep / 2))) % n;
-      const midPt = pts[midIdx];
+      // Scan across the entire gap from lip to landing with an expanded search radius.
+      const localHalfW = Number.isFinite(lipPt.halfWidth)
+        ? lipPt.halfWidth
+        : (this.mapDef.trackHalfWidth || 46);
       let underpassIdx = -1;
-      let bestUnderDist = 44;
+      let bestUnderDist = Math.max(56, localHalfW * 1.4);
+      const gapSamples = [];
+      const sampleCount = Math.min(8, Math.max(2, farHazardStep));
+      for (let s = 1; s <= sampleCount; s++) {
+        const gIdx = (lipIdx + Math.round((farHazardStep * s) / (sampleCount + 1))) % n;
+        gapSamples.push(pts[gIdx]);
+      }
       for (let k = 0; k < n; k++) {
         let dt = Math.abs(pts[k].t - lipPt.t);
         if (dt > 0.5) dt = 1 - dt;
-        if (dt < 0.08) continue;
-        const d = Math.hypot(pts[k].x - midPt.x, pts[k].y - midPt.y);
-        if (d < bestUnderDist) {
+        if (dt < 0.065) continue;
+        let minD = Infinity;
+        for (let g = 0; g < gapSamples.length; g++) {
+          const d = Math.hypot(pts[k].x - gapSamples[g].x, pts[k].y - gapSamples[g].y);
+          if (d < minD) minD = d;
+        }
+        if (minD < bestUnderDist) {
           const ahead = pts[(k + 3) % n];
-          if (!isBlocked(this.getSurfaceAt(ahead.x, ahead.y))) {
-            bestUnderDist = d;
+          if (!isBlocked(this.getSurfaceAt(pts[k].x, pts[k].y)) && !isBlocked(this.getSurfaceAt(ahead.x, ahead.y))) {
+            bestUnderDist = minD;
             underpassIdx = k;
           }
         }
@@ -645,6 +876,64 @@ export class Track {
       t: pt.t,
       dist: Math.sqrt(bestDist2),
       lateral,
+    };
+  }
+
+  /**
+   * Find the closest non-adjacent drivable spline pass whose terrain height matches `z`.
+   * Used when a racer misses an overpass jump and drops onto another part of the track.
+   */
+  findClosestSplineAtElevation(x, y, z, excludeIdx = -1, minDeltaT = 0.06, maxHorizDist = 72, maxVertDiff = 5.5) {
+    const pts = this.spline;
+    const n = pts.length;
+    if (!n) return null;
+
+    const excludeT = excludeIdx >= 0 && excludeIdx < n ? pts[excludeIdx].t : -1;
+    let bestIdx = -1;
+    let bestScore = Infinity;
+    let bestDist = Infinity;
+    let bestGroundZ = 0;
+    const maxDist2 = maxHorizDist * maxHorizDist;
+
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      if (excludeT >= 0) {
+        let dt = Math.abs(p.t - excludeT);
+        if (dt > 0.5) dt = 1 - dt;
+        if (dt < minDeltaT) continue;
+      }
+      const dx = x - p.x;
+      const dy = y - p.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > maxDist2) continue;
+
+      const gz = this.getHeightAt(p.x, p.y);
+      const dz = Math.abs(gz - z);
+      if (dz > maxVertDiff) continue;
+
+      const surf = this.getSurfaceAt(p.x, p.y);
+      if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) continue;
+
+      const d = Math.sqrt(d2);
+      const score = d + dz * 4.0;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+        bestDist = d;
+        bestGroundZ = gz;
+      }
+    }
+
+    if (bestIdx < 0) return null;
+    const pt = pts[bestIdx];
+    const lateral = (x - pt.x) * pt.nx + (y - pt.y) * pt.ny;
+    return {
+      index: bestIdx,
+      point: pt,
+      t: pt.t,
+      dist: bestDist,
+      lateral,
+      groundZ: bestGroundZ,
     };
   }
 

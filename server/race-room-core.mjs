@@ -74,6 +74,7 @@ export function serializeRacerSnapshot(r, { idOverride = null, disconnected = fa
     wearArmor: r.spec ? (r.spec.wearArmor || 0) : 0,
     liftArmor: r.spec ? (r.spec.liftArmor || 0) : 0,
     liftFactor: r.spec ? (r.spec.liftFactor ?? 0.5) : 0.5,
+    capabilities: (r._partHooks && r._partHooks.capabilities) || r.capabilities || (r.spec && r.spec.capabilities) || {},
     hasLightBar: Boolean(r.hasLightBar),
     hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
     hasSnorkel: Boolean(r.hasSnorkel),

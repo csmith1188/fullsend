@@ -115,8 +115,9 @@ export class BalanceSimEngine {
       throw new Error(`Map '${mapId}' is missing required PNG layers (map/surface/height).`);
     }
 
-    const [mapImg, surfImg, heightImg, mudImg, sceneryImg] = await Promise.all([
+    const [mapImg, previewImg, surfImg, heightImg, mudImg, sceneryImg] = await Promise.all([
       loadImage(layerUrls.map),
+      layerUrls.preview ? loadImage(layerUrls.preview).catch(() => null) : Promise.resolve(null),
       loadImage(layerUrls.surface),
       loadImage(layerUrls.height),
       layerUrls.mud ? loadImage(layerUrls.mud).catch(() => null) : Promise.resolve(null),
@@ -144,12 +145,15 @@ export class BalanceSimEngine {
     };
 
     const rainCanvas = buildRainMapCanvas(mapImg, mudData);
+    const rainPreviewCanvas = previewImg ? buildRainMapCanvas(previewImg, mudData) : rainCanvas;
 
     this.mapBundle = {
       source,
       mapDef,
       mapImg,
+      previewImg,
       rainCanvas,
+      rainPreviewCanvas,
       surfaceData,
       heightObj,
       mudData,
@@ -326,7 +330,8 @@ export class BalanceSimEngine {
       // In collision mode, pass allRacers so bots exhibit real traffic awareness;
       // in ghost mode, pass [r] so cars never swerve for each other.
       const visibleRacers = this.collisionsEnabled ? allRacers : [r];
-      const input = computeAIInput(r, this.track, visibleRacers, null, FIXED_DT, this.totalLaps);
+      const activeBoulders = this.collisionsEnabled ? this.sharedBoulders : sc.boulders;
+      const input = computeAIInput(r, this.track, visibleRacers, null, FIXED_DT, this.totalLaps, activeBoulders);
       if (input.toggle4wd) t.fourWdToggles++;
       stepRacerPhysics(r, input, this.track, FIXED_DT, this.raceTime, this.particles, this.totalLaps, true);
 

@@ -18,8 +18,11 @@ import {
   CHASSIS_SHORT_NAMES,
   createBuildFromPremade,
   createCarEntryFromPremade,
+  getSavedTemplates,
+  createCarEntryFromTemplate,
   cloneCarEntry,
 } from './premades.js';
+import { getTemplateById, getTemplatesByGroup, instantiateTemplateBuild } from '/shared/vehicle-templates.js';
 import { BalanceSimEngine, FIXED_DT, getSurfaceName } from './sim-engine.js';
 import { MapView } from './map-view.js';
 import { ChaseView3D } from './chase-3d.js';
@@ -53,8 +56,9 @@ const btnOvHeight = document.getElementById('btn-ov-height');
 const btnOvSplines = document.getElementById('btn-ov-splines');
 const btnFitView = document.getElementById('btn-fit-view');
 
-const addChassisSelect = document.getElementById('add-chassis-select');
-const btnPreset4Std = document.getElementById('btn-preset-4std');
+const addTemplateSelect = document.getElementById('add-template-select');
+const btnAddTemplateDefault = document.getElementById('btn-add-template-default');
+const btnPresetBenchmark = document.getElementById('btn-preset-benchmark');
 const btnClearCars = document.getElementById('btn-clear-cars');
 const carCountEl = document.getElementById('car-count');
 const btnTrailsAll = document.getElementById('btn-trails-all');
@@ -158,18 +162,44 @@ const mapView = new MapView(document.getElementById('map-canvas'), {
 // ---------------------------------------------------------------------------
 // Populate Static Dropdowns
 // ---------------------------------------------------------------------------
-function initStaticSelects() {
-  // Chassis selects
-  for (const sel of [addChassisSelect, inspChassis]) {
-    sel.innerHTML = '';
-    for (const cid of CHASSIS_ORDER) {
-      const ch = CHASSIS_CATALOG[cid];
-      if (!ch) continue;
+const TEMPLATE_GROUP_ORDER = [
+  { key: 'benchmark', label: 'Benchmark / Teacher Builds' },
+  { key: 'custom', label: 'Custom Templates' },
+  { key: 'ai', label: 'AI Opponents (Game)' },
+  { key: 'premade', label: 'Balance Sim Premades' },
+];
+
+function populateTemplateSelect() {
+  addTemplateSelect.innerHTML = '';
+  const allTemplates = getSavedTemplates();
+  for (const grp of TEMPLATE_GROUP_ORDER) {
+    const items = allTemplates.filter((t) => (t.group || 'custom') === grp.key);
+    if (items.length === 0) continue;
+    const og = document.createElement('optgroup');
+    og.label = grp.label;
+    for (const tpl of items) {
       const opt = document.createElement('option');
-      opt.value = cid;
-      opt.textContent = `${CHASSIS_SHORT_NAMES[cid] || ch.name} (${ch.maxWeight} lb max)`;
-      sel.appendChild(opt);
+      opt.value = tpl.id;
+      const chName = CHASSIS_SHORT_NAMES[tpl.chassisId] || tpl.chassisId;
+      opt.textContent = `${tpl.name} (${chName} • ${tpl.quality || 'STANDARD'})`;
+      og.appendChild(opt);
     }
+    addTemplateSelect.appendChild(og);
+  }
+}
+
+function initStaticSelects() {
+  populateTemplateSelect();
+
+  // Chassis select in inspector
+  inspChassis.innerHTML = '';
+  for (const cid of CHASSIS_ORDER) {
+    const ch = CHASSIS_CATALOG[cid];
+    if (!ch) continue;
+    const opt = document.createElement('option');
+    opt.value = cid;
+    opt.textContent = `${CHASSIS_SHORT_NAMES[cid] || ch.name} (${ch.maxWeight} lb max)`;
+    inspChassis.appendChild(opt);
   }
 
   // Chassis quality select
@@ -264,12 +294,21 @@ async function selectAndLoadMap(encodedValue) {
 // ---------------------------------------------------------------------------
 // Roster Management
 // ---------------------------------------------------------------------------
-function addPremadeCar(chassisId, tier) {
+function addTemplateCar(templateId, qualityOverride = null) {
   if (cars.length >= MAX_SIM_CARS) {
     showToast(`Maximum ${MAX_SIM_CARS} cars reached.`);
     return;
   }
-  const entry = createCarEntryFromPremade(chassisId, tier, pickUnusedColor());
+  const tpl = getTemplateById(templateId);
+  if (!tpl) {
+    showToast(`Template "${templateId}" not found.`);
+    return;
+  }
+  const entry = createCarEntryFromTemplate(tpl, qualityOverride, pickUnusedColor());
+  if (qualityOverride && qualityOverride !== (tpl.quality || 'STANDARD')) {
+    entry.name = `${tpl.name} (${qualityOverride === 'STANDARD' ? 'STD' : qualityOverride})`;
+    entry.build.name = entry.name;
+  }
   cars.push(entry);
   selectCar(entry.id);
   onRosterChanged();
@@ -330,8 +369,15 @@ function setChasedCar(carId) {
   }
 }
 
-function loadFourChassisStdPreset() {
-  cars = CHASSIS_ORDER.map((cid, idx) => createCarEntryFromPremade(cid, 'STANDARD', CAR_PALETTE[idx]));
+function loadDefaultBenchmarkPreset() {
+  const benchmarks = getTemplatesByGroup('benchmark');
+  if (benchmarks.length > 0) {
+    cars = benchmarks
+      .slice(0, MAX_SIM_CARS)
+      .map((tpl, idx) => createCarEntryFromTemplate(tpl, null, CAR_PALETTE[idx % CAR_PALETTE.length]));
+  } else {
+    cars = CHASSIS_ORDER.map((cid, idx) => createCarEntryFromPremade(cid, 'STANDARD', CAR_PALETTE[idx]));
+  }
   selectedCarId = cars[0] ? cars[0].id : null;
   onRosterChanged();
 }
@@ -888,15 +934,19 @@ wireOverlayBtn(btnOvHeight, 'height');
 wireOverlayBtn(btnOvSplines, 'splines');
 btnFitView.addEventListener('click', () => mapView.fitToView());
 
+btnAddTemplateDefault.addEventListener('click', () => {
+  addTemplateCar(addTemplateSelect.value, null);
+});
+
 document.querySelectorAll('[data-add-tier]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    addPremadeCar(addChassisSelect.value, btn.dataset.addTier);
+    addTemplateCar(addTemplateSelect.value, btn.dataset.addTier);
   });
 });
 
-btnPreset4Std.addEventListener('click', () => {
+btnPresetBenchmark.addEventListener('click', () => {
   setChasedCar(null);
-  loadFourChassisStdPreset();
+  loadDefaultBenchmarkPreset();
 });
 btnClearCars.addEventListener('click', () => {
   setChasedCar(null);
@@ -1002,7 +1052,10 @@ btnResetPremade.addEventListener('click', () => {
     chassisId: entry.build.chassisId,
     tier: entry.build.chassisQuality || 'STANDARD',
   };
-  const fresh = createBuildFromPremade(src.chassisId, src.tier);
+  const tpl = src.templateId ? getTemplateById(src.templateId) : null;
+  const fresh = tpl
+    ? instantiateTemplateBuild(tpl, src.tier)
+    : createBuildFromPremade(src.chassisId, src.tier);
   entry.build = fresh;
   entry.name = fresh.name;
   renderInspector();
@@ -1080,7 +1133,7 @@ function frame(now) {
 // ---------------------------------------------------------------------------
 async function boot() {
   initStaticSelects();
-  loadFourChassisStdPreset();
+  loadDefaultBenchmarkPreset();
   await loadMapList();
   if (mapSelect.options.length > 0) {
     await selectAndLoadMap(mapSelect.value);

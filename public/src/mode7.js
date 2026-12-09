@@ -5,6 +5,7 @@
 
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode } from './config.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
+import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 
 const SPOT_MAX_DIST = 170;
 const SPOT_MAX_DIST_SQ = SPOT_MAX_DIST * SPOT_MAX_DIST;
@@ -309,7 +310,14 @@ export class Mode7Renderer {
       const rdx = r.x - camX;
       const rdy = r.y - camY;
       if (rdx * rdx + rdy * rdy > 560 * 560) continue;
-      const isLed = Boolean(r.hasLightBar || (r.spec && r.spec.hasLightBar));
+      const defaultLed = hasRacerCapability(r, 'ledLightBar') || Boolean(r.hasLightBar || (r.spec && r.spec.hasLightBar));
+      const beam = runCosmeticHook(
+        r,
+        'onVisualEffect',
+        { racer: r, weatherMode },
+        { kind: 'headlightBeam', isLed: defaultLed, gainMult: defaultLed ? 1.2 : 1.0 }
+      );
+      const isLed = Boolean(beam && beam.isLed);
       const maxDist = isLed ? LIGHTBAR_MAX_DIST : SPOT_MAX_DIST;
       const sinHalf = isLed ? LIGHTBAR_SIN_HALF : SPOT_SIN_HALF;
       const heading = r.heading + (r.visualYaw || 0) * 0.5;
@@ -338,7 +346,7 @@ export class Mode7Renderer {
         invMaxDistSq: isLed ? LIGHTBAR_INV_MAX_DIST_SQ : SPOT_INV_MAX_DIST_SQ,
         cosHalfSq: isLed ? LIGHTBAR_COS_HALF_SQ : SPOT_COS_HALF_SQ,
         invCosSpan: isLed ? LIGHTBAR_INV_COS_SPAN : SPOT_INV_COS_SPAN,
-        gainMult: isLed ? 1.2 : 1.0,
+        gainMult: Number.isFinite(beam && beam.gainMult) ? beam.gainMult : (isLed ? 1.2 : 1.0),
         isLed,
       });
     }

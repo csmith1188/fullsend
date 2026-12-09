@@ -9,6 +9,7 @@
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode } from './config.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer, buildHorizonStrip } from './mode7.js';
+import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
@@ -780,7 +781,14 @@ export class WebGLMode7Renderer {
       const rdx = r.x - camX;
       const rdy = r.y - camY;
       if (rdx * rdx + rdy * rdy > 560 * 560) continue;
-      const isLed = Boolean(r.hasLightBar || (r.spec && r.spec.hasLightBar));
+      const defaultLed = hasRacerCapability(r, 'ledLightBar') || Boolean(r.hasLightBar || (r.spec && r.spec.hasLightBar));
+      const beam = runCosmeticHook(
+        r,
+        'onVisualEffect',
+        { racer: r, weatherMode },
+        { kind: 'headlightBeam', isLed: defaultLed, gainMult: defaultLed ? 1.2 : 1.0 }
+      );
+      const isLed = Boolean(beam && beam.isLed);
       const maxDist = isLed ? LIGHTBAR_MAX_DIST : SPOT_MAX_DIST;
       const sinHalf = isLed ? LIGHTBAR_SIN_HALF : SPOT_SIN_HALF;
       const heading = r.heading + (r.visualYaw || 0) * 0.5;

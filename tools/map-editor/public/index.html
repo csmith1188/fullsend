@@ -103,6 +103,8 @@
           <button class="sub-btn active" data-htool="raise">Raise</button>
           <button class="sub-btn" data-htool="lower">Lower</button>
           <button class="sub-btn" data-htool="flatten">Flatten</button>
+          <button class="sub-btn" data-htool="plateau">Plateau</button>
+          <button class="sub-btn" data-htool="noise">Noise</button>
           <button class="sub-btn" data-htool="smooth">Blend / Smooth</button>
           <button class="sub-btn" data-htool="linear">Linear Grad</button>
           <button class="sub-btn" data-htool="radial">Radial Grad</button>
@@ -117,8 +119,16 @@
             <label>Strength <span id="val-height-strength">35</span>%</label>
             <input id="height-strength" type="range" min="5" max="100" value="35" />
           </div>
+          <div class="field-row hidden" id="height-hardness-row">
+            <label>Hardness <span id="val-height-hardness">50</span>% (Cone &rarr; Plateau)</label>
+            <input id="height-hardness" type="range" min="0" max="100" value="50" />
+          </div>
+          <div class="field-row hidden" id="height-noise-scale-row">
+            <label>Noise Scale <span id="val-height-noise-scale">18</span>px</label>
+            <input id="height-noise-scale" type="range" min="4" max="64" value="18" />
+          </div>
           <div class="field-row">
-            <label>Target Elevation (Flatten)</label>
+            <label>Target Elevation (Flatten / Plateau)</label>
             <input id="height-target" type="number" step="0.5" min="0" max="200" value="12" />
           </div>
         </div>
@@ -186,7 +196,9 @@
           <label>Stamp / Brush Size <span id="val-scenery-radius">6</span>px</label>
           <input id="scenery-radius" type="range" min="2" max="80" value="6" />
         </div>
-        <p class="hint">Boulders &amp; Trees stamp discrete sprites; Water Pools paint freely.</p>
+        <div class="divider"></div>
+        <button id="btn-scatter-oob-scenery" class="btn btn-full">Scatter OOB Scenery</button>
+        <p class="hint">Boulders &amp; Trees stamp discrete sprites; Water Pools show full paint mask here and actual water area in other modes.</p>
       </section>
 
       <!-- Spline Controls -->
@@ -231,11 +243,29 @@
             <input id="point-terrainmix" type="range" min="0" max="100" value="0" />
           </div>
           <button id="btn-reset-point-sizing" class="btn btn-sm btn-full">Reset Point to Spline Default</button>
+          <button id="btn-make-start-line" class="btn btn-sm btn-full hidden" style="margin-top:6px">Make Starting Line</button>
+        </div>
+        <div id="spline-main-actions">
+          <div class="divider"></div>
+          <button id="btn-flip-start-dir" class="btn btn-sm btn-full">Flip Start Line Direction</button>
+        </div>
+        <div id="spline-branch-actions" class="hidden">
+          <div class="divider"></div>
+          <button id="btn-split-active-branch" class="btn btn-sm btn-full" style="margin-bottom:6px">Split Branch at Selected Point</button>
+          <button id="btn-join-closest-branch" class="btn btn-sm btn-full">Join to Closest Branch</button>
         </div>
         <div class="divider"></div>
         <label class="check-row">
           <input id="chk-stamp-walls" type="checkbox" checked />
           Add walls
+        </label>
+        <label class="check-row">
+          <input id="chk-stamp-center" type="checkbox" checked />
+          Center dashes / trail tracks
+        </label>
+        <label class="check-row">
+          <input id="chk-stamp-edges" type="checkbox" checked />
+          Edge stripes / dirt markers
         </label>
         <button id="btn-stamp-spline" class="btn btn-full">Stamp Spline to Track</button>
       </section>

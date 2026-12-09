@@ -10,6 +10,7 @@ import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '../public/src/config.j
 import { getMapsByCup, MAX_TERRAIN_HEIGHT, SURFACE_TYPES } from '../public/src/track-data.js';
 import { Track } from '../public/src/track.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
+import { getTemplatesByGroup, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
 import { createRacer, stepRacerPhysics, MANUAL_BOOST_WEAR_RATE } from '../public/src/physics.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 
@@ -125,99 +126,17 @@ function loadTrack(mapDef) {
   return new Track(trackSurface, trackHeight, mapDef);
 }
 
-function makePart(partId, quality = 'STANDARD') {
-  return { partId, quality, broken: false };
-}
-
-// 4 Distinct Build Archetypes across the spectrum
-const TEST_BUILDS = [
-  {
-    label: '1. STREET CAR',
-    desc: 'Fast, high-handling street car (low lift, tight weight budget)',
-    chassisId: 'cars',
-    chassisQuality: 'STANDARD',
-    parts: {
-      frontSuspension: makePart('front_coilovers'),
-      rearSuspension: makePart('rear_coilovers'),
-      frontAxle: makePart('front_axle_independent'),
-      rearAxle: makePart('rear_axle_independent'),
-      frontBrakes: makePart('front_brakes_disc'),
-      rearBrakes: makePart('rear_brakes_disc'),
-      steering: makePart('steering_rack'),
-      engine: makePart('engine_light'),
-      tires: makePart('tires_28'),
-      transmission: makePart('trans_auto_high'),
-      drivetrain: makePart('drivetrain_rwd'),
-      options: [makePart('opt_sway_bars'), makePart('opt_turbo'), makePart('opt_intake')],
-    },
-  },
-  {
-    label: '2. RALLY COMPACT',
-    desc: 'Fast agile rally 2-door (light offroad)',
-    chassisId: 'compact_2dr',
-    chassisQuality: 'STANDARD',
-    parts: {
-      frontSuspension: makePart('front_spring_shocks'),
-      rearSuspension: makePart('rear_spring_shocks'),
-      frontAxle: makePart('front_axle_independent'),
-      rearAxle: makePart('rear_axle_straight'),
-      frontBrakes: makePart('front_brakes_disc'),
-      rearBrakes: makePart('rear_brakes_drum'),
-      steering: makePart('steering_rack'),
-      engine: makePart('engine_medium'),
-      tires: makePart('tires_32'),
-      transmission: makePart('trans_auto_med'),
-      drivetrain: makePart('drivetrain_awd'),
-      options: [makePart('opt_sye'), makePart('opt_skid_plate'), makePart('opt_supercharger')],
-    },
-  },
-  {
-    label: '3. TRAIL SUV',
-    desc: 'High-power V8 4-door all-terrain SUV',
-    chassisId: 'suv_4dr',
-    chassisQuality: 'STANDARD',
-    parts: {
-      frontSuspension: makePart('front_bypass'),
-      rearSuspension: makePart('rear_spring_shocks'),
-      frontAxle: makePart('front_axle_straight'),
-      rearAxle: makePart('rear_axle_straight'),
-      frontBrakes: makePart('front_brakes_disc'),
-      rearBrakes: makePart('rear_brakes_drum'),
-      steering: makePart('steering_pitman'),
-      engine: makePart('engine_v8'),
-      tires: makePart('tires_32'),
-      transmission: makePart('trans_auto_med'),
-      drivetrain: makePart('drivetrain_4wd_select'),
-      options: [makePart('opt_long_arms'), makePart('opt_roll_cage'), makePart('opt_sliders')],
-    },
-  },
-  {
-    label: '4. LIFTED TRUCK',
-    desc: 'Heavy-torque armored diesel crawler truck',
-    chassisId: 'truck',
-    chassisQuality: 'STANDARD',
-    parts: {
-      frontSuspension: makePart('front_leaf'),
-      rearSuspension: makePart('rear_leaf'),
-      frontAxle: makePart('front_axle_heavy'),
-      rearAxle: makePart('rear_axle_heavy'),
-      frontBrakes: makePart('front_brakes_drum'),
-      rearBrakes: makePart('rear_brakes_drum'),
-      steering: makePart('steering_hydro'),
-      engine: makePart('engine_diesel'),
-      tires: makePart('tires_40'),
-      transmission: makePart('trans_auto_low'),
-      drivetrain: makePart('drivetrain_4wd_tcase'),
-      options: [
-        makePart('opt_lockers'),
-        makePart('opt_sliders'),
-        makePart('opt_stinger'),
-        makePart('opt_armor'),
-        makePart('opt_supercharger'),
-      ],
-    },
-  },
-];
+// 4 Distinct Build Archetypes loaded from public/data/vehicle-templates.json (group === 'benchmark')
+const TEST_BUILDS = getTemplatesByGroup('benchmark').map((tpl, idx) => {
+  const build = instantiateTemplateBuild(tpl);
+  return {
+    label: tpl.label || `${idx + 1}. ${tpl.name}`,
+    desc: tpl.desc || tpl.name,
+    chassisId: build.chassisId,
+    chassisQuality: build.chassisQuality,
+    parts: build.parts,
+  };
+});
 
 function simulateBuildOnMap(buildDef, track, mapDef) {
   const stats = computeBuildStats(buildDef);

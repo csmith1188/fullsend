@@ -3445,6 +3445,9 @@ export class CanvasMenuUI {
     let entry = this._mapThumbs.get(mapDef.id);
     if (!entry) {
       const img = new Image();
+      const mapUrl = mapDef.assets.map;
+      const previewUrl = mapDef.assets.preview || mapUrl.replace(/-map\.png$/, '-preview.png');
+      let triedFallback = previewUrl === mapUrl;
       entry = { img, canvas: null, loaded: false };
       img.onload = () => {
         const c = document.createElement('canvas');
@@ -3456,7 +3459,13 @@ export class CanvasMenuUI {
         entry.canvas = c;
         entry.loaded = true;
       };
-      img.src = mapDef.assets.map;
+      img.onerror = () => {
+        if (!triedFallback) {
+          triedFallback = true;
+          img.src = mapUrl;
+        }
+      };
+      img.src = previewUrl;
       this._mapThumbs.set(mapDef.id, entry);
     }
     return entry.loaded ? entry.canvas : null;
