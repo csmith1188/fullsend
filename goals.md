@@ -1,4 +1,9 @@
 # Bugs
+- No builds in FaceSpace
+- Map editor plateua pick from cursor center, not flatten target. Make stepped surfaces
+
+- Opening Formbar twice, not syncing first window, not closing second.
+- Saving in teacher panel should close it.
 - Garage isn't synced with client during race? engine blown, no voiceline, no garage
     - just broke brakes, no voiceline, not show in garage. did show broken after
 
@@ -9,14 +14,11 @@
 - Gates?
 
 # Features
+- Full unit testing suite
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
-
-- better map splines and lane picking
 
 - job promotions
 
-- variable heightmaps per map in editor
-- pit stops don't need programmed? paint only? how does it affect bots? can it be removed?
 - Tools decrease questions needed for a specific task (remove, install, repair)
 - Split screen games. Team scoring. Player (P1) and Player (P2) in online.
 - Aspect Ratio settings
