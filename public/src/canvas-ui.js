@@ -51,6 +51,7 @@ import {
 } from './parts-data.js';
 import { LIVERY_COLORS } from './garage.js';
 import { formatTime, ordinal } from './hud.js';
+import { parseQuizMarkdown } from './markdown.js';
 
 export const UI_W = 1280;
 export const UI_H = 720;
@@ -487,6 +488,7 @@ export class CanvasMenuUI {
       iconSize = 36,
       labelOffsetY = 0,
       wrappedLines = null,
+      richLines = null,
       lineH = 20,
       padX = 6,
     } = opts;
@@ -557,6 +559,16 @@ export class CanvasMenuUI {
       }
       ctx.fillStyle = p.text;
       ctx.fillText(clipped, textX, centerY + 0.5);
+    } else if (Array.isArray(richLines) && richLines.length > 0) {
+      const textX = align === 'left' ? x + padX : x + 6;
+      const textMaxW = w - padX - (align === 'left' ? padX : 12);
+      const totalTextH = richLines.reduce((sum, line) => sum + lineH + (line.gapAfter || 0), 0);
+      const firstLineY = y + Math.max(4, (h - totalTextH) * 0.5) + labelOffsetY;
+      this._drawMdLines(ctx, richLines, textX, firstLineY, textMaxW, lineH, richLines.length, font, {
+        baseColor: p.text,
+        align: align === 'left' ? 'left' : 'center',
+        shadow: p.text === '#ffffff',
+      });
     } else if (Array.isArray(wrappedLines) && wrappedLines.length > 0) {
       const textX = align === 'left' ? x + padX : x + w * 0.5;
       ctx.font = font;
@@ -978,6 +990,324 @@ export class CanvasMenuUI {
       ctx.fillText(line, x, y + i * lineH);
     }
     return count * lineH;
+  }
+
+  _parseCssFont(font) {
+    const str = String(font || FONT.BODY);
+    const match = str.match(/^(italic\s+)?(?:(normal|bold|[1-9]00)\s+)?(\d+(?:\.\d+)?px)\s+(.+)$/i);
+    if (!match) {
+      return { italic: false, weight: '700', size: '20px', family: '"Courier New", Consolas, monospace' };
+    }
+    return {
+      italic: Boolean(match[1]),
+      weight: match[2] || '700',
+      size: match[3],
+      family: match[4],
+    };
+  }
+
+  _fontForMdRun(baseFont, run = {}, { heading = false } = {}) {
+    const parsed = this._parseCssFont(baseFont);
+    const italic = parsed.italic || Boolean(run.italic);
+    let weight = parsed.weight;
+    if (run.bold || heading) weight = '900';
+    else if (run.code) weight = '700';
+    const style = italic ? 'italic ' : '';
+    return `${style}${weight} ${parsed.size} ${parsed.family}`;
+  }
+
+  _colorForMdRun(run = {}, { heading = false, quote = false, codeBlock = false, baseColor = '#ffffff' } = {}) {
+    if (run.code || codeBlock) return COL.cyan;
+    if (run.link) return '#7ec8ff';
+    if (heading || run.bold) return heading ? COL.gold : '#fff6c8';
+    if (quote || run.italic) return quote ? '#b7c7e6' : '#d7e4ff';
+    if (run.strike) return '#9aa8c4';
+    return baseColor;
+  }
+
+  _measureMdRun(ctx, run, baseFont, opts = {}) {
+    ctx.font = this._fontForMdRun(baseFont, run, opts);
+    return ctx.measureText(run.text || '').width;
+  }
+
+  _wrapMdRuns(ctx, runs, maxW, baseFont, opts = {}) {
+    const source = Array.isArray(runs) && runs.length ? runs : [{ text: '' }];
+    const lines = [];
+    let cur = [];
+    let curW = 0;
+
+    const pushLine = () => {
+      lines.push(cur.length ? cur : [{ text: '' }]);
+      cur = [];
+      curW = 0;
+    };
+
+    const appendPiece = (piece) => {
+      const w = this._measureMdRun(ctx, piece, baseFont, opts);
+      if (cur.length && curW + w > maxW) pushLine();
+      if (!cur.length && w > maxW) {
+        // Hard-break oversized single tokens
+        let text = piece.text || '';
+        while (text) {
+          let lo = 1;
+          let hi = text.length;
+          let fit = 1;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const trial = { ...piece, text: text.slice(0, mid) };
+            if (this._measureMdRun(ctx, trial, baseFont, opts) <= maxW) {
+              fit = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          cur.push({ ...piece, text: text.slice(0, fit) });
+          pushLine();
+          text = text.slice(fit);
+        }
+        return;
+      }
+      cur.push(piece);
+      curW += w;
+    };
+
+    for (const run of source) {
+      const parts = String(run.text ?? '').split(/(\s+)/);
+      for (const part of parts) {
+        if (!part) continue;
+        if (!cur.length && /^\s+$/.test(part)) continue; // no leading wrap spaces
+        appendPiece({ ...run, text: part });
+      }
+    }
+    if (cur.length) pushLine();
+    return lines.length ? lines : [[{ text: '' }]];
+  }
+
+  /**
+   * Flatten markdown blocks into drawable rich lines for the quiz modal.
+   * Each line: { runs, kind, prefix, codeBlock, quote, heading, gapAfter }
+   */
+  _layoutMdBlocks(ctx, blocks, maxW, baseFont, lineH) {
+    const out = [];
+    const listGap = Math.max(2, Math.round(lineH * 0.15));
+
+    for (let bi = 0; bi < blocks.length; bi++) {
+      const block = blocks[bi];
+      if (block.type === 'blank') {
+        if (out.length) out[out.length - 1].gapAfter = Math.max(out[out.length - 1].gapAfter || 0, Math.round(lineH * 0.35));
+        continue;
+      }
+
+      if (block.type === 'code') {
+        const codeText = (block.runs || []).map((r) => r.text).join('');
+        const codeLines = String(codeText).split('\n');
+        const codeFont = this._fontForMdRun(baseFont, { code: true });
+        const padX = 8;
+        const innerW = Math.max(20, maxW - padX * 2);
+        for (let ci = 0; ci < codeLines.length; ci++) {
+          ctx.font = codeFont;
+          const wrapped = this._wrapLines(ctx, codeLines[ci] || ' ', innerW);
+          for (let wi = 0; wi < wrapped.length; wi++) {
+            out.push({
+              runs: [{ text: wrapped[wi], code: true }],
+              kind: 'code',
+              codeBlock: true,
+              codePadX: padX,
+              heading: false,
+              quote: false,
+              prefix: '',
+              gapAfter: 0,
+            });
+          }
+        }
+        if (out.length) out[out.length - 1].gapAfter = Math.max(4, Math.round(lineH * 0.25));
+        continue;
+      }
+
+      const heading = block.type === 'heading';
+      const quote = block.type === 'quote';
+      let prefix = '';
+      let contentRuns = block.runs || [{ text: '' }];
+      let contentMaxW = maxW;
+
+      if (block.type === 'list') {
+        prefix = block.ordered ? `${block.index || 1}. ` : '• ';
+        ctx.font = this._fontForMdRun(baseFont, { bold: true });
+        contentMaxW = Math.max(20, maxW - ctx.measureText(prefix).width);
+      } else if (quote) {
+        contentMaxW = Math.max(20, maxW - 14);
+      }
+
+      const wrapped = this._wrapMdRuns(ctx, contentRuns, contentMaxW, baseFont, { heading });
+      wrapped.forEach((runs, idx) => {
+        out.push({
+          runs,
+          kind: block.type,
+          heading,
+          quote,
+          codeBlock: false,
+          prefix: idx === 0 ? prefix : (prefix ? ' '.repeat(prefix.length) : ''),
+          gapAfter: idx === wrapped.length - 1 ? (heading ? listGap + 2 : listGap) : 0,
+        });
+      });
+    }
+
+    return out.length ? out : [{ runs: [{ text: '' }], kind: 'paragraph', prefix: '', gapAfter: 0 }];
+  }
+
+  _measureMdLineWidth(ctx, line, baseFont) {
+    let w = 0;
+    if (line.prefix) {
+      ctx.font = this._fontForMdRun(baseFont, { bold: true });
+      w += ctx.measureText(line.prefix).width;
+    }
+    for (const run of line.runs || []) {
+      w += this._measureMdRun(ctx, run, baseFont, { heading: line.heading });
+    }
+    return w;
+  }
+
+  _fitMdLine(ctx, line, maxW, baseFont) {
+    const fitted = {
+      ...line,
+      runs: (line.runs || []).map((r) => ({ ...r })),
+    };
+    if (this._measureMdLineWidth(ctx, fitted, baseFont) <= maxW) return fitted;
+
+    // Shrink from the end until it fits with an ellipsis on the last run
+    while (fitted.runs.length > 1 && this._measureMdLineWidth(ctx, fitted, baseFont) > maxW) {
+      const last = fitted.runs[fitted.runs.length - 1];
+      if (last.text.length <= 1) fitted.runs.pop();
+      else last.text = last.text.slice(0, -1);
+    }
+    if (!fitted.runs.length) fitted.runs = [{ text: '…' }];
+    const last = fitted.runs[fitted.runs.length - 1];
+    let text = `${last.text.replace(/…$/g, '')}…`;
+    last.text = text;
+    while (text.length > 1 && this._measureMdLineWidth(ctx, fitted, baseFont) > maxW) {
+      text = `${text.slice(0, -2)}…`;
+      last.text = text;
+    }
+    return fitted;
+  }
+
+  _drawMdLines(ctx, lines, x, y, maxW, lineH, maxLines, baseFont, {
+    baseColor = '#ffffff',
+    align = 'left',
+    shadow = false,
+  } = {}) {
+    const visible = Math.min(lines.length, maxLines);
+    let cy = y;
+
+    // Precompute code-block background spans
+    const codeSpans = [];
+    let spanStart = -1;
+    for (let i = 0; i < visible; i++) {
+      if (lines[i].codeBlock) {
+        if (spanStart < 0) spanStart = i;
+      } else if (spanStart >= 0) {
+        codeSpans.push([spanStart, i - 1]);
+        spanStart = -1;
+      }
+    }
+    if (spanStart >= 0) codeSpans.push([spanStart, visible - 1]);
+
+    const lineY = (idx) => {
+      let yy = y;
+      for (let i = 0; i < idx; i++) yy += lineH + (lines[i].gapAfter || 0);
+      return yy;
+    };
+
+    for (const [a, b] of codeSpans) {
+      const top = lineY(a) - 3;
+      let bottom = lineY(b) + lineH + 3;
+      ctx.fillStyle = '#071022';
+      ctx.fillRect(x - 4, top, maxW + 8, bottom - top);
+      ctx.strokeStyle = '#1e3a66';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 4, top, maxW + 8, bottom - top);
+    }
+
+    for (let i = 0; i < visible; i++) {
+      let line = lines[i];
+      if (i === visible - 1 && lines.length > maxLines) {
+        line = this._fitMdLine(ctx, line, maxW, baseFont);
+      }
+      cy = lineY(i);
+
+      if (line.quote) {
+        ctx.fillStyle = '#355485';
+        ctx.fillRect(x, cy, 3, lineH - 2);
+      }
+
+      let tx = line.quote ? x + 10 : x;
+      if (line.codeBlock) tx = x + (line.codePadX || 8);
+
+      if (align === 'center' && !line.codeBlock && !line.quote) {
+        const lw = this._measureMdLineWidth(ctx, line, baseFont);
+        tx = x + Math.max(0, (maxW - lw) * 0.5);
+      }
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+
+      if (line.prefix) {
+        ctx.font = this._fontForMdRun(baseFont, { bold: true });
+        const prefixColor = COL.gold;
+        if (shadow) {
+          ctx.fillStyle = COL.black;
+          ctx.fillText(line.prefix, tx + 1.5, cy + 1.5);
+        }
+        ctx.fillStyle = prefixColor;
+        ctx.fillText(line.prefix, tx, cy);
+        tx += ctx.measureText(line.prefix).width;
+      }
+
+      for (const run of line.runs || []) {
+        const font = this._fontForMdRun(baseFont, run, { heading: line.heading });
+        ctx.font = font;
+        const color = this._colorForMdRun(run, {
+          heading: line.heading,
+          quote: line.quote,
+          codeBlock: line.codeBlock,
+          baseColor,
+        });
+        const text = run.text || '';
+        const w = ctx.measureText(text).width;
+
+        if (run.code && !line.codeBlock) {
+          ctx.fillStyle = '#071022';
+          ctx.fillRect(tx - 2, cy + 1, w + 4, lineH - 2);
+          ctx.strokeStyle = '#1e3a66';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(tx - 2, cy + 1, w + 4, lineH - 2);
+        }
+
+        if (shadow && !run.code && !line.codeBlock) {
+          ctx.fillStyle = COL.black;
+          ctx.fillText(text, tx + 1.5, cy + 1.5);
+        }
+        ctx.fillStyle = color;
+        ctx.fillText(text, tx, cy);
+
+        if (run.link || run.strike) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1;
+          const underlineY = run.strike ? cy + lineH * 0.55 : cy + lineH - 3;
+          ctx.beginPath();
+          ctx.moveTo(tx, underlineY);
+          ctx.lineTo(tx + w, underlineY);
+          ctx.stroke();
+        }
+
+        tx += w;
+      }
+    }
+
+    let totalH = 0;
+    for (let i = 0; i < visible; i++) totalH += lineH + (lines[i].gapAfter || 0);
+    return totalH;
   }
 
   _drawStars(ctx, x, y, rating, color, size = 14, gap = 4, total = 5) {
@@ -6542,13 +6872,32 @@ export class CanvasMenuUI {
     const choiceGap = 8;
 
     const choices = Array.isArray(q.choices) ? q.choices : [];
-    const choiceLabels = choices.map((choiceText, idx) => `${idx + 1}. ${choiceText}`);
+    const choiceDocs = choices.map((choiceText, idx) => {
+      const parsed = parseQuizMarkdown(choiceText);
+      const prefixRun = { text: `${idx + 1}. `, bold: true };
+      // Prefer a single paragraph-ish line for choices; keep inline styles.
+      const bodyRuns = parsed.blocks.length
+        ? parsed.blocks.flatMap((b, bi) => {
+            const runs = (b.runs || []).map((r) => ({ ...r }));
+            if (b.type === 'code') {
+              return runs.map((r) => ({ ...r, code: true }));
+            }
+            if (bi > 0 && runs.length) runs.unshift({ text: ' ' });
+            return runs;
+          })
+        : [{ text: parsed.plain || String(choiceText || '') }];
+      return {
+        plain: `${idx + 1}. ${parsed.plain || String(choiceText || '')}`,
+        runs: [prefixRun, ...bodyRuns],
+      };
+    });
 
     // 1. Expand modal horizontally when answers (or a long prompt) need more width
     ctx.font = FONT.BODY;
     let maxChoiceSingleW = 0;
-    for (const label of choiceLabels) {
-      const w = ctx.measureText(label).width;
+    for (const choice of choiceDocs) {
+      const line = { runs: choice.runs, prefix: '', heading: false };
+      const w = this._measureMdLineWidth(ctx, line, FONT.BODY);
       if (w > maxChoiceSingleW) maxChoiceSingleW = w;
     }
 
@@ -6558,34 +6907,35 @@ export class CanvasMenuUI {
       fw = Math.min(maxFw, neededForChoices);
     }
 
-    const promptText = q.promptText || '';
+    const promptDoc = parseQuizMarkdown(q.promptText || '');
     if (fw < maxFw) {
-      const testPromptLines = this._wrapLines(ctx, promptText, fw - 52);
-      if (testPromptLines.length > 3) {
-        fw = maxFw;
-      }
+      const probe = this._layoutMdBlocks(ctx, promptDoc.blocks, fw - 52, FONT.BODY, 26);
+      if (probe.length > 3) fw = maxFw;
     }
 
     // 2. Layout Question Prompt Box, shrinking to reclaim unused vertical space
     const promptOffsetY = q.scopeText ? 118 : 96;
     const promptTextW = fw - 52;
     const promptFontLevels = [
-      { font: FONT.BODY, lineH: 26, maxLines: 4 },
-      { font: FONT.SMALL, lineH: 21, maxLines: 5 },
-      { font: '700 14px "Courier New", Consolas, monospace', lineH: 18, maxLines: 6 },
+      { font: FONT.BODY, lineH: 26, maxLines: 5 },
+      { font: FONT.SMALL, lineH: 21, maxLines: 6 },
+      { font: '700 14px "Courier New", Consolas, monospace', lineH: 18, maxLines: 8 },
     ];
     let promptSpec = promptFontLevels[0];
     let promptLines = [];
     for (let i = 0; i < promptFontLevels.length; i++) {
       const level = promptFontLevels[i];
-      ctx.font = level.font;
-      const lines = this._wrapLines(ctx, promptText, promptTextW);
+      const lines = this._layoutMdBlocks(ctx, promptDoc.blocks, promptTextW, level.font, level.lineH);
       promptSpec = level;
       promptLines = lines;
       if (lines.length <= level.maxLines) break;
     }
     const promptVisibleLines = Math.min(promptLines.length, promptSpec.maxLines);
-    const promptH = Math.max(48, promptVisibleLines * promptSpec.lineH + 20);
+    let promptContentH = 0;
+    for (let i = 0; i < promptVisibleLines; i++) {
+      promptContentH += promptSpec.lineH + (promptLines[i].gapAfter || 0);
+    }
+    const promptH = Math.max(48, promptContentH + 20);
 
     // 3. Layout Choices: oversized answers expand horizontally with modal, wrap, and step down font size
     const choiceW = fw - marginX * 2;
@@ -6599,30 +6949,45 @@ export class CanvasMenuUI {
 
     const buildChoiceLayout = (idx, levelIdx) => {
       const level = choiceFontLevels[levelIdx];
-      ctx.font = level.font;
-      const lines = this._wrapLines(ctx, choiceLabels[idx], choiceTextW);
-      const h = Math.max(DIM.BTN_H, lines.length * level.lineH + level.padY);
+      const richLines = this._wrapMdRuns(ctx, choiceDocs[idx].runs, choiceTextW, level.font).map((runs) => ({
+        runs,
+        kind: 'paragraph',
+        prefix: '',
+        heading: false,
+        quote: false,
+        codeBlock: false,
+        gapAfter: 0,
+      }));
+      const h = Math.max(DIM.BTN_H, richLines.length * level.lineH + level.padY);
       return {
-        label: choiceLabels[idx],
+        label: choiceDocs[idx].plain,
         levelIdx,
         font: level.font,
         lineH: level.lineH,
         padY: level.padY,
-        lines,
+        richLines,
         h,
       };
     };
 
-    const choiceLayouts = choiceLabels.map((label, idx) => {
-      ctx.font = choiceFontLevels[0].font;
-      if (ctx.measureText(label).width <= choiceTextW) {
+    const choiceLayouts = choiceDocs.map((choice, idx) => {
+      const line = { runs: choice.runs, prefix: '', heading: false };
+      if (this._measureMdLineWidth(ctx, line, choiceFontLevels[0].font) <= choiceTextW) {
         return {
-          label,
+          label: choice.plain,
           levelIdx: 0,
           font: choiceFontLevels[0].font,
           lineH: choiceFontLevels[0].lineH,
           padY: choiceFontLevels[0].padY,
-          lines: [label],
+          richLines: [{
+            runs: choice.runs,
+            kind: 'paragraph',
+            prefix: '',
+            heading: false,
+            quote: false,
+            codeBlock: false,
+            gapAfter: 0,
+          }],
           h: DIM.BTN_H,
         };
       }
@@ -6658,18 +7023,17 @@ export class CanvasMenuUI {
       let tallestIdx = -1;
       let tallestLines = 1;
       for (let i = 0; i < choiceLayouts.length; i++) {
-        if (choiceLayouts[i].lines.length > tallestLines) {
-          tallestLines = choiceLayouts[i].lines.length;
+        if ((choiceLayouts[i].richLines || []).length > tallestLines) {
+          tallestLines = choiceLayouts[i].richLines.length;
           tallestIdx = i;
         }
       }
       if (tallestIdx === -1) break;
       const c = choiceLayouts[tallestIdx];
-      const keep = c.lines.length - 1;
-      ctx.font = c.font;
-      const trimmed = c.lines.slice(0, keep);
-      trimmed[keep - 1] = this._fitText(ctx, `${trimmed[keep - 1]}…`, choiceTextW);
-      c.lines = trimmed;
+      const keep = c.richLines.length - 1;
+      const trimmed = c.richLines.slice(0, keep);
+      trimmed[keep - 1] = this._fitMdLine(ctx, trimmed[keep - 1], choiceTextW, c.font);
+      c.richLines = trimmed;
       c.h = Math.max(36, trimmed.length * c.lineH + c.padY);
     }
 
@@ -6679,6 +7043,7 @@ export class CanvasMenuUI {
       marginX,
       choicePadX,
       choiceGap,
+      promptLines,
       promptOffsetY,
       promptH,
       promptFont: promptSpec.font,
@@ -6755,18 +7120,16 @@ export class CanvasMenuUI {
     const promptY = fy + layout.promptOffsetY;
     const promptH = layout.promptH;
     this._drawSubPanel(ctx, fx + marginX, promptY, fw - marginX * 2, promptH, '#0c1633', '#2d4c94');
-    ctx.font = layout.promptFont;
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    this._drawWrappedText(
+    this._drawMdLines(
       ctx,
-      q.promptText || '',
+      layout.promptLines || [],
       fx + 26,
       promptY + 10,
       fw - 52,
       layout.promptLineH,
-      layout.promptMaxLines
+      layout.promptMaxLines,
+      layout.promptFont,
+      { baseColor: '#ffffff', align: 'left' }
     );
 
     // Choices
@@ -6779,7 +7142,7 @@ export class CanvasMenuUI {
         w: layout.choiceW,
         h: choice.h,
         label: choice.label,
-        wrappedLines: choice.lines,
+        richLines: choice.richLines,
         lineH: choice.lineH,
         padX: choicePadX,
         variant: 'secondary',

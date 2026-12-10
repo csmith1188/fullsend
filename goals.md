@@ -1,11 +1,14 @@
 # Bugs
 - Garage isn't synced with client during race? engine blown, no voiceline, no garage
     - just broke brakes, no voiceline, not show in garage. did show broken after
+- Leave job resets question
+
 
 # Maps
 - Gates?
 
 # Features
+- Rivals
 - Unified UI code and design
 
 - Full unit testing suite
