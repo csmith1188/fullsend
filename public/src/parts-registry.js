@@ -22,9 +22,13 @@ export const VALID_PART_SLOTS = Object.freeze([
   'transmission',
   'drivetrain',
   'options',
+  'tool',
 ]);
 
 export const VALID_PART_SLOT_SET = new Set(VALID_PART_SLOTS);
+
+export const VALID_TOOL_ACTIONS = Object.freeze(['remove', 'repair', 'install']);
+export const VALID_TOOL_ACTION_SET = new Set(VALID_TOOL_ACTIONS);
 
 export const PART_CATEGORIES = Object.freeze([
   'suspension',
@@ -36,6 +40,7 @@ export const PART_CATEGORIES = Object.freeze([
   'transmissions',
   'drivetrains',
   'options',
+  'tools',
 ]);
 
 export const SLOT_TO_CATEGORY = Object.freeze({
@@ -51,6 +56,7 @@ export const SLOT_TO_CATEGORY = Object.freeze({
   transmission: 'transmissions',
   drivetrain: 'drivetrains',
   options: 'options',
+  tool: 'tools',
 });
 
 export const EFFECT_KEYS = Object.freeze([
@@ -101,7 +107,13 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
     throw new Error(`[PartsRegistry] Missing category on part "${id}" (${sourceLabel})`);
   }
 
-  const required = typeof raw.required === 'boolean' ? raw.required : slot !== 'options';
+  const isToolSlot = slot === 'tool';
+  const required = typeof raw.required === 'boolean'
+    ? raw.required
+    : (slot !== 'options' && !isToolSlot);
+  if (isToolSlot && required) {
+    throw new Error(`[PartsRegistry] Tool part "${id}" cannot be required (${sourceLabel})`);
+  }
   const name = String(raw.name || '').trim();
   if (!name) {
     throw new Error(`[PartsRegistry] Missing name on part "${id}" (${sourceLabel})`);
@@ -158,6 +170,22 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
   }
   if (drivetrainMode) meta.drivetrainMode = drivetrainMode;
 
+  const toolActionRaw = meta.toolAction ?? raw.toolAction;
+  if (isToolSlot) {
+    const toolAction = String(toolActionRaw || '').trim();
+    if (!VALID_TOOL_ACTION_SET.has(toolAction)) {
+      throw new Error(
+        `[PartsRegistry] Tool part "${id}" requires meta.toolAction in ${VALID_TOOL_ACTIONS.join('|')} (${sourceLabel})`
+      );
+    }
+    meta.toolAction = toolAction;
+    if (Object.keys(effects).length > 0) {
+      throw new Error(`[PartsRegistry] Tool part "${id}" cannot have vehicle effects (${sourceLabel})`);
+    }
+  } else if (toolActionRaw !== undefined && toolActionRaw !== null && String(toolActionRaw).trim()) {
+    throw new Error(`[PartsRegistry] meta.toolAction is only valid on slot "tool" (part "${id}", ${sourceLabel})`);
+  }
+
   // Validate optional featureLabels
   const featureLabels = Array.isArray(raw.featureLabels)
     ? raw.featureLabels.map((s) => String(s).trim()).filter(Boolean)
@@ -176,6 +204,9 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
   // Validate optional hooks (strictly separated into sim vs cosmetic)
   let hooks = null;
   if (raw.hooks !== undefined && raw.hooks !== null) {
+    if (isToolSlot) {
+      throw new Error(`[PartsRegistry] Tool part "${id}" cannot declare hooks (${sourceLabel})`);
+    }
     if (typeof raw.hooks !== 'object' || Array.isArray(raw.hooks)) {
       throw new Error(`[PartsRegistry] hooks must be an object on part "${id}"`);
     }

@@ -3,7 +3,7 @@
 // - Server verifies teacher status, computes requiredStreak, rolls breakage on failure, and mutates SQLite.
 // - Mechanic Job credits the configured job reward (default $25) directly in SQLite on each correct answer.
 
-import { getRequiredQuestions } from './parts-data.js';
+import { getRequiredQuestions, previewGarageActionQuestions } from './parts-data.js';
 import { openFormbarLogin } from './auth-client.js';
 
 export class MechanicQuizSession {
@@ -19,6 +19,7 @@ export class MechanicQuizSession {
     quality = 'STANDARD',
     isRepair = false,
     inPlace = false,
+    inventory = null,
   }) {
     this.action = action;
     this.buildId = buildId;
@@ -30,9 +31,13 @@ export class MechanicQuizSession {
     this.isRepair = isRepair;
     this.inPlace = Boolean(inPlace);
     const mult = (typeof window !== 'undefined' && window.FULL_SEND_USER && Number(window.FULL_SEND_USER.complexityMultiplier)) || 1;
-    this.requiredStreak = Number.isFinite(Number(requiredStreak)) && Number(requiredStreak) > 0
-      ? Math.max(1, Math.ceil(Number(requiredStreak) * mult))
-      : getRequiredQuestions(complexity, isRepair, this.inPlace, mult);
+    if (Number.isFinite(Number(requiredStreak)) && Number(requiredStreak) > 0) {
+      this.requiredStreak = Math.max(1, Math.ceil(Number(requiredStreak) * mult));
+    } else if (Array.isArray(inventory) && action) {
+      this.requiredStreak = previewGarageActionQuestions(complexity, action, inventory, mult);
+    } else {
+      this.requiredStreak = getRequiredQuestions(complexity, isRepair, this.inPlace, mult);
+    }
     this.correctStreak = 0;
 
     this.sessionId = null;
@@ -42,6 +47,8 @@ export class MechanicQuizSession {
     this.done = false;
     this.passed = false;
     this.brokeItem = false;
+    this.brokeTool = false;
+    this.brokeToolName = null;
   }
 
   async start() {
@@ -79,6 +86,9 @@ export class MechanicQuizSession {
       throw err;
     }
 
+    this.brokeTool = Boolean(payload.brokeTool);
+    this.brokeToolName = payload.brokeToolName || null;
+
     if (payload.skipped) {
       this.skipped = true;
       this.done = true;
@@ -89,6 +99,8 @@ export class MechanicQuizSession {
         done: true,
         passed: true,
         brokeItem: this.brokeItem,
+        brokeTool: this.brokeTool,
+        brokeToolName: this.brokeToolName,
         count: payload.count ?? null,
         player: payload.player || null,
       };
@@ -104,7 +116,15 @@ export class MechanicQuizSession {
       throw new Error('QuizBank did not return a question.');
     }
 
-    return { skipped: false, done: false, passed: false, brokeItem: false, player: null };
+    return {
+      skipped: false,
+      done: false,
+      passed: false,
+      brokeItem: false,
+      brokeTool: this.brokeTool,
+      brokeToolName: this.brokeToolName,
+      player: payload.player || null,
+    };
   }
 
   getCurrentQuestion() {
@@ -192,8 +212,14 @@ export class JobQuizSession {
     this.requiredHireStreak = 5;
     this.correctCount = 0;
     this.earnedCash = 0;
-    const defaultReward = (typeof window !== 'undefined' && window.FULL_SEND_USER && Number.isFinite(Number(window.FULL_SEND_USER.jobReward)))
-      ? Number(window.FULL_SEND_USER.jobReward)
+    this.jobRaiseLevel = 0;
+    this.jobRaiseBonus = 5;
+    const defaultReward = (typeof window !== 'undefined' && window.FULL_SEND_USER)
+      ? (
+        Number.isFinite(Number(window.FULL_SEND_USER.effectiveJobReward))
+          ? Number(window.FULL_SEND_USER.effectiveJobReward)
+          : (Number.isFinite(Number(window.FULL_SEND_USER.jobReward)) ? Number(window.FULL_SEND_USER.jobReward) : 25)
+      )
       : 25;
     this.rewardPerCorrect = defaultReward;
     this.done = false;
@@ -237,6 +263,12 @@ export class JobQuizSession {
     this.requiredHireStreak = payload.requiredHireStreak || 5;
     this.correctCount = payload.correctCount || 0;
     this.earnedCash = payload.earnedCash || 0;
+    this.jobRaiseLevel = Number.isFinite(Number(payload.jobRaiseLevel))
+      ? Math.max(0, Math.floor(Number(payload.jobRaiseLevel)))
+      : 0;
+    this.jobRaiseBonus = Number.isFinite(Number(payload.jobRaiseBonus))
+      ? Math.max(0, Math.floor(Number(payload.jobRaiseBonus)))
+      : 5;
     this.rewardPerCorrect = Number.isFinite(Number(payload.rewardPerCorrect))
       ? Number(payload.rewardPerCorrect)
       : this.rewardPerCorrect;
@@ -289,6 +321,15 @@ export class JobQuizSession {
     this.requiredHireStreak = payload.requiredHireStreak ?? this.requiredHireStreak;
     this.correctCount = payload.correctCount ?? this.correctCount;
     this.earnedCash = payload.earnedCash ?? this.earnedCash;
+    if (Number.isFinite(Number(payload.jobRaiseLevel))) {
+      this.jobRaiseLevel = Math.max(0, Math.floor(Number(payload.jobRaiseLevel)));
+    }
+    if (Number.isFinite(Number(payload.jobRaiseBonus))) {
+      this.jobRaiseBonus = Math.max(0, Math.floor(Number(payload.jobRaiseBonus)));
+    }
+    if (Number.isFinite(Number(payload.rewardPerCorrect))) {
+      this.rewardPerCorrect = Number(payload.rewardPerCorrect);
+    }
     this.currentQuestion = payload.nextQuestion || null;
     if (payload.done) this.done = true;
 
@@ -300,10 +341,14 @@ export class JobQuizSession {
       mode: this.mode,
       fired: Boolean(payload.fired),
       hired: Boolean(payload.hired),
+      raised: Boolean(payload.raised),
       missStreak: this.missStreak,
       maxMisses: this.maxMisses,
       hireStreak: this.hireStreak,
       requiredHireStreak: this.requiredHireStreak,
+      jobRaiseLevel: this.jobRaiseLevel,
+      jobRaiseBonus: this.jobRaiseBonus,
+      rewardPerCorrect: this.rewardPerCorrect,
       correctCount: this.correctCount,
       earnedCash: this.earnedCash,
       playerMoney: payload.playerMoney ?? null,

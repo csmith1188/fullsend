@@ -252,6 +252,11 @@ export function getRainforestCatalogItems(categoryId, liveryColors = []) {
     for (const t of RAINFOREST_TOOLS) {
       items.push({ kind: 'tool', data: t });
     }
+    for (const p of PARTS_LIST) {
+      if (p.slot === 'tool') {
+        items.push({ kind: 'part', data: p });
+      }
+    }
   }
 
   return items;
@@ -444,6 +449,128 @@ export function getRequiredQuestions(complexity, isRepair = false, inPlace = fal
     ? Number(complexityMultiplier)
     : 1;
   return Math.max(1, Math.ceil(unscaled * mult));
+}
+
+/** Break chance when a mechanic tool is used on a matching garage action. */
+export const TOOL_BREAK_CHANCE = Object.freeze({
+  LOW: 0.10,
+  STANDARD: 0.05,
+  HIGH: 0.01,
+});
+
+export function isToolPart(defOrPartId) {
+  const def = typeof defOrPartId === 'string' ? PARTS_CATALOG[defOrPartId] : defOrPartId;
+  return Boolean(def && def.slot === 'tool');
+}
+
+/**
+ * Map a garage action string to the matching toolAction on tool parts.
+ * Breakdown is intentionally unsupported (no tool discount).
+ */
+export function getToolActionForGarageAction(action) {
+  switch (action) {
+    case 'remove':
+      return 'remove';
+    case 'install':
+      return 'install';
+    case 'repair_inventory':
+    case 'repair_installed':
+      return 'repair';
+    default:
+      return null;
+  }
+}
+
+export function getToolEffectLabel(def) {
+  if (!isToolPart(def)) return '';
+  const action = def.meta && def.meta.toolAction;
+  if (action === 'remove') return 'REMOVE ACTIONS -1Q';
+  if (action === 'repair') return 'REPAIR ACTIONS -1Q';
+  if (action === 'install') return 'INSTALL ACTIONS -1Q';
+  return 'TOOL';
+}
+
+export function getToolBreakChance(qualityId = 'STANDARD') {
+  const qId = normalizeQualityId(qualityId);
+  return TOOL_BREAK_CHANCE[qId] ?? TOOL_BREAK_CHANCE.STANDARD;
+}
+
+/**
+ * Pick the highest-quality unlisted owned tool that matches a garage action.
+ * Discount never stacks; only one tool is selected.
+ */
+export function findOwnedMechanicTool(inventory, garageAction, catalog = PARTS_CATALOG) {
+  const toolAction = getToolActionForGarageAction(garageAction);
+  if (!toolAction || !Array.isArray(inventory)) return null;
+
+  let best = null;
+  let bestRank = -1;
+  for (const inst of inventory) {
+    if (!inst || inst.listedForSale) continue;
+    const def = catalog[inst.partId];
+    if (!def || def.slot !== 'tool') continue;
+    if ((def.meta && def.meta.toolAction) !== toolAction) continue;
+    const qId = normalizeQualityId(inst.quality);
+    const rank = QUALITY_RANK[qId] ?? 1;
+    if (rank > bestRank) {
+      bestRank = rank;
+      best = {
+        uid: inst.uid,
+        partId: inst.partId,
+        quality: qId,
+        name: def.name,
+        breakChance: getToolBreakChance(qId),
+      };
+    }
+  }
+  return best;
+}
+
+export function applyMechanicToolDiscount(requiredStreak, hasTool) {
+  const streak = Math.max(1, Math.round(Number(requiredStreak) || 1));
+  if (!hasTool) return streak;
+  return Math.max(1, streak - 1);
+}
+
+/**
+ * Client/UI preview of garage skill-check length with tool discount + class multiplier.
+ * Mirrors server: discount base streak first, then ceil(base * complexityMultiplier).
+ */
+export function previewGarageActionQuestions(complexity, action, inventory, complexityMultiplier = 1) {
+  const isRepair = action === 'repair_inventory' || action === 'repair_installed';
+  const inPlace = action === 'repair_installed';
+  const base = getRequiredQuestions(complexity, isRepair, inPlace, 1);
+  const hasTool = Boolean(findOwnedMechanicTool(inventory, action));
+  const discounted = applyMechanicToolDiscount(base, hasTool);
+  const mult = Number.isFinite(Number(complexityMultiplier)) && Number(complexityMultiplier) > 0
+    ? Number(complexityMultiplier)
+    : 1;
+  return Math.max(1, Math.ceil(discounted * mult));
+}
+
+/** List all tool instances in inventory (including FaceSpace-listed). */
+export function listOwnedMechanicTools(inventory, catalog = PARTS_CATALOG) {
+  if (!Array.isArray(inventory)) return [];
+  const out = [];
+  for (const inst of inventory) {
+    if (!inst) continue;
+    const def = catalog[inst.partId];
+    if (!def || def.slot !== 'tool') continue;
+    out.push({
+      uid: inst.uid,
+      partId: inst.partId,
+      quality: normalizeQualityId(inst.quality),
+      name: def.name,
+      listedForSale: Boolean(inst.listedForSale),
+      effectLabel: getToolEffectLabel(def),
+    });
+  }
+  out.sort((a, b) => {
+    const byName = String(a.name).localeCompare(String(b.name));
+    if (byName !== 0) return byName;
+    return (QUALITY_RANK[b.quality] ?? 0) - (QUALITY_RANK[a.quality] ?? 0);
+  });
+  return out;
 }
 
 export function getRainforestPrice(baseCost, qualityId = 'STANDARD') {

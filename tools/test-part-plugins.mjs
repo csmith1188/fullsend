@@ -60,14 +60,22 @@ function test(name, fn) {
 
 console.log('Running Full Send Part Plugin & Template Verification...\n');
 
-// 1. Parity with legacy parts.csv
-test('All 58 parts auto-discovered and match legacy parts.csv values', () => {
-  assert.equal(PARTS_LIST.length, 58, 'Expected 58 parts');
+// 1. Parity with legacy parts.csv (+ inventory-only mechanic tools)
+test('All 61 parts auto-discovered; legacy parts.csv values still match', () => {
+  assert.equal(PARTS_LIST.length, 61, 'Expected 61 parts (58 vehicle + 3 tools)');
+  const toolParts = PARTS_LIST.filter((p) => p.slot === 'tool');
+  assert.equal(toolParts.length, 3, 'Expected 3 mechanic tools');
+  for (const tool of toolParts) {
+    assert.equal(tool.category, 'tools');
+    assert.equal(tool.required, false);
+    assert.ok(['remove', 'repair', 'install'].includes(tool.meta.toolAction), tool.id);
+  }
   if (fs.existsSync(CSV_PATH)) {
     const raw = fs.readFileSync(CSV_PATH, 'utf8').replace(/^\uFEFF/, '');
     const lines = raw.split(/\r?\n/).filter((l) => l.trim());
     const headers = parseCsvLine(lines[0]).map((h) => h.trim());
-    assert.equal(lines.length - 1, PARTS_LIST.length);
+    // CSV covers vehicle parts only; tools are module-only.
+    assert.equal(lines.length - 1, 58, 'Expected 58 legacy CSV vehicle parts');
 
     for (let i = 1; i < lines.length; i++) {
       const cols = parseCsvLine(lines[i]);

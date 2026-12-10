@@ -1,25 +1,14 @@
 # Bugs
-- No builds in FaceSpace
-- Map editor plateua pick from cursor center, not flatten target. Make stepped surfaces
-
-- Opening Formbar twice, not syncing first window, not closing second.
-- Saving in teacher panel should close it.
 - Garage isn't synced with client during race? engine blown, no voiceline, no garage
     - just broke brakes, no voiceline, not show in garage. did show broken after
 
-- Garage multiple yellow highlights is confusing
-
 # Maps
-- Dirt Gap Pavement paths
 - Gates?
 
 # Features
 - Full unit testing suite
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 
-- job promotions
-
-- Tools decrease questions needed for a specific task (remove, install, repair)
 - Split screen games. Team scoring. Player (P1) and Player (P2) in online.
 - Aspect Ratio settings
 
@@ -39,7 +28,8 @@
 - Pit Girl works for the sponsor, but helps you win races
 
 # Maps
-- Custom Heightmap proportions editabble in editor. Switchback mountain (initial d style) with steep shortcuts
+- Switchback mountain (initial d style) with steep shortcuts
+- Rally forest
 - Lake in center/one edge of map with bridge
 - Star cross
 - Tunnels?
@@ -73,9 +63,8 @@
     - must get your vehicles to the tournament on time, legally
     - illegal shortcuts or illegal parts get you stopped by cops (og nascar cop chase?)
     - can buy a trailer and load up a vehicle
-    - can trailer parts to the race. if you have the part, you can swap it out between races and stay in
+    - can trailer parts to the race. if you have the part, you can swap it out between races and stay in. For this to work, parts must break in a predictable manner (no completely random breaks)
     - chassis have cargo space
-    - 
     - garage has computer. shop in real time. computer gives tutorials and tips an metube
 - Scrapping parts to trade up?
 - Amazon is a money sink, scrapyard is a item sink, facespace is player to player

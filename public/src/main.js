@@ -58,6 +58,7 @@ import {
   CHASSIS_GARAGE_SPACE,
   PART_GARAGE_SPACE,
   MAX_GARAGE_BAYS,
+  listOwnedMechanicTools,
 } from './parts-data.js';
 import { PlayerStore } from './player-store.js';
 import { MechanicQuizSession, JobQuizSession } from './quiz.js';
@@ -98,7 +99,19 @@ const currentUser = {
   ...rawUser,
   isLoggedIn,
   username: isLoggedIn ? (rawUser.username || 'PLAYER') : (rawUser.username || generateGuestName()),
+  jobReward: Number.isFinite(Number(rawUser.jobReward)) ? Number(rawUser.jobReward) : 25,
+  jobRaiseBonus: Number.isFinite(Number(rawUser.jobRaiseBonus)) ? Number(rawUser.jobRaiseBonus) : 5,
 };
+
+function getEffectiveJobReward({ raiseLevel = null, rewardOverride = null } = {}) {
+  if (Number.isFinite(Number(rewardOverride))) return Math.max(0, Math.floor(Number(rewardOverride)));
+  const base = Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 25;
+  const bonus = Number.isFinite(Number(currentUser.jobRaiseBonus)) ? Number(currentUser.jobRaiseBonus) : 5;
+  const level = Number.isFinite(Number(raiseLevel))
+    ? Number(raiseLevel)
+    : (Number.isFinite(Number(playerStore.jobRaiseLevel)) ? Number(playerStore.jobRaiseLevel) : 0);
+  return Math.max(0, Math.floor(base) + Math.max(0, Math.floor(level)) * Math.max(0, Math.floor(bonus)));
+}
 
 // Core Controllers
 const playerStore = new PlayerStore();
@@ -747,6 +760,7 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
     quality,
     isRepair,
     inPlace,
+    inventory: playerStore.inventory,
   });
   activeQuiz = session;
   activeQuizCallback = onResult;
@@ -765,7 +779,7 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
     promptText: 'Loading mastery question from QuizBank...',
     choices: [],
     resultNotice: '',
-    cancelLabel: 'CANCEL',
+    cancelLabel: 'BACK',
     busy: true,
     done: false,
   };
@@ -775,12 +789,18 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
     if (activeQuiz !== session) return;
 
     quizState.busy = false;
+    if (startRes.player) {
+      playerStore.applyServerState(startRes.player);
+    }
     if (startRes.skipped) {
+      // closeSkillCheckQuiz shows the tool-broken confirmation modal when needed
       closeSkillCheckQuiz();
       if (onResult) {
         onResult({
           passed: true,
           brokeItem: Boolean(startRes.brokeItem),
+          brokeTool: Boolean(startRes.brokeTool),
+          brokeToolName: startRes.brokeToolName || null,
           skipped: true,
           count: startRes.count ?? null,
           player: startRes.player || null,
@@ -804,7 +824,7 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
       : 'QuizBank Skill Check Unavailable';
     quizState.choices = [];
     quizState.resultNotice = (err && err.message) || 'Unable to load QuizBank mastery questions. Check your Formbar class enrollment.';
-    quizState.cancelLabel = 'CLOSE';
+    quizState.cancelLabel = 'BACK';
   }
 }
 
@@ -828,9 +848,10 @@ function syncQuizQuestionState() {
       quizState.partName = `INTERVIEW STREAK: ${quizState.hireStreak} / ${quizState.requiredHireStreak}`;
       quizState.cancelLabel = 'LEAVE INTERVIEW';
     } else {
-      const jobPay = Number.isFinite(Number(activeQuiz.rewardPerCorrect))
-        ? Number(activeQuiz.rewardPerCorrect)
-        : (Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 25);
+      const jobPay = getEffectiveJobReward({
+        raiseLevel: activeQuiz.jobRaiseLevel,
+        rewardOverride: activeQuiz.rewardPerCorrect,
+      });
       quizState.actionLabel = `MECHANIC JOB • $${jobPay.toLocaleString()} / CORRECT`;
       quizState.correctCount = activeQuiz.correctCount || 0;
       quizState.earnedCash = activeQuiz.earnedCash || 0;
@@ -858,7 +879,7 @@ async function openJobQuiz() {
   quizChoiceIdx = 0;
 
   const hasJobInitial = playerStore.hasJob !== false;
-  const initialJobPay = Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 25;
+  const initialJobPay = getEffectiveJobReward();
   quizState = {
     isJob: true,
     hasJob: hasJobInitial,
@@ -889,6 +910,16 @@ async function openJobQuiz() {
     await session.start();
     if (activeQuiz !== session) return;
     playerStore.setHasJobFromServer(session.hasJob);
+    if (Number.isFinite(Number(session.jobRaiseLevel))) {
+      playerStore.setJobRaiseLevelFromServer(session.jobRaiseLevel);
+    }
+    if (Number.isFinite(Number(session.jobRaiseBonus))) {
+      currentUser.jobRaiseBonus = Number(session.jobRaiseBonus);
+      if (window.FULL_SEND_USER) window.FULL_SEND_USER.jobRaiseBonus = currentUser.jobRaiseBonus;
+    }
+    if (Number.isFinite(Number(session.rewardPerCorrect)) && window.FULL_SEND_USER) {
+      window.FULL_SEND_USER.effectiveJobReward = Number(session.rewardPerCorrect);
+    }
     quizState.busy = false;
     syncQuizQuestionState();
   } catch (err) {
@@ -899,14 +930,32 @@ async function openJobQuiz() {
     quizState.promptText = 'QuizBank Job Unavailable';
     quizState.choices = [];
     quizState.resultNotice = (err && err.message) || 'Unable to load QuizBank mastery questions. Check your Formbar class enrollment.';
-    quizState.cancelLabel = 'CLOSE';
+    quizState.cancelLabel = 'BACK';
   }
 }
 
+function openToolBrokenModal(toolName) {
+  const name = String(toolName || 'Tool').trim() || 'Tool';
+  openConfirmModal({
+    badge: 'TOOL BROKEN',
+    title: `${name.toUpperCase()} BROKE`,
+    desc: `Your ${name} broke while reducing the skill-check questions and was discarded from inventory. Tools cannot be repaired.`,
+    rightPill: 'GONE',
+    confirmLabel: 'OK',
+    confirmVariant: 'danger',
+    onConfirm: () => {},
+  });
+}
+
 function closeSkillCheckQuiz() {
+  const pendingToolBreak = Boolean(activeQuiz && !activeQuiz.isJob && activeQuiz.brokeTool);
+  const brokenToolName = activeQuiz && activeQuiz.brokeToolName;
   activeQuiz = null;
   activeQuizCallback = null;
   quizState = null;
+  if (pendingToolBreak) {
+    openToolBrokenModal(brokenToolName);
+  }
 }
 
 async function handleQuizAnswer(choiceIdx) {
@@ -929,6 +978,16 @@ async function handleQuizAnswer(choiceIdx) {
       quizState.hireStreak = res.hireStreak ?? session.hireStreak;
       quizState.requiredHireStreak = res.requiredHireStreak ?? session.requiredHireStreak;
       playerStore.setHasJobFromServer(quizState.hasJob);
+      if (Number.isFinite(Number(res.jobRaiseLevel))) {
+        playerStore.setJobRaiseLevelFromServer(res.jobRaiseLevel);
+      }
+      if (Number.isFinite(Number(res.jobRaiseBonus))) {
+        currentUser.jobRaiseBonus = Number(res.jobRaiseBonus);
+        if (window.FULL_SEND_USER) window.FULL_SEND_USER.jobRaiseBonus = currentUser.jobRaiseBonus;
+      }
+      if (Number.isFinite(Number(res.rewardPerCorrect))) {
+        if (window.FULL_SEND_USER) window.FULL_SEND_USER.effectiveJobReward = Number(res.rewardPerCorrect);
+      }
 
       if (res.hired) {
         audio.playMenuSuccess();
@@ -951,7 +1010,7 @@ async function handleQuizAnswer(choiceIdx) {
         const ansTxt = res.correctAnswerText ? ` (Answer: ${res.correctAnswerText})` : '';
         quizState.promptText = `YOU WERE FIRED!${ansTxt}`;
         quizState.resultNotice = '3 MISSED IN A ROW! Answer 5 in a row in Find New Job to get hired again.';
-        quizState.cancelLabel = 'CLOSE';
+        quizState.cancelLabel = 'BACK';
         return;
       }
 
@@ -969,7 +1028,16 @@ async function handleQuizAnswer(choiceIdx) {
           playerStore.setMoneyFromServer(res.playerMoney);
         }
         audio.playMenuCash();
-        quizState.resultNotice = `CORRECT! +$${res.reward || 50} EARNED (TOTAL: $${quizState.earnedCash.toLocaleString()})`;
+        if (res.raised) {
+          const nextPay = getEffectiveJobReward({
+            raiseLevel: res.jobRaiseLevel,
+            rewardOverride: res.rewardPerCorrect,
+          });
+          quizState.resultNotice =
+            `RAISE! +$${Number(res.reward || 0).toLocaleString()} — now $${nextPay.toLocaleString()} / correct (TOTAL: $${quizState.earnedCash.toLocaleString()})`;
+        } else {
+          quizState.resultNotice = `CORRECT! +$${res.reward || 0} EARNED (TOTAL: $${quizState.earnedCash.toLocaleString()})`;
+        }
       } else {
         audio.playMenuError();
         const ansTxt = res.correctAnswerText ? ` — Answer: ${res.correctAnswerText}` : '';
@@ -1019,7 +1087,7 @@ async function handleQuizAnswer(choiceIdx) {
     quizState.done = true;
     quizState.choices = [];
     quizState.resultNotice = (err && err.message) || 'Failed to verify quiz answer.';
-    quizState.cancelLabel = 'CLOSE';
+    quizState.cancelLabel = 'BACK';
   }
 }
 
@@ -1077,8 +1145,20 @@ function openLoginRequiredModal() {
     desc: 'You need to log in with Formbar to unlock all features. Formbar will open in a new tab.',
     confirmLabel: 'LOG IN',
     confirmVariant: 'gold',
-    onConfirm: () => {
-      openFormbarLogin({ fallbackToRedirect: true });
+    onConfirm: async () => {
+      const res = await openFormbarLogin({ fallbackToRedirect: false });
+      if (res && res.blocked) {
+        openConfirmModal({
+          badge: 'POPUP BLOCKED',
+          title: 'ALLOW POPUPS',
+          desc: 'Formbar login needs a new tab. Allow popups for this site, then try again.',
+          confirmLabel: 'TRY AGAIN',
+          confirmVariant: 'gold',
+          onConfirm: () => {
+            openFormbarLogin({ fallbackToRedirect: false });
+          },
+        });
+      }
     },
   });
 }
@@ -4826,12 +4906,19 @@ const uiActions = {
   chooseGateAuth: (idx) => {
     chooseGateAuth(idx);
   },
+  closeGateAuth: () => {
+    audio.playMenuBack();
+    gateAuthOpen = false;
+    gateAuthError = '';
+    gateAuthStatus = '';
+  },
   retryBoot: () => {
     retryBoot();
   },
   openTeacherPanel: () => {
     audio.playMenuSelect();
-    window.open('/teacher', '_blank', 'noopener');
+    // Omit noopener so the teacher tab can window.close() itself after a successful save.
+    window.open('/teacher', '_blank');
   },
   toggleMute: () => {
     audio.toggleMute();
@@ -4912,6 +4999,14 @@ const uiActions = {
   },
   selectOnlineMode: (idx) => {
     confirmOnlineModeSelect(idx);
+  },
+  closeOnlineMode: () => {
+    audio.playMenuBack();
+    closeOnlineModeModal();
+  },
+  backFromOnlineMenu: () => {
+    audio.playMenuBack();
+    openMainMenu({ reopenOnlineModal: true });
   },
   setOnlineTournTab: (tab) => {
     audio.playMenuSelect();
@@ -5595,7 +5690,7 @@ function computeCurrentFocusId(showFocus) {
     return 'online-tourn-start-btn';
   }
   if (m === 'ONLINE_LOBBY') {
-    return null;
+    return 'online-lobby-back-btn';
   }
   if (m === 'TIMETRIAL_MENU') {
     if (menuNav.ttRow === 0) {
@@ -7336,7 +7431,10 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     raceStatus: includeRaceStatus ? buildRaceStatusData() : null,
     onlineLobby: onlineClient.lobbyState,
     onlineRemainingSec: onlineClient.getLobbyRemainingSec(),
-    user: currentUser,
+    user: {
+      ...currentUser,
+      effectiveJobReward: getEffectiveJobReward(),
+    },
     money: playerStore.getMoney(),
     muted: audio.isMuted(),
     connectedPads: latestPads.connectedCount,
@@ -7380,6 +7478,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     garageInspectorLocked,
     garageSpace: playerStore.getGarageSpaceInfo(),
     inventoryCount: playerStore.getInventory().length,
+    mechanicTools: listOwnedMechanicTools(playerStore.inventory),
     getSlotInvCount: (slotKey) => playerStore.getInventoryForSlot(slotKey).length,
     getSlotInventory: (slotKey) => playerStore.getInventoryForSlot(slotKey),
     garageNotice: notices.garage,
@@ -7632,6 +7731,7 @@ function applyGuestSession() {
   currentUser.onlineClassOnly = false;
   currentUser.complexityMultiplier = 1;
   currentUser.jobReward = 25;
+  currentUser.jobRaiseBonus = 5;
   currentUser.allPlayersQuizBypass = false;
   currentUser.quizBypassEnabled = false;
   currentUser.username = generateGuestName();
@@ -7644,6 +7744,8 @@ function applyGuestSession() {
     window.FULL_SEND_USER.onlineClassOnly = false;
     window.FULL_SEND_USER.complexityMultiplier = 1;
     window.FULL_SEND_USER.jobReward = 25;
+    window.FULL_SEND_USER.jobRaiseBonus = 5;
+    window.FULL_SEND_USER.effectiveJobReward = 25;
     window.FULL_SEND_USER.allPlayersQuizBypass = false;
     window.FULL_SEND_USER.quizBypassEnabled = false;
     window.FULL_SEND_USER.username = currentUser.username;
@@ -7668,6 +7770,7 @@ async function applyAuthenticatedSession(user) {
   currentUser.onlineClassOnly = Boolean(user.onlineClassOnly);
   currentUser.complexityMultiplier = Number(user.complexityMultiplier) || 1;
   currentUser.jobReward = Number.isFinite(Number(user.jobReward)) ? Number(user.jobReward) : 25;
+  currentUser.jobRaiseBonus = Number.isFinite(Number(user.jobRaiseBonus)) ? Number(user.jobRaiseBonus) : 5;
   currentUser.allPlayersQuizBypass = Boolean(user.allPlayersQuizBypass);
   currentUser.quizBypassEnabled = Boolean(user.quizBypassEnabled);
 
@@ -7680,6 +7783,7 @@ async function applyAuthenticatedSession(user) {
     window.FULL_SEND_USER.onlineClassOnly = currentUser.onlineClassOnly;
     window.FULL_SEND_USER.complexityMultiplier = currentUser.complexityMultiplier;
     window.FULL_SEND_USER.jobReward = currentUser.jobReward;
+    window.FULL_SEND_USER.jobRaiseBonus = currentUser.jobRaiseBonus;
     window.FULL_SEND_USER.allPlayersQuizBypass = currentUser.allPlayersQuizBypass;
     window.FULL_SEND_USER.quizBypassEnabled = currentUser.quizBypassEnabled;
   }
@@ -7700,7 +7804,7 @@ async function applyAuthenticatedSession(user) {
       playerStore.loadFromServer().catch((err) => console.error('Failed to load career after login:', err)),
       loadUserSettings().catch((err) => console.error('Failed to load user settings after login:', err)),
       leaderboards.loadFromServer().catch((err) => console.error('Failed to load leaderboards after login:', err)),
-      marketplace.loadFacePlaceFromServer().catch((err) => console.error('Failed to load FacePlace after login:', err)),
+      marketplace.loadFaceSpaceFromServer().catch((err) => console.error('Failed to load FaceSpace after login:', err)),
     ]);
     if (gameState.assets) {
       garage.syncUI();
@@ -7710,7 +7814,9 @@ async function applyAuthenticatedSession(user) {
     }
   }
 
-  if (gameState.mode === 'GATE' && gateAuthOpen) {
+  // Fresh login from the gate/title flow should land on the main menu without
+  // reloading the game tab (assets already in memory).
+  if (!prevLoggedIn && gameState.mode === 'GATE') {
     audio.playMenuSelect();
     gateAuthOpen = false;
     openMainMenu();
@@ -7783,9 +7889,18 @@ async function chooseGateAuth(idx) {
   if (idx === 0) {
     audio.playMenuSelect();
     gateAuthError = '';
-    const res = openFormbarLogin({ fallbackToRedirect: true });
-    if (res && res.openedInNewTab) {
-      gateAuthStatus = 'FORMBAR LOGIN OPENED IN NEW TAB — COMPLETE SIGN-IN TO CONTINUE';
+    gateAuthBusy = true;
+    try {
+      // Never navigate this tab — a redirect would reload assets and kill /ws/auth.
+      const res = await openFormbarLogin({ fallbackToRedirect: false });
+      if (res && res.blocked) {
+        gateAuthError = 'POPUP BLOCKED — ALLOW POPUPS FOR THIS SITE, THEN TRY AGAIN';
+        gateAuthStatus = '';
+      } else {
+        gateAuthStatus = 'FORMBAR LOGIN OPENED IN NEW TAB — COMPLETE SIGN-IN TO CONTINUE';
+      }
+    } finally {
+      gateAuthBusy = false;
     }
     return;
   }

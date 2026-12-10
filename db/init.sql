@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS player_saves (
     cup_clears_json TEXT NOT NULL DEFAULT '{}',
     has_job INTEGER NOT NULL DEFAULT 1,
     job_miss_streak INTEGER NOT NULL DEFAULT 0,
+    job_correct_streak INTEGER NOT NULL DEFAULT 0,
+    job_raise_level INTEGER NOT NULL DEFAULT 0,
     save_revision INTEGER NOT NULL DEFAULT 0,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -57,6 +59,8 @@ CREATE TABLE IF NOT EXISTS class_settings (
     quiz_override_url TEXT NOT NULL DEFAULT '',
     complexity_multiplier REAL NOT NULL DEFAULT 1,
     job_reward INTEGER NOT NULL DEFAULT 25,
+    job_raise_bonus INTEGER NOT NULL DEFAULT 5,
+    job_raise_streak INTEGER NOT NULL DEFAULT 20,
     all_players_quiz_bypass INTEGER NOT NULL DEFAULT 0,
     updated_by INTEGER,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,

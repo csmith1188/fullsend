@@ -32,6 +32,10 @@ import {
   isBuildBare,
   isUnlimitedSlot,
   computeBuildStats,
+  findOwnedMechanicTool,
+  applyMechanicToolDiscount,
+  getToolBreakChance,
+  isToolPart,
 } from '../public/src/parts-data.js';
 import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
 import { getTemplatesByGroup } from '../public/src/vehicle-templates.js';
@@ -132,6 +136,8 @@ export function makeDefaultPlayerSave() {
     cupClears: {},
     hasJob: true,
     jobMissStreak: 0,
+    jobCorrectStreak: 0,
+    jobRaiseLevel: 0,
   };
 }
 
@@ -202,13 +208,16 @@ export function sanitizePartInstance(raw, expectedSlot = null) {
   const def = PARTS_CATALOG[raw.partId];
   if (!def) return null;
   if (expectedSlot && def.slot !== expectedSlot) return null;
+  // Tools are inventory-only and never install into vehicle slots.
+  if (expectedSlot && isToolPart(def)) return null;
   const quality = QUALITIES[raw.quality] ? raw.quality : 'STANDARD';
   const uid = typeof raw.uid === 'string' && raw.uid.trim() ? raw.uid.trim().slice(0, 64) : makeUid('part');
   const inst = {
     uid,
     partId: def.id,
     quality,
-    broken: Boolean(raw.broken),
+    // Mechanic tools break by deletion, not the broken flag.
+    broken: isToolPart(def) ? false : Boolean(raw.broken),
   };
   if (raw.listedForSale) inst.listedForSale = true;
   return inst;
@@ -332,12 +341,18 @@ async function savePlayerStateRaw(db, userId, state) {
   const jobMissStreak = Number.isFinite(Number(state.jobMissStreak))
     ? Math.max(0, Math.floor(Number(state.jobMissStreak)))
     : 0;
+  const jobCorrectStreak = Number.isFinite(Number(state.jobCorrectStreak))
+    ? Math.max(0, Math.floor(Number(state.jobCorrectStreak)))
+    : 0;
+  const jobRaiseLevel = Number.isFinite(Number(state.jobRaiseLevel))
+    ? Math.max(0, Math.floor(Number(state.jobRaiseLevel)))
+    : 0;
   const saveRevision = nextSaveRevision(userId, state.saveRevision);
 
   try {
     await db.run(
-      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, save_revision, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, save_revision, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
        ON CONFLICT(user_id) DO UPDATE SET
          money = excluded.money,
          garage_bays = excluded.garage_bays,
@@ -347,16 +362,18 @@ async function savePlayerStateRaw(db, userId, state) {
          cup_clears_json = excluded.cup_clears_json,
          has_job = excluded.has_job,
          job_miss_streak = excluded.job_miss_streak,
+         job_correct_streak = excluded.job_correct_streak,
+         job_raise_level = excluded.job_raise_level,
          save_revision = excluded.save_revision,
          updated_at = CURRENT_TIMESTAMP`,
-      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, saveRevision]
+      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, jobCorrectStreak, jobRaiseLevel, saveRevision]
     );
   } catch (err) {
     // Graceful fallback for minimal test schemas without save_revision column
     if (!String(err && err.message || '').includes('save_revision')) throw err;
     await db.run(
-      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
        ON CONFLICT(user_id) DO UPDATE SET
          money = excluded.money,
          garage_bays = excluded.garage_bays,
@@ -366,23 +383,40 @@ async function savePlayerStateRaw(db, userId, state) {
          cup_clears_json = excluded.cup_clears_json,
          has_job = excluded.has_job,
          job_miss_streak = excluded.job_miss_streak,
+         job_correct_streak = excluded.job_correct_streak,
+         job_raise_level = excluded.job_raise_level,
          updated_at = CURRENT_TIMESTAMP`,
-      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak]
+      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, jobCorrectStreak, jobRaiseLevel]
     );
   }
 
-  return { money, garageBays, activeBuildIdx, builds, inventory, cupClears, hasJob, jobMissStreak, saveRevision };
+  return {
+    money,
+    garageBays,
+    activeBuildIdx,
+    builds,
+    inventory,
+    cupClears,
+    hasJob,
+    jobMissStreak,
+    jobCorrectStreak,
+    jobRaiseLevel,
+    saveRevision,
+  };
 }
 
 async function loadPlayerStateRaw(db, userId) {
   let row;
   try {
     row = await db.get(
-      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, save_revision FROM player_saves WHERE user_id = ?',
+      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, save_revision FROM player_saves WHERE user_id = ?',
       [userId]
     );
   } catch (err) {
-    if (!String(err && err.message || '').includes('save_revision')) throw err;
+    const msg = String(err && err.message || '');
+    if (!msg.includes('save_revision') && !msg.includes('job_correct_streak') && !msg.includes('job_raise_level')) {
+      throw err;
+    }
     row = await db.get(
       'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak FROM player_saves WHERE user_id = ?',
       [userId]
@@ -443,6 +477,12 @@ async function loadPlayerStateRaw(db, userId) {
     hasJob: row.has_job == null ? true : Boolean(row.has_job),
     jobMissStreak: Number.isFinite(Number(row.job_miss_streak))
       ? Math.max(0, Math.floor(Number(row.job_miss_streak)))
+      : 0,
+    jobCorrectStreak: Number.isFinite(Number(row.job_correct_streak))
+      ? Math.max(0, Math.floor(Number(row.job_correct_streak)))
+      : 0,
+    jobRaiseLevel: Number.isFinite(Number(row.job_raise_level))
+      ? Math.max(0, Math.floor(Number(row.job_raise_level)))
       : 0,
     saveRevision,
   };
@@ -878,6 +918,28 @@ export async function resolveFaceSpaceSales(db, userId) {
 // Garage Actions & Server-Authoritative Skill Check Binding
 // ---------------------------------------------------------------------------
 
+function attachMechanicToolDiscount(state, result) {
+  if (!result || !result.ok) return result;
+  const tool = findOwnedMechanicTool(state.inventory, result.action);
+  if (!tool) {
+    return {
+      ...result,
+      toolUid: null,
+      toolPartId: null,
+      toolQuality: null,
+      toolName: null,
+    };
+  }
+  return {
+    ...result,
+    requiredStreak: applyMechanicToolDiscount(result.requiredStreak, true),
+    toolUid: tool.uid,
+    toolPartId: tool.partId,
+    toolQuality: tool.quality,
+    toolName: tool.name,
+  };
+}
+
 export function validateGarageActionOnState(state, { action, buildId, slotKey, partUid }) {
   const validActions = new Set(['install', 'remove', 'repair_installed', 'repair_inventory', 'breakdown']);
   if (!validActions.has(action)) {
@@ -891,8 +953,11 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     }
     const def = PARTS_CATALOG[pInst.partId];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
+    if (isToolPart(def)) {
+      return { ok: false, status: 400, error: 'Mechanic tools cannot be repaired.' };
+    }
     const requiredStreak = getRequiredQuestions(def.complexity, true, false);
-    return {
+    return attachMechanicToolDiscount(state, {
       ok: true,
       action,
       buildId: null,
@@ -903,7 +968,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: true,
       inPlace: false,
       requiredStreak,
-    };
+    });
   }
 
   const buildIdx = buildId
@@ -927,6 +992,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
         error: `Need ${totalInstalled} free garage space (${sp.free} free). Sell parts or buy a Bay in Rainforest > Tools!`,
       };
     }
+    // Breakdown is intentionally unaffected by mechanic tools.
     return {
       ok: true,
       action: 'breakdown',
@@ -938,6 +1004,10 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: false,
       inPlace: false,
       requiredStreak: 5,
+      toolUid: null,
+      toolPartId: null,
+      toolQuality: null,
+      toolName: null,
     };
   }
 
@@ -957,8 +1027,11 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     if (!def || def.slot !== slotKey) {
       return { ok: false, status: 400, error: 'Part does not fit this slot.' };
     }
+    if (isToolPart(def)) {
+      return { ok: false, status: 400, error: 'Mechanic tools cannot be installed on a vehicle.' };
+    }
     const requiredStreak = getRequiredQuestions(def.complexity, false, false);
-    return {
+    return attachMechanicToolDiscount(state, {
       ok: true,
       action,
       buildId: build.id,
@@ -969,7 +1042,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: false,
       inPlace: false,
       requiredStreak,
-    };
+    });
   }
 
   if (action === 'remove') {
@@ -987,7 +1060,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     const def = PARTS_CATALOG[inst.partId];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
     const requiredStreak = getRequiredQuestions(def.complexity, false, false);
-    return {
+    return attachMechanicToolDiscount(state, {
       ok: true,
       action,
       buildId: build.id,
@@ -998,7 +1071,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: false,
       inPlace: false,
       requiredStreak,
-    };
+    });
   }
 
   if (action === 'repair_installed') {
@@ -1008,7 +1081,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     const def = PARTS_CATALOG[inst.partId];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
     const requiredStreak = getRequiredQuestions(def.complexity, true, true);
-    return {
+    return attachMechanicToolDiscount(state, {
       ok: true,
       action,
       buildId: build.id,
@@ -1019,10 +1092,44 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: true,
       inPlace: true,
       requiredStreak,
-    };
+    });
   }
 
   return { ok: false, status: 400, error: 'Unsupported garage action.' };
+}
+
+/**
+ * Roll tool break chance for a matching owned tool and delete it on break.
+ * Always rolls when a toolUid is provided (even if discount was clamped at 1Q).
+ */
+export function consumeMechanicToolUseOnState(state, { toolUid, toolQuality, toolName } = {}) {
+  if (!toolUid) {
+    return { brokeTool: false, toolName: null, player: null };
+  }
+  const idx = state.inventory.findIndex((p) => p && p.uid === toolUid);
+  if (idx < 0) {
+    return { brokeTool: false, toolName: null, player: null };
+  }
+  const chance = getToolBreakChance(toolQuality);
+  const brokeTool = Math.random() < chance;
+  if (!brokeTool) {
+    return { brokeTool: false, toolName: toolName || null, player: null };
+  }
+  const removed = state.inventory.splice(idx, 1)[0];
+  const name = toolName || (PARTS_CATALOG[removed.partId] && PARTS_CATALOG[removed.partId].name) || 'Tool';
+  return { brokeTool: true, toolName: name, player: null };
+}
+
+export async function consumeMechanicToolUse(db, userId, toolInfo) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const result = consumeMechanicToolUseOnState(state, toolInfo);
+    if (!result.brokeTool) {
+      return { ok: true, brokeTool: false, toolName: result.toolName, player: null };
+    }
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, brokeTool: true, toolName: result.toolName, player };
+  });
 }
 
 export async function validateGarageAction(db, userId, params) {
@@ -1422,9 +1529,22 @@ export async function setJobStatus(db, userId, hasJob) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     state.hasJob = Boolean(hasJob);
-    if (state.hasJob) state.jobMissStreak = 0;
+    if (state.hasJob) {
+      state.jobMissStreak = 0;
+      state.jobCorrectStreak = 0;
+    } else {
+      // Fired: clear hidden raise progress and earned raise levels.
+      state.jobCorrectStreak = 0;
+      state.jobRaiseLevel = 0;
+    }
     const saved = await savePlayerStateRaw(db, userId, state);
-    return { ok: true, hasJob: saved.hasJob, player: saved };
+    return {
+      ok: true,
+      hasJob: saved.hasJob,
+      jobRaiseLevel: saved.jobRaiseLevel,
+      jobCorrectStreak: saved.jobCorrectStreak,
+      player: saved,
+    };
   });
 }
 
@@ -1436,6 +1556,40 @@ export async function setJobMissStreak(db, userId, missStreak) {
     const state = await loadPlayerStateRaw(db, userId);
     state.jobMissStreak = streak;
     return savePlayerStateRaw(db, userId, state);
+  });
+}
+
+/**
+ * Apply a work-shift answer to persistent job progress.
+ * Correct answers advance a hidden streak; every `raiseStreakNeeded` earns a raise level.
+ * Wrong answers reset the hidden correct streak (and update miss streak via caller).
+ */
+export async function applyJobWorkAnswerProgress(db, userId, { correct, raiseStreakNeeded = 20 } = {}) {
+  const needed = Math.max(1, Math.floor(Number(raiseStreakNeeded) || 20));
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    let raised = false;
+    if (correct) {
+      state.jobMissStreak = 0;
+      state.jobCorrectStreak = (state.jobCorrectStreak || 0) + 1;
+      if (state.jobCorrectStreak >= needed) {
+        state.jobRaiseLevel = (state.jobRaiseLevel || 0) + 1;
+        state.jobCorrectStreak = 0;
+        raised = true;
+      }
+    } else {
+      state.jobCorrectStreak = 0;
+      state.jobMissStreak = (state.jobMissStreak || 0) + 1;
+    }
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return {
+      ok: true,
+      raised,
+      jobMissStreak: saved.jobMissStreak,
+      jobCorrectStreak: saved.jobCorrectStreak,
+      jobRaiseLevel: saved.jobRaiseLevel,
+      player: saved,
+    };
   });
 }
 

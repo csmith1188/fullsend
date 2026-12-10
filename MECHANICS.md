@@ -11,7 +11,7 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 ### Modes
 - **Build Submenu**: Accessed from the Title Screen (`BUILD`), containing **Garage**, **FaceSpace Marketplace**, **Rainforest.com**, **Practice**, and **Job**.
 - **Practice**: Endless solo (or 2P) free-run on the default track (*Canyon Rallycross*) with no lap limit—just a **Best Lap** counter. Players can enter Practice **without required parts** (missing or already-broken parts apply their mechanical failure effects, with random break effects rerolled at start). No cash payout, no leaderboard submission, and any parts broken during Practice are automatically restored on exit, restart, or disconnect.
-- **Job**: Players start the game with a job. Endless QuizBank mastery quiz shift paying **$25 per correct answer** by default (`$0` on wrong answers; shift continues until leaving). Missed answers are saved, so leaving and reopening the Job menu does not reset the streak. Missing **3 questions in a row** gets the player **fired**; while fired, the Job card becomes **Find New Job**, requiring **5 correct answers in a row** (unpaid) to get hired again.
+- **Job**: Players start the game with a job. Endless QuizBank mastery quiz shift paying **$25 per correct answer** by default (`$0` on wrong answers; shift continues until leaving). Missed answers are saved, so leaving and reopening the Job menu does not reset the streak. Missing **3 questions in a row** gets the player **fired**; while fired, the Job card becomes **Find New Job**, requiring **5 correct answers in a row** (unpaid) to get hired again. A hidden correct streak also persists between Job sessions: every **20 correct answers in a row** (teacher-adjustable) awards a **raise** that adds **+$5** per correct answer (also teacher-adjustable). Raise levels persist across Job sessions while employed; getting **fired** resets raises to base pay. A wrong answer resets only the hidden streak.
 - **Time Trial**: Solo 3-lap run on any track from either cup against a shared top-6 leaderboard (seeded with 5 rival times). No cash payout; refreshes FaceSpace listings.
 - **Contest**: Single winner-takes-all 8-racer grid (7 AI rivals in 1P, 6 in 2P) on a **random map** from the selected Cup (**Green Circle**, **Blue Square**, or **Black Diamond**) using the selected **Low**, **Std**, or **High** tournament class rules for AI bots (and cup lap counts). AI bots automatically balance across all 4 chassis classes around the players' chosen builds (targeting 2 of each chassis). Requires a small upfront entry fee; players must finish in **1st place** to win the cash prize (2nd–8th and DNF pay `$0`). Refreshes FaceSpace listings and resolves FaceSpace sales.
 - **Championship Tournament**: Multi-round 8-racer cup (7 AI rivals in 1P, 6 in 2P; 6 rounds × **7 laps** in **Green Circle Cup**, 6 rounds × 3 laps in **Blue Square Cup**, 6 rounds × 3 laps in **Black Diamond Cup**). Each cup offers **Low**, **Std**, and **High** classes where all AI bots run all Low, all Std, or all High quality parts respectively, balanced across all 4 chassis classes around the starting player build(s). Offline, any race-ready player build may enter any class; entry fee is paid upfront and payouts are awarded only at the end of the tournament.
@@ -283,6 +283,7 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 - For single-part (required) slots, an installed part must be removed before a new part can be installed in that slot.
 - Broken parts stay attached to the vehicle and offer two options: **Remove** (into inventory, requiring free garage space, for standard repair) or **Repair In-Place** (without removing, requiring the same number of questions as removing and installing: **2 to 8** in a row).
 - Additional **Garage Bay** upgrades can be purchased under the **Tools** tab on **Rainforest.com** starting at **$4,000** and increasing by **+$4,000** each level (`$4,000` / `$8,000` / `$12,000` / `$16,000`, up to **5 bays** max / `60` part spaces).
+- **Mechanic Tools** (Ratchet Set, Mig Welder, Jack Set) are inventory-only items bought from Rainforest **Tools** (quality-priced, `baseCost` `$270` → Low **`$300`** / Std **`$500`** / High **`$850`**). They occupy **1** garage space each, show as display-only icons in free space below the Garage **BAYS** card (not selectable/inspectable), cannot be installed on a vehicle, and can be listed on FaceSpace like normal parts.
 
 ### Skill Check Rules
 - **Installing**, **Removing**, or **Repairing** a part triggers a **Mechanic Skill Check** backed by QuizBank mastery questions.
@@ -290,6 +291,14 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
   - Install / Remove: `complexity + 1` questions (**1 to 4** in a row).
   - Repair Broken Part (in inventory): `complexity + 2` questions (**2 to 5** in a row).
   - Repair In-Place (attached to vehicle): `2 × (complexity + 1)` questions (**2 to 8** in a row, equal to Remove + Install without the separate Repair check), no garage space required. Upon completing the skill check, Repair In-Place rolls a flat **30% Break Chance** regardless of part quality; if it breaks, the part stays broken and installed.
+- **Mechanic Tool Discounts** (no stacking; floor **1** question; applied before class complexity multiplier):
+  - **Ratchet Set**: Remove actions cost **1** fewer question.
+  - **Mig Welder**: Repair (inventory) and Repair In-Place actions cost **1** fewer question.
+  - **Jack Set**: Install actions cost **1** fewer question.
+  - If multiple copies of the same tool type are owned, only the **highest quality** copy is used (still only **-1**).
+  - FaceSpace-listed tools do not apply until the listing is cancelled.
+  - When a matching tool is used (including when the streak was already 1 and cannot drop further), it rolls a tool **Break Chance** by quality (**Low** `10%` / **Std** `5%` / **High** `1%`). On break the tool is **deleted** from inventory (not repairable).
+  - **Break Down Build** is unaffected by mechanic tools.
 - **On Failure**:
   - The action is aborted.
   - For Install/Remove, the part rolls its quality's **Break Chance** (`50%` Low / `35%` Standard / `20%` High). If it breaks during Install, it is marked **Broken** in inventory; if it breaks during Remove, it is marked **Broken** and stays attached to the vehicle until removed to inventory for repair.
@@ -307,10 +316,10 @@ The Garage features a radial part wheel around a spinning 16-angle turntable pre
 
 ### Rainforest.com (New Retail)
 - Sells any individual part or bare chassis on demand in **Low**, **Standard**, or **High** quality (plus any of the 6 livery colors for chassis) at a steep **`1.85×`** retail markup.
-- **Tools Tab**: Sells **Garage Bay** upgrades (`+12` part spaces per bay), starting at **$4,000** and increasing by **+$4,000** per level (`$4,000` / `$8,000` / `$12,000` / `$16,000`).
+- **Tools Tab**: Sells **Garage Bay** upgrades (`+12` part spaces per bay), starting at **$4,000** and increasing by **+$4,000** per level (`$4,000` / `$8,000` / `$12,000` / `$16,000`), plus inventory **mechanic tools** (Ratchet Set / Mig Welder / Jack Set) in Low/Std/High quality at the normal Rainforest `1.85×` markup (`baseCost` `$270` → **`$300` / `$500` / `$850`**).
 
 ### Race Cash Payouts & Job Income
-- **Job (Build Submenu)**: Players start with a job. Endless QuizBank shift earning **`$25`** per correct answer by default (`$0` on incorrect answers). Missed-answer streaks persist when leaving and reopening the Job menu. Missing **3 questions in a row** fires the player; getting hired again (**Find New Job**) requires **5 correct answers in a row** with no cash payout.
+- **Job (Build Submenu)**: Players start with a job. Endless QuizBank shift earning **`$25`** per correct answer by default (`$0` on incorrect answers). Missed-answer streaks persist when leaving and reopening the Job menu. Missing **3 questions in a row** fires the player; getting hired again (**Find New Job**) requires **5 correct answers in a row** with no cash payout. A hidden correct streak (default **20** in a row, teacher-adjustable) awards a raise (**+$5** per correct by default, also teacher-adjustable). Raise levels persist between sessions while employed; getting fired resets raises. Wrong answers reset the hidden streak only.
 - **Time Trial & Practice**: **`$0`** (no cash payout).
 - **Online Play (Online Tournament & Online Contest)**: **`$0`** entry fee and **`$0`** payout.
 - **Contests (Single Random-Map Race, Winner Takes All)**: Entry fee is paid upfront; **1st place** wins `3×` entry fee (`$0` for 2nd–6th or DNF), scaled by cup (`1×`/`2×`/`4×`) and class (**Low** `0.60×`, **Std** `1.00×`, **High** `1.70×`):
@@ -394,15 +403,15 @@ Full Send's vehicle parts are implemented as self-contained, auto-discovered ES 
 ### Part Module Interface (`PartDefinition`)
 Ordinary stat-based parts only need metadata and `effects`:
 - `id` (string, required): Unique identifier matching filename (`<id>.js`) and persisted player saves.
-- `slot` (string, required): Slot key (`frontSuspension`, `rearSuspension`, `frontAxle`, `rearAxle`, `frontBrakes`, `rearBrakes`, `steering`, `engine`, `tires`, `transmission`, `drivetrain`, `options`).
-- `category` (string, required): Category subdirectory name.
-- `required` (boolean, required): `true` for required slots, `false` for `options`.
+- `slot` (string, required): Slot key (`frontSuspension`, `rearSuspension`, `frontAxle`, `rearAxle`, `frontBrakes`, `rearBrakes`, `steering`, `engine`, `tires`, `transmission`, `drivetrain`, `options`, or inventory-only `tool`).
+- `category` (string, required): Category subdirectory name (`tools` for mechanic tools).
+- `required` (boolean, required): `true` for required slots, `false` for `options` / `tool`.
 - `name` (string, required): Display name.
 - `baseCost` (number, required): Base retail benchmark before quality & Rainforest multipliers.
 - `weight` (number, required): Weight in lbs.
 - `complexity` (integer `0..3`, required): Skill check complexity tier.
-- `effects` (object, optional): `{ handling, lift, power, torque, wearArmor, impactArmor }`.
-- `meta` (object, optional): Slot metadata such as `{ transmissionMode, maxGears }` or `{ drivetrainMode }`.
+- `effects` (object, optional): `{ handling, lift, power, torque, wearArmor, impactArmor }` (forbidden on `tool` parts).
+- `meta` (object, optional): Slot metadata such as `{ transmissionMode, maxGears }`, `{ drivetrainMode }`, or tool `{ toolAction: 'remove'|'repair'|'install' }`.
 - `featureLabels` (string[], optional): Extra UI summary badges shown in Garage & Marketplaces.
 - `capabilities` (object, optional): Declarative flags synced in online snapshots and queryable via `hasRacerCapability()` / `getRacerCapability()` (e.g. `deepWaterIntake`, `ledLightBar`, `customHorn`).
 - `requirements` (object, optional): `{ chassisIds?, minQuality?, incompatiblePartIds? }` checked by `checkPartRequirements()`.

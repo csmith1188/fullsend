@@ -21,8 +21,13 @@ const {
 const {
   COMPLEXITY_MULTIPLIER_STEPS,
   DEFAULT_JOB_REWARD,
+  DEFAULT_JOB_RAISE_BONUS,
+  DEFAULT_JOB_RAISE_STREAK,
   normalizeComplexityMultiplier,
   normalizeJobReward,
+  normalizeJobRaiseBonus,
+  normalizeJobRaiseStreak,
+  computeJobRewardPerCorrect,
   getEffectiveClassSettings,
   saveClassSettings,
   hasAnyOnlineClassOnlyEnabled,
@@ -57,6 +62,8 @@ function normalizeLeaderboardWeather(weather, isWet = false) {
 }
 
 const JOB_REWARD_PER_CORRECT = DEFAULT_JOB_REWARD;
+const JOB_RAISE_BONUS_DEFAULT = DEFAULT_JOB_RAISE_BONUS;
+const JOB_RAISE_STREAK_DEFAULT = DEFAULT_JOB_RAISE_STREAK;
 const JOB_ANSWER_MIN_INTERVAL_MS = 350;
 
 const MAP_PAR_TIMES = {
@@ -411,6 +418,7 @@ router.get('/player', async (req, res) => {
     let onlineClassOnly = false;
     let complexityMultiplier = 1;
     let jobReward = JOB_REWARD_PER_CORRECT;
+    let jobRaiseBonus = JOB_RAISE_BONUS_DEFAULT;
     let allPlayersQuizBypass = false;
     try {
       const activeClass = await resolveSessionActiveClass(req);
@@ -420,21 +428,32 @@ router.get('/player', async (req, res) => {
       jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward))
         ? Number(classSettings.jobReward)
         : JOB_REWARD_PER_CORRECT;
+      jobRaiseBonus = classSettings && Number.isFinite(Number(classSettings.jobRaiseBonus))
+        ? Number(classSettings.jobRaiseBonus)
+        : JOB_RAISE_BONUS_DEFAULT;
       allPlayersQuizBypass = Boolean(classSettings && classSettings.allPlayersQuizBypass);
     } catch {
       onlineClassOnly = false;
       complexityMultiplier = 1;
       jobReward = JOB_REWARD_PER_CORRECT;
+      jobRaiseBonus = JOB_RAISE_BONUS_DEFAULT;
       allPlayersQuizBypass = false;
     }
     const quizBypassEnabled = res.locals.isTeacher
       ? await getTeacherQuizBypass(userId)
       : false;
+    const effectiveJobReward = computeJobRewardPerCorrect(
+      jobReward,
+      state.jobRaiseLevel,
+      jobRaiseBonus
+    );
     return res.json({
       ...state,
       onlineClassOnly,
       complexityMultiplier,
       jobReward,
+      jobRaiseBonus,
+      effectiveJobReward,
       allPlayersQuizBypass,
       quizBypassEnabled,
     });
@@ -757,6 +776,22 @@ router.post('/garage/action/start', async (req, res) => {
       inPlace: check.inPlace,
     };
 
+    // Consume matching mechanic tool up-front: discount already applied in check.requiredStreak.
+    // Break roll always runs when a tool was selected, even if streak was already 1.
+    let brokeTool = false;
+    let brokeToolName = null;
+    let toolPlayer = null;
+    if (check.toolUid) {
+      const toolRes = await playerService.consumeMechanicToolUse(db, userId, {
+        toolUid: check.toolUid,
+        toolQuality: check.toolQuality,
+        toolName: check.toolName,
+      });
+      brokeTool = Boolean(toolRes && toolRes.brokeTool);
+      brokeToolName = toolRes && toolRes.toolName ? toolRes.toolName : check.toolName || null;
+      if (toolRes && toolRes.player) toolPlayer = toolRes.player;
+    }
+
     const activeClass = await resolveSessionActiveClass(req);
     const classSettings = await getEffectiveClassSettings(activeClass);
 
@@ -777,8 +812,10 @@ router.post('/garage/action/start', async (req, res) => {
           done: true,
           passed: true,
           brokeItem: Boolean(execRes.brokeItem),
+          brokeTool,
+          brokeToolName,
           count: execRes.count ?? null,
-          player: execRes.player,
+          player: execRes.player || toolPlayer,
         })
       );
     }
@@ -819,6 +856,9 @@ router.post('/garage/action/start', async (req, res) => {
         correctStreak: 0,
         scope,
         question: sanitizeQuestionForClient(prepared[0]),
+        brokeTool,
+        brokeToolName,
+        player: toolPlayer,
       });
     });
   } catch (err) {
@@ -962,6 +1002,39 @@ function makeTeacherJobQuestion(rewardPerCorrect = JOB_REWARD_PER_CORRECT, isTea
   };
 }
 
+function buildJobStartPayload({
+  sessionId,
+  hasJob,
+  mode,
+  missStreak,
+  rewardPerCorrect,
+  jobRaiseLevel,
+  jobRaiseBonus,
+  requiredRaiseStreak,
+  baseJobReward,
+  scope,
+  question,
+}) {
+  return {
+    sessionId,
+    hasJob,
+    mode,
+    missStreak,
+    maxMisses: JOB_MAX_MISS_STREAK,
+    hireStreak: 0,
+    requiredHireStreak: JOB_HIRE_STREAK,
+    rewardPerCorrect,
+    baseJobReward,
+    jobRaiseLevel,
+    jobRaiseBonus,
+    requiredRaiseStreak,
+    correctCount: 0,
+    earnedCash: 0,
+    scope,
+    question,
+  };
+}
+
 router.post('/quiz/job/start', async (req, res) => {
   try {
     const userId = req.session.userId;
@@ -972,12 +1045,25 @@ router.post('/quiz/job/start', async (req, res) => {
     const hasJob = playerState.hasJob !== false;
     const mode = hasJob ? 'WORK' : 'JOB_HUNT';
     const missStreak = hasJob ? playerState.jobMissStreak : 0;
+    const jobRaiseLevel = Number.isFinite(Number(playerState.jobRaiseLevel))
+      ? Math.max(0, Math.floor(Number(playerState.jobRaiseLevel)))
+      : 0;
+    const jobCorrectStreak = hasJob && Number.isFinite(Number(playerState.jobCorrectStreak))
+      ? Math.max(0, Math.floor(Number(playerState.jobCorrectStreak)))
+      : 0;
 
     const activeClass = await resolveSessionActiveClass(req);
     const classSettings = await getEffectiveClassSettings(activeClass);
-    const rewardPerCorrect = classSettings && Number.isFinite(Number(classSettings.jobReward))
+    const baseJobReward = classSettings && Number.isFinite(Number(classSettings.jobReward))
       ? Number(classSettings.jobReward)
       : JOB_REWARD_PER_CORRECT;
+    const jobRaiseBonus = classSettings && Number.isFinite(Number(classSettings.jobRaiseBonus))
+      ? Number(classSettings.jobRaiseBonus)
+      : JOB_RAISE_BONUS_DEFAULT;
+    const requiredRaiseStreak = classSettings && Number.isFinite(Number(classSettings.jobRaiseStreak))
+      ? normalizeJobRaiseStreak(classSettings.jobRaiseStreak)
+      : JOB_RAISE_STREAK_DEFAULT;
+    const rewardPerCorrect = computeJobRewardPerCorrect(baseJobReward, jobRaiseLevel, jobRaiseBonus);
 
     const shouldBypassQuiz =
       Boolean(classSettings && classSettings.allPlayersQuizBypass) ||
@@ -995,6 +1081,11 @@ router.post('/quiz/job/start', async (req, res) => {
         maxMisses: JOB_MAX_MISS_STREAK,
         hireStreak: 0,
         requiredHireStreak: JOB_HIRE_STREAK,
+        jobCorrectStreak,
+        jobRaiseLevel,
+        baseJobReward,
+        jobRaiseBonus,
+        requiredRaiseStreak,
         rewardPerCorrect,
         scope: null,
         questions: [teacherQ],
@@ -1008,20 +1099,19 @@ router.post('/quiz/job/start', async (req, res) => {
           console.error('[API] Job quiz session save error:', saveErr);
           return res.status(500).json({ error: 'Failed to initialize job quiz session' });
         }
-        return res.json({
+        return res.json(buildJobStartPayload({
           sessionId,
           hasJob,
           mode,
           missStreak,
-          maxMisses: JOB_MAX_MISS_STREAK,
-          hireStreak: 0,
-          requiredHireStreak: JOB_HIRE_STREAK,
           rewardPerCorrect,
-          correctCount: 0,
-          earnedCash: 0,
+          jobRaiseLevel,
+          jobRaiseBonus,
+          requiredRaiseStreak,
+          baseJobReward,
           scope: null,
           question: sanitizeQuestionForClient(teacherQ),
-        });
+        }));
       });
     }
 
@@ -1041,6 +1131,11 @@ router.post('/quiz/job/start', async (req, res) => {
       maxMisses: JOB_MAX_MISS_STREAK,
       hireStreak: 0,
       requiredHireStreak: JOB_HIRE_STREAK,
+      jobCorrectStreak,
+      jobRaiseLevel,
+      baseJobReward,
+      jobRaiseBonus,
+      requiredRaiseStreak,
       rewardPerCorrect,
       scope,
       questions: prepared,
@@ -1055,20 +1150,19 @@ router.post('/quiz/job/start', async (req, res) => {
         console.error('[API] Job quiz session save error:', saveErr);
         return res.status(500).json({ error: 'Failed to initialize job quiz session' });
       }
-      return res.json({
+      return res.json(buildJobStartPayload({
         sessionId,
         hasJob,
         mode,
         missStreak,
-        maxMisses: JOB_MAX_MISS_STREAK,
-        hireStreak: 0,
-        requiredHireStreak: JOB_HIRE_STREAK,
         rewardPerCorrect,
-        correctCount: 0,
-        earnedCash: 0,
+        jobRaiseLevel,
+        jobRaiseBonus,
+        requiredRaiseStreak,
+        baseJobReward,
         scope,
         question: sanitizeQuestionForClient(prepared[0]),
-      });
+      }));
     });
   } catch (err) {
     const status = err.status || 500;
@@ -1113,9 +1207,18 @@ router.post('/quiz/job/answer', async (req, res) => {
 
     const isCorrect = choiceIdx === currentQ.correctIndex;
     const correctAnswerText = currentQ.choices[currentQ.correctIndex] || '';
-    const rewardPerCorrect = Number.isFinite(Number(active.rewardPerCorrect))
-      ? Number(active.rewardPerCorrect)
-      : JOB_REWARD_PER_CORRECT;
+    const baseJobReward = Number.isFinite(Number(active.baseJobReward))
+      ? Number(active.baseJobReward)
+      : (Number.isFinite(Number(active.rewardPerCorrect)) ? Number(active.rewardPerCorrect) : JOB_REWARD_PER_CORRECT);
+    const jobRaiseBonus = Number.isFinite(Number(active.jobRaiseBonus))
+      ? Number(active.jobRaiseBonus)
+      : JOB_RAISE_BONUS_DEFAULT;
+    const requiredRaiseStreak = Number(active.requiredRaiseStreak) || JOB_RAISE_STREAK_DEFAULT;
+    let jobRaiseLevel = Number.isFinite(Number(active.jobRaiseLevel))
+      ? Math.max(0, Math.floor(Number(active.jobRaiseLevel)))
+      : 0;
+    let rewardPerCorrect = computeJobRewardPerCorrect(baseJobReward, jobRaiseLevel, jobRaiseBonus);
+    active.rewardPerCorrect = rewardPerCorrect;
     const isJobHunt = active.mode === 'JOB_HUNT';
     const maxMisses = Number(active.maxMisses) || JOB_MAX_MISS_STREAK;
     const requiredHireStreak = Number(active.requiredHireStreak) || JOB_HIRE_STREAK;
@@ -1123,6 +1226,7 @@ router.post('/quiz/job/answer', async (req, res) => {
 
     let reward = 0;
     let playerMoney = null;
+    let raised = false;
 
     if (isJobHunt) {
       if (isCorrect) {
@@ -1130,7 +1234,9 @@ router.post('/quiz/job/answer', async (req, res) => {
           ? requiredHireStreak
           : ((active.hireStreak || 0) + 1);
         if (active.hireStreak >= requiredHireStreak) {
-          await playerService.setJobStatus(db, userId, true);
+          const hireRes = await playerService.setJobStatus(db, userId, true);
+          jobRaiseLevel = hireRes.jobRaiseLevel ?? jobRaiseLevel;
+          rewardPerCorrect = computeJobRewardPerCorrect(baseJobReward, jobRaiseLevel, jobRaiseBonus);
           req.session.activeJobQuiz = null;
           return req.session.save(() =>
             res.json({
@@ -1141,11 +1247,15 @@ router.post('/quiz/job/answer', async (req, res) => {
               mode: 'JOB_HUNT',
               fired: false,
               hired: true,
+              raised: false,
               done: true,
               missStreak: 0,
               maxMisses,
               hireStreak: active.hireStreak,
               requiredHireStreak,
+              jobRaiseLevel,
+              jobRaiseBonus,
+              rewardPerCorrect,
               correctCount: active.correctCount,
               earnedCash: active.earnedCash,
               playerMoney: null,
@@ -1157,41 +1267,61 @@ router.post('/quiz/job/answer', async (req, res) => {
         active.hireStreak = 0;
       }
     } else {
+      const progress = await playerService.applyJobWorkAnswerProgress(db, userId, {
+        correct: isCorrect,
+        raiseStreakNeeded: requiredRaiseStreak,
+      });
+      active.missStreak = progress.jobMissStreak;
+      active.jobCorrectStreak = progress.jobCorrectStreak;
+      active.jobRaiseLevel = progress.jobRaiseLevel;
+      jobRaiseLevel = progress.jobRaiseLevel;
+      raised = Boolean(progress.raised);
+      rewardPerCorrect = computeJobRewardPerCorrect(baseJobReward, jobRaiseLevel, jobRaiseBonus);
+      active.rewardPerCorrect = rewardPerCorrect;
+      active.baseJobReward = baseJobReward;
+      active.jobRaiseBonus = jobRaiseBonus;
+
       if (isCorrect) {
-        active.missStreak = 0;
-        await playerService.setJobMissStreak(db, userId, 0);
         reward = rewardPerCorrect;
+        // Pay uses pre-raise rate for the answer that earned the raise, then bump for next Q.
+        if (raised) {
+          const priorLevel = Math.max(0, jobRaiseLevel - 1);
+          reward = computeJobRewardPerCorrect(baseJobReward, priorLevel, jobRaiseBonus);
+          active.rewardPerCorrect = rewardPerCorrect;
+        }
         active.correctCount += 1;
         active.earnedCash += reward;
         const creditRes = await playerService.creditMoney(db, userId, reward);
         playerMoney = creditRes.money;
-      } else {
-        active.missStreak = (active.missStreak || 0) + 1;
-        await playerService.setJobMissStreak(db, userId, active.missStreak);
-        if (active.missStreak >= maxMisses) {
-          await playerService.setJobStatus(db, userId, false);
-          req.session.activeJobQuiz = null;
-          return req.session.save(() =>
-            res.json({
-              correct: false,
-              reward: 0,
-              correctAnswerText,
-              hasJob: false,
-              mode: 'WORK',
-              fired: true,
-              hired: false,
-              done: true,
-              missStreak: active.missStreak,
-              maxMisses,
-              hireStreak: 0,
-              requiredHireStreak,
-              correctCount: active.correctCount,
-              earnedCash: active.earnedCash,
-              playerMoney: null,
-              nextQuestion: null,
-            })
-          );
-        }
+      } else if (active.missStreak >= maxMisses) {
+        const fireRes = await playerService.setJobStatus(db, userId, false);
+        jobRaiseLevel = fireRes.jobRaiseLevel ?? 0;
+        rewardPerCorrect = computeJobRewardPerCorrect(baseJobReward, jobRaiseLevel, jobRaiseBonus);
+        req.session.activeJobQuiz = null;
+        return req.session.save(() =>
+          res.json({
+            correct: false,
+            reward: 0,
+            correctAnswerText,
+            hasJob: false,
+            mode: 'WORK',
+            fired: true,
+            hired: false,
+            raised: false,
+            done: true,
+            missStreak: active.missStreak,
+            maxMisses,
+            hireStreak: 0,
+            requiredHireStreak,
+            jobRaiseLevel,
+            jobRaiseBonus,
+            rewardPerCorrect,
+            correctCount: active.correctCount,
+            earnedCash: active.earnedCash,
+            playerMoney: null,
+            nextQuestion: null,
+          })
+        );
       }
     }
 
@@ -1232,11 +1362,15 @@ router.post('/quiz/job/answer', async (req, res) => {
       mode: active.mode,
       fired: false,
       hired: false,
+      raised,
       done: false,
       missStreak: active.missStreak || 0,
       maxMisses,
       hireStreak: active.hireStreak || 0,
       requiredHireStreak,
+      jobRaiseLevel,
+      jobRaiseBonus,
+      rewardPerCorrect,
       correctCount: active.correctCount,
       earnedCash: active.earnedCash,
       playerMoney,
@@ -1818,6 +1952,8 @@ router.get('/teacher/settings', requireTeacher, async (req, res) => {
       complexityMultiplier: classSettings.complexityMultiplier,
       complexitySteps: COMPLEXITY_MULTIPLIER_STEPS,
       jobReward: classSettings.jobReward,
+      jobRaiseBonus: classSettings.jobRaiseBonus,
+      jobRaiseStreak: classSettings.jobRaiseStreak,
       allPlayersQuizBypass: Boolean(classSettings.allPlayersQuizBypass),
       quizBypassEnabled: Boolean(quizBypassEnabled),
       money: playerState ? Number(playerState.money) || 0 : 0,
@@ -1962,6 +2098,8 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
     let complexityMultiplier = 1;
     let allPlayersQuizBypass = false;
     let jobReward = JOB_REWARD_PER_CORRECT;
+    let jobRaiseBonus = JOB_RAISE_BONUS_DEFAULT;
+    let jobRaiseStreak = JOB_RAISE_STREAK_DEFAULT;
 
     if (perm.canEditClassSettings) {
       onlineClassOnly = Boolean(body.onlineClassOnly);
@@ -1976,6 +2114,22 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
           return res.status(400).json({ error: 'Job reward per question must be a whole number between 0 and 1,000,000.' });
         }
         jobReward = normalizeJobReward(parsedJobReward);
+      }
+
+      if (body.jobRaiseBonus !== undefined && body.jobRaiseBonus !== null && body.jobRaiseBonus !== '') {
+        const parsedRaiseBonus = Math.floor(Number(body.jobRaiseBonus));
+        if (!Number.isFinite(parsedRaiseBonus) || parsedRaiseBonus < 0 || parsedRaiseBonus > 1000000) {
+          return res.status(400).json({ error: 'Job raise bonus must be a whole number between 0 and 1,000,000.' });
+        }
+        jobRaiseBonus = normalizeJobRaiseBonus(parsedRaiseBonus);
+      }
+
+      if (body.jobRaiseStreak !== undefined && body.jobRaiseStreak !== null && body.jobRaiseStreak !== '') {
+        const parsedRaiseStreak = Math.floor(Number(body.jobRaiseStreak));
+        if (!Number.isFinite(parsedRaiseStreak) || parsedRaiseStreak < 1 || parsedRaiseStreak > 10000) {
+          return res.status(400).json({ error: 'Questions needed for a raise must be a whole number between 1 and 10,000.' });
+        }
+        jobRaiseStreak = normalizeJobRaiseStreak(parsedRaiseStreak);
       }
 
       if (quizOverrideUrl) {
@@ -2014,6 +2168,8 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
         quizOverrideUrl,
         complexityMultiplier,
         jobReward,
+        jobRaiseBonus,
+        jobRaiseStreak,
         allPlayersQuizBypass,
         updatedBy: userId,
       });
@@ -2061,6 +2217,8 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
       quizOverrideUrl: effectiveClassSettings.quizOverrideUrl || '',
       complexityMultiplier: effectiveClassSettings.complexityMultiplier,
       jobReward: effectiveClassSettings.jobReward,
+      jobRaiseBonus: effectiveClassSettings.jobRaiseBonus,
+      jobRaiseStreak: effectiveClassSettings.jobRaiseStreak,
       allPlayersQuizBypass: Boolean(effectiveClassSettings.allPlayersQuizBypass),
       quizBypassEnabled: Boolean(savedBypass),
       money: teacherMoney,

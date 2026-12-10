@@ -413,6 +413,38 @@
             <button type="button" class="quick" data-job-reward="500">$500</button>
           </div>
         </div>
+
+        <div class="field-group">
+          <label class="field-label" for="job-raise-streak">Questions Needed For Raise</label>
+          <div class="input-row">
+            <input type="number" id="job-raise-streak" min="1" max="10000" step="1" value="20" />
+          </div>
+          <div class="hint" style="margin-top:6px;">
+            Hidden correct-answer streak required to earn a raise. Progress persists between job sessions; a wrong answer resets it.
+          </div>
+          <div class="quick-row">
+            <button type="button" class="quick" data-job-raise-streak="10">10</button>
+            <button type="button" class="quick" data-job-raise-streak="20">20 (Default)</button>
+            <button type="button" class="quick" data-job-raise-streak="30">30</button>
+            <button type="button" class="quick" data-job-raise-streak="50">50</button>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="job-raise-bonus">Raise Bonus Per Level ($)</label>
+          <div class="input-row">
+            <input type="number" id="job-raise-bonus" min="0" max="1000000" step="1" value="5" />
+          </div>
+          <div class="hint" style="margin-top:6px;">
+            Each raise adds this amount to pay per correct answer. Raises persist between job sessions, but getting fired resets them.
+          </div>
+          <div class="quick-row">
+            <button type="button" class="quick" data-job-raise-bonus="5">$5 (Default)</button>
+            <button type="button" class="quick" data-job-raise-bonus="10">$10</button>
+            <button type="button" class="quick" data-job-raise-bonus="25">$25</button>
+            <button type="button" class="quick" data-job-raise-bonus="50">$50</button>
+          </div>
+        </div>
       </section>
 
       <section class="card">
@@ -514,6 +546,8 @@
     const complexityTicksEl = document.getElementById('complexity-ticks');
     const complexityPreviewEl = document.getElementById('complexity-preview');
     const jobRewardEl = document.getElementById('job-reward');
+    const jobRaiseBonusEl = document.getElementById('job-raise-bonus');
+    const jobRaiseStreakEl = document.getElementById('job-raise-streak');
     const allPlayersQuizBypassEl = document.getElementById('all-players-quiz-bypass');
     const quizBypassEnabledEl = document.getElementById('quiz-bypass-enabled');
     const teacherMoneyEl = document.getElementById('teacher-money');
@@ -602,11 +636,19 @@
       testUrlBtn.disabled = disabled;
       complexitySliderEl.disabled = disabled;
       jobRewardEl.disabled = disabled;
+      jobRaiseBonusEl.disabled = disabled;
+      jobRaiseStreakEl.disabled = disabled;
       allPlayersQuizBypassEl.disabled = disabled;
       Array.from(complexityTicksEl.children).forEach((btn) => {
         btn.disabled = disabled;
       });
       document.querySelectorAll('button.quick[data-job-reward]').forEach((btn) => {
+        btn.disabled = disabled;
+      });
+      document.querySelectorAll('button.quick[data-job-raise-bonus]').forEach((btn) => {
+        btn.disabled = disabled;
+      });
+      document.querySelectorAll('button.quick[data-job-raise-streak]').forEach((btn) => {
         btn.disabled = disabled;
       });
       if (disabled && reason) {
@@ -654,6 +696,8 @@
         quizOverrideEnabledEl.checked = Boolean(data.quizOverrideEnabled);
         setComplexitySliderByValue(data.complexityMultiplier ?? 1);
         jobRewardEl.value = Number.isFinite(Number(data.jobReward)) ? Math.floor(Number(data.jobReward)) : 25;
+        jobRaiseBonusEl.value = Number.isFinite(Number(data.jobRaiseBonus)) ? Math.floor(Number(data.jobRaiseBonus)) : 5;
+        jobRaiseStreakEl.value = Number.isFinite(Number(data.jobRaiseStreak)) ? Math.floor(Number(data.jobRaiseStreak)) : 20;
         allPlayersQuizBypassEl.checked = Boolean(data.allPlayersQuizBypass);
         quizBypassEnabledEl.checked = Boolean(data.quizBypassEnabled);
         teacherMoneyEl.value = Number.isFinite(Number(data.money)) ? Math.floor(Number(data.money)) : 0;
@@ -718,6 +762,18 @@
       });
     });
 
+    document.querySelectorAll('button.quick[data-job-raise-bonus]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        jobRaiseBonusEl.value = btn.getAttribute('data-job-raise-bonus') || '5';
+      });
+    });
+
+    document.querySelectorAll('button.quick[data-job-raise-streak]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        jobRaiseStreakEl.value = btn.getAttribute('data-job-raise-streak') || '20';
+      });
+    });
+
     unlockTestGarageBtn.addEventListener('click', async () => {
       const targetFormbarId = testGarageFormbarIdEl.value.trim();
       const targetLabel = targetFormbarId
@@ -779,6 +835,8 @@
             quizOverrideUrl: quizOverrideUrlEl.value.trim(),
             complexityMultiplier: getSelectedComplexityMultiplier(),
             jobReward: jobRewardEl.value,
+            jobRaiseBonus: jobRaiseBonusEl.value,
+            jobRaiseStreak: jobRaiseStreakEl.value,
             allPlayersQuizBypass: allPlayersQuizBypassEl.checked,
             quizBypassEnabled: quizBypassEnabledEl.checked,
             money: teacherMoneyEl.value,
@@ -792,6 +850,8 @@
         updateScopeBadge(data);
         setComplexitySliderByValue(data.complexityMultiplier ?? 1);
         jobRewardEl.value = data.jobReward ?? 25;
+        jobRaiseBonusEl.value = data.jobRaiseBonus ?? 5;
+        jobRaiseStreakEl.value = data.jobRaiseStreak ?? 20;
         teacherMoneyEl.value = data.money;
         let cashSummary = 'Cash $' + Number(data.money || 0).toLocaleString();
         if (data.moneyTarget && !data.moneyTarget.isSelf) {
@@ -805,15 +865,23 @@
             'ok',
             'Settings saved for ' + (data.activeClass ? ('Formbar Class #' + data.activeClass) : 'Server Default') +
             ' (Complexity ' + data.complexityMultiplier + 'x, Job $' + Number(data.jobReward || 0).toLocaleString() +
-            '/Q, ' + cashSummary + ').'
+            '/Q, Raise every ' + Number(data.jobRaiseStreak || 20) +
+            ' (+$' + Number(data.jobRaiseBonus || 0).toLocaleString() +
+            '), ' + cashSummary + '). Closing…'
           );
         } else {
           setBox(
             saveStatusEl,
             'ok',
-            'Personal teacher controls saved (' + cashSummary + '). Class settings were not modified.'
+            'Personal teacher controls saved (' + cashSummary + '). Closing…'
           );
         }
+        // Teacher panel is opened via window.open from the game; close on successful save.
+        window.setTimeout(() => {
+          window.close();
+          // If the browser blocks close (e.g. tab opened manually), leave the success message.
+          setBox(saveStatusEl, 'ok', 'Settings saved. You can close this tab.');
+        }, 250);
       } catch (err) {
         setBox(saveStatusEl, 'err', err.message || 'Could not save settings.');
       } finally {

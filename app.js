@@ -13,6 +13,7 @@ const { get, run, all } = require('./lib/db');
 const { verifyFormbarToken, fetchLiveFormbarActiveClass, fetchUserActiveClass } = require('./lib/formbar-auth');
 const {
   DEFAULT_JOB_REWARD,
+  DEFAULT_JOB_RAISE_BONUS,
   getEffectiveClassSettings,
   hasAnyOnlineClassOnlyEnabled,
   getTeacherQuizBypass,
@@ -30,8 +31,12 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function renderAuthCallbackHtml(username) {
+function renderAuthCallbackHtml(username, userPayload = null) {
   const safeName = escapeHtml(username || 'Player');
+  const payloadJson = JSON.stringify(userPayload || { isLoggedIn: true, username: username || 'Player' })
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -69,6 +74,12 @@ function renderAuthCallbackHtml(username) {
       line-height: 1.5;
       color: #cfe0ff;
     }
+    #hint {
+      display: none;
+      margin-top: 8px;
+      font-size: 13px;
+      color: #9db4e0;
+    }
     .actions {
       display: flex;
       gap: 10px;
@@ -101,14 +112,68 @@ function renderAuthCallbackHtml(username) {
     <p>Logged in as <strong>${safeName}</strong>. Your game tab has been updated — you can close this tab now.</p>
     <div class="actions">
       <button type="button" onclick="window.close()">Close Tab</button>
-      <a href="/">Open Full Send</a>
     </div>
+    <p id="hint">If this tab did not close automatically, close it manually and return to your game.</p>
   </div>
   <script>
-    try { window.close(); } catch (e) {}
+    (function () {
+      var user = ${payloadJson};
+      var notified = false;
+      function notifyGame() {
+        if (notified) return;
+        notified = true;
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            var bc = new BroadcastChannel('fullsend-auth');
+            bc.postMessage({ type: 'auth_update', user: user });
+            bc.postMessage({ type: 'auth_close_login' });
+            bc.close();
+          }
+        } catch (e) {}
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage({ type: 'fullsend_auth_update', user: user }, window.location.origin);
+            window.opener.postMessage({ type: 'fullsend_auth_close_login' }, window.location.origin);
+          }
+        } catch (e) {}
+      }
+      function tryClose() {
+        try { window.close(); } catch (e) {}
+      }
+      notifyGame();
+      tryClose();
+      var tries = 0;
+      var timer = setInterval(function () {
+        tries += 1;
+        tryClose();
+        if (tries >= 15) {
+          clearInterval(timer);
+          var hint = document.getElementById('hint');
+          if (hint) hint.style.display = 'block';
+        }
+      }, 120);
+    })();
   </script>
 </body>
 </html>`;
+}
+
+function buildFormbarOAuthUrl(clientId = null) {
+  let redirectUrl = config.loginRedirectUrl;
+  if (clientId) {
+    redirectUrl = `${config.loginRedirectUrl}?clientId=${encodeURIComponent(clientId)}`;
+  }
+  return `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(redirectUrl)}`;
+}
+
+function resolvePendingAuthClientId(req) {
+  const rawQuery = typeof req.query.clientId === 'string' ? req.query.clientId.trim() : '';
+  if (CLIENT_ID_RE.test(rawQuery)) return rawQuery;
+  const rawSession = req.session && typeof req.session.pendingAuthClientId === 'string'
+    ? req.session.pendingAuthClientId.trim()
+    : '';
+  if (CLIENT_ID_RE.test(rawSession)) return rawSession;
+  return null;
 }
 
 async function buildClientUserPayload(reqSession) {
@@ -123,6 +188,7 @@ async function buildClientUserPayload(reqSession) {
       onlineClassOnly: false,
       complexityMultiplier: 1,
       jobReward: DEFAULT_JOB_REWARD,
+      jobRaiseBonus: DEFAULT_JOB_RAISE_BONUS,
       allPlayersQuizBypass: false,
       quizBypassEnabled: false,
     };
@@ -148,6 +214,7 @@ async function buildClientUserPayload(reqSession) {
   let onlineClassOnly = false;
   let complexityMultiplier = 1;
   let jobReward = DEFAULT_JOB_REWARD;
+  let jobRaiseBonus = DEFAULT_JOB_RAISE_BONUS;
   let allPlayersQuizBypass = false;
   let quizBypassEnabled = false;
   try {
@@ -183,11 +250,15 @@ async function buildClientUserPayload(reqSession) {
     onlineClassOnly = Boolean(classSettings && classSettings.onlineClassOnly);
     complexityMultiplier = (classSettings && classSettings.complexityMultiplier) || 1;
     jobReward = classSettings && Number.isFinite(Number(classSettings.jobReward)) ? Number(classSettings.jobReward) : DEFAULT_JOB_REWARD;
+    jobRaiseBonus = classSettings && Number.isFinite(Number(classSettings.jobRaiseBonus))
+      ? Number(classSettings.jobRaiseBonus)
+      : DEFAULT_JOB_RAISE_BONUS;
     allPlayersQuizBypass = Boolean(classSettings && classSettings.allPlayersQuizBypass);
   } catch {
     onlineClassOnly = false;
     complexityMultiplier = 1;
     jobReward = DEFAULT_JOB_REWARD;
+    jobRaiseBonus = DEFAULT_JOB_RAISE_BONUS;
     allPlayersQuizBypass = false;
   }
   if (isTeacher && reqSession.userId != null) {
@@ -207,6 +278,7 @@ async function buildClientUserPayload(reqSession) {
     onlineClassOnly,
     complexityMultiplier,
     jobReward,
+    jobRaiseBonus,
     allPlayersQuizBypass,
     quizBypassEnabled,
   };
@@ -342,12 +414,9 @@ app.get('/debug', isAuthenticated, async (req, res) => {
 
 // Formbar OAuth login/logout (must be before isAuthenticated)
 app.get('/login', async (req, res) => {
-  const oauthUrl = `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`;
-
   if (req.query.token) {
-    const pendingAuthClientId = (req.session && typeof req.session.pendingAuthClientId === 'string')
-      ? req.session.pendingAuthClientId
-      : null;
+    const pendingAuthClientId = resolvePendingAuthClientId(req);
+    const popupFlow = Boolean(pendingAuthClientId);
     const oldSessionId = req.sessionID || null;
 
     const verification = await verifyFormbarToken(String(req.query.token));
@@ -399,33 +468,50 @@ app.get('/login', async (req, res) => {
         req.session.permissions = permissions;
         req.session.activeClass = activeClass;
         req.session.formbarRefreshToken = refreshToken;
+        // Do not carry the pending popup client id into the authenticated session.
+        delete req.session.pendingAuthClientId;
 
         const userPayload = await buildClientUserPayload(req.session);
 
         req.session.save((err) => {
           if (err) console.error('[FullSend] Session save error:', err);
-          const delivered = authWsHandle
-            ? authWsHandle.notifyLogin({
-                clientId: pendingAuthClientId,
-                oldSessionId,
-                newSessionId: req.sessionID,
-                user: userPayload,
-              })
-            : 0;
-          if (pendingAuthClientId && delivered > 0) {
+
+          const notifyOriginalTab = () => {
+            if (!authWsHandle) return;
+            authWsHandle.notifyLogin({
+              clientId: pendingAuthClientId,
+              oldSessionId,
+              newSessionId: req.sessionID,
+              user: userPayload,
+            });
+          };
+
+          // Popup / new-tab login must never load the game here — that would
+          // leave a second Full Send instance open and reload assets.
+          if (popupFlow) {
             res.setHeader('Cache-Control', 'no-store');
-            return res.send(renderAuthCallbackHtml(userPayload.username));
+            // Notify only AFTER this response is sent so the new session cookie
+            // is in the browser before the game tab hydrates. Notifying earlier
+            // caused 401s that re-opened Formbar login.
+            res.once('finish', notifyOriginalTab);
+            return res.send(renderAuthCallbackHtml(userPayload.username, userPayload));
           }
+          notifyOriginalTab();
           res.redirect('/');
         });
       });
     } catch (err) {
       console.error('[FullSend] Login DB error:', err.message);
+      if (popupFlow) {
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(500).send(renderAuthCallbackHtml('Player', null));
+      }
       res.redirect('/');
     }
   } else {
     const rawClientId = typeof req.query.clientId === 'string' ? req.query.clientId.trim() : '';
     const validClientId = CLIENT_ID_RE.test(rawClientId) ? rawClientId : null;
+    const oauthUrl = buildFormbarOAuthUrl(validClientId);
     if (validClientId && req.session) {
       req.session.pendingAuthClientId = validClientId;
       return req.session.save((err) => {
@@ -585,6 +671,7 @@ app.get('/', async (req, res) => {
     onlineClassOnly: payload.onlineClassOnly,
     complexityMultiplier: payload.complexityMultiplier,
     jobReward: payload.jobReward,
+    jobRaiseBonus: payload.jobRaiseBonus,
     allPlayersQuizBypass: payload.allPlayersQuizBypass,
     quizBypassEnabled: payload.quizBypassEnabled,
   });

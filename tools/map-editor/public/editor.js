@@ -116,6 +116,7 @@ const state = {
   heightHardness: 0.50,
   heightNoiseScale: 18,
   noiseStrokeSeed: 0,
+  plateauStrokeHeight: null, // sampled under cursor on mouse-down for Plateau strokes
   heightTarget: 12,
   gradStartH: 24,
   gradEndH: 10,
@@ -599,6 +600,9 @@ function applyBrushAt(wx, wy, shiftKey) {
     let tool = state.heightTool;
     if (shiftKey && tool === 'raise') tool = 'lower';
     else if (shiftKey && tool === 'lower') tool = 'raise';
+    const targetHeight = tool === 'plateau' && Number.isFinite(state.plateauStrokeHeight)
+      ? state.plateauStrokeHeight
+      : state.heightTarget;
     const rect = paintHeightDab(state, wx, wy, {
       radius: state.heightRadius,
       strength: state.heightStrength,
@@ -606,7 +610,7 @@ function applyBrushAt(wx, wy, shiftKey) {
       noiseScale: state.heightNoiseScale,
       noiseSeed: state.noiseStrokeSeed,
       mode: tool,
-      targetHeight: state.heightTarget,
+      targetHeight,
       wallMask: state.heightWallMask,
       shape: state.brushShape,
       angleDeg: state.brushAngleDeg,
@@ -753,6 +757,13 @@ canvas2D.addEventListener('mousedown', (e) => {
   if (state.mode === 'height' && state.heightTool === 'noise') {
     state.noiseStrokeSeed = Math.floor(Math.random() * 100000);
   }
+  if (state.mode === 'height' && state.heightTool === 'plateau') {
+    const ix = clamp(Math.floor(w.x), 0, state.width - 1);
+    const iy = clamp(Math.floor(w.y), 0, state.height - 1);
+    state.plateauStrokeHeight = state.heightFloat[iy * state.width + ix] || 0;
+  } else {
+    state.plateauStrokeHeight = null;
+  }
   state.pendingSnapshot = captureSnapshot(getAffectedLayersForCurrentMode());
   state.painting = true;
   state.lastPaintPos = { x: w.x, y: w.y };
@@ -873,6 +884,7 @@ window.addEventListener('mouseup', () => {
   if (state.painting) {
     state.painting = false;
     state.lastPaintPos = null;
+    state.plateauStrokeHeight = null;
     pushUndo(state.pendingSnapshot);
     state.pendingSnapshot = null;
     sync3D(state.mode === 'scenery' || state.mode === 'height');
@@ -2038,11 +2050,14 @@ function bindUI() {
         b.classList.toggle('active', b.dataset.htool === state.heightTool);
       });
       const isGrad = state.heightTool === 'linear' || state.heightTool === 'radial';
+      const isPlateau = state.heightTool === 'plateau';
       $('height-brush-opts').classList.toggle('hidden', isGrad);
       $('height-grad-opts').classList.toggle('hidden', !isGrad);
       $('grad-width-row').classList.toggle('hidden', state.heightTool !== 'linear');
-      $('height-hardness-row').classList.toggle('hidden', state.heightTool !== 'plateau');
+      $('height-hardness-row').classList.toggle('hidden', !isPlateau);
       $('height-noise-scale-row').classList.toggle('hidden', state.heightTool !== 'noise');
+      $('height-target-row')?.classList.toggle('hidden', isPlateau || isGrad);
+      $('height-plateau-hint')?.classList.toggle('hidden', !isPlateau);
     });
   });
   $('height-radius').addEventListener('input', (e) => {

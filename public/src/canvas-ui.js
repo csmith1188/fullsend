@@ -38,6 +38,8 @@ import {
   getFaceSpaceSellPrice,
   getFaceSpaceChassisSellPrice,
   getRequiredQuestions,
+  previewGarageActionQuestions,
+  getToolEffectLabel,
   getAllInstalledParts,
   getInstalledPartsForSlot,
   RAINFOREST_CATEGORIES,
@@ -1661,6 +1663,18 @@ export class CanvasMenuUI {
       color: COL.gold,
       font: FONT.SMALL,
     });
+    this._drawButton(ctx, {
+      id: 'gate-auth-back-btn',
+      x: fx + fw - 136,
+      y: fy + 16,
+      w: 120,
+      h: 36,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.closeGateAuth,
+    });
 
     ctx.font = FONT.HEAD;
     ctx.fillStyle = '#ffffff';
@@ -1989,7 +2003,9 @@ export class CanvasMenuUI {
         icon: 'job',
         sub: vm.hasJob === false
           ? 'FIRED! ANSWER 5 IN A ROW TO GET HIRED'
-          : `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 25).toLocaleString()} EACH`,
+          : `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.effectiveJobReward))
+            ? Number(vm.user.effectiveJobReward)
+            : (vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 25)).toLocaleString()} EACH`,
         disabled: false,
         onClick: vm.actions.openJob,
       },
@@ -2022,7 +2038,7 @@ export class CanvasMenuUI {
 
   // -------------------------------------------------------------------------
   // -------------------------------------------------------------------------
-  // 1C. ONLINE SINGLE RACE MENU (FULL-SCREEN, NO BACK BUTTON)
+  // 1C. ONLINE SINGLE RACE MENU
   // -------------------------------------------------------------------------
   _renderOnlineSingleMenu(ctx, vm, focusId) {
     const fw = 1244;
@@ -2038,7 +2054,7 @@ export class CanvasMenuUI {
     const legalCount = vm.legalRaceBuildCount || 0;
     const hasAnyLegalCar = legalCount > 0;
 
-    // --- HEADER BAR (NO BACK BUTTON) ---
+    // --- HEADER BAR ---
     const topY = fy + 10;
     const headerTitle = 'ONLINE CONTEST';
     const headerW = this._measurePillWidth(ctx, headerTitle, FONT.HEAD, { minW: 260, padX: 28 });
@@ -2193,26 +2209,38 @@ export class CanvasMenuUI {
       warnMsg,
     });
 
-    // --- BOTTOM CTA (NO BACK BUTTON) ---
-    const btnW = 360;
+    // --- BOTTOM ACTION BUTTONS ---
+    const btnW = 300;
     const btnY = fy + fh - 58;
     this._drawButton(ctx, {
       id: 'online-single-start-btn',
-      x: Math.round(UI_W * 0.5 - btnW * 0.5),
+      x: Math.round(UI_W * 0.5 - btnW - 12),
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
-      label: 'PLAY ONLINE CONTEST',
+      label: 'PLAY ONLINE',
       variant: 'secondary',
       font: FONT.HEAD,
       disabled: !hasAnyLegalCar,
       focusId,
       onClick: vm.actions.joinOnlineSingle,
     });
+    this._drawButton(ctx, {
+      id: 'online-single-back-btn',
+      x: Math.round(UI_W * 0.5 + 12),
+      y: btnY,
+      w: btnW,
+      h: DIM.BTN_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.HEAD,
+      focusId,
+      onClick: vm.actions.backFromOnlineMenu,
+    });
   }
 
   // -------------------------------------------------------------------------
-  // 1D. ONLINE TOURNAMENT MENU (JOIN ANY ELIGIBLE + CREATE CUSTOM, NO BACK BTN)
+  // 1D. ONLINE TOURNAMENT MENU (JOIN ANY ELIGIBLE + CREATE CUSTOM)
   // -------------------------------------------------------------------------
   _renderOnlineTournamentMenu(ctx, vm, focusId) {
     const fw = 1244;
@@ -2226,7 +2254,7 @@ export class CanvasMenuUI {
     const isLocal = vm.onlineScope === 'local';
     const activeTab = vm.onlineTournTab === 'CREATE_CUSTOM' ? 'CREATE_CUSTOM' : 'JOIN_ANY';
 
-    // --- HEADER BAR WITH TWO TABS UP TOP (NO BACK BUTTON) ---
+    // --- HEADER BAR WITH TWO TABS UP TOP ---
     const topY = fy + 10;
     const headerTitle = 'ONLINE TOURNAMENT';
     const headerW = this._measurePillWidth(ctx, headerTitle, FONT.HEAD, { minW: 244, padX: 28 });
@@ -2454,19 +2482,32 @@ export class CanvasMenuUI {
         warnMsg,
       });
 
-      // Bottom CTA (NO BACK BUTTON)
+      // Bottom action buttons
+      const joinBtnW = 300;
       this._drawButton(ctx, {
         id: 'online-tourn-join-any-btn',
-        x: Math.round(UI_W * 0.5 - btnW * 0.5),
+        x: Math.round(UI_W * 0.5 - joinBtnW - 12),
         y: btnY,
-        w: btnW,
+        w: joinBtnW,
         h: DIM.BTN_H,
-        label: 'JOIN ANY ELIGIBLE',
+        label: 'JOIN ANY',
         variant: 'secondary',
         font: FONT.HEAD,
         disabled: legalCount === 0,
         focusId,
         onClick: vm.actions.joinOnlineAnyTournament,
+      });
+      this._drawButton(ctx, {
+        id: 'online-tourn-back-btn',
+        x: Math.round(UI_W * 0.5 + 12),
+        y: btnY,
+        w: joinBtnW,
+        h: DIM.BTN_H,
+        label: 'BACK',
+        variant: 'danger',
+        font: FONT.HEAD,
+        focusId,
+        onClick: vm.actions.backFromOnlineMenu,
       });
       return;
     }
@@ -2665,12 +2706,13 @@ export class CanvasMenuUI {
       headerLabel: `${activeClass.label} RIGS`,
     });
 
-    // --- BOTTOM CTA (NO BACK BUTTON) ---
+    // --- BOTTOM ACTION BUTTONS ---
+    const createBtnW = 300;
     this._drawButton(ctx, {
       id: 'online-tourn-start-btn',
-      x: Math.round(UI_W * 0.5 - btnW * 0.5),
+      x: Math.round(UI_W * 0.5 - createBtnW - 12),
       y: btnY,
-      w: btnW,
+      w: createBtnW,
       h: DIM.BTN_H,
       label: 'CREATE LOBBY',
       variant: 'secondary',
@@ -2679,10 +2721,22 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.joinOnlineTournament,
     });
+    this._drawButton(ctx, {
+      id: 'online-tourn-back-btn',
+      x: Math.round(UI_W * 0.5 + 12),
+      y: btnY,
+      w: createBtnW,
+      h: DIM.BTN_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.HEAD,
+      focusId,
+      onClick: vm.actions.backFromOnlineMenu,
+    });
   }
 
   // -------------------------------------------------------------------------
-  // 2. ONLINE MATCHMAKING LOBBY (NO BACK BUTTON)
+  // 2. ONLINE MATCHMAKING LOBBY
   // -------------------------------------------------------------------------
   _renderOnlineLobby(ctx, vm, focusId) {
     const fw = 980;
@@ -2715,20 +2769,33 @@ export class CanvasMenuUI {
           ? `ONLINE ${lobby.cupName || lobbyCup.shortName} • ${lobby.classLabel || lobbyClass.fullLabel}`
           : 'ONLINE CONTEST');
 
+    const innerX = fx + 24;
+    const innerW = fw - 48;
+    const lobbyBackW = 100;
     const lobbyTitleW = this._measurePillWidth(ctx, lobbyTitle, FONT.BODY, {
-      minW: 320,
+      minW: 280,
       padX: 32,
-      maxW: fw - 48,
+      maxW: innerW - lobbyBackW - 12,
     });
-    this._drawPill(ctx, Math.round(UI_W * 0.5 - lobbyTitleW * 0.5), fy + 16, lobbyTitleW, 38, lobbyTitle, {
+    this._drawPill(ctx, innerX, fy + 16, lobbyTitleW, 38, lobbyTitle, {
       bg: '#0c2438',
       border: isTournLobby ? COL.gold : COL.cyan,
       color: isTournLobby ? COL.gold : COL.cyan,
       font: FONT.BODY,
     });
+    this._drawButton(ctx, {
+      id: 'online-lobby-back-btn',
+      x: fx + fw - 24 - lobbyBackW,
+      y: fy + 16,
+      w: lobbyBackW,
+      h: 38,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.cancelOnline,
+    });
 
-    const innerX = fx + 24;
-    const innerW = fw - 48;
     const remainingSec = vm.onlineRemainingSec;
     const isError = Boolean(lobby.error);
     const isLookingForMore = lobby.status === 'LOOKING_FOR_MORE';
@@ -2849,7 +2916,7 @@ export class CanvasMenuUI {
   }
 
   // -------------------------------------------------------------------------
-  // 2B. PLAY ONLINE MODE SELECT MODAL (COMPACT, NO BACK BUTTON)
+  // 2B. PLAY ONLINE MODE SELECT MODAL
   // -------------------------------------------------------------------------
   _renderOnlineModeModal(ctx, vm, focusId) {
     ctx.fillStyle = 'rgba(4, 7, 14, 0.82)';
@@ -2861,8 +2928,9 @@ export class CanvasMenuUI {
     const btnW = 420;
     const btnH = 54;
     const btnGap = 12;
+    const backH = 44;
     const fw = 480;
-    const fh = 84 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + 24;
+    const fh = 84 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + backH + 36;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -2890,6 +2958,20 @@ export class CanvasMenuUI {
         onClick: () => vm.actions.selectOnlineMode(idx),
       });
     });
+
+    const backY = startY + options.length * btnH + Math.max(0, options.length - 1) * btnGap + 14;
+    this._drawButton(ctx, {
+      id: 'online-mode-back-btn',
+      x: startX,
+      y: backY,
+      w: btnW,
+      h: backH,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.closeOnlineMode,
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -2905,8 +2987,9 @@ export class CanvasMenuUI {
     const btnW = 420;
     const btnH = 60;
     const btnGap = 12;
+    const backH = 44;
     const fw = 480;
-    const fh = 104 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + 34;
+    const fh = 104 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + backH + 40;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -2949,11 +3032,19 @@ export class CanvasMenuUI {
       }
     });
 
-    ctx.font = FONT.TINY;
-    ctx.fillStyle = COL.muted;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText('ESC / B TO CANCEL', UI_W * 0.5, fy + fh - 12);
+    const backY = startY + options.length * btnH + Math.max(0, options.length - 1) * btnGap + 14;
+    this._drawButton(ctx, {
+      id: 'practice-weather-back-btn',
+      x: startX,
+      y: backY,
+      w: btnW,
+      h: backH,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.closePracticeWeather,
+    });
   }
 
   _renderPracticeCustomMapModal(ctx, vm, focusId) {
@@ -2965,7 +3056,7 @@ export class CanvasMenuUI {
     const weatherLabel = (modal && modal.weatherLabel) ? modal.weatherLabel : 'CLEAR';
 
     const fw = 580;
-    const fh = 520;
+    const fh = 560;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -2984,7 +3075,7 @@ export class CanvasMenuUI {
       x: fx + 24,
       y: fy + 88,
       w: fw - 48,
-      h: fh - 134,
+      h: fh - 178,
     };
 
     // Recessed list well
@@ -3076,21 +3167,29 @@ export class CanvasMenuUI {
       ctx.font = FONT.TINY;
       ctx.fillStyle = COL.gold;
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText('LOADING TRACK DATA...', UI_W * 0.5, fy + fh - 12);
+      ctx.textBaseline = 'middle';
+      ctx.fillText('LOADING TRACK DATA...', UI_W * 0.5, fy + fh - 68);
     } else if (modal && modal.error && maps.length > 0) {
       ctx.font = FONT.TINY;
       ctx.fillStyle = '#ff8080';
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText(String(modal.error).toUpperCase(), UI_W * 0.5, fy + fh - 12);
-    } else {
-      ctx.font = FONT.TINY;
-      ctx.fillStyle = COL.muted;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText('SCROLL / UP-DOWN TO BROWSE  •  ESC / B TO BACK', UI_W * 0.5, fy + fh - 12);
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(modal.error).toUpperCase(), UI_W * 0.5, fy + fh - 68);
     }
+
+    this._drawButton(ctx, {
+      id: 'practice-custom-map-back-btn',
+      x: Math.round(UI_W * 0.5 - 160),
+      y: fy + fh - 58,
+      w: 320,
+      h: 44,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      disabled: Boolean(modal && modal.selecting),
+      focusId,
+      onClick: vm.actions.closePracticeCustomMap,
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -4037,24 +4136,22 @@ export class CanvasMenuUI {
       font: FONT.SMALL,
     });
 
-    // Right Topbar: Back (in FaceSpace inspect) + Cash
+    // Right Topbar: Cash + Back (matches FaceSpace / Rainforest header)
     let rx = fx + fw - 8;
-    if (fpListing) {
-      rx -= 88;
-      this._drawButton(ctx, {
-        id: 'garage-back-btn',
-        x: rx,
-        y: topY,
-        w: 88,
-        h: DIM.TAB_H,
-        label: 'BACK',
-        variant: 'danger',
-        font: FONT.SMALL,
-        focusId,
-        onClick: vm.actions.closeGarage,
-      });
-      rx -= 6;
-    }
+    rx -= 88;
+    this._drawButton(ctx, {
+      id: 'garage-back-btn',
+      x: rx,
+      y: topY,
+      w: 88,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.closeGarage,
+    });
+    rx -= 6;
     const cashW = 120;
     rx -= cashW;
     this._drawPill(ctx, rx, topY, cashW, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
@@ -4128,7 +4225,18 @@ export class CanvasMenuUI {
     // 1) LEFT COLUMN: STATS
     const leftX = fx + 8;
     const leftW = 304;
-    this._drawGarageStatsColumn(ctx, leftX, wsY, leftW, wsH, stats, vm.inventoryCount, vm.garageSpace);
+    this._drawGarageStatsColumn(
+      ctx,
+      leftX,
+      wsY,
+      leftW,
+      wsH,
+      stats,
+      vm.inventoryCount,
+      vm.garageSpace,
+      vm.mechanicTools || [],
+      vm.assets
+    );
 
     // 2) CENTER ARENA: RADIAL CHASSIS + LINES + PART ICONS
     const midX = leftX + leftW + 8;
@@ -4141,7 +4249,7 @@ export class CanvasMenuUI {
     this._drawGarageInspectorColumn(ctx, inspX, wsY, inspW, wsH, vm, focusId);
   }
 
-  _drawGarageStatsColumn(ctx, x, y, w, h, stats, invCount, garageSpace) {
+  _drawGarageStatsColumn(ctx, x, y, w, h, stats, invCount, garageSpace, mechanicTools = [], assets = null) {
     this._drawSubPanel(ctx, x, y, w, h, COL.panelBg, COL.frameInner);
 
     // Heading
@@ -4289,6 +4397,68 @@ export class CanvasMenuUI {
         x + 12,
         curY + 52
       );
+      curY += 76;
+    }
+
+    // Mechanic tools: single centered row, icons as tall as free space, horizontal space-around
+    const tools = Array.isArray(mechanicTools) ? mechanicTools : [];
+    if (tools.length > 0) {
+      const margin = 8;
+      const areaX = x + 6;
+      const areaW = w - 12;
+      const areaTop = curY + margin;
+      const areaBottom = y + h - margin;
+      const areaH = areaBottom - areaTop;
+      if (areaW >= 24 && areaH >= 24) {
+        const n = tools.length;
+        // Square icons fill free height (minus inner pad); shrink if they can't fit in a row
+        let iconSize = Math.max(24, areaH);
+        const maxByWidth = Math.floor(areaW / n);
+        if (iconSize > maxByWidth) iconSize = Math.max(24, maxByWidth);
+
+        const freeW = Math.max(0, areaW - n * iconSize);
+        const unitW = freeW / n;
+        const iy = Math.round(areaTop + (areaH - iconSize) * 0.5);
+
+        const badgeH = Math.max(11, Math.round(iconSize * 0.22));
+        const badgeW = Math.max(22, Math.round(iconSize * 0.42));
+        const badgeFontPx = Math.max(9, Math.min(14, Math.round(iconSize * 0.16)));
+
+        for (let i = 0; i < n; i++) {
+          const tool = tools[i];
+          const ix = Math.round(areaX + unitW * 0.5 + i * (iconSize + unitW));
+
+          const q = QUALITIES[tool.quality] || QUALITIES.STANDARD;
+          const borderCol = tool.listedForSale ? COL.textDim : q.color;
+          const shortLabel = tool.partId === 'tool_ratchet_set'
+            ? 'RCH'
+            : (tool.partId === 'tool_mig_welder'
+              ? 'MIG'
+              : (tool.partId === 'tool_jack_set' ? 'JCK' : 'TL'));
+          this._drawPartIconBox(ctx, ix, iy, iconSize, tool.partId, borderCol, assets, shortLabel);
+
+          ctx.fillStyle = '#091129';
+          ctx.fillRect(ix + 2, iy + iconSize - badgeH - 1, badgeW, badgeH);
+          ctx.strokeStyle = borderCol;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(ix + 2.5, iy + iconSize - badgeH - 0.5, badgeW - 1, badgeH - 1);
+          ctx.font = `900 ${badgeFontPx}px "Courier New", Consolas, monospace`;
+          ctx.fillStyle = borderCol;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(q.label.slice(0, 3), ix + 2 + badgeW * 0.5, iy + iconSize - badgeH * 0.5 - 1);
+
+          if (tool.listedForSale) {
+            ctx.fillStyle = 'rgba(8, 16, 36, 0.55)';
+            ctx.fillRect(ix, iy, iconSize, iconSize);
+            ctx.font = `900 ${badgeFontPx}px "Courier New", Consolas, monospace`;
+            ctx.fillStyle = COL.textDim;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('SELL', ix + iconSize * 0.5, iy + iconSize * 0.42);
+          }
+        }
+      }
     }
   }
 
@@ -4314,6 +4484,17 @@ export class CanvasMenuUI {
     const cx = GARAGE_CENTER.cx;
     const cy = GARAGE_CENTER.cy;
     const selectedKey = vm.selectedSlotKey;
+    // Only gold-lit parts while actively on a part node / inspector — not fleet, BACK, or breakdown
+    const hoverId = this.pointer.inside ? this.hoveredId : null;
+    const hoverOnNonPart = typeof hoverId === 'string' && (
+      hoverId === 'garage-back-btn'
+      || hoverId === 'garage-breakdown-btn'
+      || hoverId === 'garage-buyrig-btn'
+      || hoverId.startsWith('garage-fleet-')
+      || hoverId === 'garage-name-input'
+    );
+    const focusOnPartUi = typeof focusId === 'string'
+      && (focusId.startsWith('garage-node-') || focusId.startsWith('garage-insp-'));
 
     // Subtle blueprint concentric rings
     ctx.save();
@@ -4340,14 +4521,15 @@ export class CanvasMenuUI {
       const isSelected = slot.key === selectedKey;
       const isFocused = this._isFocused(`garage-node-${slot.key}`, focusId);
       const isHovered = this._isHovered(`garage-node-${slot.key}`);
+      const lit = isHovered || (!hoverOnNonPart && (isFocused || (isSelected && focusOnPartUi)));
       const hasBroken = installed.some((p) => p && p.broken);
       const isMissingReq = slot.required && (!def || hasBroken);
-      return { slot, idx, ...pos, installed, inst, def, q, isSelected, isFocused, isHovered, hasBroken, isMissingReq };
+      return { slot, idx, ...pos, installed, inst, def, q, isSelected, isFocused, isHovered, lit, hasBroken, isMissingReq };
     });
 
     // Draw non-selected lines first, then selected line on top
     const drawConnector = (n) => {
-      const lit = n.isSelected || n.isFocused || n.isHovered;
+      const lit = n.lit;
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(cx, cy);
@@ -4390,7 +4572,7 @@ export class CanvasMenuUI {
       const id = `garage-node-${n.slot.key}`;
       const bx = n.x - half;
       const by = n.y - half - 6;
-      const lit = n.isSelected || n.isFocused || n.isHovered;
+      const lit = n.lit;
       const invCount = vm.getSlotInvCount(n.slot.key);
 
       // Hard shadow
@@ -4642,8 +4824,12 @@ export class CanvasMenuUI {
         if (!def) return;
         const q = QUALITIES[inst.quality] || QUALITIES.STANDARD;
         const complexityMult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
-        const reqQs = getRequiredQuestions(def.complexity, false, false, complexityMult);
-        const inPlaceQs = getRequiredQuestions(def.complexity, true, true, complexityMult);
+        const invForTools = [
+          ...(vm.inventory || []),
+          ...(vm.listedParts || []),
+        ];
+        const reqQs = previewGarageActionQuestions(def.complexity, 'remove', invForTools, complexityMult);
+        const inPlaceQs = previewGarageActionQuestions(def.complexity, 'repair_installed', invForTools, complexityMult);
         const cardH = viewOnly ? 104 : (inst.broken ? 198 : 154);
         this._drawSubPanel(
           ctx,
@@ -4794,8 +4980,17 @@ export class CanvasMenuUI {
 
         if (!viewOnly) {
           const complexityMult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
+          const invForTools = [
+            ...(vm.inventory || []),
+            ...(vm.listedParts || []),
+          ];
           if (pInst.broken) {
-            const repairQs = getRequiredQuestions(pDef.complexity, true, false, complexityMult);
+            const repairQs = previewGarageActionQuestions(
+              pDef.complexity,
+              'repair_inventory',
+              invForTools,
+              complexityMult
+            );
             this._drawButton(ctx, {
               id: `garage-insp-inv-${idx}`,
               x: clip.x + 8,
@@ -4811,7 +5006,12 @@ export class CanvasMenuUI {
               onClick: () => vm.actions.repairPart(pInst.uid),
             });
           } else {
-            const installQs = getRequiredQuestions(pDef.complexity, false, false, complexityMult);
+            const installQs = previewGarageActionQuestions(
+              pDef.complexity,
+              'install',
+              invForTools,
+              complexityMult
+            );
             const slotOccupied = !isUnlimited && installedParts.length > 0;
             this._drawButton(ctx, {
               id: `garage-insp-inv-${idx}`,
@@ -5215,13 +5415,17 @@ export class CanvasMenuUI {
           ctx.textAlign = 'left';
           const flags = [
             `[${q.label}]`,
+            def.slot === 'tool' ? 'TOOL' : null,
             p.broken ? 'BROKEN' : null,
             entry.isListed ? 'QUEUED • 50%/RACE' : null,
           ].filter(Boolean).join(' • ');
           ctx.fillText(this._fitText(ctx, flags, iw), ix, cy + 38);
 
           ctx.fillStyle = '#a8c4e8';
-          ctx.fillText(this._fitText(ctx, formatEffectsSummary(def.effects, p.quality, def.weight, def.id), iw), ix, cy + 62);
+          const summary = def.slot === 'tool'
+            ? getToolEffectLabel(def)
+            : formatEffectsSummary(def.effects, p.quality, def.weight, def.id);
+          ctx.fillText(this._fitText(ctx, summary, iw), ix, cy + 62);
 
           this._drawButton(ctx, {
             id: `fp-grid-${idx}`,
@@ -5229,7 +5433,11 @@ export class CanvasMenuUI {
             y: cy + cardH - 46,
             w: cardW - 16,
             h: DIM.TAB_H,
-            label: entry.isListed ? 'CANCEL LISTING' : `LIST ON FACEPLACE (+$${sellPrice})`,
+            label: entry.isListed
+              ? 'CANCEL LISTING'
+              : (def.slot === 'tool'
+                ? `LIST TOOL ON FACEPLACE (+$${sellPrice})`
+                : `LIST ON FACEPLACE (+$${sellPrice})`),
             variant: entry.isListed ? 'danger' : 'secondary',
             font: FONT.SMALL,
             focusId,
@@ -5372,7 +5580,7 @@ export class CanvasMenuUI {
     ctx.textAlign = 'right';
     ctx.fillText(
       vm.rfCategory === 'tools'
-        ? `1 BAY = ${GARAGE_BAY_CAPACITY} PARTS • CHASSIS = ${CHASSIS_GARAGE_SPACE}`
+        ? `TOOLS USE ${qObj.label} QUALITY • 1 BAY = ${GARAGE_BAY_CAPACITY} PTS`
         : `${qObj.id}: ${Math.round(qObj.posMult * 100)}% (+) / ${Math.round(qObj.negMult * 100)}% (-)`,
       fx + fw - 12,
       infoY + 10
@@ -5563,6 +5771,7 @@ export class CanvasMenuUI {
       } else {
         const part = item.data;
         const price = getRainforestPrice(part.baseCost, vm.rfQuality);
+        const isTool = part.slot === 'tool';
         const complexityMult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
         const reqQs = getRequiredQuestions(part.complexity, false, false, complexityMult);
 
@@ -5584,7 +5793,13 @@ export class CanvasMenuUI {
         ctx.fillStyle = qObj.color;
         ctx.textAlign = 'left';
         ctx.fillText(
-          this._fitText(ctx, `${part.required ? 'REQ' : 'OPT'} • ${qObj.label} • ${PART_GARAGE_SPACE} SPACE • ${reqQs}Q CHECK`, iw),
+          this._fitText(
+            ctx,
+            isTool
+              ? `TOOL • ${qObj.label} • ${PART_GARAGE_SPACE} SPACE • INVENTORY`
+              : `${part.required ? 'REQ' : 'OPT'} • ${qObj.label} • ${PART_GARAGE_SPACE} SPACE • ${reqQs}Q CHECK`,
+            iw
+          ),
           ix,
           by + 38
         );
@@ -5598,7 +5813,9 @@ export class CanvasMenuUI {
           y: by + cardH - 46,
           w: cardW - 16,
           h: DIM.TAB_H,
-          label: `BUY PART ($${price.toLocaleString()})`,
+          label: isTool
+            ? `BUY TOOL ($${price.toLocaleString()})`
+            : `BUY PART ($${price.toLocaleString()})`,
           variant: 'secondary',
           font: FONT.SMALL,
           focusId,
@@ -6576,14 +6793,14 @@ export class CanvasMenuUI {
       this._drawNoticeToast(ctx, q.resultNotice, fx + marginX, fy + fh - 106, fw - marginX * 2, 36);
     }
 
-    // Cancel / Continue Button
+    // Back / Continue Button
     this._drawButton(ctx, {
       id: 'quiz-cancel-btn',
       x: Math.round(UI_W * 0.5 - 110),
       y: fy + fh - 60,
       w: 220,
       h: DIM.BTN_H,
-      label: q.cancelLabel || 'CANCEL',
+      label: q.cancelLabel || (q.done ? 'CONTINUE' : 'BACK'),
       variant: q.done ? 'secondary' : 'danger',
       font: FONT.BODY,
       focusId,
@@ -6822,7 +7039,7 @@ export class CanvasMenuUI {
         y: btnY,
         w: btnW,
         h: DIM.BTN_H,
-        label: 'CANCEL',
+        label: 'BACK',
         variant: 'danger',
         font: FONT.BODY,
         focusId,
@@ -6835,7 +7052,7 @@ export class CanvasMenuUI {
         y: btnY,
         w: 220,
         h: DIM.BTN_H,
-        label: 'CANCEL',
+        label: 'BACK',
         variant: 'danger',
         font: FONT.BODY,
         focusId,
@@ -7088,8 +7305,8 @@ export class CanvasMenuUI {
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
-      label: 'DONE',
-      variant: 'secondary',
+      label: 'BACK',
+      variant: 'danger',
       font: FONT.SMALL,
       focusId,
       onClick: vm.actions.closeAudioSettings,
@@ -7289,7 +7506,7 @@ export class CanvasMenuUI {
       y: fy + 16,
       w: 120,
       h: 38,
-      label: vm.controlsTestMode ? 'CANCEL' : 'CLOSE',
+      label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
       focusId,
@@ -7689,7 +7906,7 @@ export class CanvasMenuUI {
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
-      label: 'CANCEL',
+      label: 'BACK',
       variant: c.confirmVariant === 'danger' ? 'secondary' : 'danger',
       font: FONT.BODY,
       focusId,

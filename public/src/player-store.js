@@ -84,6 +84,7 @@ export class PlayerStore {
     this.inventory = [];
     this.cupClears = {};
     this.hasJob = true;
+    this.jobRaiseLevel = 0;
     this.saveRevision = 0;
     this._hydrated = false;
   }
@@ -120,6 +121,9 @@ export class PlayerStore {
     if (typeof data.hasJob === 'boolean') {
       this.hasJob = data.hasJob;
     }
+    if (Number.isFinite(Number(data.jobRaiseLevel))) {
+      this.jobRaiseLevel = Math.max(0, Math.floor(Number(data.jobRaiseLevel)));
+    }
     this._hydrated = true;
     if (this.onChange) this.onChange();
   }
@@ -132,6 +136,7 @@ export class PlayerStore {
     this.inventory = [];
     this.cupClears = {};
     this.hasJob = true;
+    this.jobRaiseLevel = 0;
     this.saveRevision = 0;
     this._hydrated = true;
     if (this.onChange) this.onChange();
@@ -161,6 +166,12 @@ export class PlayerStore {
         if (Number.isFinite(Number(data.jobReward)) && Number(data.jobReward) >= 0) {
           window.FULL_SEND_USER.jobReward = Math.floor(Number(data.jobReward));
         }
+        if (Number.isFinite(Number(data.jobRaiseBonus)) && Number(data.jobRaiseBonus) >= 0) {
+          window.FULL_SEND_USER.jobRaiseBonus = Math.floor(Number(data.jobRaiseBonus));
+        }
+        if (Number.isFinite(Number(data.effectiveJobReward)) && Number(data.effectiveJobReward) >= 0) {
+          window.FULL_SEND_USER.effectiveJobReward = Math.floor(Number(data.effectiveJobReward));
+        }
       }
     } catch (err) {
       console.error('Failed to load player save from server:', err);
@@ -184,6 +195,12 @@ export class PlayerStore {
 
   setHasJobFromServer(hasJob) {
     this.hasJob = Boolean(hasJob);
+    if (this.onChange) this.onChange();
+  }
+
+  setJobRaiseLevelFromServer(level) {
+    if (!Number.isFinite(Number(level))) return;
+    this.jobRaiseLevel = Math.max(0, Math.floor(Number(level)));
     if (this.onChange) this.onChange();
   }
 

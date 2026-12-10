@@ -127,10 +127,11 @@
             <label>Noise Scale <span id="val-height-noise-scale">18</span>px</label>
             <input id="height-noise-scale" type="range" min="4" max="64" value="18" />
           </div>
-          <div class="field-row">
-            <label>Target Elevation (Flatten / Plateau)</label>
+          <div class="field-row" id="height-target-row">
+            <label>Target Elevation (Flatten)</label>
             <input id="height-target" type="number" step="0.5" min="0" max="200" value="12" />
           </div>
+          <p class="hint hidden" id="height-plateau-hint">Plateau samples elevation under the cursor on press.</p>
         </div>
 
         <div id="height-grad-opts" class="hidden">
