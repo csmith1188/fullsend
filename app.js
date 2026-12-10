@@ -519,6 +519,15 @@ app.get('/login', async (req, res) => {
         res.redirect(oauthUrl);
       });
     }
+    // Same-tab login must not inherit a stale popup clientId, or the OAuth
+    // callback would render the "close this tab" page instead of returning to /.
+    if (req.session && req.session.pendingAuthClientId) {
+      delete req.session.pendingAuthClientId;
+      return req.session.save((err) => {
+        if (err) console.error('[FullSend] Session save error before OAuth redirect:', err);
+        res.redirect(oauthUrl);
+      });
+    }
     res.redirect(oauthUrl);
   }
 });

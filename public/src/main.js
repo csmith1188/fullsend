@@ -1211,23 +1211,11 @@ function openLoginRequiredModal() {
   openConfirmModal({
     badge: 'LOGIN REQUIRED',
     title: 'FORMBAR LOGIN',
-    desc: 'You need to log in with Formbar to unlock all features. Formbar will open in a new tab.',
+    desc: 'You need to log in with Formbar to unlock all features. Formbar opens in a new tab when allowed, otherwise this page continues to sign-in.',
     confirmLabel: 'LOG IN',
     confirmVariant: 'gold',
-    onConfirm: async () => {
-      const res = await openFormbarLogin({ fallbackToRedirect: false });
-      if (res && res.blocked) {
-        openConfirmModal({
-          badge: 'POPUP BLOCKED',
-          title: 'ALLOW POPUPS',
-          desc: 'Formbar login needs a new tab. Allow popups for this site, then try again.',
-          confirmLabel: 'TRY AGAIN',
-          confirmVariant: 'gold',
-          onConfirm: () => {
-            openFormbarLogin({ fallbackToRedirect: false });
-          },
-        });
-      }
+    onConfirm: () => {
+      openFormbarLogin({ fallbackToRedirect: true });
     },
   });
 }
@@ -8140,13 +8128,15 @@ async function chooseGateAuth(idx) {
     gateAuthError = '';
     gateAuthBusy = true;
     try {
-      // Never navigate this tab — a redirect would reload assets and kill /ws/auth.
-      const res = await openFormbarLogin({ fallbackToRedirect: false });
-      if (res && res.blocked) {
-        gateAuthError = 'POPUP BLOCKED — ALLOW POPUPS FOR THIS SITE, THEN TRY AGAIN';
-        gateAuthStatus = '';
-      } else {
+      // Prefer a new tab so this game keeps assets loaded; if the tab is blocked
+      // (common on iPhone), fall back to same-tab Formbar and return to `/`.
+      const res = await openFormbarLogin({ fallbackToRedirect: true });
+      if (res && res.openedInNewTab) {
         gateAuthStatus = 'FORMBAR LOGIN OPENED IN NEW TAB — COMPLETE SIGN-IN TO CONTINUE';
+      } else if (res && res.suppressed) {
+        gateAuthStatus = '';
+      } else if (res && res.openedInNewTab === false) {
+        gateAuthStatus = 'CONTINUING SIGN-IN IN THIS TAB…';
       }
     } finally {
       gateAuthBusy = false;

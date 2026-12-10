@@ -4,17 +4,40 @@
 // - Receives live auth_update pushes from the server on OAuth callback or logout
 //   so the game canvas never has to reload.
 // - BroadcastChannel is a same-origin backup if the WebSocket push is missed.
+// - If the new tab is blocked (common on iOS Safari), falls back to a same-tab
+//   redirect that returns to `/` after OAuth without trying to close the window.
 
 const AUTH_CHANNEL = 'fullsend-auth';
 const LOGIN_WINDOW_NAME = 'fullsend_formbar_login';
+const CLIENT_ID_STORAGE_KEY = 'fullsend_auth_clientId';
 const LOGIN_OPEN_COOLDOWN_MS = 1500;
 const CLIENT_ID_WAIT_MS = 2500;
 const LOGIN_SUPPRESS_AFTER_AUTH_MS = 8000;
 
+function readStoredClientId() {
+  if (typeof window === 'undefined' || !window.sessionStorage) return null;
+  try {
+    const raw = String(window.sessionStorage.getItem(CLIENT_ID_STORAGE_KEY) || '').trim();
+    return /^[a-f0-9]{16,64}$/i.test(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredClientId(clientId) {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  if (!clientId) return;
+  try {
+    window.sessionStorage.setItem(CLIENT_ID_STORAGE_KEY, clientId);
+  } catch {
+    // private mode / quota — ignore
+  }
+}
+
 class AuthClient {
   constructor() {
     this.ws = null;
-    this.clientId = null;
+    this.clientId = readStoredClientId();
     this.onAuthUpdate = null;
     this.onPopupBlocked = null;
     this._reconnectTimer = null;
@@ -39,6 +62,7 @@ class AuthClient {
     if (typeof onAuthUpdate === 'function') this.onAuthUpdate = onAuthUpdate;
     if (typeof onPopupBlocked === 'function') this.onPopupBlocked = onPopupBlocked;
     this._started = true;
+    if (!this.clientId) this.clientId = readStoredClientId();
     this._bindAuthChannel();
     this._bindOpenerMessages();
     this._openSocket();
@@ -161,6 +185,7 @@ class AuthClient {
       if (msg.type === 'auth_ready') {
         if (typeof msg.clientId === 'string' && msg.clientId) {
           this.clientId = msg.clientId;
+          writeStoredClientId(this.clientId);
           this._flushClientIdWaiters();
         }
         if (msg.user && this.onAuthUpdate) {
@@ -231,23 +256,42 @@ class AuthClient {
     });
   }
 
-  getLoginUrl() {
-    if (this.clientId) {
+  getLoginUrl({ includeClientId = true } = {}) {
+    if (includeClientId && this.clientId) {
       return `/login?clientId=${encodeURIComponent(this.clientId)}`;
     }
     return '/login';
   }
 
+  _isUsablePopup(popup) {
+    if (!popup) return false;
+    try {
+      return !popup.closed;
+    } catch {
+      return false;
+    }
+  }
+
+  _redirectSameTab() {
+    // Omit clientId so the OAuth callback treats this as same-tab flow and
+    // redirects back to `/` instead of rendering the "close this tab" page.
+    const url = this.getLoginUrl({ includeClientId: false });
+    window.location.assign(url);
+    return { ok: true, openedInNewTab: false, url };
+  }
+
   /**
-   * Opens Formbar login in a dedicated tab. The game tab must stay put so assets
-   * stay loaded; do not navigate the current window unless fallbackToRedirect is
-   * explicitly requested (teacher tools / non-game pages).
+   * Opens Formbar login in a dedicated tab when possible.
+   * Must call window.open synchronously inside the user gesture — awaiting
+   * before open breaks iOS Safari and the tab is blocked.
+   * On blocked popup, falls back to same-tab redirect (returns to `/` after OAuth).
    */
-  async openLogin({ fallbackToRedirect = false } = {}) {
+  async openLogin({ fallbackToRedirect = true } = {}) {
     this._bindAuthChannel();
     if (this._started && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
       this._openSocket();
     }
+    if (!this.clientId) this.clientId = readStoredClientId();
 
     const now = Date.now();
     if (now < this._suppressOpenUntil) {
@@ -259,38 +303,56 @@ class AuthClient {
     }
     this._lastLoginOpenAt = now;
 
-    await this._waitForClientId();
-    const url = this.getLoginUrl();
-
+    // Open under the user gesture first. about:blank keeps the gesture even if
+    // we still need a moment for clientId before navigating to /login.
     let popup = null;
     try {
-      // Named target reuses one tab if input double-fires (click + key).
-      // No feature string — browsers open a tab instead of a popup window.
-      popup = window.open(url, LOGIN_WINDOW_NAME);
+      popup = window.open('about:blank', LOGIN_WINDOW_NAME);
     } catch {
       popup = null;
     }
 
-    if (popup) {
-      this._loginPopup = popup;
-      try {
-        popup.focus();
-      } catch {
-        // ignore focus restriction
+    if (!this._isUsablePopup(popup)) {
+      if (fallbackToRedirect) {
+        return this._redirectSameTab();
       }
-      return { ok: true, openedInNewTab: true, url };
+      if (this.onPopupBlocked) {
+        this.onPopupBlocked(this.getLoginUrl({ includeClientId: false }));
+      }
+      return { ok: false, blocked: true, url: this.getLoginUrl({ includeClientId: false }) };
     }
 
-    if (!fallbackToRedirect && this.onPopupBlocked) {
-      this.onPopupBlocked(url);
+    this._loginPopup = popup;
+    try {
+      popup.focus();
+    } catch {
+      // ignore focus restriction
+    }
+
+    // Safe to await now — the window is already open from the gesture.
+    if (!this.clientId) {
+      await this._waitForClientId(800);
+    }
+    const url = this.getLoginUrl({ includeClientId: true });
+    try {
+      if (!this._isUsablePopup(popup)) {
+        if (fallbackToRedirect) {
+          return this._redirectSameTab();
+        }
+        if (this.onPopupBlocked) this.onPopupBlocked(url);
+        return { ok: false, blocked: true, url };
+      }
+      popup.location.href = url;
+    } catch {
+      // Cross-origin or closed mid-flight — treat as blocked.
+      if (fallbackToRedirect) {
+        return this._redirectSameTab();
+      }
+      if (this.onPopupBlocked) this.onPopupBlocked(url);
       return { ok: false, blocked: true, url };
     }
-    if (fallbackToRedirect) {
-      // Last resort only — navigates away and reloads assets.
-      window.location.href = url;
-      return { ok: true, openedInNewTab: false, url };
-    }
-    return { ok: false, blocked: true, url };
+
+    return { ok: true, openedInNewTab: true, url };
   }
 }
 
