@@ -1,6 +1,91 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
 import { SCREEN_W, SCREEN_H, TOTAL_LAPS, RACE_GRID_SIZE, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode } from './config.js';
+import { resolveMobileLayout } from './mobile-input.js';
+
+/** @typedef {{ x: number, y: number, w: number, h: number }} HudRect */
+
+/**
+ * Layout rects for in-race mobile touch chrome (game space 480×270).
+ * @param {object} player
+ * @param {object | null} layout optional saved layout overrides
+ */
+export function getMobileHudHitTargets(player, layout = null) {
+  return resolveMobileLayout(layout, player);
+}
+
+function drawMobileTouchButton(ctx, rect, label, { active = false, accent = '#52ffff' } = {}) {
+  if (!rect) return;
+  ctx.fillStyle = active ? 'rgba(20, 60, 90, 0.78)' : 'rgba(8, 14, 26, 0.55)';
+  ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+  ctx.strokeStyle = active ? accent : 'rgba(82, 180, 255, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
+  ctx.font = 'bold 9px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = active ? accent : 'rgba(220, 232, 255, 0.88)';
+  ctx.fillText(label, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+}
+
+/**
+ * Draw translucent left-side mobile controls + tilt toggle + optional toast.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {object} player
+ * @param {{ tiltMode?: boolean, toast?: string, held?: { handbrake?: boolean, drive?: boolean } } | null} mobileUi
+ */
+export function renderMobileRaceControls(ctx, player, mobileUi = null) {
+  if (!player || !mobileUi) return;
+  const targets = getMobileHudHitTargets(player, mobileUi.layout || null);
+  const held = mobileUi.held || {};
+
+  drawMobileTouchButton(ctx, targets.tiltToggle, 'TILT', {
+    active: Boolean(mobileUi.tiltMode),
+    accent: '#ffe047',
+  });
+
+  drawMobileTouchButton(ctx, targets.handbrake, 'HB', {
+    active: Boolean(held.handbrake),
+    accent: '#ff9a4d',
+  });
+
+  if (targets.driveSelect) {
+    const engaged = Boolean(player.fourWdEngaged);
+    drawMobileTouchButton(ctx, targets.driveSelect, engaged ? '4WD' : '2WD', {
+      active: engaged,
+      accent: '#52ffff',
+    });
+  }
+
+  if (targets.gear) {
+    const g = targets.gear;
+    const cx = g.x + g.w * 0.5;
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255, 224, 71, 0.90)';
+    ctx.fillText('▲', cx, g.y + 2);
+    ctx.fillText('▼', cx, g.y + g.h - 14);
+    ctx.textAlign = 'left';
+  }
+
+  const toast = mobileUi.toast || '';
+  if (toast) {
+    ctx.font = 'bold 10px "Courier New", monospace';
+    const tw = Math.ceil(ctx.measureText(toast).width) + 16;
+    const tx = Math.round((SCREEN_W - tw) * 0.5);
+    const ty = 50;
+    ctx.fillStyle = 'rgba(8, 14, 26, 0.82)';
+    ctx.fillRect(tx, ty, tw, 18);
+    ctx.strokeStyle = 'rgba(255, 224, 71, 0.7)';
+    ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, 17);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe047';
+    ctx.fillText(toast, SCREEN_W * 0.5, ty + 4);
+    ctx.textAlign = 'left';
+  }
+}
 
 function getHudWeatherDisplay(state) {
   const wm = getWeatherMode(state.weather, Boolean(state.isRain));
@@ -591,6 +676,11 @@ export function renderHUD(ctx, state, assets) {
     ctx.fillStyle = urgent ? '#ff6b6b' : '#ffe047';
     ctx.fillText(label, SCREEN_W * 0.5, by + 3);
     ctx.textAlign = 'left';
+  }
+
+  // --- Mobile touch / tilt chrome (single-player / online only) ---
+  if (state.mobileControls) {
+    renderMobileRaceControls(ctx, player, state.mobileControls);
   }
 
   ctx.restore();

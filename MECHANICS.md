@@ -37,6 +37,27 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 | Pause / Resume | `Esc` / `P` | `Start` (Btn 9) |
 | Race Standings & Full Map (Hold during race) | `Tab` | `Select` / `Menu` (Btn 8) |
 
+### Mobile Touch & Tilt (in-race)
+
+Enabled on touch-capable devices during single-player / online races (disabled for local 2P split-screen). Inputs merge into the same normalized race-input vector as keyboard/gamepad (no separate physics path).
+
+| Action | Touch (always on) | Tilt (additive when **TILT** is on) |
+| --- | --- | --- |
+| Throttle | Hold right half of screen | — |
+| Steer | Drag left/right from touch origin (deadzone 8 px, full at 80 px) | Roll ±15° (deadzone ±1.5°, curve 1.5, 60 ms smooth; tilt-right steers right) |
+| Boost | Drag up (≥35 px) | Pitch forward ≥7.5° (after ±2.5° pitch deadzone) |
+| Brake | Drag down (≥35 px); overrides throttle | Pitch backward ≥7.5°; overrides throttle |
+| Handbrake (Drift) | Large left **HB** button above gear arrows (hold) | Same |
+| Horn / Lights | Tap center of screen (no button graphic) | Same |
+| Drive Select (Selectable 4WD) | **2WD/4WD** beside HB when equipped | Same |
+| Shift (Manual) | Vertical swipe on gear indicator (one shift per gesture) | Same |
+| Pause | Tap player car (not a drag) | Same |
+| Enable / disable tilt sensors | Top-left **TILT** toggle | — |
+
+Calibration uses a live preview under **Controls → Mobile**: a chase-cam vehicle responds to right-side touch drag and tilt; the floating drive diagram appears while touching. **CENTER** recenters tilt neutral, **TILT** enables sensors, and side/pitch sensitivity sliders plus invert toggles (default **off**) tune response. Touch/tilt settings (sensitivity, invert, calibration, layout, tilt on/off) persist in SQLite `user_settings.settings_json` via `PATCH /api/player/settings` when logged in, with `localStorage` (`fullsend_mobile_controls_v4`) as the guest/cache copy. Default tilt sensitivity is **2.0×** steer / **0.5×** pitch. If motion sensors are unavailable or permission is denied, touch controls keep working.
+
+**iOS note:** Safari only grants motion access over **HTTPS** and only when `DeviceOrientationEvent.requestPermission()` runs inside the same tap that enables tilt (the in-race **TILT** button or **Calibrate**). Deferred/game-loop calls are rejected. With ngrok, tap through the “Visit Site” interstitial first, then enable tilt.
+
 ---
 
 ## 3. Driving Physics & Handling

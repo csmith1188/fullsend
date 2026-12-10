@@ -41,6 +41,12 @@ html, body {
   overflow: hidden;
 }
 
+#viewport.race-touch-active {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 #game-canvas,
 #hud-canvas,
 #ui-canvas {

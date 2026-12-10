@@ -37,7 +37,14 @@ import {
   snapshotSimulationState,
   isRacerDone as simIsRacerDone,
 } from './race-sim.js';
-import { renderHUD, renderSplitScreenHUD, formatTime, ordinal } from './hud.js';
+import { renderHUD, renderSplitScreenHUD, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
+import {
+  mobileInput,
+  loadMobileSettingsFromStorage,
+  saveMobileSettingsToStorage,
+  sanitizeMobileSettings,
+  MOBILE_DEFAULTS,
+} from './mobile-input.js';
 import {
   CHASSIS_LIST,
   PARTS_LIST,
@@ -141,7 +148,7 @@ function setAudioSettingsPersistence(enabled) {
 }
 
 async function loadUserSettings() {
-  if (!isLoggedIn) return;
+  if (!isLoggedIn) return { appliedMobile: false };
   const userId = currentUser.userId;
   const response = await fetch('/api/player/settings', { credentials: 'same-origin' });
   if (!response.ok) {
@@ -154,15 +161,24 @@ async function loadUserSettings() {
     throw new Error((data && data.error) || `HTTP ${response.status}`);
   }
   const data = await response.json();
-  if (!isLoggedIn || currentUser.userId !== userId) return;
+  if (!isLoggedIn || currentUser.userId !== userId) return { appliedMobile: false };
   const settings = data && data.settings && typeof data.settings === 'object' ? data.settings : {};
   audio.applySettings(settings.audio || {}, { resetMissing: true });
   const controls = settings.controls;
+  let appliedMobile = false;
   if (controls && typeof controls === 'object') {
     if (typeof controls.swapABXY === 'boolean') swapABXY = controls.swapABXY;
     if (typeof controls.oneHandedControls === 'boolean') oneHandedControls = controls.oneHandedControls;
     if (typeof controls.rumbleEnabled === 'boolean') rumbleEnabled = controls.rumbleEnabled;
+    if (controls.mobile && typeof controls.mobile === 'object') {
+      mobileControlSettings = sanitizeMobileSettings(controls.mobile);
+      mobileInput.setSettings(mobileControlSettings);
+      mobileInput.applyTiltEnabledPreference(mobileControlSettings.tiltEnabled);
+      saveMobileSettingsToStorage(mobileControlSettings);
+      appliedMobile = true;
+    }
   }
+  return { appliedMobile };
 }
 setAudioSettingsPersistence(isLoggedIn);
 let latestPads = gamepad.pollAll();
@@ -294,15 +310,38 @@ let audioSettingsModal = false;
 let audioModalIdx = 0;
 let controlsModal = false;
 let controlsTestMode = false;
+let controlsPanelTab = 'schemes'; // 'schemes' | 'mobile'
 let lastInputDevice = 'keyboard'; // 'keyboard' | 'gamepad'
 let swapABXY = false;
 let oneHandedControls = false;
 let rumbleEnabled = true;
+let mobileControlSettings = loadMobileSettingsFromStorage();
+mobileInput.setSettings(mobileControlSettings);
+mobileInput.applyTiltEnabledPreference(mobileControlSettings.tiltEnabled);
+mobileInput.setSettingsChangedHandler(() => {
+  mobileControlSettings = buildMobileSettingsPayload();
+  persistControlSettings();
+});
 let controlsSettingsSaveError = '';
 let controlsFocusIdx = 0;
 let garageInspectorLocked = false;
 let controlsSettingsSaveQueue = Promise.resolve();
+let latestMobileSample = {
+  throttle: 0,
+  brake: 0,
+  steer: 0,
+  drift: false,
+  boost: false,
+  horn: false,
+  pauseTap: false,
+  tiltToggle: false,
+  shiftUp: false,
+  shiftDown: false,
+  toggle4wd: false,
+};
 const CONTROLS_FOCUS_IDS = [
+  'controls-tab-schemes-btn',
+  'controls-tab-mobile-btn',
   'controls-test-btn',
   'controls-swap-btn',
   'controls-onehanded-btn',
@@ -324,25 +363,42 @@ function closeAudioSettingsModal() {
 function openControlsModal() {
   controlsModal = true;
   controlsTestMode = false;
+  controlsPanelTab = 'schemes';
   controlsFocusIdx = 0;
 }
 
 function closeControlsModal() {
   controlsModal = false;
   controlsTestMode = false;
+  controlsPanelTab = 'schemes';
+  if (!mobileInput.isTiltEnabled()) mobileInput.stopOrientationListening();
 }
 
-function resetControlSettings() {
+function resetControlSettings({ resetMobile = true } = {}) {
   swapABXY = false;
   oneHandedControls = false;
   rumbleEnabled = true;
+  if (resetMobile) {
+    mobileControlSettings = sanitizeMobileSettings(MOBILE_DEFAULTS);
+    mobileInput.setSettings(mobileControlSettings);
+    mobileInput.applyTiltEnabledPreference(false);
+    saveMobileSettingsToStorage(mobileControlSettings);
+  }
   controlsSettingsSaveError = '';
 }
 
+function buildMobileSettingsPayload() {
+  const mobile = sanitizeMobileSettings(mobileInput.getSettings());
+  mobile.tiltEnabled = Boolean(mobileInput.tiltMode || mobile.tiltEnabled);
+  mobileControlSettings = mobile;
+  return mobile;
+}
+
 function persistControlSettings() {
+  const mobile = buildMobileSettingsPayload();
+  saveMobileSettingsToStorage(mobile);
   if (!isLoggedIn) return;
   const userId = currentUser.userId;
-  const controls = { swapABXY, oneHandedControls, rumbleEnabled };
   controlsSettingsSaveError = '';
   controlsSettingsSaveQueue = controlsSettingsSaveQueue
     .catch((err) => {
@@ -350,6 +406,13 @@ function persistControlSettings() {
     })
     .then(async () => {
       if (!isLoggedIn || currentUser.userId !== userId) return;
+      // Snapshot at send time so queued slider updates always write the latest values.
+      const controls = {
+        swapABXY,
+        oneHandedControls,
+        rumbleEnabled,
+        mobile: buildMobileSettingsPayload(),
+      };
       const response = await fetch('/api/player/settings', {
         method: 'PATCH',
         credentials: 'same-origin',
@@ -416,6 +479,12 @@ const viewportManager = new ViewportManager({
   getMenuUI: () => menuUI,
   getRenderer: () => gameState.renderer,
 });
+
+mobileInput.bind(document.getElementById('viewport'));
+mobileInput.setContextProvider(() => ({
+  player: gameState.player,
+  camera: gameState.camera,
+}));
 
 const onlineClient = new OnlineClient({
   onPartBroken: (events) => {
@@ -2098,6 +2167,8 @@ function pauseRace() {
   if (gameState.mode !== 'RACING' && gameState.mode !== 'COUNTDOWN') return;
   pausedFromMode = gameState.mode;
   gameState.mode = 'PAUSED';
+  mobileInput.neutralize();
+  mobileInput.setActive(false);
   if (gameState.sessionMode === 'ONLINE') {
     onlineClient.flushInputNow();
   }
@@ -2115,6 +2186,10 @@ function resumeRace() {
   closeAudioSettingsModal();
   closeControlsModal();
   gameState.mode = pausedFromMode;
+  // Holding the phone while paused shifts neutral — re-zero tilt to current pose.
+  if (mobileInput.isTiltEnabled()) {
+    mobileInput.recenterTilt();
+  }
   if (activeRaceSession && activeRaceSession.liveAuthority) {
     onlineClient.sendPrivateResume();
   }
@@ -4960,11 +5035,30 @@ const uiActions = {
   closeControls: () => {
     audio.playMenuBack();
     if (controlsTestMode) controlsTestMode = false;
-    else closeControlsModal();
+    else {
+      // Keep menu/race tilt preference aligned when leaving the calibrator.
+      mobileControlSettings = buildMobileSettingsPayload();
+      closeControlsModal();
+    }
   },
   toggleControlsTest: () => {
     controlsTestMode = !controlsTestMode;
     audio.playMenuSelect();
+  },
+  setControlsPanelTab: (tab) => {
+    controlsPanelTab = tab === 'mobile' ? 'mobile' : 'schemes';
+    audio.playMenuSelect();
+    if (controlsPanelTab === 'mobile') {
+      // Start listening when possible; iOS permission is requested from Calibrate / in-race TILT.
+      if (typeof DeviceOrientationEvent === 'undefined' ||
+          typeof DeviceOrientationEvent.requestPermission !== 'function') {
+        mobileInput.startOrientationListening();
+      } else if (mobileInput.tiltPermission === 'granted') {
+        mobileInput.startOrientationListening();
+      }
+    } else if (!mobileInput.isTiltEnabled()) {
+      mobileInput.stopOrientationListening();
+    }
   },
   toggleABXYSwap: () => {
     swapABXY = !swapABXY;
@@ -4982,6 +5076,72 @@ const uiActions = {
       gamepad.stopRumble(0);
       gamepad.stopRumble(1);
     }
+    audio.playMenuSelect();
+    persistControlSettings();
+  },
+  setMobileTouchValue: (key, value) => {
+    const next = mobileInput.applySettingsPatch({
+      touch: { [key]: value },
+    });
+    mobileControlSettings = next;
+    persistControlSettings();
+  },
+  setMobileTiltValue: (key, value) => {
+    const next = mobileInput.applySettingsPatch({
+      tilt: { [key]: value },
+    });
+    mobileControlSettings = next;
+    persistControlSettings();
+  },
+  setMobileLayoutRect: (key, rect) => {
+    const next = mobileInput.applySettingsPatch({
+      layout: { [key]: rect },
+    });
+    mobileControlSettings = next;
+    persistControlSettings();
+  },
+  toggleMobileTiltInvert: (axis) => {
+    const key = axis === 'pitch' ? 'invertPitch' : 'invertSteer';
+    const next = mobileInput.applySettingsPatch({
+      tilt: { [key]: !mobileControlSettings.tilt[key] },
+    });
+    mobileControlSettings = next;
+    audio.playMenuSelect();
+    persistControlSettings();
+  },
+  calibrateMobileTilt: () => {
+    // requestTiltPermission() must start inside this click handler for iOS.
+    mobileInput.requestTiltPermission().then((ok) => {
+      if (!ok) {
+        mobileInput.showToast(mobileInput.getTiltFailToast());
+        audio.playMenuError();
+        return;
+      }
+      mobileInput.startOrientationListening();
+      setTimeout(() => {
+        mobileInput.calibrateNeutral();
+        mobileControlSettings = mobileInput.getSettings();
+        persistControlSettings();
+        mobileInput.showToast('TILT CENTERED');
+        audio.playMenuSelect();
+      }, 120);
+    });
+  },
+  toggleMobileTiltPreview: () => {
+    void mobileInput.setTiltMode(!mobileInput.isTiltEnabled()).then((ok) => {
+      if (ok || !mobileInput.isTiltEnabled()) {
+        audio.playMenuSelect();
+        mobileControlSettings = buildMobileSettingsPayload();
+        persistControlSettings();
+      } else {
+        audio.playMenuError();
+      }
+    });
+  },
+  resetMobileControls: () => {
+    mobileControlSettings = sanitizeMobileSettings(MOBILE_DEFAULTS);
+    mobileInput.setSettings(mobileControlSettings);
+    mobileInput.applyTiltEnabledPreference(false);
     audio.playMenuSelect();
     persistControlSettings();
   },
@@ -6778,6 +6938,16 @@ function triggerHorn(racer) {
   }
 }
 
+function mergeMobileContinuous(base) {
+  const m = mobileInput.getContinuous();
+  const throttle = Math.max(base.throttle, m.throttle || 0);
+  const brake = Math.max(base.brake, m.brake || 0);
+  const steer = Math.abs(m.steer || 0) > Math.abs(base.steer) ? m.steer : base.steer;
+  const drift = Boolean(base.drift || m.drift);
+  const boost = Boolean(base.boost || m.boost);
+  return { ...base, throttle, brake, steer, drift, boost };
+}
+
 function readOnlineInput() {
   if (gameState.mode !== 'RACING' || onlineClient.latestPhase !== 'RACING') {
     pendingOnlineShiftUp = false;
@@ -6796,12 +6966,16 @@ function readOnlineInput() {
   const kbBoost = keys.has('Space');
 
   const pad = latestPad;
-  const throttle = Math.max(kbThrottle, pad.throttle);
-  const brake = Math.max(kbBrake, pad.brake);
+  let throttle = Math.max(kbThrottle, pad.throttle);
+  let brake = Math.max(kbBrake, pad.brake);
   const reverse = Boolean(kbReverse || pad.reverseHeld);
-  const steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
-  const drift = kbDrift || pad.drift;
-  const boost = kbBoost || pad.boost;
+  let steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
+  let drift = kbDrift || pad.drift;
+  let boost = kbBoost || pad.boost;
+
+  ({ throttle, brake, steer, drift, boost } = mergeMobileContinuous({
+    throttle, brake, steer, drift, boost,
+  }));
 
   const shiftUp = pendingOnlineShiftUp;
   const shiftDown = pendingOnlineShiftDown;
@@ -6825,12 +6999,16 @@ function readPlayerInput() {
   const kbBoost = keys.has('Space');
 
   const pad = latestPad;
-  const throttle = Math.max(kbThrottle, pad.throttle);
-  const brake = Math.max(kbBrake, pad.brake);
+  let throttle = Math.max(kbThrottle, pad.throttle);
+  let brake = Math.max(kbBrake, pad.brake);
   const reverse = Boolean(kbReverse || pad.reverseHeld);
-  const steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
-  const drift = kbDrift || pad.drift;
-  const boost = kbBoost || pad.boost;
+  let steer = Math.abs(pad.steer) > Math.abs(kbSteer) ? pad.steer : kbSteer;
+  let drift = kbDrift || pad.drift;
+  let boost = kbBoost || pad.boost;
+
+  ({ throttle, brake, steer, drift, boost } = mergeMobileContinuous({
+    throttle, brake, steer, drift, boost,
+  }));
 
   const shiftUp = pendingShiftUp;
   const shiftDown = pendingShiftDown;
@@ -7500,9 +7678,13 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     audioVolumes: audio.getVolumes(),
     controlsModal,
     controlsTestMode,
+    controlsPanelTab,
     swapABXY,
     oneHandedControls,
     rumbleEnabled,
+    mobileControls: mobileControlSettings,
+    mobileTiltPreview: controlsModal ? mobileInput.getTiltPreview(1 / 60) : null,
+    mobileTiltEnabled: Boolean(mobileInput.isTiltEnabled()),
     controlsSettingsSaveError,
     lastInputDevice,
     heldKeys: controlsTestMode ? keys : new Set(),
@@ -7614,6 +7796,40 @@ function loop(now) {
     pendingP2ShiftDown = false;
     pendingP2Toggle4wd = false;
   }
+
+  // Mobile touch / tilt: activate only in single-player-style races
+  const wantMobile = mobileInput.shouldEnableForSession({
+    player2Active: Boolean(gameState.player2Active),
+  });
+  const mobileActive = wantMobile && inRaceMode;
+  mobileInput.setActive(mobileActive);
+  if (mobileActive && gameState.player) {
+    mobileInput.setHitTargets(getMobileHudHitTargets(gameState.player, mobileControlSettings.layout));
+  }
+  latestMobileSample = mobileInput.sample(frameDt);
+  if (latestMobileSample.shiftUp) {
+    pendingShiftUp = true;
+    pendingOnlineShiftUp = true;
+  }
+  if (latestMobileSample.shiftDown) {
+    pendingShiftDown = true;
+    pendingOnlineShiftDown = true;
+  }
+  if (latestMobileSample.toggle4wd) {
+    pendingToggle4wd = true;
+    pendingOnlineToggle4wd = true;
+  }
+  if (latestMobileSample.horn && inRaceMode) {
+    triggerLightOrHorn(gameState.player);
+  }
+  if (latestMobileSample.pauseTap && inRaceMode) {
+    pauseRace();
+  }
+  // Tilt toggle is handled inside mobile-input pointerup (must keep iOS user-gesture).
+  if (!mobileActive && gameState.mode !== 'COUNTDOWN' && gameState.mode !== 'RACING') {
+    mobileInput.neutralize();
+  }
+
   handleGamepadMenuActions(latestPads);
 
   const isOnlineActive =
@@ -7650,9 +7866,29 @@ function loop(now) {
     }
   }
 
-  const p1LiveThrottle = Math.max((keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0, latestPad.throttle || 0);
+  const mobileCont = mobileInput.getContinuous();
+  const p1LiveThrottle = Math.max(
+    (keys.has('KeyW') || keys.has('ArrowUp')) ? 1 : 0,
+    latestPad.throttle || 0,
+    mobileCont.throttle || 0
+  );
   const p2LiveThrottle = latestPad2 ? (latestPad2.throttle || 0) : 0;
   audio.updateRaceAudio(gameState, p1LiveThrottle, p2LiveThrottle, frameDt);
+
+  const wantMobileHud = mobileInput.shouldEnableForSession({
+    player2Active: Boolean(gameState.player2Active),
+  }) && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING');
+  gameState.mobileControls = wantMobileHud
+    ? {
+      tiltMode: mobileInput.isTiltEnabled(),
+      toast: mobileInput.getToast(now),
+      layout: mobileControlSettings.layout,
+      held: {
+        handbrake: mobileInput.isHandbrakeHeld(),
+        drive: mobileInput.isDriveHeld(),
+      },
+    }
+    : null;
 
   if (
     gameState.renderer &&
@@ -7798,14 +8034,27 @@ async function applyAuthenticatedSession(user) {
   }
 
   const needsHydrate = !prevLoggedIn || prevUserId !== currentUser.userId;
-  if (needsHydrate) resetControlSettings();
+  if (needsHydrate) {
+    // Keep local mobile prefs until server settings arrive so we can migrate them into DB.
+    resetControlSettings({ resetMobile: false });
+  }
   if (needsHydrate && gameState.mode !== 'LOADING') {
+    const localMobile = sanitizeMobileSettings(mobileControlSettings);
+    let settingsResult = { appliedMobile: false };
     await Promise.all([
       playerStore.loadFromServer().catch((err) => console.error('Failed to load career after login:', err)),
-      loadUserSettings().catch((err) => console.error('Failed to load user settings after login:', err)),
+      loadUserSettings()
+        .then((result) => { settingsResult = result || settingsResult; })
+        .catch((err) => console.error('Failed to load user settings after login:', err)),
       leaderboards.loadFromServer().catch((err) => console.error('Failed to load leaderboards after login:', err)),
       marketplace.loadFaceSpaceFromServer().catch((err) => console.error('Failed to load FaceSpace after login:', err)),
     ]);
+    if (!settingsResult.appliedMobile) {
+      mobileControlSettings = localMobile;
+      mobileInput.setSettings(mobileControlSettings);
+      mobileInput.applyTiltEnabledPreference(mobileControlSettings.tiltEnabled);
+      persistControlSettings();
+    }
     if (gameState.assets) {
       garage.syncUI();
       if (gameState.mode === 'GATE' || gameState.mode === 'TITLE') {
@@ -8002,7 +8251,12 @@ async function boot() {
         loadedAssets = assets;
       }),
       trackServer('CAREER', playerStore.loadFromServer()),
-      trackServer('SETTINGS', loadUserSettings()),
+      trackServer('SETTINGS', loadUserSettings().then((result) => {
+        if (isLoggedIn && result && !result.appliedMobile) {
+          // First-time account: upload local/guest mobile prefs into user_settings.
+          persistControlSettings();
+        }
+      })),
       trackServer('LEADERBOARDS', leaderboards.loadFromServer()),
       trackServer('FACEPLACE', marketplace.loadFaceSpaceFromServer()),
     ]);

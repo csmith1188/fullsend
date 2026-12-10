@@ -6,6 +6,8 @@
 - Gates?
 
 # Features
+- Unified UI code and design
+
 - Full unit testing suite
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 

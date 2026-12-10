@@ -4,7 +4,7 @@
 // in a single fixed 1280x720 logical canvas space for 100% consistent typography
 // and element sizing across every screen.
 
-import { VEHICLES, RACE_GRID_SIZE, SPEED_TO_MPH, applyBuildToSpec, getDnfShortLabel, getDnfBannerText } from './config.js';
+import { VEHICLES, RACE_GRID_SIZE, SPEED_TO_MPH, SPRITE_SHEET, applyBuildToSpec, getDnfShortLabel, getDnfBannerText } from './config.js';
 import {
   MAPS,
   CUPS,
@@ -215,9 +215,13 @@ export class CanvasMenuUI {
   _bindEvents() {
     window.addEventListener('pointerup', () => {
       this.activeDragItem = null;
+      this._mobileZoneDragKey = null;
+      this._clearMobileDrivePreview();
     });
     window.addEventListener('pointercancel', () => {
       this.activeDragItem = null;
+      this._mobileZoneDragKey = null;
+      this._clearMobileDrivePreview();
     });
 
     this.canvas.addEventListener('pointermove', (e) => {
@@ -7418,6 +7422,570 @@ export class CanvasMenuUI {
     ctx.restore();
   }
 
+  _clearMobileDrivePreview() {
+    this.mobileDrivePreview = null;
+  }
+
+  _updateMobileDrivePreview(mx, my, view, touch) {
+    if (!this.mobileDrivePreview || !this.mobileDrivePreview.active) {
+      this.mobileDrivePreview = {
+        active: true,
+        ox: mx,
+        oy: my,
+        x: mx,
+        y: my,
+        steer: 0,
+        boost: false,
+        brake: 0,
+        throttle: 1,
+      };
+    }
+    const p = this.mobileDrivePreview;
+    p.x = mx;
+    p.y = my;
+    const dx = mx - p.ox;
+    const dy = my - p.oy;
+    const dead = Number(touch.steerDeadzonePx || 8) * view.scale;
+    const full = Math.max(dead + 1, Number(touch.steerFullPx || 80) * view.scale);
+    const bb = Number(touch.boostBrakeThresholdPx || 35) * view.scale;
+    const adx = Math.abs(dx);
+    let steer = 0;
+    if (adx > dead) {
+      // Billboard preview polarity (drag right → negative); race physics inverts this.
+      steer = Math.max(-1, Math.min(1, -Math.sign(dx) * ((adx - dead) / (full - dead))));
+    }
+    p.steer = steer;
+    p.boost = dy <= -bb;
+    p.brake = dy >= bb ? 1 : 0;
+    p.throttle = p.brake ? 0 : 1;
+  }
+
+  _renderMobileControlsPanel(ctx, vm, focusId, panelX, panelY, panelW, panelH) {
+    const mobile = vm.mobileControls || { touch: {}, tilt: {} };
+    const touch = mobile.touch || {};
+    const tilt = mobile.tilt || {};
+    const preview = vm.mobileTiltPreview || {};
+    const tiltOn = Boolean(vm.mobileTiltEnabled);
+
+    const pad = 12;
+    const sideW = 250;
+    const viewX = panelX + pad;
+    const viewY = panelY + pad;
+    const viewW = panelW - pad * 2 - sideW - 10;
+    const viewH = panelH - pad * 2;
+    const sideX = viewX + viewW + 10;
+    const sideY = viewY;
+
+    // --- Race-like preview stage ---
+    const horizon = Math.round(viewY + viewH * 0.38);
+    const sky = ctx.createLinearGradient(0, viewY, 0, horizon);
+    sky.addColorStop(0, '#10204d');
+    sky.addColorStop(1, '#bccde8');
+    ctx.fillStyle = sky;
+    ctx.fillRect(viewX, viewY, viewW, horizon - viewY);
+    const ground = ctx.createLinearGradient(0, horizon, 0, viewY + viewH);
+    ground.addColorStop(0, '#5a6e4a');
+    ground.addColorStop(0.45, '#3d4a32');
+    ground.addColorStop(1, '#1c2418');
+    ctx.fillStyle = ground;
+    ctx.fillRect(viewX, horizon, viewW, viewY + viewH - horizon);
+
+    // Perspective road
+    ctx.fillStyle = '#2a3038';
+    ctx.beginPath();
+    ctx.moveTo(viewX + viewW * 0.5 - 18, horizon);
+    ctx.lineTo(viewX + viewW * 0.5 + 18, horizon);
+    ctx.lineTo(viewX + viewW * 0.82, viewY + viewH);
+    ctx.lineTo(viewX + viewW * 0.18, viewY + viewH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 224, 71, 0.55)';
+    ctx.setLineDash([10, 12]);
+    ctx.beginPath();
+    ctx.moveTo(viewX + viewW * 0.5, horizon + 4);
+    ctx.lineTo(viewX + viewW * 0.5, viewY + viewH - 4);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Right-half drive hint
+    ctx.fillStyle = 'rgba(56, 216, 107, 0.07)';
+    ctx.fillRect(viewX + viewW * 0.5, viewY, viewW * 0.5, viewH);
+    ctx.strokeStyle = 'rgba(56, 216, 107, 0.28)';
+    ctx.strokeRect(viewX + viewW * 0.5 + 0.5, viewY + 0.5, viewW * 0.5 - 1, viewH - 1);
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = 'rgba(56, 216, 107, 0.7)';
+    ctx.textAlign = 'center';
+    ctx.fillText('TOUCH & DRAG TO DRIVE', viewX + viewW * 0.75, viewY + 18);
+
+    ctx.strokeStyle = '#3d6bb5';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(viewX + 1, viewY + 1, viewW - 2, viewH - 2);
+
+    const drive = this.mobileDrivePreview;
+    const touchSteer = drive && drive.active ? drive.steer : 0;
+    const tiltSteer = tiltOn ? (Number(preview.steer) || 0) : 0;
+    const steer = Math.abs(touchSteer) >= Math.abs(tiltSteer) ? touchSteer : tiltSteer;
+    const boosting = Boolean((drive && drive.boost) || (tiltOn && preview.boost));
+    // Drift smoke when tilting back (brake pitch) or dragging down on the drive pad.
+    const drifting = Boolean((drive && drive.brake) || (tiltOn && preview.brake));
+    const braking = drifting;
+
+    const carAnchor = this._measureMobilePreviewCar(viewX, viewY, viewW, viewH);
+    this._stepMobilePreviewFx(viewX, viewY, viewW, viewH, carAnchor, steer, boosting, drifting);
+    // Smoke behind the car; boost sparks/speedlines in front — same layering as race.
+    this._drawMobilePreviewFx(ctx, viewX, viewY, viewW, viewH, carAnchor, steer, 'smoke');
+    this._drawMobilePreviewCar(ctx, vm, viewX, viewY, viewW, viewH, steer, boosting, braking, carAnchor);
+    this._drawMobilePreviewFx(ctx, viewX, viewY, viewW, viewH, carAnchor, steer, 'boost');
+
+    // Live status strip
+    ctx.font = FONT.SMALL;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#dce8ff';
+    const status = `STEER ${steer.toFixed(2)}  ${boosting ? 'BOOST' : (drifting ? 'DRIFT' : (drive && drive.active ? 'GAS' : 'IDLE'))}${tiltOn ? '  • TILT ON' : ''}`;
+    ctx.fillText(status, viewX + 12, viewY + viewH - 14);
+
+    // Top-left: CENTER + TILT toggle
+    this._drawButton(ctx, {
+      id: 'mobile-calibrate-btn',
+      x: viewX + 10,
+      y: viewY + 10,
+      w: 110,
+      h: 34,
+      label: 'CENTER',
+      variant: 'gold',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.calibrateMobileTilt,
+    });
+    this._drawButton(ctx, {
+      id: 'mobile-tilt-toggle-btn',
+      x: viewX + 128,
+      y: viewY + 10,
+      w: 110,
+      h: 34,
+      label: tiltOn ? 'TILT: ON' : 'TILT: OFF',
+      variant: tiltOn ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.toggleMobileTiltPreview,
+    });
+
+    // Right-half interactive drive surface
+    const scale = viewW / 480;
+    this.hitItems.push({
+      id: 'mobile-drive-surface',
+      x: viewX + viewW * 0.5,
+      y: viewY,
+      w: viewW * 0.5,
+      h: viewH,
+      cursor: 'crosshair',
+      hoverSound: false,
+      onClick: () => {},
+      onDrag: (mx, my) => {
+        this._updateMobileDrivePreview(mx, my, { scale }, touch);
+      },
+    });
+
+    if (drive && drive.active) {
+      this._drawMobileDriveDiagram(ctx, drive, touch, scale);
+    }
+
+    // --- Side panel: sensitivity + invert ---
+    ctx.fillStyle = '#0a1428';
+    ctx.fillRect(sideX, sideY, sideW, viewH);
+    ctx.strokeStyle = '#2d4c94';
+    ctx.strokeRect(sideX + 0.5, sideY + 0.5, sideW - 1, viewH - 1);
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SENSITIVITY', sideX + 14, sideY + 22);
+
+    // UI shows 1.00× at the coded defaults (steer 2.0 / pitch 0.5) without
+    // changing those internal multipliers — slider value is relative to baseline.
+    const STEER_SENS_UI_BASE = 2;
+    const PITCH_SENS_UI_BASE = 0.5;
+    const steerInternal = Number(tilt.steerSensitivity ?? STEER_SENS_UI_BASE);
+    const pitchInternal = Number(tilt.pitchSensitivity ?? PITCH_SENS_UI_BASE);
+    this._drawMobileSensSlider(ctx, vm, focusId, {
+      id: 'mobile-steer-sens',
+      x: sideX + 14,
+      y: sideY + 48,
+      w: sideW - 28,
+      label: 'SIDE TO SIDE',
+      value: steerInternal / STEER_SENS_UI_BASE,
+      onSet: (ui) => vm.actions.setMobileTiltValue('steerSensitivity', ui * STEER_SENS_UI_BASE),
+    });
+    this._drawMobileSensSlider(ctx, vm, focusId, {
+      id: 'mobile-pitch-sens',
+      x: sideX + 14,
+      y: sideY + 128,
+      w: sideW - 28,
+      label: 'FORWARD / BACK',
+      value: pitchInternal / PITCH_SENS_UI_BASE,
+      onSet: (ui) => vm.actions.setMobileTiltValue('pitchSensitivity', ui * PITCH_SENS_UI_BASE),
+    });
+
+    this._drawButton(ctx, {
+      id: 'mobile-invert-steer-btn',
+      x: sideX + 14,
+      y: sideY + 220,
+      w: sideW - 28,
+      h: 36,
+      label: `INV STEER: ${tilt.invertSteer ? 'ON' : 'OFF'}`,
+      variant: tilt.invertSteer ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: () => vm.actions.toggleMobileTiltInvert('steer'),
+    });
+    this._drawButton(ctx, {
+      id: 'mobile-invert-pitch-btn',
+      x: sideX + 14,
+      y: sideY + 266,
+      w: sideW - 28,
+      h: 36,
+      label: `INV PITCH: ${tilt.invertPitch ? 'ON' : 'OFF'}`,
+      variant: tilt.invertPitch ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: () => vm.actions.toggleMobileTiltInvert('pitch'),
+    });
+    this._drawButton(ctx, {
+      id: 'mobile-reset-btn',
+      x: sideX + 14,
+      y: sideY + viewH - 50,
+      w: sideW - 28,
+      h: 36,
+      label: 'RESET',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.resetMobileControls,
+    });
+
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.textDim;
+    ctx.textAlign = 'left';
+    const roll = Number(preview.adjRoll != null ? preview.adjRoll : preview.rawRoll) || 0;
+    const pitch = Number(preview.adjPitch != null ? preview.adjPitch : preview.rawPitch) || 0;
+    ctx.fillText(`TILT ${roll.toFixed(1)}° / ${pitch.toFixed(1)}°`, sideX + 14, sideY + 320);
+  }
+
+  _drawMobileSensSlider(ctx, vm, focusId, { id, x, y, w, label, value, onSet }) {
+    const v = Math.max(0.4, Math.min(3, Number(value) || 1));
+    const t = (v - 0.4) / (3 - 0.4);
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.text;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x, y + 8);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = COL.cyan;
+    ctx.fillText(`${v.toFixed(2)}×`, x + w, y + 8);
+
+    const barY = y + 24;
+    const barH = 26;
+    ctx.fillStyle = '#070e21';
+    ctx.fillRect(x, barY, w, barH);
+    ctx.strokeStyle = '#4a6ba3';
+    ctx.strokeRect(x + 0.5, barY + 0.5, w - 1, barH - 1);
+    const fillW = Math.round((w - 8) * t);
+    ctx.fillStyle = '#38d86b';
+    if (fillW > 0) ctx.fillRect(x + 4, barY + 4, fillW, barH - 8);
+    const thumbX = Math.round(x + 4 + (w - 8) * t - 5);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(thumbX, barY - 2, 10, barH + 4);
+
+    this.hitItems.push({
+      id,
+      x: x - 4,
+      y: barY - 6,
+      w: w + 8,
+      h: barH + 12,
+      cursor: 'ew-resize',
+      hoverSound: false,
+      onDrag: (px) => {
+        const ratio = Math.max(0, Math.min(1, (px - x) / w));
+        onSet(0.4 + ratio * (3 - 0.4));
+      },
+    });
+  }
+
+  _measureMobilePreviewCar(viewX, viewY, viewW, viewH) {
+    const scale = Math.min(viewW, viewH) / 90;
+    const dw = Math.round(SPRITE_SHEET.frameW * scale);
+    const dh = Math.round(SPRITE_SHEET.frameH * scale);
+    const cx = viewX + viewW * 0.5;
+    const dy = Math.round(viewY + viewH * 0.72 - dh * 0.86);
+    return {
+      cx,
+      cy: dy + dh * 0.55,
+      dx: Math.round(cx - dw * 0.5),
+      dy,
+      dw,
+      dh,
+    };
+  }
+
+  _drawMobilePreviewCar(ctx, vm, viewX, viewY, viewW, viewH, steer, boosting, braking, measured) {
+    const assets = vm.assets;
+    const sheet = (assets && assets.suvSheets && assets.suvSheets.get(VEHICLES[0].id))
+      || (assets && assets.suvSheetImg);
+    const car = measured || this._measureMobilePreviewCar(viewX, viewY, viewW, viewH);
+    const { cx, dx, dy, dw, dh } = car;
+    if (!sheet) {
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'center';
+      ctx.fillText('LOADING VEHICLE…', cx, viewY + viewH * 0.62);
+      return car;
+    }
+
+    // Rear-view chase: frame 0 ≈ rear; steer yaws the billboard through side frames.
+    const yawFrames = Math.round(steer * 3);
+    const frame = ((yawFrames % SPRITE_SHEET.frames) + SPRITE_SHEET.frames) % SPRITE_SHEET.frames;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.ellipse(cx, dy + dh * 0.9, dw * 0.34, dh * 0.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // In-race turbo exhaust glow while boosting
+    if (boosting) {
+      ctx.fillStyle = 'rgba(60, 235, 255, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(cx, dy + dh * 0.55, dw * 0.22, dh * 0.12, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (braking) ctx.globalAlpha = 0.82;
+    ctx.drawImage(
+      sheet,
+      frame * SPRITE_SHEET.frameW,
+      0,
+      SPRITE_SHEET.frameW,
+      SPRITE_SHEET.frameH,
+      dx,
+      dy,
+      dw,
+      dh
+    );
+    ctx.restore();
+
+    if (boosting) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#52ffff';
+      ctx.textAlign = 'center';
+      ctx.fillText('BOOST', cx, dy - 8);
+    } else if (braking) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = '#ff9a4d';
+      ctx.textAlign = 'center';
+      ctx.fillText('DRIFT', cx, dy - 8);
+    }
+    return car;
+  }
+
+  _stepMobilePreviewFx(viewX, viewY, viewW, viewH, car, steer, boosting, drifting) {
+    if (!this.mobilePreviewFx) this.mobilePreviewFx = [];
+    const particles = this.mobilePreviewFx;
+    const dt = 1 / 60;
+    const cx = car.cx;
+    const cy = car.cy;
+    const dw = car.dw || 64;
+    const dh = car.dh || 48;
+
+    // Match physics.js boost spark + >90 MPH speedline colors/rates.
+    if (boosting) {
+      if (Math.random() < 0.75) {
+        particles.push({
+          kind: 'spark',
+          x: cx + (Math.random() - 0.5) * dw * 0.2,
+          y: cy + dh * 0.12,
+          vx: (Math.random() - 0.5) * 40,
+          vy: 50 + Math.random() * 70,
+          size: 2.8,
+          color: '#4df7ff',
+          life: 0.22,
+          maxLife: 0.22,
+        });
+      }
+      const spawnChance = 0.7;
+      const count = Math.random() < 0.55 ? 2 : 1;
+      for (let s = 0; s < count; s++) {
+        if (s === 0 && Math.random() >= spawnChance) continue;
+        let ang = Math.random() * Math.PI * 2;
+        if (ang > 1.22 && ang < 1.92 && Math.random() < 0.72) {
+          ang += ang < 1.57 ? -0.55 : 0.55;
+        }
+        particles.push({
+          kind: 'speedline',
+          angle: ang,
+          dist: 64 + Math.random() * 44,
+          vDist: 280 + Math.random() * 160,
+          len: 12 + Math.random() * 14,
+          size: Math.random() < 0.35 ? 2 : 1,
+          color: Math.random() < 0.55 ? '#52ffff' : '#d8fcff',
+          life: 0.16 + Math.random() * 0.14,
+          maxLife: 0.18,
+          tilt: steer * 0.35,
+        });
+      }
+    }
+
+    // Match physics.js tire-smoke drift plumes when sliding / tilting back.
+    if (drifting && Math.random() < 0.65) {
+      particles.push({
+        kind: 'smoke',
+        x: cx - dw * 0.15 + (Math.random() - 0.5) * dw * 0.35,
+        y: cy + dh * 0.28 + (Math.random() - 0.5) * 8,
+        vx: -steer * 30 + (Math.random() - 0.5) * 28,
+        vy: 20 + Math.random() * 36,
+        size: 3.2 + Math.random() * 2,
+        color: '#d8e0ea',
+        life: 0.34,
+        maxLife: 0.34,
+      });
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+        continue;
+      }
+      if (p.kind === 'speedline') {
+        p.dist += p.vDist * dt;
+        p.vDist += 420 * dt;
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.96;
+      p.vy *= 0.94;
+      if (p.kind === 'smoke') p.size += 18 * dt;
+    }
+    if (particles.length > 220) particles.splice(0, particles.length - 220);
+  }
+
+  _drawMobilePreviewFx(ctx, viewX, viewY, viewW, viewH, car, steer, layer = 'all') {
+    const particles = this.mobilePreviewFx;
+    if (!particles || !particles.length) return;
+    const cx = car.cx;
+    const horizonY = Math.round(viewY + viewH * 0.38);
+    const focalCx = cx + steer * viewW * 0.08;
+    const focalCy = horizonY + 42;
+    const xAspect = 1.45;
+    const yAspect = 0.85;
+    const wantSmoke = layer === 'all' || layer === 'smoke';
+    const wantBoost = layer === 'all' || layer === 'boost';
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(viewX, viewY, viewW, viewH);
+    ctx.clip();
+    ctx.lineCap = 'butt';
+
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const t = 1 - Math.max(0, Math.min(1, p.life / p.maxLife));
+      if (p.kind === 'speedline') {
+        if (!wantBoost) continue;
+        const fadeIn = Math.min(1, t / 0.18);
+        const fadeOut = Math.min(1, (1 - t) / 0.32);
+        const alpha = fadeIn * fadeOut * 0.68;
+        if (alpha <= 0.01) continue;
+        const ang = p.angle + (steer * 0.35 - (p.tilt || 0)) * 0.45;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const dist = p.dist;
+        const streakLen = p.len * (0.55 + dist / 140);
+        const x0 = focalCx + ca * dist * xAspect;
+        const y0 = focalCy + sa * dist * yAspect;
+        const x1 = x0 + (ca * xAspect + steer * 0.12) * streakLen;
+        const y1 = y0 + sa * streakLen * yAspect;
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = p.size;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+        continue;
+      }
+
+      if (p.kind === 'smoke') {
+        if (!wantSmoke) continue;
+      } else if (!wantBoost) {
+        continue;
+      }
+
+      const alpha = Math.max(0, Math.min(1, p.life / p.maxLife)) * (p.kind === 'smoke' ? 0.55 : 0.85);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  _drawMobileDriveDiagram(ctx, drive, touch, scale) {
+    const ox = drive.ox;
+    const oy = drive.oy;
+    const x = drive.x;
+    const y = drive.y;
+    const dz = Number(touch.steerDeadzonePx || 8) * scale;
+    const full = Number(touch.steerFullPx || 80) * scale;
+    const bb = Number(touch.boostBrakeThresholdPx || 35) * scale;
+
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(ox, oy, Math.max(2, dz), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#52ffff';
+    ctx.beginPath();
+    ctx.arc(ox, oy, Math.max(3, full), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#ffe047';
+    ctx.beginPath();
+    ctx.moveTo(ox - full, oy - bb);
+    ctx.lineTo(ox + full, oy - bb);
+    ctx.moveTo(ox - full, oy + bb);
+    ctx.lineTo(ox + full, oy + bb);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    ctx.fillStyle = drive.boost ? '#ffe047' : (drive.brake ? '#ff9a4d' : '#38d86b');
+    ctx.beginPath();
+    ctx.arc(x, y, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.font = FONT.SMALL;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#8fa9cc';
+    ctx.fillText('DZ', ox, oy - dz - 6);
+    ctx.fillStyle = '#52ffff';
+    ctx.fillText('STEER', ox + full + 28, oy + 4);
+    ctx.fillStyle = '#ffe047';
+    ctx.fillText('BOOST', ox, oy - bb - 8);
+    ctx.fillStyle = '#ff9a4d';
+    ctx.fillText('BRAKE', ox, oy + bb + 14);
+    ctx.restore();
+  }
+
   _renderControlsModal(ctx, vm, focusId) {
     ctx.fillStyle = 'rgba(4, 7, 14, 0.88)';
     ctx.fillRect(0, 0, UI_W, UI_H);
@@ -7494,12 +8062,6 @@ export class CanvasMenuUI {
       onClick: vm.actions.toggleRumble,
     });
 
-    ctx.font = FONT.SMALL;
-    ctx.fillStyle = COL.textDim;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('AUTO-SWITCHES ON LAST INPUT', fx + 198, fy + 36);
-
     this._drawButton(ctx, {
       id: 'controls-close-btn',
       x: fx + fw - 138,
@@ -7513,12 +8075,61 @@ export class CanvasMenuUI {
       onClick: vm.actions.closeControls,
     });
 
-    // Diagram Arena
+    const mobileTab = vm.controlsPanelTab === 'mobile';
+    this._drawButton(ctx, {
+      id: 'controls-tab-schemes-btn',
+      x: fx + 196,
+      y: fy + 16,
+      w: 120,
+      h: 38,
+      label: 'SCHEMES',
+      variant: !mobileTab ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: () => vm.actions.setControlsPanelTab('schemes'),
+    });
+    this._drawButton(ctx, {
+      id: 'controls-tab-mobile-btn',
+      x: fx + 324,
+      y: fy + 16,
+      w: 120,
+      h: 38,
+      label: 'MOBILE',
+      variant: mobileTab ? 'gold' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: () => vm.actions.setControlsPanelTab('mobile'),
+    });
+
+    if (!mobileTab) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('AUTO-SWITCHES ON LAST INPUT', fx + 456, fy + 36);
+    }
+
+    // Diagram Arena / Mobile settings
     const panelX = fx + 18;
     const panelY = fy + 108;
     const panelW = fw - 36;
     const panelH = fh - 162;
     this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#060b18', '#2d4c94');
+
+    if (mobileTab) {
+      this._renderMobileControlsPanel(ctx, vm, focusId, panelX, panelY, panelW, panelH);
+      const footY = fy + fh - 27;
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.cyan;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        vm.controlsSettingsSaveError || 'HOLD RIGHT SIDE TO DRIVE • TILT STEERS THE CAR • CENTER RESETS NEUTRAL',
+        UI_W * 0.5,
+        footY
+      );
+      return;
+    }
 
     // Subtle 16-bit pixel grid inside arena
     ctx.save();

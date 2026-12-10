@@ -527,11 +527,85 @@ router.patch('/player/settings', async (req, res) => {
         }
         controlSettings[key] = controls[key];
       }
+      if (controls.mobile != null) {
+        if (typeof controls.mobile !== 'object' || Array.isArray(controls.mobile)) {
+          return res.status(400).json({ error: 'Invalid mobile control settings' });
+        }
+        const touchIn = controls.mobile.touch && typeof controls.mobile.touch === 'object'
+          ? controls.mobile.touch
+          : {};
+        const tiltIn = controls.mobile.tilt && typeof controls.mobile.tilt === 'object'
+          ? controls.mobile.tilt
+          : {};
+        const clampNum = (v, lo, hi, fallback) => {
+          const n = Number(v);
+          if (!Number.isFinite(n)) return fallback;
+          return Math.max(lo, Math.min(hi, n));
+        };
+        const layoutIn = controls.mobile.layout && typeof controls.mobile.layout === 'object'
+          ? controls.mobile.layout
+          : {};
+        const layoutDefaults = {
+          tiltToggle: { x: 8, y: 52, w: 54, h: 22 },
+          handbrake: { x: 8, y: 144, w: 68, h: 38 },
+          driveSelect: { x: 80, y: 144, w: 68, h: 38 },
+          horn: { x: 192, y: 113, w: 96, h: 72 },
+          gear: { x: 8, y: 188, w: 52, h: 72 },
+        };
+        const sanitizeRect = (raw, fallback) => {
+          const src = raw && typeof raw === 'object' ? raw : fallback;
+          const w = Math.max(24, Math.min(480, Math.round(Number(src.w) || fallback.w)));
+          const h = Math.max(18, Math.min(270, Math.round(Number(src.h) || fallback.h)));
+          const x = Math.max(0, Math.min(480 - w, Math.round(Number(src.x) || 0)));
+          const y = Math.max(0, Math.min(270 - h, Math.round(Number(src.y) || 0)));
+          return { x, y, w, h };
+        };
+        const layout = {};
+        for (const key of Object.keys(layoutDefaults)) {
+          layout[key] = sanitizeRect(layoutIn[key], layoutDefaults[key]);
+        }
+        controlSettings.mobile = {
+          touch: {
+            steerFullPx: clampNum(touchIn.steerFullPx, 20, 240, 80),
+            steerDeadzonePx: clampNum(touchIn.steerDeadzonePx, 0, 40, 8),
+            boostBrakeThresholdPx: clampNum(touchIn.boostBrakeThresholdPx, 8, 120, 35),
+          },
+          tilt: {
+            maxSteerTiltDeg: clampNum(tiltIn.maxSteerTiltDeg, 5, 60, 15),
+            steerDeadzoneDeg: clampNum(tiltIn.steerDeadzoneDeg, 0, 15, 1.5),
+            boostTiltDeg: clampNum(tiltIn.boostTiltDeg, 3, 45, 7.5),
+            brakeTiltDeg: clampNum(tiltIn.brakeTiltDeg, 3, 45, 7.5),
+            pitchDeadzoneDeg: clampNum(tiltIn.pitchDeadzoneDeg, 0, 20, 2.5),
+            steerExponent: clampNum(tiltIn.steerExponent, 0.5, 3, 1.5),
+            smoothTauMs: clampNum(tiltIn.smoothTauMs, 0, 250, 60),
+            steerSensitivity: clampNum(tiltIn.steerSensitivity, 0.4, 3, 2),
+            pitchSensitivity: clampNum(tiltIn.pitchSensitivity, 0.4, 3, 0.5),
+            invertSteer: tiltIn.invertSteer === undefined ? false : Boolean(tiltIn.invertSteer),
+            invertPitch: tiltIn.invertPitch === undefined ? false : Boolean(tiltIn.invertPitch),
+            calibRoll: clampNum(tiltIn.calibRoll, -180, 180, 0),
+            calibPitch: clampNum(tiltIn.calibPitch, -180, 180, 0),
+          },
+          tiltEnabled: controls.mobile.tiltEnabled === undefined
+            ? false
+            : Boolean(controls.mobile.tiltEnabled),
+          layout,
+        };
+      }
       updates.controls = controlSettings;
     }
 
     const row = await get('SELECT settings_json FROM user_settings WHERE user_id = ?', [userId]);
     const stored = row ? JSON.parse(row.settings_json) : {};
+    if (updates.controls && stored.controls && typeof stored.controls === 'object') {
+      // Merge controls so omitted mobile payload does not wipe a prior mobile block.
+      updates.controls = {
+        ...stored.controls,
+        ...updates.controls,
+        mobile: updates.controls.mobile != null
+          ? updates.controls.mobile
+          : stored.controls.mobile,
+      };
+    }
     Object.assign(stored, updates);
     await run(
       `INSERT INTO user_settings (user_id, settings_json, updated_at)
