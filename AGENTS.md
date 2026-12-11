@@ -31,7 +31,7 @@ Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_C
   - `GET/PUT /api/player` — career save (`money`, `activeBuildIdx`, `builds`, `inventory`).
   - `GET /api/leaderboards`, `POST /api/leaderboards/:mapId` — shared top-6 Time Trial boards (auto-seeded with 5 rivals).
   - `POST /api/quiz/start`, `POST /api/quiz/answer` — server-side Mechanic Skill Check sessions (teachers auto-skip).
-- `lib/config.js`, `lib/formbar-http.js`, `lib/formbar-auth.js`, `lib/db.js`, `lib/quizbank-client.js` — Formbar 3 client/API URL split, Bearer login verify + API-key REST, Promise-wrapped `sqlite3`, read-only QuizBank client (`GET /api/mastery/question`).
+- `lib/config.js`, `lib/formbar-http.js`, `lib/formbar-auth.js`, `lib/db.js`, `lib/quizbank-client.js` — Formbar 3 client/API URL split, Bearer login verify + API-key REST, Promise-wrapped `sqlite3`, QuizBank mastery client (`POST /api/mastery/question` + `POST /api/mastery/answer` to advance `task_mastery`; override/DEFAULT_URL_PICK stay local-graded).
 - `db/init.sql`, `db/init-db.js`, `db/migrate-all.js` — SQLite schema (`users`, `player_saves`, `leaderboard_entries`).
 - `server/online-server.mjs` — Authoritative 60 Hz multiplayer server over WebSocket `/ws/online` (20 Hz snapshots, matchmaking queue, AI backfill, session-authenticated upgrade).
 - `server/track-loader.mjs` — Decodes `public/assets/maps/*-{surface,height}.png` via `pngjs` and caches server-side `Track` instances.

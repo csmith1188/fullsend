@@ -6,7 +6,8 @@ const config = require('../lib/config');
 const db = require('../lib/db');
 const { get, all, run } = db;
 const {
-  fetchStudentMasteryQuestions,
+  issueStudentMasteryAttempts,
+  gradeStudentMasteryAnswer,
   fetchQuestionsFromOverrideUrl,
   fetchDefaultPickQuestions,
   validateQuizOverrideUrl,
@@ -187,12 +188,76 @@ function prepareServerQuestion(q) {
   };
 }
 
+/**
+ * Prepare a QuizBank graded-attempt question for display.
+ * No local correctIndex — QuizBank grades via chosenAnswer after shuffle.
+ */
+function prepareMasteryQuestion(q) {
+  const rawAnswers = Array.isArray(q.answers) ? q.answers.map((a) => String(a)) : [];
+  const choices = shuffleArray(rawAnswers.slice());
+  return {
+    attemptId: q.attemptId != null ? Number(q.attemptId) : null,
+    id: q.id ?? null,
+    prompt: String(q.prompt || ''),
+    choices,
+    hierarchy: q.hierarchy || null,
+  };
+}
+
+function prepareQuestionsForSession(bundle) {
+  const source = bundle && bundle.source === 'mastery' ? 'mastery' : 'local';
+  const rawQuestions = Array.isArray(bundle && bundle.questions) ? bundle.questions : [];
+  const questions = source === 'mastery'
+    ? rawQuestions.map(prepareMasteryQuestion).filter((q) => q.attemptId != null && q.choices.length >= 2)
+    : rawQuestions.map(prepareServerQuestion);
+  return {
+    source,
+    scope: (bundle && bundle.scope) || null,
+    questions,
+    gradesWithQuizBank: source === 'mastery' && questions.length > 0 && questions.every((q) => q.attemptId != null),
+  };
+}
+
 function sanitizeQuestionForClient(q) {
   return {
     id: q.id,
     prompt: q.prompt,
     choices: q.choices,
     hierarchy: q.hierarchy,
+  };
+}
+
+/**
+ * Grade the current session question. Mastery path uses QuizBank; local uses correctIndex.
+ * Returns { isCorrect, correctAnswerText }. Throws QuizBank errors (caller must not mutate game state).
+ */
+async function resolveQuestionCorrectness(req, currentQ, choiceIdx) {
+  if (currentQ && currentQ.attemptId != null) {
+    const chosenAnswer = currentQ.choices[choiceIdx];
+    if (chosenAnswer == null || String(chosenAnswer).trim() === '') {
+      const err = new Error('Valid choiceIdx required');
+      err.status = 400;
+      throw err;
+    }
+    const graded = await gradeStudentMasteryAnswer({
+      formbarId: req.session.formbarId,
+      attemptId: currentQ.attemptId,
+      chosenAnswer: String(chosenAnswer),
+    });
+    return {
+      isCorrect: Boolean(graded.correct),
+      correctAnswerText: graded.correctAnswer != null
+        ? String(graded.correctAnswer)
+        : '',
+      taskMastery: graded.taskMastery || null,
+    };
+  }
+
+  const isCorrect = choiceIdx === currentQ.correctIndex;
+  return {
+    isCorrect,
+    correctAnswerText: currentQ.choices[currentQ.correctIndex] || '',
+    taskMastery: null,
   };
 }
 
@@ -263,10 +328,12 @@ async function resolveSessionActiveClass(req) {
 
 /**
  * Pick quiz questions in strict priority order:
- * 1. If in a class and teacher has set a valid override, use that override.
- * 2. If in a class, use the QuizBank mastery API as normal; if unavailable for
- *    that class/user and DEFAULT_URL_PICK is set, fall back to DEFAULT_URL_PICK.
- * 3. If not currently in a class, draw from DEFAULT_URL_PICK in .env.
+ * 1. If in a class and teacher has set a valid override, use that override (local grade).
+ * 2. If in a class, issue QuizBank graded mastery attempts (one attempt per question).
+ * 3. If mastery unavailable and DEFAULT_URL_PICK is set, fall back (local grade).
+ * 4. If not currently in a class, draw from DEFAULT_URL_PICK in .env (local grade).
+ *
+ * Returns { source: 'mastery'|'local', scope, questions }.
  */
 async function fetchQuestionsForRequest(req, count = 1, options = {}) {
   const hasPreloadedClass = Object.prototype.hasOwnProperty.call(options, 'activeClass');
@@ -279,10 +346,11 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
     const settings = options.classSettings || (await getEffectiveClassSettings(activeClass));
     if (settings && settings.quizOverrideEnabled && settings.quizOverrideUrl) {
       try {
-        return await fetchQuestionsFromOverrideUrl({
+        const override = await fetchQuestionsFromOverrideUrl({
           url: settings.quizOverrideUrl,
           count,
         });
+        return { ...override, source: 'local' };
       } catch (err) {
         console.warn(
           `[API] Quiz override URL invalid or unreachable for class ${activeClass}; falling back to mastery API:`,
@@ -291,10 +359,11 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
       }
     }
     try {
-      return await fetchStudentMasteryQuestions({
+      return await issueStudentMasteryAttempts({
         formbarId: req.session.formbarId,
         classId: activeClass,
         count,
+        sourceApp: 'fullsend',
       });
     } catch (err) {
       if (config.defaultUrlPick) {
@@ -907,15 +976,25 @@ router.post('/garage/action/start', async (req, res) => {
 
     const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
     const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
-    const { scope, questions } = await fetchQuestionsForRequest(req, requiredStreak, {
+    const bundle = await fetchQuestionsForRequest(req, requiredStreak, {
       activeClass,
       classSettings,
     });
 
-    const prepared = [];
-    for (let i = 0; i < requiredStreak; i++) {
-      const sourceQ = questions[i % questions.length];
-      prepared.push(prepareServerQuestion(sourceQ));
+    let preparedBundle = prepareQuestionsForSession(bundle);
+    // Local sources may return fewer questions than requiredStreak; recycle like before.
+    if (preparedBundle.source === 'local' && preparedBundle.questions.length > 0) {
+      const recycled = [];
+      for (let i = 0; i < requiredStreak; i++) {
+        recycled.push(preparedBundle.questions[i % preparedBundle.questions.length]);
+      }
+      preparedBundle = { ...preparedBundle, questions: recycled };
+    }
+    if (preparedBundle.questions.length === 0) {
+      return res.status(404).json({
+        error: 'No eligible quiz questions available.',
+        code: 'NO_MASTERY_QUESTIONS',
+      });
     }
 
     const sessionId = crypto.randomBytes(12).toString('hex');
@@ -924,8 +1003,9 @@ router.post('/garage/action/start', async (req, res) => {
       requiredStreak,
       correctStreak: 0,
       currentIndex: 0,
-      scope,
-      questions: prepared,
+      scope: preparedBundle.scope,
+      questions: preparedBundle.questions,
+      gradesWithQuizBank: preparedBundle.gradesWithQuizBank,
       pendingAction,
     };
 
@@ -940,7 +1020,7 @@ router.post('/garage/action/start', async (req, res) => {
         requiredStreak,
         correctStreak: 0,
         scope,
-        question: sanitizeQuestionForClient(prepared[0]),
+        question: sanitizeQuestionForClient(preparedBundle.questions[0]),
         brokeTool,
         brokeToolName,
         player: toolPlayer,
@@ -985,8 +1065,25 @@ router.post('/quiz/answer', async (req, res) => {
       return res.status(400).json({ error: 'Quiz session already completed' });
     }
 
+    let graded;
+    try {
+      graded = await resolveQuestionCorrectness(req, currentQ, choiceIdx);
+    } catch (gradeErr) {
+      if (gradeErr && gradeErr.code === 'MASTERY_ATTEMPT_ALREADY_GRADED') {
+        req.session.activeQuiz = null;
+        return req.session.save(() =>
+          res.status(400).json({ error: 'Quiz session expired. Please retry the garage action.', code: gradeErr.code })
+        );
+      }
+      const status = gradeErr.status || 502;
+      return res.status(status).json({
+        error: gradeErr.message || 'Unable to grade QuizBank mastery answer',
+        code: gradeErr.code || 'QUIZBANK_ERROR',
+      });
+    }
+
     const { playerService } = await loadEsmModules();
-    const isCorrect = choiceIdx === currentQ.correctIndex;
+    const isCorrect = graded.isCorrect;
 
     if (isCorrect) {
       active.correctStreak += 1;
@@ -1200,12 +1297,18 @@ router.post('/quiz/job/start', async (req, res) => {
       });
     }
 
-    const { scope, questions } = await fetchQuestionsForRequest(req, 10, {
+    const bundle = await fetchQuestionsForRequest(req, 10, {
       activeClass,
       classSettings,
     });
+    const preparedBundle = prepareQuestionsForSession(bundle);
+    if (preparedBundle.questions.length === 0) {
+      return res.status(404).json({
+        error: 'No eligible quiz questions available.',
+        code: 'NO_MASTERY_QUESTIONS',
+      });
+    }
 
-    const prepared = questions.map(prepareServerQuestion);
     const sessionId = crypto.randomBytes(12).toString('hex');
     req.session.activeJobQuiz = {
       sessionId,
@@ -1222,8 +1325,9 @@ router.post('/quiz/job/start', async (req, res) => {
       jobRaiseBonus,
       requiredRaiseStreak,
       rewardPerCorrect,
-      scope,
-      questions: prepared,
+      scope: preparedBundle.scope,
+      questions: preparedBundle.questions,
+      gradesWithQuizBank: preparedBundle.gradesWithQuizBank,
       currentIndex: 0,
       correctCount: 0,
       earnedCash: 0,
@@ -1245,8 +1349,8 @@ router.post('/quiz/job/start', async (req, res) => {
         jobRaiseBonus,
         requiredRaiseStreak,
         baseJobReward,
-        scope,
-        question: sanitizeQuestionForClient(prepared[0]),
+        scope: preparedBundle.scope,
+        question: sanitizeQuestionForClient(preparedBundle.questions[0]),
       }));
     });
   } catch (err) {
@@ -1278,7 +1382,6 @@ router.post('/quiz/job/answer', async (req, res) => {
     if (active.lastAnswerAt && now - active.lastAnswerAt < JOB_ANSWER_MIN_INTERVAL_MS) {
       return res.status(429).json({ error: 'Answering too fast; please wait a moment.' });
     }
-    active.lastAnswerAt = now;
 
     const choiceIdx = parseInt(body.choiceIdx, 10);
     if (!Number.isFinite(choiceIdx) || choiceIdx < 0) {
@@ -1290,8 +1393,28 @@ router.post('/quiz/job/answer', async (req, res) => {
       return res.status(400).json({ error: 'Job quiz question unavailable' });
     }
 
-    const isCorrect = choiceIdx === currentQ.correctIndex;
-    const correctAnswerText = currentQ.choices[currentQ.correctIndex] || '';
+    let graded;
+    try {
+      graded = await resolveQuestionCorrectness(req, currentQ, choiceIdx);
+    } catch (gradeErr) {
+      if (gradeErr && gradeErr.code === 'MASTERY_ATTEMPT_ALREADY_GRADED') {
+        req.session.activeJobQuiz = null;
+        return req.session.save(() =>
+          res.status(400).json({ error: 'Job quiz session expired. Please restart the job.', code: gradeErr.code })
+        );
+      }
+      const status = gradeErr.status || 502;
+      return res.status(status).json({
+        error: gradeErr.message || 'Unable to grade QuizBank mastery answer',
+        code: gradeErr.code || 'QUIZBANK_ERROR',
+      });
+    }
+
+    // Only stamp lastAnswerAt after a successful grade so network failures can retry.
+    active.lastAnswerAt = now;
+
+    const isCorrect = graded.isCorrect;
+    const correctAnswerText = graded.correctAnswerText || '';
     const baseJobReward = Number.isFinite(Number(active.baseJobReward))
       ? Number(active.baseJobReward)
       : (Number.isFinite(Number(active.rewardPerCorrect)) ? Number(active.rewardPerCorrect) : JOB_REWARD_PER_CORRECT);
@@ -1415,14 +1538,48 @@ router.post('/quiz/job/answer', async (req, res) => {
     if (active.currentIndex >= active.questions.length) {
       if (active.teacherMode) {
         active.questions = [makeTeacherJobQuestion(rewardPerCorrect, active.isTeacherPrompt !== false, isJobHunt)];
+        active.gradesWithQuizBank = false;
         active.currentIndex = 0;
       } else {
         try {
           const fresh = await fetchQuestionsForRequest(req, 10);
-          active.scope = fresh.scope || active.scope;
-          active.questions = fresh.questions.map(prepareServerQuestion);
+          const preparedFresh = prepareQuestionsForSession(fresh);
+          if (preparedFresh.questions.length === 0) throw new Error('empty refill');
+          active.scope = preparedFresh.scope || active.scope;
+          active.questions = preparedFresh.questions;
+          active.gradesWithQuizBank = preparedFresh.gradesWithQuizBank;
           active.currentIndex = 0;
         } catch {
+          // Local recycle only — mastery attempts cannot be re-graded.
+          if (active.gradesWithQuizBank) {
+            req.session.activeJobQuiz = active;
+            return req.session.save(() =>
+              res.status(502).json({
+                error: 'Could not load more QuizBank mastery questions. Please leave and reopen the job.',
+                code: 'QUIZBANK_REFILL_FAILED',
+                correct: isCorrect,
+                reward,
+                correctAnswerText: isCorrect ? null : correctAnswerText,
+                hasJob: !isJobHunt,
+                mode: active.mode,
+                fired: false,
+                hired: false,
+                raised,
+                done: true,
+                missStreak: active.missStreak || 0,
+                maxMisses,
+                hireStreak: active.hireStreak || 0,
+                requiredHireStreak,
+                jobRaiseLevel,
+                jobRaiseBonus,
+                rewardPerCorrect,
+                correctCount: active.correctCount,
+                earnedCash: active.earnedCash,
+                playerMoney,
+                nextQuestion: null,
+              })
+            );
+          }
           active.questions = shuffleArray(active.questions).map((q) => ({
             ...q,
             ...prepareServerQuestion({
