@@ -309,7 +309,7 @@ export async function dispatchDigipogReward(
         method: 'POST',
         redirect: 'manual',
         headers: {
-          API: key,
+          // Single casing only — Node fetch joins API+api into "key, key".
           api: key,
           'Content-Type': 'application/json',
           Accept: 'application/json',

@@ -220,7 +220,7 @@ async function runTests() {
       });
       assert.equal(mock.calls.length, 1);
       assert.equal(mock.calls[0].url, 'https://formbar.example.test/api/v1/digipogs/award');
-      assert.equal(mock.calls[0].init.headers.API, TEST_API_KEY);
+      assert.equal(mock.calls[0].init.headers.api, TEST_API_KEY);
       assert.deepEqual(mock.calls[0].body, {
         from: TEST_OWNER_FORMBAR_ID,
         to: TEST_PLAYER_FORMBAR_ID,

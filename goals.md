@@ -7,6 +7,7 @@
 - Gates?
 
 # Features
+- Show connected class to user. button to change classes
 - Rivals
 - Unified UI code and design
 
