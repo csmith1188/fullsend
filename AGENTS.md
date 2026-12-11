@@ -19,19 +19,19 @@ node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simu
 node tools/test-part-plugins.mjs       # Verify part auto-discovery, hook stacking, and template parity
 ```
 
-Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `AUTH_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`. Diagnostic endpoint: `GET /debug` (no auth).
+Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Diagnostic endpoint: `GET /debug` (teacher-only).
 
 ---
 
 ## Architecture Overview
 
 ### Backend (Node.js + Express 5 + SQLite3 + `ws`)
-- `app.js` — Express entry point, Formbar OAuth (`/login`, `/logout`), session middleware (`db/sessions.db`), teacher detection (`token.permissions >= 4`), mounts `/api` and dynamically imports `server/online-server.mjs`.
+- `app.js` — Express entry point, Formbar 3 OAuth (`/login`, `/logout` via `FORMBAR_CLIENT_URL`), session middleware (`db/sessions.db`), teacher detection (`permissions >= 4` from Bearer-verified `/user/me`), mounts `/api` and dynamically imports `server/online-server.mjs`.
 - `routes/api.js` — Authenticated REST API:
   - `GET/PUT /api/player` — career save (`money`, `activeBuildIdx`, `builds`, `inventory`).
   - `GET /api/leaderboards`, `POST /api/leaderboards/:mapId` — shared top-6 Time Trial boards (auto-seeded with 5 rivals).
   - `POST /api/quiz/start`, `POST /api/quiz/answer` — server-side Mechanic Skill Check sessions (teachers auto-skip).
-- `lib/config.js`, `lib/db.js`, `lib/quizbank-client.js` — Env normalization, Promise-wrapped `sqlite3` (`run`/`get`/`all`), read-only QuizBank client (`GET /api/mastery/question`).
+- `lib/config.js`, `lib/formbar-http.js`, `lib/formbar-auth.js`, `lib/db.js`, `lib/quizbank-client.js` — Formbar 3 client/API URL split, Bearer login verify + API-key REST, Promise-wrapped `sqlite3`, read-only QuizBank client (`GET /api/mastery/question`).
 - `db/init.sql`, `db/init-db.js`, `db/migrate-all.js` — SQLite schema (`users`, `player_saves`, `leaderboard_entries`).
 - `server/online-server.mjs` — Authoritative 60 Hz multiplayer server over WebSocket `/ws/online` (20 Hz snapshots, matchmaking queue, AI backfill, session-authenticated upgrade).
 - `server/track-loader.mjs` — Decodes `public/assets/maps/*-{surface,height}.png` via `pngjs` and caches server-side `Track` instances.

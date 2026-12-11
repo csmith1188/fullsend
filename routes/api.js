@@ -219,16 +219,27 @@ async function resolveSessionActiveClass(req) {
   if (!req || !req.session) return null;
   const formbarId = await ensureSessionFormbarId(req);
 
-  if (req.session.formbarRefreshToken) {
+  if (req.session.formbarToken || req.session.formbarRefreshToken || formbarId != null) {
     try {
-      const live = await fetchLiveFormbarActiveClass(req.session.formbarRefreshToken);
+      const live = await fetchLiveFormbarActiveClass(req.session.formbarToken || req.session.formbarRefreshToken, {
+        formbarId,
+        formbarToken: req.session.formbarToken || null,
+      });
       if (live.ok) {
         req.session.activeClass = live.activeClass;
+        if (live.formbarToken) {
+          req.session.formbarToken = live.formbarToken;
+        }
         if (live.refreshToken) {
           req.session.formbarRefreshToken = live.refreshToken;
         }
+        if (typeof live.permissions === 'number') {
+          req.session.permissions = live.permissions;
+        }
         const normLive = normalizeActiveClass(live.activeClass);
         if (normLive) return normLive;
+        // Live lookup succeeded with no class — trust that over stale session cache.
+        if (live.activeClass == null) return null;
       }
     } catch {
       // Fall back to Formbar REST API / cached session activeClass

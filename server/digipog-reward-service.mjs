@@ -1,6 +1,6 @@
 // Server-Authoritative Formbar Digipog Reward Service
 // Persists pending rewards atomically alongside settlement receipts, then
-// dispatches POST /api/digipogs/award outside the DB transaction with
+// dispatches POST /api/v1/digipogs/award outside the DB transaction with
 // duplicate prevention and conservative ambiguity handling.
 
 import { createRequire } from 'node:module';
@@ -190,7 +190,9 @@ export async function dispatchDigipogReward(
   {
     fetchImpl = globalThis.fetch,
     getApiKeyOwner = getApiKeyOwnerFormbarId,
-    authUrl = config.authUrl,
+    formbarApiBase = config.formbarApiBase,
+    // Legacy alias kept for older callers/tests.
+    authUrl = null,
     apiKey = config.apiKey,
     timeoutMs = 5000,
     logFn = defaultLog,
@@ -248,7 +250,7 @@ export async function dispatchDigipogReward(
       return toClientRewardSummary({ ...row, status: DIGIPOG_STATUS.PENDING });
     }
 
-    const owner = await getApiKeyOwner({ authUrl, apiKey: key });
+    const owner = await getApiKeyOwner({ apiKey: key });
     const fromFormbarId =
       owner && owner.ok && owner.formbarId != null && Number.isFinite(Number(owner.formbarId))
         ? Number(owner.formbarId)
@@ -259,7 +261,7 @@ export async function dispatchDigipogReward(
         (owner && owner.error) || 'Could not resolve API_KEY owner Formbar user ID',
         key
       );
-      // Safe to return to PENDING because POST /api/digipogs/award was never sent.
+      // Safe to return to PENDING because POST /api/v1/digipogs/award was never sent.
       await db.run(
         `UPDATE digipog_rewards
          SET status = 'PENDING',
@@ -282,7 +284,13 @@ export async function dispatchDigipogReward(
       return toClientRewardSummary({ ...row, status: DIGIPOG_STATUS.PENDING });
     }
 
-    const endpoint = `${String(authUrl || '').replace(/\/+$/, '')}/api/digipogs/award`;
+    const apiBase = String(formbarApiBase || '').replace(/\/+$/, '')
+      || (authUrl
+        ? (/\/api\/v1$/i.test(String(authUrl).replace(/\/+$/, ''))
+          ? String(authUrl).replace(/\/+$/, '')
+          : `${String(authUrl).replace(/\/+$/, '')}/api/v1`)
+        : '');
+    const endpoint = `${apiBase}/digipogs/award`;
     logFn('digipog.attempt', {
       receiptId,
       userId: row.user_id,
@@ -302,6 +310,7 @@ export async function dispatchDigipogReward(
         redirect: 'manual',
         headers: {
           API: key,
+          api: key,
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },

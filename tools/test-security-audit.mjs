@@ -33,8 +33,8 @@ import {
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 
 const require = createRequire(import.meta.url);
-const jwt = require('jsonwebtoken');
 const { verifyFormbarToken } = require('../lib/formbar-auth');
+const { getFormbarApiBase } = require('../lib/formbar-http');
 const apiRouter = require('../routes/api.js');
 
 function makeInMemoryDb() {
@@ -58,35 +58,55 @@ function makeInMemoryDb() {
 }
 
 async function testJwtVerification() {
-  const testSecret = 'unit_test_formbar_secret_12345';
+  const apiBase = getFormbarApiBase() || 'https://formbarapi.yorktechapps.com/api/v1';
+  const usersByToken = new Map([
+    ['student-token', { id: 42, displayName: 'StudentOne', permissions: 2, activeClass: '11' }],
+    ['teacher-token', { id: 7, displayName: 'TeacherOne', permissions: 4, activeClass: null }],
+  ]);
 
-  // 1. Unsigned/forged JWT claiming teacher permissions must be rejected
+  const fetchImpl = async (url, init = {}) => {
+    assert.match(String(url), /\/user\/me$/);
+    assert.equal(String(url).startsWith(apiBase) || String(url).includes('/api/v1/user/me'), true);
+    const auth = String((init.headers && (init.headers.Authorization || init.headers.authorization)) || '');
+    assert.match(auth, /^Bearer\s+/i, 'OAuth verify must use Authorization Bearer');
+    assert.equal(init.headers?.API || init.headers?.api, undefined, 'OAuth JWT must never be sent as api header');
+    const token = auth.replace(/^Bearer\s+/i, '').trim();
+    const user = usersByToken.get(token);
+    if (!user) {
+      return { ok: false, status: 401, json: async () => ({ success: false, error: 'Unauthorized' }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: user }),
+    };
+  };
+
+  // 1. Forged / unknown token rejected by Formbar /user/me
   const forgedHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
   const forgedPayload = Buffer.from(JSON.stringify({ id: 99, displayName: 'EvilStudent', permissions: 5 })).toString('base64url');
   const unsignedToken = `${forgedHeader}.${forgedPayload}.`;
-  const resUnsigned = await verifyFormbarToken(unsignedToken, { secret: testSecret });
-  assert.equal(resUnsigned.ok, false, 'Unsigned JWT must be rejected');
+  const resUnsigned = await verifyFormbarToken(unsignedToken, { fetchImpl, apiBase });
+  assert.equal(resUnsigned.ok, false, 'Unknown/forged JWT must be rejected');
 
-  // 2. Wrong-secret signed JWT must be rejected
-  const wrongSigned = jwt.sign({ id: 99, displayName: 'FakeTeacher', permissions: 5 }, 'wrong_secret');
-  const resWrong = await verifyFormbarToken(wrongSigned, { secret: testSecret });
-  assert.equal(resWrong.ok, false, 'JWT signed with wrong secret must be rejected');
+  // 2. Wrong token rejected
+  const resWrong = await verifyFormbarToken('wrong-token', { fetchImpl, apiBase });
+  assert.equal(resWrong.ok, false, 'Invalid Formbar token must be rejected');
 
   // 3. Valid student JWT accepted with permissions < 4
-  const validStudent = jwt.sign({ id: 42, displayName: 'StudentOne', permissions: 2 }, testSecret);
-  const resStudent = await verifyFormbarToken(validStudent, { secret: testSecret });
+  const resStudent = await verifyFormbarToken('student-token', { fetchImpl, apiBase });
   assert.equal(resStudent.ok, true, 'Valid student JWT must succeed');
   assert.equal(resStudent.user.displayName, 'StudentOne');
   assert.equal(resStudent.user.formbarId, 42);
   assert.equal(resStudent.user.permissions, 2);
+  assert.equal(resStudent.user.activeClass, '11');
 
   // 4. Valid teacher JWT accepted with permissions >= 4
-  const validTeacher = jwt.sign({ id: 7, displayName: 'TeacherOne', permissions: 4 }, testSecret);
-  const resTeacher = await verifyFormbarToken(validTeacher, { secret: testSecret });
+  const resTeacher = await verifyFormbarToken('teacher-token', { fetchImpl, apiBase });
   assert.equal(resTeacher.ok, true, 'Valid teacher JWT must succeed');
   assert.equal(resTeacher.user.permissions, 4);
 
-  console.log('[PASS] JWT cryptographic verification');
+  console.log('[PASS] Formbar Bearer /user/me JWT verification');
 }
 
 async function testRemovedInsecureRoutes() {

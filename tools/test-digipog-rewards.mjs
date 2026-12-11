@@ -139,7 +139,7 @@ function makeMockDeps({ mode = 'success', rewardPercent = 10 } = {}) {
     deps: {
       fetchImpl,
       getApiKeyOwner,
-      authUrl: 'https://formbar.example.test',
+      formbarApiBase: 'https://formbar.example.test/api/v1',
       apiKey: TEST_API_KEY,
       rewardPercent,
       timeoutMs: 1000,
@@ -219,7 +219,7 @@ async function runTests() {
         status: 'AWARDED',
       });
       assert.equal(mock.calls.length, 1);
-      assert.equal(mock.calls[0].url, 'https://formbar.example.test/api/digipogs/award');
+      assert.equal(mock.calls[0].url, 'https://formbar.example.test/api/v1/digipogs/award');
       assert.equal(mock.calls[0].init.headers.API, TEST_API_KEY);
       assert.deepEqual(mock.calls[0].body, {
         from: TEST_OWNER_FORMBAR_ID,

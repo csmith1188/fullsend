@@ -163,7 +163,7 @@ function buildFormbarOAuthUrl(clientId = null) {
   if (clientId) {
     redirectUrl = `${config.loginRedirectUrl}?clientId=${encodeURIComponent(clientId)}`;
   }
-  return `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(redirectUrl)}`;
+  return `${config.formbarClientUrl}/oauth?redirectURL=${encodeURIComponent(redirectUrl)}`;
 }
 
 function resolvePendingAuthClientId(req) {
@@ -220,16 +220,25 @@ async function buildClientUserPayload(reqSession) {
   try {
     let resolvedActiveClass = reqSession.activeClass ?? null;
     let gotLiveClass = false;
-    if (reqSession.formbarRefreshToken) {
+    if (reqSession.formbarToken || reqSession.formbarRefreshToken || reqSession.formbarId != null) {
       try {
-        const live = await fetchLiveFormbarActiveClass(reqSession.formbarRefreshToken);
+        const live = await fetchLiveFormbarActiveClass(reqSession.formbarToken || reqSession.formbarRefreshToken, {
+          formbarId: reqSession.formbarId,
+          formbarToken: reqSession.formbarToken || null,
+        });
         if (live.ok) {
           reqSession.activeClass = live.activeClass;
           resolvedActiveClass = live.activeClass;
+          if (live.formbarToken) {
+            reqSession.formbarToken = live.formbarToken;
+          }
           if (live.refreshToken) {
             reqSession.formbarRefreshToken = live.refreshToken;
           }
-          if (live.activeClass) gotLiveClass = true;
+          if (typeof live.permissions === 'number') {
+            reqSession.permissions = live.permissions;
+          }
+          gotLiveClass = true;
         }
       } catch {
         // Fall back to REST API / cached session activeClass
@@ -292,6 +301,9 @@ if (isHttps) {
 
 console.log('[FullSend] Env loaded:', {
   PORT: config.port,
+  FORMBAR_CLIENT_URL: config.formbarClientUrl,
+  FORMBAR_API_URL: config.formbarApiUrl,
+  FORMBAR_API_BASE: config.formbarApiBase,
   AUTH_URL: config.authUrl,
   THIS_URL: config.thisUrl,
   LOGIN_REDIRECT_URL: config.loginRedirectUrl,
@@ -299,7 +311,7 @@ console.log('[FullSend] Env loaded:', {
   DEFAULT_URL_PICK_SET: !!config.defaultUrlPick,
   SESSION_SECRET_SET: !!config.sessionSecret,
   API_KEY_SET: !!config.apiKey,
-  oauthRedirectUrl: `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`,
+  oauthRedirectUrl: `${config.formbarClientUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`,
 });
 
 // View engine & middleware
@@ -377,7 +389,7 @@ app.get('/debug', isAuthenticated, async (req, res) => {
   if (!res.locals.isTeacher) {
     return res.status(403).json({ error: 'Teacher permissions required' });
   }
-  const oauthUrl = `${config.authUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`;
+  const oauthUrl = `${config.formbarClientUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`;
   let fetchOAuth = { status: null, ok: null, error: null };
   try {
     const resp = await fetch(oauthUrl, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
@@ -389,8 +401,10 @@ app.get('/debug', isAuthenticated, async (req, res) => {
   res.json({
     env: {
       PORT: config.port,
+      FORMBAR_CLIENT_URL: config.formbarClientUrl,
+      FORMBAR_API_URL: config.formbarApiUrl,
+      FORMBAR_API_BASE: config.formbarApiBase,
       AUTH_URL: config.authUrl,
-      AUTH_VERIFY_URL: config.authVerifyUrl,
       THIS_URL: config.thisUrl,
       LOGIN_REDIRECT_URL: config.loginRedirectUrl,
       QUIZBANK_URL: config.quizbankUrl,
@@ -405,6 +419,7 @@ app.get('/debug', isAuthenticated, async (req, res) => {
           userId: req.session.userId ?? null,
           formbarId: req.session.formbarId ?? null,
           activeClass: req.session.activeClass ?? null,
+          hasFormbarToken: Boolean(req.session.formbarToken),
           isTeacher: !!res.locals.isTeacher,
         }
       : null,
@@ -428,6 +443,7 @@ app.get('/login', async (req, res) => {
       return res.status(401).send(`Authentication failed: invalid or unverified Formbar token. <a href="${retryUrl}">Try again</a>`);
     }
 
+    const formbarToken = String(req.query.token).trim();
     const { displayName, formbarId, permissions, activeClass, refreshToken } = verification.user;
 
     try {
@@ -467,6 +483,7 @@ app.get('/login', async (req, res) => {
         req.session.formbarId = formbarId;
         req.session.permissions = permissions;
         req.session.activeClass = activeClass;
+        req.session.formbarToken = formbarToken;
         req.session.formbarRefreshToken = refreshToken;
         // Do not carry the pending popup client id into the authenticated session.
         delete req.session.pendingAuthClientId;
@@ -511,6 +528,12 @@ app.get('/login', async (req, res) => {
   } else {
     const rawClientId = typeof req.query.clientId === 'string' ? req.query.clientId.trim() : '';
     const validClientId = CLIENT_ID_RE.test(rawClientId) ? rawClientId : null;
+
+    // Already logged in (same-tab) — do not bounce through Formbar again.
+    if (!validClientId && req.session && req.session.user && req.session.verifiedAuth) {
+      return res.redirect('/');
+    }
+
     const oauthUrl = buildFormbarOAuthUrl(validClientId);
     if (validClientId && req.session) {
       req.session.pendingAuthClientId = validClientId;
