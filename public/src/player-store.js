@@ -17,6 +17,7 @@ import {
 } from './parts-data.js';
 
 import { openFormbarLogin } from './auth-client.js';
+import { makeDefaultCareer, sanitizeCareer } from './career-calendar.js';
 
 export const MAX_BUILDS = 5;
 export const STARTING_CASH = 2500;
@@ -85,6 +86,7 @@ export class PlayerStore {
     this.cupClears = {};
     this.hasJob = true;
     this.jobRaiseLevel = 0;
+    this.career = makeDefaultCareer();
     this.saveRevision = 0;
     this._hydrated = false;
   }
@@ -124,6 +126,11 @@ export class PlayerStore {
     if (Number.isFinite(Number(data.jobRaiseLevel))) {
       this.jobRaiseLevel = Math.max(0, Math.floor(Number(data.jobRaiseLevel)));
     }
+    if (data.career && typeof data.career === 'object') {
+      this.career = sanitizeCareer(data.career);
+    } else if (!this.career) {
+      this.career = makeDefaultCareer();
+    }
     this._hydrated = true;
     if (this.onChange) this.onChange();
   }
@@ -137,9 +144,32 @@ export class PlayerStore {
     this.cupClears = {};
     this.hasJob = true;
     this.jobRaiseLevel = 0;
+    this.career = makeDefaultCareer();
     this.saveRevision = 0;
     this._hydrated = true;
     if (this.onChange) this.onChange();
+  }
+
+  getCareer() {
+    return this.career || makeDefaultCareer();
+  }
+
+  async ackSponsor() {
+    const data = await apiJson('/api/career/ack-sponsor', { method: 'POST', body: '{}' });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
+  async advanceDay() {
+    const data = await apiJson('/api/career/advance-day', { method: 'POST', body: '{}' });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
+  async resetCareer() {
+    const data = await apiJson('/api/career/reset', { method: 'POST', body: '{}' });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
   }
 
   async loadFromServer() {

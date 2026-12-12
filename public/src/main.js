@@ -78,6 +78,15 @@ import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { ViewportManager } from './viewport.js';
 import { OnlineClient } from './online-client.js';
 import { authClient, openFormbarLogin } from './auth-client.js';
+import {
+  formatCareerClock,
+  formatCareerDate,
+  isSaturday,
+  isContestDay,
+  isAtOrBeforeEveningGate,
+  SPONSOR_MODAL_TEXT,
+  MONTH_NAMES,
+} from './career-calendar.js';
 
 // Shared TOURNAMENT_POINTS imported from ./config.js
 
@@ -108,6 +117,12 @@ const currentUser = {
   username: isLoggedIn ? (rawUser.username || 'PLAYER') : (rawUser.username || generateGuestName()),
   jobReward: Number.isFinite(Number(rawUser.jobReward)) ? Number(rawUser.jobReward) : 25,
   jobRaiseBonus: Number.isFinite(Number(rawUser.jobRaiseBonus)) ? Number(rawUser.jobRaiseBonus) : 5,
+  activeClass: rawUser.activeClass != null && String(rawUser.activeClass).trim()
+    ? String(rawUser.activeClass).trim()
+    : null,
+  activeClassName: typeof rawUser.activeClassName === 'string' && rawUser.activeClassName.trim()
+    ? rawUser.activeClassName.trim()
+    : null,
 };
 
 function getEffectiveJobReward({ raiseLevel = null, rewardOverride = null } = {}) {
@@ -306,12 +321,13 @@ let onlineLobbiesTimer = null;
 let vehicleSelectModal = null;
 let vehicleSelectIdx = 0;
 const AUDIO_MODAL_CHANNELS = ['bgm', 'sfx', 'radio', 'engine'];
-let audioSettingsModal = false;
+let settingsModal = false;
+let settingsTab = 'audio'; // 'audio' | 'controls' | 'general'
 let audioModalIdx = 0;
-let controlsModal = false;
+let generalSettingsIdx = 0;
+let sponsorModal = false;
 let controlsTestMode = false;
-let controlsPanelTab = 'schemes'; // 'schemes' | 'mobile'
-let lastInputDevice = 'keyboard'; // 'keyboard' | 'gamepad'
+let lastInputDevice = 'keyboard'; // 'keyboard' | 'gamepad' | 'touch'
 let swapABXY = false;
 let oneHandedControls = false;
 let rumbleEnabled = true;
@@ -339,39 +355,135 @@ let latestMobileSample = {
   shiftDown: false,
   toggle4wd: false,
 };
-const CONTROLS_FOCUS_IDS = [
-  'controls-tab-schemes-btn',
-  'controls-tab-mobile-btn',
-  'controls-test-btn',
-  'controls-swap-btn',
-  'controls-onehanded-btn',
-  'controls-rumble-btn',
-  'controls-close-btn',
-];
-
-function openAudioSettingsModal() {
-  audioSettingsModal = true;
-  audioModalIdx = 0;
-  audio.setAudioPreviewActive(true);
+function getControlsFocusIds() {
+  const ids = [
+    'settings-tab-audio',
+    'settings-tab-controls',
+    'settings-tab-general',
+    'controls-test-btn',
+  ];
+  if (lastInputDevice === 'gamepad') {
+    ids.push('controls-swap-btn', 'controls-onehanded-btn', 'controls-rumble-btn');
+  }
+  ids.push('settings-close-btn');
+  return ids;
 }
 
-function closeAudioSettingsModal() {
-  audioSettingsModal = false;
+function syncControlsTiltListening() {
+  const wantTiltPreview = settingsModal && settingsTab === 'controls' && lastInputDevice === 'touch';
+  if (wantTiltPreview) {
+    if (typeof DeviceOrientationEvent === 'undefined' ||
+        typeof DeviceOrientationEvent.requestPermission !== 'function') {
+      mobileInput.startOrientationListening();
+    } else if (mobileInput.tiltPermission === 'granted') {
+      mobileInput.startOrientationListening();
+    }
+    return;
+  }
+  if (!mobileInput.isTiltEnabled()) mobileInput.stopOrientationListening();
+}
+
+function openSettingsModal(tab = 'audio') {
+  const nextTab = (tab === 'controls' || tab === 'general') ? tab : 'audio';
+  settingsModal = true;
+  settingsTab = nextTab;
+  audioModalIdx = 0;
+  generalSettingsIdx = 0;
+  controlsTestMode = false;
+  controlsFocusIdx = 0;
+  audio.setAudioPreviewActive(nextTab === 'audio');
+  if (nextTab === 'controls') syncControlsTiltListening();
+  else if (!mobileInput.isTiltEnabled()) mobileInput.stopOrientationListening();
+}
+
+function closeSettingsModal() {
+  settingsModal = false;
+  controlsTestMode = false;
   audio.setAudioPreviewActive(false);
+  if (!mobileInput.isTiltEnabled()) mobileInput.stopOrientationListening();
+}
+
+function setSettingsTab(tab) {
+  const nextTab = (tab === 'controls' || tab === 'general') ? tab : 'audio';
+  if (!settingsModal) {
+    openSettingsModal(nextTab);
+    return;
+  }
+  if (settingsTab === 'controls' && nextTab !== 'controls') {
+    controlsTestMode = false;
+    mobileControlSettings = buildMobileSettingsPayload();
+    if (!mobileInput.isTiltEnabled()) mobileInput.stopOrientationListening();
+  }
+  settingsTab = nextTab;
+  audioModalIdx = 0;
+  generalSettingsIdx = 0;
+  controlsFocusIdx = 0;
+  audio.setAudioPreviewActive(nextTab === 'audio');
+  if (nextTab === 'controls') syncControlsTiltListening();
+}
+
+/** @deprecated Use openSettingsModal('audio') */
+function openAudioSettingsModal() {
+  openSettingsModal('audio');
+}
+
+/** @deprecated Use closeSettingsModal() */
+function closeAudioSettingsModal() {
+  closeSettingsModal();
+}
+
+function maybeShowSponsorModal() {
+  const career = playerStore.getCareer();
+  if (!career.sponsorSeen && currentUser && currentUser.isLoggedIn) {
+    sponsorModal = true;
+  }
+}
+
+async function ackSponsorModal() {
+  sponsorModal = false;
+  try {
+    await playerStore.ackSponsor();
+  } catch (err) {
+    console.error('Failed to ack sponsor modal:', err);
+  }
+}
+
+function formatShipmentArriveLabel(shipment) {
+  if (!shipment) return '';
+  const mon = MONTH_NAMES[shipment.arriveMonth] || '???';
+  return `${mon} ${shipment.arriveDay} · 12PM`;
+}
+
+async function advanceCareerDayFromUi() {
+  try {
+    const res = await playerStore.advanceDay();
+    garage.syncUI();
+    let msg = 'A new day begins.';
+    if (res?.softLocked || res?.career?.softLocked) {
+      msg = 'Your sponsor sold the garage. Career locked — reset in Settings.';
+    } else if (res?.faceSpace?.totalEarned > 0) {
+      msg = `New day. FaceSpace sales: +$${Number(res.faceSpace.totalEarned).toLocaleString()}.`;
+    }
+    if (res?.delivered?.length) {
+      msg += ` Delivery: ${res.delivered.length} item(s).`;
+    }
+    notices.garage = msg;
+    openMainMenu();
+  } catch (err) {
+    notices.garage = err.message || 'Could not advance day.';
+  }
 }
 
 function openControlsModal() {
-  controlsModal = true;
-  controlsTestMode = false;
-  controlsPanelTab = 'schemes';
-  controlsFocusIdx = 0;
+  openSettingsModal('controls');
 }
 
 function closeControlsModal() {
-  controlsModal = false;
-  controlsTestMode = false;
-  controlsPanelTab = 'schemes';
-  if (!mobileInput.isTiltEnabled()) mobileInput.stopOrientationListening();
+  if (settingsModal && settingsTab === 'controls' && controlsTestMode) {
+    controlsTestMode = false;
+    return;
+  }
+  closeSettingsModal();
 }
 
 function resetControlSettings({ resetMobile = true } = {}) {
@@ -456,7 +568,15 @@ const garage = new GarageController(playerStore, {
 });
 
 const menuUI = new CanvasMenuUI(uiCanvas, {
-  onAnyPointer: () => audio.unlock(),
+  onAnyPointer: (e) => {
+    audio.unlock();
+    // Finger / pen on the menu canvas counts as the touch control scheme.
+    if (e && (e.pointerType === 'touch' || e.pointerType === 'pen')) {
+      const switched = lastInputDevice !== 'touch';
+      lastInputDevice = 'touch';
+      if (switched && settingsModal && settingsTab === 'controls') syncControlsTiltListening();
+    }
+  },
   onAnyClick: (hitId) => {
     if (!hitId || (!hitId.startsWith('garage-node-') && !hitId.startsWith('garage-insp-'))) {
       garageInspectorLocked = false;
@@ -1037,6 +1157,16 @@ async function handleQuizAnswer(choiceIdx) {
     if (activeQuiz !== session) return;
     quizState.busy = false;
 
+    if (res && res.player) {
+      playerStore.applyServerState(res.player, { force: true });
+    }
+    if (res && res.advancedDay) {
+      notices.garage = 'Midnight — a new day begins.';
+      if (session.isJob) {
+        // Job session ends when the day rolls over
+      }
+    }
+
     if (session.isJob) {
       quizState.correctCount = res.correctCount ?? session.correctCount;
       quizState.earnedCash = res.earnedCash ?? session.earnedCash;
@@ -1548,8 +1678,7 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   gameState.onlinePingMs = null;
   gameState.onlineTournament = null;
   vehicleSelectModal = null;
-  closeAudioSettingsModal();
-  closeControlsModal();
+  closeSettingsModal();
   if (!reopenOnlineModal) onlineModeModal = null;
   practiceWeatherModal = null;
   practiceWeatherLtPendingBack = false;
@@ -1565,8 +1694,12 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
     openOnlineModeModal(lastOnlineModalKind, { preserveIdx: true });
   }
   syncUICanvasVisibility();
+  maybeShowSponsorModal();
   if (wasLiveOrOnline) {
-    playerStore.loadFromServer().then(() => garage.syncUI());
+    playerStore.loadFromServer().then(() => {
+      garage.syncUI();
+      maybeShowSponsorModal();
+    });
   }
   const pendingWreck = activeRaceSession && activeRaceSession.wreckBreakChain;
   resetRaceInputLog(null);
@@ -2171,8 +2304,7 @@ function pauseRace() {
 
 function resumeRace() {
   if (gameState.mode !== 'PAUSED') return;
-  closeAudioSettingsModal();
-  closeControlsModal();
+  closeSettingsModal();
   gameState.mode = pausedFromMode;
   // Holding the phone while paused shifts neutral — re-zero tilt to current pose.
   if (mobileInput.isTiltEnabled()) {
@@ -2237,6 +2369,45 @@ function updateTournamentPlayerNames() {
       p2Entry.name = `${p2Name} (P2)`;
     }
   }
+}
+
+/** Closest tournament-ranked bot ahead of localPlayer who is still racing this round (after race 1). */
+function resolveTournamentRivalId(localPlayerId) {
+  if (!localPlayerId || !Array.isArray(gameState.racers) || gameState.racers.length === 0) return null;
+
+  let round = 0;
+  let ranked = null;
+  if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+    const t = gameState.tournament;
+    round = t.round || 0;
+    if (round <= 0 || !t.standings) return null;
+    ranked = Array.from(t.standings.values()).sort((a, b) => (b.points || 0) - (a.points || 0));
+  } else if (gameState.sessionMode === 'ONLINE' && gameState.onlineTournament) {
+    const ot = gameState.onlineTournament;
+    round = ot.round || 0;
+    if (round <= 0 || !Array.isArray(ot.standings) || ot.standings.length === 0) return null;
+    ranked = [...ot.standings].sort((a, b) => (b.points || 0) - (a.points || 0));
+  } else {
+    return null;
+  }
+
+  const myIdx = ranked.findIndex((e) => e && e.id === localPlayerId);
+  if (myIdx <= 0) return null;
+
+  const liveById = new Map(gameState.racers.map((r) => [r.id, r]));
+  for (let i = myIdx - 1; i >= 0; i--) {
+    const entry = ranked[i];
+    if (!entry || !entry.id) continue;
+    const live = liveById.get(entry.id);
+    if (!live || live.finished || live.exploded || live.disconnected) continue;
+    if (live.dnfReason === DNF_REASONS.QUIT) continue;
+    const isBot = gameState.sessionMode === 'ONLINE'
+      ? !(entry.isHuman || live.isHuman)
+      : !(entry.isPlayer || live.isPlayer || live.playerNum === 1 || live.playerNum === 2);
+    if (!isBot) continue;
+    return entry.id;
+  }
+  return null;
 }
 
 async function ensureMapLoaded(mapDef, isRain = false) {
@@ -4888,7 +5059,11 @@ function handleBuyRfChassis(ch, colorIdx = null) {
       const res = await marketplace.buyRainforestChassis(ch.id, rfQuality, playerStore, resolvedColorIdx);
       if (res.ok) audio.playMenuCash();
       else audio.playMenuError();
-      notices.rf = res.ok ? `Purchased ${qObj.label} ${livery.name} ${ch.name} chassis!` : res.reason;
+      notices.rf = res.ok
+        ? (res.pending
+          ? `Ordered ${qObj.label} ${livery.name} ${ch.name} — arrives ${formatShipmentArriveLabel(res.shipment)}.`
+          : `Purchased ${qObj.label} ${livery.name} ${ch.name} chassis!`)
+        : res.reason;
       garage.syncUI();
     },
   });
@@ -4917,7 +5092,11 @@ function handleBuyRfPart(part) {
       const res = await marketplace.buyRainforestPart(part.id, rfQuality, playerStore);
       if (res.ok) audio.playMenuCash();
       else audio.playMenuError();
-      notices.rf = res.ok ? `Added ${qObj.label} ${part.name} to inventory!` : res.reason;
+      notices.rf = res.ok
+        ? (res.pending
+          ? `Ordered ${qObj.label} ${part.name} — arrives ${formatShipmentArriveLabel(res.shipment)}.`
+          : `Added ${qObj.label} ${part.name} to inventory!`)
+        : res.reason;
       garage.syncUI();
     },
   });
@@ -4986,13 +5165,32 @@ const uiActions = {
   toggleMute: () => {
     audio.toggleMute();
   },
+  openSettings: () => {
+    audio.playMenuSelect();
+    openSettingsModal('audio');
+  },
   openAudioSettings: () => {
     audio.playMenuSelect();
-    openAudioSettingsModal();
+    openSettingsModal('audio');
   },
   closeAudioSettings: () => {
     audio.playMenuBack();
-    closeAudioSettingsModal();
+    closeSettingsModal();
+  },
+  closeSettings: () => {
+    audio.playMenuBack();
+    if (settingsTab === 'controls' && controlsTestMode) {
+      controlsTestMode = false;
+      return;
+    }
+    if (settingsTab === 'controls') {
+      mobileControlSettings = buildMobileSettingsPayload();
+    }
+    closeSettingsModal();
+  },
+  setSettingsTab: (tab) => {
+    audio.playMenuSelect();
+    setSettingsTab(tab);
   },
   setAudioVolume: (channel, value) => {
     audio.setVolume(channel, value);
@@ -5018,35 +5216,19 @@ const uiActions = {
   },
   openControls: () => {
     audio.playMenuSelect();
-    openControlsModal();
+    openSettingsModal('controls');
   },
   closeControls: () => {
     audio.playMenuBack();
     if (controlsTestMode) controlsTestMode = false;
     else {
-      // Keep menu/race tilt preference aligned when leaving the calibrator.
       mobileControlSettings = buildMobileSettingsPayload();
-      closeControlsModal();
+      closeSettingsModal();
     }
   },
   toggleControlsTest: () => {
     controlsTestMode = !controlsTestMode;
     audio.playMenuSelect();
-  },
-  setControlsPanelTab: (tab) => {
-    controlsPanelTab = tab === 'mobile' ? 'mobile' : 'schemes';
-    audio.playMenuSelect();
-    if (controlsPanelTab === 'mobile') {
-      // Start listening when possible; iOS permission is requested from Calibrate / in-race TILT.
-      if (typeof DeviceOrientationEvent === 'undefined' ||
-          typeof DeviceOrientationEvent.requestPermission !== 'function') {
-        mobileInput.startOrientationListening();
-      } else if (mobileInput.tiltPermission === 'granted') {
-        mobileInput.startOrientationListening();
-      }
-    } else if (!mobileInput.isTiltEnabled()) {
-      mobileInput.stopOrientationListening();
-    }
   },
   toggleABXYSwap: () => {
     swapABXY = !swapABXY;
@@ -5262,6 +5444,45 @@ const uiActions = {
     audio.playMenuSelect();
     openContestMenu();
   },
+  openCareerRace: () => {
+    const career = playerStore.getCareer();
+    if (career.softLocked) return;
+    audio.playMenuSelect();
+    if (!isAtOrBeforeEveningGate(career)) {
+      advanceCareerDayFromUi();
+      return;
+    }
+    if (isSaturday(career)) openTournamentMenu();
+    else openContestMenu();
+  },
+  advanceCareerDay: () => {
+    audio.playMenuSelect();
+    advanceCareerDayFromUi();
+  },
+  ackSponsor: () => {
+    audio.playMenuSelect();
+    ackSponsorModal();
+  },
+  resetCareer: () => {
+    openConfirmModal({
+      badge: 'RESET CAREER',
+      title: 'START OVER?',
+      desc: 'Wipe money, garage, inventory, cup clears, and calendar. Settings/audio are kept. This cannot be undone.',
+      confirmLabel: 'RESET CAREER',
+      confirmVariant: 'danger',
+      onConfirm: async () => {
+        try {
+          await playerStore.resetCareer();
+          garage.syncUI();
+          sponsorModal = true;
+          notices.garage = 'Career reset. Good luck.';
+          openMainMenu();
+        } catch (err) {
+          notices.garage = err.message || 'Reset failed.';
+        }
+      },
+    });
+  },
   openMainMenu: () => {
     audio.playMenuBack();
     openMainMenu();
@@ -5431,7 +5652,7 @@ const uiActions = {
     const res = await playerStore.queuePartForSale(p.uid);
     if (res.ok) {
       audio.playMenuSelect();
-      notices.fp = `Listed ${def.name} on FaceSpace (+$${res.price}, 50% chance to sell after each race).`;
+      notices.fp = `Listed ${def.name} on FaceSpace (+$${res.price}, 50% chance to sell when the day changes).`;
     } else {
       audio.playMenuError();
       notices.fp = res.reason || 'Failed to list part.';
@@ -5459,7 +5680,7 @@ const uiActions = {
     const res = await playerStore.queueBuildForSale(build.id);
     if (res.ok) {
       audio.playMenuSelect();
-      notices.fp = `Listed bare chassis ${build.name} on FaceSpace (+$${res.price}, 50% chance to sell after each race).`;
+      notices.fp = `Listed bare chassis ${build.name} on FaceSpace (+$${res.price}, 50% chance to sell when the day changes).`;
     } else {
       audio.playMenuError();
       notices.fp = res.reason || 'Failed to list chassis.';
@@ -5523,7 +5744,7 @@ const RF_QUALITY_ORDER = ['LOW', 'STANDARD', 'HIGH'];
 const menuNav = {
   titleZone: 'MODES', // 'MODES' | 'TOPBAR'
   titleIdx: 0,
-  titleTopIdx: 0, // 0: CONTROLS, 1: AUDIO, 2: LOGOUT
+  titleTopIdx: 0, // 0: SETTINGS, 1: EXIT
   buildIdx: 0, // 0..4 cards
   onlineTournRow: 0, // 0: Top Tabs, 1: Join Any CTA / Cup, 2: Class, 3: Create Lobby CTA
   ttRow: 0, // 0: Cup, 1: Track, 2: Build, 3: Start
@@ -5613,14 +5834,8 @@ function handleMenuBack() {
     closeConfirmModal();
     return;
   }
-  if (controlsModal) {
-    audio.playMenuBack();
-    closeControlsModal();
-    return;
-  }
-  if (audioSettingsModal) {
-    audio.playMenuBack();
-    closeAudioSettingsModal();
+  if (settingsModal) {
+    uiActions.closeSettings();
     return;
   }
   if (vehicleSelectModal) {
@@ -5776,18 +5991,24 @@ function computeCurrentFocusId(showFocus) {
     practiceWeatherIdx = Math.max(0, Math.min(opts.length - 1, practiceWeatherIdx));
     return `practice-weather-${practiceWeatherIdx}`;
   }
-  if (controlsModal) {
-    return CONTROLS_FOCUS_IDS[controlsFocusIdx] || CONTROLS_FOCUS_IDS[0];
-  }
-  if (audioSettingsModal) {
-    audioModalIdx = Math.max(0, Math.min(9, audioModalIdx));
+  if (settingsModal) {
+    if (settingsTab === 'controls') {
+      const ids = getControlsFocusIds();
+      controlsFocusIdx = Math.max(0, Math.min(ids.length - 1, controlsFocusIdx));
+      return ids[controlsFocusIdx] || ids[0];
+    }
+    if (settingsTab === 'general') {
+      const ids = ['settings-reset-display-btn', 'settings-reload-btn', 'career-reset-btn', 'settings-close-btn'];
+      generalSettingsIdx = Math.max(0, Math.min(ids.length - 1, generalSettingsIdx));
+      return ids[generalSettingsIdx];
+    }
+    // audio tab
+    audioModalIdx = Math.max(0, Math.min(7, audioModalIdx));
     if (audioModalIdx < 4) return `audio-row-${audioModalIdx}`;
     if (audioModalIdx === 4) return 'audio-mute-btn';
     if (audioModalIdx === 5) return 'audio-restart-btn';
     if (audioModalIdx === 6) return 'audio-reset-btn';
-    if (audioModalIdx === 7) return 'audio-display-reset-btn';
-    if (audioModalIdx === 8) return 'audio-reload-btn';
-    return 'audio-close-btn';
+    return 'settings-close-btn';
   }
   if (quizState) {
     if (quizState.choices && quizState.choices.length > 0) {
@@ -5807,8 +6028,7 @@ function computeCurrentFocusId(showFocus) {
   }
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
-      if (menuNav.titleTopIdx === 0) return 'title-controls-btn';
-      if (menuNav.titleTopIdx === 1) return 'title-audio-btn';
+      if (menuNav.titleTopIdx === 0) return 'title-settings-btn';
       return 'title-exit-btn';
     }
     return `title-mode-${menuNav.titleIdx}`;
@@ -6007,55 +6227,80 @@ function handleGamepadMenuActions(pads) {
     return;
   }
 
-  if (controlsModal) {
-    if (controlsTestMode) {
-      if (pad.faceJustPressed && pad.faceJustPressed.b) {
-        controlsTestMode = false;
-        audio.playMenuBack();
+  if (settingsModal) {
+    if (settingsTab === 'controls') {
+      if (controlsTestMode) {
+        if (pad.faceJustPressed && pad.faceJustPressed.b) {
+          controlsTestMode = false;
+          audio.playMenuBack();
+        }
+        return;
+      }
+      const focusIds = getControlsFocusIds();
+      if (nav.left || nav.up) {
+        controlsFocusIdx = (controlsFocusIdx + focusIds.length - 1) % focusIds.length;
+        audio.playMenuMove();
+      } else if (nav.right || nav.down) {
+        controlsFocusIdx = (controlsFocusIdx + 1) % focusIds.length;
+        audio.playMenuMove();
+      }
+      if (jp.a) {
+        const focused = focusIds[controlsFocusIdx];
+        if (focused === 'settings-tab-audio') uiActions.setSettingsTab('audio');
+        else if (focused === 'settings-tab-controls') uiActions.setSettingsTab('controls');
+        else if (focused === 'settings-tab-general') uiActions.setSettingsTab('general');
+        else if (focused === 'controls-test-btn') uiActions.toggleControlsTest();
+        else if (focused === 'controls-swap-btn') uiActions.toggleABXYSwap();
+        else if (focused === 'controls-onehanded-btn') uiActions.toggleOneHandedControls();
+        else if (focused === 'controls-rumble-btn') uiActions.toggleRumble();
+        else if (focused === 'settings-close-btn') uiActions.closeSettings();
+      } else if (jp.b || jp.start) {
+        handleMenuBack();
       }
       return;
     }
-    if (nav.left || nav.up) {
-      controlsFocusIdx = (controlsFocusIdx + CONTROLS_FOCUS_IDS.length - 1) % CONTROLS_FOCUS_IDS.length;
-      audio.playMenuMove();
-    } else if (nav.right || nav.down) {
-      controlsFocusIdx = (controlsFocusIdx + 1) % CONTROLS_FOCUS_IDS.length;
-      audio.playMenuMove();
+    if (settingsTab === 'general') {
+      const count = 4;
+      if (nav.left || nav.up) {
+        generalSettingsIdx = (generalSettingsIdx + count - 1) % count;
+        audio.playMenuMove();
+      } else if (nav.right || nav.down) {
+        generalSettingsIdx = (generalSettingsIdx + 1) % count;
+        audio.playMenuMove();
+      }
+      if (jp.a || jp.start) {
+        if (generalSettingsIdx === 0) uiActions.resetDisplay();
+        else if (generalSettingsIdx === 1) uiActions.reloadGame();
+        else if (generalSettingsIdx === 2) uiActions.resetCareer();
+        else uiActions.closeSettings();
+      } else if (jp.b) {
+        handleMenuBack();
+      }
+      return;
     }
-    if (jp.a) {
-      const focused = CONTROLS_FOCUS_IDS[controlsFocusIdx];
-      if (focused === 'controls-test-btn') uiActions.toggleControlsTest();
-      else if (focused === 'controls-swap-btn') uiActions.toggleABXYSwap();
-      else if (focused === 'controls-onehanded-btn') uiActions.toggleOneHandedControls();
-      else if (focused === 'controls-close-btn') uiActions.closeControls();
-    } else if (jp.b || jp.start) {
-      handleMenuBack();
-    }
-    return;
-  }
-
-  if (audioSettingsModal) {
+    // audio tab
     if (nav.up) {
-      audioModalIdx = (audioModalIdx + 9) % 10;
+      audioModalIdx = (audioModalIdx + 7) % 8;
+      audio.playMenuMove();
     } else if (nav.down) {
-      audioModalIdx = (audioModalIdx + 1) % 10;
+      audioModalIdx = (audioModalIdx + 1) % 8;
+      audio.playMenuMove();
     } else if (nav.left || nav.right) {
       if (audioModalIdx < 4) {
         const delta = nav.left ? -0.05 : 0.05;
         uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
       } else if (audioModalIdx >= 5) {
         audioModalIdx = nav.left
-          ? (audioModalIdx === 5 ? 9 : audioModalIdx - 1)
-          : (audioModalIdx === 9 ? 5 : audioModalIdx + 1);
+          ? (audioModalIdx === 5 ? 7 : audioModalIdx - 1)
+          : (audioModalIdx === 7 ? 5 : audioModalIdx + 1);
+        audio.playMenuMove();
       }
     }
     if (jp.a || jp.start) {
       if (audioModalIdx === 4) uiActions.toggleMute();
       else if (audioModalIdx === 5) uiActions.restartAudio();
       else if (audioModalIdx === 6) uiActions.resetAudioVolumes();
-      else if (audioModalIdx === 7) uiActions.resetDisplay();
-      else if (audioModalIdx === 8) uiActions.reloadGame();
-      else if (audioModalIdx === 9) uiActions.closeAudioSettings();
+      else if (audioModalIdx === 7) uiActions.closeSettings();
     } else if (jp.b) {
       handleMenuBack();
     }
@@ -6183,14 +6428,13 @@ function handleGamepadMenuActions(pads) {
   const m = gameState.mode;
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
-      if (nav.left) menuNav.titleTopIdx = (menuNav.titleTopIdx + 2) % 3;
-      else if (nav.right) menuNav.titleTopIdx = (menuNav.titleTopIdx + 1) % 3;
+      if (nav.left) menuNav.titleTopIdx = (menuNav.titleTopIdx + 1) % 2;
+      else if (nav.right) menuNav.titleTopIdx = (menuNav.titleTopIdx + 1) % 2;
       else if (nav.down) {
         menuNav.titleZone = 'MODES';
         menuNav.titleIdx = Math.max(0, Math.min(2, menuNav.titleTopIdx));
       } else if (jp.a || jp.start) {
-        if (menuNav.titleTopIdx === 0) uiActions.openControls();
-        else if (menuNav.titleTopIdx === 1) uiActions.openAudioSettings();
+        if (menuNav.titleTopIdx === 0) uiActions.openSettings();
         else uiActions.exitToGate();
       } else if (jp.b) {
         handleMenuBack();
@@ -6510,7 +6754,7 @@ function handleGamepadMenuActions(pads) {
       if (gameState.sessionMode === 'ONLINE') {
         if (menuNav.pauseIdx === 0) resumeRace();
         else if (canOnlineForfeit && menuNav.pauseIdx === 1) requestForfeitOnlineRace();
-        else if (menuNav.pauseIdx === (canOnlineForfeit ? 2 : 1)) uiActions.openAudioSettings();
+        else if (menuNav.pauseIdx === (canOnlineForfeit ? 2 : 1)) uiActions.openSettings();
         else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }
       } else {
         if (menuNav.pauseIdx === 0) resumeRace();
@@ -6521,7 +6765,7 @@ function handleGamepadMenuActions(pads) {
           else { audio.playMenuSelect(); restartCurrentSession(); }
         }
         else if (menuNav.pauseIdx === 2) { audio.playMenuSelect(); openGarage('PAUSED'); }
-        else if (menuNav.pauseIdx === 3) uiActions.openAudioSettings();
+        else if (menuNav.pauseIdx === 3) uiActions.openSettings();
         else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }
       }
     }
@@ -6576,7 +6820,9 @@ let pendingP2Toggle4wd = false;
 
 window.addEventListener('keydown', (e) => {
   audio.unlock();
+  const switchedDevice = lastInputDevice !== 'keyboard';
   lastInputDevice = 'keyboard';
+  if (switchedDevice && settingsModal && settingsTab === 'controls') syncControlsTiltListening();
 
   if (gameState.mode === 'LOADING' || gameState.mode === 'GATE') {
     if ((e.code === 'Enter' || e.code === 'Space') && e.repeat) return;
@@ -6622,7 +6868,7 @@ window.addEventListener('keydown', (e) => {
     }
   }
 
-  if (controlsModal) {
+  if (settingsModal && settingsTab === 'controls') {
     keys.add(e.code);
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) {
       e.preventDefault();
@@ -6630,7 +6876,10 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
       audio.playMenuBack();
       if (controlsTestMode) controlsTestMode = false;
-      else closeControlsModal();
+      else {
+        mobileControlSettings = buildMobileSettingsPayload();
+        closeSettingsModal();
+      }
     }
     return;
   }
@@ -6651,16 +6900,48 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (audioSettingsModal) {
-    if (e.code === 'Escape') { audio.playMenuBack(); closeAudioSettingsModal(); return; }
+  if (sponsorModal) {
+    if (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      audio.playMenuSelect();
+      ackSponsorModal();
+      return;
+    }
+  }
+
+  if (settingsModal && settingsTab === 'general') {
+    if (e.code === 'Escape') { audio.playMenuBack(); closeSettingsModal(); return; }
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+      e.preventDefault();
+      generalSettingsIdx = (generalSettingsIdx + 3) % 4;
+      return;
+    }
+    if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'ArrowDown' || e.code === 'KeyS') {
+      e.preventDefault();
+      generalSettingsIdx = (generalSettingsIdx + 1) % 4;
+      return;
+    }
+    if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      if (generalSettingsIdx === 0) uiActions.resetDisplay();
+      else if (generalSettingsIdx === 1) uiActions.reloadGame();
+      else if (generalSettingsIdx === 2) uiActions.resetCareer();
+      else uiActions.closeSettings();
+      return;
+    }
+    return;
+  }
+
+  if (settingsModal && settingsTab === 'audio') {
+    if (e.code === 'Escape') { audio.playMenuBack(); closeSettingsModal(); return; }
     if (e.code === 'ArrowUp' || e.code === 'KeyW') {
       e.preventDefault();
-      audioModalIdx = (audioModalIdx + 9) % 10;
+      audioModalIdx = (audioModalIdx + 7) % 8;
       return;
     }
     if (e.code === 'ArrowDown' || e.code === 'KeyS') {
       e.preventDefault();
-      audioModalIdx = (audioModalIdx + 1) % 10;
+      audioModalIdx = (audioModalIdx + 1) % 8;
       return;
     }
     if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD') {
@@ -6671,8 +6952,8 @@ window.addEventListener('keydown', (e) => {
       } else if (audioModalIdx >= 5) {
         const moveLeft = e.code === 'ArrowLeft' || e.code === 'KeyA';
         audioModalIdx = moveLeft
-          ? (audioModalIdx === 5 ? 9 : audioModalIdx - 1)
-          : (audioModalIdx === 9 ? 5 : audioModalIdx + 1);
+          ? (audioModalIdx === 5 ? 7 : audioModalIdx - 1)
+          : (audioModalIdx === 7 ? 5 : audioModalIdx + 1);
       }
       return;
     }
@@ -6681,9 +6962,7 @@ window.addEventListener('keydown', (e) => {
       if (audioModalIdx === 4) uiActions.toggleMute();
       else if (audioModalIdx === 5) uiActions.restartAudio();
       else if (audioModalIdx === 6) uiActions.resetAudioVolumes();
-      else if (audioModalIdx === 7) uiActions.resetDisplay();
-      else if (audioModalIdx === 8) uiActions.reloadGame();
-      else if (audioModalIdx === 9) uiActions.closeAudioSettings();
+      else if (audioModalIdx === 7) uiActions.closeSettings();
       return;
     }
     return;
@@ -7602,6 +7881,15 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
       effectiveJobReward: getEffectiveJobReward(),
     },
     money: playerStore.getMoney(),
+    career: playerStore.getCareer(),
+    careerClock: formatCareerClock(playerStore.getCareer()),
+    careerDate: formatCareerDate(playerStore.getCareer()),
+    careerIsSaturday: isSaturday(playerStore.getCareer()),
+    careerIsContestDay: isContestDay(playerStore.getCareer()),
+    careerBeforeEvening: isAtOrBeforeEveningGate(playerStore.getCareer()),
+    pendingShipments: playerStore.getCareer().pendingShipments || [],
+    sponsorModal,
+    sponsorModalText: SPONSOR_MODAL_TEXT,
     muted: audio.isMuted(),
     connectedPads: latestPads.connectedCount,
     padName: latestPad.name,
@@ -7662,16 +7950,17 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     finishData,
     activeQuiz: quizState,
     activeConfirm,
-    audioSettingsModal,
+    settingsModal,
+    settingsTab,
     audioVolumes: audio.getVolumes(),
-    controlsModal,
     controlsTestMode,
-    controlsPanelTab,
     swapABXY,
     oneHandedControls,
     rumbleEnabled,
     mobileControls: mobileControlSettings,
-    mobileTiltPreview: controlsModal ? mobileInput.getTiltPreview(1 / 60) : null,
+    mobileTiltPreview: (settingsModal && settingsTab === 'controls' && lastInputDevice === 'touch')
+      ? mobileInput.getTiltPreview(1 / 60)
+      : null,
     mobileTiltEnabled: Boolean(mobileInput.isTiltEnabled()),
     controlsSettingsSaveError,
     lastInputDevice,
@@ -7743,8 +8032,11 @@ function loop(now) {
     gamepad.stopRumble(1);
   }
   if (latestPad.anyInput || latestPad2.anyInput) {
+    const switched = lastInputDevice !== 'gamepad';
     lastInputDevice = 'gamepad';
+    if (switched && settingsModal && settingsTab === 'controls') syncControlsTiltListening();
   }
+  // Touch / tilt last-input is applied after mobile sample below.
   if (inRaceMode) {
     if (!oneHandedControls && latestPad.justPressed.y) triggerLightOrHorn(gameState.player);
     if (oneHandedControls && latestPad.justPressed.selectLight) toggleHeadlights(gameState.player);
@@ -7792,9 +8084,35 @@ function loop(now) {
   const mobileActive = wantMobile && inRaceMode;
   mobileInput.setActive(mobileActive);
   if (mobileActive && gameState.player) {
-    mobileInput.setHitTargets(getMobileHudHitTargets(gameState.player, mobileControlSettings.layout));
+    // Full HUD hit zones only while touch is the active scheme; right-half drive
+    // still works without them so a first touch can switch schemes.
+    mobileInput.setHitTargets(
+      lastInputDevice === 'touch'
+        ? getMobileHudHitTargets(gameState.player, mobileControlSettings.layout)
+        : {}
+    );
   }
   latestMobileSample = mobileInput.sample(frameDt);
+  const mobileHadInput = Boolean(
+    latestMobileSample.throttle ||
+    latestMobileSample.brake ||
+    Math.abs(latestMobileSample.steer || 0) > 0.04 ||
+    latestMobileSample.drift ||
+    latestMobileSample.boost ||
+    latestMobileSample.horn ||
+    latestMobileSample.pauseTap ||
+    latestMobileSample.tiltToggle ||
+    latestMobileSample.shiftUp ||
+    latestMobileSample.shiftDown ||
+    latestMobileSample.toggle4wd ||
+    mobileInput.isDriveHeld() ||
+    mobileInput.isHandbrakeHeld()
+  );
+  if (mobileHadInput) {
+    const switched = lastInputDevice !== 'touch';
+    lastInputDevice = 'touch';
+    if (switched && settingsModal && settingsTab === 'controls') syncControlsTiltListening();
+  }
   if (latestMobileSample.shiftUp) {
     pendingShiftUp = true;
     pendingOnlineShiftUp = true;
@@ -7863,9 +8181,12 @@ function loop(now) {
   const p2LiveThrottle = latestPad2 ? (latestPad2.throttle || 0) : 0;
   audio.updateRaceAudio(gameState, p1LiveThrottle, p2LiveThrottle, frameDt);
 
+  // Touch chrome only when touch/tilt is the active last-input scheme.
+  // Pointer sampling still runs so a first touch can switch the scheme.
   const wantMobileHud = mobileInput.shouldEnableForSession({
     player2Active: Boolean(gameState.player2Active),
-  }) && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING');
+  }) && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING')
+    && lastInputDevice === 'touch';
   gameState.mobileControls = wantMobileHud
     ? {
       tiltMode: mobileInput.isTiltEnabled(),
@@ -7884,6 +8205,10 @@ function loop(now) {
       gameState.mode === 'RACING' ||
       gameState.mode === 'FINISHED')
   ) {
+    const p1RivalId = resolveTournamentRivalId(gameState.player ? gameState.player.id : null);
+    const p2RivalId = (gameState.player2Active && gameState.player2)
+      ? resolveTournamentRivalId(gameState.player2.id)
+      : null;
     const renderOpts = {
       boulders: gameState.boulders,
       scenery: gameState.track ? gameState.track.scenery : null,
@@ -7891,6 +8216,7 @@ function loop(now) {
       isRain: gameState.isRain,
       weather: gameState.weather,
       time: now * 0.001,
+      rivalRacerId: p1RivalId,
     };
     gameState.renderer.clearHud();
     if (gameState.player2Active && gameState.player2) {
@@ -7906,7 +8232,7 @@ function loop(now) {
         y: halfH,
         w: SCREEN_W,
         h: SCREEN_H - halfH,
-      }, renderOpts);
+      }, { ...renderOpts, rivalRacerId: p2RivalId });
       renderSplitScreenHUD(gameState.renderer.hudCtx, gameState, gameState.assets);
     } else {
       gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, null, renderOpts);
@@ -7927,7 +8253,7 @@ function loop(now) {
   }
 
   if (!inRace) {
-    const focusId = computeCurrentFocusId(latestPad.connected || audioSettingsModal);
+    const focusId = computeCurrentFocusId(latestPad.connected || settingsModal);
     if (focusId && focusId !== menuNav.lastFocusId) {
       if (menuNav.lastFocusId) audio.playMenuMove();
       menuNav.lastFocusId = focusId;
@@ -7958,6 +8284,8 @@ function applyGuestSession() {
   currentUser.jobRaiseBonus = 5;
   currentUser.allPlayersQuizBypass = false;
   currentUser.quizBypassEnabled = false;
+  currentUser.activeClass = null;
+  currentUser.activeClassName = null;
   currentUser.username = generateGuestName();
   resetControlSettings();
   if (window.FULL_SEND_USER) {
@@ -7972,6 +8300,8 @@ function applyGuestSession() {
     window.FULL_SEND_USER.effectiveJobReward = 25;
     window.FULL_SEND_USER.allPlayersQuizBypass = false;
     window.FULL_SEND_USER.quizBypassEnabled = false;
+    window.FULL_SEND_USER.activeClass = null;
+    window.FULL_SEND_USER.activeClassName = null;
     window.FULL_SEND_USER.username = currentUser.username;
   }
   playerStore.resetToGuest();
@@ -7997,6 +8327,12 @@ async function applyAuthenticatedSession(user) {
   currentUser.jobRaiseBonus = Number.isFinite(Number(user.jobRaiseBonus)) ? Number(user.jobRaiseBonus) : 5;
   currentUser.allPlayersQuizBypass = Boolean(user.allPlayersQuizBypass);
   currentUser.quizBypassEnabled = Boolean(user.quizBypassEnabled);
+  currentUser.activeClass = user.activeClass != null && String(user.activeClass).trim()
+    ? String(user.activeClass).trim()
+    : null;
+  currentUser.activeClassName = typeof user.activeClassName === 'string' && user.activeClassName.trim()
+    ? user.activeClassName.trim()
+    : null;
 
   if (window.FULL_SEND_USER) {
     window.FULL_SEND_USER.isLoggedIn = true;
@@ -8010,6 +8346,8 @@ async function applyAuthenticatedSession(user) {
     window.FULL_SEND_USER.jobRaiseBonus = currentUser.jobRaiseBonus;
     window.FULL_SEND_USER.allPlayersQuizBypass = currentUser.allPlayersQuizBypass;
     window.FULL_SEND_USER.quizBypassEnabled = currentUser.quizBypassEnabled;
+    window.FULL_SEND_USER.activeClass = currentUser.activeClass;
+    window.FULL_SEND_USER.activeClassName = currentUser.activeClassName;
   }
 
   gameState.onlineScope = currentUser.onlineClassOnly ? 'local' : (gameState.onlineScope || 'global');
@@ -8095,8 +8433,7 @@ function exitToGate() {
   gameState.onlinePingMs = null;
   gameState.onlineTournament = null;
   vehicleSelectModal = null;
-  closeAudioSettingsModal();
-  closeControlsModal();
+  closeSettingsModal();
   onlineModeModal = null;
   practiceWeatherModal = null;
   practiceWeatherLtPendingBack = false;

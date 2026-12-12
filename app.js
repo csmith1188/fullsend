@@ -10,7 +10,13 @@ const SQLiteStore = require('connect-sqlite3')(session);
 
 const config = require('./lib/config');
 const { get, run, all } = require('./lib/db');
-const { verifyFormbarToken, fetchLiveFormbarActiveClass, fetchUserActiveClass } = require('./lib/formbar-auth');
+const {
+  verifyFormbarToken,
+  fetchLiveFormbarActiveClass,
+  fetchUserActiveClass,
+  fetchFormbarClassName,
+  normalizeActiveClass,
+} = require('./lib/formbar-auth');
 const {
   DEFAULT_JOB_REWARD,
   DEFAULT_JOB_RAISE_BONUS,
@@ -191,6 +197,8 @@ async function buildClientUserPayload(reqSession) {
       jobRaiseBonus: DEFAULT_JOB_RAISE_BONUS,
       allPlayersQuizBypass: false,
       quizBypassEnabled: false,
+      activeClass: null,
+      activeClassName: null,
     };
   }
 
@@ -217,8 +225,8 @@ async function buildClientUserPayload(reqSession) {
   let jobRaiseBonus = DEFAULT_JOB_RAISE_BONUS;
   let allPlayersQuizBypass = false;
   let quizBypassEnabled = false;
+  let resolvedActiveClass = reqSession.activeClass ?? null;
   try {
-    let resolvedActiveClass = reqSession.activeClass ?? null;
     let gotLiveClass = false;
     if (reqSession.formbarToken || reqSession.formbarRefreshToken || reqSession.formbarId != null) {
       try {
@@ -278,6 +286,32 @@ async function buildClientUserPayload(reqSession) {
     }
   }
 
+  const activeClass = normalizeActiveClass(resolvedActiveClass);
+  let activeClassName = null;
+  if (activeClass) {
+    const cachedId = normalizeActiveClass(reqSession.activeClassNameFor);
+    if (cachedId === activeClass && typeof reqSession.activeClassName === 'string' && reqSession.activeClassName.trim()) {
+      activeClassName = reqSession.activeClassName.trim();
+    } else {
+      try {
+        const meta = await fetchFormbarClassName(activeClass);
+        if (meta.ok && meta.className) {
+          activeClassName = meta.className;
+          reqSession.activeClassName = meta.className;
+          reqSession.activeClassNameFor = activeClass;
+        } else {
+          reqSession.activeClassName = null;
+          reqSession.activeClassNameFor = activeClass;
+        }
+      } catch {
+        activeClassName = null;
+      }
+    }
+  } else {
+    reqSession.activeClassName = null;
+    reqSession.activeClassNameFor = null;
+  }
+
   return {
     isLoggedIn: true,
     userId: reqSession.userId ?? null,
@@ -290,6 +324,8 @@ async function buildClientUserPayload(reqSession) {
     jobRaiseBonus,
     allPlayersQuizBypass,
     quizBypassEnabled,
+    activeClass,
+    activeClassName,
   };
 }
 
@@ -706,6 +742,8 @@ app.get('/', async (req, res) => {
     jobRaiseBonus: payload.jobRaiseBonus,
     allPlayersQuizBypass: payload.allPlayersQuizBypass,
     quizBypassEnabled: payload.quizBypassEnabled,
+    activeClass: payload.activeClass,
+    activeClassName: payload.activeClassName,
   });
 });
 

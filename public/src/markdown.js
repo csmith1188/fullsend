@@ -50,39 +50,9 @@ function decodeEntities(text) {
   });
 }
 
-function stripHtmlToMarkdownish(input) {
-  let s = String(input ?? '');
-  s = s.replace(/\r\n?/g, '\n');
-  s = s.replace(/<\s*br\s*\/?\s*>/gi, '\n');
-  s = s.replace(/<\s*\/\s*p\s*>/gi, '\n\n');
-  s = s.replace(/<\s*p\b[^>]*>/gi, '');
-  s = s.replace(/<\s*\/\s*div\s*>/gi, '\n');
-  s = s.replace(/<\s*div\b[^>]*>/gi, '');
-  s = s.replace(/<\s*li\b[^>]*>/gi, '\n- ');
-  s = s.replace(/<\s*\/\s*li\s*>/gi, '');
-  s = s.replace(/<\s*\/\s*(ul|ol)\s*>/gi, '\n');
-  s = s.replace(/<\s*(ul|ol)\b[^>]*>/gi, '\n');
-  s = s.replace(/<\s*h([1-6])\b[^>]*>/gi, (_, n) => `\n${'#'.repeat(Math.min(6, Number(n) || 1))} `);
-  s = s.replace(/<\s*\/\s*h[1-6]\s*>/gi, '\n\n');
-  s = s.replace(/<\s*pre\b[^>]*>/gi, '\n```\n');
-  s = s.replace(/<\s*\/\s*pre\s*>/gi, '\n```\n');
-  s = s.replace(/<\s*code\b[^>]*>/gi, '`');
-  s = s.replace(/<\s*\/\s*code\s*>/gi, '`');
-  s = s.replace(/<\s*(strong|b)\b[^>]*>/gi, '**');
-  s = s.replace(/<\s*\/\s*(strong|b)\s*>/gi, '**');
-  s = s.replace(/<\s*(em|i)\b[^>]*>/gi, '*');
-  s = s.replace(/<\s*\/\s*(em|i)\s*>/gi, '*');
-  s = s.replace(/<\s*(s|strike|del)\b[^>]*>/gi, '~~');
-  s = s.replace(/<\s*\/\s*(s|strike|del)\s*>/gi, '~~');
-  s = s.replace(/<\s*a\b[^>]*>/gi, '');
-  s = s.replace(/<\s*\/\s*a\s*>/gi, '');
-  s = s.replace(/<\s*img\b[^>]*alt\s*=\s*["']([^"']*)["'][^>]*\/?\s*>/gi, (_, alt) => {
-    const label = String(alt || '').trim();
-    return label ? `[${label}]` : '[image]';
-  });
-  s = s.replace(/<\s*img\b[^>]*\/?\s*>/gi, '[image]');
-  s = s.replace(/<\s*hr\s*\/?\s*>/gi, '\n---\n');
-  s = s.replace(/<\/?[a-zA-Z][^>]*>/g, '');
+/** Normalize newlines and decode entities. Leave HTML tags as literal text. */
+function prepareQuizSource(input) {
+  const s = String(input ?? '').replace(/\r\n?/g, '\n');
   return decodeEntities(s);
 }
 
@@ -275,7 +245,8 @@ function normalizeBlocks(blocks) {
 }
 
 /**
- * Parse QuizBank markdown/HTML into styled blocks for canvas rendering.
+ * Parse QuizBank markdown into styled blocks for canvas rendering.
+ * HTML tags are shown literally (not stripped or interpreted as markup).
  * @param {string} source
  * @returns {{ blocks: MdBlock[], plain: string }}
  */
@@ -284,7 +255,7 @@ export function parseQuizMarkdown(source) {
     return { blocks: [], plain: '' };
   }
 
-  let raw = stripHtmlToMarkdownish(source);
+  let raw = prepareQuizSource(source);
   if (!raw.trim()) {
     return { blocks: [], plain: '' };
   }
@@ -449,7 +420,8 @@ function blocksToPlain(blocks) {
 }
 
 /**
- * Convert QuizBank markdown/HTML to plain display text (no markers).
+ * Convert QuizBank markdown to plain display text (no markers).
+ * HTML tags are preserved as literal characters.
  * @param {string} source
  * @returns {string}
  */

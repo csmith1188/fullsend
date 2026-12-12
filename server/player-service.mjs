@@ -39,6 +39,18 @@ import {
 } from '../public/src/parts-data.js';
 import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
 import { getTemplatesByGroup } from '../public/src/vehicle-templates.js';
+import {
+  makeDefaultCareer,
+  sanitizeCareer,
+  assertCareerAction,
+  nextCalendarDate,
+  isPastDeadline,
+  shipmentArriveDate,
+  isShipmentDeliverable,
+  DAY_START_HOUR,
+  DAY_END_HOUR,
+  NOON_HOUR,
+} from '../public/src/career-calendar.js';
 
 export const STARTING_CASH = 2500;
 export const MAX_BUILDS = 5;
@@ -138,6 +150,7 @@ export function makeDefaultPlayerSave() {
     jobMissStreak: 0,
     jobCorrectStreak: 0,
     jobRaiseLevel: 0,
+    career: makeDefaultCareer(),
   };
 }
 
@@ -347,12 +360,14 @@ async function savePlayerStateRaw(db, userId, state) {
   const jobRaiseLevel = Number.isFinite(Number(state.jobRaiseLevel))
     ? Math.max(0, Math.floor(Number(state.jobRaiseLevel)))
     : 0;
+  const career = sanitizeCareer(state.career);
   const saveRevision = nextSaveRevision(userId, state.saveRevision);
+  const careerJson = JSON.stringify(career);
 
   try {
     await db.run(
-      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, save_revision, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, career_json, save_revision, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
        ON CONFLICT(user_id) DO UPDATE SET
          money = excluded.money,
          garage_bays = excluded.garage_bays,
@@ -364,30 +379,75 @@ async function savePlayerStateRaw(db, userId, state) {
          job_miss_streak = excluded.job_miss_streak,
          job_correct_streak = excluded.job_correct_streak,
          job_raise_level = excluded.job_raise_level,
+         career_json = excluded.career_json,
          save_revision = excluded.save_revision,
          updated_at = CURRENT_TIMESTAMP`,
-      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, jobCorrectStreak, jobRaiseLevel, saveRevision]
+      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, jobCorrectStreak, jobRaiseLevel, careerJson, saveRevision]
     );
   } catch (err) {
-    // Graceful fallback for minimal test schemas without save_revision column
-    if (!String(err && err.message || '').includes('save_revision')) throw err;
-    await db.run(
-      `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-       ON CONFLICT(user_id) DO UPDATE SET
-         money = excluded.money,
-         garage_bays = excluded.garage_bays,
-         active_build_idx = excluded.active_build_idx,
-         builds_json = excluded.builds_json,
-         inventory_json = excluded.inventory_json,
-         cup_clears_json = excluded.cup_clears_json,
-         has_job = excluded.has_job,
-         job_miss_streak = excluded.job_miss_streak,
-         job_correct_streak = excluded.job_correct_streak,
-         job_raise_level = excluded.job_raise_level,
-         updated_at = CURRENT_TIMESTAMP`,
-      [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, jobCorrectStreak, jobRaiseLevel]
-    );
+    const msg = String(err && err.message || '');
+    // Graceful fallback for schemas missing career_json and/or save_revision
+    if (msg.includes('career_json')) {
+      try {
+        await db.run(
+          `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, save_revision, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+           ON CONFLICT(user_id) DO UPDATE SET
+             money = excluded.money,
+             garage_bays = excluded.garage_bays,
+             active_build_idx = excluded.active_build_idx,
+             builds_json = excluded.builds_json,
+             inventory_json = excluded.inventory_json,
+             cup_clears_json = excluded.cup_clears_json,
+             has_job = excluded.has_job,
+             job_miss_streak = excluded.job_miss_streak,
+             job_correct_streak = excluded.job_correct_streak,
+             job_raise_level = excluded.job_raise_level,
+             save_revision = excluded.save_revision,
+             updated_at = CURRENT_TIMESTAMP`,
+          [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, jobCorrectStreak, jobRaiseLevel, saveRevision]
+        );
+      } catch (err2) {
+        if (!String(err2 && err2.message || '').includes('save_revision')) throw err2;
+        await db.run(
+          `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+           ON CONFLICT(user_id) DO UPDATE SET
+             money = excluded.money,
+             garage_bays = excluded.garage_bays,
+             active_build_idx = excluded.active_build_idx,
+             builds_json = excluded.builds_json,
+             inventory_json = excluded.inventory_json,
+             cup_clears_json = excluded.cup_clears_json,
+             has_job = excluded.has_job,
+             job_miss_streak = excluded.job_miss_streak,
+             job_correct_streak = excluded.job_correct_streak,
+             job_raise_level = excluded.job_raise_level,
+             updated_at = CURRENT_TIMESTAMP`,
+          [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, jobCorrectStreak, jobRaiseLevel]
+        );
+      }
+    } else if (msg.includes('save_revision')) {
+      await db.run(
+        `INSERT INTO player_saves (user_id, money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(user_id) DO UPDATE SET
+           money = excluded.money,
+           garage_bays = excluded.garage_bays,
+           active_build_idx = excluded.active_build_idx,
+           builds_json = excluded.builds_json,
+           inventory_json = excluded.inventory_json,
+           cup_clears_json = excluded.cup_clears_json,
+           has_job = excluded.has_job,
+           job_miss_streak = excluded.job_miss_streak,
+           job_correct_streak = excluded.job_correct_streak,
+           job_raise_level = excluded.job_raise_level,
+           updated_at = CURRENT_TIMESTAMP`,
+        [userId, money, garageBays, activeBuildIdx, JSON.stringify(builds), JSON.stringify(inventory), JSON.stringify(cupClears), hasJob ? 1 : 0, jobMissStreak, jobCorrectStreak, jobRaiseLevel]
+      );
+    } else {
+      throw err;
+    }
   }
 
   return {
@@ -401,6 +461,7 @@ async function savePlayerStateRaw(db, userId, state) {
     jobMissStreak,
     jobCorrectStreak,
     jobRaiseLevel,
+    career,
     saveRevision,
   };
 }
@@ -409,18 +470,35 @@ async function loadPlayerStateRaw(db, userId) {
   let row;
   try {
     row = await db.get(
-      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, save_revision FROM player_saves WHERE user_id = ?',
+      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, career_json, save_revision FROM player_saves WHERE user_id = ?',
       [userId]
     );
   } catch (err) {
     const msg = String(err && err.message || '');
-    if (!msg.includes('save_revision') && !msg.includes('job_correct_streak') && !msg.includes('job_raise_level')) {
+    if (msg.includes('career_json')) {
+      try {
+        row = await db.get(
+          'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak, job_correct_streak, job_raise_level, save_revision FROM player_saves WHERE user_id = ?',
+          [userId]
+        );
+      } catch (err2) {
+        const msg2 = String(err2 && err2.message || '');
+        if (!msg2.includes('save_revision') && !msg2.includes('job_correct_streak') && !msg2.includes('job_raise_level')) {
+          throw err2;
+        }
+        row = await db.get(
+          'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak FROM player_saves WHERE user_id = ?',
+          [userId]
+        );
+      }
+    } else if (!msg.includes('save_revision') && !msg.includes('job_correct_streak') && !msg.includes('job_raise_level')) {
       throw err;
+    } else {
+      row = await db.get(
+        'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak FROM player_saves WHERE user_id = ?',
+        [userId]
+      );
     }
-    row = await db.get(
-      'SELECT money, garage_bays, active_build_idx, builds_json, inventory_json, cup_clears_json, has_job, job_miss_streak FROM player_saves WHERE user_id = ?',
-      [userId]
-    );
   }
 
   if (!row) {
@@ -446,6 +524,12 @@ async function loadPlayerStateRaw(db, userId) {
   } catch {
     rawClears = {};
   }
+  let rawCareer = {};
+  try {
+    rawCareer = JSON.parse(row.career_json || '{}');
+  } catch {
+    rawCareer = {};
+  }
 
   let builds = Array.isArray(rawBuilds)
     ? rawBuilds.slice(0, MAX_BUILDS).map(sanitizeBuild).filter(Boolean)
@@ -460,6 +544,12 @@ async function loadPlayerStateRaw(db, userId) {
     : [];
 
   const cupClears = sanitizeCupClears(rawClears);
+  const career = sanitizeCareer(rawCareer);
+  // Existing Black Diamond High clears count as story win if not soft-locked yet
+  if (!career.softLocked && !career.storyWon) {
+    const bdHigh = cupClears?.['black-diamond']?.HIGH;
+    if (Number(bdHigh) > 0) career.storyWon = true;
+  }
   const persistedRev = Number.isFinite(Number(row.save_revision)) ? Number(row.save_revision) : 0;
   const memRev = userSaveRevisions.get(String(userId)) || 0;
   const saveRevision = Math.max(persistedRev, memRev);
@@ -484,16 +574,20 @@ async function loadPlayerStateRaw(db, userId) {
     jobRaiseLevel: Number.isFinite(Number(row.job_raise_level))
       ? Math.max(0, Math.floor(Number(row.job_raise_level)))
       : 0,
+    career,
     saveRevision,
   };
 
   // Persist server-side migration/sanitization if JSON changed
   const clearsJson = JSON.stringify(cupClears);
   const storedClears = row.cup_clears_json || '{}';
+  const careerJson = JSON.stringify(career);
+  const storedCareer = row.career_json || '{}';
   if (
     JSON.stringify(builds) !== row.builds_json
     || JSON.stringify(inventory) !== row.inventory_json
     || clearsJson !== storedClears
+    || careerJson !== storedCareer
   ) {
     return await savePlayerStateRaw(db, userId, state);
   }
@@ -512,6 +606,287 @@ export async function savePlayerStateUnlocked(db, userId, state) {
 export async function loadPlayerSave(db, userId) {
   return withUserLock(userId, () => loadPlayerStateRaw(db, userId));
 }
+
+// ---------------------------------------------------------------------------
+// Career Calendar
+// ---------------------------------------------------------------------------
+
+export function ensureCareer(state) {
+  state.career = sanitizeCareer(state.career);
+  return state.career;
+}
+
+/** Deliver any Rainforest shipments that are due at the current career clock. */
+export function deliverDueShipmentsToState(state) {
+  const career = ensureCareer(state);
+  const delivered = [];
+  const remaining = [];
+
+  for (const ship of career.pendingShipments || []) {
+    if (!isShipmentDeliverable(ship, career)) {
+      remaining.push(ship);
+      continue;
+    }
+    if (ship.kind === 'part' && ship.payload) {
+      const inst = sanitizePartInstance(ship.payload);
+      if (inst) {
+        state.inventory.push(inst);
+        delivered.push({ kind: 'part', part: inst, shipmentId: ship.id });
+      }
+    } else if (ship.kind === 'chassis' && ship.payload) {
+      const build = sanitizeBuild(ship.payload);
+      if (build && state.builds.length < MAX_BUILDS) {
+        state.builds.push(build);
+        state.activeBuildIdx = state.builds.length - 1;
+        delivered.push({ kind: 'chassis', build, shipmentId: ship.id });
+      } else if (build) {
+        // No bay room — keep pending
+        remaining.push(ship);
+        continue;
+      }
+    }
+  }
+
+  career.pendingShipments = remaining;
+  return { delivered, changed: delivered.length > 0 };
+}
+
+/**
+ * Advance career hour (quiz answers). Returns { advancedDay, faceSpace, delivered, notices }.
+ * Mutates state in place; caller persists.
+ */
+export function advanceCareerHourOnState(state, hours = 1) {
+  const career = ensureCareer(state);
+  const n = Math.max(1, Math.floor(Number(hours) || 1));
+  let advancedDay = false;
+  let faceSpace = null;
+  let delivered = [];
+  const notices = [];
+
+  career.hour = Math.min(DAY_END_HOUR, (Number(career.hour) || DAY_START_HOUR) + n);
+
+  const beforeNoon = career.hour - n < NOON_HOUR;
+  if (beforeNoon && career.hour >= NOON_HOUR) {
+    const shipRes = deliverDueShipmentsToState(state);
+    delivered = shipRes.delivered;
+    if (delivered.length) notices.push({ type: 'shipment', delivered });
+  }
+
+  if (career.hour >= DAY_END_HOUR) {
+    const dayRes = advanceCareerDayOnState(state, { userId: null });
+    advancedDay = true;
+    faceSpace = dayRes.faceSpace;
+    delivered = delivered.concat(dayRes.delivered || []);
+    notices.push(...(dayRes.notices || []));
+  }
+
+  return { advancedDay, faceSpace, delivered, notices, career: state.career };
+}
+
+/**
+ * Advance to the next calendar day. Mutates state.
+ * FaceSpace sales/refresh require userId for listing store.
+ */
+export function advanceCareerDayOnState(state, { userId = null } = {}) {
+  const career = ensureCareer(state);
+  const notices = [];
+
+  const saleRes = applyFaceSpaceSalesToState(state);
+  let listings = null;
+  if (userId != null) {
+    listings = refreshFaceSpaceListings(userId);
+  }
+
+  const next = nextCalendarDate(career);
+  career.month = next.month;
+  career.day = next.day;
+  career.yearOffset = next.yearOffset;
+  career.hour = DAY_START_HOUR;
+
+  if (!career.storyWon && isPastDeadline(career)) {
+    career.softLocked = true;
+    notices.push({ type: 'softLock' });
+  }
+
+  // Noon deliveries only; day starts at 6am so nothing delivers at day start
+  // unless already past delivery day (missed noon → deliver on next advance past noon / later day)
+  const shipRes = deliverDueShipmentsToState(state);
+
+  if (saleRes.sold?.length || saleRes.soldBuilds?.length) {
+    notices.push({
+      type: 'faceSpaceSales',
+      sold: saleRes.sold,
+      soldBuilds: saleRes.soldBuilds,
+      totalEarned: saleRes.totalEarned,
+    });
+  }
+  if (shipRes.delivered.length) {
+    notices.push({ type: 'shipment', delivered: shipRes.delivered });
+  }
+
+  return {
+    faceSpace: {
+      sold: saleRes.sold,
+      soldBuilds: saleRes.soldBuilds,
+      totalEarned: saleRes.totalEarned,
+      remainingListed: saleRes.remainingListed,
+      listings,
+    },
+    delivered: shipRes.delivered,
+    notices,
+    career: state.career,
+    softLocked: career.softLocked,
+  };
+}
+
+export async function advanceCareerDay(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'advanceDay');
+    if (!gate.ok) return gate;
+    const result = advanceCareerDayOnState(state, { userId });
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, ...result, player: saved };
+  });
+}
+
+export async function advanceCareerHour(db, userId, hours = 1) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    // Midnight rollover still advances day even if soft-locked shouldn't happen via quiz (blocked)
+    if (state.career?.softLocked) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'CAREER_SOFT_LOCKED',
+        error: 'Career locked. Reset in Settings.',
+        player: state,
+      };
+    }
+    const result = advanceCareerHourOnState(state, hours);
+    // If hour advance rolled into a new day, FaceSpace refresh needs userId
+    if (result.advancedDay && userId != null) {
+      const listings = refreshFaceSpaceListings(userId);
+      if (result.faceSpace) result.faceSpace.listings = listings;
+    }
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, ...result, player: saved };
+  });
+}
+
+/** Apply +1 hour after a quiz answer; persists. Safe no-op when soft-locked. */
+export async function tickCareerAfterQuiz(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    if (state.career?.softLocked) {
+      return { ok: true, skipped: true, player: state };
+    }
+    const result = advanceCareerHourOnState(state, 1);
+    if (result.advancedDay) {
+      const listings = refreshFaceSpaceListings(userId);
+      if (result.faceSpace) result.faceSpace.listings = listings;
+      else result.faceSpace = { listings };
+    }
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, ...result, player: saved };
+  });
+}
+
+export async function ackCareerSponsor(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    ensureCareer(state).sponsorSeen = true;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}
+
+export async function resetCareer(db, userId) {
+  return withUserLock(userId, async () => {
+    facePlaceStore.delete(String(userId));
+    const starter = makeDefaultPlayerSave();
+    // Fresh career still needs sponsor modal
+    starter.career.sponsorSeen = false;
+    const saved = await savePlayerStateRaw(db, userId, starter);
+    refreshFaceSpaceListings(userId);
+    return { ok: true, player: saved };
+  });
+}
+
+/** Snapshot broken flags for soft-lock Time Trial restore. */
+export function captureTtBreakSnapshot(state) {
+  const builds = (state.builds || []).map((b) => ({
+    id: b.id,
+    parts: Object.fromEntries(
+      Object.entries(b.parts || {}).map(([slot, val]) => {
+        if (Array.isArray(val)) {
+          return [slot, val.map((p) => (p ? { uid: p.uid, broken: Boolean(p.broken) } : null))];
+        }
+        return [slot, val ? { uid: val.uid, broken: Boolean(val.broken) } : null];
+      })
+    ),
+  }));
+  return { builds };
+}
+
+export function restoreTtBreakSnapshot(state, snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.builds)) return false;
+  const byId = new Map(snapshot.builds.map((b) => [b.id, b]));
+  let changed = false;
+  for (const build of state.builds || []) {
+    const snap = byId.get(build.id);
+    if (!snap) continue;
+    for (const [slot, val] of Object.entries(build.parts || {})) {
+      const sVal = snap.parts?.[slot];
+      if (Array.isArray(val) && Array.isArray(sVal)) {
+        for (let i = 0; i < val.length; i++) {
+          if (!val[i] || !sVal[i]) continue;
+          if (val[i].uid === sVal[i].uid && Boolean(val[i].broken) !== Boolean(sVal[i].broken)) {
+            val[i].broken = Boolean(sVal[i].broken);
+            changed = true;
+          }
+        }
+      } else if (val && sVal && val.uid === sVal.uid) {
+        if (Boolean(val.broken) !== Boolean(sVal.broken)) {
+          val.broken = Boolean(sVal.broken);
+          changed = true;
+        }
+      }
+    }
+  }
+  return changed;
+}
+
+export async function beginSoftLockTimeTrial(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    if (!career.softLocked) {
+      return { ok: true, player: state, softLocked: false };
+    }
+    career.ttBreakSnapshot = captureTtBreakSnapshot(state);
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved, softLocked: true };
+  });
+}
+
+export async function endSoftLockTimeTrial(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    if (!career.softLocked || !career.ttBreakSnapshot) {
+      career.ttBreakSnapshot = null;
+      const saved = await savePlayerStateRaw(db, userId, state);
+      return { ok: true, restored: false, player: saved };
+    }
+    restoreTtBreakSnapshot(state, career.ttBreakSnapshot);
+    career.ttBreakSnapshot = null;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, restored: true, player: saved };
+  });
+}
+
+export { assertCareerAction, sanitizeCareer };
 
 // ---------------------------------------------------------------------------
 // Cosmetic Preferences (non-economic)
@@ -561,6 +936,9 @@ export async function buyRainforestPart(db, userId, { partId, qualityId }) {
     if (!QUALITIES[qualityId]) return { ok: false, status: 400, error: 'Invalid quality tier.' };
 
     const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'shop');
+    if (!gate.ok) return gate;
+
     if (!hasGarageSpace(state, PART_GARAGE_SPACE)) {
       const sp = getGarageSpaceInfo(state);
       return {
@@ -577,9 +955,26 @@ export async function buyRainforestPart(db, userId, { partId, qualityId }) {
 
     const inst = createPartInstance(def.id, qualityId, false);
     state.money = Math.round(state.money - price);
-    state.inventory.push(inst);
+    const career = ensureCareer(state);
+    const arrive = shipmentArriveDate(career);
+    const shipment = {
+      id: makeUid('ship'),
+      kind: 'part',
+      payload: inst,
+      arriveMonth: arrive.month,
+      arriveDay: arrive.day,
+      arriveYearOffset: arrive.yearOffset,
+    };
+    career.pendingShipments.push(shipment);
     const saved = await savePlayerStateRaw(db, userId, state);
-    return { ok: true, price, part: inst, player: saved };
+    return {
+      ok: true,
+      price,
+      part: inst,
+      pending: true,
+      shipment,
+      player: saved,
+    };
   });
 }
 
@@ -590,6 +985,9 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
     if (!QUALITIES[qualityId]) return { ok: false, status: 400, error: 'Invalid quality tier.' };
 
     const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'shop');
+    if (!gate.ok) return gate;
+
     if (!hasGarageSpace(state, CHASSIS_GARAGE_SPACE)) {
       const sp = getGarageSpaceInfo(state);
       return {
@@ -598,7 +996,9 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
         error: `Not enough garage space (need ${CHASSIS_GARAGE_SPACE}, ${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Rainforest > Tools!`,
       };
     }
-    if (state.builds.length >= MAX_BUILDS) {
+    // Count pending chassis shipments toward bay capacity
+    const pendingChassis = (state.career?.pendingShipments || []).filter((s) => s.kind === 'chassis').length;
+    if (state.builds.length + pendingChassis >= MAX_BUILDS) {
       return { ok: false, status: 400, error: `Garage full (max ${MAX_BUILDS} builds).` };
     }
 
@@ -613,7 +1013,7 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
 
     const newBuild = {
       id: makeUid('build'),
-      name: `${def.name.slice(0, 12)} #${state.builds.length + 1}`,
+      name: `${def.name.slice(0, 12)} #${state.builds.length + 1 + pendingChassis}`,
       chassisId: def.id,
       chassisQuality: qualityId,
       colorIdx: resolvedColorIdx,
@@ -623,10 +1023,27 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
     };
 
     state.money = Math.round(state.money - price);
-    state.builds.push(newBuild);
-    state.activeBuildIdx = state.builds.length - 1;
+    const career = ensureCareer(state);
+    const arrive = shipmentArriveDate(career);
+    const shipment = {
+      id: makeUid('ship'),
+      kind: 'chassis',
+      payload: newBuild,
+      arriveMonth: arrive.month,
+      arriveDay: arrive.day,
+      arriveYearOffset: arrive.yearOffset,
+    };
+    career.pendingShipments.push(shipment);
     const saved = await savePlayerStateRaw(db, userId, state);
-    return { ok: true, price, colorIdx: resolvedColorIdx, build: newBuild, player: saved };
+    return {
+      ok: true,
+      price,
+      colorIdx: resolvedColorIdx,
+      build: newBuild,
+      pending: true,
+      shipment,
+      player: saved,
+    };
   });
 }
 
@@ -636,6 +1053,9 @@ export async function buyRainforestTool(db, userId, { toolId }) {
     if (!tool) return { ok: false, status: 400, error: 'Unknown tool.' };
 
     const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'shop');
+    if (!gate.ok) return gate;
+
     if (tool.id === 'garage_bay' && state.garageBays >= MAX_GARAGE_BAYS) {
       return {
         ok: false,
@@ -764,6 +1184,8 @@ export async function buyFaceSpaceListing(db, userId, listingId) {
     const listing = listings[idx];
 
     const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'shop');
+    if (!gate.ok) return gate;
     if (!hasGarageSpace(state, CHASSIS_GARAGE_SPACE)) {
       const sp = getGarageSpaceInfo(state);
       return {
@@ -794,6 +1216,8 @@ export async function buyFaceSpaceListing(db, userId, listingId) {
 export async function queuePartForSale(db, userId, partUid) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'shop');
+    if (!gate.ok) return gate;
     const part = state.inventory.find((p) => p.uid === partUid);
     if (!part) return { ok: false, status: 404, error: 'Part not found in inventory.' };
     if (part.listedForSale) return { ok: false, status: 400, error: 'Part is already listed.' };
@@ -820,6 +1244,8 @@ export async function cancelPartSale(db, userId, partUid) {
 export async function queueBuildForSale(db, userId, buildId) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'shop');
+    if (!gate.ok) return gate;
     const b = state.builds.find((x) => x.id === buildId);
     if (!b) return { ok: false, status: 404, error: 'Build not found.' };
     if (b.listedForSale) return { ok: false, status: 400, error: 'Chassis is already listed on FaceSpace.' };
@@ -1510,6 +1936,15 @@ export function applyCupClearToState(state, cupId, classId) {
     return { changed: false };
   }
   state.cupClears = nextClears;
+  // Black Diamond High before soft-lock = story championship win (infinite play)
+  if (
+    cupId === 'black-diamond'
+    && classId === 'HIGH'
+    && state.career
+    && !state.career.softLocked
+  ) {
+    ensureCareer(state).storyWon = true;
+  }
   return { changed: true };
 }
 

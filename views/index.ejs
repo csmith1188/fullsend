@@ -29,7 +29,9 @@
       jobReward: Number.isFinite(Number(jobReward)) ? Number(jobReward) : 25,
       jobRaiseBonus: Number.isFinite(Number(jobRaiseBonus)) ? Number(jobRaiseBonus) : 5,
       allPlayersQuizBypass: Boolean(allPlayersQuizBypass),
-      quizBypassEnabled: Boolean(quizBypassEnabled)
+      quizBypassEnabled: Boolean(quizBypassEnabled),
+      activeClass: (typeof activeClass !== 'undefined' && activeClass != null) ? String(activeClass) : null,
+      activeClassName: (typeof activeClassName === 'string' && activeClassName) ? activeClassName : null
     }) %>;
   </script>
   <script type="module" src="src/main.js"></script>

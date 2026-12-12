@@ -1064,6 +1064,7 @@ export class WebGLMode7Renderer {
     // -----------------------------------------------------------------------
     const boulders = options && options.boulders ? options.boulders : null;
     const scenery = options && options.scenery ? options.scenery : null;
+    this._rivalRacerId = (options && options.rivalRacerId) || null;
     this._renderBillboards(
       camera,
       horizonY,
@@ -1504,19 +1505,18 @@ export class WebGLMode7Renderer {
           );
         }
 
+        const isRival = this._rivalRacerId && r.id === this._rivalRacerId;
+        const showOnlineName = r.isHuman && !r.isLocalPlayer && !r.disconnected
+          && r.dnfReason !== DNF_REASONS.QUIT && r.displayName;
         if (
           this.hudCtx &&
-          r.isHuman &&
-          !r.isLocalPlayer &&
-          !r.disconnected &&
-          r.dnfReason !== DNF_REASONS.QUIT &&
-          r.displayName &&
+          (showOnlineName || isRival) &&
           item.z > 6 &&
           item.z < 260
         ) {
           if (!nameplates) nameplates = [];
           const topY = r.exploded ? Math.floor(shadowCenterY - dh * 0.16) : drawY;
-          nameplates.push({ r, sx: item.sx, anchorY: topY });
+          nameplates.push({ r, sx: item.sx, anchorY: topY, isRival: Boolean(isRival) });
         }
       }
     }
@@ -1539,9 +1539,14 @@ export class WebGLMode7Renderer {
     ctx.textBaseline = 'middle';
 
     for (let i = 0; i < nameplates.length; i++) {
-      const { r, sx, anchorY } = nameplates[i];
-      const baseName = String(r.displayName).toUpperCase().slice(0, 14);
-      const label = r.exploded ? `${baseName} • ${getDnfShortLabel(r.dnfReason)}` : baseName;
+      const { r, sx, anchorY, isRival } = nameplates[i];
+      let label;
+      if (isRival) {
+        label = 'RIVAL';
+      } else {
+        const baseName = String(r.displayName).toUpperCase().slice(0, 14);
+        label = r.exploded ? `${baseName} • ${getDnfShortLabel(r.dnfReason)}` : baseName;
+      }
       const textW = Math.ceil(ctx.measureText(label).width);
       const padX = 4;
       const pillW = textW + padX * 2;

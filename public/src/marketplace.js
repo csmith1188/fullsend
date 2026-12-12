@@ -75,14 +75,26 @@ export class MarketplaceManager {
     const res = await shopPost('/api/shop/rainforest/part', { partId, qualityId });
     if (!res.ok) return res;
     if (res.player && playerStore) playerStore.applyServerState(res.player);
-    return { ok: true, price: res.price, part: res.part };
+    return {
+      ok: true,
+      price: res.price,
+      part: res.part,
+      pending: Boolean(res.pending),
+      shipment: res.shipment || null,
+    };
   }
 
   async buyRainforestChassis(chassisId, qualityId, playerStore, colorIdx = null) {
     const res = await shopPost('/api/shop/rainforest/chassis', { chassisId, qualityId, colorIdx });
     if (!res.ok) return res;
     if (res.player && playerStore) playerStore.applyServerState(res.player);
-    return { ok: true, price: res.price, colorIdx: res.colorIdx };
+    return {
+      ok: true,
+      price: res.price,
+      colorIdx: res.colorIdx,
+      pending: Boolean(res.pending),
+      shipment: res.shipment || null,
+    };
   }
 
   async buyRainforestTool(toolId, playerStore) {
