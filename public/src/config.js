@@ -554,7 +554,7 @@ export const SURFACE_PHYSICS = {
   DIRT_TRACK: {
     label: 'DIRT TRACK',
     color: '#d4823a',
-    speedMult: 0.95,     // Smooth packed dirt: fast, 50% normal handling, no lift damage or lift benefits
+    speedMult: 0.95,     // Smooth packed dirt: fast, 50% normal handling + full lift handling bonus, no lift damage
     accelMult: 0.92,
     lateralGrip: 4.8,
     drag: 0.70,

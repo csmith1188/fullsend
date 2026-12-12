@@ -169,7 +169,7 @@ function isTInSpan(t, startT, spanT) {
  *
  * Uses the average of spline-point `terrainMix` (NOT pixel surface sampling) to classify terrain:
  *   - avgMix < 0.40       -> PAVEMENT
- *   - 0.40 <= avgMix <= 0.60 -> DIRT_TRACK gap (fast packed dirt, 50% handling, no lift wear/bonus)
+ *   - 0.40 <= avgMix <= 0.60 -> DIRT_TRACK gap (fast packed dirt, 50% handling + full lift bonus, no lift wear)
  *   - avgMix > 0.60       -> DIRT / ROCKY offroad (lift-dependent speed & wear)
  */
 function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, routeMeta = {}) {
@@ -287,7 +287,7 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, routeM
         // Slight grip/speed taper as pavement approaches the 40% dirt boundary
         surfSpeedMult = 1.0 - (avgTerrainMix / DIRT_TRACK_MIX_MIN) * 0.03;
       } else if (isDirtTrack) {
-        // 40/60 to 60/40 split: dirt-track gap (fast packed dirt, 50% handling, no lift wear)
+        // 40/60 to 60/40 split: dirt-track gap (fast packed dirt, 50% handling + full lift bonus, no lift wear)
         surfSpeedMult = SURFACE_PHYSICS.DIRT_TRACK.speedMult;
       } else {
         const liftCurve = Math.pow(liftFactor, 2.3);
@@ -437,11 +437,12 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, routeM
   const buildPref = computeBuildTerrainPref(spec);
   const terrainAffinitySec = Math.abs(buildPref - avgTerrainMix) * TERRAIN_AFFINITY_WEIGHT_SEC;
 
-  // Extra mismatch: high-lift rigs under-utilize lift on pavement / dirt-track (no lift bonus,
-  // half handling on dirt-track) so they should favor a nearby dirt/rock path when available.
+  // Extra mismatch: high-lift rigs under-utilize lift on pavement (no lift bonus) so they should
+  // favor a nearby dirt-track / dirt / rock path when available. Dirt-track now pays full lift
+  // handling, so high-lift builds are not penalized there.
   let liftMismatchSec = 0;
-  if (liftFactor > 0.55 && (isPavement || isDirtTrack)) {
-    liftMismatchSec = (liftFactor - 0.55) * (isDirtTrack ? 6.5 : 4.0);
+  if (liftFactor > 0.55 && isPavement) {
+    liftMismatchSec = (liftFactor - 0.55) * 4.0;
   } else if (liftFactor < 0.40 && isDirtOffroad) {
     // Low-lift cars already pay wearPenaltySec; add a small class mismatch so they prefer
     // dirt-track gaps over rocky dirt even when a rocky shortcut is slightly shorter.

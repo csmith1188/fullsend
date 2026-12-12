@@ -115,29 +115,30 @@
       "crestHeight": 5,
       "points": [
         {
-          "x": 197.6,
-          "y": 714.2,
+          "x": 179.9,
+          "y": 773.1,
+          "halfWidth": 35,
           "wallOffset": 120,
           "terrainMix": 0
         },
         {
-          "x": 95,
-          "y": 865.4,
+          "x": 131.6,
+          "y": 878.7,
           "halfWidth": 52,
           "wallOffset": 82,
           "terrainMix": 0.5
         },
         {
-          "x": 146.3,
-          "y": 1019.2,
+          "x": 142.8,
+          "y": 985.2,
           "halfWidth": 66,
           "wallOffset": 86,
           "terrainMix": 1
         },
         {
-          "x": 243.6,
-          "y": 1121.8,
-          "halfWidth": 28,
+          "x": 246.6,
+          "y": 1122.7,
+          "halfWidth": 69,
           "wallOffset": 120,
           "terrainMix": 0
         }
@@ -154,7 +155,8 @@
       "points": [
         {
           "x": 1209.5,
-          "y": 932.1
+          "y": 932.1,
+          "terrainMix": 0
         },
         {
           "x": 1209.6,
@@ -162,23 +164,28 @@
         },
         {
           "x": 1492.4,
-          "y": 230.8
+          "y": 230.8,
+          "terrainMix": 1
         },
         {
           "x": 1980,
-          "y": 499.1
+          "y": 499.1,
+          "terrainMix": 1
         },
         {
           "x": 2442.8,
-          "y": 198.8
+          "y": 198.8,
+          "terrainMix": 1
         },
         {
           "x": 2678.1,
-          "y": 205.4
+          "y": 205.4,
+          "terrainMix": 0
         },
         {
           "x": 2853,
-          "y": 359.2
+          "y": 359.2,
+          "terrainMix": 0
         }
       ]
     },

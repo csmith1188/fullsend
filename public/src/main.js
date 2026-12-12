@@ -1508,31 +1508,29 @@ function startOnlineLobbiesPolling() {
   }, 3000);
 }
 
-function getOnlineModeOptions(kind = 'tournament') {
-  const normKind = kind === 'tournament' ? 'tournament' : 'single';
-  if (currentUser.onlineClassOnly) {
-    return [
-      { id: 'local', label: 'LOCAL', scope: 'local', kind: normKind },
-    ];
-  }
+function getOnlineModeOptions() {
+  const classOnly = Boolean(currentUser.onlineClassOnly);
   return [
-    { id: 'global', label: 'GLOBAL', scope: 'global', kind: normKind },
-    { id: 'local', label: 'LOCAL', scope: 'local', kind: normKind },
+    { id: 'global-tournament', label: 'GLOBAL TOURNAMENT', scope: 'global', kind: 'tournament', disabled: classOnly },
+    { id: 'global-contest', label: 'GLOBAL CONTEST', scope: 'global', kind: 'single', disabled: classOnly },
+    { id: 'local-tournament', label: 'LOCAL TOURNAMENT', scope: 'local', kind: 'tournament', disabled: false },
+    { id: 'local-contest', label: 'LOCAL CONTEST', scope: 'local', kind: 'single', disabled: false },
   ];
 }
 
-function openOnlineModeModal(kind = lastOnlineModalKind, { preserveIdx = false } = {}) {
+function openOnlineModeModal({ preserveIdx = false } = {}) {
   if (!requireLoggedIn()) return;
-  const normKind = kind === 'tournament' ? 'tournament' : 'single';
-  lastOnlineModalKind = normKind;
-  const options = getOnlineModeOptions(normKind);
+  const options = getOnlineModeOptions();
   onlineModeModal = {
-    kind: normKind,
-    title: normKind === 'tournament' ? 'ONLINE TOURNAMENT' : 'ONLINE CONTEST',
+    title: 'PLAY ONLINE',
     options,
   };
-  if (!preserveIdx || onlineModeIdx >= options.length) {
-    onlineModeIdx = 0;
+  if (!preserveIdx || onlineModeIdx >= options.length || (options[onlineModeIdx] && options[onlineModeIdx].disabled)) {
+    const preferred = options.findIndex((opt) => (
+      opt.kind === lastOnlineModalKind && !opt.disabled && opt.scope === (gameState.onlineScope || 'global')
+    ));
+    const firstEnabled = options.findIndex((opt) => !opt.disabled);
+    onlineModeIdx = preferred >= 0 ? preferred : Math.max(0, firstEnabled);
   }
 }
 
@@ -1655,9 +1653,10 @@ function confirmPracticeWeatherSelect(idx) {
 function confirmOnlineModeSelect(idx) {
   if (!onlineModeModal) return;
   const opt = onlineModeModal.options[idx];
-  if (!opt) return;
+  if (!opt || opt.disabled) return;
   audio.playMenuSelect();
   onlineModeIdx = idx;
+  lastOnlineModalKind = opt.kind === 'tournament' ? 'tournament' : 'single';
   onlineModeModal = null;
   gameState.onlineScope = currentUser.onlineClassOnly ? 'local' : opt.scope;
   if (opt.kind === 'tournament') {
@@ -1689,9 +1688,9 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   gameState.tournament = null;
   gameState.contest = null;
   menuNav.titleZone = 'MODES';
-  menuNav.titleIdx = reopenOnlineModal ? (lastOnlineModalKind === 'tournament' ? 3 : 4) : 0;
+  menuNav.titleIdx = reopenOnlineModal ? 2 : 0;
   if (reopenOnlineModal) {
-    openOnlineModeModal(lastOnlineModalKind, { preserveIdx: true });
+    openOnlineModeModal({ preserveIdx: true });
   }
   syncUICanvasVisibility();
   maybeShowSponsorModal();
@@ -5316,16 +5315,19 @@ const uiActions = {
     persistControlSettings();
   },
   openOnline: () => {
+    if (!isAtOrBeforeEveningGate(playerStore.getCareer())) return;
     audio.playMenuSelect();
-    openOnlineModeModal('tournament');
+    openOnlineModeModal();
   },
   openOnlineTournament: () => {
+    if (!isAtOrBeforeEveningGate(playerStore.getCareer())) return;
     audio.playMenuSelect();
-    openOnlineModeModal('tournament');
+    openOnlineModeModal();
   },
   openOnlineContest: () => {
+    if (!isAtOrBeforeEveningGate(playerStore.getCareer())) return;
     audio.playMenuSelect();
-    openOnlineModeModal('single');
+    openOnlineModeModal();
   },
   selectOnlineMode: (idx) => {
     confirmOnlineModeSelect(idx);
@@ -6031,6 +6033,7 @@ function computeCurrentFocusId(showFocus) {
       if (menuNav.titleTopIdx === 0) return 'title-settings-btn';
       return 'title-exit-btn';
     }
+    menuNav.titleIdx = Math.max(0, Math.min(3, menuNav.titleIdx));
     return `title-mode-${menuNav.titleIdx}`;
   }
   if (m === 'BUILD_MENU') {
@@ -6338,14 +6341,23 @@ function handleGamepadMenuActions(pads) {
   if (onlineModeModal) {
     const opts = onlineModeModal.options || [];
     const len = opts.length;
+    const cols = 2;
     if (len > 0) {
-      if (nav.up || nav.left) {
-        onlineModeIdx = (onlineModeIdx + len - 1) % len;
-        audio.playMenuMove();
-      } else if (nav.down || nav.right) {
-        onlineModeIdx = (onlineModeIdx + 1) % len;
-        audio.playMenuMove();
-      }
+      const moveOnlineFocus = (nextIdx) => {
+        let idx = ((nextIdx % len) + len) % len;
+        for (let i = 0; i < len; i++) {
+          if (!opts[idx]?.disabled) {
+            onlineModeIdx = idx;
+            audio.playMenuMove();
+            return;
+          }
+          idx = (idx + (nextIdx >= onlineModeIdx ? 1 : len - 1)) % len;
+        }
+      };
+      if (nav.left) moveOnlineFocus(onlineModeIdx - 1);
+      else if (nav.right) moveOnlineFocus(onlineModeIdx + 1);
+      else if (nav.up) moveOnlineFocus(onlineModeIdx - cols);
+      else if (nav.down) moveOnlineFocus(onlineModeIdx + cols);
       if (jp.a || jp.start) {
         confirmOnlineModeSelect(onlineModeIdx);
       }
@@ -6432,7 +6444,7 @@ function handleGamepadMenuActions(pads) {
       else if (nav.right) menuNav.titleTopIdx = (menuNav.titleTopIdx + 1) % 2;
       else if (nav.down) {
         menuNav.titleZone = 'MODES';
-        menuNav.titleIdx = Math.max(0, Math.min(2, menuNav.titleTopIdx));
+        menuNav.titleIdx = menuNav.titleTopIdx === 0 ? 0 : 1;
       } else if (jp.a || jp.start) {
         if (menuNav.titleTopIdx === 0) uiActions.openSettings();
         else uiActions.exitToGate();
@@ -6440,39 +6452,49 @@ function handleGamepadMenuActions(pads) {
         handleMenuBack();
       }
     } else {
-      if (nav.left) menuNav.titleIdx = (menuNav.titleIdx + 5) % 6;
-      else if (nav.right) menuNav.titleIdx = (menuNav.titleIdx + 1) % 6;
-      else if (nav.up) {
-        if (menuNav.titleIdx < 3) {
+      // 2x2: 0 career | 1 time trial / 2 online | 3 build
+      if (nav.left || nav.right) {
+        menuNav.titleIdx ^= 1;
+        audio.playMenuMove();
+      } else if (nav.up) {
+        if (menuNav.titleIdx < 2) {
           menuNav.titleZone = 'TOPBAR';
-          menuNav.titleTopIdx = menuNav.titleIdx;
+          menuNav.titleTopIdx = menuNav.titleIdx === 0 ? 0 : 1;
         } else {
-          menuNav.titleIdx -= 3;
+          menuNav.titleIdx -= 2;
+          audio.playMenuMove();
         }
       } else if (nav.down) {
-        if (menuNav.titleIdx >= 3) {
+        if (menuNav.titleIdx >= 2) {
           menuNav.titleZone = 'TOPBAR';
-          menuNav.titleTopIdx = menuNav.titleIdx - 3;
+          menuNav.titleTopIdx = menuNav.titleIdx === 2 ? 0 : 1;
         } else {
-          menuNav.titleIdx += 3;
+          menuNav.titleIdx += 2;
+          audio.playMenuMove();
         }
       }
       if (jp.a || jp.start) {
         audio.playMenuSelect();
-        if (menuNav.titleIdx === 0) openTournamentMenu();
-        else if (menuNav.titleIdx === 1) openContestMenu();
-        else if (menuNav.titleIdx === 2) openTimeTrialMenu();
-        else if (menuNav.titleIdx === 3) uiActions.openOnlineTournament();
-        else if (menuNav.titleIdx === 4) uiActions.openOnlineContest();
+        if (menuNav.titleIdx === 0) uiActions.openCareerRace();
+        else if (menuNav.titleIdx === 1) openTimeTrialMenu();
+        else if (menuNav.titleIdx === 2) uiActions.openOnline();
         else openBuildMenu();
       }
     }
   } else if (m === 'BUILD_MENU') {
-    if (nav.left) menuNav.buildIdx = (menuNav.buildIdx + 4) % 5;
-    else if (nav.right) menuNav.buildIdx = (menuNav.buildIdx + 1) % 5;
-    else if (nav.down || nav.up) {
-      if (menuNav.buildIdx <= 2) menuNav.buildIdx = menuNav.buildIdx === 2 ? 4 : 3;
-      else menuNav.buildIdx = menuNav.buildIdx === 4 ? 2 : 0;
+    // 2 top (0 Garage, 1 Practice) / 3 bottom (2 Job, 3 FaceSpace, 4 Rainforest)
+    if (nav.left) {
+      if (menuNav.buildIdx <= 1) menuNav.buildIdx ^= 1;
+      else menuNav.buildIdx = menuNav.buildIdx === 2 ? 4 : menuNav.buildIdx - 1;
+      audio.playMenuMove();
+    } else if (nav.right) {
+      if (menuNav.buildIdx <= 1) menuNav.buildIdx ^= 1;
+      else menuNav.buildIdx = menuNav.buildIdx === 4 ? 2 : menuNav.buildIdx + 1;
+      audio.playMenuMove();
+    } else if (nav.up || nav.down) {
+      if (menuNav.buildIdx <= 1) menuNav.buildIdx = menuNav.buildIdx === 0 ? 2 : 4;
+      else menuNav.buildIdx = menuNav.buildIdx === 4 ? 1 : 0;
+      audio.playMenuMove();
     }
     if (jp.a || jp.start) {
       menuUI.activateItemById(`build-mode-${menuNav.buildIdx}`);
@@ -7011,17 +7033,39 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') { audio.playMenuBack(); closeOnlineModeModal(); return; }
     const opts = onlineModeModal.options || [];
     const len = opts.length;
+    const cols = 2;
     if (len > 0) {
-      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'ArrowLeft' || e.code === 'KeyA') {
+      const moveOnlineFocus = (nextIdx) => {
+        let idx = ((nextIdx % len) + len) % len;
+        for (let i = 0; i < len; i++) {
+          if (!opts[idx]?.disabled) {
+            if (idx !== onlineModeIdx) {
+              onlineModeIdx = idx;
+              audio.playMenuMove();
+            }
+            return;
+          }
+          idx = (idx + (nextIdx >= onlineModeIdx ? 1 : len - 1)) % len;
+        }
+      };
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         e.preventDefault();
-        onlineModeIdx = (onlineModeIdx + len - 1) % len;
-        audio.playMenuMove();
+        moveOnlineFocus(onlineModeIdx - 1);
         return;
       }
-      if (e.code === 'ArrowDown' || e.code === 'KeyS' || e.code === 'ArrowRight' || e.code === 'KeyD') {
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') {
         e.preventDefault();
-        onlineModeIdx = (onlineModeIdx + 1) % len;
-        audio.playMenuMove();
+        moveOnlineFocus(onlineModeIdx + 1);
+        return;
+      }
+      if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+        e.preventDefault();
+        moveOnlineFocus(onlineModeIdx - cols);
+        return;
+      }
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+        e.preventDefault();
+        moveOnlineFocus(onlineModeIdx + cols);
         return;
       }
       if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {

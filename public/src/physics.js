@@ -944,8 +944,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // Surface-aware effective handling blend:
   //  - Pavement / Boost / Pit: 100% handling bonuses, 0% lift handling bonus
-  //  - Dirt Track (smooth packed dirt): 50% of normal handling, no lift benefits or lift damage
-  //  - Dirt / Rocks / Offroad: handling bonuses halved (50%), lift provides partial handling benefits (50%)
+  //  - Dirt Track (smooth packed dirt): 50% of normal handling + 100% lift handling bonus, no lift damage
+  //  - Dirt / Rocks / Offroad: handling bonuses halved (50%), lift provides partial handling benefits (75%)
   //  - Mud: no handling bonuses (0%), full lift handling bonuses (100%)
   //  - Grass: slick low-friction surface with degraded high-speed turning & braking
   const baseHandlingFactor = spec.handlingFactor ?? 1.0;
@@ -975,8 +975,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   if (isMud) {
     effHandlingFactor = clamp(1.0 + lBonus, 0.45, 1.65);
   } else if (isDirtTrack) {
-    // Smooth dirt track: 50% of normal handling, no lift benefits or lift damage
-    effHandlingFactor = clamp(baseHandlingFactor * 0.5, 0.35, 1.65);
+    // Smooth dirt track: keep half pavement handling and apply full lift handling bonus
+    effHandlingFactor = clamp(baseHandlingFactor * 0.5 + lBonus, 0.35, 1.65);
   } else if (isDirtLike || isRocks) {
     // Handling bonuses are halved on dirt/rocks; Lift provides strong offroad handling benefits
     effHandlingFactor = clamp(1.0 + hBonus * 0.5 + lBonus * 0.75, 0.45, 1.65);

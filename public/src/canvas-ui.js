@@ -2176,13 +2176,15 @@ export class CanvasMenuUI {
     this._drawWordmark(ctx, fy + 132);
     this._drawRacingStripe(ctx, fy + 174);
 
-    // Top: combined Contest/Tournament/End Day (2 cols) + Time Trial; Bottom: Online + Build
+    // Even 2x2: Contest/Tournament/End Day | Time Trial / Online | Build
     const gridX = fx + 36;
     const gridY = fy + 214;
     const gridW = fw - 72;
     const cardGap = 18;
-    const cardW = Math.floor((gridW - cardGap * 2) / 3);
+    const cardW = Math.floor((gridW - cardGap) / 2);
     const cardH = 128;
+    const col1X = gridX + cardW + cardGap;
+    const col1W = gridX + gridW - col1X;
 
     const career = vm.career || {};
     const softLocked = Boolean(career.softLocked);
@@ -2206,12 +2208,11 @@ export class CanvasMenuUI {
     const ttDisabled = evening;
     const onlineDisabled = evening;
 
-    // Combined race button spans first two columns
     this._drawButton(ctx, {
       id: 'title-mode-0',
       x: gridX,
       y: gridY,
-      w: cardW * 2 + cardGap,
+      w: cardW,
       h: cardH,
       label: raceLabel,
       icon: raceIcon,
@@ -2223,10 +2224,10 @@ export class CanvasMenuUI {
       onClick: raceAction,
     });
     this._drawButton(ctx, {
-      id: 'title-mode-2',
-      x: gridX + (cardW + cardGap) * 2,
+      id: 'title-mode-1',
+      x: col1X,
       y: gridY,
-      w: gridX + gridW - (gridX + (cardW + cardGap) * 2),
+      w: col1W,
       h: cardH,
       label: 'TIME TRIAL',
       icon: 'timetrial',
@@ -2237,30 +2238,34 @@ export class CanvasMenuUI {
       disabled: ttDisabled,
       onClick: ttDisabled ? null : vm.actions.openTimeTrial,
     });
-
-    const bottomModes = [
-      { id: 'title-mode-3', label: 'ONLINE TOURNAMENT', icon: 'online', font: FONT.BODY, onClick: vm.actions.openOnlineTournament, disabled: onlineDisabled },
-      { id: 'title-mode-4', label: 'ONLINE CONTEST', icon: 'online', font: FONT.BODY, onClick: vm.actions.openOnlineContest, disabled: onlineDisabled },
-      { id: 'title-mode-5', label: 'BUILD', icon: 'build', font: FONT.HEAD, onClick: vm.actions.openBuildMenu, disabled: false },
-    ];
-    bottomModes.forEach((m, idx) => {
-      const bx = gridX + idx * (cardW + cardGap);
-      const bw = idx === 2 ? (gridX + gridW - bx) : cardW;
-      this._drawButton(ctx, {
-        id: m.id,
-        x: bx,
-        y: gridY + cardH + cardGap,
-        w: bw,
-        h: cardH,
-        label: m.label,
-        icon: m.icon,
-        iconSize: 38,
-        variant: 'secondary',
-        font: m.font,
-        focusId,
-        disabled: m.disabled,
-        onClick: m.disabled ? null : m.onClick,
-      });
+    this._drawButton(ctx, {
+      id: 'title-mode-2',
+      x: gridX,
+      y: gridY + cardH + cardGap,
+      w: cardW,
+      h: cardH,
+      label: 'ONLINE',
+      icon: 'online',
+      iconSize: 38,
+      variant: 'secondary',
+      font: FONT.HEAD,
+      focusId,
+      disabled: onlineDisabled,
+      onClick: onlineDisabled ? null : vm.actions.openOnline,
+    });
+    this._drawButton(ctx, {
+      id: 'title-mode-3',
+      x: col1X,
+      y: gridY + cardH + cardGap,
+      w: col1W,
+      h: cardH,
+      label: 'BUILD',
+      icon: 'build',
+      iconSize: 38,
+      variant: 'secondary',
+      font: FONT.HEAD,
+      focusId,
+      onClick: vm.actions.openBuildMenu,
     });
 
     // Bottom P2 Split-Screen Status Bar
@@ -2279,7 +2284,7 @@ export class CanvasMenuUI {
   }
 
   // -------------------------------------------------------------------------
-  // 1B. BUILD SUBMENU (GARAGE, FACEPLACE, RAINFOREST, PRACTICE, JOB)
+  // 1B. BUILD SUBMENU (GARAGE, PRACTICE / JOB, FACEPLACE, RAINFOREST)
   // -------------------------------------------------------------------------
   _renderBuildMenu(ctx, vm, focusId) {
     const fw = 1140;
@@ -2319,13 +2324,14 @@ export class CanvasMenuUI {
       onClick: vm.actions.openMainMenu,
     });
 
-    // 5 Build Submenu Cards (3 on top row, 2 on bottom row)
+    // 5 Build Submenu Cards (2 on top: Garage/Practice, 3 on bottom: Job/FaceSpace/Rainforest)
     const gap = 18;
     const topY = fy + 76;
     const cardH = 250;
-    const topCardW = Math.floor((innerW - gap * 2) / 3);
-    const botCardW = Math.floor((innerW - gap) / 2);
+    const topCardW = Math.floor((innerW - gap) / 2);
+    const botCardW = Math.floor((innerW - gap * 2) / 3);
     const botY = topY + cardH + gap;
+    const botLastW = innerX + innerW - (innerX + (botCardW + gap) * 2);
 
     const softLocked = Boolean(vm.career && vm.career.softLocked);
     const jobClosed = softLocked || !vm.careerBeforeEvening;
@@ -2348,30 +2354,6 @@ export class CanvasMenuUI {
         y: topY,
         w: topCardW,
         h: cardH,
-        label: 'FACEPLACE',
-        icon: 'facespace',
-        sub: softLocked ? 'LOCKED — RESET IN SETTINGS' : 'USED RIGS • SALES ON DAY CHANGE',
-        disabled: softLocked,
-        onClick: softLocked ? null : vm.actions.openFaceSpaceFromBuild,
-      },
-      {
-        id: 'build-mode-2',
-        x: innerX + (topCardW + gap) * 2,
-        y: topY,
-        w: topCardW,
-        h: cardH,
-        label: 'RAINFOREST.COM',
-        icon: 'rainforest',
-        sub: softLocked ? 'LOCKED — RESET IN SETTINGS' : 'NEW PARTS • 2-DAY SHIPPING',
-        disabled: softLocked,
-        onClick: softLocked ? null : vm.actions.openRainforestFromBuild,
-      },
-      {
-        id: 'build-mode-3',
-        x: innerX,
-        y: botY,
-        w: botCardW,
-        h: cardH,
         label: 'PRACTICE',
         icon: 'practice',
         sub: vm.legalRaceBuildCount > 0 ? 'CANYON RALLYCROSS • FREE RUN' : 'NO RACE-READY VEHICLES',
@@ -2379,8 +2361,8 @@ export class CanvasMenuUI {
         onClick: vm.actions.startPractice,
       },
       {
-        id: 'build-mode-4',
-        x: innerX + botCardW + gap,
+        id: 'build-mode-2',
+        x: innerX,
         y: botY,
         w: botCardW,
         h: cardH,
@@ -2397,6 +2379,30 @@ export class CanvasMenuUI {
                 : (vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 25)).toLocaleString()} EACH`)),
         disabled: jobClosed,
         onClick: jobClosed ? null : vm.actions.openJob,
+      },
+      {
+        id: 'build-mode-3',
+        x: innerX + botCardW + gap,
+        y: botY,
+        w: botCardW,
+        h: cardH,
+        label: 'FACEPLACE',
+        icon: 'facespace',
+        sub: softLocked ? 'LOCKED — RESET IN SETTINGS' : 'USED RIGS • SALES ON DAY CHANGE',
+        disabled: softLocked,
+        onClick: softLocked ? null : vm.actions.openFaceSpaceFromBuild,
+      },
+      {
+        id: 'build-mode-4',
+        x: innerX + (botCardW + gap) * 2,
+        y: botY,
+        w: botLastW,
+        h: cardH,
+        label: 'RAINFOREST.COM',
+        icon: 'rainforest',
+        sub: softLocked ? 'LOCKED — RESET IN SETTINGS' : 'NEW PARTS • 2-DAY SHIPPING',
+        disabled: softLocked,
+        onClick: softLocked ? null : vm.actions.openRainforestFromBuild,
       },
     ];
 
@@ -3305,7 +3311,7 @@ export class CanvasMenuUI {
   }
 
   // -------------------------------------------------------------------------
-  // 2B. PLAY ONLINE MODE SELECT MODAL
+  // 2B. PLAY ONLINE MODE SELECT MODAL (2x2: Global/Local × Tournament/Contest)
   // -------------------------------------------------------------------------
   _renderOnlineModeModal(ctx, vm, focusId) {
     ctx.fillStyle = 'rgba(4, 7, 14, 0.82)';
@@ -3314,12 +3320,17 @@ export class CanvasMenuUI {
     const modal = vm.onlineModeModal;
     const options = (modal && Array.isArray(modal.options)) ? modal.options : [];
 
-    const btnW = 420;
-    const btnH = 54;
-    const btnGap = 12;
+    const cols = 2;
+    const rows = Math.max(1, Math.ceil(options.length / cols));
+    const btnW = 260;
+    const btnH = 72;
+    const btnGapX = 16;
+    const btnGapY = 16;
     const backH = 44;
-    const fw = 480;
-    const fh = 84 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + backH + 36;
+    const gridW = cols * btnW + (cols - 1) * btnGapX;
+    const gridH = rows * btnH + Math.max(0, rows - 1) * btnGapY;
+    const fw = Math.max(560, gridW + 48);
+    const fh = 84 + gridH + backH + 40;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -3330,30 +3341,34 @@ export class CanvasMenuUI {
     ctx.textBaseline = 'top';
     ctx.fillText((modal && modal.title) || 'PLAY ONLINE', UI_W * 0.5, fy + 22);
 
-    const startX = Math.round((UI_W - btnW) * 0.5);
+    const startX = Math.round((UI_W - gridW) * 0.5);
     const startY = fy + 66;
     options.forEach((opt, idx) => {
-      const by = startY + idx * (btnH + btnGap);
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const bx = startX + col * (btnW + btnGapX);
+      const by = startY + row * (btnH + btnGapY);
       this._drawButton(ctx, {
         id: `online-mode-${idx}`,
-        x: startX,
+        x: bx,
         y: by,
         w: btnW,
         h: btnH,
         label: opt.label,
-        variant: opt.scope === 'global' ? 'primary' : 'secondary',
+        variant: opt.disabled ? 'secondary' : (opt.scope === 'global' ? 'primary' : 'secondary'),
         font: FONT.BODY,
         focusId,
-        onClick: () => vm.actions.selectOnlineMode(idx),
+        disabled: Boolean(opt.disabled),
+        onClick: opt.disabled ? null : () => vm.actions.selectOnlineMode(idx),
       });
     });
 
-    const backY = startY + options.length * btnH + Math.max(0, options.length - 1) * btnGap + 14;
+    const backY = startY + gridH + 18;
     this._drawButton(ctx, {
       id: 'online-mode-back-btn',
-      x: startX,
+      x: Math.round((UI_W - gridW) * 0.5),
       y: backY,
-      w: btnW,
+      w: gridW,
       h: backH,
       label: 'BACK',
       variant: 'danger',
