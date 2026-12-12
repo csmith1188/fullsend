@@ -309,7 +309,7 @@ export const MAPS = [
       { tStart: 0.675, tEnd: 0.745, lateral: -27, halfWid: 9 },
     ],
     parTime: 68,
-    maxHeight: 44,
+    maxHeight: 88,
   },
   {
     id: 'shortcut-circuit',
