@@ -1,59 +1,14 @@
 # Bugs
-- Garage isn't synced with client during race? engine blown, no voiceline, no garage
-    - just broke brakes, no voiceline, not show in garage. did show broken after
-
-# Maps
-- Gates?
 
 # Features
 - Show connected class to user. button to change classes
-- Unified UI code and design
 
 - Full unit testing suite
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 
 - Split screen games. Team scoring. Player (P1) and Player (P2) in online.
-- Aspect Ratio settings
 
 # Story
-- Trophy Room / Office shows calender, win record, earnings vs entry fees, money spent of parts/services, reciept list and awards.
-- Answer X questions per day.
-- Contests and tournaments ends the day. If you can't afford either, the contest button intead ends the day.
-- Time trials and practice are inifinite.
-- Contests only held on Monday-Friday
-- Tournaments only held on Saturdays
-- No Tournaments or Contests on Sundays
-- Facespace sales happen when advancing each day.
-- Rainforest sales must be shipped over 3 days.
-- Show modal notifications at the beginning of each day, if there are any.
-- Player is given a garage as a sponsorship and has 1 year to become a champion
-- Must become champion in X days to "Win" storymode. Inifnite play after becoming champion. Can't play contests, tournaments, jobs, or advance the day if lost, but get infinite questions per day. Restart game any time. 
-- Pit Girl works for the sponsor, but helps you win races
-
-# Maps
-- Switchback mountain (initial d style) with steep shortcuts
-- Rally forest
-- Lake in center/one edge of map with bridge
-- Star cross
-- Tunnels?
-- Large puddles S curve with snorkel shortcut
-
-# Characters
-- Gravel: Shop to pay to repair instead of doing it yourself. Half of retail price to repair.
-- David: Recolors your car. Will reduce all checks by one question (minimum 1) if you buy him a case of beer.
-- Mark: Sells high end. Amazon only sells low and std
-- Ace: Autoparts store is more expnsive low and standard but instant
-- Pit Girl: Will trailor one vehicle to a tournament
-
-# Ideas
-- Scanlines, vignette, pixel denisity consistency, screen buzz
-- fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
-- quality (low, med, high) affect the pool/chance they will break if broken, (options quality also determines how much is regained on break)
-- Plugin system for parts and events.
-- NPC behavior (truck ramming you, cars speeding away)
-- Nitro?
-- 6 and 10 speed transmissions for supercars and truck acceleration
-- engine mileage and maintenance wear
 - Menu is drivable map (with buildings). No car == drive your mom's menuvan
     - Default map is Cedar Valley Track
     - moves in real time
@@ -69,8 +24,36 @@
     - can trailer parts to the race. if you have the part, you can swap it out between races and stay in. For this to work, parts must break in a predictable manner (no completely random breaks)
     - chassis have cargo space
     - garage has computer. shop in real time. computer gives tutorials and tips an metube
-- Scrapping parts to trade up?
-- Amazon is a money sink, scrapyard is a item sink, facespace is player to player
+- Trophy Room / Office shows calender, win record, earnings vs entry fees, money spent of parts/services, reciept list and awards.
+- Show modal notifications at the beginning of each day, if there are any.
+
+# Characters
+- Gravel: Shop to pay to repair instead of doing it yourself. Half of retail price to repair.
+- David: Recolors your car. Scrap low quality parts for random better part
+- Mark: Sells high end. Amazon only sells low and std
+- Ace: Autoparts store is more expnsive low and standard but instant
+- Pit Girl: Will trailor one vehicle to a tournament
+
+# Maps
+- Switchback mountain (initial d style) with steep shortcuts
+- Rally forest
+- Lake in center/one edge of map with bridge
+- Star cross
+- Tunnels?
+- Large puddles S curve with snorkel shortcut
+
+# Ideas
+- Crate up a Chassis to import/export to fbay
+
+- Scanlines, vignette, pixel denisity consistency, screen buzz
+- Aspect Ratio settings for playing on SNES
+- fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
+- quality (low, med, high) affect the pool/chance they will break if broken, (options quality also determines how much is regained on break)
+- NPC behavior (truck ramming you, cars speeding away)
+- Nitro?
+- 6 and 10 speed transmissions for supercars and truck acceleration
+- engine mileage and maintenance wear
+- Faceplace player to player?
 - Grand Prix vs Custom tournaments
 - Tow Challenge
 - Rock climbing mode/map
