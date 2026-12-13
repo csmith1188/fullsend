@@ -722,12 +722,15 @@ export class OnlineClient {
     const serverCollisionHit = (auth.collisionDamageCooldown || 0) > prevCollisionCd + 0.01;
     const visualErr = this._visualErrorFor(racerId);
 
-    // Dynamically cap replay ticks when client FPS is struggling so the player
-    // sees where the server actually has their car instead of diverging locally.
+    // Cap replay when a focused client is actually rendering slowly, so the
+    // player stays on the server pose instead of diverging. Unfocused and
+    // hidden windows pause animation frames; that gap must not lock prediction.
+    const presentationAsleep = typeof document !== 'undefined'
+      && (document.hidden || !document.hasFocus());
     let maxReplayTicks = 15; // Up to 250ms RTT at 60Hz without rubberbanding
-    if (this.smoothedFrameDt > 0.05) {
+    if (!presentationAsleep && this.smoothedFrameDt > 0.05) {
       maxReplayTicks = 0; // < 20 FPS: lock tightly to server pose
-    } else if (this.smoothedFrameDt > 0.035) {
+    } else if (!presentationAsleep && this.smoothedFrameDt > 0.035) {
       maxReplayTicks = 6; // 20-28 FPS: short prediction window
     }
 

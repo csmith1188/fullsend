@@ -267,6 +267,13 @@ export function getRainforestCatalogItems(categoryId, liveryColors = []) {
   return items;
 }
 
+export function getShopCategories(profile = null) {
+  if (profile && profile.sellsChassis === false) {
+    return RAINFOREST_CATEGORIES.filter((c) => c.id !== 'CHASSIS');
+  }
+  return RAINFOREST_CATEGORIES;
+}
+
 export function expandShopCatalog(categoryId, liveryColors = [], profile = null) {
   const shop = profile || {
     id: 'rainforest',
@@ -274,6 +281,7 @@ export function expandShopCatalog(categoryId, liveryColors = [], profile = null)
     sellsCrates: true,
     sellsBays: true,
     sellsTools: true,
+    sellsChassis: true,
   };
   const qualities = Array.isArray(shop.qualities) && shop.qualities.length > 0
     ? shop.qualities
@@ -281,6 +289,11 @@ export function expandShopCatalog(categoryId, liveryColors = [], profile = null)
   const base = getRainforestCatalogItems(categoryId, liveryColors);
   const out = [];
   for (const item of base) {
+    if (item.kind === 'chassis') {
+      if (shop.sellsChassis === false) continue;
+      out.push({ ...item, qualityId: 'STANDARD' });
+      continue;
+    }
     if (item.kind === 'tool') {
       if (!shop.sellsBays) continue;
       out.push(item);
@@ -296,7 +309,9 @@ export function expandShopCatalog(categoryId, liveryColors = [], profile = null)
     }
     if (isTool) {
       if (!shop.sellsTools) continue;
-      out.push({ ...item, qualityId: 'STANDARD' });
+      for (const qualityId of qualities) {
+        out.push({ ...item, qualityId });
+      }
       continue;
     }
     for (const qualityId of qualities) {
@@ -365,6 +380,12 @@ export function getAllInstalledParts(build) {
     }
   }
   return list;
+}
+
+/** True if the build already has this catalog partId installed (quality ignored). */
+export function buildHasPartId(build, partId) {
+  if (!partId) return false;
+  return getAllInstalledParts(build).some((inst) => inst && inst.partId === partId);
 }
 
 // ---------------------------------------------------------------------------
@@ -703,7 +724,7 @@ export function computeBrakeFactor(partId, qualityId = 'STANDARD') {
  * Compute full effective vehicle stats, decoupled 1-5 star ratings, weight totals,
  * and race readiness from a build's Chassis + installed Required & Optional parts.
  */
-export function computeBuildStats(build) {
+export function computeBuildStats(build, options = null) {
   const chassisDef = CHASSIS_CATALOG[build.chassisId] || CHASSIS_CATALOG.suv_4dr;
   const totals = {
     handling: 0,
@@ -726,6 +747,7 @@ export function computeBuildStats(build) {
   addEffects(chassisDef.effects, build.chassisQuality || 'STANDARD');
   let totalWeight = chassisDef.baseWeight || 2800;
   const maxWeight = chassisDef.maxWeight || 5000;
+  const cargoWeightLbs = Math.max(0, Number(options && options.cargoWeightLbs) || 0);
 
   // 2. Installed parts contribution & missing/broken required check
   const parts = build.parts || {};
@@ -784,6 +806,9 @@ export function computeBuildStats(build) {
       }
     }
   }
+
+  // Cargo in the vehicle bed and/or attached trailer bed counts toward curb weight.
+  totalWeight += cargoWeightLbs;
 
   // Compile active (intact) part hooks & declarative capabilities
   const compiledHooks = compilePartHooksFromBuild(build, PARTS_CATALOG, { includeCosmetic: true });
@@ -865,6 +890,7 @@ export function computeBuildStats(build) {
     torqueNorm,
     stars,
     totalWeight,
+    cargoWeight: cargoWeightLbs,
     maxWeight,
     weightRatio,
     overweightRatio,

@@ -12,7 +12,7 @@ export default {
   capabilities: {
     trailer: true,
     cargoBonus: 12,
-    trailerLength: 20,
+    trailerLength: 5,
     trailerSheet: 'large',
   },
 };

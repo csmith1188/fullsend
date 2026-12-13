@@ -270,12 +270,14 @@ export async function startTimeTrialSession(db, {
       player2Active: p2On,
       p1Build: activeBuild,
       p2Build,
+      cargoState: state,
     });
 
     const meta = {
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
       startedAt: Date.now(),
+      extras: descriptor.extras || null,
     };
 
     await withDbTransaction(db, async () => {
@@ -460,6 +462,7 @@ export async function startTournamentSession(db, {
       p1Build: activeBuild,
       p2Build,
       aiVehicleIds,
+      cargoState: state,
     });
 
     const track = loadServerTrack(firstMap, isRain);
@@ -477,6 +480,7 @@ export async function startTournamentSession(db, {
       p2BuildId: p2Build ? p2Build.id : null,
       standings,
       startedAt: Date.now(),
+      extras: descriptor.extras || null,
     };
 
     let savedPlayer = state;
@@ -648,6 +652,7 @@ export async function startContestSession(db, {
       player2Active: p2On,
       p1Build: activeBuild,
       p2Build,
+      cargoState: state,
     });
 
     const meta = {
@@ -657,6 +662,7 @@ export async function startContestSession(db, {
       prize,
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
+      extras: descriptor.extras || null,
       startedAt: Date.now(),
     };
 
@@ -1820,11 +1826,17 @@ export async function settleLiveTournamentRoundFinish(db, {
             p1Build: updatedP1Build,
             p2Build: updatedP2Build,
             aiVehicleIds: descriptor.aiVehicleIds,
+            cargoState: state,
           });
           await db.run(
             `INSERT INTO race_sessions (user_id, mode, race_id, round, status, descriptor_json, meta_json, committed_break_uids_json)
              VALUES (?, 'TOURNAMENT', ?, ?, 'STARTED', ?, ?, '[]')`,
-            [userId, tournamentId, nextRound, JSON.stringify(nextDescriptor), JSON.stringify({ ...meta, liveAuthority: true, standings: champTable })]
+            [userId, tournamentId, nextRound, JSON.stringify(nextDescriptor), JSON.stringify({
+              ...meta,
+              liveAuthority: true,
+              standings: champTable,
+              extras: nextDescriptor.extras || meta.extras || null,
+            })]
           );
         }
 
@@ -2132,11 +2144,13 @@ export async function settleTournamentRoundFinish(db, {
             p1Build: updatedP1Build,
             p2Build: updatedP2Build,
             aiVehicleIds: descriptor.aiVehicleIds,
+            cargoState: state,
           });
 
           const nextMeta = {
             ...meta,
             standings: champTable,
+            extras: nextDescriptor.extras || meta.extras || null,
           };
 
           await db.run(

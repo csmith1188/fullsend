@@ -6,6 +6,16 @@
 import { getRequiredQuestions, previewGarageActionQuestions } from './parts-data.js';
 import { openFormbarLogin } from './auth-client.js';
 
+function quizCareerFromPayload(payload) {
+  if (!payload || typeof payload !== 'object') {
+    return { player: null, advancedDay: false };
+  }
+  return {
+    player: payload.player || null,
+    advancedDay: Boolean(payload.advancedDay),
+  };
+}
+
 export class MechanicQuizSession {
   constructor({
     action,
@@ -176,11 +186,17 @@ export class MechanicQuizSession {
           passed: true,
           brokeItem: this.brokeItem,
           count: payload.count ?? null,
-          player: payload.player || null,
+          ...quizCareerFromPayload(payload),
         };
       }
       this.currentQuestion = payload.nextQuestion || null;
-      return { correct: true, done: false, passed: false, brokeItem: false, player: null };
+      return {
+        correct: true,
+        done: false,
+        passed: false,
+        brokeItem: false,
+        ...quizCareerFromPayload(payload),
+      };
     }
 
     // Wrong answer -> server rolled breakage and already persisted SQLite state
@@ -193,7 +209,7 @@ export class MechanicQuizSession {
       passed: false,
       brokeItem: this.brokeItem,
       brokenPartName: payload.brokenPartName || null,
-      player: payload.player || null,
+      ...quizCareerFromPayload(payload),
     };
   }
 }
@@ -353,6 +369,7 @@ export class JobQuizSession {
       earnedCash: this.earnedCash,
       playerMoney: payload.playerMoney ?? null,
       done: Boolean(payload.done),
+      ...quizCareerFromPayload(payload),
     };
   }
 }

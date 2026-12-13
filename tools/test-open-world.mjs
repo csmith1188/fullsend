@@ -11,7 +11,20 @@ import {
   loadCargo,
   tradeUpPreview,
   chassisCargoSpace,
+  cargoWeightForBuild,
+  computeBuildStatsWithCargo,
+  partContainerKey,
 } from '../public/src/cargo.js';
+import { computeBuildStats, PARTS_CATALOG } from '../public/src/parts-data.js';
+import {
+  TRAILER_HITCH_OFFSET,
+  TRAILER_MAX_ANGLE,
+  trailerFollowDistance,
+  trailerCameraExtra,
+  syncTrailerPose,
+  constrainReverseForTrailer,
+  hitchWorldPos,
+} from '../public/src/physics.js';
 
 const june = { month: 6, day: 1, yearOffset: 0, hour: 5, minute: 0 };
 assert.equal(seasonalMinuteShift(june), 0);
@@ -46,16 +59,43 @@ const chassis = {
   chassisQuality: 'STANDARD',
   parts: {},
 };
+const tow = {
+  id: 'tow',
+  name: 'TOW RIG',
+  chassisId: 'truck',
+  chassisQuality: 'STANDARD',
+  parts: {
+    options: [trailer],
+  },
+};
+const spare = {
+  uid: 'spare_tire',
+  partId: 'tires_28',
+  quality: 'STANDARD',
+  broken: false,
+  stowedIn: null,
+};
 const state = {
-  builds: [chassis],
-  inventory: [trailer],
-  activeBuildIdx: 0,
+  builds: [chassis, tow],
+  inventory: [spare],
+  activeBuildIdx: 1,
 };
 const loaded = canLoad(state, 'p:trail', { kind: 'chassis', buildId: 'race' });
 assert.equal(loaded.ok, true, loaded.error || 'medium trailer should haul a chassis');
 assert.equal(loadCargo(state, 'p:trail', { kind: 'chassis', buildId: 'race' }).ok, true);
 assert.equal(chassis.stowedIn, 'p:trail');
 assert.equal(canLoad(state, 'b:race', { kind: 'chassis', buildId: 'race' }).ok, false);
+
+assert.equal(loadCargo(state, 'b:tow', { kind: 'part', uid: 'spare_tire' }).ok, true);
+const spareLbs = PARTS_CATALOG.tires_28.weight;
+const hauledLbs = computeBuildStats(chassis).totalWeight;
+const cargoLbs = cargoWeightForBuild(state, tow);
+assert.equal(cargoLbs, spareLbs + hauledLbs, 'tow cargo includes bed part + hauled chassis');
+const withCargo = computeBuildStatsWithCargo(tow, state);
+const bareTow = computeBuildStats(tow);
+assert.equal(withCargo.cargoWeight, cargoLbs);
+assert.equal(withCargo.totalWeight, bareTow.totalWeight + cargoLbs);
+assert.ok(partContainerKey(trailer.uid) === 'p:trail');
 
 const preview = tradeUpPreview([
   { quality: 'LOW' },
@@ -74,5 +114,68 @@ const career = makeDefaultCareer();
 recordLedger(career, { kind: 'spent', amount: 40, label: 'BOLT' });
 assert.equal(career.ledger.spent, 40);
 assert.equal(career.ledger.receipts.length, 1);
+
+assert.equal(TRAILER_HITCH_OFFSET, 5.2);
+const towRacer = {
+  x: 100,
+  y: 50,
+  heading: 0,
+  vx: 40,
+  vy: 0,
+  trailerLength: 3,
+  groundZ: 0,
+  exploded: false,
+};
+syncTrailerPose(towRacer, null, 0, 0);
+assert.equal(trailerFollowDistance(towRacer), 8.2);
+const hitch = hitchWorldPos(towRacer);
+assert.ok(Math.abs(hitch.x - (towRacer.x - TRAILER_HITCH_OFFSET)) < 1e-6, 'hitch is behind rear bumper');
+assert.ok(Math.abs(towRacer.trailerX - (hitch.x - 3)) < 1e-6, 'axle one bed-length behind hitch');
+const camExtra = trailerCameraExtra(towRacer);
+assert.ok(camExtra >= 6 && camExtra <= 8, `mild camera extra ${camExtra}`);
+
+// Reverse: stick folds trailer opposite input (trailerAngle += -steer).
+towRacer.vx = -30;
+towRacer.vy = 0;
+towRacer.trailerAngle = 0;
+towRacer.trailerVehicleYawDelta = 0;
+syncTrailerPose(towRacer, null, 1 / 60, 1);
+assert.ok(towRacer.trailerAngle < 0, 'steer +1 folds trailer opposite (negative angle)');
+
+// Vehicle yaw toward the trailer reduces relative fold (auto-align).
+const folded = -0.6;
+towRacer.trailerAngle = folded;
+towRacer.trailerVehicleYawDelta = folded * 0.25;
+towRacer.heading += towRacer.trailerVehicleYawDelta;
+syncTrailerPose(towRacer, null, 1 / 60, 0);
+assert.ok(towRacer.trailerAngle > folded, 'auto vehicle yaw toward trailer unfolds relative angle');
+
+towRacer.trailerAngle = 0;
+towRacer.heading = 0;
+for (let i = 0; i < 100; i++) {
+  towRacer.trailerVehicleYawDelta = 0;
+  syncTrailerPose(towRacer, null, 1 / 60, 1);
+}
+assert.ok(Math.abs(towRacer.trailerAngle) <= TRAILER_MAX_ANGLE + 1e-6, 'fold clamped to 90°');
+assert.ok(Math.abs(Math.abs(towRacer.trailerAngle) - TRAILER_MAX_ANGLE) < 0.05, 'held steer reaches jackknife');
+
+const beforeVx = -25;
+towRacer.vx = beforeVx;
+towRacer.vy = 0;
+towRacer.speed = 25;
+constrainReverseForTrailer(towRacer);
+const alongTrailer = towRacer.vx * Math.cos(towRacer.trailerHeading) + towRacer.vy * Math.sin(towRacer.trailerHeading);
+const perp = Math.abs(towRacer.vx * Math.sin(towRacer.trailerHeading) - towRacer.vy * Math.cos(towRacer.trailerHeading));
+assert.ok(perp < 0.05, 'jackknife reverse is constrained to trailer axis');
+assert.ok(Math.abs(alongTrailer) > 0.1 || Math.abs(towRacer.vx) < Math.abs(beforeVx), 'reverse velocity remapped at lock');
+
+// Forward pull unfolds toward straight.
+towRacer.vx = 40;
+towRacer.vy = 0;
+for (let i = 0; i < 120; i++) {
+  towRacer.x += towRacer.vx * (1 / 60);
+  syncTrailerPose(towRacer, null, 1 / 60, 0);
+}
+assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds trailer');
 
 console.log('open world checks passed');

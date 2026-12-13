@@ -257,19 +257,22 @@ export async function loadMapBundle(mapDef) {
     values: heightValues,
   };
 
+  const previewSource = trackPreviewImg || trackSurfaceImg;
+  const previewCanvas = document.createElement('canvas');
+  previewCanvas.width = 256;
+  previewCanvas.height = 256;
+  const pctx = previewCanvas.getContext('2d');
+  pctx.imageSmoothingEnabled = false;
+  pctx.drawImage(previewSource, 0, 0, 256, 256);
+
   const minimapCanvas = document.createElement('canvas');
   minimapCanvas.width = 76;
   minimapCanvas.height = 76;
   const mctx = minimapCanvas.getContext('2d');
   mctx.imageSmoothingEnabled = false;
-  mctx.drawImage(trackPreviewImg || trackMapImg, 0, 0, 76, 76);
+  mctx.drawImage(previewSource, 0, 0, 76, 76);
 
-  const minimapRainCanvas = document.createElement('canvas');
-  minimapRainCanvas.width = 76;
-  minimapRainCanvas.height = 76;
-  const mrctx = minimapRainCanvas.getContext('2d');
-  mrctx.imageSmoothingEnabled = false;
-  mrctx.drawImage(rainCanvas, 0, 0, 76, 76);
+  const minimapRainCanvas = minimapCanvas;
 
   const bundle = {
     mapId: mapDef.id,
@@ -281,6 +284,7 @@ export async function loadMapBundle(mapDef) {
     trackHeight,
     minimapCanvas,
     minimapRainCanvas,
+    previewCanvas,
   };
   mapCache.set(cacheKey, bundle);
   return bundle;
@@ -1450,6 +1454,10 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     const baseImg = bodyBaseSheets[v.body] || suvSheetImg;
     suvSheets.set(v.id, createTintedSpriteSheet(baseImg, v.color));
   }
+  // Mom's Minivan is not a garage livery. Keep its sheet off the player_suv slot.
+  if (minivanSheetImg) {
+    suvSheets.set('mom_minivan', createTintedSpriteSheet(minivanSheetImg, [246, 244, 238]));
+  }
 
   return {
     ...mapBundle,
@@ -1476,6 +1484,27 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
 }
 
 export const PLAYER2_VEHICLE_ID = 'player2_suv';
+export const MOM_MINIVAN_VEHICLE_ID = 'mom_minivan';
+
+/** Sprite for a racer. Mom's Minivan never falls through to the garage car's sheet. */
+export function getRacerSpriteSheet(assets, racer) {
+  if (!assets) return null;
+  const sheets = assets.suvSheets;
+  const isMinivan = Boolean(
+    racer && (racer.body === 'minivan' || racer.vehicleId === MOM_MINIVAN_VEHICLE_ID)
+  );
+  if (isMinivan) {
+    const dedicated = sheets && sheets.get(MOM_MINIVAN_VEHICLE_ID);
+    if (dedicated) return dedicated;
+    const base = assets.bodyBaseSheets && assets.bodyBaseSheets.minivan;
+    if (base) return base;
+  }
+  if (racer && sheets) {
+    const tinted = sheets.get(racer.vehicleId);
+    if (tinted) return tinted;
+  }
+  return assets.suvSheetImg || null;
+}
 
 export function applyPlayerLivery(assets, colorRGB, body = 'suv') {
   if (!assets || !assets.suvSheetImg || !colorRGB) return;

@@ -13,9 +13,11 @@ import {
   getBuildColorIdx,
   getAllInstalledParts,
   getInstalledPartsForSlot,
+  buildHasPartId,
   isUnlimitedSlot,
   PART_GARAGE_SPACE,
 } from './parts-data.js';
+import { computeBuildStatsWithCargo } from './cargo.js';
 
 export const LIVERY_COLORS = [
   { name: 'COBALT', rgb: [45, 165, 255], hex: '#2da5ff' },
@@ -114,9 +116,20 @@ export class GarageController {
     this.syncUI();
   }
 
+  _cargoState() {
+    return {
+      builds: this.store.getBuilds(),
+      inventory: this.store.getInventory(),
+      activeBuildIdx: this.store.getActiveIndex(),
+    };
+  }
+
   _buildWithStats(b) {
     if (!b) return null;
-    const stats = computeBuildStats(b);
+    // FaceSpace inspect listings are not the player's fleet — skip cargo.
+    const stats = (this.inspectedListing && this.inspectedListing.build === b)
+      ? computeBuildStats(b)
+      : computeBuildStatsWithCargo(b, this._cargoState());
     const colIdx = getBuildColorIdx(b);
     const col = LIVERY_COLORS[colIdx] || LIVERY_COLORS[0];
     return { build: b, stats, colorIdx: colIdx, color: col.rgb, colorHex: col.hex };
@@ -249,6 +262,12 @@ export class GarageController {
     if (!pInst || pInst.broken) return;
     const pDef = PARTS_CATALOG[pInst.partId];
     if (!pDef || !this.callbacks.onRequestSkillCheck) return;
+    if (buildHasPartId(build, pInst.partId)) {
+      if (this.callbacks.onNotice) {
+        this.callbacks.onNotice(`This vehicle already has ${pDef.name} installed (any quality).`);
+      }
+      return;
+    }
 
     this.callbacks.onRequestSkillCheck({
       action: 'install',

@@ -7,6 +7,7 @@ export const CAREER_START = Object.freeze({ month: 6, day: 1, yearOffset: 0 });
 export const CAREER_DEADLINE = Object.freeze({ month: 7, day: 31, yearOffset: 1 });
 
 export const DAY_START_HOUR = 6;
+export const LATE_NIGHT_MORNING_HOUR = 8; // Next morning when a day is ended at/after midnight
 export const EVENING_HOUR = 18; // Jobs and contests close after 6:00 PM
 export const TOURNAMENT_ENTRY_HOUR = 12; // Saturday tournaments must be started at or before noon
 export const CONTEST_START_HOUR = 19; // Contests take place at 7:00 PM
@@ -368,6 +369,18 @@ export function formatHour(hour, minute = 0) {
 
 export function formatCareerClock(career) {
   return `${formatCareerDate(career)}  ·  ${formatHour(career?.hour, career?.minute)}`;
+}
+
+/** 12:00 AM through just before the normal 6:00 AM start, or hour 24 from a midnight wrap. */
+export function isOvernightHour(hour) {
+  const h = Math.round(Number(hour) || 0);
+  if (!Number.isFinite(h)) return false;
+  return h >= DAY_END_HOUR || (h >= 0 && h < DAY_START_HOUR);
+}
+
+/** Morning hour used when ending the current day. Overnight endings start at 8:00 AM. */
+export function nextMorningHour(career) {
+  return isOvernightHour(career?.hour) ? LATE_NIGHT_MORNING_HOUR : DAY_START_HOUR;
 }
 
 /** Minutes the dawn and dusk windows have slid since June 1. Reverses after Dec 1. */

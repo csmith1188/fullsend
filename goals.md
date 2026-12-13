@@ -1,78 +1,35 @@
-
-# Broken
-- Dock/cargo does not exist?
-
-- finishing time trial crashes. menu button teleports to garage
-- can start any time trial anywhere
-
-- Mark's prestige "That quality is not sold here"
-- mom's minivan no graphics
-- Mom's minivan no parts
-- freezing when tabbed out
-
-# Interface
-- Settings can touch back button (wrong) but not audio, controls, general
-- Teacher mode in garage is back. no dock button
-- teacher panel is only in Office?!
-- inconsistent menu behavior (true direction or order, up/down and left/right, back button position?)
-- pause settings doesn't work
-- containers/slots left side, stacked vertically
-- minimap not showing preview/terrain
-- minimap showing race standings
-
-# POIS
-- no poi for job
-- gravel should only repair or repair in place. not remove/install or any other action. (maybe seperate menu?)
-- gravel menu switches vehicles
-- Ace and mark not selling tools
-- Is Ace standard just as expensive as mark high?
-
-# Calender Menu
 - Calender doesn't do anything.
+- Ledger interface
+- Laptop Interface
+- Trophy room also show notable time trials and tournament time finishes
+- advance day button in CVG if after 6PM
 
 - garage upgrade quality? rainforest only?
-- chassis should not have quality. only sold by Mark at regular standard price
 
+# unfinished prompts
+- the View Car menu is still showing the last garage viewed vehicle. it should show the mom's minivan loadout
+
+- the settings modals back buttons should be i nthe top row like any other menu. recover the space for other menu items.
+
+- The test button should only be visible in keyboard or controller mode.
 
 # Bugs
+- Login tab behavior
+- lateral slide when not moving. turning in place
 
 # Features
 https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 
 - Have to pick up builds from neighborhood
-- Cops
+- Cops (Can't drive over 50 or offroad/offspline)
 - Show connected class to user. button to change classes
 
 - Full unit testing suite
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 
 - Split screen games. Team scoring. Player (P1) and Player (P2) in online.
-
-# Story
-- Menu is drivable map (with buildings). No car == drive your mom's menuvan
-    - Default map is Cedar Valley Track
-    - moves in real time
-    - the act of driving to each "menu" is a time penatly
-    - answering questions costs time, regardless of success
-    - NPCs have schedules.
-        - see/hear them on the road
-        - they will practice on the course for money (invincible on the track)
-        - Hitting them outside of the course is a penatly
-    - must get your vehicles to the tournament on time, legally
-    - illegal shortcuts or illegal parts get you stopped by cops (og nascar cop chase?)
-    - can buy a trailer and load up a vehicle
-    - can trailer parts to the race. if you have the part, you can swap it out between races and stay in. For this to work, parts must break in a predictable manner (no completely random breaks)
-    - chassis have cargo space
-    - garage has computer. shop in real time. computer gives tutorials and tips an metube
-- Trophy Room / Office shows calender, win record, earnings vs entry fees, money spent of parts/services, reciept list and awards.
 - Show modal notifications at the beginning of each day, if there are any.
-
-# Characters
-- Gravel: Shop to pay to repair instead of doing it yourself. Half of retail price to repair.
-- David: Recolors your car. Scrap low quality parts for random better part
-- Mark: Sells high end. Amazon only sells low and std
-- Ace: Autoparts store is more expnsive low and standard but instant
-- Pit Girl: Will trailor one vehicle to a tournament
+- Reduce colors sold. Create more ways to get special chassis. Crate up a Chassis to import/export to fbay
 
 # Maps
 - Switchback mountain (initial d style) with steep shortcuts
@@ -83,8 +40,8 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Large puddles S curve with snorkel shortcut
 
 # Ideas
-- Crate up a Chassis to import/export to fbay
-
+- Pre-race banter voicelines
+- Parking minigame (closest stop to center multiplied by speed)
 - Scanlines, vignette, pixel denisity consistency, screen buzz
 - Aspect Ratio settings for playing on SNES
 - fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
@@ -100,3 +57,8 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Stock Class
 - Facespace sells named stock with all standard parts but one part missing
 - Named cars w/ stock parts. Stock parts have special effects (inline 6 durability)
+
+# Next Phase
+- Graphics in menus
+- Dialogoue graphics/windows and exposition cutscenes
+- Cutscene / camera maker suite

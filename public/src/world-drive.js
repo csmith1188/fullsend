@@ -11,7 +11,8 @@ import {
   getPartsForSlot,
   getChassisColorIdx,
 } from './parts-data.js';
-import { createRacer, spawnTrackBoulders } from './physics.js';
+import { createRacer, spawnTrackBoulders, syncTrailerPose } from './physics.js';
+import { computeBuildStatsWithCargo } from './cargo.js';
 import { initAIProfile } from './ai.js';
 import {
   TIME_STOP_SIZE,
@@ -24,6 +25,27 @@ import {
 } from './world-pois.js';
 
 export const WORLD_SPEED_CAP = WORLD_SPEED_CAP_MPH * SPEED_SCALE;
+
+/** Mom's loaner is always this warm white. The sprite sheet is painted the same color. */
+export const MINIVAN_COLOR = [246, 244, 238];
+/** Separate from the garage active-build sheet so a livery refresh cannot swap in the last car. */
+export const MOM_MINIVAN_VEHICLE_ID = 'mom_minivan';
+
+/**
+ * Leave-menu vehicles the player can actually drive.
+ * Mom's Minivan is the fallback only when this list is empty.
+ */
+export function listDriveableLeaveBuilds(builds, isReady) {
+  const ready = [];
+  const list = Array.isArray(builds) ? builds : [];
+  for (let idx = 0; idx < list.length; idx++) {
+    const build = list[idx];
+    if (!build || build.listedForSale || build.stowedIn || build.isMinivan) continue;
+    if (typeof isReady === 'function' && !isReady(build)) continue;
+    ready.push({ build, idx });
+  }
+  return ready;
+}
 
 /** Same cheapest Low parts as the starter Ford Explorer, but Auto Med-Gear (LOW). */
 export function makeMinivanBuild() {
@@ -75,11 +97,12 @@ function trailerOnBuild(build) {
   return null;
 }
 
-function applyTrailer(racer, build) {
+function applyTrailer(racer, build, track) {
   const cap = trailerOnBuild(build);
   if (!cap) return;
   racer.trailerLength = Number(cap.trailerLength) || 14;
   racer.trailerSheetKey = cap.trailerSheet || 'small';
+  syncTrailerPose(racer, track);
 }
 
 export function getGaragePoi() {
@@ -197,9 +220,12 @@ export function createWorldSimulation({
   p2Color = null,
   player2Active = false,
   seed = 1,
+  cargoState = null,
 } = {}) {
   if (!track || !p1Build) return { ok: false, error: 'Missing world track or vehicle.' };
-  const p1Stats = computeBuildStats(p1Build);
+  const p1Stats = cargoState
+    ? computeBuildStatsWithCargo(p1Build, cargoState)
+    : computeBuildStats(p1Build);
   const spawn = findWorldSpawn(track);
   const racers = [];
 
@@ -213,20 +239,23 @@ export function createWorldSimulation({
     build: p1Build,
     baseSpec: p1Base,
     seed,
+    cargoWeightLbs: p1Stats.cargoWeight || 0,
   });
   p1.id = 'P1';
-  p1.vehicleId = 'player_suv';
+  p1.vehicleId = p1Build.isMinivan ? MOM_MINIVAN_VEHICLE_ID : 'player_suv';
   p1.isPlayer = true;
   p1.isHuman = true;
   p1.isLocalPlayer = true;
   p1.playerNum = 1;
   p1.startedRace = true;
-  applyTrailer(p1, p1Build);
+  applyTrailer(p1, p1Build, track);
   racers.push(p1);
 
   let p2 = null;
   if (player2Active && p2Build) {
-    const p2Stats = computeBuildStats(p2Build);
+    const p2Stats = cargoState
+      ? computeBuildStatsWithCargo(p2Build, cargoState)
+      : computeBuildStats(p2Build);
     const p2Base = {
       ...VEHICLES[0],
       id: 'player-suv-2',
@@ -243,15 +272,16 @@ export function createWorldSimulation({
       build: p2Build,
       baseSpec: p2Base,
       seed,
+      cargoWeightLbs: p2Stats.cargoWeight || 0,
     });
     p2.id = 'P2';
-    p2.vehicleId = 'player2_suv';
+    p2.vehicleId = p2Build.isMinivan ? MOM_MINIVAN_VEHICLE_ID : 'player2_suv';
     p2.isPlayer = true;
     p2.isHuman = true;
     p2.isLocalPlayer = true;
     p2.playerNum = 2;
     p2.startedRace = true;
-    applyTrailer(p2, p2Build);
+    applyTrailer(p2, p2Build, track);
     racers.push(p2);
   }
 

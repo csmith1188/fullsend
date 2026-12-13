@@ -18,6 +18,7 @@ import {
   getTournamentLaps,
 } from '../public/src/track-data.js';
 import { computeBuildStats, getBuildColorIdx, checkBuildClassEligibility } from '../public/src/parts-data.js';
+import { detachRaceExtras } from '../public/src/race-extras.js';
 import {
   createRacer,
   stepRacerPhysics,
@@ -1561,17 +1562,21 @@ export function attachOnlineServer({
     return false;
   }
 
-  function buildInfoFromBuild(build, stateMoney) {
-    const stats = computeBuildStats(build);
-    const colorIdx = getBuildColorIdx(build);
+  function buildInfoFromBuild(build, stateMoney, cargoState = null) {
+    // Online races park trailer + cargo the same way offline descriptors do.
+    const detached = detachRaceExtras(build, cargoState);
+    const raceBuild = detached.raceBuild || build;
+    const stats = computeBuildStats(raceBuild, { cargoWeightLbs: 0 });
+    const colorIdx = getBuildColorIdx(raceBuild);
     const color = LIVERY_RGB[colorIdx] || LIVERY_RGB[0];
     return {
-      build,
-      buildId: build.id || null,
-      buildName: String(build.name || 'CUSTOM RIG').slice(0, 22),
+      build: raceBuild,
+      buildId: raceBuild.id || null,
+      buildName: String(raceBuild.name || 'CUSTOM RIG').slice(0, 22),
       stats,
       color,
       money: stateMoney,
+      extras: detached.extras,
     };
   }
 
@@ -1585,7 +1590,7 @@ export function attachOnlineServer({
     if (!build) {
       build = state.builds[state.activeBuildIdx] || state.builds[0] || makeStarterBuild();
     }
-    return buildInfoFromBuild(build, state.money);
+    return buildInfoFromBuild(build, state.money, state);
   }
 
   function getPlayerLegalBuilds(state) {
@@ -1595,9 +1600,10 @@ export function attachOnlineServer({
     for (let i = 0; i < builds.length; i++) {
       const b = builds[i];
       if (!b || b.listedForSale) continue;
-      const stats = computeBuildStats(b);
-      if (!stats || !stats.isRaceReady) continue;
-      const info = buildInfoFromBuild(b, state.money);
+      // Eligibility uses the garage build; race info strips trailer/cargo.
+      const garageStats = computeBuildStats(b);
+      if (!garageStats || !garageStats.isRaceReady) continue;
+      const info = buildInfoFromBuild(b, state.money, state);
       results.push({ ...info, isActive: i === activeIdx });
     }
     return results;

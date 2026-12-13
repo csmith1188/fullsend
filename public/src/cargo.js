@@ -11,6 +11,7 @@ import {
   getAllInstalledParts,
   getInstalledPartsForSlot,
   isBuildBare,
+  computeBuildStats,
 } from './parts-data.js';
 
 export const CHASSIS_CARGO_COST = 8;
@@ -155,6 +156,60 @@ export function cargoContents(state, key) {
 
 export function cargoUsed(state, key) {
   return cargoContents(state, key).reduce((sum, item) => sum + item.cargo, 0);
+}
+
+function partWeightLbs(inst) {
+  if (!inst) return 0;
+  const def = PARTS_CATALOG[inst.partId];
+  return Math.max(0, Number(def && def.weight) || 0);
+}
+
+/**
+ * Pounds for one cargo row. Hauling a chassis counts that build's installed
+ * weight plus anything still loaded in its bed / trailer.
+ */
+export function cargoItemWeightLbs(state, item, visited = null) {
+  if (!item) return 0;
+  if (item.kind === 'part') {
+    const found = findPartAnywhere(state, item.uid);
+    return partWeightLbs(found && found.inst);
+  }
+  if (item.kind === 'chassis') {
+    const build = (state.builds || []).find((b) => b && b.id === item.buildId);
+    if (!build) return 0;
+    const seen = visited || new Set();
+    if (seen.has(build.id)) return 0;
+    seen.add(build.id);
+    const installed = computeBuildStats(build).totalWeight;
+    return installed + cargoWeightForBuild(state, build, seen);
+  }
+  return 0;
+}
+
+/**
+ * Total pounds of cargo on a vehicle: chassis bed + attached trailer bed.
+ */
+export function cargoWeightForBuild(state, build, visited = null) {
+  if (!state || !build) return 0;
+  const seen = visited || new Set();
+  let lbs = 0;
+  const keys = [buildContainerKey(build.id)];
+  const trailer = getInstalledTrailer(build);
+  if (trailer) keys.push(partContainerKey(trailer.inst.uid));
+  for (let i = 0; i < keys.length; i++) {
+    const items = cargoContents(state, keys[i]);
+    for (let j = 0; j < items.length; j++) {
+      lbs += cargoItemWeightLbs(state, items[j], seen);
+    }
+  }
+  return lbs;
+}
+
+/** Build stats with vehicle-bed + attached-trailer cargo folded into totalWeight. */
+export function computeBuildStatsWithCargo(build, state) {
+  if (!build) return computeBuildStats(build);
+  const cargoWeightLbs = cargoWeightForBuild(state, build);
+  return computeBuildStats(build, { cargoWeightLbs });
 }
 
 function containerExists(state, key) {

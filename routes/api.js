@@ -706,9 +706,9 @@ router.post('/career/reset', async (req, res) => {
 });
 
 /** Merge +1 career hour (quiz) into an API result payload. */
-async function mergeCareerQuizTick(playerService, db, userId, payload = {}) {
+async function mergeCareerQuizTick(playerService, db, userId, payload = {}, tickOpts = {}) {
   try {
-    const tick = await playerService.tickCareerAfterQuiz(db, userId);
+    const tick = await playerService.tickCareerAfterQuiz(db, userId, tickOpts);
     if (!tick || !tick.ok) return payload;
     if (tick.player) {
       payload.player = tick.player;
@@ -1197,34 +1197,51 @@ router.post('/garage/action/start', async (req, res) => {
 
     const activeClass = await resolveSessionActiveClass(req);
     const classSettings = await getEffectiveClassSettings(activeClass);
+    const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
+    const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
 
-    // Skip quizzes if All Players Question Bypass is enabled for this class,
-    // or if server-verified teacher has Teacher Question Bypass enabled.
+    // Question bypass still runs one confirm prompt per required skill-check answer (like Job).
     const shouldBypassQuiz =
       Boolean(classSettings && classSettings.allPlayersQuizBypass) ||
       (res.locals.isTeacher && (await getTeacherQuizBypass(userId)));
     if (shouldBypassQuiz) {
-      req.session.activeQuiz = null;
-      const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
-      if (!execRes.ok) {
-        return res.status(execRes.status || 400).json({ error: execRes.error });
+      const isTeacherPrompt = Boolean(res.locals.isTeacher);
+      const questions = [];
+      for (let i = 0; i < requiredStreak; i++) {
+        questions.push(makeTeacherGarageQuestion(pendingAction, isTeacherPrompt, i, requiredStreak));
       }
-      return req.session.save(() =>
-        res.json({
-          skipped: true,
-          done: true,
-          passed: true,
-          brokeItem: Boolean(execRes.brokeItem),
+      const sessionId = crypto.randomBytes(12).toString('hex');
+      req.session.activeQuiz = {
+        sessionId,
+        teacherMode: true,
+        isTeacherPrompt,
+        requiredStreak,
+        correctStreak: 0,
+        currentIndex: 0,
+        scope: null,
+        questions,
+        gradesWithQuizBank: false,
+        pendingAction,
+      };
+      return req.session.save((saveErr) => {
+        if (saveErr) {
+          console.error('[API] Quiz bypass session save error:', saveErr);
+          return res.status(500).json({ error: 'Failed to initialize quiz session' });
+        }
+        return res.json({
+          skipped: false,
+          resumed: false,
+          sessionId,
+          requiredStreak,
+          correctStreak: 0,
+          scope: null,
+          question: sanitizeQuestionForClient(questions[0]),
           brokeTool,
           brokeToolName,
-          count: execRes.count ?? null,
-          player: execRes.player || toolPlayer,
-        })
-      );
+          player: toolPlayer,
+        });
+      });
     }
-
-    const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
-    const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
     let preparedBundle = await collectQuestionsForQuiz(req, requiredStreak, {
       activeClass,
       classSettings,
@@ -1369,7 +1386,7 @@ router.post('/quiz/answer', async (req, res) => {
           requiredStreak: active.requiredStreak,
           count,
           player,
-        });
+        }, { deferDayEnd: true, settleOvernight: true });
         return req.session.save(() => res.json(result));
       }
 
@@ -1382,11 +1399,7 @@ router.post('/quiz/answer', async (req, res) => {
         correctStreak: active.correctStreak,
         requiredStreak: active.requiredStreak,
         nextQuestion: sanitizeQuestionForClient(nextQ),
-      });
-      if (result.advancedDay) {
-        req.session.activeQuiz = null;
-        result.done = true;
-      }
+      }, { deferDayEnd: true, settleOvernight: false });
       return req.session.save(() => res.json(result));
     }
 
@@ -1404,7 +1417,7 @@ router.post('/quiz/answer', async (req, res) => {
       correctStreak: active.correctStreak,
       requiredStreak: active.requiredStreak,
       player: failRes.player || null,
-    });
+    }, { deferDayEnd: true, settleOvernight: true });
     return req.session.save(() => res.json(result));
   } catch (err) {
     console.error('[API] POST /api/quiz/answer error:', err);
@@ -1418,6 +1431,30 @@ router.post('/quiz/answer', async (req, res) => {
 
 const JOB_MAX_MISS_STREAK = 3;
 const JOB_HIRE_STREAK = 5;
+
+const GARAGE_ACTION_LABELS = Object.freeze({
+  install: 'INSTALL',
+  remove: 'REMOVE',
+  repair_installed: 'REPAIR IN-PLACE',
+  repair_inventory: 'REPAIR',
+  breakdown: 'BREAK DOWN',
+  strip: 'STRIP ALL PARTS',
+});
+
+function makeTeacherGarageQuestion(pendingAction, isTeacher = true, questionIdx = 0, requiredStreak = 1) {
+  const prefix = isTeacher ? 'Teacher Mode' : 'Question Bypass';
+  const action = pendingAction && pendingAction.action;
+  const actionLabel = GARAGE_ACTION_LABELS[action] || String(action || 'GARAGE ACTION').toUpperCase();
+  const partName = (pendingAction && pendingAction.partName) || 'part';
+  const progress = requiredStreak > 1 ? ` (${questionIdx + 1}/${requiredStreak})` : '';
+  return {
+    id: `teacher-confirm-garage-${questionIdx}`,
+    prompt: `${prefix}: Confirm ${actionLabel} for ${partName}${progress}.`,
+    choices: ['CONFIRM'],
+    correctIndex: 0,
+    hierarchy: null,
+  };
+}
 
 function makeTeacherJobQuestion(rewardPerCorrect = JOB_REWARD_PER_CORRECT, isTeacher = true, isJobHunt = false) {
   const amt = Math.max(0, Math.floor(Number(rewardPerCorrect) || 0));

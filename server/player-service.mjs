@@ -29,6 +29,7 @@ import {
   getRequiredQuestions,
   getAllInstalledParts,
   getInstalledPartsForSlot,
+  buildHasPartId,
   isBuildBare,
   isUnlimitedSlot,
   computeBuildStats,
@@ -50,6 +51,8 @@ import {
   DAY_START_HOUR,
   DAY_END_HOUR,
   NOON_HOUR,
+  isOvernightHour,
+  nextMorningHour,
   CONTEST_START_HOUR,
   TOURNAMENT_FIRST_RACE_HOUR,
   recordLedger,
@@ -674,8 +677,10 @@ export function deliverDueShipmentsToState(state) {
 /**
  * Advance career hour (quiz answers). Returns { advancedDay, faceSpace, delivered, notices }.
  * Mutates state in place; caller persists.
+ * `deferDayEnd` wraps past midnight onto 12:00 AM+ without FaceSpace / send-home so a
+ * multi-question garage action can finish; `settleOvernight` then ends the day at 8:00 AM.
  */
-export function advanceCareerHourOnState(state, hours = 1) {
+export function advanceCareerHourOnState(state, hours = 1, { userId = null, deferDayEnd = false } = {}) {
   const career = ensureCareer(state);
   const n = Math.max(1, Math.floor(Number(hours) || 1));
   let advancedDay = false;
@@ -683,33 +688,52 @@ export function advanceCareerHourOnState(state, hours = 1) {
   let delivered = [];
   const notices = [];
 
-  career.hour = Math.min(DAY_END_HOUR, (Number(career.hour) || DAY_START_HOUR) + n);
+  const prevHour = Number.isFinite(Number(career.hour)) ? Number(career.hour) : DAY_START_HOUR;
+  career.hour = prevHour + n;
 
-  const beforeNoon = career.hour - n < NOON_HOUR;
-  if (beforeNoon && career.hour >= NOON_HOUR) {
+  const crossedNoon = prevHour < NOON_HOUR && career.hour >= NOON_HOUR && career.hour < DAY_END_HOUR;
+  if (crossedNoon) {
     const shipRes = deliverDueShipmentsToState(state);
     delivered = shipRes.delivered;
     if (delivered.length) notices.push({ type: 'shipment', delivered });
   }
 
   if (career.hour >= DAY_END_HOUR) {
-    const dayRes = advanceCareerDayOnState(state, { userId: null });
-    // Midnight day-roll keeps night driving; morning jump is only for explicit end-day.
-    career.hour = 0;
-    career.minute = 0;
-    advancedDay = true;
-    faceSpace = dayRes.faceSpace;
-    delivered = delivered.concat(dayRes.delivered || []);
-    notices.push(...(dayRes.notices || []));
+    if (deferDayEnd) {
+      career.hour -= 24;
+      career.minute = 0;
+    } else {
+      const dayRes = advanceCareerDayOnState(state, { userId });
+      advancedDay = true;
+      faceSpace = dayRes.faceSpace;
+      delivered = delivered.concat(dayRes.delivered || []);
+      notices.push(...(dayRes.notices || []));
+    }
   }
 
   return { advancedDay, faceSpace, delivered, notices, career: state.career };
 }
 
+/** If the clock is at/after midnight, end the day and start the next morning at 8:00 AM. */
+export function settleOvernightDayOnState(state, { userId = null } = {}) {
+  const career = ensureCareer(state);
+  if (!isOvernightHour(career.hour)) {
+    return { advancedDay: false, faceSpace: null, delivered: [], notices: [], career: state.career };
+  }
+  const dayRes = advanceCareerDayOnState(state, { userId });
+  return {
+    advancedDay: true,
+    faceSpace: dayRes.faceSpace,
+    delivered: dayRes.delivered || [],
+    notices: dayRes.notices || [],
+    career: state.career,
+  };
+}
+
 /**
  * Advance the open-world clock. 1 real second is 2 in-game minutes (client scale).
- * Crossing noon delivers shipments. Crossing midnight rolls the date and
- * continues at 12:00 AM; the client returns the player to Cedar Valley Garage.
+ * Crossing noon delivers shipments. Crossing midnight ends the day at 8:00 AM;
+ * the client returns the player to Cedar Valley Garage.
  */
 export function advanceCareerMinutesOnState(state, minutes, { userId = null } = {}) {
   const career = ensureCareer(state);
@@ -736,8 +760,6 @@ export function advanceCareerMinutesOnState(state, minutes, { userId = null } = 
     }
     if (career.hour >= DAY_END_HOUR) {
       const dayRes = advanceCareerDayOnState(state, { userId });
-      career.hour = 0;
-      career.minute = 0;
       advancedDay = true;
       faceSpace = dayRes.faceSpace;
       if (dayRes.delivered?.length) delivered.push(...dayRes.delivered);
@@ -769,7 +791,7 @@ export function jumpCareerClockOnState(state, hour, minute = 0, { userId = null 
  * Advance to the next calendar day. Mutates state.
  * FaceSpace sales/refresh require userId for listing store.
  */
-export function advanceCareerDayOnState(state, { userId = null } = {}) {
+export function advanceCareerDayOnState(state, { userId = null, startHour = null } = {}) {
   const career = ensureCareer(state);
   const notices = [];
 
@@ -779,11 +801,14 @@ export function advanceCareerDayOnState(state, { userId = null } = {}) {
     listings = refreshFaceSpaceListings(userId);
   }
 
+  const morningHour = startHour == null || !Number.isFinite(Number(startHour))
+    ? nextMorningHour(career)
+    : Math.max(0, Math.min(23, Math.round(Number(startHour))));
   const next = nextCalendarDate(career);
   career.month = next.month;
   career.day = next.day;
   career.yearOffset = next.yearOffset;
-  career.hour = DAY_START_HOUR;
+  career.hour = morningHour;
   career.minute = 0;
 
   if (!career.storyWon && isPastDeadline(career)) {
@@ -858,13 +883,23 @@ export async function advanceCareerHour(db, userId, hours = 1) {
 }
 
 /** Apply +1 hour after a quiz answer; persists. Safe no-op when soft-locked. */
-export async function tickCareerAfterQuiz(db, userId) {
+export async function tickCareerAfterQuiz(db, userId, { deferDayEnd = false, settleOvernight = false } = {}) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     if (state.career?.softLocked) {
       return { ok: true, skipped: true, player: state };
     }
-    const result = advanceCareerHourOnState(state, 1);
+    const result = advanceCareerHourOnState(state, 1, { userId, deferDayEnd });
+    if (settleOvernight && !result.advancedDay) {
+      const settled = settleOvernightDayOnState(state, { userId });
+      if (settled.advancedDay) {
+        result.advancedDay = true;
+        result.faceSpace = settled.faceSpace || result.faceSpace;
+        result.delivered = (result.delivered || []).concat(settled.delivered || []);
+        result.notices = (result.notices || []).concat(settled.notices || []);
+        result.career = settled.career;
+      }
+    }
     if (result.advancedDay) {
       const listings = refreshFaceSpaceListings(userId);
       if (result.faceSpace) result.faceSpace.listings = listings;
@@ -1091,8 +1126,11 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
     const def = CHASSIS_CATALOG[chassisId];
     const shop = getShopProfile(shopId || 'rainforest');
     if (!def) return { ok: false, status: 400, error: 'Unknown chassis.' };
-    if (!QUALITIES[qualityId] || !shop.qualities.includes(qualityId)) {
-      return { ok: false, status: 400, error: 'That quality is not sold here.' };
+    if (shop.sellsChassis === false) {
+      return { ok: false, status: 400, error: 'This shop does not sell chassis.' };
+    }
+    if (qualityId !== 'STANDARD') {
+      return { ok: false, status: 400, error: 'Chassis are only sold in Standard quality.' };
     }
 
     const state = await loadPlayerStateRaw(db, userId);
@@ -1581,6 +1619,13 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     }
     if (isCrateDef(def)) {
       return { ok: false, status: 400, error: 'Crates are loaded from the Dock, not installed.' };
+    }
+    if (buildHasPartId(build, pInst.partId)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `This vehicle already has ${def.name} installed (any quality).`,
+      };
     }
     if (isTrailerDef(def)) {
       const installed = getInstalledPartsForSlot(build, 'options');

@@ -7,9 +7,11 @@
 // - Automatic fallback to 2D Canvas Mode7Renderer when WebGL 2 is unavailable
 
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
+import { getRacerSpriteSheet } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer, buildHorizonStrip } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
+import { trailerWorldPose } from './physics.js';
 
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
@@ -1257,30 +1259,37 @@ export class WebGLMode7Renderer {
       it.scale = (50 * yScale) / z;
       it.frame = frame;
       it.racer = r;
+      it.trailerSheet = null;
+      it.worldX = r.x;
+      it.worldY = r.y;
       drawList.push(it);
-      if (r.trailerLength > 0 && this.assets && this.assets.trailerSheets) {
+      if (r.trailerLength > 0 && !r.exploded && this.assets && this.assets.trailerSheets) {
         const sheetImg = this.assets.trailerSheets[r.trailerSheetKey] || this.assets.trailerSheets.small;
         if (sheetImg) {
-          const back = r.trailerLength;
-          const tx = r.x - Math.cos(r.heading) * back;
-          const ty = r.y - Math.sin(r.heading) * back;
-          const tdx = tx - camX;
-          const tdy = ty - camY;
+          const pose = trailerWorldPose(r);
+          const tdx = pose.x - camX;
+          const tdy = pose.y - camY;
           const tz = tdx * fx + tdy * fy;
           if (tz >= 6 && tz <= 460) {
             const tlat = tdx * rx + tdy * ry;
             const tsx = vpW * 0.5 + (tlat * focalX) / (tz * fovScale);
+            const camToTrailer = Math.atan2(tdy, tdx);
+            const tRel = normalizeAngle(camToTrailer - pose.heading);
+            let tFrame = Math.round((tRel / (Math.PI * 2)) * SPRITE_SHEET.frames) % SPRITE_SHEET.frames;
+            if (tFrame < 0) tFrame += SPRITE_SHEET.frames;
             const trailer = this._allocDrawItem();
             trailer.kind = 'racer';
-            trailer.z = tz + 0.5;
+            trailer.z = tz;
             trailer.sx = tsx;
-            trailer.groundSy = horizonY + ((camZ - r.groundZ) * focalY) / tz;
-            trailer.suvSy = horizonY + ((camZ - r.z) * focalY) / tz;
-            trailer.altitude = Math.max(0, r.z - r.groundZ);
+            trailer.groundSy = horizonY + ((camZ - pose.groundZ) * focalY) / tz;
+            trailer.suvSy = trailer.groundSy;
+            trailer.altitude = 0;
             trailer.scale = (46 * yScale) / tz;
-            trailer.frame = frame;
+            trailer.frame = tFrame;
             trailer.racer = r;
             trailer.trailerSheet = sheetImg;
+            trailer.worldX = pose.x;
+            trailer.worldY = pose.y;
             drawList.push(trailer);
           }
         }
@@ -1470,10 +1479,11 @@ export class WebGLMode7Renderer {
       } else {
         // Racer
         const r = item.racer;
-        const sheet = item.trailerSheet || this.assets.suvSheets.get(r.vehicleId) || this.assets.suvSheetImg;
+        const isTrailer = Boolean(item.trailerSheet);
+        const sheet = item.trailerSheet || getRacerSpriteSheet(this.assets, r);
         const dw = SPRITE_SHEET.frameW * item.scale;
         const dh = SPRITE_SHEET.frameH * item.scale;
-        const bounce = r.bounceOffset ? r.bounceOffset * item.scale : 0;
+        const bounce = !isTrailer && r.bounceOffset ? r.bounceOffset * item.scale : 0;
         const drawX = Math.round(item.sx - dw * 0.5);
         const drawY = Math.round(item.suvSy - dh * 0.86 - bounce);
         const drawW = Math.round(dw);
@@ -1518,7 +1528,7 @@ export class WebGLMode7Renderer {
 
           const ndcZ = depthFromZ(Math.max(4.01, item.z - (2.5 + item.z * 0.025)));
 
-          if (r.boostTimer > 0 || r.manualBoosting) {
+          if (!isTrailer && (r.boostTimer > 0 || r.manualBoosting)) {
             const glowY = item.suvSy - dh * 0.22;
             const gRx = dw * 0.22;
             const gRy = dh * 0.12;
@@ -1536,7 +1546,9 @@ export class WebGLMode7Renderer {
           }
 
           const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
-          const rSpot = spotCount > 0 ? this._evalSpotlightAt(r.x, r.y, spotlights, headlightGain) : null;
+          const spotX = isTrailer && item.worldX != null ? item.worldX : r.x;
+          const spotY = isTrailer && item.worldY != null ? item.worldY : r.y;
+          const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotlights, headlightGain) : null;
           const rWarm = rSpot ? rSpot.warm : 0;
           const rWhite = rSpot ? rSpot.white : 0;
           const rTotal = rSpot ? rSpot.total : 0;

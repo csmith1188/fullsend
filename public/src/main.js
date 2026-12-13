@@ -5,7 +5,7 @@
 
 import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
-import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
+import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
 import { createMode7Renderer } from './mode7-webgl.js';
 import {
@@ -16,6 +16,7 @@ import {
   resolveBoulderCollisions,
   stepBoulders,
   updateParticles,
+  trailerCameraExtra,
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
 import { runCosmeticHook, getRacerCapability } from './part-hooks.js';
@@ -36,6 +37,7 @@ import {
   hashSimulationState,
   snapshotSimulationState,
   isRacerDone as simIsRacerDone,
+  buildRaceExtrasStash,
 } from './race-sim.js';
 import { renderHUD, renderSplitScreenHUD, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
 import {
@@ -57,7 +59,7 @@ import {
   getBuildColorIdx,
   getRainforestPrice,
   getRainforestToolPrice,
-  RAINFOREST_CATEGORIES,
+  getShopCategories,
   getRainforestCatalogItems,
   expandShopCatalog,
   getAllInstalledParts,
@@ -95,9 +97,19 @@ import {
   SPONSOR_MODAL_TEXT,
   MONTH_NAMES,
 } from './career-calendar.js';
-import { createWorldSimulation, makeMinivanBuild } from './world-drive.js';
+import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
 import { getShopProfile, findPoiAt, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
-import { getInstalledTrailer, tradeUpPreview, listContainers, cargoContents, cargoUsed, looseCargoItems } from './cargo.js';
+import {
+  getInstalledTrailer,
+  tradeUpPreview,
+  listContainers,
+  cargoContents,
+  cargoUsed,
+  looseCargoItems,
+  canLoad,
+  cargoWeightForBuild,
+  computeBuildStatsWithCargo,
+} from './cargo.js';
 
 // Shared TOURNAMENT_POINTS imported from ./config.js
 
@@ -246,6 +258,8 @@ const gameState = {
   tournament: null,
   contest: null,
   onlineTournament: null,
+  /** Parked trailer + cargo for the active race/tournament (`{ p1, p2 }`). */
+  raceExtras: null,
   assets: null,
   track: null,
   renderer: null,
@@ -316,6 +330,7 @@ let finishScreenSeq = 0;
 let activeQuiz = null;
 let activeQuizCallback = null;
 let quizState = null; // View model for CanvasMenuUI
+let quizReturnHomeAfterClose = false;
 let quizChoiceIdx = 0;
 
 let activeConfirm = null;
@@ -340,12 +355,256 @@ let onlineLobbiesTimer = null;
 let vehicleSelectModal = null;
 let vehicleSelectIdx = 0;
 const AUDIO_MODAL_CHANNELS = ['bgm', 'sfx', 'radio', 'engine'];
+const SETTINGS_TAB_ORDER = ['audio', 'controls', 'general'];
 let settingsModal = false;
 let settingsTab = 'audio'; // 'audio' | 'controls' | 'general'
-let audioModalIdx = 0;
-let generalSettingsIdx = 0;
+let settingsZone = 'tabs'; // 'tabs' | 'content'
+let settingsContentIdx = 0;
+let menuCursorLatched = false;
 let sponsorModal = false;
 let controlsTestMode = false;
+const keys = new Set();
+
+/** Ignore menu presses that were already held, or that arrive within this grace window. */
+const MENU_INPUT_GRACE_MS = 500;
+const menuInputGate = {
+  surface: null,
+  openedAt: 0,
+  heldKeys: new Set(),
+  heldPad1: null,
+  heldPad2: null,
+  heldNav1: null,
+  heldNav2: null,
+};
+
+function isDrivingMode(mode = gameState.mode) {
+  return mode === 'RACING' || mode === 'COUNTDOWN' || mode === 'RACE_LOADING';
+}
+
+function getActiveMenuSurface() {
+  if (activeConfirm) return 'confirm';
+  if (sponsorModal) return 'sponsor';
+  if (settingsModal) return controlsTestMode ? 'settings:test' : `settings:${settingsTab}`;
+  if (vehicleSelectModal) return 'vehicle-select';
+  if (onlineModeModal) return 'online-mode';
+  if (practiceCustomMapModal) return 'practice-custom-map';
+  if (practiceWeatherModal) return 'practice-weather';
+  if (quizState) return 'quiz';
+  if (gateAuthOpen) return 'gate-auth';
+  const m = gameState.mode;
+  if (isDrivingMode(m)) return null;
+  if (m === 'GARAGE_HUB') return `hub:${gameState.hubRoom || 'main'}`;
+  if (m === 'WORLD_STOP') {
+    const poiId = gameState.worldStopPoi && gameState.worldStopPoi.id;
+    return `world-stop:${poiId || 'unknown'}`;
+  }
+  return m || null;
+}
+
+function snapshotPadButtons(pad) {
+  if (!pad || !pad.connected) return null;
+  const h = pad.held || {};
+  return {
+    a: Boolean(h.a),
+    b: Boolean(h.b),
+    x: Boolean(h.x),
+    y: Boolean(h.y),
+    lb: Boolean(h.lb),
+    rb: Boolean(h.rb),
+    lt: Boolean(h.lt),
+    rt: Boolean(h.rt),
+    start: Boolean(h.start),
+    select: Boolean(h.select),
+  };
+}
+
+function snapshotPadNav(pad) {
+  if (!pad || !pad.connected) return null;
+  const h = pad.held || {};
+  const nav = pad.nav || {};
+  return {
+    up: Boolean(nav.up || h.dpadUp),
+    down: Boolean(nav.down || h.dpadDown),
+    left: Boolean(nav.left || h.dpadLeft),
+    right: Boolean(nav.right || h.dpadRight),
+  };
+}
+
+function blankMenuPadEdges(pad) {
+  if (!pad) return pad;
+  const zeroJp = {
+    a: false, b: false, x: false, y: false,
+    lb: false, rb: false, lt: false, rt: false,
+    shiftUp: false, shiftDown: false,
+    start: false, select: false,
+    selectDrive: false, selectLight: false, selectHorn: false,
+  };
+  return {
+    ...pad,
+    justPressed: { ...zeroJp },
+    faceJustPressed: pad.faceJustPressed ? { ...zeroJp } : null,
+    nav: { up: false, down: false, left: false, right: false, axisX: 0 },
+  };
+}
+
+function releaseClearedHoldMap(holdMap, pad) {
+  if (!holdMap || !pad) return null;
+  const h = pad.held || {};
+  let any = false;
+  const next = { ...holdMap };
+  for (const key of Object.keys(next)) {
+    if (!next[key]) continue;
+    if (h[key]) {
+      any = true;
+    } else {
+      next[key] = false;
+    }
+  }
+  return any ? next : null;
+}
+
+function releaseClearedNavHold(navHold, pad) {
+  if (!navHold || !pad) return null;
+  const h = pad.held || {};
+  const nav = pad.nav || {};
+  const active = {
+    up: Boolean(nav.up || h.dpadUp),
+    down: Boolean(nav.down || h.dpadDown),
+    left: Boolean(nav.left || h.dpadLeft),
+    right: Boolean(nav.right || h.dpadRight),
+  };
+  const next = {
+    up: Boolean(navHold.up && active.up),
+    down: Boolean(navHold.down && active.down),
+    left: Boolean(navHold.left && active.left),
+    right: Boolean(navHold.right && active.right),
+  };
+  return (next.up || next.down || next.left || next.right) ? next : null;
+}
+
+function applyMenuInputGateToPad(pad, buttonHold, navHold) {
+  if (!pad) return pad;
+  if (isMenuInputInGrace()) return blankMenuPadEdges(pad);
+  if (!buttonHold && !navHold) return pad;
+  const jp = { ...(pad.justPressed || {}) };
+  if (buttonHold) {
+    for (const key of Object.keys(buttonHold)) {
+      if (buttonHold[key] && jp[key]) jp[key] = false;
+    }
+  }
+  const nav = { ...(pad.nav || {}), axisX: pad.nav ? pad.nav.axisX : 0 };
+  if (navHold) {
+    if (navHold.up) nav.up = false;
+    if (navHold.down) nav.down = false;
+    if (navHold.left) nav.left = false;
+    if (navHold.right) nav.right = false;
+  }
+  const face = pad.faceJustPressed ? { ...pad.faceJustPressed } : null;
+  if (face && buttonHold) {
+    for (const key of Object.keys(buttonHold)) {
+      if (buttonHold[key] && face[key]) face[key] = false;
+    }
+  }
+  return { ...pad, justPressed: jp, faceJustPressed: face, nav };
+}
+
+function armMenuInputGate(surface) {
+  menuInputGate.surface = surface;
+  menuInputGate.openedAt = performance.now();
+  menuInputGate.heldKeys = new Set(keys);
+  menuInputGate.heldPad1 = snapshotPadButtons(latestPad);
+  menuInputGate.heldPad2 = snapshotPadButtons(latestPad2);
+  menuInputGate.heldNav1 = snapshotPadNav(latestPad);
+  menuInputGate.heldNav2 = snapshotPadNav(latestPad2);
+  if (typeof gamepadMapper !== 'undefined' && gamepadMapper && gamepadMapper.resetMenuNav) {
+    gamepadMapper.resetMenuNav();
+  }
+}
+
+function clearMenuInputGate() {
+  menuInputGate.surface = null;
+  menuInputGate.openedAt = 0;
+  menuInputGate.heldKeys = new Set();
+  menuInputGate.heldPad1 = null;
+  menuInputGate.heldPad2 = null;
+  menuInputGate.heldNav1 = null;
+  menuInputGate.heldNav2 = null;
+}
+
+function mergePadButtonLatch(existing, pad) {
+  const snap = snapshotPadButtons(pad);
+  if (!snap) return existing;
+  if (!existing) return snap;
+  const merged = { ...existing };
+  for (const key of Object.keys(snap)) {
+    if (snap[key]) merged[key] = true;
+  }
+  return merged;
+}
+
+function mergePadNavLatch(existing, pad) {
+  const snap = snapshotPadNav(pad);
+  if (!snap) return existing;
+  if (!existing) return snap;
+  return {
+    up: Boolean(existing.up || snap.up),
+    down: Boolean(existing.down || snap.down),
+    left: Boolean(existing.left || snap.left),
+    right: Boolean(existing.right || snap.right),
+  };
+}
+
+function syncMenuInputGate() {
+  const surface = getActiveMenuSurface();
+  if (!surface) {
+    if (menuInputGate.surface) clearMenuInputGate();
+    return;
+  }
+  if (surface !== menuInputGate.surface) {
+    armMenuInputGate(surface);
+    return;
+  }
+  // Anything pressed during the grace window must also be released before it can act.
+  if (isMenuInputInGrace()) {
+    for (const code of keys) menuInputGate.heldKeys.add(code);
+    menuInputGate.heldPad1 = mergePadButtonLatch(menuInputGate.heldPad1, latestPad);
+    menuInputGate.heldPad2 = mergePadButtonLatch(menuInputGate.heldPad2, latestPad2);
+    menuInputGate.heldNav1 = mergePadNavLatch(menuInputGate.heldNav1, latestPad);
+    menuInputGate.heldNav2 = mergePadNavLatch(menuInputGate.heldNav2, latestPad2);
+  }
+  // Drop latch entries once the player releases them.
+  for (const code of [...menuInputGate.heldKeys]) {
+    if (!keys.has(code)) menuInputGate.heldKeys.delete(code);
+  }
+  menuInputGate.heldPad1 = releaseClearedHoldMap(menuInputGate.heldPad1, latestPad);
+  menuInputGate.heldPad2 = releaseClearedHoldMap(menuInputGate.heldPad2, latestPad2);
+  menuInputGate.heldNav1 = releaseClearedNavHold(menuInputGate.heldNav1, latestPad);
+  menuInputGate.heldNav2 = releaseClearedNavHold(menuInputGate.heldNav2, latestPad2);
+}
+
+function isMenuInputInGrace() {
+  if (!menuInputGate.surface) return false;
+  return (performance.now() - menuInputGate.openedAt) < MENU_INPUT_GRACE_MS;
+}
+
+function isMenuInputBlocked() {
+  return isMenuInputInGrace();
+}
+
+function isMenuKeyBlocked(code) {
+  if (!menuInputGate.surface) return false;
+  if (isMenuInputInGrace()) return true;
+  return menuInputGate.heldKeys.has(code);
+}
+
+function gateMenuPads(pads) {
+  if (!menuInputGate.surface) return pads;
+  return {
+    ...pads,
+    p1: applyMenuInputGateToPad(pads.p1, menuInputGate.heldPad1, menuInputGate.heldNav1),
+    p2: applyMenuInputGateToPad(pads.p2, menuInputGate.heldPad2, menuInputGate.heldNav2),
+  };
+}
 let lastInputDevice = 'keyboard'; // 'keyboard' | 'gamepad' | 'touch'
 let swapABXY = false;
 let oneHandedControls = false;
@@ -358,7 +617,6 @@ mobileInput.setSettingsChangedHandler(() => {
   persistControlSettings();
 });
 let controlsSettingsSaveError = '';
-let controlsFocusIdx = 0;
 let garageInspectorLocked = false;
 let controlsSettingsSaveQueue = Promise.resolve();
 let latestMobileSample = {
@@ -374,18 +632,257 @@ let latestMobileSample = {
   shiftDown: false,
   toggle4wd: false,
 };
-function getControlsFocusIds() {
-  const ids = [
-    'settings-tab-audio',
-    'settings-tab-controls',
-    'settings-tab-general',
-    'controls-test-btn',
-  ];
+function moveLinear(idx, count, nav, wrap = true) {
+  if (!nav || count <= 0) return 0;
+  idx = Math.max(0, Math.min(count - 1, idx));
+  const prev = Boolean(nav.left || nav.up);
+  const next = Boolean(nav.down || nav.right);
+  if (!prev && !next) return idx;
+  const dir = next && !prev ? 1 : -1;
+  if (wrap) return (idx + dir + count) % count;
+  return Math.max(0, Math.min(count - 1, idx + dir));
+}
+
+function moveGrid(idx, count, cols, nav) {
+  if (!nav || count <= 0 || cols <= 0) return 0;
+  idx = Math.max(0, Math.min(count - 1, idx));
+  const col = idx % cols;
+  if (nav.left) return col > 0 ? idx - 1 : idx;
+  if (nav.right) return (col < cols - 1 && idx + 1 < count) ? idx + 1 : idx;
+  if (nav.up) return idx - cols >= 0 ? idx - cols : idx;
+  if (nav.down) return idx + cols < count ? idx + cols : idx;
+  return idx;
+}
+
+function stepRow(idx, count, nav, wrap = true) {
+  if (!nav) return { idx, leave: null };
+  if (nav.up) return { idx, leave: 'prev' };
+  if (nav.down) return { idx, leave: 'next' };
+  if (nav.left || nav.right) return { idx: moveLinear(idx, count, nav, wrap), leave: null };
+  return { idx, leave: null };
+}
+
+function stepColumn(idx, count, nav) {
+  if (!nav || count <= 0) return { idx: 0, leave: null };
+  idx = Math.max(0, Math.min(count - 1, idx));
+  if (nav.up && idx <= 0) return { idx: 0, leave: 'prev' };
+  if (nav.down && idx >= count - 1) return { idx, leave: 'next' };
+  if (nav.left || nav.right || nav.up || nav.down) {
+    return { idx: moveLinear(idx, count, nav, false), leave: null };
+  }
+  return { idx, leave: null };
+}
+
+function moveBuildIdx(idx, nav) {
+  const top = idx <= 1;
+  const col = top ? idx : idx - 2;
+  if (nav.left) {
+    if (top) return 0;
+    return Math.max(2, idx - 1);
+  }
+  if (nav.right) {
+    if (top) return 1;
+    return Math.min(4, idx + 1);
+  }
+  if (nav.up) {
+    if (top) return idx;
+    return col === 0 ? 0 : 1;
+  }
+  if (nav.down) {
+    if (!top) return idx;
+    return idx === 0 ? 2 : 3;
+  }
+  return idx;
+}
+
+function arrowNav(e) {
+  const left = e.code === 'ArrowLeft' || e.code === 'KeyA';
+  const right = e.code === 'ArrowRight' || e.code === 'KeyD';
+  const up = e.code === 'ArrowUp' || e.code === 'KeyW';
+  const down = e.code === 'ArrowDown' || e.code === 'KeyS';
+  if (!left && !right && !up && !down) return null;
+  return { left, right, up, down };
+}
+
+function settingsTabIndex() {
+  const i = SETTINGS_TAB_ORDER.indexOf(settingsTab);
+  return i < 0 ? 0 : i;
+}
+
+function controlsOptionIds() {
+  const ids = ['controls-test-btn'];
   if (lastInputDevice === 'gamepad') {
     ids.push('controls-swap-btn', 'controls-onehanded-btn', 'controls-rumble-btn');
+  } else if (lastInputDevice === 'touch') {
+    ids.push(
+      'mobile-calibrate-btn',
+      'mobile-tilt-toggle-btn',
+      'mobile-invert-steer-btn',
+      'mobile-invert-pitch-btn',
+      'mobile-reset-btn',
+    );
   }
-  ids.push('settings-close-btn');
   return ids;
+}
+
+function settingsContentCount() {
+  if (settingsTab === 'controls') return controlsOptionIds().length;
+  if (settingsTab === 'general') return 3;
+  return 7;
+}
+
+function focusSettingsTabs() {
+  settingsZone = 'tabs';
+}
+
+function enterSettingsContent() {
+  if (settingsContentCount() <= 0) return;
+  settingsZone = 'content';
+  settingsContentIdx = 0;
+}
+
+function settingsFocusId() {
+  if (settingsZone !== 'content') {
+    return `settings-tab-${SETTINGS_TAB_ORDER[settingsTabIndex()]}`;
+  }
+  const n = settingsContentCount();
+  settingsContentIdx = Math.max(0, Math.min(n - 1, settingsContentIdx));
+  if (settingsTab === 'controls') return controlsOptionIds()[settingsContentIdx];
+  if (settingsTab === 'general') {
+    return ['settings-reset-display-btn', 'settings-reload-btn', 'career-reset-btn'][settingsContentIdx];
+  }
+  if (settingsContentIdx < 4) return `audio-row-${settingsContentIdx}`;
+  if (settingsContentIdx === 4) return 'audio-mute-btn';
+  if (settingsContentIdx === 5) return 'audio-restart-btn';
+  return 'audio-reset-btn';
+}
+
+function moveAudioContent(nav) {
+  const idx = settingsContentIdx;
+  const onVol = idx < 4;
+  const onMute = idx === 4;
+  const onAct = idx >= 5;
+  if (onVol && (nav.left || nav.right)) {
+    uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[idx], nav.left ? -0.05 : 0.05);
+    return true;
+  }
+  if (onAct && (nav.left || nav.right)) {
+    settingsContentIdx = idx === 5 ? 6 : 5;
+    return true;
+  }
+  if (nav.up) {
+    if (onVol && idx === 0) focusSettingsTabs();
+    else if (onAct) settingsContentIdx = 4;
+    else settingsContentIdx = idx - 1;
+    return true;
+  }
+  if (nav.down) {
+    if (onAct) return false;
+    settingsContentIdx = idx + 1;
+    return true;
+  }
+  if (onMute && nav.left) {
+    settingsContentIdx = 3;
+    return true;
+  }
+  if (onMute && nav.right) {
+    settingsContentIdx = 5;
+    return true;
+  }
+  return false;
+}
+
+function moveGeneralContent(nav) {
+  const prev = Boolean(nav.up || nav.left);
+  const next = Boolean(nav.down || nav.right);
+  if (prev) {
+    if (settingsContentIdx <= 0) focusSettingsTabs();
+    else settingsContentIdx -= 1;
+    return true;
+  }
+  if (next) {
+    if (settingsContentIdx < 2) settingsContentIdx += 1;
+    return true;
+  }
+  return false;
+}
+
+function moveControlsContent(nav) {
+  const n = controlsOptionIds().length;
+  if (nav.up) {
+    focusSettingsTabs();
+    return true;
+  }
+  if (nav.left) {
+    if (settingsContentIdx > 0) settingsContentIdx -= 1;
+    return true;
+  }
+  if (nav.right || nav.down) {
+    if (settingsContentIdx < n - 1) settingsContentIdx += 1;
+    return true;
+  }
+  return false;
+}
+
+function moveSettingsNav(nav) {
+  if (!nav) return false;
+  if (settingsZone !== 'content') {
+    const tabIdx = settingsTabIndex();
+    if (nav.left || nav.up) {
+      setSettingsTab(SETTINGS_TAB_ORDER[(tabIdx + SETTINGS_TAB_ORDER.length - 1) % SETTINGS_TAB_ORDER.length]);
+      settingsZone = 'tabs';
+      return true;
+    }
+    if (nav.right) {
+      setSettingsTab(SETTINGS_TAB_ORDER[(tabIdx + 1) % SETTINGS_TAB_ORDER.length]);
+      settingsZone = 'tabs';
+      return true;
+    }
+    if (nav.down) {
+      enterSettingsContent();
+      return true;
+    }
+    return false;
+  }
+  if (settingsTab === 'general') return moveGeneralContent(nav);
+  if (settingsTab === 'controls') return moveControlsContent(nav);
+  return moveAudioContent(nav);
+}
+
+function activateSettingsFocus() {
+  if (settingsZone !== 'content') {
+    enterSettingsContent();
+    audio.playMenuSelect();
+    return;
+  }
+  if (settingsTab === 'controls') {
+    const id = controlsOptionIds()[settingsContentIdx];
+    if (id === 'controls-test-btn') uiActions.toggleControlsTest();
+    else if (id === 'controls-swap-btn') uiActions.toggleABXYSwap();
+    else if (id === 'controls-onehanded-btn') uiActions.toggleOneHandedControls();
+    else if (id === 'controls-rumble-btn') uiActions.toggleRumble();
+    else if (id === 'mobile-calibrate-btn') uiActions.calibrateMobileTilt();
+    else if (id === 'mobile-tilt-toggle-btn') uiActions.toggleMobileTiltPreview();
+    else if (id === 'mobile-invert-steer-btn') uiActions.toggleMobileTiltInvert('steer');
+    else if (id === 'mobile-invert-pitch-btn') uiActions.toggleMobileTiltInvert('pitch');
+    else if (id === 'mobile-reset-btn') uiActions.resetMobileControls();
+    return;
+  }
+  if (settingsTab === 'general') {
+    if (settingsContentIdx === 0) uiActions.resetDisplay();
+    else if (settingsContentIdx === 1) uiActions.reloadGame();
+    else uiActions.resetCareer();
+    return;
+  }
+  if (settingsContentIdx === 4) uiActions.toggleMute();
+  else if (settingsContentIdx === 5) uiActions.restartAudio();
+  else if (settingsContentIdx === 6) uiActions.resetAudioVolumes();
+}
+
+function applySettingsNav(nav) {
+  const prev = settingsFocusId();
+  if (!moveSettingsNav(nav)) return;
+  if (settingsFocusId() !== prev) audio.playMenuMove();
 }
 
 function syncControlsTiltListening() {
@@ -406,10 +903,9 @@ function openSettingsModal(tab = 'audio') {
   const nextTab = (tab === 'controls' || tab === 'general') ? tab : 'audio';
   settingsModal = true;
   settingsTab = nextTab;
-  audioModalIdx = 0;
-  generalSettingsIdx = 0;
+  settingsZone = 'tabs';
+  settingsContentIdx = 0;
   controlsTestMode = false;
-  controlsFocusIdx = 0;
   audio.setAudioPreviewActive(nextTab === 'audio');
   if (nextTab === 'controls') syncControlsTiltListening();
   else if (!mobileInput.isTiltEnabled()) mobileInput.stopOrientationListening();
@@ -434,9 +930,8 @@ function setSettingsTab(tab) {
     if (!mobileInput.isTiltEnabled()) mobileInput.stopOrientationListening();
   }
   settingsTab = nextTab;
-  audioModalIdx = 0;
-  generalSettingsIdx = 0;
-  controlsFocusIdx = 0;
+  settingsZone = 'tabs';
+  settingsContentIdx = 0;
   audio.setAudioPreviewActive(nextTab === 'audio');
   if (nextTab === 'controls') syncControlsTiltListening();
 }
@@ -596,6 +1091,7 @@ const menuUI = new CanvasMenuUI(uiCanvas, {
       if (switched && settingsModal && settingsTab === 'controls') syncControlsTiltListening();
     }
   },
+  isMenuInputBlocked: () => isMenuInputBlocked(),
   onAnyClick: (hitId) => {
     if (!hitId || (!hitId.startsWith('garage-node-') && !hitId.startsWith('garage-insp-'))) {
       garageInspectorLocked = false;
@@ -920,9 +1416,14 @@ function syncUICanvasVisibility() {
 // ---------------------------------------------------------------------------
 // Build Summary & Warning Helpers
 // ---------------------------------------------------------------------------
+function statsForPlayerBuild(build) {
+  if (!build) return computeBuildStats(build);
+  return computeBuildStatsWithCargo(build, playerCargoState());
+}
+
 function formatBuildSummary(build) {
   if (!build) return '';
-  const st = computeBuildStats(build);
+  const st = statsForPlayerBuild(build);
   const eff = applyBuildToSpec(VEHICLES[0], st);
   const mph = Math.round(eff.topSpeed * SPEED_TO_MPH);
   const wt = `${st.totalWeight.toLocaleString()}/${st.maxWeight.toLocaleString()} LBS${st.isOverweight ? ' [OVERWEIGHT]' : ''}`;
@@ -956,6 +1457,7 @@ function formatQuizScope(scope, question) {
 }
 
 async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLabel, partName, complexity, requiredStreak = null, quality, isRepair, inPlace = false, onResult }) {
+  quizReturnHomeAfterClose = false;
   const session = new MechanicQuizSession({
     action,
     buildId,
@@ -1016,7 +1518,7 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
       }
       notices.garage = startRes.brokeItem
         ? `Repair in-place completed, but ${partName} broke and stayed installed!`
-        : `Teacher mode: skill check skipped for ${partName}.`;
+        : '';
       return;
     }
 
@@ -1159,11 +1661,16 @@ function closeSkillCheckQuiz() {
   const wasJob = Boolean(activeQuiz && activeQuiz.isJob);
   const pendingToolBreak = Boolean(activeQuiz && !activeQuiz.isJob && activeQuiz.brokeTool);
   const brokenToolName = activeQuiz && activeQuiz.brokeToolName;
+  const shouldGoHome = quizReturnHomeAfterClose;
+  quizReturnHomeAfterClose = false;
   activeQuiz = null;
   activeQuizCallback = null;
   quizState = null;
   if (wasJob && gameState.sessionMode === 'WORLD' && gameState.worldStopPoi) {
     leaveWorldStop();
+  }
+  if (shouldGoHome) {
+    sendHomeAtMidnight({ fromQuiz: true });
   }
   if (pendingToolBreak) {
     openToolBrokenModal(brokenToolName);
@@ -1182,10 +1689,17 @@ async function handleQuizAnswer(choiceIdx) {
 
     if (res && res.player) {
       playerStore.applyServerState(res.player, { force: true });
+      garage.syncUI();
+      if (gameState.sessionMode === 'WORLD') {
+        gameState.worldClock = formatCareerClock(playerStore.getCareer());
+      }
     }
     if (res && res.advancedDay) {
-      await sendHomeAtMidnight({ fromQuiz: true });
-      return;
+      if (session.isJob || !res.done) {
+        await sendHomeAtMidnight({ fromQuiz: true });
+        return;
+      }
+      quizReturnHomeAfterClose = true;
     }
 
     if (session.isJob) {
@@ -1687,6 +2201,15 @@ function confirmOnlineModeSelect(idx) {
   }
 }
 
+function restoreRaceExtrasAfterSession() {
+  // Race clones drop trailer + cargo; garage builds keep them installed/stowed.
+  // Clearing the session stash "reattaches" for play after the race/tournament.
+  // `reattachRaceExtras` / `EXTRA_PARTS` remain for a future pit-swap update.
+  gameState.raceExtras = null;
+  if (gameState.tournament) gameState.tournament.raceExtras = null;
+  if (gameState.contest) gameState.contest.raceExtras = null;
+}
+
 function openMainMenu({ reopenOnlineModal = false } = {}) {
   gateAuthOpen = false;
   gateAuthError = '';
@@ -1705,6 +2228,7 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   practiceCustomMapModal = null;
   finishData = null;
   finishScreenSeq += 1;
+  restoreRaceExtrasAfterSession();
   gameState.mode = 'GARAGE_HUB';
   gameState.hubRoom = 'main';
   gameState.tournament = null;
@@ -1758,14 +2282,18 @@ function hubActionsForRoom(room) {
     ];
   }
   if (room === 'leave') {
-    const buttons = [{ label: "MOM'S MINIVAN", onClick: () => startWorldDrive(makeMinivanBuild()) }];
-    playerStore.getBuilds().forEach((build, idx) => {
-      if (!build || build.listedForSale || build.stowedIn) return;
-      const stats = computeBuildStats(build);
-      if (!stats.isRaceReady) return;
-      buttons.push({ label: build.name, onClick: () => startWorldDrive(build, idx) });
-    });
-    return buttons;
+    const ready = listDriveableLeaveBuilds(
+      playerStore.getBuilds(),
+      (build) => statsForPlayerBuild(build).isRaceReady
+    );
+    // Loaner only when every other vehicle is missing a required part or still broken.
+    if (ready.length === 0) {
+      return [{ label: "MOM'S MINIVAN", onClick: () => startWorldDrive(makeMinivanBuild()) }];
+    }
+    return ready.map(({ build, idx }) => ({
+      label: build.name,
+      onClick: () => startWorldDrive(build, idx),
+    }));
   }
   if (room === 'calendar') {
     const c = playerStore.getCareer();
@@ -1803,6 +2331,11 @@ async function ensureMasterMap() {
 
 async function startWorldDrive(build, buildIdx = null) {
   if (!build) return;
+  // The loaner is a fresh prebuilt. Never keep the garage's last active car.
+  if (build.isMinivan) {
+    build = makeMinivanBuild();
+    buildIdx = null;
+  }
   worldDriveBuild = build;
   if (Number.isInteger(buildIdx) && buildIdx >= 0 && !build.isMinivan) {
     playerStore.selectBuild(buildIdx);
@@ -1811,19 +2344,28 @@ async function startWorldDrive(build, buildIdx = null) {
   try {
     const mapDef = await ensureMasterMap();
     await ensureMapLoaded(mapDef, false);
-    const infoStats = computeBuildStats(build);
+    const cargoState = playerCargoState();
+    const infoStats = computeBuildStatsWithCargo(build, cargoState);
     const colorIdx = getBuildColorIdx(build);
-    const color = (LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0]).rgb;
-    applyPlayerLivery(gameState.assets, color, infoStats.body);
+    const color = build.isMinivan
+      ? MINIVAN_COLOR
+      : (LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0]).rgb;
+    if (build.isMinivan) {
+      applyCustomLivery(gameState.assets, MOM_MINIVAN_VEHICLE_ID, MINIVAN_COLOR, 'minivan');
+    } else {
+      applyPlayerLivery(gameState.assets, color, infoStats.body);
+    }
     let p2Build = null;
     let p2Color = null;
     if (gameState.player2Active) {
       const p2Info = getPlayer2BuildInfo(true);
       p2Build = (p2Info && p2Info.build) || build;
       const p2Idx = getBuildColorIdx(p2Build);
-      p2Color = (LIVERY_COLORS[p2Idx] || LIVERY_COLORS[0]).rgb;
-      if (p2Idx === colorIdx) p2Color = getPlayer2Color(color);
-      applyPlayer2Livery(gameState.assets, p2Color, computeBuildStats(p2Build).body);
+      p2Color = p2Build.isMinivan
+        ? MINIVAN_COLOR
+        : (LIVERY_COLORS[p2Idx] || LIVERY_COLORS[0]).rgb;
+      if (!p2Build.isMinivan && p2Idx === colorIdx) p2Color = getPlayer2Color(color);
+      applyPlayer2Livery(gameState.assets, p2Color, computeBuildStatsWithCargo(p2Build, cargoState).body);
     }
     const sim = createWorldSimulation({
       track: gameState.track,
@@ -1833,6 +2375,7 @@ async function startWorldDrive(build, buildIdx = null) {
       p2Color,
       player2Active: Boolean(gameState.player2Active && p2Build),
       seed: Math.floor(Math.random() * 0x7fffffff),
+      cargoState,
     });
     if (!sim.ok) throw new Error(sim.error || 'Could not start Cedar Valley');
     gameState.simState = sim;
@@ -1882,6 +2425,10 @@ function getWorldDriveLiveBuild() {
 }
 
 function worldDriveNeedsTow() {
+  const p = gameState.player;
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+  // Total wreck / OOB leaves the car undrivable — pause must offer TOW HOME.
+  if ((p && p.exploded) || (p2 && p2.exploded)) return true;
   if (!worldDriveBuild || worldDriveBuild.isMinivan) return false;
   const live = getWorldDriveLiveBuild();
   const stats = computeBuildStats(live || worldDriveBuild);
@@ -1947,9 +2494,21 @@ async function persistWorldBrokenParts(uids) {
   }
 }
 
+function refreshWorldDriveCargoWeight(racer = gameState.player) {
+  if (!racer || gameState.sessionMode !== 'WORLD') return;
+  const build = racer.liveBuild || worldDriveBuild;
+  if (!build) return;
+  const cargoWeightLbs = cargoWeightForBuild(playerCargoState(), build);
+  racer.cargoWeightLbs = cargoWeightLbs;
+  const newStats = computeBuildStats(build, { cargoWeightLbs });
+  racer.spec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
+}
+
 function recomputeWorldPlayerFromLiveBuild(racer) {
   if (!racer || !racer.liveBuild) return;
-  const newStats = computeBuildStats(racer.liveBuild);
+  const newStats = computeBuildStats(racer.liveBuild, {
+    cargoWeightLbs: racer.cargoWeightLbs || cargoWeightForBuild(playerCargoState(), racer.liveBuild),
+  });
   const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
   racer.spec = newSpec;
   racer._partHooks = newStats._compiledHooks || null;
@@ -2161,8 +2720,7 @@ async function openWorldStop(poi) {
     return;
   }
   if (poi.kind === 'gravel') {
-    gameState.shopRepair = true;
-    openGarage('WORLD');
+    openDock(false, 'WORLD', 'repair');
     return;
   }
   if (poi.kind === 'dusty') {
@@ -2182,13 +2740,190 @@ async function openWorldStop(poi) {
   syncUICanvasVisibility();
 }
 
-function openDock(trade = false, returnMode = null) {
+function shopRepairPrice(def, quality) {
+  if (!def) return 0;
+  return Math.max(10, Math.round(getRainforestPrice(def.baseCost, quality || 'STANDARD') * 0.5 / 10) * 10);
+}
+
+function cargoGridItem(state, item, loaded) {
+  let partId = null;
+  if (item.kind === 'part') {
+    const inst = (state.inventory || []).find((p) => p && p.uid === item.uid);
+    partId = inst ? inst.partId : item.partId || null;
+  }
+  return {
+    ...item,
+    partId,
+    loaded: Boolean(loaded),
+    highlight: Boolean(loaded),
+    id: item.uid || item.buildId,
+    inspect: [
+      item.name,
+      item.quality ? String(item.quality) : '',
+      item.broken ? 'BROKEN' : '',
+      loaded ? 'IN THIS CONTAINER' : 'LOOSE',
+      `${item.cargo || 1} CARGO`,
+      loaded ? 'SELECT TO UNLOAD' : 'SELECT TO LOAD',
+    ].filter(Boolean),
+  };
+}
+
+function buildCargoInventory(state) {
+  const containers = listContainers(state).map((c) => {
+    const used = cargoUsed(state, c.key);
+    return {
+      ...c,
+      used,
+      detail: `${used}/${c.capacity}`,
+      inspect: [
+        c.name,
+        `${used}/${c.capacity} CARGO`,
+        c.holds === 'crate' ? 'HOLDS ONE BARE CHASSIS' : (c.holds === 'haul' ? 'HOLDS HAUL' : 'HOLDS LOOSE PARTS'),
+      ],
+    };
+  });
+  if (!containers.some((c) => c.key === gameState.dockKey)) {
+    gameState.dockKey = containers[0] ? containers[0].key : null;
+  }
+  const selected = containers.find((c) => c.key === gameState.dockKey) || null;
+  const items = [];
+  if (selected) {
+    for (const item of cargoContents(state, selected.key)) items.push(cargoGridItem(state, item, true));
+    for (const item of looseCargoItems(state)) {
+      const payload = item.kind === 'chassis'
+        ? { kind: 'chassis', buildId: item.buildId }
+        : { kind: 'part', uid: item.uid };
+      if (canLoad(state, selected.key, payload).ok) items.push(cargoGridItem(state, item, false));
+    }
+  }
+  return {
+    kind: 'cargo',
+    title: 'DOCK',
+    containers,
+    items,
+    cols: 6,
+    action: null,
+    selectedKey: selected && selected.key,
+  };
+}
+
+function buildTradeInventory(state) {
+  const slots = gameState.tradeSlots || [null, null, null];
+  const picked = new Set(slots.filter(Boolean).map((s) => s.uid));
+  const containers = [0, 1, 2].map((i) => {
+    const slot = slots[i];
+    return {
+      key: `slot-${i}`,
+      name: slot ? slot.name : `SLOT ${i + 1}`,
+      detail: slot ? String(slot.quality || 'PART') : 'EMPTY',
+      inspect: slot
+        ? [slot.name, String(slot.quality || ''), 'SELECT TO CLEAR']
+        : [`SLOT ${i + 1}`, 'EMPTY', 'PICK A PART ON THE RIGHT'],
+    };
+  });
+  const items = looseCargoItems(state)
+    .filter((item) => item.kind === 'part' && !item.trailer && !picked.has(item.uid))
+    .map((item) => cargoGridItem(state, item, false));
+  const filled = slots.filter(Boolean);
+  const preview = filled.length === 3 ? tradeUpPreview(filled) : null;
+  return {
+    kind: 'trade',
+    title: "DUSTY'S DIRTPILE",
+    containers,
+    items,
+    cols: 6,
+    action: {
+      label: preview && preview.ok ? 'TRADE UP' : 'LOAD 3 PARTS',
+      enabled: Boolean(preview && preview.ok),
+      inspect: preview && preview.ok
+        ? [`REWARD: ${preview.label}`, 'THE THREE PARTS ARE SPENT']
+        : ['LOAD THREE LOOSE PARTS'],
+    },
+    selectedKey: null,
+  };
+}
+
+function buildRepairInventory(state) {
+  const containers = [{
+    key: 'inv',
+    name: 'INVENTORY',
+    detail: 'LOOSE',
+    inspect: ['BROKEN PARTS IN INVENTORY', 'REPAIR KEEPS THEM THERE'],
+  }];
+  for (const build of state.builds || []) {
+    if (!build || build.listedForSale) continue;
+    const broken = getAllInstalledParts(build).filter((p) => p && p.broken);
+    if (!broken.length) continue;
+    containers.push({
+      key: `b:${build.id}`,
+      name: build.name || 'VEHICLE',
+      detail: `${broken.length} BROKEN`,
+      buildId: build.id,
+      inspect: [build.name || 'VEHICLE', `${broken.length} BROKEN INSTALLED`, 'REPAIR IN PLACE — STAYS ON THE CAR'],
+    });
+  }
+  if (!containers.some((c) => c.key === gameState.dockKey)) gameState.dockKey = 'inv';
+  const selected = containers.find((c) => c.key === gameState.dockKey) || containers[0];
+  const items = [];
+  const pushRepair = (inst, build) => {
+    const def = PARTS_CATALOG[inst.partId];
+    if (!def) return;
+    const price = shopRepairPrice(def, inst.quality);
+    items.push({
+      kind: 'part',
+      uid: inst.uid,
+      partId: inst.partId,
+      name: def.name,
+      quality: inst.quality,
+      broken: true,
+      buildId: build ? build.id : null,
+      inPlace: Boolean(build),
+      price,
+      highlight: false,
+      inspect: [
+        def.name,
+        String(inst.quality || 'STANDARD'),
+        build ? `ON ${build.name}` : 'IN INVENTORY',
+        `${build ? 'REPAIR IN PLACE' : 'REPAIR'} $${price.toLocaleString()}`,
+        build ? 'STAYS INSTALLED' : 'STAYS IN INVENTORY',
+      ],
+    });
+  };
+  if (!selected || selected.key === 'inv') {
+    for (const inst of state.inventory || []) {
+      if (inst && inst.broken && !inst.listedForSale) pushRepair(inst, null);
+    }
+  } else {
+    const build = (state.builds || []).find((b) => b && `b:${b.id}` === selected.key);
+    if (build) {
+      for (const inst of getAllInstalledParts(build)) {
+        if (inst && inst.broken) pushRepair(inst, build);
+      }
+    }
+  }
+  if (selected) selected.detail = selected.key === 'inv' ? `${items.length} BROKEN` : selected.detail;
+  return {
+    kind: 'repair',
+    title: 'HEAVY METAL',
+    containers,
+    items,
+    cols: 6,
+    action: null,
+    selectedKey: selected && selected.key,
+  };
+}
+
+function openDock(trade = false, returnMode = null, kind = null) {
   gameState.dockReturnMode = returnMode != null ? returnMode : gameState.mode;
-  gameState.dockTrade = trade;
-  gameState.dockKey = null;
+  gameState.invKind = kind || (trade ? 'trade' : 'cargo');
+  gameState.dockTrade = gameState.invKind === 'trade';
+  gameState.dockKey = gameState.invKind === 'repair' ? 'inv' : null;
   gameState.tradeSlots = [null, null, null];
   gameState.mode = 'DOCK';
-  menuNav.hubIdx = 0;
+  menuNav.invZone = 'grid';
+  menuNav.invListIdx = 0;
+  menuNav.invGridIdx = 0;
+  menuUI.resetScroll('inventory');
   syncUICanvasVisibility();
 }
 
@@ -2234,41 +2969,10 @@ function buildWorldStopView() {
 function buildDockView() {
   if (gameState.mode !== 'DOCK') return null;
   const state = playerCargoState();
-  if (gameState.dockTrade) {
-    const loose = looseCargoItems(state).filter((item) => item.kind === 'part' && !item.trailer);
-    const slots = gameState.tradeSlots || [null, null, null];
-    const picked = slots.filter(Boolean);
-    const preview = picked.length === 3 ? tradeUpPreview(picked) : null;
-    return {
-      trade: true,
-      tradeSlots: slots,
-      canTrade: Boolean(preview && preview.ok),
-      tradeLabel: preview && preview.ok ? `TRADE UP → ${preview.label}` : 'LOAD 3 PARTS',
-      loose: loose.map((item) => ({
-        ...item,
-        label: `${item.name} • ${item.quality}`,
-      })),
-    };
-  }
-  const containers = listContainers(state).map((c) => ({ ...c, used: cargoUsed(state, c.key) }));
-  const key = gameState.dockKey || (containers[0] && containers[0].key) || null;
-  const contents = key ? cargoContents(state, key) : [];
-  const contentIds = new Set(contents.map((item) => item.uid || item.buildId));
-  const rows = [
-    ...contents.map((item) => ({
-      ...item,
-      loaded: true,
-      highlight: true,
-      label: `UNLOAD ${item.name}`,
-    })),
-    ...looseCargoItems(state).filter((item) => !contentIds.has(item.uid || item.buildId)).map((item) => ({
-      ...item,
-      loaded: false,
-      highlight: false,
-      label: `LOAD ${item.name}${item.kind === 'chassis' ? ' • 8' : ''}`,
-    })),
-  ];
-  return { trade: false, containers, selectedKey: key, rows };
+  const kind = gameState.invKind || (gameState.dockTrade ? 'trade' : 'cargo');
+  if (kind === 'trade') return buildTradeInventory(state);
+  if (kind === 'repair') return buildRepairInventory(state);
+  return buildCargoInventory(state);
 }
 
 function handleDockRow(row) {
@@ -2290,6 +2994,104 @@ function toggleTradeSlot(idx) {
   const slots = gameState.tradeSlots || [null, null, null];
   slots[idx] = null;
   gameState.tradeSlots = slots;
+}
+
+function selectInventoryContainer(idx) {
+  const view = buildDockView();
+  if (!view || !view.containers[idx]) return;
+  menuNav.invListIdx = idx;
+  menuNav.invZone = 'list';
+  if (view.kind === 'trade') {
+    if ((gameState.tradeSlots || [])[idx]) toggleTradeSlot(idx);
+    return;
+  }
+  gameState.dockKey = view.containers[idx].key;
+  menuNav.invGridIdx = 0;
+  menuUI.resetScroll('inventory');
+}
+
+function activateInventoryItem(idx) {
+  const view = buildDockView();
+  const item = view && view.items ? view.items[idx] : null;
+  if (!item) return;
+  menuNav.invGridIdx = idx;
+  menuNav.invZone = 'grid';
+  if (view.kind === 'repair') {
+    gravelRepair(item.uid, item.buildId || null);
+    return;
+  }
+  if (view.kind === 'trade') {
+    const slots = gameState.tradeSlots || [null, null, null];
+    const empty = slots.findIndex((slot) => !slot);
+    if (empty >= 0) {
+      slots[empty] = item;
+      gameState.tradeSlots = slots;
+    }
+    return;
+  }
+  handleDockRow(item);
+}
+
+function handleInventoryNav(nav, jp) {
+  const view = buildDockView();
+  if (!view) return;
+  const listCount = view.containers.length;
+  const gridCount = view.items.length;
+  const cols = view.cols || 6;
+  if (menuNav.invZone === 'action') {
+    if (nav.up || nav.left) {
+      menuNav.invZone = 'list';
+      menuNav.invListIdx = Math.max(0, listCount - 1);
+      audio.playMenuMove();
+    } else if (jp.a && view.action && view.action.enabled) {
+      confirmTradeUp();
+    }
+    return;
+  }
+  if (menuNav.invZone !== 'grid' || gridCount === 0) {
+    menuNav.invZone = 'list';
+    if (nav.right && gridCount > 0) {
+      menuNav.invZone = 'grid';
+      audio.playMenuMove();
+      return;
+    }
+    if (nav.down && view.action && menuNav.invListIdx >= listCount - 1) {
+      menuNav.invZone = 'action';
+      audio.playMenuMove();
+      return;
+    }
+    const next = moveLinear(menuNav.invListIdx || 0, Math.max(1, listCount), {
+      left: Boolean(nav.left),
+      up: Boolean(nav.up),
+      down: Boolean(nav.down),
+      right: false,
+    }, false);
+    if (listCount > 0 && next !== menuNav.invListIdx) {
+      menuNav.invListIdx = next;
+      const container = view.containers[next];
+      if (container && view.kind !== 'trade') {
+        gameState.dockKey = container.key;
+        menuNav.invGridIdx = 0;
+        menuUI.resetScroll('inventory');
+      }
+      audio.playMenuMove();
+    } else if (jp.a && view.kind === 'trade') {
+      selectInventoryContainer(menuNav.invListIdx || 0);
+    }
+    return;
+  }
+  if (nav.left && (menuNav.invGridIdx % cols) === 0) {
+    menuNav.invZone = 'list';
+    audio.playMenuMove();
+    return;
+  }
+  const nextGrid = moveGrid(menuNav.invGridIdx || 0, gridCount, cols, nav);
+  if (nextGrid !== menuNav.invGridIdx) {
+    menuNav.invGridIdx = nextGrid;
+    audio.playMenuMove();
+  } else if (jp.a) {
+    activateInventoryItem(menuNav.invGridIdx);
+  }
 }
 
 async function confirmTradeUp() {
@@ -2350,6 +3152,9 @@ async function postCargo(body) {
     return;
   }
   if (data.player) playerStore.applyServerState(data.player);
+  refreshWorldDriveCargoWeight(gameState.player);
+  if (gameState.player2) refreshWorldDriveCargoWeight(gameState.player2);
+  garage.syncUI();
   audio.playMenuSelect();
 }
 
@@ -2410,7 +3215,7 @@ function getLegalVehicleEntries({ maxClassId = null, allowIncomplete = false } =
       if (worldDriveBuild.isMinivan && worldAllowed.size === 0) return;
       if (!worldAllowed.has(build.id)) return;
     } else if (build.stowedIn) return;
-    const stats = computeBuildStats(build);
+    const stats = statsForPlayerBuild(build);
     if (!allowIncomplete && !stats.isRaceReady) return;
     const classCheck = maxClassId ? checkBuildClassEligibility(build, maxClassId) : null;
     if (classCheck && !classCheck.eligible) return;
@@ -2778,7 +3583,7 @@ function openOnlineLobby({ mode = 'single', cupId = 'blue-square', classId = 'ST
 
   if (!checkActiveBuildReady()) {
     const activeBuild = playerStore.getActiveBuild();
-    const activeStats = activeBuild ? computeBuildStats(activeBuild) : null;
+    const activeStats = activeBuild ? statsForPlayerBuild(activeBuild) : null;
     onlineClient.disconnect();
     onlineClient.lobbyState = {
       status: 'ERROR',
@@ -2932,6 +3737,8 @@ function openRainforest(fromMode, shopId = 'rainforest') {
   if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
   menuUI.commitBuildNameEdit();
   shopProfileId = shopId || 'rainforest';
+  const shopCats = getShopCategories(getShopProfile(shopProfileId));
+  if (!shopCats.some((c) => c.id === rfCategory)) rfCategory = shopCats[0].id;
   returnModeFromShop = fromMode;
   gameState.mode = 'RAINFOREST';
   menuNav.shopZone = 'CATS';
@@ -3020,11 +3827,15 @@ function pauseRace() {
   audio.silenceEngines(0.03);
   audio.playPause(true);
   syncUICanvasVisibility();
+  syncMenuInputGate();
 }
 
 function resumeRace() {
   if (gameState.mode !== 'PAUSED') return;
-  closeSettingsModal();
+  if (settingsModal) {
+    uiActions.closeSettings();
+    return;
+  }
   gameState.mode = pausedFromMode;
   // Holding the phone while paused shifts neutral — re-zero tilt to current pose.
   if (mobileInput.isTiltEnabled()) {
@@ -3168,7 +3979,8 @@ async function ensureMapLoaded(mapDef, isRain = false) {
   gameState.assets.trackMud = rainFlag ? bundle.trackMud : null;
   gameState.assets.trackScenery = bundle.trackScenery;
   gameState.assets.trackHeight = bundle.trackHeight;
-  gameState.assets.minimapCanvas = rainFlag && bundle.minimapRainCanvas ? bundle.minimapRainCanvas : bundle.minimapCanvas;
+  gameState.assets.minimapCanvas = bundle.previewCanvas || bundle.minimapCanvas;
+  gameState.assets.previewCanvas = bundle.previewCanvas || bundle.minimapCanvas;
   gameState.track = new Track(
     bundle.trackSurface,
     bundle.trackHeight,
@@ -3187,8 +3999,9 @@ async function ensureMapLoaded(mapDef, isRain = false) {
 function initCameraBehindRacer(cam, r) {
   if (!r) return;
   cam.angle = r.heading;
-  cam.x = r.x - Math.cos(r.heading) * MODE7.camBackDist;
-  cam.y = r.y - Math.sin(r.heading) * MODE7.camBackDist;
+  const backDist = MODE7.camBackDist + trailerCameraExtra(r);
+  cam.x = r.x - Math.cos(r.heading) * backDist;
+  cam.y = r.y - Math.sin(r.heading) * backDist;
   cam.z = r.z + MODE7.camHeight;
   cam.focalLength = MODE7.focalLength;
   cam.rumbleY = 0;
@@ -3267,13 +4080,17 @@ function setupRacers(includeAI, seed = null, { descriptor = null, allowIncomplet
   const p2Active = descriptor ? Boolean(descriptor.player2Active) : Boolean(gameState.player2Active);
   const p2Info = p2Active ? getPlayer2BuildInfo() : null;
 
+  const cargoState = playerCargoState();
+  // Race grid uses stripped builds from the descriptor (no trailer / cargo mass).
   const p1Build = (descriptor && descriptor.p1Build) || info.build;
-  const p1Stats = computeBuildStats(p1Build);
+  const p1CargoWeightLbs = 0;
+  const p1Stats = computeBuildStats(p1Build, { cargoWeightLbs: p1CargoWeightLbs });
   const p1ColorIdx = getBuildColorIdx(p1Build);
   const p1Color = (LIVERY_COLORS[p1ColorIdx] || LIVERY_COLORS[0]).rgb;
 
   const p2Build = p2Active ? ((descriptor && descriptor.p2Build) || (p2Info && p2Info.build) || p1Build) : null;
-  const p2Stats = p2Active ? computeBuildStats(p2Build) : null;
+  const p2CargoWeightLbs = 0;
+  const p2Stats = p2Active ? computeBuildStats(p2Build, { cargoWeightLbs: p2CargoWeightLbs }) : null;
   const p2ColorIdx = p2Active ? getBuildColorIdx(p2Build) : p1ColorIdx;
   const p2Color = p2Active
     ? (p2ColorIdx !== p1ColorIdx
@@ -3301,6 +4118,8 @@ function setupRacers(includeAI, seed = null, { descriptor = null, allowIncomplet
         ...descriptor,
         p1Color,
         p2Color,
+        p1CargoWeightLbs: 0,
+        p2CargoWeightLbs: 0,
       }
     : buildRaceDescriptor({
         mode: gameState.sessionMode || 'TIME_TRIAL',
@@ -3317,7 +4136,15 @@ function setupRacers(includeAI, seed = null, { descriptor = null, allowIncomplet
         aiVehicleIds,
         p1Color,
         p2Color,
+        cargoState,
       });
+
+  // Keep parked extras for the race/tournament duration (future pit-swap update).
+  const extrasStash = (effectiveDescriptor && effectiveDescriptor.extras)
+    || buildRaceExtrasStash(effectiveDescriptor.p1Extras, effectiveDescriptor.p2Extras);
+  gameState.raceExtras = extrasStash;
+  if (gameState.tournament) gameState.tournament.raceExtras = extrasStash;
+  if (gameState.contest) gameState.contest.raceExtras = extrasStash;
 
   const sim = createRaceSimulation(effectiveDescriptor, gameState.track, { allowIncomplete });
   if (!sim.ok) {
@@ -5759,9 +6586,14 @@ function handleBuyFaceSpaceListing(l, { fromGarageInspect = false } = {}) {
   });
 }
 
-function handleBuyRfChassis(ch, colorIdx = null, qualityId = null) {
-  const qId = qualityId || rfQuality;
+function handleBuyRfChassis(ch, colorIdx = null) {
   const profile = getShopProfile(shopProfileId);
+  if (profile.sellsChassis === false) {
+    audio.playMenuError();
+    notices.rf = 'This shop does not sell chassis.';
+    return;
+  }
+  const qId = 'STANDARD';
   const qObj = QUALITIES[qId] || QUALITIES.STANDARD;
   const price = Math.max(10, Math.round(getRainforestPrice(ch.baseCost, qId) * profile.priceMult / 10) * 10);
   const resolvedColorIdx = Number.isInteger(colorIdx) ? colorIdx : getChassisColorIdx(ch.id);
@@ -6257,6 +7089,8 @@ const uiActions = {
     }
   },
   selectContainer: (key) => { gameState.dockKey = key; },
+  invList: (idx) => selectInventoryContainer(idx),
+  invGrid: (idx) => activateInventoryItem(idx),
   dockRow: (row) => handleDockRow(row),
   tradeSlot: (idx) => toggleTradeSlot(idx),
   confirmTrade: () => confirmTradeUp(),
@@ -6493,8 +7327,8 @@ const uiActions = {
     menuUI.resetScroll('rainforest');
     menuNav.shopZone = getShopGridCount('RAINFOREST') > 0 ? 'GRID' : 'CATS';
   },
-  buyRfChassis: (ch, colorIdx) => handleBuyRfChassis(ch, colorIdx),
-  buyRfPart: (part) => handleBuyRfPart(part),
+  buyRfChassis: (ch, colorIdx, qualityId) => handleBuyRfChassis(ch, colorIdx, qualityId),
+  buyRfPart: (part, qualityId) => handleBuyRfPart(part, qualityId),
   buyRfTool: (tool) => handleBuyRfTool(tool),
   resumeRace: () => resumeRace(),
   restartRace: () => {
@@ -6543,6 +7377,9 @@ const menuNav = {
   shopZone: 'TABS', // 'TABS' | 'QUALITY' | 'CATS' | 'GRID'
   shopGridIdx: 0,
   pauseIdx: 0,
+  invZone: 'grid', // 'list' | 'grid' | 'action'
+  invListIdx: 0,
+  invGridIdx: 0,
   finishIdx: 0,
   finishRow: 0, // 0: bottom action buttons, 1: backup car picker row
   lastFocusId: null,
@@ -6600,7 +7437,6 @@ function getVehicleSelectFocusIds() {
   if (vehicleSelectModal.entries.length === 0 && vehicleSelectModal.canGoToGarage) {
     ids.push('veh-select-garage');
   }
-  ids.push('veh-select-cancel');
   return ids;
 }
 
@@ -6726,6 +7562,15 @@ function handleMenuBack() {
       audio.playMenuBack();
       openMainMenu();
     }
+  } else if (m === 'GARAGE_HUB') {
+    audio.playMenuBack();
+    uiActions.hubBack();
+  } else if (m === 'DOCK') {
+    audio.playMenuBack();
+    uiActions.closeDock();
+  } else if (m === 'WORLD_STOP') {
+    audio.playMenuBack();
+    leaveWorldStop();
   } else if (m === 'PAUSED') {
     resumeRace();
   } else if (m === 'FINISHED') {
@@ -6745,11 +7590,11 @@ function handleMenuBack() {
 function computeCurrentFocusId(showFocus) {
   if (!showFocus) return null;
   if (activeConfirm) {
-    return confirmBtnIdx === 0 ? 'confirm-ok-btn' : 'confirm-cancel-btn';
+    return 'confirm-ok-btn';
   }
   if (vehicleSelectModal) {
     const ids = getVehicleSelectFocusIds();
-    if (ids.length === 0) return 'veh-select-cancel';
+    if (ids.length === 0) return null;
     vehicleSelectIdx = Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx));
     return ids[vehicleSelectIdx];
   }
@@ -6771,31 +7616,14 @@ function computeCurrentFocusId(showFocus) {
     practiceWeatherIdx = Math.max(0, Math.min(opts.length - 1, practiceWeatherIdx));
     return `practice-weather-${practiceWeatherIdx}`;
   }
-  if (settingsModal) {
-    if (settingsTab === 'controls') {
-      const ids = getControlsFocusIds();
-      controlsFocusIdx = Math.max(0, Math.min(ids.length - 1, controlsFocusIdx));
-      return ids[controlsFocusIdx] || ids[0];
-    }
-    if (settingsTab === 'general') {
-      const ids = ['settings-reset-display-btn', 'settings-reload-btn', 'career-reset-btn', 'settings-close-btn'];
-      generalSettingsIdx = Math.max(0, Math.min(ids.length - 1, generalSettingsIdx));
-      return ids[generalSettingsIdx];
-    }
-    // audio tab
-    audioModalIdx = Math.max(0, Math.min(7, audioModalIdx));
-    if (audioModalIdx < 4) return `audio-row-${audioModalIdx}`;
-    if (audioModalIdx === 4) return 'audio-mute-btn';
-    if (audioModalIdx === 5) return 'audio-restart-btn';
-    if (audioModalIdx === 6) return 'audio-reset-btn';
-    return 'settings-close-btn';
-  }
+  if (settingsModal) return settingsFocusId();
   if (quizState) {
     if (quizState.choices && quizState.choices.length > 0) {
       const idx = Math.max(0, Math.min(quizState.choices.length - 1, quizChoiceIdx));
       return `quiz-choice-${idx}`;
     }
-    return 'quiz-cancel-btn';
+    if (quizState.done) return 'quiz-cancel-btn';
+    return null;
   }
 
   const m = gameState.mode;
@@ -6818,8 +7646,16 @@ function computeCurrentFocusId(showFocus) {
     return `stop-btn-${menuNav.hubIdx}`;
   }
   if (m === 'DOCK') {
-    menuNav.hubIdx = Math.max(0, menuNav.hubIdx || 0);
-    return `dock-row-${menuNav.hubIdx}`;
+    const view = buildDockView();
+    if (!view) return null;
+    if (menuNav.invZone === 'action' && view.action) return 'inv-act';
+    if (menuNav.invZone !== 'grid' || !view.items.length) {
+      if (!view.containers.length) return null;
+      menuNav.invListIdx = Math.max(0, Math.min(view.containers.length - 1, menuNav.invListIdx || 0));
+      return `inv-list-${menuNav.invListIdx}`;
+    }
+    menuNav.invGridIdx = Math.max(0, Math.min(view.items.length - 1, menuNav.invGridIdx || 0));
+    return `inv-grid-${menuNav.invGridIdx}`;
   }
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
@@ -6853,9 +7689,7 @@ function computeCurrentFocusId(showFocus) {
     }
     return 'online-tourn-start-btn';
   }
-  if (m === 'ONLINE_LOBBY') {
-    return 'online-lobby-back-btn';
-  }
+  if (m === 'ONLINE_LOBBY') return null;
   if (m === 'TIMETRIAL_MENU') {
     const locked = Boolean(getLockedTTCupId());
     if (locked) {
@@ -6938,7 +7772,7 @@ function computeCurrentFocusId(showFocus) {
       menuNav.shopZone = 'CATS';
     }
     if (menuNav.shopZone === 'CATS') {
-      const catIdx = Math.max(0, RAINFOREST_CATEGORIES.findIndex((c) => c.id === rfCategory));
+      const catIdx = Math.max(0, getShopCategories(getShopProfile(shopProfileId)).findIndex((c) => c.id === rfCategory));
       return `rf-cat-${catIdx}`;
     }
     const qIdx = Math.max(0, RF_QUALITY_ORDER.indexOf(rfQuality));
@@ -6960,6 +7794,8 @@ function computeCurrentFocusId(showFocus) {
 }
 
 function handleGamepadMenuActions(pads) {
+  syncMenuInputGate();
+  pads = gateMenuPads(pads);
   const pad = pads.p1;
   const pad2 = pads.p2;
   const connectedCount = pads.connectedCount;
@@ -7007,7 +7843,7 @@ function handleGamepadMenuActions(pads) {
   }
 
   if (!pad.connected) {
-    menuNav.lastFocusId = null;
+    if (!menuCursorLatched) menuNav.lastFocusId = null;
     return;
   }
 
@@ -7018,93 +7854,23 @@ function handleGamepadMenuActions(pads) {
   }
 
   if (activeConfirm) {
-    if (nav.left || nav.right || nav.up || nav.down) confirmBtnIdx ^= 1;
-    if (jp.a) {
-      if (confirmBtnIdx === 0) acceptConfirmModal();
-      else handleMenuBack();
-    } else if (jp.b) {
-      handleMenuBack();
-    }
+    confirmBtnIdx = 0;
+    if (jp.a || jp.start) acceptConfirmModal();
+    else if (jp.b) handleMenuBack();
     return;
   }
 
   if (settingsModal) {
-    if (settingsTab === 'controls') {
-      if (controlsTestMode) {
-        if (pad.faceJustPressed && pad.faceJustPressed.b) {
-          controlsTestMode = false;
-          audio.playMenuBack();
-        }
-        return;
-      }
-      const focusIds = getControlsFocusIds();
-      if (nav.left || nav.up) {
-        controlsFocusIdx = (controlsFocusIdx + focusIds.length - 1) % focusIds.length;
-        audio.playMenuMove();
-      } else if (nav.right || nav.down) {
-        controlsFocusIdx = (controlsFocusIdx + 1) % focusIds.length;
-        audio.playMenuMove();
-      }
-      if (jp.a) {
-        const focused = focusIds[controlsFocusIdx];
-        if (focused === 'settings-tab-audio') uiActions.setSettingsTab('audio');
-        else if (focused === 'settings-tab-controls') uiActions.setSettingsTab('controls');
-        else if (focused === 'settings-tab-general') uiActions.setSettingsTab('general');
-        else if (focused === 'controls-test-btn') uiActions.toggleControlsTest();
-        else if (focused === 'controls-swap-btn') uiActions.toggleABXYSwap();
-        else if (focused === 'controls-onehanded-btn') uiActions.toggleOneHandedControls();
-        else if (focused === 'controls-rumble-btn') uiActions.toggleRumble();
-        else if (focused === 'settings-close-btn') uiActions.closeSettings();
-      } else if (jp.b || jp.start) {
-        handleMenuBack();
+    if (settingsTab === 'controls' && controlsTestMode) {
+      if ((pad.faceJustPressed && pad.faceJustPressed.b) || jp.b) {
+        controlsTestMode = false;
+        audio.playMenuBack();
       }
       return;
     }
-    if (settingsTab === 'general') {
-      const count = 4;
-      if (nav.left || nav.up) {
-        generalSettingsIdx = (generalSettingsIdx + count - 1) % count;
-        audio.playMenuMove();
-      } else if (nav.right || nav.down) {
-        generalSettingsIdx = (generalSettingsIdx + 1) % count;
-        audio.playMenuMove();
-      }
-      if (jp.a || jp.start) {
-        if (generalSettingsIdx === 0) uiActions.resetDisplay();
-        else if (generalSettingsIdx === 1) uiActions.reloadGame();
-        else if (generalSettingsIdx === 2) uiActions.resetCareer();
-        else uiActions.closeSettings();
-      } else if (jp.b) {
-        handleMenuBack();
-      }
-      return;
-    }
-    // audio tab
-    if (nav.up) {
-      audioModalIdx = (audioModalIdx + 7) % 8;
-      audio.playMenuMove();
-    } else if (nav.down) {
-      audioModalIdx = (audioModalIdx + 1) % 8;
-      audio.playMenuMove();
-    } else if (nav.left || nav.right) {
-      if (audioModalIdx < 4) {
-        const delta = nav.left ? -0.05 : 0.05;
-        uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
-      } else if (audioModalIdx >= 5) {
-        audioModalIdx = nav.left
-          ? (audioModalIdx === 5 ? 7 : audioModalIdx - 1)
-          : (audioModalIdx === 7 ? 5 : audioModalIdx + 1);
-        audio.playMenuMove();
-      }
-    }
-    if (jp.a || jp.start) {
-      if (audioModalIdx === 4) uiActions.toggleMute();
-      else if (audioModalIdx === 5) uiActions.restartAudio();
-      else if (audioModalIdx === 6) uiActions.resetAudioVolumes();
-      else if (audioModalIdx === 7) uiActions.closeSettings();
-    } else if (jp.b) {
-      handleMenuBack();
-    }
+    if (nav.up || nav.down || nav.left || nav.right) applySettingsNav(nav);
+    if (jp.a || jp.start) activateSettingsFocus();
+    else if (jp.b) handleMenuBack();
     return;
   }
 
@@ -7114,17 +7880,14 @@ function handleGamepadMenuActions(pads) {
     const vsmNav = vsmPad.nav;
     const ids = getVehicleSelectFocusIds();
     if (ids.length > 0) {
-      if (vsmNav.up || vsmNav.left) {
-        vehicleSelectIdx = (vehicleSelectIdx + ids.length - 1) % ids.length;
-        audio.playMenuMove();
-      } else if (vsmNav.down || vsmNav.right) {
-        vehicleSelectIdx = (vehicleSelectIdx + 1) % ids.length;
+      const nextIdx = moveLinear(vehicleSelectIdx, ids.length, vsmNav, true);
+      if (nextIdx !== vehicleSelectIdx) {
+        vehicleSelectIdx = nextIdx;
         audio.playMenuMove();
       }
       if (vsmJp.a || vsmJp.start) {
         const targetId = ids[Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx))];
-        if (targetId === 'veh-select-cancel') handleMenuBack();
-        else if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
+        if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
         else if (targetId && targetId.startsWith('veh-select-')) {
           confirmVehicleSelect(Number(targetId.slice('veh-select-'.length)));
         }
@@ -7141,21 +7904,11 @@ function handleGamepadMenuActions(pads) {
     const len = opts.length;
     const cols = 2;
     if (len > 0) {
-      const moveOnlineFocus = (nextIdx) => {
-        let idx = ((nextIdx % len) + len) % len;
-        for (let i = 0; i < len; i++) {
-          if (!opts[idx]?.disabled) {
-            onlineModeIdx = idx;
-            audio.playMenuMove();
-            return;
-          }
-          idx = (idx + (nextIdx >= onlineModeIdx ? 1 : len - 1)) % len;
-        }
-      };
-      if (nav.left) moveOnlineFocus(onlineModeIdx - 1);
-      else if (nav.right) moveOnlineFocus(onlineModeIdx + 1);
-      else if (nav.up) moveOnlineFocus(onlineModeIdx - cols);
-      else if (nav.down) moveOnlineFocus(onlineModeIdx + cols);
+      const nextOnline = moveGrid(onlineModeIdx, len, cols, nav);
+      if (nextOnline !== onlineModeIdx && !opts[nextOnline]?.disabled) {
+        onlineModeIdx = nextOnline;
+        audio.playMenuMove();
+      }
       if (jp.a || jp.start) {
         confirmOnlineModeSelect(onlineModeIdx);
       }
@@ -7170,11 +7923,9 @@ function handleGamepadMenuActions(pads) {
     const maps = practiceCustomMapModal.maps || [];
     const len = maps.length;
     if (len > 0 && !practiceCustomMapModal.loading && !practiceCustomMapModal.selecting) {
-      if (nav.up || nav.left) {
-        practiceCustomMapIdx = (practiceCustomMapIdx + len - 1) % len;
-        audio.playMenuMove();
-      } else if (nav.down || nav.right) {
-        practiceCustomMapIdx = (practiceCustomMapIdx + 1) % len;
+      const nextMap = moveLinear(practiceCustomMapIdx, len, nav, true);
+      if (nextMap !== practiceCustomMapIdx) {
+        practiceCustomMapIdx = nextMap;
         audio.playMenuMove();
       }
       if (jp.a || jp.start) {
@@ -7191,11 +7942,9 @@ function handleGamepadMenuActions(pads) {
     const opts = practiceWeatherModal.options || [];
     const len = opts.length;
     if (len > 0) {
-      if (nav.up || nav.left) {
-        practiceWeatherIdx = (practiceWeatherIdx + len - 1) % len;
-        audio.playMenuMove();
-      } else if (nav.down || nav.right) {
-        practiceWeatherIdx = (practiceWeatherIdx + 1) % len;
+      const nextWeather = moveLinear(practiceWeatherIdx, len, nav, true);
+      if (nextWeather !== practiceWeatherIdx) {
+        practiceWeatherIdx = nextWeather;
         audio.playMenuMove();
       }
       if (jp.a || jp.start) {
@@ -7223,10 +7972,13 @@ function handleGamepadMenuActions(pads) {
   if (quizState) {
     const choiceLen = (quizState.choices || []).length;
     if (choiceLen > 0) {
-      if (nav.up) quizChoiceIdx = (quizChoiceIdx + choiceLen - 1) % choiceLen;
-      else if (nav.down) quizChoiceIdx = (quizChoiceIdx + 1) % choiceLen;
+      const nextChoice = moveLinear(quizChoiceIdx, choiceLen, nav, true);
+      if (nextChoice !== quizChoiceIdx) {
+        quizChoiceIdx = nextChoice;
+        audio.playMenuMove();
+      }
       if (jp.a) handleQuizAnswer(quizChoiceIdx);
-    } else if (jp.a) {
+    } else if (jp.a && quizState.done) {
       handleMenuBack();
     }
     if (jp.b) {
@@ -7242,10 +7994,27 @@ function handleGamepadMenuActions(pads) {
       if (!gameState.player2Active) gameState.player2BuildIdx = null;
       audio.playMenuSelect();
     }
-    if (nav.up || nav.left) menuNav.hubIdx = Math.max(0, (menuNav.hubIdx || 0) - 1);
-    else if (nav.down || nav.right) menuNav.hubIdx = (menuNav.hubIdx || 0) + 1;
-    else if (jp.a || jp.start) menuUI.activateItemById(computeCurrentFocusId(true));
-    else if (jp.b) {
+    if (m === 'GARAGE_HUB') {
+      const count = Math.max(1, hubActionsForRoom(gameState.hubRoom || 'main').length);
+      const nextHub = moveGrid(menuNav.hubIdx || 0, count, 2, nav);
+      if (nextHub !== menuNav.hubIdx) {
+        menuNav.hubIdx = nextHub;
+        audio.playMenuMove();
+      }
+    } else if (m === 'WORLD_STOP') {
+      const view = buildWorldStopView();
+      const count = Math.max(1, view && view.buttons ? view.buttons.length : 1);
+      const nextStop = moveLinear(menuNav.hubIdx || 0, count, nav, true);
+      if (nextStop !== menuNav.hubIdx) {
+        menuNav.hubIdx = nextStop;
+        audio.playMenuMove();
+      }
+    } else if (nav.up || nav.down || nav.left || nav.right || jp.a) {
+      handleInventoryNav(nav, jp);
+    }
+    if (jp.a || jp.start) {
+      if (m !== 'DOCK') menuUI.activateItemById(computeCurrentFocusId(true));
+    } else if (jp.b) {
       if (m === 'WORLD_STOP') leaveWorldStop();
       else if (m === 'DOCK') uiActions.closeDock();
       else uiActions.hubBack();
@@ -7254,11 +8023,13 @@ function handleGamepadMenuActions(pads) {
   }
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
-      if (nav.left) menuNav.titleTopIdx = (menuNav.titleTopIdx + 1) % 2;
-      else if (nav.right) menuNav.titleTopIdx = (menuNav.titleTopIdx + 1) % 2;
-      else if (nav.down) {
+      if (nav.down) {
         menuNav.titleZone = 'MODES';
         menuNav.titleIdx = menuNav.titleTopIdx === 0 ? 0 : 1;
+        audio.playMenuMove();
+      } else if (nav.left || nav.right || nav.up) {
+        menuNav.titleTopIdx ^= 1;
+        audio.playMenuMove();
       } else if (jp.a || jp.start) {
         if (menuNav.titleTopIdx === 0) uiActions.openSettings();
         else uiActions.exitToGate();
@@ -7266,24 +8037,14 @@ function handleGamepadMenuActions(pads) {
         handleMenuBack();
       }
     } else {
-      // 2x2: 0 career | 1 time trial / 2 online | 3 build
-      if (nav.left || nav.right) {
-        menuNav.titleIdx ^= 1;
+      if (nav.up && menuNav.titleIdx < 2) {
+        menuNav.titleZone = 'TOPBAR';
+        menuNav.titleTopIdx = menuNav.titleIdx === 0 ? 0 : 1;
         audio.playMenuMove();
-      } else if (nav.up) {
-        if (menuNav.titleIdx < 2) {
-          menuNav.titleZone = 'TOPBAR';
-          menuNav.titleTopIdx = menuNav.titleIdx === 0 ? 0 : 1;
-        } else {
-          menuNav.titleIdx -= 2;
-          audio.playMenuMove();
-        }
-      } else if (nav.down) {
-        if (menuNav.titleIdx >= 2) {
-          menuNav.titleZone = 'TOPBAR';
-          menuNav.titleTopIdx = menuNav.titleIdx === 2 ? 0 : 1;
-        } else {
-          menuNav.titleIdx += 2;
+      } else {
+        const nextTitle = moveGrid(menuNav.titleIdx, 4, 2, nav);
+        if (nextTitle !== menuNav.titleIdx) {
+          menuNav.titleIdx = nextTitle;
           audio.playMenuMove();
         }
       }
@@ -7296,18 +8057,9 @@ function handleGamepadMenuActions(pads) {
       }
     }
   } else if (m === 'BUILD_MENU') {
-    // 2 top (0 Garage, 1 Practice) / 3 bottom (2 Job, 3 FaceSpace, 4 Rainforest)
-    if (nav.left) {
-      if (menuNav.buildIdx <= 1) menuNav.buildIdx ^= 1;
-      else menuNav.buildIdx = menuNav.buildIdx === 2 ? 4 : menuNav.buildIdx - 1;
-      audio.playMenuMove();
-    } else if (nav.right) {
-      if (menuNav.buildIdx <= 1) menuNav.buildIdx ^= 1;
-      else menuNav.buildIdx = menuNav.buildIdx === 4 ? 2 : menuNav.buildIdx + 1;
-      audio.playMenuMove();
-    } else if (nav.up || nav.down) {
-      if (menuNav.buildIdx <= 1) menuNav.buildIdx = menuNav.buildIdx === 0 ? 2 : 4;
-      else menuNav.buildIdx = menuNav.buildIdx === 4 ? 1 : 0;
+    const nextBuild = moveBuildIdx(menuNav.buildIdx, nav);
+    if (nextBuild !== menuNav.buildIdx) {
+      menuNav.buildIdx = nextBuild;
       audio.playMenuMove();
     }
     if (jp.a || jp.start) {
@@ -7323,9 +8075,11 @@ function handleGamepadMenuActions(pads) {
       if ((nav.left || nav.up) && buildCount > 1) {
         garage.selectDisplayedBuild((garage.getDisplayedBuildIndex() + buildCount - 1) % buildCount);
         menuUI.resetScroll('garageInspector');
+        audio.playMenuMove();
       } else if ((nav.right || nav.down) && buildCount > 1) {
         garage.selectDisplayedBuild((garage.getDisplayedBuildIndex() + 1) % buildCount);
         menuUI.resetScroll('garageInspector');
+        audio.playMenuMove();
       } else if (jp.a) {
         audio.playMenuSelect();
         garageInspectorLocked = false;
@@ -7342,6 +8096,7 @@ function handleGamepadMenuActions(pads) {
       if (step !== 0) {
         garageInspectorLocked = false;
         menuNav.garageRadialIdx = (menuNav.garageRadialIdx + step + radialCount) % radialCount;
+        audio.playMenuMove();
         if (menuNav.garageRadialIdx < GARAGE_RADIAL_SLOTS.length) {
           const slot = GARAGE_RADIAL_SLOTS[menuNav.garageRadialIdx];
           if (slot) {
@@ -7369,21 +8124,24 @@ function handleGamepadMenuActions(pads) {
         garageInspectorLocked = false;
         menuNav.garageZone = 'RADIAL';
       } else {
-        if (nav.up || nav.left) menuNav.garageInspIdx = (menuNav.garageInspIdx + inspIds.length - 1) % inspIds.length;
-        else if (nav.down || nav.right) menuNav.garageInspIdx = (menuNav.garageInspIdx + 1) % inspIds.length;
-        else if (jp.a) menuUI.activateItemById(inspIds[menuNav.garageInspIdx]);
+        const nextInsp = moveLinear(menuNav.garageInspIdx, inspIds.length, nav, true);
+        if (nextInsp !== menuNav.garageInspIdx) {
+          menuNav.garageInspIdx = nextInsp;
+          audio.playMenuMove();
+        } else if (jp.a) menuUI.activateItemById(inspIds[menuNav.garageInspIdx]);
         else if (jp.b) handleMenuBack();
       }
     }
   } else if (m === 'FACEPLACE') {
     const count = getShopGridCount('FACEPLACE');
     if (menuNav.shopZone === 'TABS') {
-      if (nav.left || nav.right || nav.up || nav.down) {
+      if (nav.left || nav.right || nav.up) {
         fpActiveTab = fpActiveTab === 'BUY' ? 'SELL' : 'BUY';
         notices.fp = '';
         menuNav.shopGridIdx = 0;
         menuUI.resetScroll('facespace');
-      } else if (jp.a) {
+        audio.playMenuMove();
+      } else if (nav.down || jp.a) {
         if (count > 0) {
           audio.playMenuSelect();
           menuNav.shopGridIdx = 0;
@@ -7393,14 +8151,17 @@ function handleGamepadMenuActions(pads) {
         handleMenuBack();
       }
     } else {
-      const cols = 2;
       if (count === 0) {
         menuNav.shopZone = 'TABS';
+      } else if (nav.up && menuNav.shopGridIdx < 2) {
+        menuNav.shopZone = 'TABS';
+        audio.playMenuMove();
       } else {
-        if (nav.left) menuNav.shopGridIdx = Math.max(0, menuNav.shopGridIdx - 1);
-        else if (nav.right) menuNav.shopGridIdx = Math.min(count - 1, menuNav.shopGridIdx + 1);
-        else if (nav.up) menuNav.shopGridIdx = Math.max(0, menuNav.shopGridIdx - cols);
-        else if (nav.down) menuNav.shopGridIdx = Math.min(count - 1, menuNav.shopGridIdx + cols);
+        const nextFp = moveGrid(menuNav.shopGridIdx, count, 2, nav);
+        if (nextFp !== menuNav.shopGridIdx) {
+          menuNav.shopGridIdx = nextFp;
+          audio.playMenuMove();
+        }
         if (jp.a) menuUI.activateItemById(`fp-grid-${menuNav.shopGridIdx}`);
       }
       if (jp.b) handleMenuBack();
@@ -7409,45 +8170,46 @@ function handleGamepadMenuActions(pads) {
     const count = getShopGridCount('RAINFOREST');
     if (menuNav.shopZone === 'QUALITY') {
       const qIdx = Math.max(0, RF_QUALITY_ORDER.indexOf(rfQuality));
-      if (nav.left || nav.up) {
-        rfQuality = RF_QUALITY_ORDER[(qIdx + RF_QUALITY_ORDER.length - 1) % RF_QUALITY_ORDER.length];
-      } else if (nav.right || nav.down) {
-        rfQuality = RF_QUALITY_ORDER[(qIdx + 1) % RF_QUALITY_ORDER.length];
-      } else if (jp.a) {
+      const moved = stepRow(qIdx, RF_QUALITY_ORDER.length, nav, true);
+      if (moved.leave === 'next' || jp.a) {
         audio.playMenuSelect();
         menuNav.shopZone = 'CATS';
+      } else if (moved.idx !== qIdx) {
+        rfQuality = RF_QUALITY_ORDER[moved.idx];
+        audio.playMenuMove();
       } else if (jp.b) {
         handleMenuBack();
       }
     } else if (menuNav.shopZone === 'CATS') {
-      const cats = RAINFOREST_CATEGORIES;
+      const cats = getShopCategories(getShopProfile(shopProfileId));
       const curIdx = Math.max(0, cats.findIndex((c) => c.id === rfCategory));
-      if (nav.left || nav.up) {
-        rfCategory = cats[(curIdx + cats.length - 1) % cats.length].id;
-        menuNav.shopGridIdx = 0;
-        menuUI.resetScroll('rainforest');
-      } else if (nav.right || nav.down) {
-        rfCategory = cats[(curIdx + 1) % cats.length].id;
-        menuNav.shopGridIdx = 0;
-        menuUI.resetScroll('rainforest');
-      } else if (jp.a) {
+      const moved = stepRow(curIdx, cats.length, nav, true);
+      if (moved.leave === 'next' || jp.a) {
         if (getShopGridCount('RAINFOREST') > 0) {
           audio.playMenuSelect();
           menuNav.shopGridIdx = 0;
           menuNav.shopZone = 'GRID';
         }
+      } else if (moved.idx !== curIdx) {
+        rfCategory = cats[moved.idx].id;
+        menuNav.shopGridIdx = 0;
+        menuUI.resetScroll('rainforest');
+        audio.playMenuMove();
       } else if (jp.b) {
         handleMenuBack();
       }
     } else {
-      const cols = 2;
       if (count === 0) {
         menuNav.shopZone = 'CATS';
+      } else if (nav.up && menuNav.shopGridIdx < 2) {
+        menuNav.shopZone = 'CATS';
+        audio.playMenuMove();
       } else {
-        if (nav.left) menuNav.shopGridIdx = Math.max(0, menuNav.shopGridIdx - 1);
-        else if (nav.right) menuNav.shopGridIdx = Math.min(count - 1, menuNav.shopGridIdx + 1);
-        else if (nav.up) menuNav.shopGridIdx = Math.max(0, menuNav.shopGridIdx - cols);
-        else if (nav.down) menuNav.shopGridIdx = Math.min(count - 1, menuNav.shopGridIdx + cols);
+        const nextRf = moveGrid(menuNav.shopGridIdx, count, 2, nav);
+        if (nextRf !== menuNav.shopGridIdx) {
+          menuNav.shopGridIdx = nextRf;
+          audio.playMenuMove();
+        }
         if (jp.a) menuUI.activateItemById(`rf-grid-${menuNav.shopGridIdx}`);
       }
       if (jp.b) handleMenuBack();
@@ -7461,45 +8223,53 @@ function handleGamepadMenuActions(pads) {
     }
   } else if (m === 'ONLINE_TOURNAMENT_MENU') {
     if (menuNav.onlineTournRow === 0) {
-      if (nav.left || nav.right || nav.up || nav.down) {
+      if (nav.left || nav.right) {
         gameState.onlineTournTab = gameState.onlineTournTab === 'JOIN_ANY' ? 'CREATE_CUSTOM' : 'JOIN_ANY';
         audio.playMenuMove();
         if (gameState.onlineTournTab === 'JOIN_ANY') refreshOnlineOpenLobbies();
-      } else if (jp.a) {
+      } else if (nav.down || jp.a) {
         audio.playMenuSelect();
         menuNav.onlineTournRow = 1;
       }
     } else if (gameState.onlineTournTab === 'JOIN_ANY') {
-      if (jp.a) {
+      if (nav.up || nav.left) {
+        menuNav.onlineTournRow = 0;
+        audio.playMenuMove();
+      } else if (jp.a) {
         audio.playMenuSelect();
         joinOnlineAnyTournament();
       }
     } else if (menuNav.onlineTournRow === 1) {
       const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedOnlineCupId));
-      if (nav.left || nav.up) {
-        gameState.selectedOnlineCupId = CUPS[(ci + CUPS.length - 1) % CUPS.length].id;
+      const moved = stepRow(ci, CUPS.length, nav, true);
+      if (moved.leave === 'prev') {
+        menuNav.onlineTournRow = 0;
         audio.playMenuMove();
-      } else if (nav.right || nav.down) {
-        gameState.selectedOnlineCupId = CUPS[(ci + 1) % CUPS.length].id;
-        audio.playMenuMove();
-      } else if (jp.a) {
+      } else if (moved.leave === 'next' || jp.a) {
         audio.playMenuSelect();
         menuNav.onlineTournRow = 2;
+      } else if (moved.idx !== ci) {
+        gameState.selectedOnlineCupId = CUPS[moved.idx].id;
+        audio.playMenuMove();
       }
     } else if (menuNav.onlineTournRow === 2) {
       const cli = Math.max(0, CUP_CLASS_LIST.findIndex((c) => c.id === gameState.selectedOnlineClassId));
-      if (nav.left || nav.up) {
-        gameState.selectedOnlineClassId = CUP_CLASS_LIST[(cli + CUP_CLASS_LIST.length - 1) % CUP_CLASS_LIST.length].id;
+      const moved = stepRow(cli, CUP_CLASS_LIST.length, nav, true);
+      if (moved.leave === 'prev') {
+        menuNav.onlineTournRow = 1;
         audio.playMenuMove();
-      } else if (nav.right || nav.down) {
-        gameState.selectedOnlineClassId = CUP_CLASS_LIST[(cli + 1) % CUP_CLASS_LIST.length].id;
-        audio.playMenuMove();
-      } else if (jp.a) {
+      } else if (moved.leave === 'next' || jp.a) {
         audio.playMenuSelect();
         menuNav.onlineTournRow = 3;
+      } else if (moved.idx !== cli) {
+        gameState.selectedOnlineClassId = CUP_CLASS_LIST[moved.idx].id;
+        audio.playMenuMove();
       }
     } else {
-      if (jp.a) {
+      if (nav.up || nav.left) {
+        menuNav.onlineTournRow = 2;
+        audio.playMenuMove();
+      } else if (jp.a) {
         audio.playMenuSelect();
         promptOnlineTournamentVehicle(gameState.selectedOnlineCupId, gameState.selectedOnlineClassId);
       }
@@ -7517,29 +8287,50 @@ function handleGamepadMenuActions(pads) {
     const lockedCupId = getLockedTTCupId();
     if (lockedCupId) {
       gameState.selectedTTCupId = lockedCupId;
+      const cupMaps = getMapsByCup(lockedCupId);
       if (menuNav.ttRow === 0) {
-        const cupMaps = getMapsByCup(lockedCupId);
-        if (nav.up || nav.left) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + cupMaps.length - 1) % cupMaps.length;
-        else if (nav.down || nav.right) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + 1) % cupMaps.length;
-        else if (jp.a) { audio.playMenuSelect(); menuNav.ttRow = 1; }
+        const moved = stepColumn(gameState.selectedTTMapIdx, cupMaps.length, nav);
+        if (moved.leave === 'next' || jp.a) {
+          audio.playMenuSelect();
+          menuNav.ttRow = 1;
+        } else if (moved.idx !== gameState.selectedTTMapIdx) {
+          gameState.selectedTTMapIdx = moved.idx;
+          audio.playMenuMove();
+        }
+      } else if (nav.up || nav.left) {
+        menuNav.ttRow = 0;
+        audio.playMenuMove();
       } else if (jp.a) {
         audio.playMenuSelect();
         promptTimeTrialVehicle();
       }
     } else if (menuNav.ttRow === 0) {
       const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedTTCupId));
-      if (nav.left || nav.up) {
-        gameState.selectedTTCupId = CUPS[(ci + CUPS.length - 1) % CUPS.length].id;
+      const moved = stepRow(ci, CUPS.length, nav, true);
+      if (moved.leave === 'next' || jp.a) {
+        audio.playMenuSelect();
+        menuNav.ttRow = 1;
+      } else if (moved.idx !== ci) {
+        gameState.selectedTTCupId = CUPS[moved.idx].id;
         gameState.selectedTTMapIdx = 0;
-      } else if (nav.right || nav.down) {
-        gameState.selectedTTCupId = CUPS[(ci + 1) % CUPS.length].id;
-        gameState.selectedTTMapIdx = 0;
-      } else if (jp.a) { audio.playMenuSelect(); menuNav.ttRow = 1; }
+        audio.playMenuMove();
+      }
     } else if (menuNav.ttRow === 1) {
       const cupMaps = getMapsByCup(gameState.selectedTTCupId);
-      if (nav.up || nav.left) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + cupMaps.length - 1) % cupMaps.length;
-      else if (nav.down || nav.right) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + 1) % cupMaps.length;
-      else if (jp.a) { audio.playMenuSelect(); menuNav.ttRow = 2; }
+      const moved = stepColumn(gameState.selectedTTMapIdx, cupMaps.length, nav);
+      if (moved.leave === 'prev') {
+        menuNav.ttRow = 0;
+        audio.playMenuMove();
+      } else if (moved.leave === 'next' || jp.a) {
+        audio.playMenuSelect();
+        menuNav.ttRow = 2;
+      } else if (moved.idx !== gameState.selectedTTMapIdx) {
+        gameState.selectedTTMapIdx = moved.idx;
+        audio.playMenuMove();
+      }
+    } else if (nav.up || nav.left) {
+      menuNav.ttRow = 1;
+      audio.playMenuMove();
     } else if (jp.a) {
       audio.playMenuSelect();
       promptTimeTrialVehicle();
@@ -7549,40 +8340,66 @@ function handleGamepadMenuActions(pads) {
   } else if (m === 'TOURNAMENT_MENU') {
     if (menuNav.tournRow === 0) {
       const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedTournCupId));
-      if (nav.left || nav.up) {
-        gameState.selectedTournCupId = CUPS[(ci + CUPS.length - 1) % CUPS.length].id;
-      } else if (nav.right || nav.down) {
-        gameState.selectedTournCupId = CUPS[(ci + 1) % CUPS.length].id;
-      } else if (jp.a) { audio.playMenuSelect(); menuNav.tournRow = 1; }
+      const moved = stepRow(ci, CUPS.length, nav, true);
+      if (moved.leave === 'next' || jp.a) {
+        audio.playMenuSelect();
+        menuNav.tournRow = 1;
+      } else if (moved.idx !== ci) {
+        gameState.selectedTournCupId = CUPS[moved.idx].id;
+        audio.playMenuMove();
+      }
     } else if (menuNav.tournRow === 1) {
       const cli = Math.max(0, CUP_CLASS_LIST.findIndex((c) => c.id === gameState.selectedTournClassId));
-      if (nav.left || nav.up) {
-        gameState.selectedTournClassId = CUP_CLASS_LIST[(cli + CUP_CLASS_LIST.length - 1) % CUP_CLASS_LIST.length].id;
-      } else if (nav.right || nav.down) {
-        gameState.selectedTournClassId = CUP_CLASS_LIST[(cli + 1) % CUP_CLASS_LIST.length].id;
-      } else if (jp.a) { audio.playMenuSelect(); menuNav.tournRow = 2; }
-    } else {
-      if (jp.a) { audio.playMenuSelect(); promptTournamentVehicle(); }
+      const moved = stepRow(cli, CUP_CLASS_LIST.length, nav, true);
+      if (moved.leave === 'prev') {
+        menuNav.tournRow = 0;
+        audio.playMenuMove();
+      } else if (moved.leave === 'next' || jp.a) {
+        audio.playMenuSelect();
+        menuNav.tournRow = 2;
+      } else if (moved.idx !== cli) {
+        gameState.selectedTournClassId = CUP_CLASS_LIST[moved.idx].id;
+        audio.playMenuMove();
+      }
+    } else if (nav.up || nav.left) {
+      menuNav.tournRow = 1;
+      audio.playMenuMove();
+    } else if (jp.a) {
+      audio.playMenuSelect();
+      promptTournamentVehicle();
     }
     if (jp.start) { audio.playMenuSelect(); promptTournamentVehicle(); }
     else if (jp.b) handleMenuBack();
   } else if (m === 'CONTEST_MENU') {
     if (menuNav.contestRow === 0) {
       const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedContestCupId));
-      if (nav.left || nav.up) {
-        gameState.selectedContestCupId = CUPS[(ci + CUPS.length - 1) % CUPS.length].id;
-      } else if (nav.right || nav.down) {
-        gameState.selectedContestCupId = CUPS[(ci + 1) % CUPS.length].id;
-      } else if (jp.a) { audio.playMenuSelect(); menuNav.contestRow = 1; }
+      const moved = stepRow(ci, CUPS.length, nav, true);
+      if (moved.leave === 'next' || jp.a) {
+        audio.playMenuSelect();
+        menuNav.contestRow = 1;
+      } else if (moved.idx !== ci) {
+        gameState.selectedContestCupId = CUPS[moved.idx].id;
+        audio.playMenuMove();
+      }
     } else if (menuNav.contestRow === 1) {
       const cli = Math.max(0, CUP_CLASS_LIST.findIndex((c) => c.id === gameState.selectedContestClassId));
-      if (nav.left || nav.up) {
-        gameState.selectedContestClassId = CUP_CLASS_LIST[(cli + CUP_CLASS_LIST.length - 1) % CUP_CLASS_LIST.length].id;
-      } else if (nav.right || nav.down) {
-        gameState.selectedContestClassId = CUP_CLASS_LIST[(cli + 1) % CUP_CLASS_LIST.length].id;
-      } else if (jp.a) { audio.playMenuSelect(); menuNav.contestRow = 2; }
-    } else {
-      if (jp.a) { audio.playMenuSelect(); promptContestVehicle(); }
+      const moved = stepRow(cli, CUP_CLASS_LIST.length, nav, true);
+      if (moved.leave === 'prev') {
+        menuNav.contestRow = 0;
+        audio.playMenuMove();
+      } else if (moved.leave === 'next' || jp.a) {
+        audio.playMenuSelect();
+        menuNav.contestRow = 2;
+      } else if (moved.idx !== cli) {
+        gameState.selectedContestClassId = CUP_CLASS_LIST[moved.idx].id;
+        audio.playMenuMove();
+      }
+    } else if (nav.up || nav.left) {
+      menuNav.contestRow = 1;
+      audio.playMenuMove();
+    } else if (jp.a) {
+      audio.playMenuSelect();
+      promptContestVehicle();
     }
     if (jp.start) { audio.playMenuSelect(); promptContestVehicle(); }
     else if (jp.b) handleMenuBack();
@@ -7601,8 +8418,11 @@ function handleGamepadMenuActions(pads) {
       ? (canOnlineForfeit ? 4 : 3)
       : (gameState.sessionMode === 'WORLD' ? 3 : 5);
     if (menuNav.pauseIdx >= pauseCount) menuNav.pauseIdx = 0;
-    if (nav.left || nav.up) menuNav.pauseIdx = (menuNav.pauseIdx + pauseCount - 1) % pauseCount;
-    else if (nav.right || nav.down) menuNav.pauseIdx = (menuNav.pauseIdx + 1) % pauseCount;
+    const nextPause = moveLinear(menuNav.pauseIdx, pauseCount, nav, true);
+    if (nextPause !== menuNav.pauseIdx) {
+      menuNav.pauseIdx = nextPause;
+      audio.playMenuMove();
+    }
     const p2Resume = Boolean(
       gameState.player2Active && pad2 && pad2.connected && (pad2.justPressed.start || pad2.justPressed.b)
     );
@@ -7646,19 +8466,26 @@ function handleGamepadMenuActions(pads) {
       handleMenuBack();
     } else if (menuNav.finishRow === 1 && hasBackupChoice) {
       const curPos = Math.max(0, backups.indexOf(finishData.selectedBackupIdx));
-      if (nav.left || nav.up) {
-        finishData.selectedBackupIdx = backups[(curPos + backups.length - 1) % backups.length];
-        audio.playMenuMove();
-      } else if (nav.right || nav.down) {
-        finishData.selectedBackupIdx = backups[(curPos + 1) % backups.length];
-        audio.playMenuMove();
-      } else if (jp.a) {
+      const moved = stepRow(curPos, backups.length, nav, false);
+      if (moved.leave === 'next' || jp.a) {
         audio.playMenuSelect();
         menuNav.finishRow = 0;
+      } else if (moved.idx !== curPos) {
+        finishData.selectedBackupIdx = backups[moved.idx];
+        audio.playMenuMove();
       }
+    } else if (hasBackupChoice && nav.up) {
+      menuNav.finishRow = 1;
+      audio.playMenuMove();
     } else {
-      if (nav.left || nav.up) menuNav.finishIdx = (menuNav.finishIdx + count - 1) % count;
-      else if (nav.right || nav.down) menuNav.finishIdx = (menuNav.finishIdx + 1) % count;
+      const axis = hasBackupChoice
+        ? { left: nav.left, right: nav.right, up: false, down: false }
+        : nav;
+      const nextFinish = moveLinear(menuNav.finishIdx, count, axis, true);
+      if (nextFinish !== menuNav.finishIdx) {
+        menuNav.finishIdx = nextFinish;
+        audio.playMenuMove();
+      }
       if (jp.a) {
         menuUI.activateItemById(`finish-${menuNav.finishIdx % count}`);
       }
@@ -7669,7 +8496,6 @@ function handleGamepadMenuActions(pads) {
 // ---------------------------------------------------------------------------
 // Keyboard Input Handling
 // ---------------------------------------------------------------------------
-const keys = new Set();
 let pendingShiftUp = false;
 let pendingShiftDown = false;
 let pendingToggle4wd = false;
@@ -7685,6 +8511,7 @@ window.addEventListener('keydown', (e) => {
   const switchedDevice = lastInputDevice !== 'keyboard';
   lastInputDevice = 'keyboard';
   if (switchedDevice && settingsModal && settingsTab === 'controls') syncControlsTiltListening();
+  syncMenuInputGate();
 
   if (gameState.mode === 'LOADING' || gameState.mode === 'GATE') {
     if ((e.code === 'Enter' || e.code === 'Space') && e.repeat) return;
@@ -7696,6 +8523,12 @@ window.addEventListener('keydown', (e) => {
       return;
     }
     if (gateAuthOpen) {
+      if (isMenuKeyBlocked(e.code)) {
+        keys.add(e.code);
+        menuInputGate.heldKeys.add(e.code);
+        e.preventDefault();
+        return;
+      }
       if (e.code === 'Escape') {
         e.preventDefault();
         audio.playMenuBack();
@@ -7730,33 +8563,72 @@ window.addEventListener('keydown', (e) => {
     }
   }
 
-  if (settingsModal && settingsTab === 'controls') {
+  if (settingsModal && settingsTab === 'controls' && controlsTestMode) {
     keys.add(e.code);
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) {
       e.preventDefault();
     }
     if (e.code === 'Escape') {
       audio.playMenuBack();
-      if (controlsTestMode) controlsTestMode = false;
-      else {
-        mobileControlSettings = buildMobileSettingsPayload();
-        closeSettingsModal();
-      }
+      controlsTestMode = false;
     }
+    return;
+  }
+
+  // Menus ignore already-held keys and anything pressed during the open grace window.
+  if (getActiveMenuSurface() && isMenuKeyBlocked(e.code)) {
+    keys.add(e.code);
+    menuInputGate.heldKeys.add(e.code);
+    e.preventDefault();
+    return;
+  }
+
+  const menuNavEvent = arrowNav(e);
+  const menuActivate = (e.code === 'Enter' || e.code === 'Space') && !e.repeat;
+  const menuDriving = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN' || gameState.mode === 'LOADING' || gameState.mode === 'GATE';
+  if (!menuDriving && !sponsorModal && (menuNavEvent || menuActivate)) {
+    e.preventDefault();
+    menuCursorLatched = true;
+    if (settingsModal && settingsTab === 'controls') keys.add(e.code);
+    handleGamepadMenuActions({
+      p1: {
+        connected: true,
+        justPressed: {
+          a: Boolean(menuActivate),
+          b: false,
+          x: false,
+          y: false,
+          lb: false,
+          rb: false,
+          lt: false,
+          rt: false,
+          shiftUp: false,
+          shiftDown: false,
+          start: false,
+          select: false,
+        },
+        nav: menuNavEvent || { left: false, right: false, up: false, down: false },
+        held: {},
+        faceJustPressed: null,
+      },
+      p2: latestPads.p2,
+      connectedCount: latestPads.connectedCount,
+    });
+    return;
+  }
+
+  if (settingsModal && e.code === 'Escape') {
+    e.preventDefault();
+    audio.playMenuBack();
+    if (settingsTab === 'controls') mobileControlSettings = buildMobileSettingsPayload();
+    closeSettingsModal();
     return;
   }
 
   if (activeConfirm) {
     if (e.code === 'Escape') { audio.playMenuBack(); closeConfirmModal(); return; }
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD') {
-      e.preventDefault();
-      confirmBtnIdx ^= 1;
-      audio.playMenuMove();
-      return;
-    }
     if (e.code === 'Enter') {
-      if (confirmBtnIdx === 0) acceptConfirmModal();
-      else { audio.playMenuBack(); closeConfirmModal(); }
+      acceptConfirmModal();
       return;
     }
     return;
@@ -7769,65 +8641,6 @@ window.addEventListener('keydown', (e) => {
       ackSponsorModal();
       return;
     }
-  }
-
-  if (settingsModal && settingsTab === 'general') {
-    if (e.code === 'Escape') { audio.playMenuBack(); closeSettingsModal(); return; }
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowUp' || e.code === 'KeyW') {
-      e.preventDefault();
-      generalSettingsIdx = (generalSettingsIdx + 3) % 4;
-      return;
-    }
-    if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'ArrowDown' || e.code === 'KeyS') {
-      e.preventDefault();
-      generalSettingsIdx = (generalSettingsIdx + 1) % 4;
-      return;
-    }
-    if (e.code === 'Enter' || e.code === 'Space') {
-      e.preventDefault();
-      if (generalSettingsIdx === 0) uiActions.resetDisplay();
-      else if (generalSettingsIdx === 1) uiActions.reloadGame();
-      else if (generalSettingsIdx === 2) uiActions.resetCareer();
-      else uiActions.closeSettings();
-      return;
-    }
-    return;
-  }
-
-  if (settingsModal && settingsTab === 'audio') {
-    if (e.code === 'Escape') { audio.playMenuBack(); closeSettingsModal(); return; }
-    if (e.code === 'ArrowUp' || e.code === 'KeyW') {
-      e.preventDefault();
-      audioModalIdx = (audioModalIdx + 7) % 8;
-      return;
-    }
-    if (e.code === 'ArrowDown' || e.code === 'KeyS') {
-      e.preventDefault();
-      audioModalIdx = (audioModalIdx + 1) % 8;
-      return;
-    }
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowRight' || e.code === 'KeyD') {
-      e.preventDefault();
-      if (audioModalIdx < 4) {
-        const delta = (e.code === 'ArrowLeft' || e.code === 'KeyA') ? -0.05 : 0.05;
-        uiActions.adjustAudioVolume(AUDIO_MODAL_CHANNELS[audioModalIdx], delta);
-      } else if (audioModalIdx >= 5) {
-        const moveLeft = e.code === 'ArrowLeft' || e.code === 'KeyA';
-        audioModalIdx = moveLeft
-          ? (audioModalIdx === 5 ? 7 : audioModalIdx - 1)
-          : (audioModalIdx === 7 ? 5 : audioModalIdx + 1);
-      }
-      return;
-    }
-    if (e.code === 'Enter' || e.code === 'Space') {
-      e.preventDefault();
-      if (audioModalIdx === 4) uiActions.toggleMute();
-      else if (audioModalIdx === 5) uiActions.restartAudio();
-      else if (audioModalIdx === 6) uiActions.resetAudioVolumes();
-      else if (audioModalIdx === 7) uiActions.closeSettings();
-      return;
-    }
-    return;
   }
 
   if (vehicleSelectModal) {
@@ -8023,7 +8836,7 @@ window.addEventListener('keydown', (e) => {
   } else if (m === 'PAUSED') {
     if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
     else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
-  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU') {
+  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
     if (e.code === 'Escape') handleMenuBack();
   } else if (m === 'FINISHED') {
     const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
@@ -8219,7 +9032,7 @@ function updateCameraForRacer(cam, p, dt) {
   const targetFocal = isBoosting ? MODE7.focalLength * 0.90 : MODE7.focalLength;
   cam.focalLength += (targetFocal - cam.focalLength) * Math.min(1, 7 * dt);
 
-  const backDist = MODE7.camBackDist + (isBoosting ? 2.5 : 0);
+  const backDist = MODE7.camBackDist + trailerCameraExtra(p) + (isBoosting ? 2.5 : 0);
   cam.x = p.x - Math.cos(cam.angle) * backDist;
   cam.y = p.y - Math.sin(cam.angle) * backDist;
 
@@ -8584,8 +9397,8 @@ function stepSimulation(dt) {
         || (gameState.player2Active && gameState.player2 && gameState.player2.exploded)
       );
       if (wrecked) {
-        // Same red/blue tow rules as the pause menu (no silent non-ending return).
-        executeWorldTowHome();
+        // Tow home is always manual (pause → TOW HOME). Never auto-return to garage.
+        pauseRace();
         return;
       }
       const p = gameState.player;
@@ -8797,7 +9610,7 @@ function buildRaceStatusData() {
 
 function buildMenuViewModel(focusId, includeRaceStatus = false) {
   const activeBuild = playerStore.getActiveBuild();
-  const activeStats = activeBuild ? computeBuildStats(activeBuild) : null;
+  const activeStats = activeBuild ? statsForPlayerBuild(activeBuild) : null;
   const lockedTTCupId = getLockedTTCupId();
   if (lockedTTCupId) gameState.selectedTTCupId = lockedTTCupId;
   const ttCupMaps = getMapsByCup(gameState.selectedTTCupId);
@@ -8933,13 +9746,64 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
 
 let lastTime = 0;
 let accumulator = 0;
+let wasAsleep = false;
 const FIXED_DT = 1 / 60;
+// Focused hitches only advance a few ticks so a stall cannot spiral.
+// Covered and background windows stop requestAnimationFrame. Live races
+// still have to consume real time or the car locks until the window is focused.
+const MAX_FOCUSED_FRAME_DT = 0.05;
+const MAX_UNFOCUSED_FRAME_DT = 1;
+let loopRaf = 0;
+let loopTimer = 0;
+
+function isPresentationAsleep() {
+  if (typeof document === 'undefined') return false;
+  return document.hidden || !document.hasFocus();
+}
+
+function scheduleLoop() {
+  const asleep = isPresentationAsleep();
+  if (asleep) {
+    if (loopRaf) {
+      cancelAnimationFrame(loopRaf);
+      loopRaf = 0;
+    }
+    if (loopTimer) return;
+    loopTimer = setTimeout(() => {
+      loopTimer = 0;
+      loop(performance.now());
+    }, 16);
+    return;
+  }
+  if (loopTimer) {
+    clearTimeout(loopTimer);
+    loopTimer = 0;
+  }
+  if (loopRaf) return;
+  loopRaf = requestAnimationFrame((timestamp) => {
+    loopRaf = 0;
+    loop(timestamp);
+  });
+}
+
+window.addEventListener('blur', scheduleLoop);
+window.addEventListener('focus', scheduleLoop);
+document.addEventListener('visibilitychange', scheduleLoop);
 
 function loop(now) {
   if (!lastTime) lastTime = now;
-  const rawFrameDt = Math.min(0.25, Math.max(0, (now - lastTime) / 1000));
-  const frameDt = Math.min(0.05, rawFrameDt);
+  const elapsed = Math.max(0, (now - lastTime) / 1000);
+  const asleep = isPresentationAsleep();
+  const catchingUp = asleep || wasAsleep;
+  wasAsleep = asleep;
   lastTime = now;
+
+  const simDt = Math.min(catchingUp ? MAX_UNFOCUSED_FRAME_DT : MAX_FOCUSED_FRAME_DT, elapsed);
+  const frameDt = Math.min(MAX_FOCUSED_FRAME_DT, elapsed);
+  // A focus gap is not a low frame rate. Reporting it locked prediction
+  // to the last server pose for as long as the window stayed unfocused.
+  const metricsDt = catchingUp ? FIXED_DT : Math.min(0.25, elapsed);
+  const visualDt = catchingUp ? Math.min(MAX_UNFOCUSED_FRAME_DT, elapsed) : metricsDt;
 
   latestPads = gamepad.pollAll(frameDt);
   latestPad2 = latestPads.p2;
@@ -9087,6 +9951,7 @@ function loop(now) {
     mobileInput.neutralize();
   }
 
+  syncMenuInputGate();
   handleGamepadMenuActions(latestPads);
 
   const isOnlineActive =
@@ -9097,23 +9962,28 @@ function loop(now) {
       gameState.mode === 'FINISHED');
 
   if (isOnlineActive) {
-    onlineClient.updateFrameMetrics(rawFrameDt);
+    onlineClient.updateFrameMetrics(metricsDt);
     onlineClient.reconcileLocalPlayer(gameState.player, gameState.track, gameState.totalLaps);
     if (gameState.player2Active && gameState.player2) {
       onlineClient.reconcileLocalPlayer(gameState.player2, gameState.track, gameState.totalLaps, 'P2');
     }
   }
 
-  accumulator += frameDt;
+  // Offline races catch up the real gap. A long online wake already reconciled
+  // to the live snapshot, so don't predict a full second past the server.
+  const stepDt = (catchingUp && isOnlineActive && simDt > 0.1)
+    ? Math.min(simDt, FIXED_DT)
+    : simDt;
+  accumulator += stepDt;
   while (accumulator >= FIXED_DT) {
     stepSimulation(FIXED_DT);
     accumulator -= FIXED_DT;
   }
 
   if (isOnlineActive) {
-    onlineClient.decayVisualError(gameState.player, rawFrameDt);
+    onlineClient.decayVisualError(gameState.player, visualDt);
     if (gameState.player2Active && gameState.player2) {
-      onlineClient.decayVisualError(gameState.player2, rawFrameDt, 'P2');
+      onlineClient.decayVisualError(gameState.player2, visualDt, 'P2');
     }
     onlineClient.applyRemoteInterpolation(gameState.racers);
     gameState.onlineFinishGraceTimer = onlineClient.latestFinishGraceTimer;
@@ -9207,9 +10077,8 @@ function loop(now) {
   }
 
   if (!inRace) {
-    const focusId = computeCurrentFocusId(latestPad.connected || settingsModal);
+    const focusId = computeCurrentFocusId(latestPad.connected || settingsModal || menuCursorLatched);
     if (focusId && focusId !== menuNav.lastFocusId) {
-      if (menuNav.lastFocusId) audio.playMenuMove();
       menuNav.lastFocusId = focusId;
     } else if (!focusId) {
       menuNav.lastFocusId = null;
@@ -9223,7 +10092,7 @@ function loop(now) {
     menuUI.render(vm, frameDt);
   }
 
-  requestAnimationFrame(loop);
+  scheduleLoop();
 }
 
 function applyGuestSession() {
@@ -9606,5 +10475,5 @@ authClient.connect({
   },
 });
 
-requestAnimationFrame(loop);
+scheduleLoop();
 boot();

@@ -42,7 +42,8 @@ import {
   getToolEffectLabel,
   getAllInstalledParts,
   getInstalledPartsForSlot,
-  RAINFOREST_CATEGORIES,
+  buildHasPartId,
+  getShopCategories,
   getRainforestCatalogItems,
   expandShopCatalog,
   GARAGE_BAY_CAPACITY,
@@ -143,6 +144,7 @@ export class CanvasMenuUI {
       facespace: 0,
       rainforest: 0,
       practiceCustomMaps: 0,
+      inventory: 0,
     };
 
     // Inline build name editor state
@@ -272,11 +274,13 @@ export class CanvasMenuUI {
       if (e.button === 2) {
         e.preventDefault();
         if (this.callbacks.onAnyPointer) this.callbacks.onAnyPointer(e);
+        if (this.callbacks.isMenuInputBlocked && this.callbacks.isMenuInputBlocked()) return;
         if (this.callbacks.onRightClick) this.callbacks.onRightClick();
         return;
       }
       if (e.button !== 0) return;
       if (this.callbacks.onAnyPointer) this.callbacks.onAnyPointer(e);
+      if (this.callbacks.isMenuInputBlocked && this.callbacks.isMenuInputBlocked()) return;
       const pt = this._clientToLogical(e.clientX, e.clientY);
       this.pointer.x = pt.x;
       this.pointer.y = pt.y;
@@ -361,6 +365,7 @@ export class CanvasMenuUI {
       this.scrollOffsets.facespace = 0;
       this.scrollOffsets.rainforest = 0;
       this.scrollOffsets.practiceCustomMaps = 0;
+      this.scrollOffsets.inventory = 0;
     }
   }
 
@@ -1989,7 +1994,7 @@ export class CanvasMenuUI {
     const loggedIn = Boolean(vm.user && vm.user.isLoggedIn);
     const name = String((vm.user && vm.user.username) || 'PLAYER').toUpperCase();
     const fw = 720;
-    const fh = 420;
+    const fh = 480;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -1999,18 +2004,6 @@ export class CanvasMenuUI {
       border: COL.gold,
       color: COL.gold,
       font: FONT.SMALL,
-    });
-    this._drawButton(ctx, {
-      id: 'gate-auth-back-btn',
-      x: fx + fw - 136,
-      y: fy + 16,
-      w: 120,
-      h: 36,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.closeGateAuth,
     });
 
     ctx.font = FONT.HEAD;
@@ -2067,6 +2060,18 @@ export class CanvasMenuUI {
       focusId,
       onClick: () => vm.actions.chooseGateAuth(1),
     });
+    this._drawButton(ctx, {
+      id: 'gate-auth-back-btn',
+      x: Math.round(UI_W * 0.5 - 110),
+      y: fy + fh - 62,
+      w: 220,
+      h: DIM.BTN_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId: null,
+      onClick: vm.actions.closeGateAuth,
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -2092,22 +2097,6 @@ export class CanvasMenuUI {
     ctx.textBaseline = 'middle';
     const userText = String(vm.user.username || 'GUEST').toUpperCase();
     ctx.fillText(userText, barX + 10, barY + barH * 0.5 + 1);
-
-    if (vm.user.isTeacher) {
-      const nameW = ctx.measureText(userText).width;
-      this._drawButton(ctx, {
-        id: 'title-teacher-btn',
-        x: barX + 18 + nameW,
-        y: barY + 5,
-        w: 112,
-        h: DIM.TAB_H,
-        label: 'TEACHER',
-        variant: 'gold',
-        font: FONT.SMALL,
-        focusId,
-        onClick: vm.actions.openTeacherPanel,
-      });
-    }
 
     // Status pills + Settings/Exit on right of title bar
     const isLoggedIn = Boolean(vm.user && vm.user.isLoggedIn);
@@ -2301,31 +2290,30 @@ export class CanvasMenuUI {
     const innerW = fw - 48;
 
     // Header
-    this._drawPill(ctx, innerX, fy + 16, 220, 40, 'BUILD MENU', {
+    this._drawButton(ctx, {
+      id: 'build-back-btn',
+      x: innerX,
+      y: fy + 16,
+      w: 110,
+      h: 40,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId: null,
+      onClick: vm.actions.openMainMenu,
+    });
+    this._drawPill(ctx, innerX + 122, fy + 16, 220, 40, 'BUILD MENU', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
       font: FONT.HEAD,
     });
 
-    this._drawPill(ctx, fx + fw - 332, fy + 16, 168, 40, `$${vm.money.toLocaleString()}`, {
+    this._drawPill(ctx, fx + fw - 192, fy + 16, 168, 40, `$${vm.money.toLocaleString()}`, {
       bg: '#0c2616',
       border: '#38d86b',
       color: COL.green,
       font: FONT.BODY,
-    });
-
-    this._drawButton(ctx, {
-      id: 'build-back-btn',
-      x: fx + fw - 152,
-      y: fy + 16,
-      w: 128,
-      h: 40,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.BODY,
-      focusId,
-      onClick: vm.actions.openMainMenu,
     });
 
     // 5 Build Submenu Cards (2 on top: Garage/Practice, 3 on bottom: Job/FaceSpace/Rainforest)
@@ -2455,9 +2443,21 @@ export class CanvasMenuUI {
 
     // --- HEADER BAR ---
     const topY = fy + 10;
+    this._drawButton(ctx, {
+      id: 'online-single-back-btn',
+      x: innerX,
+      y: topY,
+      w: 110,
+      h: 40,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId: null,
+      onClick: vm.actions.backFromOnlineMenu,
+    });
     const headerTitle = 'ONLINE CONTEST';
     const headerW = this._measurePillWidth(ctx, headerTitle, FONT.HEAD, { minW: 260, padX: 28 });
-    this._drawPill(ctx, innerX, topY, headerW, 40, headerTitle, {
+    this._drawPill(ctx, innerX + 122, topY, headerW, 40, headerTitle, {
       bg: '#0c2438',
       border: COL.cyan,
       color: COL.cyan,
@@ -2466,7 +2466,7 @@ export class CanvasMenuUI {
 
     const scopeLabel = isLocal ? 'LOCAL CLASS' : 'GLOBAL';
     const scopeW = this._measurePillWidth(ctx, scopeLabel, FONT.BODY, { minW: 152, padX: 28 });
-    this._drawPill(ctx, innerX + headerW + 10, topY, scopeW, 40, scopeLabel, {
+    this._drawPill(ctx, innerX + 122 + headerW + 10, topY, scopeW, 40, scopeLabel, {
       bg: isLocal ? '#1c1808' : '#0b2238',
       border: isLocal ? COL.gold : COL.cyan,
       color: isLocal ? COL.gold : COL.cyan,
@@ -2613,7 +2613,7 @@ export class CanvasMenuUI {
     const btnY = fy + fh - 58;
     this._drawButton(ctx, {
       id: 'online-single-start-btn',
-      x: Math.round(UI_W * 0.5 - btnW - 12),
+      x: Math.round(UI_W * 0.5 - btnW * 0.5),
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
@@ -2623,18 +2623,6 @@ export class CanvasMenuUI {
       disabled: !hasAnyLegalCar,
       focusId,
       onClick: vm.actions.joinOnlineSingle,
-    });
-    this._drawButton(ctx, {
-      id: 'online-single-back-btn',
-      x: Math.round(UI_W * 0.5 + 12),
-      y: btnY,
-      w: btnW,
-      h: DIM.BTN_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.HEAD,
-      focusId,
-      onClick: vm.actions.backFromOnlineMenu,
     });
   }
 
@@ -2655,9 +2643,22 @@ export class CanvasMenuUI {
 
     // --- HEADER BAR WITH TWO TABS UP TOP ---
     const topY = fy + 10;
+    this._drawButton(ctx, {
+      id: 'online-tourn-back-btn',
+      x: innerX,
+      y: topY,
+      w: 110,
+      h: 40,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId: null,
+      onClick: vm.actions.backFromOnlineMenu,
+    });
     const headerTitle = 'ONLINE TOURNAMENT';
     const headerW = this._measurePillWidth(ctx, headerTitle, FONT.HEAD, { minW: 244, padX: 28 });
-    this._drawPill(ctx, innerX, topY, headerW, 40, headerTitle, {
+    const headX = innerX + 122;
+    this._drawPill(ctx, headX, topY, headerW, 40, headerTitle, {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
@@ -2666,7 +2667,7 @@ export class CanvasMenuUI {
 
     const scopeLabel = isLocal ? 'LOCAL CLASS' : 'GLOBAL';
     const scopeW = this._measurePillWidth(ctx, scopeLabel, FONT.SMALL, { minW: 134, padX: 24 });
-    this._drawPill(ctx, innerX + headerW + 10, topY, scopeW, 40, scopeLabel, {
+    this._drawPill(ctx, headX + headerW + 10, topY, scopeW, 40, scopeLabel, {
       bg: isLocal ? '#1c1808' : '#0b2238',
       border: isLocal ? COL.gold : COL.cyan,
       color: isLocal ? COL.gold : COL.cyan,
@@ -2677,7 +2678,7 @@ export class CanvasMenuUI {
       { id: 'online-tourn-tab-0', key: 'JOIN_ANY', label: 'JOIN ANY ELIGIBLE', minW: 244 },
       { id: 'online-tourn-tab-1', key: 'CREATE_CUSTOM', label: 'CREATE CUSTOM', minW: 214 },
     ];
-    let tabX = innerX + headerW + 10 + scopeW + 14;
+    let tabX = headX + headerW + 10 + scopeW + 14;
     tabs.forEach((tab) => {
       const tabW = this._measurePillWidth(ctx, tab.label, FONT.BODY, { minW: tab.minW, padX: 28 });
       const isSelected = activeTab === tab.key;
@@ -2885,7 +2886,7 @@ export class CanvasMenuUI {
       const joinBtnW = 300;
       this._drawButton(ctx, {
         id: 'online-tourn-join-any-btn',
-        x: Math.round(UI_W * 0.5 - joinBtnW - 12),
+        x: Math.round(UI_W * 0.5 - joinBtnW * 0.5),
         y: btnY,
         w: joinBtnW,
         h: DIM.BTN_H,
@@ -2895,18 +2896,6 @@ export class CanvasMenuUI {
         disabled: legalCount === 0,
         focusId,
         onClick: vm.actions.joinOnlineAnyTournament,
-      });
-      this._drawButton(ctx, {
-        id: 'online-tourn-back-btn',
-        x: Math.round(UI_W * 0.5 + 12),
-        y: btnY,
-        w: joinBtnW,
-        h: DIM.BTN_H,
-        label: 'BACK',
-        variant: 'danger',
-        font: FONT.HEAD,
-        focusId,
-        onClick: vm.actions.backFromOnlineMenu,
       });
       return;
     }
@@ -3109,7 +3098,7 @@ export class CanvasMenuUI {
     const createBtnW = 300;
     this._drawButton(ctx, {
       id: 'online-tourn-start-btn',
-      x: Math.round(UI_W * 0.5 - createBtnW - 12),
+      x: Math.round(UI_W * 0.5 - createBtnW * 0.5),
       y: btnY,
       w: createBtnW,
       h: DIM.BTN_H,
@@ -3119,18 +3108,6 @@ export class CanvasMenuUI {
       disabled: legalClassCount === 0,
       focusId,
       onClick: vm.actions.joinOnlineTournament,
-    });
-    this._drawButton(ctx, {
-      id: 'online-tourn-back-btn',
-      x: Math.round(UI_W * 0.5 + 12),
-      y: btnY,
-      w: createBtnW,
-      h: DIM.BTN_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.HEAD,
-      focusId,
-      onClick: vm.actions.backFromOnlineMenu,
     });
   }
 
@@ -3171,28 +3148,28 @@ export class CanvasMenuUI {
     const innerX = fx + 24;
     const innerW = fw - 48;
     const lobbyBackW = 100;
-    const lobbyTitleW = this._measurePillWidth(ctx, lobbyTitle, FONT.BODY, {
-      minW: 280,
-      padX: 32,
-      maxW: innerW - lobbyBackW - 12,
-    });
-    this._drawPill(ctx, innerX, fy + 16, lobbyTitleW, 38, lobbyTitle, {
-      bg: '#0c2438',
-      border: isTournLobby ? COL.gold : COL.cyan,
-      color: isTournLobby ? COL.gold : COL.cyan,
-      font: FONT.BODY,
-    });
     this._drawButton(ctx, {
       id: 'online-lobby-back-btn',
-      x: fx + fw - 24 - lobbyBackW,
+      x: innerX,
       y: fy + 16,
       w: lobbyBackW,
       h: 38,
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId,
+      focusId: null,
       onClick: vm.actions.cancelOnline,
+    });
+    const lobbyTitleW = this._measurePillWidth(ctx, lobbyTitle, FONT.BODY, {
+      minW: 280,
+      padX: 32,
+      maxW: innerW - lobbyBackW - 24,
+    });
+    this._drawPill(ctx, innerX + lobbyBackW + 12, fy + 16, lobbyTitleW, 38, lobbyTitle, {
+      bg: '#0c2438',
+      border: isTournLobby ? COL.gold : COL.cyan,
+      color: isTournLobby ? COL.gold : COL.cyan,
+      font: FONT.BODY,
     });
 
     const remainingSec = vm.onlineRemainingSec;
@@ -3615,7 +3592,19 @@ export class CanvasMenuUI {
 
     // --- HEADER BAR ---
     const topBarY = fy + 10;
-    this._drawPill(ctx, innerX, topBarY, 210, 40, 'TIME TRIAL', {
+    this._drawButton(ctx, {
+      id: 'tt-back-btn',
+      x: innerX,
+      y: topBarY,
+      w: 110,
+      h: 40,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId: null,
+      onClick: vm.actions.leaveTimeTrialMenu || vm.actions.openMainMenu,
+    });
+    this._drawPill(ctx, innerX + 122, topBarY, 210, 40, 'TIME TRIAL', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
@@ -3849,7 +3838,7 @@ export class CanvasMenuUI {
     const btnY = fy + fh - 58;
     this._drawButton(ctx, {
       id: 'tt-start-btn',
-      x: Math.round(UI_W * 0.5 - btnW - 12),
+      x: Math.round(UI_W * 0.5 - btnW * 0.5),
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
@@ -3859,18 +3848,6 @@ export class CanvasMenuUI {
       disabled: !hasLegalTT,
       focusId,
       onClick: vm.actions.startTimeTrial,
-    });
-    this._drawButton(ctx, {
-      id: 'tt-back-btn',
-      x: Math.round(UI_W * 0.5 + 12),
-      y: btnY,
-      w: btnW,
-      h: DIM.BTN_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.HEAD,
-      focusId,
-      onClick: vm.actions.leaveTimeTrialMenu || vm.actions.openMainMenu,
     });
   }
 
@@ -4011,7 +3988,19 @@ export class CanvasMenuUI {
 
     // --- HEADER BAR ---
     const topY = fy + 10;
-    this._drawPill(ctx, innerX, topY, 210, 40, 'TOURNAMENT', {
+    this._drawButton(ctx, {
+      id: 'tourn-back-btn',
+      x: innerX,
+      y: topY,
+      w: 110,
+      h: 40,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId: null,
+      onClick: vm.actions.openMainMenu,
+    });
+    this._drawPill(ctx, innerX + 122, topY, 210, 40, 'TOURNAMENT', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
@@ -4218,7 +4207,7 @@ export class CanvasMenuUI {
     const btnY = fy + fh - 58;
     this._drawButton(ctx, {
       id: 'tourn-start-btn',
-      x: Math.round(UI_W * 0.5 - btnW - 12),
+      x: Math.round(UI_W * 0.5 - btnW * 0.5),
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
@@ -4228,18 +4217,6 @@ export class CanvasMenuUI {
       disabled: !hasLegalTourn || !canAfford,
       focusId,
       onClick: vm.actions.startTournament,
-    });
-    this._drawButton(ctx, {
-      id: 'tourn-back-btn',
-      x: Math.round(UI_W * 0.5 + 12),
-      y: btnY,
-      w: btnW,
-      h: DIM.BTN_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.HEAD,
-      focusId,
-      onClick: vm.actions.openMainMenu,
     });
   }
 
@@ -4265,7 +4242,19 @@ export class CanvasMenuUI {
 
     // --- HEADER BAR ---
     const topY = fy + 10;
-    this._drawPill(ctx, innerX, topY, 210, 40, 'CONTEST', {
+    this._drawButton(ctx, {
+      id: 'contest-back-btn',
+      x: innerX,
+      y: topY,
+      w: 110,
+      h: 40,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId: null,
+      onClick: vm.actions.openMainMenu,
+    });
+    this._drawPill(ctx, innerX + 122, topY, 210, 40, 'CONTEST', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
@@ -4274,9 +4263,9 @@ export class CanvasMenuUI {
 
     this._drawPill(
       ctx,
-      innerX + 222,
+      innerX + 344,
       topY,
-      innerW - 222 - 180,
+      innerW - 344 - 180,
       40,
       `RANDOM ${activeCup.shortName} TRACK  •  1ST PLACE WINS $${prize.toLocaleString()}  •  2ND-6TH: $0`,
       {
@@ -4450,7 +4439,7 @@ export class CanvasMenuUI {
     const btnY = fy + fh - 58;
     this._drawButton(ctx, {
       id: 'contest-start-btn',
-      x: Math.round(UI_W * 0.5 - btnW - 12),
+      x: Math.round(UI_W * 0.5 - btnW * 0.5),
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
@@ -4460,18 +4449,6 @@ export class CanvasMenuUI {
       disabled: !hasLegal || !canAfford,
       focusId,
       onClick: vm.actions.startContest,
-    });
-    this._drawButton(ctx, {
-      id: 'contest-back-btn',
-      x: Math.round(UI_W * 0.5 + 12),
-      y: btnY,
-      w: btnW,
-      h: DIM.BTN_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.HEAD,
-      focusId,
-      onClick: vm.actions.openMainMenu,
     });
   }
 
@@ -4483,7 +4460,37 @@ export class CanvasMenuUI {
     this._drawFrame(ctx, fx, fy, fw, fh);
     const room = vm.hubRoom || 'main';
     const topY = fy + 16;
-    this._drawPill(ctx, fx + 16, topY, 280, DIM.TAB_H, 'CEDAR VALLEY GARAGE', {
+    let titleX = fx + 16;
+    if (room !== 'main') {
+      this._drawButton(ctx, {
+        id: 'hub-back',
+        x: titleX,
+        y: topY,
+        w: 100,
+        h: DIM.TAB_H,
+        label: 'BACK',
+        variant: 'danger',
+        font: FONT.SMALL,
+        focusId: null,
+        onClick: vm.actions.hubBack,
+      });
+      titleX += 112;
+    } else if (vm.user && vm.user.isTeacher) {
+      this._drawButton(ctx, {
+        id: 'hub-teacher',
+        x: titleX,
+        y: topY,
+        w: 120,
+        h: DIM.TAB_H,
+        label: 'TEACHER',
+        variant: 'gold',
+        font: FONT.SMALL,
+        focusId: null,
+        onClick: vm.actions.openTeacherPanel,
+      });
+      titleX += 132;
+    }
+    this._drawPill(ctx, titleX, topY, 280, DIM.TAB_H, 'CEDAR VALLEY GARAGE', {
       bg: '#1c1808', border: COL.gold, color: COL.gold, font: FONT.BODY,
     });
     if (vm.careerClock) {
@@ -4503,20 +4510,6 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.openSettings,
     });
-    if (vm.user && vm.user.isTeacher && room === 'office') {
-      this._drawButton(ctx, {
-        id: 'hub-teacher',
-        x: fx + 310,
-        y: topY,
-        w: 120,
-        h: DIM.TAB_H,
-        label: 'TEACHER',
-        variant: 'gold',
-        font: FONT.SMALL,
-        focusId,
-        onClick: vm.actions.openTeacherPanel,
-      });
-    }
     const actions = vm.hubActions || [];
     actions.forEach((btn, i) => {
       const col = i % 2;
@@ -4534,20 +4527,6 @@ export class CanvasMenuUI {
         onClick: btn.onClick,
       });
     });
-    if (room !== 'main') {
-      this._drawButton(ctx, {
-        id: 'hub-back',
-        x: fx + 36,
-        y: fy + fh - 64,
-        w: 160,
-        h: DIM.TAB_H,
-        label: 'BACK',
-        variant: 'danger',
-        font: FONT.SMALL,
-        focusId,
-        onClick: vm.actions.hubBack,
-      });
-    }
   }
 
   _renderWorldStop(ctx, vm, focusId) {
@@ -4585,83 +4564,162 @@ export class CanvasMenuUI {
     const fw = UI_W - 16;
     const fh = UI_H - 16;
     this._drawFrame(ctx, fx, fy, fw, fh);
-    const dock = vm.dock || { containers: [], loose: [], contents: [], trade: false };
-    ctx.font = FONT.BODY;
-    ctx.fillStyle = COL.gold;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(dock.trade ? "DUSTY'S DIRTPILE" : 'DOCK', fx + 16, fy + 14);
+    const dock = vm.dock || { title: 'DOCK', containers: [], items: [], cols: 6, action: null };
+    const containers = dock.containers || [];
+    const items = dock.items || [];
+    const cols = dock.cols || 6;
+
     this._drawButton(ctx, {
       id: 'dock-back',
-      x: fx + fw - 120,
+      x: fx + 12,
       y: fy + 12,
       w: 100,
       h: DIM.TAB_H,
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId,
+      focusId: null,
       onClick: vm.actions.closeDock,
     });
-    if (dock.trade) {
-      const slots = dock.tradeSlots || [null, null, null];
-      slots.forEach((slot, i) => {
-        this._drawButton(ctx, {
-          id: `dock-trade-${i}`,
-          x: fx + 24 + i * 280,
-          y: fy + 64,
-          w: 260,
-          h: 64,
-          label: slot ? slot.name : `SLOT ${i + 1}`,
-          variant: slot ? 'active' : 'secondary',
-          font: FONT.SMALL,
-          focusId,
-          onClick: () => vm.actions.tradeSlot(i),
-        });
-      });
+    this._drawPill(ctx, fx + 124, fy + 12, 360, DIM.TAB_H, dock.title || 'DOCK', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.BODY,
+    });
+    this._drawPill(ctx, fx + fw - 156, fy + 12, 140, DIM.TAB_H, `$${Number(vm.money || 0).toLocaleString()}`, {
+      bg: '#0c2616',
+      border: '#38d86b',
+      color: COL.green,
+      font: FONT.BODY,
+    });
+
+    const bodyY = fy + 62;
+    const bodyH = fh - 74;
+    const leftW = Math.round((fw - 36) * 0.33);
+    const leftX = fx + 12;
+    const rightX = leftX + leftW + 12;
+    const rightW = fx + fw - 12 - rightX;
+    const inspectorH = 196;
+    const listTop = bodyY;
+    const listH = bodyH - inspectorH - 10;
+    const rowH = 46;
+    const rowGap = 8;
+
+    containers.forEach((c, i) => {
+      const y = listTop + i * (rowH + rowGap);
+      if (y + rowH > listTop + listH) return;
+      const selected = c.key && c.key === dock.selectedKey;
       this._drawButton(ctx, {
-        id: 'dock-trade-go',
-        x: fx + 24,
-        y: fy + 140,
-        w: 360,
-        h: DIM.TAB_H,
-        label: dock.tradeLabel || 'LOAD 3 PARTS',
-        variant: dock.canTrade ? 'gold' : 'secondary',
+        id: `inv-list-${i}`,
+        x: leftX,
+        y,
+        w: leftW,
+        h: rowH,
+        label: `${c.name}${c.detail ? `  ${c.detail}` : ''}`,
+        variant: selected || focusId === `inv-list-${i}` ? 'active' : 'secondary',
         font: FONT.SMALL,
+        align: 'left',
         focusId,
-        onClick: dock.canTrade ? vm.actions.confirmTrade : null,
-      });
-    } else {
-      (dock.containers || []).forEach((c, i) => {
-        this._drawButton(ctx, {
-          id: `dock-box-${i}`,
-          x: fx + 16,
-          y: fy + 58 + i * 40,
-          w: 420,
-          h: 34,
-          label: `${c.name} ${c.used}/${c.capacity}`,
-          variant: c.key === dock.selectedKey ? 'active' : 'secondary',
-          font: FONT.SMALL,
-          focusId,
-          onClick: () => vm.actions.selectContainer(c.key),
-        });
-      });
-    }
-    const rows = dock.trade ? (dock.loose || []) : (dock.rows || []);
-    rows.forEach((row, i) => {
-      this._drawButton(ctx, {
-        id: `dock-row-${i}`,
-        x: fx + 460,
-        y: fy + 58 + (i % 12) * 48,
-        w: fw - 490,
-        h: 42,
-        label: row.label,
-        variant: row.highlight ? 'gold' : 'secondary',
-        font: FONT.SMALL,
-        focusId,
-        onClick: () => vm.actions.dockRow(row),
+        onClick: () => vm.actions.invList(i),
       });
     });
+
+    const inspectY = bodyY + bodyH - inspectorH;
+    this._drawSubPanel(ctx, leftX, inspectY, leftW, inspectorH, '#091129', '#2d4c94');
+    let lines = [];
+    if (focusId === 'inv-act' && dock.action) lines = dock.action.inspect || [];
+    else if (focusId && String(focusId).startsWith('inv-grid-')) {
+      const item = items[Number(String(focusId).slice('inv-grid-'.length))];
+      lines = item && item.inspect ? item.inspect : [];
+    } else if (focusId && String(focusId).startsWith('inv-list-')) {
+      const container = containers[Number(String(focusId).slice('inv-list-'.length))];
+      lines = container && container.inspect ? container.inspect : [];
+    } else if (containers[0]) {
+      lines = containers[0].inspect || [];
+    }
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('INSPECTOR', leftX + 12, inspectY + 10);
+    ctx.fillStyle = '#dce8ff';
+    lines.slice(0, dock.action ? 4 : 6).forEach((line, i) => {
+      ctx.fillText(this._fitText(ctx, String(line), leftW - 24), leftX + 12, inspectY + 36 + i * 22);
+    });
+    if (dock.action) {
+      this._drawButton(ctx, {
+        id: 'inv-act',
+        x: leftX + 12,
+        y: inspectY + inspectorH - 50,
+        w: leftW - 24,
+        h: DIM.TAB_H,
+        label: dock.action.label || 'TRADE UP',
+        variant: dock.action.enabled ? 'gold' : 'secondary',
+        font: FONT.SMALL,
+        disabled: !dock.action.enabled,
+        focusId,
+        onClick: dock.action.enabled ? vm.actions.confirmTrade : null,
+      });
+    }
+
+    this._drawSubPanel(ctx, rightX, bodyY, rightW, bodyH, '#060d1c', '#2d4c94');
+    const clip = { x: rightX + 8, y: bodyY + 8, w: rightW - 16, h: bodyH - 16 };
+    const gap = 8;
+    const labelH = 18;
+    const cell = Math.floor((clip.w - gap * (cols - 1)) / cols);
+    const stride = cell + labelH + gap;
+    const scrollKey = 'inventory';
+    const scrollTop = this.scrollOffsets[scrollKey] || 0;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clip.x, clip.y, clip.w, clip.h);
+    ctx.clip();
+    if (!items.length) {
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('NO PARTS', clip.x + clip.w * 0.5, clip.y + clip.h * 0.5);
+    }
+    items.forEach((item, i) => {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = clip.x + col * (cell + gap);
+      const y = clip.y + row * stride - scrollTop;
+      const q = QUALITIES[item.quality] || QUALITIES.STANDARD;
+      const border = item.highlight ? COL.gold : (item.broken ? COL.red : (q.color || COL.cardBorder));
+      const iconLabel = item.kind === 'chassis' ? 'CHS' : '';
+      this._drawPartIconBox(ctx, x, y, cell, item.partId || null, border, vm.assets, iconLabel);
+      if (focusId === `inv-grid-${i}`) {
+        ctx.strokeStyle = COL.gold;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
+      }
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = focusId === `inv-grid-${i}` ? COL.gold : '#dce8ff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(this._fitText(ctx, item.name || 'PART', cell), x + cell * 0.5, y + cell + 2);
+      this._registerHit({
+        id: `inv-grid-${i}`,
+        x,
+        y,
+        w: cell,
+        h: cell + labelH,
+        clip,
+        scrollKey,
+        scrollBounds: { y, h: cell + labelH },
+        onClick: () => vm.actions.invGrid(i),
+      });
+    });
+    ctx.restore();
+    const rows = Math.ceil(items.length / cols);
+    const contentH = Math.max(clip.h, rows * stride);
+    const maxScroll = Math.max(0, contentH - clip.h);
+    if (this.scrollOffsets[scrollKey] > maxScroll) this.scrollOffsets[scrollKey] = maxScroll;
+    this.scrollZones.push({ key: scrollKey, x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
+    this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets[scrollKey], contentH, clip.h);
   }
 
   // -------------------------------------------------------------------------
@@ -4683,7 +4741,19 @@ export class CanvasMenuUI {
 
     // --- TOPBAR ---
     const topY = fy + 8;
-    this._drawPill(ctx, fx + 8, topY, 92, DIM.TAB_H, 'GARAGE', {
+    this._drawButton(ctx, {
+      id: 'garage-back-btn',
+      x: fx + 8,
+      y: topY,
+      w: 88,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId: null,
+      onClick: vm.actions.closeGarage,
+    });
+    this._drawPill(ctx, fx + 104, topY, 92, DIM.TAB_H, 'GARAGE', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
@@ -4691,7 +4761,7 @@ export class CanvasMenuUI {
     });
 
     // Inline Editable Build Name Box
-    const nameX = fx + 106;
+    const nameX = fx + 204;
     const nameW = 190;
     const nameId = 'garage-name-input';
     const nameHovered = !viewOnly && this._isHovered(nameId);
@@ -4743,37 +4813,9 @@ export class CanvasMenuUI {
       font: FONT.SMALL,
     });
 
-    // Right Topbar: Cash + Back (matches FaceSpace / Rainforest header)
-    let rx = fx + fw - 8;
-    rx -= 88;
-    this._drawButton(ctx, {
-      id: 'garage-dock-btn',
-      x: rx - 108,
-      y: topY,
-      w: 100,
-      h: DIM.TAB_H,
-      label: 'DOCK',
-      variant: 'gold',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.openDock,
-    });
-    this._drawButton(ctx, {
-      id: 'garage-back-btn',
-      x: rx,
-      y: topY,
-      w: 88,
-      h: DIM.TAB_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.closeGarage,
-    });
-    rx -= 6;
     const cashW = 120;
-    rx -= cashW;
-    this._drawPill(ctx, rx, topY, cashW, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+    const cashX = fx + fw - 8 - cashW;
+    this._drawPill(ctx, cashX, topY, cashW, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
       bg: '#0c2616',
       border: '#38d86b',
       color: COL.green,
@@ -4833,9 +4875,26 @@ export class CanvasMenuUI {
       });
     }
 
+    const dockW = 100;
+    const dockX = fx + fw - 16 - dockW;
+    if (!viewOnly && !fpListing) {
+      this._drawButton(ctx, {
+        id: 'garage-dock-btn',
+        x: dockX,
+        y: fleetY,
+        w: dockW,
+        h: DIM.TAB_H,
+        label: 'DOCK',
+        variant: 'gold',
+        font: FONT.SMALL,
+        focusId: null,
+        onClick: vm.actions.openDock,
+      });
+    }
     if (vm.garageNotice) {
-      const nx = fpListing ? bx : Math.max(bx + 6, fx + 580);
-      const nw = fx + fw - 8 - nx;
+      const nx = bx + 6;
+      const rightEdge = (!viewOnly && !fpListing) ? dockX - 8 : fx + fw - 16;
+      const nw = rightEdge - nx;
       if (nw > 140) {
         this._drawNoticeToast(ctx, vm.garageNotice, nx, fleetY + 2, nw, 34);
       }
@@ -5411,9 +5470,6 @@ export class CanvasMenuUI {
     const installedParts = getInstalledPartsForSlot(build, slotMeta.key);
     const invParts = vm.getSlotInventory(slotMeta.key);
     const viewOnly = vm.garageViewOnly;
-    const isTeacher = Boolean(
-      vm.user && (vm.user.allPlayersQuizBypass || (vm.user.isTeacher && vm.user.quizBypassEnabled !== false))
-    );
 
     // Scrollable region inside Inspector
     const clip = { x: x + 4, y: y + 38, w: w - 8, h: h - 42 };
@@ -5488,7 +5544,7 @@ export class CanvasMenuUI {
         if (!viewOnly) {
           const removeLabel = !hasSpaceToRemove
             ? 'NO ROOM TO REMOVE'
-            : (isTeacher ? 'REMOVE PART' : `REMOVE (${reqQs}Q CHECK)`);
+            : `REMOVE (${reqQs}Q CHECK)`;
           this._drawButton(ctx, {
             id: `garage-insp-remove-${idx}`,
             x: clip.x + 8,
@@ -5511,7 +5567,7 @@ export class CanvasMenuUI {
               y: curY + 150,
               w: innerW - 14,
               h: DIM.TAB_H,
-              label: isTeacher ? 'REPAIR IN-PLACE' : `REPAIR IN-PLACE (${inPlaceQs}Q)`,
+              label: `REPAIR IN-PLACE (${inPlaceQs}Q)`,
               variant: 'gold',
               font: FONT.SMALL,
               focusId,
@@ -5620,7 +5676,7 @@ export class CanvasMenuUI {
               y: curY + 106,
               w: innerW - 14,
               h: DIM.TAB_H,
-              label: isTeacher ? 'REPAIR PART' : `REPAIR (${repairQs}Q CHECK)`,
+              label: `REPAIR (${repairQs}Q CHECK)`,
               variant: 'gold',
               font: FONT.SMALL,
               focusId,
@@ -5636,17 +5692,21 @@ export class CanvasMenuUI {
               complexityMult
             );
             const slotOccupied = !isUnlimited && installedParts.length > 0;
+            const alreadyInstalled = buildHasPartId(build, pInst.partId);
+            const installBlocked = slotOccupied || alreadyInstalled;
             this._drawButton(ctx, {
               id: `garage-insp-inv-${idx}`,
               x: clip.x + 8,
               y: curY + 106,
               w: innerW - 14,
               h: DIM.TAB_H,
-              label: slotOccupied
-                ? 'REMOVE INSTALLED FIRST'
-                : (isTeacher ? 'INSTALL PART' : `INSTALL (${installQs}Q CHECK)`),
+              label: alreadyInstalled
+                ? 'ALREADY INSTALLED'
+                : (slotOccupied
+                  ? 'REMOVE INSTALLED FIRST'
+                  : `INSTALL (${installQs}Q CHECK)`),
               variant: 'secondary',
-              disabled: slotOccupied,
+              disabled: installBlocked,
               font: FONT.SMALL,
               focusId,
               clip,
@@ -5681,13 +5741,25 @@ export class CanvasMenuUI {
     this._drawFrame(ctx, fx, fy, fw, fh);
 
     const topY = fy + 8;
-    this._drawPill(ctx, fx + 8, topY, 152, DIM.TAB_H, 'FACEPLACE', {
+    this._drawButton(ctx, {
+      id: 'fp-back-btn',
+      x: fx + 8,
+      y: topY,
+      w: 88,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId: null,
+      onClick: vm.actions.closeShop,
+    });
+    this._drawPill(ctx, fx + 104, topY, 152, DIM.TAB_H, 'FACEPLACE', {
       bg: '#132544',
       border: '#4d94ff',
       color: '#9ecbff',
       font: FONT.BODY,
     });
-    this._drawPill(ctx, fx + 166, topY, 134, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+    this._drawPill(ctx, fx + 264, topY, 134, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
       bg: '#0c2616',
       border: '#38d86b',
       color: COL.green,
@@ -5696,7 +5768,7 @@ export class CanvasMenuUI {
     const fpSp = vm.garageSpace;
     if (fpSp) {
       const canFitRig = fpSp.free >= CHASSIS_GARAGE_SPACE;
-      this._drawPill(ctx, fx + 306, topY, 138, DIM.TAB_H, `${fpSp.bays}B ${fpSp.used}/${fpSp.capacity}`, {
+      this._drawPill(ctx, fx + 406, topY, 138, DIM.TAB_H, `${fpSp.bays}B ${fpSp.used}/${fpSp.capacity}`, {
         bg: canFitRig ? '#102240' : '#3a1a12',
         border: canFitRig ? '#5ca8e8' : COL.orange,
         color: canFitRig ? COL.cyan : '#ffb36b',
@@ -5705,25 +5777,12 @@ export class CanvasMenuUI {
     }
 
     if (vm.fpNotice) {
-      this._drawNoticeToast(ctx, vm.fpNotice, fx + 450, topY + 2, 400, 34);
+      this._drawNoticeToast(ctx, vm.fpNotice, fx + 556, topY + 2, 280, 34);
     }
 
     // Header buttons right
     let rx = fx + fw - 8;
-    rx -= 88;
-    this._drawButton(ctx, {
-      id: 'fp-head-2',
-      x: rx,
-      y: topY,
-      w: 88,
-      h: DIM.TAB_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.closeShop,
-    });
-    rx -= 136 + 6;
+    rx -= 136;
     this._drawButton(ctx, {
       id: 'fp-head-1',
       x: rx,
@@ -6094,14 +6153,26 @@ export class CanvasMenuUI {
     this._drawFrame(ctx, fx, fy, fw, fh);
 
     const topY = fy + 8;
+    this._drawButton(ctx, {
+      id: 'rf-back-btn',
+      x: fx + 8,
+      y: topY,
+      w: 88,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId: null,
+      onClick: vm.actions.closeShop,
+    });
     const shopTitle = (vm.shopProfile && vm.shopProfile.title) || 'RAINFOREST.COM';
-    this._drawPill(ctx, fx + 8, topY, 280, DIM.TAB_H, shopTitle, {
+    this._drawPill(ctx, fx + 104, topY, 280, DIM.TAB_H, shopTitle, {
       bg: '#2b1f0d',
       border: COL.orange,
       color: '#ffd175',
       font: FONT.BODY,
     });
-    this._drawPill(ctx, fx + 214, topY, 134, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
+    this._drawPill(ctx, fx + fw - 150, topY, 134, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
       bg: '#0c2616',
       border: '#38d86b',
       color: COL.green,
@@ -6109,7 +6180,7 @@ export class CanvasMenuUI {
     });
 
     if (vm.rfNotice) {
-      this._drawNoticeToast(ctx, vm.rfNotice, fx + 356, topY + 2, 500, 34);
+      this._drawNoticeToast(ctx, vm.rfNotice, fx + 400, topY + 2, 680, 34);
     }
 
     const pending = Array.isArray(vm.pendingShipments) ? vm.pendingShipments : [];
@@ -6119,32 +6190,18 @@ export class CanvasMenuUI {
       const label = pending.length === 1
         ? `1 ORDER IN TRANSIT · ARRIVES ${mon} ${first.arriveDay} 12PM`
         : `${pending.length} ORDERS IN TRANSIT · NEXT ${mon} ${first.arriveDay} 12PM`;
-      this._drawNoticeToast(ctx, label, fx + 356, topY + 2, 500, 34);
+      this._drawNoticeToast(ctx, label, fx + 400, topY + 2, 680, 34);
     }
 
-    // Quality Tabs + Back
-    let rx = fx + fw - 8;
-    rx -= 88;
-    this._drawButton(ctx, {
-      id: 'rf-head-3',
-      x: rx,
-      y: topY,
-      w: 88,
-      h: DIM.TAB_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.closeShop,
-    });
     // Subbar: Individual Slot & Category Tabs
     const subY = topY + DIM.TAB_H + 8;
-    const catCount = RAINFOREST_CATEGORIES.length;
+    const shopCats = getShopCategories(vm.shopProfile);
+    const catCount = shopCats.length;
     const catGap = 4;
     const availW = fw - 16;
     const cw = Math.floor((availW - catGap * (catCount - 1)) / catCount);
     let cx = fx + 8;
-    RAINFOREST_CATEGORIES.forEach((cat, idx) => {
+    shopCats.forEach((cat, idx) => {
       const btnW = idx === catCount - 1 ? (fx + fw - 8 - cx) : cw;
       this._drawButton(ctx, {
         id: `rf-cat-${idx}`,
@@ -6163,7 +6220,7 @@ export class CanvasMenuUI {
 
     // Build filtered catalog list (every playable color per chassis + slot-sorted parts)
     const items = expandShopCatalog(vm.rfCategory, LIVERY_COLORS, vm.shopProfile);
-    const activeCatMeta = RAINFOREST_CATEGORIES.find((c) => c.id === vm.rfCategory) || RAINFOREST_CATEGORIES[0];
+    const activeCatMeta = shopCats.find((c) => c.id === vm.rfCategory) || shopCats[0];
     const priceMult = vm.shopProfile && vm.shopProfile.priceMult ? vm.shopProfile.priceMult : 1;
 
     // Slim info strip below tabs: active category count (left) + garage space (center) + quality scaling (right)
@@ -6458,24 +6515,6 @@ export class CanvasMenuUI {
   _renderPause(ctx, vm, focusId) {
     const isOnline = vm.sessionMode === 'ONLINE';
     const isForfeitable = vm.sessionMode === 'TOURNAMENT' || vm.sessionMode === 'CONTEST' || vm.sessionMode === 'TIME_TRIAL';
-    const fw = isOnline ? 720 : 820;
-    const fh = 240;
-    const fx = Math.round((UI_W - fw) * 0.5);
-    const fy = Math.round((UI_H - fh) * 0.5);
-    this._drawFrame(ctx, fx, fy, fw, fh);
-
-    ctx.font = FONT.TITLE;
-    ctx.fillStyle = COL.gold;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText(isOnline ? 'ONLINE MENU' : 'PAUSED', UI_W * 0.5, fy + 24);
-
-    if (isOnline) {
-      ctx.font = FONT.SMALL;
-      ctx.fillStyle = COL.cyan;
-      ctx.fillText('MATCH CONTINUES LIVE ON SERVER', UI_W * 0.5, fy + 76);
-    }
-
     const canOnlineForfeit = isOnline && !vm.onlinePlayerDone;
     const btns = isOnline
       ? (canOnlineForfeit
@@ -6518,19 +6557,36 @@ export class CanvasMenuUI {
                 { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },
               ]),
         ];
+    const bw = 320;
+    const bh = 52;
     const gap = 12;
-    const bw = isOnline ? (canOnlineForfeit ? 170 : 200) : (vm.sessionMode === 'WORLD' ? 160 : 144);
-    const totalW = btns.length * bw + (btns.length - 1) * gap;
-    const sx = Math.round((UI_W - totalW) * 0.5);
-    const by = fy + 118;
+    const headerH = isOnline ? 108 : 78;
+    const fw = 420;
+    const fh = headerH + btns.length * (bh + gap) + 18;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
 
+    ctx.font = FONT.TITLE;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(isOnline ? 'ONLINE MENU' : 'PAUSED', UI_W * 0.5, fy + 22);
+
+    if (isOnline) {
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.cyan;
+      ctx.fillText('MATCH CONTINUES LIVE ON SERVER', UI_W * 0.5, fy + 70);
+    }
+
+    const bx = fx + Math.round((fw - bw) * 0.5);
     btns.forEach((b, i) => {
       this._drawButton(ctx, {
         id: b.id,
-        x: sx + i * (bw + gap),
-        y: by,
+        x: bx,
+        y: fy + headerH + i * (bh + gap),
         w: bw,
-        h: DIM.BTN_H + 8,
+        h: bh,
         label: b.label,
         variant: b.variant,
         font: FONT.BODY,
@@ -6817,8 +6873,7 @@ export class CanvasMenuUI {
     ctx.fillStyle = '#070d1c';
     ctx.fillRect(mapX, mapY, mapSize, mapSize);
 
-    const mapSource = (vm.assets && vm.assets.trackMap && vm.assets.trackMap.canvas)
-      || (vm.assets && vm.assets.minimapCanvas);
+    const mapSource = (vm.assets && (vm.assets.previewCanvas || vm.assets.minimapCanvas));
     if (mapSource) {
       ctx.save();
       ctx.imageSmoothingEnabled = true;
@@ -6955,8 +7010,7 @@ export class CanvasMenuUI {
     ctx.fillStyle = '#070d1c';
     ctx.fillRect(mapX, mapY, inner, inner);
 
-    const mapSource = (vm.assets && vm.assets.trackMap && vm.assets.trackMap.canvas)
-      || (vm.assets && vm.assets.minimapCanvas);
+    const mapSource = (vm.assets && (vm.assets.previewCanvas || vm.assets.minimapCanvas));
     if (mapSource) {
       ctx.save();
       ctx.imageSmoothingEnabled = true;
@@ -7853,17 +7907,19 @@ export class CanvasMenuUI {
         onClick: () => vm.actions.setSettingsTab(t.key),
       });
     });
+  }
 
+  _drawSettingsBack(ctx, vm, fx, fy, fw, fh) {
     this._drawButton(ctx, {
       id: 'settings-close-btn',
-      x: fx + fw - 138,
-      y: fy + 16,
-      w: 120,
-      h: 38,
+      x: Math.round(fx + (fw - 220) * 0.5),
+      y: fy + fh - 58,
+      w: 220,
+      h: DIM.BTN_H,
       label: 'BACK',
       variant: 'danger',
-      font: FONT.SMALL,
-      focusId,
+      font: FONT.BODY,
+      focusId: null,
       onClick: vm.actions.closeSettings,
     });
   }
@@ -7946,6 +8002,7 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.resetCareer,
     });
+    this._drawSettingsBack(ctx, vm, fx, fy, fw, fh);
   }
 
   _renderSponsorModal(ctx, vm, focusId) {
@@ -8005,7 +8062,7 @@ export class CanvasMenuUI {
     ctx.fillRect(0, 0, UI_W, UI_H);
 
     const fw = 740;
-    const fh = 500;
+    const fh = 568;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -8179,7 +8236,7 @@ export class CanvasMenuUI {
     // Audio-only actions (display/career live under GENERAL)
     const btnW = 160;
     const btnGap = 12;
-    const btnY = fy + fh - 64;
+    const btnY = fy + fh - 118;
     const rowStart = Math.round(UI_W * 0.5 - (btnW * 2 + btnGap) * 0.5);
     this._drawButton(ctx, {
       id: 'audio-restart-btn',
@@ -8205,6 +8262,7 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.resetAudioVolumes,
     });
+    this._drawSettingsBack(ctx, vm, fx, fy, fw, fh);
   }
 
   // -------------------------------------------------------------------------
@@ -8960,12 +9018,11 @@ export class CanvasMenuUI {
     const panelX = fx + 18;
     const panelY = fy + 112;
     const panelW = fw - 36;
-    const panelH = fh - 140;
+    const panelH = fh - 200;
     this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#060b18', '#2d4c94');
 
     if (isTouch) {
       this._renderMobileControlsPanel(ctx, vm, focusId, panelX, panelY, panelW, panelH);
-      const footY = fy + fh - 27;
       ctx.font = FONT.SMALL;
       ctx.fillStyle = COL.cyan;
       ctx.textAlign = 'center';
@@ -8973,8 +9030,9 @@ export class CanvasMenuUI {
       ctx.fillText(
         vm.controlsSettingsSaveError || 'HOLD RIGHT SIDE TO DRIVE • TILT STEERS THE CAR • CENTER RESETS NEUTRAL',
         UI_W * 0.5,
-        footY
+        fy + fh - 92
       );
+      this._drawSettingsBack(ctx, vm, fx, fy, fw, fh);
       return;
     }
 
@@ -9277,7 +9335,7 @@ export class CanvasMenuUI {
     }
 
     // Bottom status / tip bar
-    const footY = fy + fh - 27;
+    const footY = fy + fh - 92;
     ctx.font = FONT.SMALL;
     ctx.fillStyle = COL.cyan;
     ctx.textAlign = 'center';
@@ -9288,6 +9346,7 @@ export class CanvasMenuUI {
         ? 'LEFT STICK ALSO STEERS • R-STICK UP/DN SHIFTS • PRESS ANY KEY OR TOUCH TO SWITCH'
         : 'ARROW KEYS ALSO DRIVE/STEER • [ / ] ALSO SHIFT • PRESS ANY CONTROLLER BUTTON OR TOUCH TO SWITCH');
     ctx.fillText(footText, UI_W * 0.5, footY);
+    this._drawSettingsBack(ctx, vm, fx, fy, fw, fh);
   }
 
   // -------------------------------------------------------------------------

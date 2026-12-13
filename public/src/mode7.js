@@ -4,8 +4,10 @@
 // - Depth-sorted 16-angle SUV billboards with grounded shadows & airborne elevation separation
 
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
+import { getRacerSpriteSheet } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
+import { trailerWorldPose } from './physics.js';
 
 const SPOT_MAX_DIST = 170;
 const SPOT_MAX_DIST_SQ = SPOT_MAX_DIST * SPOT_MAX_DIST;
@@ -839,7 +841,41 @@ export class Mode7Renderer {
         scale,
         frame,
         racer: r,
+        isTrailer: false,
       });
+
+      if (r.trailerLength > 0 && !r.exploded && this.assets && this.assets.trailerSheets) {
+        const sheetImg = this.assets.trailerSheets[r.trailerSheetKey] || this.assets.trailerSheets.small;
+        if (sheetImg) {
+          const pose = trailerWorldPose(r);
+          const tdx = pose.x - camX;
+          const tdy = pose.y - camY;
+          const tz = tdx * fx + tdy * fy;
+          if (tz >= 6 && tz <= 460) {
+            const tlat = tdx * rx + tdy * ry;
+            const tsx = vpW * 0.5 + (tlat * focalX) / (tz * fovScale);
+            const camToTrailer = Math.atan2(tdy, tdx);
+            const tRel = normalizeAngle(camToTrailer - pose.heading);
+            let tFrame = Math.round((tRel / (Math.PI * 2)) * SPRITE_SHEET.frames) % SPRITE_SHEET.frames;
+            if (tFrame < 0) tFrame += SPRITE_SHEET.frames;
+            drawList.push({
+              kind: 'racer',
+              z: tz,
+              sx: tsx,
+              groundSy: horizonY + ((camZ - pose.groundZ) * focalY) / tz,
+              suvSy: horizonY + ((camZ - pose.groundZ) * focalY) / tz,
+              altitude: 0,
+              scale: (46 * yScale) / tz,
+              frame: tFrame,
+              racer: r,
+              sheet: sheetImg,
+              isTrailer: true,
+              worldX: pose.x,
+              worldY: pose.y,
+            });
+          }
+        }
+      }
     }
 
     // Collect 3D dust / spark / boost particles
@@ -1133,10 +1169,10 @@ export class Mode7Renderer {
         }
       } else {
         const r = item.racer;
-        const sheet = this.assets.suvSheets.get(r.vehicleId) || this.assets.suvSheetImg;
+        const sheet = item.sheet || getRacerSpriteSheet(this.assets, r);
         const dw = SPRITE_SHEET.frameW * item.scale;
         const dh = SPRITE_SHEET.frameH * item.scale;
-        const bounce = r.bounceOffset ? r.bounceOffset * item.scale : 0;
+        const bounce = !item.isTrailer && r.bounceOffset ? r.bounceOffset * item.scale : 0;
 
         const drawX = Math.round(item.sx - dw * 0.5);
         const drawY = Math.round(item.suvSy - dh * 0.86 - bounce);
@@ -1233,7 +1269,7 @@ export class Mode7Renderer {
           ctx.fill();
 
           // Turbo exhaust glow when boosting
-          if (r.boostTimer > 0 || r.manualBoosting) {
+          if (!item.isTrailer && (r.boostTimer > 0 || r.manualBoosting)) {
             ctx.fillStyle = 'rgba(60, 235, 255, 0.55)';
             ctx.beginPath();
             ctx.ellipse(item.sx, item.suvSy - dh * 0.22, dw * 0.22, dh * 0.12, 0, 0, Math.PI * 2);
@@ -1243,7 +1279,9 @@ export class Mode7Renderer {
           // Draw SUV frame from 16-angle sprite sheet at true 3D elevation
           const srcX = item.frame * SPRITE_SHEET.frameW;
           const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
-          const rSpot = spotCount > 0 ? this._evalSpotlightAt(r.x, r.y, spotList, headlightGain) : null;
+          const spotX = item.isTrailer && item.worldX != null ? item.worldX : r.x;
+          const spotY = item.isTrailer && item.worldY != null ? item.worldY : r.y;
+          const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotList, headlightGain) : null;
           const rWarm = rSpot ? rSpot.warm : 0;
           const rWhite = rSpot ? rSpot.white : 0;
           const rTotal = rSpot ? rSpot.total : 0;

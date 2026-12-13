@@ -358,6 +358,7 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     spec: vehicleSpec,
     baseSpec,
     liveBuild,
+    cargoWeightLbs: Math.max(0, Number(options && options.cargoWeightLbs) || Number(vehicleSpec.cargoWeightLbs) || 0),
     _partHooks: compiledHooks,
     capabilities: mergedCapabilities,
     partState: {},
@@ -614,7 +615,9 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   racer.integrity = restoreIntegrity;
 
   // Recompute live stats, hooks & mechanical failure flags from mutated build
-  const newStats = computeBuildStats(racer.liveBuild);
+  const newStats = computeBuildStats(racer.liveBuild, {
+    cargoWeightLbs: racer.cargoWeightLbs || 0,
+  });
   const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
   racer.spec = newSpec;
   racer._partHooks = newStats._compiledHooks || compilePartHooksFromBuild(racer.liveBuild, PARTS_CATALOG, { includeCosmetic: true });
@@ -923,8 +926,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     racer.integrity = Math.max(0, racer.integrity - driftWearRate * dt);
   }
 
-  // Overweight wear damage over time (mitigated by Wear Armor)
-  if (racer.startedRace && !racer.finished && overweightRatio > 0) {
+  // Overweight wear damage over time (mitigated by Wear Armor). Only while moving > 1 MPH.
+  if (
+    racer.startedRace &&
+    !racer.finished &&
+    overweightRatio > 0 &&
+    racer.speed * SPEED_TO_MPH > 1
+  ) {
     const moveScale = 0.35 + 0.65 * clamp(racer.speed / 172, 0, 1.25);
     const wearDamageRate = overweightRatio * 14.0 * moveScale * wearMitigation;
     applyIntegrityDamage(wearDamageRate * dt, DNF_REASONS.WEAR);
@@ -1054,13 +1062,28 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const turnRate = spec.handling * handlingTurnScale * driveTurnMult * driftTurnBonus * trailBrakeTurnBonus * understeerMult * speedRatio * airControlMult;
 
   // Steering lock (broken steering) & broken tire pull (drags car to one random side)
-  let effectiveSteer = steeringBroken ? (racer.stuckSteer ?? 0) : (input.steer ?? 0);
+  const manualSteer = steeringBroken ? (racer.stuckSteer ?? 0) : (input.steer ?? 0);
+  let effectiveSteer = manualSteer;
   if (tiresBroken && racer.tireDragSide !== 0 && !racer.airborne && oldSpeed > 6) {
     const tirePull = racer.tireDragSide * 0.42 * clamp(oldSpeed / 45, 0.25, 1.0);
     effectiveSteer = clamp(effectiveSteer + tirePull, -1.25, 1.25);
   }
-  const dHeading = (effectiveSteer * turnRate + input.lean * 0.6 * airControlMult) * steerDir * dt;
+
+  // Trailer reverse: vehicle auto-steers toward the trailer; stick folds the trailer
+  // opposite the input (realistic reverse trailer controls).
+  const trailerReversing = Boolean(racer.trailerLength > 0) && !racer.exploded && oldFwdSpeed < -8;
+  racer.trailerSteerInput = trailerReversing ? clamp(manualSteer, -1, 1) : 0;
+  racer.trailerVehicleYawDelta = 0;
+  let headingSteerDir = steerDir;
+  if (trailerReversing) {
+    const fold = Number.isFinite(racer.trailerAngle) ? racer.trailerAngle : 0;
+    // Auto-align the nose toward the trailer facing (no reverse steer flip).
+    effectiveSteer = clamp(fold / (TRAILER_MAX_ANGLE * 0.85), -1.2, 1.2);
+    headingSteerDir = 1;
+  }
+  const dHeading = (effectiveSteer * turnRate + input.lean * 0.6 * airControlMult) * headingSteerDir * dt;
   racer.heading += dHeading;
+  if (trailerReversing) racer.trailerVehicleYawDelta = dHeading;
 
   // New basis vectors AFTER steering
   const nfx = Math.cos(racer.heading);
@@ -1721,6 +1744,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
   }
 
+  // Jackknifed trailers may only reverse along the trailer axis (maintain ±90°).
+  constrainReverseForTrailer(racer);
+
   // Live engine RPM tachometer (0 when engine is broken, free-rev in neutral when other parts cause DEAD, otherwise 0.12 idle .. 1.00 redline)
   if (engineBroken) {
     racer.rpm = 0;
@@ -2185,6 +2211,172 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   if (simHooks && simHooks.onPhysicsStep) {
     runSimHook(racer._partHooks, 'onPhysicsStep', { racer, input, track, dt, raceTime, surface, phase: 'post' }, racer);
   }
+
+  syncTrailerPose(
+    racer,
+    track,
+    dt,
+    Number.isFinite(racer.trailerSteerInput) ? racer.trailerSteerInput : (input ? (input.steer ?? 0) : 0)
+  );
+}
+
+/**
+ * Hitch sits at the tow-vehicle rear bumper (~half of the 9.5 collision
+ * diameter). Bed length is hitch → axle so the trailer sits close behind with a
+ * small air gap.
+ */
+export const TRAILER_HITCH_OFFSET = 5.2;
+export const TRAILER_MAX_ANGLE = Math.PI / 2;
+const TRAILER_JACKKNIFE_EPS = 0.035;
+/** Radians of fold per (steer × reverseSpeed × second) while backing up. */
+const TRAILER_REVERSE_FOLD_RATE = 0.055;
+
+function normalizeTrailerAngle(a) {
+  let x = a;
+  while (x > Math.PI) x -= Math.PI * 2;
+  while (x < -Math.PI) x += Math.PI * 2;
+  return x;
+}
+
+/** Straight-line distance from the tow-vehicle center to the trailer axle. */
+export function trailerFollowDistance(racer) {
+  if (!racer || !(racer.trailerLength > 0)) return 0;
+  return TRAILER_HITCH_OFFSET + racer.trailerLength;
+}
+
+/**
+ * Mild chase-camera pullback while towing so the trailer stays in frame without
+ * the old full-span zoom-out.
+ */
+export function trailerCameraExtra(racer) {
+  if (!racer || !(racer.trailerLength > 0)) return 0;
+  return clamp(6 + racer.trailerLength * 0.35, 6, 8);
+}
+
+export function hitchWorldPos(racer) {
+  const heading = racer.heading || 0;
+  return {
+    x: racer.x - Math.cos(heading) * TRAILER_HITCH_OFFSET,
+    y: racer.y - Math.sin(heading) * TRAILER_HITCH_OFFSET,
+  };
+}
+
+/**
+ * When jackknifed at ±90°, reverse velocity may only slide along the trailer
+ * axis (maintaining the fold). Forward motion or opposite steer unfolds later
+ * in syncTrailerPose.
+ */
+export function constrainReverseForTrailer(racer) {
+  if (!racer || !(racer.trailerLength > 0) || racer.exploded) return;
+  const angle = Number.isFinite(racer.trailerAngle) ? racer.trailerAngle : 0;
+  if (Math.abs(angle) < TRAILER_MAX_ANGLE - TRAILER_JACKKNIFE_EPS) return;
+
+  const fx = Math.cos(racer.heading);
+  const fy = Math.sin(racer.heading);
+  const fwdSpeed = racer.vx * fx + racer.vy * fy;
+  if (fwdSpeed >= -0.5) return;
+
+  const th = Number.isFinite(racer.trailerHeading)
+    ? racer.trailerHeading
+    : racer.heading + angle;
+  const tfx = Math.cos(th);
+  const tfy = Math.sin(th);
+  const along = racer.vx * tfx + racer.vy * tfy;
+  racer.vx = tfx * along;
+  racer.vy = tfy * along;
+  racer.speed = Math.hypot(racer.vx, racer.vy);
+}
+
+/**
+ * Articulated trailer: hitch at the rear bumper, axle on a fixed bed length.
+ * Forward pulls the trailer. Reverse: the tow vehicle auto-steers toward the
+ * trailer, and stick input folds the trailer opposite the input
+ * (`trailerAngle += -steer`), clamped to ±90°.
+ */
+export function syncTrailerPose(racer, track, dt = 0, steer = 0) {
+  if (!racer || !(racer.trailerLength > 0) || racer.exploded) return;
+  const bed = racer.trailerLength;
+  const hitch = hitchWorldPos(racer);
+  const hx = hitch.x;
+  const hy = hitch.y;
+
+  const fx = Math.cos(racer.heading);
+  const fy = Math.sin(racer.heading);
+  const fwdSpeed = (racer.vx || 0) * fx + (racer.vy || 0) * fy;
+
+  let angle = Number.isFinite(racer.trailerAngle) ? racer.trailerAngle : 0;
+  const hasAxle = Number.isFinite(racer.trailerX) && Number.isFinite(racer.trailerY);
+  const vehicleYawDelta = Number.isFinite(racer.trailerVehicleYawDelta)
+    ? racer.trailerVehicleYawDelta
+    : 0;
+
+  if (!hasAxle || !(dt > 0)) {
+    if (hasAxle) {
+      const dx = hx - racer.trailerX;
+      const dy = hy - racer.trailerY;
+      if (dx * dx + dy * dy > 0.0001) {
+        angle = clamp(
+          normalizeTrailerAngle(Math.atan2(dy, dx) - racer.heading),
+          -TRAILER_MAX_ANGLE,
+          TRAILER_MAX_ANGLE
+        );
+      }
+    } else {
+      angle = 0;
+    }
+  } else if (fwdSpeed >= -8) {
+    // Forward / coast: hitch pulls the axle; heading tracks hitch from axle.
+    const dx = hx - racer.trailerX;
+    const dy = hy - racer.trailerY;
+    const dist2 = dx * dx + dy * dy;
+    if (dist2 > 0.0001 && dist2 < (bed + 80) * (bed + 80)) {
+      angle = clamp(
+        normalizeTrailerAngle(Math.atan2(dy, dx) - racer.heading),
+        -TRAILER_MAX_ANGLE,
+        TRAILER_MAX_ANGLE
+      );
+    }
+  } else {
+    // Reverse: vehicle already auto-yawed toward the trailer this tick, so the
+    // relative fold shrinks by that yaw. Stick input then aims the trailer the
+    // opposite way: trailerAngle += -controllerSteer.
+    angle -= vehicleYawDelta;
+    const revSpeed = Math.max(0, -fwdSpeed);
+    const steerIn = clamp(steer, -1, 1);
+    angle += -steerIn * Math.max(18, revSpeed) * TRAILER_REVERSE_FOLD_RATE * dt;
+    angle = clamp(angle, -TRAILER_MAX_ANGLE, TRAILER_MAX_ANGLE);
+  }
+
+  racer.trailerVehicleYawDelta = 0;
+  racer.trailerAngle = angle;
+  racer.trailerHeading = racer.heading + angle;
+  racer.trailerX = hx - Math.cos(racer.trailerHeading) * bed;
+  racer.trailerY = hy - Math.sin(racer.trailerHeading) * bed;
+  if (track && typeof track.getHeightAt === 'function') {
+    racer.trailerGroundZ = track.getHeightAt(racer.trailerX, racer.trailerY);
+  } else if (!Number.isFinite(racer.trailerGroundZ)) {
+    racer.trailerGroundZ = Number.isFinite(racer.groundZ) ? racer.groundZ : 0;
+  }
+}
+
+/** Trailer axle pose, falling back to a straight hitch line before the first step. */
+export function trailerWorldPose(racer) {
+  const bed = Number(racer && racer.trailerLength) || 0;
+  const angle = Number.isFinite(racer.trailerAngle) ? racer.trailerAngle : 0;
+  const heading = Number.isFinite(racer.trailerHeading)
+    ? racer.trailerHeading
+    : (racer.heading || 0) + angle;
+  const span = TRAILER_HITCH_OFFSET + bed;
+  const x = Number.isFinite(racer.trailerX)
+    ? racer.trailerX
+    : racer.x - Math.cos(racer.heading || 0) * span;
+  const y = Number.isFinite(racer.trailerY)
+    ? racer.trailerY
+    : racer.y - Math.sin(racer.heading || 0) * span;
+  const groundZ = Number.isFinite(racer.trailerGroundZ)
+    ? racer.trailerGroundZ
+    : (Number.isFinite(racer.groundZ) ? racer.groundZ : 0);
+  return { x, y, heading, groundZ, angle };
 }
 
 export function resolveRacerCollisions(racers, particles, collisionEvents = null) {
@@ -2285,14 +2477,12 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
     }
   }
 
-  // Trailer hitch circle counts as the tow vehicle. Impact damage lands on the tow
+  // Trailer axle counts as the tow vehicle. Impact damage lands on the tow
   // vehicle; surface wear and boost drain are not applied again here.
   const hitchOf = (racer) => {
     if (!racer || !(racer.trailerLength > 0) || racer.exploded) return null;
-    return {
-      x: racer.x - Math.cos(racer.heading) * racer.trailerLength,
-      y: racer.y - Math.sin(racer.heading) * racer.trailerLength,
-    };
+    const pose = trailerWorldPose(racer);
+    return { x: pose.x, y: pose.y };
   };
   for (let i = 0; i < racers.length; i++) {
     const hitch = hitchOf(racers[i]);

@@ -29,6 +29,7 @@ export const SHOP_PROFILES = Object.freeze({
     sellsCrates: true,
     sellsBays: true,
     sellsTools: true,
+    sellsChassis: true,
   },
   mark: {
     id: 'mark',
@@ -38,17 +39,19 @@ export const SHOP_PROFILES = Object.freeze({
     instant: true,
     sellsCrates: false,
     sellsBays: false,
-    sellsTools: false,
+    sellsTools: true,
+    sellsChassis: false,
   },
   ace: {
     id: 'ace',
     title: "ACE'S HARDWARE",
     qualities: ['LOW', 'STANDARD'],
-    priceMult: 1.5,
+    priceMult: 1.25,
     instant: true,
     sellsCrates: true,
     sellsBays: false,
-    sellsTools: false,
+    sellsTools: true,
+    sellsChassis: false,
   },
 });
 
