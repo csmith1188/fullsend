@@ -1,13 +1,17 @@
 - finishing time trial crashes
 - freezing when tabbed out
+- teacher panel is only in Office?!
 
+- Teacher mode in garage is back. no dock button
+- Mark's prestige "That quality is not sold here"
+- inconsistent menu behavior (true direction or order, up/down and left/right)
 - mom's minivan no graphics
 - Mom's minivan no parts
 - how are points of interest shown/determined?
 - No driver voicelines except impact
 - what is time moving in 5 minutes  increments?
 - pause settings doesn't work
-- pause instant return to garage
+- pause ~~instant return to~~ view only garage. no poi to return to garage
 - can start any time trial anywhere
 - all npc cars driving in circles around point 21
 - one truck looping branch 2 and point 5
@@ -24,9 +28,15 @@
 - Ace and mark not selling tools
 - Is Ace standard just as expensive as mark high?
 
+- Calender doesn't do anything.
+
 # Bugs
 
 # Features
+https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
+
+- Have to pick up builds from neighborhood
+- Cops
 - Show connected class to user. button to change classes
 
 - Full unit testing suite
