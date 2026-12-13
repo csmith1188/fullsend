@@ -6,7 +6,7 @@
 // - Single-draw rain streaks + 2D #hud-canvas overlay for crisp pixel HUD & online nameplates
 // - Automatic fallback to 2D Canvas Mode7Renderer when WebGL 2 is unavailable
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer, buildHorizonStrip } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
@@ -980,21 +980,44 @@ export class WebGLMode7Renderer {
       );
     }
 
-    const activeSkyTex = this.skyStripTextures[weatherMode.id] || this.skyStripTextures.clear;
+    const daylight = Number.isFinite(weatherMode.daylight)
+      ? clamp(weatherMode.daylight, 0, 1)
+      : (options && Number.isFinite(options.daylight) ? clamp(options.daylight, 0, 1) : 1);
+    const daySkyId = weatherMode.id || 'clear';
+    const nightSkyId = nightSkyWeatherId(weatherMode);
+    const daySkyTex = this.skyStripTextures[daySkyId] || this.skyStripTextures.clear;
+    const nightSkyTex = this.skyStripTextures[nightSkyId] || this.skyStripTextures.night;
     const yawNorm = normalizeAngle(camera.angle) / (Math.PI * 2);
     const skyDrawH = Math.ceil(this.skyStripH * yScale);
     const u0 = yawNorm;
     const u1 = yawNorm + vpW / this.skyStripW;
     const sy0Ndc = 1.0 - (skyTopY / vpH) * 2.0;
     const sy1Ndc = 1.0 - ((skyTopY + skyDrawH) / vpH) * 2.0;
-    this._pushQuad(
-      activeSkyTex,
-      -1.0, sy0Ndc, 1.0, sy1Ndc, 0.999,
-      u0, 0.0, u1, 1.0,
-      1.0, 1.0, 1.0, 1.0,
-      1.0, 0.0, 0.0, 0.0
-    );
-    this._flushQuads();
+    const pushSky = (tex, alpha) => {
+      this._pushQuad(
+        tex,
+        -1.0, sy0Ndc, 1.0, sy1Ndc, 0.999,
+        u0, 0.0, u1, 1.0,
+        1.0, 1.0, 1.0, alpha,
+        1.0, 0.0, 0.0, 0.0
+      );
+    };
+    // Crossfade day ↔ night sky strips with the same daylight factor as terrain lighting.
+    if (daylight >= 0.999 || daySkyId === nightSkyId) {
+      pushSky(daySkyTex, 1.0);
+      this._flushQuads();
+    } else if (daylight <= 0.001) {
+      pushSky(nightSkyTex, 1.0);
+      this._flushQuads();
+    } else {
+      pushSky(daySkyTex, 1.0);
+      this._flushQuads();
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      pushSky(nightSkyTex, 1.0 - daylight);
+      this._flushQuads();
+      gl.disable(gl.BLEND);
+    }
 
     // -----------------------------------------------------------------------
     // 2. GPU Heightfield Mode 7 Terrain (writes hardware depth buffer)

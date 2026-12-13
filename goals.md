@@ -1,34 +1,38 @@
-- finishing time trial crashes
-- freezing when tabbed out
-- teacher panel is only in Office?!
 
-- Teacher mode in garage is back. no dock button
+# Broken
+- Dock/cargo does not exist?
+
+- finishing time trial crashes. menu button teleports to garage
+- can start any time trial anywhere
+
 - Mark's prestige "That quality is not sold here"
-- inconsistent menu behavior (true direction or order, up/down and left/right)
 - mom's minivan no graphics
 - Mom's minivan no parts
-- how are points of interest shown/determined?
-- No driver voicelines except impact
-- what is time moving in 5 minutes  increments?
+- freezing when tabbed out
+
+# Interface
+- Settings can touch back button (wrong) but not audio, controls, general
+- Teacher mode in garage is back. no dock button
+- teacher panel is only in Office?!
+- inconsistent menu behavior (true direction or order, up/down and left/right, back button position?)
 - pause settings doesn't work
-- pause ~~instant return to~~ view only garage. no poi to return to garage
-- can start any time trial anywhere
-- all npc cars driving in circles around point 21
-- one truck looping branch 2 and point 5
-- npcs should not take branches (EXCEPT track)
 - containers/slots left side, stacked vertically
-- come to complete stop for POI
 - minimap not showing preview/terrain
 - minimap showing race standings
-- npcs taking damage of DNFing
+
+# POIS
+- no poi for job
 - gravel should only repair or repair in place. not remove/install or any other action. (maybe seperate menu?)
-- gravel switches vehicles
-- chassis should not have quality. only sold by Mark at regular standard price
-- garage upgrade quality? rainforest only?
+- gravel menu switches vehicles
 - Ace and mark not selling tools
 - Is Ace standard just as expensive as mark high?
 
+# Calender Menu
 - Calender doesn't do anything.
+
+- garage upgrade quality? rainforest only?
+- chassis should not have quality. only sold by Mark at regular standard price
+
 
 # Bugs
 

@@ -4,17 +4,19 @@ export const TIME_STOP_SIZE = 1024;
 export const WORLD_TRAFFIC_COUNT = 8;
 export const WORLD_LANE_OFFSET = 20;
 export const WORLD_SPEED_CAP_MPH = 40;
+export const WORLD_POI_RADIUS = 24;
+export const WORLD_POI_ENTER_MPH = 1;
 
 export const WORLD_POIS = Object.freeze([
-  { id: 'garage', name: 'CEDAR VALLEY GARAGE', kind: 'garage', x: 220, y: 820, radius: 78 },
-  { id: 'job', name: 'THE JOB', kind: 'job', x: 760, y: 960, radius: 90 },
-  { id: 'gravel', name: "GRAVEL'S MACHINE SHOP", kind: 'gravel', x: 1210, y: 500, radius: 100 },
-  { id: 'dusty', name: "DUSTY'S YARD", kind: 'dusty', x: 1680, y: 1320, radius: 100 },
-  { id: 'mark', name: "MARK'S PRESTIGE PARTS", kind: 'mark', x: 2160, y: 1040, radius: 100 },
-  { id: 'ace', name: "ACE'S HARDWARE", kind: 'ace', x: 2520, y: 2140, radius: 100 },
-  { id: 'trails', name: 'CEDAR VALLEY TRAILS', kind: 'track', cupId: 'green-circle', x: 500, y: 1868, radius: 110 },
-  { id: 'valley', name: 'VALLEY BOTTOM TRACKS', kind: 'track', cupId: 'blue-square', x: 1944, y: 1580, radius: 110 },
-  { id: 'teeth', name: "DEVIL'S TEETH OFFROAD", kind: 'track', cupId: 'black-diamond', x: 2712, y: 780, radius: 110 },
+  { id: 'garage', name: 'CEDAR VALLEY GARAGE', kind: 'garage', x: 800, y: 1052, radius: WORLD_POI_RADIUS },
+  { id: 'job', name: 'THE JOB', kind: 'job', x: 760, y: 960, radius: WORLD_POI_RADIUS },
+  { id: 'gravel', name: 'HEAVY METAL MACHINE SHOPS', kind: 'gravel', x: 1375, y: 1568, radius: WORLD_POI_RADIUS },
+  { id: 'dusty', name: "DUSTY'S DIRTPILE", kind: 'dusty', x: 2590, y: 1184, radius: WORLD_POI_RADIUS },
+  { id: 'mark', name: "MARK'S PRECISION PARTS", kind: 'mark', x: 1950, y: 862, radius: WORLD_POI_RADIUS },
+  { id: 'ace', name: "ACE'S HARDWARE", kind: 'ace', x: 2272, y: 1632, radius: WORLD_POI_RADIUS },
+  { id: 'trails', name: 'CEDAR VALLEY TRAILS', kind: 'track', cupId: 'green-circle', x: 2854, y: 360, radius: WORLD_POI_RADIUS },
+  { id: 'valley', name: 'VALLEY BOTTOM TRACKS', kind: 'track', cupId: 'blue-square', x: 2756, y: 2928, radius: WORLD_POI_RADIUS },
+  { id: 'teeth', name: "DEVIL'S TEETH OFFROAD", kind: 'track', cupId: 'black-diamond', x: 287, y: 2848, radius: WORLD_POI_RADIUS },
 ]);
 
 export const SHOP_PROFILES = Object.freeze({
@@ -30,7 +32,7 @@ export const SHOP_PROFILES = Object.freeze({
   },
   mark: {
     id: 'mark',
-    title: "MARK'S PRESTIGE PARTS",
+    title: "MARK'S PRECISION PARTS",
     qualities: ['HIGH'],
     priceMult: 1,
     instant: true,
@@ -64,7 +66,7 @@ export function findPoiAt(x, y, pois = WORLD_POIS) {
     const poi = pois[i];
     const dx = x - poi.x;
     const dy = y - poi.y;
-    const r = poi.radius || 90;
+    const r = poi.radius || WORLD_POI_RADIUS;
     if (dx * dx + dy * dy <= r * r) return poi;
   }
   return null;

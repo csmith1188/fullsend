@@ -3,7 +3,7 @@
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, RAIN_CHANCE, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
@@ -91,11 +91,12 @@ import {
   daylightFactor,
   CONTEST_START_HOUR,
   TOURNAMENT_FIRST_RACE_HOUR,
+  GAME_MINUTES_PER_REAL_SECOND,
   SPONSOR_MODAL_TEXT,
   MONTH_NAMES,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild } from './world-drive.js';
-import { getShopProfile, findPoiAt, isInTimeStop } from './world-pois.js';
+import { getShopProfile, findPoiAt, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
 import { getInstalledTrailer, tradeUpPreview, listContainers, cargoContents, cargoUsed, looseCargoItems } from './cargo.js';
 
 // Shared TOURNAMENT_POINTS imported from ./config.js
@@ -256,6 +257,9 @@ const gameState = {
   dnfAnnouncements: [],
   partBreakAlerts: [],
   p2PartBreakAlerts: [],
+  worldFenceBrokenUids: new Set(),
+  worldClock: '',
+  worldStopPoi: null,
   raceTime: 0,
   countdownTimer: 3.0,
   onlinePingMs: null,
@@ -802,11 +806,11 @@ const onlineClient = new OnlineClient({
           if (receipt.nextIsRain != null) t.isRain = Boolean(receipt.nextIsRain);
         }
         if (gameState.sessionMode === 'TIME_TRIAL' && Array.isArray(receipt.board) && gameState.currentMap) {
-          if (typeof leaderboards.setBoard === 'function') {
-            leaderboards.setBoard(gameState.currentMap.id, receipt.weather || gameState.weather, receipt.board);
-          } else {
-            leaderboards.refreshFromServer().catch(() => {});
-          }
+          leaderboards.setBoardFromServer(
+            gameState.currentMap.id,
+            receipt.board,
+            receipt.weather || gameState.weather
+          );
         }
       }
     } else if (msg.settlementStatus === 'REJECTED') {
@@ -1152,11 +1156,15 @@ function openToolBrokenModal(toolName) {
 }
 
 function closeSkillCheckQuiz() {
+  const wasJob = Boolean(activeQuiz && activeQuiz.isJob);
   const pendingToolBreak = Boolean(activeQuiz && !activeQuiz.isJob && activeQuiz.brokeTool);
   const brokenToolName = activeQuiz && activeQuiz.brokeToolName;
   activeQuiz = null;
   activeQuizCallback = null;
   quizState = null;
+  if (wasJob && gameState.sessionMode === 'WORLD' && gameState.worldStopPoi) {
+    leaveWorldStop();
+  }
   if (pendingToolBreak) {
     openToolBrokenModal(brokenToolName);
   }
@@ -1176,10 +1184,8 @@ async function handleQuizAnswer(choiceIdx) {
       playerStore.applyServerState(res.player, { force: true });
     }
     if (res && res.advancedDay) {
-      notices.garage = 'Midnight — a new day begins.';
-      if (session.isJob) {
-        // Job session ends when the day rolls over
-      }
+      await sendHomeAtMidnight({ fromQuiz: true });
+      return;
     }
 
     if (session.isJob) {
@@ -1841,7 +1847,10 @@ async function startWorldDrive(build, buildIdx = null) {
     gameState.isRain = false;
     gameState.raceTime = 0;
     worldClockAcc = 0;
-    worldPoiLatch = null;
+    // Spawn sits on the garage POI — latch so we don't immediately re-enter.
+    worldPoiLatch = 'garage';
+    if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.clear();
+    else gameState.worldFenceBrokenUids = new Set();
     initCameraBehindRacer(gameState.camera, gameState.player);
     if (gameState.player2) initCameraBehindRacer(gameState.camera2, gameState.player2);
     gameState.mode = 'RACING';
@@ -1856,19 +1865,234 @@ async function startWorldDrive(build, buildIdx = null) {
 
 function returnToGarageHub() {
   worldClockAcc = 0;
+  worldPoiLatch = null;
+  gameState.worldStopPoi = null;
+  gameState.shopRepair = false;
+  if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.clear();
   gameState.sessionMode = 'TOURNAMENT';
   gameState.racers = [];
   gameState.player = null;
   gameState.player2 = null;
+  gameState.simState = null;
   setHubRoom('main');
+}
+
+function getWorldDriveLiveBuild() {
+  return (gameState.player && gameState.player.liveBuild) || worldDriveBuild || null;
+}
+
+function worldDriveNeedsTow() {
+  if (!worldDriveBuild || worldDriveBuild.isMinivan) return false;
+  const live = getWorldDriveLiveBuild();
+  const stats = computeBuildStats(live || worldDriveBuild);
+  return Boolean(stats && stats.missingRequired && stats.missingRequired.length > 0);
+}
+
+function worldPlayerInTownFence() {
+  const p = gameState.player;
+  return Boolean(p && isInTimeStop(p.x, p.y));
+}
+
+function findStorePartByUid(uid) {
+  if (!uid || !worldDriveBuild || !worldDriveBuild.parts) return null;
+  const parts = worldDriveBuild.parts;
+  for (const key of Object.keys(parts)) {
+    const slot = parts[key];
+    if (Array.isArray(slot)) {
+      for (const inst of slot) {
+        if (inst && inst.uid === uid) return inst;
+      }
+    } else if (slot && slot.uid === uid) {
+      return slot;
+    }
+  }
+  return null;
+}
+
+function syncWorldBrokenUidToStore(uid, broken = true) {
+  if (!uid || !worldDriveBuild || worldDriveBuild.isMinivan) return;
+  const storeInst = findStorePartByUid(uid);
+  if (storeInst) storeInst.broken = Boolean(broken);
+}
+
+function collectBrokenPartUidsFromBuild(build) {
+  const uids = [];
+  if (!build || !build.parts) return uids;
+  const parts = build.parts;
+  for (const key of Object.keys(parts)) {
+    const slot = parts[key];
+    if (Array.isArray(slot)) {
+      for (const inst of slot) {
+        if (inst && inst.uid && inst.broken) uids.push(inst.uid);
+      }
+    } else if (slot && slot.uid && slot.broken) {
+      uids.push(slot.uid);
+    }
+  }
+  return uids;
+}
+
+async function persistWorldBrokenParts(uids) {
+  if (!worldDriveBuild || worldDriveBuild.isMinivan) return;
+  const list = Array.isArray(uids) ? uids.filter((u) => typeof u === 'string' && u.length > 0) : [];
+  if (list.length === 0) return;
+  try {
+    await playerStore.commitBrokenParts(worldDriveBuild.id, list);
+    // Keep worldDriveBuild pointing at the refreshed store build after server apply.
+    const refreshed = playerStore.getBuilds().find((b) => b && b.id === worldDriveBuild.id);
+    if (refreshed) worldDriveBuild = refreshed;
+  } catch (err) {
+    console.error('Failed to persist world broken parts', err);
+    for (const uid of list) syncWorldBrokenUidToStore(uid, true);
+  }
+}
+
+function recomputeWorldPlayerFromLiveBuild(racer) {
+  if (!racer || !racer.liveBuild) return;
+  const newStats = computeBuildStats(racer.liveBuild);
+  const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
+  racer.spec = newSpec;
+  racer._partHooks = newStats._compiledHooks || null;
+  racer.capabilities = { ...(newStats.capabilities || {}) };
+  racer.drivetrainMode = newSpec.drivetrainMode;
+  racer.hasLightBar = Boolean(newSpec.hasLightBar);
+  racer.hasCucarachaHorn = Boolean(newSpec.hasCucarachaHorn);
+  racer.hasSnorkel = Boolean(newSpec.hasSnorkel);
+  racer.brokenPartLabels = Array.isArray(newStats.missingRequired)
+    ? newStats.missingRequired.map((s) => String(s).toUpperCase())
+    : [];
+  if (Array.isArray(racer.brokenPartUids)) {
+    racer.brokenPartUids = racer.brokenPartUids.filter((uid) => {
+      const parts = racer.liveBuild.parts || {};
+      for (const key of Object.keys(parts)) {
+        const slot = parts[key];
+        if (Array.isArray(slot)) {
+          if (slot.some((p) => p && p.uid === uid && p.broken)) return true;
+        } else if (slot && slot.uid === uid && slot.broken) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }
+}
+
+function repairWorldFenceBrokenParts() {
+  const p = gameState.player;
+  const uids = gameState.worldFenceBrokenUids;
+  if (!p || !p.liveBuild || !uids || uids.size === 0) {
+    if (p) p.integrity = Math.max(p.integrity, 25);
+    return;
+  }
+  const parts = p.liveBuild.parts || {};
+  for (const uid of uids) {
+    for (const key of Object.keys(parts)) {
+      const slot = parts[key];
+      if (Array.isArray(slot)) {
+        for (const inst of slot) {
+          if (inst && inst.uid === uid) inst.broken = false;
+        }
+      } else if (slot && slot.uid === uid) {
+        slot.broken = false;
+      }
+    }
+    syncWorldBrokenUidToStore(uid, false);
+  }
+  uids.clear();
+  p.exploded = false;
+  p.explodeTimer = 0;
+  p.finished = false;
+  p.dnfReason = null;
+  p.integrity = 100;
+  recomputeWorldPlayerFromLiveBuild(p);
+}
+
+let worldTowInFlight = false;
+let worldClockFlushInFlight = false;
+let midnightReturnInFlight = false;
+
+/** Force the player out of Cedar Valley into the garage hub when the calendar rolls at midnight. */
+async function sendHomeAtMidnight({ fromQuiz = false } = {}) {
+  if (midnightReturnInFlight) return;
+  const inWorld = gameState.sessionMode === 'WORLD'
+    || gameState.mode === 'WORLD_STOP'
+    || gameState.mode === 'DOCK'
+    || (gameState.mode === 'PAUSED' && gameState.sessionMode === 'WORLD')
+    || (gameState.mode === 'RACING' && gameState.sessionMode === 'WORLD');
+  notices.garage = 'Midnight — a new day begins.';
+  if (!inWorld && !fromQuiz) {
+    garage.syncUI();
+    return;
+  }
+  midnightReturnInFlight = true;
+  try {
+    if (activeQuiz) {
+      activeQuiz = null;
+      activeQuizCallback = null;
+      quizState = null;
+    }
+    if (gameState.sessionMode === 'WORLD') {
+      const live = getWorldDriveLiveBuild();
+      const allBroken = collectBrokenPartUidsFromBuild(live);
+      for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
+      await persistWorldBrokenParts(allBroken);
+    }
+    returnToGarageHub();
+    garage.syncUI();
+  } finally {
+    midnightReturnInFlight = false;
+  }
+}
+
+async function executeWorldTowHome() {
+  if (worldTowInFlight) return;
+  worldTowInFlight = true;
+  const inTown = worldPlayerInTownFence();
+  const live = getWorldDriveLiveBuild();
+  if (inTown) {
+    // Blue tow: free-repair fence breaks only; parts broken outside the fence stay broken.
+    repairWorldFenceBrokenParts();
+    const stayBroken = collectBrokenPartUidsFromBuild(live);
+    await persistWorldBrokenParts(stayBroken);
+    const tick = await flushWorldClock();
+    if (tick && tick.advancedDay) {
+      worldTowInFlight = false;
+      return;
+    }
+    garage.syncUI();
+    returnToGarageHub();
+    worldTowInFlight = false;
+    return;
+  }
+  // Red tow: end the day and return to Cedar Valley garage with all damage kept.
+  const allBroken = collectBrokenPartUidsFromBuild(live);
+  for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
+  await persistWorldBrokenParts(allBroken);
+  const tick = await flushWorldClock();
+  if (tick && tick.advancedDay) {
+    worldTowInFlight = false;
+    return;
+  }
+  try {
+    await playerStore.advanceDay();
+    garage.syncUI();
+  } catch (err) {
+    console.error('World tow advance-day failed', err);
+  }
+  returnToGarageHub();
+  worldTowInFlight = false;
 }
 
 async function flushWorldClock(forceMinutes = null) {
   const minutes = forceMinutes != null ? forceMinutes : Math.floor(worldClockAcc);
   if (!(minutes > 0) || !isLoggedIn) {
     worldClockAcc = Math.max(0, worldClockAcc - minutes);
-    return;
+    return { advancedDay: false };
   }
+  if (worldClockFlushInFlight || midnightReturnInFlight) {
+    return { advancedDay: false };
+  }
+  worldClockFlushInFlight = true;
   worldClockAcc -= minutes;
   try {
     const resp = await fetch('/api/career/tick', {
@@ -1879,29 +2103,87 @@ async function flushWorldClock(forceMinutes = null) {
     });
     const data = await resp.json().catch(() => null);
     if (resp.ok && data && data.player) playerStore.applyServerState(data.player);
+    const advancedDay = Boolean(resp.ok && data && data.advancedDay);
+    if (advancedDay) await sendHomeAtMidnight();
+    return { advancedDay, notices: (data && data.notices) || [] };
   } catch (err) {
     console.error('Career clock tick failed', err);
+    return { advancedDay: false };
+  } finally {
+    worldClockFlushInFlight = false;
   }
 }
 
-function openWorldStop(poi) {
-  flushWorldClock();
-  gameState.worldStopPoi = poi;
-  gameState.mode = 'WORLD_STOP';
-  menuNav.hubIdx = 0;
-  syncUICanvasVisibility();
+function nullifyWorldPlayerSpeed(racer) {
+  if (!racer) return;
+  racer.speed = 0;
+  racer.vx = 0;
+  racer.vy = 0;
+  racer.vz = 0;
+}
+
+function restoreGarageIntegrity(racer) {
+  if (!racer) return;
+  racer.integrity = 100;
 }
 
 function leaveWorldStop() {
   const poi = gameState.worldStopPoi;
   worldPoiLatch = poi ? poi.id : null;
   gameState.worldStopPoi = null;
+  gameState.shopRepair = false;
   gameState.mode = 'RACING';
   syncUICanvasVisibility();
 }
 
-function openDock(trade = false) {
-  gameState.dockReturnMode = gameState.mode;
+/** Enter a Cedar Valley POI by opening its destination menu directly (no enter/leave gate). */
+async function openWorldStop(poi) {
+  if (!poi) return;
+  const tick = await flushWorldClock();
+  if (tick && tick.advancedDay) return;
+  if (gameState.sessionMode !== 'WORLD') return;
+  nullifyWorldPlayerSpeed(gameState.player);
+  if (gameState.player2Active) nullifyWorldPlayerSpeed(gameState.player2);
+  gameState.worldStopPoi = poi;
+  menuNav.hubIdx = 0;
+
+  if (poi.kind === 'garage') {
+    restoreGarageIntegrity(gameState.player);
+    if (gameState.player2Active) restoreGarageIntegrity(gameState.player2);
+    setHubRoom('main');
+    return;
+  }
+  if (poi.kind === 'job') {
+    // Freeze under WORLD_STOP while the job quiz overlays; closing the quiz resumes the world.
+    gameState.mode = 'WORLD_STOP';
+    syncUICanvasVisibility();
+    openJobQuiz();
+    return;
+  }
+  if (poi.kind === 'gravel') {
+    gameState.shopRepair = true;
+    openGarage('WORLD');
+    return;
+  }
+  if (poi.kind === 'dusty') {
+    openDock(true, 'WORLD');
+    return;
+  }
+  if (poi.kind === 'mark') {
+    openRainforest('WORLD', 'mark');
+    return;
+  }
+  if (poi.kind === 'ace') {
+    openRainforest('WORLD', 'ace');
+    return;
+  }
+  // Track stops keep a destination picker (tournament / contest / time trial).
+  gameState.mode = 'WORLD_STOP';
+  syncUICanvasVisibility();
+}
+
+function openDock(trade = false, returnMode = null) {
+  gameState.dockReturnMode = returnMode != null ? returnMode : gameState.mode;
   gameState.dockTrade = trade;
   gameState.dockKey = null;
   gameState.tradeSlots = [null, null, null];
@@ -1920,45 +2202,31 @@ function playerCargoState() {
 
 function buildWorldStopView() {
   const poi = gameState.worldStopPoi;
-  if (!poi || gameState.mode !== 'WORLD_STOP') return null;
+  if (!poi || gameState.mode !== 'WORLD_STOP' || poi.kind !== 'track') return null;
   const career = playerStore.getCareer();
   const buttons = [];
-  if (poi.kind === 'garage') {
-    buttons.push({ label: 'ENTER GARAGE', onClick: () => setHubRoom('main') });
-  } else if (poi.kind === 'job') {
-    buttons.push({ label: 'CLOCK IN', onClick: () => openJobQuiz() });
-  } else if (poi.kind === 'gravel') {
-    buttons.push({ label: 'REPAIR SHOP', onClick: () => { gameState.shopRepair = true; openGarage('WORLD_STOP'); } });
-  } else if (poi.kind === 'dusty') {
-    buttons.push({ label: 'TRADE UP', onClick: () => openDock(true) });
-  } else if (poi.kind === 'mark') {
-    buttons.push({ label: 'HIGH PARTS', onClick: () => openRainforest('WORLD_STOP', 'mark') });
-  } else if (poi.kind === 'ace') {
-    buttons.push({ label: 'BUY PARTS', onClick: () => openRainforest('WORLD_STOP', 'ace') });
-  } else if (poi.kind === 'track') {
-    const cup = getCupById(poi.cupId);
-    if (canStartTournament(career)) {
-      buttons.push({
-        label: `${cup.shortName} TOURNAMENT • 1:00 PM`,
-        onClick: () => startTournament(poi.cupId, gameState.selectedTournClassId),
-      });
-    }
-    if (canStartContest(career)) {
-      const maps = getMapsByCup(poi.cupId);
-      const map = maps[contestMapIndex(career) % maps.length] || maps[0];
-      buttons.push({
-        label: `CONTEST • ${map.name} • 7:00 PM`,
-        onClick: () => startContest(poi.cupId, gameState.selectedContestClassId),
-      });
-    }
+  const cup = getCupById(poi.cupId);
+  if (canStartTournament(career)) {
     buttons.push({
-      label: 'TIME TRIAL',
-      onClick: () => {
-        gameState.selectedTTCupId = poi.cupId;
-        openTimeTrialMenu();
-      },
+      label: `${cup.shortName} TOURNAMENT • 1:00 PM`,
+      onClick: () => startTournament(poi.cupId, gameState.selectedTournClassId),
     });
   }
+  if (canStartContest(career)) {
+    const maps = getMapsByCup(poi.cupId);
+    const map = maps[contestMapIndex(career) % maps.length] || maps[0];
+    buttons.push({
+      label: `CONTEST • ${map.name} • 7:00 PM`,
+      onClick: () => startContest(poi.cupId, gameState.selectedContestClassId),
+    });
+  }
+  buttons.push({
+    label: 'TIME TRIAL',
+    onClick: () => {
+      gameState.selectedTTCupId = poi.cupId;
+      openTimeTrialMenu();
+    },
+  });
   buttons.push({ label: 'LEAVE', variant: 'danger', onClick: () => leaveWorldStop() });
   return { name: poi.name, buttons };
 }
@@ -2591,12 +2859,20 @@ function openGarage(fromMode) {
   const viewOnly = fromMode === 'PAUSED' || Boolean(gameState.tournament);
   gameState.mode = 'GARAGE';
   garageInspectorLocked = false;
-  menuNav.garageZone = 'FLEET';
+  menuNav.garageZone = viewOnly ? 'RADIAL' : 'FLEET';
   menuNav.garageRadialIdx = Math.max(0, GARAGE_RADIAL_SLOTS.findIndex((s) => s.key === garage.selectedSlotKey));
   menuNav.garageInspIdx = 0;
-  garage.setViewOnly(viewOnly);
+  // Pause view locks to the car currently in use (world drive or active race build).
+  let previewIdx = null;
+  if (viewOnly && fromMode === 'PAUSED' && gameState.sessionMode === 'WORLD' && worldDriveBuild && !worldDriveBuild.isMinivan) {
+    const idx = playerStore.getBuilds().findIndex((b) => b && b.id === worldDriveBuild.id);
+    if (idx >= 0) previewIdx = idx;
+  }
+  garage.setViewOnly(viewOnly, null, previewIdx);
   notices.garage = viewOnly
-    ? 'VIEW ONLY — Finish or exit the current race to edit builds or visit shops.'
+    ? (fromMode === 'PAUSED'
+      ? 'VIEW CAR — Inspect only. Return to driving to edit builds or visit shops.'
+      : 'VIEW ONLY — Finish or exit the current race to edit builds or visit shops.')
     : '';
   menuUI.resetScroll('garageInspector');
   syncUICanvasVisibility();
@@ -2619,11 +2895,15 @@ function openFaceSpaceInspectGarage(listing) {
 
 function closeGarage() {
   menuUI.commitBuildNameEdit();
+  const wasRepair = Boolean(gameState.shopRepair);
   gameState.shopRepair = false;
   garage.setViewOnly(false);
-  if (returnModeFromGarage === 'WORLD_STOP' && gameState.worldStopPoi) {
-    gameState.mode = 'WORLD_STOP';
-    syncUICanvasVisibility();
+  if (
+    (returnModeFromGarage === 'WORLD' || returnModeFromGarage === 'WORLD_STOP' || wasRepair)
+    && gameState.sessionMode === 'WORLD'
+    && gameState.worldStopPoi
+  ) {
+    leaveWorldStop();
     return;
   }
   if (returnModeFromGarage === 'GARAGE_HUB') {
@@ -2665,17 +2945,49 @@ function closeShop() {
   if (returnModeFromShop === 'GARAGE') openGarage(returnModeFromGarage);
   else if (returnModeFromShop === 'BUILD_MENU') openBuildMenu();
   else if (returnModeFromShop === 'GARAGE_HUB') setHubRoom(gameState.hubRoom || 'laptop');
-  else if (returnModeFromShop === 'WORLD_STOP') {
-    gameState.mode = 'WORLD_STOP';
-    syncUICanvasVisibility();
+  else if (
+    (returnModeFromShop === 'WORLD' || returnModeFromShop === 'WORLD_STOP')
+    && gameState.sessionMode === 'WORLD'
+    && gameState.worldStopPoi
+  ) {
+    leaveWorldStop();
   }
   else openMainMenu();
 }
 
+/** Cup id locked by the track POI the player entered, or null (title/guest free pick). */
+function getLockedTTCupId() {
+  const poi = gameState.worldStopPoi;
+  if (poi && poi.kind === 'track' && poi.cupId) return poi.cupId;
+  return null;
+}
+
 function openTimeTrialMenu() {
+  const lockedCupId = getLockedTTCupId();
+  if (lockedCupId) {
+    gameState.selectedTTCupId = lockedCupId;
+    const cupMaps = getMapsByCup(lockedCupId);
+    gameState.selectedTTMapIdx = Math.max(0, Math.min(cupMaps.length - 1, gameState.selectedTTMapIdx || 0));
+  }
   gameState.mode = 'TIMETRIAL_MENU';
+  // Locked: row 0 = maps, 1 = start. Unlocked: 0 = cups, 1 = maps, 2 = start.
   menuNav.ttRow = 0;
   syncUICanvasVisibility();
+}
+
+function leaveTimeTrialMenu() {
+  if (gameState.sessionMode === 'WORLD' && gameState.worldStopPoi) {
+    gameState.mode = 'WORLD_STOP';
+    syncUICanvasVisibility();
+    return;
+  }
+  if (gameState.sessionMode === 'TIME_TRIAL' && gameState.worldStopPoi) {
+    // Finished/forfeited a POI time trial — return to the track stop picker.
+    gameState.mode = 'WORLD_STOP';
+    syncUICanvasVisibility();
+    return;
+  }
+  openMainMenu();
 }
 
 function openTournamentMenu() {
@@ -3218,9 +3530,11 @@ async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed =
   audio.resetRaceTracking();
   const effectiveWeather = (descriptor && descriptor.weather) || weather;
   const effectiveIsRain = descriptor ? Boolean(descriptor.isRain) : isRain;
+  // Contests/tournaments/online always clear; practice may still pass an explicit weather.
+  // Lighting for career modes comes from daylightFactor (time of day), not weather presets.
   const weatherMode = effectiveWeather
     ? getWeatherMode(effectiveWeather, effectiveIsRain != null ? Boolean(effectiveIsRain) : undefined)
-    : getWeatherMode(null, effectiveIsRain != null ? Boolean(effectiveIsRain) : (Math.random() < RAIN_CHANCE));
+    : getWeatherMode(null, effectiveIsRain != null ? Boolean(effectiveIsRain) : false);
   gameState.weather = weatherMode.id;
   try {
     await ensureMapLoaded(mapDef, weatherMode.isRain);
@@ -3788,7 +4102,7 @@ async function startPractice(weatherId = gameState.weather || 'clear', mapDef = 
   }
 }
 
-async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = 'clear') {
+async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 'clear') {
   if (isStartingRace || !checkActiveBuildReady()) {
     cancelRaceLoading();
     return;
@@ -3798,10 +4112,14 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, weatherId = '
   try {
     gameState.tournament = null;
     gameState.contest = null;
+    const lockedCupId = getLockedTTCupId();
+    if (lockedCupId) gameState.selectedTTCupId = lockedCupId;
     const cupMaps = getMapsByCup(gameState.selectedTTCupId);
-    const mapDef = cupMaps[mapIdx] || cupMaps[0];
-    const weather = normalizeLeaderboardWeather(weatherId, false);
-    const weatherMode = getWeatherMode(weather);
+    const clampedIdx = Math.max(0, Math.min(cupMaps.length - 1, mapIdx));
+    const mapDef = cupMaps[clampedIdx] || cupMaps[0];
+    gameState.selectedTTMapIdx = clampedIdx;
+    // Time Trials always clear; lighting follows the career clock.
+    const weatherMode = getWeatherMode('clear');
     if (!isLoggedIn) {
       const seed = Math.floor(Math.random() * 0x7fffffff);
       resetRaceInputLog(null);
@@ -4583,20 +4901,8 @@ async function showFinishScreen(sortedRacers) {
       const verifiedTT = Boolean(isVerified && serverTTRes && serverTTRes.verified);
       const authP1 = (verifiedTT && serverTTRes.p1) ? serverTTRes.p1 : p;
       const authP2 = p2 ? ((verifiedTT && serverTTRes.p2) ? serverTTRes.p2 : p2) : null;
-      const boardWeather = normalizeLeaderboardWeather(
-        (verifiedTT && serverTTRes.weather) ?? gameState.weather,
-        verifiedTT && serverTTRes.isWet != null
-          ? Boolean(serverTTRes.isWet)
-          : Boolean(gameState.isRain)
-      );
-      const weatherTag = boardWeather === 'rain'
-        ? ' • WET LEADERBOARD'
-        : boardWeather === 'night'
-          ? ' • NIGHT LEADERBOARD'
-          : boardWeather === 'hell'
-            ? ' • HELL LEADERBOARD'
-            : '';
-      badge = p2 ? `2P TIME TRIAL • ${mapDef.name}${weatherTag}` : `TIME TRIAL • ${mapDef.name}${weatherTag}`;
+      const boardWeather = 'clear';
+      badge = p2 ? `2P TIME TRIAL • ${mapDef.name}` : `TIME TRIAL • ${mapDef.name}`;
 
       if (isRejected) {
         rankTitle = 'VERIFICATION REJECTED';
@@ -4650,12 +4956,11 @@ async function showFinishScreen(sortedRacers) {
           vBody = entry.isPlayer ? (p.body || 'suv') : (matchedVehicle ? matchedVehicle.body : VEHICLES[(idx + 1) % VEHICLES.length].body);
           vColor = entry.isPlayer ? (p.color || [45, 165, 255]) : (matchedVehicle ? matchedVehicle.color : VEHICLES[(idx + 1) % VEHICLES.length].color);
         }
-        const entryWeather = normalizeLeaderboardWeather(entry.weather ?? boardWeather, Boolean(entry.isWet));
         rows.push({
           left: `${ordinal(idx + 1)}  ${entry.name} (${entry.build})`,
           right: formatTime(entry.time),
-          weather: entryWeather,
-          isWet: Boolean(entry.isWet) || entryWeather === 'rain' || entryWeather === 'hell',
+          weather: 'clear',
+          isWet: false,
           rowClass: entry.isPlayer ? 'player-row' : '',
           body: vBody,
           color: vColor,
@@ -4977,9 +5282,7 @@ async function showFinishScreen(sortedRacers) {
       }
 
       const hasExtrapolated = contestStandings.some((r) => r.extrapolated);
-      const weatherMode = getWeatherMode(c.weather, Boolean(c.isRain));
-      const weatherTag = weatherMode.id !== 'clear' ? ` • ${weatherMode.label}` : '';
-      badge = `CONTEST • ${cup.shortName} • ${cls.fullLabel} • ${mapDef ? mapDef.name : ''}${weatherTag}`;
+      badge = `CONTEST • ${cup.shortName} • ${cls.fullLabel} • ${mapDef ? mapDef.name : ''}`;
 
       if (isRejected) {
         rankTitle = 'VERIFICATION REJECTED';
@@ -5929,6 +6232,10 @@ const uiActions = {
     }
     requestQuitSession(() => openMainMenu(), 'CEDAR VALLEY GARAGE');
   },
+  towHome: () => {
+    audio.playMenuSelect();
+    executeWorldTowHome();
+  },
   hubBack: () => {
     const room = gameState.hubRoom;
     if (room === 'laptop' || room === 'calendar' || room === 'ledger') setHubRoom('office');
@@ -5937,9 +6244,12 @@ const uiActions = {
   openDock: () => openDock(false),
   closeDock: () => {
     const back = gameState.dockReturnMode;
-    if (back === 'WORLD_STOP' && gameState.worldStopPoi) {
-      gameState.mode = 'WORLD_STOP';
-      syncUICanvasVisibility();
+    if (
+      (back === 'WORLD' || back === 'WORLD_STOP')
+      && gameState.sessionMode === 'WORLD'
+      && gameState.worldStopPoi
+    ) {
+      leaveWorldStop();
     } else if (back === 'GARAGE') {
       openGarage(returnModeFromGarage || 'GARAGE_HUB');
     } else {
@@ -5956,6 +6266,7 @@ const uiActions = {
     garage.syncUI();
   },
   selectTTCup: (cupId) => {
+    if (getLockedTTCupId()) return;
     audio.playMenuSelect();
     if (gameState.selectedTTCupId !== cupId) {
       gameState.selectedTTCupId = cupId;
@@ -5966,7 +6277,11 @@ const uiActions = {
   selectTTMap: (idx) => {
     audio.playMenuSelect();
     gameState.selectedTTMapIdx = idx;
-    menuNav.ttRow = 2;
+    menuNav.ttRow = getLockedTTCupId() ? 1 : 2;
+  },
+  leaveTimeTrialMenu: () => {
+    audio.playMenuBack();
+    leaveTimeTrialMenu();
   },
   selectTournCup: (cupId) => {
     audio.playMenuSelect();
@@ -6393,10 +6708,7 @@ function handleMenuBack() {
       menuNav.ttRow -= 1;
     } else {
       audio.playMenuBack();
-      if (gameState.sessionMode === 'WORLD' && gameState.worldStopPoi) {
-        gameState.mode = 'WORLD_STOP';
-        syncUICanvasVisibility();
-      } else openMainMenu();
+      leaveTimeTrialMenu();
     }
   } else if (m === 'TOURNAMENT_MENU') {
     if (menuNav.tournRow > 0) {
@@ -6545,6 +6857,11 @@ function computeCurrentFocusId(showFocus) {
     return 'online-lobby-back-btn';
   }
   if (m === 'TIMETRIAL_MENU') {
+    const locked = Boolean(getLockedTTCupId());
+    if (locked) {
+      if (menuNav.ttRow === 0) return `tt-map-${gameState.selectedTTMapIdx}`;
+      return 'tt-start-btn';
+    }
     if (menuNav.ttRow === 0) {
       const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedTTCupId));
       return `tt-cup-${ci}`;
@@ -7197,7 +7514,19 @@ function handleGamepadMenuActions(pads) {
   } else if (m === 'ONLINE_LOBBY') {
     if (jp.b) handleMenuBack();
   } else if (m === 'TIMETRIAL_MENU') {
-    if (menuNav.ttRow === 0) {
+    const lockedCupId = getLockedTTCupId();
+    if (lockedCupId) {
+      gameState.selectedTTCupId = lockedCupId;
+      if (menuNav.ttRow === 0) {
+        const cupMaps = getMapsByCup(lockedCupId);
+        if (nav.up || nav.left) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + cupMaps.length - 1) % cupMaps.length;
+        else if (nav.down || nav.right) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + 1) % cupMaps.length;
+        else if (jp.a) { audio.playMenuSelect(); menuNav.ttRow = 1; }
+      } else if (jp.a) {
+        audio.playMenuSelect();
+        promptTimeTrialVehicle();
+      }
+    } else if (menuNav.ttRow === 0) {
       const ci = Math.max(0, CUPS.findIndex((c) => c.id === gameState.selectedTTCupId));
       if (nav.left || nav.up) {
         gameState.selectedTTCupId = CUPS[(ci + CUPS.length - 1) % CUPS.length].id;
@@ -7211,8 +7540,9 @@ function handleGamepadMenuActions(pads) {
       if (nav.up || nav.left) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + cupMaps.length - 1) % cupMaps.length;
       else if (nav.down || nav.right) gameState.selectedTTMapIdx = (gameState.selectedTTMapIdx + 1) % cupMaps.length;
       else if (jp.a) { audio.playMenuSelect(); menuNav.ttRow = 2; }
-    } else {
-      if (jp.a) { audio.playMenuSelect(); promptTimeTrialVehicle(); }
+    } else if (jp.a) {
+      audio.playMenuSelect();
+      promptTimeTrialVehicle();
     }
     if (jp.start) { audio.playMenuSelect(); promptTimeTrialVehicle(); }
     else if (jp.b) handleMenuBack();
@@ -7283,6 +7613,11 @@ function handleGamepadMenuActions(pads) {
         else if (canOnlineForfeit && menuNav.pauseIdx === 1) requestForfeitOnlineRace();
         else if (menuNav.pauseIdx === (canOnlineForfeit ? 2 : 1)) uiActions.openSettings();
         else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }
+      } else if (gameState.sessionMode === 'WORLD') {
+        if (menuNav.pauseIdx === 0) resumeRace();
+        else if (menuNav.pauseIdx === 1) uiActions.openSettings();
+        else if (worldDriveNeedsTow()) uiActions.towHome();
+        else uiActions.openGarageFromPause();
       } else {
         if (menuNav.pauseIdx === 0) resumeRace();
         else if (menuNav.pauseIdx === 1) {
@@ -7974,7 +8309,16 @@ function updatePartBreakAlerts(dt) {
     const events = p1.brokenEvents.splice(0, p1.brokenEvents.length);
     for (const ev of events) {
       pushPartBreakAlert(1, ev);
-      if (ev.uid) maybeCommitSinglePartBreak(ev.uid);
+      if (ev.uid) {
+        maybeCommitSinglePartBreak(ev.uid);
+        if (gameState.sessionMode === 'WORLD') {
+          syncWorldBrokenUidToStore(ev.uid, true);
+          if (isInTimeStop(p1.x, p1.y)) {
+            if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
+            gameState.worldFenceBrokenUids.add(ev.uid);
+          }
+        }
+      }
     }
   }
   const p2 = gameState.player2Active ? gameState.player2 : null;
@@ -7982,6 +8326,12 @@ function updatePartBreakAlerts(dt) {
     const events = p2.brokenEvents.splice(0, p2.brokenEvents.length);
     for (const ev of events) {
       pushPartBreakAlert(2, ev);
+      if (ev.uid && gameState.sessionMode === 'WORLD') {
+        if (isInTimeStop(p2.x, p2.y)) {
+          if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
+          gameState.worldFenceBrokenUids.add(ev.uid);
+        }
+      }
     }
   }
   // Clear AI brokenEvents so queues don't grow unbounded
@@ -8168,10 +8518,12 @@ function stepSimulation(dt) {
           const target = (aIsP2 || bIsP2) ? 'p2' : 'p1';
           const pan = p2 ? (target === 'p2' ? 0.35 : -0.35) : 0;
 
-          if (rivalDmg > playerDmg) {
-            audio.triggerRivalRadio('you_hit_them', rival, pan, target);
-          } else if (playerDmg > rivalDmg) {
-            audio.triggerRivalRadio('they_hit_you', rival, pan, target);
+          if (gameState.sessionMode !== 'WORLD') {
+            if (rivalDmg > playerDmg) {
+              audio.triggerRivalRadio('you_hit_them', rival, pan, target);
+            } else if (playerDmg > rivalDmg) {
+              audio.triggerRivalRadio('they_hit_you', rival, pan, target);
+            }
           }
         }
       }
@@ -8232,24 +8584,35 @@ function stepSimulation(dt) {
         || (gameState.player2Active && gameState.player2 && gameState.player2.exploded)
       );
       if (wrecked) {
-        returnToGarageHub();
+        // Same red/blue tow rules as the pause menu (no silent non-ending return).
+        executeWorldTowHome();
         return;
       }
       const p = gameState.player;
       if (p) {
+        const inTown = isInTimeStop(p.x, p.y);
+        if (!inTown && gameState.worldFenceBrokenUids && gameState.worldFenceBrokenUids.size > 0) {
+          gameState.worldFenceBrokenUids.clear();
+        }
         const poi = findPoiAt(p.x, p.y);
-        const frozen = isInTimeStop(p.x, p.y) || Boolean(poi);
+        const frozen = inTown || Boolean(poi);
+        if (!poi) {
+          // Re-entry allowed only after leaving the POI circle entirely.
+          worldPoiLatch = null;
+        }
         if (!frozen) {
-          worldClockAcc += dt;
-          worldPoiLatch = null;
-        } else if (!poi) {
-          worldPoiLatch = null;
-        } else if (worldPoiLatch !== poi.id) {
-          openWorldStop(poi);
+          // 1 real second = GAME_MINUTES_PER_REAL_SECOND in-game minutes.
+          worldClockAcc += dt * GAME_MINUTES_PER_REAL_SECOND;
+        } else if (poi && worldPoiLatch !== poi.id) {
+          const mph = Math.abs(Number(p.speed) || 0) * SPEED_TO_MPH;
+          if (mph < WORLD_POI_ENTER_MPH) {
+            openWorldStop(poi);
+          }
         }
       }
       gameState.worldClock = formatCareerClock(playerStore.getCareer());
-      if (worldClockAcc >= 5) flushWorldClock();
+      // Persist/display every completed in-game minute.
+      if (worldClockAcc >= 1) flushWorldClock();
     } else if (isRacing && allHumansDone && !(activeRaceSession && activeRaceSession.liveAuthority)) {
       if (typeof window !== 'undefined' && window.__FULLSEND_DEBUG__ && window.__FULLSEND_DEBUG__.captureTrace && window.__FULLSEND_DEBUG__.trace && gameState.simState) {
         window.__FULLSEND_DEBUG__.trace.finalSnapshot = snapshotSimulationState(gameState.simState);
@@ -8405,6 +8768,7 @@ function buildRaceStatusData() {
   const contestTitle = gameState.sessionMode === 'CONTEST' && gameState.contest
     ? `CONTEST • ${(gameState.contest.cup && gameState.contest.cup.shortName) || ''} • ${(gameState.contest.cupClass && gameState.contest.cupClass.fullLabel) || ''}`
     : '';
+  const isWorld = gameState.sessionMode === 'WORLD';
   return {
     locked,
     isOnline,
@@ -8414,8 +8778,8 @@ function buildRaceStatusData() {
     raceTime: gameState.raceTime,
     totalLaps: gameState.totalLaps,
     trackSize: gameState.track ? gameState.track.getSize() : 1024,
-    isTournament: Boolean(tournamentInfo),
-    tournamentInfo,
+    isTournament: Boolean(tournamentInfo) && !isWorld,
+    tournamentInfo: isWorld ? null : tournamentInfo,
     finishGraceTimer: isOnline ? gameState.onlineFinishGraceTimer : null,
     localStatus: p
       ? {
@@ -8426,13 +8790,16 @@ function buildRaceStatusData() {
           finishTime: p.finishTime,
         }
       : null,
-    racers,
+    // Open world Select overlay only shows local humans — no bot/player list.
+    racers: isWorld ? racers.filter((r) => r.isLocal || r.isP2 || r.isHuman) : racers,
   };
 }
 
 function buildMenuViewModel(focusId, includeRaceStatus = false) {
   const activeBuild = playerStore.getActiveBuild();
   const activeStats = activeBuild ? computeBuildStats(activeBuild) : null;
+  const lockedTTCupId = getLockedTTCupId();
+  if (lockedTTCupId) gameState.selectedTTCupId = lockedTTCupId;
   const ttCupMaps = getMapsByCup(gameState.selectedTTCupId);
   const clampedTTIdx = Math.max(0, Math.min(ttCupMaps.length - 1, gameState.selectedTTMapIdx));
   const ttMap = ttCupMaps[clampedTTIdx] || ttCupMaps[0];
@@ -8448,6 +8815,8 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     gateAuthError,
     gateAuthStatus,
     sessionMode: gameState.sessionMode,
+    worldNeedsTow: gameState.sessionMode === 'WORLD' && worldDriveNeedsTow(),
+    worldTowInTown: gameState.sessionMode === 'WORLD' && worldPlayerInTownFence(),
     onlinePlayerDone: gameState.sessionMode === 'ONLINE' && isRacerDone(gameState.player),
     raceStatus: includeRaceStatus ? buildRaceStatusData() : null,
     onlineLobby: onlineClient.lobbyState,
@@ -8494,6 +8863,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     onlineCupMaps: getMapsByCup(gameState.selectedOnlineCupId),
     onlineSingleMaps: getMapsByCup('blue-square'),
     selectedTTCupId: gameState.selectedTTCupId,
+    ttCupLocked: Boolean(lockedTTCupId),
     ttCupMaps,
     selectedTTMapIdx: clampedTTIdx,
     ttBoard: leaderboards.getBoard(ttMap.id),

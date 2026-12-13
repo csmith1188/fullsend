@@ -3,7 +3,8 @@
 //   assets/track-map.png      (1024x1024 visual rallycross circuit)
 //   assets/track-surface.png  (1024x1024 color-coded collision/surface lookup)
 //   assets/track-height.png   (1024x1024 grayscale vertical heightmap)
-//   assets/suv-sprites.png    (1024x48, 16-angle 64x48 offroad SUV sprite sheet)
+//   assets/suv-sprites.png     (1024x48, 16-angle 64x48 offroad SUV sprite sheet)
+//   assets/minivan-sprites.png (1024x48, 16-angle 64x48 mom's minivan sprite sheet)
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1734,6 +1735,97 @@ function buildTruckModel() {
 }
 
 /**
+ * Mom's Minivan (Odyssey / Sienna / Caravan style):
+ * Long tall one-box body, short blunt hood, continuous greenhouse to a vertical
+ * rear hatch, modest street tires, chrome bumper strip, and subtle roof rails.
+ * Distinct from the Jeep/SUV/truck silhouettes — no spare tire, no lightbar.
+ */
+function buildMinivanModel() {
+  const BODY = [32, 136, 255];      // Primary body paint (recolorable!)
+  const BODY_TRIM = [24, 108, 212]; // Hood / roof trim (recolorable!)
+  const DARK = [28, 32, 40];        // Bumpers, cladding, mirrors, roof rails
+  const TIRE = [22, 22, 26];
+  const RIM = [198, 204, 216];      // Modest family-van alloy rims
+  const CHROME = [218, 226, 238];
+  const GLASS = [26, 46, 68];
+  const HEADLIGHT = [255, 248, 204];
+  const TAILLIGHT = [245, 34, 42];
+  const AMBER = [255, 170, 24];
+
+  return [
+    // Low unibody frame
+    makeBox(0, 0.26, -0.08, 1.18, 0.16, 3.22, DARK),
+
+    // Cab-forward one-box tub (long, tall, short nose — classic minivan)
+    makeBox(0, 0.70, -0.12, 1.56, 0.58, 3.28, BODY),
+    // Very short sloping nose / hood shelf
+    makeBox(0, 1.02, 1.36, 1.40, 0.14, 0.46, BODY_TRIM),
+    makeBox(0, 0.92, 1.42, 1.46, 0.18, 0.34, BODY),
+    // Sliding-door blackout cladding strip
+    makeBox(-0.80, 0.58, -0.20, 0.05, 0.20, 2.10, DARK),
+    makeBox(0.80, 0.58, -0.20, 0.05, 0.20, 2.10, DARK),
+    // Sliding-door track groove
+    makeBox(-0.79, 0.88, -0.35, 0.04, 0.06, 1.40, DARK),
+    makeBox(0.79, 0.88, -0.35, 0.04, 0.06, 1.40, DARK),
+
+    // Tall continuous greenhouse (nose → hatch, almost full length)
+    makeBox(0, 1.36, -0.18, 1.44, 0.66, 2.55, BODY),
+    // Windshield wraps high and forward (cab-forward look)
+    makeBox(0, 1.38, 0.78, 1.20, 0.48, 0.55, GLASS),
+    // Continuous side glass wall (long van greenhouse)
+    makeBox(0, 1.36, -0.18, 1.47, 0.46, 2.20, GLASS),
+    // Rear hatch glass (tall vertical)
+    makeBox(0, 1.34, -1.42, 1.16, 0.50, 0.18, GLASS),
+    // Soft A/B/C pillar hints (break up glass without SUV bay look)
+    makeBox(-0.72, 1.36, 0.42, 0.06, 0.50, 0.10, BODY),
+    makeBox(0.72, 1.36, 0.42, 0.06, 0.50, 0.10, BODY),
+    makeBox(-0.72, 1.36, -0.35, 0.06, 0.50, 0.10, BODY),
+    makeBox(0.72, 1.36, -0.35, 0.06, 0.50, 0.10, BODY),
+    makeBox(-0.72, 1.36, -1.05, 0.06, 0.50, 0.10, BODY),
+    makeBox(0.72, 1.36, -1.05, 0.06, 0.50, 0.10, BODY),
+
+    // Long flat roof + slim rails
+    makeBox(0, 1.72, -0.18, 1.38, 0.08, 2.48, BODY_TRIM),
+    makeBox(-0.48, 1.79, -0.22, 0.07, 0.07, 2.00, DARK),
+    makeBox(0.48, 1.79, -0.22, 0.07, 0.07, 2.00, DARK),
+    makeBox(0, 1.80, 0.35, 0.96, 0.05, 0.07, DARK),
+    makeBox(0, 1.80, -0.85, 0.96, 0.05, 0.07, DARK),
+
+    // Side mirrors
+    makeBox(-0.86, 1.14, 0.62, 0.16, 0.14, 0.12, DARK),
+    makeBox(0.86, 1.14, 0.62, 0.16, 0.14, 0.12, DARK),
+
+    // Soft chrome bumper, shallow grille, headlights
+    makeBox(0, 0.50, 1.58, 1.58, 0.22, 0.16, CHROME),
+    makeBox(0, 0.76, 1.54, 0.70, 0.20, 0.10, DARK),
+    makeBox(0, 0.76, 1.57, 0.58, 0.05, 0.08, CHROME),
+    makeBox(-0.58, 0.80, 1.52, 0.32, 0.16, 0.10, HEADLIGHT),
+    makeBox(0.58, 0.80, 1.52, 0.32, 0.16, 0.10, HEADLIGHT),
+    makeBox(-0.58, 0.64, 1.53, 0.24, 0.07, 0.08, AMBER),
+    makeBox(0.58, 0.64, 1.53, 0.24, 0.07, 0.08, AMBER),
+
+    // Tall vertical rear hatch panel + wraparound taillights
+    makeBox(0, 0.50, -1.74, 1.58, 0.22, 0.16, CHROME),
+    makeBox(0, 1.00, -1.68, 1.48, 0.90, 0.14, BODY),
+    makeBox(0, 1.34, -1.70, 1.12, 0.48, 0.08, GLASS),
+    makeBox(0, 0.72, -1.74, 0.30, 0.08, 0.06, CHROME),
+    makeBox(-0.68, 0.98, -1.72, 0.18, 0.52, 0.10, TAILLIGHT),
+    makeBox(0.68, 0.98, -1.72, 0.18, 0.52, 0.10, TAILLIGHT),
+
+    // Smaller family-van street tires (less offroad bulk)
+    makeBox(-0.84, 0.30, 1.08, 0.30, 0.58, 0.58, TIRE),
+    makeBox(0.84, 0.30, 1.08, 0.30, 0.58, 0.58, TIRE),
+    makeBox(-0.84, 0.30, -1.12, 0.30, 0.58, 0.58, TIRE),
+    makeBox(0.84, 0.30, -1.12, 0.30, 0.58, 0.58, TIRE),
+
+    makeBox(-0.86, 0.30, 1.08, 0.31, 0.28, 0.28, RIM),
+    makeBox(0.86, 0.30, 1.08, 0.31, 0.28, 0.28, RIM),
+    makeBox(-0.86, 0.30, -1.12, 0.31, 0.28, 0.28, RIM),
+    makeBox(0.86, 0.30, -1.12, 0.31, 0.28, 0.28, RIM),
+  ];
+}
+
+/**
  * Lightweight Rally / Sport Car (Impreza / Miata / Civic style):
  * Low-slung wide street/rally stance, smaller street tires, sculpted hood with
  * rally scoop, sleek low cabin with B-pillar windows, twin exhausts, and rear wing.
@@ -2059,6 +2151,7 @@ if (trailersOnly) {
     generateVehicleSpriteSheet(buildSUVModel(), 'suv-sprites.png');
     generateVehicleSpriteSheet(buildCherokeeModel(), 'cherokee-sprites.png');
     generateVehicleSpriteSheet(buildTruckModel(), 'truck-sprites.png');
+    generateVehicleSpriteSheet(buildMinivanModel(), 'minivan-sprites.png');
     generateVehicleSpriteSheet(buildTrailerModel(1.15), 'trailer-small-sprites.png');
     generateVehicleSpriteSheet(buildTrailerModel(1.55), 'trailer-medium-sprites.png');
     generateVehicleSpriteSheet(buildTrailerModel(2.05), 'trailer-large-sprites.png');

@@ -50,10 +50,21 @@ export class GarageController {
     this.previewSheets.clear();
   }
 
-  setViewOnly(viewOnly, inspectedListing = null) {
+  setViewOnly(viewOnly, inspectedListing = null, previewBuildIdx = null) {
     this.viewOnly = Boolean(viewOnly);
     this.inspectedListing = this.viewOnly ? (inspectedListing || null) : null;
-    this.previewBuildIdx = this.viewOnly && !this.inspectedListing ? this.store.getActiveIndex() : null;
+    if (!this.viewOnly || this.inspectedListing) {
+      this.previewBuildIdx = null;
+    } else if (Number.isInteger(previewBuildIdx) && previewBuildIdx >= 0) {
+      this.previewBuildIdx = previewBuildIdx;
+    } else {
+      this.previewBuildIdx = this.store.getActiveIndex();
+    }
+  }
+
+  /** Pause "VIEW CAR" locks inspection to the current vehicle — no fleet switching. */
+  isPauseCarView() {
+    return Boolean(this.viewOnly && !this.inspectedListing);
   }
 
   isViewOnly() {
@@ -84,6 +95,8 @@ export class GarageController {
 
   selectDisplayedBuild(idx) {
     if (this.inspectedListing) return;
+    // Pause VIEW CAR is locked to the current vehicle.
+    if (this.isPauseCarView()) return;
     const builds = this.store.getBuilds();
     if (builds.length === 0) return;
     const clamped = Math.max(0, Math.min(builds.length - 1, idx));

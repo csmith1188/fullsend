@@ -3,7 +3,14 @@
 
 import { VEHICLES, SPEED_SCALE, buildAiRacerSpec, selectBalancedAiVehicles, applyBuildToSpec } from './config.js';
 import { SURFACE_TYPES } from './track-data.js';
-import { PARTS_CATALOG, computeBuildStats, getInstalledPartsForSlot } from './parts-data.js';
+import {
+  PARTS_CATALOG,
+  REQUIRED_SLOTS,
+  computeBuildStats,
+  getInstalledPartsForSlot,
+  getPartsForSlot,
+  getChassisColorIdx,
+} from './parts-data.js';
 import { createRacer, spawnTrackBoulders } from './physics.js';
 import { initAIProfile } from './ai.js';
 import {
@@ -11,19 +18,48 @@ import {
   WORLD_TRAFFIC_COUNT,
   WORLD_LANE_OFFSET,
   WORLD_SPEED_CAP_MPH,
+  WORLD_POIS,
   findPoiAt,
+  isInTimeStop,
 } from './world-pois.js';
 
 export const WORLD_SPEED_CAP = WORLD_SPEED_CAP_MPH * SPEED_SCALE;
 
+/** Same cheapest Low parts as the starter Ford Explorer, but Auto Med-Gear (LOW). */
 export function makeMinivanBuild() {
+  const parts = {};
+  for (const slot of REQUIRED_SLOTS) {
+    if (slot.key === 'transmission') {
+      parts.transmission = {
+        uid: 'minivan_transmission',
+        partId: 'trans_auto_med',
+        quality: 'LOW',
+        broken: false,
+      };
+      continue;
+    }
+    const candidates = getPartsForSlot(slot.key);
+    if (candidates.length === 0) continue;
+    const cheapest = candidates.reduce(
+      (best, p) => (p.baseCost < best.baseCost ? p : best),
+      candidates[0]
+    );
+    parts[slot.key] = {
+      uid: `minivan_${slot.key}`,
+      partId: cheapest.id,
+      quality: 'LOW',
+      broken: false,
+    };
+  }
   return {
     id: 'minivan',
     name: "MOM'S MINIVAN",
-    chassisId: 'compact_2dr',
-    chassisQuality: 'STANDARD',
-    colorIdx: 4,
-    parts: {},
+    chassisId: 'suv_4dr',
+    chassisQuality: 'LOW',
+    colorIdx: getChassisColorIdx('suv_4dr'),
+    drivetrainMigrated: true,
+    drivetrainSlotMigrated: true,
+    parts,
     isMinivan: true,
   };
 }
@@ -46,7 +82,31 @@ function applyTrailer(racer, build) {
   racer.trailerSheetKey = cap.trailerSheet || 'small';
 }
 
+export function getGaragePoi() {
+  return WORLD_POIS.find((p) => p.id === 'garage') || null;
+}
+
+/** Spawn at the Cedar Valley Garage POI when leaving the hub. */
 export function findWorldSpawn(track) {
+  const garage = getGaragePoi();
+  if (garage) {
+    let heading = 0;
+    if (track && typeof track.sampleAtT === 'function') {
+      let bestDist = Infinity;
+      for (let i = 0; i <= 200; i++) {
+        const pt = track.sampleAtT(i / 200);
+        if (!pt) continue;
+        const dx = pt.x - garage.x;
+        const dy = pt.y - garage.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDist) {
+          bestDist = d2;
+          heading = pt.heading || 0;
+        }
+      }
+    }
+    return { x: garage.x, y: garage.y, heading };
+  }
   if (!track || typeof track.sampleAtT !== 'function') {
     return { x: 400, y: 700, heading: 0 };
   }
@@ -83,6 +143,52 @@ function placeOnSpline(track, t, lateral, reverse) {
   };
 }
 
+/** Reset a world traffic NPC to its spawn origin after a town DNF. */
+export function respawnWorldTraffic(racer, track) {
+  if (!racer || !racer.worldOrigin) return;
+  const o = racer.worldOrigin;
+  racer.x = o.x;
+  racer.y = o.y;
+  racer.z = Number.isFinite(o.z) ? o.z : (track ? track.getHeightAt(o.x, o.y) : 0);
+  racer.heading = o.heading || 0;
+  racer.vx = 0;
+  racer.vy = 0;
+  racer.vz = 0;
+  racer.speed = 0;
+  racer.exploded = false;
+  racer.explodeTimer = 0;
+  racer.finished = false;
+  racer.dnfReason = null;
+  racer.integrity = 100;
+  racer.airborne = false;
+  racer.rumble = 0;
+  racer.controllerRumble = 0;
+  if (Array.isArray(racer.brokenPartUids)) racer.brokenPartUids.length = 0;
+  if (Array.isArray(racer.brokenEvents)) racer.brokenEvents.length = 0;
+  if (racer.liveBuild && racer.liveBuild.parts) {
+    for (const key of Object.keys(racer.liveBuild.parts)) {
+      const inst = racer.liveBuild.parts[key];
+      if (Array.isArray(inst)) {
+        for (const p of inst) {
+          if (p) p.broken = false;
+        }
+      } else if (inst) {
+        inst.broken = false;
+      }
+    }
+  }
+  if (racer.ai) {
+    racer.ai.activeBranchIdx = -1;
+    racer.ai.branchHintIdx = -1;
+    racer.ai.approachingBranchIdx = -1;
+    racer.ai.currentLane = Number.isFinite(o.lane) ? o.lane : (racer.worldLane || 0);
+    racer.ai.preferredLane = racer.ai.currentLane;
+  }
+  racer.worldInTown = isInTimeStop(racer.x, racer.y);
+  racer.worldDrive = !racer.worldInTown;
+  racer.worldNoDamage = !racer.worldInTown;
+}
+
 export function createWorldSimulation({
   track,
   p1Build,
@@ -114,8 +220,6 @@ export function createWorldSimulation({
   p1.isHuman = true;
   p1.isLocalPlayer = true;
   p1.playerNum = 1;
-  p1.worldDrive = true;
-  p1.worldNoDamage = true;
   p1.startedRace = true;
   applyTrailer(p1, p1Build);
   racers.push(p1);
@@ -146,8 +250,6 @@ export function createWorldSimulation({
     p2.isHuman = true;
     p2.isLocalPlayer = true;
     p2.playerNum = 2;
-    p2.worldDrive = true;
-    p2.worldNoDamage = true;
     p2.startedRace = true;
     applyTrailer(p2, p2Build);
     racers.push(p2);
@@ -159,9 +261,10 @@ export function createWorldSimulation({
     const lane = reverse ? -WORLD_LANE_OFFSET : WORLD_LANE_OFFSET;
     const t = ((i % 4) + 0.5) / 4;
     const slot = placeOnSpline(track, t, lane, reverse);
+    const z = track.getHeightAt(slot.x, slot.y);
     const aiBase = aiVehicles[i] || VEHICLES[1];
     const spec = buildAiRacerSpec(aiBase, 'STANDARD');
-    const racer = createRacer(spec, slot, false, i + 2, track.getHeightAt(slot.x, slot.y), 'AUTO', {
+    const racer = createRacer(spec, slot, false, i + 2, z, 'AUTO', {
       build: spec._build,
       baseSpec: spec._baseSpec,
       seed: seed + i + 1,
@@ -171,10 +274,22 @@ export function createWorldSimulation({
     racer.isHuman = false;
     racer.isLocalPlayer = false;
     racer.playerNum = 0;
-    racer.worldDrive = true;
-    racer.worldNoDamage = true;
+    racer.worldTraffic = true;
     racer.worldReverse = reverse;
     racer.worldLane = lane;
+    racer.worldOrigin = {
+      x: slot.x,
+      y: slot.y,
+      z,
+      heading: slot.heading || 0,
+      splineT: t,
+      lane,
+      reverse,
+    };
+    // Outside-fence defaults until the first sim tick updates zone flags.
+    racer.worldInTown = false;
+    racer.worldDrive = true;
+    racer.worldNoDamage = true;
     racer.startedRace = true;
     initAIProfile(racer, i, 1, seed + i);
     if (racer.ai) {

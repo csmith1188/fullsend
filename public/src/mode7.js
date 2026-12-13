@@ -3,7 +3,7 @@
 // - Front-to-back column heightmap projection using assets/track-map.png + assets/track-height.png
 // - Depth-sorted 16-angle SUV billboards with grounded shadows & airborne elevation separation
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 
@@ -235,7 +235,10 @@ export class Mode7Renderer {
 
   render(camera, racers, particles, viewport = null, options = null) {
     const ctx = this.ctx;
-    const weatherMode = getWeatherMode(options && options.weather, Boolean(options && options.isRain));
+    const weatherMode = blendDaylight(
+      getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
+      options ? options.daylight : null
+    );
     const isRain = weatherMode.isRain;
     const vpX = viewport ? viewport.x : 0;
     const vpY = viewport ? viewport.y : 0;
@@ -257,7 +260,13 @@ export class Mode7Renderer {
     ctx.fillStyle = weatherMode.skyFill;
     ctx.fillRect(0, 0, vpW, vpH);
 
-    const activeSkyStrip = this.skyStrips[weatherMode.id] || this.skyStrips.clear;
+    const daylight = Number.isFinite(weatherMode.daylight)
+      ? clamp(weatherMode.daylight, 0, 1)
+      : (options && Number.isFinite(options.daylight) ? clamp(options.daylight, 0, 1) : 1);
+    const daySkyId = weatherMode.id || 'clear';
+    const nightSkyId = nightSkyWeatherId(weatherMode);
+    const daySkyStrip = this.skyStrips[daySkyId] || this.skyStrips.clear;
+    const nightSkyStrip = this.skyStrips[nightSkyId] || this.skyStrips.night;
     const yawNorm = normalizeAngle(camera.angle) / (Math.PI * 2);
     const scrollX = Math.floor(yawNorm * this.skyStripW) % this.skyStripW;
     const skyDrawH = Math.ceil(this.skyStripH * yScale);
@@ -266,11 +275,25 @@ export class Mode7Renderer {
       ctx.fillStyle = weatherMode.skyTopFill;
       ctx.fillRect(0, 0, vpW, skyTopY);
     }
-    const firstChunk = Math.min(vpW, this.skyStripW - scrollX);
-    ctx.drawImage(activeSkyStrip, scrollX, 0, firstChunk, this.skyStripH, 0, skyTopY, firstChunk, skyDrawH);
-    if (firstChunk < vpW) {
-      const rem = vpW - firstChunk;
-      ctx.drawImage(activeSkyStrip, 0, 0, rem, this.skyStripH, firstChunk, skyTopY, rem, skyDrawH);
+    const drawSkyStrip = (strip) => {
+      const firstChunk = Math.min(vpW, this.skyStripW - scrollX);
+      ctx.drawImage(strip, scrollX, 0, firstChunk, this.skyStripH, 0, skyTopY, firstChunk, skyDrawH);
+      if (firstChunk < vpW) {
+        const rem = vpW - firstChunk;
+        ctx.drawImage(strip, 0, 0, rem, this.skyStripH, firstChunk, skyTopY, rem, skyDrawH);
+      }
+    };
+    // Crossfade day ↔ night sky strips with the same daylight factor as terrain lighting.
+    if (daylight >= 0.999 || daySkyId === nightSkyId) {
+      drawSkyStrip(daySkyStrip);
+    } else if (daylight <= 0.001) {
+      drawSkyStrip(nightSkyStrip);
+    } else {
+      drawSkyStrip(daySkyStrip);
+      ctx.save();
+      ctx.globalAlpha = 1.0 - daylight;
+      drawSkyStrip(nightSkyStrip);
+      ctx.restore();
     }
 
     // 2. Heightmap-displaced Mode 7 terrain projection (+ self-levelling flat water planes + headlights)

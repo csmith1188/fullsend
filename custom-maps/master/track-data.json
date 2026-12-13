@@ -199,28 +199,35 @@
       "crestHeight": 5,
       "points": [
         {
-          "x": 2535.5,
-          "y": 2202.6
+          "x": 2596.7,
+          "y": 2202.9,
+          "wallOffset": 69,
+          "terrainMix": 0
         },
         {
           "x": 2842,
-          "y": 2202.6
+          "y": 2202.6,
+          "terrainMix": 0.4
         },
         {
           "x": 2961.1,
-          "y": 2379.1
+          "y": 2379.1,
+          "terrainMix": 1
         },
         {
           "x": 2786.2,
-          "y": 2543.8
+          "y": 2543.8,
+          "terrainMix": 1
         },
         {
           "x": 2930.1,
-          "y": 2743.6
+          "y": 2743.6,
+          "terrainMix": 0
         },
         {
           "x": 2756.9,
-          "y": 2930.1
+          "y": 2930.1,
+          "terrainMix": 0
         }
       ]
     },
@@ -292,6 +299,92 @@
         {
           "x": 220.3,
           "y": 660.5
+        }
+      ]
+    },
+    {
+      "surface": "DIRT",
+      "terrainMix": 0.75,
+      "halfWidth": 12,
+      "wallOffset": 18,
+      "rocky": true,
+      "windingLow": false,
+      "crestHeight": 5,
+      "points": [
+        {
+          "x": 789.2,
+          "y": 403.8,
+          "halfWidth": 27,
+          "wallOffset": 18,
+          "terrainMix": 1
+        },
+        {
+          "x": 750.5,
+          "y": 466.4,
+          "terrainMix": 0.41
+        },
+        {
+          "x": 768.4,
+          "y": 533.6,
+          "terrainMix": 0.41
+        },
+        {
+          "x": 839.4,
+          "y": 597.4,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 850.9,
+          "y": 675.7,
+          "terrainMix": 0.41
+        },
+        {
+          "x": 834.6,
+          "y": 757.3,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 786.9,
+          "y": 823.6,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 704.2,
+          "y": 870,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 619.6,
+          "y": 881.6,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 503.9,
+          "y": 798.7,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 386.7,
+          "y": 866.7,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 293.8,
+          "y": 867.3,
+          "halfWidth": 12,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 241.9,
+          "y": 833,
+          "halfWidth": 16,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 231.9,
+          "y": 795.2,
+          "halfWidth": 21,
+          "terrainMix": 1
         }
       ]
     }

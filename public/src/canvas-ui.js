@@ -504,6 +504,7 @@ export class CanvasMenuUI {
       secondary: stdBtn,
       gold: { bg: '#f5b822', border: '#fff2a6', hi: '#ffe066', lo: '#b06e08', text: '#1c1000' },
       danger: { bg: '#781d22', border: '#ff8080', hi: '#a83238', lo: '#470f13', text: '#ffffff' },
+      info: { bg: '#0d4f78', border: '#6fd0ff', hi: '#1a7ab0', lo: '#063049', text: '#ffffff' },
       fp: stdBtn,
       rf: stdBtn,
       active: { bg: '#23386b', border: COL.gold, hi: '#3f5ea3', lo: '#122042', text: '#ffffff' },
@@ -1753,7 +1754,7 @@ export class CanvasMenuUI {
     else if (m === 'RACE_LOADING') this._renderRaceLoading(ctx, vm);
     else if (m === 'TITLE' || m === 'GARAGE_HUB') this._renderGarageHub(ctx, vm, bgFocusId);
     else if (m === 'DOCK') this._renderDock(ctx, vm, bgFocusId);
-    else if (m === 'WORLD_STOP') this._renderWorldStop(ctx, vm, bgFocusId);
+    else if (m === 'WORLD_STOP' && !vm.activeQuiz) this._renderWorldStop(ctx, vm, bgFocusId);
     else if (m === 'BUILD_MENU') this._renderBuildMenu(ctx, vm, bgFocusId);
     else if (m === 'ONLINE_SINGLE_MENU') this._renderOnlineSingleMenu(ctx, vm, bgFocusId);
     else if (m === 'ONLINE_TOURNAMENT_MENU') this._renderOnlineTournamentMenu(ctx, vm, bgFocusId);
@@ -3643,21 +3644,31 @@ export class CanvasMenuUI {
     const rightW = innerX + innerW - rightX;
     const topY = fy + 60;
 
-    // --- LEFT COLUMN: CUP TABS + TRACK LIST ---
+    // --- LEFT COLUMN: CUP (locked label or tabs) + TRACK LIST ---
     const activeCup = getCupById(vm.selectedTTCupId);
     const cupMaps = vm.ttCupMaps || MAPS;
+    const cupLocked = Boolean(vm.ttCupLocked);
 
-    this._drawCupTabs(ctx, {
-      x: leftX,
-      y: topY,
-      w: leftW,
-      h: 38,
-      selectedCupId: activeCup.id,
-      focusId,
-      prefix: 'tt',
-      compact: true,
-      onSelect: vm.actions.selectTTCup,
-    });
+    if (cupLocked) {
+      this._drawPill(ctx, leftX, topY, leftW, 38, activeCup.name || activeCup.shortName || 'CUP', {
+        bg: '#0c1633',
+        border: activeCup.color || COL.gold,
+        color: activeCup.color || COL.gold,
+        font: FONT.SMALL,
+      });
+    } else {
+      this._drawCupTabs(ctx, {
+        x: leftX,
+        y: topY,
+        w: leftW,
+        h: 38,
+        selectedCupId: activeCup.id,
+        focusId,
+        prefix: 'tt',
+        compact: true,
+        onSelect: vm.actions.selectTTCup,
+      });
+    }
 
     const listStartY = topY + 48;
     const rowStep = 74;
@@ -3859,7 +3870,7 @@ export class CanvasMenuUI {
       variant: 'danger',
       font: FONT.HEAD,
       focusId,
-      onClick: vm.actions.openMainMenu,
+      onClick: vm.actions.leaveTimeTrialMenu || vm.actions.openMainMenu,
     });
   }
 
@@ -4579,7 +4590,7 @@ export class CanvasMenuUI {
     ctx.fillStyle = COL.gold;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText(dock.trade ? "DUSTY'S YARD" : 'DOCK', fx + 16, fy + 14);
+    ctx.fillText(dock.trade ? "DUSTY'S DIRTPILE" : 'DOCK', fx + 16, fy + 14);
     this._drawButton(ctx, {
       id: 'dock-back',
       x: fx + fw - 120,
@@ -4796,7 +4807,9 @@ export class CanvasMenuUI {
     } else {
       const builds = vm.builds;
       const dispIdx = vm.displayedBuildIdx;
+      const pauseCarView = Boolean(vm.garage && typeof vm.garage.isPauseCarView === 'function' && vm.garage.isPauseCarView());
       builds.forEach((b, idx) => {
+        if (pauseCarView && idx !== dispIdx) return;
         const st = computeBuildStats(b);
         const col = LIVERY_COLORS[getBuildColorIdx(b)] || LIVERY_COLORS[0];
         const bw = 186;
@@ -4806,13 +4819,15 @@ export class CanvasMenuUI {
           y: fleetY,
           w: bw,
           h: DIM.TAB_H,
-          label: `${idx + 1}. ${b.name}${st.isRaceReady ? '' : ' [!]'}`,
+          label: pauseCarView
+            ? `CURRENT: ${b.name}`
+            : `${idx + 1}. ${b.name}${st.isRaceReady ? '' : ' [!]'}`,
           variant: idx === dispIdx ? 'active' : (st.isRaceReady ? 'secondary' : 'danger'),
           font: FONT.SMALL,
           align: 'left',
           swatchColor: col.hex,
           focusId,
-          onClick: () => vm.actions.selectGarageBuild(idx),
+          onClick: pauseCarView ? null : () => vm.actions.selectGarageBuild(idx),
         });
         bx += bw + 6;
       });
@@ -6480,19 +6495,31 @@ export class CanvasMenuUI {
           ...(vm.sessionMode === 'WORLD'
             ? [
                 { id: 'pause-1', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
-                { id: 'pause-2', label: 'GARAGE', variant: 'danger', onClick: vm.actions.quitToMenu },
+                vm.worldNeedsTow
+                  ? {
+                      id: 'pause-2',
+                      label: 'TOW HOME',
+                      variant: vm.worldTowInTown ? 'info' : 'danger',
+                      onClick: vm.actions.towHome,
+                    }
+                  : {
+                      id: 'pause-2',
+                      label: 'VIEW CAR',
+                      variant: 'secondary',
+                      onClick: vm.actions.openGarageFromPause,
+                    },
               ]
             : [
                 isForfeitable
                   ? { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound }
                   : { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
-                { id: 'pause-2', label: 'GARAGE', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
+                { id: 'pause-2', label: 'VIEW CAR', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
                 { id: 'pause-3', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
                 { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },
               ]),
         ];
     const gap = 12;
-    const bw = isOnline ? (canOnlineForfeit ? 170 : 200) : 144;
+    const bw = isOnline ? (canOnlineForfeit ? 170 : 200) : (vm.sessionMode === 'WORLD' ? 160 : 144);
     const totalW = btns.length * bw + (btns.length - 1) * gap;
     const sx = Math.round((UI_W - totalW) * 0.5);
     const by = fy + 118;
@@ -6519,6 +6546,12 @@ export class CanvasMenuUI {
   _renderRaceStatusOverlay(ctx, vm) {
     const rs = vm.raceStatus;
     if (!rs) return;
+
+    // Open world: center-fill map with P1/P2 only — no standings list.
+    if (rs.sessionMode === 'WORLD') {
+      this._renderWorldMapOverlay(ctx, vm, rs);
+      return;
+    }
 
     const M = 16;
     const mapFrameH = UI_H - M * 2;
@@ -6903,6 +6936,92 @@ export class CanvasMenuUI {
         ctx.fillText(r.mapTag, tx + tw * 0.5, ty + th * 0.5 + 0.5);
         ctx.restore();
       }
+    }
+  }
+
+  _renderWorldMapOverlay(ctx, vm, rs) {
+    const M = 16;
+    const mapSize = Math.min(UI_W, UI_H) - M * 2;
+    const mapFrameX = Math.round((UI_W - mapSize) * 0.5);
+    const mapFrameY = Math.round((UI_H - mapSize) * 0.5);
+
+    this._drawFrame(ctx, mapFrameX, mapFrameY, mapSize, mapSize);
+
+    const mapPad = 10;
+    const mapX = mapFrameX + mapPad;
+    const mapY = mapFrameY + mapPad;
+    const inner = mapSize - mapPad * 2;
+
+    ctx.fillStyle = '#070d1c';
+    ctx.fillRect(mapX, mapY, inner, inner);
+
+    const mapSource = (vm.assets && vm.assets.trackMap && vm.assets.trackMap.canvas)
+      || (vm.assets && vm.assets.minimapCanvas);
+    if (mapSource) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(mapSource, mapX, mapY, inner, inner);
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = '#3b5c8a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(mapX + 1, mapY + 1, inner - 2, inner - 2);
+
+    const trackSize = rs.trackSize || 1024;
+    const racers = (rs.racers || []).filter((r) => r && (r.isLocal || r.isP2 || r.isHuman) && !r.disconnected);
+    const drawOrder = [...racers].sort((a, b) => {
+      const pa = a.isLocal ? 2 : (a.isP2 || a.isHuman ? 1 : 0);
+      const pb = b.isLocal ? 2 : (b.isP2 || b.isHuman ? 1 : 0);
+      return pa - pb;
+    });
+
+    for (const r of drawOrder) {
+      const rx = mapX + Math.max(0, Math.min(1, r.x / trackSize)) * inner;
+      const ry = mapY + Math.max(0, Math.min(1, r.y / trackSize)) * inner;
+      const radius = r.isLocal ? 14 : 12;
+      const h = r.heading || 0;
+
+      const tipDist = radius + 8;
+      const baseDist = radius - 2;
+      const spread = 0.55;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(rx + Math.cos(h) * tipDist, ry + Math.sin(h) * tipDist);
+      ctx.lineTo(rx + Math.cos(h + spread) * baseDist, ry + Math.sin(h + spread) * baseDist);
+      ctx.lineTo(rx + Math.cos(h - spread) * baseDist, ry + Math.sin(h - spread) * baseDist);
+      ctx.closePath();
+      ctx.fillStyle = r.isLocal ? COL.cyan : COL.orange;
+      ctx.strokeStyle = '#050914';
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(rx, ry, radius, 0, Math.PI * 2);
+      ctx.fillStyle = `rgb(${(r.color && r.color[0]) || 180},${(r.color && r.color[1]) || 200},${(r.color && r.color[2]) || 230})`;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = r.isLocal ? COL.cyan : COL.orange;
+      ctx.stroke();
+
+      if (r.mapTag) {
+        ctx.font = '700 12px "Courier New", Consolas, monospace';
+        const tw = Math.ceil(ctx.measureText(r.mapTag).width) + 10;
+        const th = 16;
+        const tx = Math.max(mapX + 4, Math.min(mapX + inner - tw - 4, Math.round(rx - tw * 0.5)));
+        const ty = Math.max(mapY + 4, Math.round(ry - 28));
+        ctx.fillStyle = 'rgba(5, 9, 20, 0.88)';
+        ctx.fillRect(tx, ty, tw, th);
+        ctx.strokeStyle = r.isLocal ? COL.cyan : COL.orange;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, th - 1);
+        ctx.fillStyle = r.isLocal ? COL.cyan : '#ffb866';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(r.mapTag, tx + tw * 0.5, ty + th * 0.5 + 0.5);
+      }
+      ctx.restore();
     }
   }
 

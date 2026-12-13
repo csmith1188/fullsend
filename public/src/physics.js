@@ -727,11 +727,13 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
 }
 
 export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true, rules = null) {
-  const worldDrive = Boolean((rules && rules.world) || (racer && racer.worldDrive));
+  // Per-racer world flags only (traffic outside town). Do not apply global rules.world
+  // to humans — open world restores player handbrake, boost, and integrity damage.
+  const worldDrive = Boolean(racer && racer.worldDrive);
   if (worldDrive && input) {
     input = { ...input, drift: false, boost: false };
   }
-  const noDamage = worldDrive || Boolean(racer && racer.worldNoDamage);
+  const noDamage = Boolean(racer && racer.worldNoDamage);
   racer.controllerRumble = 0;
   if (racer.exploded) {
     racer.inReverse = false;

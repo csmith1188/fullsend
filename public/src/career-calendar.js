@@ -11,8 +11,10 @@ export const EVENING_HOUR = 18; // Jobs and contests close after 6:00 PM
 export const TOURNAMENT_ENTRY_HOUR = 12; // Saturday tournaments must be started at or before noon
 export const CONTEST_START_HOUR = 19; // Contests take place at 7:00 PM
 export const TOURNAMENT_FIRST_RACE_HOUR = 13; // Round 1 starts at 1:00 PM
-export const DAY_END_HOUR = 24; // Midnight rolls the calendar
+export const DAY_END_HOUR = 24; // Midnight rolls the calendar; clock continues at 12:00 AM
 export const NOON_HOUR = 12;
+/** Open-world pace: 1 real second advances this many career minutes. */
+export const GAME_MINUTES_PER_REAL_SECOND = 2;
 export const RAINFOREST_SHIP_DAYS = 2;
 export const LEDGER_RECEIPT_CAP = 80;
 

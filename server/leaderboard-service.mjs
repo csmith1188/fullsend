@@ -6,13 +6,11 @@ import path from 'node:path';
 
 export const LEADERBOARD_LIMIT = 5;
 export const TOP_REPLAYS_LIMIT = 5;
-export const LEADERBOARD_WEATHERS = ['clear', 'rain', 'night', 'hell'];
+/** Single shared board per map — alternate weather scoreboards removed. */
+export const LEADERBOARD_WEATHERS = ['clear'];
 
 export const WEATHER_PAR_MULT = {
   clear: 1.0,
-  rain: 1.08,
-  night: 1.04,
-  hell: 1.14,
 };
 
 export const MAP_PAR_TIMES = {
@@ -42,16 +40,8 @@ export function getReplaysBaseDir() {
     : path.resolve(process.cwd(), 'data', 'replays');
 }
 
-export function normalizeLeaderboardWeather(weather, isWet = false) {
-  if (typeof weather === 'boolean') return weather ? 'rain' : 'clear';
-  if (typeof weather === 'string') {
-    const key = weather.trim().toLowerCase();
-    if (key === 'wet' || key === 'rain') return 'rain';
-    if (key === 'night') return 'night';
-    if (key === 'hell') return 'hell';
-    if (key === 'clear' || key === 'dry') return 'clear';
-  }
-  return isWet ? 'rain' : 'clear';
+export function normalizeLeaderboardWeather(_weather, _isWet = false) {
+  return 'clear';
 }
 
 function sanitizeSegment(val) {
@@ -109,7 +99,6 @@ export async function ensureMapRivalsSeeded(db, mapId, weather = 'clear') {
 }
 
 export function formatLeaderboardRow(row, currentUserId) {
-  const weather = normalizeLeaderboardWeather(row.weather, Boolean(row.is_wet));
   return {
     id: row.id,
     name: row.player_name,
@@ -117,8 +106,8 @@ export function formatLeaderboardRow(row, currentUserId) {
     time: Number(row.total_time),
     bestLap: Number(row.best_lap),
     isRival: Boolean(row.is_rival),
-    isWet: Boolean(row.is_wet) || weather === 'rain' || weather === 'hell',
-    weather,
+    isWet: false,
+    weather: 'clear',
     hasReplay: Boolean(row.replay_path),
     isPlayer: currentUserId != null && Number(row.user_id) === Number(currentUserId),
   };
@@ -141,7 +130,7 @@ export async function getBoardForMap(db, mapId, currentUserId = null, weather = 
 
 /**
  * Record a clean server-authorized finish into leaderboard_entries.
- * If the run ranks inside the top 5 real (non-rival) runs for (mapId, weather)
+ * If the run ranks inside the top 5 real (non-rival) runs for the map
  * and replayPayload is provided, saves the replay JSON to disk and prunes any
  * replay files that fell out of the top 5.
  */
@@ -162,7 +151,7 @@ export async function recordServerRaceLeaderboardEntry(db, {
   }
 
   const w = normalizeLeaderboardWeather(weather, Boolean(isWet));
-  const wetFlag = (w === 'rain' || w === 'hell') ? 1 : 0;
+  const wetFlag = 0;
   const safeName = String(playerName || 'PLAYER').trim().slice(0, 32) || 'PLAYER';
   const safeBuild = String(buildName || 'CUSTOM 4X4').trim().slice(0, 32) || 'CUSTOM 4X4';
   const bestLap = Number.isFinite(bestLapTime) && bestLapTime > 0

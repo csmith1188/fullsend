@@ -1391,6 +1391,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     suvSheetImg,
     cherokeeSheetImg,
     truckSheetImg,
+    minivanSheetImg,
     trailerSmallImg,
     trailerMediumImg,
     trailerLargeImg,
@@ -1408,6 +1409,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     loadImage('assets/suv-sprites.png'),
     loadImage('assets/cherokee-sprites.png'),
     loadImage('assets/truck-sprites.png'),
+    loadImage('assets/minivan-sprites.png'),
     loadImage('assets/trailer-small-sprites.png').catch(() => null),
     loadImage('assets/trailer-medium-sprites.png').catch(() => null),
     loadImage('assets/trailer-large-sprites.png').catch(() => null),
@@ -1440,6 +1442,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     suv: suvSheetImg,
     cherokee: cherokeeSheetImg,
     truck: truckSheetImg,
+    minivan: minivanSheetImg,
   };
 
   const suvSheets = new Map();

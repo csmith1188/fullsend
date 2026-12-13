@@ -1063,15 +1063,23 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // -------------------------------------------------------------------------
   // 1. Branch Route Planning, Mid-Path Switching & State Transitions
   // -------------------------------------------------------------------------
+  // World traffic outside the town fence stays on the main route only (no branches / pathfind).
+  const worldTrafficLocked = Boolean(racer.worldTraffic && !racer.worldInTown);
   let approachBranch = null;
   let approachDistT = Infinity;
   ai.routeRecheckTimer = Math.max(0, (ai.routeRecheckTimer || 0) - dt);
   const forceRouteRecheck = ai.routeRecheckTimer <= 0;
   if (forceRouteRecheck) ai.routeRecheckTimer = 0.45;
 
+  if (worldTrafficLocked) {
+    ai.activeBranchIdx = -1;
+    ai.branchHintIdx = -1;
+    ai.approachingBranchIdx = -1;
+  }
+
   // Mid-path: if already on a branch, re-check whether the nearby main track is now better
   // (integrity dropped/healed, wear budget changed, stuck on a bad line, etc.) and cut over.
-  if (ai.activeBranchIdx >= 0) {
+  if (!worldTrafficLocked && ai.activeBranchIdx >= 0) {
     const br = branches[ai.activeBranchIdx];
     if (!br) {
       ai.activeBranchIdx = -1;
@@ -1121,7 +1129,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
 
   // Mid-path: while on the main track inside a branch's span, cut onto a nearby better branch
   // when conditions change (not only at the fork mouth).
-  if (ai.activeBranchIdx < 0 && ai.goAroundSplineIdx < 0 && branches.length > 0 && !racer.finished && !racer.airborne) {
+  if (!worldTrafficLocked && ai.activeBranchIdx < 0 && ai.goAroundSplineIdx < 0 && branches.length > 0 && !racer.finished && !racer.airborne) {
     let bestSwitch = null;
     for (let i = 0; i < branches.length; i++) {
       const br = branches[i];
@@ -1158,7 +1166,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
   }
 
-  if (ai.activeBranchIdx < 0 && branches.length > 0 && !racer.finished) {
+  if (!worldTrafficLocked && ai.activeBranchIdx < 0 && branches.length > 0 && !racer.finished) {
     for (let i = 0; i < branches.length; i++) {
       const br = branches[i];
       const dT = forwardDeltaT(racer.trackT, br.entryT);
@@ -1529,7 +1537,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   } else if (targetPit && pitNeed > 0.25) {
     laneRate = Math.max(laneRate, 6.5 + pitNeed * 2.8);
   }
-  if (Number.isFinite(racer.worldLane)) bestLane = racer.worldLane;
+  // Outside town, traffic stays locked to its road-side lane (no free pathfinding).
+  if (worldTrafficLocked && Number.isFinite(racer.worldLane)) bestLane = racer.worldLane;
   ai.currentLane += (bestLane - ai.currentLane) * Math.min(1, laneRate * dt);
 
   const tx = targetSample.x + targetSample.nx * ai.currentLane;

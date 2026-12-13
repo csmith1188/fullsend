@@ -852,9 +852,12 @@ export function computeBuildStats(build) {
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
   const wearArmor = (frontAxleBroken || rearAxleBroken) ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
 
+  // Mom's loaner minivan: keep dedicated silhouette; parts come from the build.
+  const isMinivan = Boolean(build && build.isMinivan);
+
   let result = {
     chassisDef,
-    body: chassisDef.body,
+    body: isMinivan ? 'minivan' : chassisDef.body,
     totals,
     handlingNorm,
     liftNorm,
@@ -895,6 +898,7 @@ export function computeBuildStats(build) {
     noPowerOutput,
     missingRequired,
     isRaceReady: missingRequired.length === 0,
+    isMinivan,
     _compiledHooks: compiledHooks,
   };
 
@@ -938,6 +942,7 @@ export function cloneBuildForRace(build) {
     chassisQuality: build.chassisQuality || 'STANDARD',
     colorIdx: build.colorIdx,
     parts: clonedParts,
+    ...(build.isMinivan ? { isMinivan: true } : {}),
   };
 }
 

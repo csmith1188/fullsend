@@ -47,26 +47,13 @@ const {
 const router = express.Router();
 
 const LEADERBOARD_LIMIT = 5;
-const LEADERBOARD_WEATHERS = ['clear', 'rain', 'night', 'hell'];
+const LEADERBOARD_WEATHERS = ['clear'];
 const WEATHER_PAR_MULT = {
   clear: 1.0,
-  rain: 1.08,
-  night: 1.04,
-  hell: 1.14,
 };
 
-function normalizeLeaderboardWeather(weather, isWet = false) {
-  if (typeof weather === 'boolean') {
-    return weather ? 'rain' : 'clear';
-  }
-  if (typeof weather === 'string') {
-    const key = weather.trim().toLowerCase();
-    if (key === 'wet' || key === 'rain') return 'rain';
-    if (key === 'night') return 'night';
-    if (key === 'hell') return 'hell';
-    if (key === 'clear' || key === 'dry') return 'clear';
-  }
-  return isWet ? 'rain' : 'clear';
+function normalizeLeaderboardWeather(_weather, _isWet = false) {
+  return 'clear';
 }
 
 const JOB_REWARD_PER_CORRECT = DEFAULT_JOB_REWARD;
@@ -488,7 +475,6 @@ async function ensureAllMapRivalsSeeded() {
 }
 
 function formatLeaderboardRow(row, currentUserId) {
-  const weather = normalizeLeaderboardWeather(row.weather, Boolean(row.is_wet));
   return {
     id: row.id,
     name: row.player_name,
@@ -496,8 +482,8 @@ function formatLeaderboardRow(row, currentUserId) {
     time: Number(row.total_time),
     bestLap: Number(row.best_lap),
     isRival: Boolean(row.is_rival),
-    isWet: Boolean(row.is_wet) || weather === 'rain' || weather === 'hell',
-    weather,
+    isWet: false,
+    weather: 'clear',
     hasReplay: Boolean(row.replay_path),
     isPlayer: currentUserId != null && Number(row.user_id) === Number(currentUserId),
   };
@@ -928,6 +914,23 @@ router.patch('/player/builds/:buildId', async (req, res) => {
   } catch (err) {
     console.error('[API] PATCH /api/player/builds/:buildId error:', err);
     return res.status(500).json({ error: 'Failed to update build cosmetics' });
+  }
+});
+
+/** Persist world-drive / open-session part breakage onto a build. */
+router.post('/player/broken-parts', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const buildId = req.body?.buildId != null ? String(req.body.buildId) : null;
+    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.commitBrokenPartUids(db, userId, buildId, uids);
+    return res.json({ ok: true, brokenParts: result.brokenParts || [], player: result.player });
+  } catch (err) {
+    console.error('[API] POST /api/player/broken-parts error:', err);
+    return res.status(500).json({ error: 'Failed to commit broken parts' });
   }
 });
 
@@ -1954,35 +1957,27 @@ router.get('/leaderboards', async (req, res) => {
     const rows = await all(
       `SELECT id, map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path
        FROM leaderboard_entries
-       ORDER BY map_id ASC, weather ASC, total_time ASC, id ASC`
+       WHERE weather = 'clear' OR weather IS NULL OR weather = ''
+       ORDER BY map_id ASC, total_time ASC, id ASC`
     );
 
-    const weatherBoards = {
-      clear: {},
-      rain: {},
-      night: {},
-      hell: {},
-    };
-    for (const w of LEADERBOARD_WEATHERS) {
-      for (const mapId of Object.keys(MAP_PAR_TIMES)) {
-        weatherBoards[w][mapId] = [];
-      }
+    const boards = {};
+    for (const mapId of Object.keys(MAP_PAR_TIMES)) {
+      boards[mapId] = [];
     }
 
     for (const row of rows) {
       if (!Object.prototype.hasOwnProperty.call(MAP_PAR_TIMES, row.map_id)) continue;
-      const w = normalizeLeaderboardWeather(row.weather, Boolean(row.is_wet));
-      const list = weatherBoards[w][row.map_id];
+      const list = boards[row.map_id];
       if (list && list.length < LEADERBOARD_LIMIT) {
         list.push(formatLeaderboardRow(row, req.session.userId));
       }
     }
 
-    const requestedWeather = normalizeLeaderboardWeather(req.query?.weather, false);
     return res.json({
-      weather: requestedWeather,
-      boards: weatherBoards[requestedWeather],
-      weatherBoards,
+      weather: 'clear',
+      boards,
+      weatherBoards: { clear: boards },
     });
   } catch (err) {
     console.error('[API] GET /api/leaderboards error:', err);

@@ -694,6 +694,9 @@ export function advanceCareerHourOnState(state, hours = 1) {
 
   if (career.hour >= DAY_END_HOUR) {
     const dayRes = advanceCareerDayOnState(state, { userId: null });
+    // Midnight day-roll keeps night driving; morning jump is only for explicit end-day.
+    career.hour = 0;
+    career.minute = 0;
     advancedDay = true;
     faceSpace = dayRes.faceSpace;
     delivered = delivered.concat(dayRes.delivered || []);
@@ -704,9 +707,9 @@ export function advanceCareerHourOnState(state, hours = 1) {
 }
 
 /**
- * Advance the open-world clock. 1 real second is 1 in-game minute.
+ * Advance the open-world clock. 1 real second is 2 in-game minutes (client scale).
  * Crossing noon delivers shipments. Crossing midnight rolls the date and
- * continues at 12:00 AM so night driving still exists.
+ * continues at 12:00 AM; the client returns the player to Cedar Valley Garage.
  */
 export function advanceCareerMinutesOnState(state, minutes, { userId = null } = {}) {
   const career = ensureCareer(state);
@@ -781,6 +784,7 @@ export function advanceCareerDayOnState(state, { userId = null } = {}) {
   career.day = next.day;
   career.yearOffset = next.yearOffset;
   career.hour = DAY_START_HOUR;
+  career.minute = 0;
 
   if (!career.storyWon && isPastDeadline(career)) {
     career.softLocked = true;
@@ -2248,10 +2252,16 @@ export async function tickCareerMinutes(db, userId, minutes) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     const career = ensureCareer(state);
-    if (career.softLocked) return { ok: true, player: state, notices: [] };
+    if (career.softLocked) return { ok: true, player: state, advancedDay: false, notices: [] };
     const result = advanceCareerMinutesOnState(state, minutes, { userId });
     const player = await savePlayerStateRaw(db, userId, state);
-    return { ok: true, player, notices: result.notices || [] };
+    return {
+      ok: true,
+      player,
+      advancedDay: Boolean(result.advancedDay),
+      notices: result.notices || [],
+      faceSpace: result.faceSpace || null,
+    };
   });
 }
 

@@ -582,10 +582,11 @@ export function renderHUD(ctx, state, assets) {
     ctx.textAlign = 'left';
   }
 
-  // Draw racer dots on minimap
+  // Draw racer dots on minimap (open world: local humans only)
   const trackSize = state.track ? state.track.getSize() : 1024;
   for (const r of racers) {
     if (r.disconnected || r.dnfReason === 'quit') continue;
+    if (sessionMode === 'WORLD' && !r.isHuman && !r.isPlayer) continue;
     const rx = mx + (r.x / trackSize) * mapSize;
     const ry = my + (r.y / trackSize) * mapSize;
     if (r.isPlayer) {
@@ -1246,6 +1247,7 @@ export function renderSplitScreenHUD(ctx, state, assets) {
 
   const trackSize = state.track ? state.track.getSize() : 1024;
   for (const r of state.racers) {
+    if (sessionMode === 'WORLD' && r.playerNum !== 1 && r.playerNum !== 2) continue;
     const rx = mx + (r.x / trackSize) * mapSize;
     const ry = my + (r.y / trackSize) * mapSize;
     if (r.playerNum === 1) {

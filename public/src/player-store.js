@@ -166,6 +166,20 @@ export class PlayerStore {
     return data;
   }
 
+  /** Persist broken installed-part UIDs onto a build (open-world tow / damage). */
+  async commitBrokenParts(buildId, brokenPartUids = []) {
+    const uids = Array.isArray(brokenPartUids)
+      ? brokenPartUids.filter((u) => typeof u === 'string' && u.length > 0)
+      : [];
+    if (!buildId || uids.length === 0) return null;
+    const data = await apiJson('/api/player/broken-parts', {
+      method: 'POST',
+      body: JSON.stringify({ buildId, brokenPartUids: uids }),
+    });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
   async resetCareer() {
     const data = await apiJson('/api/career/reset', { method: 'POST', body: '{}' });
     if (data && data.player) this.applyServerState(data.player, { force: true });

@@ -152,16 +152,9 @@ export function logRaceEvent(event, fields = {}) {
   }
 }
 
-function normalizeLeaderboardWeather(weather, isWet = false) {
-  if (typeof weather === 'boolean') return weather ? 'rain' : 'clear';
-  if (typeof weather === 'string') {
-    const key = weather.trim().toLowerCase();
-    if (key === 'wet' || key === 'rain') return 'rain';
-    if (key === 'night') return 'night';
-    if (key === 'hell') return 'hell';
-    if (key === 'clear' || key === 'dry') return 'clear';
-  }
-  return isWet ? 'rain' : 'clear';
+/** Single shared leaderboard — weather variants removed; lighting is time-of-day. */
+function normalizeLeaderboardWeather(_weather, _isWet = false) {
+  return 'clear';
 }
 
 function safeJsonParse(str, fallback = null) {
@@ -449,7 +442,7 @@ export async function startTournamentSession(db, {
 
     const tournamentId = crypto.randomBytes(12).toString('hex');
     const seed = randomSeed32();
-    const isRain = crypto.randomInt(5) === 0;
+    const isRain = false;
     const firstMap = cupMaps[0];
 
     const descriptor = buildRaceDescriptor({
@@ -457,7 +450,7 @@ export async function startTournamentSession(db, {
       raceId: tournamentId,
       round: 0,
       mapId: firstMap.id,
-      weather: isRain ? 'rain' : 'clear',
+      weather: 'clear',
       isRain,
       totalLaps: getTournamentLaps(cup, firstMap),
       includeAI: true,
@@ -633,15 +626,9 @@ export async function startContestSession(db, {
     const chosenMap = cupMaps[mapIdx] || cupMaps[0];
     const contestId = crypto.randomBytes(12).toString('hex');
     const seed = randomSeed32();
-    const weatherRoll = crypto.randomInt(100);
-    const weather = weatherRoll < 55
-      ? 'clear'
-      : weatherRoll < 75
-        ? 'rain'
-        : weatherRoll < 90
-          ? 'night'
-          : 'hell';
-    const isRain = Boolean(getWeatherMode(weather).isRain);
+    // Weather rolls removed — contests always run clear; lighting follows career clock (7:00 PM).
+    const weather = 'clear';
+    const isRain = false;
     const track = loadServerTrack(chosenMap, isRain);
     if (!track) {
       return { ok: false, status: 500, code: 'TRACK_LOAD_FAILED', error: 'Failed to load the contest track.' };
@@ -1810,7 +1797,7 @@ export async function settleLiveTournamentRoundFinish(db, {
           jumpCareerClockOnState(state, TOURNAMENT_FIRST_RACE_HOUR + nextRound, 0, { userId });
           stateChanged = true;
           nextSeed = randomSeed32();
-          nextIsRain = crypto.randomInt(5) === 0;
+          nextIsRain = false;
           const nextMapId = Array.isArray(meta.maps) ? meta.maps[nextRound] : null;
           const nextMapDef = MAPS.find((m) => m.id === nextMapId) || MAPS[0];
           const updatedP1Build = state.builds.find((b) => b.id === meta.buildId) || descriptor.p1Build;
@@ -1823,8 +1810,8 @@ export async function settleLiveTournamentRoundFinish(db, {
             raceId: tournamentId,
             round: nextRound,
             mapId: nextMapDef.id,
-            weather: nextIsRain ? 'rain' : 'clear',
-            isRain: nextIsRain,
+            weather: 'clear',
+            isRain: false,
             totalLaps: getTournamentLaps(cup || meta.cupId, nextMapDef),
             includeAI: true,
             classId: descriptor.classId || 'STANDARD',
@@ -2122,7 +2109,7 @@ export async function settleTournamentRoundFinish(db, {
           jumpCareerClockOnState(state, TOURNAMENT_FIRST_RACE_HOUR + nextRound, 0, { userId });
           stateChanged = true;
           nextSeed = randomSeed32();
-          nextIsRain = crypto.randomInt(5) === 0;
+          nextIsRain = false;
           const nextMapId = Array.isArray(meta.maps) ? meta.maps[nextRound] : null;
           const nextMapDef = MAPS.find((m) => m.id === nextMapId) || MAPS[0];
           const updatedP1Build = state.builds.find((b) => b.id === meta.buildId) || descriptor.p1Build;
@@ -2135,8 +2122,8 @@ export async function settleTournamentRoundFinish(db, {
             raceId: tournamentId,
             round: nextRound,
             mapId: nextMapDef.id,
-            weather: nextIsRain ? 'rain' : 'clear',
-            isRain: nextIsRain,
+            weather: 'clear',
+            isRain: false,
             totalLaps: getTournamentLaps(cup || meta.cupId, nextMapDef),
             includeAI: true,
             classId: descriptor.classId || 'STANDARD',

@@ -26,6 +26,8 @@ import {
   stepBoulders,
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
+import { isInTimeStop, WORLD_SPEED_CAP_MPH } from './world-pois.js';
+import { respawnWorldTraffic } from './world-drive.js';
 
 export const SIM_PROTOCOL_VERSION = 3;
 export const FIXED_DT = 1 / 60;
@@ -646,6 +648,16 @@ export function stepRaceSimulation(
 
   for (let i = 0; i < racers.length; i++) {
     const r = racers[i];
+    if (simState.worldRules && r.worldTraffic && !r.isHuman) {
+      if (r.exploded) {
+        respawnWorldTraffic(r, track);
+      }
+      const inTown = isInTimeStop(r.x, r.y);
+      r.worldInTown = inTown;
+      // Outside town: locked traffic. Inside town: full AI + damage.
+      r.worldDrive = !inTown;
+      r.worldNoDamage = !inTown;
+    }
     let input;
     if (r.playerNum === 1 && isRacing && !r.finished) {
       input = normP1;
@@ -653,7 +665,12 @@ export function stepRaceSimulation(
       input = normP2;
     } else {
       input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps, boulders);
-      if (simState.worldRules && r.speed >= 40 * SPEED_SCALE) {
+      if (
+        simState.worldRules
+        && r.worldTraffic
+        && !r.worldInTown
+        && r.speed >= WORLD_SPEED_CAP_MPH * SPEED_SCALE
+      ) {
         input = { ...input, throttle: 0, boost: false };
       }
     }
@@ -666,7 +683,7 @@ export function stepRaceSimulation(
       particles,
       totalLaps,
       simState.countLaps !== false,
-      simState.worldRules ? { world: true } : null
+      null
     );
   }
 

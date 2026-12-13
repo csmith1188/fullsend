@@ -19,7 +19,8 @@ export const HORIZON_Y = 92; // Sky above, Mode 7 ground below
 export const TOTAL_LAPS = 3;
 export const RACE_GRID_SIZE = 8;
 export const TOURNAMENT_POINTS = [12, 9, 7, 5, 4, 3, 2, 1];
-export const RAIN_CHANCE = 0.2; // 1-in-5 chance of rain when a race starts
+/** @deprecated Career modes no longer roll weather; Practice still picks weather explicitly. */
+export const RAIN_CHANCE = 0;
 
 // 5-speed transmission. torqueMult converts engine power into wheel torque.
 // 1st (1.85) and 4th (0.90) match FIRST_GEAR_RATIO and RATED_GEAR_RATIO in physics.js.
@@ -114,21 +115,34 @@ function lerpChannel(a, b, t) {
   return Math.round(a + (b - a) * t);
 }
 
+/** Night sky strip target for daylight crossfade (rain → hell, else night). */
+export function nightSkyWeatherId(weatherMode) {
+  if (!weatherMode) return 'night';
+  if (weatherMode.id === 'hell' || weatherMode.id === 'night') return weatherMode.id;
+  return weatherMode.isRain ? 'hell' : 'night';
+}
+
 /** Blend a weather preset toward night. daylight 1 is unchanged, 0 is night. */
 export function blendDaylight(weatherMode, daylight) {
   if (!weatherMode || daylight == null || !Number.isFinite(daylight) || daylight >= 0.999) {
     return weatherMode;
   }
-  const t = daylight < 0 ? 0 : daylight;
-  const night = WEATHER_MODES.night;
+  const t = daylight < 0 ? 0 : daylight > 1 ? 1 : daylight;
+  const night = weatherMode.isRain ? WEATHER_MODES.hell : WEATHER_MODES.night;
   const lerp = (from, to) => from + (to - from) * t;
   const daySky = parseCssTriplet(weatherMode.skyFill);
   const nightSky = parseCssTriplet(night.skyFill);
   const sky = daySky && nightSky
     ? `rgb(${lerpChannel(nightSky[0], daySky[0], t)},${lerpChannel(nightSky[1], daySky[1], t)},${lerpChannel(nightSky[2], daySky[2], t)})`
     : weatherMode.skyFill;
+  const dayTop = parseCssTriplet(weatherMode.skyTopFill);
+  const nightTop = parseCssTriplet(night.skyTopFill);
+  const skyTop = dayTop && nightTop
+    ? `rgb(${lerpChannel(nightTop[0], dayTop[0], t)},${lerpChannel(nightTop[1], dayTop[1], t)},${lerpChannel(nightTop[2], dayTop[2], t)})`
+    : weatherMode.skyTopFill;
   return {
     ...weatherMode,
+    daylight: t,
     ambient: lerp(night.ambient, weatherMode.ambient),
     headlights: t < 0.82 || Boolean(weatherMode.headlights),
     headlightGain: lerp(night.headlightGain, weatherMode.headlightGain || 0),
@@ -138,6 +152,7 @@ export function blendDaylight(weatherMode, daylight) {
       lerpChannel(night.fogColor[2], weatherMode.fogColor[2], t),
     ],
     skyFill: sky,
+    skyTopFill: skyTop,
   };
 }
 
@@ -166,6 +181,7 @@ export const VEHICLE_BODY_HEIGHTS = {
   cherokee: 8.7,
   suv: 9.2,
   truck: 9.5,
+  minivan: 9.0,
 };
 
 export function getVehicleHeight(spec) {

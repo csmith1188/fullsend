@@ -5,7 +5,6 @@ import {
   TOTAL_LAPS,
   RACE_GRID_SIZE,
   TOURNAMENT_POINTS,
-  RAIN_CHANCE,
   DNF_REASONS,
   applyBuildToSpec,
   buildAiRacerSpec,
@@ -205,7 +204,8 @@ class OnlineRaceRoom {
     this.round = 0;
     this.totalRounds = this.maps.length;
     this.mapDef = this.maps[0];
-    this.isRain = Math.random() < RAIN_CHANCE;
+    // Weather rolls removed — online races always run clear; lighting is time-of-day when applicable.
+    this.isRain = false;
     this.track = loadServerTrack(this.mapDef, this.isRain);
     this.totalLaps = this.mode === 'tournament'
       ? getTournamentLaps(this.cup, this.mapDef)
@@ -849,7 +849,7 @@ class OnlineRaceRoom {
   async _recordPublicLeaderboardFinishes() {
     if (!this.dbGet || !this.dbRun || !this.dbAll) return;
     const db = { get: this.dbGet, run: this.dbRun, all: this.dbAll };
-    const weather = this.isRain ? 'rain' : 'clear';
+    const weather = 'clear';
     const serverInputLog = this.inputRecorder.toJSON();
     for (const c of this.clients.values()) {
       const r = c.racer;
@@ -858,7 +858,7 @@ class OnlineRaceRoom {
         await recordServerRaceLeaderboardEntry(db, {
           mapId: this.mapDef.id,
           weather,
-          isWet: Boolean(this.isRain),
+          isWet: false,
           userId: c.userId ?? null,
           playerName: c.username || 'PLAYER',
           buildName: c.buildName || 'CUSTOM 4X4',
@@ -1398,7 +1398,7 @@ class OnlineRaceRoom {
 
     this.round += 1;
     this.mapDef = this.maps[this.round] || this.maps[0];
-    this.isRain = Math.random() < RAIN_CHANCE;
+    this.isRain = false;
     this.track = loadServerTrack(this.mapDef, this.isRain);
     this.totalLaps = this.mode === 'tournament'
       ? getTournamentLaps(this.cup, this.mapDef)
