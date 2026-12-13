@@ -50,7 +50,24 @@ import {
   DAY_START_HOUR,
   DAY_END_HOUR,
   NOON_HOUR,
+  CONTEST_START_HOUR,
+  TOURNAMENT_FIRST_RACE_HOUR,
+  recordLedger,
 } from '../public/src/career-calendar.js';
+import { getShopProfile } from '../public/src/world-pois.js';
+import {
+  reconcileCargo,
+  loadCargo,
+  unloadCargo,
+  listContainers,
+  cargoContents,
+  looseCargoItems,
+  tradeUpPreview,
+  rollTradeUp,
+  isTrailerDef,
+  isCrateDef,
+  CHASSIS_CARGO_COST,
+} from '../public/src/cargo.js';
 
 export const STARTING_CASH = 2500;
 export const MAX_BUILDS = 5;
@@ -233,6 +250,7 @@ export function sanitizePartInstance(raw, expectedSlot = null) {
     broken: isToolPart(def) ? false : Boolean(raw.broken),
   };
   if (raw.listedForSale) inst.listedForSale = true;
+  if (typeof raw.stowedIn === 'string' && raw.stowedIn.length <= 80) inst.stowedIn = raw.stowedIn;
   return inst;
 }
 
@@ -257,6 +275,7 @@ export function sanitizeBuild(raw) {
     parts: {},
   };
   if (raw.listedForSale) build.listedForSale = true;
+  if (typeof raw.stowedIn === 'string' && raw.stowedIn.length <= 80) build.stowedIn = raw.stowedIn;
 
   // Migrate legacy optional keys first on a shallow copy
   const srcParts = raw.parts && typeof raw.parts === 'object' ? { ...raw.parts } : {};
@@ -581,6 +600,7 @@ async function loadPlayerStateRaw(db, userId) {
   // Persist server-side migration/sanitization if JSON changed
   const clearsJson = JSON.stringify(cupClears);
   const storedClears = row.cup_clears_json || '{}';
+  reconcileCargo(state);
   const careerJson = JSON.stringify(career);
   const storedCareer = row.career_json || '{}';
   if (
@@ -681,6 +701,65 @@ export function advanceCareerHourOnState(state, hours = 1) {
   }
 
   return { advancedDay, faceSpace, delivered, notices, career: state.career };
+}
+
+/**
+ * Advance the open-world clock. 1 real second is 1 in-game minute.
+ * Crossing noon delivers shipments. Crossing midnight rolls the date and
+ * continues at 12:00 AM so night driving still exists.
+ */
+export function advanceCareerMinutesOnState(state, minutes, { userId = null } = {}) {
+  const career = ensureCareer(state);
+  let left = Math.max(0, Math.min(24 * 60, Math.floor(Number(minutes) || 0)));
+  let advancedDay = false;
+  let faceSpace = null;
+  const delivered = [];
+  const notices = [];
+  while (left > 0) {
+    const room = 60 - (Number(career.minute) || 0);
+    const step = Math.min(room, left);
+    career.minute = (Number(career.minute) || 0) + step;
+    left -= step;
+    if (career.minute < 60) break;
+    career.minute = 0;
+    const prevHour = Number(career.hour) || 0;
+    career.hour = prevHour + 1;
+    if (prevHour < NOON_HOUR && career.hour >= NOON_HOUR && career.hour < DAY_END_HOUR) {
+      const shipRes = deliverDueShipmentsToState(state);
+      if (shipRes.delivered.length) {
+        delivered.push(...shipRes.delivered);
+        notices.push({ type: 'shipment', delivered: shipRes.delivered });
+      }
+    }
+    if (career.hour >= DAY_END_HOUR) {
+      const dayRes = advanceCareerDayOnState(state, { userId });
+      career.hour = 0;
+      career.minute = 0;
+      advancedDay = true;
+      faceSpace = dayRes.faceSpace;
+      if (dayRes.delivered?.length) delivered.push(...dayRes.delivered);
+      notices.push(...(dayRes.notices || []));
+    }
+  }
+  return { advancedDay, faceSpace, delivered, notices, career: state.career };
+}
+
+export function jumpCareerClockOnState(state, hour, minute = 0, { userId = null } = {}) {
+  const career = ensureCareer(state);
+  const target = Math.max(0, Math.min(23, Math.round(Number(hour) || 0))) * 60
+    + Math.max(0, Math.min(59, Math.round(Number(minute) || 0)));
+  const now = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
+  if (target >= now) return advanceCareerMinutesOnState(state, target - now, { userId });
+  const toMidnight = (24 * 60) - now;
+  const first = advanceCareerMinutesOnState(state, toMidnight, { userId });
+  const second = advanceCareerMinutesOnState(state, target, { userId });
+  return {
+    advancedDay: true,
+    faceSpace: second.faceSpace || first.faceSpace,
+    delivered: [...(first.delivered || []), ...(second.delivered || [])],
+    notices: [...(first.notices || []), ...(second.notices || [])],
+    career: state.career,
+  };
 }
 
 /**
@@ -929,11 +1008,30 @@ export async function updateBuildCosmetics(db, userId, buildId, { name, colorIdx
 // Rainforest.com Server-Authoritative Purchases
 // ---------------------------------------------------------------------------
 
-export async function buyRainforestPart(db, userId, { partId, qualityId }) {
+function quoteShopPart(def, qualityId, shopId) {
+  const shop = getShopProfile(shopId || 'rainforest');
+  if (!def) return { ok: false, status: 400, error: 'Unknown part.' };
+  if (isCrateDef(def)) {
+    if (!shop.sellsCrates) return { ok: false, status: 400, error: 'This shop does not sell crates.' };
+    const price = Math.max(10, Math.round(getRainforestPrice(def.baseCost, 'STANDARD') * shop.priceMult / 10) * 10);
+    return { ok: true, shop, qualityId: 'STANDARD', price };
+  }
+  if (def.slot === 'tool' && !shop.sellsTools) {
+    return { ok: false, status: 400, error: 'This shop does not sell mechanic tools.' };
+  }
+  const q = QUALITIES[qualityId] ? qualityId : null;
+  if (!q || !shop.qualities.includes(q)) {
+    return { ok: false, status: 400, error: 'That quality is not sold here.' };
+  }
+  const price = Math.max(10, Math.round(getRainforestPrice(def.baseCost, q) * shop.priceMult / 10) * 10);
+  return { ok: true, shop, qualityId: q, price };
+}
+
+export async function buyRainforestPart(db, userId, { partId, qualityId, shopId = 'rainforest' }) {
   return withUserLock(userId, async () => {
     const def = PARTS_CATALOG[partId];
-    if (!def) return { ok: false, status: 400, error: 'Unknown part.' };
-    if (!QUALITIES[qualityId]) return { ok: false, status: 400, error: 'Invalid quality tier.' };
+    const quote = quoteShopPart(def, qualityId, shopId);
+    if (!quote.ok) return quote;
 
     const state = await loadPlayerStateRaw(db, userId);
     const gate = assertCareerAction(state.career, 'shop');
@@ -948,14 +1046,20 @@ export async function buyRainforestPart(db, userId, { partId, qualityId }) {
       };
     }
 
-    const price = getRainforestPrice(def.baseCost, qualityId);
+    const { price, shop, qualityId: q } = quote;
     if (state.money < price) {
       return { ok: false, status: 400, error: `Need $${price} (you have $${state.money}).` };
     }
 
-    const inst = createPartInstance(def.id, qualityId, false);
+    const inst = createPartInstance(def.id, q, false);
     state.money = Math.round(state.money - price);
     const career = ensureCareer(state);
+    recordLedger(career, { kind: 'spent', amount: price, label: `${def.name} (${q})` });
+    if (shop.instant) {
+      state.inventory.push(inst);
+      const saved = await savePlayerStateRaw(db, userId, state);
+      return { ok: true, price, part: inst, pending: false, player: saved };
+    }
     const arrive = shipmentArriveDate(career);
     const shipment = {
       id: makeUid('ship'),
@@ -978,11 +1082,14 @@ export async function buyRainforestPart(db, userId, { partId, qualityId }) {
   });
 }
 
-export async function buyRainforestChassis(db, userId, { chassisId, qualityId, colorIdx }) {
+export async function buyRainforestChassis(db, userId, { chassisId, qualityId, colorIdx, shopId = 'rainforest' }) {
   return withUserLock(userId, async () => {
     const def = CHASSIS_CATALOG[chassisId];
+    const shop = getShopProfile(shopId || 'rainforest');
     if (!def) return { ok: false, status: 400, error: 'Unknown chassis.' };
-    if (!QUALITIES[qualityId]) return { ok: false, status: 400, error: 'Invalid quality tier.' };
+    if (!QUALITIES[qualityId] || !shop.qualities.includes(qualityId)) {
+      return { ok: false, status: 400, error: 'That quality is not sold here.' };
+    }
 
     const state = await loadPlayerStateRaw(db, userId);
     const gate = assertCareerAction(state.career, 'shop');
@@ -1002,7 +1109,7 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
       return { ok: false, status: 400, error: `Garage full (max ${MAX_BUILDS} builds).` };
     }
 
-    const price = getRainforestPrice(def.baseCost, qualityId);
+    const price = Math.max(10, Math.round(getRainforestPrice(def.baseCost, qualityId) * shop.priceMult / 10) * 10);
     if (state.money < price) {
       return { ok: false, status: 400, error: `Need $${price} (you have $${state.money}).` };
     }
@@ -1024,6 +1131,13 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
 
     state.money = Math.round(state.money - price);
     const career = ensureCareer(state);
+    recordLedger(career, { kind: 'spent', amount: price, label: `${def.name} CHASSIS (${qualityId})` });
+    if (shop.instant) {
+      state.builds.push(newBuild);
+      state.activeBuildIdx = state.builds.length - 1;
+      const saved = await savePlayerStateRaw(db, userId, state);
+      return { ok: true, price, colorIdx: resolvedColorIdx, build: newBuild, pending: false, player: saved };
+    }
     const arrive = shipmentArriveDate(career);
     const shipment = {
       id: makeUid('ship'),
@@ -1073,6 +1187,7 @@ export async function buyRainforestTool(db, userId, { toolId }) {
     }
 
     state.money = Math.round(state.money - price);
+    recordLedger(ensureCareer(state), { kind: 'spent', amount: price, label: tool.name });
     if (tool.id === 'garage_bay') {
       state.garageBays = Math.min(MAX_GARAGE_BAYS, state.garageBays + 1);
     }
@@ -1202,6 +1317,7 @@ export async function buyFaceSpaceListing(db, userId, listingId) {
     }
 
     state.money = Math.round(state.money - listing.price);
+    recordLedger(ensureCareer(state), { kind: 'spent', amount: listing.price, label: 'FACESPACE RIG' });
     // Clone listing build so server listing store cannot be mutated later
     const purchasedBuild = JSON.parse(JSON.stringify(listing.build));
     state.builds.push(purchasedBuild);
@@ -1220,6 +1336,7 @@ export async function queuePartForSale(db, userId, partUid) {
     if (!gate.ok) return gate;
     const part = state.inventory.find((p) => p.uid === partUid);
     if (!part) return { ok: false, status: 404, error: 'Part not found in inventory.' };
+    if (part.stowedIn) return { ok: false, status: 400, error: 'Unload this part before listing it.' };
     if (part.listedForSale) return { ok: false, status: 400, error: 'Part is already listed.' };
 
     const price = getFaceSpaceSellPrice(part.partId, part.quality, part.broken);
@@ -1248,6 +1365,7 @@ export async function queueBuildForSale(db, userId, buildId) {
     if (!gate.ok) return gate;
     const b = state.builds.find((x) => x.id === buildId);
     if (!b) return { ok: false, status: 404, error: 'Build not found.' };
+    if (b.stowedIn) return { ok: false, status: 400, error: 'Unload this chassis before listing it.' };
     if (b.listedForSale) return { ok: false, status: 400, error: 'Chassis is already listed on FaceSpace.' };
     if (!isBuildBare(b)) {
       return { ok: false, status: 400, error: 'Remove all attached parts before selling this chassis.' };
@@ -1315,6 +1433,7 @@ export function applyFaceSpaceSalesToState(state) {
       ? newActiveIdx
       : Math.max(0, Math.min(state.activeBuildIdx, remainingBuilds.length - 1));
     state.money = Math.max(0, Math.round(state.money + totalEarned));
+    recordLedger(ensureCareer(state), { kind: 'sales', amount: totalEarned, label: 'FACESPACE SALES' });
     changed = true;
   }
 
@@ -1455,6 +1574,19 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     }
     if (isToolPart(def)) {
       return { ok: false, status: 400, error: 'Mechanic tools cannot be installed on a vehicle.' };
+    }
+    if (isCrateDef(def)) {
+      return { ok: false, status: 400, error: 'Crates are loaded from the Dock, not installed.' };
+    }
+    if (isTrailerDef(def)) {
+      const installed = getInstalledPartsForSlot(build, 'options');
+      const hasTrailer = installed.some((p) => isTrailerDef(PARTS_CATALOG[p.partId]));
+      if (hasTrailer) {
+        return { ok: false, status: 400, error: 'Only one trailer can be installed.' };
+      }
+    }
+    if (pInst.stowedIn) {
+      return { ok: false, status: 400, error: 'Unload this part from cargo before installing it.' };
     }
     const requiredStreak = getRequiredQuestions(def.complexity, false, false);
     return attachMechanicToolDiscount(state, {
@@ -2109,5 +2241,114 @@ export async function unlockTeacherTestGarage(db, userId) {
     state.activeBuildIdx = 0;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player: saved };
+  });
+}
+
+export async function tickCareerMinutes(db, userId, minutes) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    if (career.softLocked) return { ok: true, player: state, notices: [] };
+    const result = advanceCareerMinutesOnState(state, minutes, { userId });
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player, notices: result.notices || [] };
+  });
+}
+
+export async function jumpCareerClock(db, userId, hour, minute = 0) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    jumpCareerClockOnState(state, hour, minute, { userId });
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player };
+  });
+}
+
+export async function getCargoView(db, userId) {
+  const state = await loadPlayerSave(db, userId);
+  return {
+    ok: true,
+    containers: listContainers(state),
+    loose: looseCargoItems(state),
+    contents: Object.fromEntries(listContainers(state).map((c) => [c.key, cargoContents(state, c.key)])),
+  };
+}
+
+export async function setCargoLoad(db, userId, { key, item, unload = false }) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const result = unload ? unloadCargo(state, key, item) : loadCargo(state, key, item);
+    if (!result.ok) return { ...result, status: 400 };
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player };
+  });
+}
+
+export async function repairAtShop(db, userId, { partUid, buildId = null }) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'shop');
+    if (!gate.ok) return gate;
+    let inst = null;
+    if (buildId) {
+      const build = state.builds.find((b) => b && b.id === buildId);
+      if (!build) return { ok: false, status: 404, error: 'Build not found.' };
+      inst = getAllInstalledParts(build).find((p) => p && p.uid === partUid) || null;
+    } else {
+      inst = state.inventory.find((p) => p && p.uid === partUid) || null;
+    }
+    if (!inst) return { ok: false, status: 404, error: 'Part not found.' };
+    if (!inst.broken) return { ok: false, status: 400, error: 'That part is not broken.' };
+    const def = PARTS_CATALOG[inst.partId];
+    if (!def) return { ok: false, status: 400, error: 'Unknown part.' };
+    const price = Math.max(10, Math.round(getRainforestPrice(def.baseCost, inst.quality) * 0.5 / 10) * 10);
+    if (state.money < price) return { ok: false, status: 400, error: `Need $${price}.` };
+    state.money -= price;
+    inst.broken = false;
+    recordLedger(ensureCareer(state), { kind: 'spent', amount: price, label: `REPAIR ${def.name}` });
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, price, player };
+  });
+}
+
+export async function tradeUpParts(db, userId, { uids, confirm = false }) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const gate = assertCareerAction(state.career, 'shop');
+    if (!gate.ok) return gate;
+    if (!Array.isArray(uids) || uids.length !== 3) {
+      return { ok: false, status: 400, error: 'Load three parts.' };
+    }
+    const parts = uids.map((uid) => state.inventory.find((p) => p && p.uid === uid && !p.stowedIn && !p.listedForSale));
+    if (parts.some((p) => !p)) return { ok: false, status: 400, error: 'Each slot needs a loose part.' };
+    if (new Set(uids).size !== 3) return { ok: false, status: 400, error: 'Use three different parts.' };
+    const preview = tradeUpPreview(parts);
+    if (!preview.ok) return { ...preview, status: 400 };
+    if (!confirm) return { ok: true, preview };
+    const rolled = rollTradeUp(parts);
+    for (const uid of uids) {
+      const idx = state.inventory.findIndex((p) => p && p.uid === uid);
+      if (idx >= 0) state.inventory.splice(idx, 1);
+    }
+    if (rolled.kind === 'chassis') {
+      if (!hasGarageSpace(state, CHASSIS_GARAGE_SPACE)) {
+        return { ok: false, status: 400, error: 'Not enough garage space for a chassis.' };
+      }
+      const chassis = CHASSIS_CATALOG[rolled.chassisId] || CHASSIS_LIST[0];
+      state.builds.push({
+        id: makeUid('build'),
+        name: chassis.name.slice(0, 18),
+        chassisId: chassis.id,
+        chassisQuality: 'HIGH',
+        colorIdx: chassis.colorIdx,
+        drivetrainMigrated: true,
+        drivetrainSlotMigrated: true,
+        parts: {},
+      });
+    } else if (rolled.partId) {
+      state.inventory.push(createPartInstance(rolled.partId, rolled.quality, false));
+    }
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, preview, reward: rolled, player };
   });
 }

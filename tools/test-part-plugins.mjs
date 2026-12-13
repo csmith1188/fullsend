@@ -61,8 +61,8 @@ function test(name, fn) {
 console.log('Running Full Send Part Plugin & Template Verification...\n');
 
 // 1. Parity with legacy parts.csv (+ inventory-only mechanic tools)
-test('All 61 parts auto-discovered; legacy parts.csv values still match', () => {
-  assert.equal(PARTS_LIST.length, 61, 'Expected 61 parts (58 vehicle + 3 tools)');
+test('All 65 parts auto-discovered; legacy parts.csv values still match', () => {
+  assert.equal(PARTS_LIST.length, 65, 'Expected 65 parts (58 vehicle + 3 tools + 3 trailers + 1 crate)');
   const toolParts = PARTS_LIST.filter((p) => p.slot === 'tool');
   assert.equal(toolParts.length, 3, 'Expected 3 mechanic tools');
   for (const tool of toolParts) {

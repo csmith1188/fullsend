@@ -1,3 +1,29 @@
+- finishing time trial crashes
+- freezing when tabbed out
+
+- mom's minivan no graphics
+- Mom's minivan no parts
+- how are points of interest shown/determined?
+- No driver voicelines except impact
+- what is time moving in 5 minutes  increments?
+- pause settings doesn't work
+- pause instant return to garage
+- can start any time trial anywhere
+- all npc cars driving in circles around point 21
+- one truck looping branch 2 and point 5
+- npcs should not take branches (EXCEPT track)
+- containers/slots left side, stacked vertically
+- come to complete stop for POI
+- minimap not showing preview/terrain
+- minimap showing race standings
+- npcs taking damage of DNFing
+- gravel should only repair or repair in place. not remove/install or any other action. (maybe seperate menu?)
+- gravel switches vehicles
+- chassis should not have quality. only sold by Mark at regular standard price
+- garage upgrade quality? rainforest only?
+- Ace and mark not selling tools
+- Is Ace standard just as expensive as mark high?
+
 # Bugs
 
 # Features

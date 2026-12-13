@@ -38,10 +38,12 @@ import {
   applyCupClearToState,
   assertCareerAction,
   advanceCareerDayOnState,
+  jumpCareerClockOnState,
   captureTtBreakSnapshot,
   restoreTtBreakSnapshot,
   ensureCareer,
 } from './player-service.mjs';
+import { recordLedger, CONTEST_START_HOUR, TOURNAMENT_FIRST_RACE_HOUR } from '../public/src/career-calendar.js';
 import { contestMapIndex } from '../public/src/career-calendar.js';
 import { replaySinglePlayerRace, auditLiveServerRace } from './replay-verifier.mjs';
 
@@ -486,10 +488,12 @@ export async function startTournamentSession(db, {
 
     let savedPlayer = state;
     await withDbTransaction(db, async () => {
+      jumpCareerClockOnState(state, TOURNAMENT_FIRST_RACE_HOUR, 0, { userId });
       if (entryFee > 0) {
         state.money = Math.max(0, Math.round(state.money - entryFee));
-        savedPlayer = await savePlayerStateUnlocked(db, userId, state);
+        recordLedger(ensureCareer(state), { kind: 'entry', amount: entryFee, label: 'ENTRY FEE' });
       }
+      savedPlayer = await savePlayerStateUnlocked(db, userId, state);
       await db.run(
         `INSERT INTO race_sessions (user_id, mode, race_id, round, status, client_request_id, descriptor_json, meta_json, committed_break_uids_json)
          VALUES (?, 'TOURNAMENT', ?, 0, 'STARTED', ?, ?, ?, '[]')`,
@@ -671,10 +675,12 @@ export async function startContestSession(db, {
 
     let savedPlayer = state;
     await withDbTransaction(db, async () => {
+      jumpCareerClockOnState(state, CONTEST_START_HOUR, 0, { userId });
       if (entryFee > 0) {
         state.money = Math.max(0, Math.round(state.money - entryFee));
-        savedPlayer = await savePlayerStateUnlocked(db, userId, state);
+        recordLedger(ensureCareer(state), { kind: 'entry', amount: entryFee, label: 'ENTRY FEE' });
       }
+      savedPlayer = await savePlayerStateUnlocked(db, userId, state);
       await db.run(
         `INSERT INTO race_sessions (user_id, mode, race_id, round, status, client_request_id, descriptor_json, meta_json, committed_break_uids_json)
          VALUES (?, 'CONTEST', ?, 0, 'STARTED', ?, ?, ?, '[]')`,
@@ -796,8 +802,9 @@ export async function cancelRaceSession(db, {
       balanceBefore = state.money;
       if (entryFee > 0) {
         state.money = Math.max(0, Math.round(state.money + entryFee));
+        recordLedger(ensureCareer(state), { kind: 'entry', amount: -entryFee, label: 'ENTRY REFUND' });
       }
-      careerDayAdvance = applyRaceEndDayAdvanceToState(state, userId);
+      careerDayAdvance = null;
       savedPlayer = await savePlayerStateUnlocked(db, userId, state);
       balanceAfter = savedPlayer.money;
 
@@ -1774,6 +1781,7 @@ export async function settleLiveTournamentRoundFinish(db, {
           finalPayout = getTournamentPayout(cup, bestRank, descriptor.classId || 'STANDARD');
           if (finalPayout > 0) {
             state.money = Math.max(0, Math.round(state.money + finalPayout));
+            recordLedger(ensureCareer(state), { kind: 'winnings', amount: finalPayout, label: 'TOURNAMENT PAYOUT' });
             stateChanged = true;
           }
           if (p1Rank === 1 || p2Rank === 1) {
@@ -1799,6 +1807,8 @@ export async function settleLiveTournamentRoundFinish(db, {
           }
         } else {
           const nextRound = reqRound + 1;
+          jumpCareerClockOnState(state, TOURNAMENT_FIRST_RACE_HOUR + nextRound, 0, { userId });
+          stateChanged = true;
           nextSeed = randomSeed32();
           nextIsRain = crypto.randomInt(5) === 0;
           const nextMapId = Array.isArray(meta.maps) ? meta.maps[nextRound] : null;
@@ -1832,11 +1842,7 @@ export async function settleLiveTournamentRoundFinish(db, {
         }
 
         if (isFinalRound || forfeit) {
-          const dayRes = applyRaceEndDayAdvanceToState(state, userId);
-          if (dayRes) {
-            stateChanged = true;
-            careerDayAdvance = dayRes;
-          }
+          careerDayAdvance = null;
         }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
@@ -2087,6 +2093,7 @@ export async function settleTournamentRoundFinish(db, {
           finalPayout = getTournamentPayout(cup, bestChampRank, descriptor.classId || 'STANDARD');
           if (finalPayout > 0) {
             state.money = Math.max(0, Math.round(state.money + finalPayout));
+            recordLedger(ensureCareer(state), { kind: 'winnings', amount: finalPayout, label: 'TOURNAMENT PAYOUT' });
             stateChanged = true;
           }
           if (p1Won || p2Won) {
@@ -2112,6 +2119,8 @@ export async function settleTournamentRoundFinish(db, {
           }
         } else {
           const nextRound = reqRound + 1;
+          jumpCareerClockOnState(state, TOURNAMENT_FIRST_RACE_HOUR + nextRound, 0, { userId });
+          stateChanged = true;
           nextSeed = randomSeed32();
           nextIsRain = crypto.randomInt(5) === 0;
           const nextMapId = Array.isArray(meta.maps) ? meta.maps[nextRound] : null;
@@ -2151,11 +2160,7 @@ export async function settleTournamentRoundFinish(db, {
         }
 
         if (typeof isFinalRound !== 'undefined' ? (isFinalRound || forfeit) : true) {
-          const dayRes = applyRaceEndDayAdvanceToState(state, userId);
-          if (dayRes) {
-            stateChanged = true;
-            careerDayAdvance = dayRes;
-          }
+          careerDayAdvance = null;
         }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
@@ -2425,6 +2430,7 @@ export async function settleLiveContestFinish(db, {
 
         if (payout > 0) {
           state.money = Math.max(0, Math.round(state.money + payout));
+          recordLedger(ensureCareer(state), { kind: 'winnings', amount: payout, label: 'CONTEST PAYOUT' });
           stateChanged = true;
           if (won) {
             pendingDigipogReward = await enqueueDigipogRewardUnlocked(db, {
@@ -2443,11 +2449,7 @@ export async function settleLiveContestFinish(db, {
         }
 
         {
-          const dayRes = applyRaceEndDayAdvanceToState(state, userId);
-          if (dayRes) {
-            stateChanged = true;
-            careerDayAdvance = dayRes;
-          }
+          careerDayAdvance = null;
         }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
@@ -2636,6 +2638,7 @@ export async function settleContestFinish(db, {
 
         if (payout > 0) {
           state.money = Math.max(0, Math.round(state.money + payout));
+          recordLedger(ensureCareer(state), { kind: 'winnings', amount: payout, label: 'CONTEST PAYOUT' });
           stateChanged = true;
           if (won) {
             pendingDigipogReward = await enqueueDigipogRewardUnlocked(db, {
@@ -2654,11 +2657,7 @@ export async function settleContestFinish(db, {
         }
 
         if (typeof isFinalRound !== 'undefined' ? (isFinalRound || forfeit) : true) {
-          const dayRes = applyRaceEndDayAdvanceToState(state, userId);
-          if (dayRes) {
-            stateChanged = true;
-            careerDayAdvance = dayRes;
-          }
+          careerDayAdvance = null;
         }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;

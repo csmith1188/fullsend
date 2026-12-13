@@ -1982,7 +1982,30 @@ function generateVehicleSpriteSheet(boxes, filename) {
   console.log(`Generated assets/${filename} (${sheetW}x${FH}, ${FRAMES} angles)`);
 }
 
+function buildTrailerModel(bedLength) {
+  const WOOD = [122, 84, 48];
+  const FRAME = [48, 52, 58];
+  const TIRE = [24, 24, 28];
+  const RIM = [175, 182, 192];
+  const TAILLIGHT = [245, 38, 42];
+  const len = bedLength;
+  return [
+    makeBox(0, 0.42, -0.15, 1.35, 0.16, len, WOOD),
+    makeBox(0, 0.28, -0.15, 1.2, 0.12, len * 0.92, FRAME),
+    makeBox(0, 0.36, len * 0.55, 0.18, 0.1, 0.7, FRAME),
+    makeBox(-0.62, 0.28, -0.35, 0.28, 0.5, 0.5, TIRE),
+    makeBox(0.62, 0.28, -0.35, 0.28, 0.5, 0.5, TIRE),
+    makeBox(-0.62, 0.28, 0.15, 0.28, 0.5, 0.5, TIRE),
+    makeBox(0.62, 0.28, 0.15, 0.28, 0.5, 0.5, TIRE),
+    makeBox(-0.62, 0.28, -0.35, 0.12, 0.22, 0.22, RIM),
+    makeBox(0.62, 0.28, -0.35, 0.12, 0.22, 0.22, RIM),
+    makeBox(-0.48, 0.55, -len * 0.55, 0.16, 0.16, 0.08, TAILLIGHT),
+    makeBox(0.48, 0.55, -len * 0.55, 0.16, 0.16, 0.08, TAILLIGHT),
+  ];
+}
+
 const spritesOnly = process.argv.includes('--sprites-only');
+const trailersOnly = process.argv.includes('--trailers-only');
 const mapsOnly = process.argv.includes('--maps-only');
 const sceneryOnly = process.argv.includes('--scenery-only');
 const cupArg = process.argv.find((a) => a.startsWith('--cup='));
@@ -1990,7 +2013,11 @@ const mapArg = process.argv.find((a) => a.startsWith('--map='));
 const filterCup = cupArg ? cupArg.slice('--cup='.length) : null;
 const filterMap = mapArg ? mapArg.slice('--map='.length) : null;
 
-if (sceneryOnly) {
+if (trailersOnly) {
+  generateVehicleSpriteSheet(buildTrailerModel(1.15), 'trailer-small-sprites.png');
+  generateVehicleSpriteSheet(buildTrailerModel(1.55), 'trailer-medium-sprites.png');
+  generateVehicleSpriteSheet(buildTrailerModel(2.05), 'trailer-large-sprites.png');
+} else if (sceneryOnly) {
   for (const mapDef of MAPS) {
     if (filterCup && (mapDef.cup || 'green-circle') !== filterCup) continue;
     if (filterMap && mapDef.id !== filterMap) continue;
@@ -2032,6 +2059,9 @@ if (sceneryOnly) {
     generateVehicleSpriteSheet(buildSUVModel(), 'suv-sprites.png');
     generateVehicleSpriteSheet(buildCherokeeModel(), 'cherokee-sprites.png');
     generateVehicleSpriteSheet(buildTruckModel(), 'truck-sprites.png');
+    generateVehicleSpriteSheet(buildTrailerModel(1.15), 'trailer-small-sprites.png');
+    generateVehicleSpriteSheet(buildTrailerModel(1.55), 'trailer-medium-sprites.png');
+    generateVehicleSpriteSheet(buildTrailerModel(2.05), 'trailer-large-sprites.png');
   }
 }
 

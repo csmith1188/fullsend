@@ -614,6 +614,97 @@ router.post('/career/ack-sponsor', async (req, res) => {
   }
 });
 
+router.post('/career/tick', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const minutes = Math.max(0, Math.min(24 * 60, Math.round(Number(req.body?.minutes) || 0)));
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.tickCareerMinutes(db, userId, minutes);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/tick error:', err);
+    return res.status(500).json({ error: 'Failed to advance career clock' });
+  }
+});
+
+router.post('/career/jump', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.jumpCareerClock(db, userId, req.body?.hour, req.body?.minute);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/jump error:', err);
+    return res.status(500).json({ error: 'Failed to set career clock' });
+  }
+});
+
+router.get('/cargo', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    return res.json(await playerService.getCargoView(db, userId));
+  } catch (err) {
+    console.error('[API] GET /api/cargo error:', err);
+    return res.status(500).json({ error: 'Failed to load cargo' });
+  }
+});
+
+router.post('/cargo/load', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.setCargoLoad(db, userId, {
+      key: req.body?.key,
+      item: req.body?.item,
+      unload: Boolean(req.body?.unload),
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/cargo/load error:', err);
+    return res.status(500).json({ error: 'Failed to update cargo' });
+  }
+});
+
+router.post('/shop/repair', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.repairAtShop(db, userId, {
+      partUid: req.body?.partUid,
+      buildId: req.body?.buildId || null,
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/repair error:', err);
+    return res.status(500).json({ error: 'Failed to repair part' });
+  }
+});
+
+router.post('/shop/trade', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.tradeUpParts(db, userId, {
+      uids: req.body?.uids,
+      confirm: Boolean(req.body?.confirm),
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/trade error:', err);
+    return res.status(500).json({ error: 'Failed to trade parts' });
+  }
+});
+
 router.post('/career/reset', async (req, res) => {
   try {
     const userId = req.session.userId;
@@ -853,6 +944,7 @@ router.post('/shop/rainforest/part', async (req, res) => {
     const result = await playerService.buyRainforestPart(db, userId, {
       partId: req.body?.partId,
       qualityId: req.body?.qualityId,
+      shopId: req.body?.shopId,
     });
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);
@@ -872,6 +964,7 @@ router.post('/shop/rainforest/chassis', async (req, res) => {
       chassisId: req.body?.chassisId,
       qualityId: req.body?.qualityId,
       colorIdx: req.body?.colorIdx,
+      shopId: req.body?.shopId,
     });
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);

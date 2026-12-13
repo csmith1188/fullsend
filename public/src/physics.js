@@ -726,7 +726,12 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   return false;
 }
 
-export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true) {
+export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true, rules = null) {
+  const worldDrive = Boolean((rules && rules.world) || (racer && racer.worldDrive));
+  if (worldDrive && input) {
+    input = { ...input, drift: false, boost: false };
+  }
+  const noDamage = worldDrive || Boolean(racer && racer.worldNoDamage);
   racer.controllerRumble = 0;
   if (racer.exploded) {
     racer.inReverse = false;
@@ -834,7 +839,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   let fatalDamageReason = null;
   const applyIntegrityDamage = (amount, reason) => {
-    if (racer.finished || !(amount > 0)) return;
+    if (noDamage || racer.finished || !(amount > 0)) return;
     let effAmount = amount;
     if (simHooks && simHooks.onDamageAndDurability) {
       const dmgRes = runSimHook(
@@ -906,7 +911,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   // Drift is disabled when Rear Brakes are broken or at low Integrity (<= 8).
-  const driftActive = !rearBrakesBroken && Boolean(input.drift) && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished;
+  const driftActive = !worldDrive && !rearBrakesBroken && Boolean(input.drift) && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished;
   const effBrakeInput = frontBrakesBroken ? 0 : (input.brake ?? 0);
 
   // Drift wear damage over time (scales steeply with vehicle weight, mitigated by Wear Armor)
@@ -2120,7 +2125,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // Detect wrong-way driving
   const dotTrack = nfx * closest.point.tx + nfy * closest.point.ty;
-  racer.wrongWay = racer.speed > 39 && dotTrack < -0.35;
+  racer.wrongWay = !worldDrive && racer.speed > 39 && dotTrack < -0.35;
 
   // Track initial start-line crossing from grid (t ~ 0.96..0.99 -> 0.01)
   if (!racer.startedRace) {
@@ -2233,7 +2238,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
           let dmgA = 0;
           let dmgB = 0;
 
-          if (a.collisionDamageCooldown <= 0 && !a.finished) {
+          if (!a.worldNoDamage && !a.worldDrive && a.collisionDamageCooldown <= 0 && !a.finished) {
             const impactMitA = 1.0 - clamp(a.spec.impactArmor ?? 0, 0, 0.70);
             dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
             a.integrity -= dmgA;
@@ -2242,7 +2247,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
             if (a.integrity < 0) handleIntegrityDepleted(a, particles, DNF_REASONS.IMPACT);
           }
 
-          if (b.collisionDamageCooldown <= 0 && !b.finished) {
+          if (!b.worldNoDamage && !b.worldDrive && b.collisionDamageCooldown <= 0 && !b.finished) {
             const impactMitB = 1.0 - clamp(b.spec.impactArmor ?? 0, 0, 0.70);
             dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
             b.integrity -= dmgB;
@@ -2274,6 +2279,50 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
             );
           }
         }
+      }
+    }
+  }
+
+  // Trailer hitch circle counts as the tow vehicle. Impact damage lands on the tow
+  // vehicle; surface wear and boost drain are not applied again here.
+  const hitchOf = (racer) => {
+    if (!racer || !(racer.trailerLength > 0) || racer.exploded) return null;
+    return {
+      x: racer.x - Math.cos(racer.heading) * racer.trailerLength,
+      y: racer.y - Math.sin(racer.heading) * racer.trailerLength,
+    };
+  };
+  for (let i = 0; i < racers.length; i++) {
+    const hitch = hitchOf(racers[i]);
+    if (!hitch) continue;
+    for (let j = 0; j < racers.length; j++) {
+      if (i === j) continue;
+      const other = racers[j];
+      if (!other || other.exploded) continue;
+      const dx = other.x - hitch.x;
+      const dy = other.y - hitch.y;
+      const d2 = dx * dx + dy * dy;
+      if (!(d2 > 0.0001 && d2 < minDist2)) continue;
+      const d = Math.sqrt(d2);
+      const nx = dx / d;
+      const ny = dy / d;
+      const overlap = (minDist - d) * 0.5;
+      racers[i].x -= nx * overlap;
+      racers[i].y -= ny * overlap;
+      other.x += nx * overlap;
+      other.y += ny * overlap;
+      const owner = racers[i];
+      const rel = (other.vx - owner.vx) * nx + (other.vy - owner.vy) * ny;
+      if (rel < 0 && !owner.worldNoDamage && !owner.worldDrive && owner.collisionDamageCooldown <= 0 && !owner.finished) {
+        const impactSpeed = -rel;
+        const baseDamage = clamp(5.65 + impactSpeed * 0.182, 6, 27);
+        const impactMit = 1.0 - clamp(owner.spec.impactArmor ?? 0, 0, 0.70);
+        const dmg = baseDamage * impactMit;
+        owner.integrity -= dmg;
+        owner.collisionDamageCooldown = 0.22;
+        owner.rumble = Math.max(owner.rumble, Math.min(4.2, 1.8 + dmg * 0.16));
+        if (owner.integrity < 0) handleIntegrityDepleted(owner, particles, DNF_REASONS.IMPACT);
+        if (collisionEvents) collisionEvents.push({ a: owner, b: other, dmgA: dmg, dmgB: 0 });
       }
     }
   }

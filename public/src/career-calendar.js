@@ -7,10 +7,14 @@ export const CAREER_START = Object.freeze({ month: 6, day: 1, yearOffset: 0 });
 export const CAREER_DEADLINE = Object.freeze({ month: 7, day: 31, yearOffset: 1 });
 
 export const DAY_START_HOUR = 6;
-export const EVENING_HOUR = 18; // After 6pm: End Day; no jobs/contests/TT/online
-export const DAY_END_HOUR = 24; // Midnight — advancing hour to 24 ends the day
+export const EVENING_HOUR = 18; // Jobs and contests close after 6:00 PM
+export const TOURNAMENT_ENTRY_HOUR = 12; // Saturday tournaments must be started at or before noon
+export const CONTEST_START_HOUR = 19; // Contests take place at 7:00 PM
+export const TOURNAMENT_FIRST_RACE_HOUR = 13; // Round 1 starts at 1:00 PM
+export const DAY_END_HOUR = 24; // Midnight rolls the calendar
 export const NOON_HOUR = 12;
 export const RAINFOREST_SHIP_DAYS = 2;
+export const LEDGER_RECEIPT_CAP = 80;
 
 export const WEEKDAY_NAMES = Object.freeze([
   'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT',
@@ -29,17 +33,57 @@ export function daysInMonth(month, yearOffset = 0) {
   return DAYS_IN_MONTH[m] || 30;
 }
 
+export function makeDefaultLedger() {
+  return { spent: 0, entryFees: 0, winnings: 0, sales: 0, receipts: [] };
+}
+
 export function makeDefaultCareer() {
   return {
     month: CAREER_START.month,
     day: CAREER_START.day,
     yearOffset: CAREER_START.yearOffset,
     hour: DAY_START_HOUR,
+    minute: 0,
     sponsorSeen: false,
     storyWon: false,
     softLocked: false,
     pendingShipments: [],
     ttBreakSnapshot: null,
+    ledger: makeDefaultLedger(),
+    fishTrophies: [],
+  };
+}
+
+function sanitizeLedger(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const num = (v) => {
+    const n = Math.round(Number(v) || 0);
+    return Number.isFinite(n) ? Math.max(0, n) : 0;
+  };
+  const receipts = [];
+  if (Array.isArray(src.receipts)) {
+    for (const row of src.receipts.slice(-LEDGER_RECEIPT_CAP)) {
+      if (!row || typeof row !== 'object') continue;
+      const label = String(row.label || '').trim().slice(0, 72);
+      if (!label) continue;
+      const amount = Math.round(Number(row.amount) || 0);
+      receipts.push({
+        kind: String(row.kind || 'note').slice(0, 16),
+        label,
+        amount: Number.isFinite(amount) ? amount : 0,
+        month: Math.max(1, Math.min(12, Math.round(Number(row.month) || 1))),
+        day: Math.max(1, Math.min(31, Math.round(Number(row.day) || 1))),
+        hour: Math.max(0, Math.min(23, Math.round(Number(row.hour) || 0))),
+        minute: Math.max(0, Math.min(59, Math.round(Number(row.minute) || 0))),
+      });
+    }
+  }
+  return {
+    spent: num(src.spent),
+    entryFees: num(src.entryFees),
+    winnings: num(src.winnings),
+    sales: num(src.sales),
+    receipts,
   };
 }
 
@@ -53,7 +97,14 @@ export function sanitizeCareer(raw) {
   const day = Math.max(1, Math.min(maxDay, Math.round(Number(raw.day) || d.day)));
   let hour = Math.round(Number(raw.hour));
   if (!Number.isFinite(hour)) hour = d.hour;
-  hour = Math.max(DAY_START_HOUR, Math.min(DAY_END_HOUR, hour));
+  hour = Math.max(0, Math.min(DAY_END_HOUR, hour));
+  let minute = Math.round(Number(raw.minute));
+  if (!Number.isFinite(minute)) minute = 0;
+  minute = Math.max(0, Math.min(59, minute));
+  if (hour >= DAY_END_HOUR) {
+    hour = DAY_END_HOUR;
+    minute = 0;
+  }
 
   const pendingShipments = Array.isArray(raw.pendingShipments)
     ? raw.pendingShipments.map(sanitizeShipment).filter(Boolean)
@@ -64,6 +115,7 @@ export function sanitizeCareer(raw) {
     day,
     yearOffset,
     hour,
+    minute,
     sponsorSeen: Boolean(raw.sponsorSeen),
     storyWon: Boolean(raw.storyWon),
     softLocked: Boolean(raw.softLocked),
@@ -71,7 +123,42 @@ export function sanitizeCareer(raw) {
     ttBreakSnapshot: raw.ttBreakSnapshot && typeof raw.ttBreakSnapshot === 'object'
       ? raw.ttBreakSnapshot
       : null,
+    ledger: sanitizeLedger(raw.ledger),
+    fishTrophies: Array.isArray(raw.fishTrophies)
+      ? raw.fishTrophies.map((name) => String(name || '').trim().slice(0, 32)).filter(Boolean).slice(0, 20)
+      : [],
   };
+}
+
+export function clockMinutes(career) {
+  const hour = Math.max(0, Math.min(24, Math.round(Number(career?.hour) || 0)));
+  const minute = Math.max(0, Math.min(59, Math.round(Number(career?.minute) || 0)));
+  return hour * 60 + minute;
+}
+
+export function recordLedger(career, { kind = 'note', amount = 0, label = '' } = {}) {
+  if (!career || typeof career !== 'object') return;
+  if (!career.ledger || typeof career.ledger !== 'object') career.ledger = makeDefaultLedger();
+  const ledger = career.ledger;
+  const dollars = Math.round(Number(amount) || 0);
+  const text = String(label || kind || 'NOTE').trim().slice(0, 72);
+  if (kind === 'spent' && dollars > 0) ledger.spent = (ledger.spent || 0) + dollars;
+  else if (kind === 'entry') ledger.entryFees = (ledger.entryFees || 0) + Math.abs(dollars);
+  else if (kind === 'winnings' && dollars > 0) ledger.winnings = (ledger.winnings || 0) + dollars;
+  else if (kind === 'sales' && dollars > 0) ledger.sales = (ledger.sales || 0) + dollars;
+  if (!Array.isArray(ledger.receipts)) ledger.receipts = [];
+  ledger.receipts.push({
+    kind: String(kind).slice(0, 16),
+    label: text,
+    amount: dollars,
+    month: career.month || 6,
+    day: career.day || 1,
+    hour: career.hour || 0,
+    minute: career.minute || 0,
+  });
+  if (ledger.receipts.length > LEDGER_RECEIPT_CAP) {
+    ledger.receipts.splice(0, ledger.receipts.length - LEDGER_RECEIPT_CAP);
+  }
 }
 
 function sanitizeShipment(raw) {
@@ -178,11 +265,15 @@ export function contestMapIndex(dateLike) {
 }
 
 export function isEvening(career) {
-  return (Number(career?.hour) || DAY_START_HOUR) > EVENING_HOUR;
+  return clockMinutes(career) > EVENING_HOUR * 60;
 }
 
 export function isAtOrBeforeEveningGate(career) {
-  return (Number(career?.hour) || DAY_START_HOUR) <= EVENING_HOUR;
+  return clockMinutes(career) <= EVENING_HOUR * 60;
+}
+
+export function isAtOrBeforeNoon(career) {
+  return clockMinutes(career) <= TOURNAMENT_ENTRY_HOUR * 60;
 }
 
 export function compareDates(a, b) {
@@ -211,13 +302,12 @@ export function canStartContest(career) {
 
 export function canStartTournament(career) {
   if (!career || career.softLocked) return false;
-  if (!isAtOrBeforeEveningGate(career)) return false;
-  return isSaturday(career);
+  if (!isSaturday(career)) return false;
+  return isAtOrBeforeNoon(career);
 }
 
 export function canStartTimeTrialOrOnline(career) {
-  if (!career) return false;
-  return isAtOrBeforeEveningGate(career);
+  return Boolean(career);
 }
 
 export function canDoJobOrInterview(career) {
@@ -264,16 +354,48 @@ export function formatCareerDate(career) {
   return `${wd} ${mon} ${day}`;
 }
 
-export function formatHour(hour) {
-  const h = Math.round(Number(hour) || DAY_START_HOUR);
-  if (h === 24 || h === 0) return '12AM';
-  if (h === 12) return '12PM';
-  if (h > 12) return `${h - 12}PM`;
-  return `${h}AM`;
+export function formatHour(hour, minute = 0) {
+  const h = Math.round(Number(hour) || 0);
+  const m = Math.max(0, Math.min(59, Math.round(Number(minute) || 0)));
+  const mm = String(m).padStart(2, '0');
+  if (h === 24 || h === 0) return `12:${mm}AM`;
+  if (h === 12) return `12:${mm}PM`;
+  if (h > 12) return `${h - 12}:${mm}PM`;
+  return `${h}:${mm}AM`;
 }
 
 export function formatCareerClock(career) {
-  return `${formatCareerDate(career)}  ·  ${formatHour(career?.hour)}`;
+  return `${formatCareerDate(career)}  ·  ${formatHour(career?.hour, career?.minute)}`;
+}
+
+/** Minutes the dawn and dusk windows have slid since June 1. Reverses after Dec 1. */
+export function seasonalMinuteShift(dateLike) {
+  const y = Math.max(0, Math.floor(Number(dateLike?.yearOffset) || 0));
+  const today = dayIndex(dateLike || CAREER_START);
+  const june = dayIndex({ month: 6, day: 1, yearOffset: y });
+  const dec = dayIndex({ month: 12, day: 1, yearOffset: y });
+  const span = Math.max(1, dec - june);
+  if (today >= june && today <= dec) return today - june;
+  if (today > dec) return Math.max(0, span - (today - dec));
+  const prevDec = dayIndex({ month: 12, day: 1, yearOffset: y - 1 });
+  const prevJune = dayIndex({ month: 6, day: 1, yearOffset: y - 1 });
+  const prevSpan = Math.max(1, prevDec - prevJune);
+  return Math.max(0, prevSpan - (today - prevDec));
+}
+
+/** 0 = full night, 1 = full day. Dawn and dusk each last two hours. */
+export function daylightFactor(career) {
+  const shift = seasonalMinuteShift(career);
+  const m = clockMinutes(career);
+  const dawn0 = 4 * 60 + shift;
+  const dawn1 = 6 * 60 + shift;
+  const dusk0 = 19 * 60 + shift;
+  const dusk1 = 21 * 60 + shift;
+  if (m <= dawn0) return 0;
+  if (m < dawn1) return (m - dawn0) / (dawn1 - dawn0);
+  if (m <= dusk0) return 1;
+  if (m < dusk1) return 1 - (m - dusk0) / (dusk1 - dusk0);
+  return 0;
 }
 
 export const SPONSOR_MODAL_TEXT =
@@ -297,7 +419,7 @@ export function assertCareerAction(career, action) {
         return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
       }
       if (!isAtOrBeforeEveningGate(c)) {
-        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Too late — end the day instead.' };
+        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Contests close after 6:00 PM.' };
       }
       if (!isContestDay(c)) {
         return { ok: false, status: 400, code: 'CAREER_WEEKDAY', error: 'Contests run Sunday through Friday.' };
@@ -307,18 +429,15 @@ export function assertCareerAction(career, action) {
       if (c.softLocked) {
         return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
       }
-      if (!isAtOrBeforeEveningGate(c)) {
-        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Too late — end the day instead.' };
-      }
       if (!isSaturday(c)) {
         return { ok: false, status: 400, code: 'CAREER_WEEKDAY', error: 'Tournaments only run on Saturday.' };
+      }
+      if (!isAtOrBeforeNoon(c)) {
+        return { ok: false, status: 400, code: 'CAREER_NOON', error: 'Tournaments must be started at or before 12:00 PM.' };
       }
       return { ok: true };
     case 'timeTrial':
     case 'online':
-      if (!isAtOrBeforeEveningGate(c)) {
-        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Time Trials and Online close after 6PM.' };
-      }
       return { ok: true };
     case 'job':
       if (c.softLocked) {

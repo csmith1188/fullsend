@@ -1297,6 +1297,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // Standard main-spline lookahead (normalized by track.totalLength so 1.5x Blue Square maps
     // have the same world-space lookahead as 1.0x Green Circle maps!)
     const lenScale = 3000 / Math.max(1800, track.totalLength || 3000);
+    const driveDir = racer.worldReverse ? -1 : 1;
     const baseLookAheadT = (0.025 + clamp(racer.speed / 5400, 0, 0.025)) * lenScale;
     // Shorten lookahead when decisively changing lanes (pulling off a pit strip to boost for a jump,
     // or snapping onto an available pit strip while missing significant integrity).
@@ -1305,9 +1306,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const lookAheadT = snappingOffPit
       ? baseLookAheadT * 0.45
       : (snappingOntoPit ? baseLookAheadT * 0.65 : baseLookAheadT);
-    const nearSample = track.sampleAtT(guideT + 0.012 * lenScale);
-    targetSample = track.sampleAtT(guideT + lookAheadT);
-    const farSample = track.sampleAtT(guideT + baseLookAheadT * 1.85);
+    const nearSample = track.sampleAtT(guideT + 0.012 * lenScale * driveDir);
+    targetSample = track.sampleAtT(guideT + lookAheadT * driveDir);
+    const farSample = track.sampleAtT(guideT + baseLookAheadT * 1.85 * driveDir);
 
     const signedCorner = wrapAngle(farSample.heading - nearSample.heading);
     cornerSharpness = Math.abs(signedCorner);
@@ -1328,8 +1329,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
 
     const lookOffsets = [0.010 * lenScale, 0.022 * lenScale, 0.036 * lenScale];
-    const sampleLookFn = (idx) => track.sampleAtT(guideT + lookOffsets[idx]);
-    const midPointFn = () => track.sampleAtT(guideT + 0.018 * lenScale);
+    const sampleLookFn = (idx) => track.sampleAtT(guideT + lookOffsets[idx] * driveDir);
+    const midPointFn = () => track.sampleAtT(guideT + 0.018 * lenScale * driveDir);
 
     if (!racer.startedRace) {
       // Hold assigned staggered grid lane off the line to prevent start-grid collisions
@@ -1528,6 +1529,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   } else if (targetPit && pitNeed > 0.25) {
     laneRate = Math.max(laneRate, 6.5 + pitNeed * 2.8);
   }
+  if (Number.isFinite(racer.worldLane)) bestLane = racer.worldLane;
   ai.currentLane += (bestLane - ai.currentLane) * Math.min(1, laneRate * dt);
 
   const tx = targetSample.x + targetSample.nx * ai.currentLane;

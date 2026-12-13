@@ -121,6 +121,7 @@ export const CHASSIS_CATALOG = {
     baseCost: 1600,
     baseWeight: 1650,
     maxWeight: 3600,
+    cargoSpace: 1,
     // ++ handling, ++ power, -- lift (lightest chassis)
     effects: { handling: 2, power: 2, lift: -2 },
   },
@@ -133,6 +134,7 @@ export const CHASSIS_CATALOG = {
     baseCost: 1800,
     baseWeight: 2200,
     maxWeight: 4550,
+    cargoSpace: 2,
     // + handling, - lift
     effects: { handling: 1, lift: -1 },
   },
@@ -145,6 +147,7 @@ export const CHASSIS_CATALOG = {
     baseCost: 2000,
     baseWeight: 2800,
     maxWeight: 5900,
+    cargoSpace: 3,
     // Neutral
     effects: {},
   },
@@ -157,6 +160,7 @@ export const CHASSIS_CATALOG = {
     baseCost: 2200,
     baseWeight: 3500,
     maxWeight: 7900,
+    cargoSpace: 4,
     // - handling, - power, + lift, + torque, + impact armor
     effects: { handling: -1, power: -1, lift: 1, torque: 1, impactArmor: 1 },
   },
@@ -244,6 +248,7 @@ export function getRainforestCatalogItems(categoryId, liveryColors = []) {
   } else if (cat.kind === 'slot') {
     const slotSet = new Set(cat.slots || (cat.slot ? [cat.slot] : []));
     for (const p of PARTS_LIST) {
+      if (p.capabilities && p.capabilities.crate) continue;
       if (slotSet.has(p.slot)) {
         items.push({ kind: 'part', data: p });
       }
@@ -253,13 +258,52 @@ export function getRainforestCatalogItems(categoryId, liveryColors = []) {
       items.push({ kind: 'tool', data: t });
     }
     for (const p of PARTS_LIST) {
-      if (p.slot === 'tool') {
+      if (p.slot === 'tool' || (p.capabilities && p.capabilities.crate)) {
         items.push({ kind: 'part', data: p });
       }
     }
   }
 
   return items;
+}
+
+export function expandShopCatalog(categoryId, liveryColors = [], profile = null) {
+  const shop = profile || {
+    id: 'rainforest',
+    qualities: ['LOW', 'STANDARD'],
+    sellsCrates: true,
+    sellsBays: true,
+    sellsTools: true,
+  };
+  const qualities = Array.isArray(shop.qualities) && shop.qualities.length > 0
+    ? shop.qualities
+    : ['LOW', 'STANDARD'];
+  const base = getRainforestCatalogItems(categoryId, liveryColors);
+  const out = [];
+  for (const item of base) {
+    if (item.kind === 'tool') {
+      if (!shop.sellsBays) continue;
+      out.push(item);
+      continue;
+    }
+    const def = item.data;
+    const isCrate = Boolean(def && def.capabilities && def.capabilities.crate);
+    const isTool = Boolean(def && def.slot === 'tool');
+    if (isCrate) {
+      if (!shop.sellsCrates) continue;
+      out.push({ ...item, qualityId: 'STANDARD' });
+      continue;
+    }
+    if (isTool) {
+      if (!shop.sellsTools) continue;
+      out.push({ ...item, qualityId: 'STANDARD' });
+      continue;
+    }
+    for (const qualityId of qualities) {
+      out.push({ ...item, qualityId });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

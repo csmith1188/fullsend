@@ -293,9 +293,16 @@ export function renderHUD(ctx, state, assets) {
   // --- Top-left: Mode / Rank & Lap ---
   const sessionMode = state.sessionMode || 'TOURNAMENT';
   const totalLaps = state.totalLaps ?? TOTAL_LAPS;
-  drawPanel(ctx, 8, 6, 134, 42);
+  drawPanel(ctx, 8, 6, sessionMode === 'WORLD' ? 168 : 134, 42);
 
-  if (sessionMode === 'PRACTICE') {
+  if (sessionMode === 'WORLD') {
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillStyle = player.exploded ? '#ff4d4d' : '#ffe047';
+    ctx.fillText(player.exploded ? 'WRECKED' : 'CEDAR VALLEY', 14, 10);
+    ctx.font = '10px "Courier New", monospace';
+    ctx.fillStyle = '#52ffff';
+    ctx.fillText(state.worldClock || 'ON THE ROAD', 14, 28);
+  } else if (sessionMode === 'PRACTICE') {
     ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = player.exploded ? '#ff4d4d' : '#ffe047';
     ctx.fillText(player.exploded ? 'WRECKED' : 'PRACTICE', 14, 10);
@@ -642,7 +649,7 @@ export function renderHUD(ctx, state, assets) {
       : 'WAITING FOR RACERS...';
     ctx.fillText(subTxt, SCREEN_W * 0.5, 84);
     ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && player.wrongWay) {
+  } else if (mode === 'RACING' && player.wrongWay && sessionMode !== 'WORLD') {
     if (Math.floor(raceTime * 6) % 2 === 0) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 18px "Courier New", monospace';
@@ -875,7 +882,11 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
   ctx.fillText(`P${playerNum}`, 11, 7);
 
   const remainingCount = racers.reduce((acc, r) => acc + (r.exploded ? 0 : 1), 0);
-  if (sessionMode === 'PRACTICE') {
+  if (sessionMode === 'WORLD') {
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = racer.exploded ? '#ff4d4d' : '#ffe047';
+    ctx.fillText(state.worldClock || 'CEDAR VALLEY', 30, 7);
+  } else if (sessionMode === 'PRACTICE') {
     ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = racer.exploded ? '#ff4d4d' : '#ffe047';
     ctx.fillText(racer.exploded ? 'WRECKED' : 'PRACTICE', 30, 7);
@@ -1169,7 +1180,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
       }
     });
     ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && racer.wrongWay) {
+  } else if (mode === 'RACING' && racer.wrongWay && sessionMode !== 'WORLD') {
     if (Math.floor(raceTime * 6) % 2 === 0) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 14px "Courier New", monospace';

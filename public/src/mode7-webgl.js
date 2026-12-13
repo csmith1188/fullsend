@@ -6,7 +6,7 @@
 // - Single-draw rain streaks + 2D #hud-canvas overlay for crisp pixel HUD & online nameplates
 // - Automatic fallback to 2D Canvas Mode7Renderer when WebGL 2 is unavailable
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight } from './config.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer, buildHorizonStrip } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
@@ -921,7 +921,10 @@ export class WebGLMode7Renderer {
       this.setMapAssets(this.assets, waterLevelMap);
     }
 
-    const weatherMode = getWeatherMode(options && options.weather, Boolean(options && options.isRain));
+    const weatherMode = blendDaylight(
+      getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
+      options ? options.daylight : null
+    );
     const isRain = weatherMode.isRain;
     const vpX = viewport ? viewport.x : 0;
     const vpY = viewport ? viewport.y : 0;
@@ -1232,6 +1235,33 @@ export class WebGLMode7Renderer {
       it.frame = frame;
       it.racer = r;
       drawList.push(it);
+      if (r.trailerLength > 0 && this.assets && this.assets.trailerSheets) {
+        const sheetImg = this.assets.trailerSheets[r.trailerSheetKey] || this.assets.trailerSheets.small;
+        if (sheetImg) {
+          const back = r.trailerLength;
+          const tx = r.x - Math.cos(r.heading) * back;
+          const ty = r.y - Math.sin(r.heading) * back;
+          const tdx = tx - camX;
+          const tdy = ty - camY;
+          const tz = tdx * fx + tdy * fy;
+          if (tz >= 6 && tz <= 460) {
+            const tlat = tdx * rx + tdy * ry;
+            const tsx = vpW * 0.5 + (tlat * focalX) / (tz * fovScale);
+            const trailer = this._allocDrawItem();
+            trailer.kind = 'racer';
+            trailer.z = tz + 0.5;
+            trailer.sx = tsx;
+            trailer.groundSy = horizonY + ((camZ - r.groundZ) * focalY) / tz;
+            trailer.suvSy = horizonY + ((camZ - r.z) * focalY) / tz;
+            trailer.altitude = Math.max(0, r.z - r.groundZ);
+            trailer.scale = (46 * yScale) / tz;
+            trailer.frame = frame;
+            trailer.racer = r;
+            trailer.trailerSheet = sheetImg;
+            drawList.push(trailer);
+          }
+        }
+      }
     }
 
     // Collect 3D particles
@@ -1417,7 +1447,7 @@ export class WebGLMode7Renderer {
       } else {
         // Racer
         const r = item.racer;
-        const sheet = this.assets.suvSheets.get(r.vehicleId) || this.assets.suvSheetImg;
+        const sheet = item.trailerSheet || this.assets.suvSheets.get(r.vehicleId) || this.assets.suvSheetImg;
         const dw = SPRITE_SHEET.frameW * item.scale;
         const dh = SPRITE_SHEET.frameH * item.scale;
         const bounce = r.bounceOffset ? r.bounceOffset * item.scale : 0;

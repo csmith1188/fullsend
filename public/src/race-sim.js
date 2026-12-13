@@ -8,6 +8,7 @@ import {
   RACE_GRID_SIZE,
   TOURNAMENT_POINTS,
   DNF_REASONS,
+  SPEED_SCALE,
   applyBuildToSpec,
   buildAiRacerSpec,
   selectBalancedAiVehicles,
@@ -652,8 +653,21 @@ export function stepRaceSimulation(
       input = normP2;
     } else {
       input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps, boulders);
+      if (simState.worldRules && r.speed >= 40 * SPEED_SCALE) {
+        input = { ...input, throttle: 0, boost: false };
+      }
     }
-    stepRacerPhysics(r, input, track, FIXED_DT, simState.raceTime, particles, totalLaps, simState.countLaps !== false);
+    stepRacerPhysics(
+      r,
+      input,
+      track,
+      FIXED_DT,
+      simState.raceTime,
+      particles,
+      totalLaps,
+      simState.countLaps !== false,
+      simState.worldRules ? { world: true } : null
+    );
   }
 
   const collisionEvents = collectCollisionEvents ? [] : null;

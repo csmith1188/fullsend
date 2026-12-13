@@ -44,6 +44,7 @@ import {
   getInstalledPartsForSlot,
   RAINFOREST_CATEGORIES,
   getRainforestCatalogItems,
+  expandShopCatalog,
   GARAGE_BAY_CAPACITY,
   CHASSIS_GARAGE_SPACE,
   PART_GARAGE_SPACE,
@@ -1750,7 +1751,9 @@ export class CanvasMenuUI {
     if (isRaceStatus) this._renderRaceStatusOverlay(ctx, vm);
     else if (m === 'LOADING' || m === 'GATE') this._renderBoot(ctx, vm, bgFocusId);
     else if (m === 'RACE_LOADING') this._renderRaceLoading(ctx, vm);
-    else if (m === 'TITLE') this._renderTitle(ctx, vm, bgFocusId);
+    else if (m === 'TITLE' || m === 'GARAGE_HUB') this._renderGarageHub(ctx, vm, bgFocusId);
+    else if (m === 'DOCK') this._renderDock(ctx, vm, bgFocusId);
+    else if (m === 'WORLD_STOP') this._renderWorldStop(ctx, vm, bgFocusId);
     else if (m === 'BUILD_MENU') this._renderBuildMenu(ctx, vm, bgFocusId);
     else if (m === 'ONLINE_SINGLE_MENU') this._renderOnlineSingleMenu(ctx, vm, bgFocusId);
     else if (m === 'ONLINE_TOURNAMENT_MENU') this._renderOnlineTournamentMenu(ctx, vm, bgFocusId);
@@ -4461,6 +4464,195 @@ export class CanvasMenuUI {
     });
   }
 
+  _renderGarageHub(ctx, vm, focusId) {
+    const fw = 980;
+    const fh = 620;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+    const room = vm.hubRoom || 'main';
+    const topY = fy + 16;
+    this._drawPill(ctx, fx + 16, topY, 280, DIM.TAB_H, 'CEDAR VALLEY GARAGE', {
+      bg: '#1c1808', border: COL.gold, color: COL.gold, font: FONT.BODY,
+    });
+    if (vm.careerClock) {
+      this._drawPill(ctx, fx + fw - 360, topY, 230, DIM.TAB_H, vm.careerClock, {
+        bg: '#0c1633', border: '#2d4c94', color: COL.cyan, font: FONT.SMALL,
+      });
+    }
+    this._drawButton(ctx, {
+      id: 'hub-settings',
+      x: fx + fw - 120,
+      y: topY,
+      w: 100,
+      h: DIM.TAB_H,
+      label: 'SETTINGS',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.openSettings,
+    });
+    if (vm.user && vm.user.isTeacher && room === 'office') {
+      this._drawButton(ctx, {
+        id: 'hub-teacher',
+        x: fx + 310,
+        y: topY,
+        w: 120,
+        h: DIM.TAB_H,
+        label: 'TEACHER',
+        variant: 'gold',
+        font: FONT.SMALL,
+        focusId,
+        onClick: vm.actions.openTeacherPanel,
+      });
+    }
+    const actions = vm.hubActions || [];
+    actions.forEach((btn, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      this._drawButton(ctx, {
+        id: `hub-btn-${i}`,
+        x: fx + 36 + col * 460,
+        y: fy + 90 + row * 88,
+        w: 430,
+        h: 72,
+        label: btn.label,
+        variant: btn.variant || 'secondary',
+        font: FONT.BODY,
+        focusId,
+        onClick: btn.onClick,
+      });
+    });
+    if (room !== 'main') {
+      this._drawButton(ctx, {
+        id: 'hub-back',
+        x: fx + 36,
+        y: fy + fh - 64,
+        w: 160,
+        h: DIM.TAB_H,
+        label: 'BACK',
+        variant: 'danger',
+        font: FONT.SMALL,
+        focusId,
+        onClick: vm.actions.hubBack,
+      });
+    }
+  }
+
+  _renderWorldStop(ctx, vm, focusId) {
+    const fw = 760;
+    const fh = 460;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+    const stop = vm.worldStop || { name: 'STOP', buttons: [] };
+    ctx.font = FONT.TITLE;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(stop.name || 'STOP', UI_W * 0.5, fy + 28);
+    (stop.buttons || []).forEach((btn, i) => {
+      this._drawButton(ctx, {
+        id: `stop-btn-${i}`,
+        x: fx + 48,
+        y: fy + 100 + i * 64,
+        w: fw - 96,
+        h: 52,
+        label: btn.label,
+        variant: btn.variant || 'secondary',
+        font: FONT.BODY,
+        focusId,
+        disabled: Boolean(btn.disabled),
+        onClick: btn.disabled ? null : btn.onClick,
+      });
+    });
+  }
+
+  _renderDock(ctx, vm, focusId) {
+    const fx = 8;
+    const fy = 8;
+    const fw = UI_W - 16;
+    const fh = UI_H - 16;
+    this._drawFrame(ctx, fx, fy, fw, fh);
+    const dock = vm.dock || { containers: [], loose: [], contents: [], trade: false };
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(dock.trade ? "DUSTY'S YARD" : 'DOCK', fx + 16, fy + 14);
+    this._drawButton(ctx, {
+      id: 'dock-back',
+      x: fx + fw - 120,
+      y: fy + 12,
+      w: 100,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.closeDock,
+    });
+    if (dock.trade) {
+      const slots = dock.tradeSlots || [null, null, null];
+      slots.forEach((slot, i) => {
+        this._drawButton(ctx, {
+          id: `dock-trade-${i}`,
+          x: fx + 24 + i * 280,
+          y: fy + 64,
+          w: 260,
+          h: 64,
+          label: slot ? slot.name : `SLOT ${i + 1}`,
+          variant: slot ? 'active' : 'secondary',
+          font: FONT.SMALL,
+          focusId,
+          onClick: () => vm.actions.tradeSlot(i),
+        });
+      });
+      this._drawButton(ctx, {
+        id: 'dock-trade-go',
+        x: fx + 24,
+        y: fy + 140,
+        w: 360,
+        h: DIM.TAB_H,
+        label: dock.tradeLabel || 'LOAD 3 PARTS',
+        variant: dock.canTrade ? 'gold' : 'secondary',
+        font: FONT.SMALL,
+        focusId,
+        onClick: dock.canTrade ? vm.actions.confirmTrade : null,
+      });
+    } else {
+      (dock.containers || []).forEach((c, i) => {
+        this._drawButton(ctx, {
+          id: `dock-box-${i}`,
+          x: fx + 16,
+          y: fy + 58 + i * 40,
+          w: 420,
+          h: 34,
+          label: `${c.name} ${c.used}/${c.capacity}`,
+          variant: c.key === dock.selectedKey ? 'active' : 'secondary',
+          font: FONT.SMALL,
+          focusId,
+          onClick: () => vm.actions.selectContainer(c.key),
+        });
+      });
+    }
+    const rows = dock.trade ? (dock.loose || []) : (dock.rows || []);
+    rows.forEach((row, i) => {
+      this._drawButton(ctx, {
+        id: `dock-row-${i}`,
+        x: fx + 460,
+        y: fy + 58 + (i % 12) * 48,
+        w: fw - 490,
+        h: 42,
+        label: row.label,
+        variant: row.highlight ? 'gold' : 'secondary',
+        font: FONT.SMALL,
+        focusId,
+        onClick: () => vm.actions.dockRow(row),
+      });
+    });
+  }
+
   // -------------------------------------------------------------------------
   // 5. GARAGE WORKSHOP (RADIAL CHASSIS CENTER + PART ICONS + INSPECTOR)
   // -------------------------------------------------------------------------
@@ -4543,6 +4735,18 @@ export class CanvasMenuUI {
     // Right Topbar: Cash + Back (matches FaceSpace / Rainforest header)
     let rx = fx + fw - 8;
     rx -= 88;
+    this._drawButton(ctx, {
+      id: 'garage-dock-btn',
+      x: rx - 108,
+      y: topY,
+      w: 100,
+      h: DIM.TAB_H,
+      label: 'DOCK',
+      variant: 'gold',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.openDock,
+    });
     this._drawButton(ctx, {
       id: 'garage-back-btn',
       x: rx,
@@ -5875,7 +6079,8 @@ export class CanvasMenuUI {
     this._drawFrame(ctx, fx, fy, fw, fh);
 
     const topY = fy + 8;
-    this._drawPill(ctx, fx + 8, topY, 200, DIM.TAB_H, 'RAINFOREST.COM', {
+    const shopTitle = (vm.shopProfile && vm.shopProfile.title) || 'RAINFOREST.COM';
+    this._drawPill(ctx, fx + 8, topY, 280, DIM.TAB_H, shopTitle, {
       bg: '#2b1f0d',
       border: COL.orange,
       color: '#ffd175',
@@ -5917,27 +6122,6 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.closeShop,
     });
-    const qBtns = [
-      { id: 'rf-head-2', q: 'HIGH', label: 'HIGH' },
-      { id: 'rf-head-1', q: 'STANDARD', label: 'STD' },
-      { id: 'rf-head-0', q: 'LOW', label: 'LOW' },
-    ];
-    qBtns.forEach((qb) => {
-      rx -= 76 + 6;
-      this._drawButton(ctx, {
-        id: qb.id,
-        x: rx,
-        y: topY,
-        w: 76,
-        h: DIM.TAB_H,
-        label: qb.label,
-        variant: vm.rfQuality === qb.q ? 'active' : 'secondary',
-        font: FONT.SMALL,
-        focusId,
-        onClick: () => vm.actions.setRfQuality(qb.q),
-      });
-    });
-
     // Subbar: Individual Slot & Category Tabs
     const subY = topY + DIM.TAB_H + 8;
     const catCount = RAINFOREST_CATEGORIES.length;
@@ -5963,9 +6147,9 @@ export class CanvasMenuUI {
     });
 
     // Build filtered catalog list (every playable color per chassis + slot-sorted parts)
-    const items = getRainforestCatalogItems(vm.rfCategory, LIVERY_COLORS);
+    const items = expandShopCatalog(vm.rfCategory, LIVERY_COLORS, vm.shopProfile);
     const activeCatMeta = RAINFOREST_CATEGORIES.find((c) => c.id === vm.rfCategory) || RAINFOREST_CATEGORIES[0];
-    const qObj = QUALITIES[vm.rfQuality] || QUALITIES.STANDARD;
+    const priceMult = vm.shopProfile && vm.shopProfile.priceMult ? vm.shopProfile.priceMult : 1;
 
     // Slim info strip below tabs: active category count (left) + garage space (center) + quality scaling (right)
     const infoY = subY + DIM.TAB_H + 6;
@@ -5993,9 +6177,9 @@ export class CanvasMenuUI {
     ctx.fillStyle = COL.gold;
     ctx.textAlign = 'right';
     ctx.fillText(
-      vm.rfCategory === 'tools'
-        ? `TOOLS USE ${qObj.label} QUALITY • 1 BAY = ${GARAGE_BAY_CAPACITY} PTS`
-        : `${qObj.id}: ${Math.round(qObj.posMult * 100)}% (+) / ${Math.round(qObj.negMult * 100)}% (-)`,
+      vm.shopProfile && vm.shopProfile.instant
+        ? `IN STOCK • ${Math.round(priceMult * 100)}% PRICE`
+        : `2-DAY SHIPPING • LOW + STD`,
       fx + fw - 12,
       infoY + 10
     );
@@ -6019,6 +6203,7 @@ export class CanvasMenuUI {
     ctx.clip();
 
     items.forEach((item, idx) => {
+      const qObj = QUALITIES[item.qualityId || 'STANDARD'] || QUALITIES.STANDARD;
       const col = idx % cols;
       const row = Math.floor(idx / cols);
       const bx = clip.x + col * (cardW + gap);
@@ -6036,10 +6221,10 @@ export class CanvasMenuUI {
           scrollKey: 'rainforest',
           onClick: () => (
             item.kind === 'chassis'
-              ? vm.actions.buyRfChassis(item.data, item.colorIdx)
+              ? vm.actions.buyRfChassis(item.data, item.colorIdx, item.qualityId)
               : item.kind === 'tool'
                 ? vm.actions.buyRfTool(item.data)
-                : vm.actions.buyRfPart(item.data)
+                : vm.actions.buyRfPart(item.data, item.qualityId)
           ),
         });
         return;
@@ -6130,7 +6315,8 @@ export class CanvasMenuUI {
         });
       } else if (item.kind === 'chassis') {
         const ch = item.data;
-        const price = getRainforestPrice(ch.baseCost, vm.rfQuality);
+        const qId = item.qualityId || 'STANDARD';
+        const price = Math.max(10, Math.round(getRainforestPrice(ch.baseCost, qId) * priceMult / 10) * 10);
         const colIdx = item.colorIdx;
         const livery = LIVERY_COLORS[colIdx] || LIVERY_COLORS[0];
 
@@ -6166,7 +6352,7 @@ export class CanvasMenuUI {
         );
 
         ctx.fillStyle = '#a8c4e8';
-        this._drawWrappedText(ctx, formatEffectsSummary(ch.effects, vm.rfQuality), ix, by + 62, iw, 20, 2);
+        this._drawWrappedText(ctx, formatEffectsSummary(ch.effects, item.qualityId || 'STANDARD'), ix, by + 62, iw, 20, 2);
 
         this._drawButton(ctx, {
           id: `rf-grid-${idx}`,
@@ -6180,11 +6366,12 @@ export class CanvasMenuUI {
           focusId,
           clip,
           scrollKey: 'rainforest',
-          onClick: () => vm.actions.buyRfChassis(ch, colIdx),
+          onClick: () => vm.actions.buyRfChassis(ch, colIdx, item.qualityId),
         });
       } else {
         const part = item.data;
-        const price = getRainforestPrice(part.baseCost, vm.rfQuality);
+        const qId = item.qualityId || 'STANDARD';
+        const price = Math.max(10, Math.round(getRainforestPrice(part.baseCost, qId) * priceMult / 10) * 10);
         const isTool = part.slot === 'tool';
         const complexityMult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
         const reqQs = getRequiredQuestions(part.complexity, false, false, complexityMult);
@@ -6219,7 +6406,7 @@ export class CanvasMenuUI {
         );
 
         ctx.fillStyle = '#a8c4e8';
-        this._drawWrappedText(ctx, formatEffectsSummary(part.effects, vm.rfQuality, part.weight, part.id), ix, by + 62, iw, 20, 2);
+        this._drawWrappedText(ctx, formatEffectsSummary(part.effects, item.qualityId || 'STANDARD', part.weight, part.id), ix, by + 62, iw, 20, 2);
 
         this._drawButton(ctx, {
           id: `rf-grid-${idx}`,
@@ -6235,7 +6422,7 @@ export class CanvasMenuUI {
           focusId,
           clip,
           scrollKey: 'rainforest',
-          onClick: () => vm.actions.buyRfPart(part),
+          onClick: () => vm.actions.buyRfPart(part, item.qualityId),
         });
       }
     });
@@ -6290,12 +6477,19 @@ export class CanvasMenuUI {
           ])
       : [
           { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
-          isForfeitable
-            ? { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound }
-            : { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
-          { id: 'pause-2', label: 'GARAGE', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
-          { id: 'pause-3', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
-          { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },
+          ...(vm.sessionMode === 'WORLD'
+            ? [
+                { id: 'pause-1', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
+                { id: 'pause-2', label: 'GARAGE', variant: 'danger', onClick: vm.actions.quitToMenu },
+              ]
+            : [
+                isForfeitable
+                  ? { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound }
+                  : { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
+                { id: 'pause-2', label: 'GARAGE', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
+                { id: 'pause-3', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
+                { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },
+              ]),
         ];
     const gap = 12;
     const bw = isOnline ? (canOnlineForfeit ? 170 : 200) : 144;

@@ -110,6 +110,50 @@ export function getWeatherMode(weatherId, isRain = false) {
   return isRain ? WEATHER_MODES.rain : WEATHER_MODES.clear;
 }
 
+function lerpChannel(a, b, t) {
+  return Math.round(a + (b - a) * t);
+}
+
+/** Blend a weather preset toward night. daylight 1 is unchanged, 0 is night. */
+export function blendDaylight(weatherMode, daylight) {
+  if (!weatherMode || daylight == null || !Number.isFinite(daylight) || daylight >= 0.999) {
+    return weatherMode;
+  }
+  const t = daylight < 0 ? 0 : daylight;
+  const night = WEATHER_MODES.night;
+  const lerp = (from, to) => from + (to - from) * t;
+  const daySky = parseCssTriplet(weatherMode.skyFill);
+  const nightSky = parseCssTriplet(night.skyFill);
+  const sky = daySky && nightSky
+    ? `rgb(${lerpChannel(nightSky[0], daySky[0], t)},${lerpChannel(nightSky[1], daySky[1], t)},${lerpChannel(nightSky[2], daySky[2], t)})`
+    : weatherMode.skyFill;
+  return {
+    ...weatherMode,
+    ambient: lerp(night.ambient, weatherMode.ambient),
+    headlights: t < 0.82 || Boolean(weatherMode.headlights),
+    headlightGain: lerp(night.headlightGain, weatherMode.headlightGain || 0),
+    fogColor: [
+      lerpChannel(night.fogColor[0], weatherMode.fogColor[0], t),
+      lerpChannel(night.fogColor[1], weatherMode.fogColor[1], t),
+      lerpChannel(night.fogColor[2], weatherMode.fogColor[2], t),
+    ],
+    skyFill: sky,
+  };
+}
+
+function parseCssTriplet(color) {
+  if (!color || typeof color !== 'string') return null;
+  const hex = color.trim();
+  if (hex[0] === '#' && hex.length === 7) {
+    return [
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    ];
+  }
+  return null;
+}
+
 export const SPRITE_SHEET = {
   frames: 16,
   frameW: 64,

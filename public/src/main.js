@@ -59,6 +59,7 @@ import {
   getRainforestToolPrice,
   RAINFOREST_CATEGORIES,
   getRainforestCatalogItems,
+  expandShopCatalog,
   getAllInstalledParts,
   getInstalledPartsForSlot,
   GARAGE_BAY_CAPACITY,
@@ -84,9 +85,18 @@ import {
   isSaturday,
   isContestDay,
   isAtOrBeforeEveningGate,
+  canStartContest,
+  canStartTournament,
+  contestMapIndex,
+  daylightFactor,
+  CONTEST_START_HOUR,
+  TOURNAMENT_FIRST_RACE_HOUR,
   SPONSOR_MODAL_TEXT,
   MONTH_NAMES,
 } from './career-calendar.js';
+import { createWorldSimulation, makeMinivanBuild } from './world-drive.js';
+import { getShopProfile, findPoiAt, isInTimeStop } from './world-pois.js';
+import { getInstalledTrailer, tradeUpPreview, listContainers, cargoContents, cargoUsed, looseCargoItems } from './cargo.js';
 
 // Shared TOURNAMENT_POINTS imported from ./config.js
 
@@ -289,6 +299,11 @@ let returnModeFromShop = 'TITLE';
 let pausedFromMode = 'RACING';
 let fpActiveTab = 'BUY'; // 'BUY' | 'SELL'
 let rfQuality = 'STANDARD';
+let shopProfileId = 'rainforest';
+let worldClockAcc = 0;
+let worldPoiLatch = null;
+let masterMapDef = null;
+let worldDriveBuild = null;
 let rfCategory = 'ALL';
 let finishData = null;
 let finishScreenSeq = 0;
@@ -1684,7 +1699,8 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   practiceCustomMapModal = null;
   finishData = null;
   finishScreenSeq += 1;
-  gameState.mode = 'TITLE';
+  gameState.mode = 'GARAGE_HUB';
+  gameState.hubRoom = 'main';
   gameState.tournament = null;
   gameState.contest = null;
   menuNav.titleZone = 'MODES';
@@ -1705,6 +1721,368 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   if (pendingWreck) {
     pendingWreck.then(() => garage.syncUI());
   }
+}
+
+function setHubRoom(room) {
+  gameState.mode = 'GARAGE_HUB';
+  gameState.hubRoom = room;
+  menuNav.hubIdx = 0;
+  syncUICanvasVisibility();
+}
+
+function hubActionsForRoom(room) {
+  if (room === 'office') {
+    return [
+      { label: 'CALENDAR', onClick: () => setHubRoom('calendar') },
+      { label: 'LEDGER', onClick: () => setHubRoom('ledger') },
+      { label: 'LAPTOP', onClick: () => setHubRoom('laptop') },
+    ];
+  }
+  if (room === 'laptop') {
+    return [
+      { label: 'FACESPACE', onClick: () => openFaceSpace('GARAGE_HUB') },
+      { label: 'RAINFOREST', onClick: () => { gameState.hubRoom = 'laptop'; openRainforest('GARAGE_HUB', 'rainforest'); } },
+      { label: 'PLAY ONLINE', onClick: () => openOnlineModeModal() },
+    ];
+  }
+  if (room === 'trophy') {
+    return [
+      { label: 'CUP TROPHIES ARE ON THE SAVE', onClick: () => {} },
+      { label: 'FISH TROPHIES — EMPTY SHELF', onClick: () => {} },
+    ];
+  }
+  if (room === 'leave') {
+    const buttons = [{ label: "MOM'S MINIVAN", onClick: () => startWorldDrive(makeMinivanBuild()) }];
+    playerStore.getBuilds().forEach((build, idx) => {
+      if (!build || build.listedForSale || build.stowedIn) return;
+      const stats = computeBuildStats(build);
+      if (!stats.isRaceReady) return;
+      buttons.push({ label: build.name, onClick: () => startWorldDrive(build, idx) });
+    });
+    return buttons;
+  }
+  if (room === 'calendar') {
+    const c = playerStore.getCareer();
+    return [
+      { label: formatCareerDate(c), onClick: () => {} },
+    ];
+  }
+  if (room === 'ledger') {
+    const ledger = (playerStore.getCareer() && playerStore.getCareer().ledger) || {};
+    const receipts = Array.isArray(ledger.receipts) ? ledger.receipts.slice(-4).reverse() : [];
+    return [
+      { label: `SPENT $${(ledger.spent || 0).toLocaleString()}`, onClick: () => {} },
+      { label: `FEES $${(ledger.entryFees || 0).toLocaleString()}`, onClick: () => {} },
+      { label: `WINNINGS $${(ledger.winnings || 0).toLocaleString()}`, onClick: () => {} },
+      { label: `SALES $${(ledger.sales || 0).toLocaleString()}`, onClick: () => {} },
+      ...receipts.map((row) => ({ label: `${row.label} $${row.amount}`, onClick: () => {} })),
+    ];
+  }
+  return [
+    { label: 'OFFICE', onClick: () => setHubRoom('office') },
+    { label: 'TROPHY ROOM', onClick: () => setHubRoom('trophy') },
+    { label: 'GARAGE', onClick: () => openGarage('GARAGE_HUB') },
+    { label: 'LEAVE', onClick: () => setHubRoom('leave') },
+  ];
+}
+
+async function ensureMasterMap() {
+  if (masterMapDef) return masterMapDef;
+  const resp = await fetch('/api/custom-maps/master');
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.mapDef) throw new Error(data.error || 'Cedar Valley map is missing');
+  masterMapDef = data.mapDef;
+  return masterMapDef;
+}
+
+async function startWorldDrive(build, buildIdx = null) {
+  if (!build) return;
+  worldDriveBuild = build;
+  if (Number.isInteger(buildIdx) && buildIdx >= 0 && !build.isMinivan) {
+    playerStore.selectBuild(buildIdx);
+  }
+  beginRaceLoading('ENTERING CEDAR VALLEY', 0.2);
+  try {
+    const mapDef = await ensureMasterMap();
+    await ensureMapLoaded(mapDef, false);
+    const infoStats = computeBuildStats(build);
+    const colorIdx = getBuildColorIdx(build);
+    const color = (LIVERY_COLORS[colorIdx] || LIVERY_COLORS[0]).rgb;
+    applyPlayerLivery(gameState.assets, color, infoStats.body);
+    let p2Build = null;
+    let p2Color = null;
+    if (gameState.player2Active) {
+      const p2Info = getPlayer2BuildInfo(true);
+      p2Build = (p2Info && p2Info.build) || build;
+      const p2Idx = getBuildColorIdx(p2Build);
+      p2Color = (LIVERY_COLORS[p2Idx] || LIVERY_COLORS[0]).rgb;
+      if (p2Idx === colorIdx) p2Color = getPlayer2Color(color);
+      applyPlayer2Livery(gameState.assets, p2Color, computeBuildStats(p2Build).body);
+    }
+    const sim = createWorldSimulation({
+      track: gameState.track,
+      p1Build: build,
+      p1Color: color,
+      p2Build,
+      p2Color,
+      player2Active: Boolean(gameState.player2Active && p2Build),
+      seed: Math.floor(Math.random() * 0x7fffffff),
+    });
+    if (!sim.ok) throw new Error(sim.error || 'Could not start Cedar Valley');
+    gameState.simState = sim;
+    gameState.racers = sim.racers;
+    gameState.player = sim.p1;
+    gameState.player2 = sim.p2;
+    gameState.boulders = sim.boulders;
+    gameState.particles = [];
+    gameState.sessionMode = 'WORLD';
+    gameState.totalLaps = Infinity;
+    gameState.weather = 'clear';
+    gameState.isRain = false;
+    gameState.raceTime = 0;
+    worldClockAcc = 0;
+    worldPoiLatch = null;
+    initCameraBehindRacer(gameState.camera, gameState.player);
+    if (gameState.player2) initCameraBehindRacer(gameState.camera2, gameState.player2);
+    gameState.mode = 'RACING';
+    raceLoadingReturnMode = null;
+    syncUICanvasVisibility();
+  } catch (err) {
+    console.error(err);
+    cancelRaceLoading(true);
+    audio.playMenuError();
+  }
+}
+
+function returnToGarageHub() {
+  worldClockAcc = 0;
+  gameState.sessionMode = 'TOURNAMENT';
+  gameState.racers = [];
+  gameState.player = null;
+  gameState.player2 = null;
+  setHubRoom('main');
+}
+
+async function flushWorldClock(forceMinutes = null) {
+  const minutes = forceMinutes != null ? forceMinutes : Math.floor(worldClockAcc);
+  if (!(minutes > 0) || !isLoggedIn) {
+    worldClockAcc = Math.max(0, worldClockAcc - minutes);
+    return;
+  }
+  worldClockAcc -= minutes;
+  try {
+    const resp = await fetch('/api/career/tick', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ minutes }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data && data.player) playerStore.applyServerState(data.player);
+  } catch (err) {
+    console.error('Career clock tick failed', err);
+  }
+}
+
+function openWorldStop(poi) {
+  flushWorldClock();
+  gameState.worldStopPoi = poi;
+  gameState.mode = 'WORLD_STOP';
+  menuNav.hubIdx = 0;
+  syncUICanvasVisibility();
+}
+
+function leaveWorldStop() {
+  const poi = gameState.worldStopPoi;
+  worldPoiLatch = poi ? poi.id : null;
+  gameState.worldStopPoi = null;
+  gameState.mode = 'RACING';
+  syncUICanvasVisibility();
+}
+
+function openDock(trade = false) {
+  gameState.dockReturnMode = gameState.mode;
+  gameState.dockTrade = trade;
+  gameState.dockKey = null;
+  gameState.tradeSlots = [null, null, null];
+  gameState.mode = 'DOCK';
+  menuNav.hubIdx = 0;
+  syncUICanvasVisibility();
+}
+
+function playerCargoState() {
+  return {
+    builds: playerStore.getBuilds(),
+    inventory: playerStore.getInventory(),
+    activeBuildIdx: playerStore.getActiveIndex(),
+  };
+}
+
+function buildWorldStopView() {
+  const poi = gameState.worldStopPoi;
+  if (!poi || gameState.mode !== 'WORLD_STOP') return null;
+  const career = playerStore.getCareer();
+  const buttons = [];
+  if (poi.kind === 'garage') {
+    buttons.push({ label: 'ENTER GARAGE', onClick: () => setHubRoom('main') });
+  } else if (poi.kind === 'job') {
+    buttons.push({ label: 'CLOCK IN', onClick: () => openJobQuiz() });
+  } else if (poi.kind === 'gravel') {
+    buttons.push({ label: 'REPAIR SHOP', onClick: () => { gameState.shopRepair = true; openGarage('WORLD_STOP'); } });
+  } else if (poi.kind === 'dusty') {
+    buttons.push({ label: 'TRADE UP', onClick: () => openDock(true) });
+  } else if (poi.kind === 'mark') {
+    buttons.push({ label: 'HIGH PARTS', onClick: () => openRainforest('WORLD_STOP', 'mark') });
+  } else if (poi.kind === 'ace') {
+    buttons.push({ label: 'BUY PARTS', onClick: () => openRainforest('WORLD_STOP', 'ace') });
+  } else if (poi.kind === 'track') {
+    const cup = getCupById(poi.cupId);
+    if (canStartTournament(career)) {
+      buttons.push({
+        label: `${cup.shortName} TOURNAMENT • 1:00 PM`,
+        onClick: () => startTournament(poi.cupId, gameState.selectedTournClassId),
+      });
+    }
+    if (canStartContest(career)) {
+      const maps = getMapsByCup(poi.cupId);
+      const map = maps[contestMapIndex(career) % maps.length] || maps[0];
+      buttons.push({
+        label: `CONTEST • ${map.name} • 7:00 PM`,
+        onClick: () => startContest(poi.cupId, gameState.selectedContestClassId),
+      });
+    }
+    buttons.push({
+      label: 'TIME TRIAL',
+      onClick: () => {
+        gameState.selectedTTCupId = poi.cupId;
+        openTimeTrialMenu();
+      },
+    });
+  }
+  buttons.push({ label: 'LEAVE', variant: 'danger', onClick: () => leaveWorldStop() });
+  return { name: poi.name, buttons };
+}
+
+function buildDockView() {
+  if (gameState.mode !== 'DOCK') return null;
+  const state = playerCargoState();
+  if (gameState.dockTrade) {
+    const loose = looseCargoItems(state).filter((item) => item.kind === 'part' && !item.trailer);
+    const slots = gameState.tradeSlots || [null, null, null];
+    const picked = slots.filter(Boolean);
+    const preview = picked.length === 3 ? tradeUpPreview(picked) : null;
+    return {
+      trade: true,
+      tradeSlots: slots,
+      canTrade: Boolean(preview && preview.ok),
+      tradeLabel: preview && preview.ok ? `TRADE UP → ${preview.label}` : 'LOAD 3 PARTS',
+      loose: loose.map((item) => ({
+        ...item,
+        label: `${item.name} • ${item.quality}`,
+      })),
+    };
+  }
+  const containers = listContainers(state).map((c) => ({ ...c, used: cargoUsed(state, c.key) }));
+  const key = gameState.dockKey || (containers[0] && containers[0].key) || null;
+  const contents = key ? cargoContents(state, key) : [];
+  const contentIds = new Set(contents.map((item) => item.uid || item.buildId));
+  const rows = [
+    ...contents.map((item) => ({
+      ...item,
+      loaded: true,
+      highlight: true,
+      label: `UNLOAD ${item.name}`,
+    })),
+    ...looseCargoItems(state).filter((item) => !contentIds.has(item.uid || item.buildId)).map((item) => ({
+      ...item,
+      loaded: false,
+      highlight: false,
+      label: `LOAD ${item.name}${item.kind === 'chassis' ? ' • 8' : ''}`,
+    })),
+  ];
+  return { trade: false, containers, selectedKey: key, rows };
+}
+
+function handleDockRow(row) {
+  if (!row) return;
+  if (gameState.dockTrade) {
+    const slots = gameState.tradeSlots || [null, null, null];
+    const empty = slots.findIndex((slot) => !slot);
+    if (empty >= 0) slots[empty] = row;
+    gameState.tradeSlots = slots;
+    return;
+  }
+  const key = gameState.dockKey || (buildDockView().selectedKey);
+  if (!key) return;
+  const item = row.kind === 'chassis' ? { kind: 'chassis', buildId: row.buildId } : { kind: 'part', uid: row.uid };
+  postCargo({ key, item, unload: Boolean(row.loaded) });
+}
+
+function toggleTradeSlot(idx) {
+  const slots = gameState.tradeSlots || [null, null, null];
+  slots[idx] = null;
+  gameState.tradeSlots = slots;
+}
+
+async function confirmTradeUp() {
+  const slots = gameState.tradeSlots || [];
+  const uids = slots.map((slot) => slot && slot.uid).filter(Boolean);
+  if (uids.length !== 3) return;
+  const resp = await fetch('/api/shop/trade', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ uids, confirm: true }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    audio.playMenuError();
+    notices.garage = data.error || 'Trade failed';
+    return;
+  }
+  if (data.player) playerStore.applyServerState(data.player);
+  gameState.tradeSlots = [null, null, null];
+  audio.playMenuCash();
+  const reward = data.reward;
+  notices.garage = reward && reward.kind === 'chassis' ? 'Received a bare chassis.' : 'Received a new part.';
+}
+
+async function gravelRepair(partUid, buildId) {
+  const resp = await fetch('/api/shop/repair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ partUid, buildId }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    audio.playMenuError();
+    notices.garage = data.error || 'Repair failed';
+    return;
+  }
+  if (data.player) {
+    playerStore.applyServerState(data.player);
+    garage.syncUI();
+  }
+  audio.playMenuCash();
+  notices.garage = `Repaired for $${data.price}.`;
+}
+
+async function postCargo(body) {
+  const resp = await fetch('/api/cargo/load', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(body),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    audio.playMenuError();
+    notices.garage = data.error || 'Cargo failed';
+    return;
+  }
+  if (data.player) playerStore.applyServerState(data.player);
+  audio.playMenuSelect();
 }
 
 function openOnlineSingleMenu(scope = gameState.onlineScope) {
@@ -1747,8 +2125,23 @@ function openLastOnlineMenu() {
 function getLegalVehicleEntries({ maxClassId = null, allowIncomplete = false } = {}) {
   const builds = playerStore.getBuilds();
   const entries = [];
+  const worldAllowed = new Set();
+  if (gameState.sessionMode === 'WORLD' && worldDriveBuild) {
+    if (!worldDriveBuild.isMinivan) worldAllowed.add(worldDriveBuild.id);
+    const trailer = getInstalledTrailer(worldDriveBuild);
+    if (trailer) {
+      const hauled = cargoContents(playerCargoState(), `p:${trailer.inst.uid}`);
+      for (const item of hauled) {
+        if (item.kind === 'chassis') worldAllowed.add(item.buildId);
+      }
+    }
+  }
   builds.forEach((build, buildIdx) => {
     if (!build || build.listedForSale) return;
+    if (gameState.sessionMode === 'WORLD' && worldDriveBuild) {
+      if (worldDriveBuild.isMinivan && worldAllowed.size === 0) return;
+      if (!worldAllowed.has(build.id)) return;
+    } else if (build.stowedIn) return;
     const stats = computeBuildStats(build);
     if (!allowIncomplete && !stats.isRaceReady) return;
     const classCheck = maxClassId ? checkBuildClassEligibility(build, maxClassId) : null;
@@ -2226,7 +2619,17 @@ function openFaceSpaceInspectGarage(listing) {
 
 function closeGarage() {
   menuUI.commitBuildNameEdit();
+  gameState.shopRepair = false;
   garage.setViewOnly(false);
+  if (returnModeFromGarage === 'WORLD_STOP' && gameState.worldStopPoi) {
+    gameState.mode = 'WORLD_STOP';
+    syncUICanvasVisibility();
+    return;
+  }
+  if (returnModeFromGarage === 'GARAGE_HUB') {
+    setHubRoom('main');
+    return;
+  }
   gameState.mode = returnModeFromGarage;
   syncUICanvasVisibility();
 }
@@ -2244,13 +2647,14 @@ function openFaceSpace(fromMode) {
   syncUICanvasVisibility();
 }
 
-function openRainforest(fromMode) {
+function openRainforest(fromMode, shopId = 'rainforest') {
   if (!requireLoggedIn()) return;
   if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
   menuUI.commitBuildNameEdit();
+  shopProfileId = shopId || 'rainforest';
   returnModeFromShop = fromMode;
   gameState.mode = 'RAINFOREST';
-  menuNav.shopZone = 'QUALITY';
+  menuNav.shopZone = 'CATS';
   menuNav.shopGridIdx = 0;
   notices.rf = '';
   menuUI.resetScroll('rainforest');
@@ -2260,6 +2664,11 @@ function openRainforest(fromMode) {
 function closeShop() {
   if (returnModeFromShop === 'GARAGE') openGarage(returnModeFromGarage);
   else if (returnModeFromShop === 'BUILD_MENU') openBuildMenu();
+  else if (returnModeFromShop === 'GARAGE_HUB') setHubRoom(gameState.hubRoom || 'laptop');
+  else if (returnModeFromShop === 'WORLD_STOP') {
+    gameState.mode = 'WORLD_STOP';
+    syncUICanvasVisibility();
+  }
   else openMainMenu();
 }
 
@@ -2322,7 +2731,26 @@ function resumeRace() {
 function checkActiveBuildReady() {
   const b = playerStore.getActiveBuild();
   if (!b) return false;
-  return !b.listedForSale && computeBuildStats(b).isRaceReady;
+  return !b.listedForSale && !b.stowedIn && computeBuildStats(b).isRaceReady;
+}
+
+function prepareWorldRaceVehicle() {
+  if (worldDriveBuild && !worldDriveBuild.isMinivan && !worldDriveBuild.stowedIn && computeBuildStats(worldDriveBuild).isRaceReady) {
+    const idx = playerStore.getBuilds().findIndex((b) => b && b.id === worldDriveBuild.id);
+    if (idx >= 0) playerStore.selectBuild(idx);
+    return true;
+  }
+  const trailer = worldDriveBuild ? getInstalledTrailer(worldDriveBuild) : null;
+  if (!trailer) return false;
+  const hauled = cargoContents(playerCargoState(), `p:${trailer.inst.uid}`);
+  const chassis = hauled.find((item) => item.kind === 'chassis');
+  if (!chassis) return false;
+  const idx = playerStore.getBuilds().findIndex((b) => b && b.id === chassis.buildId);
+  if (idx < 0) return false;
+  const build = playerStore.getBuilds()[idx];
+  if (!build || !computeBuildStats(build).isRaceReady) return false;
+  playerStore.selectBuild(idx);
+  return true;
 }
 
 function getValidBuildIndices() {
@@ -2487,7 +2915,7 @@ function updateRaceLoading(label, progress) {
 function cancelRaceLoading(force = false) {
   if (gameState.mode !== 'RACE_LOADING') return;
   if (raceLoadingAwaitingServerSync && !force) return;
-  gameState.mode = raceLoadingReturnMode || 'TITLE';
+  gameState.mode = raceLoadingReturnMode || 'GARAGE_HUB';
   raceLoadingReturnMode = null;
   raceLoadingAwaitingServerSync = false;
   syncUICanvasVisibility();
@@ -3452,7 +3880,7 @@ async function startTournament(
   cupId = gameState.selectedTournCupId,
   classId = gameState.selectedTournClassId
 ) {
-  if (isStartingRace || !checkActiveBuildReady()) {
+  if (isStartingRace || (gameState.sessionMode === 'WORLD' ? !prepareWorldRaceVehicle() : !checkActiveBuildReady())) {
     cancelRaceLoading();
     return;
   }
@@ -3584,7 +4012,7 @@ async function startContest(
   cupId = gameState.selectedContestCupId,
   classId = gameState.selectedContestClassId
 ) {
-  if (isStartingRace || !checkActiveBuildReady()) {
+  if (isStartingRace || (gameState.sessionMode === 'WORLD' ? !prepareWorldRaceVehicle() : !checkActiveBuildReady())) {
     cancelRaceLoading();
     return;
   }
@@ -5028,9 +5456,11 @@ function handleBuyFaceSpaceListing(l, { fromGarageInspect = false } = {}) {
   });
 }
 
-function handleBuyRfChassis(ch, colorIdx = null) {
-  const qObj = QUALITIES[rfQuality] || QUALITIES.STANDARD;
-  const price = getRainforestPrice(ch.baseCost, rfQuality);
+function handleBuyRfChassis(ch, colorIdx = null, qualityId = null) {
+  const qId = qualityId || rfQuality;
+  const profile = getShopProfile(shopProfileId);
+  const qObj = QUALITIES[qId] || QUALITIES.STANDARD;
+  const price = Math.max(10, Math.round(getRainforestPrice(ch.baseCost, qId) * profile.priceMult / 10) * 10);
   const resolvedColorIdx = Number.isInteger(colorIdx) ? colorIdx : getChassisColorIdx(ch.id);
   const livery = LIVERY_COLORS[resolvedColorIdx] || LIVERY_COLORS[0];
   if (playerStore.getBuilds().length >= 5) {
@@ -5055,7 +5485,7 @@ function handleBuyRfChassis(ch, colorIdx = null) {
     price,
     desc: `${ch.examples} • ${livery.name} Paint • Uses ${CHASSIS_GARAGE_SPACE} garage space • ${ch.baseWeight.toLocaleString()}/${ch.maxWeight.toLocaleString()} LBS`,
     onConfirm: async () => {
-      const res = await marketplace.buyRainforestChassis(ch.id, rfQuality, playerStore, resolvedColorIdx);
+      const res = await marketplace.buyRainforestChassis(ch.id, qId, playerStore, resolvedColorIdx, shopProfileId);
       if (res.ok) audio.playMenuCash();
       else audio.playMenuError();
       notices.rf = res.ok
@@ -5068,9 +5498,11 @@ function handleBuyRfChassis(ch, colorIdx = null) {
   });
 }
 
-function handleBuyRfPart(part) {
-  const qObj = QUALITIES[rfQuality] || QUALITIES.STANDARD;
-  const price = getRainforestPrice(part.baseCost, rfQuality);
+function handleBuyRfPart(part, qualityId = null) {
+  const qId = qualityId || rfQuality;
+  const profile = getShopProfile(shopProfileId);
+  const qObj = QUALITIES[qId] || QUALITIES.STANDARD;
+  const price = Math.max(10, Math.round(getRainforestPrice(part.baseCost, qId) * profile.priceMult / 10) * 10);
   if (!playerStore.hasGarageSpace(PART_GARAGE_SPACE)) {
     const sp = playerStore.getGarageSpaceInfo();
     audio.playMenuError();
@@ -5086,9 +5518,9 @@ function handleBuyRfPart(part) {
     badge: 'RAINFOREST.COM',
     title: `${qObj.label} ${part.name}`,
     price,
-    desc: `${part.required ? 'Required Part' : 'Optional Part'} • Uses ${PART_GARAGE_SPACE} garage space • ${formatEffectsSummary(part.effects, rfQuality, part.weight, part.id)}`,
+    desc: `${part.required ? 'Required Part' : 'Optional Part'} • Uses ${PART_GARAGE_SPACE} garage space • ${formatEffectsSummary(part.effects, qId, part.weight, part.id)}`,
     onConfirm: async () => {
-      const res = await marketplace.buyRainforestPart(part.id, rfQuality, playerStore);
+      const res = await marketplace.buyRainforestPart(part.id, qId, playerStore, shopProfileId);
       if (res.ok) audio.playMenuCash();
       else audio.playMenuError();
       notices.rf = res.ok
@@ -5491,8 +5923,33 @@ const uiActions = {
   },
   quitToMenu: () => {
     audio.playMenuBack();
-    requestQuitSession(() => openMainMenu(), 'MAIN MENU');
+    if (gameState.sessionMode === 'WORLD') {
+      returnToGarageHub();
+      return;
+    }
+    requestQuitSession(() => openMainMenu(), 'CEDAR VALLEY GARAGE');
   },
+  hubBack: () => {
+    const room = gameState.hubRoom;
+    if (room === 'laptop' || room === 'calendar' || room === 'ledger') setHubRoom('office');
+    else setHubRoom('main');
+  },
+  openDock: () => openDock(false),
+  closeDock: () => {
+    const back = gameState.dockReturnMode;
+    if (back === 'WORLD_STOP' && gameState.worldStopPoi) {
+      gameState.mode = 'WORLD_STOP';
+      syncUICanvasVisibility();
+    } else if (back === 'GARAGE') {
+      openGarage(returnModeFromGarage || 'GARAGE_HUB');
+    } else {
+      setHubRoom('main');
+    }
+  },
+  selectContainer: (key) => { gameState.dockKey = key; },
+  dockRow: (row) => handleDockRow(row),
+  tradeSlot: (idx) => toggleTradeSlot(idx),
+  confirmTrade: () => confirmTradeUp(),
   selectBuild: (idx) => {
     audio.playMenuSelect();
     playerStore.selectBuild(idx);
@@ -5622,10 +6079,19 @@ const uiActions = {
   },
   repairPart: (partUid) => {
     audio.playMenuSelect();
+    if (gameState.shopRepair) {
+      gravelRepair(partUid, null);
+      return;
+    }
     garage.requestRepairPart(partUid);
   },
   repairInstalledPart: (slotKey, partUid = null) => {
     audio.playMenuSelect();
+    if (gameState.shopRepair) {
+      const info = garage.getActiveBuildWithStats();
+      gravelRepair(partUid, info && info.build ? info.build.id : null);
+      return;
+    }
     garage.requestRepairInstalledPart(slotKey, partUid);
   },
   closeShop: () => {
@@ -5799,7 +6265,7 @@ function getShopGridCount(mode) {
       playerStore.getInventory().length
     );
   }
-  return getRainforestCatalogItems(rfCategory, LIVERY_COLORS).length;
+  return expandShopCatalog(rfCategory, LIVERY_COLORS, getShopProfile(shopProfileId)).length;
 }
 
 function getFinishBtnCount() {
@@ -5917,9 +6383,6 @@ function handleMenuBack() {
     if (menuNav.shopZone === 'GRID') {
       audio.playMenuBack();
       menuNav.shopZone = 'CATS';
-    } else if (menuNav.shopZone === 'CATS') {
-      audio.playMenuBack();
-      menuNav.shopZone = 'QUALITY';
     } else {
       audio.playMenuBack();
       closeShop();
@@ -5930,7 +6393,10 @@ function handleMenuBack() {
       menuNav.ttRow -= 1;
     } else {
       audio.playMenuBack();
-      openMainMenu();
+      if (gameState.sessionMode === 'WORLD' && gameState.worldStopPoi) {
+        gameState.mode = 'WORLD_STOP';
+        syncUICanvasVisibility();
+      } else openMainMenu();
     }
   } else if (m === 'TOURNAMENT_MENU') {
     if (menuNav.tournRow > 0) {
@@ -6027,6 +6493,21 @@ function computeCurrentFocusId(showFocus) {
   if (m === 'GATE') {
     if (gateAuthOpen) return gateAuthIdx === 0 ? 'gate-auth-0' : 'gate-auth-1';
     return null;
+  }
+  if (m === 'GARAGE_HUB') {
+    const count = Math.max(1, hubActionsForRoom(gameState.hubRoom || 'main').length);
+    menuNav.hubIdx = Math.max(0, Math.min(count - 1, menuNav.hubIdx || 0));
+    return `hub-btn-${menuNav.hubIdx}`;
+  }
+  if (m === 'WORLD_STOP') {
+    const view = buildWorldStopView();
+    const count = Math.max(1, view && view.buttons ? view.buttons.length : 1);
+    menuNav.hubIdx = Math.max(0, Math.min(count - 1, menuNav.hubIdx || 0));
+    return `stop-btn-${menuNav.hubIdx}`;
+  }
+  if (m === 'DOCK') {
+    menuNav.hubIdx = Math.max(0, menuNav.hubIdx || 0);
+    return `dock-row-${menuNav.hubIdx}`;
   }
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
@@ -6438,6 +6919,22 @@ function handleGamepadMenuActions(pads) {
   }
 
   const m = gameState.mode;
+  if (m === 'GARAGE_HUB' || m === 'WORLD_STOP' || m === 'DOCK') {
+    if (m === 'GARAGE_HUB' && pad2 && pad2.connected && pad2.justPressed.start) {
+      gameState.player2Active = !gameState.player2Active;
+      if (!gameState.player2Active) gameState.player2BuildIdx = null;
+      audio.playMenuSelect();
+    }
+    if (nav.up || nav.left) menuNav.hubIdx = Math.max(0, (menuNav.hubIdx || 0) - 1);
+    else if (nav.down || nav.right) menuNav.hubIdx = (menuNav.hubIdx || 0) + 1;
+    else if (jp.a || jp.start) menuUI.activateItemById(computeCurrentFocusId(true));
+    else if (jp.b) {
+      if (m === 'WORLD_STOP') leaveWorldStop();
+      else if (m === 'DOCK') uiActions.closeDock();
+      else uiActions.hubBack();
+    }
+    return;
+  }
   if (m === 'TITLE') {
     if (menuNav.titleZone === 'TOPBAR') {
       if (nav.left) menuNav.titleTopIdx = (menuNav.titleTopIdx + 1) % 2;
@@ -6760,11 +7257,19 @@ function handleGamepadMenuActions(pads) {
     if (jp.start) { audio.playMenuSelect(); promptContestVehicle(); }
     else if (jp.b) handleMenuBack();
   } else if (m === 'RACING' || m === 'COUNTDOWN') {
-    const p2Start = Boolean(gameState.player2Active && pad2 && pad2.connected && pad2.justPressed.start);
-    if (jp.start || p2Start) pauseRace();
+    const p2Start = Boolean(pad2 && pad2.connected && pad2.justPressed.start);
+    if (gameState.sessionMode === 'WORLD' && p2Start && !gameState.player2) {
+      gameState.player2Active = true;
+      const idx = worldDriveBuild
+        ? playerStore.getBuilds().findIndex((b) => b && b.id === worldDriveBuild.id)
+        : -1;
+      startWorldDrive(worldDriveBuild, idx >= 0 ? idx : null);
+    } else if (jp.start || p2Start) pauseRace();
   } else if (m === 'PAUSED') {
     const canOnlineForfeit = gameState.sessionMode === 'ONLINE' && !isRacerDone(gameState.player);
-    const pauseCount = gameState.sessionMode === 'ONLINE' ? (canOnlineForfeit ? 4 : 3) : 5;
+    const pauseCount = gameState.sessionMode === 'ONLINE'
+      ? (canOnlineForfeit ? 4 : 3)
+      : (gameState.sessionMode === 'WORLD' ? 3 : 5);
     if (menuNav.pauseIdx >= pauseCount) menuNav.pauseIdx = 0;
     if (nav.left || nav.up) menuNav.pauseIdx = (menuNav.pauseIdx + pauseCount - 1) % pauseCount;
     else if (nav.right || nav.down) menuNav.pauseIdx = (menuNav.pauseIdx + 1) % pauseCount;
@@ -7498,6 +8003,9 @@ function stepSimulation(dt) {
     gameState.mode === 'LOADING' ||
     gameState.mode === 'GATE' ||
     gameState.mode === 'TITLE' ||
+    gameState.mode === 'GARAGE_HUB' ||
+    gameState.mode === 'DOCK' ||
+    gameState.mode === 'WORLD_STOP' ||
     gameState.mode === 'BUILD_MENU' ||
     gameState.mode === 'ONLINE_SINGLE_MENU' ||
     gameState.mode === 'ONLINE_TOURNAMENT_MENU' ||
@@ -7718,7 +8226,31 @@ function stepSimulation(dt) {
     updatePartBreakAlerts(dt);
     updateCamera(dt);
 
-    if (isRacing && allHumansDone && !(activeRaceSession && activeRaceSession.liveAuthority)) {
+    if (isRacing && gameState.sessionMode === 'WORLD') {
+      const wrecked = Boolean(
+        (gameState.player && gameState.player.exploded)
+        || (gameState.player2Active && gameState.player2 && gameState.player2.exploded)
+      );
+      if (wrecked) {
+        returnToGarageHub();
+        return;
+      }
+      const p = gameState.player;
+      if (p) {
+        const poi = findPoiAt(p.x, p.y);
+        const frozen = isInTimeStop(p.x, p.y) || Boolean(poi);
+        if (!frozen) {
+          worldClockAcc += dt;
+          worldPoiLatch = null;
+        } else if (!poi) {
+          worldPoiLatch = null;
+        } else if (worldPoiLatch !== poi.id) {
+          openWorldStop(poi);
+        }
+      }
+      gameState.worldClock = formatCareerClock(playerStore.getCareer());
+      if (worldClockAcc >= 5) flushWorldClock();
+    } else if (isRacing && allHumansDone && !(activeRaceSession && activeRaceSession.liveAuthority)) {
       if (typeof window !== 'undefined' && window.__FULLSEND_DEBUG__ && window.__FULLSEND_DEBUG__.captureTrace && window.__FULLSEND_DEBUG__.trace && gameState.simState) {
         window.__FULLSEND_DEBUG__.trace.finalSnapshot = snapshotSimulationState(gameState.simState);
       }
@@ -7927,6 +8459,11 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     money: playerStore.getMoney(),
     career: playerStore.getCareer(),
     careerClock: formatCareerClock(playerStore.getCareer()),
+    hubRoom: gameState.hubRoom || 'main',
+    hubActions: gameState.mode === 'GARAGE_HUB' ? hubActionsForRoom(gameState.hubRoom || 'main') : [],
+    shopProfile: getShopProfile(shopProfileId),
+    worldStop: buildWorldStopView(),
+    dock: buildDockView(),
     careerDate: formatCareerDate(playerStore.getCareer()),
     careerIsSaturday: isSaturday(playerStore.getCareer()),
     careerIsContestDay: isContestDay(playerStore.getCareer()),
@@ -8259,6 +8796,9 @@ function loop(now) {
       waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
       isRain: gameState.isRain,
       weather: gameState.weather,
+      daylight: (gameState.sessionMode === 'WORLD' || gameState.sessionMode === 'TIME_TRIAL' || gameState.sessionMode === 'CONTEST' || gameState.sessionMode === 'TOURNAMENT')
+        ? daylightFactor(playerStore.getCareer())
+        : null,
       time: now * 0.001,
       rivalRacerId: p1RivalId,
     };
