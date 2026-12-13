@@ -6,18 +6,14 @@
 
 - garage upgrade quality? rainforest only?
 
-# unfinished prompts
-- the View Car menu is still showing the last garage viewed vehicle. it should show the mom's minivan loadout
-
-- the settings modals back buttons should be i nthe top row like any other menu. recover the space for other menu items.
-
-- The test button should only be visible in keyboard or controller mode.
-
 # Bugs
+- Can cars attach cars with trailers? Does unattaching trailers return cargo?
 - Login tab behavior
 - lateral slide when not moving. turning in place
 
 # Features
+- Increase job and prize money substantially
+
 https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 
 - Have to pick up builds from neighborhood
@@ -26,9 +22,6 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 
 - Full unit testing suite
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
-
-- Split screen games. Team scoring. Player (P1) and Player (P2) in online.
-- Show modal notifications at the beginning of each day, if there are any.
 - Reduce colors sold. Create more ways to get special chassis. Crate up a Chassis to import/export to fbay
 
 # Maps

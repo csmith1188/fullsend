@@ -166,6 +166,35 @@ export class PlayerStore {
     return data;
   }
 
+  /** Clear the Morning Report locally right away, then on the server. */
+  async ackMorningReport() {
+    if (this.career) this.career.morningReport = null;
+    const data = await apiJson('/api/career/ack-morning', { method: 'POST', body: '{}' });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
+  /** Log an open-world tow; `endDay` also ends the day (red tow). */
+  async towHome(inTown, { endDay = false } = {}) {
+    const data = await apiJson('/api/career/tow', {
+      method: 'POST',
+      body: JSON.stringify({ inTown: Boolean(inTown), endDay: Boolean(endDay) }),
+    });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
+  /** Log quitting a tournament between/during rounds (for tomorrow's Morning Report). */
+  async abandonTournament(tournamentId) {
+    if (!tournamentId) return null;
+    const data = await apiJson('/api/races/tournament/abandon', {
+      method: 'POST',
+      body: JSON.stringify({ tournamentId }),
+    });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
   /** Persist broken installed-part UIDs onto a build (open-world tow / damage). */
   async commitBrokenParts(buildId, brokenPartUids = []) {
     const uids = Array.isArray(brokenPartUids)

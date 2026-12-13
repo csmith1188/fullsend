@@ -56,6 +56,11 @@ import {
   CONTEST_START_HOUR,
   TOURNAMENT_FIRST_RACE_HOUR,
   recordLedger,
+  daysInMonth,
+  formatCareerClock,
+  logCareerEvent,
+  buildMorningEvents,
+  MORNING_EVENT_CAP,
 } from '../public/src/career-calendar.js';
 import { getShopProfile } from '../public/src/world-pois.js';
 import {
@@ -794,6 +799,11 @@ export function jumpCareerClockOnState(state, hour, minute = 0, { userId = null 
 export function advanceCareerDayOnState(state, { userId = null, startHour = null } = {}) {
   const career = ensureCareer(state);
   const notices = [];
+  const yesterdayLog = Array.isArray(career.dayLog) ? career.dayLog.slice() : [];
+  const sleptIn = isOvernightHour(career.hour);
+  const unackedEvents = career.morningReport && Array.isArray(career.morningReport.events)
+    ? career.morningReport.events.slice()
+    : [];
 
   const saleRes = applyFaceSpaceSalesToState(state);
   let listings = null;
@@ -832,6 +842,19 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
     notices.push({ type: 'shipment', delivered: shipRes.delivered });
   }
 
+  // Morning Report: yesterday's log + overnight notices + today's schedule.
+  // Stale "today" items from an unacked earlier report are dropped.
+  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay']);
+  const carried = unackedEvents.filter((e) => e && !STALE_TODAY_KINDS.has(e.kind));
+  // Re-read: helpers above call ensureCareer(), which replaces state.career.
+  const today = ensureCareer(state);
+  const fresh = buildMorningEvents(today, { yesterday: yesterdayLog, sleptIn, notices });
+  const events = carried.concat(fresh).slice(-MORNING_EVENT_CAP);
+  today.dayLog = [];
+  today.morningReport = events.length
+    ? { month: today.month, day: today.day, yearOffset: today.yearOffset, events }
+    : null;
+
   return {
     faceSpace: {
       sold: saleRes.sold,
@@ -855,6 +878,58 @@ export async function advanceCareerDay(db, userId) {
     const result = advanceCareerDayOnState(state, { userId });
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, ...result, player: saved };
+  });
+}
+
+export async function ackMorningReport(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    ensureCareer(state).morningReport = null;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}
+
+/**
+ * Log an open-world tow. Normally goes on today's log (reported tomorrow morning).
+ * If an unacked Morning Report exists, the day rolled during this outing (the
+ * hub modal blocks leaving otherwise), so the tow belongs in that report.
+ */
+export function recordTowOnState(state, { inTown = false } = {}) {
+  const career = ensureCareer(state);
+  const ev = inTown
+    ? {
+        kind: 'tow',
+        title: 'TOWED BACK',
+        text: 'You broke down in town and got towed back to Cedar Valley Garage. Fence damage was repaired for free.',
+      }
+    : {
+        kind: 'tow',
+        title: 'TOWED BACK',
+        text: 'You broke down out past town and got towed back to Cedar Valley Garage. Your damage was kept.',
+      };
+  const report = career.morningReport;
+  if (report && Array.isArray(report.events) && report.events.length < MORNING_EVENT_CAP) {
+    report.events.unshift(ev);
+    return true;
+  }
+  return logCareerEvent(career, ev);
+}
+
+/**
+ * Open-world tow home. Logs the tow; `endDay` also ends the day (red tow).
+ * Soft-locked careers still return home but skip the day advance.
+ */
+export async function towHome(db, userId, { inTown = false, endDay = false } = {}) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    recordTowOnState(state, { inTown });
+    let dayRes = null;
+    if (endDay && assertCareerAction(state.career, 'advanceDay').ok) {
+      dayRes = advanceCareerDayOnState(state, { userId });
+    }
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, advancedDay: Boolean(dayRes), ...(dayRes || {}), player: saved };
   });
 }
 
@@ -2316,6 +2391,105 @@ export async function jumpCareerClock(db, userId, hour, minute = 0) {
     jumpCareerClockOnState(state, hour, minute, { userId });
     const player = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Teacher Developer Console
+// ---------------------------------------------------------------------------
+
+/** Parse "18:30", "6pm", "6:15am", "18" into { hour, minute } or null. */
+function parseDevClock(text) {
+  const m = /^(\d{1,2})(?::(\d{1,2}))?\s*(am|pm)?$/i.exec(String(text || '').trim());
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = m[2] != null ? Number(m[2]) : 0;
+  const suffix = m[3] ? m[3].toLowerCase() : null;
+  if (suffix) {
+    if (hour < 1 || hour > 12) return null;
+    if (suffix === 'am') hour = hour === 12 ? 0 : hour;
+    else hour = hour === 12 ? 12 : hour + 12;
+  }
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return { hour, minute };
+}
+
+function devCareerSummary(state) {
+  const c = state.career;
+  return `${formatCareerClock(c)}  ·  YEAR ${(c.yearOffset || 0) + 1}  ·  $${state.money}${c.softLocked ? '  ·  SOFT-LOCKED' : ''}`;
+}
+
+/**
+ * Apply one teacher dev-console command to a player's own save.
+ * Direct sets (time/date) skip day-roll side effects; `day` runs the normal day advance.
+ */
+export async function applyTeacherDevCommand(db, userId, command, args = []) {
+  const cmd = String(command || '').trim().toLowerCase();
+  const argv = Array.isArray(args) ? args.map((a) => String(a ?? '').trim()).filter(Boolean) : [];
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    const fail = (error) => ({ ok: false, status: 400, error });
+    let message = '';
+    let changed = true;
+
+    switch (cmd) {
+      case 'status':
+        changed = false;
+        message = devCareerSummary(state);
+        break;
+      case 'time': {
+        const t = parseDevClock(argv.join(''));
+        if (!t) return fail('Usage: time HH:MM | 6pm | 6:30am');
+        career.hour = t.hour;
+        career.minute = t.minute;
+        deliverDueShipmentsToState(state);
+        message = `Clock set: ${devCareerSummary(state)}`;
+        break;
+      }
+      case 'date': {
+        const m = /^(\d{1,2})[/-](\d{1,2})$/.exec(argv[0] || '');
+        if (!m) return fail('Usage: date M/D [year]  (year 1 = first career year)');
+        const month = Number(m[1]);
+        const yearOffset = argv[1] != null ? Number(argv[1]) - 1 : career.yearOffset;
+        if (month < 1 || month > 12) return fail('Month must be 1-12.');
+        if (!Number.isInteger(yearOffset) || yearOffset < 0 || yearOffset > 9) return fail('Year must be 1-10.');
+        const day = Number(m[2]);
+        if (day < 1 || day > daysInMonth(month, yearOffset)) return fail(`Day must be 1-${daysInMonth(month, yearOffset)}.`);
+        career.month = month;
+        career.day = day;
+        career.yearOffset = yearOffset;
+        if (!career.storyWon && isPastDeadline(career)) career.softLocked = true;
+        deliverDueShipmentsToState(state);
+        message = `Date set: ${devCareerSummary(state)}`;
+        break;
+      }
+      case 'day': {
+        const n = argv[0] == null ? 1 : Number(argv[0]);
+        if (!Number.isInteger(n) || n < 1 || n > 60) return fail('Usage: day [1-60]  (runs normal day-end processing)');
+        for (let i = 0; i < n; i++) advanceCareerDayOnState(state, { userId });
+        message = `Advanced ${n} day${n === 1 ? '' : 's'}: ${devCareerSummary(state)}`;
+        break;
+      }
+      case 'money': {
+        const raw = argv[0] || '';
+        const amount = Number(raw.replace(/[$,]/g, ''));
+        if (!raw || !Number.isFinite(amount)) return fail('Usage: money 5000 | money +500 | money -500');
+        const relative = /^[+-]/.test(raw);
+        state.money = Math.max(0, Math.min(99_999_999, Math.round(relative ? state.money + amount : amount)));
+        message = `Money: $${state.money}`;
+        break;
+      }
+      case 'unlock':
+        career.softLocked = false;
+        message = `Soft-lock cleared: ${devCareerSummary(state)}`;
+        break;
+      default:
+        return fail(`Unknown command "${cmd}". Type HELP.`);
+    }
+
+    const player = changed ? await savePlayerStateRaw(db, userId, state) : state;
+    return { ok: true, message, player };
   });
 }
 

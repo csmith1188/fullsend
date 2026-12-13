@@ -54,7 +54,119 @@ export function makeDefaultCareer() {
     ttBreakSnapshot: null,
     ledger: makeDefaultLedger(),
     fishTrophies: [],
+    dayLog: [],
+    morningReport: null,
   };
+}
+
+export const DAY_LOG_CAP = 12;
+export const MORNING_EVENT_CAP = 16;
+
+function sanitizeDayEvent(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const title = String(raw.title || '').trim().slice(0, 32);
+  const text = String(raw.text || '').trim().slice(0, 240);
+  if (!title && !text) return null;
+  const ev = {
+    kind: String(raw.kind || 'note').slice(0, 24),
+    title: title || 'NOTICE',
+    text,
+  };
+  if (typeof raw.key === 'string' && raw.key.trim()) ev.key = raw.key.trim().slice(0, 64);
+  return ev;
+}
+
+function sanitizeMorningReport(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const events = Array.isArray(raw.events)
+    ? raw.events.map(sanitizeDayEvent).filter(Boolean).slice(0, MORNING_EVENT_CAP)
+    : [];
+  if (!events.length) return null;
+  const month = Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1)));
+  const yearOffset = Math.max(0, Math.floor(Number(raw.yearOffset) || 0));
+  const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.day) || 1)));
+  return { month, day, yearOffset, events };
+}
+
+/** Record something that happened today; reported in tomorrow's Morning Report. */
+export function logCareerEvent(career, { kind = 'note', title = '', text = '', key = null } = {}) {
+  if (!career || typeof career !== 'object') return false;
+  const ev = sanitizeDayEvent({ kind, title, text, key });
+  if (!ev) return false;
+  if (!Array.isArray(career.dayLog)) career.dayLog = [];
+  if (ev.key && career.dayLog.some((e) => e && e.key === ev.key)) return false;
+  career.dayLog.push(ev);
+  if (career.dayLog.length > DAY_LOG_CAP) career.dayLog.splice(0, career.dayLog.length - DAY_LOG_CAP);
+  return true;
+}
+
+function ordinal(n) {
+  const v = Math.round(Number(n) || 0);
+  const s = ['TH', 'ST', 'ND', 'RD'];
+  const m = v % 100;
+  return `${v}${s[(m - 20) % 10] || s[m] || s[0]}`;
+}
+export { ordinal as formatOrdinal };
+
+/**
+ * Ordered Morning Report events for the (already advanced) career date.
+ * `yesterday` = previous day's dayLog; `notices` = advanceCareerDayOnState notices.
+ */
+export function buildMorningEvents(career, { yesterday = [], sleptIn = false, notices = [] } = {}) {
+  const events = [];
+  for (const ev of Array.isArray(yesterday) ? yesterday : []) {
+    const clean = sanitizeDayEvent(ev);
+    if (clean) events.push(clean);
+  }
+  if (sleptIn) {
+    events.push({
+      kind: 'sleptIn',
+      title: 'STAYED UP LATE',
+      text: `You were out past midnight and slept in. Today starts at ${formatHour(LATE_NIGHT_MORNING_HOUR)}.`,
+    });
+  }
+  for (const n of Array.isArray(notices) ? notices : []) {
+    if (!n) continue;
+    if (n.type === 'faceSpaceSales' && Number(n.totalEarned) > 0) {
+      const count = (n.sold?.length || 0) + (n.soldBuilds?.length || 0);
+      events.push({
+        kind: 'faceSpace',
+        title: 'FACESPACE SALES',
+        text: `${count} listing${count === 1 ? '' : 's'} sold overnight for $${Number(n.totalEarned).toLocaleString()}.`,
+      });
+    } else if (n.type === 'shipment' && n.delivered?.length) {
+      events.push({
+        kind: 'delivered',
+        title: 'DELIVERY ARRIVED',
+        text: `${n.delivered.length} Rainforest item${n.delivered.length === 1 ? '' : 's'} arrived at the garage.`,
+      });
+    } else if (n.type === 'softLock') {
+      events.push({
+        kind: 'softLock',
+        title: 'SPONSOR PULLED OUT',
+        text: 'The year is up without a championship. Your sponsor sold the garage and track. Reset your career in Settings.',
+      });
+    }
+  }
+  const arrivingToday = (Array.isArray(career?.pendingShipments) ? career.pendingShipments : [])
+    .filter((s) => s && compareDates(career, {
+      month: s.arriveMonth, day: s.arriveDay, yearOffset: s.arriveYearOffset,
+    }) === 0);
+  if (arrivingToday.length) {
+    events.push({
+      kind: 'shipmentToday',
+      title: 'RAINFOREST DELIVERY',
+      text: `${arrivingToday.length} Rainforest item${arrivingToday.length === 1 ? ' is' : 's are'} scheduled to arrive at ${formatHour(NOON_HOUR)} today.`,
+    });
+  }
+  if (!career?.softLocked && isSaturday(career)) {
+    events.push({
+      kind: 'tournamentDay',
+      title: 'TOURNAMENT DAY',
+      text: `Today is a tournament day. Visit a circuit by ${formatHour(TOURNAMENT_ENTRY_HOUR)} to participate.`,
+    });
+  }
+  return events.slice(0, MORNING_EVENT_CAP);
 }
 
 function sanitizeLedger(raw) {
@@ -130,6 +242,10 @@ export function sanitizeCareer(raw) {
     fishTrophies: Array.isArray(raw.fishTrophies)
       ? raw.fishTrophies.map((name) => String(name || '').trim().slice(0, 32)).filter(Boolean).slice(0, 20)
       : [],
+    dayLog: Array.isArray(raw.dayLog)
+      ? raw.dayLog.map(sanitizeDayEvent).filter(Boolean).slice(-DAY_LOG_CAP)
+      : [],
+    morningReport: sanitizeMorningReport(raw.morningReport),
   };
 }
 

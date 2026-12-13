@@ -1731,6 +1731,13 @@ export class CanvasMenuUI {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, UI_W, UI_H);
 
+    // Teacher dev console over live driving: draw only the console on a clear canvas.
+    if (vm.devConsoleOnly && vm.devConsole) {
+      this._renderDevConsole(ctx, vm.devConsole);
+      ctx.restore();
+      return;
+    }
+
     const m = vm.mode;
     const isRaceStatus = Boolean(vm.raceStatus && (m === 'RACING' || m === 'COUNTDOWN'));
     const isRaceOverlay = m === 'PAUSED' || m === 'FINISHED' || isRaceStatus;
@@ -1809,6 +1816,11 @@ export class CanvasMenuUI {
       this.scrollZones = [];
       this._renderSponsorModal(ctx, vm, vm.focusId);
     }
+    if (vm.morningModal && !vm.sponsorModal && !vm.activeConfirm) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderMorningModal(ctx, vm, vm.focusId);
+    }
     if (vm.activeConfirm) {
       this.hitItems = [];
       this.scrollZones = [];
@@ -1819,7 +1831,51 @@ export class CanvasMenuUI {
       this.scrollZones = [];
       this._renderGateAuthModal(ctx, vm, vm.focusId);
     }
+    if (vm.devConsole) {
+      this.hitItems = [];
+      this.scrollZones = [];
+      this._renderDevConsole(ctx, vm.devConsole);
+    }
 
+    ctx.restore();
+  }
+
+  // Teacher dev console: drop-down terminal across the top of the screen.
+  _renderDevConsole(ctx, dc) {
+    const h = 340;
+    const pad = 14;
+    const lineH = 20;
+    ctx.save();
+    ctx.fillStyle = 'rgba(4, 8, 18, 0.9)';
+    ctx.fillRect(0, 0, UI_W, h);
+    ctx.fillStyle = COL.gold;
+    ctx.fillRect(0, h, UI_W, DIM.BORDER);
+
+    ctx.font = FONT.SMALL;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = COL.gold;
+    ctx.fillText('TEACHER DEV CONSOLE', pad, pad - 4);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = COL.textDim;
+    ctx.fillText('`/ESC CLOSE  ·  ↑↓ HISTORY', UI_W - pad, pad - 4);
+    ctx.textAlign = 'left';
+
+    const inputY = h - pad - lineH;
+    const logTop = pad + lineH + 4;
+    const maxLines = Math.max(1, Math.floor((inputY - 6 - logTop) / lineH));
+    const lines = dc.lines.slice(-maxLines);
+    const kindCol = { cmd: COL.cyan, ok: COL.green, err: COL.red, info: COL.text };
+    lines.forEach((line, i) => {
+      ctx.fillStyle = kindCol[line.kind] || COL.text;
+      ctx.fillText(line.text, pad, logTop + i * lineH);
+    });
+
+    ctx.fillStyle = COL.panelBorder;
+    ctx.fillRect(pad, inputY - 6, UI_W - pad * 2, 2);
+    const caret = this.cursorBlink < 0.5 ? '_' : ' ';
+    ctx.fillStyle = dc.busy ? COL.textDim : COL.gold;
+    ctx.fillText(`> ${dc.input}${dc.busy ? ' …' : caret}`, pad, inputY);
     ctx.restore();
   }
 
@@ -4691,6 +4747,15 @@ export class CanvasMenuUI {
       const border = item.highlight ? COL.gold : (item.broken ? COL.red : (q.color || COL.cardBorder));
       const iconLabel = item.kind === 'chassis' ? 'CHS' : '';
       this._drawPartIconBox(ctx, x, y, cell, item.partId || null, border, vm.assets, iconLabel);
+      if (item.locked) {
+        ctx.fillStyle = 'rgba(6, 13, 28, 0.55)';
+        ctx.fillRect(x, y, cell, cell);
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText('LOCKED', x + cell * 0.5, y + cell - 4);
+      }
       if (focusId === `inv-grid-${i}`) {
         ctx.strokeStyle = COL.gold;
         ctx.lineWidth = 3;
@@ -4850,7 +4915,30 @@ export class CanvasMenuUI {
       const builds = vm.builds;
       const dispIdx = vm.displayedBuildIdx;
       const pauseCarView = Boolean(vm.garage && typeof vm.garage.isPauseCarView === 'function' && vm.garage.isPauseCarView());
+      const outsideBuild = pauseCarView && typeof vm.garage.getPreviewBuild === 'function'
+        ? vm.garage.getPreviewBuild()
+        : null;
+      if (outsideBuild) {
+        // Mom's Minivan (not in the fleet): one CURRENT pill, no fleet entries.
+        const bw = 186;
+        this._drawButton(ctx, {
+          id: 'garage-fleet-current',
+          x: bx,
+          y: fleetY,
+          w: bw,
+          h: DIM.TAB_H,
+          label: `CURRENT: ${outsideBuild.name}`,
+          variant: 'active',
+          font: FONT.SMALL,
+          align: 'left',
+          swatchColor: (vm.garageInfo && vm.garageInfo.colorHex) || '#f6f4ee',
+          focusId,
+          onClick: null,
+        });
+        bx += bw + 6;
+      }
       builds.forEach((b, idx) => {
+        if (outsideBuild) return;
         if (pauseCarView && idx !== dispIdx) return;
         const st = computeBuildStats(b);
         const col = LIVERY_COLORS[getBuildColorIdx(b)] || LIVERY_COLORS[0];
@@ -6514,49 +6602,12 @@ export class CanvasMenuUI {
   // -------------------------------------------------------------------------
   _renderPause(ctx, vm, focusId) {
     const isOnline = vm.sessionMode === 'ONLINE';
-    const isForfeitable = vm.sessionMode === 'TOURNAMENT' || vm.sessionMode === 'CONTEST' || vm.sessionMode === 'TIME_TRIAL';
-    const canOnlineForfeit = isOnline && !vm.onlinePlayerDone;
-    const btns = isOnline
-      ? (canOnlineForfeit
-        ? [
-            { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
-            { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound },
-            { id: 'pause-2', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
-            { id: 'pause-3', label: 'LEAVE MATCH', variant: 'danger', onClick: vm.actions.quitToMenu },
-          ]
-        : [
-            { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
-            { id: 'pause-1', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
-            { id: 'pause-2', label: 'LEAVE MATCH', variant: 'danger', onClick: vm.actions.quitToMenu },
-          ])
-      : [
-          { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
-          ...(vm.sessionMode === 'WORLD'
-            ? [
-                { id: 'pause-1', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
-                vm.worldNeedsTow
-                  ? {
-                      id: 'pause-2',
-                      label: 'TOW HOME',
-                      variant: vm.worldTowInTown ? 'info' : 'danger',
-                      onClick: vm.actions.towHome,
-                    }
-                  : {
-                      id: 'pause-2',
-                      label: 'VIEW CAR',
-                      variant: 'secondary',
-                      onClick: vm.actions.openGarageFromPause,
-                    },
-              ]
-            : [
-                isForfeitable
-                  ? { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound }
-                  : { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
-                { id: 'pause-2', label: 'VIEW CAR', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
-                { id: 'pause-3', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
-                { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },
-              ]),
-        ];
+    const btns = (Array.isArray(vm.pauseItems) ? vm.pauseItems : []).map((it) => ({
+      id: it.id,
+      label: it.label,
+      variant: it.variant || 'secondary',
+      onClick: it.run,
+    }));
     const bw = 320;
     const bh = 52;
     const gap = 12;
@@ -6571,7 +6622,7 @@ export class CanvasMenuUI {
     ctx.fillStyle = COL.gold;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(isOnline ? 'ONLINE MENU' : 'PAUSED', UI_W * 0.5, fy + 22);
+    ctx.fillText(isOnline ? 'ONLINE MENU' : (vm.pauseOwner === 2 ? 'P2 PAUSED' : 'PAUSED'), UI_W * 0.5, fy + 22);
 
     if (isOnline) {
       ctx.font = FONT.SMALL;
@@ -7880,18 +7931,31 @@ export class CanvasMenuUI {
   // -------------------------------------------------------------------------
   _drawSettingsTabBar(ctx, vm, focusId, fx, fy, fw) {
     const tab = vm.settingsTab || 'audio';
-    this._drawPill(ctx, fx + 18, fy + 16, 140, 38, 'SETTINGS', {
+    // Header row: [BACK] [SETTINGS] [AUDIO] [CONTROLS] [GENERAL] — BACK leads like other menus
+    this._drawButton(ctx, {
+      id: 'settings-close-btn',
+      x: fx + 18,
+      y: fy + 16,
+      w: 110,
+      h: 38,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.BODY,
+      focusId: null,
+      onClick: vm.actions.closeSettings,
+    });
+    this._drawPill(ctx, fx + 140, fy + 16, 140, 38, 'SETTINGS', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
       font: FONT.BODY,
     });
 
-    // Equal 8px gaps: AUDIO @170 w112 → CONTROLS @290 → GENERAL @410
+    // Equal 8px gaps: AUDIO @292 w112 → CONTROLS @412 → GENERAL @532
     const tabs = [
-      { id: 'settings-tab-audio', key: 'audio', label: 'AUDIO', x: fx + 170 },
-      { id: 'settings-tab-controls', key: 'controls', label: 'CONTROLS', x: fx + 290 },
-      { id: 'settings-tab-general', key: 'general', label: 'GENERAL', x: fx + 410 },
+      { id: 'settings-tab-audio', key: 'audio', label: 'AUDIO', x: fx + 292 },
+      { id: 'settings-tab-controls', key: 'controls', label: 'CONTROLS', x: fx + 412 },
+      { id: 'settings-tab-general', key: 'general', label: 'GENERAL', x: fx + 532 },
     ];
     tabs.forEach((t) => {
       this._drawButton(ctx, {
@@ -7906,21 +7970,6 @@ export class CanvasMenuUI {
         focusId,
         onClick: () => vm.actions.setSettingsTab(t.key),
       });
-    });
-  }
-
-  _drawSettingsBack(ctx, vm, fx, fy, fw, fh) {
-    this._drawButton(ctx, {
-      id: 'settings-close-btn',
-      x: Math.round(fx + (fw - 220) * 0.5),
-      y: fy + fh - 58,
-      w: 220,
-      h: DIM.BTN_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.BODY,
-      focusId: null,
-      onClick: vm.actions.closeSettings,
     });
   }
 
@@ -7942,7 +7991,7 @@ export class CanvasMenuUI {
     ctx.fillRect(0, 0, UI_W, UI_H);
 
     const fw = 740;
-    const fh = 420;
+    const fh = 340;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -8002,7 +8051,6 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.resetCareer,
     });
-    this._drawSettingsBack(ctx, vm, fx, fy, fw, fh);
   }
 
   _renderSponsorModal(ctx, vm, focusId) {
@@ -8057,12 +8105,92 @@ export class CanvasMenuUI {
     });
   }
 
+  _renderMorningModal(ctx, vm, focusId) {
+    const mm = vm.morningModal;
+    const ev = (mm && mm.event) || {};
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const fw = 720;
+    const fh = 360;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    const KIND_COLORS = {
+      tow: COL.red,
+      softLock: COL.red,
+      sleptIn: COL.cyan,
+      shipmentToday: COL.cyan,
+      delivered: COL.green,
+      faceSpace: COL.green,
+      tournamentDay: COL.gold,
+      contest: COL.gold,
+      tournament: COL.gold,
+    };
+    const accent = KIND_COLORS[ev.kind] || COL.gold;
+
+    ctx.font = FONT.BODY;
+    const title = String(ev.title || 'NOTICE');
+    const titleW = Math.min(fw - 260, Math.max(180, Math.ceil(ctx.measureText(title).width) + 40));
+    this._drawPill(ctx, fx + 18, fy + 16, titleW, 38, title, {
+      bg: '#0c1220',
+      border: accent,
+      color: accent,
+      font: FONT.BODY,
+    });
+
+    const counter = `${mm.dateLabel || ''}  ${mm.index + 1}/${mm.total}`.trim();
+    ctx.font = FONT.SMALL || FONT.BODY;
+    const counterW = Math.ceil(ctx.measureText(counter).width) + 32;
+    this._drawPill(ctx, fx + fw - 18 - counterW, fy + 20, counterW, 30, counter, {
+      bg: '#0c1220',
+      border: COL.textDim,
+      color: COL.textDim,
+      font: FONT.SMALL || FONT.BODY,
+    });
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.text;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    const maxW = fw - 56;
+    const words = String(ev.text || '').split(' ');
+    let line = '';
+    let ly = fy + 84;
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width > maxW && line) {
+        ctx.fillText(line, fx + 28, ly);
+        line = w;
+        ly += 30;
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, fx + 28, ly);
+
+    const isLast = mm.index >= mm.total - 1;
+    this._drawButton(ctx, {
+      id: 'morning-next-btn',
+      x: Math.round(UI_W * 0.5 - 110),
+      y: fy + fh - 72,
+      w: 220,
+      h: DIM.BTN_H,
+      label: isLast ? 'START DAY' : 'NEXT',
+      variant: 'gold',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.nextMorning,
+    });
+  }
+
   _renderAudioSettingsModal(ctx, vm, focusId) {
     ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
     ctx.fillRect(0, 0, UI_W, UI_H);
 
     const fw = 740;
-    const fh = 568;
+    const fh = 508;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -8236,7 +8364,7 @@ export class CanvasMenuUI {
     // Audio-only actions (display/career live under GENERAL)
     const btnW = 160;
     const btnGap = 12;
-    const btnY = fy + fh - 118;
+    const btnY = fy + fh - 58;
     const rowStart = Math.round(UI_W * 0.5 - (btnW * 2 + btnGap) * 0.5);
     this._drawButton(ctx, {
       id: 'audio-restart-btn',
@@ -8262,7 +8390,6 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.resetAudioVolumes,
     });
-    this._drawSettingsBack(ctx, vm, fx, fy, fw, fh);
   }
 
   // -------------------------------------------------------------------------
@@ -8948,8 +9075,8 @@ export class CanvasMenuUI {
     const isGamepad = vm.lastInputDevice === 'gamepad';
     const isTouch = vm.lastInputDevice === 'touch';
 
-    // Control options row (below settings tabs) — gamepad options only on controller scheme
-    this._drawButton(ctx, {
+    // Control options row (below settings tabs) — TEST on keyboard/controller only; gamepad options only on controller scheme
+    if (!isTouch) this._drawButton(ctx, {
       id: 'controls-test-btn',
       x: fx + 18,
       y: fy + 62,
@@ -9007,7 +9134,7 @@ export class CanvasMenuUI {
       });
     }
 
-    // Right-align with tab-bar baseline, clear of BACK
+    // Right-align with tab-bar baseline
     ctx.font = FONT.SMALL;
     ctx.fillStyle = COL.textDim;
     ctx.textAlign = 'right';
@@ -9018,7 +9145,7 @@ export class CanvasMenuUI {
     const panelX = fx + 18;
     const panelY = fy + 112;
     const panelW = fw - 36;
-    const panelH = fh - 200;
+    const panelH = fh - 150;
     this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#060b18', '#2d4c94');
 
     if (isTouch) {
@@ -9030,9 +9157,8 @@ export class CanvasMenuUI {
       ctx.fillText(
         vm.controlsSettingsSaveError || 'HOLD RIGHT SIDE TO DRIVE • TILT STEERS THE CAR • CENTER RESETS NEUTRAL',
         UI_W * 0.5,
-        fy + fh - 92
+        fy + fh - 24
       );
-      this._drawSettingsBack(ctx, vm, fx, fy, fw, fh);
       return;
     }
 
@@ -9335,7 +9461,7 @@ export class CanvasMenuUI {
     }
 
     // Bottom status / tip bar
-    const footY = fy + fh - 92;
+    const footY = fy + fh - 24;
     ctx.font = FONT.SMALL;
     ctx.fillStyle = COL.cyan;
     ctx.textAlign = 'center';
@@ -9346,7 +9472,6 @@ export class CanvasMenuUI {
         ? 'LEFT STICK ALSO STEERS • R-STICK UP/DN SHIFTS • PRESS ANY KEY OR TOUCH TO SWITCH'
         : 'ARROW KEYS ALSO DRIVE/STEER • [ / ] ALSO SHIFT • PRESS ANY CONTROLLER BUTTON OR TOUCH TO SWITCH');
     ctx.fillText(footText, UI_W * 0.5, footY);
-    this._drawSettingsBack(ctx, vm, fx, fy, fw, fh);
   }
 
   // -------------------------------------------------------------------------

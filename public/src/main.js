@@ -75,9 +75,10 @@ import { MechanicQuizSession, JobQuizSession } from './quiz.js';
 import { MarketplaceManager } from './marketplace.js';
 import { GarageController, LIVERY_COLORS } from './garage.js';
 import { LeaderboardStore, normalizeLeaderboardWeather } from './leaderboards.js';
-import { GamepadManager, GamepadControlsMapper } from './gamepad.js';
+import { GamepadManager, GamepadControlsMapper, makeEmptyPadState } from './gamepad.js';
 import { RetroAudioEngine } from './audio.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
+import { DevConsole } from './dev-console.js';
 import { ViewportManager } from './viewport.js';
 import { OnlineClient } from './online-client.js';
 import { authClient, openFormbarLogin } from './auth-client.js';
@@ -100,7 +101,6 @@ import {
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
 import { getShopProfile, findPoiAt, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
 import {
-  getInstalledTrailer,
   tradeUpPreview,
   listContainers,
   cargoContents,
@@ -109,6 +109,7 @@ import {
   canLoad,
   cargoWeightForBuild,
   computeBuildStatsWithCargo,
+  getRacePool,
 } from './cargo.js';
 
 // Shared TOURNAMENT_POINTS imported from ./config.js
@@ -240,6 +241,12 @@ const gameState = {
   sessionMode: 'TOURNAMENT',
   player2Active: false,
   player2BuildIdx: null,
+  // Raw controller slot Player 2 drives with (0 when P1 is on keyboard and joined P2 on the only pad).
+  p2PadSlot: 1,
+  // Which player opened the pause menu (only they can drive it).
+  pausedBy: 1,
+  // P2's world car id when it was inside the POI circle as P1 arrived (adds to the race pool).
+  worldStopP2HomeId: null,
   currentMap: MAPS[0],
   practiceMapDef: null,
   isRain: false,
@@ -319,9 +326,33 @@ let fpActiveTab = 'BUY'; // 'BUY' | 'SELL'
 let rfQuality = 'STANDARD';
 let shopProfileId = 'rainforest';
 let worldClockAcc = 0;
+// Teacher dev console: open-world minutes per real second (session-only override).
+let devWorldTimeScale = GAME_MINUTES_PER_REAL_SECOND;
+const devConsole = new DevConsole({
+  onPlayer: (player) => {
+    // Drop unflushed world minutes so they don't land on top of the new clock.
+    worldClockAcc = 0;
+    playerStore.applyServerState(player, { force: true });
+    garage.syncUI();
+  },
+  onLocal: (cmd, args) => {
+    if (cmd !== 'timescale') return null;
+    if (!args.length) return `Timescale: ${devWorldTimeScale} min/sec (default ${GAME_MINUTES_PER_REAL_SECOND})`;
+    const n = Number(args[0]);
+    if (!Number.isFinite(n) || n < 0 || n > 600) return 'Usage: TIMESCALE 0-600';
+    devWorldTimeScale = n;
+    return `Timescale set to ${n} min/sec${n === 0 ? ' (clock paused)' : ''}`;
+  },
+});
+
+function canUseDevConsole() {
+  return Boolean(isLoggedIn && currentUser.isTeacher);
+}
 let worldPoiLatch = null;
 let masterMapDef = null;
 let worldDriveBuild = null;
+// Player 2's open-world car (null until P2 picks one while leaving the garage).
+let worldDriveP2Build = null;
 let rfCategory = 'ALL';
 let finishData = null;
 let finishScreenSeq = 0;
@@ -384,6 +415,7 @@ function isDrivingMode(mode = gameState.mode) {
 function getActiveMenuSurface() {
   if (activeConfirm) return 'confirm';
   if (sponsorModal) return 'sponsor';
+  if (getPendingMorningReport()) return 'morning';
   if (settingsModal) return controlsTestMode ? 'settings:test' : `settings:${settingsTab}`;
   if (vehicleSelectModal) return 'vehicle-select';
   if (onlineModeModal) return 'online-mode';
@@ -588,7 +620,175 @@ function isMenuInputInGrace() {
 }
 
 function isMenuInputBlocked() {
-  return isMenuInputInGrace();
+  return isMenuInputInGrace() || isP2Turn();
+}
+
+// ---------------------------------------------------------------------------
+// Split-screen Player 2: join, pad ownership, turns, removal
+// ---------------------------------------------------------------------------
+
+/** True while a menu belongs to Player 2 (their pause, or their vehicle pick). */
+function isP2Turn() {
+  if (!gameState.player2Active) return false;
+  // Settings are Player 1's even when opened from P2's pause.
+  if (settingsModal) return false;
+  if (vehicleSelectModal) return vehicleSelectModal.playerNum === 2;
+  return gameState.mode === 'PAUSED' && gameState.pausedBy === 2;
+}
+
+const RACE_SESSION_MODES = new Set(['PRACTICE', 'TIME_TRIAL', 'TOURNAMENT', 'CONTEST', 'ONLINE']);
+
+function canPlayer2JoinNow() {
+  const m = gameState.mode;
+  if (m === 'LOADING' || m === 'GATE' || m === 'RACE_LOADING') return false;
+  if (String(m).startsWith('ONLINE')) return false;
+  if (vehicleSelectModal || activeConfirm) return false;
+  if (lastInputDevice === 'touch' || mobileInput.enabled) return false;
+  if (gameState.tournament || gameState.contest || gameState.onlineTournament) return false;
+  const inSession = m === 'RACING' || m === 'COUNTDOWN' || m === 'PAUSED' || m === 'FINISHED';
+  if (inSession && RACE_SESSION_MODES.has(gameState.sessionMode)) return false;
+  return true;
+}
+
+/**
+ * Start on a controller that is not P1's joins Player 2:
+ * P1 on a controller -> the second controller; P1 on keyboard holding Escape -> any controller.
+ * Returns true when P2 joined this frame.
+ */
+function tryJoinPlayer2(rawPads) {
+  if (gameState.player2Active || !rawPads) return false;
+  let slot = null;
+  if (lastInputDevice === 'gamepad') {
+    if (rawPads.p2 && rawPads.p2.connected && rawPads.p2.justPressed.start) slot = 1;
+  } else if (lastInputDevice === 'keyboard' && keys.has('Escape')) {
+    if (rawPads.p1 && rawPads.p1.connected && rawPads.p1.justPressed.start) slot = 0;
+    else if (rawPads.p2 && rawPads.p2.connected && rawPads.p2.justPressed.start) slot = 1;
+  }
+  if (slot == null) return false;
+  if (!canPlayer2JoinNow()) {
+    audio.playMenuError();
+    return false;
+  }
+  audio.unlock();
+  gameState.player2Active = true;
+  gameState.player2BuildIdx = null;
+  gameState.p2PadSlot = slot;
+  audio.playMenuSuccess();
+  if (gameState.sessionMode === 'WORLD' && !gameState.player2) {
+    showWorldNotice('PLAYER 2 JOINED', 'P2 GETS A CAR AT THE GARAGE');
+  }
+  return true;
+}
+
+/** Short HUD banner (reuses the part-alert strip; no sound). */
+function showWorldNotice(title, detail = '') {
+  if (!Array.isArray(gameState.partBreakAlerts)) return;
+  gameState.partBreakAlerts.unshift({ title, detail, timer: 4.5, maxTimer: 4.5 });
+  if (gameState.partBreakAlerts.length > 3) gameState.partBreakAlerts.length = 3;
+}
+
+/** Route raw controller slots to players. P1 loses the pad P2 joined on. */
+function remapPlayerPads(rawPads) {
+  if (gameState.player2Active && gameState.p2PadSlot === 0) {
+    return { ...rawPads, p1: makeEmptyPadState(), p2: rawPads.p1 };
+  }
+  return rawPads;
+}
+
+function p2RawPad(rawPads) {
+  return gameState.p2PadSlot === 0 ? rawPads.p1 : rawPads.p2;
+}
+
+let p2PadWasConnected = false;
+/** P2's controller unplugged: pause a race for P1, otherwise drop P2 (never mid tournament/contest). */
+function handlePlayer2PadLoss(rawPads) {
+  if (!gameState.player2Active) {
+    p2PadWasConnected = false;
+    return;
+  }
+  const connected = Boolean(p2RawPad(rawPads) && p2RawPad(rawPads).connected);
+  if (connected) {
+    p2PadWasConnected = true;
+    return;
+  }
+  if (!p2PadWasConnected) return;
+  p2PadWasConnected = false;
+  const m = gameState.mode;
+  if (m === 'RACING' || m === 'COUNTDOWN') {
+    pauseRace(1);
+    return;
+  }
+  if (gameState.tournament || gameState.contest) return;
+  if (m === 'PAUSED' || m === 'FINISHED') return;
+  clearPlayer2State();
+}
+
+function clearPlayer2State() {
+  gameState.player2Active = false;
+  gameState.player2BuildIdx = null;
+  gameState.p2PadSlot = 1;
+  gameState.worldStopP2HomeId = null;
+  if (gameState.pausedBy === 2) gameState.pausedBy = 1;
+  if (vehicleSelectModal && vehicleSelectModal.playerNum === 2) vehicleSelectModal = null;
+  gamepad.stopRumble(0);
+  gamepad.stopRumble(1);
+}
+
+/** Drop P2's car from the open world without restarting the drive. */
+function removeWorldPlayer2Car() {
+  const p2 = gameState.player2;
+  if (p2 && Array.isArray(gameState.racers)) {
+    const idx = gameState.racers.indexOf(p2);
+    if (idx >= 0) gameState.racers.splice(idx, 1);
+  }
+  if (gameState.simState) {
+    if (gameState.simState.racers && gameState.simState.racers !== gameState.racers) {
+      const j = gameState.simState.racers.indexOf(p2);
+      if (j >= 0) gameState.simState.racers.splice(j, 1);
+    }
+    gameState.simState.p2 = null;
+    gameState.simState.player2Active = false;
+  }
+  gameState.player2 = null;
+  worldDriveP2Build = null;
+}
+
+/**
+ * Pause menu -> REMOVE PLAYER 2.
+ * Tournament / Contest: ends it for both players (confirm first). TT / Practice: restart solo.
+ * World: P2's car leaves in place.
+ */
+function requestRemovePlayer2() {
+  if (!gameState.player2Active) return;
+  const sm = gameState.sessionMode;
+  if ((sm === 'TOURNAMENT' && gameState.tournament) || (sm === 'CONTEST' && gameState.contest)) {
+    const what = sm === 'TOURNAMENT' ? 'TOURNAMENT' : 'CONTEST';
+    openConfirmModal({
+      badge: 'REMOVE PLAYER 2?',
+      title: `END THIS ${what} FOR BOTH PLAYERS?`,
+      desc: `Removing Player 2 fails both players and ends the ${what.toLowerCase()}. The entry fee is not refunded.`,
+      confirmLabel: `END ${what}`,
+      confirmVariant: 'danger',
+      onConfirm: () => {
+        clearPlayer2State();
+        openMainMenu();
+      },
+    });
+    return;
+  }
+  audio.playMenuBack();
+  if (sm === 'WORLD') {
+    removeWorldPlayer2Car();
+    clearPlayer2State();
+    resumeRace();
+    return;
+  }
+  clearPlayer2State();
+  if (sm === 'TIME_TRIAL' || sm === 'PRACTICE') {
+    restartCurrentSession();
+    return;
+  }
+  resumeRace();
 }
 
 function isMenuKeyBlocked(code) {
@@ -710,7 +910,7 @@ function settingsTabIndex() {
 }
 
 function controlsOptionIds() {
-  const ids = ['controls-test-btn'];
+  const ids = lastInputDevice === 'touch' ? [] : ['controls-test-btn'];
   if (lastInputDevice === 'gamepad') {
     ids.push('controls-swap-btn', 'controls-onehanded-btn', 'controls-rumble-btn');
   } else if (lastInputDevice === 'touch') {
@@ -953,6 +1153,43 @@ function maybeShowSponsorModal() {
   }
 }
 
+// Morning Report: one modal per event when a new day starts at Cedar Valley Garage.
+let morningIdx = 0;
+
+function getPendingMorningReport() {
+  if (!isLoggedIn || gameState.mode !== 'GARAGE_HUB') return null;
+  if (sponsorModal || activeConfirm || settingsModal) return null;
+  const report = playerStore.getCareer().morningReport;
+  if (!report || !Array.isArray(report.events) || report.events.length === 0) return null;
+  if (morningIdx >= report.events.length) morningIdx = 0;
+  return report;
+}
+
+function advanceMorningModal() {
+  const report = getPendingMorningReport();
+  if (!report) return;
+  audio.playMenuSelect();
+  if (morningIdx < report.events.length - 1) {
+    morningIdx += 1;
+    return;
+  }
+  morningIdx = 0;
+  playerStore.ackMorningReport().catch((err) => {
+    console.error('Failed to ack morning report:', err);
+  });
+}
+
+function buildMorningModalView() {
+  const report = getPendingMorningReport();
+  if (!report) return null;
+  return {
+    event: report.events[morningIdx],
+    index: morningIdx,
+    total: report.events.length,
+    dateLabel: formatCareerDate(report),
+  };
+}
+
 async function ackSponsorModal() {
   sponsorModal = false;
   try {
@@ -972,16 +1209,11 @@ async function advanceCareerDayFromUi() {
   try {
     const res = await playerStore.advanceDay();
     garage.syncUI();
-    let msg = 'A new day begins.';
-    if (res?.softLocked || res?.career?.softLocked) {
-      msg = 'Your sponsor sold the garage. Career locked — reset in Settings.';
-    } else if (res?.faceSpace?.totalEarned > 0) {
-      msg = `New day. FaceSpace sales: +$${Number(res.faceSpace.totalEarned).toLocaleString()}.`;
-    }
-    if (res?.delivered?.length) {
-      msg += ` Delivery: ${res.delivered.length} item(s).`;
-    }
-    notices.garage = msg;
+    // Sales, deliveries, and today's schedule show in the Morning Report modals.
+    notices.garage = (res?.softLocked || res?.career?.softLocked)
+      ? 'Your sponsor sold the garage. Career locked — reset in Settings.'
+      : 'A new day begins.';
+    morningIdx = 0;
     openMainMenu();
   } catch (err) {
     notices.garage = err.message || 'Could not advance day.';
@@ -1950,7 +2182,14 @@ function requestQuitSession(onConfirm, targetLabel = 'MAIN MENU') {
         : `Leaving now quits the tournament and returns to ${targetLabel}. Your current standings will be lost.`,
       confirmLabel: 'QUIT TOURNAMENT',
       confirmVariant: 'danger',
-      onConfirm,
+      onConfirm: (...args) => {
+        if (t.tournamentId && !t.completed && isLoggedIn) {
+          playerStore.abandonTournament(t.tournamentId).catch((err) => {
+            console.error('Failed to record tournament quit:', err);
+          });
+        }
+        return onConfirm(...args);
+      },
     });
     return;
   }
@@ -2288,11 +2527,11 @@ function hubActionsForRoom(room) {
     );
     // Loaner only when every other vehicle is missing a required part or still broken.
     if (ready.length === 0) {
-      return [{ label: "MOM'S MINIVAN", onClick: () => startWorldDrive(makeMinivanBuild()) }];
+      return [{ label: "MOM'S MINIVAN", onClick: () => leaveGarageWithPlayers(makeMinivanBuild(), null) }];
     }
     return ready.map(({ build, idx }) => ({
       label: build.name,
-      onClick: () => startWorldDrive(build, idx),
+      onClick: () => leaveGarageWithPlayers(build, idx),
     }));
   }
   if (room === 'calendar') {
@@ -2329,8 +2568,43 @@ async function ensureMasterMap() {
   return masterMapDef;
 }
 
-async function startWorldDrive(build, buildIdx = null) {
+/**
+ * Leave the garage hub. With Player 2 joined, P2 then picks a different race-ready car
+ * (Mom's minivan when none is left).
+ */
+function leaveGarageWithPlayers(build, buildIdx) {
+  if (!gameState.player2Active) {
+    startWorldDrive(build, buildIdx);
+    return;
+  }
+  const p1Id = build && !build.isMinivan ? build.id : null;
+  const others = listDriveableLeaveBuilds(
+    playerStore.getBuilds(),
+    (b) => statsForPlayerBuild(b).isRaceReady
+  ).filter(({ build: b }) => b && b.id !== p1Id);
+  if (others.length === 0) {
+    startWorldDrive(build, buildIdx, makeMinivanBuild());
+    return;
+  }
+  openVehicleSelectModal({
+    badge: 'PLAYER 2 • SELECT VEHICLE',
+    title: 'LEAVE THE GARAGE',
+    subtitle: 'PLAYER 2: CHOOSE A DIFFERENT CAR TO DRIVE',
+    rightPill: '2P SPLIT SCREEN',
+    playerNum: 2,
+    ignorePool: true,
+    excludeBuildIdx: Number.isInteger(buildIdx) ? buildIdx : null,
+    canGoToGarage: false,
+    syncBuildOnSelect: false,
+    onSelect: (p2Idx) => startWorldDrive(build, buildIdx, playerStore.getBuilds()[p2Idx] || makeMinivanBuild()),
+  });
+}
+
+async function startWorldDrive(build, buildIdx = null, p2Pick = undefined) {
   if (!build) return;
+  // P2's car: an explicit pick from the garage, else the car P2 already had (null = none yet).
+  if (p2Pick !== undefined) worldDriveP2Build = p2Pick && p2Pick.isMinivan ? makeMinivanBuild() : (p2Pick || null);
+  if (!gameState.player2Active) worldDriveP2Build = null;
   // The loaner is a fresh prebuilt. Never keep the garage's last active car.
   if (build.isMinivan) {
     build = makeMinivanBuild();
@@ -2357,9 +2631,8 @@ async function startWorldDrive(build, buildIdx = null) {
     }
     let p2Build = null;
     let p2Color = null;
-    if (gameState.player2Active) {
-      const p2Info = getPlayer2BuildInfo(true);
-      p2Build = (p2Info && p2Info.build) || build;
+    if (gameState.player2Active && worldDriveP2Build) {
+      p2Build = worldDriveP2Build;
       const p2Idx = getBuildColorIdx(p2Build);
       p2Color = p2Build.isMinivan
         ? MINIVAN_COLOR
@@ -2614,6 +2887,11 @@ async function executeWorldTowHome() {
     const stayBroken = collectBrokenPartUidsFromBuild(live);
     await persistWorldBrokenParts(stayBroken);
     const tick = await flushWorldClock();
+    try {
+      await playerStore.towHome(true);
+    } catch (err) {
+      console.error('World tow log failed', err);
+    }
     if (tick && tick.advancedDay) {
       worldTowInFlight = false;
       return;
@@ -2628,15 +2906,16 @@ async function executeWorldTowHome() {
   for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
   await persistWorldBrokenParts(allBroken);
   const tick = await flushWorldClock();
+  // Red tow ends the day, unless the clock already rolled past midnight.
+  try {
+    await playerStore.towHome(false, { endDay: !(tick && tick.advancedDay) });
+    garage.syncUI();
+  } catch (err) {
+    console.error('World tow failed', err);
+  }
   if (tick && tick.advancedDay) {
     worldTowInFlight = false;
     return;
-  }
-  try {
-    await playerStore.advanceDay();
-    garage.syncUI();
-  } catch (err) {
-    console.error('World tow advance-day failed', err);
   }
   returnToGarageHub();
   worldTowInFlight = false;
@@ -2690,6 +2969,7 @@ function leaveWorldStop() {
   const poi = gameState.worldStopPoi;
   worldPoiLatch = poi ? poi.id : null;
   gameState.worldStopPoi = null;
+  gameState.worldStopP2HomeId = null;
   gameState.shopRepair = false;
   gameState.mode = 'RACING';
   syncUICanvasVisibility();
@@ -2704,6 +2984,12 @@ async function openWorldStop(poi) {
   nullifyWorldPlayerSpeed(gameState.player);
   if (gameState.player2Active) nullifyWorldPlayerSpeed(gameState.player2);
   gameState.worldStopPoi = poi;
+  // P2 can't open a stop, but their car (and its cargo/trailer) counts if it is parked here too.
+  const p2Car = gameState.player2Active ? gameState.player2 : null;
+  gameState.worldStopP2HomeId = (p2Car && worldDriveP2Build && !worldDriveP2Build.isMinivan
+    && findPoiAt(p2Car.x, p2Car.y) === poi)
+    ? worldDriveP2Build.id
+    : null;
   menuNav.hubIdx = 0;
 
   if (poi.kind === 'garage') {
@@ -2774,12 +3060,14 @@ function buildCargoInventory(state) {
     return {
       ...c,
       used,
-      detail: `${used}/${c.capacity}`,
+      detail: c.locked ? `${used}/${c.capacity} LOCKED` : `${used}/${c.capacity}`,
       inspect: [
         c.name,
         `${used}/${c.capacity} CARGO`,
         c.holds === 'crate' ? 'HOLDS ONE BARE CHASSIS' : (c.holds === 'haul' ? 'HOLDS HAUL' : 'HOLDS LOOSE PARTS'),
-      ],
+        c.kind === 'tow' ? 'GOES TO EVERY TOURNAMENT' : '',
+        c.locked ? 'LOCKED 4PM-8PM (PIT GIRL IS OUT)' : '',
+      ].filter(Boolean),
     };
   });
   if (!containers.some((c) => c.key === gameState.dockKey)) {
@@ -2787,7 +3075,14 @@ function buildCargoInventory(state) {
   }
   const selected = containers.find((c) => c.key === gameState.dockKey) || null;
   const items = [];
-  if (selected) {
+  if (selected && selected.locked) {
+    for (const item of cargoContents(state, selected.key)) {
+      const row = cargoGridItem(state, item, true);
+      row.locked = true;
+      row.inspect = [...row.inspect.filter((line) => line !== 'SELECT TO UNLOAD'), 'LOCKED 4PM-8PM'];
+      items.push(row);
+    }
+  } else if (selected) {
     for (const item of cargoContents(state, selected.key)) items.push(cargoGridItem(state, item, true));
     for (const item of looseCargoItems(state)) {
       const payload = item.kind === 'chassis'
@@ -2932,7 +3227,28 @@ function playerCargoState() {
     builds: playerStore.getBuilds(),
     inventory: playerStore.getInventory(),
     activeBuildIdx: playerStore.getActiveIndex(),
+    career: playerStore.getCareer(),
   };
+}
+
+/**
+ * Cars/spares the player brought: driven car + its bed + trailer (+ Pit Girl Tow at tournaments).
+ * Returns null outside the open world (legacy: whole garage).
+ */
+function worldHomeBuildIds() {
+  const ids = [];
+  if (worldDriveBuild && !worldDriveBuild.isMinivan) ids.push(worldDriveBuild.id);
+  if (gameState.player2Active && gameState.worldStopP2HomeId) ids.push(gameState.worldStopP2HomeId);
+  return ids;
+}
+
+function currentRacePool({ includeTow = false } = {}) {
+  if (gameState.sessionMode === 'WORLD' && worldDriveBuild) {
+    return getRacePool(playerCargoState(), { homeBuildIds: worldHomeBuildIds(), includeTow });
+  }
+  const t = gameState.tournament;
+  if (t && t.racePool) return getRacePool(playerCargoState(), t.racePool);
+  return null;
 }
 
 function buildWorldStopView() {
@@ -2944,7 +3260,23 @@ function buildWorldStopView() {
   if (canStartTournament(career)) {
     buttons.push({
       label: `${cup.shortName} TOURNAMENT • 1:00 PM`,
-      onClick: () => startTournament(poi.cupId, gameState.selectedTournClassId),
+      onClick: () => {
+        if (!gameState.player2Active) {
+          startTournament(poi.cupId, gameState.selectedTournClassId);
+          return;
+        }
+        // Split screen: both players pick from what was brought here (incl. Pit Girl Tow).
+        const cupClass = getCupClassById(gameState.selectedTournClassId);
+        const fee = getCupEntryFee(cup, cupClass.id);
+        promptRaceVehicles({
+          title: `${cup.name} • ${cupClass.fullLabel}`,
+          subtitle: 'CARS AT THIS TRACK  •  SELECT A RACE-READY VEHICLE',
+          rightPill: fee > 0 ? `$${fee} ENTRY` : 'FREE ENTRY',
+          entryFee: fee,
+          includeTow: true,
+          onStart: () => startTournament(poi.cupId, cupClass.id),
+        });
+      },
     });
   }
   if (canStartContest(career)) {
@@ -2952,7 +3284,21 @@ function buildWorldStopView() {
     const map = maps[contestMapIndex(career) % maps.length] || maps[0];
     buttons.push({
       label: `CONTEST • ${map.name} • 7:00 PM`,
-      onClick: () => startContest(poi.cupId, gameState.selectedContestClassId),
+      onClick: () => {
+        if (!gameState.player2Active) {
+          startContest(poi.cupId, gameState.selectedContestClassId);
+          return;
+        }
+        const cupClass = getCupClassById(gameState.selectedContestClassId);
+        const fee = getContestEntryFee(cup, cupClass.id);
+        promptRaceVehicles({
+          title: `CONTEST • ${map.name}`,
+          subtitle: 'CARS AT THIS TRACK  •  SELECT A RACE-READY VEHICLE',
+          rightPill: fee > 0 ? `$${fee} ENTRY` : 'FREE ENTRY',
+          entryFee: fee,
+          onStart: () => startContest(poi.cupId, cupClass.id),
+        });
+      },
     });
   }
   buttons.push({
@@ -2986,6 +3332,10 @@ function handleDockRow(row) {
   }
   const key = gameState.dockKey || (buildDockView().selectedKey);
   if (!key) return;
+  if (row.locked) {
+    audio.playMenuError();
+    return;
+  }
   const item = row.kind === 'chassis' ? { kind: 'chassis', buildId: row.buildId } : { kind: 'part', uid: row.uid };
   postCargo({ key, item, unload: Boolean(row.loaded) });
 }
@@ -3195,25 +3545,14 @@ function openLastOnlineMenu() {
   }
 }
 
-function getLegalVehicleEntries({ maxClassId = null, allowIncomplete = false } = {}) {
+function getLegalVehicleEntries({ maxClassId = null, allowIncomplete = false, includeTow = false, ignorePool = false } = {}) {
   const builds = playerStore.getBuilds();
   const entries = [];
-  const worldAllowed = new Set();
-  if (gameState.sessionMode === 'WORLD' && worldDriveBuild) {
-    if (!worldDriveBuild.isMinivan) worldAllowed.add(worldDriveBuild.id);
-    const trailer = getInstalledTrailer(worldDriveBuild);
-    if (trailer) {
-      const hauled = cargoContents(playerCargoState(), `p:${trailer.inst.uid}`);
-      for (const item of hauled) {
-        if (item.kind === 'chassis') worldAllowed.add(item.buildId);
-      }
-    }
-  }
+  const pool = ignorePool ? null : currentRacePool({ includeTow });
   builds.forEach((build, buildIdx) => {
     if (!build || build.listedForSale) return;
-    if (gameState.sessionMode === 'WORLD' && worldDriveBuild) {
-      if (worldDriveBuild.isMinivan && worldAllowed.size === 0) return;
-      if (!worldAllowed.has(build.id)) return;
+    if (pool) {
+      if (!pool.buildIds.has(build.id)) return;
     } else if (build.stowedIn) return;
     const stats = statsForPlayerBuild(build);
     if (!allowIncomplete && !stats.isRaceReady) return;
@@ -3249,17 +3588,24 @@ function openVehicleSelectModal({
   loadingOnSelect = false,
   playerNum = 1,
   p1PickedBuildIdx = null,
+  excludeBuildIdx = null,
+  includeTow = false,
+  ignorePool = false,
   onSelect = null,
   onCancel = null,
   onGarage = null,
 } = {}) {
-  const entries = getLegalVehicleEntries({ maxClassId, allowIncomplete });
+  const entries = getLegalVehicleEntries({ maxClassId, allowIncomplete, includeTow, ignorePool })
+    .filter((e) => !(Number.isInteger(excludeBuildIdx) && e.buildIdx === excludeBuildIdx));
   const fee = Math.max(0, Number(entryFee) || 0);
   const errorText = (fee > 0 && playerStore.getMoney() < fee)
     ? `Insufficient cash for $${fee.toLocaleString()} entry fee (you have $${playerStore.getMoney().toLocaleString()}).`
     : '';
 
   let resolvedEmpty = emptyMessage;
+  if (!resolvedEmpty && playerNum === 2 && Number.isInteger(excludeBuildIdx)) {
+    resolvedEmpty = 'Player 2 needs a different eligible vehicle. Choose another car for Player 1, or remove Player 2.';
+  }
   if (!resolvedEmpty) {
     if (allowIncomplete) {
       resolvedEmpty = 'No vehicles in your Garage. Buy a chassis from Rainforest.com or FaceSpace.';
@@ -3343,7 +3689,16 @@ function goToGarageFromVehicleSelect() {
   else openGarage(returnMode);
 }
 
-function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, allowIncomplete = false, onStart }) {
+function promptRaceVehicles({
+  title,
+  subtitle,
+  rightPill = '',
+  entryFee = 0,
+  allowIncomplete = false,
+  includeTow = false,
+  maxClassId = null,
+  onStart,
+}) {
   if (!gameState.player2Active) {
     openVehicleSelectModal({
       title,
@@ -3351,6 +3706,8 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, all
       rightPill,
       entryFee,
       allowIncomplete,
+      includeTow,
+      maxClassId,
       loadingOnSelect: true,
       onSelect: () => onStart(),
     });
@@ -3365,18 +3722,24 @@ function promptRaceVehicles({ title, subtitle, rightPill = '', entryFee = 0, all
       rightPill,
       entryFee,
       allowIncomplete,
+      includeTow,
+      maxClassId,
       playerNum: 1,
       syncBuildOnSelect: true,
       onSelect: (p1BuildIdx) => {
         openVehicleSelectModal({
           badge: 'PLAYER 2 • SELECT VEHICLE',
           title,
-          subtitle: 'PLAYER 2: CHOOSE ANY GARAGE VEHICLE (SAME CAR AS P1 ALLOWED)',
+          subtitle: 'PLAYER 2: CHOOSE A DIFFERENT ELIGIBLE VEHICLE',
           rightPill: rightPill || '2P SPLIT SCREEN',
           entryFee,
           allowIncomplete,
+          includeTow,
+          maxClassId,
           playerNum: 2,
           p1PickedBuildIdx: p1BuildIdx,
+          excludeBuildIdx: p1BuildIdx,
+          canGoToGarage: false,
           syncBuildOnSelect: false,
           loadingOnSelect: true,
           onSelect: (p2BuildIdx) => {
@@ -3669,11 +4032,17 @@ function openGarage(fromMode) {
   menuNav.garageInspIdx = 0;
   // Pause view locks to the car currently in use (world drive or active race build).
   let previewIdx = null;
-  if (viewOnly && fromMode === 'PAUSED' && gameState.sessionMode === 'WORLD' && worldDriveBuild && !worldDriveBuild.isMinivan) {
-    const idx = playerStore.getBuilds().findIndex((b) => b && b.id === worldDriveBuild.id);
-    if (idx >= 0) previewIdx = idx;
+  let previewBuild = null;
+  if (viewOnly && fromMode === 'PAUSED' && gameState.sessionMode === 'WORLD' && worldDriveBuild) {
+    if (worldDriveBuild.isMinivan) {
+      // Mom's Minivan is not in the fleet: show its own loadout, not the last garage car.
+      previewBuild = worldDriveBuild;
+    } else {
+      const idx = playerStore.getBuilds().findIndex((b) => b && b.id === worldDriveBuild.id);
+      if (idx >= 0) previewIdx = idx;
+    }
   }
-  garage.setViewOnly(viewOnly, null, previewIdx);
+  garage.setViewOnly(viewOnly, null, previewIdx, previewBuild);
   notices.garage = viewOnly
     ? (fromMode === 'PAUSED'
       ? 'VIEW CAR — Inspect only. Return to driving to edit builds or visit shops.'
@@ -3811,10 +4180,11 @@ function openContestMenu() {
   syncUICanvasVisibility();
 }
 
-function pauseRace() {
+function pauseRace(by = 1) {
   if (gameState.mode !== 'RACING' && gameState.mode !== 'COUNTDOWN') return;
   pausedFromMode = gameState.mode;
   gameState.mode = 'PAUSED';
+  gameState.pausedBy = (by === 2 && gameState.player2Active) ? 2 : 1;
   mobileInput.neutralize();
   mobileInput.setActive(false);
   if (gameState.sessionMode === 'ONLINE') {
@@ -3828,6 +4198,50 @@ function pauseRace() {
   audio.playPause(true);
   syncUICanvasVisibility();
   syncMenuInputGate();
+}
+
+/** Pause menu rows for the current session (shared by canvas render and pad/keyboard). */
+function getPauseItems() {
+  const sm = gameState.sessionMode;
+  const items = [{ label: 'RESUME', run: () => resumeRace() }];
+  if (sm === 'ONLINE') {
+    if (!isRacerDone(gameState.player)) {
+      items.push({ label: 'FORFEIT', variant: 'danger', run: () => uiActions.forfeitRound() });
+    }
+    items.push({ label: 'SETTINGS', run: () => uiActions.openSettings() });
+    items.push({
+      label: 'LEAVE MATCH',
+      variant: 'danger',
+      run: () => { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); },
+    });
+  } else if (sm === 'WORLD') {
+    items.push({ label: 'SETTINGS', run: () => uiActions.openSettings() });
+    if (worldDriveNeedsTow()) {
+      items.push({
+        label: 'TOW HOME',
+        variant: worldPlayerInTownFence() ? 'info' : 'danger',
+        run: () => uiActions.towHome(),
+      });
+    } else {
+      items.push({ label: 'VIEW CAR', run: () => uiActions.openGarageFromPause() });
+    }
+  } else {
+    const forfeitable = sm === 'TOURNAMENT' || sm === 'CONTEST' || sm === 'TIME_TRIAL';
+    items.push(forfeitable
+      ? { label: 'FORFEIT', variant: 'danger', run: () => uiActions.forfeitRound() }
+      : { label: 'RESTART', run: () => uiActions.restartRace() });
+    items.push({ label: 'VIEW CAR', run: () => uiActions.openGarageFromPause() });
+    items.push({ label: 'SETTINGS', run: () => uiActions.openSettings() });
+    items.push({
+      label: 'MENU',
+      variant: 'danger',
+      run: () => { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); },
+    });
+  }
+  if (gameState.player2Active && sm !== 'ONLINE') {
+    items.push({ label: 'REMOVE PLAYER 2', variant: 'danger', run: () => requestRemovePlayer2() });
+  }
+  return items.map((it, i) => ({ id: `pause-${i}`, variant: 'secondary', ...it }));
 }
 
 function resumeRace() {
@@ -3857,23 +4271,27 @@ function checkActiveBuildReady() {
   return !b.listedForSale && !b.stowedIn && computeBuildStats(b).isRaceReady;
 }
 
-function prepareWorldRaceVehicle() {
+function prepareWorldRaceVehicle({ includeTow = false } = {}) {
   if (worldDriveBuild && !worldDriveBuild.isMinivan && !worldDriveBuild.stowedIn && computeBuildStats(worldDriveBuild).isRaceReady) {
     const idx = playerStore.getBuilds().findIndex((b) => b && b.id === worldDriveBuild.id);
     if (idx >= 0) playerStore.selectBuild(idx);
     return true;
   }
-  const trailer = worldDriveBuild ? getInstalledTrailer(worldDriveBuild) : null;
-  if (!trailer) return false;
-  const hauled = cargoContents(playerCargoState(), `p:${trailer.inst.uid}`);
-  const chassis = hauled.find((item) => item.kind === 'chassis');
-  if (!chassis) return false;
-  const idx = playerStore.getBuilds().findIndex((b) => b && b.id === chassis.buildId);
+  const pool = currentRacePool({ includeTow });
+  if (!pool) return false;
+  const builds = playerStore.getBuilds();
+  const idx = builds.findIndex((b) => b && !b.listedForSale && pool.buildIds.has(b.id) && computeBuildStats(b).isRaceReady);
   if (idx < 0) return false;
-  const build = playerStore.getBuilds()[idx];
-  if (!build || !computeBuildStats(build).isRaceReady) return false;
   playerStore.selectBuild(idx);
   return true;
+}
+
+/** P1 already picked (2P vehicle prompts): their car must be race-ready and at this POI. */
+function activeBuildReadyInPool({ includeTow = false } = {}) {
+  const b = playerStore.getActiveBuild();
+  if (!b || b.listedForSale || !computeBuildStats(b).isRaceReady) return false;
+  const pool = currentRacePool({ includeTow });
+  return !pool || pool.buildIds.has(b.id);
 }
 
 function getValidBuildIndices() {
@@ -3883,8 +4301,22 @@ function getValidBuildIndices() {
     .map(({ idx }) => idx);
 }
 
+/** Race-ready backups for the current tournament: limited to the race pool for POI tournaments. */
+function spareSwapNamesFrom(swaps) {
+  if (!Array.isArray(swaps)) return [];
+  return swaps
+    .map((sw) => sw && sw.installed && (sw.installed.name || PARTS_CATALOG[sw.installed.partId]?.name || sw.installed.partId))
+    .filter(Boolean);
+}
+
+function getTournamentBackupIndices() {
+  const pool = currentRacePool({ includeTow: true });
+  const builds = playerStore.getBuilds();
+  const all = getValidBuildIndices();
+  return pool ? all.filter((idx) => builds[idx] && pool.buildIds.has(builds[idx].id)) : all;
+}
+
 function getPlayer2BuildInfo(allowIncomplete = false) {
-  const p1Info = garage.getActiveBuildWithStats();
   const p2Idx = gameState.player2BuildIdx;
   const permitIncomplete = Boolean(allowIncomplete || gameState.sessionMode === 'PRACTICE');
   if (Number.isInteger(p2Idx) && p2Idx >= 0) {
@@ -3894,12 +4326,14 @@ function getPlayer2BuildInfo(allowIncomplete = false) {
       candidate.build &&
       !candidate.build.listedForSale &&
       candidate.stats &&
-      (permitIncomplete || candidate.stats.isRaceReady)
+      (permitIncomplete || candidate.stats.isRaceReady) &&
+      p2Idx !== playerStore.getActiveIndex()
     ) {
       return { ...candidate, buildIdx: p2Idx };
     }
   }
-  return p1Info ? { ...p1Info, buildIdx: playerStore.getActiveIndex() } : null;
+  // No fallback to P1's car: split-screen players always race different vehicles.
+  return null;
 }
 
 function updateTournamentPlayerNames() {
@@ -5025,10 +5459,17 @@ async function startTournament(
   cupId = gameState.selectedTournCupId,
   classId = gameState.selectedTournClassId
 ) {
-  if (isStartingRace || (gameState.sessionMode === 'WORLD' ? !prepareWorldRaceVehicle() : !checkActiveBuildReady())) {
+  const fromWorld = gameState.sessionMode === 'WORLD' && Boolean(worldDriveBuild);
+  const worldReady = fromWorld
+    ? (gameState.player2Active ? activeBuildReadyInPool({ includeTow: true }) : prepareWorldRaceVehicle({ includeTow: true }))
+    : false;
+  if (isStartingRace || (fromWorld ? !worldReady : !checkActiveBuildReady())) {
     cancelRaceLoading();
     return;
   }
+  const racePool = fromWorld
+    ? { homeBuildIds: worldHomeBuildIds(), includeTow: true }
+    : null;
   const cup = getCupById(cupId);
   const cupClass = getCupClassById(classId);
   const entryFee = getCupEntryFee(cup, cupClass.id);
@@ -5056,6 +5497,8 @@ async function startTournament(
         player2Active: p2Active,
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
         clientRequestId: makeClientRequestId(),
+        fromWorld: Boolean(racePool),
+        homeBuildIds: racePool ? racePool.homeBuildIds : null,
       }),
     });
     if (resp.status === 401) {
@@ -5136,6 +5579,7 @@ async function startTournament(
       standings,
       completed: false,
       liveAuthority: startData.authorityMode === 'live',
+      racePool,
     };
     gameState.contest = null;
     isStartingRace = false;
@@ -5157,7 +5601,10 @@ async function startContest(
   cupId = gameState.selectedContestCupId,
   classId = gameState.selectedContestClassId
 ) {
-  if (isStartingRace || (gameState.sessionMode === 'WORLD' ? !prepareWorldRaceVehicle() : !checkActiveBuildReady())) {
+  const contestWorldReady = gameState.sessionMode === 'WORLD'
+    ? (gameState.player2Active ? activeBuildReadyInPool() : prepareWorldRaceVehicle())
+    : checkActiveBuildReady();
+  if (isStartingRace || !contestWorldReady) {
     cancelRaceLoading();
     return;
   }
@@ -5272,7 +5719,7 @@ async function startTournamentRound(roundIdx) {
     return;
   }
   if (!checkActiveBuildReady()) {
-    const validBackups = getValidBuildIndices();
+    const validBackups = getTournamentBackupIndices();
     if (validBackups.length > 0) {
       promptTournamentBackupVehicle(gameState.tournament, roundIdx);
     } else {
@@ -5649,6 +6096,7 @@ async function showFinishScreen(sortedRacers) {
     onRetry = null,
     brokenNames = [],
     pitGirlRepairedName = '',
+    spareSwapNames = [],
     facePlaceSaleSummary = '',
     serverTTRes = null,
     serverTournRes = null,
@@ -5663,9 +6111,10 @@ async function showFinishScreen(sortedRacers) {
     const brokenSummary = brokenNames.length > 0
       ? `Broken parts (remove in Garage to repair): ${brokenNames.join(', ')}`
       : '';
-    const pitGirlSummary = pitGirlRepairedName
-      ? `Pit Girl fixed your ${pitGirlRepairedName}!`
-      : '';
+    const pitGirlSummary = [
+      spareSwapNames.length > 0 ? `Swapped in spare ${spareSwapNames.join(', ')}` : '',
+      pitGirlRepairedName ? `Pit Girl fixed your ${pitGirlRepairedName}!` : '',
+    ].filter(Boolean).join('  •  ');
     const stillReady = checkActiveBuildReady();
 
     let badge = 'FINISH';
@@ -6041,7 +6490,7 @@ async function showFinishScreen(sortedRacers) {
       } else {
         const nextRoundIdx = t.round + 1;
         const needsBackupOrRepair = !stillReady && !isFinalRound;
-        const validBackupIndices = needsBackupOrRepair ? getValidBuildIndices() : [];
+        const validBackupIndices = needsBackupOrRepair ? getTournamentBackupIndices() : [];
         const canContinueWithBackup = validBackupIndices.length > 0;
         const hasNextDescriptor = Boolean(t.nextDescriptor && t.nextDescriptor.round === nextRoundIdx);
 
@@ -6249,6 +6698,7 @@ async function showFinishScreen(sortedRacers) {
         ? 'RETRYABLE_ERROR'
         : (needsServerVerify ? 'VERIFYING' : null)));
   const livePitGirlName = sess?.liveReceipt?.pitGirlRepairedPart?.name || '';
+  const liveSpareSwapNames = spareSwapNamesFrom(sess?.liveReceipt?.spareSwaps);
   const liveBrokenNames = Array.isArray(sess?.liveReceipt?.brokenParts) && sess.liveReceipt.brokenParts.length > 0
     ? sess.liveReceipt.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId)
     : brokenNames;
@@ -6273,6 +6723,7 @@ async function showFinishScreen(sortedRacers) {
     serverTournRes: sess && sess.liveReceipt && gameState.sessionMode === 'TOURNAMENT' ? sess.liveReceipt : null,
     brokenNames: liveBrokenNames,
     pitGirlRepairedName: livePitGirlName,
+    spareSwapNames: liveSpareSwapNames,
   });
   if (initialPayloads.tournamentRaceResults && !(sess && sess.autoOpenStandings)) {
     finishData = initialPayloads.tournamentRaceResults;
@@ -6469,6 +6920,7 @@ async function showFinishScreen(sortedRacers) {
       const pitGirlRepairedName = rawBody.pitGirlRepairedPart
         ? (rawBody.pitGirlRepairedPart.name || PARTS_CATALOG[rawBody.pitGirlRepairedPart.partId]?.name || rawBody.pitGirlRepairedPart.partId)
         : '';
+      const spareSwapNames = spareSwapNamesFrom(rawBody.spareSwaps);
       const facePlaceSaleSummary = formatSaleSummary(rawBody.facePlaceSales);
 
       if (needsTTVerify && Array.isArray(rawBody.board)) {
@@ -6505,6 +6957,7 @@ async function showFinishScreen(sortedRacers) {
         verificationStatus: verifiedStatus,
         brokenNames,
         pitGirlRepairedName,
+        spareSwapNames,
         facePlaceSaleSummary,
         serverTTRes: needsTTVerify ? rawBody : null,
         serverTournRes: needsTournVerify ? rawBody : null,
@@ -7031,6 +7484,9 @@ const uiActions = {
   ackSponsor: () => {
     audio.playMenuSelect();
     ackSponsorModal();
+  },
+  nextMorning: () => {
+    advanceMorningModal();
   },
   resetCareer: () => {
     openConfirmModal({
@@ -7796,7 +8252,9 @@ function computeCurrentFocusId(showFocus) {
 function handleGamepadMenuActions(pads) {
   syncMenuInputGate();
   pads = gateMenuPads(pads);
-  const pad = pads.p1;
+  // On Player 2's turn (their pause / vehicle pick) only P2's pad drives menus.
+  const p2Turn = isP2Turn() && pads.p2 && pads.p2.connected;
+  const pad = p2Turn ? pads.p2 : pads.p1;
   const pad2 = pads.p2;
   const connectedCount = pads.connectedCount;
 
@@ -7829,18 +8287,7 @@ function handleGamepadMenuActions(pads) {
     return;
   }
 
-  if (gameState.mode === 'TITLE') {
-    if (connectedCount < 2 && gameState.player2Active) {
-      gameState.player2Active = false;
-      gameState.player2BuildIdx = null;
-    } else if (connectedCount >= 2 && pad2.justPressed.start) {
-      audio.unlock();
-      gameState.player2Active = !gameState.player2Active;
-      if (!gameState.player2Active) gameState.player2BuildIdx = null;
-      if (gameState.player2Active) audio.playMenuSuccess();
-      else audio.playMenuBack();
-    }
-  }
+  // Player 2 joins via tryJoinPlayer2 (frame loop) and leaves via pause -> REMOVE PLAYER 2.
 
   if (!pad.connected) {
     if (!menuCursorLatched) menuNav.lastFocusId = null;
@@ -7860,6 +8307,11 @@ function handleGamepadMenuActions(pads) {
     return;
   }
 
+  if (getPendingMorningReport()) {
+    if (jp.a || jp.b || jp.start) advanceMorningModal();
+    return;
+  }
+
   if (settingsModal) {
     if (settingsTab === 'controls' && controlsTestMode) {
       if ((pad.faceJustPressed && pad.faceJustPressed.b) || jp.b) {
@@ -7875,7 +8327,8 @@ function handleGamepadMenuActions(pads) {
   }
 
   if (vehicleSelectModal) {
-    const vsmPad = (vehicleSelectModal.playerNum === 2 && pad2 && pad2.connected) ? pad2 : pad;
+    // `pad` is already P2's pad on P2's pick (isP2Turn).
+    const vsmPad = pad;
     const vsmJp = vsmPad.justPressed;
     const vsmNav = vsmPad.nav;
     const ids = getVehicleSelectFocusIds();
@@ -7989,11 +8442,6 @@ function handleGamepadMenuActions(pads) {
 
   const m = gameState.mode;
   if (m === 'GARAGE_HUB' || m === 'WORLD_STOP' || m === 'DOCK') {
-    if (m === 'GARAGE_HUB' && pad2 && pad2.connected && pad2.justPressed.start) {
-      gameState.player2Active = !gameState.player2Active;
-      if (!gameState.player2Active) gameState.player2BuildIdx = null;
-      audio.playMenuSelect();
-    }
     if (m === 'GARAGE_HUB') {
       const count = Math.max(1, hubActionsForRoom(gameState.hubRoom || 'main').length);
       const nextHub = moveGrid(menuNav.hubIdx || 0, count, 2, nav);
@@ -8404,52 +8852,23 @@ function handleGamepadMenuActions(pads) {
     if (jp.start) { audio.playMenuSelect(); promptContestVehicle(); }
     else if (jp.b) handleMenuBack();
   } else if (m === 'RACING' || m === 'COUNTDOWN') {
-    const p2Start = Boolean(pad2 && pad2.connected && pad2.justPressed.start);
-    if (gameState.sessionMode === 'WORLD' && p2Start && !gameState.player2) {
-      gameState.player2Active = true;
-      const idx = worldDriveBuild
-        ? playerStore.getBuilds().findIndex((b) => b && b.id === worldDriveBuild.id)
-        : -1;
-      startWorldDrive(worldDriveBuild, idx >= 0 ? idx : null);
-    } else if (jp.start || p2Start) pauseRace();
+    // Either player may pause; whoever pauses owns the pause menu.
+    const p2Start = Boolean(gameState.player2Active && pad2 && pad2.connected && pad2.justPressed.start);
+    if (jp.start) pauseRace(1);
+    else if (p2Start) pauseRace(2);
   } else if (m === 'PAUSED') {
-    const canOnlineForfeit = gameState.sessionMode === 'ONLINE' && !isRacerDone(gameState.player);
-    const pauseCount = gameState.sessionMode === 'ONLINE'
-      ? (canOnlineForfeit ? 4 : 3)
-      : (gameState.sessionMode === 'WORLD' ? 3 : 5);
-    if (menuNav.pauseIdx >= pauseCount) menuNav.pauseIdx = 0;
-    const nextPause = moveLinear(menuNav.pauseIdx, pauseCount, nav, true);
+    // `pad` is the pause owner's pad (P2's when P2 paused).
+    const items = getPauseItems();
+    if (menuNav.pauseIdx >= items.length) menuNav.pauseIdx = 0;
+    const nextPause = moveLinear(menuNav.pauseIdx, items.length, nav, true);
     if (nextPause !== menuNav.pauseIdx) {
       menuNav.pauseIdx = nextPause;
       audio.playMenuMove();
     }
-    const p2Resume = Boolean(
-      gameState.player2Active && pad2 && pad2.connected && (pad2.justPressed.start || pad2.justPressed.b)
-    );
-    if (jp.start || jp.b || p2Resume) resumeRace();
+    if (jp.start || jp.b) resumeRace();
     else if (jp.a) {
-      if (gameState.sessionMode === 'ONLINE') {
-        if (menuNav.pauseIdx === 0) resumeRace();
-        else if (canOnlineForfeit && menuNav.pauseIdx === 1) requestForfeitOnlineRace();
-        else if (menuNav.pauseIdx === (canOnlineForfeit ? 2 : 1)) uiActions.openSettings();
-        else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }
-      } else if (gameState.sessionMode === 'WORLD') {
-        if (menuNav.pauseIdx === 0) resumeRace();
-        else if (menuNav.pauseIdx === 1) uiActions.openSettings();
-        else if (worldDriveNeedsTow()) uiActions.towHome();
-        else uiActions.openGarageFromPause();
-      } else {
-        if (menuNav.pauseIdx === 0) resumeRace();
-        else if (menuNav.pauseIdx === 1) {
-          if (gameState.sessionMode === 'TOURNAMENT') requestForfeitTournamentRound();
-          else if (gameState.sessionMode === 'CONTEST') requestForfeitContest();
-          else if (gameState.sessionMode === 'TIME_TRIAL') requestForfeitTimeTrial();
-          else { audio.playMenuSelect(); restartCurrentSession(); }
-        }
-        else if (menuNav.pauseIdx === 2) { audio.playMenuSelect(); openGarage('PAUSED'); }
-        else if (menuNav.pauseIdx === 3) uiActions.openSettings();
-        else { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); }
-      }
+      const item = items[menuNav.pauseIdx];
+      if (item && item.run) item.run();
     }
   } else if (m === 'FINISHED') {
     const count = getFinishBtnCount();
@@ -8556,6 +8975,21 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (devConsole.isOpen) {
+    if (!canUseDevConsole()) devConsole.close();
+    else {
+      e.preventDefault();
+      devConsole.handleKeyDown(e);
+      return;
+    }
+  }
+  if (e.code === 'Backquote' && !e.repeat && canUseDevConsole() && !menuUI.editingBuildName) {
+    e.preventDefault();
+    keys.clear(); // release throttle/steer so the car coasts while typing
+    devConsole.open();
+    return;
+  }
+
   if (menuUI.editingBuildName) {
     if (menuUI.handleTextKeyDown(e)) {
       e.preventDefault();
@@ -8575,6 +9009,13 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  // Player 2's turn (their pause / vehicle pick): the keyboard is Player 1's, so it waits.
+  if (isP2Turn()) {
+    keys.add(e.code);
+    e.preventDefault();
+    return;
+  }
+
   // Menus ignore already-held keys and anything pressed during the open grace window.
   if (getActiveMenuSurface() && isMenuKeyBlocked(e.code)) {
     keys.add(e.code);
@@ -8586,6 +9027,14 @@ window.addEventListener('keydown', (e) => {
   const menuNavEvent = arrowNav(e);
   const menuActivate = (e.code === 'Enter' || e.code === 'Space') && !e.repeat;
   const menuDriving = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN' || gameState.mode === 'LOADING' || gameState.mode === 'GATE';
+  if (getPendingMorningReport()) {
+    if (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      if (!e.repeat) advanceMorningModal();
+    }
+    return;
+  }
+
   if (!menuDriving && !sponsorModal && (menuNavEvent || menuActivate)) {
     e.preventDefault();
     menuCursorLatched = true;
@@ -9415,7 +9864,7 @@ function stepSimulation(dt) {
         }
         if (!frozen) {
           // 1 real second = GAME_MINUTES_PER_REAL_SECOND in-game minutes.
-          worldClockAcc += dt * GAME_MINUTES_PER_REAL_SECOND;
+          worldClockAcc += dt * devWorldTimeScale;
         } else if (poi && worldPoiLatch !== poi.id) {
           const mph = Math.abs(Number(p.speed) || 0) * SPEED_TO_MPH;
           if (mph < WORLD_POI_ENTER_MPH) {
@@ -9621,6 +10070,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
 
   return {
     mode: gameState.mode,
+    devConsole: devConsole.isOpen ? devConsole.viewModel() : null,
     boot: gameState.boot,
     raceLoading: gameState.raceLoading,
     gateAuthOpen,
@@ -9628,6 +10078,8 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     gateAuthError,
     gateAuthStatus,
     sessionMode: gameState.sessionMode,
+    pauseItems: gameState.mode === 'PAUSED' ? getPauseItems() : null,
+    pauseOwner: gameState.pausedBy === 2 && gameState.player2Active ? 2 : 1,
     worldNeedsTow: gameState.sessionMode === 'WORLD' && worldDriveNeedsTow(),
     worldTowInTown: gameState.sessionMode === 'WORLD' && worldPlayerInTownFence(),
     onlinePlayerDone: gameState.sessionMode === 'ONLINE' && isRacerDone(gameState.player),
@@ -9653,6 +10105,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     pendingShipments: playerStore.getCareer().pendingShipments || [],
     sponsorModal,
     sponsorModalText: SPONSOR_MODAL_TEXT,
+    morningModal: buildMorningModalView(),
     muted: audio.isMuted(),
     connectedPads: latestPads.connectedCount,
     padName: latestPad.name,
@@ -9805,7 +10258,14 @@ function loop(now) {
   const metricsDt = catchingUp ? FIXED_DT : Math.min(0.25, elapsed);
   const visualDt = catchingUp ? Math.min(MAX_UNFOCUSED_FRAME_DT, elapsed) : metricsDt;
 
-  latestPads = gamepad.pollAll(frameDt);
+  const rawPads = gamepad.pollAll(frameDt);
+  const joinedP2 = tryJoinPlayer2(rawPads);
+  latestPads = remapPlayerPads(rawPads);
+  if (joinedP2) {
+    // The join press is consumed; it must not also pause or select.
+    latestPads = { ...latestPads, p2: { ...latestPads.p2, justPressed: { ...latestPads.p2.justPressed, start: false } } };
+  }
+  handlePlayer2PadLoss(rawPads);
   latestPad2 = latestPads.p2;
   const inRaceMode = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN';
   latestPad = gamepadMapper.map(latestPads.p1, {
@@ -9818,7 +10278,10 @@ function loop(now) {
   else gamepadMapper.resetMenuNav();
   latestPads = { ...latestPads, p1: latestPad };
   if (rumbleEnabled && inRaceMode) {
-    if (gameState.player) {
+    // P2 may hold raw slot 0 (P1 on keyboard); P1's rumble never goes to P2's pad.
+    const p2Slot = gameState.p2PadSlot === 0 ? 0 : 1;
+    const p1HasPad = !(gameState.player2Active && p2Slot === 0);
+    if (p1HasPad && gameState.player) {
       const intensity = gameState.player.rumble || 0;
       if (intensity >= 2.5) {
         gamepad.rumble(0, 0.82, 0.70, 180);
@@ -9827,26 +10290,27 @@ function loop(now) {
       } else {
         gamepad.stopRumble(0);
       }
-    } else {
+    } else if (p1HasPad) {
       gamepad.stopRumble(0);
     }
     if (gameState.player2Active && gameState.player2) {
       const intensity = gameState.player2.rumble || 0;
       if (intensity >= 2.5) {
-        gamepad.rumble(1, 0.82, 0.70, 180);
+        gamepad.rumble(p2Slot, 0.82, 0.70, 180);
       } else if (!gameState.player2.exploded && (gameState.player2.controllerRumble || 0) > 0.05 && gameState.player2.integrity < 30) {
-        gamepad.rumble(1, 0.12, 0.28, 110);
+        gamepad.rumble(p2Slot, 0.12, 0.28, 110);
       } else {
-        gamepad.stopRumble(1);
+        gamepad.stopRumble(p2Slot);
       }
     } else {
-      gamepad.stopRumble(1);
+      gamepad.stopRumble(p2Slot);
     }
   } else {
     gamepad.stopRumble(0);
     gamepad.stopRumble(1);
   }
-  if (latestPad.anyInput || latestPad2.anyInput) {
+  // Only Player 1's devices decide P1's input scheme (P2's pad never does).
+  if (latestPad.anyInput) {
     const switched = lastInputDevice !== 'gamepad';
     lastInputDevice = 'gamepad';
     if (switched && settingsModal && settingsTab === 'controls') syncControlsTiltListening();
@@ -10069,9 +10533,10 @@ function loop(now) {
   // Render full Canvas Menu UI whenever not actively driving, OR when Race Status overlay is active
   const inRace = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN';
   const showRaceOverlay = inRace && isRaceStatusOverlayActive();
+  const devConsoleOverRace = inRace && devConsole.isOpen && !showRaceOverlay;
   if (inRace) {
-    uiCanvas.classList.toggle('hidden', !showRaceOverlay);
-    uiCanvas.style.pointerEvents = showRaceOverlay ? 'none' : '';
+    uiCanvas.classList.toggle('hidden', !showRaceOverlay && !devConsoleOverRace);
+    uiCanvas.style.pointerEvents = (showRaceOverlay || devConsoleOverRace) ? 'none' : '';
   } else {
     uiCanvas.style.pointerEvents = '';
   }
@@ -10090,6 +10555,8 @@ function loop(now) {
   } else if (showRaceOverlay) {
     const vm = buildMenuViewModel(null, true);
     menuUI.render(vm, frameDt);
+  } else if (devConsoleOverRace) {
+    menuUI.render({ mode: gameState.mode, devConsoleOnly: true, devConsole: devConsole.viewModel() }, frameDt);
   }
 
   scheduleLoop();

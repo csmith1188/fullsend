@@ -586,6 +586,35 @@ router.post('/career/advance-day', async (req, res) => {
   }
 });
 
+router.post('/career/ack-morning', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.ackMorningReport(db, userId);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/ack-morning error:', err);
+    return res.status(500).json({ error: 'Failed to acknowledge morning report' });
+  }
+});
+
+router.post('/career/tow', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.towHome(db, userId, {
+      inTown: Boolean(req.body?.inTown),
+      endDay: Boolean(req.body?.endDay),
+    });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/tow error:', err);
+    return res.status(500).json({ error: 'Failed to record tow' });
+  }
+});
+
 router.post('/career/ack-sponsor', async (req, res) => {
   try {
     const userId = req.session.userId;
@@ -2224,6 +2253,11 @@ router.post('/races/tournament/start', async (req, res) => {
       player2Active: Boolean(req.body?.player2Active),
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
+      fromWorld: Boolean(req.body?.fromWorld),
+      homeBuildId: typeof req.body?.homeBuildId === 'string' ? req.body.homeBuildId : null,
+      homeBuildIds: Array.isArray(req.body?.homeBuildIds)
+        ? req.body.homeBuildIds.filter((id) => typeof id === 'string').slice(0, 2)
+        : null,
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TOURNAMENT')) {
       result.data.authorityMode = 'live';
@@ -2251,6 +2285,23 @@ router.post('/races/tournament/select-build', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/races/tournament/select-build error:', err);
     return res.status(500).json({ code: 'SELECT_BUILD_FAILED', error: 'Failed to switch tournament build' });
+  }
+});
+
+router.post('/races/tournament/abandon', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
+
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.recordTournamentAbandon(db, {
+      userId,
+      tournamentId: req.body?.tournamentId,
+    });
+    return sendSettlementResult(res, result);
+  } catch (err) {
+    console.error('[API] POST /api/races/tournament/abandon error:', err);
+    return res.status(500).json({ code: 'ABANDON_FAILED', error: 'Failed to record tournament quit' });
   }
 });
 
@@ -2819,6 +2870,23 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/teacher/settings error:', err);
     return res.status(500).json({ error: 'Failed to save teacher settings' });
+  }
+});
+
+// Teacher developer console (` key in-game): edits the teacher's own save only.
+router.post('/teacher/dev', requireTeacher, async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const command = String(req.body?.command || '').slice(0, 32);
+    const args = Array.isArray(req.body?.args) ? req.body.args.slice(0, 8).map((a) => String(a).slice(0, 32)) : [];
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.applyTeacherDevCommand(db, userId, command, args);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/teacher/dev error:', err);
+    return res.status(500).json({ error: 'Dev command failed' });
   }
 });
 

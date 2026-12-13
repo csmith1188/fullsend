@@ -12,10 +12,29 @@ import {
   getInstalledPartsForSlot,
   isBuildBare,
   computeBuildStats,
+  ALL_SLOTS,
+  checkPartRequirements,
+  getRainforestPrice,
+  isToolPart,
 } from './parts-data.js';
+import { clockMinutes } from './career-calendar.js';
 
 export const CHASSIS_CARGO_COST = 8;
 export const PART_CARGO_COST = 1;
+
+/** Always-present dock slot: Pit Girl's tow truck. Its contents travel to every tournament. */
+export const PIT_GIRL_TOW_KEY = 'tow:pitgirl';
+export const PIT_GIRL_TOW_CAPACITY = 8;
+export const PIT_GIRL_TOW_LOCK = Object.freeze({ startHour: 16, endHour: 20 });
+
+/** Pit Girl is out with the truck 4:00 PM - 8:00 PM; no loading/unloading then. */
+export function isPitGirlTowLocked(career) {
+  if (!career) return false;
+  const m = clockMinutes(career);
+  return m >= PIT_GIRL_TOW_LOCK.startHour * 60 && m < PIT_GIRL_TOW_LOCK.endHour * 60;
+}
+
+const TOW_LOCKED_ERROR = 'Pit Girl is out with the tow (4PM-8PM). Tow is locked.';
 
 export function isTrailerDef(def) {
   return Boolean(def && def.capabilities && def.capabilities.trailer);
@@ -116,6 +135,14 @@ export function listContainers(state) {
       });
     }
   }
+  out.push({
+    key: PIT_GIRL_TOW_KEY,
+    kind: 'tow',
+    name: 'PIT GIRL TOW',
+    capacity: PIT_GIRL_TOW_CAPACITY,
+    holds: 'haul',
+    locked: isPitGirlTowLocked(state && state.career),
+  });
   return out;
 }
 
@@ -261,6 +288,7 @@ export function canLoad(state, key, item) {
   const container = findContainer(state, key);
   if (!container) return { ok: false, error: 'Container not found.' };
   if (!item) return { ok: false, error: 'Nothing to load.' };
+  if (container.locked) return { ok: false, error: TOW_LOCKED_ERROR };
   if (item.kind === 'chassis') {
     const build = (state.builds || []).find((b) => b && b.id === item.buildId);
     if (!build || build.listedForSale) return { ok: false, error: 'Chassis not found.' };
@@ -321,6 +349,7 @@ export function loadCargo(state, key, item) {
 export function unloadCargo(state, key, item) {
   const container = findContainer(state, key);
   if (!container) return { ok: false, error: 'Container not found.' };
+  if (container.locked) return { ok: false, error: TOW_LOCKED_ERROR };
   if (item && item.kind === 'chassis') {
     const build = (state.builds || []).find((b) => b && b.id === item.buildId && b.stowedIn === key);
     if (!build) return { ok: false, error: 'That chassis is not in this container.' };
@@ -331,6 +360,107 @@ export function unloadCargo(state, key, item) {
   if (!found || found.inst.stowedIn !== key) return { ok: false, error: 'That part is not in this container.' };
   found.inst.stowedIn = null;
   return { ok: true };
+}
+
+/**
+ * What a player brought to a POI: the driven car, everything in its bed and its
+ * trailer, plus (at tournaments) the Pit Girl Tow.
+ * @returns {{ containerKeys: string[], buildIds: Set<string> }}
+ */
+export function getRacePool(state, { homeBuildIds = null, homeBuildId = null, includeTow = false } = {}) {
+  const containerKeys = [];
+  const buildIds = new Set();
+  const builds = (state && state.builds) || [];
+  const ids = Array.isArray(homeBuildIds) ? homeBuildIds.slice() : [];
+  if (homeBuildId != null) ids.push(homeBuildId);
+  for (const id of ids) {
+    if (id == null || buildIds.has(id)) continue;
+    const home = builds.find((b) => b && b.id === id);
+    if (!home || home.listedForSale || home.isMinivan) continue;
+    buildIds.add(home.id);
+    containerKeys.push(buildContainerKey(home.id));
+    const trailer = getInstalledTrailer(home);
+    if (trailer && trailer.inst.uid) containerKeys.push(partContainerKey(trailer.inst.uid));
+  }
+  if (includeTow) containerKeys.push(PIT_GIRL_TOW_KEY);
+  const keySet = new Set(containerKeys);
+  for (const b of builds) {
+    if (b && !b.listedForSale && b.stowedIn && keySet.has(b.stowedIn)) buildIds.add(b.id);
+  }
+  return { containerKeys, buildIds };
+}
+
+function partSortPrice(inst) {
+  const def = PARTS_CATALOG[inst.partId];
+  return def ? getRainforestPrice(def.baseCost, inst.quality) : 0;
+}
+
+/**
+ * Swap broken installed parts on `buildId` for intact spares stowed in `containerKeys`.
+ * Highest quality first, then highest price. The broken part takes the spare's cargo spot.
+ * @returns {{ swaps: object[], changed: boolean }}
+ */
+export function applyRaceInventorySpareSwaps(state, buildId, containerKeys = []) {
+  const swaps = [];
+  const build = state && Array.isArray(state.builds)
+    ? state.builds.find((b) => b && b.id === buildId)
+    : null;
+  if (!build || !build.parts || !Array.isArray(state.inventory)) return { swaps, changed: false };
+  const keySet = new Set(containerKeys || []);
+  if (keySet.size === 0) return { swaps, changed: false };
+
+  const trySwap = (slotKey, broken, place) => {
+    const others = getAllInstalledParts(build).filter((p) => p && p !== broken);
+    const candidates = state.inventory.filter((p) => {
+      if (!p || p.broken || p.listedForSale || !p.stowedIn || !keySet.has(p.stowedIn)) return false;
+      const def = PARTS_CATALOG[p.partId];
+      if (!def || def.slot !== slotKey) return false;
+      if (isTrailerDef(def) || isCrateDef(def) || isToolPart(def)) return false;
+      if (others.some((o) => o.partId === p.partId)) return false;
+      return checkPartRequirements(def, build, p.quality).ok;
+    });
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => {
+      const qa = QUALITY_RANK[a.quality] ?? 1;
+      const qb = QUALITY_RANK[b.quality] ?? 1;
+      if (qb !== qa) return qb - qa;
+      return partSortPrice(b) - partSortPrice(a);
+    });
+    const spare = candidates[0];
+    const fromKey = spare.stowedIn;
+    const invIdx = state.inventory.indexOf(spare);
+    state.inventory.splice(invIdx, 1);
+    delete spare.stowedIn;
+    place(spare);
+    broken.stowedIn = fromKey;
+    state.inventory.push(broken);
+    const spareDef = PARTS_CATALOG[spare.partId];
+    const brokenDef = PARTS_CATALOG[broken.partId];
+    swaps.push({
+      slotKey,
+      removed: { uid: broken.uid, partId: broken.partId, name: brokenDef ? brokenDef.name : broken.partId },
+      installed: {
+        uid: spare.uid,
+        partId: spare.partId,
+        name: spareDef ? spareDef.name : spare.partId,
+        quality: spare.quality,
+      },
+    });
+  };
+
+  for (const slot of ALL_SLOTS) {
+    const val = build.parts[slot.key];
+    if (!val) continue;
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i++) {
+        const inst = val[i];
+        if (inst && inst.broken) trySwap(slot.key, inst, (spare) => { val[i] = spare; });
+      }
+    } else if (val.broken) {
+      trySwap(slot.key, val, (spare) => { build.parts[slot.key] = spare; });
+    }
+  }
+  return { swaps, changed: swaps.length > 0 };
 }
 
 export function tradeUpPreview(parts) {

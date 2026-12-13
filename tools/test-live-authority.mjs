@@ -17,7 +17,13 @@ import {
 } from '../server/race-settlement.mjs';
 import { PrivateRaceRoom } from '../server/private-race-room.mjs';
 import { buildRaceDescriptor } from '../public/src/race-sim.js';
-import { makeStarterBuild, loadPlayerSave } from '../server/player-service.mjs';
+import {
+  makeStarterBuild,
+  loadPlayerSave,
+  withUserLock,
+  loadPlayerStateUnlocked,
+  savePlayerStateUnlocked,
+} from '../server/player-service.mjs';
 import { VEHICLES, applyBuildToSpec } from '../public/src/config.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { createRacer, handleIntegrityDepleted } from '../public/src/physics.js';
@@ -214,11 +220,30 @@ async function main() {
   );
   twoPlayerRoom.close();
 
+  // Split-screen P2 must race a different car than P1.
+  await withUserLock(1, async () => {
+    const st = await loadPlayerStateUnlocked(db, 1);
+    const p2Car = makeStarterBuild();
+    p2Car.name = 'P2 CAR';
+    st.builds.push(p2Car);
+    await savePlayerStateUnlocked(db, 1, st);
+  });
+  const p2CarIdx = (await loadPlayerSave(db, 1)).builds.findIndex((b) => b.name === 'P2 CAR');
+  const sameCar = await startContestSession(db, {
+    userId: 1,
+    cupId: 'green-circle',
+    classId: 'LOW',
+    player2Active: true,
+    player2BuildIdx: (await loadPlayerSave(db, 1)).activeBuildIdx,
+    clientRequestId: 'live-contest-same-car',
+  });
+  assert.equal(sameCar.code, 'SAME_VEHICLE', 'P2 cannot race P1\'s car');
   const contestStart = await startContestSession(db, {
     userId: 1,
     cupId: 'green-circle',
     classId: 'LOW',
     player2Active: true,
+    player2BuildIdx: p2CarIdx,
     clientRequestId: 'live-contest-test',
   });
   assert.equal(contestStart.ok, true, contestStart.error);

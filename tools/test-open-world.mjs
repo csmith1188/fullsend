@@ -14,6 +14,12 @@ import {
   cargoWeightForBuild,
   computeBuildStatsWithCargo,
   partContainerKey,
+  unloadCargo,
+  listContainers,
+  getRacePool,
+  applyRaceInventorySpareSwaps,
+  isPitGirlTowLocked,
+  PIT_GIRL_TOW_KEY,
 } from '../public/src/cargo.js';
 import { computeBuildStats, PARTS_CATALOG } from '../public/src/parts-data.js';
 import {
@@ -96,6 +102,57 @@ const bareTow = computeBuildStats(tow);
 assert.equal(withCargo.cargoWeight, cargoLbs);
 assert.equal(withCargo.totalWeight, bareTow.totalWeight + cargoLbs);
 assert.ok(partContainerKey(trailer.uid) === 'p:trail');
+
+// Pit Girl Tow: always present, locked 4PM-8PM.
+const towState = {
+  builds: [],
+  inventory: [{ uid: 'tw1', partId: 'tires_28', quality: 'STANDARD', broken: false }],
+  activeBuildIdx: 0,
+  career: { ...makeDefaultCareer(), hour: 15, minute: 0 },
+};
+const towC = listContainers(towState).find((c) => c.key === PIT_GIRL_TOW_KEY);
+assert.ok(towC && towC.capacity === 8 && towC.kind === 'tow', 'Pit Girl Tow always exists with 8 cargo');
+assert.equal(loadCargo(towState, PIT_GIRL_TOW_KEY, { kind: 'part', uid: 'tw1' }).ok, true);
+towState.career.hour = 17;
+assert.equal(isPitGirlTowLocked(towState.career), true);
+assert.equal(unloadCargo(towState, PIT_GIRL_TOW_KEY, { kind: 'part', uid: 'tw1' }).ok, false, 'Tow locked at 5PM');
+towState.career.hour = 16;
+assert.equal(isPitGirlTowLocked(towState.career), true, '4:00PM is locked');
+towState.career.hour = 20;
+assert.equal(unloadCargo(towState, PIT_GIRL_TOW_KEY, { kind: 'part', uid: 'tw1' }).ok, true, 'Tow unlocked at 8PM');
+
+// Race pool: driven car + bed + trailer (+ tow at tournaments).
+const towChassis = { id: 'towcar', name: 'T', chassisId: 'truck', chassisQuality: 'STANDARD', parts: {}, stowedIn: PIT_GIRL_TOW_KEY };
+state.builds.push(towChassis);
+const poolNoTow = getRacePool(state, { homeBuildId: 'tow' });
+assert.deepEqual([...poolNoTow.buildIds].sort(), ['race', 'tow']);
+assert.deepEqual(poolNoTow.containerKeys, ['b:tow', 'p:trail']);
+const poolTow = getRacePool(state, { homeBuildId: 'tow', includeTow: true });
+assert.ok(poolTow.buildIds.has('towcar') && poolTow.containerKeys.includes(PIT_GIRL_TOW_KEY));
+assert.equal(getRacePool(state, { homeBuildId: null, includeTow: true }).buildIds.size, 1, 'Minivan: tow only');
+// Split screen: P2's car parked at the POI adds its own bed/trailer.
+const p2Home = { id: 'p2home', name: 'P2', chassisId: 'truck', chassisQuality: 'STANDARD', parts: {} };
+state.builds.push(p2Home);
+const pool2 = getRacePool(state, { homeBuildIds: ['tow', 'p2home'] });
+assert.ok(pool2.buildIds.has('p2home') && pool2.buildIds.has('race') && pool2.buildIds.has('tow'));
+assert.ok(pool2.containerKeys.includes('b:p2home') && pool2.containerKeys.includes('p:trail'));
+
+// Spare swap: best quality, then best price; broken part takes the spare's spot.
+const brokenTire = { uid: 'bt', partId: 'tires_28', quality: 'STANDARD', broken: true };
+const swapBuild = { id: 'sw', name: 'SW', chassisId: 'truck', chassisQuality: 'STANDARD', parts: { tires: brokenTire } };
+const swapState = {
+  builds: [swapBuild],
+  inventory: [
+    { uid: 's_std', partId: 'tires_28', quality: 'STANDARD', broken: false, stowedIn: 'b:sw' },
+    { uid: 's_high', partId: 'tires_28', quality: 'HIGH', broken: false, stowedIn: PIT_GIRL_TOW_KEY },
+    { uid: 's_home', partId: 'tires_28', quality: 'HIGH', broken: false },
+  ],
+};
+const swapRes = applyRaceInventorySpareSwaps(swapState, 'sw', ['b:sw', PIT_GIRL_TOW_KEY]);
+assert.equal(swapRes.swaps.length, 1);
+assert.equal(swapBuild.parts.tires.uid, 's_high');
+assert.equal(swapState.inventory.find((p) => p.uid === 'bt').stowedIn, PIT_GIRL_TOW_KEY);
+assert.equal(swapState.inventory.length, 3, 'Swap is one-for-one');
 
 const preview = tradeUpPreview([
   { quality: 'LOW' },

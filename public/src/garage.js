@@ -18,6 +18,7 @@ import {
   PART_GARAGE_SPACE,
 } from './parts-data.js';
 import { computeBuildStatsWithCargo } from './cargo.js';
+import { MINIVAN_COLOR } from './world-drive.js';
 
 export const LIVERY_COLORS = [
   { name: 'COBALT', rgb: [45, 165, 255], hex: '#2da5ff' },
@@ -40,6 +41,8 @@ export class GarageController {
     this.viewOnly = false;
     this.inspectedListing = null;
     this.previewBuildIdx = null;
+    /** Non-fleet vehicle shown by pause VIEW CAR (e.g. Mom's Minivan). */
+    this.previewBuild = null;
     this.baseSuvImg = null;
     this.bodyBaseSheets = {};
     this.previewSheets = new Map();
@@ -52,10 +55,11 @@ export class GarageController {
     this.previewSheets.clear();
   }
 
-  setViewOnly(viewOnly, inspectedListing = null, previewBuildIdx = null) {
+  setViewOnly(viewOnly, inspectedListing = null, previewBuildIdx = null, previewBuild = null) {
     this.viewOnly = Boolean(viewOnly);
     this.inspectedListing = this.viewOnly ? (inspectedListing || null) : null;
-    if (!this.viewOnly || this.inspectedListing) {
+    this.previewBuild = (this.viewOnly && !this.inspectedListing && previewBuild) ? previewBuild : null;
+    if (!this.viewOnly || this.inspectedListing || this.previewBuild) {
       this.previewBuildIdx = null;
     } else if (Number.isInteger(previewBuildIdx) && previewBuildIdx >= 0) {
       this.previewBuildIdx = previewBuildIdx;
@@ -87,7 +91,14 @@ export class GarageController {
     }
   }
 
+  /** The non-fleet vehicle pause VIEW CAR is showing, if any. */
+  getPreviewBuild() {
+    return this.viewOnly ? this.previewBuild : null;
+  }
+
   getDisplayedBuildIndex() {
+    // Non-fleet preview (Mom's Minivan) matches no fleet slot.
+    if (this.viewOnly && this.previewBuild) return -1;
     const builds = this.store.getBuilds();
     if (this.viewOnly && this.previewBuildIdx !== null && builds.length > 0) {
       return Math.max(0, Math.min(builds.length - 1, this.previewBuildIdx));
@@ -127,11 +138,18 @@ export class GarageController {
   _buildWithStats(b) {
     if (!b) return null;
     // FaceSpace inspect listings are not the player's fleet — skip cargo.
-    const stats = (this.inspectedListing && this.inspectedListing.build === b)
+    // Mom's Minivan is not in the fleet either — no cargo, fixed white paint.
+    const outsideFleet = b.isMinivan || (this.inspectedListing && this.inspectedListing.build === b);
+    const stats = outsideFleet
       ? computeBuildStats(b)
       : computeBuildStatsWithCargo(b, this._cargoState());
     const colIdx = getBuildColorIdx(b);
     const col = LIVERY_COLORS[colIdx] || LIVERY_COLORS[0];
+    if (b.isMinivan) {
+      const [r, g, bl] = MINIVAN_COLOR;
+      const hex = `#${[r, g, bl].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+      return { build: b, stats, colorIdx: colIdx, color: MINIVAN_COLOR, colorHex: hex };
+    }
     return { build: b, stats, colorIdx: colIdx, color: col.rgb, colorHex: col.hex };
   }
 
@@ -148,6 +166,9 @@ export class GarageController {
   getDisplayedBuildWithStats() {
     if (this.viewOnly && this.inspectedListing && this.inspectedListing.build) {
       return this._buildWithStats(this.inspectedListing.build);
+    }
+    if (this.viewOnly && this.previewBuild) {
+      return this._buildWithStats(this.previewBuild);
     }
     const builds = this.store.getBuilds();
     const b = builds[this.getDisplayedBuildIndex()] || this.store.getActiveBuild();
@@ -417,7 +438,9 @@ export class GarageController {
   drawTurntable(ctx, cx, cy, scale = 2.6) {
     const info = this.getDisplayedBuildWithStats();
     if (!info) return;
-    const sheet = this.getPreviewSheet(info.stats.body, info.colorIdx);
+    const sheet = info.build && info.build.isMinivan
+      ? this.getPreviewSheetByRgb(info.stats.body, info.color)
+      : this.getPreviewSheet(info.stats.body, info.colorIdx);
 
     ctx.save();
     ctx.imageSmoothingEnabled = false;
