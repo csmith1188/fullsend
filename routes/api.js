@@ -4,6 +4,7 @@ const path = require('path');
 const express = require('express');
 const config = require('../lib/config');
 const db = require('../lib/db');
+const formbarInventory = require('../lib/formbar-inventory');
 const { get, all, run } = db;
 const {
   issueStudentMasteryAttempts,
@@ -699,6 +700,37 @@ router.post('/cargo/load', async (req, res) => {
   }
 });
 
+// Dock > CRATED: bare chassis stored as Formbar inventory items.
+// open = read Formbar, load/unload = local only, settle = push the difference to Formbar.
+const CRATED_ACTIONS = {
+  open: (svc, uid, ctx) => svc.openCrated(db, uid, ctx),
+  load: (svc, uid, ctx, body) => svc.loadCrated(db, uid, { buildId: body?.buildId }),
+  unload: (svc, uid, ctx, body) => svc.unloadCrated(db, uid, { chassisId: body?.chassisId, colorIdx: body?.colorIdx }),
+  settle: (svc, uid, ctx) => svc.settleCrated(db, uid, ctx),
+};
+
+router.post('/crated/:action', async (req, res) => {
+  const action = CRATED_ACTIONS[req.params.action];
+  if (!action) return res.status(404).json({ error: 'Unknown crate action' });
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const formbarId = await ensureSessionFormbarId(req);
+    if (formbarId == null) return res.status(503).json({ error: 'Formbar crates unavailable: no Formbar account linked.' });
+    if (!formbarInventory.isConfigured() || !config.crateItemStartId) {
+      return res.status(503).json({ error: 'Formbar crates unavailable on this server.' });
+    }
+    const { playerService } = await loadEsmModules();
+    const ctx = { formbarId, inv: formbarInventory, startId: config.crateItemStartId };
+    const result = await action(playerService, userId, ctx, req.body);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error(`[API] POST /api/crated/${req.params.action} error:`, err);
+    return res.status(500).json({ error: 'Failed to update crates' });
+  }
+});
+
 router.post('/shop/repair', async (req, res) => {
   try {
     const userId = req.session.userId;
@@ -949,7 +981,6 @@ router.patch('/player/builds/:buildId', async (req, res) => {
     const { playerService } = await loadEsmModules();
     const result = await playerService.updateBuildCosmetics(db, userId, String(req.params.buildId || ''), {
       name: req.body?.name,
-      colorIdx: req.body?.colorIdx,
     });
     if (!result.ok) return res.status(400).json({ error: result.error });
     return res.json({ ok: true, player: result.player });
@@ -1788,6 +1819,38 @@ router.post('/quiz/job/answer', async (req, res) => {
       return res.status(400).json({ error: 'Job quiz question unavailable' });
     }
 
+    const { playerService } = await loadEsmModules();
+
+    // Jobs close at 6PM: a shift already open past closing ends without grading or paying.
+    const preState = await playerService.loadPlayerSave(db, userId);
+    const preGate = playerService.assertCareerAction(preState.career, 'job');
+    if (!preGate.ok) {
+      req.session.activeJobQuiz = null;
+      return req.session.save(() => res.json({
+        correct: false,
+        answered: false,
+        shiftOver: true,
+        error: preGate.error,
+        code: preGate.code,
+        reward: 0,
+        correctAnswerText: null,
+        hasJob: active.mode !== 'JOB_HUNT',
+        mode: active.mode,
+        fired: false,
+        hired: false,
+        raised: false,
+        done: true,
+        missStreak: active.missStreak || 0,
+        maxMisses: Number(active.maxMisses) || JOB_MAX_MISS_STREAK,
+        hireStreak: active.hireStreak || 0,
+        requiredHireStreak: Number(active.requiredHireStreak) || JOB_HIRE_STREAK,
+        correctCount: active.correctCount,
+        earnedCash: active.earnedCash,
+        playerMoney: null,
+        nextQuestion: null,
+      }));
+    }
+
     let graded;
     try {
       graded = await resolveQuestionCorrectness(req, currentQ, choiceIdx);
@@ -1825,7 +1888,6 @@ router.post('/quiz/job/answer', async (req, res) => {
     const isJobHunt = active.mode === 'JOB_HUNT';
     const maxMisses = Number(active.maxMisses) || JOB_MAX_MISS_STREAK;
     const requiredHireStreak = Number(active.requiredHireStreak) || JOB_HIRE_STREAK;
-    const { playerService } = await loadEsmModules();
 
     let reward = 0;
     let playerMoney = null;
@@ -2011,10 +2073,11 @@ router.post('/quiz/job/answer', async (req, res) => {
       nextQuestion: sanitizeQuestionForClient(nextQ),
     });
 
-    // Jobs close after 6PM or when the day rolls over
-    const hour = Number(result.career?.hour);
-    if (result.advancedDay || (Number.isFinite(hour) && hour > 18)) {
+    // Jobs close after 6PM or when the day rolls over: this answer counts, then the shift ends.
+    const closed = result.career && !playerService.assertCareerAction(result.career, 'job').ok;
+    if (result.advancedDay || closed) {
       result.done = true;
+      result.shiftOver = true;
       result.nextQuestion = null;
       req.session.activeJobQuiz = null;
     }
@@ -2271,6 +2334,7 @@ router.post('/races/tournament/start', async (req, res) => {
       homeBuildIds: Array.isArray(req.body?.homeBuildIds)
         ? req.body.homeBuildIds.filter((id) => typeof id === 'string').slice(0, 2)
         : null,
+      startIntegrityByBuild: req.body?.startIntegrityByBuild || null,
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TOURNAMENT')) {
       result.data.authorityMode = 'live';
@@ -2398,6 +2462,7 @@ router.post('/races/contest/start', async (req, res) => {
       player2Active: Boolean(req.body?.player2Active),
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
+      startIntegrityByBuild: req.body?.startIntegrityByBuild || null,
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_CONTEST')) {
       result.data.authorityMode = 'live';

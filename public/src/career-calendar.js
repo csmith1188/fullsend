@@ -12,6 +12,7 @@ export const EVENING_HOUR = 18; // Jobs and contests close after 6:00 PM
 export const TOURNAMENT_ENTRY_HOUR = 12; // Saturday tournaments must be started at or before noon
 export const CONTEST_START_HOUR = 19; // Contests take place at 7:00 PM
 export const TOURNAMENT_FIRST_RACE_HOUR = 13; // Round 1 starts at 1:00 PM
+export const RACE_END_HOUR = 21; // Finishing/quitting a contest or tournament jumps to 9:00 PM
 export const DAY_END_HOUR = 24; // Midnight rolls the calendar; clock continues at 12:00 AM
 export const NOON_HOUR = 12;
 /** Open-world pace: 1 real second advances this many career minutes. */
@@ -257,6 +258,35 @@ function sanitizeLedger(raw) {
   };
 }
 
+const CRATE_KEY_RE = /^[a-z0-9_]{1,32}:\d{1,2}$/;
+
+function sanitizeCrateCounts(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [key, val] of Object.entries(raw)) {
+    if (!CRATE_KEY_RE.test(key)) continue;
+    const n = Math.max(0, Math.min(9999, Math.round(Number(val) || 0)));
+    if (n > 0) out[key] = n;
+  }
+  return out;
+}
+
+/**
+ * Open Dock crate session (see server settleCrated). counts = what the player has now,
+ * baseline = what Formbar held when the Dock opened, unpacked = builds made from crates
+ * this session. null when nothing is waiting to sync.
+ */
+function sanitizeCrateSync(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    counts: sanitizeCrateCounts(raw.counts),
+    baseline: sanitizeCrateCounts(raw.baseline),
+    unpacked: Array.isArray(raw.unpacked)
+      ? raw.unpacked.map((id) => String(id || '').slice(0, 64)).filter(Boolean).slice(-200)
+      : [],
+  };
+}
+
 export function sanitizeCareer(raw) {
   const d = makeDefaultCareer();
   if (!raw || typeof raw !== 'object') return d;
@@ -301,6 +331,7 @@ export function sanitizeCareer(raw) {
       ? raw.dayLog.map(sanitizeDayEvent).filter(Boolean).slice(-DAY_LOG_CAP)
       : [],
     morningReport: sanitizeMorningReport(raw.morningReport),
+    crateSync: sanitizeCrateSync(raw.crateSync),
   };
   // Carry unsaved ledger rows through re-sanitizing (ensureCareer). The server strips
   // this field before writing career_json, so it is never persisted.

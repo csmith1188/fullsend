@@ -19,7 +19,7 @@ node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simu
 node tools/test-part-plugins.mjs       # Verify part auto-discovery, hook stacking, and template parity
 ```
 
-Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Diagnostic endpoint: `GET /debug` (teacher-only).
+Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`, `FORMBAR_CRATE_ITEM_START_ID` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Dock crates need `API_KEY` to belong to a Formbar **Manager** (`global.users.manage`, for POST/DELETE on another user's inventory), and `FORMBAR_CRATE_ITEM_START_ID` = the first id inserted by `db/formbar-crated-chassis.sql` (run against the Formbar DB). Diagnostic endpoint: `GET /debug` (teacher-only).
 
 ---
 
@@ -31,6 +31,7 @@ Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_C
   - `GET/PUT /api/player` — career save (`money`, `activeBuildIdx`, `builds`, `inventory`).
   - `GET /api/leaderboards`, `POST /api/leaderboards/:mapId` — shared top-6 Time Trial boards (auto-seeded with 5 rivals).
   - `GET /api/ledger` — itemized cash ledger (per-category all-time sums + newest 500 rows) for the Office Ledger menu.
+  - `POST /api/crated/{open,load,unload,settle}` — Dock CRATED container: bare chassis stored as Formbar inventory items (`public/src/crated.js`, `lib/formbar-inventory.js`). Pending changes live in `career.crateSync` until settled on Dock close.
   - `POST /api/quiz/start`, `POST /api/quiz/answer` — server-side Mechanic Skill Check sessions (teachers auto-skip).
 - `lib/config.js`, `lib/formbar-http.js`, `lib/formbar-auth.js`, `lib/db.js`, `lib/quizbank-client.js` — Formbar 3 client/API URL split, Bearer login verify + API-key REST, Promise-wrapped `sqlite3`, QuizBank mastery client (`POST /api/mastery/question` + `POST /api/mastery/answer` to advance `task_mastery`; override/DEFAULT_URL_PICK stay local-graded).
 - `db/init.sql`, `db/init-db.js`, `db/migrate-all.js` — SQLite schema (`users`, `player_saves`, `leaderboard_entries`, `ledger_entries`). Money changes call `recordLedger()` (`public/src/career-calendar.js`); `savePlayerStateRaw` flushes the queued `career.pendingLedger` rows into `ledger_entries`.

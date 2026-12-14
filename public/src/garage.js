@@ -16,21 +16,13 @@ import {
   buildHasPartId,
   isUnlimitedSlot,
   PART_GARAGE_SPACE,
+  LIVERY_COLORS,
 } from './parts-data.js';
 import { computeBuildStatsWithCargo } from './cargo.js';
 import { MINIVAN_COLOR } from './world-drive.js';
 
-export const LIVERY_COLORS = [
-  { name: 'COBALT', rgb: [45, 165, 255], hex: '#2da5ff' },
-  { name: 'CRIMSON', rgb: [245, 62, 54], hex: '#f53e36' },
-  { name: 'SUNBURST', rgb: [255, 198, 36], hex: '#ffc624' },
-  { name: 'TOXIC', rgb: [62, 224, 96], hex: '#3ee060' },
-  { name: 'AMETHYST', rgb: [186, 86, 255], hex: '#ba56ff' },
-  { name: 'TANGERINE', rgb: [255, 128, 36], hex: '#ff8024' },
-  { name: 'BAJA TEAL', rgb: [48, 214, 206], hex: '#30d6ce' },
-  { name: 'RALLY MAGENTA', rgb: [245, 76, 172], hex: '#f54cac' },
-  { name: 'ARCTIC SILVER', rgb: [212, 226, 244], hex: '#d4e2f4' },
-];
+// Livery data lives in parts-data.js (shared with the server); re-exported here for existing imports.
+export { LIVERY_COLORS };
 
 export class GarageController {
   constructor(playerStore, callbacks = {}) {

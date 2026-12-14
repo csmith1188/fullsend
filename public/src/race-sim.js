@@ -33,7 +33,7 @@ import { initAIProfile, computeAIInput } from './ai.js';
 import { isInTimeStop, WORLD_SPEED_CAP_MPH } from './world-pois.js';
 import { respawnWorldTraffic } from './world-drive.js';
 
-export const SIM_PROTOCOL_VERSION = 3;
+export const SIM_PROTOCOL_VERSION = 4;
 export { EXTRA_PARTS, detachRaceExtras, reattachRaceExtras, buildRaceExtrasStash } from './race-extras.js';
 export const FIXED_DT = 1 / 60;
 export const MAX_REPLAY_TICKS = 60 * 60 * 15; // 15 minutes max per race
@@ -44,6 +44,33 @@ export { TOURNAMENT_POINTS };
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Starting integrity for a human car, from a { [buildId]: integrity } map recorded
+ * when the player arrived at a track POI. Cars not in the map (or no map) start full.
+ */
+export function resolveStartIntegrity(startIntegrityByBuild, buildId) {
+  if (!startIntegrityByBuild || typeof startIntegrityByBuild !== 'object' || buildId == null) return 100;
+  const v = Number(startIntegrityByBuild[buildId]);
+  if (!Number.isFinite(v)) return 100;
+  return clamp(Math.round(v * 100) / 100, 1, 100);
+}
+
+/** Sanitize a client-sent { [buildId]: integrity } map (string keys, 1..100 values, max 4). */
+export function sanitizeStartIntegrityMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  let n = 0;
+  for (const [id, val] of Object.entries(raw)) {
+    if (n >= 4) break;
+    if (typeof id !== 'string' || id.length === 0 || id.length > 64) continue;
+    const v = Number(val);
+    if (!Number.isFinite(v)) continue;
+    out[id] = clamp(Math.round(v * 100) / 100, 1, 100);
+    n += 1;
+  }
+  return n > 0 ? out : null;
 }
 
 /**
@@ -353,6 +380,8 @@ export function buildRaceDescriptor({
   p1CargoWeightLbs = 0,
   p2CargoWeightLbs = 0,
   cargoState = null,
+  // { [buildId]: integrity } recorded at a track POI; contests/tournaments only.
+  startIntegrityByBuild = null,
 }) {
   const mapDef = MAPS.find((m) => m.id === mapId) || MAPS[0];
   const weatherMode = getWeatherMode(weather, isRain != null ? Boolean(isRain) : undefined);
@@ -416,6 +445,8 @@ export function buildRaceDescriptor({
     p1Extras,
     p2Extras,
     extras: buildRaceExtrasStash(p1Extras, p2Extras),
+    p1StartIntegrity: resolveStartIntegrity(startIntegrityByBuild, frozenP1 && frozenP1.id),
+    p2StartIntegrity: p2On ? resolveStartIntegrity(startIntegrityByBuild, frozenP2 && frozenP2.id) : 100,
   };
 }
 
@@ -551,6 +582,10 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
       racer.isLocalPlayer = false;
     }
     racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
+    if (isHuman) {
+      const startInt = Number(isP1 ? descriptor.p1StartIntegrity : descriptor.p2StartIntegrity);
+      if (Number.isFinite(startInt)) racer.integrity = clamp(startInt, 1, 100);
+    }
     if (!isHuman) {
       initAIProfile(racer, slotIdx, aiDifficulty, seed);
     }

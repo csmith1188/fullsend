@@ -195,7 +195,19 @@ export function getBuildColorIdx(build) {
 
 export const CHASSIS_LIST = Object.values(CHASSIS_CATALOG);
 
-export const MAX_LIVERY_COLORS = 9;
+export const LIVERY_COLORS = [
+  { name: 'COBALT', rgb: [45, 165, 255], hex: '#2da5ff' },
+  { name: 'CRIMSON', rgb: [245, 62, 54], hex: '#f53e36' },
+  { name: 'SUNBURST', rgb: [255, 198, 36], hex: '#ffc624' },
+  { name: 'TOXIC', rgb: [62, 224, 96], hex: '#3ee060' },
+  { name: 'AMETHYST', rgb: [186, 86, 255], hex: '#ba56ff' },
+  { name: 'TANGERINE', rgb: [255, 128, 36], hex: '#ff8024' },
+  { name: 'BAJA TEAL', rgb: [48, 214, 206], hex: '#30d6ce' },
+  { name: 'RALLY MAGENTA', rgb: [245, 76, 172], hex: '#f54cac' },
+  { name: 'ARCTIC SILVER', rgb: [212, 226, 244], hex: '#d4e2f4' },
+];
+
+export const MAX_LIVERY_COLORS = LIVERY_COLORS.length;
 
 export const GARAGE_BAY_CAPACITY = 12;
 export const CHASSIS_GARAGE_SPACE = 8;
@@ -243,14 +255,18 @@ export const RAINFOREST_CATEGORIES = [
   { id: 'tools', label: 'TOOLS', kind: 'tools' },
 ];
 
+/** Livery colors shops sell new chassis in (index into LIVERY_COLORS). Cobalt only. */
+export const SHOP_CHASSIS_COLOR_IDXS = Object.freeze([0]);
+
 export function getRainforestCatalogItems(categoryId, liveryColors = []) {
   const items = [];
   const cat = RAINFOREST_CATEGORIES.find((c) => c.id === categoryId) || RAINFOREST_CATEGORIES[0];
 
   if (cat.kind === 'all' || cat.kind === 'chassis') {
     const colorCount = Math.max(1, liveryColors.length);
+    const colorIdxs = SHOP_CHASSIS_COLOR_IDXS.filter((idx) => idx < colorCount);
     for (const ch of CHASSIS_LIST) {
-      for (let colorIdx = 0; colorIdx < colorCount; colorIdx++) {
+      for (const colorIdx of colorIdxs) {
         items.push({ kind: 'chassis', data: ch, colorIdx });
       }
     }

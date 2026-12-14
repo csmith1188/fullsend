@@ -7,41 +7,28 @@
 
 - garage upgrade quality? rainforest only?
 
-- full manual
-- clutchless manual
-- cut brake power, increase coasting. (increasing coasting by weight will also prevent slowing in dirt)?
-- engine braking
-- camera forward back with speed change. tilt with geforce in turns?!
-- rigs use gas (regular integrity drain on accelerating)
-- parts adjust more specific stats, like drift, boost drain, boost power, regular brake power. different chassis want different types of bonuses, or can't use those parts, or those parts aren't as effective.
-- contests and every race starts at the integrity at which you arrived!!!
-- return home from contest at 9pm
-- snow!
-- end day confirm modal includes leave. problem solved.
-- repairing should be cheaper. must be worth the time in questions answered with penalty for needing repaired.
-- stop job at 6pm
-- starting a contest didn't take me to 7pm. forfeit didn't take me to 9pm
 
-# Bugs
-- CLock in garage, in job panel
-- Intro modal not focused with controller at career start
-- Login tab behavior
 - lateral slide when not moving. turning in place
 
-# UI
-- controller acces settings/back/etc.
+# Bugs
+- Login tab behavior
 
 # Features
-- Increase job and prize money substantially
+- controller access settings/back/etc. Consistent back buttons (all menus and modals)
+- camera forward back with speed change. tilt with geforce in turns?!
 
 https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 
+- Increase job and prize money substantially
+- repairing should be cheaper. must be worth the time in questions answered with penalty for needing repaired.
 - Have to pick up builds from neighborhood
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts)
 
 - Full unit testing suite
-- Reduce colors sold. Create more ways to get special chassis. Crate up a Chassis to import/export to fbay
+- snow!
+- parts adjust more specific stats, like drift, boost drain, boost power, regular brake power. different chassis want different types of bonuses, or can't use those parts, or those parts aren't as effective.
+- Realsim driving. full manual, clutchless manual, cut brake power, increase coasting. (increasing coasting by weight will also prevent slowing in dirt?) - engine braking
 
 # Maps
 - Switchback mountain (initial d style) with steep shortcuts
@@ -52,6 +39,7 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Large puddles S curve with snorkel shortcut
 
 # Ideas
+- rigs use gas (regular integrity drain on accelerating)
 - Show connected class to user. button to change classes
 - Pre-race banter voicelines
 - Parking minigame (closest stop to center multiplied by speed)

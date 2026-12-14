@@ -2367,6 +2367,7 @@ export class CanvasMenuUI {
       font: FONT.HEAD,
     });
 
+    this._drawClockPill(ctx, vm, innerX + 354, fx + fw - 204, fy + 16, 40, { align: 'right' });
     this._drawPill(ctx, fx + fw - 192, fy + 16, 168, 40, `$${vm.money.toLocaleString()}`, {
       bg: '#0c2616',
       border: '#38d86b',
@@ -4661,8 +4662,9 @@ export class CanvasMenuUI {
     const inspectorH = 196;
     const listTop = bodyY;
     const listH = bodyH - inspectorH - 10;
-    const rowH = 46;
-    const rowGap = 8;
+    // Shrink rows when there are many containers so the last one (CRATED) always fits.
+    const rowGap = containers.length > 7 ? 4 : 8;
+    const rowH = Math.max(28, Math.min(46, Math.floor((listH + rowGap) / Math.max(1, containers.length)) - rowGap));
 
     containers.forEach((c, i) => {
       const y = listTop + i * (rowH + rowGap);
@@ -4738,7 +4740,7 @@ export class CanvasMenuUI {
       ctx.fillStyle = COL.textDim;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('NO PARTS', clip.x + clip.w * 0.5, clip.y + clip.h * 0.5);
+      ctx.fillText(dock.emptyText || 'NO PARTS', clip.x + clip.w * 0.5, clip.y + clip.h * 0.5);
     }
     items.forEach((item, i) => {
       const col = i % cols;
@@ -4746,9 +4748,39 @@ export class CanvasMenuUI {
       const x = clip.x + col * (cell + gap);
       const y = clip.y + row * stride - scrollTop;
       const q = QUALITIES[item.quality] || QUALITIES.STANDARD;
-      const border = item.highlight ? COL.gold : (item.broken ? COL.red : (q.color || COL.cardBorder));
-      const iconLabel = item.kind === 'chassis' ? 'CHS' : '';
+      // Border keeps the quality color (gold = HIGH); loaded cargo gets its own green outline below.
+      const border = item.broken ? COL.red : (q.color || COL.cardBorder);
+      const hasSprite = Boolean(item.body && vm.garage && typeof vm.garage.drawChassisPreview === 'function');
+      const iconLabel = hasSprite ? '' : (item.kind === 'crate' ? 'CRATE' : (item.kind === 'chassis' ? 'CHS' : ''));
       this._drawPartIconBox(ctx, x, y, cell, item.partId || null, border, vm.assets, iconLabel);
+      if (hasSprite) {
+        // One frame of the vehicle sprite in its livery.
+        vm.garage.drawChassisPreview(ctx, x + 4, y + 4, cell - 8, cell - 16, item.body, item.colorIdx || 0, 0);
+        if (item.kind === 'crate') {
+          ctx.font = FONT.SMALL;
+          ctx.fillStyle = COL.gold;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText('CRATE', x + 5, y + 4);
+        }
+      }
+      if (item.liveryHex) {
+        // Livery swatch along the bottom of crate / chassis tiles.
+        ctx.fillStyle = item.liveryHex;
+        ctx.fillRect(x + 4, y + cell - 10, cell - 8, 6);
+      }
+      if (item.highlight) {
+        ctx.strokeStyle = COL.green;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x - 2.5, y - 2.5, cell + 5, cell + 5);
+        ctx.fillStyle = COL.green;
+        ctx.beginPath();
+        ctx.moveTo(x + cell - 16, y);
+        ctx.lineTo(x + cell, y);
+        ctx.lineTo(x + cell, y + 16);
+        ctx.closePath();
+        ctx.fill();
+      }
       if (item.locked) {
         ctx.fillStyle = 'rgba(6, 13, 28, 0.55)';
         ctx.fillRect(x, y, cell, cell);
@@ -4882,6 +4914,7 @@ export class CanvasMenuUI {
 
     const cashW = 120;
     const cashX = fx + fw - 8 - cashW;
+    this._drawClockPill(ctx, vm, clsX + 172 + 158 + 8, cashX - 8, topY, DIM.TAB_H);
     this._drawPill(ctx, cashX, topY, cashW, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
       bg: '#0c2616',
       border: '#38d86b',
@@ -7797,6 +7830,23 @@ export class CanvasMenuUI {
     };
   }
 
+  /** Career clock pill fitted into [left, right]; centered unless opts.align === 'right'. */
+  _drawClockPill(ctx, vm, left, right, y, h, opts = {}) {
+    if (!vm.careerClock) return;
+    const avail = Math.floor(right - left);
+    ctx.font = FONT.SMALL;
+    const w = Math.min(avail, Math.max(200, Math.ceil(ctx.measureText(vm.careerClock).width) + 28));
+    if (w < 140) return;
+    const x = opts.align === 'right' ? right - w : Math.round(left + (avail - w) * 0.5);
+    const locked = Boolean(vm.career?.softLocked);
+    this._drawPill(ctx, x, y, w, h, vm.careerClock, {
+      bg: locked ? '#2a1010' : '#0c1633',
+      border: locked ? COL.red : '#2d4c94',
+      color: locked ? COL.red : COL.cyan,
+      font: FONT.SMALL,
+    });
+  }
+
   _renderQuizModal(ctx, vm, focusId) {
     ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
     ctx.fillRect(0, 0, UI_W, UI_H);
@@ -7816,6 +7866,14 @@ export class CanvasMenuUI {
       color: COL.gold,
       font: FONT.BODY,
     });
+
+    let quizRightW;
+    if (q.isJob && q.jobMode !== 'JOB_HUNT') quizRightW = 230;
+    else {
+      const sc = Math.max(1, q.requiredStreak || 1);
+      quizRightW = sc <= 10 ? sc * 24 + 24 : 210;
+    }
+    this._drawClockPill(ctx, vm, fx + marginX + badgeW + 8, fx + fw - marginX - quizRightW - 8, fy + 16, 36);
 
     if (q.isJob && q.jobMode !== 'JOB_HUNT') {
       const earnedText = `EARNED: $${Number(q.earnedCash || 0).toLocaleString()}`;
@@ -9774,6 +9832,29 @@ export class CanvasMenuUI {
 
     const btnW = 190;
     const btnY = fy + fh - 62;
+    const variantOf = (v) => (v === 'danger' ? 'danger' : (v === 'gold' ? 'gold' : 'secondary'));
+    if (c.altLabel) {
+      // Three-way choice: CONFIRM | ALT | BACK
+      const gap = 16;
+      const startX = Math.round(UI_W * 0.5 - (btnW * 3 + gap * 2) * 0.5);
+      const buttons = [
+        { id: 'confirm-ok-btn', label: c.confirmLabel || 'CONFIRM', variant: variantOf(c.confirmVariant), onClick: vm.actions.acceptConfirm },
+        { id: 'confirm-alt-btn', label: c.altLabel, variant: variantOf(c.altVariant), onClick: vm.actions.acceptConfirmAlt },
+        { id: 'confirm-cancel-btn', label: 'BACK', variant: 'secondary', onClick: vm.actions.closeConfirm },
+      ];
+      buttons.forEach((b, i) => {
+        this._drawButton(ctx, {
+          ...b,
+          x: startX + i * (btnW + gap),
+          y: btnY,
+          w: btnW,
+          h: DIM.BTN_H,
+          font: FONT.BODY,
+          focusId,
+        });
+      });
+      return;
+    }
     this._drawButton(ctx, {
       id: 'confirm-ok-btn',
       x: Math.round(UI_W * 0.5 - btnW - 10),

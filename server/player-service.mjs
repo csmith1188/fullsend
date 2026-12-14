@@ -11,6 +11,7 @@ import {
   CHASSIS_CATALOG,
   CHASSIS_LIST,
   MAX_LIVERY_COLORS,
+  SHOP_CHASSIS_COLOR_IDXS,
   PARTS_CATALOG,
   QUALITIES,
   REPAIR_IN_PLACE_BREAK_CHANCE,
@@ -77,6 +78,15 @@ import {
   isCrateDef,
   CHASSIS_CARGO_COST,
 } from '../public/src/cargo.js';
+import {
+  CRATE_ITEMS,
+  CRATED_UNLOAD_QUALITY,
+  crateKey,
+  parseCrateKey,
+  crateItemByName,
+  buildCrateKey,
+  canCrateBuild,
+} from '../public/src/crated.js';
 
 export const STARTING_CASH = 2500;
 export const MAX_BUILDS = 5;
@@ -918,6 +928,19 @@ export function advanceCareerMinutesOnState(state, minutes, { userId = null } = 
   return { advancedDay, faceSpace, delivered, notices, career: state.career };
 }
 
+/**
+ * Advance the clock forward to hour:minute on the current day. Never goes backward and
+ * never rolls past midnight: returns null (no change) when the clock is already there or later.
+ */
+export function advanceCareerClockToOnState(state, hour, minute = 0, { userId = null } = {}) {
+  const career = ensureCareer(state);
+  const target = Math.max(0, Math.min(23, Math.round(Number(hour) || 0))) * 60
+    + Math.max(0, Math.min(59, Math.round(Number(minute) || 0)));
+  const now = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
+  if (target <= now) return null;
+  return advanceCareerMinutesOnState(state, target - now, { userId });
+}
+
 export function jumpCareerClockOnState(state, hour, minute = 0, { userId = null } = {}) {
   const career = ensureCareer(state);
   const target = Math.max(0, Math.min(23, Math.round(Number(hour) || 0))) * 60
@@ -941,7 +964,7 @@ export function jumpCareerClockOnState(state, hour, minute = 0, { userId = null 
  * FaceSpace sales/refresh require userId for listing store.
  */
 export function advanceCareerDayOnState(state, { userId = null, startHour = null } = {}) {
-  const career = ensureCareer(state);
+  let career = ensureCareer(state);
   const notices = [];
   const yesterdayLog = Array.isArray(career.dayLog) ? career.dayLog.slice() : [];
   const sleptIn = isOvernightHour(career.hour);
@@ -954,6 +977,9 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
   if (userId != null) {
     listings = refreshFaceSpaceListings(userId);
   }
+  // FaceSpace sales call ensureCareer(), which replaces state.career: re-read it so the
+  // new date/clock below land on the live career, not a discarded copy.
+  career = ensureCareer(state);
 
   const morningHour = startHour == null || !Number.isFinite(Number(startHour))
     ? nextMorningHour(career)
@@ -1243,7 +1269,8 @@ export async function selectActiveBuild(db, userId, idx) {
   });
 }
 
-export async function updateBuildCosmetics(db, userId, buildId, { name, colorIdx }) {
+/** Rename a build. Livery color is fixed when the chassis is bought (no repainting). */
+export async function updateBuildCosmetics(db, userId, buildId, { name }) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     const build = state.builds.find((b) => b.id === buildId);
@@ -1252,10 +1279,6 @@ export async function updateBuildCosmetics(db, userId, buildId, { name, colorIdx
     if (typeof name === 'string') {
       const cleanName = name.toUpperCase().trim().slice(0, 18);
       if (cleanName) build.name = cleanName;
-    }
-    if (colorIdx != null && Number.isFinite(Number(colorIdx))) {
-      const c = Math.round(Number(colorIdx));
-      build.colorIdx = ((c % MAX_LIVERY_COLORS) + MAX_LIVERY_COLORS) % MAX_LIVERY_COLORS;
     }
 
     const saved = await savePlayerStateRaw(db, userId, state);
@@ -1376,9 +1399,8 @@ export async function buyRainforestChassis(db, userId, { chassisId, qualityId, c
       return { ok: false, status: 400, error: `Need $${price} (you have $${state.money}).` };
     }
 
-    const resolvedColorIdx = Number.isInteger(colorIdx)
-      ? ((colorIdx % MAX_LIVERY_COLORS) + MAX_LIVERY_COLORS) % MAX_LIVERY_COLORS
-      : def.colorIdx;
+    // Shops only sell the colors in SHOP_CHASSIS_COLOR_IDXS (Cobalt); anything else falls back to the first.
+    const resolvedColorIdx = SHOP_CHASSIS_COLOR_IDXS.includes(colorIdx) ? colorIdx : SHOP_CHASSIS_COLOR_IDXS[0];
 
     const newBuild = {
       id: makeUid('build'),
@@ -2677,6 +2699,206 @@ export async function setCargoLoad(db, userId, { key, item, unload = false }) {
     if (!result.ok) return { ...result, status: 400 };
     const player = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Crated chassis (Dock > CRATED) <-> Formbar inventory
+// ---------------------------------------------------------------------------
+// The route passes `inv` (lib/formbar-inventory.js), `startId`
+// (FORMBAR_CRATE_ITEM_START_ID) and the player's `formbarId`. Load/unload only
+// change the save; settleCrated pushes the difference to Formbar.
+
+let crateIdCache = { startId: null, ids: null };
+
+/** Map crate key -> Formbar item id, checking every id's name once. */
+export async function resolveCrateItemIds(inv, startId) {
+  if (!Number.isInteger(startId) || startId <= 0) {
+    throw Object.assign(new Error('FORMBAR_CRATE_ITEM_START_ID is not set.'), { code: 'CRATES_UNCONFIGURED' });
+  }
+  if (crateIdCache.startId === startId && crateIdCache.ids) return crateIdCache.ids;
+  const ids = {};
+  for (const item of CRATE_ITEMS) {
+    const id = startId + item.offset;
+    const remote = await inv.getItem(id);
+    if (!remote || remote.name !== item.name) {
+      throw Object.assign(
+        new Error(`Formbar item ${id} should be "${item.name}" but is "${remote ? remote.name : 'missing'}". Check FORMBAR_CRATE_ITEM_START_ID.`),
+        { code: 'CRATES_MISMATCH' }
+      );
+    }
+    ids[item.key] = id;
+  }
+  crateIdCache = { startId, ids };
+  return ids;
+}
+
+async function readFormbarCrateCounts(inv, formbarId) {
+  const rows = await inv.getInventory(formbarId);
+  const counts = {};
+  for (const row of rows) {
+    const item = crateItemByName(row.name);
+    if (!item || row.quantity <= 0) continue;
+    counts[item.key] = (counts[item.key] || 0) + row.quantity;
+  }
+  return counts;
+}
+
+function removeBuildFromState(state, build) {
+  const idx = state.builds.indexOf(build);
+  if (idx < 0) return;
+  const wasActive = state.activeBuildIdx === idx;
+  state.builds.splice(idx, 1);
+  if (wasActive) {
+    const next = state.builds.findIndex((b) => b && !b.stowedIn && !b.listedForSale);
+    state.activeBuildIdx = next >= 0 ? next : 0;
+  } else if (state.activeBuildIdx > idx) {
+    state.activeBuildIdx -= 1;
+  }
+  reconcileCargo(state);
+}
+
+/**
+ * Push career.crateSync to Formbar. Mutates state; the caller saves.
+ * baseline is moved forward after each Formbar call, so a retry never repeats one.
+ */
+async function settleCrateSyncInState(state, { formbarId, inv, ids }) {
+  const career = ensureCareer(state);
+  const sync = career.crateSync;
+  const result = { sent: 0, received: 0, reclaimed: 0, changed: false };
+  if (!sync) return result;
+  result.changed = true;
+  const live = await readFormbarCrateCounts(inv, formbarId);
+  const keys = new Set([...Object.keys(sync.counts), ...Object.keys(sync.baseline)]);
+  for (const key of keys) {
+    const itemId = ids[key];
+    if (!itemId) continue;
+    const want = sync.counts[key] || 0;
+    const base = sync.baseline[key] || 0;
+    const delta = want - base;
+    if (delta > 0) {
+      await inv.giveItem(formbarId, itemId, delta);
+      sync.baseline[key] = want;
+      result.sent += delta;
+    } else if (delta < 0) {
+      const need = -delta;
+      const take = Math.min(need, live[key] || 0);
+      if (take > 0) {
+        await inv.takeItem(formbarId, itemId, take);
+        sync.baseline[key] = base - take;
+        result.received += take;
+      }
+      let short = need - take;
+      // The crate left Formbar (traded away) after it was unpacked here: take the chassis back.
+      while (short > 0) {
+        const build = state.builds.find((b) => b && sync.unpacked.includes(b.id)
+          && buildCrateKey(b) === key && isBuildBare(b) && !b.stowedIn && !b.listedForSale);
+        if (!build) break;
+        removeBuildFromState(state, build);
+        sync.unpacked = sync.unpacked.filter((id) => id !== build.id);
+        result.reclaimed += 1;
+        short -= 1;
+      }
+      sync.baseline[key] = want;
+    }
+  }
+  career.crateSync = null;
+  return result;
+}
+
+function crateSessionFail(err) {
+  const code = err && err.code;
+  const status = code === 'CRATES_UNCONFIGURED' || code === 'FORMBAR_UNCONFIGURED' || code === 'CRATES_MISMATCH' ? 503 : 502;
+  return { ok: false, status, error: (err && err.message) || 'Formbar crate sync failed.' };
+}
+
+/** Dock opened: settle anything left over, then read the player's Formbar crates. */
+export async function openCrated(db, userId, { formbarId, inv, startId }) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    let settled = null;
+    try {
+      const ids = await resolveCrateItemIds(inv, startId);
+      settled = await settleCrateSyncInState(state, { formbarId, inv, ids });
+      const counts = await readFormbarCrateCounts(inv, formbarId);
+      ensureCareer(state).crateSync = { counts: { ...counts }, baseline: { ...counts }, unpacked: [] };
+    } catch (err) {
+      // Keep any partial settle progress (baseline moves after each Formbar call).
+      await savePlayerStateRaw(db, userId, state);
+      return crateSessionFail(err);
+    }
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, counts: player.career.crateSync.counts, settled, player };
+  });
+}
+
+export async function loadCrated(db, userId, { buildId }) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    if (!career.crateSync) return { ok: false, status: 409, error: 'Crates are not synced. Reopen the Dock.' };
+    const build = state.builds.find((b) => b && b.id === buildId);
+    const check = canCrateBuild(state, build);
+    if (!check.ok) return { ...check, status: 400 };
+    const key = buildCrateKey(build);
+    removeBuildFromState(state, build);
+    career.crateSync.counts[key] = (career.crateSync.counts[key] || 0) + 1;
+    career.crateSync.unpacked = career.crateSync.unpacked.filter((id) => id !== build.id);
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, counts: player.career.crateSync.counts, player };
+  });
+}
+
+export async function unloadCrated(db, userId, { chassisId, colorIdx }) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    if (!career.crateSync) return { ok: false, status: 409, error: 'Crates are not synced. Reopen the Dock.' };
+    const parsed = parseCrateKey(crateKey(chassisId, Number(colorIdx)));
+    if (!parsed) return { ok: false, status: 400, error: 'Unknown crate.' };
+    const key = crateKey(parsed.chassisId, parsed.colorIdx);
+    if ((career.crateSync.counts[key] || 0) <= 0) return { ok: false, status: 400, error: 'No crate like that in your cargo.' };
+    if (state.builds.length >= MAX_BUILDS) {
+      return { ok: false, status: 400, error: `Garage full (max ${MAX_BUILDS} vehicles).` };
+    }
+    if (!hasGarageSpace(state, CHASSIS_GARAGE_SPACE)) {
+      return { ok: false, status: 400, error: `Need ${CHASSIS_GARAGE_SPACE} free garage space to unload a chassis.` };
+    }
+    const chassis = CHASSIS_CATALOG[parsed.chassisId];
+    const build = {
+      id: makeUid('build'),
+      name: chassis.name.slice(0, 18),
+      chassisId: chassis.id,
+      chassisQuality: CRATED_UNLOAD_QUALITY,
+      colorIdx: parsed.colorIdx,
+      drivetrainMigrated: true,
+      drivetrainSlotMigrated: true,
+      parts: {},
+    };
+    state.builds.push(build);
+    career.crateSync.counts[key] -= 1;
+    if (career.crateSync.counts[key] <= 0) delete career.crateSync.counts[key];
+    career.crateSync.unpacked.push(build.id);
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, counts: player.career.crateSync.counts, build, player };
+  });
+}
+
+/** Dock closed: sync loaded/unloaded crates with Formbar. */
+export async function settleCrated(db, userId, { formbarId, inv, startId }) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    if (!ensureCareer(state).crateSync) return { ok: true, sent: 0, received: 0, reclaimed: 0, player: state };
+    let settled;
+    try {
+      const ids = await resolveCrateItemIds(inv, startId);
+      settled = await settleCrateSyncInState(state, { formbarId, inv, ids });
+    } catch (err) {
+      await savePlayerStateRaw(db, userId, state);
+      return crateSessionFail(err);
+    }
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, sent: settled.sent, received: settled.received, reclaimed: settled.reclaimed, player };
   });
 }
 

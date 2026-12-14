@@ -369,6 +369,9 @@ export class JobQuizSession {
       earnedCash: this.earnedCash,
       playerMoney: payload.playerMoney ?? null,
       done: Boolean(payload.done),
+      shiftOver: Boolean(payload.shiftOver),
+      answered: payload.answered !== false,
+      shiftOverReason: payload.error || null,
       ...quizCareerFromPayload(payload),
     };
   }
