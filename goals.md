@@ -1,12 +1,35 @@
 - Calender doesn't do anything.
 - Laptop Interface
-- Trophy room also show notable time trials and tournament time finishes
+- Trophy room
+    Local newspaper articles dated with achievements, records, wins, and story beats
+    Contest Ribbons fill wall
+    Tournament cups
 
 - garage upgrade quality? rainforest only?
 
+- full manual
+- clutchless manual
+- cut brake power, increase coasting. (increasing coasting by weight will also prevent slowing in dirt)?
+- engine braking
+- camera forward back with speed change. tilt with geforce in turns?!
+- rigs use gas (regular integrity drain on accelerating)
+- parts adjust more specific stats, like drift, boost drain, boost power, regular brake power. different chassis want different types of bonuses, or can't use those parts, or those parts aren't as effective.
+- contests and every race starts at the integrity at which you arrived!!!
+- return home from contest at 9pm
+- snow!
+- end day confirm modal includes leave. problem solved.
+- repairing should be cheaper. must be worth the time in questions answered with penalty for needing repaired.
+- stop job at 6pm
+- starting a contest didn't take me to 7pm. forfeit didn't take me to 9pm
+
 # Bugs
+- CLock in garage, in job panel
+- Intro modal not focused with controller at career start
 - Login tab behavior
 - lateral slide when not moving. turning in place
+
+# UI
+- controller acces settings/back/etc.
 
 # Features
 - Increase job and prize money substantially
