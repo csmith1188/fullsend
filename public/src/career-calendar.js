@@ -40,6 +40,61 @@ export function makeDefaultLedger() {
   return { spent: 0, entryFees: 0, winnings: 0, sales: 0, receipts: [] };
 }
 
+/** Ledger categories shared by the server (`ledger_entries.category`) and the Ledger menu chips. */
+export const LEDGER_CATEGORIES = Object.freeze([
+  Object.freeze({ id: 'WINNINGS', label: 'WINNINGS', color: '#ffd23f' }),
+  Object.freeze({ id: 'SALES', label: 'SALES', color: '#38d86b' }),
+  Object.freeze({ id: 'PURCHASES', label: 'PURCHASES', color: '#ff9b3d' }),
+  Object.freeze({ id: 'ENTRY_FEES', label: 'ENTRY FEES', color: '#ff5c8a' }),
+  Object.freeze({ id: 'REPAIRS', label: 'REPAIRS', color: '#52e5ff' }),
+  Object.freeze({ id: 'WAGES', label: 'JOB PAY', color: '#7fa8ff' }),
+  Object.freeze({ id: 'ADJUSTMENTS', label: 'ADJUST', color: '#b8b8c8' }),
+]);
+export const LEDGER_CATEGORY_IDS = Object.freeze(LEDGER_CATEGORIES.map((c) => c.id));
+export const LEDGER_PENDING_CAP = 200;
+
+/**
+ * Map a recordLedger kind + legacy amount to a ledger category and a signed amount
+ * (+ money in, - money out). Returns null for kinds that do not move money ('note').
+ */
+export function ledgerCategoryForKind(kind, amount, label = '') {
+  const dollars = Math.round(Number(amount) || 0);
+  const mag = Math.abs(dollars);
+  switch (kind) {
+    case 'spent':
+      if (/^REPAIR\b/i.test(String(label || ''))) return { category: 'REPAIRS', signedAmount: -mag };
+      return { category: 'PURCHASES', signedAmount: -mag };
+    case 'repair': return { category: 'REPAIRS', signedAmount: -mag };
+    // Legacy convention: positive = fee paid, negative = refund.
+    case 'entry': return { category: 'ENTRY_FEES', signedAmount: -dollars };
+    case 'winnings': return { category: 'WINNINGS', signedAmount: mag };
+    case 'sales': return { category: 'SALES', signedAmount: mag };
+    case 'wages': return { category: 'WAGES', signedAmount: mag };
+    // Adjustments carry their own sign.
+    case 'adjust': return { category: 'ADJUSTMENTS', signedAmount: dollars };
+    default: return null;
+  }
+}
+
+function sanitizePendingLedgerRow(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const category = String(raw.category || '');
+  if (!LEDGER_CATEGORY_IDS.includes(category)) return null;
+  const amount = Math.round(Number(raw.amount) || 0);
+  if (!Number.isFinite(amount) || amount === 0) return null;
+  const label = String(raw.label || '').trim().slice(0, 72) || category;
+  return {
+    category,
+    label,
+    amount,
+    month: Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1))),
+    day: Math.max(1, Math.min(31, Math.round(Number(raw.day) || 1))),
+    yearOffset: Math.max(0, Math.floor(Number(raw.yearOffset) || 0)),
+    hour: Math.max(0, Math.min(24, Math.round(Number(raw.hour) || 0))),
+    minute: Math.max(0, Math.min(59, Math.round(Number(raw.minute) || 0))),
+  };
+}
+
 export function makeDefaultCareer() {
   return {
     month: CAREER_START.month,
@@ -225,7 +280,7 @@ export function sanitizeCareer(raw) {
     ? raw.pendingShipments.map(sanitizeShipment).filter(Boolean)
     : [];
 
-  return {
+  const out = {
     month,
     day,
     yearOffset,
@@ -247,6 +302,13 @@ export function sanitizeCareer(raw) {
       : [],
     morningReport: sanitizeMorningReport(raw.morningReport),
   };
+  // Carry unsaved ledger rows through re-sanitizing (ensureCareer). The server strips
+  // this field before writing career_json, so it is never persisted.
+  if (Array.isArray(raw.pendingLedger) && raw.pendingLedger.length) {
+    const pending = raw.pendingLedger.map(sanitizePendingLedgerRow).filter(Boolean).slice(-LEDGER_PENDING_CAP);
+    if (pending.length) out.pendingLedger = pending;
+  }
+  return out;
 }
 
 export function clockMinutes(career) {
@@ -261,7 +323,7 @@ export function recordLedger(career, { kind = 'note', amount = 0, label = '' } =
   const ledger = career.ledger;
   const dollars = Math.round(Number(amount) || 0);
   const text = String(label || kind || 'NOTE').trim().slice(0, 72);
-  if (kind === 'spent' && dollars > 0) ledger.spent = (ledger.spent || 0) + dollars;
+  if ((kind === 'spent' || kind === 'repair') && dollars > 0) ledger.spent = (ledger.spent || 0) + dollars;
   else if (kind === 'entry') ledger.entryFees = (ledger.entryFees || 0) + Math.abs(dollars);
   else if (kind === 'winnings' && dollars > 0) ledger.winnings = (ledger.winnings || 0) + dollars;
   else if (kind === 'sales' && dollars > 0) ledger.sales = (ledger.sales || 0) + dollars;
@@ -277,6 +339,28 @@ export function recordLedger(career, { kind = 'note', amount = 0, label = '' } =
   });
   if (ledger.receipts.length > LEDGER_RECEIPT_CAP) {
     ledger.receipts.splice(0, ledger.receipts.length - LEDGER_RECEIPT_CAP);
+  }
+
+  // Transient queue flushed into the `ledger_entries` table on the next server save.
+  const mapped = ledgerCategoryForKind(kind, dollars, text);
+  if (mapped && mapped.signedAmount !== 0) {
+    const row = sanitizePendingLedgerRow({
+      category: mapped.category,
+      label: text,
+      amount: mapped.signedAmount,
+      month: career.month,
+      day: career.day,
+      yearOffset: career.yearOffset,
+      hour: career.hour,
+      minute: career.minute,
+    });
+    if (row) {
+      if (!Array.isArray(career.pendingLedger)) career.pendingLedger = [];
+      career.pendingLedger.push(row);
+      if (career.pendingLedger.length > LEDGER_PENDING_CAP) {
+        career.pendingLedger.splice(0, career.pendingLedger.length - LEDGER_PENDING_CAP);
+      }
+    }
   }
 }
 

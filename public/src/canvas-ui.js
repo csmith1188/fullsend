@@ -364,6 +364,7 @@ export class CanvasMenuUI {
       this.scrollOffsets.garageInspector = 0;
       this.scrollOffsets.facespace = 0;
       this.scrollOffsets.rainforest = 0;
+      this.scrollOffsets.ledger = 0;
       this.scrollOffsets.practiceCustomMaps = 0;
       this.scrollOffsets.inventory = 0;
     }
@@ -1777,6 +1778,7 @@ export class CanvasMenuUI {
     else if (m === 'GARAGE') this._renderGarage(ctx, vm, bgFocusId);
     else if (m === 'FACEPLACE') this._renderFaceSpace(ctx, vm, bgFocusId);
     else if (m === 'RAINFOREST') this._renderRainforest(ctx, vm, bgFocusId);
+    else if (m === 'LEDGER') this._renderLedger(ctx, vm, bgFocusId);
     else if (m === 'PAUSED') this._renderPause(ctx, vm, bgFocusId);
     else if (m === 'FINISHED') this._renderFinish(ctx, vm, bgFocusId);
 
@@ -6595,6 +6597,248 @@ export class CanvasMenuUI {
     if (this.scrollOffsets.rainforest > maxScroll) this.scrollOffsets.rainforest = maxScroll;
     this.scrollZones.push({ key: 'rainforest', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
     this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.rainforest, totalContentH, clip.h);
+  }
+
+  // -------------------------------------------------------------------------
+  // 7B. LEDGER (Office): category chips, totals (left 1/3), line items (right 2/3)
+  // -------------------------------------------------------------------------
+  _renderLedger(ctx, vm, focusId) {
+    const view = vm.ledgerView || {
+      chips: [], totals: { net: 0, grossIn: 0, out: 0, perCategory: [] }, rows: [], loading: true, error: '',
+    };
+    const fx = 6;
+    const fy = 6;
+    const fw = UI_W - 12;
+    const fh = UI_H - 12;
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    // Top bar
+    const topY = fy + 8;
+    this._drawButton(ctx, {
+      id: 'ledger-back-btn',
+      x: fx + 8,
+      y: topY,
+      w: 88,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId: null,
+      onClick: vm.actions.closeLedger,
+    });
+    this._drawPill(ctx, fx + 104, topY, 220, DIM.TAB_H, 'LEDGER', {
+      bg: '#1c1808', border: COL.gold, color: COL.gold, font: FONT.BODY,
+    });
+    if (vm.careerClock) {
+      this._drawPill(ctx, fx + fw - 400, topY, 230, DIM.TAB_H, vm.careerClock, {
+        bg: '#0c1633', border: '#2d4c94', color: COL.cyan, font: FONT.SMALL,
+      });
+    }
+    this._drawPill(ctx, fx + fw - 150, topY, 134, DIM.TAB_H, `$${(Number(vm.money) || 0).toLocaleString()}`, {
+      bg: '#0c2616', border: '#38d86b', color: COL.green, font: FONT.BODY,
+    });
+
+    // Category chips (toggle on/off)
+    const chipY = topY + DIM.TAB_H + 8;
+    const chips = view.chips || [];
+    const chipGap = 4;
+    const availW = fw - 16;
+    const chipW = chips.length ? Math.floor((availW - chipGap * (chips.length - 1)) / chips.length) : availW;
+    let cx = fx + 8;
+    chips.forEach((chip, idx) => {
+      const w = idx === chips.length - 1 ? (fx + fw - 8 - cx) : chipW;
+      this._drawButton(ctx, {
+        id: `ledger-chip-${idx}`,
+        x: cx,
+        y: chipY,
+        w,
+        h: DIM.TAB_H,
+        label: chip.label,
+        variant: chip.active ? 'active' : 'secondary',
+        font: FONT.SMALL,
+        swatchColor: chip.id === 'ALL' ? null : (chip.active ? chip.color : '#3a4660'),
+        focusId,
+        onClick: () => vm.actions.toggleLedgerChip(idx),
+      });
+      cx += w + chipGap;
+    });
+
+    const bodyY = chipY + DIM.TAB_H + 10;
+    const bodyH = fy + fh - 10 - bodyY;
+    const leftW = Math.floor((fw - 16 - 10) / 3);
+    const leftX = fx + 8;
+    const rightX = leftX + leftW + 10;
+    const rightW = fx + fw - 8 - rightX;
+    const totals = view.totals || { net: 0, grossIn: 0, out: 0, perCategory: [] };
+    const money = (n) => `$${Math.abs(Math.round(Number(n) || 0)).toLocaleString()}`;
+    const signed = (n) => `${n < 0 ? '-' : n > 0 ? '+' : ''}${money(n)}`;
+
+    // ---- Left third: totals for selected categories
+    this._drawSubPanel(ctx, leftX, bodyY, leftW, bodyH, COL.panelBg, COL.frameInner);
+    const lx = leftX + 16;
+    const lr = leftX + leftW - 16;
+    let ly = bodyY + 14;
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.textDim;
+    ctx.fillText('NET TOTAL', lx, ly);
+    ly += 22;
+    ctx.font = FONT.TITLE;
+    ctx.fillStyle = totals.net < 0 ? COL.red : COL.green;
+    ctx.fillText(this._fitText(ctx, signed(totals.net), leftW - 32), lx, ly);
+    ly += 54;
+
+    const statLine = (label, value, color) => {
+      ctx.font = FONT.BODY;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = COL.text;
+      ctx.fillText(label, lx, ly);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = color;
+      ctx.fillText(value, lr, ly);
+      ly += 30;
+    };
+    statLine('GROSS IN', `+${money(totals.grossIn)}`, COL.green);
+    statLine('OUT', `-${money(totals.out)}`, COL.orange);
+
+    ly += 4;
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(lx, ly, lr - lx, 2);
+    ly += 12;
+
+    ctx.font = FONT.SMALL;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = COL.textDim;
+    ctx.fillText('BY CATEGORY', lx, ly);
+    ly += 24;
+    const cats = totals.perCategory || [];
+    if (!cats.length) {
+      ctx.fillStyle = COL.textDim;
+      ctx.fillText('NO CATEGORIES SELECTED', lx, ly);
+    }
+    for (const c of cats) {
+      if (ly + 40 > bodyY + bodyH) break;
+      ctx.fillStyle = c.color;
+      ctx.fillRect(lx, ly + 3, 10, 10);
+      ctx.font = FONT.SMALL;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = COL.text;
+      ctx.fillText(`${c.label}`, lx + 16, ly);
+      ctx.fillStyle = COL.textDim;
+      ctx.fillText(`${c.count} ITEM${c.count === 1 ? '' : 'S'}`, lx + 16, ly + 18);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = c.net < 0 ? COL.orange : c.net > 0 ? COL.green : COL.textDim;
+      ctx.fillText(signed(c.net), lr, ly + 8);
+      ly += 42;
+    }
+
+    // ---- Right two-thirds: line items
+    this._drawSubPanel(ctx, rightX, bodyY, rightW, bodyH, COL.panelBg, COL.frameInner);
+    const colDate = rightX + 14;
+    const colDesc = rightX + 190;
+    const colAmt = rightX + rightW - 24;
+    const colCat = colAmt - 260;
+    const headY = bodyY + 8;
+    ctx.font = FONT.SMALL;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.fillText('DATE', colDate, headY + 12);
+    ctx.fillText('DESCRIPTION', colDesc, headY + 12);
+    ctx.fillText('CATEGORY', colCat, headY + 12);
+    ctx.textAlign = 'right';
+    ctx.fillText('AMOUNT', colAmt, headY + 12);
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(rightX + 8, headY + 28, rightW - 16, 2);
+
+    const clip = { x: rightX + 6, y: headY + 34, w: rightW - 12, h: bodyY + bodyH - (headY + 34) - 6 };
+    const rows = view.rows || [];
+    const rowH = 38;
+    const scrollTop = this.scrollOffsets.ledger || 0;
+
+    if (rows.length === 0) {
+      ctx.font = FONT.BODY;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = view.error ? COL.red : COL.textDim;
+      const msg = view.error
+        ? view.error
+        : view.loading
+          ? 'LOADING...'
+          : (cats.length ? 'NO TRANSACTIONS' : 'SELECT A CATEGORY ABOVE');
+      ctx.fillText(this._fitText(ctx, msg, clip.w - 24), clip.x + clip.w * 0.5, clip.y + 60);
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clip.x, clip.y, clip.w, clip.h);
+    ctx.clip();
+    const descMaxW = colCat - colDesc - 12;
+    rows.forEach((row, idx) => {
+      const id = `ledger-row-${idx}`;
+      const ry = clip.y + idx * rowH - scrollTop;
+      this._registerHit({
+        id,
+        x: clip.x,
+        y: ry,
+        w: clip.w - 10,
+        h: rowH - 2,
+        clip,
+        scrollKey: 'ledger',
+        onClick: () => vm.actions.focusLedgerRow(idx),
+      });
+      if (ry + rowH < clip.y || ry > clip.y + clip.h) return;
+
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+      ctx.fillStyle = focused ? '#24407e' : hovered ? '#1b3063' : (idx % 2 === 0 ? '#101d42' : '#0c1633');
+      ctx.fillRect(clip.x, ry, clip.w - 10, rowH - 2);
+      if (focused) {
+        ctx.strokeStyle = COL.gold;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(clip.x + 1, ry + 1, clip.w - 12, rowH - 4);
+      }
+      // Category color stripe
+      ctx.fillStyle = row.color;
+      ctx.fillRect(clip.x + 2, ry + 4, 4, rowH - 10);
+
+      const cy = ry + rowH * 0.5;
+      ctx.textBaseline = 'middle';
+      ctx.font = FONT.SMALL;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = COL.textDim;
+      ctx.fillText(row.date, colDate, cy);
+      ctx.fillStyle = COL.text;
+      ctx.fillText(this._fitText(ctx, row.label, descMaxW), colDesc, cy);
+      ctx.fillStyle = row.color;
+      ctx.fillText(this._fitText(ctx, row.categoryLabel, 120), colCat, cy);
+      ctx.font = FONT.BODY;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = row.amount < 0 ? COL.orange : row.amount > 0 ? COL.green : COL.textDim;
+      ctx.fillText(row.amountText, colAmt, cy);
+    });
+    ctx.restore();
+
+    const contentH = rows.length * rowH + (view.truncated ? 30 : 4);
+    if (view.truncated && rows.length) {
+      const ty = clip.y + rows.length * rowH - scrollTop + 6;
+      if (ty > clip.y && ty < clip.y + clip.h) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(clip.x, clip.y, clip.w, clip.h);
+        ctx.clip();
+        ctx.font = FONT.SMALL;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = COL.textDim;
+        ctx.fillText(`SHOWING NEWEST ${rows.length} OF ${view.totalCount} ENTRIES`, clip.x + clip.w * 0.5, ty);
+        ctx.restore();
+      }
+    }
+    const maxScroll = Math.max(0, contentH - clip.h);
+    if ((this.scrollOffsets.ledger || 0) > maxScroll) this.scrollOffsets.ledger = maxScroll;
+    this.scrollZones.push({ key: 'ledger', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
+    this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.ledger || 0, contentH, clip.h);
   }
 
   // -------------------------------------------------------------------------

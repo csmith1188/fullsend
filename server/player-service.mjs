@@ -56,6 +56,7 @@ import {
   CONTEST_START_HOUR,
   TOURNAMENT_FIRST_RACE_HOUR,
   recordLedger,
+  LEDGER_CATEGORY_IDS,
   daysInMonth,
   formatCareerClock,
   logCareerEvent,
@@ -368,6 +369,141 @@ function nextSaveRevision(userId, currentRev = 0) {
   return next;
 }
 
+// ---------------------------------------------------------------------------
+// Ledger (itemized money in/out, `ledger_entries` table)
+// ---------------------------------------------------------------------------
+
+/** Categories whose consecutive same-day rows merge into one line (qty++). */
+const LEDGER_MERGE_CATEGORIES = new Set(['WAGES']);
+export const LEDGER_PAGE_LIMIT = 500;
+
+function isMissingLedgerTable(err) {
+  return /no such table: ledger_entries/i.test(String(err && err.message || ''));
+}
+
+async function flushLedgerRows(db, userId, rows) {
+  try {
+    for (const r of rows) {
+      if (LEDGER_MERGE_CATEGORIES.has(r.category)) {
+        const last = await db.get(
+          `SELECT id, category, label, career_month, career_day, career_year_offset
+             FROM ledger_entries WHERE user_id = ? ORDER BY id DESC LIMIT 1`,
+          [userId]
+        );
+        if (
+          last &&
+          last.category === r.category &&
+          last.label === r.label &&
+          Number(last.career_month) === r.month &&
+          Number(last.career_day) === r.day &&
+          Number(last.career_year_offset) === r.yearOffset
+        ) {
+          await db.run(
+            `UPDATE ledger_entries
+                SET amount = amount + ?, qty = qty + 1, career_hour = ?, career_minute = ?
+              WHERE id = ?`,
+            [r.amount, r.hour, r.minute, last.id]
+          );
+          continue;
+        }
+      }
+      await db.run(
+        `INSERT INTO ledger_entries
+           (user_id, category, label, amount, qty, career_month, career_day, career_year_offset, career_hour, career_minute)
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+        [userId, r.category, r.label, r.amount, r.month, r.day, r.yearOffset, r.hour, r.minute]
+      );
+    }
+  } catch (err) {
+    if (isMissingLedgerTable(err)) {
+      console.warn('[Ledger] ledger_entries table missing; run `npm run migrate`. Dropped', rows.length, 'row(s).');
+      return;
+    }
+    throw err;
+  }
+}
+
+/** Itemized ledger for the Ledger menu: all-time per-category sums + newest entries. */
+export async function getLedger(db, userId, { limit = LEDGER_PAGE_LIMIT } = {}) {
+  const lim = Math.max(1, Math.min(LEDGER_PAGE_LIMIT, Math.round(Number(limit) || LEDGER_PAGE_LIMIT)));
+  try {
+    const sums = await db.all(
+      `SELECT category,
+              SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) AS money_in,
+              SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS money_out,
+              SUM(qty) AS cnt
+         FROM ledger_entries WHERE user_id = ? GROUP BY category`,
+      [userId]
+    );
+    const rows = await db.all(
+      `SELECT id, category, label, amount, qty, career_month, career_day, career_year_offset, career_hour, career_minute
+         FROM ledger_entries WHERE user_id = ? ORDER BY id DESC LIMIT ?`,
+      [userId, lim]
+    );
+    const totalRow = await db.get('SELECT COUNT(*) AS n FROM ledger_entries WHERE user_id = ?', [userId]);
+    const categories = {};
+    for (const c of LEDGER_CATEGORY_IDS) categories[c] = { in: 0, out: 0, count: 0 };
+    for (const s of sums || []) {
+      if (!categories[s.category]) continue;
+      categories[s.category] = {
+        in: Math.round(Number(s.money_in) || 0),
+        out: Math.round(Number(s.money_out) || 0),
+        count: Math.round(Number(s.cnt) || 0),
+      };
+    }
+    return {
+      ok: true,
+      categories,
+      entries: (rows || []).map((r) => ({
+        id: r.id,
+        category: r.category,
+        label: r.label,
+        amount: Math.round(Number(r.amount) || 0),
+        qty: Math.max(1, Math.round(Number(r.qty) || 1)),
+        month: Number(r.career_month) || 1,
+        day: Number(r.career_day) || 1,
+        yearOffset: Number(r.career_year_offset) || 0,
+        hour: Number(r.career_hour) || 0,
+        minute: Number(r.career_minute) || 0,
+      })),
+      totalCount: Math.round(Number(totalRow && totalRow.n) || 0),
+    };
+  } catch (err) {
+    if (isMissingLedgerTable(err)) {
+      const categories = {};
+      for (const c of LEDGER_CATEGORY_IDS) categories[c] = { in: 0, out: 0, count: 0 };
+      return { ok: true, categories, entries: [], totalCount: 0 };
+    }
+    throw err;
+  }
+}
+
+/** Record an ADJUSTMENTS row outside of a player-state save (teacher money edits). */
+export async function recordLedgerAdjustment(db, userId, { amount, label = 'ADJUSTMENT' } = {}) {
+  const delta = Math.round(Number(amount) || 0);
+  if (!delta) return;
+  const state = await loadPlayerStateRaw(db, userId);
+  const c = state.career || {};
+  await flushLedgerRows(db, userId, [{
+    category: 'ADJUSTMENTS',
+    label: String(label).trim().slice(0, 72) || 'ADJUSTMENT',
+    amount: delta,
+    month: Number(c.month) || 1,
+    day: Number(c.day) || 1,
+    yearOffset: Number(c.yearOffset) || 0,
+    hour: Number(c.hour) || 0,
+    minute: Number(c.minute) || 0,
+  }]);
+}
+
+async function clearLedger(db, userId) {
+  try {
+    await db.run('DELETE FROM ledger_entries WHERE user_id = ?', [userId]);
+  } catch (err) {
+    if (!isMissingLedgerTable(err)) throw err;
+  }
+}
+
 async function savePlayerStateRaw(db, userId, state) {
   const money = Number.isFinite(Number(state.money)) ? Math.max(0, Math.round(Number(state.money))) : STARTING_CASH;
   const garageBays = Number.isFinite(Number(state.garageBays))
@@ -388,6 +524,9 @@ async function savePlayerStateRaw(db, userId, state) {
     ? Math.max(0, Math.floor(Number(state.jobRaiseLevel)))
     : 0;
   const career = sanitizeCareer(state.career);
+  // Unsaved ledger rows ride on the career object until here; never persist them in JSON.
+  const pendingLedger = Array.isArray(career.pendingLedger) ? career.pendingLedger : [];
+  delete career.pendingLedger;
   const saveRevision = nextSaveRevision(userId, state.saveRevision);
   const careerJson = JSON.stringify(career);
 
@@ -476,6 +615,11 @@ async function savePlayerStateRaw(db, userId, state) {
       throw err;
     }
   }
+
+  if (pendingLedger.length) {
+    await flushLedgerRows(db, userId, pendingLedger);
+  }
+  if (state.career && typeof state.career === 'object') delete state.career.pendingLedger;
 
   return {
     money,
@@ -1000,6 +1144,7 @@ export async function resetCareer(db, userId) {
     const starter = makeDefaultPlayerSave();
     // Fresh career still needs sponsor modal
     starter.career.sponsorSeen = false;
+    await clearLedger(db, userId);
     const saved = await savePlayerStateRaw(db, userId, starter);
     refreshFaceSpaceListings(userId);
     return { ok: true, player: saved };
@@ -1550,7 +1695,19 @@ export function applyFaceSpaceSalesToState(state) {
       ? newActiveIdx
       : Math.max(0, Math.min(state.activeBuildIdx, remainingBuilds.length - 1));
     state.money = Math.max(0, Math.round(state.money + totalEarned));
-    recordLedger(ensureCareer(state), { kind: 'sales', amount: totalEarned, label: 'FACESPACE SALES' });
+    const salesCareer = ensureCareer(state);
+    for (const { part, price } of sold) {
+      const def = PARTS_CATALOG[part.partId];
+      const name = def ? def.name : String(part.partId || 'PART');
+      const q = part.quality ? ` (${part.quality}${part.broken ? ', BROKEN' : ''})` : (part.broken ? ' (BROKEN)' : '');
+      recordLedger(salesCareer, { kind: 'sales', amount: price, label: `${name}${q}` });
+    }
+    for (const { build, price } of soldBuilds) {
+      const ch = CHASSIS_CATALOG[build.chassisId];
+      const name = ch ? ch.name : String(build.name || 'CHASSIS');
+      const q = build.chassisQuality ? ` (${build.chassisQuality})` : '';
+      recordLedger(salesCareer, { kind: 'sales', amount: price, label: `${name} CHASSIS${q}` });
+    }
     changed = true;
   }
 
@@ -1707,6 +1864,9 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       const hasTrailer = installed.some((p) => isTrailerDef(PARTS_CATALOG[p.partId]));
       if (hasTrailer) {
         return { ok: false, status: 400, error: 'Only one trailer can be installed.' };
+      }
+      if (build.stowedIn) {
+        return { ok: false, status: 400, error: 'Unload this vehicle from cargo before hitching a trailer.' };
       }
     }
     if (pInst.stowedIn) {
@@ -2284,12 +2444,15 @@ export async function applyJobWorkAnswerProgress(db, userId, { correct, raiseStr
   });
 }
 
-export async function creditMoney(db, userId, amount) {
+export async function creditMoney(db, userId, amount, ledger = null) {
   const delta = Math.max(0, Math.round(Number(amount) || 0));
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     if (delta > 0) {
       state.money = Math.max(0, Math.round(state.money + delta));
+      if (ledger && ledger.kind) {
+        recordLedger(ensureCareer(state), { kind: ledger.kind, amount: delta, label: ledger.label || '' });
+      }
       const saved = await savePlayerStateRaw(db, userId, state);
       return { ok: true, money: saved.money, player: saved };
     }
@@ -2476,7 +2639,11 @@ export async function applyTeacherDevCommand(db, userId, command, args = []) {
         const amount = Number(raw.replace(/[$,]/g, ''));
         if (!raw || !Number.isFinite(amount)) return fail('Usage: money 5000 | money +500 | money -500');
         const relative = /^[+-]/.test(raw);
+        const before = state.money;
         state.money = Math.max(0, Math.min(99_999_999, Math.round(relative ? state.money + amount : amount)));
+        if (state.money !== before) {
+          recordLedger(career, { kind: 'adjust', amount: state.money - before, label: 'DEV CONSOLE' });
+        }
         message = `Money: $${state.money}`;
         break;
       }
@@ -2534,7 +2701,7 @@ export async function repairAtShop(db, userId, { partUid, buildId = null }) {
     if (state.money < price) return { ok: false, status: 400, error: `Need $${price}.` };
     state.money -= price;
     inst.broken = false;
-    recordLedger(ensureCareer(state), { kind: 'spent', amount: price, label: `REPAIR ${def.name}` });
+    recordLedger(ensureCareer(state), { kind: 'repair', amount: price, label: `REPAIR ${def.name}` });
     const player = await savePlayerStateRaw(db, userId, state);
     return { ok: true, price, player };
   });

@@ -1,13 +1,10 @@
 - Calender doesn't do anything.
-- Ledger interface
 - Laptop Interface
 - Trophy room also show notable time trials and tournament time finishes
-- advance day button in CVG if after 6PM
 
 - garage upgrade quality? rainforest only?
 
 # Bugs
-- Can cars attach cars with trailers? Does unattaching trailers return cargo?
 - Login tab behavior
 - lateral slide when not moving. turning in place
 
@@ -15,13 +12,12 @@
 - Increase job and prize money substantially
 
 https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
+- Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 
 - Have to pick up builds from neighborhood
-- Cops (Can't drive over 50 or offroad/offspline)
-- Show connected class to user. button to change classes
+- Cops (Can't drive over 50 or offroad/offspline, illegal parts)
 
 - Full unit testing suite
-- Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 - Reduce colors sold. Create more ways to get special chassis. Crate up a Chassis to import/export to fbay
 
 # Maps
@@ -33,6 +29,7 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Large puddles S curve with snorkel shortcut
 
 # Ideas
+- Show connected class to user. button to change classes
 - Pre-race banter voicelines
 - Parking minigame (closest stop to center multiplied by speed)
 - Scanlines, vignette, pixel denisity consistency, screen buzz

@@ -58,6 +58,24 @@ export const QUALITY_RANK = {
   HIGH: 2,
 };
 
+/** Trailer frames get lighter as quality rises (better steel / aluminum decks). */
+export const TRAILER_WEIGHT_MULT = {
+  LOW: 1.2,
+  STANDARD: 1.0,
+  HIGH: 0.75,
+};
+
+/**
+ * Installed weight (lbs) of one part at a given quality. Only trailers scale with
+ * quality today; every other part uses its catalog weight.
+ */
+export function getPartWeight(def, qualityId = 'STANDARD') {
+  const base = Math.max(0, Number(def && def.weight) || 0);
+  if (!def || !def.capabilities || !def.capabilities.trailer) return base;
+  const mult = TRAILER_WEIGHT_MULT[normalizeQualityId(qualityId)] ?? 1;
+  return Math.round(base * mult);
+}
+
 export function normalizeQualityId(qualityId) {
   if (!qualityId) return 'STANDARD';
   const key = String(qualityId).toUpperCase();
@@ -501,8 +519,10 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
     const sign = v > 0 ? '+' : '';
     tokens.push(`${sign}${v.toFixed(1)} ${labels[k] || k.toUpperCase()}`);
   }
-  if (Number.isFinite(weight) && weight > 0) {
-    tokens.push(`${weight} LBS`);
+  // Callers pass the catalog weight; show the quality-adjusted value (trailers).
+  const shownWeight = def && Number.isFinite(weight) ? getPartWeight(def, qualityId) : weight;
+  if (Number.isFinite(shownWeight) && shownWeight > 0) {
+    tokens.push(`${shownWeight} LBS`);
   }
   return tokens.length > 0 ? tokens.join(' • ') : 'NEUTRAL';
 }
@@ -770,7 +790,7 @@ export function computeBuildStats(build, options = null) {
       missingRequired.push(slot.label);
       brokenSlots[slot.key] = true;
       addEffects(def.effects, inst.quality, true);
-      totalWeight += def.weight || 0;
+      totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
         maxGears = def.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
@@ -781,7 +801,7 @@ export function computeBuildStats(build, options = null) {
     } else {
       brokenSlots[slot.key] = false;
       addEffects(def.effects, inst.quality, false);
-      totalWeight += def.weight || 0;
+      totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
         maxGears = def.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
@@ -797,7 +817,7 @@ export function computeBuildStats(build, options = null) {
     for (const inst of installed) {
       if (!inst || !PARTS_CATALOG[inst.partId]) continue;
       const def = PARTS_CATALOG[inst.partId];
-      totalWeight += def.weight || 0;
+      totalWeight += getPartWeight(def, inst.quality);
       if (inst.broken) {
         // Broken optional parts lose benefits & special features, keep negatives & weight.
         addEffects(def.effects, inst.quality, true);

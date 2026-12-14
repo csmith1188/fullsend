@@ -30,9 +30,10 @@ Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_C
 - `routes/api.js` — Authenticated REST API:
   - `GET/PUT /api/player` — career save (`money`, `activeBuildIdx`, `builds`, `inventory`).
   - `GET /api/leaderboards`, `POST /api/leaderboards/:mapId` — shared top-6 Time Trial boards (auto-seeded with 5 rivals).
+  - `GET /api/ledger` — itemized cash ledger (per-category all-time sums + newest 500 rows) for the Office Ledger menu.
   - `POST /api/quiz/start`, `POST /api/quiz/answer` — server-side Mechanic Skill Check sessions (teachers auto-skip).
 - `lib/config.js`, `lib/formbar-http.js`, `lib/formbar-auth.js`, `lib/db.js`, `lib/quizbank-client.js` — Formbar 3 client/API URL split, Bearer login verify + API-key REST, Promise-wrapped `sqlite3`, QuizBank mastery client (`POST /api/mastery/question` + `POST /api/mastery/answer` to advance `task_mastery`; override/DEFAULT_URL_PICK stay local-graded).
-- `db/init.sql`, `db/init-db.js`, `db/migrate-all.js` — SQLite schema (`users`, `player_saves`, `leaderboard_entries`).
+- `db/init.sql`, `db/init-db.js`, `db/migrate-all.js` — SQLite schema (`users`, `player_saves`, `leaderboard_entries`, `ledger_entries`). Money changes call `recordLedger()` (`public/src/career-calendar.js`); `savePlayerStateRaw` flushes the queued `career.pendingLedger` rows into `ledger_entries`.
 - `server/online-server.mjs` — Authoritative 60 Hz multiplayer server over WebSocket `/ws/online` (20 Hz snapshots, matchmaking queue, AI backfill, session-authenticated upgrade).
 - `server/track-loader.mjs` — Decodes `public/assets/maps/*-{surface,height}.png` via `pngjs` and caches server-side `Track` instances.
 

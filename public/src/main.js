@@ -73,6 +73,7 @@ import {
 import { PlayerStore } from './player-store.js';
 import { MechanicQuizSession, JobQuizSession } from './quiz.js';
 import { MarketplaceManager } from './marketplace.js';
+import { LedgerController } from './ledger.js';
 import { GarageController, LIVERY_COLORS } from './garage.js';
 import { LeaderboardStore, normalizeLeaderboardWeather } from './leaderboards.js';
 import { GamepadManager, GamepadControlsMapper, makeEmptyPadState } from './gamepad.js';
@@ -97,6 +98,7 @@ import {
   GAME_MINUTES_PER_REAL_SECOND,
   SPONSOR_MODAL_TEXT,
   MONTH_NAMES,
+  clockMinutes,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
 import { getShopProfile, findPoiAt, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
@@ -162,6 +164,7 @@ function getEffectiveJobReward({ raiseLevel = null, rewardOverride = null } = {}
 // Core Controllers
 const playerStore = new PlayerStore();
 const marketplace = new MarketplaceManager();
+const ledger = new LedgerController();
 const leaderboards = new LeaderboardStore();
 const gamepad = new GamepadManager();
 const gamepadMapper = new GamepadControlsMapper();
@@ -852,6 +855,49 @@ function moveGrid(idx, count, cols, nav) {
   if (nav.up) return idx - cols >= 0 ? idx - cols : idx;
   if (nav.down) return idx + cols < count ? idx + cols : idx;
   return idx;
+}
+
+function handleLedgerNav(nav, jp) {
+  const chipCount = getLedgerChipCount();
+  const rowCount = getLedgerRowCount();
+  if (menuNav.ledgerZone === 'LIST' && rowCount > 0) {
+    const idx = Math.max(0, Math.min(rowCount - 1, menuNav.ledgerRowIdx || 0));
+    if (nav.left || (nav.up && idx === 0)) {
+      menuNav.ledgerZone = 'FILTERS';
+      audio.playMenuMove();
+    } else if (nav.up || nav.down) {
+      const next = moveLinear(idx, rowCount, nav, false);
+      if (next !== idx) {
+        menuNav.ledgerRowIdx = next;
+        audio.playMenuMove();
+      }
+    }
+    if (jp.b) handleMenuBack();
+    return;
+  }
+  menuNav.ledgerZone = 'FILTERS';
+  const idx = Math.max(0, Math.min(chipCount - 1, menuNav.ledgerChipIdx || 0));
+  // Right off the last chip (or down) moves into the line-item list.
+  const enterList = (nav.right && idx === chipCount - 1) || nav.down;
+  if (enterList) {
+    if (rowCount > 0) {
+      menuNav.ledgerZone = 'LIST';
+      menuNav.ledgerRowIdx = Math.max(0, Math.min(rowCount - 1, menuNav.ledgerRowIdx || 0));
+      audio.playMenuMove();
+    }
+  } else if (nav.left || nav.right) {
+    const next = moveLinear(idx, chipCount, nav, false);
+    if (next !== idx) {
+      menuNav.ledgerChipIdx = next;
+      audio.playMenuMove();
+    }
+  }
+  if (jp.a) {
+    audio.playMenuSelect();
+    toggleLedgerChip(menuNav.ledgerChipIdx);
+  } else if (jp.b) {
+    handleMenuBack();
+  }
 }
 
 function stepRow(idx, count, nav, wrap = true) {
@@ -2499,11 +2545,47 @@ function setHubRoom(room) {
   syncUICanvasVisibility();
 }
 
+// ---------------------------------------------------------------------------
+// Ledger (Office): category chips -> filtered totals + line items
+// ---------------------------------------------------------------------------
+function openLedger() {
+  if (!requireLoggedIn()) return;
+  gameState.mode = 'LEDGER';
+  gameState.hubRoom = 'office';
+  menuNav.ledgerZone = 'FILTERS';
+  menuNav.ledgerChipIdx = 0;
+  menuNav.ledgerRowIdx = 0;
+  menuUI.resetScroll('ledger');
+  syncUICanvasVisibility();
+  ledger.load();
+}
+
+function closeLedger() {
+  setHubRoom('office');
+  // Land focus back on the LEDGER button.
+  const idx = hubActionsForRoom('office').findIndex((a) => a.label === 'LEDGER');
+  menuNav.hubIdx = Math.max(0, idx);
+}
+
+function getLedgerChipCount() {
+  return ledger.getChips().length;
+}
+
+function getLedgerRowCount() {
+  return ledger.getView().rows.length;
+}
+
+function toggleLedgerChip(idx) {
+  ledger.toggleChip(idx);
+  menuNav.ledgerRowIdx = 0;
+  menuUI.resetScroll('ledger');
+}
+
 function hubActionsForRoom(room) {
   if (room === 'office') {
     return [
       { label: 'CALENDAR', onClick: () => setHubRoom('calendar') },
-      { label: 'LEDGER', onClick: () => setHubRoom('ledger') },
+      { label: 'LEDGER', onClick: () => openLedger() },
       { label: 'LAPTOP', onClick: () => setHubRoom('laptop') },
     ];
   }
@@ -2540,23 +2622,33 @@ function hubActionsForRoom(room) {
       { label: formatCareerDate(c), onClick: () => {} },
     ];
   }
-  if (room === 'ledger') {
-    const ledger = (playerStore.getCareer() && playerStore.getCareer().ledger) || {};
-    const receipts = Array.isArray(ledger.receipts) ? ledger.receipts.slice(-4).reverse() : [];
-    return [
-      { label: `SPENT $${(ledger.spent || 0).toLocaleString()}`, onClick: () => {} },
-      { label: `FEES $${(ledger.entryFees || 0).toLocaleString()}`, onClick: () => {} },
-      { label: `WINNINGS $${(ledger.winnings || 0).toLocaleString()}`, onClick: () => {} },
-      { label: `SALES $${(ledger.sales || 0).toLocaleString()}`, onClick: () => {} },
-      ...receipts.map((row) => ({ label: `${row.label} $${row.amount}`, onClick: () => {} })),
-    ];
-  }
   return [
     { label: 'OFFICE', onClick: () => setHubRoom('office') },
     { label: 'TROPHY ROOM', onClick: () => setHubRoom('trophy') },
     { label: 'GARAGE', onClick: () => openGarage('GARAGE_HUB') },
-    { label: 'LEAVE', onClick: () => setHubRoom('leave') },
+    hubLeaveAction(),
   ];
+}
+
+/** Cedar Valley Garage hub: from 6 PM on, LEAVE becomes a red END DAY / LEAVE that ends the day. */
+const HUB_END_DAY_FROM_MINUTES = 18 * 60;
+let hubEndDayInFlight = false;
+
+function hubLeaveAction() {
+  if (clockMinutes(playerStore.getCareer()) >= HUB_END_DAY_FROM_MINUTES) {
+    return { label: 'END DAY / LEAVE', variant: 'danger', onClick: () => endDayFromHub() };
+  }
+  return { label: 'LEAVE', onClick: () => setHubRoom('leave') };
+}
+
+async function endDayFromHub() {
+  if (hubEndDayInFlight) return;
+  hubEndDayInFlight = true;
+  try {
+    await advanceCareerDayFromUi();
+  } finally {
+    hubEndDayInFlight = false;
+  }
 }
 
 async function ensureMasterMap() {
@@ -4294,10 +4386,11 @@ function activeBuildReadyInPool({ includeTow = false } = {}) {
   return !pool || pool.buildIds.has(b.id);
 }
 
-function getValidBuildIndices() {
+/** Race-ready builds. Loaded (stowed) cars only count when a race pool brought them along. */
+function getValidBuildIndices({ allowStowed = false } = {}) {
   return playerStore.getBuilds()
     .map((b, idx) => ({ b, idx }))
-    .filter(({ b }) => b && !b.listedForSale && computeBuildStats(b).isRaceReady)
+    .filter(({ b }) => b && !b.listedForSale && (allowStowed || !b.stowedIn) && computeBuildStats(b).isRaceReady)
     .map(({ idx }) => idx);
 }
 
@@ -4312,7 +4405,7 @@ function spareSwapNamesFrom(swaps) {
 function getTournamentBackupIndices() {
   const pool = currentRacePool({ includeTow: true });
   const builds = playerStore.getBuilds();
-  const all = getValidBuildIndices();
+  const all = getValidBuildIndices({ allowStowed: Boolean(pool) });
   return pool ? all.filter((idx) => builds[idx] && pool.buildIds.has(builds[idx].id)) : all;
 }
 
@@ -7524,9 +7617,25 @@ const uiActions = {
     audio.playMenuSelect();
     executeWorldTowHome();
   },
+  closeLedger: () => {
+    audio.playMenuBack();
+    closeLedger();
+  },
+  toggleLedgerChip: (idx) => {
+    audio.playMenuSelect();
+    menuNav.ledgerZone = 'FILTERS';
+    menuNav.ledgerChipIdx = idx;
+    toggleLedgerChip(idx);
+  },
+  focusLedgerRow: (idx) => {
+    menuNav.ledgerZone = 'LIST';
+    menuNav.ledgerRowIdx = idx;
+  },
   hubBack: () => {
     const room = gameState.hubRoom;
-    if (room === 'laptop' || room === 'calendar' || room === 'ledger') setHubRoom('office');
+    if (room === 'laptop' || room === 'calendar') setHubRoom('office');
+    // Back on the main hub menu always picks LEAVE (or END DAY / LEAVE after 6 PM).
+    else if (!room || room === 'main') hubLeaveAction().onClick();
     else setHubRoom('main');
   },
   openDock: () => openDock(false),
@@ -7832,6 +7941,10 @@ const menuNav = {
   //   RAINFOREST: QUALITY -> CATS -> GRID
   shopZone: 'TABS', // 'TABS' | 'QUALITY' | 'CATS' | 'GRID'
   shopGridIdx: 0,
+  // Ledger: FILTERS (category chips) -> LIST (line items)
+  ledgerZone: 'FILTERS', // 'FILTERS' | 'LIST'
+  ledgerChipIdx: 0,
+  ledgerRowIdx: 0,
   pauseIdx: 0,
   invZone: 'grid', // 'list' | 'grid' | 'action'
   invListIdx: 0,
@@ -7994,6 +8107,10 @@ function handleMenuBack() {
       audio.playMenuBack();
       closeShop();
     }
+  } else if (m === 'LEDGER') {
+    audio.playMenuBack();
+    if (menuNav.ledgerZone === 'LIST') menuNav.ledgerZone = 'FILTERS';
+    else closeLedger();
   } else if (m === 'TIMETRIAL_MENU') {
     if (menuNav.ttRow > 0) {
       audio.playMenuBack();
@@ -8217,6 +8334,18 @@ function computeCurrentFocusId(showFocus) {
       menuNav.shopZone = 'TABS';
     }
     return fpActiveTab === 'BUY' ? 'fp-head-0' : 'fp-head-1';
+  }
+  if (m === 'LEDGER') {
+    if (menuNav.ledgerZone === 'LIST') {
+      const count = getLedgerRowCount();
+      if (count > 0) {
+        menuNav.ledgerRowIdx = Math.max(0, Math.min(count - 1, menuNav.ledgerRowIdx || 0));
+        return `ledger-row-${menuNav.ledgerRowIdx}`;
+      }
+      menuNav.ledgerZone = 'FILTERS';
+    }
+    menuNav.ledgerChipIdx = Math.max(0, Math.min(getLedgerChipCount() - 1, menuNav.ledgerChipIdx || 0));
+    return `ledger-chip-${menuNav.ledgerChipIdx}`;
   }
   if (m === 'RAINFOREST') {
     if (menuNav.shopZone === 'GRID') {
@@ -8662,6 +8791,8 @@ function handleGamepadMenuActions(pads) {
       }
       if (jp.b) handleMenuBack();
     }
+  } else if (m === 'LEDGER') {
+    handleLedgerNav(nav, jp);
   } else if (m === 'ONLINE_SINGLE_MENU') {
     if (jp.a || jp.start) {
       audio.playMenuSelect();
@@ -9285,7 +9416,7 @@ window.addEventListener('keydown', (e) => {
   } else if (m === 'PAUSED') {
     if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
     else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
-  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
+  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
     if (e.code === 'Escape') handleMenuBack();
   } else if (m === 'FINISHED') {
     const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
@@ -9624,6 +9755,7 @@ function stepSimulation(dt) {
     gameState.mode === 'ONLINE_LOBBY' ||
     gameState.mode === 'FACEPLACE' ||
     gameState.mode === 'RAINFOREST' ||
+    gameState.mode === 'LEDGER' ||
     gameState.mode === 'TIMETRIAL_MENU' ||
     gameState.mode === 'TOURNAMENT_MENU' ||
     gameState.mode === 'CONTEST_MENU'
@@ -10164,6 +10296,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     rfQuality,
     rfCategory,
     rfNotice: notices.rf,
+    ledgerView: gameState.mode === 'LEDGER' ? ledger.getView() : null,
     finishData,
     activeQuiz: quizState,
     activeConfirm,

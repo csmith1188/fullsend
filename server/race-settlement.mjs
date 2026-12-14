@@ -506,6 +506,8 @@ export async function startTournamentSession(db, {
           error: 'That vehicle is not here. Race a car you drove, or one in its cargo, trailer, or the Pit Girl Tow.',
         };
       }
+    } else if (activeBuild.stowedIn || (p2Build && p2Build.stowedIn)) {
+      return { ok: false, status: 400, code: 'BUILD_STOWED', error: 'That vehicle is loaded as cargo. Unload it first.' };
     }
 
     const entryFee = getCupEntryFee(cup, cupClass.id);
@@ -1092,6 +1094,9 @@ export async function selectTournamentBackupBuild(db, { userId, tournamentId, bu
     const descriptor = safeJsonParse(sessRow.descriptor_json, {});
     const meta = safeJsonParse(sessRow.meta_json, {});
     const pool = racePoolForMeta(state, meta);
+    if (!pool && selectedBuild.stowedIn) {
+      return { ok: false, status: 400, code: 'BUILD_STOWED', error: 'That vehicle is loaded as cargo. Unload it first.' };
+    }
     if (pool && !pool.buildIds.has(selectedBuild.id)) {
       return {
         ok: false,

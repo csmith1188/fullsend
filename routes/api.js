@@ -656,6 +656,19 @@ router.post('/career/jump', async (req, res) => {
   }
 });
 
+router.get('/ledger', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.getLedger(db, userId);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] GET /api/ledger error:', err);
+    return res.status(500).json({ error: 'Failed to load ledger' });
+  }
+});
+
 router.get('/cargo', async (req, res) => {
   try {
     const userId = req.session.userId;
@@ -1880,7 +1893,7 @@ router.post('/quiz/job/answer', async (req, res) => {
         }
         active.correctCount += 1;
         active.earnedCash += reward;
-        const creditRes = await playerService.creditMoney(db, userId, reward);
+        const creditRes = await playerService.creditMoney(db, userId, reward, { kind: 'wages', label: 'JOB PAY' });
         playerMoney = creditRes.money;
       } else if (active.missStreak >= maxMisses) {
         const fireRes = await playerService.setJobStatus(db, userId, false);
@@ -2829,13 +2842,22 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
     let moneyApplied = null;
 
     if (hasMoneyUpdate && moneyTarget) {
-      if (!moneyTarget.isSelf) {
-        await playerService.loadPlayerSave(db, moneyTarget.userId);
-      }
+      const targetBefore = moneyTarget.isSelf
+        ? teacherState
+        : await playerService.loadPlayerSave(db, moneyTarget.userId);
+      const moneyBefore = targetBefore ? Number(targetBefore.money) || 0 : 0;
       await run(
         'UPDATE player_saves SET money = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
         [parsedMoney, moneyTarget.userId]
       );
+      try {
+        await playerService.recordLedgerAdjustment(db, moneyTarget.userId, {
+          amount: parsedMoney - moneyBefore,
+          label: 'TEACHER ADJUST',
+        });
+      } catch (ledgerErr) {
+        console.warn('[API] teacher money ledger entry failed:', ledgerErr);
+      }
       if (moneyTarget.isSelf) {
         teacherMoney = parsedMoney;
       }

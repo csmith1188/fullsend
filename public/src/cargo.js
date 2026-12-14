@@ -16,6 +16,7 @@ import {
   checkPartRequirements,
   getRainforestPrice,
   isToolPart,
+  getPartWeight,
 } from './parts-data.js';
 import { clockMinutes } from './career-calendar.js';
 
@@ -104,7 +105,7 @@ export function listContainers(state) {
       out.push({
         key: partContainerKey(trailer.inst.uid),
         kind: 'trailer',
-        name: trailer.def.name,
+        name: `${build.name || 'VEHICLE'}'s Trailer`,
         capacity: trailerCargoBonus(trailer.def),
         holds: 'haul',
         partUid: trailer.inst.uid,
@@ -187,8 +188,7 @@ export function cargoUsed(state, key) {
 
 function partWeightLbs(inst) {
   if (!inst) return 0;
-  const def = PARTS_CATALOG[inst.partId];
-  return Math.max(0, Number(def && def.weight) || 0);
+  return getPartWeight(PARTS_CATALOG[inst.partId], inst.quality);
 }
 
 /**
@@ -295,6 +295,9 @@ export function canLoad(state, key, item) {
     if (build.stowedIn) return { ok: false, error: 'That chassis is already loaded.' };
     if (container.kind === 'vehicle') {
       return { ok: false, error: 'A chassis only fits in a trailer or a crate.' };
+    }
+    if (getInstalledTrailer(build)) {
+      return { ok: false, error: 'Remove the trailer from that vehicle before loading it.' };
     }
     if (container.kind === 'crate') {
       if (!isBuildBare(build)) return { ok: false, error: 'A crate holds one bare chassis and nothing else.' };
