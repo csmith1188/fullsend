@@ -116,10 +116,11 @@ export function sanitizeMobileSettings(raw) {
   );
   out.tilt.steerExponent = clamp(Number(tilt.steerExponent) || out.tilt.steerExponent, 0.5, 3);
   out.tilt.smoothTauMs = clamp(Number(tilt.smoothTauMs) || out.tilt.smoothTauMs, 0, 250);
+  // UI shows relative × vs baseline 2.0; slider goes to 3× → internal max 6.
   out.tilt.steerSensitivity = clamp(
     tilt.steerSensitivity !== undefined ? Number(tilt.steerSensitivity) : out.tilt.steerSensitivity,
     0.4,
-    3
+    6
   );
   out.tilt.pitchSensitivity = clamp(
     tilt.pitchSensitivity !== undefined ? Number(tilt.pitchSensitivity) : out.tilt.pitchSensitivity,

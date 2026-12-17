@@ -284,6 +284,7 @@ export class Mode7Renderer {
     // 3. Depth-sorted billboards (SUVs + boulders + scenery + grounded shadows + 3D particles)
     const boulders = options && options.boulders ? options.boulders : null;
     const scenery = options && options.scenery ? options.scenery : null;
+    this._rivalRacerId = (options && options.rivalRacerId) || null;
     this._renderBillboards(ctx, camera, horizonY, racers, particles, vpW, vpH, focalX, focalY, yScale, boulders, scenery, weatherMode, spotlights);
 
     // 4. Radial focal-point speed-line particles (>90 MPH, tilted by nose/turn/drift angle)
@@ -1250,14 +1251,22 @@ export class Mode7Renderer {
           ctx.restore();
         }
 
-        // Floating nameplate over online human opponents (alive roof or DNF crash shadow; hide for disconnected players)
-        if (r.isHuman && !r.isLocalPlayer && !r.disconnected && r.dnfReason !== DNF_REASONS.QUIT && r.displayName && item.z > 6 && item.z < 260) {
+        // Floating nameplate: online human opponents, or tournament Rival bot
+        const isRival = this._rivalRacerId && r.id === this._rivalRacerId;
+        const showOnlineName = r.isHuman && !r.isLocalPlayer && !r.disconnected
+          && r.dnfReason !== DNF_REASONS.QUIT && r.displayName;
+        if ((showOnlineName || isRival) && item.z > 6 && item.z < 260) {
           const centerIdx = Math.max(0, Math.min(span - 1, Math.round(item.sx) - x0));
           const anchorY = r.exploded ? topY : drawY;
           const visibleThreshold = r.exploded ? topY : drawY + 2;
           if (clipYs[centerIdx] > visibleThreshold) {
-            const baseName = String(r.displayName).toUpperCase().slice(0, 14);
-            const label = r.exploded ? `${baseName} • ${getDnfShortLabel(r.dnfReason)}` : baseName;
+            let label;
+            if (isRival) {
+              label = 'RIVAL';
+            } else {
+              const baseName = String(r.displayName).toUpperCase().slice(0, 14);
+              label = r.exploded ? `${baseName} • ${getDnfShortLabel(r.dnfReason)}` : baseName;
+            }
             ctx.save();
             ctx.font = 'bold 8px "Courier New", monospace';
             const textW = Math.ceil(ctx.measureText(label).width);

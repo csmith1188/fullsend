@@ -270,12 +270,12 @@ export class CanvasMenuUI {
     this.canvas.addEventListener('pointerdown', (e) => {
       if (e.button === 2) {
         e.preventDefault();
-        if (this.callbacks.onAnyPointer) this.callbacks.onAnyPointer();
+        if (this.callbacks.onAnyPointer) this.callbacks.onAnyPointer(e);
         if (this.callbacks.onRightClick) this.callbacks.onRightClick();
         return;
       }
       if (e.button !== 0) return;
-      if (this.callbacks.onAnyPointer) this.callbacks.onAnyPointer();
+      if (this.callbacks.onAnyPointer) this.callbacks.onAnyPointer(e);
       const pt = this._clientToLogical(e.clientX, e.clientY);
       this.pointer.x = pt.x;
       this.pointer.y = pt.y;
@@ -1742,8 +1742,7 @@ export class CanvasMenuUI {
       vm.onlineModeModal ||
       vm.practiceWeatherModal ||
       vm.practiceCustomMapModal ||
-      vm.audioSettingsModal ||
-      vm.controlsModal ||
+      vm.settingsModal ||
       vm.gateAuthOpen
     );
     const bgFocusId = modalOpen ? null : vm.focusId;
@@ -1791,15 +1790,15 @@ export class CanvasMenuUI {
       this.scrollZones = [];
       this._renderQuizModal(ctx, vm, vm.focusId);
     }
-    if (vm.audioSettingsModal) {
+    if (vm.settingsModal) {
       this.hitItems = [];
       this.scrollZones = [];
-      this._renderAudioSettingsModal(ctx, vm, vm.focusId);
+      this._renderSettingsModal(ctx, vm, vm.focusId);
     }
-    if (vm.controlsModal) {
+    if (vm.sponsorModal) {
       this.hitItems = [];
       this.scrollZones = [];
-      this._renderControlsModal(ctx, vm, vm.focusId);
+      this._renderSponsorModal(ctx, vm, vm.focusId);
     }
     if (vm.activeConfirm) {
       this.hitItems = [];
@@ -2092,31 +2091,21 @@ export class CanvasMenuUI {
 
     if (vm.user.isTeacher) {
       const nameW = ctx.measureText(userText).width;
-      const badgeText = vm.user.quizBypassEnabled === false ? 'TEACHER' : 'TEACHER • QUIZ SKIP';
-      const badgeW = vm.user.quizBypassEnabled === false ? 104 : 212;
-      const badgeX = barX + 18 + nameW;
-      this._drawPill(ctx, badgeX, barY + 8, badgeW, 32, badgeText, {
-        bg: COL.gold,
-        border: '#fff0a8',
-        color: '#0b1322',
-        font: FONT.SMALL,
-      });
-
       this._drawButton(ctx, {
         id: 'title-teacher-btn',
-        x: badgeX + badgeW + 10,
+        x: barX + 18 + nameW,
         y: barY + 5,
-        w: 158,
+        w: 112,
         h: DIM.TAB_H,
-        label: 'TEACHER PANEL',
-        variant: 'secondary',
+        label: 'TEACHER',
+        variant: 'gold',
         font: FONT.SMALL,
         focusId,
         onClick: vm.actions.openTeacherPanel,
       });
     }
 
-    // Cash pill (or Guest Mode pill) + SFX + Logout/Log In on right of status bar
+    // Status pills + Settings/Exit on right of title bar
     const isLoggedIn = Boolean(vm.user && vm.user.isLoggedIn);
     this._drawButton(ctx, {
       id: 'title-exit-btn',
@@ -2132,40 +2121,51 @@ export class CanvasMenuUI {
     });
 
     this._drawButton(ctx, {
-      id: 'title-audio-btn',
-      x: barX + barW - 224,
+      id: 'title-settings-btn',
+      x: barX + barW - 236,
       y: barY + 5,
-      w: 108,
+      w: 120,
       h: DIM.TAB_H,
-      label: vm.muted ? 'AUDIO: OFF' : 'AUDIO',
+      label: vm.muted ? 'SETTINGS*' : 'SETTINGS',
       variant: vm.muted ? 'danger' : 'secondary',
       font: FONT.SMALL,
       focusId,
-      onClick: vm.actions.openAudioSettings,
+      onClick: vm.actions.openSettings,
     });
 
-    this._drawButton(ctx, {
-      id: 'title-controls-btn',
-      x: barX + barW - 348,
-      y: barY + 5,
-      w: 116,
-      h: DIM.TAB_H,
-      label: 'CONTROLS',
-      variant: 'secondary',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.openControls,
-    });
-
+    // Right-side status pills (left of Settings): career clock, Formbar class, or Guest Mode
+    let rightCursor = barX + barW - 244; // left edge of Settings button
     if (isLoggedIn) {
-      this._drawPill(ctx, barX + barW - 496, barY + 5, 140, DIM.TAB_H, `$${vm.money.toLocaleString()}`, {
-        bg: '#0c2616',
-        border: '#38d86b',
-        color: COL.green,
-        font: FONT.BODY,
-      });
+      const classId = vm.user && vm.user.activeClass != null ? String(vm.user.activeClass).trim() : '';
+      const className = vm.user && typeof vm.user.activeClassName === 'string'
+        ? vm.user.activeClassName.trim()
+        : '';
+      if (classId) {
+        ctx.font = FONT.SMALL;
+        const classLabel = className
+          ? `${className.toUpperCase()} #${classId}`
+          : `CLASS #${classId}`;
+        const classW = Math.min(320, Math.max(140, Math.ceil(ctx.measureText(classLabel).width) + 28));
+        rightCursor -= classW;
+        this._drawPill(ctx, rightCursor, barY + 5, classW, DIM.TAB_H, classLabel, {
+          bg: '#1c1808',
+          border: COL.gold,
+          color: COL.gold,
+          font: FONT.SMALL,
+        });
+        rightCursor -= 8;
+      }
+      if (vm.careerClock) {
+        rightCursor -= 228;
+        this._drawPill(ctx, Math.max(barX + 10, rightCursor), barY + 5, 228, DIM.TAB_H, vm.careerClock, {
+          bg: vm.career?.softLocked ? '#2a1010' : '#0c1633',
+          border: vm.career?.softLocked ? COL.red : '#2d4c94',
+          color: vm.career?.softLocked ? COL.red : COL.cyan,
+          font: FONT.SMALL,
+        });
+      }
     } else {
-      this._drawPill(ctx, barX + barW - 496, barY + 5, 140, DIM.TAB_H, 'GUEST MODE', {
+      this._drawPill(ctx, barX + barW - 384, barY + 5, 140, DIM.TAB_H, 'GUEST MODE', {
         bg: '#1c1808',
         border: COL.gold,
         color: COL.gold,
@@ -2176,42 +2176,96 @@ export class CanvasMenuUI {
     this._drawWordmark(ctx, fy + 132);
     this._drawRacingStripe(ctx, fy + 174);
 
-    // 3x2 Mode Cards (Top: TOURNAMENT, CONTEST, TIME TRIAL; Bottom: ONLINE TOURNAMENT, ONLINE CONTEST, BUILD)
+    // Even 2x2: Contest/Tournament/End Day | Time Trial / Online | Build
     const gridX = fx + 36;
     const gridY = fy + 214;
     const gridW = fw - 72;
     const cardGap = 18;
-    const cardW = Math.floor((gridW - cardGap * 2) / 3);
+    const cardW = Math.floor((gridW - cardGap) / 2);
     const cardH = 128;
+    const col1X = gridX + cardW + cardGap;
+    const col1W = gridX + gridW - col1X;
 
-    const modes = [
-      { id: 'title-mode-0', label: 'TOURNAMENT', icon: 'tournament', font: FONT.HEAD, onClick: vm.actions.openTournament },
-      { id: 'title-mode-1', label: 'CONTEST', icon: 'contest', font: FONT.HEAD, onClick: vm.actions.openContest },
-      { id: 'title-mode-2', label: 'TIME TRIAL', icon: 'timetrial', font: FONT.HEAD, onClick: vm.actions.openTimeTrial },
-      { id: 'title-mode-3', label: 'ONLINE TOURNAMENT', icon: 'online', font: FONT.BODY, onClick: vm.actions.openOnlineTournament },
-      { id: 'title-mode-4', label: 'ONLINE CONTEST', icon: 'online', font: FONT.BODY, onClick: vm.actions.openOnlineContest },
-      { id: 'title-mode-5', label: 'BUILD', icon: 'build', font: FONT.HEAD, onClick: vm.actions.openBuildMenu },
-    ];
+    const career = vm.career || {};
+    const softLocked = Boolean(career.softLocked);
+    const evening = !vm.careerBeforeEvening;
+    let raceLabel = 'CONTEST';
+    let raceIcon = 'contest';
+    let raceAction = vm.actions.openCareerRace;
+    let raceDisabled = softLocked;
+    if (softLocked) {
+      raceLabel = 'CAREER LOCKED';
+      raceAction = null;
+      raceDisabled = true;
+    } else if (evening) {
+      raceLabel = 'END DAY';
+      raceIcon = 'timetrial';
+    } else if (vm.careerIsSaturday) {
+      raceLabel = 'TOURNAMENT';
+      raceIcon = 'tournament';
+    }
 
-    modes.forEach((m, idx) => {
-      const col = idx % 3;
-      const row = Math.floor(idx / 3);
-      const bx = gridX + col * (cardW + cardGap);
-      const bw = col === 2 ? (gridX + gridW - bx) : cardW;
-      this._drawButton(ctx, {
-        id: m.id,
-        x: bx,
-        y: gridY + row * (cardH + cardGap),
-        w: bw,
-        h: cardH,
-        label: m.label,
-        icon: m.icon,
-        iconSize: 38,
-        variant: 'secondary',
-        font: m.font,
-        focusId,
-        onClick: m.onClick,
-      });
+    const ttDisabled = evening;
+    const onlineDisabled = evening;
+
+    this._drawButton(ctx, {
+      id: 'title-mode-0',
+      x: gridX,
+      y: gridY,
+      w: cardW,
+      h: cardH,
+      label: raceLabel,
+      icon: raceIcon,
+      iconSize: 38,
+      variant: evening && !softLocked ? 'gold' : 'secondary',
+      font: FONT.HEAD,
+      focusId,
+      disabled: raceDisabled,
+      onClick: raceAction,
+    });
+    this._drawButton(ctx, {
+      id: 'title-mode-1',
+      x: col1X,
+      y: gridY,
+      w: col1W,
+      h: cardH,
+      label: 'TIME TRIAL',
+      icon: 'timetrial',
+      iconSize: 38,
+      variant: 'secondary',
+      font: FONT.HEAD,
+      focusId,
+      disabled: ttDisabled,
+      onClick: ttDisabled ? null : vm.actions.openTimeTrial,
+    });
+    this._drawButton(ctx, {
+      id: 'title-mode-2',
+      x: gridX,
+      y: gridY + cardH + cardGap,
+      w: cardW,
+      h: cardH,
+      label: 'ONLINE',
+      icon: 'online',
+      iconSize: 38,
+      variant: 'secondary',
+      font: FONT.HEAD,
+      focusId,
+      disabled: onlineDisabled,
+      onClick: onlineDisabled ? null : vm.actions.openOnline,
+    });
+    this._drawButton(ctx, {
+      id: 'title-mode-3',
+      x: col1X,
+      y: gridY + cardH + cardGap,
+      w: col1W,
+      h: cardH,
+      label: 'BUILD',
+      icon: 'build',
+      iconSize: 38,
+      variant: 'secondary',
+      font: FONT.HEAD,
+      focusId,
+      onClick: vm.actions.openBuildMenu,
     });
 
     // Bottom P2 Split-Screen Status Bar
@@ -2230,7 +2284,7 @@ export class CanvasMenuUI {
   }
 
   // -------------------------------------------------------------------------
-  // 1B. BUILD SUBMENU (GARAGE, FACEPLACE, RAINFOREST, PRACTICE, JOB)
+  // 1B. BUILD SUBMENU (GARAGE, PRACTICE / JOB, FACEPLACE, RAINFOREST)
   // -------------------------------------------------------------------------
   _renderBuildMenu(ctx, vm, focusId) {
     const fw = 1140;
@@ -2270,14 +2324,17 @@ export class CanvasMenuUI {
       onClick: vm.actions.openMainMenu,
     });
 
-    // 5 Build Submenu Cards (3 on top row, 2 on bottom row)
+    // 5 Build Submenu Cards (2 on top: Garage/Practice, 3 on bottom: Job/FaceSpace/Rainforest)
     const gap = 18;
     const topY = fy + 76;
     const cardH = 250;
-    const topCardW = Math.floor((innerW - gap * 2) / 3);
-    const botCardW = Math.floor((innerW - gap) / 2);
+    const topCardW = Math.floor((innerW - gap) / 2);
+    const botCardW = Math.floor((innerW - gap * 2) / 3);
     const botY = topY + cardH + gap;
+    const botLastW = innerX + innerW - (innerX + (botCardW + gap) * 2);
 
+    const softLocked = Boolean(vm.career && vm.career.softLocked);
+    const jobClosed = softLocked || !vm.careerBeforeEvening;
     const cards = [
       {
         id: 'build-mode-0',
@@ -2287,39 +2344,15 @@ export class CanvasMenuUI {
         h: cardH,
         label: 'GARAGE',
         icon: 'garage',
-        sub: 'INSPECT, INSTALL & REPAIR PARTS',
-        disabled: false,
-        onClick: vm.actions.openGarageFromBuild,
+        sub: softLocked ? 'LOCKED — RESET IN SETTINGS' : 'INSPECT, INSTALL & REPAIR PARTS',
+        disabled: softLocked,
+        onClick: softLocked ? null : vm.actions.openGarageFromBuild,
       },
       {
         id: 'build-mode-1',
         x: innerX + topCardW + gap,
         y: topY,
         w: topCardW,
-        h: cardH,
-        label: 'FACEPLACE',
-        icon: 'facespace',
-        sub: 'USED RIGS & SELL SPARE PARTS',
-        disabled: false,
-        onClick: vm.actions.openFaceSpaceFromBuild,
-      },
-      {
-        id: 'build-mode-2',
-        x: innerX + (topCardW + gap) * 2,
-        y: topY,
-        w: topCardW,
-        h: cardH,
-        label: 'RAINFOREST.COM',
-        icon: 'rainforest',
-        sub: 'BRAND NEW PARTS & CHASSIS',
-        disabled: false,
-        onClick: vm.actions.openRainforestFromBuild,
-      },
-      {
-        id: 'build-mode-3',
-        x: innerX,
-        y: botY,
-        w: botCardW,
         h: cardH,
         label: 'PRACTICE',
         icon: 'practice',
@@ -2328,20 +2361,48 @@ export class CanvasMenuUI {
         onClick: vm.actions.startPractice,
       },
       {
-        id: 'build-mode-4',
+        id: 'build-mode-2',
+        x: innerX,
+        y: botY,
+        w: botCardW,
+        h: cardH,
+        label: softLocked ? 'JOB LOCKED' : (vm.hasJob === false ? 'FIND NEW JOB' : 'JOB'),
+        icon: 'job',
+        sub: softLocked
+          ? 'CAREER LOCKED — RESET IN SETTINGS'
+          : (!vm.careerBeforeEvening
+            ? 'CLOSED AFTER 6PM — END THE DAY'
+            : (vm.hasJob === false
+              ? 'FIRED! ANSWER 5 IN A ROW TO GET HIRED'
+              : `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.effectiveJobReward))
+                ? Number(vm.user.effectiveJobReward)
+                : (vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 25)).toLocaleString()} EACH`)),
+        disabled: jobClosed,
+        onClick: jobClosed ? null : vm.actions.openJob,
+      },
+      {
+        id: 'build-mode-3',
         x: innerX + botCardW + gap,
         y: botY,
         w: botCardW,
         h: cardH,
-        label: vm.hasJob === false ? 'FIND NEW JOB' : 'JOB',
-        icon: 'job',
-        sub: vm.hasJob === false
-          ? 'FIRED! ANSWER 5 IN A ROW TO GET HIRED'
-          : `ANSWER QUIZ QUESTIONS • +$${(vm.user && Number.isFinite(Number(vm.user.effectiveJobReward))
-            ? Number(vm.user.effectiveJobReward)
-            : (vm.user && Number.isFinite(Number(vm.user.jobReward)) ? Number(vm.user.jobReward) : 25)).toLocaleString()} EACH`,
-        disabled: false,
-        onClick: vm.actions.openJob,
+        label: 'FACEPLACE',
+        icon: 'facespace',
+        sub: softLocked ? 'LOCKED — RESET IN SETTINGS' : 'USED RIGS • SALES ON DAY CHANGE',
+        disabled: softLocked,
+        onClick: softLocked ? null : vm.actions.openFaceSpaceFromBuild,
+      },
+      {
+        id: 'build-mode-4',
+        x: innerX + (botCardW + gap) * 2,
+        y: botY,
+        w: botLastW,
+        h: cardH,
+        label: 'RAINFOREST.COM',
+        icon: 'rainforest',
+        sub: softLocked ? 'LOCKED — RESET IN SETTINGS' : 'NEW PARTS • 2-DAY SHIPPING',
+        disabled: softLocked,
+        onClick: softLocked ? null : vm.actions.openRainforestFromBuild,
       },
     ];
 
@@ -3250,7 +3311,7 @@ export class CanvasMenuUI {
   }
 
   // -------------------------------------------------------------------------
-  // 2B. PLAY ONLINE MODE SELECT MODAL
+  // 2B. PLAY ONLINE MODE SELECT MODAL (2x2: Global/Local × Tournament/Contest)
   // -------------------------------------------------------------------------
   _renderOnlineModeModal(ctx, vm, focusId) {
     ctx.fillStyle = 'rgba(4, 7, 14, 0.82)';
@@ -3259,12 +3320,17 @@ export class CanvasMenuUI {
     const modal = vm.onlineModeModal;
     const options = (modal && Array.isArray(modal.options)) ? modal.options : [];
 
-    const btnW = 420;
-    const btnH = 54;
-    const btnGap = 12;
+    const cols = 2;
+    const rows = Math.max(1, Math.ceil(options.length / cols));
+    const btnW = 260;
+    const btnH = 72;
+    const btnGapX = 16;
+    const btnGapY = 16;
     const backH = 44;
-    const fw = 480;
-    const fh = 84 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + backH + 36;
+    const gridW = cols * btnW + (cols - 1) * btnGapX;
+    const gridH = rows * btnH + Math.max(0, rows - 1) * btnGapY;
+    const fw = Math.max(560, gridW + 48);
+    const fh = 84 + gridH + backH + 40;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -3275,30 +3341,34 @@ export class CanvasMenuUI {
     ctx.textBaseline = 'top';
     ctx.fillText((modal && modal.title) || 'PLAY ONLINE', UI_W * 0.5, fy + 22);
 
-    const startX = Math.round((UI_W - btnW) * 0.5);
+    const startX = Math.round((UI_W - gridW) * 0.5);
     const startY = fy + 66;
     options.forEach((opt, idx) => {
-      const by = startY + idx * (btnH + btnGap);
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const bx = startX + col * (btnW + btnGapX);
+      const by = startY + row * (btnH + btnGapY);
       this._drawButton(ctx, {
         id: `online-mode-${idx}`,
-        x: startX,
+        x: bx,
         y: by,
         w: btnW,
         h: btnH,
         label: opt.label,
-        variant: opt.scope === 'global' ? 'primary' : 'secondary',
+        variant: opt.disabled ? 'secondary' : (opt.scope === 'global' ? 'primary' : 'secondary'),
         font: FONT.BODY,
         focusId,
-        onClick: () => vm.actions.selectOnlineMode(idx),
+        disabled: Boolean(opt.disabled),
+        onClick: opt.disabled ? null : () => vm.actions.selectOnlineMode(idx),
       });
     });
 
-    const backY = startY + options.length * btnH + Math.max(0, options.length - 1) * btnGap + 14;
+    const backY = startY + gridH + 18;
     this._drawButton(ctx, {
       id: 'online-mode-back-btn',
-      x: startX,
+      x: Math.round((UI_W - gridW) * 0.5),
       y: backY,
-      w: btnW,
+      w: gridW,
       h: backH,
       label: 'BACK',
       variant: 'danger',
@@ -4334,7 +4404,7 @@ export class CanvasMenuUI {
       ctx.fillStyle = COL.cyan;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(`RANDOM POOL • ${getTournamentLaps(activeCup, m)} LAPS`, tx, cy + 14);
+      ctx.fillText(`WEEKDAY MAP • ${getTournamentLaps(activeCup, m)} LAPS`, tx, cy + 14);
 
       ctx.font = FONT.BODY;
       ctx.fillStyle = '#ffffff';
@@ -5487,7 +5557,7 @@ export class CanvasMenuUI {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
-          'All builds sold! Complete a Time Trial or Tournament for new FaceSpace listings.',
+          'All builds sold! FaceSpace restocks when the day changes.',
           clip.x + clip.w * 0.5,
           clip.y + 80
         );
@@ -5682,7 +5752,7 @@ export class CanvasMenuUI {
             const flags = [
               `[${q.label}]`,
               'BARE CHASSIS',
-              entry.isListed ? 'QUEUED • 50%/RACE' : null,
+              entry.isListed ? 'QUEUED • 50%/DAY' : null,
             ].filter(Boolean).join(' • ');
             ctx.fillText(this._fitText(ctx, flags, iw), ix, cy + 38);
 
@@ -5751,7 +5821,7 @@ export class CanvasMenuUI {
             `[${q.label}]`,
             def.slot === 'tool' ? 'TOOL' : null,
             p.broken ? 'BROKEN' : null,
-            entry.isListed ? 'QUEUED • 50%/RACE' : null,
+            entry.isListed ? 'QUEUED • 50%/DAY' : null,
           ].filter(Boolean).join(' • ');
           ctx.fillText(this._fitText(ctx, flags, iw), ix, cy + 38);
 
@@ -5820,6 +5890,16 @@ export class CanvasMenuUI {
 
     if (vm.rfNotice) {
       this._drawNoticeToast(ctx, vm.rfNotice, fx + 356, topY + 2, 500, 34);
+    }
+
+    const pending = Array.isArray(vm.pendingShipments) ? vm.pendingShipments : [];
+    if (pending.length > 0 && !vm.rfNotice) {
+      const first = pending[0];
+      const mon = ['', 'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][first.arriveMonth] || '???';
+      const label = pending.length === 1
+        ? `1 ORDER IN TRANSIT · ARRIVES ${mon} ${first.arriveDay} 12PM`
+        : `${pending.length} ORDERS IN TRANSIT · NEXT ${mon} ${first.arriveDay} 12PM`;
+      this._drawNoticeToast(ctx, label, fx + 356, topY + 2, 500, 34);
     }
 
     // Quality Tabs + Back
@@ -6200,12 +6280,12 @@ export class CanvasMenuUI {
         ? [
             { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
             { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound },
-            { id: 'pause-2', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
+            { id: 'pause-2', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
             { id: 'pause-3', label: 'LEAVE MATCH', variant: 'danger', onClick: vm.actions.quitToMenu },
           ]
         : [
             { id: 'pause-0', label: 'RESUME', variant: 'secondary', onClick: vm.actions.resumeRace },
-            { id: 'pause-1', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
+            { id: 'pause-1', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
             { id: 'pause-2', label: 'LEAVE MATCH', variant: 'danger', onClick: vm.actions.quitToMenu },
           ])
       : [
@@ -6214,7 +6294,7 @@ export class CanvasMenuUI {
             ? { id: 'pause-1', label: 'FORFEIT', variant: 'danger', onClick: vm.actions.forfeitRound }
             : { id: 'pause-1', label: 'RESTART', variant: 'secondary', onClick: vm.actions.restartRace },
           { id: 'pause-2', label: 'GARAGE', variant: 'secondary', onClick: vm.actions.openGarageFromPause },
-          { id: 'pause-3', label: 'AUDIO', variant: 'secondary', onClick: vm.actions.openAudioSettings },
+          { id: 'pause-3', label: 'SETTINGS', variant: 'secondary', onClick: vm.actions.openSettings },
           { id: 'pause-4', label: 'MENU', variant: 'danger', onClick: vm.actions.quitToMenu },
         ];
     const gap = 12;
@@ -7429,38 +7509,194 @@ export class CanvasMenuUI {
   }
 
   // -------------------------------------------------------------------------
-  // 10B. AUDIO SETTINGS MODAL
+  // 10B. SETTINGS MODAL (AUDIO / CONTROLS / GENERAL)
   // -------------------------------------------------------------------------
-  _renderAudioSettingsModal(ctx, vm, focusId) {
-    ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
-    ctx.fillRect(0, 0, UI_W, UI_H);
-
-    const fw = 740;
-    const fh = 472;
-    const fx = Math.round((UI_W - fw) * 0.5);
-    const fy = Math.round((UI_H - fh) * 0.5);
-    this._drawFrame(ctx, fx, fy, fw, fh);
-
-    // Header badge + global Mute toggle
-    this._drawPill(ctx, fx + 18, fy + 16, 232, 38, 'GAME SETTINGS', {
+  _drawSettingsTabBar(ctx, vm, focusId, fx, fy, fw) {
+    const tab = vm.settingsTab || 'audio';
+    this._drawPill(ctx, fx + 18, fy + 16, 140, 38, 'SETTINGS', {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
       font: FONT.BODY,
     });
 
+    // Equal 8px gaps: AUDIO @170 w112 → CONTROLS @290 → GENERAL @410
+    const tabs = [
+      { id: 'settings-tab-audio', key: 'audio', label: 'AUDIO', x: fx + 170 },
+      { id: 'settings-tab-controls', key: 'controls', label: 'CONTROLS', x: fx + 290 },
+      { id: 'settings-tab-general', key: 'general', label: 'GENERAL', x: fx + 410 },
+    ];
+    tabs.forEach((t) => {
+      this._drawButton(ctx, {
+        id: t.id,
+        x: t.x,
+        y: fy + 16,
+        w: 112,
+        h: 38,
+        label: t.label,
+        variant: tab === t.key ? 'gold' : 'secondary',
+        font: FONT.SMALL,
+        focusId,
+        onClick: () => vm.actions.setSettingsTab(t.key),
+      });
+    });
+
     this._drawButton(ctx, {
-      id: 'audio-mute-btn',
-      x: fx + fw - 178,
+      id: 'settings-close-btn',
+      x: fx + fw - 138,
       y: fy + 16,
-      w: 160,
+      w: 120,
       h: 38,
-      label: vm.muted ? 'UNMUTE ALL' : 'MUTE ALL',
-      variant: vm.muted ? 'danger' : 'secondary',
+      label: 'BACK',
+      variant: 'danger',
       font: FONT.SMALL,
       focusId,
-      onClick: vm.actions.toggleMute,
+      onClick: vm.actions.closeSettings,
     });
+  }
+
+  _renderSettingsModal(ctx, vm, focusId) {
+    const tab = vm.settingsTab || 'audio';
+    if (tab === 'controls') {
+      this._renderControlsModal(ctx, vm, focusId);
+      return;
+    }
+    if (tab === 'general') {
+      this._renderGeneralSettingsModal(ctx, vm, focusId);
+      return;
+    }
+    this._renderAudioSettingsModal(ctx, vm, focusId);
+  }
+
+  _renderGeneralSettingsModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const fw = 740;
+    const fh = 420;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+    this._drawSettingsTabBar(ctx, vm, focusId, fx, fy, fw);
+
+    const panelX = fx + 18;
+    const panelY = fy + 70;
+    const panelW = fw - 36;
+    const panelH = 250;
+    this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#0c1633', '#2d4c94');
+
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.cyan;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('GAME & DISPLAY', UI_W * 0.5, panelY + 36);
+
+    const btnW = 200;
+    const btnH = DIM.BTN_H;
+    const gap = 14;
+    const startY = panelY + 70;
+    const cx = Math.round(UI_W * 0.5 - btnW * 0.5);
+
+    this._drawButton(ctx, {
+      id: 'settings-reset-display-btn',
+      x: cx,
+      y: startY,
+      w: btnW,
+      h: btnH,
+      label: 'RESET DISPLAY',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.resetDisplay,
+    });
+    this._drawButton(ctx, {
+      id: 'settings-reload-btn',
+      x: cx,
+      y: startY + btnH + gap,
+      w: btnW,
+      h: btnH,
+      label: 'RELOAD GAME',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.reloadGame,
+    });
+    this._drawButton(ctx, {
+      id: 'career-reset-btn',
+      x: cx,
+      y: startY + (btnH + gap) * 2,
+      w: btnW,
+      h: btnH,
+      label: 'RESET CAREER',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.resetCareer,
+    });
+  }
+
+  _renderSponsorModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.88)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const fw = 720;
+    const fh = 360;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    this._drawPill(ctx, fx + 18, fy + 16, 220, 38, 'SPONSORSHIP', {
+      bg: '#1c1808',
+      border: COL.gold,
+      color: COL.gold,
+      font: FONT.BODY,
+    });
+
+    const text = String(vm.sponsorModalText || '');
+    ctx.font = FONT.BODY;
+    ctx.fillStyle = COL.text;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    const maxW = fw - 56;
+    const words = text.split(' ');
+    let line = '';
+    let ly = fy + 78;
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width > maxW && line) {
+        ctx.fillText(line, fx + 28, ly);
+        line = w;
+        ly += 28;
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, fx + 28, ly);
+
+    this._drawButton(ctx, {
+      id: 'sponsor-ack-btn',
+      x: Math.round(UI_W * 0.5 - 110),
+      y: fy + fh - 72,
+      w: 220,
+      h: DIM.BTN_H,
+      label: 'I UNDERSTAND',
+      variant: 'gold',
+      font: FONT.BODY,
+      focusId,
+      onClick: vm.actions.ackSponsor,
+    });
+  }
+
+  _renderAudioSettingsModal(ctx, vm, focusId) {
+    ctx.fillStyle = 'rgba(4, 7, 14, 0.85)';
+    ctx.fillRect(0, 0, UI_W, UI_H);
+
+    const fw = 740;
+    const fh = 500;
+    const fx = Math.round((UI_W - fw) * 0.5);
+    const fy = Math.round((UI_H - fh) * 0.5);
+    this._drawFrame(ctx, fx, fy, fw, fh);
+    this._drawSettingsTabBar(ctx, vm, focusId, fx, fy, fw);
 
     const vols = vm.audioVolumes || { bgm: 0.5, sfx: 1, radio: 1, engine: 1 };
     const rows = [
@@ -7470,8 +7706,21 @@ export class CanvasMenuUI {
       { key: 'engine', label: 'ENGINE' },
     ];
 
+    this._drawButton(ctx, {
+      id: 'audio-mute-btn',
+      x: fx + fw - 178,
+      y: fy + 62,
+      w: 160,
+      h: 36,
+      label: vm.muted ? 'UNMUTE ALL' : 'MUTE ALL',
+      variant: vm.muted ? 'danger' : 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.toggleMute,
+    });
+
     const panelX = fx + 18;
-    const panelY = fy + 70;
+    const panelY = fy + 106;
     const panelW = fw - 36;
     const panelH = 286;
     this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#0c1633', '#2d4c94');
@@ -7614,13 +7863,14 @@ export class CanvasMenuUI {
       ctx.fillText('AUDIO MUTED', UI_W * 0.5, panelY + panelH + 24);
     }
 
-    // Bottom action buttons
-    const btnW = 134;
-    const btnGap = 8;
+    // Audio-only actions (display/career live under GENERAL)
+    const btnW = 160;
+    const btnGap = 12;
     const btnY = fy + fh - 64;
+    const rowStart = Math.round(UI_W * 0.5 - (btnW * 2 + btnGap) * 0.5);
     this._drawButton(ctx, {
       id: 'audio-restart-btn',
-      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5),
+      x: rowStart,
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
@@ -7632,7 +7882,7 @@ export class CanvasMenuUI {
     });
     this._drawButton(ctx, {
       id: 'audio-reset-btn',
-      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5) + btnW + btnGap,
+      x: rowStart + btnW + btnGap,
       y: btnY,
       w: btnW,
       h: DIM.BTN_H,
@@ -7641,42 +7891,6 @@ export class CanvasMenuUI {
       font: FONT.SMALL,
       focusId,
       onClick: vm.actions.resetAudioVolumes,
-    });
-    this._drawButton(ctx, {
-      id: 'audio-display-reset-btn',
-      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5) + (btnW + btnGap) * 2,
-      y: btnY,
-      w: btnW,
-      h: DIM.BTN_H,
-      label: 'RESET DISPLAY',
-      variant: 'secondary',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.resetDisplay,
-    });
-    this._drawButton(ctx, {
-      id: 'audio-reload-btn',
-      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5) + (btnW + btnGap) * 3,
-      y: btnY,
-      w: btnW,
-      h: DIM.BTN_H,
-      label: 'RELOAD GAME',
-      variant: 'secondary',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.reloadGame,
-    });
-    this._drawButton(ctx, {
-      id: 'audio-close-btn',
-      x: Math.round(UI_W * 0.5 - (btnW * 5 + btnGap * 4) * 0.5) + (btnW + btnGap) * 4,
-      y: btnY,
-      w: btnW,
-      h: DIM.BTN_H,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.closeAudioSettings,
     });
   }
 
@@ -8358,21 +8572,16 @@ export class CanvasMenuUI {
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
+    this._drawSettingsTabBar(ctx, vm, focusId, fx, fy, fw);
 
     const isGamepad = vm.lastInputDevice === 'gamepad';
+    const isTouch = vm.lastInputDevice === 'touch';
 
-    // Top header: test controls and input-device selector.
-    this._drawPill(ctx, fx + 18, fy + 16, 164, 38, 'CONTROLS', {
-      bg: '#1c1808',
-      border: COL.gold,
-      color: COL.gold,
-      font: FONT.BODY,
-    });
-
+    // Control options row (below settings tabs) — gamepad options only on controller scheme
     this._drawButton(ctx, {
       id: 'controls-test-btn',
-      x: fx + 191,
-      y: fy + 58,
+      x: fx + 18,
+      y: fy + 62,
       w: 126,
       h: 38,
       label: vm.controlsTestMode ? 'TEST: ON' : 'TEST',
@@ -8383,103 +8592,65 @@ export class CanvasMenuUI {
       onClick: vm.actions.toggleControlsTest,
     });
 
-    this._drawButton(ctx, {
-      id: 'controls-swap-btn',
-      x: fx + 325,
-      y: fy + 58,
-      w: 220,
-      h: 38,
-      label: `SWAP A/B + X/Y: ${vm.swapABXY ? 'ON' : 'OFF'}`,
-      variant: vm.swapABXY ? 'gold' : 'secondary',
-      font: FONT.SMALL,
-      disabled: vm.controlsTestMode,
-      focusId,
-      onClick: vm.actions.toggleABXYSwap,
-    });
+    if (isGamepad) {
+      this._drawButton(ctx, {
+        id: 'controls-swap-btn',
+        x: fx + 152,
+        y: fy + 62,
+        w: 220,
+        h: 38,
+        label: `SWAP A/B + X/Y: ${vm.swapABXY ? 'ON' : 'OFF'}`,
+        variant: vm.swapABXY ? 'gold' : 'secondary',
+        font: FONT.SMALL,
+        disabled: vm.controlsTestMode,
+        focusId,
+        onClick: vm.actions.toggleABXYSwap,
+      });
 
-    this._drawButton(ctx, {
-      id: 'controls-onehanded-btn',
-      x: fx + 553,
-      y: fy + 58,
-      w: 190,
-      h: 38,
-      label: `ONE-HANDED: ${vm.oneHandedControls ? 'ON' : 'OFF'}`,
-      variant: vm.oneHandedControls ? 'gold' : 'secondary',
-      font: FONT.SMALL,
-      disabled: vm.controlsTestMode,
-      focusId,
-      onClick: vm.actions.toggleOneHandedControls,
-    });
+      this._drawButton(ctx, {
+        id: 'controls-onehanded-btn',
+        x: fx + 380,
+        y: fy + 62,
+        w: 190,
+        h: 38,
+        label: `ONE-HANDED: ${vm.oneHandedControls ? 'ON' : 'OFF'}`,
+        variant: vm.oneHandedControls ? 'gold' : 'secondary',
+        font: FONT.SMALL,
+        disabled: vm.controlsTestMode,
+        focusId,
+        onClick: vm.actions.toggleOneHandedControls,
+      });
 
-    this._drawButton(ctx, {
-      id: 'controls-rumble-btn',
-      x: fx + 751,
-      y: fy + 58,
-      w: 218,
-      h: 38,
-      label: `RUMBLE: ${vm.rumbleEnabled ? 'ON' : 'OFF'}`,
-      variant: vm.rumbleEnabled ? 'gold' : 'secondary',
-      font: FONT.SMALL,
-      disabled: vm.controlsTestMode,
-      focusId,
-      onClick: vm.actions.toggleRumble,
-    });
-
-    this._drawButton(ctx, {
-      id: 'controls-close-btn',
-      x: fx + fw - 138,
-      y: fy + 16,
-      w: 120,
-      h: 38,
-      label: 'BACK',
-      variant: 'danger',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.closeControls,
-    });
-
-    const mobileTab = vm.controlsPanelTab === 'mobile';
-    this._drawButton(ctx, {
-      id: 'controls-tab-schemes-btn',
-      x: fx + 196,
-      y: fy + 16,
-      w: 120,
-      h: 38,
-      label: 'SCHEMES',
-      variant: !mobileTab ? 'gold' : 'secondary',
-      font: FONT.SMALL,
-      focusId,
-      onClick: () => vm.actions.setControlsPanelTab('schemes'),
-    });
-    this._drawButton(ctx, {
-      id: 'controls-tab-mobile-btn',
-      x: fx + 324,
-      y: fy + 16,
-      w: 120,
-      h: 38,
-      label: 'MOBILE',
-      variant: mobileTab ? 'gold' : 'secondary',
-      font: FONT.SMALL,
-      focusId,
-      onClick: () => vm.actions.setControlsPanelTab('mobile'),
-    });
-
-    if (!mobileTab) {
-      ctx.font = FONT.SMALL;
-      ctx.fillStyle = COL.textDim;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('AUTO-SWITCHES ON LAST INPUT', fx + 456, fy + 36);
+      this._drawButton(ctx, {
+        id: 'controls-rumble-btn',
+        x: fx + 578,
+        y: fy + 62,
+        w: 218,
+        h: 38,
+        label: `RUMBLE: ${vm.rumbleEnabled ? 'ON' : 'OFF'}`,
+        variant: vm.rumbleEnabled ? 'gold' : 'secondary',
+        font: FONT.SMALL,
+        disabled: vm.controlsTestMode,
+        focusId,
+        onClick: vm.actions.toggleRumble,
+      });
     }
 
-    // Diagram Arena / Mobile settings
+    // Right-align with tab-bar baseline, clear of BACK
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.textDim;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('AUTO-SWITCHES ON LAST INPUT', fx + fw - 148, fy + 35);
+
+    // Diagram Arena / Mobile settings — only the active last-input scheme
     const panelX = fx + 18;
-    const panelY = fy + 108;
+    const panelY = fy + 112;
     const panelW = fw - 36;
-    const panelH = fh - 162;
+    const panelH = fh - 140;
     this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#060b18', '#2d4c94');
 
-    if (mobileTab) {
+    if (isTouch) {
       this._renderMobileControlsPanel(ctx, vm, focusId, panelX, panelY, panelW, panelH);
       const footY = fy + fh - 27;
       ctx.font = FONT.SMALL;
@@ -8508,7 +8679,7 @@ export class CanvasMenuUI {
     const heldPad = vm.heldPad || {};
     const heldKeys = vm.heldKeys || new Set();
 
-    if (vm.oneHandedControls && !vm.controlsTestMode) {
+    if (isGamepad && vm.oneHandedControls && !vm.controlsTestMode) {
       const leftX = panelX + 34;
       const rightX = panelX + Math.round(panelW * 0.53);
       ctx.textAlign = 'left';
@@ -8801,8 +8972,8 @@ export class CanvasMenuUI {
     const footText = vm.controlsSettingsSaveError || (vm.controlsTestMode
       ? 'TEST ACTIVE • PRESS B TO STOP TESTING'
       : isGamepad
-        ? 'LEFT STICK ALSO STEERS • R-STICK UP/DN SHIFTS • PRESS ANY KEY TO VIEW KEYBOARD'
-        : 'ARROW KEYS ALSO DRIVE/STEER • [ / ] ALSO SHIFT • PRESS ANY CONTROLLER BUTTON TO SWITCH');
+        ? 'LEFT STICK ALSO STEERS • R-STICK UP/DN SHIFTS • PRESS ANY KEY OR TOUCH TO SWITCH'
+        : 'ARROW KEYS ALSO DRIVE/STEER • [ / ] ALSO SHIFT • PRESS ANY CONTROLLER BUTTON OR TOUCH TO SWITCH');
     ctx.fillText(footText, UI_W * 0.5, footY);
   }
 

@@ -1,0 +1,351 @@
+// Isomorphic career calendar helpers (Browser + Node).
+// No window/document/localStorage — used by server and client.
+
+/** Career opens June 1 (yearOffset 0) treated as Sunday. */
+export const CAREER_START = Object.freeze({ month: 6, day: 1, yearOffset: 0 });
+/** Soft-lock triggers when advancing past this date without storyWon. */
+export const CAREER_DEADLINE = Object.freeze({ month: 7, day: 31, yearOffset: 1 });
+
+export const DAY_START_HOUR = 6;
+export const EVENING_HOUR = 18; // After 6pm: End Day; no jobs/contests/TT/online
+export const DAY_END_HOUR = 24; // Midnight — advancing hour to 24 ends the day
+export const NOON_HOUR = 12;
+export const RAINFOREST_SHIP_DAYS = 2;
+
+export const WEEKDAY_NAMES = Object.freeze([
+  'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT',
+]);
+
+export const MONTH_NAMES = Object.freeze([
+  '', 'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
+  'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC',
+]);
+
+const DAYS_IN_MONTH = Object.freeze([0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]);
+
+export function daysInMonth(month, yearOffset = 0) {
+  const m = Math.max(1, Math.min(12, Math.round(Number(month) || 1)));
+  // Ambiguous non-leap calendar (Feb never falls in the default career window).
+  return DAYS_IN_MONTH[m] || 30;
+}
+
+export function makeDefaultCareer() {
+  return {
+    month: CAREER_START.month,
+    day: CAREER_START.day,
+    yearOffset: CAREER_START.yearOffset,
+    hour: DAY_START_HOUR,
+    sponsorSeen: false,
+    storyWon: false,
+    softLocked: false,
+    pendingShipments: [],
+    ttBreakSnapshot: null,
+  };
+}
+
+export function sanitizeCareer(raw) {
+  const d = makeDefaultCareer();
+  if (!raw || typeof raw !== 'object') return d;
+
+  const month = Math.max(1, Math.min(12, Math.round(Number(raw.month) || d.month)));
+  const yearOffset = Math.max(0, Math.floor(Number(raw.yearOffset) || 0));
+  const maxDay = daysInMonth(month, yearOffset);
+  const day = Math.max(1, Math.min(maxDay, Math.round(Number(raw.day) || d.day)));
+  let hour = Math.round(Number(raw.hour));
+  if (!Number.isFinite(hour)) hour = d.hour;
+  hour = Math.max(DAY_START_HOUR, Math.min(DAY_END_HOUR, hour));
+
+  const pendingShipments = Array.isArray(raw.pendingShipments)
+    ? raw.pendingShipments.map(sanitizeShipment).filter(Boolean)
+    : [];
+
+  return {
+    month,
+    day,
+    yearOffset,
+    hour,
+    sponsorSeen: Boolean(raw.sponsorSeen),
+    storyWon: Boolean(raw.storyWon),
+    softLocked: Boolean(raw.softLocked),
+    pendingShipments,
+    ttBreakSnapshot: raw.ttBreakSnapshot && typeof raw.ttBreakSnapshot === 'object'
+      ? raw.ttBreakSnapshot
+      : null,
+  };
+}
+
+function sanitizeShipment(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = String(raw.kind || '');
+  if (!['part', 'chassis'].includes(kind)) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 64) : null;
+  if (!id) return null;
+  const month = Math.max(1, Math.min(12, Math.round(Number(raw.arriveMonth) || 1)));
+  const yearOffset = Math.max(0, Math.floor(Number(raw.arriveYearOffset) || 0));
+  const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.arriveDay) || 1)));
+  return {
+    id,
+    kind,
+    payload: raw.payload && typeof raw.payload === 'object' ? raw.payload : null,
+    arriveMonth: month,
+    arriveDay: day,
+    arriveYearOffset: yearOffset,
+  };
+}
+
+/** Absolute day index from career start (June 1 y0 = 0). */
+export function dayIndex(dateLike) {
+  const month = Math.max(1, Math.min(12, Math.round(Number(dateLike.month) || 1)));
+  const yearOffset = Math.max(0, Math.floor(Number(dateLike.yearOffset) || 0));
+  const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(dateLike.day) || 1)));
+
+  let total = 0;
+  for (let y = 0; y < yearOffset; y++) {
+    for (let m = 1; m <= 12; m++) total += daysInMonth(m, y);
+  }
+  for (let m = 1; m < month; m++) total += daysInMonth(m, yearOffset);
+  total += day - 1;
+
+  // Offset so June 1 y0 = 0
+  let start = 0;
+  for (let m = 1; m < CAREER_START.month; m++) start += daysInMonth(m, 0);
+  start += CAREER_START.day - 1;
+  return total - start;
+}
+
+export function addDays(dateLike, days) {
+  let idx = dayIndex(dateLike) + Math.floor(Number(days) || 0);
+  // Reconstruct from career-start-relative index
+  let yearOffset = 0;
+  let month = CAREER_START.month;
+  let day = CAREER_START.day;
+
+  // Walk forward/back from start
+  const startIdx = 0;
+  let remaining = idx - startIdx;
+
+  if (remaining >= 0) {
+    yearOffset = 0;
+    month = CAREER_START.month;
+    day = CAREER_START.day;
+    // Convert absolute from June 1: start walking from June
+    let left = remaining;
+    // First finish yearOffset 0 from June
+    while (left > 0) {
+      const dim = daysInMonth(month, yearOffset);
+      const daysLeftInMonth = dim - day;
+      if (left <= daysLeftInMonth) {
+        day += left;
+        left = 0;
+      } else {
+        left -= daysLeftInMonth + 1;
+        day = 1;
+        month += 1;
+        if (month > 12) {
+          month = 1;
+          yearOffset += 1;
+        }
+      }
+    }
+  } else {
+    // Before start — clamp to start
+    return { month: CAREER_START.month, day: CAREER_START.day, yearOffset: CAREER_START.yearOffset };
+  }
+
+  return { month, day, yearOffset };
+}
+
+/** Sunday=0 … Saturday=6. June 1 y0 is Sunday. */
+export function weekdayIndex(dateLike) {
+  const idx = dayIndex(dateLike);
+  return ((idx % 7) + 7) % 7;
+}
+
+export function isSaturday(dateLike) {
+  return weekdayIndex(dateLike) === 6;
+}
+
+export function isContestDay(dateLike) {
+  const w = weekdayIndex(dateLike);
+  return w >= 0 && w <= 5; // Sun–Fri
+}
+
+/** Contest map index into cup map list: Sun=0 … Fri=5. */
+export function contestMapIndex(dateLike) {
+  const w = weekdayIndex(dateLike);
+  if (w < 0 || w > 5) return 0;
+  return w;
+}
+
+export function isEvening(career) {
+  return (Number(career?.hour) || DAY_START_HOUR) > EVENING_HOUR;
+}
+
+export function isAtOrBeforeEveningGate(career) {
+  return (Number(career?.hour) || DAY_START_HOUR) <= EVENING_HOUR;
+}
+
+export function compareDates(a, b) {
+  const ay = Number(a.yearOffset) || 0;
+  const by = Number(b.yearOffset) || 0;
+  if (ay !== by) return ay - by;
+  const am = Number(a.month) || 1;
+  const bm = Number(b.month) || 1;
+  if (am !== bm) return am - bm;
+  return (Number(a.day) || 1) - (Number(b.day) || 1);
+}
+
+export function isPastDeadline(dateLike) {
+  return compareDates(dateLike, CAREER_DEADLINE) > 0;
+}
+
+export function isOnOrPastDeadline(dateLike) {
+  return compareDates(dateLike, CAREER_DEADLINE) >= 0;
+}
+
+export function canStartContest(career) {
+  if (!career || career.softLocked) return false;
+  if (!isAtOrBeforeEveningGate(career)) return false;
+  return isContestDay(career);
+}
+
+export function canStartTournament(career) {
+  if (!career || career.softLocked) return false;
+  if (!isAtOrBeforeEveningGate(career)) return false;
+  return isSaturday(career);
+}
+
+export function canStartTimeTrialOrOnline(career) {
+  if (!career) return false;
+  return isAtOrBeforeEveningGate(career);
+}
+
+export function canDoJobOrInterview(career) {
+  if (!career || career.softLocked) return false;
+  return isAtOrBeforeEveningGate(career);
+}
+
+export function canDoGarageAction(career) {
+  if (!career || career.softLocked) return false;
+  return true; // Garage allowed any hour until soft-lock (quiz still advances clock)
+}
+
+export function canShop(career) {
+  if (!career || career.softLocked) return false;
+  return true;
+}
+
+export function canAdvanceDay(career) {
+  if (!career || career.softLocked) return false;
+  return true;
+}
+
+export function shipmentArriveDate(fromDate) {
+  return addDays(fromDate, RAINFOREST_SHIP_DAYS);
+}
+
+export function isShipmentDeliverable(shipment, career) {
+  if (!shipment || !career) return false;
+  const arrive = {
+    month: shipment.arriveMonth,
+    day: shipment.arriveDay,
+    yearOffset: shipment.arriveYearOffset,
+  };
+  const cmp = compareDates(career, arrive);
+  if (cmp > 0) return true; // past delivery day
+  if (cmp < 0) return false;
+  return (Number(career.hour) || 0) >= NOON_HOUR;
+}
+
+export function formatCareerDate(career) {
+  const mon = MONTH_NAMES[career?.month] || '???';
+  const day = Number(career?.day) || 1;
+  const wd = WEEKDAY_NAMES[weekdayIndex(career)] || '???';
+  return `${wd} ${mon} ${day}`;
+}
+
+export function formatHour(hour) {
+  const h = Math.round(Number(hour) || DAY_START_HOUR);
+  if (h === 24 || h === 0) return '12AM';
+  if (h === 12) return '12PM';
+  if (h > 12) return `${h - 12}PM`;
+  return `${h}AM`;
+}
+
+export function formatCareerClock(career) {
+  return `${formatCareerDate(career)}  ·  ${formatHour(career?.hour)}`;
+}
+
+export const SPONSOR_MODAL_TEXT =
+  'You have found a sponsor who will provide a garage and a track. If you do not win a championship in one year, your sponsor will sell the garage and track, and your shot at a offroad racing career is over.';
+
+/**
+ * Pure next-day date bump (does not mutate). Caller handles FaceSpace/shipments/soft-lock.
+ */
+export function nextCalendarDate(career) {
+  return addDays(career, 1);
+}
+
+/**
+ * Assert a career action. Returns { ok: true } or { ok: false, status, error, code }.
+ */
+export function assertCareerAction(career, action) {
+  const c = sanitizeCareer(career);
+  switch (action) {
+    case 'contest':
+      if (c.softLocked) {
+        return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      if (!isAtOrBeforeEveningGate(c)) {
+        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Too late — end the day instead.' };
+      }
+      if (!isContestDay(c)) {
+        return { ok: false, status: 400, code: 'CAREER_WEEKDAY', error: 'Contests run Sunday through Friday.' };
+      }
+      return { ok: true };
+    case 'tournament':
+      if (c.softLocked) {
+        return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      if (!isAtOrBeforeEveningGate(c)) {
+        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Too late — end the day instead.' };
+      }
+      if (!isSaturday(c)) {
+        return { ok: false, status: 400, code: 'CAREER_WEEKDAY', error: 'Tournaments only run on Saturday.' };
+      }
+      return { ok: true };
+    case 'timeTrial':
+    case 'online':
+      if (!isAtOrBeforeEveningGate(c)) {
+        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Time Trials and Online close after 6PM.' };
+      }
+      return { ok: true };
+    case 'job':
+      if (c.softLocked) {
+        return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      if (!isAtOrBeforeEveningGate(c)) {
+        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Jobs close after 6PM.' };
+      }
+      return { ok: true };
+    case 'garage':
+      if (c.softLocked) {
+        return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      return { ok: true };
+    case 'shop':
+      if (c.softLocked) {
+        return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      return { ok: true };
+    case 'advanceDay':
+      if (c.softLocked) {
+        return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      return { ok: true };
+    case 'practice':
+      return { ok: true };
+    default:
+      return { ok: false, status: 400, code: 'UNKNOWN_ACTION', error: 'Unknown career action.' };
+  }
+}

@@ -36,6 +36,13 @@ const {
   setTeacherQuizBypass,
   scopeKeyForClass,
 } = require('../lib/teacher-settings');
+const {
+  sessionHasUnansweredQuestion,
+  stashUnansweredQuizQuestions,
+  takeHeldQuizQuestions,
+  pendingGarageActionsEqual,
+  questionsGradeWithQuizBank,
+} = require('../lib/quiz-session');
 
 const router = express.Router();
 
@@ -224,6 +231,33 @@ function sanitizeQuestionForClient(q) {
     prompt: q.prompt,
     choices: q.choices,
     hierarchy: q.hierarchy,
+  };
+}
+
+/**
+ * Prefer held unanswered questions, then fetch the remainder.
+ * Returns { scope, questions, gradesWithQuizBank, source }.
+ */
+async function collectQuestionsForQuiz(req, count, options = {}) {
+  const need = Math.max(1, Math.floor(Number(count) || 1));
+  const held = takeHeldQuizQuestions(req, need);
+  if (held.length >= need) {
+    return {
+      scope: null,
+      questions: held.slice(0, need),
+      gradesWithQuizBank: questionsGradeWithQuizBank(held),
+      source: questionsGradeWithQuizBank(held) ? 'mastery' : 'local',
+    };
+  }
+  const remaining = need - held.length;
+  const bundle = await fetchQuestionsForRequest(req, remaining, options);
+  const prepared = prepareQuestionsForSession(bundle);
+  const questions = held.concat(prepared.questions);
+  return {
+    scope: prepared.scope || null,
+    questions,
+    gradesWithQuizBank: questionsGradeWithQuizBank(questions),
+    source: prepared.source || (questionsGradeWithQuizBank(questions) ? 'mastery' : 'local'),
   };
 }
 
@@ -542,6 +576,77 @@ router.get('/player', async (req, res) => {
     return res.status(500).json({ error: 'Failed to load player save' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Career Calendar Endpoints
+// ---------------------------------------------------------------------------
+
+router.post('/career/advance-day', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.advanceCareerDay(db, userId);
+    if (!result.ok) {
+      return res.status(result.status || 400).json({
+        error: result.error,
+        code: result.code,
+      });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/advance-day error:', err);
+    return res.status(500).json({ error: 'Failed to advance day' });
+  }
+});
+
+router.post('/career/ack-sponsor', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.ackCareerSponsor(db, userId);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/ack-sponsor error:', err);
+    return res.status(500).json({ error: 'Failed to acknowledge sponsor' });
+  }
+});
+
+router.post('/career/reset', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.resetCareer(db, userId);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/reset error:', err);
+    return res.status(500).json({ error: 'Failed to reset career' });
+  }
+});
+
+/** Merge +1 career hour (quiz) into an API result payload. */
+async function mergeCareerQuizTick(playerService, db, userId, payload = {}) {
+  try {
+    const tick = await playerService.tickCareerAfterQuiz(db, userId);
+    if (!tick || !tick.ok) return payload;
+    if (tick.player) {
+      payload.player = tick.player;
+      if (payload.playerMoney != null) payload.playerMoney = tick.player.money;
+    }
+    payload.career = tick.player?.career || null;
+    payload.careerNotices = tick.notices || [];
+    payload.advancedDay = Boolean(tick.advancedDay);
+    if (tick.advancedDay) payload.done = true;
+    return payload;
+  } catch (err) {
+    console.error('[API] career quiz tick failed:', err);
+    return payload;
+  }
+}
 
 router.get('/player/settings', async (req, res) => {
   try {
@@ -909,6 +1014,15 @@ router.post('/garage/action/start', async (req, res) => {
     }
 
     const { playerService } = await loadEsmModules();
+    const careerState = await playerService.loadPlayerSave(db, userId);
+    const careerGate = playerService.assertCareerAction(careerState.career, 'garage');
+    if (!careerGate.ok) {
+      return res.status(careerGate.status || 403).json({
+        error: careerGate.error,
+        code: careerGate.code || 'CAREER_BLOCKED',
+      });
+    }
+
     const check = await playerService.validateGarageAction(db, userId, {
       action: req.body?.action,
       buildId: req.body?.buildId || null,
@@ -929,6 +1043,45 @@ router.post('/garage/action/start', async (req, res) => {
       isRepair: check.isRepair,
       inPlace: check.inPlace,
     };
+
+    // Resume the same unanswered skill check so backing out cannot swap QuizBank questions.
+    // Do this before tool consume — the tool was already spent when the session began.
+    const existingGarageQuiz = req.session && req.session.activeQuiz;
+    if (
+      existingGarageQuiz &&
+      sessionHasUnansweredQuestion(existingGarageQuiz) &&
+      pendingGarageActionsEqual(existingGarageQuiz.pendingAction, pendingAction)
+    ) {
+      const currentQ = existingGarageQuiz.questions[existingGarageQuiz.currentIndex];
+      return req.session.save((saveErr) => {
+        if (saveErr) {
+          console.error('[API] Quiz session resume save error:', saveErr);
+          return res.status(500).json({ error: 'Failed to resume quiz session' });
+        }
+        return res.json({
+          skipped: false,
+          resumed: true,
+          sessionId: existingGarageQuiz.sessionId,
+          requiredStreak: existingGarageQuiz.requiredStreak,
+          correctStreak: existingGarageQuiz.correctStreak || 0,
+          scope: existingGarageQuiz.scope || null,
+          question: sanitizeQuestionForClient(currentQ),
+          brokeTool: false,
+          brokeToolName: null,
+          player: null,
+        });
+      });
+    }
+
+    // Leaving mid-check / switching actions parks unanswered questions for the next quiz.
+    if (existingGarageQuiz && sessionHasUnansweredQuestion(existingGarageQuiz)) {
+      stashUnansweredQuizQuestions(req, existingGarageQuiz);
+    }
+    req.session.activeQuiz = null;
+    if (req.session.activeJobQuiz && sessionHasUnansweredQuestion(req.session.activeJobQuiz)) {
+      stashUnansweredQuizQuestions(req, req.session.activeJobQuiz);
+      req.session.activeJobQuiz = null;
+    }
 
     // Consume matching mechanic tool up-front: discount already applied in check.requiredStreak.
     // Break roll always runs when a tool was selected, even if streak was already 1.
@@ -976,19 +1129,21 @@ router.post('/garage/action/start', async (req, res) => {
 
     const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
     const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
-    const bundle = await fetchQuestionsForRequest(req, requiredStreak, {
+    let preparedBundle = await collectQuestionsForQuiz(req, requiredStreak, {
       activeClass,
       classSettings,
     });
-
-    let preparedBundle = prepareQuestionsForSession(bundle);
     // Local sources may return fewer questions than requiredStreak; recycle like before.
     if (preparedBundle.source === 'local' && preparedBundle.questions.length > 0) {
       const recycled = [];
       for (let i = 0; i < requiredStreak; i++) {
         recycled.push(preparedBundle.questions[i % preparedBundle.questions.length]);
       }
-      preparedBundle = { ...preparedBundle, questions: recycled };
+      preparedBundle = {
+        ...preparedBundle,
+        questions: recycled,
+        gradesWithQuizBank: questionsGradeWithQuizBank(recycled),
+      };
     }
     if (preparedBundle.questions.length === 0) {
       return res.status(404).json({
@@ -1016,10 +1171,11 @@ router.post('/garage/action/start', async (req, res) => {
       }
       return res.json({
         skipped: false,
+        resumed: false,
         sessionId,
         requiredStreak,
         correctStreak: 0,
-        scope,
+        scope: preparedBundle.scope || null,
         question: sanitizeQuestionForClient(preparedBundle.questions[0]),
         brokeTool,
         brokeToolName,
@@ -1108,7 +1264,7 @@ router.post('/quiz/answer', async (req, res) => {
           brokeItem = Boolean(execRes.brokeItem);
         }
 
-        const result = {
+        const result = await mergeCareerQuizTick(playerService, db, userId, {
           correct: true,
           done: true,
           passed: true,
@@ -1117,12 +1273,12 @@ router.post('/quiz/answer', async (req, res) => {
           requiredStreak: active.requiredStreak,
           count,
           player,
-        };
+        });
         return req.session.save(() => res.json(result));
       }
 
       const nextQ = active.questions[active.currentIndex];
-      const result = {
+      const result = await mergeCareerQuizTick(playerService, db, userId, {
         correct: true,
         done: false,
         passed: false,
@@ -1130,7 +1286,11 @@ router.post('/quiz/answer', async (req, res) => {
         correctStreak: active.correctStreak,
         requiredStreak: active.requiredStreak,
         nextQuestion: sanitizeQuestionForClient(nextQ),
-      };
+      });
+      if (result.advancedDay) {
+        req.session.activeQuiz = null;
+        result.done = true;
+      }
       return req.session.save(() => res.json(result));
     }
 
@@ -1139,7 +1299,7 @@ router.post('/quiz/answer', async (req, res) => {
     req.session.activeQuiz = null;
     const failRes = await playerService.applyFailedGarageAction(db, userId, pendingAction);
 
-    const result = {
+    const result = await mergeCareerQuizTick(playerService, db, userId, {
       correct: false,
       done: true,
       passed: false,
@@ -1148,7 +1308,7 @@ router.post('/quiz/answer', async (req, res) => {
       correctStreak: active.correctStreak,
       requiredStreak: active.requiredStreak,
       player: failRes.player || null,
-    };
+    });
     return req.session.save(() => res.json(result));
   } catch (err) {
     console.error('[API] POST /api/quiz/answer error:', err);
@@ -1224,6 +1384,13 @@ router.post('/quiz/job/start', async (req, res) => {
 
     const { playerService } = await loadEsmModules();
     const playerState = await playerService.loadPlayerSave(db, userId);
+    const careerGate = playerService.assertCareerAction(playerState.career, 'job');
+    if (!careerGate.ok) {
+      return res.status(careerGate.status || 403).json({
+        error: careerGate.error,
+        code: careerGate.code || 'CAREER_BLOCKED',
+      });
+    }
     const hasJob = playerState.hasJob !== false;
     const mode = hasJob ? 'WORK' : 'JOB_HUNT';
     const missStreak = hasJob ? playerState.jobMissStreak : 0;
@@ -1246,6 +1413,60 @@ router.post('/quiz/job/start', async (req, res) => {
       ? normalizeJobRaiseStreak(classSettings.jobRaiseStreak)
       : JOB_RAISE_STREAK_DEFAULT;
     const rewardPerCorrect = computeJobRewardPerCorrect(baseJobReward, jobRaiseLevel, jobRaiseBonus);
+
+    // Resume unanswered job question so LEAVE JOB cannot fish for a new QuizBank pick.
+    const existingJobQuiz = req.session && req.session.activeJobQuiz;
+    if (
+      existingJobQuiz &&
+      sessionHasUnansweredQuestion(existingJobQuiz) &&
+      Boolean(existingJobQuiz.hasJob !== false) === hasJob &&
+      (existingJobQuiz.mode || (existingJobQuiz.hasJob !== false ? 'WORK' : 'JOB_HUNT')) === mode
+    ) {
+      existingJobQuiz.hasJob = hasJob;
+      existingJobQuiz.mode = mode;
+      existingJobQuiz.missStreak = missStreak;
+      existingJobQuiz.jobCorrectStreak = jobCorrectStreak;
+      existingJobQuiz.jobRaiseLevel = jobRaiseLevel;
+      existingJobQuiz.baseJobReward = baseJobReward;
+      existingJobQuiz.jobRaiseBonus = jobRaiseBonus;
+      existingJobQuiz.requiredRaiseStreak = requiredRaiseStreak;
+      existingJobQuiz.rewardPerCorrect = rewardPerCorrect;
+      const currentQ = existingJobQuiz.questions[existingJobQuiz.currentIndex];
+      return req.session.save((saveErr) => {
+        if (saveErr) {
+          console.error('[API] Job quiz resume save error:', saveErr);
+          return res.status(500).json({ error: 'Failed to resume job quiz session' });
+        }
+        const payload = buildJobStartPayload({
+          sessionId: existingJobQuiz.sessionId,
+          hasJob,
+          mode,
+          missStreak,
+          rewardPerCorrect,
+          jobRaiseLevel,
+          jobRaiseBonus,
+          requiredRaiseStreak,
+          baseJobReward,
+          scope: existingJobQuiz.scope || null,
+          question: sanitizeQuestionForClient(currentQ),
+        });
+        payload.resumed = true;
+        payload.correctCount = existingJobQuiz.correctCount || 0;
+        payload.earnedCash = existingJobQuiz.earnedCash || 0;
+        payload.hireStreak = existingJobQuiz.hireStreak || 0;
+        payload.missStreak = existingJobQuiz.missStreak || missStreak;
+        return res.json(payload);
+      });
+    }
+
+    if (existingJobQuiz && sessionHasUnansweredQuestion(existingJobQuiz)) {
+      stashUnansweredQuizQuestions(req, existingJobQuiz);
+    }
+    req.session.activeJobQuiz = null;
+    if (req.session.activeQuiz && sessionHasUnansweredQuestion(req.session.activeQuiz)) {
+      stashUnansweredQuizQuestions(req, req.session.activeQuiz);
+      req.session.activeQuiz = null;
+    }
 
     const shouldBypassQuiz =
       Boolean(classSettings && classSettings.allPlayersQuizBypass) ||
@@ -1297,11 +1518,10 @@ router.post('/quiz/job/start', async (req, res) => {
       });
     }
 
-    const bundle = await fetchQuestionsForRequest(req, 10, {
+    const preparedBundle = await collectQuestionsForQuiz(req, 10, {
       activeClass,
       classSettings,
     });
-    const preparedBundle = prepareQuestionsForSession(bundle);
     if (preparedBundle.questions.length === 0) {
       return res.status(404).json({
         error: 'No eligible quiz questions available.',
@@ -1446,30 +1666,29 @@ router.post('/quiz/job/answer', async (req, res) => {
           jobRaiseLevel = hireRes.jobRaiseLevel ?? jobRaiseLevel;
           rewardPerCorrect = computeJobRewardPerCorrect(baseJobReward, jobRaiseLevel, jobRaiseBonus);
           req.session.activeJobQuiz = null;
-          return req.session.save(() =>
-            res.json({
-              correct: true,
-              reward: 0,
-              correctAnswerText: null,
-              hasJob: true,
-              mode: 'JOB_HUNT',
-              fired: false,
-              hired: true,
-              raised: false,
-              done: true,
-              missStreak: 0,
-              maxMisses,
-              hireStreak: active.hireStreak,
-              requiredHireStreak,
-              jobRaiseLevel,
-              jobRaiseBonus,
-              rewardPerCorrect,
-              correctCount: active.correctCount,
-              earnedCash: active.earnedCash,
-              playerMoney: null,
-              nextQuestion: null,
-            })
-          );
+          const hirePayload = await mergeCareerQuizTick(playerService, db, userId, {
+            correct: true,
+            reward: 0,
+            correctAnswerText: null,
+            hasJob: true,
+            mode: 'JOB_HUNT',
+            fired: false,
+            hired: true,
+            raised: false,
+            done: true,
+            missStreak: 0,
+            maxMisses,
+            hireStreak: active.hireStreak,
+            requiredHireStreak,
+            jobRaiseLevel,
+            jobRaiseBonus,
+            rewardPerCorrect,
+            correctCount: active.correctCount,
+            earnedCash: active.earnedCash,
+            playerMoney: null,
+            nextQuestion: null,
+          });
+          return req.session.save(() => res.json(hirePayload));
         }
       } else {
         active.hireStreak = 0;
@@ -1506,30 +1725,29 @@ router.post('/quiz/job/answer', async (req, res) => {
         jobRaiseLevel = fireRes.jobRaiseLevel ?? 0;
         rewardPerCorrect = computeJobRewardPerCorrect(baseJobReward, jobRaiseLevel, jobRaiseBonus);
         req.session.activeJobQuiz = null;
-        return req.session.save(() =>
-          res.json({
-            correct: false,
-            reward: 0,
-            correctAnswerText,
-            hasJob: false,
-            mode: 'WORK',
-            fired: true,
-            hired: false,
-            raised: false,
-            done: true,
-            missStreak: active.missStreak,
-            maxMisses,
-            hireStreak: 0,
-            requiredHireStreak,
-            jobRaiseLevel,
-            jobRaiseBonus,
-            rewardPerCorrect,
-            correctCount: active.correctCount,
-            earnedCash: active.earnedCash,
-            playerMoney: null,
-            nextQuestion: null,
-          })
-        );
+        const firePayload = await mergeCareerQuizTick(playerService, db, userId, {
+          correct: false,
+          reward: 0,
+          correctAnswerText,
+          hasJob: false,
+          mode: 'WORK',
+          fired: true,
+          hired: false,
+          raised: false,
+          done: true,
+          missStreak: active.missStreak,
+          maxMisses,
+          hireStreak: 0,
+          requiredHireStreak,
+          jobRaiseLevel,
+          jobRaiseBonus,
+          rewardPerCorrect,
+          correctCount: active.correctCount,
+          earnedCash: active.earnedCash,
+          playerMoney: null,
+          nextQuestion: null,
+        });
+        return req.session.save(() => res.json(firePayload));
       }
     }
 
@@ -1542,8 +1760,7 @@ router.post('/quiz/job/answer', async (req, res) => {
         active.currentIndex = 0;
       } else {
         try {
-          const fresh = await fetchQuestionsForRequest(req, 10);
-          const preparedFresh = prepareQuestionsForSession(fresh);
+          const preparedFresh = await collectQuestionsForQuiz(req, 10);
           if (preparedFresh.questions.length === 0) throw new Error('empty refill');
           active.scope = preparedFresh.scope || active.scope;
           active.questions = preparedFresh.questions;
@@ -1551,7 +1768,7 @@ router.post('/quiz/job/answer', async (req, res) => {
           active.currentIndex = 0;
         } catch {
           // Local recycle only — mastery attempts cannot be re-graded.
-          if (active.gradesWithQuizBank) {
+          if (questionsGradeWithQuizBank(active.questions) || active.gradesWithQuizBank) {
             req.session.activeJobQuiz = active;
             return req.session.save(() =>
               res.status(502).json({
@@ -1596,7 +1813,7 @@ router.post('/quiz/job/answer', async (req, res) => {
     }
 
     const nextQ = active.questions[active.currentIndex];
-    const result = {
+    const result = await mergeCareerQuizTick(playerService, db, userId, {
       correct: isCorrect,
       reward,
       correctAnswerText: isCorrect ? null : correctAnswerText,
@@ -1617,7 +1834,15 @@ router.post('/quiz/job/answer', async (req, res) => {
       earnedCash: active.earnedCash,
       playerMoney,
       nextQuestion: sanitizeQuestionForClient(nextQ),
-    };
+    });
+
+    // Jobs close after 6PM or when the day rolls over
+    const hour = Number(result.career?.hour);
+    if (result.advancedDay || (Number.isFinite(hour) && hour > 18)) {
+      result.done = true;
+      result.nextQuestion = null;
+      req.session.activeJobQuiz = null;
+    }
 
     return req.session.save(() => res.json(result));
   } catch (err) {

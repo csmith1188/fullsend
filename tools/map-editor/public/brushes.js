@@ -40,6 +40,126 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+/** Pixel edge length of one edit/render chunk (power-of-two keeps division cheap). */
+export const CHUNK_SIZE = 64;
+
+/**
+ * Allocate a dirty-chunk bitset covering a w×h map.
+ * `allDirty` short-circuits to a full-map rebuild until the first consume.
+ */
+export function createChunkDirtyGrid(w, h, chunkSize = CHUNK_SIZE) {
+  const cols = Math.max(1, Math.ceil(w / chunkSize));
+  const rows = Math.max(1, Math.ceil(h / chunkSize));
+  return {
+    chunkSize,
+    cols,
+    rows,
+    dirty: new Uint8Array(cols * rows),
+    allDirty: true,
+    dirtyCount: cols * rows,
+  };
+}
+
+/** Mark every chunk dirty (map load, undo restore, full flush). */
+export function markAllChunksDirty(grid) {
+  if (!grid) return;
+  grid.dirty.fill(1);
+  grid.allDirty = true;
+  grid.dirtyCount = grid.cols * grid.rows;
+}
+
+/** Mark chunks overlapping a pixel AABB dirty. Null/omitted rect => all dirty. */
+export function markChunksDirtyForRect(grid, rect, mapW, mapH) {
+  if (!grid) return;
+  if (!rect) {
+    markAllChunksDirty(grid);
+    return;
+  }
+  const cs = grid.chunkSize;
+  const x0 = Math.max(0, rect.x0 | 0);
+  const y0 = Math.max(0, rect.y0 | 0);
+  const x1 = Math.min(mapW - 1, rect.x1 | 0);
+  const y1 = Math.min(mapH - 1, rect.y1 | 0);
+  if (x0 > x1 || y0 > y1) return;
+
+  const c0 = Math.floor(x0 / cs);
+  const r0 = Math.floor(y0 / cs);
+  const c1 = Math.floor(x1 / cs);
+  const r1 = Math.floor(y1 / cs);
+  for (let r = r0; r <= r1; r++) {
+    const rowOff = r * grid.cols;
+    for (let c = c0; c <= c1; c++) {
+      const i = rowOff + c;
+      if (!grid.dirty[i]) {
+        grid.dirty[i] = 1;
+        grid.dirtyCount++;
+      }
+    }
+  }
+  if (grid.dirtyCount >= grid.cols * grid.rows) grid.allDirty = true;
+}
+
+/**
+ * Consume dirty chunks into merged pixel rects (row-wise runs), then clear the grid.
+ * Returns [] when nothing is dirty.
+ */
+export function consumeDirtyChunkRects(grid, mapW, mapH) {
+  if (!grid || (!grid.allDirty && grid.dirtyCount <= 0)) return [];
+
+  const cs = grid.chunkSize;
+  const { cols, rows } = grid;
+  const rects = [];
+
+  if (grid.allDirty) {
+    rects.push({ x0: 0, y0: 0, x1: mapW - 1, y1: mapH - 1 });
+  } else {
+    for (let r = 0; r < rows; r++) {
+      let runStart = -1;
+      const rowOff = r * cols;
+      for (let c = 0; c <= cols; c++) {
+        const on = c < cols && grid.dirty[rowOff + c];
+        if (on && runStart < 0) runStart = c;
+        if (!on && runStart >= 0) {
+          const x0 = runStart * cs;
+          const y0 = r * cs;
+          rects.push({
+            x0,
+            y0,
+            x1: Math.min(mapW - 1, c * cs - 1),
+            y1: Math.min(mapH - 1, y0 + cs - 1),
+          });
+          runStart = -1;
+        }
+      }
+    }
+  }
+
+  grid.dirty.fill(0);
+  grid.allDirty = false;
+  grid.dirtyCount = 0;
+  return rects;
+}
+
+function expandRect(rect, pad, w, h) {
+  return {
+    x0: Math.max(0, (rect.x0 | 0) - pad),
+    y0: Math.max(0, (rect.y0 | 0) - pad),
+    x1: Math.min(w - 1, (rect.x1 | 0) + pad),
+    y1: Math.min(h - 1, (rect.y1 | 0) + pad),
+  };
+}
+
+function unionRects(a, b) {
+  if (!a) return b ? { ...b } : null;
+  if (!b) return { ...a };
+  return {
+    x0: Math.min(a.x0, b.x0),
+    y0: Math.min(a.y0, b.y0),
+    x1: Math.max(a.x1, b.x1),
+    y1: Math.max(a.y1, b.y1),
+  };
+}
+
 // Deterministic hash noise matching tools/generate-assets.mjs
 export function hash2(x, y) {
   let h = (x * 374761393 + y * 668265263) ^ 0x5bf03635;
@@ -579,135 +699,333 @@ function isWaterSceneryPixel(data, idx4) {
   return data[idx4 + 3] > 128 && data[idx4 + 2] > 180 && data[idx4] < 100 && data[idx4 + 1] > 80;
 }
 
+/** Generation-stamp visit scratch so incremental water updates avoid w×h fills/allocs. */
+let _visitStampA = new Uint16Array(0);
+let _visitStampB = new Uint16Array(0);
+let _visitGenA = 0;
+let _visitGenB = 0;
+
+function acquireVisitScratch(which, total) {
+  if (which === 'a') {
+    if (_visitStampA.length < total) {
+      _visitStampA = new Uint16Array(total);
+      _visitGenA = 1;
+    } else {
+      _visitGenA = (_visitGenA + 1) & 0xffff;
+      if (_visitGenA === 0) {
+        _visitStampA.fill(0);
+        _visitGenA = 1;
+      }
+    }
+    return { stamp: _visitStampA, gen: _visitGenA };
+  }
+  if (_visitStampB.length < total) {
+    _visitStampB = new Uint16Array(total);
+    _visitGenB = 1;
+  } else {
+    _visitGenB = (_visitGenB + 1) & 0xffff;
+    if (_visitGenB === 0) {
+      _visitStampB.fill(0);
+      _visitGenB = 1;
+    }
+  }
+  return { stamp: _visitStampB, gen: _visitGenB };
+}
+
+function visitIsMarked(scratch, idx) {
+  return scratch.stamp[idx] === scratch.gen;
+}
+
+function visitMark(scratch, idx) {
+  scratch.stamp[idx] = scratch.gen;
+}
+
+/**
+ * Flood one connected water pool starting at `startIdx`, writing self-levelled
+ * elevations into `waterLevelMap`. Returns the pool AABB or null if too small.
+ * `visit` is a generation-stamp scratch from acquireVisitScratch().
+ */
+function floodFillWaterPool(sceneryData, heightFloat, waterLevelMap, visit, w, h, startIdx) {
+  const queue = [startIdx];
+  visitMark(visit, startIdx);
+  let head = 0;
+  let minEdgeH = Infinity;
+  let minInteriorH = Infinity;
+  let x0 = startIdx % w;
+  let y0 = (startIdx - x0) / w;
+  let x1 = x0;
+  let y1 = y0;
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    const cx = cur % w;
+    const cy = (cur - cx) / w;
+    if (cx < x0) x0 = cx;
+    if (cx > x1) x1 = cx;
+    if (cy < y0) y0 = cy;
+    if (cy > y1) y1 = cy;
+
+    const curH = heightFloat[cur] || 0;
+    if (curH < minInteriorH) minInteriorH = curH;
+    let isEdge = false;
+
+    if (cx > 0) {
+      const n = cur - 1;
+      if (isWaterSceneryPixel(sceneryData, n * 4)) {
+        if (!visitIsMarked(visit, n)) { visitMark(visit, n); queue.push(n); }
+      } else {
+        isEdge = true;
+        const nh = heightFloat[n] || 0;
+        if (nh < minEdgeH) minEdgeH = nh;
+      }
+    } else {
+      isEdge = true;
+    }
+    if (cx + 1 < w) {
+      const n = cur + 1;
+      if (isWaterSceneryPixel(sceneryData, n * 4)) {
+        if (!visitIsMarked(visit, n)) { visitMark(visit, n); queue.push(n); }
+      } else {
+        isEdge = true;
+        const nh = heightFloat[n] || 0;
+        if (nh < minEdgeH) minEdgeH = nh;
+      }
+    } else {
+      isEdge = true;
+    }
+    if (cy > 0) {
+      const n = cur - w;
+      if (isWaterSceneryPixel(sceneryData, n * 4)) {
+        if (!visitIsMarked(visit, n)) { visitMark(visit, n); queue.push(n); }
+      } else {
+        isEdge = true;
+        const nh = heightFloat[n] || 0;
+        if (nh < minEdgeH) minEdgeH = nh;
+      }
+    } else {
+      isEdge = true;
+    }
+    if (cy + 1 < h) {
+      const n = cur + w;
+      if (isWaterSceneryPixel(sceneryData, n * 4)) {
+        if (!visitIsMarked(visit, n)) { visitMark(visit, n); queue.push(n); }
+      } else {
+        isEdge = true;
+        const nh = heightFloat[n] || 0;
+        if (nh < minEdgeH) minEdgeH = nh;
+      }
+    } else {
+      isEdge = true;
+    }
+
+    if (isEdge && curH < minEdgeH) minEdgeH = curH;
+  }
+
+  if (queue.length < 4) {
+    for (let i = 0; i < queue.length; i++) waterLevelMap[queue[i]] = -1;
+    return null;
+  }
+
+  const waterLevel = Number.isFinite(minEdgeH) ? minEdgeH : minInteriorH;
+  for (let i = 0; i < queue.length; i++) {
+    waterLevelMap[queue[i]] = waterLevel;
+  }
+  return { x0, y0, x1, y1 };
+}
+
 /**
  * Compute self-levelling water elevation per pixel from sceneryImageData + heightFloat,
  * matching Track._extractScenery in public/src/track.js.
  * Returns Float32Array(w * h) where -1 means no water pool, or >= 0 is waterLevel.
  */
-export function computeWaterLevelMap(sceneryData, heightFloat, w, h) {
+export function computeWaterLevelMap(sceneryData, heightFloat, w, h, outMap = null) {
   const total = w * h;
-  const waterLevelMap = new Float32Array(total);
+  const waterLevelMap = outMap && outMap.length === total ? outMap : new Float32Array(total);
   waterLevelMap.fill(-1);
   if (!sceneryData || !heightFloat) return waterLevelMap;
 
-  const visited = new Uint8Array(total);
+  const visit = acquireVisitScratch('a', total);
   for (let py = 0; py < h; py++) {
     const rowOff = py * w;
     for (let px = 0; px < w; px++) {
       const startIdx = rowOff + px;
-      if (visited[startIdx]) continue;
+      if (visitIsMarked(visit, startIdx)) continue;
       if (!isWaterSceneryPixel(sceneryData, startIdx * 4)) continue;
-
-      const queue = [startIdx];
-      visited[startIdx] = 1;
-      let head = 0;
-      let minEdgeH = Infinity;
-      let minInteriorH = Infinity;
-
-      while (head < queue.length) {
-        const cur = queue[head++];
-        const cx = cur % w;
-        const cy = (cur - cx) / w;
-        const curH = heightFloat[cur] || 0;
-        if (curH < minInteriorH) minInteriorH = curH;
-        let isEdge = false;
-
-        if (cx > 0) {
-          const n = cur - 1;
-          if (isWaterSceneryPixel(sceneryData, n * 4)) {
-            if (!visited[n]) { visited[n] = 1; queue.push(n); }
-          } else {
-            isEdge = true;
-            const nh = heightFloat[n] || 0;
-            if (nh < minEdgeH) minEdgeH = nh;
-          }
-        } else {
-          isEdge = true;
-        }
-        if (cx + 1 < w) {
-          const n = cur + 1;
-          if (isWaterSceneryPixel(sceneryData, n * 4)) {
-            if (!visited[n]) { visited[n] = 1; queue.push(n); }
-          } else {
-            isEdge = true;
-            const nh = heightFloat[n] || 0;
-            if (nh < minEdgeH) minEdgeH = nh;
-          }
-        } else {
-          isEdge = true;
-        }
-        if (cy > 0) {
-          const n = cur - w;
-          if (isWaterSceneryPixel(sceneryData, n * 4)) {
-            if (!visited[n]) { visited[n] = 1; queue.push(n); }
-          } else {
-            isEdge = true;
-            const nh = heightFloat[n] || 0;
-            if (nh < minEdgeH) minEdgeH = nh;
-          }
-        } else {
-          isEdge = true;
-        }
-        if (cy + 1 < h) {
-          const n = cur + w;
-          if (isWaterSceneryPixel(sceneryData, n * 4)) {
-            if (!visited[n]) { visited[n] = 1; queue.push(n); }
-          } else {
-            isEdge = true;
-            const nh = heightFloat[n] || 0;
-            if (nh < minEdgeH) minEdgeH = nh;
-          }
-        } else {
-          isEdge = true;
-        }
-
-        if (isEdge && curH < minEdgeH) minEdgeH = curH;
-      }
-
-      if (queue.length < 4) continue;
-      const waterLevel = Number.isFinite(minEdgeH) ? minEdgeH : minInteriorH;
-      for (let i = 0; i < queue.length; i++) {
-        waterLevelMap[queue[i]] = waterLevel;
-      }
+      floodFillWaterPool(sceneryData, heightFloat, waterLevelMap, visit, w, h, startIdx);
     }
   }
   return waterLevelMap;
 }
 
 /**
+ * Incrementally refresh water levels for pools that touch `rect`.
+ * Clears stale pool pixels that intersect the edit, then re-floods current scenery water.
+ * Returns the union AABB that needs overlay redraw (at least `rect`).
+ */
+export function updateWaterLevelMapInRect(waterLevelMap, sceneryData, heightFloat, w, h, rect) {
+  if (!waterLevelMap || !sceneryData || !heightFloat || !rect) {
+    return rect ? { ...rect } : null;
+  }
+
+  const seed = expandRect(rect, 1, w, h);
+  const total = w * h;
+  const visitClear = acquireVisitScratch('a', total);
+  let affected = { x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y1 };
+
+  // Clear any old/new pool that intersects the edit region (follows stale levels OR current water).
+  for (let y = seed.y0; y <= seed.y1; y++) {
+    const rowOff = y * w;
+    for (let x = seed.x0; x <= seed.x1; x++) {
+      const startIdx = rowOff + x;
+      if (visitIsMarked(visitClear, startIdx)) continue;
+      const isWater = isWaterSceneryPixel(sceneryData, startIdx * 4);
+      if (!isWater && waterLevelMap[startIdx] < 0) continue;
+
+      const queue = [startIdx];
+      visitMark(visitClear, startIdx);
+      let head = 0;
+      let bx0 = x;
+      let by0 = y;
+      let bx1 = x;
+      let by1 = y;
+      while (head < queue.length) {
+        const cur = queue[head++];
+        const cx = cur % w;
+        const cy = (cur - cx) / w;
+        if (cx < bx0) bx0 = cx;
+        if (cx > bx1) bx1 = cx;
+        if (cy < by0) by0 = cy;
+        if (cy > by1) by1 = cy;
+        waterLevelMap[cur] = -1;
+
+        // Walk 4-neighbors that are current water scenery or still hold a stale level.
+        if (cx > 0) {
+          const n = cur - 1;
+          if (!visitIsMarked(visitClear, n) && (isWaterSceneryPixel(sceneryData, n * 4) || waterLevelMap[n] >= 0)) {
+            visitMark(visitClear, n);
+            queue.push(n);
+          }
+        }
+        if (cx + 1 < w) {
+          const n = cur + 1;
+          if (!visitIsMarked(visitClear, n) && (isWaterSceneryPixel(sceneryData, n * 4) || waterLevelMap[n] >= 0)) {
+            visitMark(visitClear, n);
+            queue.push(n);
+          }
+        }
+        if (cy > 0) {
+          const n = cur - w;
+          if (!visitIsMarked(visitClear, n) && (isWaterSceneryPixel(sceneryData, n * 4) || waterLevelMap[n] >= 0)) {
+            visitMark(visitClear, n);
+            queue.push(n);
+          }
+        }
+        if (cy + 1 < h) {
+          const n = cur + w;
+          if (!visitIsMarked(visitClear, n) && (isWaterSceneryPixel(sceneryData, n * 4) || waterLevelMap[n] >= 0)) {
+            visitMark(visitClear, n);
+            queue.push(n);
+          }
+        }
+      }
+      affected = unionRects(affected, { x0: bx0, y0: by0, x1: bx1, y1: by1 });
+    }
+  }
+
+  // Recompute pools from current scenery water inside the cleared/affected area.
+  const visit = acquireVisitScratch('b', total);
+  const rebuild = expandRect(affected, 0, w, h);
+  for (let y = rebuild.y0; y <= rebuild.y1; y++) {
+    const rowOff = y * w;
+    for (let x = rebuild.x0; x <= rebuild.x1; x++) {
+      const startIdx = rowOff + x;
+      if (visitIsMarked(visit, startIdx)) continue;
+      if (!isWaterSceneryPixel(sceneryData, startIdx * 4)) continue;
+      const poolRect = floodFillWaterPool(
+        sceneryData, heightFloat, waterLevelMap, visit, w, h, startIdx,
+      );
+      if (poolRect) affected = unionRects(affected, poolRect);
+    }
+  }
+
+  return affected;
+}
+
+function paintActualSceneryPixels(src, dst, heightFloat, waterLevelMap, w, rect) {
+  const x0 = rect.x0 | 0;
+  const y0 = rect.y0 | 0;
+  const x1 = rect.x1 | 0;
+  const y1 = rect.y1 | 0;
+  for (let y = y0; y <= y1; y++) {
+    const rowOff = y * w;
+    for (let x = x0; x <= x1; x++) {
+      const i = rowOff + x;
+      const idx4 = i * 4;
+      dst[idx4] = 0;
+      dst[idx4 + 1] = 0;
+      dst[idx4 + 2] = 0;
+      dst[idx4 + 3] = 0;
+      if (src[idx4 + 3] <= 128) continue;
+
+      if (isWaterSceneryPixel(src, idx4)) {
+        const wl = waterLevelMap[i];
+        const depth = wl - (heightFloat[i] || 0);
+        if (wl >= 0 && depth > 0.05) {
+          const dNorm = clamp(depth / 10, 0, 1);
+          dst[idx4] = Math.round(52 - dNorm * 34);
+          dst[idx4 + 1] = Math.round(168 - dNorm * 90);
+          dst[idx4 + 2] = Math.round(235 - dNorm * 55);
+          dst[idx4 + 3] = Math.round(185 + dNorm * 55);
+        }
+      } else {
+        dst[idx4] = src[idx4];
+        dst[idx4 + 1] = src[idx4 + 1];
+        dst[idx4 + 2] = src[idx4 + 2];
+        dst[idx4 + 3] = src[idx4 + 3];
+      }
+    }
+  }
+}
+
+/**
  * Render scenery overlay where water pixels are clipped strictly to the actual submerged
  * area (`waterLevel > heightFloat`), while boulders/trees/tufts remain visible.
+ * When `rects` is provided, only those regions (plus any expanded water pools) are updated.
  */
-export function renderActualSceneryOverlay(state, targetImageData) {
+export function renderActualSceneryOverlay(state, targetImageData, rects = null) {
   const { width: w, height: h, heightFloat } = state;
   const src = state.sceneryImageData.data;
   const dst = targetImageData.data;
-  const waterLevelMap = computeWaterLevelMap(src, heightFloat, w, h);
 
-  dst.fill(0);
-  const total = w * h;
-  for (let i = 0; i < total; i++) {
-    const idx4 = i * 4;
-    if (src[idx4 + 3] <= 128) continue;
-
-    if (isWaterSceneryPixel(src, idx4)) {
-      const wl = waterLevelMap[i];
-      const depth = wl - (heightFloat[i] || 0);
-      if (wl >= 0 && depth > 0.05) {
-        const dNorm = clamp(depth / 10, 0, 1);
-        dst[idx4] = Math.round(52 - dNorm * 34);
-        dst[idx4 + 1] = Math.round(168 - dNorm * 90);
-        dst[idx4 + 2] = Math.round(235 - dNorm * 55);
-        dst[idx4 + 3] = Math.round(185 + dNorm * 55);
-      }
-    } else {
-      dst[idx4] = src[idx4];
-      dst[idx4 + 1] = src[idx4 + 1];
-      dst[idx4 + 2] = src[idx4 + 2];
-      dst[idx4 + 3] = src[idx4 + 3];
-    }
+  if (!state.waterLevelMap || state.waterLevelMap.length !== w * h) {
+    state.waterLevelMap = new Float32Array(w * h);
+    state.waterLevelMap.fill(-1);
   }
-  return waterLevelMap;
+
+  const fullMap = !rects || rects.length === 0 || (
+    rects.length === 1
+    && rects[0].x0 <= 0 && rects[0].y0 <= 0
+    && rects[0].x1 >= w - 1 && rects[0].y1 >= h - 1
+  );
+
+  if (fullMap) {
+    computeWaterLevelMap(src, heightFloat, w, h, state.waterLevelMap);
+    paintActualSceneryPixels(src, dst, heightFloat, state.waterLevelMap, w, {
+      x0: 0, y0: 0, x1: w - 1, y1: h - 1,
+    });
+    return [{ x0: 0, y0: 0, x1: w - 1, y1: h - 1 }];
+  }
+
+  const flushed = [];
+  for (let i = 0; i < rects.length; i++) {
+    const affected = updateWaterLevelMapInRect(
+      state.waterLevelMap, src, heightFloat, w, h, rects[i],
+    );
+    if (!affected) continue;
+    paintActualSceneryPixels(src, dst, heightFloat, state.waterLevelMap, w, affected);
+    flushed.push(affected);
+  }
+  return flushed;
 }
 
 /**
@@ -1305,61 +1623,75 @@ export function applyRadialHeightGradient(state, cx, cy, radius, opts) {
 
 /**
  * Build a false-color heatmap + optional contour lines canvas for heightmap visualization.
+ * When `rects` is provided, only those pixel regions are recalculated.
  */
-export function renderHeightHeatmap(state, targetImageData, showContours = true) {
+export function renderHeightHeatmap(state, targetImageData, showContours = true, rects = null) {
   const { width: w, height: h, heightFloat } = state;
   const maxH = Math.max(1, state.mapDef.maxHeight || 44);
   const dst = targetImageData.data;
+  const step = maxH / 14;
 
-  for (let y = 0; y < h; y++) {
-    const row = y * w;
-    for (let x = 0; x < w; x++) {
-      const val = heightFloat[row + x];
-      const norm = clamp(val / maxH, 0, 1);
+  const regions = (!rects || rects.length === 0)
+    ? [{ x0: 0, y0: 0, x1: w - 1, y1: h - 1 }]
+    : rects;
 
-      // Blue -> Cyan -> Green -> Yellow -> Red -> White elevation ramp
-      let r;
-      let g;
-      let b;
-      if (norm < 0.25) {
-        const t = norm / 0.25;
-        r = 16;
-        g = Math.round(40 + t * 170);
-        b = Math.round(130 + t * 110);
-      } else if (norm < 0.5) {
-        const t = (norm - 0.25) / 0.25;
-        r = Math.round(16 + t * 44);
-        g = Math.round(210 + t * 20);
-        b = Math.round(240 - t * 180);
-      } else if (norm < 0.75) {
-        const t = (norm - 0.5) / 0.25;
-        r = Math.round(60 + t * 190);
-        g = Math.round(230 - t * 40);
-        b = Math.round(60 - t * 35);
-      } else {
-        const t = (norm - 0.75) / 0.25;
-        r = 250;
-        g = Math.round(190 - t * 120 + t * 65);
-        b = Math.round(25 + t * 215);
-      }
+  for (let ri = 0; ri < regions.length; ri++) {
+    const region = regions[ri];
+    const x0 = Math.max(0, region.x0 | 0);
+    const y0 = Math.max(0, region.y0 | 0);
+    const x1 = Math.min(w - 1, region.x1 | 0);
+    const y1 = Math.min(h - 1, region.y1 | 0);
+    if (x0 > x1 || y0 > y1) continue;
 
-      if (showContours && x + 1 < w && y + 1 < h) {
-        const step = maxH / 14;
-        const b0 = Math.floor(val / step);
-        const bx = Math.floor(heightFloat[row + x + 1] / step);
-        const by = Math.floor(heightFloat[row + w + x] / step);
-        if (b0 !== bx || b0 !== by) {
-          r = Math.round(r * 0.45);
-          g = Math.round(g * 0.45);
-          b = Math.round(b * 0.45);
+    for (let y = y0; y <= y1; y++) {
+      const row = y * w;
+      for (let x = x0; x <= x1; x++) {
+        const val = heightFloat[row + x];
+        const norm = clamp(val / maxH, 0, 1);
+
+        // Blue -> Cyan -> Green -> Yellow -> Red -> White elevation ramp
+        let r;
+        let g;
+        let b;
+        if (norm < 0.25) {
+          const t = norm / 0.25;
+          r = 16;
+          g = Math.round(40 + t * 170);
+          b = Math.round(130 + t * 110);
+        } else if (norm < 0.5) {
+          const t = (norm - 0.25) / 0.25;
+          r = Math.round(16 + t * 44);
+          g = Math.round(210 + t * 20);
+          b = Math.round(240 - t * 180);
+        } else if (norm < 0.75) {
+          const t = (norm - 0.5) / 0.25;
+          r = Math.round(60 + t * 190);
+          g = Math.round(230 - t * 40);
+          b = Math.round(60 - t * 35);
+        } else {
+          const t = (norm - 0.75) / 0.25;
+          r = 250;
+          g = Math.round(190 - t * 120 + t * 65);
+          b = Math.round(25 + t * 215);
         }
-      }
 
-      const idx = (row + x) * 4;
-      dst[idx] = r;
-      dst[idx + 1] = g;
-      dst[idx + 2] = b;
-      dst[idx + 3] = 255;
+        if (showContours && x + 1 < w && y + 1 < h) {
+          const b0 = Math.floor(val / step);
+          const bx = Math.floor(heightFloat[row + x + 1] / step);
+          const by = Math.floor(heightFloat[row + w + x] / step);
+          if (b0 !== bx || b0 !== by) {
+            r = Math.round(r * 0.45);
+            g = Math.round(g * 0.45);
+            b = Math.round(b * 0.45);
+          }
+        }
+
+        const idx = (row + x) * 4;
+        dst[idx] = r;
+        dst[idx + 1] = g;
+        dst[idx + 2] = b;
+        dst[idx + 3] = 255;
+      }
     }
   }
 }

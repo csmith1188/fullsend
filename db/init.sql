@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS player_saves (
     job_miss_streak INTEGER NOT NULL DEFAULT 0,
     job_correct_streak INTEGER NOT NULL DEFAULT 0,
     job_raise_level INTEGER NOT NULL DEFAULT 0,
+    career_json TEXT NOT NULL DEFAULT '{}',
     save_revision INTEGER NOT NULL DEFAULT 0,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE

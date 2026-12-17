@@ -35,11 +35,34 @@ import {
   savePlayerStateUnlocked,
   applyBrokenPartUidsToState,
   applyPitGirlRepairToState,
-  applyFaceSpaceSalesToState,
   applyCupClearToState,
-  refreshFaceSpaceListings,
+  assertCareerAction,
+  advanceCareerDayOnState,
+  captureTtBreakSnapshot,
+  restoreTtBreakSnapshot,
+  ensureCareer,
 } from './player-service.mjs';
+import { contestMapIndex } from '../public/src/career-calendar.js';
 import { replaySinglePlayerRace, auditLiveServerRace } from './replay-verifier.mjs';
+
+/** Restore soft-lock TT part damage; returns true if state mutated. */
+function applySoftLockTtRestoreToState(state) {
+  const career = ensureCareer(state);
+  if (!career.softLocked || !career.ttBreakSnapshot) return false;
+  restoreTtBreakSnapshot(state, career.ttBreakSnapshot);
+  career.ttBreakSnapshot = null;
+  return true;
+}
+
+/**
+ * Contest/Tournament end → next calendar day (FaceSpace + soft-lock check).
+ * Returns advance result or null if blocked.
+ */
+function applyRaceEndDayAdvanceToState(state, userId) {
+  const gate = assertCareerAction(state.career, 'advanceDay');
+  if (!gate.ok) return null;
+  return advanceCareerDayOnState(state, { userId });
+}
 import {
   ensureMapRivalsSeeded as ensureMapRivalsSeededShared,
   getBoardForMap as getBoardForMapShared,
@@ -199,6 +222,16 @@ export async function startTimeTrialSession(db, {
     }
 
     const state = await loadPlayerStateUnlocked(db, userId);
+    const careerGate = assertCareerAction(state.career, 'timeTrial');
+    if (!careerGate.ok) {
+      return {
+        ok: false,
+        status: careerGate.status || 400,
+        code: careerGate.code || 'CAREER_BLOCKED',
+        error: careerGate.error,
+      };
+    }
+
     const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
     const stats = activeBuild ? computeBuildStats(activeBuild) : null;
     if (!activeBuild || !stats || !stats.isRaceReady) {
@@ -214,6 +247,13 @@ export async function startTimeTrialSession(db, {
       if (!p2Build || p2Build.listedForSale || !p2Stats || !p2Stats.isRaceReady) {
         return { ok: false, status: 400, code: 'BUILD_NOT_READY', error: 'Player 2 build is not race-ready.' };
       }
+    }
+
+    // Soft-lock: snapshot broken parts so TT damage is restored on finish/quit
+    const career = ensureCareer(state);
+    if (career.softLocked) {
+      career.ttBreakSnapshot = captureTtBreakSnapshot(state);
+      await savePlayerStateUnlocked(db, userId, state);
     }
 
     const raceId = crypto.randomBytes(12).toString('hex');
@@ -333,6 +373,16 @@ export async function startTournamentSession(db, {
     }
 
     const state = await loadPlayerStateUnlocked(db, userId);
+    const careerGate = assertCareerAction(state.career, 'tournament');
+    if (!careerGate.ok) {
+      return {
+        ok: false,
+        status: careerGate.status || 400,
+        code: careerGate.code || 'CAREER_BLOCKED',
+        error: careerGate.error,
+      };
+    }
+
     const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
     const stats = activeBuild ? computeBuildStats(activeBuild) : null;
     if (!activeBuild || !stats || !stats.isRaceReady) {
@@ -536,6 +586,16 @@ export async function startContestSession(db, {
     }
 
     const state = await loadPlayerStateUnlocked(db, userId);
+    const careerGate = assertCareerAction(state.career, 'contest');
+    if (!careerGate.ok) {
+      return {
+        ok: false,
+        status: careerGate.status || 400,
+        code: careerGate.code || 'CAREER_BLOCKED',
+        error: careerGate.error,
+      };
+    }
+
     const activeBuild = state.builds[state.activeBuildIdx] || state.builds[0];
     const stats = activeBuild ? computeBuildStats(activeBuild) : null;
     if (!activeBuild || !stats || !stats.isRaceReady) {
@@ -565,7 +625,8 @@ export async function startContestSession(db, {
     }
 
     const cupMaps = getMapsByCup(cup.id);
-    const chosenMap = cupMaps[crypto.randomInt(cupMaps.length)] || cupMaps[0];
+    const mapIdx = contestMapIndex(state.career) % Math.max(1, cupMaps.length);
+    const chosenMap = cupMaps[mapIdx] || cupMaps[0];
     const contestId = crypto.randomBytes(12).toString('hex');
     const seed = randomSeed32();
     const weatherRoll = crypto.randomInt(100);
@@ -729,15 +790,15 @@ export async function cancelRaceSession(db, {
     let balanceBefore = 0;
     let balanceAfter = 0;
     let responsePayload = null;
+    let careerDayAdvance = null;
     await withDbTransaction(db, async () => {
       const state = await loadPlayerStateUnlocked(db, userId);
       balanceBefore = state.money;
       if (entryFee > 0) {
         state.money = Math.max(0, Math.round(state.money + entryFee));
-        savedPlayer = await savePlayerStateUnlocked(db, userId, state);
-      } else {
-        savedPlayer = state;
       }
+      careerDayAdvance = applyRaceEndDayAdvanceToState(state, userId);
+      savedPlayer = await savePlayerStateUnlocked(db, userId, state);
       balanceAfter = savedPlayer.money;
 
       responsePayload = {
@@ -747,6 +808,7 @@ export async function cancelRaceSession(db, {
         raceId,
         mode: normalizedMode,
         round,
+        careerDayAdvance,
         player: savedPlayer,
       };
       const digest = crypto.createHash('sha256')
@@ -1094,6 +1156,7 @@ export async function settleLiveTimeTrialFinish(db, {
       : null;
 
     let responsePayload = null;
+    let careerDayAdvance = null;
     let balanceBefore = 0;
     let balanceAfter = 0;
 
@@ -1150,9 +1213,8 @@ export async function settleLiveTimeTrialFinish(db, {
           await insertFinish(buildNameBase, p1);
         }
 
-        const saleRes = applyFaceSpaceSalesToState(state);
-        if (saleRes.changed) stateChanged = true;
 
+        if (applySoftLockTtRestoreToState(state)) stateChanged = true;
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
         balanceAfter = savedPlayer.money;
@@ -1185,12 +1247,8 @@ export async function settleLiveTimeTrialFinish(db, {
           board,
           brokenParts,
           auditVerdict: audit.verdict,
-          facePlaceSales: {
-            sold: saleRes.sold,
-            soldBuilds: saleRes.soldBuilds,
-            totalEarned: saleRes.totalEarned,
-            remainingListed: saleRes.remainingListed,
-          },
+          facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
+          careerDayAdvance,
           player: savedPlayer,
           authorityDigest: inputDigest,
         };
@@ -1226,7 +1284,6 @@ export async function settleLiveTimeTrialFinish(db, {
       };
     }
 
-    responsePayload.listings = refreshFaceSpaceListings(userId);
     logRaceEvent('race.settle', {
       correlationId,
       userId,
@@ -1330,6 +1387,7 @@ export async function settleTimeTrialFinish(db, {
     const safePlayerName = String(playerName || 'PLAYER').slice(0, 32);
 
     let responsePayload = null;
+    let careerDayAdvance = null;
     let balanceBefore = 0;
     let balanceAfter = 0;
 
@@ -1380,9 +1438,8 @@ export async function settleTimeTrialFinish(db, {
           insertedIds.push(ins.lastID);
         }
 
-        const saleRes = applyFaceSpaceSalesToState(state);
-        if (saleRes.changed) stateChanged = true;
 
+        if (applySoftLockTtRestoreToState(state)) stateChanged = true;
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
         balanceAfter = savedPlayer.money;
@@ -1414,12 +1471,8 @@ export async function settleTimeTrialFinish(db, {
           isWet: isWetBool,
           board,
           brokenParts,
-          facePlaceSales: {
-            sold: saleRes.sold,
-            soldBuilds: saleRes.soldBuilds,
-            totalEarned: saleRes.totalEarned,
-            remainingListed: saleRes.remainingListed,
-          },
+          facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
+          careerDayAdvance,
           player: savedPlayer,
           diagnostics: {
             replayTicks: replay.replayTicks,
@@ -1459,8 +1512,6 @@ export async function settleTimeTrialFinish(db, {
       };
     }
 
-    const listings = refreshFaceSpaceListings(userId);
-    responsePayload.listings = listings;
 
     logRaceEvent('race.settle', {
       correlationId,
@@ -1635,6 +1686,7 @@ export async function settleLiveTournamentRoundFinish(db, {
       : null;
 
     let responsePayload = null;
+    let careerDayAdvance = null;
     let balanceBefore = 0;
     let balanceAfter = 0;
     let finalPayout = 0;
@@ -1707,8 +1759,6 @@ export async function settleLiveTournamentRoundFinish(db, {
           });
         }
 
-        const saleRes = applyFaceSpaceSalesToState(state);
-        if (saleRes.changed) stateChanged = true;
 
         let nextSeed = null;
         let nextIsRain = false;
@@ -1781,6 +1831,13 @@ export async function settleLiveTournamentRoundFinish(db, {
           );
         }
 
+        if (isFinalRound || forfeit) {
+          const dayRes = applyRaceEndDayAdvanceToState(state, userId);
+          if (dayRes) {
+            stateChanged = true;
+            careerDayAdvance = dayRes;
+          }
+        }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
         balanceAfter = savedPlayer.money;
@@ -1805,12 +1862,8 @@ export async function settleLiveTournamentRoundFinish(db, {
           brokenParts,
           pitGirlRepairedPart,
           auditVerdict: audit.verdict,
-          facePlaceSales: {
-            sold: saleRes.sold,
-            soldBuilds: saleRes.soldBuilds,
-            totalEarned: saleRes.totalEarned,
-            remainingListed: saleRes.remainingListed,
-          },
+          facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
+          careerDayAdvance,
           nextSeed,
           nextIsRain,
           nextDescriptor,
@@ -1982,6 +2035,7 @@ export async function settleTournamentRoundFinish(db, {
     const champTable = Array.from(standingsMap.values()).sort((a, b) => b.points - a.points);
 
     let responsePayload = null;
+    let careerDayAdvance = null;
     let balanceBefore = 0;
     let balanceAfter = 0;
     let finalPayout = 0;
@@ -2016,8 +2070,6 @@ export async function settleTournamentRoundFinish(db, {
           }
         }
 
-        const saleRes = applyFaceSpaceSalesToState(state);
-        if (saleRes.changed) stateChanged = true;
 
         let nextSeed = null;
         let nextIsRain = false;
@@ -2098,6 +2150,13 @@ export async function settleTournamentRoundFinish(db, {
           );
         }
 
+        if (typeof isFinalRound !== 'undefined' ? (isFinalRound || forfeit) : true) {
+          const dayRes = applyRaceEndDayAdvanceToState(state, userId);
+          if (dayRes) {
+            stateChanged = true;
+            careerDayAdvance = dayRes;
+          }
+        }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
         balanceAfter = savedPlayer.money;
@@ -2120,12 +2179,8 @@ export async function settleTournamentRoundFinish(db, {
           cupCleared,
           brokenParts,
           pitGirlRepairedPart,
-          facePlaceSales: {
-            sold: saleRes.sold,
-            soldBuilds: saleRes.soldBuilds,
-            totalEarned: saleRes.totalEarned,
-            remainingListed: saleRes.remainingListed,
-          },
+          facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
+          careerDayAdvance,
           nextSeed,
           nextIsRain,
           nextDescriptor,
@@ -2168,8 +2223,6 @@ export async function settleTournamentRoundFinish(db, {
       };
     }
 
-    const listings = refreshFaceSpaceListings(userId);
-    responsePayload.listings = listings;
 
     if (pendingDigipogReward && pendingDigipogReward.receiptId) {
       const resolvedReward = await dispatchDigipogReward(
@@ -2309,6 +2362,7 @@ export async function settleLiveContestFinish(db, {
       : null;
 
     let responsePayload = null;
+    let careerDayAdvance = null;
     let balanceBefore = 0;
     let balanceAfter = 0;
     let pendingDigipogReward = null;
@@ -2369,8 +2423,6 @@ export async function settleLiveContestFinish(db, {
           });
         }
 
-        const saleRes = applyFaceSpaceSalesToState(state);
-        if (saleRes.changed) stateChanged = true;
         if (payout > 0) {
           state.money = Math.max(0, Math.round(state.money + payout));
           stateChanged = true;
@@ -2390,6 +2442,13 @@ export async function settleLiveContestFinish(db, {
           }
         }
 
+        {
+          const dayRes = applyRaceEndDayAdvanceToState(state, userId);
+          if (dayRes) {
+            stateChanged = true;
+            careerDayAdvance = dayRes;
+          }
+        }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
         balanceAfter = savedPlayer.money;
@@ -2410,12 +2469,8 @@ export async function settleLiveContestFinish(db, {
           standings: terminalResult.standings,
           brokenParts,
           auditVerdict: audit.verdict,
-          facePlaceSales: {
-            sold: saleRes.sold,
-            soldBuilds: saleRes.soldBuilds,
-            totalEarned: saleRes.totalEarned,
-            remainingListed: saleRes.remainingListed,
-          },
+          facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
+          careerDayAdvance,
           player: savedPlayer,
           authorityDigest: inputDigest,
         };
@@ -2555,6 +2610,7 @@ export async function settleContestFinish(db, {
     const payout = won ? (Number(meta.prize) || 0) : 0;
 
     let responsePayload = null;
+    let careerDayAdvance = null;
     let balanceBefore = 0;
     let balanceAfter = 0;
     let pendingDigipogReward = null;
@@ -2577,8 +2633,6 @@ export async function settleContestFinish(db, {
           }
         }
 
-        const saleRes = applyFaceSpaceSalesToState(state);
-        if (saleRes.changed) stateChanged = true;
 
         if (payout > 0) {
           state.money = Math.max(0, Math.round(state.money + payout));
@@ -2599,6 +2653,13 @@ export async function settleContestFinish(db, {
           }
         }
 
+        if (typeof isFinalRound !== 'undefined' ? (isFinalRound || forfeit) : true) {
+          const dayRes = applyRaceEndDayAdvanceToState(state, userId);
+          if (dayRes) {
+            stateChanged = true;
+            careerDayAdvance = dayRes;
+          }
+        }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
         balanceAfter = savedPlayer.money;
@@ -2618,12 +2679,8 @@ export async function settleContestFinish(db, {
           p2: replay.p2,
           standings: replay.standings,
           brokenParts,
-          facePlaceSales: {
-            sold: saleRes.sold,
-            soldBuilds: saleRes.soldBuilds,
-            totalEarned: saleRes.totalEarned,
-            remainingListed: saleRes.remainingListed,
-          },
+          facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
+          careerDayAdvance,
           player: savedPlayer,
           diagnostics: {
             replayTicks: replay.replayTicks,
@@ -2663,8 +2720,6 @@ export async function settleContestFinish(db, {
       };
     }
 
-    const listings = refreshFaceSpaceListings(userId);
-    responsePayload.listings = listings;
 
     if (pendingDigipogReward && pendingDigipogReward.receiptId) {
       const resolvedReward = await dispatchDigipogReward(

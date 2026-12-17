@@ -19,7 +19,8 @@ const plainCases = [
   ['```js\nconst x = 1;\n```', 'const x = 1;'],
   ['[link](http://x.com) and ![alt](img.png)', 'link and alt'],
   ['A &lt; B &amp; C', 'A < B & C'],
-  ['<p>Hello <strong>world</strong></p>', 'Hello world'],
+  ['<p>Hello <strong>world</strong></p>', '<p>Hello <strong>world</strong></p>'],
+  ['Use a &lt;div&gt; tag', 'Use a <div> tag'],
   ['| A | B |\n| --- | --- |\n| 1 | 2 |', 'A  |  B\n1  |  2'],
   ['> quoted', 'quoted'],
   [

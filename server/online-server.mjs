@@ -49,8 +49,7 @@ import {
   recordTournamentWin,
   commitBrokenPartUids,
   pitGirlRepairSingleBrokenRequiredPart,
-  resolveFaceSpaceSales,
-  refreshFaceSpaceListings,
+  assertCareerAction,
 } from './player-service.mjs';
 
 const MAX_PLAYERS = RACE_GRID_SIZE;
@@ -1006,19 +1005,19 @@ class OnlineRaceRoom {
           latestPlayer = repairRes.player || latestPlayer;
         }
       }
-      const saleRes = await resolveFaceSpaceSales(db, client.userId);
-      latestPlayer = saleRes.player;
-      const listings = refreshFaceSpace ? refreshFaceSpaceListings(client.userId) : null;
+      // FaceSpace sales/listing refresh moved to career day advance (not post-race).
+      if (!latestPlayer) {
+        try {
+          latestPlayer = await loadPlayerSave(db, client.userId);
+        } catch {
+          latestPlayer = null;
+        }
+      }
       return {
         brokenParts,
         pitGirlRepairedPart,
-        facePlaceSales: {
-          sold: saleRes.sold,
-          soldBuilds: saleRes.soldBuilds,
-          totalEarned: saleRes.totalEarned,
-          remainingListed: saleRes.remainingListed,
-        },
-        listings,
+        facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
+        listings: null,
         player: latestPlayer,
         playerMoney: latestPlayer ? latestPlayer.money : null,
       };
@@ -1937,6 +1936,18 @@ export function attachOnlineServer({
       return;
     }
 
+    try {
+      const careerState = await loadPlayerSave(db, entry.userId);
+      const gate = assertCareerAction(careerState.career, 'online');
+      if (!gate.ok) {
+        sendJson(entry.ws, { type: 'queue_error', error: gate.error || 'Online closed after 6PM.' });
+        return;
+      }
+    } catch (err) {
+      sendJson(entry.ws, { type: 'queue_error', error: 'Failed to validate career clock.' });
+      return;
+    }
+
     const classCheckRes = await resolveScopeAndFormbarClass(entry, scope);
     if (entry.joinAttemptId !== attemptId || !entry.ws || entry.ws.readyState !== WebSocket.OPEN) {
       return;
@@ -2043,6 +2054,18 @@ export function attachOnlineServer({
         type: 'queue_error',
         error: 'You are already in an online queue or match in another tab.',
       });
+      return;
+    }
+
+    try {
+      const careerState = await loadPlayerSave(db, entry.userId);
+      const gate = assertCareerAction(careerState.career, 'online');
+      if (!gate.ok) {
+        sendJson(entry.ws, { type: 'queue_error', error: gate.error || 'Online closed after 6PM.' });
+        return;
+      }
+    } catch (err) {
+      sendJson(entry.ws, { type: 'queue_error', error: 'Failed to validate career clock.' });
       return;
     }
 

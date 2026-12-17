@@ -20,6 +20,10 @@ import {
   stampSplineToTrackLayers,
   stampPitStripToTrackLayers,
   sampleVisualTextureRGB,
+  createChunkDirtyGrid,
+  markAllChunksDirty,
+  markChunksDirtyForRect,
+  consumeDirtyChunkRects,
 } from './brushes.js';
 import { SplineEditor } from './spline-editor.js';
 import { Viewport3D } from './viewport-3d.js';
@@ -84,7 +88,7 @@ const state = {
   heightHeatCanvas: null,
   heightHeatCtx: null,
   heightHeatImageData: null,
-  heightHeatDirty: true,
+  heightHeatChunks: null,
 
   mudCanvas: null,
   mudCtx: null,
@@ -97,7 +101,8 @@ const state = {
   actualSceneryCanvas: null,
   actualSceneryCtx: null,
   actualSceneryImageData: null,
-  actualSceneryDirty: true,
+  actualSceneryChunks: null,
+  waterLevelMap: null,
 
   // Active mode & tool settings
   mode: 'track', // 'track' | 'height' | 'mud' | 'scenery' | 'spline' | 'camera'
@@ -208,7 +213,8 @@ function allocateBuffers(w, h) {
   state.heightHeatCanvas = hh.canvas;
   state.heightHeatCtx = hh.ctx;
   state.heightHeatImageData = hh.ctx.createImageData(w, h);
-  state.heightHeatDirty = true;
+  state.heightHeatChunks = createChunkDirtyGrid(w, h);
+  markAllChunksDirty(state.heightHeatChunks);
 
   const md = createOffscreen(w, h);
   state.mudCanvas = md.canvas;
@@ -224,7 +230,28 @@ function allocateBuffers(w, h) {
   state.actualSceneryCanvas = asc.canvas;
   state.actualSceneryCtx = asc.ctx;
   state.actualSceneryImageData = asc.ctx.createImageData(w, h);
-  state.actualSceneryDirty = true;
+  state.actualSceneryChunks = createChunkDirtyGrid(w, h);
+  markAllChunksDirty(state.actualSceneryChunks);
+  state.waterLevelMap = new Float32Array(w * h);
+  state.waterLevelMap.fill(-1);
+}
+
+function markDerivedLayersDirty(rect = null) {
+  markChunksDirtyForRect(state.heightHeatChunks, rect, state.width, state.height);
+  markChunksDirtyForRect(state.actualSceneryChunks, rect, state.width, state.height);
+}
+
+function flushImageDataRect(ctx, imageData, rect) {
+  if (!rect) {
+    ctx.putImageData(imageData, 0, 0);
+    return;
+  }
+  const x = rect.x0;
+  const y = rect.y0;
+  const rw = rect.x1 - rect.x0 + 1;
+  const rh = rect.y1 - rect.y0 + 1;
+  if (rw <= 0 || rh <= 0) return;
+  ctx.putImageData(imageData, 0, 0, x, y, rw, rh);
 }
 
 function flushAllImageDataToCanvases() {
@@ -233,8 +260,7 @@ function flushAllImageDataToCanvases() {
   state.heightCtx.putImageData(state.heightImageData, 0, 0);
   state.mudCtx.putImageData(state.mudImageData, 0, 0);
   state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0);
-  state.heightHeatDirty = true;
-  state.actualSceneryDirty = true;
+  markDerivedLayersDirty(null);
 }
 
 function flushDirtyRect(layerKeys, rect) {
@@ -250,12 +276,12 @@ function flushDirtyRect(layerKeys, rect) {
     else if (key === 'surface') state.surfaceCtx.putImageData(state.surfaceImageData, 0, 0, x, y, rw, rh);
     else if (key === 'height') {
       state.heightCtx.putImageData(state.heightImageData, 0, 0, x, y, rw, rh);
-      state.heightHeatDirty = true;
-      state.actualSceneryDirty = true;
+      markChunksDirtyForRect(state.heightHeatChunks, rect, state.width, state.height);
+      markChunksDirtyForRect(state.actualSceneryChunks, rect, state.width, state.height);
     } else if (key === 'mud') state.mudCtx.putImageData(state.mudImageData, 0, 0, x, y, rw, rh);
     else if (key === 'scenery') {
       state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0, x, y, rw, rh);
-      state.actualSceneryDirty = true;
+      markChunksDirtyForRect(state.actualSceneryChunks, rect, state.width, state.height);
     }
   }
 }
@@ -286,15 +312,14 @@ function restoreSnapshot(snap) {
       state.heightFloat.set(snap.layers.height);
       syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
       state.heightCtx.putImageData(state.heightImageData, 0, 0);
-      state.heightHeatDirty = true;
-      state.actualSceneryDirty = true;
+      markDerivedLayersDirty(null);
     } else if (key === 'mud') {
       state.mudImageData.data.set(snap.layers.mud);
       state.mudCtx.putImageData(state.mudImageData, 0, 0);
     } else if (key === 'scenery') {
       state.sceneryImageData.data.set(snap.layers.scenery);
       state.sceneryCtx.putImageData(state.sceneryImageData, 0, 0);
-      state.actualSceneryDirty = true;
+      markChunksDirtyForRect(state.actualSceneryChunks, null, state.width, state.height);
     } else if (key === 'mapDef') {
       state.mapDef = structuredClone(snap.layers.mapDef);
       populateInspector();
@@ -419,10 +444,17 @@ function render2D() {
   if (state.layers.height.visible && state.layers.height.opacity > 0) {
     ctx2D.globalAlpha = state.layers.height.opacity;
     if (state.heightVisMode === 'heatmap') {
-      if (state.heightHeatDirty) {
-        renderHeightHeatmap(state, state.heightHeatImageData, true);
-        state.heightHeatCtx.putImageData(state.heightHeatImageData, 0, 0);
-        state.heightHeatDirty = false;
+      const heatRects = consumeDirtyChunkRects(state.heightHeatChunks, state.width, state.height);
+      if (heatRects.length) {
+        // Contours sample +1x/+1y neighbors; expand so shared chunk edges stay correct.
+        const padded = heatRects.map((r) => ({
+          x0: Math.max(0, r.x0 - 1),
+          y0: Math.max(0, r.y0 - 1),
+          x1: Math.min(state.width - 1, r.x1 + 1),
+          y1: Math.min(state.height - 1, r.y1 + 1),
+        }));
+        renderHeightHeatmap(state, state.heightHeatImageData, true, padded);
+        for (const r of padded) flushImageDataRect(state.heightHeatCtx, state.heightHeatImageData, r);
       }
       ctx2D.drawImage(state.heightHeatCanvas, 0, 0);
     } else {
@@ -442,10 +474,10 @@ function render2D() {
     if (state.mode === 'scenery') {
       ctx2D.drawImage(state.sceneryCanvas, 0, 0);
     } else {
-      if (state.actualSceneryDirty) {
-        renderActualSceneryOverlay(state, state.actualSceneryImageData);
-        state.actualSceneryCtx.putImageData(state.actualSceneryImageData, 0, 0);
-        state.actualSceneryDirty = false;
+      const sceneryRects = consumeDirtyChunkRects(state.actualSceneryChunks, state.width, state.height);
+      if (sceneryRects.length) {
+        const flushed = renderActualSceneryOverlay(state, state.actualSceneryImageData, sceneryRects);
+        for (const r of flushed) flushImageDataRect(state.actualSceneryCtx, state.actualSceneryImageData, r);
       }
       ctx2D.drawImage(state.actualSceneryCanvas, 0, 0);
     }
@@ -1109,8 +1141,7 @@ async function loadMap(source, id) {
   for (let i = 0; i < state.heightFloat.length; i++) {
     state.heightFloat[i] = (hd[i * 4] / 255) * maxH;
   }
-  state.heightHeatDirty = true;
-  state.actualSceneryDirty = true;
+  markDerivedLayersDirty(null);
 
   populateInspector();
   updateStatusSource();
@@ -2290,8 +2321,7 @@ function bindUI() {
       }
       syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
       state.heightCtx.putImageData(state.heightImageData, 0, 0);
-      state.heightHeatDirty = true;
-      state.actualSceneryDirty = true;
+      markDerivedLayersDirty(null);
     }
 
     $('meta-maxheight').value = newMaxH;
