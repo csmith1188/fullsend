@@ -11,6 +11,10 @@ import {
   createTreeSpriteSheet,
   createGrassTuftSpriteSheet,
 } from '/shared/assets.js';
+import { setStructureTextureBaseUrl } from '/shared/structure-textures.js';
+
+// The editor serves public/assets/ at /game-assets/
+setStructureTextureBaseUrl('/game-assets/structures/');
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -56,6 +60,12 @@ export class Viewport3D {
       treeSheet: this.sheets.treeSheet,
       grassTuftSheet: this.sheets.grassTuftSheet,
     };
+
+    // Vehicle body sprite sheets for dummy cars (tinted per car on first draw)
+    this.assets.bodyBaseSheets = {};
+    this.assets.suvSheets = new Map();
+    this.onCarSheetsLoaded = null;
+    this._loadCarSheets();
 
     this.renderer = null;
     this.backendLabel = 'WebGL 2';
@@ -241,6 +251,45 @@ export class Viewport3D {
     }
   }
 
+  /** Re-seat + re-mesh structures after an edit without rebuilding the whole Track. */
+  updateStructures(mapDef) {
+    if (this.track && typeof this.track.setStructures === 'function') {
+      this.track.setStructures((mapDef && mapDef.structures) || []);
+      // Dummy cars can sit on roofs, so re-seat them too
+      this.updateDummyCars(mapDef);
+    }
+  }
+
+  /** Rebuild parked dummy cars (sprites + collision) after an edit. */
+  updateDummyCars(mapDef) {
+    if (this.track && typeof this.track.setDummyCars === 'function') {
+      this.track.setDummyCars((mapDef && mapDef.dummyCars) || []);
+    }
+  }
+
+  _loadCarSheets() {
+    const bodies = ['suv', 'car', 'cherokee', 'truck', 'minivan'];
+    let pending = bodies.length;
+    for (const body of bodies) {
+      const img = new Image();
+      const done = () => {
+        pending -= 1;
+        if (img.naturalWidth) {
+          this.assets.bodyBaseSheets[body] = img;
+          if (body === 'suv') this.assets.suvSheetImg = img;
+        }
+        if (pending === 0) {
+          // Drop any fallback tints made before every body sheet arrived
+          this.assets.suvSheets.clear();
+          if (this.onCarSheetsLoaded) this.onCarSheetsLoaded();
+        }
+      };
+      img.onload = done;
+      img.onerror = done;
+      img.src = `/game-assets/${body}-sprites.png`;
+    }
+  }
+
   snapToStartGrid(mapDef) {
     if (!mapDef || !Array.isArray(mapDef.controlPoints) || mapDef.controlPoints.length < 3) {
       this.camera.x = (mapDef && mapDef.size ? mapDef.size : 1024) * 0.5;
@@ -332,6 +381,8 @@ export class Viewport3D {
           weather: this.weather,
           isRain,
           scenery: this.track ? this.track.scenery : null,
+          structures: this.track ? this.track.structures : null,
+          dummyCars: this.track ? this.track.dummyCars : null,
           waterLevelMap: this.track ? this.track.waterLevelMap : null,
         });
         if (this.onStatusChange) {

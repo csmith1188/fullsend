@@ -1897,8 +1897,8 @@ export async function settleLiveTournamentRoundFinish(db, {
               stateChanged = true;
             }
           }
-          const p1Finished = Boolean(terminalResult.p1?.finished && !terminalResult.p1?.exploded);
-          if (!isFinalRound && p1Finished) {
+          // Finish, DNF, or forfeit: spares swapped above, then Pit Girl fixes 1 part before legality.
+          if (!isFinalRound) {
             const repairRes = applyPitGirlRepairToState(state, meta.buildId);
             if (repairRes.repairedPart) {
               pitGirlRepairedPart = repairRes.repairedPart;
@@ -2267,8 +2267,8 @@ export async function settleTournamentRoundFinish(db, {
               stateChanged = true;
             }
           }
-          const p1Finished = !forfeit && Boolean(replay.p1 && replay.p1.finished && !replay.p1.exploded);
-          if (!isFinalRound && p1Finished) {
+          // Finish, DNF, or forfeit: spares swapped above, then Pit Girl fixes 1 part before legality.
+          if (!isFinalRound) {
             const repairRes = applyPitGirlRepairToState(state, meta.buildId);
             if (repairRes.repairedPart) {
               pitGirlRepairedPart = repairRes.repairedPart;

@@ -350,6 +350,21 @@ console.log('[FullSend] Env loaded:', {
   oauthRedirectUrl: `${config.formbarClientUrl}/oauth?redirectURL=${encodeURIComponent(config.loginRedirectUrl)}`,
 });
 
+// Formbar OAuth always returns to THIS_URL, and session cookies are per-host.
+// If the game is opened on another host (localhost vs LAN IP), the login lands
+// on THIS_URL's host while the game tab never receives the cookie, so every
+// API call 401s and re-prompts login. Pin page loads to the canonical host.
+const canonicalHost = (() => {
+  try { return new URL(config.thisUrl).host.toLowerCase(); } catch { return null; }
+})();
+app.use((req, res, next) => {
+  if (!canonicalHost || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
+  if (req.path !== '/' && req.path !== '/login') return next();
+  const host = String(req.get('host') || '').toLowerCase();
+  if (!host || host === canonicalHost) return next();
+  return res.redirect(302, `${config.thisUrl}${req.originalUrl}`);
+});
+
 // View engine & middleware
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));

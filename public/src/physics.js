@@ -4,6 +4,8 @@
 
 import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, SPEED_TO_MPH, applyBuildToSpec, getVehicleHeight } from './config.js';
 import { SURFACE_TYPES, SCENERY_TYPES } from './track-data.js';
+import { STRUCTURE_RACER_MARGIN, structurePushOut } from './structures.js';
+import { dummyColorToHex } from './dummy-cars.js';
 import {
   REQUIRED_SLOTS,
   OPTIONAL_SLOTS,
@@ -495,8 +497,75 @@ export function updateParticles(particles, dt) {
   }
 }
 
+/**
+ * Instant wrecks (OOB, drowning) skip progressive single-part breakage, so they
+ * break 1–3 random intact parts here (at least 1 required, if any remain).
+ * Uses the racer's seeded PRNG so client, replay verifier, and online server agree.
+ */
+function breakPartsOnInstantWreck(racer, reason) {
+  if (racer.deferPartBreakageToServer) return;
+  if (!racer.liveBuild || !racer.liveBuild.parts) return;
+  if (!Array.isArray(racer.brokenPartUids)) racer.brokenPartUids = [];
+  if (!Array.isArray(racer.brokenEvents)) racer.brokenEvents = [];
+
+  const intactRequired = [];
+  for (const slot of REQUIRED_SLOTS) {
+    const inst = racer.liveBuild.parts[slot.key];
+    if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
+      intactRequired.push({ slotKey: slot.key, inst, isOptional: false });
+    }
+  }
+  const intactOptional = [];
+  for (const slot of OPTIONAL_SLOTS) {
+    for (const inst of getInstalledPartsForSlot(racer.liveBuild, slot.key)) {
+      if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
+        intactOptional.push({ slotKey: slot.key, inst, isOptional: true });
+      }
+    }
+  }
+  const total = intactRequired.length + intactOptional.length;
+  if (total === 0) return;
+
+  const rollRand = () => {
+    const res = nextSeededRand(racer.rngState);
+    racer.rngState = res.nextState;
+    return res.value;
+  };
+  const takeRandom = (arr) => arr.splice(Math.min(arr.length - 1, Math.floor(rollRand() * arr.length)), 1)[0];
+
+  const count = 1 + Math.floor(rollRand() * Math.min(3, total));
+  const chosen = [];
+  if (intactRequired.length > 0) chosen.push(takeRandom(intactRequired));
+  const pool = [...intactRequired, ...intactOptional];
+  while (chosen.length < count && pool.length > 0) chosen.push(takeRandom(pool));
+
+  for (const c of chosen) {
+    c.inst.broken = true;
+    if (c.inst.uid && !racer.brokenPartUids.includes(c.inst.uid)) {
+      racer.brokenPartUids.push(c.inst.uid);
+    }
+    const def = PARTS_CATALOG[c.inst.partId];
+    racer.brokenEvents.push({
+      uid: c.inst.uid || null,
+      slotKey: c.slotKey,
+      partId: c.inst.partId,
+      partName: (def && def.name) || c.inst.partId,
+      detail: 'WRECKED',
+      isOptional: c.isOptional,
+      restoreIntegrity: 0,
+      causedDead: false,
+      wreck: true,
+      reason,
+    });
+  }
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer.lostGear, racer.tireDragSide);
+}
+
 function explodeRacer(racer, particles, reason = DNF_REASONS.IMPACT) {
   if (racer.exploded || racer.finished) return;
+  if (reason === DNF_REASONS.OOB || reason === DNF_REASONS.FISHING) {
+    breakPartsOnInstantWreck(racer, reason);
+  }
   racer.exploded = true;
   racer.dnfReason = reason || DNF_REASONS.IMPACT;
   racer.explodeTimer = 0;
@@ -1860,8 +1929,51 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       );
     }
   } else {
-    racer.x = nextX;
-    racer.y = nextY;
+    // Solid map structures: blocked below the roof line, otherwise the car rides over/onto it.
+    const hitStructure = track.getStructureCollision
+      ? track.getStructureCollision(nextX, nextY, racer.z, STRUCTURE_RACER_MARGIN)
+      : null;
+    if (hitStructure) {
+      const push = structurePushOut(hitStructure, nextX, nextY, racer.x, racer.y, STRUCTURE_RACER_MARGIN);
+      const vn = racer.vx * push.nx + racer.vy * push.ny;
+      if (vn < 0) {
+        // Reflect the into-wall component (restitution 0.35) and scrub some tangential speed
+        const tx = racer.vx - vn * push.nx;
+        const ty = racer.vy - vn * push.ny;
+        racer.vx = tx * 0.82 - vn * 0.35 * push.nx;
+        racer.vy = ty * 0.82 - vn * 0.35 * push.ny;
+      }
+      // Only move to the pushed-out spot if it is not inside another structure
+      if (!track.getStructureCollision(push.x, push.y, racer.z, STRUCTURE_RACER_MARGIN)) {
+        racer.x = push.x;
+        racer.y = push.y;
+      }
+      const impactSpeed = Math.max(0, -vn);
+      if (impactSpeed > 22 && racer.collisionDamageCooldown <= 0) {
+        const wallWeightMult = Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 1.35);
+        const wallSpeedMult = clamp(0.45 + (impactSpeed / 160) * 0.75, 0.45, 1.50);
+        applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT);
+        racer.collisionDamageCooldown = 0.35;
+        racer.rumble = 3.8;
+        for (let s = 0; s < 4; s++) {
+          spawnParticle(
+            particles,
+            racer.x,
+            racer.y,
+            racer.z + 4,
+            (Math.random() - 0.5) * 60,
+            (Math.random() - 0.5) * 60,
+            12 + Math.random() * 14,
+            2.2,
+            '#ffee66',
+            0.28
+          );
+        }
+      }
+    } else {
+      racer.x = nextX;
+      racer.y = nextY;
+    }
   }
 
   // Static scenery collision (only for collidable scenery inside the track zone;
@@ -2814,9 +2926,11 @@ export function resolveSceneryCollisions(racer, track, particles = null) {
       const mx = racer.x + nx * racerRadius;
       const my = racer.y + ny * racerRadius;
       const isTree = s.type === SCENERY_TYPES.TREE;
-      const chipColors = isTree
-        ? ['#6b4428', '#3e6e2e', '#62993e', '#472c18']
-        : ['#9c9186', '#c2b6a8', '#6e645b', '#d6b084'];
+      const chipColors = s.dummyCar
+        ? [dummyColorToHex(s.dummyCar.color), '#bfe4ff', '#2a2a30', dummyColorToHex(s.dummyCar.color)]
+        : isTree
+          ? ['#6b4428', '#3e6e2e', '#62993e', '#472c18']
+          : ['#9c9186', '#c2b6a8', '#6e645b', '#d6b084'];
       const chipCount = 7;
       for (let k = 0; k < chipCount; k++) {
         const ang = Math.atan2(-ny, -nx) + (Math.random() - 0.5) * 2.2;
@@ -2874,7 +2988,10 @@ export function stepBoulders(boulders, track, dt, particles = null) {
       b.vy = 0;
     } else {
       const nextSurf = track.getSurfaceAt(nextX, nextY);
-      if (nextSurf === SURFACE_TYPES.WALL && b.z < track.getHeightAt(nextX, nextY) - 0.5) {
+      if (
+        (nextSurf === SURFACE_TYPES.WALL && b.z < track.getHeightAt(nextX, nextY) - 0.5) ||
+        (track.getStructureCollision && track.getStructureCollision(nextX, nextY, b.z, b.radius || 0))
+      ) {
         b.vx *= -0.3;
         b.vy *= -0.3;
       } else {

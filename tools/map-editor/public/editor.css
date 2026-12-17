@@ -580,3 +580,109 @@ input[type="range"] {
   pointer-events: none;
   z-index: 200;
 }
+
+/* Structures tool */
+.tex-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tex-pick-row .tex-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.tex-thumb {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background-color: #0d1320;
+  background-size: 24px 24px;
+  image-rendering: pixelated;
+}
+
+#struct-selected-actions {
+  display: flex;
+  gap: 5px;
+}
+
+#struct-selected-actions.hidden {
+  display: none;
+}
+
+#struct-selected-actions .btn {
+  flex: 1;
+}
+
+#struct-info {
+  margin-top: 6px;
+  line-height: 1.45;
+}
+
+.wall-overrides {
+  margin: 4px 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.wall-overrides summary {
+  cursor: pointer;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.fit-check {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* Dummy Cars panel */
+.dcar-preview-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+#dcar-preview {
+  flex: 0 0 96px;
+  width: 96px;
+  height: 64px;
+  image-rendering: pixelated;
+  background: #2a3a2c;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+}
+.dcar-vehicle-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dcar-vehicle-field select {
+  width: 100%;
+}
+.dcar-color-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+#dcar-color {
+  width: 48px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: none;
+}
+#dcar-selected-actions {
+  display: flex;
+  gap: 5px;
+}
+#dcar-selected-actions.hidden {
+  display: none;
+}

@@ -843,6 +843,23 @@ function scoreCandidateLane(
       }
     }
 
+    // Solid map structures: any corridor sample inside a (grown) footprint below its roof
+    if (track && track.structures && track.structures.length > 0 && track.getStructureCollision) {
+      const grow = racerRadius + 3.0;
+      for (let k = 0; k <= segCount; k++) {
+        const p = corridorPts[k];
+        if (track.getStructureCollision(p.x, p.y, racer.z, grow)) {
+          cost += 320;
+        }
+        if (k < segCount) {
+          const q = corridorPts[k + 1];
+          const mx = (p.x + q.x) * 0.5;
+          const my = (p.y + q.y) * 0.5;
+          if (track.getStructureCollision(mx, my, racer.z, grow)) cost += 320;
+        }
+      }
+    }
+
     if (boulders && boulders.length > 0) {
       for (let j = 0; j < boulders.length; j++) {
         const b = boulders[j];
@@ -1447,6 +1464,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
           break;
         }
       }
+    }
+    if (!obstacleAhead && track && track.getStructureCollision &&
+        track.getStructureCollision(checkX, checkY, racer.z, 5.5)) {
+      obstacleAhead = true;
     }
     if (!obstacleAhead && boulders) {
       for (let i = 0; i < boulders.length; i++) {

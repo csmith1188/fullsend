@@ -44,6 +44,8 @@
           <button class="mode-btn" data-mode="mud">Mud Layer</button>
           <button class="mode-btn" data-mode="scenery">Scenery</button>
           <button class="mode-btn" data-mode="spline">Splines</button>
+          <button class="mode-btn" data-mode="structure">Structures</button>
+          <button class="mode-btn" data-mode="dummycar">Dummy Cars</button>
           <button class="mode-btn" data-mode="camera">3D Cam Pos</button>
         </div>
         <div class="divider"></div>
@@ -271,6 +273,173 @@
         <button id="btn-stamp-spline" class="btn btn-full">Stamp Spline to Track</button>
       </section>
 
+      <!-- Structures (4-sided buildings with ridge roofs) -->
+      <section class="panel tool-section hidden" data-for-mode="structure">
+        <div class="panel-title">Structures</div>
+        <div class="submode-grid" id="struct-tool-buttons">
+          <button class="sub-btn active" data-stool="select">Select / Move</button>
+          <button class="sub-btn" data-stool="place">Place New</button>
+        </div>
+        <label class="check-row">
+          <input id="struct-snap" type="checkbox" checked />
+          Snap rotation to 15&deg; (hold Alt to bypass)
+        </label>
+        <p class="hint">
+          Drag body: move (Shift = 8px grid) &bull; Edge handles: resize (Shift = symmetric) &bull;
+          Round handle / Ctrl+Wheel / R, Shift+R: rotate &bull; Arrows: nudge &bull;
+          Ctrl+D: duplicate &bull; Del or Right-click: delete
+        </p>
+        <div class="divider"></div>
+        <div class="field-row">
+          <label id="struct-props-label">New Structure Settings</label>
+        </div>
+        <div class="field-row">
+          <label>Preset</label>
+          <select id="struct-preset">
+            <option value="">Apply a preset…</option>
+          </select>
+        </div>
+        <div class="field-2col">
+          <div class="field-row">
+            <label>Width</label>
+            <input type="number" step="1" min="6" max="600" data-sprop="width" />
+          </div>
+          <div class="field-row">
+            <label>Depth</label>
+            <input type="number" step="1" min="6" max="600" data-sprop="depth" />
+          </div>
+        </div>
+        <div class="field-row">
+          <label>Rotation <span data-sval="angle">0</span>&deg;</label>
+          <input type="range" min="0" max="359" step="15" data-sprop="angle" id="struct-angle-range" />
+        </div>
+        <div class="field-row">
+          <label>Wall Height <span data-sval="height">18</span></label>
+          <input type="range" min="2" max="120" step="1" data-sprop="height" />
+        </div>
+        <div class="field-row">
+          <label>Roof Peak Height <span data-sval="peakHeight">10</span> (0 = flat)</label>
+          <input type="range" min="0" max="80" step="1" data-sprop="peakHeight" />
+        </div>
+        <div class="field-row">
+          <label>Peak Center Offset <span data-sval="peakOffset">Centered</span></label>
+          <input type="range" min="-100" max="100" step="1" data-sprop="peakOffset" />
+        </div>
+        <p class="hint">Peak line runs parallel to the Width sides (rotate to turn it). At &plusmn;100% the wall on that side extends up to the peak (shed roof).</p>
+        <div class="field-row">
+          <label>All Walls Texture</label>
+          <div class="tex-pick-row">
+            <span class="tex-thumb" data-tex-thumb="wallTexture"></span>
+            <select data-sprop="wallTexture" class="tex-select"></select>
+            <button class="btn btn-sm" data-upload-slot="wallTexture" title="Upload a texture image file">Upload…</button>
+          </div>
+        </div>
+        <details class="wall-overrides" open>
+          <summary>Per-Wall Textures</summary>
+          <p class="hint">F / B / L / R are labeled on the selected structure. Front = rotation-handle side; Left / Right as seen facing the front. <b>Fit</b> stretches one image over the whole wall (signs, facades) instead of tiling.</p>
+          <div class="field-row" data-wall-row="front">
+            <label>Front (F)</label>
+            <div class="tex-pick-row">
+              <span class="tex-thumb" data-tex-thumb="wall:front"></span>
+              <select data-sprop="wall:front" class="tex-select" data-inherit="1"></select>
+              <label class="fit-check" title="Stretch one copy of the image over the whole wall"><input type="checkbox" data-sprop="fit:front" />Fit</label>
+              <button class="btn btn-sm" data-upload-slot="wall:front" title="Upload a texture image file">⤒</button>
+            </div>
+          </div>
+          <div class="field-row" data-wall-row="back">
+            <label>Back (B)</label>
+            <div class="tex-pick-row">
+              <span class="tex-thumb" data-tex-thumb="wall:back"></span>
+              <select data-sprop="wall:back" class="tex-select" data-inherit="1"></select>
+              <label class="fit-check" title="Stretch one copy of the image over the whole wall"><input type="checkbox" data-sprop="fit:back" />Fit</label>
+              <button class="btn btn-sm" data-upload-slot="wall:back" title="Upload a texture image file">⤒</button>
+            </div>
+          </div>
+          <div class="field-row" data-wall-row="left">
+            <label>Left (L)</label>
+            <div class="tex-pick-row">
+              <span class="tex-thumb" data-tex-thumb="wall:left"></span>
+              <select data-sprop="wall:left" class="tex-select" data-inherit="1"></select>
+              <label class="fit-check" title="Stretch one copy of the image over the whole wall"><input type="checkbox" data-sprop="fit:left" />Fit</label>
+              <button class="btn btn-sm" data-upload-slot="wall:left" title="Upload a texture image file">⤒</button>
+            </div>
+          </div>
+          <div class="field-row" data-wall-row="right">
+            <label>Right (R)</label>
+            <div class="tex-pick-row">
+              <span class="tex-thumb" data-tex-thumb="wall:right"></span>
+              <select data-sprop="wall:right" class="tex-select" data-inherit="1"></select>
+              <label class="fit-check" title="Stretch one copy of the image over the whole wall"><input type="checkbox" data-sprop="fit:right" />Fit</label>
+              <button class="btn btn-sm" data-upload-slot="wall:right" title="Upload a texture image file">⤒</button>
+            </div>
+          </div>
+        </details>
+        <div class="field-row">
+          <label>Roof Texture</label>
+          <div class="tex-pick-row">
+            <span class="tex-thumb" data-tex-thumb="roofTexture"></span>
+            <select data-sprop="roofTexture" class="tex-select"></select>
+            <button class="btn btn-sm" data-upload-slot="roofTexture" title="Upload a texture image file">Upload…</button>
+          </div>
+        </div>
+        <div class="field-row">
+          <label>Texture Scale <span data-sval="texScale">24</span> units / tile</label>
+          <input type="range" min="4" max="128" step="1" data-sprop="texScale" />
+        </div>
+        <input id="struct-tex-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+        <div id="struct-info" class="hint"></div>
+        <div id="struct-selected-actions" class="btn-row hidden" style="margin-top:6px">
+          <button id="btn-struct-duplicate" class="btn btn-sm">Duplicate</button>
+          <button id="btn-struct-deselect" class="btn btn-sm">Deselect</button>
+          <button id="btn-struct-delete" class="btn btn-sm btn-danger">Delete</button>
+        </div>
+        <p class="hint">Textures live in public/assets/structures/. Each structure sits on the lowest ground point under its footprint.</p>
+      </section>
+
+      <!-- Dummy Cars (parked vehicles with simple collision) -->
+      <section class="panel tool-section hidden" data-for-mode="dummycar">
+        <div class="panel-title">Dummy Cars</div>
+        <div class="submode-grid" id="dcar-tool-buttons">
+          <button class="sub-btn active" data-dtool="select">Select / Move</button>
+          <button class="sub-btn" data-dtool="place">Place New</button>
+        </div>
+        <label class="check-row">
+          <input id="dcar-snap" type="checkbox" checked />
+          Snap heading to 15&deg; (hold Alt to bypass)
+        </label>
+        <p class="hint">
+          Parked cars that show the chosen vehicle and block racers. Drag body: move (Shift = 8px grid) &bull;
+          Round handle (front) / Ctrl+Wheel / R, Shift+R: turn &bull; Arrows: nudge &bull;
+          Ctrl+D: duplicate &bull; Del or Right-click: delete
+        </p>
+        <div class="divider"></div>
+        <div class="field-row">
+          <label id="dcar-props-label">New Dummy Car Settings</label>
+        </div>
+        <div class="dcar-preview-row">
+          <canvas id="dcar-preview" width="96" height="64"></canvas>
+          <div class="field-row dcar-vehicle-field">
+            <label>Vehicle</label>
+            <select id="dcar-vehicle"></select>
+          </div>
+        </div>
+        <div class="field-row">
+          <label>Heading <span id="dcar-angle-val">0</span>&deg;</label>
+          <input type="range" min="0" max="359" step="15" id="dcar-angle" />
+        </div>
+        <div class="field-row dcar-color-row">
+          <label class="check-row"><input id="dcar-custom-color" type="checkbox" /> Custom paint</label>
+          <input id="dcar-color" type="color" value="#d4e2f4" />
+        </div>
+        <div id="dcar-info" class="hint"></div>
+        <div id="dcar-selected-actions" class="btn-row hidden" style="margin-top:6px">
+          <button id="btn-dcar-duplicate" class="btn btn-sm">Duplicate</button>
+          <button id="btn-dcar-deselect" class="btn btn-sm">Deselect</button>
+          <button id="btn-dcar-delete" class="btn btn-sm btn-danger">Delete</button>
+        </div>
+        <p class="hint">Collision is a car-length capsule (two circles along the heading). Racers that fly higher than the roof pass over.</p>
+      </section>
+
       <!-- 3D Camera Teleport Mode -->
       <section class="panel tool-section hidden" data-for-mode="camera">
         <div class="panel-title">3D Camera Placement</div>
@@ -305,6 +474,14 @@
           <div class="layer-row">
             <label><input type="checkbox" data-layer-vis="spline" checked /> Splines</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="spline" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="structures" checked /> Structures</label>
+            <input type="range" min="0" max="100" value="90" data-layer-op="structures" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="dummyCars" checked /> Dummy Cars</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="dummyCars" />
           </div>
           <div class="layer-row">
             <label><input type="checkbox" data-layer-vis="grid" /> 64px Grid</label>

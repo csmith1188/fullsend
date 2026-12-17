@@ -874,19 +874,19 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
     }
   }
 
-  // --- Top-left: P1/P2 Tag + Rank/Mode + Lap + Time ---
-  drawPanel(ctx, 6, 4, 136, 30);
-  ctx.fillStyle = accent;
-  ctx.fillRect(8, 6, 18, 11);
-  ctx.font = 'bold 9px "Courier New", monospace';
-  ctx.fillStyle = '#08101c';
-  ctx.fillText(`P${playerNum}`, 11, 7);
+  // --- Top-left: P1/P2 Tag + Rank/Mode + Lap + Time (open world: none; time sits under the minimap) ---
+  if (sessionMode !== 'WORLD') {
+    drawPanel(ctx, 6, 4, 136, 30);
+    ctx.fillStyle = accent;
+    ctx.fillRect(8, 6, 18, 11);
+    ctx.font = 'bold 9px "Courier New", monospace';
+    ctx.fillStyle = '#08101c';
+    ctx.fillText(`P${playerNum}`, 11, 7);
+  }
 
   const remainingCount = racers.reduce((acc, r) => acc + (r.exploded ? 0 : 1), 0);
   if (sessionMode === 'WORLD') {
-    ctx.font = 'bold 10px "Courier New", monospace';
-    ctx.fillStyle = racer.exploded ? '#ff4d4d' : '#ffe047';
-    ctx.fillText(state.worldClock || 'CEDAR VALLEY', 30, 7);
+    // No top-left card in the open world.
   } else if (sessionMode === 'PRACTICE') {
     ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = racer.exploded ? '#ff4d4d' : '#ffe047';
@@ -1196,6 +1196,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
 
 export function renderSplitScreenHUD(ctx, state, assets) {
   const halfH = Math.floor(SCREEN_H / 2);
+  const sessionMode = state.sessionMode || 'TOURNAMENT';
 
   // Per-player HUDs
   renderSplitViewportHUD(ctx, state.player, 1, state, 0, halfH, assets);
@@ -1216,6 +1217,18 @@ export function renderSplitScreenHUD(ctx, state, assets) {
   const my = Math.round(halfH - mapSize * 0.5);
   drawPanel(ctx, mx - 3, my - 3, mapSize + 6, mapSize + 6);
   ctx.drawImage(assets.minimapCanvas, mx, my, mapSize, mapSize);
+
+  // Open world: time of day only, directly below the shared minimap
+  if (sessionMode === 'WORLD' && state.worldTime) {
+    const timeH = 12;
+    const timeY = my + mapSize + 5;
+    drawPanel(ctx, mx - 3, timeY, mapSize + 6, timeH);
+    ctx.font = 'bold 8px "Courier New", monospace';
+    ctx.fillStyle = '#ffe047';
+    ctx.textAlign = 'center';
+    ctx.fillText(state.worldTime, mx + mapSize * 0.5, timeY + 2);
+    ctx.textAlign = 'left';
+  }
 
   const mapName = state.track && state.track.mapDef ? state.track.mapDef.name : '';
   let badgeTop = my - 3;

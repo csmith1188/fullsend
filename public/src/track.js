@@ -10,6 +10,14 @@ import {
   sampleSplineAtT,
   getBranchTerrainMix,
 } from './track-data.js';
+import {
+  buildStructure,
+  structureTopAt,
+  STRUCTURE_STEP_TOLERANCE,
+} from './structures.js';
+import { buildDummyCars } from './dummy-cars.js';
+
+const STRUCTURE_GRID_CELL = 32;
 
 export class Track {
   constructor(trackSurface, trackHeight, mapDef = MAPS[0], trackMud = null, trackScenery = null) {
@@ -103,6 +111,98 @@ export class Track {
     }
     this._scanRouteStrips();
     this.jumps = this._detectJumps();
+
+    // Structures are seated on the raw terrain after jumps/scenery/water are derived from it.
+    this.structures = [];
+    this._structGrid = null;
+    this.setStructures(mapDef.structures || []);
+
+    // Parked dummy cars sit on ground incl. roofs, so they are seated after structures.
+    this.dummyCars = [];
+    this.setDummyCars(mapDef.dummyCars || []);
+  }
+
+  /**
+   * (Re)build parked dummy cars. Their collision circles live in collidableScenery
+   * (type DUMMY_CAR), so physics and AI treat them like other static obstacles.
+   */
+  setDummyCars(defs) {
+    this.collidableScenery = this.collidableScenery.filter((s) => !s.dummyCar);
+    this.dummyCars = buildDummyCars(defs, (x, y) => this.getHeightAt(x, y));
+    for (const car of this.dummyCars) {
+      for (const c of car.collision) this.collidableScenery.push(c);
+    }
+    return this.dummyCars;
+  }
+
+  /**
+   * (Re)build runtime structures from map definitions. Each structure's base is the lowest
+   * terrain point under its footprint, so walls always reach into the ground.
+   */
+  setStructures(defs) {
+    const list = Array.isArray(defs) ? defs : [];
+    const sample = (x, y) => this.getTerrainHeightAt(x, y);
+    this.structures = list.map((def, i) => buildStructure(def, sample, i));
+    if (this.structures.length === 0) {
+      this._structGrid = null;
+      return this.structures;
+    }
+    const cols = Math.max(1, Math.ceil(this.width / STRUCTURE_GRID_CELL));
+    const rows = Math.max(1, Math.ceil(this.height / STRUCTURE_GRID_CELL));
+    const cells = new Array(cols * rows);
+    const pad = 8; // covers the racer collision margin
+    for (const s of this.structures) {
+      const c0 = Math.max(0, Math.floor((s.minX - pad) / STRUCTURE_GRID_CELL));
+      const c1 = Math.min(cols - 1, Math.floor((s.maxX + pad) / STRUCTURE_GRID_CELL));
+      const r0 = Math.max(0, Math.floor((s.minY - pad) / STRUCTURE_GRID_CELL));
+      const r1 = Math.min(rows - 1, Math.floor((s.maxY + pad) / STRUCTURE_GRID_CELL));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const k = r * cols + c;
+          (cells[k] || (cells[k] = [])).push(s);
+        }
+      }
+    }
+    this._structGrid = { cols, rows, cells };
+    return this.structures;
+  }
+
+  _structuresNear(x, y) {
+    const g = this._structGrid;
+    if (!g) return null;
+    const c = Math.floor(x / STRUCTURE_GRID_CELL);
+    const r = Math.floor(y / STRUCTURE_GRID_CELL);
+    if (c < 0 || r < 0 || c >= g.cols || r >= g.rows) return null;
+    return g.cells[r * g.cols + c] || null;
+  }
+
+  /**
+   * Highest structure roof covering (x, y) (footprint grown by `margin`), or -Infinity.
+   */
+  getStructureTopAt(x, y, margin = 0) {
+    const near = this._structuresNear(x, y);
+    if (!near) return -Infinity;
+    let top = -Infinity;
+    for (let i = 0; i < near.length; i++) {
+      const t = structureTopAt(near[i], x, y, margin);
+      if (t > top) top = t;
+    }
+    return top;
+  }
+
+  /**
+   * Structure that blocks a body at (x, y, z) — i.e. (x, y) is inside the footprint grown by
+   * `margin` and z is below that roof. Returns the runtime structure or null.
+   */
+  getStructureCollision(x, y, z, margin = 0) {
+    const near = this._structuresNear(x, y);
+    if (!near) return null;
+    for (let i = 0; i < near.length; i++) {
+      const s = near[i];
+      const top = structureTopAt(s, x, y, margin);
+      if (top > -Infinity && z < top - STRUCTURE_STEP_TOLERANCE) return s;
+    }
+    return null;
   }
 
   /**
@@ -727,9 +827,21 @@ export class Track {
   }
 
   /**
-   * Bilinearly interpolated terrain elevation in world units from assets/track-height.png.
+   * Ground elevation including structure roofs (cars that clear a wall land on the roof).
    */
   getHeightAt(x, y) {
+    const terrain = this.getTerrainHeightAt(x, y);
+    if (this._structGrid) {
+      const top = this.getStructureTopAt(x, y, 0);
+      if (top > terrain) return top;
+    }
+    return terrain;
+  }
+
+  /**
+   * Bilinearly interpolated terrain elevation in world units from assets/track-height.png.
+   */
+  getTerrainHeightAt(x, y) {
     if (!this.heightValues) return 0;
     const w = this.heightW;
     const h = this.heightH;
