@@ -160,6 +160,8 @@ export class CanvasMenuUI {
       img.src = `assets/cups/trophy-${metal}.png`;
       this._classTrophyImgs[metal] = img;
     }
+    this._officeHubImg = new Image();
+    this._officeHubImg.src = 'assets/ui/office-hub.png';
 
     this.resize();
     this._bindEvents();
@@ -4512,6 +4514,10 @@ export class CanvasMenuUI {
   }
 
   _renderGarageHub(ctx, vm, focusId) {
+    if ((vm.hubRoom || 'main') === 'main') {
+      this._renderOfficeHub(ctx, vm, focusId);
+      return;
+    }
     const fw = 980;
     const fh = 620;
     const fx = Math.round((UI_W - fw) * 0.5);
@@ -4534,20 +4540,6 @@ export class CanvasMenuUI {
         onClick: vm.actions.hubBack,
       });
       titleX += 112;
-    } else if (vm.user && vm.user.isTeacher) {
-      this._drawButton(ctx, {
-        id: 'hub-teacher',
-        x: titleX,
-        y: topY,
-        w: 120,
-        h: DIM.TAB_H,
-        label: 'TEACHER',
-        variant: 'gold',
-        font: FONT.SMALL,
-        focusId: null,
-        onClick: vm.actions.openTeacherPanel,
-      });
-      titleX += 132;
     }
     this._drawPill(ctx, titleX, topY, 280, DIM.TAB_H, 'CEDAR VALLEY GARAGE', {
       bg: '#1c1808', border: COL.gold, color: COL.gold, font: FONT.BODY,
@@ -4585,6 +4577,145 @@ export class CanvasMenuUI {
         focusId,
         onClick: btn.onClick,
       });
+    });
+  }
+
+  /**
+   * Cedar Valley Garage main hub: title bar over the Office Hub picture. Each menu item is
+   * a region of the art (image pixel rects from assets/Mechanic's Garage Office Hub outlines.png);
+   * the focused/hovered one gets a red outline plus a caption pill.
+   */
+  _renderOfficeHub(ctx, vm, focusId) {
+    const BAR_H = 56;
+    const IMG_W = 1683;
+    const IMG_H = 935;
+    const scale = (UI_H - BAR_H) / IMG_H;
+    const dw = Math.round(IMG_W * scale);
+    const dh = UI_H - BAR_H;
+    const ox = Math.round((UI_W - dw) * 0.5);
+    const oy = BAR_H;
+
+    // Gutters + picture
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(0, 0, UI_W, UI_H);
+    const img = this._officeHubImg;
+    const imgReady = img && img.complete && img.naturalWidth > 0;
+    if (imgReady) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, ox, oy, dw, dh);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = COL.frameBg;
+      ctx.fillRect(ox, oy, dw, dh);
+    }
+
+    // Hotspots in image pixels [x0, y0, x1, y1].
+    const SPOT_RECTS = {
+      trophy: [[118, 159, 344, 222], [111, 221, 371, 655]],
+      calendar: [[401, 155, 652, 464]],
+      laptop: [[713, 416, 948, 575]],
+      ledger: [[949, 460, 1270, 578]],
+      garage: [[1376, 159, 1610, 220], [1351, 222, 1612, 643]],
+      leave: [[517, 822, 1307, 934]],
+    };
+    const toScreen = ([x0, y0, x1, y1]) => {
+      const x = Math.round(ox + x0 * scale);
+      const y = Math.round(oy + y0 * scale);
+      return { x, y, w: Math.round(ox + x1 * scale) - x, h: Math.round(oy + y1 * scale) - y };
+    };
+
+    const spots = vm.hubActions || [];
+    let litSpot = null;
+    spots.forEach((spot) => {
+      const rects = (SPOT_RECTS[spot.key] || []).map(toScreen);
+      const id = `hub-spot-${spot.key}`;
+      const lit = this._isFocused(id, focusId) || this._isHovered(id);
+      if (!imgReady) {
+        rects.forEach((r) => this._drawSubPanel(ctx, r.x, r.y, r.w, r.h, '#0c1633', '#2d4c94'));
+        const r0 = rects[rects.length - 1];
+        if (r0) {
+          ctx.font = FONT.SMALL;
+          ctx.fillStyle = COL.textDim;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(spot.label, r0.x + r0.w * 0.5, r0.y + r0.h * 0.5);
+        }
+      }
+      rects.forEach((r) => this._registerHit({ id, x: r.x, y: r.y, w: r.w, h: r.h, onClick: spot.onClick }));
+      if (lit && !litSpot) litSpot = { spot, rects };
+    });
+
+    if (litSpot) {
+      const { spot, rects } = litSpot;
+      const danger = spot.variant === 'danger';
+      // Selection outline: black shadow, then a 4px red stroke.
+      rects.forEach((r) => {
+        ctx.strokeStyle = COL.black;
+        ctx.lineWidth = 4;
+        ctx.strokeRect(r.x + 3, r.y + 3, r.w, r.h);
+        ctx.strokeStyle = '#ff2020';
+        ctx.strokeRect(r.x + 1, r.y + 1, r.w, r.h);
+      });
+      // Caption pill: under the item, or above it when there's no room (the rug).
+      const box = rects.reduce((a, r) => ({
+        x0: Math.min(a.x0, r.x), y0: Math.min(a.y0, r.y),
+        x1: Math.max(a.x1, r.x + r.w), y1: Math.max(a.y1, r.y + r.h),
+      }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+      const pillH = 30;
+      const pillW = this._measurePillWidth(ctx, spot.label, FONT.BODY, { minW: 120 });
+      let py = box.y1 + 10;
+      if (py + pillH > UI_H - 6) py = box.y0 - pillH - 10;
+      const px = Math.max(6, Math.min(UI_W - pillW - 6, Math.round((box.x0 + box.x1) * 0.5 - pillW * 0.5)));
+      this._drawPill(ctx, px, py, pillW, pillH, spot.label, {
+        bg: danger ? '#781d22' : '#1c1808',
+        border: danger ? '#ff8080' : COL.gold,
+        color: danger ? '#ffffff' : COL.gold,
+        font: FONT.BODY,
+      });
+    }
+
+    // Title bar: TEACHER · CEDAR VALLEY GARAGE · date/clock · SETTINGS
+    ctx.fillStyle = COL.frameBorder;
+    ctx.fillRect(0, 0, UI_W, BAR_H);
+    ctx.fillStyle = COL.frameBg;
+    ctx.fillRect(0, 0, UI_W, BAR_H - 3);
+    const topY = Math.round((BAR_H - 3 - DIM.TAB_H) * 0.5);
+    let titleX = 16;
+    if (vm.user && vm.user.isTeacher) {
+      this._drawButton(ctx, {
+        id: 'hub-teacher',
+        x: titleX,
+        y: topY,
+        w: 120,
+        h: DIM.TAB_H,
+        label: 'TEACHER',
+        variant: 'gold',
+        font: FONT.SMALL,
+        focusId,
+        onClick: vm.actions.openTeacherPanel,
+      });
+      titleX += 132;
+    }
+    this._drawPill(ctx, titleX, topY, 300, DIM.TAB_H, 'CEDAR VALLEY GARAGE', {
+      bg: '#1c1808', border: COL.gold, color: COL.gold, font: FONT.BODY,
+    });
+    if (vm.careerClock) {
+      this._drawPill(ctx, UI_W - 136 - 280, topY, 270, DIM.TAB_H, vm.careerClock, {
+        bg: '#0c1633', border: '#2d4c94', color: COL.cyan, font: FONT.SMALL,
+      });
+    }
+    this._drawButton(ctx, {
+      id: 'hub-settings',
+      x: UI_W - 120,
+      y: topY,
+      w: 104,
+      h: DIM.TAB_H,
+      label: 'SETTINGS',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.openSettings,
     });
   }
 

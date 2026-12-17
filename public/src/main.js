@@ -2594,6 +2594,7 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   worldPoiIntegrity = null;
   gameState.mode = 'GARAGE_HUB';
   gameState.hubRoom = 'main';
+  menuNav.hubSpot = 'garage';
   gameState.tournament = null;
   gameState.contest = null;
   menuNav.titleZone = 'MODES';
@@ -2616,11 +2617,68 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   }
 }
 
-function setHubRoom(room) {
+function setHubRoom(room, focusSpot = null) {
   gameState.mode = 'GARAGE_HUB';
   gameState.hubRoom = room;
   menuNav.hubIdx = 0;
+  if (room === 'main') menuNav.hubSpot = focusSpot || menuNav.hubSpot || 'garage';
   syncUICanvasVisibility();
+}
+
+/**
+ * Office Hub image hotspots: directional neighbours for gamepad/keyboard.
+ * 'teacher' / 'settings' are the title bar buttons. Arrays list fallbacks in order
+ * (e.g. 'teacher' is skipped for non-teachers).
+ */
+const HUB_SPOT_NAV = {
+  trophy: { right: ['calendar'], down: ['leave'], up: ['teacher', 'settings'] },
+  calendar: { left: ['trophy'], right: ['laptop'], down: ['laptop'], up: ['teacher', 'settings'] },
+  laptop: { left: ['calendar'], right: ['ledger'], up: ['calendar'], down: ['leave'] },
+  ledger: { left: ['laptop'], right: ['garage'], up: ['settings'], down: ['leave'] },
+  garage: { left: ['ledger'], down: ['leave'], up: ['settings'] },
+  leave: { left: ['trophy'], right: ['garage'], up: ['laptop'] },
+  teacher: { right: ['settings'], down: ['trophy'] },
+  settings: { left: ['teacher'], down: ['garage'] },
+};
+
+function hubSpotAvailable(key) {
+  if (key === 'teacher') return Boolean(isLoggedIn && currentUser.isTeacher);
+  return Object.prototype.hasOwnProperty.call(HUB_SPOT_NAV, key);
+}
+
+function currentHubSpot() {
+  const key = menuNav.hubSpot;
+  return hubSpotAvailable(key) ? key : 'garage';
+}
+
+function moveHubSpot(nav) {
+  const dir = nav.up ? 'up' : nav.down ? 'down' : nav.left ? 'left' : nav.right ? 'right' : null;
+  if (!dir) return false;
+  const from = currentHubSpot();
+  const options = (HUB_SPOT_NAV[from] && HUB_SPOT_NAV[from][dir]) || [];
+  const next = options.find(hubSpotAvailable);
+  if (!next || next === from) return false;
+  menuNav.hubSpot = next;
+  return true;
+}
+
+function hubFocusIdForSpot(key) {
+  if (key === 'teacher') return 'hub-teacher';
+  if (key === 'settings') return 'hub-settings';
+  return `hub-spot-${key}`;
+}
+
+/** Main Office Hub picture items (renderer maps `key` to the outline rects). */
+function hubMainSpots() {
+  const leave = hubLeaveAction();
+  return [
+    { key: 'trophy', label: 'TROPHY ROOM', onClick: () => setHubRoom('trophy') },
+    { key: 'calendar', label: 'CALENDAR', onClick: () => setHubRoom('calendar') },
+    { key: 'laptop', label: 'LAPTOP', onClick: () => setHubRoom('laptop') },
+    { key: 'ledger', label: 'LEDGER', onClick: () => openLedger() },
+    { key: 'garage', label: 'GARAGE', onClick: () => openGarage('GARAGE_HUB') },
+    { key: 'leave', label: leave.label, variant: leave.variant, onClick: leave.onClick },
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -2629,7 +2687,7 @@ function setHubRoom(room) {
 function openLedger() {
   if (!requireLoggedIn()) return;
   gameState.mode = 'LEDGER';
-  gameState.hubRoom = 'office';
+  gameState.hubRoom = 'main';
   menuNav.ledgerZone = 'FILTERS';
   menuNav.ledgerChipIdx = 0;
   menuNav.ledgerRowIdx = 0;
@@ -2639,10 +2697,8 @@ function openLedger() {
 }
 
 function closeLedger() {
-  setHubRoom('office');
-  // Land focus back on the LEDGER button.
-  const idx = hubActionsForRoom('office').findIndex((a) => a.label === 'LEDGER');
-  menuNav.hubIdx = Math.max(0, idx);
+  // Land focus back on the receipts (LEDGER) outline.
+  setHubRoom('main', 'ledger');
 }
 
 function getLedgerChipCount() {
@@ -2660,13 +2716,6 @@ function toggleLedgerChip(idx) {
 }
 
 function hubActionsForRoom(room) {
-  if (room === 'office') {
-    return [
-      { label: 'CALENDAR', onClick: () => setHubRoom('calendar') },
-      { label: 'LEDGER', onClick: () => openLedger() },
-      { label: 'LAPTOP', onClick: () => setHubRoom('laptop') },
-    ];
-  }
   if (room === 'laptop') {
     return [
       { label: 'FACESPACE', onClick: () => openFaceSpace('GARAGE_HUB') },
@@ -2700,12 +2749,7 @@ function hubActionsForRoom(room) {
       { label: formatCareerDate(c), onClick: () => {} },
     ];
   }
-  return [
-    { label: 'OFFICE', onClick: () => setHubRoom('office') },
-    { label: 'TROPHY ROOM', onClick: () => setHubRoom('trophy') },
-    { label: 'GARAGE', onClick: () => openGarage('GARAGE_HUB') },
-    hubLeaveAction(),
-  ];
+  return hubMainSpots();
 }
 
 /**
@@ -4494,7 +4538,7 @@ function closeGarage() {
     return;
   }
   if (returnModeFromGarage === 'GARAGE_HUB') {
-    setHubRoom('main');
+    setHubRoom('main', 'garage');
     return;
   }
   gameState.mode = returnModeFromGarage;
@@ -7956,10 +8000,10 @@ const uiActions = {
   },
   hubBack: () => {
     const room = gameState.hubRoom;
-    if (room === 'laptop' || room === 'calendar') setHubRoom('office');
     // Back on the main hub menu always picks LEAVE (or END DAY / LEAVE after 6 PM).
-    else if (!room || room === 'main') hubLeaveAction().onClick();
-    else setHubRoom('main');
+    if (!room || room === 'main') hubLeaveAction().onClick();
+    // Sub-rooms return to the hub with the cursor on the outline that opened them.
+    else setHubRoom('main', hubSpotAvailable(room) ? room : null);
   },
   openDock: () => openDock(false),
   closeDock: () => {
@@ -8249,6 +8293,7 @@ const uiActions = {
 const RF_QUALITY_ORDER = ['LOW', 'STANDARD', 'HIGH'];
 
 const menuNav = {
+  hubSpot: 'garage', // Office Hub picture focus (see HUB_SPOT_NAV)
   titleZone: 'MODES', // 'MODES' | 'TOPBAR'
   titleIdx: 0,
   titleTopIdx: 0, // 0: SETTINGS, 1: EXIT
@@ -8535,6 +8580,7 @@ function computeCurrentFocusId(showFocus) {
     return null;
   }
   if (m === 'GARAGE_HUB') {
+    if ((gameState.hubRoom || 'main') === 'main') return hubFocusIdForSpot(currentHubSpot());
     const count = Math.max(1, hubActionsForRoom(gameState.hubRoom || 'main').length);
     menuNav.hubIdx = Math.max(0, Math.min(count - 1, menuNav.hubIdx || 0));
     return `hub-btn-${menuNav.hubIdx}`;
@@ -8908,7 +8954,9 @@ function handleGamepadMenuActions(pads) {
 
   const m = gameState.mode;
   if (m === 'GARAGE_HUB' || m === 'WORLD_STOP' || m === 'DOCK') {
-    if (m === 'GARAGE_HUB') {
+    if (m === 'GARAGE_HUB' && (gameState.hubRoom || 'main') === 'main') {
+      if (moveHubSpot(nav)) audio.playMenuMove();
+    } else if (m === 'GARAGE_HUB') {
       const count = Math.max(1, hubActionsForRoom(gameState.hubRoom || 'main').length);
       const nextHub = moveGrid(menuNav.hubIdx || 0, count, 2, nav);
       if (nextHub !== menuNav.hubIdx) {
@@ -10565,6 +10613,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     career: playerStore.getCareer(),
     careerClock: formatCareerClock(playerStore.getCareer()),
     hubRoom: gameState.hubRoom || 'main',
+    hubSpot: currentHubSpot(),
     hubActions: gameState.mode === 'GARAGE_HUB' ? hubActionsForRoom(gameState.hubRoom || 'main') : [],
     shopProfile: getShopProfile(shopProfileId),
     worldStop: buildWorldStopView(),
