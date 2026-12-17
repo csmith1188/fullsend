@@ -794,9 +794,22 @@ router.post('/shop/repair', async (req, res) => {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
     const { playerService } = await loadEsmModules();
+    let classSettings = null;
+    try {
+      classSettings = await getEffectiveClassSettings(await resolveSessionActiveClass(req));
+    } catch {
+      classSettings = null;
+    }
     const result = await playerService.repairAtShop(db, userId, {
       partUid: req.body?.partUid,
       buildId: req.body?.buildId || null,
+      jobReward: classSettings && Number.isFinite(Number(classSettings.jobReward))
+        ? Number(classSettings.jobReward)
+        : JOB_REWARD_PER_CORRECT,
+      jobRaiseBonus: classSettings && Number.isFinite(Number(classSettings.jobRaiseBonus))
+        ? Number(classSettings.jobRaiseBonus)
+        : JOB_RAISE_BONUS_DEFAULT,
+      complexityMultiplier: (classSettings && classSettings.complexityMultiplier) || 1,
     });
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);

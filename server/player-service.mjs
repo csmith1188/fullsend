@@ -28,6 +28,7 @@ import {
   getFaceSpaceSellPrice,
   getFaceSpaceChassisSellPrice,
   getRequiredQuestions,
+  getShopRepairQuote,
   getAllInstalledParts,
   getInstalledPartsForSlot,
   buildHasPartId,
@@ -2914,7 +2915,13 @@ export async function settleCrated(db, userId, { formbarId, inv, startId }) {
   });
 }
 
-export async function repairAtShop(db, userId, { partUid, buildId = null }) {
+export async function repairAtShop(db, userId, {
+  partUid,
+  buildId = null,
+  jobReward = 25,
+  jobRaiseBonus = 5,
+  complexityMultiplier = 1,
+}) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     const gate = assertCareerAction(state.career, 'shop');
@@ -2931,7 +2938,15 @@ export async function repairAtShop(db, userId, { partUid, buildId = null }) {
     if (!inst.broken) return { ok: false, status: 400, error: 'That part is not broken.' };
     const def = PARTS_CATALOG[inst.partId];
     if (!def) return { ok: false, status: 400, error: 'Unknown part.' };
-    const price = Math.max(10, Math.round(getRainforestPrice(def.baseCost, inst.quality) * 0.5 / 10) * 10);
+    // Same per-correct rate the player's job pays (base + raises), so the shop costs what the questions would earn.
+    const raiseLevel = Math.max(0, Math.floor(Number(state.jobRaiseLevel) || 0));
+    const effectiveReward = Math.max(0, Math.floor(Number(jobReward) || 0))
+      + raiseLevel * Math.max(0, Math.floor(Number(jobRaiseBonus) || 0));
+    const { price } = getShopRepairQuote(def, {
+      inPlace: Boolean(buildId),
+      jobReward: effectiveReward,
+      complexityMultiplier,
+    });
     if (state.money < price) return { ok: false, status: 400, error: `Need $${price}.` };
     state.money -= price;
     inst.broken = false;

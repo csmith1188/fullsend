@@ -552,6 +552,17 @@ export function getRequiredQuestions(complexity, isRepair = false, inPlace = fal
   return Math.max(1, Math.ceil(unscaled * mult));
 }
 
+/**
+ * Heavy Metal shop repair: the skill-check questions the player would have answered
+ * (repair, or repair in place when installed) times the job reward per correct answer.
+ * No mechanic-tool discount: the shop does the work, not the player's tools.
+ */
+export function getShopRepairQuote(def, { inPlace = false, jobReward = 0, complexityMultiplier = 1 } = {}) {
+  const questions = getRequiredQuestions(def ? def.complexity : 1, true, Boolean(inPlace), complexityMultiplier);
+  const reward = Math.max(0, Math.floor(Number(jobReward) || 0));
+  return { questions, reward, price: questions * reward };
+}
+
 /** Break chance when a mechanic tool is used on a matching garage action. */
 export const TOOL_BREAK_CHANCE = Object.freeze({
   LOW: 0.10,

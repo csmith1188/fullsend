@@ -59,6 +59,7 @@ import {
   getChassisColorIdx,
   getBuildColorIdx,
   getRainforestPrice,
+  getShopRepairQuote,
   getRainforestToolPrice,
   getShopCategories,
   getRainforestCatalogItems,
@@ -3533,9 +3534,13 @@ async function openWorldStop(poi) {
   syncUICanvasVisibility();
 }
 
-function shopRepairPrice(def, quality) {
-  if (!def) return 0;
-  return Math.max(10, Math.round(getRainforestPrice(def.baseCost, quality || 'STANDARD') * 0.5 / 10) * 10);
+/** Heavy Metal repair quote: required repair questions x job reward (mirrors server repairAtShop). */
+function shopRepairQuote(def, inPlace) {
+  return getShopRepairQuote(def, {
+    inPlace,
+    jobReward: getEffectiveJobReward(),
+    complexityMultiplier: (currentUser && Number(currentUser.complexityMultiplier)) || 1,
+  });
 }
 
 /** Sprite body + livery for chassis tiles in the Dock grid. */
@@ -3848,7 +3853,8 @@ function buildRepairInventory(state) {
   const pushRepair = (inst, build) => {
     const def = PARTS_CATALOG[inst.partId];
     if (!def) return;
-    const price = shopRepairPrice(def, inst.quality);
+    const quote = shopRepairQuote(def, Boolean(build));
+    const price = quote.price;
     items.push({
       kind: 'part',
       uid: inst.uid,
@@ -3865,6 +3871,7 @@ function buildRepairInventory(state) {
         String(inst.quality || 'STANDARD'),
         build ? `ON ${build.name}` : 'IN INVENTORY',
         `${build ? 'REPAIR IN PLACE' : 'REPAIR'} $${price.toLocaleString()}`,
+        `${quote.questions}Q x $${quote.reward.toLocaleString()} JOB PAY`,
         build ? 'STAYS INSTALLED' : 'STAYS IN INVENTORY',
       ],
     });
@@ -4091,7 +4098,7 @@ function activateInventoryItem(idx) {
   menuNav.invGridIdx = idx;
   menuNav.invZone = 'grid';
   if (view.kind === 'repair') {
-    gravelRepair(item.uid, item.buildId || null);
+    confirmGravelRepair(item.uid, item.buildId || null);
     return;
   }
   if (view.kind === 'trade') {
@@ -4202,6 +4209,37 @@ async function confirmTradeUp() {
   audio.playMenuCash();
   const reward = data.reward;
   notices.garage = reward && reward.kind === 'chassis' ? 'Received a bare chassis.' : 'Received a new part.';
+}
+
+/** Heavy Metal: show the repair price and ask before charging. */
+function confirmGravelRepair(partUid, buildId) {
+  const build = buildId ? (playerStore.builds || []).find((b) => b && b.id === buildId) : null;
+  const inst = build
+    ? getAllInstalledParts(build).find((p) => p && p.uid === partUid)
+    : (playerStore.inventory || []).find((p) => p && p.uid === partUid);
+  const def = inst ? PARTS_CATALOG[inst.partId] : null;
+  if (!inst || !def) {
+    audio.playMenuError();
+    notices.garage = 'Part not found.';
+    return;
+  }
+  const quote = shopRepairQuote(def, Boolean(build));
+  if (playerStore.getMoney() < quote.price) {
+    audio.playMenuError();
+    notices.garage = `Need $${quote.price.toLocaleString()} to repair ${def.name}.`;
+    return;
+  }
+  openConfirmModal({
+    badge: 'HEAVY METAL REPAIR',
+    rightPill: `${String(inst.quality || 'STANDARD')} • ${quote.questions}Q`,
+    title: `${build ? 'REPAIR IN PLACE' : 'REPAIR'} ${def.name}?`,
+    desc: `${quote.questions} skill-check question${quote.questions === 1 ? '' : 's'} x $${quote.reward.toLocaleString()} job pay. `
+      + (build ? `Stays installed on ${build.name || 'the vehicle'}.` : 'Stays in your inventory.'),
+    price: quote.price,
+    confirmLabel: `PAY $${quote.price.toLocaleString()}`,
+    confirmVariant: 'gold',
+    onConfirm: () => gravelRepair(partUid, buildId),
+  });
 }
 
 async function gravelRepair(partUid, buildId) {
@@ -8497,7 +8535,7 @@ const uiActions = {
   repairPart: (partUid) => {
     audio.playMenuSelect();
     if (gameState.shopRepair) {
-      gravelRepair(partUid, null);
+      confirmGravelRepair(partUid, null);
       return;
     }
     garage.requestRepairPart(partUid);
@@ -8506,7 +8544,7 @@ const uiActions = {
     audio.playMenuSelect();
     if (gameState.shopRepair) {
       const info = garage.getActiveBuildWithStats();
-      gravelRepair(partUid, info && info.build ? info.build.id : null);
+      confirmGravelRepair(partUid, info && info.build ? info.build.id : null);
       return;
     }
     garage.requestRepairInstalledPart(slotKey, partUid);
