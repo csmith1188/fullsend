@@ -14,6 +14,7 @@ import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { trailerWorldPose } from './physics.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTextureVersion } from './structure-textures.js';
+import { viewRollTransform } from './screen-project.js';
 
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
@@ -467,6 +468,38 @@ void main() {
 }
 `;
 
+// Camera-roll composite: samples the offscreen viewport image rotated about its center and zoomed
+// just enough to cover the corners (see viewRollTransform in screen-project.js).
+const ROLL_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aPos; // full-viewport quad in [-1..1]
+out vec2 vUv;
+
+void main() {
+  vUv = aPos * 0.5 + 0.5;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+
+const ROLL_FS = `#version 300 es
+precision highp float;
+
+uniform sampler2D uTex;
+uniform vec4 uRoll; // cos, sin, 1/zoom, unused
+uniform vec2 uSize; // viewport size in pixels
+
+in vec2 vUv;
+out vec4 fragColor;
+
+void main() {
+  // Output pixel relative to the viewport center (y down), inverse-rotated back into the source.
+  vec2 q = vec2((vUv.x - 0.5) * uSize.x, (0.5 - vUv.y) * uSize.y);
+  vec2 p = vec2(q.x * uRoll.x - q.y * uRoll.y, q.x * uRoll.y + q.y * uRoll.x) * uRoll.z;
+  fragColor = texture(uTex, vec2(p.x / uSize.x + 0.5, 0.5 - p.y / uSize.y));
+}
+`;
+
 // ---------------------------------------------------------------------------
 // WebGL 2 Mode 7 Renderer
 // ---------------------------------------------------------------------------
@@ -508,6 +541,8 @@ export class WebGLMode7Renderer {
     this._uploadedColorSource = null;
     this._uploadedHeightSource = null;
     this._uploadedWaterSource = null;
+    this._rollTargets = new Map(); // "WxH" -> offscreen framebuffer for camera roll
+    this._rollXf = null;
 
     this._initPrograms();
     this._initTerrainMesh();
@@ -531,6 +566,7 @@ export class WebGLMode7Renderer {
     canvas.addEventListener('webglcontextrestored', () => {
       this.contextLost = false;
       this._spriteTexCache = new WeakMap();
+      this._rollTargets = new Map();
       this._uploadedColorSource = null;
       this._uploadedHeightSource = null;
       this._uploadedWaterSource = null;
@@ -717,6 +753,70 @@ export class WebGLMode7Renderer {
     // Rain lines program
     const rp = createProgram(gl, RAIN_VS, RAIN_FS);
     this.rainProg = rp;
+
+    // Camera-roll composite program
+    const rollP = createProgram(gl, ROLL_VS, ROLL_FS);
+    this.rollProg = rollP;
+    this.rollLoc = {
+      uTex: gl.getUniformLocation(rollP, 'uTex'),
+      uRoll: gl.getUniformLocation(rollP, 'uRoll'),
+      uSize: gl.getUniformLocation(rollP, 'uSize'),
+    };
+  }
+
+  // Offscreen color+depth target the size of one viewport; the frame renders here when the camera
+  // is rolled, then _compositeRoll draws it rotated into the real viewport.
+  _getRollTarget(w, h) {
+    const key = `${w}x${h}`;
+    let target = this._rollTargets.get(key);
+    if (target) return target;
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    if (!complete) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteRenderbuffer(depth);
+      gl.deleteTexture(tex);
+      target = { fbo: null };
+    } else {
+      target = { fbo, tex, depth };
+    }
+    this._rollTargets.set(key, target);
+    return target;
+  }
+
+  _compositeRoll(target, xf, vpX, glVpY, vpW, vpH) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(vpX, glVpY, vpW, vpH);
+    gl.scissor(vpX, glVpY, vpW, vpH);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.rollProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, target.tex);
+    gl.uniform1i(this.rollLoc.uTex, 0);
+    gl.uniform4f(this.rollLoc.uRoll, xf.cos, xf.sin, 1 / xf.scale, 0);
+    gl.uniform2f(this.rollLoc.uSize, vpW, vpH);
+    gl.bindVertexArray(this.terrainVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
   _initTerrainMesh() {
@@ -1148,8 +1248,19 @@ export class WebGLMode7Renderer {
     // WebGL viewport has origin at bottom-left
     const glVpY = SCREEN_H - vpY - vpH;
     gl.enable(gl.SCISSOR_TEST);
-    gl.viewport(vpX, glVpY, vpW, vpH);
-    gl.scissor(vpX, glVpY, vpW, vpH);
+    // Camera roll: render the viewport offscreen, then composite it rotated (step 6).
+    const rollXf = viewRollTransform(camera, vpW, vpH);
+    const rollTarget = rollXf ? this._getRollTarget(vpW, vpH) : null;
+    const useRoll = Boolean(rollTarget && rollTarget.fbo);
+    this._rollXf = useRoll ? rollXf : null;
+    if (useRoll) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rollTarget.fbo);
+      gl.viewport(0, 0, vpW, vpH);
+      gl.scissor(0, 0, vpW, vpH);
+    } else {
+      gl.viewport(vpX, glVpY, vpW, vpH);
+      gl.scissor(vpX, glVpY, vpW, vpH);
+    }
 
     const skyFillRgb = parseCssColor(weatherMode.skyFill);
     gl.depthMask(true);
@@ -1339,6 +1450,13 @@ export class WebGLMode7Renderer {
     // -----------------------------------------------------------------------
     if (isRain) {
       this._renderRainOverlay(vpW, vpH, camera.angle, timeSec, weatherMode.id === 'hell');
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. Camera roll composite (offscreen viewport -> rotated into the canvas)
+    // -----------------------------------------------------------------------
+    if (useRoll) {
+      this._compositeRoll(rollTarget, rollXf, vpX, glVpY, vpW, vpH);
     }
 
     gl.bindVertexArray(null);
@@ -1815,6 +1933,14 @@ export class WebGLMode7Renderer {
     ctx.rect(vpX, vpY, vpW, vpH);
     ctx.clip();
     ctx.translate(vpX, vpY);
+    const roll = this._rollXf;
+    if (roll) {
+      // Match the rolled 3D view so nameplates stay over their cars.
+      ctx.translate(vpW * 0.5, vpH * 0.5);
+      ctx.rotate(-roll.roll);
+      ctx.scale(roll.scale, roll.scale);
+      ctx.translate(-vpW * 0.5, -vpH * 0.5);
+    }
     ctx.font = 'bold 8px "Courier New", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';

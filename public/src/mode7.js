@@ -7,6 +7,7 @@ import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnf
 import { getRacerSpriteSheet } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
+import { viewRollTransform } from './screen-project.js';
 import { trailerWorldPose } from './physics.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTexturePixels } from './structure-textures.js';
@@ -335,6 +336,32 @@ export class Mode7Renderer {
       this._renderRainOverlay(ctx, vpW, vpH, camera.angle, options.time || 0, weatherMode.id === 'hell');
     }
 
+    ctx.restore();
+
+    // 6. Camera roll: copy the finished viewport aside and draw it back rotated + cover-zoomed.
+    const roll = viewRollTransform(camera, vpW, vpH);
+    if (roll) this._applyViewRoll(ctx, roll, vpX, vpY, vpW, vpH);
+  }
+
+  _applyViewRoll(ctx, roll, vpX, vpY, vpW, vpH) {
+    if (!this._rollCanvas) {
+      this._rollCanvas = document.createElement('canvas');
+      this._rollCtx = this._rollCanvas.getContext('2d');
+    }
+    if (this._rollCanvas.width !== vpW || this._rollCanvas.height !== vpH) {
+      this._rollCanvas.width = vpW;
+      this._rollCanvas.height = vpH;
+    }
+    this._rollCtx.drawImage(this.canvas, vpX, vpY, vpW, vpH, 0, 0, vpW, vpH);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(vpX, vpY, vpW, vpH);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.translate(vpX + vpW * 0.5, vpY + vpH * 0.5);
+    ctx.rotate(-roll.roll);
+    ctx.scale(roll.scale, roll.scale);
+    ctx.drawImage(this._rollCanvas, -vpW * 0.5, -vpH * 0.5);
     ctx.restore();
   }
 

@@ -222,6 +222,15 @@ async function loadUserSettings() {
   if (!isLoggedIn || currentUser.userId !== userId) return { appliedMobile: false };
   const settings = data && data.settings && typeof data.settings === 'object' ? data.settings : {};
   audio.applySettings(settings.audio || {}, { resetMissing: true });
+  const display = settings.display;
+  if (display && typeof display === 'object' && typeof display.cameraEffects === 'boolean') {
+    cameraEffectsEnabled = display.cameraEffects;
+    try {
+      localStorage.setItem(CAMERA_EFFECTS_STORAGE_KEY, cameraEffectsEnabled ? '1' : '0');
+    } catch {
+      // ignore quota / private mode
+    }
+  }
   const controls = settings.controls;
   let appliedMobile = false;
   if (controls && typeof controls === 'object') {
@@ -316,6 +325,10 @@ const gameState = {
     rumbleY: 0,
     pitchY: 0,
     speedLineTilt: 0,
+    surgeOffset: 0,
+    surgeAccel: 0,
+    surgePrevSpeed: undefined,
+    roll: 0,
     playerNum: 1,
   },
   camera2: {
@@ -328,6 +341,10 @@ const gameState = {
     rumbleY: 0,
     pitchY: 0,
     speedLineTilt: 0,
+    surgeOffset: 0,
+    surgeAccel: 0,
+    surgePrevSpeed: undefined,
+    roll: 0,
     playerNum: 2,
   },
 };
@@ -835,6 +852,10 @@ let lastInputDevice = 'keyboard'; // 'keyboard' | 'gamepad' | 'touch'
 let swapABXY = false;
 let oneHandedControls = false;
 let rumbleEnabled = true;
+// Chase-camera roll / look-into-turn / speed surge (General settings). Off = classic camera:
+// fixed follow distance, only the boost pull-back + zoom.
+const CAMERA_EFFECTS_STORAGE_KEY = 'fullsend.cameraEffects';
+let cameraEffectsEnabled = loadCameraEffectsFromStorage();
 let mobileControlSettings = loadMobileSettingsFromStorage();
 mobileInput.setSettings(mobileControlSettings);
 mobileInput.applyTiltEnabledPreference(mobileControlSettings.tiltEnabled);
@@ -845,6 +866,40 @@ mobileInput.setSettingsChangedHandler(() => {
 let controlsSettingsSaveError = '';
 let garageInspectorLocked = false;
 let controlsSettingsSaveQueue = Promise.resolve();
+let displaySettingsSaveQueue = Promise.resolve();
+
+function loadCameraEffectsFromStorage() {
+  try {
+    const raw = localStorage.getItem(CAMERA_EFFECTS_STORAGE_KEY);
+    return raw === null ? true : raw !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function persistDisplaySettings() {
+  try {
+    localStorage.setItem(CAMERA_EFFECTS_STORAGE_KEY, cameraEffectsEnabled ? '1' : '0');
+  } catch {
+    // ignore quota / private mode
+  }
+  if (!isLoggedIn) return;
+  const userId = currentUser.userId;
+  displaySettingsSaveQueue = displaySettingsSaveQueue
+    .catch((err) => {
+      console.error('Failed to save display settings:', err);
+    })
+    .then(async () => {
+      if (!isLoggedIn || currentUser.userId !== userId) return;
+      const response = await fetch('/api/player/settings', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ display: { cameraEffects: cameraEffectsEnabled } }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    });
+}
 let latestMobileSample = {
   throttle: 0,
   brake: 0,
@@ -1009,7 +1064,7 @@ function controlsOptionIds() {
 
 function settingsContentCount() {
   if (settingsTab === 'controls') return controlsOptionIds().length;
-  if (settingsTab === 'general') return 3;
+  if (settingsTab === 'general') return 2;
   return 7;
 }
 
@@ -1031,7 +1086,7 @@ function settingsFocusId() {
   settingsContentIdx = Math.max(0, Math.min(n - 1, settingsContentIdx));
   if (settingsTab === 'controls') return controlsOptionIds()[settingsContentIdx];
   if (settingsTab === 'general') {
-    return ['settings-reset-display-btn', 'settings-reload-btn', 'career-reset-btn'][settingsContentIdx];
+    return ['settings-camera-effects-btn', 'career-reset-btn'][settingsContentIdx];
   }
   if (settingsContentIdx < 4) return `audio-row-${settingsContentIdx}`;
   if (settingsContentIdx === 4) return 'audio-mute-btn';
@@ -1083,7 +1138,7 @@ function moveGeneralContent(nav) {
     return true;
   }
   if (next) {
-    if (settingsContentIdx < 2) settingsContentIdx += 1;
+    if (settingsContentIdx < settingsContentCount() - 1) settingsContentIdx += 1;
     return true;
   }
   return false;
@@ -1110,7 +1165,7 @@ function moveSettingsNav(nav) {
   if (!nav) return false;
   if (settingsZone !== 'content') {
     const tabIdx = settingsTabIndex();
-    if (nav.left || nav.up) {
+    if (nav.left) {
       setSettingsTab(SETTINGS_TAB_ORDER[(tabIdx + SETTINGS_TAB_ORDER.length - 1) % SETTINGS_TAB_ORDER.length]);
       settingsZone = 'tabs';
       return true;
@@ -1151,8 +1206,7 @@ function activateSettingsFocus() {
     return;
   }
   if (settingsTab === 'general') {
-    if (settingsContentIdx === 0) uiActions.resetDisplay();
-    else if (settingsContentIdx === 1) uiActions.reloadGame();
+    if (settingsContentIdx === 0) uiActions.toggleCameraEffects();
     else uiActions.resetCareer();
     return;
   }
@@ -2233,9 +2287,9 @@ function confirmModalFocusIds() {
     : ['confirm-ok-btn', 'confirm-cancel-btn'];
 }
 
-/** Move focus across a three-way confirm modal (two-button modals keep OK focused). */
+/** Move focus across the confirm modal's buttons, BACK included. */
 function moveConfirmFocus(dir) {
-  if (!activeConfirm || !activeConfirm.altLabel) return;
+  if (!activeConfirm) return;
   const n = confirmModalFocusIds().length;
   const next = Math.max(0, Math.min(n - 1, confirmBtnIdx + dir));
   if (next !== confirmBtnIdx) {
@@ -2247,7 +2301,7 @@ function moveConfirmFocus(dir) {
 /** Activate the focused confirm-modal button (Enter / gamepad A). */
 function activateFocusedConfirm() {
   if (!activeConfirm) return;
-  const id = activeConfirm.altLabel ? confirmModalFocusIds()[confirmBtnIdx] : 'confirm-ok-btn';
+  const id = confirmModalFocusIds()[confirmBtnIdx] || 'confirm-ok-btn';
   if (id === 'confirm-alt-btn') acceptConfirmAlt();
   else if (id === 'confirm-cancel-btn') { audio.playMenuBack(); closeConfirmModal(); }
   else acceptConfirmModal();
@@ -3743,8 +3797,8 @@ function buildTradeInventory(state) {
       name: slot ? slot.name : `SLOT ${i + 1}`,
       detail: slot ? String(slot.quality || 'PART') : 'EMPTY',
       inspect: slot
-        ? [slot.name, String(slot.quality || ''), 'SELECT TO CLEAR']
-        : [`SLOT ${i + 1}`, 'EMPTY', 'PICK A PART ON THE RIGHT'],
+        ? [slot.name, String(slot.quality || ''), 'SELECT TO SWAP']
+        : [`SLOT ${i + 1}`, 'EMPTY', 'SELECT TO PICK A PART'],
     };
   });
   const items = looseCargoItems(state)
@@ -3765,7 +3819,7 @@ function buildTradeInventory(state) {
         ? [`REWARD: ${preview.label}`, 'THE THREE PARTS ARE SPENT']
         : ['LOAD THREE LOOSE PARTS'],
     },
-    selectedKey: null,
+    selectedKey: gameState.tradeTarget != null ? `slot-${gameState.tradeTarget}` : null,
   };
 }
 
@@ -3845,10 +3899,12 @@ function openDock(trade = false, returnMode = null, kind = null) {
   gameState.dockTrade = gameState.invKind === 'trade';
   gameState.dockKey = gameState.invKind === 'repair' ? 'inv' : null;
   gameState.tradeSlots = [null, null, null];
+  gameState.tradeTarget = null;
   gameState.mode = 'DOCK';
   gameState.crated = null;
   if (gameState.invKind === 'cargo') openCratedSession();
-  menuNav.invZone = 'grid';
+  // Dusty's: pick a slot first (A), then its part.
+  menuNav.invZone = gameState.invKind === 'trade' ? 'list' : 'grid';
   menuNav.invListIdx = 0;
   menuNav.invGridIdx = 0;
   menuUI.resetScroll('inventory');
@@ -3957,10 +4013,7 @@ function buildDockView() {
 function handleDockRow(row) {
   if (!row) return;
   if (gameState.dockTrade) {
-    const slots = gameState.tradeSlots || [null, null, null];
-    const empty = slots.findIndex((slot) => !slot);
-    if (empty >= 0) slots[empty] = row;
-    gameState.tradeSlots = slots;
+    placeTradePart(row);
     return;
   }
   const key = gameState.dockKey || (buildDockView().selectedKey);
@@ -3977,6 +4030,29 @@ function handleDockRow(row) {
   postCargo({ key, item, unload: Boolean(row.loaded) });
 }
 
+/** Put a part in the targeted Dusty's slot (else the first empty one), then return focus to the slots. */
+function placeTradePart(item) {
+  const slots = gameState.tradeSlots || [null, null, null];
+  const target = gameState.tradeTarget;
+  const idx = target != null && target >= 0 && target < slots.length ? target : slots.findIndex((slot) => !slot);
+  gameState.tradeTarget = null;
+  if (idx < 0) {
+    audio.playMenuError();
+    return;
+  }
+  slots[idx] = item;
+  gameState.tradeSlots = slots;
+  audio.playMenuSelect();
+  const nextEmpty = slots.findIndex((slot) => !slot);
+  const view = buildDockView();
+  if (nextEmpty < 0 && view && view.action && view.action.enabled) {
+    menuNav.invZone = 'action';
+  } else {
+    menuNav.invZone = 'list';
+    menuNav.invListIdx = nextEmpty >= 0 ? nextEmpty : idx;
+  }
+}
+
 function toggleTradeSlot(idx) {
   const slots = gameState.tradeSlots || [null, null, null];
   slots[idx] = null;
@@ -3989,7 +4065,18 @@ function selectInventoryContainer(idx) {
   menuNav.invListIdx = idx;
   menuNav.invZone = 'list';
   if (view.kind === 'trade') {
+    // Clear the slot (its part returns to the pool) and pick its part from the grid.
     if ((gameState.tradeSlots || [])[idx]) toggleTradeSlot(idx);
+    gameState.tradeTarget = idx;
+    if (buildDockView().items.length > 0) {
+      menuNav.invZone = 'grid';
+      menuNav.invGridIdx = 0;
+      menuUI.resetScroll('inventory');
+      audio.playMenuSelect();
+    } else {
+      gameState.tradeTarget = null;
+      audio.playMenuError();
+    }
     return;
   }
   gameState.dockKey = view.containers[idx].key;
@@ -4008,12 +4095,7 @@ function activateInventoryItem(idx) {
     return;
   }
   if (view.kind === 'trade') {
-    const slots = gameState.tradeSlots || [null, null, null];
-    const empty = slots.findIndex((slot) => !slot);
-    if (empty >= 0) {
-      slots[empty] = item;
-      gameState.tradeSlots = slots;
-    }
+    placeTradePart(item);
     return;
   }
   handleDockRow(item);
@@ -4037,7 +4119,8 @@ function handleInventoryNav(nav, jp) {
   }
   if (menuNav.invZone !== 'grid' || gridCount === 0) {
     menuNav.invZone = 'list';
-    if (nav.right && gridCount > 0) {
+    // Heavy Metal / Dusty's confirm the container or slot with A; only the Dock allows Right.
+    if (nav.right && gridCount > 0 && view.kind === 'cargo') {
       menuNav.invZone = 'grid';
       audio.playMenuMove();
       return;
@@ -4064,11 +4147,19 @@ function handleInventoryNav(nav, jp) {
       audio.playMenuMove();
     } else if (jp.a && view.kind === 'trade') {
       selectInventoryContainer(menuNav.invListIdx || 0);
+    } else if (jp.a && gridCount > 0) {
+      // A on INVENTORY / a vehicle drops into its part grid.
+      menuNav.invZone = 'grid';
+      menuNav.invGridIdx = Math.min(menuNav.invGridIdx || 0, gridCount - 1);
+      audio.playMenuSelect();
+    } else if (jp.a) {
+      audio.playMenuError();
     }
     return;
   }
-  if (nav.left && (menuNav.invGridIdx % cols) === 0) {
-    menuNav.invZone = 'list';
+  // Heavy Metal / Dusty's leave the part grid only with B / ESC; the Dock also allows Left.
+  if (nav.left && (menuNav.invGridIdx % cols) === 0 && view.kind === 'cargo') {
+    leaveInventoryGrid();
     audio.playMenuMove();
     return;
   }
@@ -4078,6 +4169,15 @@ function handleInventoryNav(nav, jp) {
     audio.playMenuMove();
   } else if (jp.a) {
     activateInventoryItem(menuNav.invGridIdx);
+  }
+}
+
+/** Step from the part grid back to the slot/container list (Dusty's forgets the targeted slot). */
+function leaveInventoryGrid() {
+  menuNav.invZone = 'list';
+  if (gameState.tradeTarget != null) {
+    menuNav.invListIdx = gameState.tradeTarget;
+    gameState.tradeTarget = null;
   }
 }
 
@@ -5102,6 +5202,11 @@ async function ensureMapLoaded(mapDef, isRain = false) {
 function initCameraBehindRacer(cam, r) {
   if (!r) return;
   cam.angle = r.heading;
+  cam.followAngle = r.heading;
+  cam.turnPrevHeading = undefined; // re-seeded from the racer's heading on the next update
+  cam.turnRate = 0;
+  cam.turnYaw = 0;
+  cam.roll = 0;
   const backDist = MODE7.camBackDist + trailerCameraExtra(r);
   cam.x = r.x - Math.cos(r.heading) * backDist;
   cam.y = r.y - Math.sin(r.heading) * backDist;
@@ -5110,6 +5215,9 @@ function initCameraBehindRacer(cam, r) {
   cam.rumbleY = 0;
   cam.pitchY = 0;
   cam.speedLineTilt = 0;
+  cam.surgeOffset = 0;
+  cam.surgeAccel = 0;
+  cam.surgePrevSpeed = undefined; // re-seeded from the racer's speed on the next update
   cam.playerNum = r.playerNum || 1;
 }
 
@@ -7898,11 +8006,10 @@ const uiActions = {
       if (recovered) audio.playMenuSelect();
     });
   },
-  resetDisplay: () => {
-    viewportManager.resetDisplay();
-  },
-  reloadGame: () => {
-    window.location.reload();
+  toggleCameraEffects: () => {
+    cameraEffectsEnabled = !cameraEffectsEnabled;
+    audio.playMenuSelect();
+    persistDisplaySettings();
   },
   openControls: () => {
     audio.playMenuSelect();
@@ -8614,6 +8721,7 @@ function getVehicleSelectFocusIds() {
   if (vehicleSelectModal.entries.length === 0 && vehicleSelectModal.canRemovePlayer2) {
     ids.push('veh-select-remove-p2');
   }
+  ids.push('veh-select-cancel');
   return ids;
 }
 
@@ -8754,7 +8862,9 @@ function handleMenuBack() {
     uiActions.hubBack();
   } else if (m === 'DOCK') {
     audio.playMenuBack();
-    uiActions.closeDock();
+    // B / ESC in the part grid steps back to the list; from the list it closes.
+    if (menuNav.invZone === 'grid') leaveInventoryGrid();
+    else uiActions.closeDock();
   } else if (m === 'WORLD_STOP') {
     audio.playMenuBack();
     leaveWorldStop();
@@ -8775,9 +8885,13 @@ function handleMenuBack() {
 }
 
 function computeCurrentFocusId(showFocus) {
+  const backTarget = syncBackFocus();
   if (!showFocus) return null;
+  if (backTarget) return backTarget.id;
   if (activeConfirm) {
-    return activeConfirm.altLabel ? confirmModalFocusIds()[confirmBtnIdx] : 'confirm-ok-btn';
+    const ids = confirmModalFocusIds();
+    confirmBtnIdx = Math.max(0, Math.min(ids.length - 1, confirmBtnIdx));
+    return ids[confirmBtnIdx];
   }
   if (sponsorModal) return 'sponsor-ack-btn';
   if (getPendingMorningReport()) return 'morning-next-btn';
@@ -8820,7 +8934,7 @@ function computeCurrentFocusId(showFocus) {
     return gameState.boot && gameState.boot.phase === 'error' ? 'boot-retry-btn' : null;
   }
   if (m === 'GATE') {
-    if (gateAuthOpen) return gateAuthIdx === 0 ? 'gate-auth-0' : 'gate-auth-1';
+    if (gateAuthOpen) return GATE_AUTH_FOCUS_IDS[gateAuthIdx] || GATE_AUTH_FOCUS_IDS[0];
     return null;
   }
   if (m === 'GARAGE_HUB') {
@@ -8879,7 +8993,7 @@ function computeCurrentFocusId(showFocus) {
     }
     return 'online-tourn-start-btn';
   }
-  if (m === 'ONLINE_LOBBY') return null;
+  if (m === 'ONLINE_LOBBY') return 'online-lobby-back-btn';
   if (m === 'TIMETRIAL_MENU') {
     const locked = Boolean(getLockedTTCupId());
     if (locked) {
@@ -9003,12 +9117,127 @@ function computeCurrentFocusId(showFocus) {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// BACK buttons are part of every menu's selection list.
+// Each menu/modal names its BACK button and the edge it sits on: 'up' for the
+// top-left BACK on full screens, 'down' for the BACK under a modal's list.
+// Pushing past that edge of the content selects BACK; A activates it; pushing
+// back toward the content (down/right from a top BACK, up from a bottom BACK)
+// returns to where focus was. Menus whose BACK lives inside their own focus list
+// (gate login, confirm, vehicle select, online lobby) handle it directly.
+// ---------------------------------------------------------------------------
+const BACK_BUTTON_BY_MODE = {
+  BUILD_MENU: 'build-back-btn',
+  ONLINE_SINGLE_MENU: 'online-single-back-btn',
+  ONLINE_TOURNAMENT_MENU: 'online-tourn-back-btn',
+  TIMETRIAL_MENU: 'tt-back-btn',
+  TOURNAMENT_MENU: 'tourn-back-btn',
+  CONTEST_MENU: 'contest-back-btn',
+  CALENDAR: 'calendar-back',
+  DOCK: 'dock-back',
+  GARAGE: 'garage-back-btn',
+  FACEPLACE: 'fp-back-btn',
+  RAINFOREST: 'rf-back-btn',
+  LEDGER: 'ledger-back-btn',
+  TROPHY_ROOM: 'trophy-back-btn',
+};
+let backFocusKey = null; // key of the surface whose BACK button is focused
+
+function getBackFocusTarget() {
+  if (activeConfirm || sponsorModal || getPendingMorningReport() || vehicleSelectModal) return null;
+  if (onlineModeModal) {
+    return {
+      key: 'modal:online-mode',
+      id: 'online-mode-back-btn',
+      dir: 'down',
+      // Only from the bottom row (a disabled option below also leaves focus in place).
+      canEnter: () => onlineModeIdx + 2 >= (onlineModeModal.options || []).length,
+    };
+  }
+  if (practiceCustomMapModal) return { key: 'modal:practice-custom-map', id: 'practice-custom-map-back-btn', dir: 'down' };
+  if (practiceWeatherModal) return { key: 'modal:practice-weather', id: 'practice-weather-back-btn', dir: 'down' };
+  if (settingsModal) return controlsTestMode ? null : { key: 'modal:settings', id: 'settings-close-btn', dir: 'up' };
+  if (quizState) return quizState.done ? null : { key: 'modal:quiz', id: 'quiz-cancel-btn', dir: 'down' };
+  const m = gameState.mode;
+  if (m === 'GARAGE_HUB') {
+    const room = gameState.hubRoom || 'main';
+    return room === 'main' ? null : { key: `hub:${room}`, id: 'hub-back', dir: 'up' };
+  }
+  const id = BACK_BUTTON_BY_MODE[m];
+  return id ? { key: `mode:${m}`, id, dir: 'up' } : null;
+}
+
+/** Drop a stale BACK focus once its surface is gone; returns the focused target, if any. */
+function syncBackFocus() {
+  if (!backFocusKey) return null;
+  const target = getBackFocusTarget();
+  if (!target || target.key !== backFocusKey) {
+    backFocusKey = null;
+    return null;
+  }
+  return target;
+}
+
+/** On Player 2's turn (their pause / vehicle pick) only P2's pad drives menus. */
+function menuPadFor(pads) {
+  const p2Turn = isP2Turn() && pads.p2 && pads.p2.connected;
+  return p2Turn ? pads.p2 : pads.p1;
+}
+
+const NO_MENU_NAV = Object.freeze({ left: false, right: false, up: false, down: false });
+
 function handleGamepadMenuActions(pads) {
   syncMenuInputGate();
   pads = gateMenuPads(pads);
-  // On Player 2's turn (their pause / vehicle pick) only P2's pad drives menus.
-  const p2Turn = isP2Turn() && pads.p2 && pads.p2.connected;
-  const pad = p2Turn ? pads.p2 : pads.p1;
+  const pad = menuPadFor(pads);
+  const target = getBackFocusTarget();
+  if (!target || !pad || !pad.connected) {
+    runMenuPadActions(pads);
+    return;
+  }
+  const jp = pad.justPressed || {};
+  const nav = pad.nav || NO_MENU_NAV;
+
+  if (syncBackFocus()) {
+    const toContent = target.dir === 'up' ? (nav.down || nav.right) : nav.up;
+    if (jp.a) {
+      audio.unlock();
+      backFocusKey = null;
+      menuUI.activateItemById(target.id);
+      return;
+    }
+    if (toContent) {
+      backFocusKey = null;
+      audio.playMenuMove();
+      return;
+    }
+    if (nav.up || nav.down || nav.left || nav.right) return;
+    // B / START / triggers keep their usual meaning; the content underneath must not move or activate.
+    if (jp.b) backFocusKey = null;
+    const cleared = { ...pad, justPressed: { ...jp, a: false }, nav: NO_MENU_NAV };
+    runMenuPadActions({
+      ...pads,
+      p1: pad === pads.p1 ? cleared : pads.p1,
+      p2: pad === pads.p2 ? cleared : pads.p2,
+    });
+    return;
+  }
+
+  const wantsBack = Boolean(nav[target.dir]);
+  const before = wantsBack ? computeCurrentFocusId(true) : null;
+  runMenuPadActions(pads);
+  if (!wantsBack) return;
+  // Only when the press hit the content's edge: same surface, focus did not move.
+  const after = getBackFocusTarget();
+  if (!after || after.key !== target.key) return;
+  if (computeCurrentFocusId(true) !== before) return;
+  if (target.canEnter && !target.canEnter()) return;
+  backFocusKey = target.key;
+  audio.playMenuMove();
+}
+
+function runMenuPadActions(pads) {
+  const pad = menuPadFor(pads);
   const pad2 = pads.p2;
   const connectedCount = pads.connectedCount;
 
@@ -9024,8 +9253,9 @@ function handleGamepadMenuActions(pads) {
       return;
     }
     if (gateAuthOpen) {
-      if (nav.left || nav.right || nav.up || nav.down) gateAuthIdx ^= 1;
-      if (jp.a || jp.start) chooseGateAuth(gateAuthIdx);
+      if (nav.left || nav.up) moveGateAuthFocus(-1);
+      else if (nav.right || nav.down) moveGateAuthFocus(1);
+      if (jp.a || jp.start) activateGateAuthFocus();
       else if (jp.b) {
         audio.playMenuBack();
         gateAuthOpen = false;
@@ -9055,7 +9285,6 @@ function handleGamepadMenuActions(pads) {
   }
 
   if (activeConfirm) {
-    if (!activeConfirm.altLabel) confirmBtnIdx = 0;
     if (nav.left) moveConfirmFocus(-1);
     else if (nav.right) moveConfirmFocus(1);
     if (jp.a || jp.start) activateFocusedConfirm();
@@ -9104,7 +9333,8 @@ function handleGamepadMenuActions(pads) {
       }
       if (vsmJp.a || vsmJp.start) {
         const targetId = ids[Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx))];
-        if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
+        if (targetId === 'veh-select-cancel') handleMenuBack();
+        else if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
         else if (targetId === 'veh-select-remove-p2') removePlayer2FromVehicleSelect();
         else if (targetId && targetId.startsWith('veh-select-')) {
           confirmVehicleSelect(Number(targetId.slice('veh-select-'.length)));
@@ -9141,7 +9371,7 @@ function handleGamepadMenuActions(pads) {
     const maps = practiceCustomMapModal.maps || [];
     const len = maps.length;
     if (len > 0 && !practiceCustomMapModal.loading && !practiceCustomMapModal.selecting) {
-      const nextMap = moveLinear(practiceCustomMapIdx, len, nav, true);
+      const nextMap = moveLinear(practiceCustomMapIdx, len, nav, false);
       if (nextMap !== practiceCustomMapIdx) {
         practiceCustomMapIdx = nextMap;
         audio.playMenuMove();
@@ -9160,7 +9390,7 @@ function handleGamepadMenuActions(pads) {
     const opts = practiceWeatherModal.options || [];
     const len = opts.length;
     if (len > 0) {
-      const nextWeather = moveLinear(practiceWeatherIdx, len, nav, true);
+      const nextWeather = moveLinear(practiceWeatherIdx, len, nav, false);
       if (nextWeather !== practiceWeatherIdx) {
         practiceWeatherIdx = nextWeather;
         audio.playMenuMove();
@@ -9190,7 +9420,7 @@ function handleGamepadMenuActions(pads) {
   if (quizState) {
     const choiceLen = (quizState.choices || []).length;
     if (choiceLen > 0) {
-      const nextChoice = moveLinear(quizChoiceIdx, choiceLen, nav, true);
+      const nextChoice = moveLinear(quizChoiceIdx, choiceLen, nav, false);
       if (nextChoice !== quizChoiceIdx) {
         quizChoiceIdx = nextChoice;
         audio.playMenuMove();
@@ -9231,7 +9461,13 @@ function handleGamepadMenuActions(pads) {
       if (m !== 'DOCK') menuUI.activateItemById(computeCurrentFocusId(true));
     } else if (jp.b) {
       if (m === 'WORLD_STOP') leaveWorldStop();
-      else if (m === 'DOCK') uiActions.closeDock();
+      else if (m === 'DOCK') {
+        // B in the part grid steps back to the list; B in the list closes.
+        if (menuNav.invZone === 'grid') {
+          leaveInventoryGrid();
+          audio.playMenuBack();
+        } else uiActions.closeDock();
+      }
       else uiActions.hubBack();
     }
     return;
@@ -9293,7 +9529,7 @@ function handleGamepadMenuActions(pads) {
       const posCount = buildCount + (dockAvail ? 1 : 0);
       const curPos = menuNav.garageFleetDock ? buildCount : garage.getDisplayedBuildIndex();
       let step = 0;
-      if (nav.left || nav.up) step = -1;
+      if (nav.left) step = -1;
       else if (nav.right || nav.down) step = 1;
       if (step !== 0 && posCount > 1) {
         const nextPos = (curPos + step + posCount) % posCount;
@@ -9366,7 +9602,7 @@ function handleGamepadMenuActions(pads) {
   } else if (m === 'FACEPLACE') {
     const count = getShopGridCount('FACEPLACE');
     if (menuNav.shopZone === 'TABS') {
-      if (nav.left || nav.right || nav.up) {
+      if (nav.left || nav.right) {
         fpActiveTab = fpActiveTab === 'BUY' ? 'SELL' : 'BUY';
         notices.fp = '';
         menuNav.shopGridIdx = 0;
@@ -9519,7 +9755,8 @@ function handleGamepadMenuActions(pads) {
       handleMenuBack();
     }
   } else if (m === 'ONLINE_LOBBY') {
-    if (jp.b) handleMenuBack();
+    if (jp.a) menuUI.activateItemById('online-lobby-back-btn');
+    else if (jp.b) handleMenuBack();
   } else if (m === 'TIMETRIAL_MENU') {
     const lockedCupId = getLockedTTCupId();
     if (lockedCupId) {
@@ -9743,14 +9980,15 @@ window.addEventListener('keydown', (e) => {
         gateAuthOpen = false;
         return;
       }
-      if (e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'KeyW' || e.code === 'KeyS' || e.code === 'KeyA' || e.code === 'KeyD') {
+      const gateNav = arrowNav(e);
+      if (gateNav) {
         e.preventDefault();
-        gateAuthIdx ^= 1;
+        moveGateAuthFocus(gateNav.left || gateNav.up ? -1 : 1);
         return;
       }
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
-        chooseGateAuth(gateAuthIdx);
+        activateGateAuthFocus();
       }
       return;
     }
@@ -10261,13 +10499,89 @@ function updateRankings() {
   return sorted;
 }
 
+// Speed surge: sudden acceleration pushes the camera back (car pulls away), hard braking pulls it
+// in (camera nearly rear-ends the car); the offset eases back to zero once speed levels out.
+function updateCameraSurge(cam, p, dt) {
+  const fwd = (p.vx || 0) * Math.cos(p.heading) + (p.vy || 0) * Math.sin(p.heading);
+  const signedSpeed = (p.speed || 0) * (fwd < 0 ? -1 : 1);
+  if (cam.surgePrevSpeed === undefined || !(dt > 0)) {
+    cam.surgePrevSpeed = signedSpeed;
+    cam.surgeAccel = cam.surgeAccel || 0;
+    cam.surgeOffset = cam.surgeOffset || 0;
+    return;
+  }
+  const clampA = MODE7.camSurgeAccelClamp;
+  const rawAccel = Math.max(-clampA, Math.min(clampA, (signedSpeed - cam.surgePrevSpeed) / dt));
+  cam.surgePrevSpeed = signedSpeed;
+  cam.surgeAccel += (rawAccel - cam.surgeAccel) * Math.min(1, MODE7.camSurgeAccelSmooth * dt);
+
+  let target = 0;
+  if (!p.exploded) {
+    target = cam.surgeAccel > 0
+      ? Math.min(MODE7.camSurgeMaxBack, cam.surgeAccel * MODE7.camSurgeAccelGain)
+      : Math.max(-MODE7.camSurgeMaxForward, cam.surgeAccel * MODE7.camSurgeBrakeGain);
+  }
+  cam.surgeOffset += (target - cam.surgeOffset) * Math.min(1, MODE7.camSurgeEase * dt);
+}
+
+// Turn yaw/roll: on sharp turns the view swings into the corner (car slides toward the outside of
+// the frame) and the camera banks toward the inside. Driven by the racer's smoothed yaw rate.
+// Positive yaw rate = clockwise on the map = right turn; positive roll = banked right.
+function updateCameraTurn(cam, p, dt) {
+  const heading = p.heading;
+  if (!Number.isFinite(cam.turnPrevHeading) || !(dt > 0)) {
+    cam.turnPrevHeading = heading;
+    cam.turnRate = cam.turnRate || 0;
+    cam.turnYaw = cam.turnYaw || 0;
+    cam.roll = cam.roll || 0;
+    return;
+  }
+  let d = heading - cam.turnPrevHeading;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  cam.turnPrevHeading = heading;
+
+  const rateClamp = MODE7.camTurnRateClamp;
+  const rawRate = Math.max(-rateClamp, Math.min(rateClamp, d / dt));
+  cam.turnRate += (rawRate - cam.turnRate) * Math.min(1, MODE7.camTurnRateSmooth * dt);
+
+  let yawTarget = 0;
+  let rollTarget = 0;
+  if (!p.exploded) {
+    const speedFactor = Math.min(1, Math.abs(p.speed || 0) / MODE7.camTurnFullSpeed);
+    const turn = Math.sign(cam.turnRate) * Math.max(0, Math.abs(cam.turnRate) - MODE7.camTurnDeadzone) * speedFactor;
+    yawTarget = Math.max(-MODE7.camTurnYawMax, Math.min(MODE7.camTurnYawMax, turn * MODE7.camTurnYawGain));
+    rollTarget = Math.max(-MODE7.camTurnRollMax, Math.min(MODE7.camTurnRollMax, turn * MODE7.camTurnRollGain));
+  }
+  const ease = Math.min(1, MODE7.camTurnEase * dt);
+  cam.turnYaw += (yawTarget - cam.turnYaw) * ease;
+  cam.roll += (rollTarget - cam.roll) * ease;
+}
+
 function updateCameraForRacer(cam, p, dt) {
   if (!p) return;
 
-  let diff = p.heading - cam.angle;
+  // followAngle = chase orbit direction (lags heading); cam.angle = view direction (orbit + turn yaw).
+  if (!Number.isFinite(cam.followAngle)) cam.followAngle = cam.angle;
+  let diff = p.heading - cam.followAngle;
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
-  cam.angle += diff * Math.min(1, 9.5 * dt);
+  cam.followAngle += diff * Math.min(1, 9.5 * dt);
+  if (cameraEffectsEnabled) {
+    updateCameraTurn(cam, p, dt);
+    updateCameraSurge(cam, p, dt);
+  } else {
+    // Classic camera: no roll / turn yaw / surge. Clearing the "prev" samples makes a later
+    // re-enable start fresh instead of reacting to the speed/heading change while it was off.
+    cam.turnYaw = 0;
+    cam.roll = 0;
+    cam.turnRate = 0;
+    cam.turnPrevHeading = undefined;
+    cam.surgeOffset = 0;
+    cam.surgeAccel = 0;
+    cam.surgePrevSpeed = undefined;
+  }
+  cam.angle = cam.followAngle + (cam.turnYaw || 0);
 
   cam.playerNum = p.playerNum || 1;
   const targetTilt = Math.max(-0.55, Math.min(0.55, (p.visualYaw || 0) * 0.65 + diff * 0.85));
@@ -10277,9 +10591,9 @@ function updateCameraForRacer(cam, p, dt) {
   const targetFocal = isBoosting ? MODE7.focalLength * 0.90 : MODE7.focalLength;
   cam.focalLength += (targetFocal - cam.focalLength) * Math.min(1, 7 * dt);
 
-  const backDist = MODE7.camBackDist + trailerCameraExtra(p) + (isBoosting ? 2.5 : 0);
-  cam.x = p.x - Math.cos(cam.angle) * backDist;
-  cam.y = p.y - Math.sin(cam.angle) * backDist;
+  const backDist = MODE7.camBackDist + trailerCameraExtra(p) + (isBoosting ? 2.5 : 0) + (cam.surgeOffset || 0);
+  cam.x = p.x - Math.cos(cam.followAngle) * backDist;
+  cam.y = p.y - Math.sin(cam.followAngle) * backDist;
 
   const camGroundZ = gameState.track.getHeightAt(cam.x, cam.y);
   const targetCamZ = Math.max(camGroundZ + 8, p.z + MODE7.camHeight + (p.airborne ? 3 : 0));
@@ -10979,6 +11293,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     swapABXY,
     oneHandedControls,
     rumbleEnabled,
+    cameraEffectsEnabled,
     mobileControls: mobileControlSettings,
     mobileTiltPreview: (settingsModal && settingsTab === 'controls' && lastInputDevice === 'touch')
       ? mobileInput.getTiltPreview(1 / 60)
@@ -11547,6 +11862,23 @@ function exitToGate() {
     if (gameState.boot.total > 0) gameState.boot.loaded = gameState.boot.total;
   }
   syncUICanvasVisibility();
+}
+
+/** Gate login modal focus order: the two sign-in choices, then BACK. */
+const GATE_AUTH_FOCUS_IDS = ['gate-auth-0', 'gate-auth-1', 'gate-auth-back-btn'];
+
+function moveGateAuthFocus(dir) {
+  const n = GATE_AUTH_FOCUS_IDS.length;
+  gateAuthIdx = (((gateAuthIdx || 0) + dir) % n + n) % n;
+  audio.playMenuMove();
+}
+
+function activateGateAuthFocus() {
+  if (GATE_AUTH_FOCUS_IDS[gateAuthIdx] === 'gate-auth-back-btn') {
+    uiActions.closeGateAuth();
+    return;
+  }
+  chooseGateAuth(gateAuthIdx);
 }
 
 async function chooseGateAuth(idx) {

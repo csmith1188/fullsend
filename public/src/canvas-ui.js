@@ -2136,7 +2136,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.BODY,
-      focusId: null,
+      focusId,
       onClick: vm.actions.closeGateAuth,
     });
   }
@@ -2366,7 +2366,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.BODY,
-      focusId: null,
+      focusId,
       onClick: vm.actions.openMainMenu,
     });
     this._drawPill(ctx, innerX + 122, fy + 16, 220, 40, 'BUILD MENU', {
@@ -2520,7 +2520,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.BODY,
-      focusId: null,
+      focusId,
       onClick: vm.actions.backFromOnlineMenu,
     });
     const headerTitle = 'ONLINE CONTEST';
@@ -2720,7 +2720,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId: null,
+      focusId,
       onClick: vm.actions.backFromOnlineMenu,
     });
     const headerTitle = 'ONLINE TOURNAMENT';
@@ -3225,7 +3225,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId: null,
+      focusId,
       onClick: vm.actions.cancelOnline,
     });
     const lobbyTitleW = this._measurePillWidth(ctx, lobbyTitle, FONT.BODY, {
@@ -3669,7 +3669,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.BODY,
-      focusId: null,
+      focusId,
       onClick: vm.actions.leaveTimeTrialMenu || vm.actions.openMainMenu,
     });
     this._drawPill(ctx, innerX + 122, topBarY, 210, 40, 'TIME TRIAL', {
@@ -4065,7 +4065,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.BODY,
-      focusId: null,
+      focusId,
       onClick: vm.actions.openMainMenu,
     });
     this._drawPill(ctx, innerX + 122, topY, 210, 40, 'TOURNAMENT', {
@@ -4319,7 +4319,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.BODY,
-      focusId: null,
+      focusId,
       onClick: vm.actions.openMainMenu,
     });
     this._drawPill(ctx, innerX + 122, topY, 210, 40, 'CONTEST', {
@@ -4543,7 +4543,7 @@ export class CanvasMenuUI {
         label: 'BACK',
         variant: 'danger',
         font: FONT.SMALL,
-        focusId: null,
+        focusId,
         onClick: vm.actions.hubBack,
       });
       titleX += 112;
@@ -5084,7 +5084,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId: null,
+      focusId,
       onClick: vm.actions.closeDock,
     });
     this._drawPill(ctx, fx + 124, fy + 12, 360, DIM.TAB_H, dock.title || 'DOCK', {
@@ -5216,7 +5216,10 @@ export class CanvasMenuUI {
         ctx.fillStyle = item.liveryHex;
         ctx.fillRect(x + 4, y + cell - 10, cell - 8, 6);
       }
-      if (item.highlight) {
+      const focused = focusId === `inv-grid-${i}`;
+      // Heavy Metal / Dusty's: gold already means HIGH quality, so focus uses the Dock's green highlight.
+      const greenFocus = focused && (dock.kind === 'repair' || dock.kind === 'trade');
+      if (item.highlight || greenFocus) {
         ctx.strokeStyle = COL.green;
         ctx.lineWidth = 3;
         ctx.strokeRect(x - 2.5, y - 2.5, cell + 5, cell + 5);
@@ -5237,13 +5240,13 @@ export class CanvasMenuUI {
         ctx.textBaseline = 'bottom';
         ctx.fillText('LOCKED', x + cell * 0.5, y + cell - 4);
       }
-      if (focusId === `inv-grid-${i}`) {
+      if (focused && !greenFocus) {
         ctx.strokeStyle = COL.gold;
         ctx.lineWidth = 3;
         ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
       }
       ctx.font = FONT.SMALL;
-      ctx.fillStyle = focusId === `inv-grid-${i}` ? COL.gold : '#dce8ff';
+      ctx.fillStyle = focused ? (greenFocus ? COL.green : COL.gold) : '#dce8ff';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
       ctx.fillText(this._fitText(ctx, item.name || 'PART', cell), x + cell * 0.5, y + cell + 2);
@@ -5296,7 +5299,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId: null,
+      focusId,
       onClick: vm.actions.closeGarage,
     });
     this._drawPill(ctx, fx + 104, topY, 92, DIM.TAB_H, 'GARAGE', {
@@ -6327,7 +6330,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId: null,
+      focusId,
       onClick: vm.actions.closeShop,
     });
     this._drawPill(ctx, fx + 104, topY, 152, DIM.TAB_H, 'FACEPLACE', {
@@ -6739,7 +6742,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId: null,
+      focusId,
       onClick: vm.actions.closeShop,
     });
     const shopTitle = (vm.shopProfile && vm.shopProfile.title) || 'RAINFOREST.COM';
@@ -7114,7 +7117,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId: null,
+      focusId,
       onClick: vm.actions.closeLedger,
     });
     this._drawPill(ctx, fx + 104, topY, 220, DIM.TAB_H, 'LEDGER', {
@@ -7354,7 +7357,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
-      focusId: null,
+      focusId,
       onClick: vm.actions.closeTrophyRoom,
     });
     this._drawPill(ctx, fx + 104, topY, 260, DIM.TAB_H, 'TROPHY ROOM', {
@@ -8949,7 +8952,7 @@ export class CanvasMenuUI {
       label: 'BACK',
       variant: 'danger',
       font: FONT.BODY,
-      focusId: null,
+      focusId,
       onClick: vm.actions.closeSettings,
     });
     this._drawPill(ctx, fx + 140, fy + 16, 140, 38, 'SETTINGS', {
@@ -9017,40 +9020,32 @@ export class CanvasMenuUI {
     ctx.textBaseline = 'middle';
     ctx.fillText('GAME & DISPLAY', UI_W * 0.5, panelY + 36);
 
-    const btnW = 200;
     const btnH = DIM.BTN_H;
-    const gap = 14;
-    const startY = panelY + 70;
-    const cx = Math.round(UI_W * 0.5 - btnW * 0.5);
+    const startY = panelY + 66;
 
-    this._drawButton(ctx, {
-      id: 'settings-reset-display-btn',
-      x: cx,
+    const checkW = 320;
+    this._drawCheckbox(ctx, {
+      id: 'settings-camera-effects-btn',
+      x: Math.round(UI_W * 0.5 - checkW * 0.5),
       y: startY,
-      w: btnW,
+      w: checkW,
       h: btnH,
-      label: 'RESET DISPLAY',
-      variant: 'secondary',
-      font: FONT.SMALL,
+      label: 'CAMERA ROLL',
+      checked: vm.cameraEffectsEnabled !== false,
       focusId,
-      onClick: vm.actions.resetDisplay,
+      onClick: vm.actions.toggleCameraEffects,
     });
-    this._drawButton(ctx, {
-      id: 'settings-reload-btn',
-      x: cx,
-      y: startY + btnH + gap,
-      w: btnW,
-      h: btnH,
-      label: 'RELOAD GAME',
-      variant: 'secondary',
-      font: FONT.SMALL,
-      focusId,
-      onClick: vm.actions.reloadGame,
-    });
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.textDim;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Bank & look into turns, surge on throttle/brake', UI_W * 0.5, startY + btnH + 20);
+
+    const btnW = 200;
     this._drawButton(ctx, {
       id: 'career-reset-btn',
-      x: cx,
-      y: startY + (btnH + gap) * 2,
+      x: Math.round(UI_W * 0.5 - btnW * 0.5),
+      y: startY + btnH + 52,
       w: btnW,
       h: btnH,
       label: 'RESET CAREER',
@@ -9059,6 +9054,41 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.resetCareer,
     });
+  }
+
+  // Focusable checkbox row: a standard button body with a check box drawn at its left edge.
+  _drawCheckbox(ctx, opts) {
+    const { x, y, w, h = DIM.BTN_H, checked = false } = opts;
+    const boxSize = 24;
+    const boxX = x + 14;
+    this._drawButton(ctx, {
+      ...opts,
+      h,
+      variant: 'secondary',
+      font: opts.font || FONT.BODY,
+      align: 'left',
+      padX: boxSize + 28,
+    });
+    const boxY = Math.round(y + (h - boxSize) * 0.5);
+    ctx.save();
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(boxX + 2, boxY + 2, boxSize, boxSize);
+    ctx.fillStyle = checked ? COL.gold : '#0c1633';
+    ctx.fillRect(boxX, boxY, boxSize, boxSize);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(boxX + 1, boxY + 1, boxSize - 2, boxSize - 2);
+    if (checked) {
+      ctx.strokeStyle = '#1c1000';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'square';
+      ctx.beginPath();
+      ctx.moveTo(boxX + 6, boxY + 12);
+      ctx.lineTo(boxX + 10, boxY + 17);
+      ctx.lineTo(boxX + 18, boxY + 7);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   _renderSponsorModal(ctx, vm, focusId) {

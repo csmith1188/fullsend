@@ -878,8 +878,9 @@ router.patch('/player/settings', async (req, res) => {
     const body = req.body || {};
     const hasAudio = Object.prototype.hasOwnProperty.call(body, 'audio');
     const hasControls = Object.prototype.hasOwnProperty.call(body, 'controls');
-    if (!hasAudio && !hasControls) {
-      return res.status(400).json({ error: 'Audio or control settings are required' });
+    const hasDisplay = Object.prototype.hasOwnProperty.call(body, 'display');
+    if (!hasAudio && !hasControls && !hasDisplay) {
+      return res.status(400).json({ error: 'Audio, control, or display settings are required' });
     }
 
     const updates = {};
@@ -986,6 +987,17 @@ router.patch('/player/settings', async (req, res) => {
         };
       }
       updates.controls = controlSettings;
+    }
+
+    if (hasDisplay) {
+      const display = body.display;
+      if (!display || typeof display !== 'object' || Array.isArray(display)) {
+        return res.status(400).json({ error: 'Display settings are required' });
+      }
+      if (typeof display.cameraEffects !== 'boolean') {
+        return res.status(400).json({ error: 'Invalid display setting: cameraEffects' });
+      }
+      updates.display = { cameraEffects: display.cameraEffects };
     }
 
     const row = await get('SELECT settings_json FROM user_settings WHERE user_id = ?', [userId]);

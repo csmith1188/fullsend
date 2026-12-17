@@ -63,6 +63,8 @@ Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-qu
 | Pause / Resume | `Esc` / `P` | `Start` (Btn 9) |
 | Race Standings & Full Map (Hold during race) | `Tab` | `Select` / `Menu` (Btn 8) |
 
+**Menu BACK buttons are selectable.** Every menu and modal BACK button is part of its selection list. On full screens, BACK is in the top-left: press Up past the top of the content to select it, and Down or Right to return. In modals, BACK is under the list: press Down past the last entry to select it, and Up to return. `Enter` / `A` presses the selected BACK. `Esc` / `B` still go back from anywhere.
+
 ### Mobile Touch & Tilt (in-race)
 
 Enabled on touch-capable devices during single-player / online races (disabled for local 2P split-screen). Inputs merge into the same normalized race-input vector as keyboard/gamepad (no separate physics path).

@@ -38,6 +38,25 @@ export const SPEED_TO_MPH = 1 / SPEED_SCALE; // Maxed Speed SUV (234.375 world u
 export const MODE7 = {
   camHeight: 20,       // Camera elevation above ground plane
   camBackDist: 28,     // Chase distance behind player vehicle
+  // Speed surge: camera drifts back when accelerating and closes in when braking, then recovers.
+  camSurgeAccelGain: 0.09,   // extra back-distance per world-unit/s² while speeding up
+  camSurgeBrakeGain: 0.06,   // forward pull per world-unit/s² while slowing down
+  camSurgeMaxBack: 7,        // max extra distance (pull-away)
+  camSurgeMaxForward: 13,    // max distance the camera closes in (28 -> 15 at the clamp)
+  camSurgeAccelClamp: 300,   // ignore per-tick spikes beyond this (wall hits, respawn, net corrections)
+  camSurgeAccelSmooth: 8,    // low-pass rate on measured acceleration (1/s)
+  camSurgeEase: 5,           // rate the offset follows its target, incl. recovery (1/s)
+  // Turn yaw/roll: on sharp turns the camera looks into the corner and banks toward it.
+  // (Measured AI yaw rates: ~1 rad/s typical cornering, 2-3 rad/s sharp turns.)
+  camTurnRateClamp: 4.0,     // ignore heading changes faster than this (rad/s): respawns, spin-outs
+  camTurnRateSmooth: 6,      // low-pass rate on measured yaw rate (1/s)
+  camTurnDeadzone: 0.3,      // yaw rate (rad/s) below which nothing happens (small corrections)
+  camTurnFullSpeed: 120,     // speed (world units/s, ~51 MPH) where the effect reaches full strength
+  camTurnYawGain: 0.10,      // look-into-turn angle (rad) per rad/s of yaw rate past the deadzone
+  camTurnYawMax: 0.15,       // max look-into-turn angle (~8.6 deg)
+  camTurnRollGain: 0.055,    // bank angle (rad) per rad/s past the deadzone; negative = lean outward
+  camTurnRollMax: 0.075,     // max bank (~4.3 deg); split-screen views use about half
+  camTurnEase: 4,            // rate yaw/roll follow their targets, incl. recovery (1/s)
   focalLength: 195,    // Perspective focal length
   fovScale: 1.0,       // Horizontal projection scale
   fogStart: 185,       // World distance where horizon haze begins

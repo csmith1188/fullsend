@@ -1,27 +1,22 @@
-- Calender doesn't do anything.
-- Laptop Interface
+-  Laptop Interface
 - Trophy room
     Local newspaper articles dated with achievements, records, wins, and story beats
     Contest Ribbons fill wall
     Tournament cups
-
+- Custom master map preview with labels. or add label layer
 - garage upgrade quality? rainforest only?
-
-
 - lateral slide when not moving. turning in place
 
 # Bugs
 - Login tab behavior
 
 # Features
-- controller access settings/back/etc. Consistent back buttons (all menus and modals)
-- camera forward back with speed change. tilt with geforce in turns?!
 
 https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
 
-- Increase job and prize money substantially
-- repairing should be cheaper. must be worth the time in questions answered with penalty for needing repaired.
+- Increase job and prize money substantially (test for progression rate. Maybe double green but same black?)
+- repairing should cost number of questions skipped * job reward rather than part cost
 - Have to pick up builds from neighborhood
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts)
 
