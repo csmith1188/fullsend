@@ -2680,20 +2680,6 @@ function hubActionsForRoom(room) {
       { label: 'FISH TROPHIES — EMPTY SHELF', onClick: () => {} },
     ];
   }
-  if (room === 'leave') {
-    const ready = listDriveableLeaveBuilds(
-      playerStore.getBuilds(),
-      (build) => statsForPlayerBuild(build).isRaceReady
-    );
-    // Loaner only when every other vehicle is missing a required part or still broken.
-    if (ready.length === 0) {
-      return [{ label: "MOM'S MINIVAN", onClick: () => leaveGarageWithPlayers(makeMinivanBuild(), null) }];
-    }
-    return ready.map(({ build, idx }) => ({
-      label: build.name,
-      onClick: () => leaveGarageWithPlayers(build, idx),
-    }));
-  }
   if (room === 'calendar') {
     const c = playerStore.getCareer();
     return [
@@ -2719,7 +2705,39 @@ function hubLeaveAction() {
   if (clockMinutes(playerStore.getCareer()) >= HUB_END_DAY_FROM_MINUTES) {
     return { label: 'END DAY / LEAVE', variant: 'danger', onClick: () => openHubEndDayModal() };
   }
-  return { label: 'LEAVE', onClick: () => setHubRoom('leave') };
+  return { label: 'LEAVE', onClick: () => openLeaveVehicleSelect() };
+}
+
+/**
+ * LEAVE: pick the car to drive out with the standard vehicle-select modal.
+ * Mom's minivan loaner only when no owned vehicle is race-ready.
+ */
+function openLeaveVehicleSelect() {
+  const ready = listDriveableLeaveBuilds(
+    playerStore.getBuilds(),
+    (build) => statsForPlayerBuild(build).isRaceReady
+  );
+  if (ready.length === 0) {
+    leaveGarageWithPlayers(makeMinivanBuild(), null);
+    return;
+  }
+  setHubRoom('main');
+  openVehicleSelectModal({
+    badge: gameState.player2Active ? 'PLAYER 1 • SELECT VEHICLE' : 'SELECT VEHICLE',
+    title: 'LEAVE THE GARAGE',
+    subtitle: gameState.player2Active
+      ? 'PLAYER 1: CHOOSE A CAR TO DRIVE CEDAR VALLEY'
+      : 'CHOOSE A RACE-READY CAR TO DRIVE CEDAR VALLEY',
+    rightPill: `${ready.length} READY`,
+    playerNum: 1,
+    ignorePool: true,
+    syncBuildOnSelect: false,
+    onGarage: () => openGarage('GARAGE_HUB'),
+    onSelect: (idx) => {
+      const build = playerStore.getBuilds()[idx];
+      if (build) leaveGarageWithPlayers(build, idx);
+    },
+  });
 }
 
 function openHubEndDayModal() {
@@ -2732,7 +2750,7 @@ function openHubEndDayModal() {
     onConfirm: () => endDayFromHub(),
     altLabel: 'LEAVE',
     altVariant: 'gold',
-    onAlt: () => setHubRoom('leave'),
+    onAlt: () => openLeaveVehicleSelect(),
   });
 }
 
@@ -6229,7 +6247,7 @@ function requestForfeitTournamentRound() {
     badge: 'FORFEIT ROUND?',
     rightPill: `RD ${(t.round || 0) + 1}/${t.totalRounds}`,
     title: `FORFEIT ${mapName}?`,
-    desc: 'Retire from this round with a DNF (0 PTS). Any parts broken during the race will NOT be restored.',
+    desc: 'Retire from this round with a DNF (0 PTS). Spares in your race inventory swap in, then Pit Girl fixes 1 broken part before the next round.',
     confirmLabel: 'FORFEIT',
     confirmVariant: 'danger',
     onConfirm: () => { forfeitTournamentRound(); },
@@ -10045,7 +10063,8 @@ function updatePartBreakAlerts(dt) {
         maybeCommitSinglePartBreak(ev.uid);
         if (gameState.sessionMode === 'WORLD') {
           syncWorldBrokenUidToStore(ev.uid, true);
-          if (isInTimeStop(p1.x, p1.y)) {
+          // OOB / drowning wreck damage is never free-repaired by the blue tow.
+          if (!ev.wreck && isInTimeStop(p1.x, p1.y)) {
             if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
             gameState.worldFenceBrokenUids.add(ev.uid);
           }
@@ -10059,7 +10078,7 @@ function updatePartBreakAlerts(dt) {
     for (const ev of events) {
       pushPartBreakAlert(2, ev);
       if (ev.uid && gameState.sessionMode === 'WORLD') {
-        if (isInTimeStop(p2.x, p2.y)) {
+        if (!ev.wreck && isInTimeStop(p2.x, p2.y)) {
           if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
           gameState.worldFenceBrokenUids.add(ev.uid);
         }

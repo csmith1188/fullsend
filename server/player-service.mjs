@@ -2256,19 +2256,32 @@ export function applyPitGirlRepairToState(state, buildId = null) {
     return { repairedPart: null, changed: false };
   }
 
-  const brokenRequired = [];
+  // Repair 1 broken part: a required part first (it decides legality), else an optional one.
+  let target = null;
   for (const slot of REQUIRED_SLOTS) {
     const part = build.parts[slot.key];
     if (part && part.broken) {
-      brokenRequired.push({ slotKey: slot.key, part });
+      target = { slotKey: slot.key, part };
+      break;
+    }
+  }
+  if (!target) {
+    for (const slot of OPTIONAL_SLOTS) {
+      const val = build.parts[slot.key];
+      const list = Array.isArray(val) ? val : (val ? [val] : []);
+      const part = list.find((p) => p && p.broken);
+      if (part) {
+        target = { slotKey: slot.key, part };
+        break;
+      }
     }
   }
 
-  if (brokenRequired.length !== 1) {
+  if (!target) {
     return { repairedPart: null, changed: false };
   }
 
-  const { slotKey, part } = brokenRequired[0];
+  const { slotKey, part } = target;
   part.broken = false;
   return {
     repairedPart: {
@@ -2282,9 +2295,8 @@ export function applyPitGirlRepairToState(state, buildId = null) {
 }
 
 /**
- * Between tournament rounds, if a player finished the race with exactly 1 broken
- * required part on their build, Pit Girl fixes that part before checking next-round
- * eligibility. If 2+ required parts are broken (or 0), nothing is repaired.
+ * Between tournament rounds (finish, DNF, or forfeit), after spares are swapped in,
+ * Pit Girl fixes 1 broken part (required first) before next-round eligibility is checked.
  */
 export async function pitGirlRepairSingleBrokenRequiredPart(db, userId, buildId = null) {
   return withUserLock(userId, async () => {

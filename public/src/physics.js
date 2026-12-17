@@ -495,8 +495,75 @@ export function updateParticles(particles, dt) {
   }
 }
 
+/**
+ * Instant wrecks (OOB, drowning) skip progressive single-part breakage, so they
+ * break 1–3 random intact parts here (at least 1 required, if any remain).
+ * Uses the racer's seeded PRNG so client, replay verifier, and online server agree.
+ */
+function breakPartsOnInstantWreck(racer, reason) {
+  if (racer.deferPartBreakageToServer) return;
+  if (!racer.liveBuild || !racer.liveBuild.parts) return;
+  if (!Array.isArray(racer.brokenPartUids)) racer.brokenPartUids = [];
+  if (!Array.isArray(racer.brokenEvents)) racer.brokenEvents = [];
+
+  const intactRequired = [];
+  for (const slot of REQUIRED_SLOTS) {
+    const inst = racer.liveBuild.parts[slot.key];
+    if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
+      intactRequired.push({ slotKey: slot.key, inst, isOptional: false });
+    }
+  }
+  const intactOptional = [];
+  for (const slot of OPTIONAL_SLOTS) {
+    for (const inst of getInstalledPartsForSlot(racer.liveBuild, slot.key)) {
+      if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
+        intactOptional.push({ slotKey: slot.key, inst, isOptional: true });
+      }
+    }
+  }
+  const total = intactRequired.length + intactOptional.length;
+  if (total === 0) return;
+
+  const rollRand = () => {
+    const res = nextSeededRand(racer.rngState);
+    racer.rngState = res.nextState;
+    return res.value;
+  };
+  const takeRandom = (arr) => arr.splice(Math.min(arr.length - 1, Math.floor(rollRand() * arr.length)), 1)[0];
+
+  const count = 1 + Math.floor(rollRand() * Math.min(3, total));
+  const chosen = [];
+  if (intactRequired.length > 0) chosen.push(takeRandom(intactRequired));
+  const pool = [...intactRequired, ...intactOptional];
+  while (chosen.length < count && pool.length > 0) chosen.push(takeRandom(pool));
+
+  for (const c of chosen) {
+    c.inst.broken = true;
+    if (c.inst.uid && !racer.brokenPartUids.includes(c.inst.uid)) {
+      racer.brokenPartUids.push(c.inst.uid);
+    }
+    const def = PARTS_CATALOG[c.inst.partId];
+    racer.brokenEvents.push({
+      uid: c.inst.uid || null,
+      slotKey: c.slotKey,
+      partId: c.inst.partId,
+      partName: (def && def.name) || c.inst.partId,
+      detail: 'WRECKED',
+      isOptional: c.isOptional,
+      restoreIntegrity: 0,
+      causedDead: false,
+      wreck: true,
+      reason,
+    });
+  }
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer.lostGear, racer.tireDragSide);
+}
+
 function explodeRacer(racer, particles, reason = DNF_REASONS.IMPACT) {
   if (racer.exploded || racer.finished) return;
+  if (reason === DNF_REASONS.OOB || reason === DNF_REASONS.FISHING) {
+    breakPartsOnInstantWreck(racer, reason);
+  }
   racer.exploded = true;
   racer.dnfReason = reason || DNF_REASONS.IMPACT;
   racer.explodeTimer = 0;

@@ -1103,12 +1103,11 @@ class OnlineRaceRoom {
 
         for (const c of this.clients.values()) {
           if (!c.connected) continue;
-          const rRes = roundRacerById.get(c.racerId);
-          const playerFinished = Boolean(rRes && rRes.finished && !rRes.exploded && !(c.racer && c.racer.exploded));
+          // Pit Girl fixes 1 broken part after finish, DNF, or forfeit, before legality is checked.
           const post = await this._applyPostRaceConsequences(c, {
             payout: 0,
             refreshFaceSpace: false,
-            allowPitGirlRepair: playerFinished,
+            allowPitGirlRepair: true,
           });
 
           let carBroken = false;
