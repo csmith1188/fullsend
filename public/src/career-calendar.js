@@ -112,7 +112,77 @@ export function makeDefaultCareer() {
     fishTrophies: [],
     dayLog: [],
     morningReport: null,
+    stats: makeDefaultCareerStats(),
+    contestWins: [],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Trophy Room stats (server-recorded at race start/settle)
+// ---------------------------------------------------------------------------
+export const CAREER_STAT_KEYS = Object.freeze([
+  'contestsEntered', 'contestsWon', 'tournamentsEntered', 'tournamentsWon',
+]);
+export const CONTEST_WIN_CAP = 500;
+
+export function makeDefaultCareerStats() {
+  const out = {};
+  for (const k of CAREER_STAT_KEYS) out[k] = 0;
+  return out;
+}
+
+function sanitizeCareerStats(raw) {
+  const out = makeDefaultCareerStats();
+  if (!raw || typeof raw !== 'object') return out;
+  for (const k of CAREER_STAT_KEYS) {
+    const n = Math.floor(Number(raw[k]));
+    out[k] = Number.isFinite(n) && n > 0 ? Math.min(999999, n) : 0;
+  }
+  return out;
+}
+
+function sanitizeContestWin(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const str = (v) => String(v || '').trim().slice(0, 48);
+  const cupId = str(raw.cupId);
+  if (!cupId) return null;
+  const month = Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1)));
+  const yearOffset = Math.max(0, Math.floor(Number(raw.yearOffset) || 0));
+  const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.day) || 1)));
+  const payout = Math.max(0, Math.round(Number(raw.payout) || 0));
+  return {
+    cupId,
+    mapId: str(raw.mapId),
+    classId: str(raw.classId) || 'STANDARD',
+    payout: Number.isFinite(payout) ? payout : 0,
+    month,
+    day,
+    yearOffset,
+  };
+}
+
+/** Add `delta` to a Trophy Room counter (floored at 0). Returns true if it changed. */
+export function bumpCareerStat(career, key, delta = 1) {
+  if (!career || typeof career !== 'object' || !CAREER_STAT_KEYS.includes(key)) return false;
+  career.stats = sanitizeCareerStats(career.stats);
+  const before = career.stats[key];
+  career.stats[key] = Math.max(0, before + Math.round(Number(delta) || 0));
+  return career.stats[key] !== before;
+}
+
+/** Append a contest win stamped with the current career date (oldest first, capped). */
+export function recordContestWin(career, { cupId, mapId = '', classId = 'STANDARD', payout = 0 } = {}) {
+  if (!career || typeof career !== 'object') return false;
+  const row = sanitizeContestWin({
+    cupId, mapId, classId, payout, month: career.month, day: career.day, yearOffset: career.yearOffset,
+  });
+  if (!row) return false;
+  if (!Array.isArray(career.contestWins)) career.contestWins = [];
+  career.contestWins.push(row);
+  if (career.contestWins.length > CONTEST_WIN_CAP) {
+    career.contestWins.splice(0, career.contestWins.length - CONTEST_WIN_CAP);
+  }
+  return true;
 }
 
 export const DAY_LOG_CAP = 12;
@@ -332,6 +402,10 @@ export function sanitizeCareer(raw) {
       : [],
     morningReport: sanitizeMorningReport(raw.morningReport),
     crateSync: sanitizeCrateSync(raw.crateSync),
+    stats: sanitizeCareerStats(raw.stats),
+    contestWins: Array.isArray(raw.contestWins)
+      ? raw.contestWins.slice(-CONTEST_WIN_CAP).map(sanitizeContestWin).filter(Boolean)
+      : [],
   };
   // Carry unsaved ledger rows through re-sanitizing (ensureCareer). The server strips
   // this field before writing career_json, so it is never persisted.

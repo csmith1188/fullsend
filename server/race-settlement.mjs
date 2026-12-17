@@ -46,7 +46,7 @@ import {
   ensureCareer,
 } from './player-service.mjs';
 import { recordLedger, CONTEST_START_HOUR, TOURNAMENT_FIRST_RACE_HOUR, RACE_END_HOUR, logCareerEvent, formatOrdinal } from '../public/src/career-calendar.js';
-import { contestMapIndex } from '../public/src/career-calendar.js';
+import { contestMapIndex, bumpCareerStat, recordContestWin } from '../public/src/career-calendar.js';
 import { DNF_REASONS } from '../public/src/config.js';
 
 function cupDisplayName(cupId) {
@@ -610,6 +610,7 @@ export async function startTournamentSession(db, {
     let savedPlayer = state;
     await withDbTransaction(db, async () => {
       advanceCareerClockToOnState(state, TOURNAMENT_FIRST_RACE_HOUR, 0, { userId });
+      bumpCareerStat(ensureCareer(state), 'tournamentsEntered', 1);
       if (entryFee > 0) {
         state.money = Math.max(0, Math.round(state.money - entryFee));
         recordLedger(ensureCareer(state), { kind: 'entry', amount: entryFee, label: 'ENTRY FEE' });
@@ -792,6 +793,7 @@ export async function startContestSession(db, {
     let savedPlayer = state;
     await withDbTransaction(db, async () => {
       advanceCareerClockToOnState(state, CONTEST_START_HOUR, 0, { userId });
+      bumpCareerStat(ensureCareer(state), 'contestsEntered', 1);
       if (entryFee > 0) {
         state.money = Math.max(0, Math.round(state.money - entryFee));
         recordLedger(ensureCareer(state), { kind: 'entry', amount: entryFee, label: 'ENTRY FEE' });
@@ -920,6 +922,8 @@ export async function cancelRaceSession(db, {
         state.money = Math.max(0, Math.round(state.money + entryFee));
         recordLedger(ensureCareer(state), { kind: 'entry', amount: -entryFee, label: 'ENTRY REFUND' });
       }
+      // A failed start never happened: take back the Trophy Room entry count.
+      bumpCareerStat(ensureCareer(state), normalizedMode === 'CONTEST' ? 'contestsEntered' : 'tournamentsEntered', -1);
       careerDayAdvance = null;
       savedPlayer = await savePlayerStateUnlocked(db, userId, state);
       balanceAfter = savedPlayer.money;
@@ -1957,6 +1961,8 @@ export async function settleLiveTournamentRoundFinish(db, {
             stateChanged = true;
           }
           if (p1Rank === 1 || p2Rank === 1) {
+            bumpCareerStat(ensureCareer(state), 'tournamentsWon', 1);
+            stateChanged = true;
             const clearRes = applyCupClearToState(state, (cup && cup.id) || meta.cupId, descriptor.classId || 'STANDARD');
             if (clearRes.changed) {
               cupCleared = true;
@@ -2299,6 +2305,8 @@ export async function settleTournamentRoundFinish(db, {
             stateChanged = true;
           }
           if (p1Won || p2Won) {
+            bumpCareerStat(ensureCareer(state), 'tournamentsWon', 1);
+            stateChanged = true;
             const clearRes = applyCupClearToState(state, (cup && cup.id) || meta.cupId, descriptor.classId || 'STANDARD');
             if (clearRes.changed) {
               cupCleared = true;
@@ -2667,6 +2675,17 @@ export async function settleLiveContestFinish(db, {
           }
         }
 
+        if (won) {
+          const career = ensureCareer(state);
+          bumpCareerStat(career, 'contestsWon', 1);
+          recordContestWin(career, {
+            cupId: meta.cupId,
+            mapId: descriptor.mapId,
+            classId: meta.classId || descriptor.classId || 'STANDARD',
+            payout,
+          });
+          stateChanged = true;
+        }
         if (applyRaceEndClockToState(state, userId)) stateChanged = true;
         if (logContestResultToState(state, {
           contestId,
@@ -2886,6 +2905,17 @@ export async function settleContestFinish(db, {
           }
         }
 
+        if (won) {
+          const career = ensureCareer(state);
+          bumpCareerStat(career, 'contestsWon', 1);
+          recordContestWin(career, {
+            cupId: meta.cupId,
+            mapId: descriptor.mapId,
+            classId: meta.classId || descriptor.classId || 'STANDARD',
+            payout,
+          });
+          stateChanged = true;
+        }
         if (applyRaceEndClockToState(state, userId)) stateChanged = true;
         if (logContestResultToState(state, {
           contestId,

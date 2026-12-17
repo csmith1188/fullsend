@@ -437,6 +437,13 @@ A wall calendar (`public/assets/ui/calendar.png`) opens on its photo. After 1 se
 - Weekdays carry over between months (June 1, Year 1 is a Sunday). In a month that needs six weeks, days 30 and 31 share a split cell with the day one week earlier (e.g. 24/31).
 - **Controls:** Left/right (or the on-screen arrows) change the month. B, Escape or BACK returns to the hub.
 
+### Trophy Room (Hub → Trophies door)
+A full-screen menu with three parts (data from `GET /api/trophy-room`):
+- **Cup trophies:** one column per cup. Green Circle = **bronze**, Blue Square = **silver**, Black Diamond = **gold**. You earn a cup's trophy by winning its tournament in any class. Until then it shows a faded **NOT WON YET**. Under each trophy is your tournament win count per class (LOW / STD / HIGH).
+- **Stats:** contests entered and won, tournaments entered and won, and **#1 Time Trial records** (leaderboards, any map and weather, where your time is the fastest).
+- **Contest wins:** every contest win, newest first, with the game date, cup, track, class and prize. The list scrolls (up/down, mouse wheel). B, Escape or BACK returns to the hub.
+- The server records the counts in `career.stats` and the win history in `career.contestWins` (newest 500 kept). An entry counts when the race starts, and a failed-start refund takes it back. A contest counts as won when P1 or P2 finishes 1st. A tournament counts as won when P1 or P2 is 1st in the final standings. For saves made before stats were tracked, tournament wins are seeded from cup clears, and entries are never shown below wins.
+
 ---
 
 ## 9. Cups, Tracks & Race Rules

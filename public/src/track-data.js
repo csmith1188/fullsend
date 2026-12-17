@@ -107,6 +107,14 @@ export const CLASS_TROPHY_METAL = {
   HIGH: 'gold',
 };
 
+// Trophy Room: each cup has its own trophy, earned by winning that cup's tournament
+// in any class. Green -> bronze, Blue -> silver, Black -> gold.
+export const CUP_TROPHY_METAL = {
+  'green-circle': 'bronze',
+  'blue-square': 'silver',
+  'black-diamond': 'gold',
+};
+
 const CUP_CLASS_CLEAR_RANK = {
   LOW: 1,
   STANDARD: 2,

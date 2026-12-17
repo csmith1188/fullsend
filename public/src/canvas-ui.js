@@ -369,6 +369,7 @@ export class CanvasMenuUI {
       this.scrollOffsets.facespace = 0;
       this.scrollOffsets.rainforest = 0;
       this.scrollOffsets.ledger = 0;
+      this.scrollOffsets.trophyRoom = 0;
       this.scrollOffsets.practiceCustomMaps = 0;
       this.scrollOffsets.inventory = 0;
     }
@@ -382,7 +383,9 @@ export class CanvasMenuUI {
     const bot = it.scrollBounds ? (it.scrollBounds.y + it.scrollBounds.h) : (it.y + it.h);
     const cur = this.scrollOffsets[it.scrollKey] || 0;
     if (top < it.clip.y + pad) {
-      this.scrollOffsets[it.scrollKey] = Math.max(0, cur - (it.clip.y + pad - top));
+      const next = cur - (it.clip.y + pad - top);
+      // Near the top of the list: snap fully up so headers/padding above the first row aren't left clipped.
+      this.scrollOffsets[it.scrollKey] = next <= pad * 3 ? 0 : next;
     } else if (bot > it.clip.y + it.clip.h - pad) {
       this.scrollOffsets[it.scrollKey] = cur + (bot - (it.clip.y + it.clip.h - pad));
     }
@@ -1783,6 +1786,7 @@ export class CanvasMenuUI {
     else if (m === 'FACEPLACE') this._renderFaceSpace(ctx, vm, bgFocusId);
     else if (m === 'RAINFOREST') this._renderRainforest(ctx, vm, bgFocusId);
     else if (m === 'LEDGER') this._renderLedger(ctx, vm, bgFocusId);
+    else if (m === 'TROPHY_ROOM') this._renderTrophyRoom(ctx, vm, bgFocusId);
     else if (m === 'CALENDAR') this._renderCalendar(ctx, vm, bgFocusId);
     else if (m === 'PAUSED') this._renderPause(ctx, vm, bgFocusId);
     else if (m === 'FINISHED') this._renderFinish(ctx, vm, bgFocusId);
@@ -6076,6 +6080,8 @@ export class CanvasMenuUI {
         const reqQs = previewGarageActionQuestions(def.complexity, 'remove', invForTools, complexityMult);
         const inPlaceQs = previewGarageActionQuestions(def.complexity, 'repair_installed', invForTools, complexityMult);
         const cardH = viewOnly ? 104 : (inst.broken ? 198 : 154);
+        // Scroll target for keyboard/gamepad focus: the whole card (plus the section header for the first card).
+        const cardBounds = idx === 0 ? { y: curY - 22, h: cardH + 22 } : { y: curY, h: cardH };
         this._drawSubPanel(
           ctx,
           clip.x + 2,
@@ -6123,6 +6129,7 @@ export class CanvasMenuUI {
             focusId,
             clip,
             scrollKey: 'garageInspector',
+            scrollBounds: cardBounds,
             onClick: () => vm.actions.removePart(slotMeta.key, inst.uid),
           });
 
@@ -6139,6 +6146,7 @@ export class CanvasMenuUI {
               focusId,
               clip,
               scrollKey: 'garageInspector',
+              scrollBounds: cardBounds,
               onClick: () => vm.actions.repairInstalledPart(slotMeta.key, inst.uid),
             });
           }
@@ -6196,6 +6204,7 @@ export class CanvasMenuUI {
         if (!pDef) return;
         const q = QUALITIES[pInst.quality] || QUALITIES.STANDARD;
         const cardH = viewOnly ? 104 : 154;
+        const cardBounds = idx === 0 ? { y: curY - 22, h: cardH + 22 } : { y: curY, h: cardH };
         this._drawSubPanel(
           ctx,
           clip.x + 2,
@@ -6248,6 +6257,7 @@ export class CanvasMenuUI {
               focusId,
               clip,
               scrollKey: 'garageInspector',
+              scrollBounds: cardBounds,
               onClick: () => vm.actions.repairPart(pInst.uid),
             });
           } else {
@@ -6277,6 +6287,7 @@ export class CanvasMenuUI {
               focusId,
               clip,
               scrollKey: 'garageInspector',
+              scrollBounds: cardBounds,
               onClick: () => vm.actions.installPart(slotMeta.key, pInst.uid),
             });
           }
@@ -6857,6 +6868,7 @@ export class CanvasMenuUI {
           h: DIM.TAB_H,
           clip,
           scrollKey: 'rainforest',
+          scrollBounds: { y: by, h: cardH },
           onClick: () => (
             item.kind === 'chassis'
               ? vm.actions.buyRfChassis(item.data, item.colorIdx, item.qualityId)
@@ -6949,6 +6961,7 @@ export class CanvasMenuUI {
           focusId,
           clip,
           scrollKey: 'rainforest',
+          scrollBounds: { y: by, h: cardH },
           onClick: () => vm.actions.buyRfTool(tool),
         });
       } else if (item.kind === 'chassis') {
@@ -7004,6 +7017,7 @@ export class CanvasMenuUI {
           focusId,
           clip,
           scrollKey: 'rainforest',
+          scrollBounds: { y: by, h: cardH },
           onClick: () => vm.actions.buyRfChassis(ch, colIdx, item.qualityId),
         });
       } else {
@@ -7060,6 +7074,7 @@ export class CanvasMenuUI {
           focusId,
           clip,
           scrollKey: 'rainforest',
+          scrollBounds: { y: by, h: cardH },
           onClick: () => vm.actions.buyRfPart(part, item.qualityId),
         });
       }
@@ -7315,6 +7330,226 @@ export class CanvasMenuUI {
     if ((this.scrollOffsets.ledger || 0) > maxScroll) this.scrollOffsets.ledger = maxScroll;
     this.scrollZones.push({ key: 'ledger', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
     this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.ledger || 0, contentH, clip.h);
+  }
+
+  // -------------------------------------------------------------------------
+  // TROPHY ROOM (Office): cup trophies, career stats, contest win history
+  // -------------------------------------------------------------------------
+  _renderTrophyRoom(ctx, vm, focusId) {
+    const view = vm.trophyRoomView || { cups: [], stats: [], rows: [], loading: true, error: '' };
+    const fx = 6;
+    const fy = 6;
+    const fw = UI_W - 12;
+    const fh = UI_H - 12;
+    this._drawFrame(ctx, fx, fy, fw, fh);
+
+    // Top bar
+    const topY = fy + 8;
+    this._drawButton(ctx, {
+      id: 'trophy-back-btn',
+      x: fx + 8,
+      y: topY,
+      w: 88,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId: null,
+      onClick: vm.actions.closeTrophyRoom,
+    });
+    this._drawPill(ctx, fx + 104, topY, 260, DIM.TAB_H, 'TROPHY ROOM', {
+      bg: '#1c1808', border: COL.gold, color: COL.gold, font: FONT.BODY,
+    });
+    if (vm.careerClock) {
+      this._drawPill(ctx, fx + fw - 246, topY, 230, DIM.TAB_H, vm.careerClock, {
+        bg: '#0c1633', border: '#2d4c94', color: COL.cyan, font: FONT.SMALL,
+      });
+    }
+
+    const innerX = fx + 8;
+    const innerW = fw - 16;
+    const gap = 10;
+
+    // ---- Row 1: one column per cup (name, icon, trophy)
+    const cupY = topY + DIM.TAB_H + 8;
+    const cupH = 204;
+    const cups = view.cups || [];
+    const cupW = cups.length ? Math.floor((innerW - gap * (cups.length - 1)) / cups.length) : innerW;
+    cups.forEach((entry, idx) => {
+      const { cup } = entry;
+      const bx = innerX + idx * (cupW + gap);
+      const bw = idx === cups.length - 1 ? (innerX + innerW - bx) : cupW;
+      this._drawSubPanel(ctx, bx, cupY, bw, cupH, entry.won ? '#101d42' : COL.panelBg, entry.won ? cup.color : COL.frameInner);
+
+      // Header: cup icon + name
+      const symSize = 30;
+      const nameX = bx + 18 + symSize + 12;
+      this._drawCupSymbol(ctx, bx + 18 + symSize * 0.5, cupY + 28, symSize, cup);
+      ctx.font = FONT.HEAD;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const nameTxt = this._fitText(ctx, cup.name, bx + bw - 14 - nameX);
+      ctx.fillStyle = COL.black;
+      ctx.fillText(nameTxt, nameX + 2, cupY + 30);
+      ctx.fillStyle = entry.won ? cup.color : COL.textDim;
+      ctx.fillText(nameTxt, nameX, cupY + 28);
+
+      // Trophy (dim silhouette until earned)
+      const img = this._classTrophyImgs && this._classTrophyImgs[entry.metal];
+      const th = 112;
+      const ty = cupY + 54;
+      const tcx = bx + bw * 0.5;
+      ctx.fillStyle = entry.won ? '#1b3063' : '#0a1229';
+      ctx.fillRect(Math.round(tcx - 56), ty + th - 4, 112, 8);
+      if (img && img.complete && img.naturalWidth) {
+        const tw = Math.round((img.naturalWidth / img.naturalHeight) * th);
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = entry.won ? 1 : 0.16;
+        ctx.drawImage(img, Math.round(tcx - tw * 0.5), ty, tw, th);
+        ctx.restore();
+      }
+      if (!entry.won) {
+        ctx.font = FONT.BODY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = COL.black;
+        ctx.fillText('NOT WON YET', tcx + 2, ty + th * 0.5 + 2);
+        ctx.fillStyle = COL.textDim;
+        ctx.fillText('NOT WON YET', tcx, ty + th * 0.5);
+      }
+
+      // Tournament wins by class
+      ctx.font = FONT.SMALL;
+      ctx.textBaseline = 'middle';
+      const parts = (entry.classes || []).map((c) => ({ text: `${c.label} x${c.count}`, color: c.count > 0 ? c.color : '#4a5878' }));
+      const sep = 22;
+      const widths = parts.map((pt) => ctx.measureText(pt.text).width);
+      const total = widths.reduce((a, b) => a + b, 0) + sep * Math.max(0, parts.length - 1);
+      let px = tcx - total * 0.5;
+      ctx.textAlign = 'left';
+      parts.forEach((pt, i) => {
+        ctx.fillStyle = pt.color;
+        ctx.fillText(pt.text, px, cupY + cupH - 18);
+        px += widths[i] + sep;
+      });
+    });
+
+    // ---- Row 2: stat tiles
+    const statY = cupY + cupH + gap;
+    const statH = 84;
+    const stats = view.stats || [];
+    const statW = stats.length ? Math.floor((innerW - gap * (stats.length - 1)) / stats.length) : innerW;
+    stats.forEach((st, idx) => {
+      const sx = innerX + idx * (statW + gap);
+      const sw = idx === stats.length - 1 ? (innerX + innerW - sx) : statW;
+      this._drawSubPanel(ctx, sx, statY, sw, statH, COL.panelBg, COL.frameInner);
+      const scx = sx + sw * 0.5;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = FONT.TITLE;
+      const valTxt = view.loading && !view.error && !st.value ? '…' : st.value.toLocaleString();
+      ctx.fillStyle = COL.black;
+      ctx.fillText(valTxt, scx + 2, statY + 32);
+      ctx.fillStyle = st.value > 0 ? COL.gold : COL.textDim;
+      ctx.fillText(valTxt, scx, statY + 30);
+      ctx.font = FONT.SMALL;
+      ctx.fillStyle = COL.text;
+      ctx.fillText(this._fitText(ctx, st.label, sw - 16), scx, statY + 66);
+    });
+
+    // ---- Row 3: contest wins, newest first
+    const listY = statY + statH + gap;
+    const listH = fy + fh - 10 - listY;
+    this._drawSubPanel(ctx, innerX, listY, innerW, listH, COL.panelBg, COL.frameInner);
+    const colDate = innerX + 18;
+    const colCup = innerX + 190;
+    const colTrack = innerX + 470;
+    const colPrize = innerX + innerW - 28;
+    const colClass = colPrize - 260;
+    const headY = listY + 8;
+    ctx.font = FONT.SMALL;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = COL.gold;
+    ctx.textAlign = 'left';
+    ctx.fillText('CONTEST WINS', colDate, headY + 12);
+    ctx.fillText('CUP', colCup, headY + 12);
+    ctx.fillText('TRACK', colTrack, headY + 12);
+    ctx.fillText('CLASS', colClass, headY + 12);
+    ctx.textAlign = 'right';
+    ctx.fillText('PRIZE', colPrize, headY + 12);
+    ctx.fillStyle = '#2d4c94';
+    ctx.fillRect(innerX + 8, headY + 28, innerW - 16, 2);
+
+    const clip = { x: innerX + 6, y: headY + 34, w: innerW - 12, h: listY + listH - (headY + 34) - 6 };
+    const rows = view.rows || [];
+    const rowH = 38;
+    const scrollTop = this.scrollOffsets.trophyRoom || 0;
+
+    if (rows.length === 0) {
+      ctx.font = FONT.BODY;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = view.error ? COL.red : COL.textDim;
+      const msg = view.error ? view.error : view.loading ? 'LOADING...' : 'NO CONTEST WINS YET';
+      ctx.fillText(this._fitText(ctx, msg, clip.w - 24), clip.x + clip.w * 0.5, clip.y + 50);
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clip.x, clip.y, clip.w, clip.h);
+    ctx.clip();
+    rows.forEach((row, idx) => {
+      const id = `trophy-row-${idx}`;
+      const ry = clip.y + idx * rowH - scrollTop;
+      this._registerHit({
+        id,
+        x: clip.x,
+        y: ry,
+        w: clip.w - 10,
+        h: rowH - 2,
+        clip,
+        scrollKey: 'trophyRoom',
+        onClick: () => vm.actions.focusTrophyRow(idx),
+      });
+      if (ry + rowH < clip.y || ry > clip.y + clip.h) return;
+
+      const focused = this._isFocused(id, focusId);
+      const hovered = this._isHovered(id);
+      ctx.fillStyle = focused ? '#24407e' : hovered ? '#1b3063' : (idx % 2 === 0 ? '#101d42' : '#0c1633');
+      ctx.fillRect(clip.x, ry, clip.w - 10, rowH - 2);
+      if (focused) {
+        ctx.strokeStyle = COL.gold;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(clip.x + 1, ry + 1, clip.w - 12, rowH - 4);
+      }
+      ctx.fillStyle = row.cupColor;
+      ctx.fillRect(clip.x + 2, ry + 4, 4, rowH - 10);
+
+      const cy = ry + rowH * 0.5;
+      ctx.textBaseline = 'middle';
+      ctx.font = FONT.SMALL;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = COL.text;
+      ctx.fillText(row.date, colDate, cy);
+      this._drawCupSymbol(ctx, colCup + 8, cy, 16, row.cup);
+      ctx.fillStyle = row.cupColor;
+      ctx.fillText(this._fitText(ctx, row.cupName, colTrack - colCup - 40), colCup + 26, cy);
+      ctx.fillStyle = COL.text;
+      ctx.fillText(this._fitText(ctx, row.trackName, colClass - colTrack - 16), colTrack, cy);
+      ctx.fillStyle = row.classColor;
+      ctx.fillText(row.classLabel, colClass, cy);
+      ctx.font = FONT.BODY;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = COL.green;
+      ctx.fillText(row.prizeText, colPrize, cy);
+    });
+    ctx.restore();
+
+    const contentH = rows.length * rowH + 4;
+    const maxScroll = Math.max(0, contentH - clip.h);
+    if ((this.scrollOffsets.trophyRoom || 0) > maxScroll) this.scrollOffsets.trophyRoom = maxScroll;
+    this.scrollZones.push({ key: 'trophyRoom', x: clip.x, y: clip.y, w: clip.w, h: clip.h, maxScroll });
+    this._drawScrollbar(ctx, clip.x + clip.w - 8, clip.y, clip.h, this.scrollOffsets.trophyRoom || 0, contentH, clip.h);
   }
 
   // -------------------------------------------------------------------------

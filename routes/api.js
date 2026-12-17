@@ -670,6 +670,64 @@ router.get('/ledger', async (req, res) => {
   }
 });
 
+/** Number of (map, weather) leaderboards whose fastest entry belongs to this user. */
+async function countLeaderboardRecordsHeld(userId) {
+  const mapIds = Object.keys(MAP_PAR_TIMES);
+  if (!mapIds.length) return 0;
+  const row = await get(
+    `SELECT COUNT(*) AS n FROM (
+       SELECT user_id, is_rival,
+              ROW_NUMBER() OVER (PARTITION BY map_id, weather ORDER BY total_time ASC, id ASC) AS rn
+       FROM leaderboard_entries
+       WHERE map_id IN (${mapIds.map(() => '?').join(',')})
+     ) WHERE rn = 1 AND is_rival = 0 AND user_id = ?`,
+    [...mapIds, userId]
+  );
+  return Number(row && row.n) || 0;
+}
+
+router.get('/trophy-room', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const state = await playerService.loadPlayerSave(db, userId);
+    const career = state.career || {};
+    const cupClears = state.cupClears || {};
+    const stats = { ...(career.stats || {}) };
+
+    // Saves from before stats were tracked: every cup clear is a tournament win,
+    // and nobody wins more than they entered.
+    let clearCount = 0;
+    for (const entry of Object.values(cupClears)) {
+      for (const n of Object.values(entry || {})) clearCount += Math.max(0, Math.floor(Number(n) || 0));
+    }
+    const wins = Array.isArray(career.contestWins) ? career.contestWins : [];
+    stats.tournamentsWon = Math.max(Number(stats.tournamentsWon) || 0, clearCount);
+    stats.contestsWon = Math.max(Number(stats.contestsWon) || 0, wins.length);
+    stats.tournamentsEntered = Math.max(Number(stats.tournamentsEntered) || 0, stats.tournamentsWon);
+    stats.contestsEntered = Math.max(Number(stats.contestsEntered) || 0, stats.contestsWon);
+
+    let recordsHeld = 0;
+    try {
+      recordsHeld = await countLeaderboardRecordsHeld(userId);
+    } catch (err) {
+      console.error('[API] trophy-room records query failed:', err);
+    }
+    stats.recordsHeld = recordsHeld;
+
+    return res.json({
+      ok: true,
+      cupClears,
+      stats,
+      contestWins: wins.slice().reverse(),
+    });
+  } catch (err) {
+    console.error('[API] GET /api/trophy-room error:', err);
+    return res.status(500).json({ error: 'Failed to load trophy room' });
+  }
+});
+
 router.get('/cargo', async (req, res) => {
   try {
     const userId = req.session.userId;

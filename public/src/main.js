@@ -75,6 +75,7 @@ import { PlayerStore } from './player-store.js';
 import { MechanicQuizSession, JobQuizSession } from './quiz.js';
 import { MarketplaceManager } from './marketplace.js';
 import { LedgerController } from './ledger.js';
+import { TrophyRoomController } from './trophy-room.js';
 import { GarageController, LIVERY_COLORS } from './garage.js';
 import { LeaderboardStore, normalizeLeaderboardWeather } from './leaderboards.js';
 import { GamepadManager, GamepadControlsMapper, makeEmptyPadState } from './gamepad.js';
@@ -179,6 +180,7 @@ function getEffectiveJobReward({ raiseLevel = null, rewardOverride = null } = {}
 const playerStore = new PlayerStore();
 const marketplace = new MarketplaceManager();
 const ledger = new LedgerController();
+const trophyRoom = new TrophyRoomController();
 const leaderboards = new LeaderboardStore();
 const gamepad = new GamepadManager();
 const gamepadMapper = new GamepadControlsMapper();
@@ -919,6 +921,19 @@ function handleLedgerNav(nav, jp) {
   } else if (jp.b) {
     handleMenuBack();
   }
+}
+
+function handleTrophyRoomNav(nav, jp) {
+  const rowCount = getTrophyRoomRowCount();
+  if (rowCount > 0 && (nav.up || nav.down)) {
+    const idx = Math.max(0, Math.min(rowCount - 1, menuNav.trophyRowIdx || 0));
+    const next = moveLinear(idx, rowCount, nav, false);
+    if (next !== idx) {
+      menuNav.trophyRowIdx = next;
+      audio.playMenuMove();
+    }
+  }
+  if (jp.b) handleMenuBack();
 }
 
 function stepRow(idx, count, nav, wrap = true) {
@@ -2683,7 +2698,7 @@ function hubFocusIdForSpot(key) {
 function hubMainSpots() {
   const leave = hubLeaveAction();
   return [
-    { key: 'trophy', label: 'TROPHY ROOM', onClick: () => setHubRoom('trophy') },
+    { key: 'trophy', label: 'TROPHY ROOM', onClick: () => openTrophyRoom() },
     { key: 'calendar', label: 'CALENDAR', onClick: () => openCalendar() },
     { key: 'laptop', label: 'LAPTOP', onClick: () => setHubRoom('laptop') },
     { key: 'ledger', label: 'LEDGER', onClick: () => openLedger() },
@@ -2726,18 +2741,33 @@ function toggleLedgerChip(idx) {
   menuUI.resetScroll('ledger');
 }
 
+// ---------------------------------------------------------------------------
+// Trophy Room (Office): cup trophies, career stats, contest win history
+// ---------------------------------------------------------------------------
+function openTrophyRoom() {
+  if (!requireLoggedIn()) return;
+  gameState.mode = 'TROPHY_ROOM';
+  gameState.hubRoom = 'main';
+  menuNav.trophyRowIdx = 0;
+  menuUI.resetScroll('trophyRoom');
+  syncUICanvasVisibility();
+  trophyRoom.load();
+}
+
+function closeTrophyRoom() {
+  setHubRoom('main', 'trophy');
+}
+
+function getTrophyRoomRowCount() {
+  return trophyRoom.getView().rows.length;
+}
+
 function hubActionsForRoom(room) {
   if (room === 'laptop') {
     return [
       { label: 'FACESPACE', onClick: () => openFaceSpace('GARAGE_HUB') },
       { label: 'RAINFOREST', onClick: () => { gameState.hubRoom = 'laptop'; openRainforest('GARAGE_HUB', 'rainforest'); } },
       { label: 'PLAY ONLINE', onClick: () => openOnlineModeModal() },
-    ];
-  }
-  if (room === 'trophy') {
-    return [
-      { label: 'CUP TROPHIES ARE ON THE SAVE', onClick: () => {} },
-      { label: 'FISH TROPHIES — EMPTY SHELF', onClick: () => {} },
     ];
   }
   return hubMainSpots();
@@ -8182,6 +8212,13 @@ const uiActions = {
     menuNav.ledgerZone = 'LIST';
     menuNav.ledgerRowIdx = idx;
   },
+  closeTrophyRoom: () => {
+    audio.playMenuBack();
+    closeTrophyRoom();
+  },
+  focusTrophyRow: (idx) => {
+    menuNav.trophyRowIdx = idx;
+  },
   calendarPrev: () => calendarShiftMonth(-1),
   calendarNext: () => calendarShiftMonth(1),
   closeCalendar: () => {
@@ -8507,6 +8544,7 @@ const menuNav = {
   ledgerZone: 'FILTERS', // 'FILTERS' | 'LIST'
   ledgerChipIdx: 0,
   ledgerRowIdx: 0,
+  trophyRowIdx: 0,
   pauseIdx: 0,
   invZone: 'grid', // 'list' | 'grid' | 'action'
   invListIdx: 0,
@@ -8681,6 +8719,9 @@ function handleMenuBack() {
     audio.playMenuBack();
     if (menuNav.ledgerZone === 'LIST') menuNav.ledgerZone = 'FILTERS';
     else closeLedger();
+  } else if (m === 'TROPHY_ROOM') {
+    audio.playMenuBack();
+    closeTrophyRoom();
   } else if (m === 'CALENDAR') {
     audio.playMenuBack();
     closeCalendar();
@@ -8912,6 +8953,12 @@ function computeCurrentFocusId(showFocus) {
       menuNav.shopZone = 'TABS';
     }
     return fpActiveTab === 'BUY' ? 'fp-head-0' : 'fp-head-1';
+  }
+  if (m === 'TROPHY_ROOM') {
+    const count = getTrophyRoomRowCount();
+    if (count <= 0) return null;
+    menuNav.trophyRowIdx = Math.max(0, Math.min(count - 1, menuNav.trophyRowIdx || 0));
+    return `trophy-row-${menuNav.trophyRowIdx}`;
   }
   if (m === 'LEDGER') {
     if (menuNav.ledgerZone === 'LIST') {
@@ -9400,6 +9447,8 @@ function handleGamepadMenuActions(pads) {
     }
   } else if (m === 'LEDGER') {
     handleLedgerNav(nav, jp);
+  } else if (m === 'TROPHY_ROOM') {
+    handleTrophyRoomNav(nav, jp);
   } else if (m === 'CALENDAR') {
     handleCalendarNav(nav, jp);
   } else if (m === 'ONLINE_SINGLE_MENU') {
@@ -10028,7 +10077,7 @@ window.addEventListener('keydown', (e) => {
   } else if (m === 'PAUSED') {
     if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
     else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
-  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'CALENDAR' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
+  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'TROPHY_ROOM' || m === 'CALENDAR' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
     if (e.code === 'Escape') handleMenuBack();
   } else if (m === 'FINISHED') {
     const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
@@ -10373,6 +10422,7 @@ function stepSimulation(dt) {
     gameState.mode === 'FACEPLACE' ||
     gameState.mode === 'RAINFOREST' ||
     gameState.mode === 'LEDGER' ||
+    gameState.mode === 'TROPHY_ROOM' ||
     gameState.mode === 'CALENDAR' ||
     gameState.mode === 'TIMETRIAL_MENU' ||
     gameState.mode === 'TOURNAMENT_MENU' ||
@@ -10917,6 +10967,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     rfCategory,
     rfNotice: notices.rf,
     ledgerView: gameState.mode === 'LEDGER' ? ledger.getView() : null,
+    trophyRoomView: gameState.mode === 'TROPHY_ROOM' ? trophyRoom.getView() : null,
     calendarView: buildCalendarView(),
     finishData,
     activeQuiz: quizState,
