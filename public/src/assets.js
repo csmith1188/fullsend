@@ -1490,6 +1490,7 @@ export const MOM_MINIVAN_VEHICLE_ID = 'mom_minivan';
 export function getRacerSpriteSheet(assets, racer) {
   if (!assets) return null;
   const sheets = assets.suvSheets;
+  if (racer && racer.isDummy) return getDummyCarSpriteSheet(assets, racer);
   const isMinivan = Boolean(
     racer && (racer.body === 'minivan' || racer.vehicleId === MOM_MINIVAN_VEHICLE_ID)
   );
@@ -1504,6 +1505,24 @@ export function getRacerSpriteSheet(assets, racer) {
     if (tinted) return tinted;
   }
   return assets.suvSheetImg || null;
+}
+
+/**
+ * Sprite for a parked dummy car (track.dummyCars): its body sheet tinted to its paint,
+ * created on first use and cached in assets.suvSheets under the car's `vehicleId` key.
+ * Returns null until the body sheets have loaded.
+ */
+export function getDummyCarSpriteSheet(assets, car) {
+  if (!assets || !car) return null;
+  if (!assets.suvSheets) assets.suvSheets = new Map();
+  const cached = assets.suvSheets.get(car.vehicleId);
+  if (cached) return cached;
+  const bases = assets.bodyBaseSheets;
+  const baseImg = (bases && (bases[car.body] || bases.suv)) || assets.suvSheetImg;
+  if (!baseImg || !baseImg.width) return null;
+  const sheet = createTintedSpriteSheet(baseImg, car.color || [212, 226, 244]);
+  assets.suvSheets.set(car.vehicleId, sheet);
+  return sheet;
 }
 
 export function applyPlayerLivery(assets, colorRGB, body = 'suv') {

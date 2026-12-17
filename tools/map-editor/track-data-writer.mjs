@@ -4,6 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { normalizeStructureDef } from '../../public/src/structures.js';
+import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TRACK_DATA_PATH = path.join(ROOT, 'public', 'src', 'track-data.js');
@@ -301,6 +303,51 @@ function formatPitStrips(pitStrips, indent = '    ') {
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
 
+function formatStructures(structures, indent = '    ') {
+  if (!Array.isArray(structures) || structures.length === 0) return '[]';
+  const lines = structures.map((s) => {
+    const n = normalizeStructureDef(s);
+    const fields = [
+      `x: ${roundNum(n.x, 1)}`,
+      `y: ${roundNum(n.y, 1)}`,
+      `width: ${roundNum(n.width, 1)}`,
+      `depth: ${roundNum(n.depth, 1)}`,
+      `angle: ${roundNum(n.angle, 3)}`,
+      `height: ${roundNum(n.height, 1)}`,
+      `peakHeight: ${roundNum(n.peakHeight, 1)}`,
+      `ridgePos: ${roundNum(n.ridgePos, 3)}`,
+      `wallTexture: ${formatString(n.wallTexture)}`,
+      `roofTexture: ${formatString(n.roofTexture)}`,
+    ];
+    const wallEntries = Object.entries(n.walls).map(([side, w]) => {
+      const parts = [];
+      if (w.texture) parts.push(`texture: ${formatString(w.texture)}`);
+      if (w.fit) parts.push('fit: true');
+      return `${side}: { ${parts.join(', ')} }`;
+    });
+    if (wallEntries.length) fields.push(`walls: { ${wallEntries.join(', ')} }`);
+    fields.push(`texScale: ${roundNum(n.texScale, 1)}`);
+    return `${indent}  { ${fields.join(', ')} },`;
+  });
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+function formatDummyCars(cars, indent = '    ') {
+  if (!Array.isArray(cars) || cars.length === 0) return '[]';
+  const lines = cars.map((c) => {
+    const n = normalizeDummyCarDef(c);
+    const fields = [
+      `x: ${roundNum(n.x, 1)}`,
+      `y: ${roundNum(n.y, 1)}`,
+      `angle: ${roundNum(n.angle, 1)}`,
+      `vehicle: ${formatString(n.vehicle)}`,
+    ];
+    if (n.color) fields.push(`color: [${n.color.join(', ')}]`);
+    return `${indent}  { ${fields.join(', ')} },`;
+  });
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
 /**
  * Validate ESM syntax via `node --input-type=module --check` without writing temp files.
  */
@@ -340,6 +387,8 @@ export function patchGameMapInTrackData(mapId, updates) {
   if (Array.isArray(updates.controlPoints)) formattedEntries.push(['controlPoints', formatControlPoints(updates.controlPoints)]);
   if (Array.isArray(updates.branches)) formattedEntries.push(['branches', formatBranches(updates.branches)]);
   if (Array.isArray(updates.pitStrips)) formattedEntries.push(['pitStrips', formatPitStrips(updates.pitStrips)]);
+  if (Array.isArray(updates.structures)) formattedEntries.push(['structures', formatStructures(updates.structures)]);
+  if (Array.isArray(updates.dummyCars)) formattedEntries.push(['dummyCars', formatDummyCars(updates.dummyCars)]);
 
   // Apply replacements one at a time (re-parsing offsets each step keeps positions exact)
   for (const [key, formattedVal] of formattedEntries) {

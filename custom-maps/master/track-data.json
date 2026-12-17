@@ -390,6 +390,220 @@
     }
   ],
   "pitStrips": [],
+  "structures": [
+    {
+      "x": 883.4,
+      "y": 1036,
+      "width": 160,
+      "depth": 100,
+      "angle": 225,
+      "height": 36,
+      "peakHeight": 20,
+      "ridgePos": 0.5,
+      "wallTexture": "brick.png",
+      "roofTexture": "cvg-roof.png",
+      "walls": {
+        "front": {
+          "texture": "cvg-front.png",
+          "fit": true
+        },
+        "back": {
+          "texture": "cvg-siding.png"
+        },
+        "left": {
+          "texture": "cvg-siding.png"
+        },
+        "right": {
+          "texture": "cvg-siding.png"
+        }
+      },
+      "texScale": 24
+    },
+    {
+      "x": 1840.9,
+      "y": 873.5,
+      "width": 160,
+      "depth": 160,
+      "angle": 0,
+      "height": 36,
+      "peakHeight": 40,
+      "ridgePos": 0.5,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    },
+    {
+      "x": 2674.3,
+      "y": 1113,
+      "width": 200,
+      "depth": 120,
+      "angle": 30,
+      "height": 36,
+      "peakHeight": 20,
+      "ridgePos": 1,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    },
+    {
+      "x": 2474.5,
+      "y": 1091.3,
+      "width": 200,
+      "depth": 120,
+      "angle": 300,
+      "height": 36,
+      "peakHeight": 20,
+      "ridgePos": 1,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    },
+    {
+      "x": 1356.9,
+      "y": 1469.6,
+      "width": 200,
+      "depth": 120,
+      "angle": 0,
+      "height": 36,
+      "peakHeight": 10,
+      "ridgePos": 0.5,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    },
+    {
+      "x": 1355.6,
+      "y": 1667,
+      "width": 200,
+      "depth": 120,
+      "angle": 0,
+      "height": 36,
+      "peakHeight": 10,
+      "ridgePos": 0.5,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    },
+    {
+      "x": 2284.5,
+      "y": 1741,
+      "width": 200,
+      "depth": 120,
+      "angle": 0,
+      "height": 36,
+      "peakHeight": 10,
+      "ridgePos": 0.5,
+      "wallTexture": "concrete.png",
+      "roofTexture": "shingles.png",
+      "walls": {
+        "right": {
+          "texture": "concrete.png"
+        }
+      },
+      "texScale": 24
+    },
+    {
+      "x": 163.4,
+      "y": 1826.8,
+      "width": 160,
+      "depth": 160,
+      "angle": 330,
+      "height": 36,
+      "peakHeight": 40,
+      "ridgePos": 0.5,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    },
+    {
+      "x": 175.4,
+      "y": 2908.6,
+      "width": 160,
+      "depth": 160,
+      "angle": 330,
+      "height": 36,
+      "peakHeight": 40,
+      "ridgePos": 0.5,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    },
+    {
+      "x": 2919.4,
+      "y": 2953.4,
+      "width": 160,
+      "depth": 160,
+      "angle": 45,
+      "height": 36,
+      "peakHeight": 40,
+      "ridgePos": 0.5,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    },
+    {
+      "x": 2904.4,
+      "y": 221.1,
+      "width": 160,
+      "depth": 160,
+      "angle": 135,
+      "height": 36,
+      "peakHeight": 40,
+      "ridgePos": 0.5,
+      "wallTexture": "brick.png",
+      "roofTexture": "shingles.png",
+      "texScale": 24
+    }
+  ],
+  "dummyCars": [
+    {
+      "x": 2657.9,
+      "y": 1233.3,
+      "angle": 15,
+      "vehicle": "ai_silver"
+    },
+    {
+      "x": 2649.4,
+      "y": 1251.6,
+      "angle": 30,
+      "vehicle": "ai_silver",
+      "color": [
+        0,
+        110,
+        255
+      ]
+    },
+    {
+      "x": 2643,
+      "y": 1268.1,
+      "angle": 15,
+      "vehicle": "ai_gold"
+    },
+    {
+      "x": 2461.8,
+      "y": 1224.8,
+      "angle": 30,
+      "vehicle": "ai_orange"
+    },
+    {
+      "x": 2451.7,
+      "y": 1237.3,
+      "angle": 45,
+      "vehicle": "ai_magenta"
+    },
+    {
+      "x": 2433,
+      "y": 1203.8,
+      "angle": 30,
+      "vehicle": "mom_minivan"
+    },
+    {
+      "x": 2435.4,
+      "y": 1252.1,
+      "angle": 30,
+      "vehicle": "ai_teal"
+    }
+  ],
   "assets": {
     "map": "master-map.png",
     "preview": "master-preview.png",

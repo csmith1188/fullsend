@@ -87,6 +87,7 @@ import { authClient, openFormbarLogin } from './auth-client.js';
 import {
   formatCareerClock,
   formatCareerDate,
+  formatHour,
   isSaturday,
   isContestDay,
   isAtOrBeforeEveningGate,
@@ -291,6 +292,7 @@ const gameState = {
   p2PartBreakAlerts: [],
   worldFenceBrokenUids: new Set(),
   worldClock: '',
+  worldTime: '',
   worldStopPoi: null,
   raceTime: 0,
   countdownTimer: 3.0,
@@ -646,7 +648,10 @@ function isP2Turn() {
   if (!gameState.player2Active) return false;
   // Settings are Player 1's even when opened from P2's pause.
   if (settingsModal) return false;
-  if (vehicleSelectModal) return vehicleSelectModal.playerNum === 2;
+  // P2's pick with nothing to pick is Player 1's call (another car for P1, or remove P2).
+  if (vehicleSelectModal) {
+    return vehicleSelectModal.playerNum === 2 && vehicleSelectModal.entries.length > 0;
+  }
   return gameState.mode === 'PAUSED' && gameState.pausedBy === 2;
 }
 
@@ -1994,6 +1999,7 @@ async function handleQuizAnswer(choiceIdx) {
       garage.syncUI();
       if (gameState.sessionMode === 'WORLD') {
         gameState.worldClock = formatCareerClock(playerStore.getCareer());
+        gameState.worldTime = formatCareerTime(playerStore.getCareer());
       }
     }
     if (res && res.advancedDay) {
@@ -4025,6 +4031,7 @@ function openVehicleSelectModal({
   onSelect = null,
   onCancel = null,
   onGarage = null,
+  onRemovePlayer2 = null,
 } = {}) {
   const entries = getLegalVehicleEntries({ maxClassId, allowIncomplete, includeTow, ignorePool })
     .filter((e) => !(Number.isInteger(excludeBuildIdx) && e.buildIdx === excludeBuildIdx));
@@ -4063,10 +4070,12 @@ function openVehicleSelectModal({
     loadingOnSelect: Boolean(loadingOnSelect),
     playerNum: playerNum === 2 ? 2 : 1,
     p1PickedBuildIdx: Number.isInteger(p1PickedBuildIdx) ? p1PickedBuildIdx : null,
+    canRemovePlayer2: playerNum === 2 && typeof onRemovePlayer2 === 'function',
     busy: false,
     onSelect,
     onCancel,
     onGarage,
+    onRemovePlayer2,
   };
 
   vehicleSelectIdx = 0;
@@ -4103,6 +4112,28 @@ async function confirmVehicleSelect(entryIdx) {
     }
   } catch (err) {
     console.error('Failed to start race from vehicle selection:', err);
+    cancelRaceLoading();
+    audio.playMenuError();
+  }
+}
+
+/**
+ * P2's empty vehicle pick -> REMOVE PLAYER 2: drop P2 and continue solo with P1's pick.
+ * Clearing P2 also clears their home car, so it and its bed/trailer cargo never join
+ * the race inventory (worldHomeBuildIds / currentRacePool).
+ */
+async function removePlayer2FromVehicleSelect() {
+  const modal = vehicleSelectModal;
+  if (!modal || modal.busy || !modal.canRemovePlayer2) return;
+  modal.busy = true;
+  audio.playMenuBack();
+  vehicleSelectModal = null;
+  if (gameState.sessionMode === 'WORLD') removeWorldPlayer2Car();
+  clearPlayer2State();
+  try {
+    await modal.onRemovePlayer2();
+  } catch (err) {
+    console.error('Failed to start race after removing Player 2:', err);
     cancelRaceLoading();
     audio.playMenuError();
   }
@@ -4175,6 +4206,11 @@ function promptRaceVehicles({
           loadingOnSelect: true,
           onSelect: (p2BuildIdx) => {
             gameState.player2BuildIdx = p2BuildIdx;
+            return onStart();
+          },
+          // P1's pick is already the active build; start the same event solo.
+          onRemovePlayer2: () => {
+            beginRaceLoading('SYNCING VEHICLE', 0.08);
             return onStart();
           },
           onCancel: () => openP1(),
@@ -4459,6 +4495,7 @@ function openGarage(fromMode) {
   gameState.mode = 'GARAGE';
   garageInspectorLocked = false;
   menuNav.garageZone = viewOnly ? 'RADIAL' : 'FLEET';
+  menuNav.garageFleetDock = false;
   menuNav.garageRadialIdx = Math.max(0, GARAGE_RADIAL_SLOTS.findIndex((s) => s.key === garage.selectedSlotKey));
   menuNav.garageInspIdx = 0;
   // Pause view locks to the car currently in use (world drive or active race build).
@@ -7838,6 +7875,9 @@ const uiActions = {
   goToGarageFromVehicleSelect: () => {
     goToGarageFromVehicleSelect();
   },
+  removePlayer2FromVehicleSelect: () => {
+    removePlayer2FromVehicleSelect();
+  },
   cancelOnline: () => {
     audio.playMenuBack();
     openLastOnlineMenu();
@@ -8277,6 +8317,7 @@ const menuNav = {
   contestRow: 0, // 0: Cup, 1: Class, 2: Start
   // Garage drill-down: FLEET -> RADIAL (Chassis & Parts) -> INSPECTOR
   garageZone: 'FLEET', // 'FLEET' | 'RADIAL' | 'INSPECTOR'
+  garageFleetDock: false, // FLEET zone: true when the DOCK button (after the last build) is focused
   garageRadialIdx: 0,
   garageInspIdx: 0,
   // Shop drill-down:
@@ -8296,6 +8337,11 @@ const menuNav = {
   finishRow: 0, // 0: bottom action buttons, 1: backup car picker row
   lastFocusId: null,
 };
+
+/** DOCK button is drawn in the garage fleet row (mirrors canvas-ui `!viewOnly && !fpListing`). */
+function isGarageDockAvailable() {
+  return !garage.isViewOnly() && !garage.getInspectedListing();
+}
 
 function getGarageRadialCount() {
   return (!garage.isViewOnly() || garage.isFaceSpaceInspect())
@@ -8348,6 +8394,9 @@ function getVehicleSelectFocusIds() {
   }
   if (vehicleSelectModal.entries.length === 0 && vehicleSelectModal.canGoToGarage) {
     ids.push('veh-select-garage');
+  }
+  if (vehicleSelectModal.entries.length === 0 && vehicleSelectModal.canRemovePlayer2) {
+    ids.push('veh-select-remove-p2');
   }
   return ids;
 }
@@ -8648,6 +8697,8 @@ function computeCurrentFocusId(showFocus) {
       menuNav.garageZone = 'RADIAL';
     }
     if (menuNav.garageZone === 'FLEET') {
+      if (menuNav.garageFleetDock && isGarageDockAvailable()) return 'garage-dock-btn';
+      menuNav.garageFleetDock = false;
       return `garage-fleet-${garage.getDisplayedBuildIndex()}`;
     }
     if (menuNav.garageZone === 'INSPECTOR') {
@@ -8811,7 +8862,7 @@ function handleGamepadMenuActions(pads) {
   }
 
   if (vehicleSelectModal) {
-    // `pad` is already P2's pad on P2's pick (isP2Turn).
+    // `pad` is already P2's pad on P2's pick (isP2Turn); P1's when P2 has nothing to pick.
     const vsmPad = pad;
     const vsmJp = vsmPad.justPressed;
     const vsmNav = vsmPad.nav;
@@ -8825,6 +8876,7 @@ function handleGamepadMenuActions(pads) {
       if (vsmJp.a || vsmJp.start) {
         const targetId = ids[Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx))];
         if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
+        else if (targetId === 'veh-select-remove-p2') removePlayer2FromVehicleSelect();
         else if (targetId && targetId.startsWith('veh-select-')) {
           confirmVehicleSelect(Number(targetId.slice('veh-select-'.length)));
         }
@@ -9004,14 +9056,30 @@ function handleGamepadMenuActions(pads) {
     const inspIds = getGarageInspectorIds();
 
     if (menuNav.garageZone === 'FLEET') {
-      if ((nav.left || nav.up) && buildCount > 1) {
-        garage.selectDisplayedBuild((garage.getDisplayedBuildIndex() + buildCount - 1) % buildCount);
-        menuUI.resetScroll('garageInspector');
+      // Fleet row positions: builds 0..n-1, then DOCK (index n) when available.
+      const dockAvail = isGarageDockAvailable();
+      if (!dockAvail) menuNav.garageFleetDock = false;
+      const posCount = buildCount + (dockAvail ? 1 : 0);
+      const curPos = menuNav.garageFleetDock ? buildCount : garage.getDisplayedBuildIndex();
+      let step = 0;
+      if (nav.left || nav.up) step = -1;
+      else if (nav.right || nav.down) step = 1;
+      if (step !== 0 && posCount > 1) {
+        const nextPos = (curPos + step + posCount) % posCount;
+        if (nextPos >= buildCount) {
+          menuNav.garageFleetDock = true;
+        } else {
+          menuNav.garageFleetDock = false;
+          if (nextPos !== garage.getDisplayedBuildIndex()) {
+            garage.selectDisplayedBuild(nextPos);
+            menuUI.resetScroll('garageInspector');
+          }
+        }
         audio.playMenuMove();
-      } else if ((nav.right || nav.down) && buildCount > 1) {
-        garage.selectDisplayedBuild((garage.getDisplayedBuildIndex() + 1) % buildCount);
-        menuUI.resetScroll('garageInspector');
-        audio.playMenuMove();
+      } else if (jp.a && menuNav.garageFleetDock) {
+        audio.playMenuSelect();
+        menuNav.garageFleetDock = false;
+        openDock(false);
       } else if (jp.a) {
         audio.playMenuSelect();
         garageInspectorLocked = false;
@@ -9611,6 +9679,7 @@ window.addEventListener('keydown', (e) => {
       const targetId = ids[Math.max(0, Math.min(ids.length - 1, vehicleSelectIdx))];
       if (targetId === 'veh-select-cancel') { audio.playMenuBack(); closeVehicleSelectModal(); }
       else if (targetId === 'veh-select-garage') goToGarageFromVehicleSelect();
+      else if (targetId === 'veh-select-remove-p2') removePlayer2FromVehicleSelect();
       else if (targetId && targetId.startsWith('veh-select-')) {
         confirmVehicleSelect(Number(targetId.slice('veh-select-'.length)));
       }
@@ -9947,6 +10016,10 @@ function readPlayer2Input() {
 // ---------------------------------------------------------------------------
 // Simulation, Camera & Main Loop
 // ---------------------------------------------------------------------------
+function formatCareerTime(career) {
+  return formatHour(career?.hour, career?.minute);
+}
+
 function updateRankings() {
   const sorted = [...gameState.racers].sort((a, b) => b.totalProgress - a.totalProgress);
   sorted.forEach((r, idx) => { r.rank = idx + 1; });
@@ -10363,6 +10436,7 @@ function stepSimulation(dt) {
         }
       }
       gameState.worldClock = formatCareerClock(playerStore.getCareer());
+      gameState.worldTime = formatCareerTime(playerStore.getCareer());
       // Persist/display every completed in-game minute.
       if (worldClockAcc >= 1) flushWorldClock();
     } else if (isRacing && allHumansDone && !(activeRaceSession && activeRaceSession.liveAuthority)) {
@@ -10988,6 +11062,8 @@ function loop(now) {
     const renderOpts = {
       boulders: gameState.boulders,
       scenery: gameState.track ? gameState.track.scenery : null,
+      structures: gameState.track ? gameState.track.structures : null,
+      dummyCars: gameState.track ? gameState.track.dummyCars : null,
       waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
       isRain: gameState.isRain,
       weather: gameState.weather,

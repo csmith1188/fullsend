@@ -12,6 +12,8 @@ import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer, buildHorizonStrip } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { trailerWorldPose } from './physics.js';
+import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
+import { getStructureTexture, getStructureTextureVersion } from './structure-textures.js';
 
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
@@ -365,6 +367,81 @@ void main() {
 }
 `;
 
+// Map structures: true 3D triangles projected with the same Mode 7 camera model as the
+// raymarched terrain (clip.w = forward distance), so the hardware depth buffer correctly
+// interleaves buildings, hills and billboards.
+const STRUCTURE_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPos;    // world x, world y, elevation
+layout(location = 1) in vec2 aUV;
+layout(location = 2) in vec3 aNormal; // outward face normal (x, y, up)
+
+uniform vec3 uCamPos;
+uniform vec4 uCamBasis; // fx, fy, rx, ry
+uniform vec4 uProj;     // vpW, vpH, focalX, focalY
+uniform vec2 uProj2;    // horizonY, fovScale
+uniform vec2 uFog;      // fogStart, fogRange
+
+out vec2 vUV;
+out vec3 vNormal;
+out vec3 vWorld;
+out float vFog;
+
+const float Z_NEAR = 4.0;
+const float Z_FAR = 500.0;
+
+void main() {
+  vec2 d = aPos.xy - uCamPos.xy;
+  float z = dot(d, uCamBasis.xy);
+  float lat = dot(d, uCamBasis.zw);
+  float clipX = lat * (2.0 * uProj.z / (uProj2.y * uProj.x));
+  float clipY = z * (1.0 - 2.0 * uProj2.x / uProj.y) - (uCamPos.z - aPos.z) * 2.0 * uProj.w / uProj.y;
+  float clipZ = ((Z_FAR + Z_NEAR) * z - 2.0 * Z_NEAR * Z_FAR) / (Z_FAR - Z_NEAR);
+  gl_Position = vec4(clipX, clipY, clipZ, z);
+  vUV = aUV;
+  vNormal = aNormal;
+  vWorld = aPos;
+  vFog = clamp((z - uFog.x) / uFog.y, 0.0, 0.88);
+}
+`;
+
+const STRUCTURE_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUV;
+in vec3 vNormal;
+in vec3 vWorld;
+in float vFog;
+
+uniform sampler2D uTex;
+uniform vec3 uCamPos;
+uniform float uAmbient;
+uniform vec3 uFogColor;
+uniform vec3 uLightDir;
+
+out vec4 fragColor;
+
+void main() {
+  // Cull faces turned away from the camera (also lets a chase cam inside a building see out)
+  vec3 toCam = uCamPos - vWorld;
+  if (dot(vNormal, toCam) <= 0.0) discard;
+  vec4 tex = texture(uTex, vUV);
+  if (tex.a < 0.5) discard;
+  float diff = max(dot(normalize(vNormal), uLightDir), 0.0);
+  float shade = 0.58 + 0.52 * diff;
+  vec3 col = min(tex.rgb * shade * uAmbient, vec3(1.0));
+  col = mix(col, uFogColor, vFog);
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+const STRUCTURE_LIGHT = (() => {
+  const l = [-0.5, -0.35, 0.8];
+  const len = Math.hypot(l[0], l[1], l[2]);
+  return [l[0] / len, l[1] / len, l[2] / len];
+})();
+
 const RAIN_VS = `#version 300 es
 precision highp float;
 
@@ -437,6 +514,7 @@ export class WebGLMode7Renderer {
     this._initBillboardBatch();
     this._initRainBuffer();
     this._initStaticTextures();
+    this._initStructurePass();
 
     this.trackColorTex = null;
     this.trackHeightWaterTex = null;
@@ -461,8 +539,137 @@ export class WebGLMode7Renderer {
       this._initBillboardBatch();
       this._initRainBuffer();
       this._initStaticTextures();
+      this._initStructurePass();
       this.setMapAssets(this.assets, null);
     });
+  }
+
+  _initStructurePass() {
+    const gl = this.gl;
+    const sp = createProgram(gl, STRUCTURE_VS, STRUCTURE_FS);
+    this.structProg = sp;
+    this.sLoc = {
+      uCamPos: gl.getUniformLocation(sp, 'uCamPos'),
+      uCamBasis: gl.getUniformLocation(sp, 'uCamBasis'),
+      uProj: gl.getUniformLocation(sp, 'uProj'),
+      uProj2: gl.getUniformLocation(sp, 'uProj2'),
+      uFog: gl.getUniformLocation(sp, 'uFog'),
+      uTex: gl.getUniformLocation(sp, 'uTex'),
+      uAmbient: gl.getUniformLocation(sp, 'uAmbient'),
+      uFogColor: gl.getUniformLocation(sp, 'uFogColor'),
+      uLightDir: gl.getUniformLocation(sp, 'uLightDir'),
+    };
+
+    this.structVao = gl.createVertexArray();
+    gl.bindVertexArray(this.structVao);
+    this.structVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.structVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, 4, gl.STATIC_DRAW);
+    const stride = STRUCTURE_VERTEX_FLOATS * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 3 * 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 5 * 4);
+    gl.bindVertexArray(null);
+
+    // Neutral grey stand-in while a texture image is loading (or missing)
+    this.structFallbackTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.structFallbackTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([150, 146, 140, 255]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+    this._structSource = null;  // structures array the VBO was built from
+    this._structBatches = [];   // [{ name, first, count }]
+    this._structTexGL = new Map(); // texture name -> { tex, image }
+  }
+
+  _syncStructureGeometry(structures) {
+    if (this._structSource === structures) return;
+    this._structSource = structures;
+    const gl = this.gl;
+    const groups = new Map();
+    for (const s of structures) {
+      const mesh = buildStructureMesh(s);
+      for (const slot of STRUCTURE_MESH_SLOTS) {
+        const tris = mesh[slot];
+        if (!tris.length) continue;
+        const name = structureTextureFor(s, slot);
+        let arr = groups.get(name);
+        if (!arr) {
+          arr = [];
+          groups.set(name, arr);
+        }
+        for (let i = 0; i < tris.length; i++) arr.push(tris[i]);
+      }
+    }
+    let total = 0;
+    for (const arr of groups.values()) total += arr.length;
+    const data = new Float32Array(total);
+    const batches = [];
+    let off = 0;
+    for (const [name, arr] of groups) {
+      data.set(arr, off);
+      batches.push({ name, first: off / STRUCTURE_VERTEX_FLOATS, count: arr.length / STRUCTURE_VERTEX_FLOATS });
+      off += arr.length;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.structVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, total > 0 ? data : new Float32Array(1), gl.STATIC_DRAW);
+    this._structBatches = batches;
+  }
+
+  _getStructureGLTexture(name) {
+    const entry = getStructureTexture(name);
+    if (!entry || !entry.loaded || !entry.image) return this.structFallbackTex;
+    const cached = this._structTexGL.get(name);
+    if (cached && cached.image === entry.image) return cached.tex;
+    const gl = this.gl;
+    const tex = cached ? cached.tex : gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, entry.image);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    this._structTexGL.set(name, { tex, image: entry.image, version: getStructureTextureVersion() });
+    return tex;
+  }
+
+  _renderStructures(structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB) {
+    if (!structures || structures.length === 0) return;
+    this._syncStructureGeometry(structures);
+    if (!this._structBatches.length) return;
+    const gl = this.gl;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+
+    gl.useProgram(this.structProg);
+    const fx = Math.cos(camera.angle);
+    const fy = Math.sin(camera.angle);
+    gl.uniform3f(this.sLoc.uCamPos, camera.x, camera.y, camera.z);
+    gl.uniform4f(this.sLoc.uCamBasis, fx, fy, -fy, fx);
+    gl.uniform4f(this.sLoc.uProj, vpW, vpH, focalX, focalY);
+    gl.uniform2f(this.sLoc.uProj2, horizonY, MODE7.fovScale);
+    gl.uniform2f(this.sLoc.uFog, MODE7.fogStart, MODE7.fogEnd - MODE7.fogStart);
+    gl.uniform1f(this.sLoc.uAmbient, weatherMode.ambient);
+    gl.uniform3f(this.sLoc.uFogColor, fogR, fogG, fogB);
+    gl.uniform3f(this.sLoc.uLightDir, STRUCTURE_LIGHT[0], STRUCTURE_LIGHT[1], STRUCTURE_LIGHT[2]);
+    gl.uniform1i(this.sLoc.uTex, 0);
+    gl.activeTexture(gl.TEXTURE0);
+
+    gl.bindVertexArray(this.structVao);
+    for (const batch of this._structBatches) {
+      gl.bindTexture(gl.TEXTURE_2D, this._getStructureGLTexture(batch.name));
+      gl.drawArrays(gl.TRIANGLES, batch.first, batch.count);
+    }
+    gl.bindVertexArray(null);
   }
 
   resize() {
@@ -1087,16 +1294,24 @@ export class WebGLMode7Renderer {
     gl.bindVertexArray(this.terrainVao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
+    // 2b. Textured 3D map structures (depth-tested against terrain, occlude billboards)
+    if (options && options.structures && options.structures.length) {
+      this._renderStructures(options.structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB);
+    }
+
     // -----------------------------------------------------------------------
     // 3. Hardware Depth-Tested Billboards, Ground Shadows, & 3D Particles
     // -----------------------------------------------------------------------
     const boulders = options && options.boulders ? options.boulders : null;
     const scenery = options && options.scenery ? options.scenery : null;
     this._rivalRacerId = (options && options.rivalRacerId) || null;
+    // Parked dummy cars draw through the racer sprite path (but cast no headlights)
+    const dummyCars = options && options.dummyCars;
+    const billboardRacers = dummyCars && dummyCars.length ? racers.concat(dummyCars) : racers;
     this._renderBillboards(
       camera,
       horizonY,
-      racers,
+      billboardRacers,
       particles,
       vpX,
       vpY,
@@ -1481,6 +1696,7 @@ export class WebGLMode7Renderer {
         const r = item.racer;
         const isTrailer = Boolean(item.trailerSheet);
         const sheet = item.trailerSheet || getRacerSpriteSheet(this.assets, r);
+        if (!sheet) continue;
         const dw = SPRITE_SHEET.frameW * item.scale;
         const dh = SPRITE_SHEET.frameH * item.scale;
         const bounce = !isTrailer && r.bounceOffset ? r.bounceOffset * item.scale : 0;

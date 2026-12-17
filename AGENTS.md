@@ -14,6 +14,8 @@ npm start                              # Run Express + WebSocket server (default
 npm run init-db                        # Initialize SQLite schema (db/init.sql -> db/database.db)
 npm run migrate                        # Run init-db + all db/migrate-*.js scripts
 npm run generate-assets                # Regenerate all track PNGs & 16-angle vehicle sprites in public/assets/
+npm run generate-structure-textures    # Create the starter structure textures in public/assets/structures/ (keeps existing files; --force overwrites)
+npm run map-editor                     # Standalone Map Editor (default http://127.0.0.1:3002), incl. Structures mode
 npm run garage-studio                  # Launch standalone Advanced Garage Studio (default http://127.0.0.1:3004)
 node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simulation across Blue Square maps
 node tools/test-part-plugins.mjs       # Verify part auto-discovery, hook stacking, and template parity
@@ -42,7 +44,9 @@ Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_C
 Imported by **both** the browser client and Node.js (`server/*.mjs`, `tools/*.mjs`):
 - `public/src/config.js` — Constants (`SCREEN_W=480`, `SCREEN_H=270`, `SPEED_SCALE=2.34375`, `GEAR_RATIOS`, `SURFACE_PHYSICS`, `VEHICLES`, `applyBuildToSpec`, `applyTuneToSpec`).
 - `public/src/track-data.js` — `CUPS`, `MAPS`, `SURFACE_TYPES`, `SURFACE_COLORS`, spline/branch builders.
-- `public/src/track.js` — Runtime `Track` (surface/heightmap sampling, spline progress, branches, start grid).
+- `public/src/track.js` — Runtime `Track` (surface/heightmap sampling, spline progress, branches, start grid, structures). `getHeightAt` includes structure roofs; `getTerrainHeightAt` is raw terrain.
+- `public/src/structures.js` — `mapDef.structures` geometry: normalize/clamp, 15° angle snap, lowest-ground base seating, roof/peak profile, push-out collision, mesh builder. Rendered by `mode7-webgl.js` (3D textured mesh) and `mode7.js` (software fallback); textures load via browser-only `structure-textures.js` from `public/assets/structures/`.
+- `public/src/dummy-cars.js` — `mapDef.dummyCars` parked vehicles: normalize, look (vehicle body + paint), ground seating, and two-circle collision items that `Track.setDummyCars` appends to `track.collidableScenery` (so physics/AI/online server need no extra paths). Renderers draw `options.dummyCars` through the racer sprite path (`getDummyCarSpriteSheet` in `assets.js` tints per body+paint). It reads `VEHICLES` lazily because config.js → physics.js → dummy-cars.js is an import cycle.
 - `public/src/parts-data.js` — Chassis catalog, quality tiers, build stat calculator, and `PARTS_CATALOG` auto-discovered via `public/src/parts-registry.js` from `public/src/parts/<category>/*.js`, with deterministic plugin hooks in `public/src/part-hooks.js`.
 - `public/src/vehicle-templates.js` — Isomorphic shared vehicle template store backed by `public/data/vehicle-templates.json` (used by AI builds, teacher builds, Balance Sim, Garage Studio, and balance tests).
 - `public/src/physics.js` — 60 Hz arcade rallycross physics (`createRacer`, `stepRacerPhysics`, `resolveRacerCollisions`, `updateParticles`).

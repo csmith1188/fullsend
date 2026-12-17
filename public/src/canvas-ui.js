@@ -5010,7 +5010,7 @@ export class CanvasMenuUI {
         label: 'DOCK',
         variant: 'gold',
         font: FONT.SMALL,
-        focusId: null,
+        focusId,
         onClick: vm.actions.openDock,
       });
     }
@@ -8186,7 +8186,35 @@ export class CanvasMenuUI {
     // Footer Buttons
     const btnY = fy + fh - 60;
     const showGarageBtn = entries.length === 0 && vsm.canGoToGarage;
-    if (showGarageBtn) {
+    const showRemoveP2Btn = entries.length === 0 && vsm.canRemovePlayer2;
+    if (showRemoveP2Btn) {
+      const btnW = 260;
+      this._drawButton(ctx, {
+        id: 'veh-select-remove-p2',
+        x: Math.round(UI_W * 0.5 - btnW - 10),
+        y: btnY,
+        w: btnW,
+        h: DIM.BTN_H,
+        label: 'REMOVE PLAYER 2',
+        variant: 'gold',
+        font: FONT.BODY,
+        disabled: Boolean(vsm.busy),
+        focusId,
+        onClick: vm.actions.removePlayer2FromVehicleSelect,
+      });
+      this._drawButton(ctx, {
+        id: 'veh-select-cancel',
+        x: Math.round(UI_W * 0.5 + 10),
+        y: btnY,
+        w: 220,
+        h: DIM.BTN_H,
+        label: 'BACK',
+        variant: 'danger',
+        font: FONT.BODY,
+        focusId,
+        onClick: vm.actions.closeVehicleSelect,
+      });
+    } else if (showGarageBtn) {
       const btnW = 220;
       this._drawButton(ctx, {
         id: 'veh-select-garage',
