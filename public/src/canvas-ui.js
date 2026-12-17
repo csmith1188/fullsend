@@ -162,6 +162,8 @@ export class CanvasMenuUI {
     }
     this._officeHubImg = new Image();
     this._officeHubImg.src = 'assets/ui/office-hub.png';
+    this._calendarImg = new Image();
+    this._calendarImg.src = 'assets/ui/calendar.png';
 
     this.resize();
     this._bindEvents();
@@ -1781,6 +1783,7 @@ export class CanvasMenuUI {
     else if (m === 'FACEPLACE') this._renderFaceSpace(ctx, vm, bgFocusId);
     else if (m === 'RAINFOREST') this._renderRainforest(ctx, vm, bgFocusId);
     else if (m === 'LEDGER') this._renderLedger(ctx, vm, bgFocusId);
+    else if (m === 'CALENDAR') this._renderCalendar(ctx, vm, bgFocusId);
     else if (m === 'PAUSED') this._renderPause(ctx, vm, bgFocusId);
     else if (m === 'FINISHED') this._renderFinish(ctx, vm, bgFocusId);
 
@@ -4581,6 +4584,248 @@ export class CanvasMenuUI {
   }
 
   /**
+   * Office Calendar: assets/ui/calendar.png drawn 960 wide (centered). Holds on the photo,
+   * then scrolls until the image bottom meets the screen bottom, leaving the SMTWTFS grid
+   * in view. Each day cell lists the contest map per cup (Sun-Fri) or TOURNAMENT (Sat).
+   */
+  _renderCalendar(ctx, vm, focusId) {
+    const cal = vm.calendarView;
+    const IMG_W = 1024;
+    const IMG_H = 1536;
+    const dw = 960;
+    const scale = dw / IMG_W;
+    const dh = Math.round(IMG_H * scale);
+    const ox = Math.round((UI_W - dw) * 0.5);
+    const t = cal ? cal.scrollT : 1;
+    const ease = t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2;
+    const oy = Math.round(-(dh - UI_H) * ease);
+
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(0, 0, UI_W, UI_H);
+    const img = this._calendarImg;
+    const imgReady = img && img.complete && img.naturalWidth > 0;
+    if (imgReady) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, ox, oy, dw, dh);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#f3e6cf';
+      ctx.fillRect(ox, oy, dw, dh);
+    }
+
+    // Click anywhere during the intro to jump to the grid (buttons registered later win).
+    if (t < 1 && vm.actions.skipCalendarIntro) {
+      this._registerHit({ id: 'calendar-skip', x: 0, y: 0, w: UI_W, h: UI_H, onClick: vm.actions.skipCalendarIntro });
+    }
+
+    if (cal) {
+      // Printed grid, image pixels (sampled from the PNG's grid lines): cell interiors.
+      const COLS = [[44, 181], [187, 315], [321, 446], [451, 577], [583, 708], [714, 842], [847, 980]];
+      const ROWS = [[939, 1042], [1047, 1145], [1150, 1245], [1250, 1348], [1354, 1460]];
+      const sx = (x) => ox + x * scale;
+      const sy = (y) => oy + y * scale;
+      const cellRect = (row, col) => {
+        const x = Math.round(sx(COLS[col][0]));
+        const y = Math.round(sy(ROWS[row][0]));
+        return { x, y, w: Math.round(sx(COLS[col][1])) - x, h: Math.round(sy(ROWS[row][1])) - y };
+      };
+
+      // Month label on the navy band above the grid.
+      const bandY = Math.round(sy(826));
+      if (bandY > -30 && bandY < UI_H + 30) {
+        ctx.save();
+        ctx.font = FONT.HEAD;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'center';
+        const label = `${cal.monthLabel}  ·  ${cal.yearLabel}`;
+        const lw = Math.ceil(ctx.measureText(label).width) + 36;
+        const lx = Math.round(UI_W * 0.5 - lw * 0.5);
+        ctx.fillStyle = '#1a1c45';
+        ctx.fillRect(lx, bandY - 17, lw, 34);
+        ctx.strokeStyle = COL.gold;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(lx + 1, bandY - 16, lw - 2, 32);
+        ctx.fillStyle = COL.black;
+        ctx.fillText(label, UI_W * 0.5 + 2, bandY + 3);
+        ctx.fillStyle = COL.gold;
+        ctx.fillText(label, UI_W * 0.5, bandY + 1);
+        ctx.restore();
+      }
+
+      // Lay days onto the 5-row grid; a 6th week shares row 5 (e.g. 23/30).
+      const grid = Array.from({ length: 5 }, () => Array.from({ length: 7 }, () => []));
+      for (const cell of cal.cells) {
+        const slot = cal.firstWeekday + cell.day - 1;
+        const row = Math.min(4, Math.floor(slot / 7));
+        grid[row][slot % 7].push(cell);
+      }
+      for (let row = 0; row < 5; row++) {
+        for (let col = 0; col < 7; col++) {
+          const list = grid[row][col];
+          if (!list.length) continue;
+          const r = cellRect(row, col);
+          if (r.y + r.h < 0 || r.y > UI_H) continue;
+          if (list.length === 1) {
+            this._drawCalendarDay(ctx, list[0], r, false);
+          } else {
+            const half = Math.floor(r.h / 2);
+            this._drawCalendarDay(ctx, list[0], { x: r.x, y: r.y, w: r.w, h: half - 1 }, true);
+            this._drawCalendarDay(ctx, list[1], { x: r.x, y: r.y + half + 1, w: r.w, h: r.h - half - 1 }, true);
+            ctx.strokeStyle = '#1b1f4a';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(r.x + 2, r.y + half);
+            ctx.lineTo(r.x + r.w - 2, r.y + half);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    // Gutter controls: BACK, previous / next month.
+    this._drawButton(ctx, {
+      id: 'calendar-back',
+      x: 20,
+      y: 20,
+      w: 120,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.closeCalendar,
+    });
+    const arrowW = 110;
+    const arrowH = 110;
+    const arrowY = Math.round(UI_H * 0.5 - arrowH * 0.5);
+    this._drawButton(ctx, {
+      id: 'calendar-prev',
+      x: Math.round((ox - arrowW) * 0.5),
+      y: arrowY,
+      w: arrowW,
+      h: arrowH,
+      label: '◀',
+      font: FONT.TITLE,
+      disabled: !cal || !cal.canPrev,
+      focusId,
+      onClick: vm.actions.calendarPrev,
+    });
+    this._drawButton(ctx, {
+      id: 'calendar-next',
+      x: Math.round(ox + dw + (UI_W - ox - dw - arrowW) * 0.5),
+      y: arrowY,
+      w: arrowW,
+      h: arrowH,
+      label: '▶',
+      font: FONT.TITLE,
+      disabled: !cal || !cal.canNext,
+      focusId,
+      onClick: vm.actions.calendarNext,
+    });
+  }
+
+  /** One calendar day: number, today/past marks, contest maps per cup or TOURNAMENT stamp. */
+  _drawCalendarDay(ctx, cell, r, compact) {
+    const INK = '#1b1f4a';
+    const fitFont = (text, maxW, maxPx, minPx) => {
+      for (let px = maxPx; px > minPx; px--) {
+        ctx.font = `700 ${px}px "Courier New", Consolas, monospace`;
+        if (ctx.measureText(text).width <= maxW) return px;
+      }
+      ctx.font = `700 ${minPx}px "Courier New", Consolas, monospace`;
+      return minPx;
+    };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.w, r.h);
+    ctx.clip();
+
+    // Day number
+    const numPx = compact ? 14 : 19;
+    ctx.font = `900 ${numPx}px "Courier New", Consolas, monospace`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = INK;
+    ctx.fillText(String(cell.day), r.x + 4, r.y + 3);
+
+    const tourney = cell.events.length === 1 && cell.events[0].kind === 'tournament';
+    if (tourney) {
+      // Red rubber-stamp TOURNAMENT
+      const cx = r.x + r.w * 0.5 + (compact ? 10 : 0);
+      const cy = r.y + r.h * (compact ? 0.5 : 0.56);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-0.12);
+      const px = fitFont('TOURNAMENT', r.w - (compact ? 34 : 18), compact ? 12 : 16, 8);
+      ctx.font = `900 ${px}px "Courier New", Consolas, monospace`;
+      const tw = Math.ceil(ctx.measureText('TOURNAMENT').width) + 10;
+      const th = px + 8;
+      ctx.strokeStyle = '#c0282d';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-tw / 2, -th / 2, tw, th);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#c0282d';
+      ctx.fillText('TOURNAMENT', 0, 1);
+      if (!compact) {
+        ctx.font = '700 10px "Courier New", Consolas, monospace';
+        ctx.fillStyle = INK;
+        ctx.fillText('ENTER BY NOON', 0, th / 2 + 10);
+      }
+      ctx.restore();
+    } else {
+      if (!compact) {
+        ctx.font = '700 10px "Courier New", Consolas, monospace';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = '#5a5f86';
+        ctx.fillText('7PM', r.x + r.w - 4, r.y + 5);
+      }
+      const n = cell.events.length;
+      const left = compact ? r.x + 24 : r.x + 3;
+      const top = compact ? r.y + 2 : r.y + 25;
+      const lineH = Math.floor((r.y + r.h - 2 - top) / Math.max(1, n));
+      const tabW = r.x + r.w - 3 - left;
+      cell.events.forEach((ev, i) => {
+        const y = top + i * lineH;
+        const tabH = Math.max(8, lineH - 2);
+        ctx.fillStyle = ev.color || COL.gold;
+        ctx.fillRect(left, y, tabW, tabH);
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.fillRect(left, y + tabH - 2, tabW, 2);
+        const maxPx = Math.min(compact ? 10 : 13, tabH - 2);
+        fitFont(ev.text, tabW - 6, maxPx, 7);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#101225';
+        ctx.fillText(this._fitText(ctx, ev.text, tabW - 6), left + 3, y + tabH * 0.5 + 1);
+      });
+    }
+
+    if (cell.isPast) {
+      ctx.fillStyle = 'rgba(243, 230, 207, 0.55)';
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.strokeStyle = 'rgba(27, 31, 74, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(r.x + 4, r.y + r.h - 4);
+      ctx.lineTo(r.x + r.w - 4, r.y + 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (cell.isToday) {
+      ctx.save();
+      ctx.strokeStyle = '#e0242b';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4);
+      ctx.restore();
+    }
+  }
+
+  /**
    * Cedar Valley Garage main hub: title bar over the Office Hub picture. Each menu item is
    * a region of the art (image pixel rects from assets/Mechanic's Garage Office Hub outlines.png);
    * the focused/hovered one gets a red outline plus a caption pill.
@@ -4605,6 +4850,7 @@ export class CanvasMenuUI {
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(img, ox, oy, dw, dh);
       ctx.restore();
+      this._drawOfficeHubClock(ctx, vm, ox, oy, scale);
     } else {
       ctx.fillStyle = COL.frameBg;
       ctx.fillRect(ox, oy, dw, dh);
@@ -4617,7 +4863,7 @@ export class CanvasMenuUI {
       laptop: [[713, 416, 948, 575]],
       ledger: [[949, 460, 1270, 578]],
       garage: [[1376, 159, 1610, 220], [1351, 222, 1612, 643]],
-      leave: [[517, 822, 1307, 934]],
+      leave: [[517, 750, 1307, 934]],
     };
     const toScreen = ([x0, y0, x1, y1]) => {
       const x = Math.round(ox + x0 * scale);
@@ -4717,6 +4963,72 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.openSettings,
     });
+  }
+
+  /**
+   * Live analog clock over the wall clock painted in office-hub.png. Hour/minute hands show the
+   * career time (career.hour/minute, which doesn't advance in the hub); the second hand just sweeps.
+   * Geometry is in image pixels: pivot (712, 199.5), cream face ~36px radius.
+   */
+  _drawOfficeHubClock(ctx, vm, ox, oy, scale) {
+    const cx = ox + 712 * scale;
+    const cy = oy + 199.5 * scale;
+    const r = 36 * scale;
+    const hour = Number(vm.career?.hour) || 0;
+    const minute = Number(vm.career?.minute) || 0;
+    const TAU = Math.PI * 2;
+    const minAngle = (minute / 60) * TAU;
+    const hourAngle = (((hour % 12) + minute / 60) / 12) * TAU;
+    const secAngle = ((performance.now() / 60000) % 1) * TAU;
+
+    ctx.save();
+    // Repaint the face to hide the painted hands.
+    const face = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.94);
+    face.addColorStop(0, 'rgb(253,199,153)');
+    face.addColorStop(0.8, 'rgb(251,194,148)');
+    face.addColorStop(1, 'rgb(236,186,145)');
+    ctx.fillStyle = face;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.94, 0, TAU);
+    ctx.fill();
+
+    // Hour ticks (heavier at 12/3/6/9).
+    ctx.strokeStyle = '#1e1919';
+    ctx.lineCap = 'butt';
+    for (let i = 0; i < 12; i += 1) {
+      const a = (i / 12) * TAU;
+      const major = i % 3 === 0;
+      const r0 = r * (major ? 0.66 : 0.72);
+      const r1 = r * 0.86;
+      ctx.lineWidth = Math.max(1, (major ? 3 : 2) * scale);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.sin(a) * r0, cy - Math.cos(a) * r0);
+      ctx.lineTo(cx + Math.sin(a) * r1, cy - Math.cos(a) * r1);
+      ctx.stroke();
+    }
+
+    const hand = (angle, len, width, color, tail = 0) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, width * scale);
+      ctx.beginPath();
+      ctx.moveTo(cx - Math.sin(angle) * tail, cy + Math.cos(angle) * tail);
+      ctx.lineTo(cx + Math.sin(angle) * len, cy - Math.cos(angle) * len);
+      ctx.stroke();
+    };
+    ctx.lineCap = 'round';
+    hand(hourAngle, r * 0.5, 4.5, '#1e1919');
+    hand(minAngle, r * 0.76, 3.2, '#1e1919');
+    hand(secAngle, r * 0.82, 1.4, '#c81e1e', r * 0.18);
+
+    ctx.fillStyle = '#1e1919';
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(1.5, 3 * scale), 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = '#c81e1e';
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(1, 1.5 * scale), 0, TAU);
+    ctx.fill();
+    ctx.restore();
   }
 
   _renderWorldStop(ctx, vm, focusId) {

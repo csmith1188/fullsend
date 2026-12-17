@@ -428,6 +428,15 @@ Every cash movement is stored server-side as an itemized row in the SQLite `ledg
   - B backs out.
 - Resetting the career clears the ledger. Migration 018 backfills existing saves from the old 80-receipt `career_json` ledger.
 
+### Calendar (Hub → Calendar)
+A wall calendar (`public/assets/ui/calendar.png`) opens on its photo. After 1 second it scrolls down to the month grid. Any button or click skips the scroll.
+- It opens on the current career month. You can view any month from **June (Year 1)** to **July (Year 2)**, the championship deadline.
+- **Sun–Fri** cells list that day's 7 PM contest map for each cup, color-coded Green Circle, Blue Square and Black Diamond. The weekday picks the map index (Sun = map 1 … Fri = map 6).
+- **Saturday** cells are stamped **TOURNAMENT** (enter by noon).
+- Today has a red outline. Past days are faded and crossed out.
+- Weekdays carry over between months (June 1, Year 1 is a Sunday). In a month that needs six weeks, days 30 and 31 share a split cell with the day one week earlier (e.g. 24/31).
+- **Controls:** Left/right (or the on-screen arrows) change the month. B, Escape or BACK returns to the hub.
+
 ---
 
 ## 9. Cups, Tracks & Race Rules

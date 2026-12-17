@@ -101,6 +101,11 @@ import {
   SPONSOR_MODAL_TEXT,
   MONTH_NAMES,
   clockMinutes,
+  weekdayIndex,
+  daysInMonth,
+  compareDates,
+  CAREER_START,
+  CAREER_DEADLINE,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
 import { getShopProfile, findPoiAt, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
@@ -2679,7 +2684,7 @@ function hubMainSpots() {
   const leave = hubLeaveAction();
   return [
     { key: 'trophy', label: 'TROPHY ROOM', onClick: () => setHubRoom('trophy') },
-    { key: 'calendar', label: 'CALENDAR', onClick: () => setHubRoom('calendar') },
+    { key: 'calendar', label: 'CALENDAR', onClick: () => openCalendar() },
     { key: 'laptop', label: 'LAPTOP', onClick: () => setHubRoom('laptop') },
     { key: 'ledger', label: 'LEDGER', onClick: () => openLedger() },
     { key: 'garage', label: 'GARAGE', onClick: () => openGarage('GARAGE_HUB') },
@@ -2735,13 +2740,134 @@ function hubActionsForRoom(room) {
       { label: 'FISH TROPHIES — EMPTY SHELF', onClick: () => {} },
     ];
   }
-  if (room === 'calendar') {
-    const c = playerStore.getCareer();
-    return [
-      { label: formatCareerDate(c), onClick: () => {} },
-    ];
-  }
   return hubMainSpots();
+}
+
+// ---------------------------------------------------------------------------
+// Calendar (Office): pinup photo scrolls down to a month grid of contests/tournaments
+// ---------------------------------------------------------------------------
+const CALENDAR_HOLD_MS = 1000;
+const CALENDAR_SCROLL_MS = 1500;
+const CALENDAR_MONTH_FULL = Object.freeze([
+  '', 'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
+  'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER',
+]);
+
+/** Month index (yearOffset * 12 + month) so the viewable range is a simple clamp. */
+function calendarMonthKey(month, yearOffset) {
+  return (Number(yearOffset) || 0) * 12 + (Number(month) || 1);
+}
+
+function calendarMonthRange() {
+  return {
+    min: calendarMonthKey(CAREER_START.month, CAREER_START.yearOffset),
+    max: calendarMonthKey(CAREER_DEADLINE.month, CAREER_DEADLINE.yearOffset),
+  };
+}
+
+function openCalendar() {
+  const career = playerStore.getCareer();
+  const { min, max } = calendarMonthRange();
+  const key = Math.max(min, Math.min(max, calendarMonthKey(career.month, career.yearOffset)));
+  gameState.mode = 'CALENDAR';
+  gameState.hubRoom = 'main';
+  gameState.calendarView = {
+    month: ((key - 1) % 12) + 1,
+    yearOffset: Math.floor((key - 1) / 12),
+    openedAt: performance.now(),
+  };
+  syncUICanvasVisibility();
+}
+
+function closeCalendar() {
+  gameState.calendarView = null;
+  setHubRoom('main', 'calendar');
+}
+
+/** 0 = photo at the top, 1 = scrolled to the date grid. */
+function calendarScrollT(view = gameState.calendarView) {
+  if (!view) return 1;
+  const t = (performance.now() - view.openedAt - CALENDAR_HOLD_MS) / CALENDAR_SCROLL_MS;
+  return Math.max(0, Math.min(1, t));
+}
+
+function skipCalendarIntro() {
+  const view = gameState.calendarView;
+  if (!view || calendarScrollT(view) >= 1) return false;
+  view.openedAt = performance.now() - CALENDAR_HOLD_MS - CALENDAR_SCROLL_MS;
+  return true;
+}
+
+function calendarShiftMonth(dir) {
+  const view = gameState.calendarView;
+  if (!view) return false;
+  skipCalendarIntro();
+  const { min, max } = calendarMonthRange();
+  const cur = calendarMonthKey(view.month, view.yearOffset);
+  const next = Math.max(min, Math.min(max, cur + (dir < 0 ? -1 : 1)));
+  if (next === cur) return false;
+  view.month = ((next - 1) % 12) + 1;
+  view.yearOffset = Math.floor((next - 1) / 12);
+  audio.playMenuMove();
+  return true;
+}
+
+function handleCalendarNav(nav, jp) {
+  if (jp.b) {
+    audio.playMenuBack();
+    closeCalendar();
+    return;
+  }
+  if (nav.left) calendarShiftMonth(-1);
+  else if (nav.right) calendarShiftMonth(1);
+  else if (nav.up || nav.down || jp.a || jp.start) skipCalendarIntro();
+}
+
+function buildCalendarView() {
+  const view = gameState.calendarView;
+  if (!view || gameState.mode !== 'CALENDAR') return null;
+  const { month, yearOffset } = view;
+  const career = playerStore.getCareer();
+  const { min, max } = calendarMonthRange();
+  const key = calendarMonthKey(month, yearOffset);
+  const days = daysInMonth(month, yearOffset);
+  const firstWeekday = weekdayIndex({ month, day: 1, yearOffset });
+  const cells = [];
+  for (let day = 1; day <= days; day++) {
+    const date = { month, day, yearOffset };
+    const weekday = (firstWeekday + day - 1) % 7;
+    const cmp = compareDates(date, career);
+    const events = [];
+    if (weekday === 6) {
+      events.push({ kind: 'tournament', text: 'TOURNAMENT' });
+    } else {
+      const mapIdx = contestMapIndex(date);
+      for (const cup of CUPS) {
+        const maps = getMapsByCup(cup.id);
+        const map = maps[mapIdx % maps.length] || maps[0];
+        if (map) events.push({ kind: 'contest', text: map.name, color: cup.color, cupId: cup.id });
+      }
+    }
+    cells.push({
+      day,
+      weekday,
+      isToday: cmp === 0,
+      isPast: cmp < 0,
+      events,
+    });
+  }
+  return {
+    month,
+    yearOffset,
+    monthLabel: CALENDAR_MONTH_FULL[month] || MONTH_NAMES[month] || '',
+    yearLabel: `YEAR ${yearOffset + 1}`,
+    firstWeekday,
+    days,
+    cells,
+    canPrev: key > min,
+    canNext: key < max,
+    scrollT: calendarScrollT(view),
+  };
 }
 
 /**
@@ -8056,6 +8182,13 @@ const uiActions = {
     menuNav.ledgerZone = 'LIST';
     menuNav.ledgerRowIdx = idx;
   },
+  calendarPrev: () => calendarShiftMonth(-1),
+  calendarNext: () => calendarShiftMonth(1),
+  closeCalendar: () => {
+    audio.playMenuBack();
+    closeCalendar();
+  },
+  skipCalendarIntro: () => skipCalendarIntro(),
   hubBack: () => {
     const room = gameState.hubRoom;
     // Back on the main hub menu always picks LEAVE (or END DAY / LEAVE after 6 PM).
@@ -8548,6 +8681,9 @@ function handleMenuBack() {
     audio.playMenuBack();
     if (menuNav.ledgerZone === 'LIST') menuNav.ledgerZone = 'FILTERS';
     else closeLedger();
+  } else if (m === 'CALENDAR') {
+    audio.playMenuBack();
+    closeCalendar();
   } else if (m === 'TIMETRIAL_MENU') {
     if (menuNav.ttRow > 0) {
       audio.playMenuBack();
@@ -9264,6 +9400,8 @@ function handleGamepadMenuActions(pads) {
     }
   } else if (m === 'LEDGER') {
     handleLedgerNav(nav, jp);
+  } else if (m === 'CALENDAR') {
+    handleCalendarNav(nav, jp);
   } else if (m === 'ONLINE_SINGLE_MENU') {
     if (jp.a || jp.start) {
       audio.playMenuSelect();
@@ -9890,7 +10028,7 @@ window.addEventListener('keydown', (e) => {
   } else if (m === 'PAUSED') {
     if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
     else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
-  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
+  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'CALENDAR' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
     if (e.code === 'Escape') handleMenuBack();
   } else if (m === 'FINISHED') {
     const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
@@ -10235,6 +10373,7 @@ function stepSimulation(dt) {
     gameState.mode === 'FACEPLACE' ||
     gameState.mode === 'RAINFOREST' ||
     gameState.mode === 'LEDGER' ||
+    gameState.mode === 'CALENDAR' ||
     gameState.mode === 'TIMETRIAL_MENU' ||
     gameState.mode === 'TOURNAMENT_MENU' ||
     gameState.mode === 'CONTEST_MENU'
@@ -10778,6 +10917,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     rfCategory,
     rfNotice: notices.rf,
     ledgerView: gameState.mode === 'LEDGER' ? ledger.getView() : null,
+    calendarView: buildCalendarView(),
     finishData,
     activeQuiz: quizState,
     activeConfirm,
