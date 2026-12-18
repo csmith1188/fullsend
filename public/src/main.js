@@ -3187,9 +3187,18 @@ function worldPlayerInTownFence() {
   return Boolean(p && isInTimeStop(p.x, p.y));
 }
 
+/** The store's current copy of the world car (worldDriveBuild goes stale after a server refresh). */
+function getWorldDriveStoreBuild() {
+  if (!worldDriveBuild || worldDriveBuild.isMinivan) return worldDriveBuild;
+  const fresh = playerStore.getBuilds().find((b) => b && b.id === worldDriveBuild.id);
+  if (fresh) worldDriveBuild = fresh;
+  return worldDriveBuild;
+}
+
 function findStorePartByUid(uid) {
-  if (!uid || !worldDriveBuild || !worldDriveBuild.parts) return null;
-  const parts = worldDriveBuild.parts;
+  const build = getWorldDriveStoreBuild();
+  if (!uid || !build || !build.parts) return null;
+  const parts = build.parts;
   for (const key of Object.keys(parts)) {
     const slot = parts[key];
     if (Array.isArray(slot)) {
@@ -3283,13 +3292,15 @@ function recomputeWorldPlayerFromLiveBuild(racer) {
   }
 }
 
+/** Repairs every part broken inside the fence this drive. Returns how many were fixed. */
 function repairWorldFenceBrokenParts() {
   const p = gameState.player;
   const uids = gameState.worldFenceBrokenUids;
   if (!p || !p.liveBuild || !uids || uids.size === 0) {
     if (p) p.integrity = Math.max(p.integrity, 25);
-    return;
+    return 0;
   }
+  const repaired = uids.size;
   const parts = p.liveBuild.parts || {};
   for (const uid of uids) {
     for (const key of Object.keys(parts)) {
@@ -3311,6 +3322,7 @@ function repairWorldFenceBrokenParts() {
   p.dnfReason = null;
   p.integrity = 100;
   recomputeWorldPlayerFromLiveBuild(p);
+  return repaired;
 }
 
 let worldTowInFlight = false;
@@ -3357,7 +3369,8 @@ async function executeWorldTowHome() {
   const live = getWorldDriveLiveBuild();
   if (inTown) {
     // Blue tow: free-repair fence breaks only; parts broken outside the fence stay broken.
-    repairWorldFenceBrokenParts();
+    // Fence breaks are never sent to the server, so only the outside-fence ones get persisted.
+    const repaired = repairWorldFenceBrokenParts();
     const stayBroken = collectBrokenPartUidsFromBuild(live);
     await persistWorldBrokenParts(stayBroken);
     const tick = await flushWorldClock();
@@ -3370,8 +3383,11 @@ async function executeWorldTowHome() {
       worldTowInFlight = false;
       return;
     }
-    garage.syncUI();
     returnToGarageHub();
+    if (repaired > 0) {
+      notices.garage = `Towed to Cedar Valley Garage. ${repaired} part${repaired === 1 ? '' : 's'} broken in town repaired.`;
+    }
+    garage.syncUI();
     worldTowInFlight = false;
     return;
   }
@@ -10748,8 +10764,8 @@ function updatePartBreakAlerts(dt) {
         maybeCommitSinglePartBreak(ev.uid);
         if (gameState.sessionMode === 'WORLD') {
           syncWorldBrokenUidToStore(ev.uid, true);
-          // OOB / drowning wreck damage is never free-repaired by the blue tow.
-          if (!ev.wreck && isInTimeStop(p1.x, p1.y)) {
+          // Every part broken inside the 1024px fence is free-repaired by the blue tow.
+          if (isInTimeStop(p1.x, p1.y)) {
             if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
             gameState.worldFenceBrokenUids.add(ev.uid);
           }
@@ -10763,7 +10779,7 @@ function updatePartBreakAlerts(dt) {
     for (const ev of events) {
       pushPartBreakAlert(2, ev);
       if (ev.uid && gameState.sessionMode === 'WORLD') {
-        if (!ev.wreck && isInTimeStop(p2.x, p2.y)) {
+        if (isInTimeStop(p2.x, p2.y)) {
           if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
           gameState.worldFenceBrokenUids.add(ev.uid);
         }
@@ -11030,9 +11046,7 @@ function stepSimulation(dt) {
       const p = gameState.player;
       if (p) {
         const inTown = isInTimeStop(p.x, p.y);
-        if (!inTown && gameState.worldFenceBrokenUids && gameState.worldFenceBrokenUids.size > 0) {
-          gameState.worldFenceBrokenUids.clear();
-        }
+        // Fence breaks stay on the list for the whole drive; leaving the fence does not forget them.
         const poi = findPoiAt(p.x, p.y);
         const frozen = inTown || Boolean(poi);
         if (!poi) {
