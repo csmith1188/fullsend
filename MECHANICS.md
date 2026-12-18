@@ -438,6 +438,8 @@ A wall calendar opens on the current month's photo (`public/assets/ui/calendar/<
 - **Sun–Fri** cells list that day's 7 PM contest map for each cup, color-coded Green Circle, Blue Square and Black Diamond. The weekday picks the map index (Sun = map 1 … Fri = map 6).
 - **Saturday** cells are stamped **TOURNAMENT** (enter by noon).
 - Today has a red outline. Past days are faded and crossed out.
+- A past day shows a **blue ribbon** if you won a contest that day, or a **gold trophy** if you won a tournament. Tournament wins from before dates were recorded (`career.tournamentWins`) have no trophy.
+- A **tree icon** beside the weather icon marks a day when a Rainforest.com delivery is due (noon). It clears once the order is delivered.
 - Weekdays carry over between months (June 1, Year 1 is a Sunday). In a month that needs six weeks, days 30 and 31 share a split cell with the day one week earlier (e.g. 24/31).
 - **Controls:** Left/right, a sideways swipe or the on-screen arrows change the month, on the photo or the dates. From the dates, Up selects BACK and Up again slides up to the photo (or swipe down / wheel up). Down, A, a tap, swipe up or wheel down returns to the dates. B, Escape or BACK returns to the hub.
 

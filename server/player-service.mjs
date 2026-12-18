@@ -65,6 +65,11 @@ import {
   buildMorningEvents,
   MORNING_EVENT_CAP,
   ensureWeatherForecast,
+  isRainyDay,
+  addDays,
+  compareDates,
+  CAREER_START,
+  CAREER_DEADLINE,
 } from '../public/src/career-calendar.js';
 import { getShopProfile } from '../public/src/world-pois.js';
 import {
@@ -2671,9 +2676,24 @@ export async function applyTeacherDevCommand(db, userId, command, args = []) {
       }
       case 'day': {
         const n = argv[0] == null ? 1 : Number(argv[0]);
-        if (!Number.isInteger(n) || n < 1 || n > 60) return fail('Usage: day [1-60]  (runs normal day-end processing)');
-        for (let i = 0; i < n; i++) advanceCareerDayOnState(state, { userId });
-        message = `Advanced ${n} day${n === 1 ? '' : 's'}: ${devCareerSummary(state)}`;
+        if (!Number.isInteger(n) || n === 0 || Math.abs(n) > 60) {
+          return fail('Usage: day [N]  (1 to 60 ends days normally, -1 to -60 goes back)');
+        }
+        const target = addDays(career, n);
+        if (compareDates(target, CAREER_START) < 0 || compareDates(target, CAREER_DEADLINE) > 0) {
+          const label = (d) => `${d.month}/${d.day} year ${d.yearOffset + 1}`;
+          return fail(`Out of bounds: ${label(target)}. DAY must land between ${label(CAREER_START)} and ${label(CAREER_DEADLINE)}.`);
+        }
+        if (n > 0) {
+          for (let i = 0; i < n; i++) advanceCareerDayOnState(state, { userId });
+        } else {
+          // Going back only moves the date: sales, deliveries and races are not undone.
+          career.month = target.month;
+          career.day = target.day;
+          career.yearOffset = target.yearOffset;
+        }
+        const count = Math.abs(n);
+        message = `${n > 0 ? 'Advanced' : 'Went back'} ${count} day${count === 1 ? '' : 's'}: ${devCareerSummary(state)}`;
         break;
       }
       case 'money': {
@@ -2687,6 +2707,19 @@ export async function applyTeacherDevCommand(db, userId, command, args = []) {
           recordLedger(career, { kind: 'adjust', amount: state.money - before, label: 'DEV CONSOLE' });
         }
         message = `Money: $${state.money}`;
+        break;
+      }
+      case 'weather': {
+        career.weatherForecast = [];
+        ensureWeatherForecast(career);
+        // An unread Morning Report must not keep announcing rain that was rerolled away.
+        const report = career.morningReport;
+        if (report && Array.isArray(report.events) && !isRainyDay(career)) {
+          report.events = report.events.filter((e) => e && e.kind !== 'rainToday');
+          if (!report.events.length) career.morningReport = null;
+        }
+        const days = career.weatherForecast.map((e) => `${e.month}/${e.day} ${e.rain ? 'RAIN' : 'DRY'}`);
+        message = `Weather rerolled (today first):\n${days.slice(0, 4).join('  ·  ')}\n${days.slice(4).join('  ·  ')}`;
         break;
       }
       case 'unlock':

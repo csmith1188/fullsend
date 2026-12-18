@@ -4861,6 +4861,73 @@ export class CanvasMenuUI {
     ctx.restore();
   }
 
+  /** Small evergreen (Rainforest.com delivery due) centered at (cx, cy), about `s` px tall. */
+  _drawCalendarTreeIcon(ctx, cx, cy, s) {
+    ctx.save();
+    ctx.fillStyle = '#7a4a22';
+    ctx.fillRect(cx - s * 0.08, cy + s * 0.28, s * 0.16, s * 0.22);
+    ctx.fillStyle = '#1f9d4d';
+    ctx.strokeStyle = '#0d4f27';
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - s * 0.5);
+    ctx.lineTo(cx + s * 0.27, cy - s * 0.1);
+    ctx.lineTo(cx + s * 0.14, cy - s * 0.1);
+    ctx.lineTo(cx + s * 0.4, cy + s * 0.3);
+    ctx.lineTo(cx - s * 0.4, cy + s * 0.3);
+    ctx.lineTo(cx - s * 0.14, cy - s * 0.1);
+    ctx.lineTo(cx - s * 0.27, cy - s * 0.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Blue first-place rosette with two tails (contest win) centered at (cx, cy), `s` px tall. */
+  _drawCalendarRibbon(ctx, cx, cy, s) {
+    const ry = cy - s * 0.16;
+    const rad = s * 0.32;
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#0c2560';
+    ctx.lineWidth = 1.5;
+    ctx.fillStyle = '#1d4fb8';
+    for (const dir of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(cx, ry + rad * 0.4);
+      ctx.lineTo(cx + dir * s * 0.12, cy + s * 0.5);
+      ctx.lineTo(cx + dir * s * 0.2, cy + s * 0.39);
+      ctx.lineTo(cx + dir * s * 0.33, cy + s * 0.42);
+      ctx.lineTo(cx + dir * s * 0.2, ry + rad * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    // Pleated edge
+    ctx.fillStyle = '#2f6fe4';
+    ctx.beginPath();
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const r = i % 2 ? rad * 0.86 : rad * 1.06;
+      ctx.lineTo(cx + Math.cos(a) * r, ry + Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f7f9ff';
+    ctx.beginPath();
+    ctx.arc(cx, ry, rad * 0.58, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = `900 ${Math.round(rad * 0.95)}px "Courier New", Consolas, monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#1d4fb8';
+    ctx.fillText('1', cx, ry + 1);
+    ctx.restore();
+  }
+
   /** One calendar day: number, today/past marks, contest maps per cup or TOURNAMENT stamp. */
   _drawCalendarDay(ctx, cell, r, compact) {
     const INK = '#1b1f4a';
@@ -4896,15 +4963,28 @@ export class CanvasMenuUI {
       }
     }
 
-    const tourney =cell.events.length === 1 && cell.events[0].kind === 'tournament';
+    // Rainforest.com delivery due: tree beside the weather icon (or in its place if there is none).
+    if (cell.delivery) {
+      if (compact) {
+        this._drawCalendarTreeIcon(ctx, r.x + (cell.weather ? 31 : 12), r.y + 27, 16);
+      } else {
+        ctx.font = `900 ${numPx}px "Courier New", Consolas, monospace`;
+        const numW = Math.ceil(ctx.measureText(String(cell.day)).width);
+        this._drawCalendarTreeIcon(ctx, r.x + 4 + numW + (cell.weather ? 38 : 15), r.y + 13, 20);
+      }
+    }
+    // Split cells keep their icons in a left column; widen it when both icons show.
+    const iconCol = cell.delivery && cell.weather ? 42 : 24;
+
+    const tourney = cell.events.length === 1 && cell.events[0].kind === 'tournament';
     if (tourney) {
       // Red rubber-stamp TOURNAMENT
-      const cx = r.x + r.w * 0.5 + (compact ? 10 : 0);
+      const cx = r.x + r.w * 0.5 + (compact ? iconCol * 0.5 - 2 : 0);
       const cy = r.y + r.h * (compact ? 0.5 : 0.56);
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(-0.12);
-      const px = fitFont('TOURNAMENT', r.w - (compact ? 34 : 18), compact ? 12 : 16, 8);
+      const px = fitFont('TOURNAMENT', r.w - (compact ? iconCol + 10 : 18), compact ? 12 : 16, 8);
       ctx.font = `900 ${px}px "Courier New", Consolas, monospace`;
       const tw = Math.ceil(ctx.measureText('TOURNAMENT').width) + 10;
       const th = px + 8;
@@ -4930,7 +5010,7 @@ export class CanvasMenuUI {
         ctx.fillText('7PM', r.x + r.w - 4, r.y + 5);
       }
       const n = cell.events.length;
-      const left = compact ? r.x + 24 : r.x + 3;
+      const left = compact ? r.x + iconCol : r.x + 3;
       const top = compact ? r.y + 2 : r.y + 25;
       const lineH = Math.floor((r.y + r.h - 2 - top) / Math.max(1, n));
       const tabW = r.x + r.w - 3 - left;
@@ -4959,6 +5039,18 @@ export class CanvasMenuUI {
       ctx.moveTo(r.x + 4, r.y + r.h - 4);
       ctx.lineTo(r.x + r.w - 4, r.y + 4);
       ctx.stroke();
+    }
+
+    // Wins stay bright on top of the past-day fade.
+    const prizeH = Math.min(r.h - 6, 78);
+    if (cell.wonContest) this._drawCalendarRibbon(ctx, r.x + r.w * 0.5, r.y + r.h * 0.5, prizeH);
+    if (cell.wonTournament) {
+      const cup = this._classTrophyImgs.gold;
+      if (cup.complete && cup.naturalWidth > 0) {
+        const cupW = prizeH * (cup.naturalWidth / cup.naturalHeight);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(cup, r.x + (r.w - cupW) * 0.5, r.y + (r.h - prizeH) * 0.5, cupW, prizeH);
+      }
     }
     ctx.restore();
 

@@ -2944,6 +2944,15 @@ function buildCalendarPage(month, yearOffset) {
   const career = playerStore.getCareer();
   const days = daysInMonth(month, yearOffset);
   const firstWeekday = weekdayIndex({ month, day: 1, yearOffset });
+  const daysOfMonth = (rows, pick) => new Set((Array.isArray(rows) ? rows : [])
+    .map(pick)
+    .filter((d) => d.month === month && d.yearOffset === yearOffset)
+    .map((d) => d.day));
+  const contestWinDays = daysOfMonth(career.contestWins, (w) => w);
+  const tournamentWinDays = daysOfMonth(career.tournamentWins, (w) => w);
+  const deliveryDays = daysOfMonth(career.pendingShipments, (s) => ({
+    month: s.arriveMonth, day: s.arriveDay, yearOffset: s.arriveYearOffset,
+  }));
   const cells = [];
   for (let day = 1; day <= days; day++) {
     const date = { month, day, yearOffset };
@@ -2969,6 +2978,9 @@ function buildCalendarPage(month, yearOffset) {
       events,
       // Only days already rolled (today .. 7 days out) show an icon.
       weather: forecast ? (forecast.rain ? 'rain' : 'clear') : null,
+      delivery: cmp >= 0 && deliveryDays.has(day),
+      wonContest: cmp < 0 && contestWinDays.has(day),
+      wonTournament: cmp < 0 && tournamentWinDays.has(day),
     });
   }
   return {

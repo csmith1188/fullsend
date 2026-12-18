@@ -45,7 +45,7 @@ import {
   ensureCareer,
 } from './player-service.mjs';
 import { recordLedger, CONTEST_START_HOUR, TOURNAMENT_FIRST_RACE_HOUR, RACE_END_HOUR, logCareerEvent, formatOrdinal } from '../public/src/career-calendar.js';
-import { contestMapIndex, bumpCareerStat, recordContestWin, isRainyDay } from '../public/src/career-calendar.js';
+import { contestMapIndex, bumpCareerStat, recordContestWin, recordTournamentWin, isRainyDay } from '../public/src/career-calendar.js';
 import { DNF_REASONS } from '../public/src/config.js';
 
 function cupDisplayName(cupId) {
@@ -1963,6 +1963,11 @@ export async function settleLiveTournamentRoundFinish(db, {
           }
           if (p1Rank === 1 || p2Rank === 1) {
             bumpCareerStat(ensureCareer(state), 'tournamentsWon', 1);
+            recordTournamentWin(ensureCareer(state), {
+              cupId: (cup && cup.id) || meta.cupId,
+              classId: descriptor.classId || 'STANDARD',
+              payout: finalPayout,
+            });
             stateChanged = true;
             const clearRes = applyCupClearToState(state, (cup && cup.id) || meta.cupId, descriptor.classId || 'STANDARD');
             if (clearRes.changed) {
@@ -2308,6 +2313,11 @@ export async function settleTournamentRoundFinish(db, {
           }
           if (p1Won || p2Won) {
             bumpCareerStat(ensureCareer(state), 'tournamentsWon', 1);
+            recordTournamentWin(ensureCareer(state), {
+              cupId: (cup && cup.id) || meta.cupId,
+              classId: descriptor.classId || 'STANDARD',
+              payout: finalPayout,
+            });
             stateChanged = true;
             const clearRes = applyCupClearToState(state, (cup && cup.id) || meta.cupId, descriptor.classId || 'STANDARD');
             if (clearRes.changed) {

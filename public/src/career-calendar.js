@@ -122,6 +122,7 @@ export function makeDefaultCareer() {
     morningReport: null,
     stats: makeDefaultCareerStats(),
     contestWins: [],
+    tournamentWins: [],
     weatherForecast: [],
     weatherForecastVersion: WEATHER_FORECAST_VERSION,
   };
@@ -200,6 +201,7 @@ export const CAREER_STAT_KEYS = Object.freeze([
   'contestsEntered', 'contestsWon', 'tournamentsEntered', 'tournamentsWon',
 ]);
 export const CONTEST_WIN_CAP = 500;
+export const TOURNAMENT_WIN_CAP = 200;
 
 export function makeDefaultCareerStats() {
   const out = {};
@@ -257,6 +259,21 @@ export function recordContestWin(career, { cupId, mapId = '', classId = 'STANDAR
   career.contestWins.push(row);
   if (career.contestWins.length > CONTEST_WIN_CAP) {
     career.contestWins.splice(0, career.contestWins.length - CONTEST_WIN_CAP);
+  }
+  return true;
+}
+
+/** Append a tournament win stamped with the current career date (oldest first, capped). */
+export function recordTournamentWin(career, { cupId, classId = 'STANDARD', payout = 0 } = {}) {
+  if (!career || typeof career !== 'object') return false;
+  const row = sanitizeContestWin({
+    cupId, classId, payout, month: career.month, day: career.day, yearOffset: career.yearOffset,
+  });
+  if (!row) return false;
+  if (!Array.isArray(career.tournamentWins)) career.tournamentWins = [];
+  career.tournamentWins.push(row);
+  if (career.tournamentWins.length > TOURNAMENT_WIN_CAP) {
+    career.tournamentWins.splice(0, career.tournamentWins.length - TOURNAMENT_WIN_CAP);
   }
   return true;
 }
@@ -488,6 +505,9 @@ export function sanitizeCareer(raw) {
     stats: sanitizeCareerStats(raw.stats),
     contestWins: Array.isArray(raw.contestWins)
       ? raw.contestWins.slice(-CONTEST_WIN_CAP).map(sanitizeContestWin).filter(Boolean)
+      : [],
+    tournamentWins: Array.isArray(raw.tournamentWins)
+      ? raw.tournamentWins.slice(-TOURNAMENT_WIN_CAP).map(sanitizeContestWin).filter(Boolean)
       : [],
     weatherForecast: Array.isArray(raw.weatherForecast)
       ? raw.weatherForecast.slice(0, WEATHER_FORECAST_DAYS + 8).map(sanitizeForecastEntry).filter(Boolean)
