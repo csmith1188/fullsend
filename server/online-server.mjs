@@ -29,6 +29,7 @@ import {
   stepBoulders,
 } from '../public/src/physics.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
+import { normalizeRaceInput } from '../public/src/race-sim.js';
 import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
 import { PrivateRaceRoom } from './private-race-room.mjs';
 import {
@@ -69,28 +70,6 @@ const LIVERY_RGB = [
   [186, 86, 255],
   [255, 128, 36],
 ];
-
-function clamp(v, lo, hi) {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-function sanitizeInput(raw) {
-  if (!raw || typeof raw !== 'object') {
-    return { throttle: 0, brake: 0, reverse: false, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
-  }
-  return {
-    throttle: clamp(Number(raw.throttle) || 0, 0, 1),
-    brake: clamp(Number(raw.brake) || 0, 0, 1),
-    reverse: Boolean(raw.reverse),
-    steer: clamp(Number(raw.steer) || 0, -1, 1),
-    lean: 0,
-    drift: Boolean(raw.drift),
-    boost: Boolean(raw.boost),
-    shiftUp: Boolean(raw.shiftUp),
-    shiftDown: Boolean(raw.shiftDown),
-    toggle4wd: Boolean(raw.toggle4wd),
-  };
-}
 
 function sendJson(ws, payload) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -293,7 +272,7 @@ class OnlineRaceRoom {
           playerMoney: h.playerMoney,
           connected: true,
           racer,
-          latestInput: sanitizeInput(null),
+          latestInput: normalizeRaceInput(null),
           latestReceivedSeq: 0,
           lastProcessedSeq: 0,
           pendingShiftUp: false,
@@ -412,7 +391,7 @@ class OnlineRaceRoom {
           racer.totalProgress = -100;
         }
         client.racer = racer;
-        client.latestInput = sanitizeInput(null);
+        client.latestInput = normalizeRaceInput(null);
         client.latestReceivedSeq = 0;
         client.lastProcessedSeq = 0;
         client.pendingShiftUp = false;
@@ -534,7 +513,7 @@ class OnlineRaceRoom {
     const seq = Number(msg.seq) | 0;
     if (seq <= client.latestReceivedSeq) return;
 
-    const input = sanitizeInput(msg.input);
+    const input = normalizeRaceInput(msg.input);
     client.latestReceivedSeq = seq;
     client.latestInput = {
       ...input,
@@ -693,10 +672,12 @@ class OnlineRaceRoom {
           client.pendingShiftUp = false;
           client.pendingShiftDown = false;
           client.pendingToggle4wd = false;
+          // Record the applied input (incl. the one-tick shift/4WD pulses) for top-5 disk replays
+          if (!r.exploded) this.inputRecorder.record(client.racerId, input);
         } else if (!r.exploded && !r.disconnected) {
           input = computeAIInput(r, this.track, this.racers, leadHuman, dt, this.totalLaps, this.boulders);
         } else {
-          input = sanitizeInput(null);
+          input = normalizeRaceInput(null);
         }
 
         stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
@@ -725,13 +706,6 @@ class OnlineRaceRoom {
 
       const sorted = [...this.racers].sort((a, b) => b.totalProgress - a.totalProgress);
       sorted.forEach((r, idx) => { r.rank = idx + 1; });
-
-      // Record server-applied inputs for humans for top-5 disk replays
-      for (const c of this.clients.values()) {
-        if (c.racer && !c.racer.finished && !c.racer.exploded) {
-          this.inputRecorder.record(c.racerId, c.latestInput);
-        }
-      }
 
       // Check finish condition for connected humans (60s grace window -> no-part-break DNF)
       const connectedHumans = Array.from(this.clients.values()).filter((c) => c.connected);

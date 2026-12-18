@@ -224,8 +224,8 @@ const BUILDS = [
   makeBuild('SUV V6 + Low-Gear OD',    { engine: 'engine_medium', transmission: 'trans_od_low' }),
   makeBuild('SUV V6 + Auto 4 Med',     { engine: 'engine_medium', transmission: 'trans_auto_med' }),
   // 4. Weight sweeps (same V6 / V8 / Diesel across chassis & armor)
-  makeBuild('Car + Inline-4 (Light)',  { chassisId: 'car', engine: 'engine_light', frontAxle: 'front_axle_independent', rearAxle: 'rear_axle_independent', tires: 'tires_28' }),
-  makeBuild('Car + Perf V8 + Turbo',   { chassisId: 'car', engine: 'engine_v8', frontAxle: 'front_axle_independent', rearAxle: 'rear_axle_independent', tires: 'tires_28', options: ['opt_turbo'] }),
+  makeBuild('Car + Inline-4 (Light)',  { chassisId: 'cars', engine: 'engine_light', frontAxle: 'front_axle_independent', rearAxle: 'rear_axle_independent', tires: 'tires_28' }),
+  makeBuild('Car + Perf V8 + Turbo',   { chassisId: 'cars', engine: 'engine_v8', frontAxle: 'front_axle_independent', rearAxle: 'rear_axle_independent', tires: 'tires_28', options: ['opt_turbo'] }),
   makeBuild('Truck + V8 (Heavy)',      { chassisId: 'truck', engine: 'engine_v8', frontAxle: 'front_axle_heavy', rearAxle: 'rear_axle_heavy', tires: 'tires_36' }),
   makeBuild('Truck + Diesel (Heavy)',  { chassisId: 'truck', engine: 'engine_diesel', frontAxle: 'front_axle_heavy', rearAxle: 'rear_axle_heavy', tires: 'tires_36' }),
   makeBuild('Truck + Diesel + Armor',  { chassisId: 'truck', engine: 'engine_diesel', frontAxle: 'front_axle_heavy', rearAxle: 'rear_axle_heavy', tires: 'tires_40', options: ['opt_stinger', 'opt_sliders', 'opt_armor', 'opt_roll_cage'] }),

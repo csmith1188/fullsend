@@ -762,6 +762,7 @@ export const DNF_REASONS = {
   FISHING: 'fishing',
   QUIT: 'quit',
   FORFEIT: 'forfeit',
+  TIME_LIMIT: 'time_limit',
 };
 
 export function getDnfBannerText(reason) {
@@ -776,6 +777,8 @@ export function getDnfBannerText(reason) {
       return 'QUIT!';
     case DNF_REASONS.FORFEIT:
       return 'FORFEITED!';
+    case DNF_REASONS.TIME_LIMIT:
+      return 'OUT OF TIME!';
     case DNF_REASONS.IMPACT:
     default:
       return 'WRECKED!';
@@ -794,6 +797,8 @@ export function getDnfShortLabel(reason) {
       return 'QUIT';
     case DNF_REASONS.FORFEIT:
       return 'FORFEIT';
+    case DNF_REASONS.TIME_LIMIT:
+      return 'OUT OF TIME';
     case DNF_REASONS.IMPACT:
     default:
       return 'WRECKED';

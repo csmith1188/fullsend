@@ -16,7 +16,7 @@ import {
   getWeatherMode,
 } from './config.js';
 import { MAPS, getCupById, getCupClassById, getTournamentLaps } from './track-data.js';
-import { computeBuildStats, cloneBuildForRace } from './parts-data.js';
+import { CHASSIS_CATALOG, computeBuildStats, cloneBuildForRace } from './parts-data.js';
 import {
   detachRaceExtras,
   buildRaceExtrasStash,
@@ -32,6 +32,16 @@ import {
 import { initAIProfile, computeAIInput } from './ai.js';
 import { isInTimeStop, WORLD_SPEED_CAP_MPH } from './world-pois.js';
 import { respawnWorldTraffic } from './world-drive.js';
+import {
+  RACER_STATE_FLOATS,
+  RACER_STATE_EXACT,
+  AI_STATE_FLOATS,
+  AI_STATE_EXACT,
+  AI_STATE_MAPS,
+  BOULDER_STATE_FLOATS,
+  BOULDER_STATE_EXACT,
+  specScalars,
+} from './sim/state-fields.js';
 
 export const SIM_PROTOCOL_VERSION = 4;
 export { EXTRA_PARTS, detachRaceExtras, reattachRaceExtras, buildRaceExtrasStash } from './race-extras.js';
@@ -302,9 +312,40 @@ function fnv1aUpdateBytes(h, data) {
   return h;
 }
 
+/** Hash a float at 1e-6 precision; NaN/Infinity/null get their own markers instead of reading as 0. */
+function hashFloat(h, v) {
+  if (v == null) return fnv1aUpdateInt32(h, 0x6e756c6c);
+  if (!Number.isFinite(v)) return fnv1aUpdateString(h, String(v));
+  return fnv1aUpdateFloat64(h, q6(v));
+}
+
+function hashExact(h, v) {
+  if (v == null) return fnv1aUpdateInt32(h, 0x6e756c6c);
+  if (typeof v === 'number') return fnv1aUpdateFloat64(h, v);
+  if (typeof v === 'boolean') return fnv1aUpdateInt32(h, v ? 1 : 2);
+  return fnv1aUpdateString(h, v);
+}
+
+/** Hash plain nested data (sorted keys; functions and typed-array views are skipped). */
+function hashPlainValue(h, v) {
+  if (typeof v === 'number') return hashFloat(h, v);
+  if (v == null || typeof v !== 'object') return typeof v === 'function' ? h : hashExact(h, v);
+  if (Array.isArray(v)) {
+    h = fnv1aUpdateInt32(h, v.length);
+    for (let i = 0; i < v.length; i++) h = hashPlainValue(h, v[i]);
+    return h;
+  }
+  if (ArrayBuffer.isView(v)) return h;
+  for (const key of Object.keys(v).sort()) {
+    h = fnv1aUpdateString(h, key);
+    h = hashPlainValue(h, v[key]);
+  }
+  return h;
+}
+
 /**
  * Compute a deterministic digest of the Track's physics-relevant decoded buffers
- * (surfaceData, heightValues, mudData, collidableScenery, dimensions).
+ * (surfaceData, heightValues, mudData, collidableScenery, water levels, structures, dimensions).
  * Used to verify byte-level parity between Browser canvas decoding and Node pngjs decoding.
  */
 export function computeTrackBufferDigest(track) {
@@ -340,7 +381,24 @@ export function computeTrackBufferDigest(track) {
     hScenery = fnv1aUpdateString(hScenery, item.type || '');
   }
 
-  const combined = `${hSurf.toString(16).padStart(8, '0')}:${hHeight.toString(16).padStart(8, '0')}:${hMud.toString(16).padStart(8, '0')}:${hScenery.toString(16).padStart(8, '0')}`;
+  let hWater = 0x811c9dc5;
+  if (track.waterLevelMap) {
+    hWater = fnv1aUpdateInt32(hWater, track.waterLevelMap.length);
+    for (let i = 0; i < track.waterLevelMap.length; i++) {
+      hWater = fnv1aUpdateInt32(hWater, Math.round(track.waterLevelMap[i] * 1024));
+    }
+  }
+
+  // Runtime structures carry derived geometry, so hash the authored definitions plus seated base.
+  let hStruct = 0x811c9dc5;
+  const structures = Array.isArray(track.structures) ? track.structures : [];
+  hStruct = fnv1aUpdateInt32(hStruct, structures.length);
+  for (let i = 0; i < structures.length; i++) {
+    hStruct = hashPlainValue(hStruct, structures[i]);
+  }
+
+  const hex = (h) => h.toString(16).padStart(8, '0');
+  const combined = [hSurf, hHeight, hMud, hScenery, hWater, hStruct].map(hex).join(':');
   return {
     mapId: track.mapDef ? track.mapDef.id : null,
     isRain: Boolean(track.isRain),
@@ -351,8 +409,18 @@ export function computeTrackBufferDigest(track) {
     heightHash: hHeight.toString(16).padStart(8, '0'),
     mudHash: hMud.toString(16).padStart(8, '0'),
     sceneryHash: hScenery.toString(16).padStart(8, '0'),
+    waterHash: hex(hWater),
+    structureHash: hex(hStruct),
     combined,
   };
+}
+
+/**
+ * Practice and the open world run maps that are not in MAPS (custom maps, the master map).
+ * Every mode that pays out or ranks must name a real MAPS entry.
+ */
+export function isNonCompetitiveMode(mode) {
+  return mode === 'PRACTICE' || mode === 'WORLD';
 }
 
 /**
@@ -383,7 +451,9 @@ export function buildRaceDescriptor({
   // { [buildId]: integrity } recorded at a track POI; contests/tournaments only.
   startIntegrityByBuild = null,
 }) {
-  const mapDef = MAPS.find((m) => m.id === mapId) || MAPS[0];
+  const mapDef = MAPS.find((m) => m.id === mapId)
+    || (isNonCompetitiveMode(mode) && mapId ? { id: mapId } : null);
+  if (!mapDef) throw new Error(`Unknown mapId for a ${mode} race: ${mapId}`);
   const weatherMode = getWeatherMode(weather, isRain != null ? Boolean(isRain) : undefined);
   const effectiveLaps = (Number.isFinite(totalLaps) && totalLaps > 0)
     ? Math.floor(totalLaps)
@@ -458,7 +528,8 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
   if (!descriptor || !track) {
     return { ok: false, code: 'INVALID_DESCRIPTOR', error: 'Missing race descriptor or track.' };
   }
-  const mapDef = MAPS.find((m) => m.id === descriptor.mapId);
+  const mapDef = MAPS.find((m) => m.id === descriptor.mapId)
+    || (isNonCompetitiveMode(descriptor.mode) ? track.mapDef : null);
   if (!mapDef) {
     return { ok: false, code: 'UNKNOWN_MAP', error: `Unknown mapId: ${descriptor.mapId}` };
   }
@@ -467,6 +538,11 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
   const p1Detached = detachRaceExtras(descriptor.p1Build, null);
   const p1Build = p1Detached.raceBuild;
   const p1CargoWeightLbs = 0;
+  for (const build of [p1Build, descriptor.player2Active ? descriptor.p2Build : null]) {
+    if (build && !CHASSIS_CATALOG[build.chassisId]) {
+      return { ok: false, code: 'UNKNOWN_CHASSIS', error: `Unknown chassisId: ${build.chassisId}` };
+    }
+  }
   const p1Stats = p1Build ? computeBuildStats(p1Build, { cargoWeightLbs: p1CargoWeightLbs }) : null;
   if (!p1Build || !p1Stats || (!allowIncomplete && !p1Stats.isRaceReady)) {
     return { ok: false, code: 'BUILD_NOT_READY', error: 'Player 1 build is not race-ready.' };
@@ -815,9 +891,20 @@ export function buildCheckpointEntry(tick, racers) {
   ];
 }
 
+function pickFields(src, fields) {
+  const out = {};
+  for (let i = 0; i < fields.length; i++) {
+    const v = src[fields[i]] ?? null;
+    // JSON has no Infinity/NaN (bestLapTime starts at Infinity), so spell them out.
+    out[fields[i]] = typeof v === 'number' && !Number.isFinite(v) ? String(v) : v;
+  }
+  return out;
+}
+
 /**
  * Capture a structured, JSON-serializable snapshot of all simulation-relevant state
  * for tick-by-tick differential testing and first-divergence diagnosis.
+ * Field coverage is declared once in sim/state-fields.js.
  */
 export function snapshotSimulationState(simState) {
   return {
@@ -826,93 +913,74 @@ export function snapshotSimulationState(simState) {
     racers: simState.racers.map((r) => ({
       id: r.id,
       playerNum: r.playerNum || 0,
-      x: r.x,
-      y: r.y,
-      z: r.z,
-      vx: r.vx,
-      vy: r.vy,
-      vz: r.vz,
-      heading: r.heading,
-      speed: r.speed,
-      integrity: r.integrity,
-      lap: r.lap,
-      sector: r.sector,
-      totalProgress: r.totalProgress,
-      splineIndex: r.splineIndex,
-      gear: r.gear,
-      rpm: r.rpm,
-      airborne: Boolean(r.airborne),
-      airTime: r.airTime,
-      boostTimer: r.boostTimer,
-      boostPadCooldown: r.boostPadCooldown,
-      collisionDamageCooldown: r.collisionDamageCooldown,
-      inclineDamageCooldown: r.inclineDamageCooldown,
-      finished: Boolean(r.finished),
-      exploded: Boolean(r.exploded),
-      finishTime: r.finishTime,
-      dnfReason: r.dnfReason || null,
-      breakRngState: r.breakRngState ?? null,
+      ...pickFields(r, RACER_STATE_FLOATS),
+      ...pickFields(r, RACER_STATE_EXACT),
       brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
-      activeDrivetrain: r.activeDrivetrain || null,
-      aiRngState: r.ai ? (r.ai.rngState ?? null) : null,
-      aiBranch: r.ai ? (r.ai.activeBranch ?? null) : null,
+      spec: specScalars(r.spec),
+      ai: r.ai
+        ? {
+            ...pickFields(r.ai, AI_STATE_FLOATS),
+            ...pickFields(r.ai, AI_STATE_EXACT),
+            ...Object.fromEntries(AI_STATE_MAPS.map((k) => [k, { ...(r.ai[k] || {}) }])),
+          }
+        : null,
     })),
     boulders: (simState.boulders || []).map((b) => ({
-      x: b.x,
-      y: b.y,
-      z: b.z,
-      vx: b.vx || 0,
-      vy: b.vy || 0,
-      hit: Boolean(b.hit),
-      despawned: Boolean(b.despawned),
+      ...pickFields(b, BOULDER_STATE_FLOATS),
+      ...pickFields(b, BOULDER_STATE_EXACT),
     })),
   };
 }
 
 /**
  * Fast FNV-1a hash of the full simulation state for lightweight per-tick parity checks.
+ * Covers the same fields as snapshotSimulationState.
  */
 export function hashSimulationState(simState) {
   let h = 0x811c9dc5;
   h = fnv1aUpdateInt32(h, simState.tick || 0);
+  h = hashFloat(h, simState.raceTime);
   for (let i = 0; i < simState.racers.length; i++) {
     const r = simState.racers[i];
-    h = fnv1aUpdateFloat64(h, r.x);
-    h = fnv1aUpdateFloat64(h, r.y);
-    h = fnv1aUpdateFloat64(h, r.z);
-    h = fnv1aUpdateFloat64(h, r.vx);
-    h = fnv1aUpdateFloat64(h, r.vy);
-    h = fnv1aUpdateFloat64(h, r.vz);
-    h = fnv1aUpdateFloat64(h, r.heading);
-    h = fnv1aUpdateFloat64(h, r.speed);
-    h = fnv1aUpdateFloat64(h, r.integrity);
-    h = fnv1aUpdateInt32(h, r.lap || 0);
-    h = fnv1aUpdateInt32(h, r.sector || 0);
-    h = fnv1aUpdateFloat64(h, r.totalProgress);
-    h = fnv1aUpdateInt32(h, r.gear || 1);
-    h = fnv1aUpdateInt32(h, r.airborne ? 1 : 0);
-    h = fnv1aUpdateInt32(h, r.finished ? 1 : 0);
-    h = fnv1aUpdateInt32(h, r.exploded ? 1 : 0);
-    h = fnv1aUpdateInt32(h, r.breakRngState || 0);
-    h = fnv1aUpdateInt32(h, Array.isArray(r.brokenPartUids) ? r.brokenPartUids.length : 0);
+    for (let f = 0; f < RACER_STATE_FLOATS.length; f++) h = hashFloat(h, r[RACER_STATE_FLOATS[f]]);
+    for (let f = 0; f < RACER_STATE_EXACT.length; f++) h = hashExact(h, r[RACER_STATE_EXACT[f]]);
+    h = hashPlainValue(h, r.brokenPartUids || []);
+    h = hashPlainValue(h, specScalars(r.spec));
     if (r.ai) {
-      h = fnv1aUpdateInt32(h, r.ai.rngState || 0);
+      for (let f = 0; f < AI_STATE_FLOATS.length; f++) h = hashFloat(h, r.ai[AI_STATE_FLOATS[f]]);
+      for (let f = 0; f < AI_STATE_EXACT.length; f++) h = hashExact(h, r.ai[AI_STATE_EXACT[f]]);
+      for (let f = 0; f < AI_STATE_MAPS.length; f++) h = hashPlainValue(h, r.ai[AI_STATE_MAPS[f]] || {});
     }
   }
   const boulders = simState.boulders || [];
   h = fnv1aUpdateInt32(h, boulders.length);
   for (let i = 0; i < boulders.length; i++) {
     const b = boulders[i];
-    h = fnv1aUpdateFloat64(h, b.x);
-    h = fnv1aUpdateFloat64(h, b.y);
-    h = fnv1aUpdateInt32(h, (b.hit ? 1 : 0) | (b.despawned ? 2 : 0));
+    for (let f = 0; f < BOULDER_STATE_FLOATS.length; f++) h = hashFloat(h, b[BOULDER_STATE_FLOATS[f]]);
+    for (let f = 0; f < BOULDER_STATE_EXACT.length; f++) h = hashExact(h, b[BOULDER_STATE_EXACT[f]]);
   }
   return h.toString(16).padStart(8, '0');
 }
 
+/** First difference between two plain values, as { path, a, b, delta? }, or null. */
+function firstPlainDiff(a, b, floatEps, path) {
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (a === b || Math.abs(a - b) <= floatEps) return null;
+    return { path, a, b, delta: a - b };
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const d = firstPlainDiff(a[key], b[key], floatEps, path ? `${path}.${key}` : key);
+      if (d) return d;
+    }
+    return null;
+  }
+  return (a ?? null) === (b ?? null) ? null : { path, a, b };
+}
+
 /**
  * Compare two snapshots from snapshotSimulationState and return the first difference,
- * or null if identical within floatEps.
+ * or null if identical within floatEps. Exact fields must match exactly.
  */
 export function diffSimulationSnapshots(a, b, floatEps = 1e-9) {
   if (!a || !b) return { field: 'snapshot', a: Boolean(a), b: Boolean(b) };
@@ -920,65 +988,24 @@ export function diffSimulationSnapshots(a, b, floatEps = 1e-9) {
   if (a.racers.length !== b.racers.length) {
     return { field: 'racers.length', a: a.racers.length, b: b.racers.length };
   }
-  const numFields = [
-    'x', 'y', 'z', 'vx', 'vy', 'vz', 'heading', 'speed', 'integrity',
-    'totalProgress', 'rpm', 'airTime', 'boostTimer', 'boostPadCooldown',
-    'collisionDamageCooldown', 'inclineDamageCooldown', 'finishTime',
-  ];
-  const exactFields = [
-    'id', 'playerNum', 'lap', 'sector', 'splineIndex', 'gear', 'airborne',
-    'finished', 'exploded', 'dnfReason', 'breakRngState', 'activeDrivetrain',
-    'aiRngState', 'aiBranch',
-  ];
   for (let i = 0; i < a.racers.length; i++) {
     const ra = a.racers[i];
     const rb = b.racers[i];
-    for (const f of exactFields) {
-      if (ra[f] !== rb[f]) {
-        return { tick: a.tick, racerIdx: i, racerId: ra.id, field: f, a: ra[f], b: rb[f] };
-      }
+    const at = { tick: a.tick, racerIdx: i, racerId: ra.id };
+    for (const f of ['id', 'playerNum', ...RACER_STATE_EXACT]) {
+      if ((ra[f] ?? null) !== (rb[f] ?? null)) return { ...at, field: f, a: ra[f], b: rb[f] };
     }
-    if (JSON.stringify(ra.brokenPartUids) !== JSON.stringify(rb.brokenPartUids)) {
-      return {
-        tick: a.tick,
-        racerIdx: i,
-        racerId: ra.id,
-        field: 'brokenPartUids',
-        a: ra.brokenPartUids,
-        b: rb.brokenPartUids,
-      };
-    }
-    for (const f of numFields) {
-      const va = ra[f];
-      const vb = rb[f];
-      if (va == null && vb == null) continue;
-      if (va == null || vb == null || Math.abs(va - vb) > floatEps) {
-        return {
-          tick: a.tick,
-          racerIdx: i,
-          racerId: ra.id,
-          field: f,
-          a: va,
-          b: vb,
-          delta: (va != null && vb != null) ? (va - vb) : null,
-        };
-      }
+    for (const f of ['brokenPartUids', ...RACER_STATE_FLOATS, 'spec', 'ai']) {
+      const d = firstPlainDiff(ra[f], rb[f], floatEps, f);
+      if (d) return { ...at, field: d.path, a: d.a, b: d.b, delta: d.delta ?? null };
     }
   }
   if (a.boulders.length !== b.boulders.length) {
     return { tick: a.tick, field: 'boulders.length', a: a.boulders.length, b: b.boulders.length };
   }
   for (let i = 0; i < a.boulders.length; i++) {
-    const ba = a.boulders[i];
-    const bb = b.boulders[i];
-    if (ba.hit !== bb.hit || ba.despawned !== bb.despawned) {
-      return { tick: a.tick, boulderIdx: i, field: 'state', a: ba, b: bb };
-    }
-    for (const f of ['x', 'y', 'z', 'vx', 'vy']) {
-      if (Math.abs(ba[f] - bb[f]) > floatEps) {
-        return { tick: a.tick, boulderIdx: i, field: f, a: ba[f], b: bb[f], delta: ba[f] - bb[f] };
-      }
-    }
+    const d = firstPlainDiff(a.boulders[i], b.boulders[i], floatEps, '');
+    if (d) return { tick: a.tick, boulderIdx: i, field: d.path, a: d.a, b: d.b, delta: d.delta ?? null };
   }
   return null;
 }

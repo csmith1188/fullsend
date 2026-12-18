@@ -20,8 +20,8 @@ import {
 } from '../server/digipog-reward-service.mjs';
 import {
   startTimeTrialSession,
-  startContestSession,
-  startTournamentSession,
+  startContestSession as startContestToday,
+  startTournamentSession as startTournamentToday,
   cancelRaceSession,
   settleLiveTimeTrialFinish,
   settleLiveContestFinish,
@@ -30,6 +30,17 @@ import {
 import { loadPlayerSave, savePlayerStateUnlocked, applyCupClearToState } from '../server/player-service.mjs';
 import { getCupById, getMapsByCup, getContestPrize, getTournamentPayout } from '../public/src/track-data.js';
 import { VEHICLES } from '../public/src/config.js';
+import { setCareerDay } from './test-support/career-day.mjs';
+
+async function startContestSession(db, opts) {
+  await setCareerDay(db, opts.userId, 'contest');
+  return startContestToday(db, opts);
+}
+
+async function startTournamentSession(db, opts) {
+  await setCareerDay(db, opts.userId, 'tournament');
+  return startTournamentToday(db, opts);
+}
 
 const TEST_API_KEY = 'super-secret-formbar-key-987654';
 const TEST_OWNER_FORMBAR_ID = 42;

@@ -34,7 +34,8 @@ function sendJson(ws, payload) {
 
 function isFiniteInput(raw) {
   if (!raw || typeof raw !== 'object') return makeNeutralInput();
-  return normalizeRaceInput(raw, { quantize: false });
+  // Quantized on receipt so the applied input and the recorded input are the same numbers.
+  return normalizeRaceInput(raw);
 }
 
 export class PrivateRaceRoom {
@@ -68,7 +69,8 @@ export class PrivateRaceRoom {
     this._breakCommitChain = Promise.resolve();
     this._committedBreakUids = new Set();
 
-    const mapDef = MAPS.find((m) => m.id === descriptor.mapId) || MAPS[0];
+    const mapDef = MAPS.find((m) => m.id === descriptor.mapId);
+    if (!mapDef) throw new Error(`Unknown mapId: ${descriptor.mapId}`);
     this.track = loadServerTrack(mapDef, Boolean(descriptor.isRain));
     this.sim = createRaceSimulation(descriptor, this.track);
     if (!this.sim.ok) throw new Error(this.sim.error);

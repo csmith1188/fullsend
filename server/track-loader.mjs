@@ -22,8 +22,9 @@ function decodePngFile(relAssetPath) {
  */
 export function loadServerTrack(mapDefOrId, isRain = false) {
   const mapDef = typeof mapDefOrId === 'string'
-    ? (MAPS.find((m) => m.id === mapDefOrId) || MAPS[0])
-    : (mapDefOrId || MAPS[0]);
+    ? MAPS.find((m) => m.id === mapDefOrId)
+    : mapDefOrId;
+  if (!mapDef) throw new Error(`Unknown map: ${mapDefOrId}`);
 
   const rainFlag = Boolean(isRain);
   const cacheKey = `${mapDef.id}:${rainFlag ? 'rain' : 'dry'}`;

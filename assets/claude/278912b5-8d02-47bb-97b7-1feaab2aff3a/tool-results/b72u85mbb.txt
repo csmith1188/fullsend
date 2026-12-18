@@ -1,0 +1,1026 @@
+function hash2(x, y) {
+  let h = (x * 374761393 + y * 668265263) ^ 0x5bf03635;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function setPx(buf, w, x, y, r, g, b, a = 255) {
+  if (x < 0 || y < 0 || x >= w) return;
+  const idx = (y * w + x) * 4;
+  if (idx < 0 || idx + 3 >= buf.length) return;
+  buf[idx] = clamp(Math.round(r), 0, 255);
+  buf[idx + 1] = clamp(Math.round(g), 0, 255);
+  buf[idx + 2] = clamp(Math.round(b), 0, 255);
+  buf[idx + 3] = clamp(Math.round(a), 0, 255);
+}
+
+// ---------------------------------------------------------------------------
+// 1. Track Map + Surface Map + Heightmap Generation (supports all maps + branches)
+// ---------------------------------------------------------------------------
+function generateTrackMaps(mapDef) {
+  const W = mapDef.size || 1024;
+  const H = mapDef.size || 1024;
+  const maxTerrainH = mapDef.maxHeight || MAX_TERRAIN_HEIGHT;
+  const TRACK_HALF_WIDTH = mapDef.trackHalfWidth || 46;
+  const WALL_OFFSET = mapDef.wallOffset || 76;
+  const dirtRanges = mapDef.dirtRanges || [[0.48, 0.96]];
+  const boostSpotList = mapDef.boostPads || [];
+  const rockSpotList = mapDef.rockPatches || [];
+  const crestSpotList = mapDef.dirtCrests || [];
+  const hillSpotList = mapDef.hills || [];
+  const dirtLowCfg = mapDef.dirtLowChannel || null;
+  const bankScale = mapDef.bankScale || 1.0;
+  const waveScale = mapDef.waveScale ?? 1.0;
+  const pitSpotList = mapDef.pitStrips || [];
+  const branchDefs = mapDef.branches || [];
+  const widthZoneList = mapDef.widthZones || [];
+  const overpassRampList = mapDef.overpassRamps || [];
+
+  const visual = Buffer.alloc(W * H * 4);
+  const surface = Buffer.alloc(W * H * 4);
+  const heightBuf = Buffer.alloc(W * H * 4);
+  const mudLayer = Buffer.alloc(W * H * 4);
+
+  const spline = buildTrackSpline(32, mapDef);
+  const N = spline.length;
+  let splineTotalLen = 0;
+  for (let i = 0; i < N; i++) {
+    const a = spline[i];
+    const b = spline[(i + 1) % N];
+    splineTotalLen += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+
+  function wrapAng(a) {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  }
+  const rawBank = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const prev = spline[(i - 8 + N) % N];
+    const next = spline[(i + 8) % N];
+    const dHeading = wrapAng(next.heading - prev.heading);
+    rawBank[i] = clamp(-dHeading * 2.4, -1, 1);
+  }
+  const splineBank = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    let sum = 0;
+    const rad = 10;
+    for (let k = -rad; k <= rad; k++) sum += rawBank[(i + k + N) % N];
+    splineBank[i] = sum / (rad * 2 + 1);
+  }
+
+  function smoothstep(edge0, edge1, x) {
+    const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  function getDirtBlend(t) {
+    let best = 0;
+    for (let i = 0; i < dirtRanges.length; i++) {
+      const [a, b] = dirtRanges[i];
+      const enter = smoothstep(a - 0.03, a + 0.03, t);
+      const exit = 1 - smoothstep(b - 0.03, b + 0.03, t);
+      const val = enter * exit;
+      if (val > best) best = val;
+    }
+    return best;
+  }
+
+  function getTrackDimsAtT(t, sp = null) {
+    let halfWidth = (sp && Number.isFinite(sp.halfWidth)) ? sp.halfWidth : TRACK_HALF_WIDTH;
+    let wallOffset = (sp && Number.isFinite(sp.wallOffset)) ? sp.wallOffset : WALL_OFFSET;
+    for (let i = 0; i < widthZoneList.length; i++) {
+      const wz = widthZoneList[i];
+      const fade = wz.fade ?? 0.025;
+      const enter = smoothstep(wz.tStart - fade, wz.tStart, t);
+      const exit = 1 - smoothstep(wz.tEnd, wz.tEnd + fade, t);
+      const blend = enter * exit;
+      if (blend > 0) {
+        halfWidth = halfWidth * (1 - blend) + wz.halfWidth * blend;
+        wallOffset = wallOffset * (1 - blend) + wz.wallOffset * blend;
+      }
+    }
+    return { halfWidth, wallOffset };
+  }
+
+  function evalTrackHeight(spIdx, lateral, x, y, localHalfWidth = TRACK_HALF_WIDTH) {
+    const sp = spline[spIdx];
+    const t = sp.t;
+    const latNorm = clamp(lateral / Math.max(8, localHalfWidth), -1, 1);
+    const dirtBlend = getDirtBlend(t);
+
+    let base =
+      (mapDef.hillBase ?? 12.0) +
+      (Math.sin(t * Math.PI * 2 - 0.5) * 4.2 +
+        Math.sin(t * Math.PI * 4 + 0.8) * 1.8) * waveScale;
+
+    // Dramatic steep hills for pro/Blue Square maps
+    for (let i = 0; i < hillSpotList.length; i++) {
+      const hDef = hillSpotList[i];
+      let dt = t - hDef.t;
+      if (dt < -0.5) dt += 1;
+      if (dt > 0.5) dt -= 1;
+      const halfSpan = hDef.span * 0.5;
+      if (Math.abs(dt) < halfSpan) {
+        const u = (dt + halfSpan) / hDef.span; // 0..1
+        // Smooth steep bell curve (sin^2 gives steep mid-slopes and rounded peaks)
+        const s = Math.sin(u * Math.PI);
+        base += hDef.height * s * s;
+      }
+    }
+
+    const bank = splineBank[spIdx];
+    const paveOffset = (latNorm * bank * 5.8 * bankScale) + Math.abs(bank) * 1.4 * bankScale;
+
+    // Narrow dirt zones suppress mounds & heavy whoops so tight dirt passes stay clean & drivable
+    const narrowScale = widthZoneList.length > 0 ? smoothstep(18, 34, localHalfWidth) : 1.0;
+
+    let dirtWhoops =
+      (Math.sin(x * 0.042 + y * 0.036) * 1.2 +
+        Math.cos(x * 0.028 - y * 0.048) * 0.9) * (0.25 + 0.75 * narrowScale);
+    const dirtCamber = latNorm * bank * 2.4 * narrowScale;
+
+    // Winding low-elevation channel in dirt sections:
+    // Cars with less lift can follow the winding low path safely (taking longer),
+    // while high-lift rigs can cut straight across the steep flanking mounds!
+    let lowPathFactor = 0; // 1 = right inside the winding low channel, 0 = on high mounds
+    let channelMoundOffset = 0;
+    if (dirtLowCfg && dirtBlend > 0.01 && narrowScale > 0.01) {
+      const freq = dirtLowCfg.freq || 15;
+      const phase = dirtLowCfg.phase || 0;
+      const amp = dirtLowCfg.amp || 0.72;
+      const chanW = dirtLowCfg.channelWidth || 0.25;
+      const moundH = dirtLowCfg.moundHeight || 7.5;
+      const lowCenter =
+        Math.sin(t * Math.PI * 2 * freq + phase) * (amp * 0.65) +
+        Math.sin(t * Math.PI * 2 * (freq * 1.65) + phase * 1.7) * (amp * 0.35);
+      const distFromLow = Math.abs(latNorm - lowCenter);
+      const moundBlend = smoothstep(chanW * 0.65, chanW * 1.65, distFromLow);
+      lowPathFactor = (1 - moundBlend) * dirtBlend * narrowScale;
+      const roughRipple =
+        (Math.sin(x * 0.055 - y * 0.045) * 1.3 + Math.cos(x * 0.038 + y * 0.062) * 1.0);
+      channelMoundOffset = (moundBlend * (moundH + roughRipple) - (1 - moundBlend) * 1.6) * narrowScale;
+      dirtWhoops *= (0.28 + 0.72 * moundBlend);
+    }
+
+    let crestBoost = 0;
+    let isCrest = false;
+    for (let i = 0; i < crestSpotList.length; i++) {
+      const c = crestSpotList[i];
+      let dt = t - (c.t - c.span * 0.5);
+      if (dt < -0.5) dt += 1;
+      if (dt > 0.5) dt -= 1;
+      if (dt >= 0 && dt <= c.span) {
+        const u = dt / c.span;
+        if (u < 0.70) {
+          const p = u / 0.70;
+          crestBoost = c.height * Math.sin(p * Math.PI * 0.5);
+        } else {
+          const p = (1.0 - u) / 0.30;
+          crestBoost = c.height * (p * p);
+        }
+        isCrest = u > 0.25 && u < 0.78;
+        break;
+      }
+    }
+    const dirtOffset = dirtWhoops + dirtCamber + crestBoost + channelMoundOffset;
+
+    return {
+      height: base + paveOffset * (1 - dirtBlend) + dirtOffset * dirtBlend,
+      baseHeight: base,
+      isCrest,
+      lowPathFactor,
+    };
+  }
+
+  const rawHeights = new Float32Array(W * H);
+  const isInterior = new Uint8Array(W * H);
+  const noBlur = new Uint8Array(W * H);
+
+  // Spatial grid for main spline
+  const CELL = 32;
+  const GRID_W = Math.ceil(W / CELL);
+  const grid = Array.from({ length: GRID_W * GRID_W }, () => []);
+  for (let i = 0; i < N; i++) {
+    const p = spline[i];
+    const gx = clamp(Math.floor(p.x / CELL), 0, GRID_W - 1);
+    const gy = clamp(Math.floor(p.y / CELL), 0, GRID_W - 1);
+    grid[gy * GRID_W + gx].push(i);
+  }
+
+  // Precompute branch splines & spatial grids (for shortcuts & asphalt bypasses)
+  const branches = branchDefs.map((bDef, bIdx) => {
+    const pts = buildBranchSpline(bDef.points, 24, {
+      halfWidth: bDef.halfWidth ?? 26,
+      wallOffset: bDef.wallOffset ?? 44,
+      terrainMix: getBranchTerrainMix(bDef),
+    });
+    const bGrid = Array.from({ length: GRID_W * GRID_W }, () => []);
+    for (let i = 0; i < pts.length; i++) {
+      const gx = clamp(Math.floor(pts[i].x / CELL), 0, GRID_W - 1);
+      const gy = clamp(Math.floor(pts[i].y / CELL), 0, GRID_W - 1);
+      bGrid[gy * GRID_W + gx].push(i);
+    }
+    const bPads = (bDef.boostSpots || []).map((uSpot) => {
+      const idx = clamp(Math.round(uSpot * (pts.length - 1)), 0, pts.length - 1);
+      const pt = pts[idx];
+      return { cx: pt.x, cy: pt.y, tx: pt.tx, ty: pt.ty, nx: pt.nx, ny: pt.ny, halfLen: 15, halfWid: 10 };
+    });
+    return { index: bIdx, def: bDef, pts, grid: bGrid, boostPads: bPads };
+  });
+
+  // Precompute boost pads
+  const boostPads = boostSpotList.map((spot) => {
+    const pt = sampleSplineAtT(spline, spot.t);
+    return {
+      cx: pt.x + pt.nx * spot.lateral,
+      cy: pt.y + pt.ny * spot.lateral,
+      tx: pt.tx,
+      ty: pt.ty,
+      nx: pt.nx,
+      ny: pt.ny,
+      halfLen: 15,
+      halfWid: 10,
+    };
+  });
+  for (const br of branches) {
+    for (const bp of br.boostPads) boostPads.push(bp);
+  }
+
+  // Precompute rock patches
+  const rockPatches = rockSpotList.map((spot) => {
+    const pt = sampleSplineAtT(spline, spot.t);
+    return {
+      cx: pt.x + pt.nx * spot.lateral,
+      cy: pt.y + pt.ny * spot.lateral,
+      r: spot.radius,
+    };
+  });
+
+  // Precompute optional mud patches (puddles) and mud strips (can appear anywhere:
+  // offtrack, pavement, dirt, or branches)
+  const mudPatchList = mapDef.mudPatches || [];
+  const mudPatches = mudPatchList.map((spot) => {
+    if (Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
+      return { cx: spot.x, cy: spot.y, r: spot.radius || 16 };
+    }
+    const pt = sampleSplineAtT(spline, spot.t);
+    return {
+      cx: pt.x + pt.nx * (spot.lateral || 0),
+      cy: pt.y + pt.ny * (spot.lateral || 0),
+      r: spot.radius || 16,
+    };
+  });
+  const mudStripList = mapDef.mudStrips || [];
+
+  // Precompute Rain-Weather Mud Layer zones:
+  // 1) Intentional designs from mapDef.rainMud (strips, elongated apex patches, branch bogs)
+  // 2) Deterministic "randomish" organic multi-lobe puddles scattered across dirt, shoulders & wet edges
+  const rainCfg = mapDef.rainMud || {};
+  const rainMudStrips = rainCfg.strips || [];
+  const rainMudBranchZones = rainCfg.branchZones || [];
+  const rainMudPuddles = [];
+
+  const addRainPuddle = (cx, cy, tx, ty, nx, ny, radius, stretch = 1.0) => {
+    const maxR = radius * Math.max(1, stretch) + 10;
+    rainMudPuddles.push({
+      cx, cy, tx, ty, nx, ny,
+      r: radius,
+      invStretch: 1 / Math.max(0.5, stretch),
+      minX: cx - maxR,
+      maxX: cx + maxR,
+      minY: cy - maxR,
+      maxY: cy + maxR,
+    });
+  };
+
+  for (const spot of (rainCfg.patches || [])) {
+    if (Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
+      addRainPuddle(spot.x, spot.y, 1, 0, 0, 1, spot.radius || 22, spot.stretch || 1.0);
+    } else {
+      const pt = sampleSplineAtT(spline, spot.t);
+      addRainPuddle(
+        pt.x + pt.nx * (spot.lateral || 0),
+        pt.y + pt.ny * (spot.lateral || 0),
+        pt.tx, pt.ty, pt.nx, pt.ny,
+        spot.radius || 22,
+        spot.stretch || 1.35
+      );
+    }
+  }
+
+  // Deterministic seeded PRNG (mulberry32) keyed by map ID for organic randomish mud puddles
+  let mudSeed = 2166136261 >>> 0;
+  for (let i = 0; i < mapDef.id.length; i++) {
+    mudSeed ^= mapDef.id.charCodeAt(i);
+    mudSeed = Math.imul(mudSeed, 16777619) >>> 0;
+  }
+  const randMud = () => {
+    mudSeed = (mudSeed + 0x6d2b79f5) >>> 0;
+    let z = mudSeed;
+    z = Math.imul(z ^ (z >>> 15), z | 1);
+    z ^= z + Math.imul(z ^ (z >>> 7), z | 61);
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const randomCount = rainCfg.randomCount ?? Math.round((W / 1024) * 14);
+  const sizeScale = Math.sqrt(W / 1024);
+  for (let i = 0; i < randomCount; i++) {
+    // Pick a t away from the starting grid (0.045 .. 0.935)
+    let t = 0.045 + randMud() * 0.89;
+    // Bias ~60% of randomish puddles toward the map's dirt sections where rainwater pools heavily
+    if (randMud() < 0.60 && dirtRanges.length > 0) {
+      const rng = dirtRanges[Math.floor(randMud() * dirtRanges.length)];
+      const lo = Math.max(0.05, rng[0]);
+      const hi = Math.min(0.93, rng[1]);
+      if (hi > lo) t = lo + randMud() * (hi - lo);
+    }
+    const pt = sampleSplineAtT(spline, t);
+    const dimsAtT = getTrackDimsAtT(t);
+    const onDirt = isTInDirtRanges(t, dirtRanges);
+    // On dirt: anywhere across track & shoulders; on asphalt: mostly edges/shoulders/runoffs
+    let lat;
+    if (onDirt) {
+      lat = (randMud() * 2 - 1) * (dimsAtT.wallOffset * 0.86);
+    } else {
+      const side = randMud() < 0.5 ? -1 : 1;
+      lat = side * (dimsAtT.halfWidth * (0.45 + randMud() * 0.95));
+    }
+    const baseR = (13 + randMud() * 14) * sizeScale;
+    const stretch = 1.05 + randMud() * 0.65;
+    const cx = pt.x + pt.nx * lat;
+    const cy = pt.y + pt.ny * lat;
+    addRainPuddle(cx, cy, pt.tx, pt.ty, pt.nx, pt.ny, baseR, stretch);
+
+    // Add 1–2 satellite organic lobes so randomish puddles look natural and irregular
+    const lobes = randMud() < 0.55 ? 2 : 1;
+    for (let l = 0; l < lobes; l++) {
+      const ang = randMud() * Math.PI * 2;
+      const distOff = baseR * (0.45 + randMud() * 0.55);
+      const lx = cx + Math.cos(ang) * distOff;
+      const ly = cy + Math.sin(ang) * distOff;
+      addRainPuddle(lx, ly, pt.tx, pt.ty, pt.nx, pt.ny, baseR * (0.48 + randMud() * 0.34), 1.0 + randMud() * 0.4);
+    }
+  }
+
+  // Also sprinkle a couple organic puddles onto branches if this map has them
+  for (let b = 0; b < branches.length; b++) {
+    const br = branches[b];
+    const brPuddles = br.def.surface === 'DIRT' ? 3 : 2;
+    for (let k = 0; k < brPuddles; k++) {
+      const u = 0.14 + randMud() * 0.72;
+      const idx = clamp(Math.round(u * (br.pts.length - 1)), 0, br.pts.length - 1);
+      const bp = br.pts[idx];
+      const lat = (randMud() * 2 - 1) * (br.def.halfWidth * 0.75);
+      const r = (12 + randMud() * 10) * sizeScale;
+      addRainPuddle(bp.x + bp.nx * lat, bp.y + bp.ny * lat, bp.tx, bp.ty, bp.nx, bp.ny, r, 1.25);
+    }
+  }
+
+  let mudPixelCount = 0;
+  let interiorPixelCount = 0;
+
+  const startPt = spline[0];
+
+  for (let y = 0; y < H; y++) {
+    const gy0 = Math.floor(y / CELL);
+    for (let x = 0; x < W; x++) {
+      const gx0 = Math.floor(x / CELL);
+
+      // Search nearby grid cells for closest main spline point
+      // (When overpassRamps are present, also track closest underpass & overpass points)
+      let bestDist2 = Infinity;
+      let bestIdx = 0;
+      let underBestDist2 = Infinity;
+      let underBestIdx = -1;
+      let overBestDist2 = Infinity;
+      let overBestIdx = -1;
+      const activeRampDef = overpassRampList.length > 0 ? overpassRampList[0] : null;
+      const searchR = 3;
+      for (let dy = -searchR; dy <= searchR; dy++) {
+        const gy = gy0 + dy;
+        if (gy < 0 || gy >= GRID_W) continue;
+        for (let dx = -searchR; dx <= searchR; dx++) {
+          const gx = gx0 + dx;
+          if (gx < 0 || gx >= GRID_W) continue;
+          const bucket = grid[gy * GRID_W + gx];
+          for (let k = 0; k < bucket.length; k++) {
+            const idx = bucket[k];
+            const sp = spline[idx];
+            const ddx = x - sp.x;
+            const ddy = y - sp.y;
+            const d2 = ddx * ddx + ddy * ddy;
+            if (d2 < bestDist2) {
+              bestDist2 = d2;
+              bestIdx = idx;
+            }
+            if (activeRampDef) {
+              const st = sp.t;
+              if (st >= activeRampDef.underRange[0] && st <= activeRampDef.underRange[1]) {
+                if (d2 < underBestDist2) {
+                  underBestDist2 = d2;
+                  underBestIdx = idx;
+                }
+              }
+              if (st >= activeRampDef.overRange[0] && st <= activeRampDef.overRange[1]) {
+                if (d2 < overBestDist2) {
+                  overBestDist2 = d2;
+                  overBestIdx = idx;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Check closest branch road (if this map has shortcuts or bypasses)
+      let bestBr = null;
+      let bestBrPt = null;
+      let bestBrDist = Infinity;
+      for (let b = 0; b < branches.length; b++) {
+        const br = branches[b];
+        let brD2 = Infinity;
+        let brIdx = -1;
+        for (let dy = -3; dy <= 3; dy++) {
+          const gy = gy0 + dy;
+          if (gy < 0 || gy >= GRID_W) continue;
+          for (let dx = -3; dx <= 3; dx++) {
+            const gx = gx0 + dx;
+            if (gx < 0 || gx >= GRID_W) continue;
+            const bucket = br.grid[gy * GRID_W + gx];
+            for (let k = 0; k < bucket.length; k++) {
+              const idx = bucket[k];
+              const bp = br.pts[idx];
+              const ddx = x - bp.x;
+              const ddy = y - bp.y;
+              const d2 = ddx * ddx + ddy * ddy;
+              if (d2 < brD2) {
+                brD2 = d2;
+                brIdx = idx;
+              }
+            }
+          }
+        }
+        if (brIdx >= 0) {
+          const d = Math.sqrt(brD2);
+          if (d < bestBrDist) {
+            bestBrDist = d;
+            bestBr = br;
+            bestBrPt = br.pts[brIdx];
+          }
+        }
+      }
+
+      // Resolve overpass / underpass crossing priority if activeRampDef is present
+      let dist = Math.sqrt(bestDist2);
+      let spIdx = bestIdx;
+      let sp = spline[spIdx];
+      let dims = getTrackDimsAtT(sp.t, sp);
+      let localHalfWidth = dims.halfWidth;
+      let localWallOffset = dims.wallOffset;
+      let inMainRoad = dist <= localHalfWidth;
+      let inMainInterior = dist <= localWallOffset;
+      let inMainWall = dist > localWallOffset && dist <= localWallOffset + WALL_THICKNESS;
+      let rampHeightBoost = 0;
+      let isRampLipEdge = false;
+      let pixelNoBlur = false;
+
+      if (activeRampDef && (underBestIdx >= 0 || overBestIdx >= 0)) {
+        const uDist = underBestIdx >= 0 ? Math.sqrt(underBestDist2) : Infinity;
+        const oDist = overBestIdx >= 0 ? Math.sqrt(overBestDist2) : Infinity;
+        const uSp = underBestIdx >= 0 ? spline[underBestIdx] : null;
+        const oSp = overBestIdx >= 0 ? spline[overBestIdx] : null;
+        const uDims = uSp ? getTrackDimsAtT(uSp.t, uSp) : { halfWidth: TRACK_HALF_WIDTH, wallOffset: WALL_OFFSET };
+        const oDims = oSp ? getTrackDimsAtT(oSp.t, oSp) : { halfWidth: TRACK_HALF_WIDTH, wallOffset: WALL_OFFSET };
+
+        const inUnderRoad = uDist <= uDims.halfWidth;
+        const inUnderInterior = uDist <= uDims.wallOffset;
+        const inUnderWall = uDist > uDims.wallOffset && uDist <= uDims.wallOffset + WALL_THICKNESS;
+
+        const inOverRoad = oDist <= oDims.halfWidth;
+        const inOverInterior = oDist <= oDims.wallOffset;
+        const inOverWall = oDist > oDims.wallOffset && oDist <= oDims.wallOffset + WALL_THICKNESS;
+
+        // Only resolve 2-pass crossing priority where the underpass & overpass corridors actually meet!
+        // Outside the crossing, normal bestIdx handles the continuous spline with zero endpoint caps.
+        const inCrossingOverlap = (inUnderInterior || inUnderWall) && (inOverInterior || inOverWall);
+        const inOverCorner = !inUnderInterior && !inUnderWall && (inOverInterior || inOverWall) && uDist < oDist;
+        let isUnderpassPixel = false;
+        if (inCrossingOverlap) {
+          // Underpass (narrow dirt path + both of its side walls) always stays intact through the crossing,
+          // so players on the dirt path stay walled in and players on the asphalt ramp must launch over
+          // the near wall, dirt path, and far wall.
+          isUnderpassPixel = true;
+          spIdx = underBestIdx;
+          sp = uSp;
+          dist = uDist;
+          localHalfWidth = uDims.halfWidth;
+          localWallOffset = uDims.wallOffset;
+          inMainRoad = inUnderRoad;
+          inMainInterior = inUnderInterior;
+          inMainWall = inUnderWall;
+          pixelNoBlur = true;
+        } else if (inOverCorner) {
+          // Right outside the underpass wall, keep the overpass road/shoulder/wall intact instead of
+          // letting the closer underpass spline mark overpass pixels as out-of-bounds.
+          spIdx = overBestIdx;
+          sp = oSp;
+          dist = oDist;
+          localHalfWidth = oDims.halfWidth;
+          localWallOffset = oDims.wallOffset;
+          inMainRoad = inOverRoad;
+          inMainInterior = inOverInterior;
+          inMainWall = inOverWall;
+        }
+
+        // Apply smooth upward asphalt ramp elevation along the entire ramp approach up to the near wall
+        const underEdge = (activeRampDef.underWallOffset || uDims.wallOffset) + WALL_THICKNESS;
+        if (!isUnderpassPixel && (inMainInterior || inMainWall) && sp.t >= activeRampDef.rampStartT && sp.t <= activeRampDef.crossT) {
+          const rampLipT = activeRampDef.crossT - (underEdge / Math.max(1, splineTotalLen));
+          const span = Math.max(0.001, rampLipT - activeRampDef.rampStartT);
+          const uRamp = clamp((sp.t - activeRampDef.rampStartT) / span, 0, 1);
+          // Smooth entry + crisp kicker slope right up to the launch lip!
+          rampHeightBoost = activeRampDef.rampHeight * (0.65 * uRamp + 0.35 * uRamp * uRamp);
+          if (uDist <= underEdge + 10) pixelNoBlur = true;
+          if (inMainRoad && uDist <= underEdge + 5.5) isRampLipEdge = true;
+        } else if (!isUnderpassPixel && (inMainInterior || inMainWall) && sp.t > activeRampDef.crossT && uDist <= underEdge + 10) {
+          pixelNoBlur = true;
+        }
+      }
+
+      const lateral = (x - sp.x) * sp.nx + (y - sp.y) * sp.ny;
+      const n1 = hash2(x, y);
+      const n2 = hash2(x >> 2, y >> 2);
+      const n3 = hash2(x >> 3, y >> 3);
+
+      let vr, vg, vb;
+      let surfColor = SURFACE_COLORS.OFFROAD;
+
+      const isCanyonBiome = (x * 0.6 + y * 0.8) > (W * 0.66);
+      const trackElev = evalTrackHeight(spIdx, lateral, x, y, localHalfWidth);
+      const baseTrackH = (Number.isFinite(dist) ? trackElev.baseHeight : 12.0) + rampHeightBoost;
+      let worldHeight = (Number.isFinite(dist) ? trackElev.height : 10.0) + rampHeightBoost;
+
+      const brLocalHalfW = (bestBrPt && Number.isFinite(bestBrPt.halfWidth)) ? bestBrPt.halfWidth : (bestBr ? bestBr.def.halfWidth : 26);
+      const brLocalWallOff = (bestBrPt && Number.isFinite(bestBrPt.wallOffset)) ? bestBrPt.wallOffset : (bestBr ? bestBr.def.wallOffset : 44);
+      const inBrRoad = bestBr && bestBrDist <= brLocalHalfW;
+      const inBrInterior = bestBr && bestBrDist <= brLocalWallOff;
+      const inBrWall = bestBr && bestBrDist > brLocalWallOff && bestBrDist <= brLocalWallOff + WALL_THICKNESS;
+
+      const anyInterior = inMainInterior || inBrInterior;
+      const anyWall = !anyInterior && (inMainWall || inBrWall);
+
+      if (!anyInterior && !anyWall) {
+        const ridgeNoise =
+          Math.sin(x * 0.022) * Math.cos(y * 0.022) * 2.5 +
+          Math.sin((x + y) * 0.012) * 2.0;
+        worldHeight = Math.max(2, baseTrackH - 3.5 + ridgeNoise);
+      } else if (anyWall) {
+        worldHeight = baseTrackH + WALL_HEIGHT;
+      } else if (inBrRoad && !inMainRoad) {
+        // Branch terrain elevation: optional crest & winding low gully for dirt shortcuts
+        const bDef = bestBr.def;
+        const crest = bDef.crestHeight ? Math.sin(bestBrPt.u * Math.PI) * bDef.crestHeight : 0;
+        let brMound = 0;
+        if (bDef.windingLow && bDef.surface === 'DIRT') {
+          const bLatNorm = clamp(((x - bestBrPt.x) * bestBrPt.nx + (y - bestBrPt.y) * bestBrPt.ny) / (bDef.halfWidth || 26), -1, 1);
+          const brLowCenter = Math.sin(bestBrPt.u * Math.PI * 5.0) * 0.62;
+          const brMoundBlend = smoothstep(0.18, 0.48, Math.abs(bLatNorm - brLowCenter));
+          brMound = brMoundBlend * 5.8 - (1 - brMoundBlend) * 1.4;
+        }
+        worldHeight = baseTrackH + crest + brMound;
+      } else if (!inMainRoad && inMainInterior) {
+        const shoulderSpan = Math.max(1, localWallOffset - localHalfWidth);
+        const shoulderT = clamp((dist - localHalfWidth) / shoulderSpan, 0, 1);
+        worldHeight = (trackElev.height + rampHeightBoost) * (1 - shoulderT) + baseTrackH * shoulderT;
+      } else if (inBrInterior && !inMainInterior) {
+        worldHeight = baseTrackH;
+      }
+
+      if (!anyInterior && !anyWall) {
+        surfColor = SURFACE_COLORS.OUT_OF_BOUNDS;
+        if (isCanyonBiome) {
+          vr = 112 + n2 * 26 + n1 * 12;
+          vg = 56 + n2 * 16 + n1 * 10;
+          vb = 38 + n2 * 12;
+        } else {
+          vr = 34 + n2 * 16 + n1 * 10;
+          vg = 64 + n2 * 20 + n1 * 10;
+          vb = 38 + n2 * 12;
+        }
+      } else if (anyWall) {
+        surfColor = SURFACE_COLORS.WALL;
+        const isDirtWall = inBrWall ? (bestBr.def.surface === 'DIRT') : sp.isDirt;
+        const stripe = ((Math.floor((inBrWall ? bestBrPt.u * 80 : sp.t * 260))) & 1) === 0;
+        if (isDirtWall) {
+          vr = stripe ? 225 : 95;
+          vg = stripe ? 125 : 58;
+          vb = stripe ? 42 : 36;
+        } else {
+          vr = stripe ? 238 : 35;
+          vg = stripe ? 52 : 196;
+          vb = stripe ? 62 : 245;
+        }
+      } else if (inBrRoad && !inMainRoad) {
+        // Branch drivable road surface (shortcut or bypass!)
+        const bDef = bestBr.def;
+        const bLat = (x - bestBrPt.x) * bestBrPt.nx + (y - bestBrPt.y) * bestBrPt.ny;
+        const mix = (bestBrPt && Number.isFinite(bestBrPt.terrainMix)) ? bestBrPt.terrainMix : getBranchTerrainMix(bDef);
+        const hasPointMix = (bDef.points || []).some((pt) => pt && pt.terrainMix !== undefined && pt.terrainMix !== null);
+        const hasExplicitMix = Number.isFinite(Number(bDef.terrainMix)) || hasPointMix;
+        const useDirt = hasExplicitMix ? mix > 0.40 : (bDef.surface === 'DIRT');
+        const useDirtTrack = hasExplicitMix ? (mix > 0.15 && mix <= 0.40) : (bDef.surface === 'DIRT_TRACK');
+        if (useDirt) {
+          surfColor = SURFACE_COLORS.DIRT;
+          let inBrLow = false;
+          if (bDef.windingLow) {
+            const bLatNorm = clamp(bLat / (brLocalHalfW || 26), -1, 1);
+            const brLowCenter = Math.sin(bestBrPt.u * Math.PI * 5.0) * 0.62;
+            inBrLow = Math.abs(bLatNorm - brLowCenter) < 0.28;
+          }
+          const lowShade = inBrLow ? -26 : 0;
+          vr = 172 + lowShade + (n1 - 0.5) * 28 + (n2 - 0.5) * 18;
+          vg = 110 + lowShade * 0.75 + (n1 - 0.5) * 20 + (n2 - 0.5) * 14;
+          vb = 62 + lowShade * 0.5 + (n1 - 0.5) * 14;
+          // Difficult shortcuts are studded with rocky patches (kept off the winding low floor)
+          const rockThresh = hasExplicitMix ? (1.0 - clamp((mix - 0.55) / 0.45, 0, 1) * 0.72) : 0.56;
+          if ((hasExplicitMix ? mix > 0.55 : bDef.rocky) && !inBrLow && n3 > rockThresh) {
+            surfColor = SURFACE_COLORS.ROCKS;
+            const pebble = hash2(x >> 1, y >> 1);
+            vr = 118 + pebble * 48 + (n1 - 0.5) * 18;
+            vg = 106 + pebble * 44 + (n1 - 0.5) * 16;
+            vb = 98 + pebble * 40 + (n1 - 0.5) * 14;
+          }
+        } else if (useDirtTrack) {
+          // Smooth darker packed dirt track
+          surfColor = SURFACE_COLORS.DIRT_TRACK;
+          const grain = (n1 - 0.5) * 10 + (n2 - 0.5) * 8;
+          vr = 128 + grain;
+          vg = 78 + grain * 0.78;
+          vb = 44 + grain * 0.55;
+        } else {
+          // Smooth high-speed asphalt bypass
+          surfColor = SURFACE_COLORS.PAVEMENT;
+          const asphaltGrain = (n1 - 0.5) * 14 + (n2 - 0.5) * 8;
+          vr = 52 + asphaltGrain;
+          vg = 58 + asphaltGrain;
+          vb = 72 + asphaltGrain;
+          if (Math.abs(bLat) < 2.0 && ((Math.floor(bestBrPt.u * 40)) & 1) === 0) {
+            vr = 65; vg = 235; vb = 255; // Cyan bypass lane dashes!
+          }
+        }
+      } else if (!inMainRoad) {
+        // Off-track shoulder (either main shoulder or branch shoulder)
+        const isDirtShoulder = inBrInterior && !inMainInterior
+          ? (bestBr.def.surface === 'DIRT')
+          : sp.isDirt;
+        if (isDirtShoulder) {
+          surfColor = SURFACE_COLORS.OFFROAD;
+          vr = 152 + n2 * 32 + n1 * 16;
+          vg = 92 + n2 * 22 + n1 * 12;
+          vb = 52 + n2 * 14;
+          if (n3 > 0.84) { vr -= 35; vg -= 25; vb -= 18; }
+        } else {
+          surfColor = SURFACE_COLORS.GRASS;
+          vr = 52 + n2 * 20 + n1 * 14;
+          vg = 104 + n2 * 28 + n1 * 14;
+          vb = 54 + n2 * 16;
+        }
+        if (dist <= localHalfWidth + 6 && !inBrRoad) {
+          const curbStripe = ((Math.floor(sp.t * 190)) & 1) === 0;
+          if (sp.isDirt) {
+            vr = curbStripe ? 130 : 95;
+            vg = curbStripe ? 88 : 68;
+            vb = curbStripe ? 54 : 46;
+          } else {
+            vr = curbStripe ? 235 : 240;
+            vg = curbStripe ? 45 : 240;
+            vb = curbStripe ? 55 : 245;
+          }
+        }
+      } else {
+        // ON MAIN TRACK!
+        if (sp.isDirt) {
+          surfColor = SURFACE_COLORS.DIRT;
+          const lowFactor = trackElev.lowPathFactor || 0;
+          const rut = dirtLowCfg
+            ? lowFactor * 1.45
+            : Math.exp(-Math.pow((Math.abs(lateral) - 16) / 7, 2));
+          // Winding low channel has darker packed-dirt trail; high flanking mounds are lighter dusty ochre
+          const moundLight = dirtLowCfg ? (1 - lowFactor) * 16 : 0;
+          vr = 178 - rut * 26 + moundLight + (n1 - 0.5) * 26 + (n2 - 0.5) * 18;
+          vg = 118 - rut * 19 + moundLight * 0.75 + (n1 - 0.5) * 20 + (n2 - 0.5) * 14;
+          vb = 68 - rut * 12 + moundLight * 0.5 + (n1 - 0.5) * 14;
+
+          // Keep rock patches off the winding low floor so low-lift builds have a safe (longer) line
+          if (lowFactor < 0.55) {
+            for (let r = 0; r < rockPatches.length; r++) {
+              const rp = rockPatches[r];
+              const rd = Math.hypot(x - rp.cx, y - rp.cy);
+              if (rd < rp.r) {
+                surfColor = SURFACE_COLORS.ROCKS;
+                const pebble = hash2(x >> 1, y >> 1);
+                vr = 115 + pebble * 52 + (n1 - 0.5) * 18;
+                vg = 104 + pebble * 46 + (n1 - 0.5) * 16;
+                vb = 96 + pebble * 42 + (n1 - 0.5) * 14;
+                break;
+              }
+            }
+          }
+        } else {
+          surfColor = SURFACE_COLORS.PAVEMENT;
+          const asphaltGrain = (n1 - 0.5) * 16 + (n2 - 0.5) * 8;
+          vr = 54 + asphaltGrain;
+          vg = 58 + asphaltGrain;
+          vb = 68 + asphaltGrain;
+
+          if (Math.abs(lateral) < 2.0 && ((Math.floor(sp.t * 140)) & 1) === 0) {
+            vr = 240; vg = 205; vb = 60;
+          }
+          if (Math.abs(Math.abs(lateral) - (localHalfWidth - 5)) < 1.6) {
+            vr = 215; vg = 225; vb = 235;
+          }
+          // Bright yellow/black launch lip stripes at the top of an asphalt overpass ramp
+          if (isRampLipEdge) {
+            const stripe = ((Math.floor(lateral / 5)) & 1) === 0;
+            vr = stripe ? 250 : 32;
+            vg = stripe ? 210 : 34;
+            vb = stripe ? 40 : 40;
+          }
+        }
+
+        // Transition rumble strips at pavement <-> dirt boundaries
+        for (let r = 0; r < dirtRanges.length; r++) {
+          if (Math.abs(sp.t - dirtRanges[r][0]) < 0.004 || Math.abs(sp.t - dirtRanges[r][1]) < 0.004) {
+            const check = (((x >> 2) + (y >> 2)) & 1) === 0;
+            vr = check ? 240 : 40;
+            vg = check ? 190 : 40;
+            vb = check ? 40 : 40;
+            break;
+          }
+        }
+
+        // Start / Finish checkered line around startPt
+        const sdx = x - startPt.x;
+        const sdy = y - startPt.y;
+        const alongStart = sdx * startPt.tx + sdy * startPt.ty;
+        const acrossStart = sdx * startPt.nx + sdy * startPt.ny;
+        if (Math.abs(alongStart) < 7 && Math.abs(acrossStart) < TRACK_HALF_WIDTH) {
+          surfColor = SURFACE_COLORS.START_FINISH;
+          const sq = (((Math.floor((alongStart + 7) / 4)) + (Math.floor((acrossStart + 60) / 5))) & 1) === 0;
+          vr = sq ? 248 : 22;
+          vg = sq ? 248 : 24;
+          vb = sq ? 248 : 28;
+        }
+
+        if (trackElev.isCrest && Math.abs(lateral) < TRACK_HALF_WIDTH - 4) {
+          vr = Math.min(255, vr + 16);
+          vg = Math.min(255, vg + 10);
+          vb = Math.min(255, vb + 6);
+        }
+
+        // F-Zero Pit Strips
+        for (let p = 0; p < pitSpotList.length; p++) {
+          const pit = pitSpotList[p];
+          if (sp.t >= pit.tStart && sp.t <= pit.tEnd && Math.abs(lateral - pit.lateral) <= pit.halfWid) {
+            surfColor = SURFACE_COLORS.PIT_STRIP;
+            const edge = Math.abs(Math.abs(lateral - pit.lateral) - pit.halfWid) < 1.8;
+            const pulse = ((Math.floor(sp.t * 420)) & 1) === 0;
+            if (edge) { vr = 255; vg = 230; vb = 255; }
+            else if (pulse) { vr = 255; vg = 70; vb = 225; }
+            else { vr = 165; vg = 28; vb = 175; }
+            break;
+          }
+        }
+      }
+
+      // Optional mud puddles & mud strips (can appear anywhere inside the track interior:
+      // offtrack, pavement, dirt, or branches; preserves start/finish, pit strips, boost pads)
+      if (
+        anyInterior &&
+        surfColor !== SURFACE_COLORS.START_FINISH &&
+        surfColor !== SURFACE_COLORS.PIT_STRIP &&
+        surfColor !== SURFACE_COLORS.BOOST &&
+        (mudPatches.length > 0 || mudStripList.length > 0)
+      ) {
+        let inMud = false;
+        for (let m = 0; m < mudPatches.length; m++) {
+          const mp = mudPatches[m];
+          const md = Math.hypot(x - mp.cx, y - mp.cy);
+          const wobble = (n2 - 0.5) * 4.5 + (n3 - 0.5) * 3.0;
+          if (md < mp.r + wobble) {
+            inMud = true;
+            break;
+          }
+        }
+        if (!inMud && mudStripList.length > 0) {
+          for (let m = 0; m < mudStripList.length; m++) {
+            const ms = mudStripList[m];
+            if (sp.t >= ms.tStart && sp.t <= ms.tEnd && Math.abs(lateral - ms.lateral) <= ms.halfWid) {
+              inMud = true;
+              break;
+            }
+          }
+        }
+        if (inMud) {
+          surfColor = SURFACE_COLORS.MUD;
+          const sheen = n3 > 0.72 ? 14 : 0;
+          vr = 78 + (n1 - 0.5) * 18 + (n2 - 0.5) * 14 + sheen;
+          vg = 56 + (n1 - 0.5) * 14 + (n2 - 0.5) * 10 + sheen;
+          vb = 36 + (n1 - 0.5) * 10 + sheen * 0.7;
+        }
+      }
+
+      // Boost pads (on main track OR asphalt bypasses!)
+      if (inMainRoad || inBrRoad) {
+        for (let b = 0; b < boostPads.length; b++) {
+          const pad = boostPads[b];
+          const bdx = x - pad.cx;
+          const bdy = y - pad.cy;
+          const along = bdx * pad.tx + bdy * pad.ty;
+          const across = bdx * pad.nx + bdy * pad.ny;
+          if (Math.abs(along) <= pad.halfLen && Math.abs(across) <= pad.halfWid) {
+            surfColor = SURFACE_COLORS.BOOST;
+            const chev = ((along - Math.abs(across) * 1.1 + 40) % 8);
+            if (chev < 3.6) { vr = 40; vg = 255; vb = 255; }
+            else { vr = 15; vg = 95; vb = 190; }
+            break;
+          }
+        }
+      }
+
+      const pxIdx = y * W + x;
+      rawHeights[pxIdx] = worldHeight;
+      if (anyInterior) {
+        isInterior[pxIdx] = 1;
+        interiorPixelCount++;
+      }
+      if (pixelNoBlur) noBlur[pxIdx] = 1;
+
+      // Rain-weather mud overlay layer (saved to *-mud.png; transparent where dry)
+      // Preserves walls, out-of-bounds, start/finish line, pit strips, and boost pads.
+      if (
+        anyInterior &&
+        surfColor !== SURFACE_COLORS.START_FINISH &&
+        surfColor !== SURFACE_COLORS.PIT_STRIP &&
+        surfColor !== SURFACE_COLORS.BOOST &&
+        surfColor !== SURFACE_COLORS.WALL &&
+        surfColor !== SURFACE_COLORS.OUT_OF_BOUNDS
+      ) {
+        let rainEdge = -1; // > 0 when inside mud; smaller values = closer to rim
+        const wobble = (n2 - 0.5) * 5.2 + (n3 - 0.5) * 3.6;
+
+        // 1) Intentional mud strips along main track
+        for (let m = 0; m < rainMudStrips.length; m++) {
+          const ms = rainMudStrips[m];
+          if (sp.t >= ms.tStart && sp.t <= ms.tEnd) {
+            const latDiff = Math.abs(lateral - ms.lateral);
+            const tEdgeDist = Math.min(sp.t - ms.tStart, ms.tEnd - sp.t) * splineTotalLen;
+            const latMargin = (ms.halfWid + wobble * 0.75) - latDiff;
+            const tMargin = tEdgeDist + wobble * 0.85;
+            const mEdge = Math.min(latMargin, tMargin);
+            if (mEdge > rainEdge) rainEdge = mEdge;
+          }
+        }
+
+        // 2) Intentional branch mud zones (shortcuts / bypasses)
+        if (rainEdge <= 0 && inBrInterior && bestBr && rainMudBranchZones.length > 0) {
+          const brLat = (x - bestBrPt.x) * bestBrPt.nx + (y - bestBrPt.y) * bestBrPt.ny;
+          for (let m = 0; m < rainMudBranchZones.length; m++) {
+            const bz = rainMudBranchZones[m];
+            if (bz.branchIdx !== bestBr.index) continue;
+            if (bestBrPt.u >= bz.uStart && bestBrPt.u <= bz.uEnd) {
+              const latMargin = (bz.halfWid + wobble * 0.65) - Math.abs(brLat - (bz.lateral || 0));
+              if (latMargin > rainEdge) rainEdge = latMargin;
+            }
+          }
+        }
+
+        // 3) Intentional & randomish organic puddles (fast AABB reject)
+        if (rainEdge <= 0) {
+          for (let m = 0; m < rainMudPuddles.length; m++) {
+            const mp = rainMudPuddles[m];
+            if (x < mp.minX || x > mp.maxX || y < mp.minY || y > mp.maxY) continue;
+            const dx = x - mp.cx;
+            const dy = y - mp.cy;
+            const along = (dx * mp.tx + dy * mp.ty) * mp.invStretch;
+            const across = dx * mp.nx + dy * mp.ny;
+            const md = Math.hypot(along, across);
+            const margin = (mp.r + wobble) - md;
+            if (margin > rainEdge) {
+              rainEdge = margin;
+              if (rainEdge > 5) break;
+            }
+          }
+        }
+
+        if (rainEdge > 0) {
+          mudPixelCount++;
+          // Rich wet rainy mud texture with darkened wet rim & subtle water sheen
+          const rimDark = rainEdge < 2.6 ? 0.78 : 1.0;
+          const sheen = n3 > 0.70 ? 18 : 0;
+          const ripple = Math.sin((x + y) * 0.14) * 5;
+          const mr = (74 + (n1 - 0.5) * 18 + (n2 - 0.5) * 14 + ripple + sheen) * rimDark;
+          const mg = (52 + (n1 - 0.5) * 14 + (n2 - 0.5) * 10 + ripple * 0.7 + sheen) * rimDark;
+          const mb = (32 + (n1 - 0.5) * 10 + ripple * 0.4 + sheen * 0.85) * rimDark;
+          setPx(mudLayer, W, x, y, mr, mg, mb, 255);
+        }
+      }
+
+      setPx(visual, W, x, y, vr, vg, vb, 255);
+      setPx(surface, W, x, y, surfColor[0], surfColor[1], surfColor[2], 255);
+    }
+  }
+
+  // Smooth drivable track interior heightfield (2 separable passes, radius 6).
+  // Maps with overpassRamps use noBlur + elevation threshold so ramp cliffs & narrow underpasses stay crisp;
+  // all other maps use the exact standard interior blur.
+  let hSrc = rawHeights;
+  let hTmp = new Float32Array(W * H);
+  const blurR = 6;
+  const useEdgePreserve = overpassRampList.length > 0;
+  const edgeMaxDiff = 10.0;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const idx = row + x;
+        if (!isInterior[idx] || (useEdgePreserve && noBlur[idx])) {
+          hTmp[idx] = hSrc[idx];
+          continue;
+        }
+        const centerH = hSrc[idx];
+        let sum = 0;
+        let cnt = 0;
+        const x0 = Math.max(0, x - blurR);
+        const x1 = Math.min(W - 1, x + blurR);
+        for (let kx = x0; kx <= x1; kx++) {
+          const kIdx = row + kx;
+          if (isInterior[kIdx] && (!useEdgePreserve || Math.abs(hSrc[kIdx] - centerH) <= edgeMaxDiff)) {
+            sum += hSrc[kIdx];
+            cnt++;
+          }
+        }
+        hTmp[idx] = cnt > 0 ? sum / cnt : centerH;
+      }
+    }
+    const hDst = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) {
+      const y0 = Math.max(0, y - blurR);
+      const y1 = Math.min(H - 1, y + blurR);
+      for (let x = 0; x < W; x++) {
+        const idx = y * W + x;
+        if (!isInterior[idx] || (useEdgePreserve && noBlur[idx])) {
+          hDst[idx] = hTmp[idx];
+          continue;
+        }
+        const centerH = hTmp[idx];
+        let sum = 0;
+        let cnt = 0;
+        for (let ky = y0; ky <= y1; ky++) {
+          const kIdx = ky * W + x;
+          if (isInterior[kIdx] && (!useEdgePreserve || Math.abs(hTmp[kIdx] - centerH) <= edgeMaxDiff)) {
+            sum += hTmp[kIdx];
+            cnt++;
+          }
+        }
+        hDst[idx] = cnt > 0 ? sum / cnt : centerH;
+      }
+    }
+    hSrc = hDst;
+  }
+
+  for (let i = 0; i < W * H; i++) {
+    const hVal = hSrc[i];
+    const gray = clamp(Math.round((hVal / maxTerrainH) * 255), 0, 255);
+    const p = i * 4;
+    heightBuf[p] = gray;
+    heightBuf[p + 1] = gray;
+    heightBuf[p + 2] = gray;
+    heightBuf[p + 3] = 255;
+  }
+
+  const { sceneryLayer, sceneryCounts } = generateSceneryLayer(W, H, surface, hSrc, mapDef);
+
+  const outMap = path.join(ROOT, 'public', mapDef.assets.map);
+  const outSurface = path.join(ROOT, 'public', mapDef.assets.surface);
+  const outHeight = path.join(ROOT, 'public', mapDef.assets.height);
+  const outMud = path.join(ROOT, 'public', mapDef.assets.mud);
+  const outScenery = path.join(ROOT, 'public', mapDef.assets.scenery);
+  fs.writeFileSync(outMap, encodePNG(W, H, visual));
+  fs.writeFileSync(outSurface, encodePNG(W, H, surface));
+  fs.writeFileSync(outHeight, encodePNG(W, H, heightBuf));
+  fs.writeFileSync(outMud, encodePNG(W, H, mudLayer));
+  fs.writeFileSync(outScenery, encodePNG(W, H, sceneryLayer));
+  const mudPct = interiorPixelCount > 0 ? ((mudPixelCount / interiorPixelCount) * 100).toFixed(1) : '0.0';
+  console.log(
+    `Generated ${mapDef.id} (${W}x${H}, maxH=${maxTerrainH}, rainMud=${mudPct}%, ` +
+    `scenery=${sceneryCounts.total}[T:${sceneryCounts.trees} B:${sceneryCounts.boulders} G:${sceneryCounts.grass} W:${sceneryCounts.water}]) -> public/${mapDef.assets.map}`
+  );
+}
+

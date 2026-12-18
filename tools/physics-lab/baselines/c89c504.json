@@ -1,0 +1,8561 @@
+{
+ "label": "c89c504",
+ "format": 1,
+ "sim": {
+  "protocol": 4,
+  "dt": 0.016666666666666666,
+  "speedScale": 2.34375
+ },
+ "node": "v22.8.0",
+ "builds": {
+  "starter": {
+   "chassisId": "suv_4dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 4555,
+   "maxWeightLb": 5900,
+   "weightFactor": 0.9902,
+   "raw": {
+    "power": 2.1,
+    "torque": -0.65,
+    "handling": -6,
+    "lift": 3.55
+   },
+   "norm": {
+    "power": 0.475,
+    "torque": 0.354,
+    "handling": 0.258,
+    "lift": 0.45
+   },
+   "armor": {
+    "impact": 0.054,
+    "wear": 0.364,
+    "lift": 0.351
+   },
+   "ratedMph": 80.4,
+   "accel": {
+    "zeroTo30": 1.633,
+    "zeroTo60": 5.067,
+    "zeroTo80": 13.6,
+    "topMph": 88.9
+   },
+   "stopFrom160": {
+    "distance": 105.2,
+    "seconds": 1.6
+   },
+   "coast160to40": {
+    "distance": 215.2,
+    "seconds": 2.5
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "2": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "3": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "4": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "5": {
+     "distance": 44.8,
+     "seconds": 1.767
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 59,
+    "at100": 67.86,
+    "at160": 70.58
+   },
+   "gradeMph": {
+    "0.05": 72.6,
+    "0.15": 73.2,
+    "0.3": 45.8,
+    "0.45": 33.9,
+    "0.6": 17.6
+   },
+   "yawFromRest": {
+    "steer": 0.5577,
+    "steerAndDrift": 0.7031
+   }
+  },
+  "ai_crimson": {
+   "chassisId": "truck",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 6695,
+   "maxWeightLb": 7900,
+   "weightFactor": 1.4554,
+   "raw": {
+    "power": 4,
+    "torque": 12,
+    "handling": -2,
+    "lift": 14
+   },
+   "norm": {
+    "power": 0.56,
+    "torque": 0.86,
+    "handling": 0.386,
+    "lift": 0.952
+   },
+   "armor": {
+    "impact": 0.233,
+    "wear": 0.7,
+    "lift": 0.743
+   },
+   "ratedMph": 82.8,
+   "accel": {
+    "zeroTo30": 1.35,
+    "zeroTo60": 4.3,
+    "zeroTo80": 8.933,
+    "topMph": 84.4
+   },
+   "stopFrom160": {
+    "distance": 112.7,
+    "seconds": 1.7
+   },
+   "coast160to40": {
+    "distance": 249.7,
+    "seconds": 2.983
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 55.7,
+     "seconds": 2.2
+    },
+    "2": {
+     "distance": 55.7,
+     "seconds": 2.2
+    },
+    "3": {
+     "distance": 55.7,
+     "seconds": 2.2
+    },
+    "4": {
+     "distance": 55.7,
+     "seconds": 2.2
+    },
+    "5": {
+     "distance": 55.7,
+     "seconds": 2.2
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 55.24,
+    "at100": 63.56,
+    "at160": 40.09
+   },
+   "gradeMph": {
+    "0.05": 84.4,
+    "0.15": 74.6,
+    "0.3": 54.1,
+    "0.45": 34.7,
+    "0.6": 26.8
+   },
+   "yawFromRest": {
+    "steer": 0.5047,
+    "steerAndDrift": 0.7183
+   }
+  },
+  "ai_gold": {
+   "chassisId": "suv_4dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 5835,
+   "maxWeightLb": 5900,
+   "weightFactor": 1.2685,
+   "raw": {
+    "power": 8,
+    "torque": 7,
+    "handling": 2,
+    "lift": 16
+   },
+   "norm": {
+    "power": 0.74,
+    "torque": 0.66,
+    "handling": 0.514,
+    "lift": 1
+   },
+   "armor": {
+    "impact": 0.078,
+    "wear": 0.7,
+    "lift": 0.78
+   },
+   "ratedMph": 95.4,
+   "accel": {
+    "zeroTo30": 1.217,
+    "zeroTo60": 3.367,
+    "zeroTo80": 6,
+    "topMph": 97.3
+   },
+   "stopFrom160": {
+    "distance": 103.4,
+    "seconds": 1.517
+   },
+   "coast160to40": {
+    "distance": 246.9,
+    "seconds": 2.867
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 51.5,
+     "seconds": 2.033
+    },
+    "2": {
+     "distance": 51.5,
+     "seconds": 2.033
+    },
+    "3": {
+     "distance": 51.5,
+     "seconds": 2.033
+    },
+    "4": {
+     "distance": 51.5,
+     "seconds": 2.033
+    },
+    "5": {
+     "distance": 51.5,
+     "seconds": 2.033
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 66.3,
+    "at100": 76.27,
+    "at160": 79.32
+   },
+   "gradeMph": {
+    "0.05": 97.3,
+    "0.15": 97.3,
+    "0.3": 65.6,
+    "0.45": 44.2,
+    "0.6": 41.1
+   },
+   "yawFromRest": {
+    "steer": 0.635,
+    "steerAndDrift": 1.1459
+   }
+  },
+  "ai_emerald": {
+   "chassisId": "suv_4dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 5862,
+   "maxWeightLb": 5900,
+   "weightFactor": 1.2743,
+   "raw": {
+    "power": 7,
+    "torque": 14,
+    "handling": -7,
+    "lift": 12
+   },
+   "norm": {
+    "power": 0.695,
+    "torque": 0.94,
+    "handling": 0.226,
+    "lift": 0.856
+   },
+   "armor": {
+    "impact": 0.117,
+    "wear": 0.7,
+    "lift": 0.668
+   },
+   "ratedMph": 92.5,
+   "accel": {
+    "zeroTo30": 1,
+    "zeroTo60": 2.817,
+    "zeroTo80": 5.15,
+    "topMph": 94.3
+   },
+   "stopFrom160": {
+    "distance": 106.9,
+    "seconds": 1.55
+   },
+   "coast160to40": {
+    "distance": 247.9,
+    "seconds": 2.883
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 51.6,
+     "seconds": 2.033
+    },
+    "2": {
+     "distance": 51.6,
+     "seconds": 2.033
+    },
+    "3": {
+     "distance": 51.6,
+     "seconds": 2.033
+    },
+    "4": {
+     "distance": 51.6,
+     "seconds": 2.033
+    },
+    "5": {
+     "distance": 51.6,
+     "seconds": 2.033
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 62.82,
+    "at100": 72.27,
+    "at160": 75.15
+   },
+   "gradeMph": {
+    "0.05": 94.3,
+    "0.15": 94.3,
+    "0.3": 70.8,
+    "0.45": 55.9,
+    "0.6": 39.7
+   },
+   "yawFromRest": {
+    "steer": 0.4737,
+    "steerAndDrift": 0.653
+   }
+  },
+  "ai_orange": {
+   "chassisId": "cars",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 3535,
+   "maxWeightLb": 3600,
+   "weightFactor": 0.7685,
+   "raw": {
+    "power": 13,
+    "torque": -1,
+    "handling": 20,
+    "lift": -9
+   },
+   "norm": {
+    "power": 0.965,
+    "torque": 0.34,
+    "handling": 1,
+    "lift": 0
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0.13,
+    "lift": 0
+   },
+   "ratedMph": 115.5,
+   "accel": {
+    "zeroTo30": 0.817,
+    "zeroTo60": 1.9,
+    "zeroTo80": 2.817,
+    "topMph": 117.7
+   },
+   "stopFrom160": {
+    "distance": 59.5,
+    "seconds": 0.883
+   },
+   "coast160to40": {
+    "distance": 187.3,
+    "seconds": 2.183
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 39.1,
+     "seconds": 1.55
+    },
+    "2": {
+     "distance": 39.1,
+     "seconds": 1.55
+    },
+    "3": {
+     "distance": 39.1,
+     "seconds": 1.55
+    },
+    "4": {
+     "distance": 39.1,
+     "seconds": 1.55
+    },
+    "5": {
+     "distance": 39.1,
+     "seconds": 1.55
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 129.34,
+    "at100": 148.76,
+    "at160": 155.48
+   },
+   "gradeMph": {
+    "0.05": 117.7,
+    "0.15": 117.7,
+    "0.3": 117.7,
+    "0.45": 116.7,
+    "0.6": 80.1
+   },
+   "yawFromRest": {
+    "steer": 0.8474,
+    "steerAndDrift": 1.5292
+   }
+  },
+  "ai_violet": {
+   "chassisId": "compact_2dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 4535,
+   "maxWeightLb": 4550,
+   "weightFactor": 0.9859,
+   "raw": {
+    "power": 5,
+    "torque": 8,
+    "handling": 9,
+    "lift": 5
+   },
+   "norm": {
+    "power": 0.605,
+    "torque": 0.7,
+    "handling": 0.738,
+    "lift": 0.52
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0.39,
+    "lift": 0.406
+   },
+   "ratedMph": 89,
+   "accel": {
+    "zeroTo30": 0.95,
+    "zeroTo60": 2.683,
+    "zeroTo80": 4.833,
+    "topMph": 90.7
+   },
+   "stopFrom160": {
+    "distance": 78.8,
+    "seconds": 1.15
+   },
+   "coast160to40": {
+    "distance": 214.7,
+    "seconds": 2.5
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "2": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "3": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "4": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "5": {
+     "distance": 44.8,
+     "seconds": 1.767
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 92.48,
+    "at100": 106.37,
+    "at160": 107.97
+   },
+   "gradeMph": {
+    "0.05": 90.7,
+    "0.15": 90.7,
+    "0.3": 80.2,
+    "0.45": 60.2,
+    "0.6": 39.7
+   },
+   "yawFromRest": {
+    "steer": 0.7036,
+    "steerAndDrift": 1.1463
+   }
+  },
+  "ai_teal": {
+   "chassisId": "truck",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 7390,
+   "maxWeightLb": 7900,
+   "weightFactor": 1.6,
+   "raw": {
+    "power": 10,
+    "torque": 15,
+    "handling": -8,
+    "lift": 14
+   },
+   "norm": {
+    "power": 0.83,
+    "torque": 0.98,
+    "handling": 0.194,
+    "lift": 0.952
+   },
+   "armor": {
+    "impact": 0.35,
+    "wear": 0.7,
+    "lift": 0.743
+   },
+   "ratedMph": 98.9,
+   "accel": {
+    "zeroTo30": 1.167,
+    "zeroTo60": 3.283,
+    "zeroTo80": 5.933,
+    "topMph": 100.8
+   },
+   "stopFrom160": {
+    "distance": 131.8,
+    "seconds": 1.917
+   },
+   "coast160to40": {
+    "distance": 281.1,
+    "seconds": 3.267
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "2": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "3": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "4": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "5": {
+     "distance": 58.7,
+     "seconds": 2.317
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 48.47,
+    "at100": 55.76,
+    "at160": 57.91
+   },
+   "gradeMph": {
+    "0.05": 100.8,
+    "0.15": 97.3,
+    "0.3": 58.4,
+    "0.45": 44,
+    "0.6": 44.7
+   },
+   "yawFromRest": {
+    "steer": 0.5242,
+    "steerAndDrift": 0.9459
+   }
+  },
+  "ai_magenta": {
+   "chassisId": "cars",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 3595,
+   "maxWeightLb": 3600,
+   "weightFactor": 0.7815,
+   "raw": {
+    "power": 9,
+    "torque": 5,
+    "handling": 16,
+    "lift": -5
+   },
+   "norm": {
+    "power": 0.785,
+    "torque": 0.58,
+    "handling": 0.962,
+    "lift": 0.04
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0.065,
+    "lift": 0.031
+   },
+   "ratedMph": 103.2,
+   "accel": {
+    "zeroTo30": 0.733,
+    "zeroTo60": 1.85,
+    "zeroTo80": 2.967,
+    "topMph": 105.2
+   },
+   "stopFrom160": {
+    "distance": 60.7,
+    "seconds": 0.883
+   },
+   "coast160to40": {
+    "distance": 188.9,
+    "seconds": 2.2
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 39.3,
+     "seconds": 1.55
+    },
+    "2": {
+     "distance": 39.3,
+     "seconds": 1.55
+    },
+    "3": {
+     "distance": 39.3,
+     "seconds": 1.55
+    },
+    "4": {
+     "distance": 39.3,
+     "seconds": 1.55
+    },
+    "5": {
+     "distance": 39.3,
+     "seconds": 1.55
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 126.03,
+    "at100": 144.95,
+    "at160": 151.47
+   },
+   "gradeMph": {
+    "0.05": 105.2,
+    "0.15": 105.2,
+    "0.3": 105.2,
+    "0.45": 101.7,
+    "0.6": 59.5
+   },
+   "yawFromRest": {
+    "steer": 0.8007,
+    "steerAndDrift": 1.3045
+   }
+  },
+  "ai_silver": {
+   "chassisId": "compact_2dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 4545,
+   "maxWeightLb": 4550,
+   "weightFactor": 0.988,
+   "raw": {
+    "power": 7,
+    "torque": 5,
+    "handling": 3,
+    "lift": 8
+   },
+   "norm": {
+    "power": 0.695,
+    "torque": 0.58,
+    "handling": 0.546,
+    "lift": 0.664
+   },
+   "armor": {
+    "impact": 0.039,
+    "wear": 0.39,
+    "lift": 0.518
+   },
+   "ratedMph": 94.9,
+   "accel": {
+    "zeroTo30": 1.017,
+    "zeroTo60": 2.733,
+    "zeroTo80": 4.683,
+    "topMph": 96.7
+   },
+   "stopFrom160": {
+    "distance": 80.7,
+    "seconds": 1.183
+   },
+   "coast160to40": {
+    "distance": 215,
+    "seconds": 2.5
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "2": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "3": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "4": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "5": {
+     "distance": 44.8,
+     "seconds": 1.767
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 89.36,
+    "at100": 102.78,
+    "at160": 107.1
+   },
+   "gradeMph": {
+    "0.05": 96.7,
+    "0.15": 96.7,
+    "0.3": 85.5,
+    "0.45": 57.2,
+    "0.6": 43.9
+   },
+   "yawFromRest": {
+    "steer": 0.671,
+    "steerAndDrift": 1.2108
+   }
+  },
+  "premade_cars_low": {
+   "chassisId": "cars",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 3145,
+   "maxWeightLb": 3600,
+   "weightFactor": 0.6837,
+   "raw": {
+    "power": 4.2,
+    "torque": -0.65,
+    "handling": 3.65,
+    "lift": -5.3
+   },
+   "norm": {
+    "power": 0.569,
+    "torque": 0.354,
+    "handling": 0.567,
+    "lift": 0.026
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0.228,
+    "lift": 0.02
+   },
+   "ratedMph": 89.9,
+   "accel": {
+    "zeroTo30": 0.95,
+    "zeroTo60": 2.517,
+    "zeroTo80": 4.25,
+    "topMph": 91.6
+   },
+   "stopFrom160": {
+    "distance": 71.4,
+    "seconds": 1.067
+   },
+   "coast160to40": {
+    "distance": 175,
+    "seconds": 2.033
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 36.6,
+     "seconds": 1.45
+    },
+    "2": {
+     "distance": 36.6,
+     "seconds": 1.45
+    },
+    "3": {
+     "distance": 36.6,
+     "seconds": 1.45
+    },
+    "4": {
+     "distance": 36.6,
+     "seconds": 1.45
+    },
+    "5": {
+     "distance": 36.6,
+     "seconds": 1.45
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 96.1,
+    "at100": 110.52,
+    "at160": 115.05
+   },
+   "gradeMph": {
+    "0.05": 91.6,
+    "0.15": 91.6,
+    "0.3": 91.6,
+    "0.45": 54.6,
+    "0.6": 54.8
+   },
+   "yawFromRest": {
+    "steer": 0.691,
+    "steerAndDrift": 0.8712
+   }
+  },
+  "premade_cars_standard": {
+   "chassisId": "cars",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 3405,
+   "maxWeightLb": 3600,
+   "weightFactor": 0.7402,
+   "raw": {
+    "power": 13,
+    "torque": -1,
+    "handling": 20,
+    "lift": -10
+   },
+   "norm": {
+    "power": 0.965,
+    "torque": 0.34,
+    "handling": 1,
+    "lift": 0
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0,
+    "lift": 0
+   },
+   "ratedMph": 115.9,
+   "accel": {
+    "zeroTo30": 0.783,
+    "zeroTo60": 1.817,
+    "zeroTo80": 2.683,
+    "topMph": 118.2
+   },
+   "stopFrom160": {
+    "distance": 57.2,
+    "seconds": 0.85
+   },
+   "coast160to40": {
+    "distance": 183.3,
+    "seconds": 2.133
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 38.3,
+     "seconds": 1.517
+    },
+    "2": {
+     "distance": 38.3,
+     "seconds": 1.517
+    },
+    "3": {
+     "distance": 38.3,
+     "seconds": 1.517
+    },
+    "4": {
+     "distance": 38.3,
+     "seconds": 1.517
+    },
+    "5": {
+     "distance": 38.3,
+     "seconds": 1.517
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 135.18,
+    "at100": 155.46,
+    "at160": 162.57
+   },
+   "gradeMph": {
+    "0.05": 118.2,
+    "0.15": 118.2,
+    "0.3": 118.2,
+    "0.45": 118.2,
+    "0.6": 90.6
+   },
+   "yawFromRest": {
+    "steer": 0.8525,
+    "steerAndDrift": 1.5384
+   }
+  },
+  "premade_cars_high": {
+   "chassisId": "cars",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 3595,
+   "maxWeightLb": 3600,
+   "weightFactor": 0.7815,
+   "raw": {
+    "power": 16.2,
+    "torque": 4.8,
+    "handling": 21.6,
+    "lift": -1.85
+   },
+   "norm": {
+    "power": 1,
+    "torque": 0.572,
+    "handling": 1,
+    "lift": 0.191
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0.088,
+    "lift": 0.149
+   },
+   "ratedMph": 117.7,
+   "accel": {
+    "zeroTo30": 0.65,
+    "zeroTo60": 1.55,
+    "zeroTo80": 2.333,
+    "topMph": 162.3
+   },
+   "stopFrom160": {
+    "distance": 54.2,
+    "seconds": 0.8
+   },
+   "coast160to40": {
+    "distance": 188.9,
+    "seconds": 2.2
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 39.3,
+     "seconds": 1.55
+    },
+    "2": {
+     "distance": 39.3,
+     "seconds": 1.55
+    },
+    "3": {
+     "distance": 39.3,
+     "seconds": 1.55
+    },
+    "4": {
+     "distance": 39.3,
+     "seconds": 1.55
+    },
+    "5": {
+     "distance": 39.3,
+     "seconds": 1.55
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 146.57,
+    "at100": 168.58,
+    "at160": 176.39
+   },
+   "gradeMph": {
+    "0.05": 119.9,
+    "0.15": 119.9,
+    "0.3": 119.9,
+    "0.45": 119.9,
+    "0.6": 103.8
+   },
+   "yawFromRest": {
+    "steer": 0.8126,
+    "steerAndDrift": 1.3546
+   }
+  },
+  "premade_compact_2dr_low": {
+   "chassisId": "compact_2dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 4180,
+   "maxWeightLb": 4550,
+   "weightFactor": 0.9087,
+   "raw": {
+    "power": 2.1,
+    "torque": 0.7,
+    "handling": -2.55,
+    "lift": 2.9
+   },
+   "norm": {
+    "power": 0.475,
+    "torque": 0.408,
+    "handling": 0.368,
+    "lift": 0.419
+   },
+   "armor": {
+    "impact": 0.054,
+    "wear": 0.364,
+    "lift": 0.327
+   },
+   "ratedMph": 81.1,
+   "accel": {
+    "zeroTo30": 1.35,
+    "zeroTo60": 4.05,
+    "zeroTo80": 7.65,
+    "topMph": 82.7
+   },
+   "stopFrom160": {
+    "distance": 88.4,
+    "seconds": 1.383
+   },
+   "coast160to40": {
+    "distance": 188.5,
+    "seconds": 2.283
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 42.9,
+     "seconds": 1.7
+    },
+    "2": {
+     "distance": 42.9,
+     "seconds": 1.7
+    },
+    "3": {
+     "distance": 42.9,
+     "seconds": 1.7
+    },
+    "4": {
+     "distance": 42.9,
+     "seconds": 1.7
+    },
+    "5": {
+     "distance": 42.9,
+     "seconds": 1.7
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 66.52,
+    "at100": 76.51,
+    "at160": 48.38
+   },
+   "gradeMph": {
+    "0.05": 82.7,
+    "0.15": 82.7,
+    "0.3": 52.6,
+    "0.45": 36.4,
+    "0.6": 35.2
+   },
+   "yawFromRest": {
+    "steer": 0.6233,
+    "steerAndDrift": 1.0744
+   }
+  },
+  "premade_compact_2dr_standard": {
+   "chassisId": "compact_2dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 4510,
+   "maxWeightLb": 4550,
+   "weightFactor": 0.9804,
+   "raw": {
+    "power": 4,
+    "torque": 8,
+    "handling": 9,
+    "lift": 5
+   },
+   "norm": {
+    "power": 0.56,
+    "torque": 0.7,
+    "handling": 0.738,
+    "lift": 0.52
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0.39,
+    "lift": 0.406
+   },
+   "ratedMph": 86.1,
+   "accel": {
+    "zeroTo30": 0.983,
+    "zeroTo60": 2.8,
+    "zeroTo80": 5.167,
+    "topMph": 87.8
+   },
+   "stopFrom160": {
+    "distance": 78,
+    "seconds": 1.15
+   },
+   "coast160to40": {
+    "distance": 212.4,
+    "seconds": 2.483
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 44.7,
+     "seconds": 1.767
+    },
+    "2": {
+     "distance": 44.7,
+     "seconds": 1.767
+    },
+    "3": {
+     "distance": 44.7,
+     "seconds": 1.767
+    },
+    "4": {
+     "distance": 44.7,
+     "seconds": 1.767
+    },
+    "5": {
+     "distance": 44.7,
+     "seconds": 1.767
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 93.08,
+    "at100": 107.07,
+    "at160": 100.33
+   },
+   "gradeMph": {
+    "0.05": 87.8,
+    "0.15": 87.8,
+    "0.3": 74.8,
+    "0.45": 58.9,
+    "0.6": 36.3
+   },
+   "yawFromRest": {
+    "steer": 0.7042,
+    "steerAndDrift": 1.1473
+   }
+  },
+  "premade_compact_2dr_high": {
+   "chassisId": "compact_2dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 4545,
+   "maxWeightLb": 4550,
+   "weightFactor": 0.988,
+   "raw": {
+    "power": 12.15,
+    "torque": 6.75,
+    "handling": 14.2,
+    "lift": 10.2
+   },
+   "norm": {
+    "power": 0.927,
+    "torque": 0.65,
+    "handling": 0.904,
+    "lift": 0.77
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0.351,
+    "lift": 0.6
+   },
+   "ratedMph": 110.1,
+   "accel": {
+    "zeroTo30": 0.817,
+    "zeroTo60": 2.05,
+    "zeroTo80": 3.233,
+    "topMph": 150.8
+   },
+   "stopFrom160": {
+    "distance": 70,
+    "seconds": 1.017
+   },
+   "coast160to40": {
+    "distance": 215,
+    "seconds": 2.5
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "2": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "3": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "4": {
+     "distance": 44.8,
+     "seconds": 1.767
+    },
+    "5": {
+     "distance": 44.8,
+     "seconds": 1.767
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 109.54,
+    "at100": 126,
+    "at160": 131.47
+   },
+   "gradeMph": {
+    "0.05": 112.2,
+    "0.15": 112.2,
+    "0.3": 112.2,
+    "0.45": 86.9,
+    "0.6": 67.3
+   },
+   "yawFromRest": {
+    "steer": 0.7537,
+    "steerAndDrift": 1.2564
+   }
+  },
+  "premade_suv_4dr_low": {
+   "chassisId": "suv_4dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 5170,
+   "maxWeightLb": 5900,
+   "weightFactor": 1.1239,
+   "raw": {
+    "power": 2.1,
+    "torque": 3.5,
+    "handling": -6.05,
+    "lift": 6.3
+   },
+   "norm": {
+    "power": 0.475,
+    "torque": 0.52,
+    "handling": 0.256,
+    "lift": 0.582
+   },
+   "armor": {
+    "impact": 0.054,
+    "wear": 0.41,
+    "lift": 0.454
+   },
+   "ratedMph": 79.4,
+   "accel": {
+    "zeroTo30": 1.5,
+    "zeroTo60": 4.85,
+    "zeroTo80": 9.9,
+    "topMph": 80.9
+   },
+   "stopFrom160": {
+    "distance": 104.9,
+    "seconds": 1.683
+   },
+   "coast160to40": {
+    "distance": 205.3,
+    "seconds": 2.517
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 48.2,
+     "seconds": 1.9
+    },
+    "2": {
+     "distance": 48.2,
+     "seconds": 1.9
+    },
+    "3": {
+     "distance": 48.2,
+     "seconds": 1.9
+    },
+    "4": {
+     "distance": 48.2,
+     "seconds": 1.9
+    },
+    "5": {
+     "distance": 48.2,
+     "seconds": 1.9
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 50.86,
+    "at100": 58.51,
+    "at160": 36.93
+   },
+   "gradeMph": {
+    "0.05": 80.9,
+    "0.15": 72,
+    "0.3": 49.9,
+    "0.45": 33.9,
+    "0.6": 22
+   },
+   "yawFromRest": {
+    "steer": 0.546,
+    "steerAndDrift": 0.8498
+   }
+  },
+  "premade_suv_4dr_standard": {
+   "chassisId": "suv_4dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 5790,
+   "maxWeightLb": 5900,
+   "weightFactor": 1.2587,
+   "raw": {
+    "power": 8,
+    "torque": 7,
+    "handling": 0,
+    "lift": 15
+   },
+   "norm": {
+    "power": 0.74,
+    "torque": 0.66,
+    "handling": 0.45,
+    "lift": 1
+   },
+   "armor": {
+    "impact": 0.039,
+    "wear": 0.7,
+    "lift": 0.78
+   },
+   "ratedMph": 95.5,
+   "accel": {
+    "zeroTo30": 1.217,
+    "zeroTo60": 3.333,
+    "zeroTo80": 5.917,
+    "topMph": 97.4
+   },
+   "stopFrom160": {
+    "distance": 103.3,
+    "seconds": 1.517
+   },
+   "coast160to40": {
+    "distance": 245.7,
+    "seconds": 2.85
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 51.2,
+     "seconds": 2.017
+    },
+    "2": {
+     "distance": 51.2,
+     "seconds": 2.017
+    },
+    "3": {
+     "distance": 51.2,
+     "seconds": 2.017
+    },
+    "4": {
+     "distance": 51.2,
+     "seconds": 2.017
+    },
+    "5": {
+     "distance": 51.2,
+     "seconds": 2.017
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 66.2,
+    "at100": 76.15,
+    "at160": 79.2
+   },
+   "gradeMph": {
+    "0.05": 97.4,
+    "0.15": 97.4,
+    "0.3": 55.2,
+    "0.45": 46.3,
+    "0.6": 40.9
+   },
+   "yawFromRest": {
+    "steer": 0.6164,
+    "steerAndDrift": 1.1123
+   }
+  },
+  "premade_suv_4dr_high": {
+   "chassisId": "suv_4dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 5845,
+   "maxWeightLb": 5900,
+   "weightFactor": 1.2707,
+   "raw": {
+    "power": 13.5,
+    "torque": 13.5,
+    "handling": 5.5,
+    "lift": 20.25
+   },
+   "norm": {
+    "power": 0.987,
+    "torque": 0.92,
+    "handling": 0.626,
+    "lift": 1
+   },
+   "armor": {
+    "impact": 0.105,
+    "wear": 0.7,
+    "lift": 0.78
+   },
+   "ratedMph": 111.3,
+   "accel": {
+    "zeroTo30": 0.867,
+    "zeroTo60": 2.217,
+    "zeroTo80": 3.567,
+    "topMph": 144.3
+   },
+   "stopFrom160": {
+    "distance": 92.9,
+    "seconds": 1.333
+   },
+   "coast160to40": {
+    "distance": 247,
+    "seconds": 2.867
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 51.5,
+     "seconds": 2.033
+    },
+    "2": {
+     "distance": 51.5,
+     "seconds": 2.033
+    },
+    "3": {
+     "distance": 51.5,
+     "seconds": 2.033
+    },
+    "4": {
+     "distance": 51.5,
+     "seconds": 2.033
+    },
+    "5": {
+     "distance": 51.5,
+     "seconds": 2.033
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 77.93,
+    "at100": 89.65,
+    "at160": 93.31
+   },
+   "gradeMph": {
+    "0.05": 113.4,
+    "0.15": 113.4,
+    "0.3": 106.4,
+    "0.45": 65.7,
+    "0.6": 65.8
+   },
+   "yawFromRest": {
+    "steer": 0.6687,
+    "steerAndDrift": 1.2346
+   }
+  },
+  "premade_truck_low": {
+   "chassisId": "truck",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 6260,
+   "maxWeightLb": 7900,
+   "weightFactor": 1.3609,
+   "raw": {
+    "power": -4.65,
+    "torque": 8.4,
+    "handling": -14.85,
+    "lift": 9.1
+   },
+   "norm": {
+    "power": 0.171,
+    "torque": 0.716,
+    "handling": 0.05,
+    "lift": 0.717
+   },
+   "armor": {
+    "impact": 0.136,
+    "wear": 0.546,
+    "lift": 0.559
+   },
+   "ratedMph": 58.6,
+   "accel": {
+    "zeroTo30": 2.067,
+    "zeroTo60": null,
+    "zeroTo80": null,
+    "topMph": 59.7
+   },
+   "stopFrom160": {
+    "distance": 79.5,
+    "seconds": 1.633
+   },
+   "coast160to40": {
+    "distance": 145.4,
+    "seconds": 2.133
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 53.1,
+     "seconds": 2.1
+    },
+    "2": {
+     "distance": 53.6,
+     "seconds": 2.117
+    },
+    "3": {
+     "distance": 53.6,
+     "seconds": 2.117
+    },
+    "4": {
+     "distance": 53.6,
+     "seconds": 2.117
+    },
+    "5": {
+     "distance": 53.6,
+     "seconds": 2.117
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 40.51,
+    "at100": 46.6,
+    "at160": 29.07
+   },
+   "gradeMph": {
+    "0.05": 59.7,
+    "0.15": 39.9,
+    "0.3": 26.2,
+    "0.45": 21.7,
+    "0.6": 14.7
+   },
+   "yawFromRest": {
+    "steer": 0.4536,
+    "steerAndDrift": 0.6166
+   }
+  },
+  "premade_truck_standard": {
+   "chassisId": "truck",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 7095,
+   "maxWeightLb": 7900,
+   "weightFactor": 1.5424,
+   "raw": {
+    "power": 4,
+    "torque": 12,
+    "handling": -5,
+    "lift": 14
+   },
+   "norm": {
+    "power": 0.56,
+    "torque": 0.86,
+    "handling": 0.29,
+    "lift": 0.952
+   },
+   "armor": {
+    "impact": 0.35,
+    "wear": 0.7,
+    "lift": 0.743
+   },
+   "ratedMph": 82.3,
+   "accel": {
+    "zeroTo30": 1.45,
+    "zeroTo60": 4.717,
+    "zeroTo80": 10.133,
+    "topMph": 83.9
+   },
+   "stopFrom160": {
+    "distance": 119,
+    "seconds": 1.817
+   },
+   "coast160to40": {
+    "distance": 255.8,
+    "seconds": 3.067
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 57.4,
+     "seconds": 2.267
+    },
+    "2": {
+     "distance": 57.4,
+     "seconds": 2.267
+    },
+    "3": {
+     "distance": 57.4,
+     "seconds": 2.267
+    },
+    "4": {
+     "distance": 57.4,
+     "seconds": 2.267
+    },
+    "5": {
+     "distance": 57.4,
+     "seconds": 2.267
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 50.8,
+    "at100": 58.44,
+    "at160": 36.84
+   },
+   "gradeMph": {
+    "0.05": 83.9,
+    "0.15": 68.8,
+    "0.3": 55.6,
+    "0.45": 36.6,
+    "0.6": 22.8
+   },
+   "yawFromRest": {
+    "steer": 0.4757,
+    "steerAndDrift": 0.6769
+   }
+  },
+  "premade_truck_high": {
+   "chassisId": "truck",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 7750,
+   "maxWeightLb": 7900,
+   "weightFactor": 1.6,
+   "raw": {
+    "power": 15.55,
+    "torque": 24.3,
+    "handling": 2.3,
+    "lift": 21.6
+   },
+   "norm": {
+    "power": 1,
+    "torque": 1,
+    "handling": 0.524,
+    "lift": 1
+   },
+   "armor": {
+    "impact": 0.525,
+    "wear": 0.7,
+    "lift": 0.78
+   },
+   "ratedMph": 109.5,
+   "accel": {
+    "zeroTo30": 1.05,
+    "zeroTo60": 2.8,
+    "zeroTo80": 4.667,
+    "topMph": 126.5
+   },
+   "stopFrom160": {
+    "distance": 117.5,
+    "seconds": 1.7
+   },
+   "coast160to40": {
+    "distance": 281.1,
+    "seconds": 3.267
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "2": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "3": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "4": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "5": {
+     "distance": 58.7,
+     "seconds": 2.317
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 58.47,
+    "at100": 67.27,
+    "at160": 69.91
+   },
+   "gradeMph": {
+    "0.05": 111.6,
+    "0.15": 111.6,
+    "0.3": 72.1,
+    "0.45": 66.9,
+    "0.6": 46.3
+   },
+   "yawFromRest": {
+    "steer": 0.6146,
+    "steerAndDrift": 1.1347
+   }
+  },
+  "benchmark_street_car": {
+   "chassisId": "cars",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 3225,
+   "maxWeightLb": 3600,
+   "weightFactor": 0.7011,
+   "raw": {
+    "power": 12,
+    "torque": -3,
+    "handling": 21,
+    "lift": -10
+   },
+   "norm": {
+    "power": 0.92,
+    "torque": 0.26,
+    "handling": 1,
+    "lift": 0
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0,
+    "lift": 0
+   },
+   "ratedMph": 113.5,
+   "accel": {
+    "zeroTo30": 0.833,
+    "zeroTo60": 1.917,
+    "zeroTo80": 2.833,
+    "topMph": 115.7
+   },
+   "stopFrom160": {
+    "distance": 54.2,
+    "seconds": 0.817
+   },
+   "coast160to40": {
+    "distance": 177.7,
+    "seconds": 2.067
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 37.1,
+     "seconds": 1.467
+    },
+    "2": {
+     "distance": 37.1,
+     "seconds": 1.467
+    },
+    "3": {
+     "distance": 37.1,
+     "seconds": 1.467
+    },
+    "4": {
+     "distance": 37.1,
+     "seconds": 1.467
+    },
+    "5": {
+     "distance": 37.1,
+     "seconds": 1.467
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 144.1,
+    "at100": 165.72,
+    "at160": 173.41
+   },
+   "gradeMph": {
+    "0.05": 115.7,
+    "0.15": 115.7,
+    "0.3": 115.7,
+    "0.45": 115.7,
+    "0.6": 86.5
+   },
+   "yawFromRest": {
+    "steer": 0.8599,
+    "steerAndDrift": 1.5519
+   }
+  },
+  "benchmark_rally_compact": {
+   "chassisId": "compact_2dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 4527,
+   "maxWeightLb": 4550,
+   "weightFactor": 0.9841,
+   "raw": {
+    "power": 4,
+    "torque": 8,
+    "handling": 7,
+    "lift": 5
+   },
+   "norm": {
+    "power": 0.56,
+    "torque": 0.7,
+    "handling": 0.674,
+    "lift": 0.52
+   },
+   "armor": {
+    "impact": 0,
+    "wear": 0.455,
+    "lift": 0.406
+   },
+   "ratedMph": 86.1,
+   "accel": {
+    "zeroTo30": 0.983,
+    "zeroTo60": 2.817,
+    "zeroTo80": 5.2,
+    "topMph": 87.7
+   },
+   "stopFrom160": {
+    "distance": 78.9,
+    "seconds": 1.167
+   },
+   "coast160to40": {
+    "distance": 212.6,
+    "seconds": 2.483
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 44.7,
+     "seconds": 1.767
+    },
+    "2": {
+     "distance": 44.7,
+     "seconds": 1.767
+    },
+    "3": {
+     "distance": 44.7,
+     "seconds": 1.767
+    },
+    "4": {
+     "distance": 44.7,
+     "seconds": 1.767
+    },
+    "5": {
+     "distance": 44.7,
+     "seconds": 1.767
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 91.71,
+    "at100": 105.48,
+    "at160": 98.7
+   },
+   "gradeMph": {
+    "0.05": 87.7,
+    "0.15": 87.7,
+    "0.3": 74.3,
+    "0.45": 58.4,
+    "0.6": 37.1
+   },
+   "yawFromRest": {
+    "steer": 0.6844,
+    "steerAndDrift": 1.0802
+   }
+  },
+  "benchmark_trail_suv": {
+   "chassisId": "suv_4dr",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 5767,
+   "maxWeightLb": 5900,
+   "weightFactor": 1.2537,
+   "raw": {
+    "power": 5,
+    "torque": 5,
+    "handling": -1,
+    "lift": 13
+   },
+   "norm": {
+    "power": 0.605,
+    "torque": 0.58,
+    "handling": 0.418,
+    "lift": 0.904
+   },
+   "armor": {
+    "impact": 0.156,
+    "wear": 0.65,
+    "lift": 0.705
+   },
+   "ratedMph": 86.9,
+   "accel": {
+    "zeroTo30": 1.45,
+    "zeroTo60": 4.217,
+    "zeroTo80": 8.25,
+    "topMph": 88.6
+   },
+   "stopFrom160": {
+    "distance": 103,
+    "seconds": 1.533
+   },
+   "coast160to40": {
+    "distance": 243.3,
+    "seconds": 2.833
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 51.1,
+     "seconds": 2.017
+    },
+    "2": {
+     "distance": 51.1,
+     "seconds": 2.017
+    },
+    "3": {
+     "distance": 51.1,
+     "seconds": 2.017
+    },
+    "4": {
+     "distance": 51.1,
+     "seconds": 2.017
+    },
+    "5": {
+     "distance": 51.1,
+     "seconds": 2.017
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 66.15,
+    "at100": 76.1,
+    "at160": 70.79
+   },
+   "gradeMph": {
+    "0.05": 88.6,
+    "0.15": 80.7,
+    "0.3": 51.8,
+    "0.45": 39.1,
+    "0.6": 24.2
+   },
+   "yawFromRest": {
+    "steer": 0.607,
+    "steerAndDrift": 1.0613
+   }
+  },
+  "benchmark_lifted_truck": {
+   "chassisId": "truck",
+   "raceReady": true,
+   "overweight": false,
+   "weightLb": 7775,
+   "maxWeightLb": 7900,
+   "weightFactor": 1.6,
+   "raw": {
+    "power": 4,
+    "torque": 22,
+    "handling": -19,
+    "lift": 13
+   },
+   "norm": {
+    "power": 0.56,
+    "torque": 1,
+    "handling": 0.05,
+    "lift": 0.904
+   },
+   "armor": {
+    "impact": 0.506,
+    "wear": 0.7,
+    "lift": 0.705
+   },
+   "ratedMph": 82,
+   "accel": {
+    "zeroTo30": 1.35,
+    "zeroTo60": 4.4,
+    "zeroTo80": 9.4,
+    "topMph": 83.6
+   },
+   "stopFrom160": {
+    "distance": 140,
+    "seconds": 2.15
+   },
+   "coast160to40": {
+    "distance": 259.5,
+    "seconds": 3.117
+   },
+   "coastByGear": {
+    "1": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "2": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "3": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "4": {
+     "distance": 58.7,
+     "seconds": 2.317
+    },
+    "5": {
+     "distance": 58.7,
+     "seconds": 2.317
+    }
+   },
+   "brakeOnlyDecel": {
+    "at60": 38.17,
+    "at100": 43.92,
+    "at160": 27.66
+   },
+   "gradeMph": {
+    "0.05": 83.6,
+    "0.15": 71.9,
+    "0.3": 49.9,
+    "0.45": 37.7,
+    "0.6": 26.7
+   },
+   "yawFromRest": {
+    "steer": 0.4536,
+    "steerAndDrift": 0.6253
+   }
+  }
+ },
+ "laps": {
+  "canyon-rally": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 94.233,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 181.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 166.6,
+     "digest": "38cc3c44efa4eca4"
+    },
+    {
+     "seed": 7,
+     "time": 92.95,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 150.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 166.1,
+     "digest": "4953df0be91aa0b2"
+    },
+    {
+     "seed": 42,
+     "time": 93.5,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 144.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 166.5,
+     "digest": "5dd4ce611bc5cb61"
+    },
+    {
+     "seed": 1337,
+     "time": 93.133,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 167,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 166.2,
+     "digest": "54934e6c2fb2e067"
+    },
+    {
+     "seed": 90210,
+     "time": 93.083,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 153.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 166.2,
+     "digest": "b161dddb77cef257"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.73,
+     "integrityLost": 100,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 244.6,
+     "digest": "ddcbd9cfbae9def0"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.01,
+     "integrityLost": 111.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 244.6,
+     "digest": "250628184161c639"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "fishing",
+     "lapsDone": -100,
+     "integrityLost": 106.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 244.6,
+     "digest": "3df0f12a530bd671"
+    },
+    {
+     "seed": 1337,
+     "time": 76.717,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 195.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 249.6,
+     "digest": "305de10de66604c5"
+    },
+    {
+     "seed": 90210,
+     "time": 77.733,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 199.6,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.367,
+     "topSpeed": 249,
+     "digest": "5ce7c16a1bd2ca64"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 76.767,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 179.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 188.8,
+     "digest": "9156a26859d905e2"
+    },
+    {
+     "seed": 7,
+     "time": 77.4,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 179.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 188.8,
+     "digest": "09f6cd69c49d3354"
+    },
+    {
+     "seed": 42,
+     "time": 77.533,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 150.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 188.5,
+     "digest": "980e3a053ea7d91c"
+    },
+    {
+     "seed": 1337,
+     "time": 78.2,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 200.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 187.5,
+     "digest": "3cfc9dc27e1909ce"
+    },
+    {
+     "seed": 90210,
+     "time": 77.767,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 190.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 188.6,
+     "digest": "d285f0236f197977"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 81.55,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 193.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 170.4,
+     "digest": "47b02b0fc4355b26"
+    },
+    {
+     "seed": 7,
+     "time": 80.667,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 168.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 181.3,
+     "digest": "c72d8ddba4fc4288"
+    },
+    {
+     "seed": 42,
+     "time": 79.633,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 159.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 191,
+     "digest": "d3987f144e328f47"
+    },
+    {
+     "seed": 1337,
+     "time": 79.433,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 197.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 182.9,
+     "digest": "b942fb577d11878c"
+    },
+    {
+     "seed": 90210,
+     "time": 81.6,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 191.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 170.4,
+     "digest": "a9ba4c04b21689db"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 81.883,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 187.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 157.2,
+     "digest": "91f8b070004bd89c"
+    },
+    {
+     "seed": 7,
+     "time": 83.117,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 161.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 169.2,
+     "digest": "be0b45d0a7b67a38"
+    },
+    {
+     "seed": 42,
+     "time": 81.217,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 173.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 160.7,
+     "digest": "c62e8396f940b013"
+    },
+    {
+     "seed": 1337,
+     "time": 80.883,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 185.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 151.4,
+     "digest": "9a4ef423a6689c2b"
+    },
+    {
+     "seed": 90210,
+     "time": 81.717,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 175.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 161.2,
+     "digest": "10727df21f48f8c2"
+    }
+   ]
+  },
+  "shortcut-circuit": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 84.817,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 177.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.65,
+     "topSpeed": 189.4,
+     "digest": "948833ac7e6a4e93"
+    },
+    {
+     "seed": 7,
+     "time": 84.817,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 177.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.65,
+     "topSpeed": 189.4,
+     "digest": "948833ac7e6a4e93"
+    },
+    {
+     "seed": 42,
+     "time": 84.817,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 177.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.65,
+     "topSpeed": 189.4,
+     "digest": "948833ac7e6a4e93"
+    },
+    {
+     "seed": 1337,
+     "time": 84.817,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 177.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.65,
+     "topSpeed": 189.4,
+     "digest": "948833ac7e6a4e93"
+    },
+    {
+     "seed": 90210,
+     "time": 84.817,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 177.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.65,
+     "topSpeed": 189.4,
+     "digest": "948833ac7e6a4e93"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 60.05,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 221.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 284.2,
+     "digest": "be849ee6c18b8a45"
+    },
+    {
+     "seed": 7,
+     "time": 59.633,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 171.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 283.3,
+     "digest": "48afaf37c1b1f863"
+    },
+    {
+     "seed": 42,
+     "time": 59.65,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 172.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 283.3,
+     "digest": "52405355dba8d02a"
+    },
+    {
+     "seed": 1337,
+     "time": 59.65,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 172.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 283.3,
+     "digest": "52405355dba8d02a"
+    },
+    {
+     "seed": 90210,
+     "time": 59.65,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 172.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 283.3,
+     "digest": "92e6632cc86d86c5"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 67.05,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 222.5,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.633,
+     "topSpeed": 206.6,
+     "digest": "c5897057a2d35917"
+    },
+    {
+     "seed": 7,
+     "time": 67.05,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 222.5,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.633,
+     "topSpeed": 206.6,
+     "digest": "c5897057a2d35917"
+    },
+    {
+     "seed": 42,
+     "time": 67.05,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 222.5,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.633,
+     "topSpeed": 206.6,
+     "digest": "c5897057a2d35917"
+    },
+    {
+     "seed": 1337,
+     "time": 67.05,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 222.5,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.633,
+     "topSpeed": 206.6,
+     "digest": "c5897057a2d35917"
+    },
+    {
+     "seed": 90210,
+     "time": 67.05,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 222.5,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.633,
+     "topSpeed": 206.6,
+     "digest": "c5897057a2d35917"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 59.9,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 198.2,
+     "brokenParts": 0,
+     "jumps": 16,
+     "longestAirSec": 0.467,
+     "topSpeed": 187.1,
+     "digest": "55503b1eec4ca83f"
+    },
+    {
+     "seed": 7,
+     "time": 58.1,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 170.8,
+     "brokenParts": 0,
+     "jumps": 18,
+     "longestAirSec": 0.467,
+     "topSpeed": 210.3,
+     "digest": "4578eeb9921b0e8b"
+    },
+    {
+     "seed": 42,
+     "time": 58.05,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 203.2,
+     "brokenParts": 0,
+     "jumps": 16,
+     "longestAirSec": 0.483,
+     "topSpeed": 189.8,
+     "digest": "832f19e0eabfea5b"
+    },
+    {
+     "seed": 1337,
+     "time": 59.6,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 176,
+     "brokenParts": 0,
+     "jumps": 16,
+     "longestAirSec": 0.45,
+     "topSpeed": 194.9,
+     "digest": "10070fcae52b6528"
+    },
+    {
+     "seed": 90210,
+     "time": 58.35,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 196.1,
+     "brokenParts": 0,
+     "jumps": 16,
+     "longestAirSec": 0.467,
+     "topSpeed": 201.7,
+     "digest": "19129029f16db4d8"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 64.333,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 189.9,
+     "brokenParts": 0,
+     "jumps": 12,
+     "longestAirSec": 0.45,
+     "topSpeed": 180.6,
+     "digest": "03724d4c299a2f8b"
+    },
+    {
+     "seed": 7,
+     "time": 64.167,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 190.5,
+     "brokenParts": 0,
+     "jumps": 14,
+     "longestAirSec": 0.45,
+     "topSpeed": 172.1,
+     "digest": "95c9b2b9215f1f48"
+    },
+    {
+     "seed": 42,
+     "time": 65.167,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 173,
+     "brokenParts": 0,
+     "jumps": 14,
+     "longestAirSec": 0.383,
+     "topSpeed": 182.3,
+     "digest": "5f1b16b5bd077c66"
+    },
+    {
+     "seed": 1337,
+     "time": 64.733,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 165,
+     "brokenParts": 0,
+     "jumps": 14,
+     "longestAirSec": 0.383,
+     "topSpeed": 182,
+     "digest": "8c5e322eb3e7a5cb"
+    },
+    {
+     "seed": 90210,
+     "time": 64.267,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 191.9,
+     "brokenParts": 0,
+     "jumps": 15,
+     "longestAirSec": 0.4,
+     "topSpeed": 178.2,
+     "digest": "d7791ddac49a58bf"
+    }
+   ]
+  },
+  "baja-bypass": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 60.2,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 219,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 131.8,
+     "digest": "66ec849c6d08679f"
+    },
+    {
+     "seed": 7,
+     "time": 61.233,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 217.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 152.1,
+     "digest": "cd5d8dd6e00b79a1"
+    },
+    {
+     "seed": 42,
+     "time": 60.767,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 215.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 151.5,
+     "digest": "7ae554cd414c7935"
+    },
+    {
+     "seed": 1337,
+     "time": 61.533,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 206.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 132.6,
+     "digest": "0a7d4651e02794e0"
+    },
+    {
+     "seed": 90210,
+     "time": 61.383,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 201.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 138,
+     "digest": "4d8f9594486eeb61"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 56.483,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 103.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 245.6,
+     "digest": "212ed483e1c53bfa"
+    },
+    {
+     "seed": 7,
+     "time": 56.517,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 103.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 245.6,
+     "digest": "8b7023b888bc7552"
+    },
+    {
+     "seed": 42,
+     "time": 56.5,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 103.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 244.7,
+     "digest": "417d2611890036e0"
+    },
+    {
+     "seed": 1337,
+     "time": 56.483,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 103.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 245.7,
+     "digest": "8de86f3036f013a6"
+    },
+    {
+     "seed": 90210,
+     "time": 56.433,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 104.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 247.5,
+     "digest": "5670de2519dad254"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 58.683,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 149.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.1,
+     "digest": "af54349b5456349a"
+    },
+    {
+     "seed": 7,
+     "time": 61,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 147.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.1,
+     "digest": "06014957756b5d16"
+    },
+    {
+     "seed": 42,
+     "time": 58.967,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 154.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.1,
+     "digest": "e1337039ed3adcd2"
+    },
+    {
+     "seed": 1337,
+     "time": 61.683,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 167.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.1,
+     "digest": "7603a805a59fea42"
+    },
+    {
+     "seed": 90210,
+     "time": 58.95,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 144.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 212.3,
+     "digest": "eafeac326484f378"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 46.717,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 132.3,
+     "brokenParts": 0,
+     "jumps": 6,
+     "longestAirSec": 0.35,
+     "topSpeed": 155.6,
+     "digest": "5a6668b2aa0f677b"
+    },
+    {
+     "seed": 7,
+     "time": 48.967,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 175.2,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.317,
+     "topSpeed": 149,
+     "digest": "e60ee623d568f615"
+    },
+    {
+     "seed": 42,
+     "time": 48.067,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 180.6,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.35,
+     "topSpeed": 160.3,
+     "digest": "e12a0be2d6540098"
+    },
+    {
+     "seed": 1337,
+     "time": 49.45,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 182.2,
+     "brokenParts": 0,
+     "jumps": 6,
+     "longestAirSec": 0.35,
+     "topSpeed": 148.8,
+     "digest": "cb0160133c20c7c1"
+    },
+    {
+     "seed": 90210,
+     "time": 49.083,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 181.8,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.35,
+     "topSpeed": 157.1,
+     "digest": "93fe539b55b7a62c"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 50,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 141.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 142.2,
+     "digest": "e5841b4d838745e7"
+    },
+    {
+     "seed": 7,
+     "time": 50.45,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 146.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 141.5,
+     "digest": "ded960e8bc071e77"
+    },
+    {
+     "seed": 42,
+     "time": 50.317,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 128.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 141.4,
+     "digest": "ebe7676e7120f6b1"
+    },
+    {
+     "seed": 1337,
+     "time": 50.017,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 141,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 143.1,
+     "digest": "4cd5c7396b2f3b20"
+    },
+    {
+     "seed": 90210,
+     "time": 50.8,
+     "dnf": null,
+     "lapsDone": 12.95,
+     "integrityLost": 139.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 141.6,
+     "digest": "81289ddc0ee0ae17"
+    }
+   ]
+  },
+  "switchback-gorge": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 132.583,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 144.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 207.6,
+     "digest": "19b2d200e75c7ed8"
+    },
+    {
+     "seed": 7,
+     "time": 130.867,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 115.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 192.1,
+     "digest": "c219ab6408f3f4eb"
+    },
+    {
+     "seed": 42,
+     "time": 131.983,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 139.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 192.1,
+     "digest": "59c9003bbe8c0f6d"
+    },
+    {
+     "seed": 1337,
+     "time": 132.1,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 145.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 204.8,
+     "digest": "5f1fd3e181366d2c"
+    },
+    {
+     "seed": 90210,
+     "time": 130.817,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 124.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 192.1,
+     "digest": "9f94f9a3b51f2e8f"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 106.033,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 210.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.3,
+     "digest": "0774701336688dd5"
+    },
+    {
+     "seed": 7,
+     "time": 105.983,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 202.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.3,
+     "digest": "aa893fbc380d3634"
+    },
+    {
+     "seed": 42,
+     "time": 106.217,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 198.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.3,
+     "digest": "4bc5f216b921d817"
+    },
+    {
+     "seed": 1337,
+     "time": 106.883,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 205,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.3,
+     "digest": "6c057ca3800e0923"
+    },
+    {
+     "seed": 90210,
+     "time": 104.833,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 171.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.3,
+     "digest": "91b7632e3e52fe26"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 101.483,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 220.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 223.2,
+     "digest": "9041f66b0a5bb7dd"
+    },
+    {
+     "seed": 7,
+     "time": 101.85,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 225.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 223.2,
+     "digest": "b22b8a98df22429e"
+    },
+    {
+     "seed": 42,
+     "time": 101.583,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 216.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 223.2,
+     "digest": "9176ec4bf8f0dc75"
+    },
+    {
+     "seed": 1337,
+     "time": 101.8,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 229.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 223.2,
+     "digest": "1dcf232702e78859"
+    },
+    {
+     "seed": 90210,
+     "time": 101.333,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 201.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 223.2,
+     "digest": "6aa7e2e60b75933a"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 102.333,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 200.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 201,
+     "digest": "e0fe5088937807a7"
+    },
+    {
+     "seed": 7,
+     "time": 102.167,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 191.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 201,
+     "digest": "7abe97f0a86d0743"
+    },
+    {
+     "seed": 42,
+     "time": 102.767,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 200.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 201,
+     "digest": "0537e430b5311ac6"
+    },
+    {
+     "seed": 1337,
+     "time": 102.517,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 204.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 201,
+     "digest": "46f101f99fe455f4"
+    },
+    {
+     "seed": 90210,
+     "time": 102.183,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 189.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 201,
+     "digest": "96f2e308aa947cc1"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 119.933,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 205.4,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.083,
+     "topSpeed": 165.4,
+     "digest": "b3fe8e6c1a8d6fef"
+    },
+    {
+     "seed": 7,
+     "time": 121.2,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 223.4,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.317,
+     "topSpeed": 165.4,
+     "digest": "cfc297ec20a0db31"
+    },
+    {
+     "seed": 42,
+     "time": 120.117,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 209.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 165.4,
+     "digest": "f1f75ca98cc61494"
+    },
+    {
+     "seed": 1337,
+     "time": 119.683,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 213.5,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.417,
+     "topSpeed": 165.4,
+     "digest": "c4f7e26078a6c2bb"
+    },
+    {
+     "seed": 90210,
+     "time": 120.1,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 203.7,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.383,
+     "topSpeed": 165.4,
+     "digest": "73f81543b23b10c2"
+    }
+   ]
+  },
+  "velocity-flats": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 85.25,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 133.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 206.6,
+     "digest": "2e2f98a04ea03e0e"
+    },
+    {
+     "seed": 7,
+     "time": 85.533,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 119.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 206.7,
+     "digest": "11f09c7ed0738e28"
+    },
+    {
+     "seed": 42,
+     "time": 86.2,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 214.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 206.9,
+     "digest": "26a4937d1d2822aa"
+    },
+    {
+     "seed": 1337,
+     "time": 84.917,
+     "dnf": null,
+     "lapsDone": 12.92,
+     "integrityLost": 161.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 206.9,
+     "digest": "0e6582b8f272cd18"
+    },
+    {
+     "seed": 90210,
+     "time": 86.15,
+     "dnf": null,
+     "lapsDone": 12.91,
+     "integrityLost": 145.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 197.9,
+     "digest": "9aa1d9c3017a847e"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 67.333,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 153.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.6,
+     "digest": "798fdb446d5b80ac"
+    },
+    {
+     "seed": 7,
+     "time": 66.383,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 100.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.6,
+     "digest": "f5fc1afcf3b576c0"
+    },
+    {
+     "seed": 42,
+     "time": 66.733,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 181.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 296.9,
+     "digest": "0a4d57251d65b37a"
+    },
+    {
+     "seed": 1337,
+     "time": 66.467,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 101.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.6,
+     "digest": "8f208cde6c847c94"
+    },
+    {
+     "seed": 90210,
+     "time": 66.533,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 109.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.6,
+     "digest": "c011b99afc926d1d"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 67.317,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 208.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 243.4,
+     "digest": "d9905157215855c8"
+    },
+    {
+     "seed": 7,
+     "time": 67.2,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 171.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 229.2,
+     "digest": "52f988abd221df03"
+    },
+    {
+     "seed": 42,
+     "time": 67.617,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 217,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 242.8,
+     "digest": "dad50941092292e5"
+    },
+    {
+     "seed": 1337,
+     "time": 67.367,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 167.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 229.2,
+     "digest": "08b6ee6f6ac73c96"
+    },
+    {
+     "seed": 90210,
+     "time": 68.067,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 192.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 229.2,
+     "digest": "50830432b456d879"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 66.433,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 164.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 220.1,
+     "digest": "dc800e0a3a71c669"
+    },
+    {
+     "seed": 7,
+     "time": 66.5,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 159.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 220,
+     "digest": "b8618e36bf7ef5a7"
+    },
+    {
+     "seed": 42,
+     "time": 65.933,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 219.3,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.2,
+     "topSpeed": 229.6,
+     "digest": "08a3287e061ed2ba"
+    },
+    {
+     "seed": 1337,
+     "time": 66.55,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 131.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 219.3,
+     "digest": "b67cdee499bcdb94"
+    },
+    {
+     "seed": 90210,
+     "time": 67.667,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 144.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 219.3,
+     "digest": "7ce47ea6e5c03410"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 73.55,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 118.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 190.9,
+     "digest": "3d4285111ec328e1"
+    },
+    {
+     "seed": 7,
+     "time": 73.583,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 109.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 190.4,
+     "digest": "6eb1ee29a67ccc23"
+    },
+    {
+     "seed": 42,
+     "time": 74.25,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 145.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 190.9,
+     "digest": "73f73902a43f36bb"
+    },
+    {
+     "seed": 1337,
+     "time": 72.983,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 131.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 190.9,
+     "digest": "8419b0d1da4f2752"
+    },
+    {
+     "seed": 90210,
+     "time": 74.15,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 143.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 191.1,
+     "digest": "9de84c765daf3f13"
+    }
+   ]
+  },
+  "endurance-ring": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 155.183,
+     "dnf": null,
+     "lapsDone": 12.84,
+     "integrityLost": 231.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.3,
+     "digest": "0d08f6d3eca5b9ac"
+    },
+    {
+     "seed": 7,
+     "time": 153.817,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 249.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.3,
+     "digest": "a9e01a3214a1f4b4"
+    },
+    {
+     "seed": 42,
+     "time": 153.967,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 243.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.3,
+     "digest": "b34940302f53e418"
+    },
+    {
+     "seed": 1337,
+     "time": 152.583,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 231.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.3,
+     "digest": "185c48e31bdabec5"
+    },
+    {
+     "seed": 90210,
+     "time": 151.667,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 227.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.3,
+     "digest": "ad1fe890098bf73a"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 125,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 306.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 300.6,
+     "digest": "631c558df1ef0db3"
+    },
+    {
+     "seed": 7,
+     "time": 124.2,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 277.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 318.1,
+     "digest": "270cc9413639cf1e"
+    },
+    {
+     "seed": 42,
+     "time": 137.167,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 242,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.3,
+     "digest": "89a277a055c68cc4"
+    },
+    {
+     "seed": 1337,
+     "time": 123.95,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 238.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 301.5,
+     "digest": "2f6dbacc09ee7fb0"
+    },
+    {
+     "seed": 90210,
+     "time": 124.65,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 253.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.3,
+     "digest": "0445a90e8074ab48"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 122.033,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 313.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.2,
+     "digest": "9371ac5d2133ae63"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.79,
+     "integrityLost": 166.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.2,
+     "digest": "279c0a9002a74c53"
+    },
+    {
+     "seed": 42,
+     "time": 124.517,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 292,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.2,
+     "digest": "1047c41e2c22ef22"
+    },
+    {
+     "seed": 1337,
+     "time": 122.667,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 301.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.2,
+     "digest": "7a880177f2e6f2e4"
+    },
+    {
+     "seed": 90210,
+     "time": 119.467,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 249.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.2,
+     "digest": "24857445c5fedbfc"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 121.767,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 264.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.8,
+     "digest": "99cef0b2d100b4d7"
+    },
+    {
+     "seed": 7,
+     "time": 121.433,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 281.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.8,
+     "digest": "1b62963496aacbba"
+    },
+    {
+     "seed": 42,
+     "time": 121.467,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 273.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.8,
+     "digest": "1d6638969d8ccc2d"
+    },
+    {
+     "seed": 1337,
+     "time": 120.767,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 250.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.8,
+     "digest": "dccd409349884d04"
+    },
+    {
+     "seed": 90210,
+     "time": 120.5,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 235.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 249.2,
+     "digest": "dc71615116b5f75f"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 131.617,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 272.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 216.2,
+     "digest": "d0dd22b034b4a54b"
+    },
+    {
+     "seed": 7,
+     "time": 131.817,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 284.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 216.2,
+     "digest": "e86dcdc53b449a53"
+    },
+    {
+     "seed": 42,
+     "time": 132.6,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 292.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 216.2,
+     "digest": "d03da5b1d0350d29"
+    },
+    {
+     "seed": 1337,
+     "time": 131.467,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 279.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 216.2,
+     "digest": "9416aa3f41d8780d"
+    },
+    {
+     "seed": 90210,
+     "time": 130.517,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 271.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 216.2,
+     "digest": "a03b462285d1c44e"
+    }
+   ]
+  },
+  "razor-shortcuts": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 142.85,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 259.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.2,
+     "digest": "695f7cf412f51d13"
+    },
+    {
+     "seed": 7,
+     "time": 145.317,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 284.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.2,
+     "digest": "5a4d1bde4fedcd22"
+    },
+    {
+     "seed": 42,
+     "time": 144.117,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 254,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.2,
+     "digest": "b201dcfd4826df69"
+    },
+    {
+     "seed": 1337,
+     "time": 146.35,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 274.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.2,
+     "digest": "c6c2d4528ee14c5b"
+    },
+    {
+     "seed": 90210,
+     "time": 145.267,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 278.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 211.2,
+     "digest": "c63740c8f8adc9b0"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 102.767,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 246.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 297.9,
+     "digest": "9b60c2e863470896"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.9,
+     "integrityLost": 149.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288,
+     "digest": "a87c728a91a02c9d"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.58,
+     "integrityLost": 213.6,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.317,
+     "topSpeed": 288,
+     "digest": "0104eacd456aa549"
+    },
+    {
+     "seed": 1337,
+     "time": 103.117,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 270.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 297.4,
+     "digest": "e241c005f4911426"
+    },
+    {
+     "seed": 90210,
+     "time": 102.783,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 233.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 297.9,
+     "digest": "1b30f0daa9aba9f0"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.86,
+     "integrityLost": 137.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.1,
+     "digest": "36b82ff4b179cb76"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.06,
+     "integrityLost": 428,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.1,
+     "digest": "cec075653046fa0c"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 2.87,
+     "integrityLost": 291.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.1,
+     "digest": "b75ab404bb5ee531"
+    },
+    {
+     "seed": 1337,
+     "time": 117.317,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 309.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.1,
+     "digest": "0b31a5042d6ace14"
+    },
+    {
+     "seed": 90210,
+     "time": 113.867,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 302,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.1,
+     "digest": "0e66064a34ada487"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.77,
+     "integrityLost": 93.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 246.1,
+     "digest": "e7a6722d5a83e6fd"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.78,
+     "integrityLost": 125.5,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.3,
+     "topSpeed": 246.1,
+     "digest": "ae4bcc28472ea2e0"
+    },
+    {
+     "seed": 42,
+     "time": 160.2,
+     "dnf": null,
+     "lapsDone": 12.84,
+     "integrityLost": 201.6,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.167,
+     "topSpeed": 246.1,
+     "digest": "dff2c95cfa8a64e6"
+    },
+    {
+     "seed": 1337,
+     "time": 96.933,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 237,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.4,
+     "topSpeed": 246.1,
+     "digest": "01e04e2f1d5ccf93"
+    },
+    {
+     "seed": 90210,
+     "time": 143.8,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 284.7,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.3,
+     "topSpeed": 246.1,
+     "digest": "375983ab306cc025"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 119.85,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 307.3,
+     "brokenParts": 0,
+     "jumps": 6,
+     "longestAirSec": 0.633,
+     "topSpeed": 216.7,
+     "digest": "4f7126a6b7b67c59"
+    },
+    {
+     "seed": 7,
+     "time": 119.833,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 315.3,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.633,
+     "topSpeed": 222.4,
+     "digest": "39312d82976f48c7"
+    },
+    {
+     "seed": 42,
+     "time": 122.883,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 315.8,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.6,
+     "topSpeed": 222.2,
+     "digest": "78f9cf1877e31ea9"
+    },
+    {
+     "seed": 1337,
+     "time": 121.533,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 317.8,
+     "brokenParts": 0,
+     "jumps": 6,
+     "longestAirSec": 0.633,
+     "topSpeed": 219.4,
+     "digest": "e1fd9274206b514c"
+    },
+    {
+     "seed": 90210,
+     "time": 119.95,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 301.3,
+     "brokenParts": 0,
+     "jumps": 6,
+     "longestAirSec": 0.633,
+     "topSpeed": 220.4,
+     "digest": "51f0e61fe0529487"
+    }
+   ]
+  },
+  "diablo-bypass": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.8,
+     "integrityLost": 94.6,
+     "brokenParts": 1,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 198.2,
+     "digest": "19e4bd42e8bc2022"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.8,
+     "integrityLost": 94.6,
+     "brokenParts": 1,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 198.2,
+     "digest": "bd952044b638782a"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.79,
+     "integrityLost": 94.6,
+     "brokenParts": 1,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 198.2,
+     "digest": "af6681728a4a2541"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.8,
+     "integrityLost": 94.6,
+     "brokenParts": 1,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 198.2,
+     "digest": "8b4d510d0576a986"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.8,
+     "integrityLost": 94.6,
+     "brokenParts": 1,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 198.2,
+     "digest": "19e4bd42e8bc2022"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 70.283,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 59.5,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.517,
+     "topSpeed": 287.6,
+     "digest": "cd88188cc8ec8971"
+    },
+    {
+     "seed": 7,
+     "time": 70.283,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 59.5,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.517,
+     "topSpeed": 287.6,
+     "digest": "69e45e2c27b50787"
+    },
+    {
+     "seed": 42,
+     "time": 70.3,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 59.5,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.517,
+     "topSpeed": 287.6,
+     "digest": "fa2f0c3b8f63538f"
+    },
+    {
+     "seed": 1337,
+     "time": 70.3,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 59.5,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.517,
+     "topSpeed": 287.6,
+     "digest": "b2886b6769608be7"
+    },
+    {
+     "seed": 90210,
+     "time": 70.3,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 59.5,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.517,
+     "topSpeed": 287.6,
+     "digest": "18073058c40a107f"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 2.03,
+     "integrityLost": 85.6,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.133,
+     "topSpeed": 232.3,
+     "digest": "82b3e4437f562b66"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 85.6,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.133,
+     "topSpeed": 232.3,
+     "digest": "75ecd32cf379da76"
+    },
+    {
+     "seed": 42,
+     "time": 69.533,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 115.3,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.133,
+     "topSpeed": 232.3,
+     "digest": "1f34a4ec0fa5235e"
+    },
+    {
+     "seed": 1337,
+     "time": 60.333,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 102.4,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.133,
+     "topSpeed": 232.3,
+     "digest": "98e4fdc05eb88c19"
+    },
+    {
+     "seed": 90210,
+     "time": 63.417,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 113.5,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.133,
+     "topSpeed": 232.3,
+     "digest": "f8a1ec591a7c75b4"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 59.233,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 73.8,
+     "brokenParts": 0,
+     "jumps": 13,
+     "longestAirSec": 0.417,
+     "topSpeed": 210.5,
+     "digest": "321cdcf5fdac7d00"
+    },
+    {
+     "seed": 7,
+     "time": 59.233,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 73.8,
+     "brokenParts": 0,
+     "jumps": 13,
+     "longestAirSec": 0.417,
+     "topSpeed": 210.5,
+     "digest": "321cdcf5fdac7d00"
+    },
+    {
+     "seed": 42,
+     "time": 59.233,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 73.8,
+     "brokenParts": 0,
+     "jumps": 13,
+     "longestAirSec": 0.417,
+     "topSpeed": 210.5,
+     "digest": "321cdcf5fdac7d00"
+    },
+    {
+     "seed": 1337,
+     "time": 59.233,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 73.8,
+     "brokenParts": 0,
+     "jumps": 13,
+     "longestAirSec": 0.417,
+     "topSpeed": 210.5,
+     "digest": "321cdcf5fdac7d00"
+    },
+    {
+     "seed": 90210,
+     "time": 59.267,
+     "dnf": null,
+     "lapsDone": 12.94,
+     "integrityLost": 73.3,
+     "brokenParts": 0,
+     "jumps": 14,
+     "longestAirSec": 0.417,
+     "topSpeed": 210.5,
+     "digest": "e41a60f8ce8c3594"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 66.983,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 87.3,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.383,
+     "topSpeed": 185.1,
+     "digest": "c801251046d05243"
+    },
+    {
+     "seed": 7,
+     "time": 66.983,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 87.3,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.383,
+     "topSpeed": 185.1,
+     "digest": "c801251046d05243"
+    },
+    {
+     "seed": 42,
+     "time": 66.933,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 86.7,
+     "brokenParts": 0,
+     "jumps": 7,
+     "longestAirSec": 0.383,
+     "topSpeed": 185.1,
+     "digest": "e259e35cedff5466"
+    },
+    {
+     "seed": 1337,
+     "time": 66.983,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 87.3,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.383,
+     "topSpeed": 185.1,
+     "digest": "c801251046d05243"
+    },
+    {
+     "seed": 90210,
+     "time": 67.05,
+     "dnf": null,
+     "lapsDone": 12.93,
+     "integrityLost": 87.2,
+     "brokenParts": 0,
+     "jumps": 9,
+     "longestAirSec": 0.383,
+     "topSpeed": 185.1,
+     "digest": "d3bc2525b201e5a2"
+    }
+   ]
+  },
+  "serpent-gorge": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 234.933,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 298.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210,
+     "digest": "01cd9f79da9f3eaa"
+    },
+    {
+     "seed": 7,
+     "time": 233.367,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 296.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210,
+     "digest": "a606a13ead058522"
+    },
+    {
+     "seed": 42,
+     "time": 233.283,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 296.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210,
+     "digest": "008fc5a382367685"
+    },
+    {
+     "seed": 1337,
+     "time": 235.817,
+     "dnf": null,
+     "lapsDone": 12.76,
+     "integrityLost": 314.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210,
+     "digest": "f7fa18386af3e808"
+    },
+    {
+     "seed": 90210,
+     "time": 232.783,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 296.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210,
+     "digest": "9613927ec1fdc8c4"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 2.7,
+     "integrityLost": 322.2,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.3,
+     "topSpeed": 317.8,
+     "digest": "703fdb60263e7583"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.64,
+     "integrityLost": 129.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 288.1,
+     "digest": "6cd7f52988d32fff"
+    },
+    {
+     "seed": 42,
+     "time": 179.05,
+     "dnf": null,
+     "lapsDone": 12.82,
+     "integrityLost": 327.2,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.233,
+     "topSpeed": 317.6,
+     "digest": "d27b3026a710d76b"
+    },
+    {
+     "seed": 1337,
+     "time": 177.15,
+     "dnf": null,
+     "lapsDone": 12.82,
+     "integrityLost": 321.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 317.6,
+     "digest": "c2bd193919074ffc"
+    },
+    {
+     "seed": 90210,
+     "time": 177.8,
+     "dnf": null,
+     "lapsDone": 12.82,
+     "integrityLost": 342.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 317.8,
+     "digest": "db5fb5e87f38ba69"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 172.667,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 328.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.1,
+     "digest": "746d334b3d628ea9"
+    },
+    {
+     "seed": 7,
+     "time": 172.683,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 331.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.1,
+     "digest": "34adbaf04fdb6b77"
+    },
+    {
+     "seed": 42,
+     "time": 172.733,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 328.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.1,
+     "digest": "393d4474f8848d76"
+    },
+    {
+     "seed": 1337,
+     "time": 172.633,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 332.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.1,
+     "digest": "09496a75573850e8"
+    },
+    {
+     "seed": 90210,
+     "time": 172.517,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 338.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.1,
+     "digest": "b04fba195276a891"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 178.95,
+     "dnf": null,
+     "lapsDone": 12.82,
+     "integrityLost": 318.5,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.2,
+     "topSpeed": 241.2,
+     "digest": "58d7276b678b5546"
+    },
+    {
+     "seed": 7,
+     "time": 179.483,
+     "dnf": null,
+     "lapsDone": 12.82,
+     "integrityLost": 322.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.217,
+     "topSpeed": 241.2,
+     "digest": "d68d312ccc994536"
+    },
+    {
+     "seed": 42,
+     "time": 177.9,
+     "dnf": null,
+     "lapsDone": 12.82,
+     "integrityLost": 317.9,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.2,
+     "topSpeed": 241.2,
+     "digest": "2939dc23f11d03f2"
+    },
+    {
+     "seed": 1337,
+     "time": 178.417,
+     "dnf": null,
+     "lapsDone": 12.82,
+     "integrityLost": 318.4,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.2,
+     "topSpeed": 241.2,
+     "digest": "201cf6c99b502e84"
+    },
+    {
+     "seed": 90210,
+     "time": 177.9,
+     "dnf": null,
+     "lapsDone": 12.82,
+     "integrityLost": 316.8,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.2,
+     "topSpeed": 241.2,
+     "digest": "837426836f2f5709"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 152.3,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.15,
+     "topSpeed": 208.9,
+     "digest": "728f0b2ac46fea7f"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 157.4,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.133,
+     "topSpeed": 208.9,
+     "digest": "8c619e673ad63bc1"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 144.7,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.183,
+     "topSpeed": 208.9,
+     "digest": "f69f541dd138f9ac"
+    },
+    {
+     "seed": 1337,
+     "time": 204.55,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 343.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 208.9,
+     "digest": "8b393d97bd044664"
+    },
+    {
+     "seed": 90210,
+     "time": 204.383,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 345.3,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.133,
+     "topSpeed": 208.9,
+     "digest": "69ab2f6ee6afb722"
+    }
+   ]
+  },
+  "velocity-ridge": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 139.517,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 337.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 212.6,
+     "digest": "be8183ff8acc9891"
+    },
+    {
+     "seed": 7,
+     "time": 140.017,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 338,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 212.6,
+     "digest": "bb61549b69369cdd"
+    },
+    {
+     "seed": 42,
+     "time": 139.867,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 339,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 212.6,
+     "digest": "a1bd23c2af4ab6a2"
+    },
+    {
+     "seed": 1337,
+     "time": 139.083,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 345.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 212.6,
+     "digest": "ffaa27d13e400b88"
+    },
+    {
+     "seed": 90210,
+     "time": 139.533,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 340.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 212.6,
+     "digest": "d1894cd2d41a979f"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 110.8,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 267.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 333.3,
+     "digest": "1597b562c2926f9d"
+    },
+    {
+     "seed": 7,
+     "time": 110.65,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 260.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 327.2,
+     "digest": "e87d4ee3bb985c67"
+    },
+    {
+     "seed": 42,
+     "time": 111.317,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 276.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 329.3,
+     "digest": "18981a8cdc41ee65"
+    },
+    {
+     "seed": 1337,
+     "time": 110.55,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 271.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 327.5,
+     "digest": "ef6456caba2bc80e"
+    },
+    {
+     "seed": 90210,
+     "time": 109.8,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 258.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 298.3,
+     "digest": "7a54cb87f5258362"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 110.683,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 279.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.2,
+     "digest": "543e9305f5f852a6"
+    },
+    {
+     "seed": 7,
+     "time": 110.783,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 296.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.2,
+     "digest": "35f5999a4062045d"
+    },
+    {
+     "seed": 42,
+     "time": 111.883,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 303.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.2,
+     "digest": "08836eb34afc04cc"
+    },
+    {
+     "seed": 1337,
+     "time": 110.217,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 282.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.2,
+     "digest": "2a695f0fada98de5"
+    },
+    {
+     "seed": 90210,
+     "time": 110.283,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 277.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 255.2,
+     "digest": "2a146c7ca9e20fc0"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 111.05,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 315.2,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.2,
+     "topSpeed": 234.7,
+     "digest": "b4df2a5c05f0d816"
+    },
+    {
+     "seed": 7,
+     "time": 111,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 293.5,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.417,
+     "topSpeed": 234.7,
+     "digest": "dc8b01632a095283"
+    },
+    {
+     "seed": 42,
+     "time": 111.883,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 296.5,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.4,
+     "topSpeed": 234.7,
+     "digest": "fce967f06d61be01"
+    },
+    {
+     "seed": 1337,
+     "time": 109.883,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 305.4,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.467,
+     "topSpeed": 234.7,
+     "digest": "1a807ded7ebd3943"
+    },
+    {
+     "seed": 90210,
+     "time": 110.167,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 289.3,
+     "brokenParts": 0,
+     "jumps": 7,
+     "longestAirSec": 0.4,
+     "topSpeed": 234.7,
+     "digest": "f04c3b2ab2e960cd"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 122.083,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 289,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.2,
+     "topSpeed": 205.4,
+     "digest": "1a2992691276a0e9"
+    },
+    {
+     "seed": 7,
+     "time": 121.683,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 293,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.417,
+     "topSpeed": 205.3,
+     "digest": "8d39aa57e178fc9f"
+    },
+    {
+     "seed": 42,
+     "time": 122.25,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 307.5,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.433,
+     "topSpeed": 206.1,
+     "digest": "3648f5db0cf7c4cd"
+    },
+    {
+     "seed": 1337,
+     "time": 121.567,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 286.9,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.4,
+     "topSpeed": 205.3,
+     "digest": "965f89be6f229f22"
+    },
+    {
+     "seed": 90210,
+     "time": 121.45,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 288.4,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.4,
+     "topSpeed": 205.3,
+     "digest": "8ad858a8e4577e17"
+    }
+   ]
+  },
+  "hourglass-pass": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 169.6,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 270,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 199.1,
+     "digest": "3a9a6693948b9893"
+    },
+    {
+     "seed": 7,
+     "time": 168.4,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 262.9,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.583,
+     "topSpeed": 199.3,
+     "digest": "c6886d854d3d5fc7"
+    },
+    {
+     "seed": 42,
+     "time": 170.25,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 289.1,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 199,
+     "digest": "1e81228812b11121"
+    },
+    {
+     "seed": 1337,
+     "time": 170.167,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 273.6,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 198.5,
+     "digest": "e5e3f0c6732aa1ea"
+    },
+    {
+     "seed": 90210,
+     "time": 169.6,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 270.6,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 199.1,
+     "digest": "024d49226edb82b6"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 118.167,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 234.8,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.583,
+     "topSpeed": 288,
+     "digest": "6845a64040fab129"
+    },
+    {
+     "seed": 7,
+     "time": 118.733,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 211.3,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 267.1,
+     "digest": "41a4c8570c58bd40"
+    },
+    {
+     "seed": 42,
+     "time": 120.083,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 233.2,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 323.6,
+     "digest": "1f4eb51daf88770e"
+    },
+    {
+     "seed": 1337,
+     "time": 121.867,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 199.9,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.583,
+     "topSpeed": 261.7,
+     "digest": "d2e801a87fdf08da"
+    },
+    {
+     "seed": 90210,
+     "time": 118.533,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 259,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.567,
+     "topSpeed": 323.4,
+     "digest": "26a2131f32376ab4"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 129.017,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 263.7,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 218.9,
+     "digest": "db6640813f254bb3"
+    },
+    {
+     "seed": 7,
+     "time": 128.933,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 259.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 218.7,
+     "digest": "960e80ce3e76ecc1"
+    },
+    {
+     "seed": 42,
+     "time": 128.45,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 257.7,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 217.9,
+     "digest": "95fa8b849e2beeac"
+    },
+    {
+     "seed": 1337,
+     "time": 129.817,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 265.9,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.583,
+     "topSpeed": 218.3,
+     "digest": "d530224fa673f5ec"
+    },
+    {
+     "seed": 90210,
+     "time": 128.7,
+     "dnf": null,
+     "lapsDone": 12.87,
+     "integrityLost": 258.2,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.583,
+     "topSpeed": 218.8,
+     "digest": "d0a58553f5da1da1"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 136.383,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 234.8,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.583,
+     "topSpeed": 244,
+     "digest": "7fa5e6028a862dd5"
+    },
+    {
+     "seed": 7,
+     "time": 136.4,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 229.6,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 244,
+     "digest": "f15e8767c39f4ca4"
+    },
+    {
+     "seed": 42,
+     "time": 136.717,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 234.9,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.583,
+     "topSpeed": 244,
+     "digest": "a2672deacad88537"
+    },
+    {
+     "seed": 1337,
+     "time": 137.017,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 251.7,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.583,
+     "topSpeed": 244,
+     "digest": "530cb171a6921f0a"
+    },
+    {
+     "seed": 90210,
+     "time": 136.65,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 235.8,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 244,
+     "digest": "8f94e524c51fded9"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 149.133,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 219.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.567,
+     "topSpeed": 230.2,
+     "digest": "ca896cc4e1e655ee"
+    },
+    {
+     "seed": 7,
+     "time": 149.317,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 218,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 230.2,
+     "digest": "35ee2aec88298963"
+    },
+    {
+     "seed": 42,
+     "time": 149.15,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 218.8,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 230.2,
+     "digest": "74804dc5120ee13c"
+    },
+    {
+     "seed": 1337,
+     "time": 149.333,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 219.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 230.2,
+     "digest": "5780c9878eba8f49"
+    },
+    {
+     "seed": 90210,
+     "time": 149.133,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 221.1,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.55,
+     "topSpeed": 230.2,
+     "digest": "03ee3efa48ec14e9"
+    }
+   ]
+  },
+  "titan-endurance": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": 257.783,
+     "dnf": null,
+     "lapsDone": 12.74,
+     "integrityLost": 518.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 245.7,
+     "digest": "e4811282ca06b86e"
+    },
+    {
+     "seed": 7,
+     "time": 259.167,
+     "dnf": null,
+     "lapsDone": 12.74,
+     "integrityLost": 534.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 250,
+     "digest": "f148897a5f7bb416"
+    },
+    {
+     "seed": 42,
+     "time": 260.45,
+     "dnf": null,
+     "lapsDone": 12.74,
+     "integrityLost": 533.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 245.5,
+     "digest": "e4d2f9c7e061753f"
+    },
+    {
+     "seed": 1337,
+     "time": 257.933,
+     "dnf": null,
+     "lapsDone": 12.74,
+     "integrityLost": 537.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 247.8,
+     "digest": "231eae38cfb7dbf6"
+    },
+    {
+     "seed": 90210,
+     "time": 259.483,
+     "dnf": null,
+     "lapsDone": 12.74,
+     "integrityLost": 505.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 251.1,
+     "digest": "72f37a72bf056620"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 195.167,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 430.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "bde00687fe1331df"
+    },
+    {
+     "seed": 7,
+     "time": 196.333,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 481.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.3,
+     "digest": "be6769ae997a0571"
+    },
+    {
+     "seed": 42,
+     "time": 195.9,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 486.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.3,
+     "digest": "b3736ea02e69e48c"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.54,
+     "integrityLost": 208.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 287.8,
+     "digest": "85342707e5fa1e14"
+    },
+    {
+     "seed": 90210,
+     "time": 196.267,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 482.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "b4f5423aaf1051f8"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.67,
+     "integrityLost": 170.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.4,
+     "digest": "d17fb8fbd8c335b4"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.68,
+     "integrityLost": 209.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.4,
+     "digest": "8eb8437194eedffd"
+    },
+    {
+     "seed": 42,
+     "time": 238.633,
+     "dnf": null,
+     "lapsDone": 12.76,
+     "integrityLost": 438.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.4,
+     "digest": "038d24eafb28c374"
+    },
+    {
+     "seed": 1337,
+     "time": 200.15,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 546.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.6,
+     "digest": "e5d924c4b5263ae0"
+    },
+    {
+     "seed": 90210,
+     "time": 234.55,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 478.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.6,
+     "digest": "e6b8c7f6c5aeae6b"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.72,
+     "integrityLost": 162.1,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.333,
+     "topSpeed": 255.6,
+     "digest": "905c387efe6f8570"
+    },
+    {
+     "seed": 7,
+     "time": 196.117,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 498.8,
+     "brokenParts": 0,
+     "jumps": 13,
+     "longestAirSec": 0.417,
+     "topSpeed": 258.7,
+     "digest": "7912efbd4ac28f40"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 378.4,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.4,
+     "topSpeed": 255.6,
+     "digest": "92f2e9ca579a443b"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.72,
+     "integrityLost": 289.6,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.317,
+     "topSpeed": 255.6,
+     "digest": "7e617ebc2025b8d1"
+    },
+    {
+     "seed": 90210,
+     "time": 274.7,
+     "dnf": null,
+     "lapsDone": 12.73,
+     "integrityLost": 442.2,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.267,
+     "topSpeed": 255.6,
+     "digest": "e6624a8cbd705f82"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 217.017,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 475.3,
+     "brokenParts": 0,
+     "jumps": 11,
+     "longestAirSec": 0.467,
+     "topSpeed": 236.2,
+     "digest": "a44c2a00144a2d5a"
+    },
+    {
+     "seed": 7,
+     "time": 213.917,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 544.1,
+     "brokenParts": 0,
+     "jumps": 11,
+     "longestAirSec": 0.483,
+     "topSpeed": 239,
+     "digest": "15055fdb3b9a59da"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.72,
+     "integrityLost": 172.2,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.283,
+     "topSpeed": 234.9,
+     "digest": "e3765067c2bb0e2d"
+    },
+    {
+     "seed": 1337,
+     "time": 217.217,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 520.4,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.433,
+     "topSpeed": 238.9,
+     "digest": "54caa688b38a82d5"
+    },
+    {
+     "seed": 90210,
+     "time": 214.35,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 556.7,
+     "brokenParts": 0,
+     "jumps": 15,
+     "longestAirSec": 0.483,
+     "topSpeed": 238.3,
+     "digest": "6c46eb75192bf295"
+    }
+   ]
+  },
+  "obsidian-basin": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.89,
+     "integrityLost": 231.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210.9,
+     "digest": "f23dff397903d161"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.89,
+     "integrityLost": 439.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210.9,
+     "digest": "df206736049c5773"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.88,
+     "integrityLost": 229.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210.9,
+     "digest": "b29259492f38aec8"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.57,
+     "integrityLost": 282.6,
+     "brokenParts": 2,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210.9,
+     "digest": "4d52405dd4b61564"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.89,
+     "integrityLost": 248.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 210.9,
+     "digest": "58280e5665efc12b"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 2.96,
+     "integrityLost": 578,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 334.7,
+     "digest": "3547e048aa415565"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 257.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 287.9,
+     "digest": "e46b634e265f824c"
+    },
+    {
+     "seed": 42,
+     "time": 216.083,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 554.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 334.6,
+     "digest": "40d0bc2a59a79a82"
+    },
+    {
+     "seed": 1337,
+     "time": 221.833,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 592.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 335.2,
+     "digest": "c701a318bc9dc23d"
+    },
+    {
+     "seed": 90210,
+     "time": 221.167,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 570.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 334.7,
+     "digest": "20ab16ad5b1bb8af"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 212.417,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 566.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.9,
+     "digest": "4a941900ca5f3e2d"
+    },
+    {
+     "seed": 7,
+     "time": 213.15,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 564.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.9,
+     "digest": "5fd5dfdff7af8c87"
+    },
+    {
+     "seed": 42,
+     "time": 214,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 584.5,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.9,
+     "digest": "261557790e63f6af"
+    },
+    {
+     "seed": 1337,
+     "time": 212.567,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 572.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.9,
+     "digest": "b8c51c912b6fe4a3"
+    },
+    {
+     "seed": 90210,
+     "time": 212.417,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 550.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 254.9,
+     "digest": "a715ee30ea31697e"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 208.35,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 565.3,
+     "brokenParts": 0,
+     "jumps": 17,
+     "longestAirSec": 0.65,
+     "topSpeed": 253.2,
+     "digest": "b11cfda448dc6487"
+    },
+    {
+     "seed": 7,
+     "time": 206.533,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 547.1,
+     "brokenParts": 0,
+     "jumps": 18,
+     "longestAirSec": 0.533,
+     "topSpeed": 253.2,
+     "digest": "ff96a4f961aa76d3"
+    },
+    {
+     "seed": 42,
+     "time": 206.517,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 535.7,
+     "brokenParts": 0,
+     "jumps": 16,
+     "longestAirSec": 0.517,
+     "topSpeed": 254.8,
+     "digest": "464c96ed0d0a296e"
+    },
+    {
+     "seed": 1337,
+     "time": 208.767,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 566,
+     "brokenParts": 0,
+     "jumps": 15,
+     "longestAirSec": 0.5,
+     "topSpeed": 253.1,
+     "digest": "d65430c0f7aa65cf"
+    },
+    {
+     "seed": 90210,
+     "time": 208,
+     "dnf": null,
+     "lapsDone": 12.79,
+     "integrityLost": 534.9,
+     "brokenParts": 0,
+     "jumps": 15,
+     "longestAirSec": 0.517,
+     "topSpeed": 253.1,
+     "digest": "ab82a682fe5c5b1a"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 227.333,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 543.7,
+     "brokenParts": 0,
+     "jumps": 10,
+     "longestAirSec": 0.517,
+     "topSpeed": 215.7,
+     "digest": "b136e77fb62b3e68"
+    },
+    {
+     "seed": 7,
+     "time": 230.633,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 566.3,
+     "brokenParts": 0,
+     "jumps": 9,
+     "longestAirSec": 0.517,
+     "topSpeed": 215.7,
+     "digest": "318a1f214029b5e2"
+    },
+    {
+     "seed": 42,
+     "time": 228.2,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 538.9,
+     "brokenParts": 0,
+     "jumps": 11,
+     "longestAirSec": 0.517,
+     "topSpeed": 215.7,
+     "digest": "85149c7651340254"
+    },
+    {
+     "seed": 1337,
+     "time": 229.433,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 548.2,
+     "brokenParts": 0,
+     "jumps": 7,
+     "longestAirSec": 0.5,
+     "topSpeed": 215.7,
+     "digest": "83f4c4ec5652c55b"
+    },
+    {
+     "seed": 90210,
+     "time": 227.55,
+     "dnf": null,
+     "lapsDone": 12.77,
+     "integrityLost": 537.6,
+     "brokenParts": 0,
+     "jumps": 10,
+     "longestAirSec": 0.55,
+     "topSpeed": 215.7,
+     "digest": "2ec77d4ad97768a1"
+    }
+   ]
+  },
+  "dagger-cut": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.52,
+     "integrityLost": 128.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 242,
+     "digest": "ae5ccc0f32fd26a1"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.52,
+     "integrityLost": 128.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 242,
+     "digest": "ae5ccc0f32fd26a1"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.52,
+     "integrityLost": 128.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 242,
+     "digest": "ae5ccc0f32fd26a1"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.52,
+     "integrityLost": 128.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 242,
+     "digest": "ae5ccc0f32fd26a1"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.52,
+     "integrityLost": 128.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 242,
+     "digest": "ae5ccc0f32fd26a1"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.85,
+     "integrityLost": 129,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 298.9,
+     "digest": "0dabbf4d62da6154"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.84,
+     "integrityLost": 161,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 298.9,
+     "digest": "c4b49327c2f8b4d6"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.52,
+     "integrityLost": 200.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 305.1,
+     "digest": "db59b144c90f89b8"
+    },
+    {
+     "seed": 1337,
+     "time": 119.55,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 237.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "29bbc83ec542062e"
+    },
+    {
+     "seed": 90210,
+     "time": 120.5,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 256.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.1,
+     "digest": "09a57008d57ba3cb"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.85,
+     "integrityLost": 133.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.6,
+     "digest": "c9561cdc0a9e4c85"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.84,
+     "integrityLost": 171.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.6,
+     "digest": "67910f85b4bf4184"
+    },
+    {
+     "seed": 42,
+     "time": 143.467,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 252.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.6,
+     "digest": "a33faa1895314fcc"
+    },
+    {
+     "seed": 1337,
+     "time": 141.85,
+     "dnf": null,
+     "lapsDone": 12.86,
+     "integrityLost": 227.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.6,
+     "digest": "91cb87fbcc1d3fd6"
+    },
+    {
+     "seed": 90210,
+     "time": 146.25,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 230.4,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.25,
+     "topSpeed": 256.6,
+     "digest": "916b7edf92e04bfa"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.85,
+     "integrityLost": 104.2,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.333,
+     "topSpeed": 258.4,
+     "digest": "831f508c085b3dd4"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.5,
+     "integrityLost": 166.6,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.35,
+     "topSpeed": 258.4,
+     "digest": "c7a4530e3d2844bc"
+    },
+    {
+     "seed": 42,
+     "time": 117.533,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 239.4,
+     "brokenParts": 0,
+     "jumps": 6,
+     "longestAirSec": 0.4,
+     "topSpeed": 258.4,
+     "digest": "958e43b9f9c7aafc"
+    },
+    {
+     "seed": 1337,
+     "time": 100.983,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 258.9,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.45,
+     "topSpeed": 258.4,
+     "digest": "afecb8240d0c08c5"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.99,
+     "integrityLost": 150.6,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.35,
+     "topSpeed": 258.4,
+     "digest": "4554312d4b7c3a87"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 123.733,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 251,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.217,
+     "topSpeed": 235.6,
+     "digest": "7fd8ac1bce856682"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.99,
+     "integrityLost": 281.7,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.3,
+     "topSpeed": 235.6,
+     "digest": "e43366d4605103d8"
+    },
+    {
+     "seed": 42,
+     "time": 154,
+     "dnf": null,
+     "lapsDone": 12.85,
+     "integrityLost": 347.8,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.283,
+     "topSpeed": 240,
+     "digest": "287002ab955950bf"
+    },
+    {
+     "seed": 1337,
+     "time": 121.267,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 240.6,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.3,
+     "topSpeed": 235.8,
+     "digest": "5336dde0481c1463"
+    },
+    {
+     "seed": 90210,
+     "time": 165.75,
+     "dnf": null,
+     "lapsDone": 12.83,
+     "integrityLost": 283.1,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.3,
+     "topSpeed": 235.6,
+     "digest": "af615a8929a42c0b"
+    }
+   ]
+  },
+  "cinder-bypass": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.49,
+     "integrityLost": 80.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.9,
+     "digest": "68d8bc99efbceb4e"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.49,
+     "integrityLost": 80.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.9,
+     "digest": "68d8bc99efbceb4e"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.49,
+     "integrityLost": 85.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.9,
+     "digest": "13c61750eb2c3436"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.49,
+     "integrityLost": 91.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.9,
+     "digest": "c9e2ab0b2d2083d3"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.49,
+     "integrityLost": 85.1,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 213.9,
+     "digest": "13c61750eb2c3436"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 93.8,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.15,
+     "topSpeed": 288.2,
+     "digest": "b0804362d5da37c8"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 93.8,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.15,
+     "topSpeed": 288.2,
+     "digest": "b0804362d5da37c8"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 80,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.267,
+     "topSpeed": 288.2,
+     "digest": "8317aed12208091d"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 76,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.183,
+     "topSpeed": 288.2,
+     "digest": "c405dc22df4244f5"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 80,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.267,
+     "topSpeed": 288.2,
+     "digest": "8317aed12208091d"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 216.2,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.417,
+     "topSpeed": 251.3,
+     "digest": "77c90271ec5101ba"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.85,
+     "integrityLost": 242.5,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.267,
+     "topSpeed": 251.3,
+     "digest": "d19197fdf6b3778a"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.88,
+     "integrityLost": 283.6,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.483,
+     "topSpeed": 251.3,
+     "digest": "dce47d2c8ff2f772"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.9,
+     "integrityLost": 222.4,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.283,
+     "topSpeed": 251.3,
+     "digest": "7f1885a6deef67bc"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.84,
+     "integrityLost": 383.3,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.317,
+     "topSpeed": 251.3,
+     "digest": "9a6c536b98d2d126"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 115.1,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 466.3,
+     "brokenParts": 0,
+     "jumps": 12,
+     "longestAirSec": 0.667,
+     "topSpeed": 232.7,
+     "digest": "b4b3e9e5c5ca5157"
+    },
+    {
+     "seed": 7,
+     "time": 105.183,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 473.7,
+     "brokenParts": 0,
+     "jumps": 16,
+     "longestAirSec": 0.633,
+     "topSpeed": 232.7,
+     "digest": "2cc18421185d7de7"
+    },
+    {
+     "seed": 42,
+     "time": 105.233,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 411.2,
+     "brokenParts": 0,
+     "jumps": 19,
+     "longestAirSec": 0.633,
+     "topSpeed": 233.5,
+     "digest": "4c313576a748860a"
+    },
+    {
+     "seed": 1337,
+     "time": 106.75,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 435.9,
+     "brokenParts": 0,
+     "jumps": 15,
+     "longestAirSec": 0.65,
+     "topSpeed": 232.7,
+     "digest": "d534a026f2fc5183"
+    },
+    {
+     "seed": 90210,
+     "time": 102.717,
+     "dnf": null,
+     "lapsDone": 12.9,
+     "integrityLost": 433.6,
+     "brokenParts": 0,
+     "jumps": 15,
+     "longestAirSec": 0.7,
+     "topSpeed": 232.7,
+     "digest": "7c2727b480f8e9c3"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 111.5,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 407.8,
+     "brokenParts": 0,
+     "jumps": 9,
+     "longestAirSec": 0.683,
+     "topSpeed": 194.6,
+     "digest": "2ecf6d1aebd6aeeb"
+    },
+    {
+     "seed": 7,
+     "time": 115.383,
+     "dnf": null,
+     "lapsDone": 12.88,
+     "integrityLost": 411.6,
+     "brokenParts": 0,
+     "jumps": 10,
+     "longestAirSec": 0.667,
+     "topSpeed": 194.6,
+     "digest": "04d05d3bcc55fd0a"
+    },
+    {
+     "seed": 42,
+     "time": 110.517,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 377.8,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.667,
+     "topSpeed": 194.6,
+     "digest": "22cba7d18d91489d"
+    },
+    {
+     "seed": 1337,
+     "time": 111.95,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 382,
+     "brokenParts": 0,
+     "jumps": 8,
+     "longestAirSec": 0.683,
+     "topSpeed": 194.6,
+     "digest": "a57342ffb011a334"
+    },
+    {
+     "seed": 90210,
+     "time": 107.617,
+     "dnf": null,
+     "lapsDone": 12.89,
+     "integrityLost": 388.9,
+     "brokenParts": 0,
+     "jumps": 9,
+     "longestAirSec": 0.667,
+     "topSpeed": 194.6,
+     "digest": "898f17aa9dc3ab6b"
+    }
+   ]
+  },
+  "fang-switchbacks": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 81.6,
+     "brokenParts": 3,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.3,
+     "digest": "3100c2ce61be574c"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 94.3,
+     "brokenParts": 2,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.3,
+     "digest": "838244e9b14c5f2b"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 89.1,
+     "brokenParts": 2,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.3,
+     "digest": "b71180b8b6efafcd"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 90.5,
+     "brokenParts": 3,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.3,
+     "digest": "e3b4d7bcaa3746ff"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 93.8,
+     "brokenParts": 3,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 248.3,
+     "digest": "331e559d59a19f6b"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.71,
+     "integrityLost": 131.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "2e0b15d152bbb20d"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.67,
+     "integrityLost": 175.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.3,
+     "digest": "d2021aff803caabe"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.96,
+     "integrityLost": 235,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.3,
+     "digest": "f212392439e7725b"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.67,
+     "integrityLost": 154,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "2e4748e9f6f5a83c"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.7,
+     "integrityLost": 171.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.3,
+     "digest": "98f264c9024752fa"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 133.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.5,
+     "digest": "c405b70a8792b771"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.82,
+     "integrityLost": 164.7,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.5,
+     "digest": "d15521df14992bbb"
+    },
+    {
+     "seed": 42,
+     "time": 346.367,
+     "dnf": null,
+     "lapsDone": 12.65,
+     "integrityLost": 305.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.5,
+     "digest": "ee24ae8fe735d2fb"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.58,
+     "integrityLost": 168.5,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.433,
+     "topSpeed": 256.5,
+     "digest": "8bc20ba1b05d8260"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 108,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.5,
+     "digest": "f130bea10f371848"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 120,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.217,
+     "topSpeed": 258.4,
+     "digest": "ecd4fc5312c912ee"
+    },
+    {
+     "seed": 7,
+     "time": 362.967,
+     "dnf": null,
+     "lapsDone": 12.64,
+     "integrityLost": 263.9,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.217,
+     "topSpeed": 258.9,
+     "digest": "d5c576847811b28f"
+    },
+    {
+     "seed": 42,
+     "time": 363.233,
+     "dnf": null,
+     "lapsDone": 12.64,
+     "integrityLost": 266.3,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.217,
+     "topSpeed": 258.9,
+     "digest": "594cd2939bc42504"
+    },
+    {
+     "seed": 1337,
+     "time": 363.6,
+     "dnf": null,
+     "lapsDone": 12.64,
+     "integrityLost": 252.2,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.217,
+     "topSpeed": 259,
+     "digest": "6c6b80d8901e5080"
+    },
+    {
+     "seed": 90210,
+     "time": 363.817,
+     "dnf": null,
+     "lapsDone": 12.64,
+     "integrityLost": 283.1,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.283,
+     "topSpeed": 258.9,
+     "digest": "dd0ad9ac41dce9e1"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 372.217,
+     "dnf": null,
+     "lapsDone": 12.63,
+     "integrityLost": 241.3,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.333,
+     "topSpeed": 239.1,
+     "digest": "11606a3e28f62313"
+    },
+    {
+     "seed": 7,
+     "time": 372.083,
+     "dnf": null,
+     "lapsDone": 12.63,
+     "integrityLost": 238.7,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.333,
+     "topSpeed": 239.2,
+     "digest": "a2f1b7987b9ba6ca"
+    },
+    {
+     "seed": 42,
+     "time": 371.083,
+     "dnf": null,
+     "lapsDone": 12.63,
+     "integrityLost": 239.1,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.333,
+     "topSpeed": 239.1,
+     "digest": "47216e028de8aee9"
+    },
+    {
+     "seed": 1337,
+     "time": 371.833,
+     "dnf": null,
+     "lapsDone": 12.63,
+     "integrityLost": 242,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.333,
+     "topSpeed": 239.2,
+     "digest": "c639d307b7344337"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "oob",
+     "lapsDone": -100,
+     "integrityLost": 242.4,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.333,
+     "topSpeed": 239.3,
+     "digest": "d632c00b4b001f29"
+    }
+   ]
+  },
+  "mach-canyon": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.69,
+     "integrityLost": 365,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 261.4,
+     "digest": "47d3284429949778"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.88,
+     "integrityLost": 430.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 261.4,
+     "digest": "3fb7c60a1d480518"
+    },
+    {
+     "seed": 42,
+     "time": 288.1,
+     "dnf": null,
+     "lapsDone": 12.71,
+     "integrityLost": 643.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 261.4,
+     "digest": "84fe5677cf5b74a2"
+    },
+    {
+     "seed": 1337,
+     "time": 284.2,
+     "dnf": null,
+     "lapsDone": 12.72,
+     "integrityLost": 614.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 261.4,
+     "digest": "eaa94c49aaeacbf6"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.88,
+     "integrityLost": 232.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 261.4,
+     "digest": "c74dc45f5dc6006b"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": 198.117,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 559.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "aa7d3a00794679fd"
+    },
+    {
+     "seed": 7,
+     "time": 204.817,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 612.4,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "7bb3679ee7dda454"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.96,
+     "integrityLost": 383.6,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "b81f239a66997b96"
+    },
+    {
+     "seed": 1337,
+     "time": 201.567,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 580.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 338.4,
+     "digest": "1603e91b3badc55b"
+    },
+    {
+     "seed": 90210,
+     "time": 202.367,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 621.7,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.167,
+     "topSpeed": 338.4,
+     "digest": "ad28a9766d4e74f3"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": 200.383,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 563.2,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.267,
+     "topSpeed": 256.6,
+     "digest": "f32ddb0af1b86a4c"
+    },
+    {
+     "seed": 7,
+     "time": 200.75,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 563.6,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.267,
+     "topSpeed": 256.6,
+     "digest": "d405f50215de33b9"
+    },
+    {
+     "seed": 42,
+     "time": 200.05,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 567.3,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.283,
+     "topSpeed": 256.6,
+     "digest": "daea862fde5211e0"
+    },
+    {
+     "seed": 1337,
+     "time": 200.467,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 562.8,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.267,
+     "topSpeed": 256.6,
+     "digest": "af397cd76532daf3"
+    },
+    {
+     "seed": 90210,
+     "time": 199.783,
+     "dnf": null,
+     "lapsDone": 12.8,
+     "integrityLost": 560,
+     "brokenParts": 0,
+     "jumps": 4,
+     "longestAirSec": 0.25,
+     "topSpeed": 256.6,
+     "digest": "ff9006bbf8d1155d"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": 194.317,
+     "dnf": null,
+     "lapsDone": 12.81,
+     "integrityLost": 566.8,
+     "brokenParts": 0,
+     "jumps": 23,
+     "longestAirSec": 0.483,
+     "topSpeed": 259,
+     "digest": "177f7f9c185b2b60"
+    },
+    {
+     "seed": 7,
+     "time": 193.967,
+     "dnf": null,
+     "lapsDone": 12.81,
+     "integrityLost": 567.4,
+     "brokenParts": 0,
+     "jumps": 25,
+     "longestAirSec": 0.533,
+     "topSpeed": 259,
+     "digest": "c11ca09a9943b23f"
+    },
+    {
+     "seed": 42,
+     "time": 194.3,
+     "dnf": null,
+     "lapsDone": 12.81,
+     "integrityLost": 567.6,
+     "brokenParts": 0,
+     "jumps": 25,
+     "longestAirSec": 0.483,
+     "topSpeed": 259,
+     "digest": "9bfc373a6181d54b"
+    },
+    {
+     "seed": 1337,
+     "time": 194.467,
+     "dnf": null,
+     "lapsDone": 12.81,
+     "integrityLost": 566.6,
+     "brokenParts": 0,
+     "jumps": 24,
+     "longestAirSec": 0.55,
+     "topSpeed": 259,
+     "digest": "b7f26665f8bdc657"
+    },
+    {
+     "seed": 90210,
+     "time": 194.483,
+     "dnf": null,
+     "lapsDone": 12.81,
+     "integrityLost": 566.4,
+     "brokenParts": 0,
+     "jumps": 22,
+     "longestAirSec": 0.467,
+     "topSpeed": 259,
+     "digest": "cafe857a3c654f24"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": 217.05,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 554.8,
+     "brokenParts": 0,
+     "jumps": 17,
+     "longestAirSec": 0.567,
+     "topSpeed": 244.4,
+     "digest": "2077d685f13edb71"
+    },
+    {
+     "seed": 7,
+     "time": 217.3,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 556.1,
+     "brokenParts": 0,
+     "jumps": 17,
+     "longestAirSec": 0.567,
+     "topSpeed": 244.4,
+     "digest": "4921919f43987f48"
+    },
+    {
+     "seed": 42,
+     "time": 217.2,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 556.7,
+     "brokenParts": 0,
+     "jumps": 18,
+     "longestAirSec": 0.567,
+     "topSpeed": 244.4,
+     "digest": "f2c750facfcbffec"
+    },
+    {
+     "seed": 1337,
+     "time": 216.967,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 553.3,
+     "brokenParts": 0,
+     "jumps": 21,
+     "longestAirSec": 0.567,
+     "topSpeed": 244.4,
+     "digest": "e232484c2a63a068"
+    },
+    {
+     "seed": 90210,
+     "time": 217.85,
+     "dnf": null,
+     "lapsDone": 12.78,
+     "integrityLost": 556.8,
+     "brokenParts": 0,
+     "jumps": 16,
+     "longestAirSec": 0.367,
+     "topSpeed": 244.4,
+     "digest": "5ff2a541f79ea62c"
+    }
+   ]
+  },
+  "abyss-marathon": {
+   "starter": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.54,
+     "integrityLost": 432.1,
+     "brokenParts": 2,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 263.6,
+     "digest": "dbb40a18358a5713"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "timeout",
+     "lapsDone": 2.44,
+     "integrityLost": 727.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 263.6,
+     "digest": "74e6840a993660aa"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.73,
+     "integrityLost": 256.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 263.6,
+     "digest": "1041c6dd1fbc2b61"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.82,
+     "integrityLost": 271,
+     "brokenParts": 1,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 263.6,
+     "digest": "dc67f9a12a1b2e20"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "timeout",
+     "lapsDone": 2.25,
+     "integrityLost": 534,
+     "brokenParts": 2,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 263.6,
+     "digest": "582e83f395080f66"
+    }
+   ],
+   "benchmark_street_car": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 178.1,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.283,
+     "topSpeed": 338.5,
+     "digest": "443329434f3be3bb"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.91,
+     "integrityLost": 399.4,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.417,
+     "topSpeed": 338.5,
+     "digest": "3d53981f6cd44225"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.8,
+     "integrityLost": 455,
+     "brokenParts": 0,
+     "jumps": 2,
+     "longestAirSec": 0.283,
+     "topSpeed": 338.5,
+     "digest": "3bb4539b5433e6b6"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 174,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.2,
+     "topSpeed": 338.5,
+     "digest": "a51a7ac7785ab53f"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 182.1,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.25,
+     "topSpeed": 338.5,
+     "digest": "a97bb20a3f8d0d7f"
+    }
+   ],
+   "benchmark_rally_compact": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 192.3,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.7,
+     "digest": "1cf14235eb7c04a6"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.55,
+     "integrityLost": 230.9,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.7,
+     "digest": "7af3a458887a32e4"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 242.2,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.7,
+     "digest": "6f75adaeae660157"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 218.8,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.7,
+     "digest": "d6acc374dc5484d6"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 208,
+     "brokenParts": 0,
+     "jumps": 0,
+     "longestAirSec": 0,
+     "topSpeed": 256.7,
+     "digest": "8fbc56dd2cd89854"
+    }
+   ],
+   "benchmark_trail_suv": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 187.3,
+     "brokenParts": 0,
+     "jumps": 3,
+     "longestAirSec": 0.333,
+     "topSpeed": 259.1,
+     "digest": "a707fa049b82867f"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.59,
+     "integrityLost": 537.8,
+     "brokenParts": 0,
+     "jumps": 14,
+     "longestAirSec": 0.667,
+     "topSpeed": 259.2,
+     "digest": "0b838aa913724212"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 1.93,
+     "integrityLost": 344,
+     "brokenParts": 0,
+     "jumps": 18,
+     "longestAirSec": 0.633,
+     "topSpeed": 259.1,
+     "digest": "48bf49ed0ec76602"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.81,
+     "integrityLost": 295.5,
+     "brokenParts": 0,
+     "jumps": 7,
+     "longestAirSec": 0.5,
+     "topSpeed": 259.1,
+     "digest": "8829709e2c754aa2"
+    },
+    {
+     "seed": 90210,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.8,
+     "integrityLost": 301.7,
+     "brokenParts": 0,
+     "jumps": 5,
+     "longestAirSec": 0.5,
+     "topSpeed": 259.1,
+     "digest": "1d2fe8f029d05966"
+    }
+   ],
+   "benchmark_lifted_truck": [
+    {
+     "seed": 1,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 2.56,
+     "integrityLost": 747.5,
+     "brokenParts": 0,
+     "jumps": 14,
+     "longestAirSec": 0.517,
+     "topSpeed": 244.5,
+     "digest": "c83d2e558b20fe73"
+    },
+    {
+     "seed": 7,
+     "time": null,
+     "dnf": "stranded",
+     "lapsDone": 0.56,
+     "integrityLost": 194.9,
+     "brokenParts": 0,
+     "jumps": 1,
+     "longestAirSec": 0.183,
+     "topSpeed": 244.5,
+     "digest": "8322c76dd1fb96e4"
+    },
+    {
+     "seed": 42,
+     "time": null,
+     "dnf": "timeout",
+     "lapsDone": 2.96,
+     "integrityLost": 884.2,
+     "brokenParts": 0,
+     "jumps": 22,
+     "longestAirSec": 0.617,
+     "topSpeed": 244.5,
+     "digest": "426e4b49c3915714"
+    },
+    {
+     "seed": 1337,
+     "time": null,
+     "dnf": "timeout",
+     "lapsDone": 2.92,
+     "integrityLost": 856.5,
+     "brokenParts": 0,
+     "jumps": 21,
+     "longestAirSec": 0.683,
+     "topSpeed": 244.5,
+     "digest": "bd43a04d531292d0"
+    },
+    {
+     "seed": 90210,
+     "time": 413.183,
+     "dnf": null,
+     "lapsDone": 12.59,
+     "integrityLost": 867,
+     "brokenParts": 0,
+     "jumps": 23,
+     "longestAirSec": 0.667,
+     "topSpeed": 244.5,
+     "digest": "fc335ac74e7a93b3"
+    }
+   ]
+  }
+ },
+ "fields": {
+  "canyon-rally": {
+   "order": [
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 5120,
+   "digest": "9cae3a42a0c15098"
+  },
+  "shortcut-circuit": {
+   "order": [
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 4424,
+   "digest": "ec956fc0816fdf0c"
+  },
+  "baja-bypass": {
+   "order": [
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 2836,
+   "digest": "ee1444cfb00eed86"
+  },
+  "switchback-gorge": {
+   "order": [
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": true,
+     "time": 225.317
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": true,
+     "time": 240.933
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": true,
+     "time": 242.05
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": true,
+     "time": 246.167
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": true,
+     "time": 254.05
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 286.05
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 17163,
+   "digest": "7917a8865b49a3af"
+  },
+  "velocity-flats": {
+   "order": [
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": true,
+     "time": 151.033
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": true,
+     "time": 152.85
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": true,
+     "time": 154.2
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": true,
+     "time": 155.867
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": true,
+     "time": 159.233
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": true,
+     "time": 161.983
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 187.933
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 11276,
+   "digest": "df0987f52c5560e6"
+  },
+  "endurance-ring": {
+   "order": [
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 5745,
+   "digest": "2325a63048330f46"
+  },
+  "razor-shortcuts": {
+   "order": [
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": true,
+     "time": 81.417
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": true,
+     "time": 98.85
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": true,
+     "time": 106.033
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": true,
+     "time": 108.183
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 122.85
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": true,
+     "time": 133.033
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 7982,
+   "digest": "1455502fb1de6c13"
+  },
+  "diablo-bypass": {
+   "order": [
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": true,
+     "time": 58.933
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": true,
+     "time": 59.183
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": true,
+     "time": 66.833
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": true,
+     "time": 70.367
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": true,
+     "time": 74.483
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 78.583
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 6861,
+   "digest": "f9a347a5c5d4f105"
+  },
+  "serpent-gorge": {
+   "order": [
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": true,
+     "time": 168.083
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": true,
+     "time": 170.567
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": true,
+     "time": 183.467
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": true,
+     "time": 185.333
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 216.783
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 13007,
+   "digest": "313a4fc638a5e555"
+  },
+  "velocity-ridge": {
+   "order": [
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 4083,
+   "digest": "8979da15dacba265"
+  },
+  "hourglass-pass": {
+   "order": [
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 4444,
+   "digest": "d97a4ede66b2a864"
+  },
+  "titan-endurance": {
+   "order": [
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": true,
+     "time": 179.75
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 191.35
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": true,
+     "time": 193.233
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": true,
+     "time": 193.933
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": true,
+     "time": 195.617
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": true,
+     "time": 195.783
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 11747,
+   "digest": "0e04f5a52d52f9b9"
+  },
+  "obsidian-basin": {
+   "order": [
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 10575,
+   "digest": "6567f6706cf8e67e"
+  },
+  "dagger-cut": {
+   "order": [
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": true,
+     "time": 105.217
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": true,
+     "time": 118.667
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": true,
+     "time": 123.917
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 126.383
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": true,
+     "time": 135.25
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 8115,
+   "digest": "a51ef502a433d46a"
+  },
+  "cinder-bypass": {
+   "order": [
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": true,
+     "time": 99.85
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": true,
+     "time": 101.25
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 113.883
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": true,
+     "time": 115.1
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 6906,
+   "digest": "d2541ec99d0213a4"
+  },
+  "fang-switchbacks": {
+   "order": [
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": true,
+     "time": 344.483
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": true,
+     "time": 367.017
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 22021,
+   "digest": "76dd2ead8cc27e4c"
+  },
+  "mach-canyon": {
+   "order": [
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": true,
+     "time": 186.883
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": true,
+     "time": 187.083
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": true,
+     "time": 194.917
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": true,
+     "time": 198.983
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": true,
+     "time": 200.083
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": true,
+     "time": 200.167
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": true,
+     "time": 217.517
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 13051,
+   "digest": "0e591191797e2b2c"
+  },
+  "abyss-marathon": {
+   "order": [
+    {
+     "id": "ai_teal",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_silver",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "P1",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_gold",
+     "body": "cherokee",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_crimson",
+     "body": "truck",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_orange",
+     "body": "car",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_violet",
+     "body": "suv",
+     "finished": false,
+     "time": null
+    },
+    {
+     "id": "ai_magenta",
+     "body": "car",
+     "finished": false,
+     "time": null
+    }
+   ],
+   "ticks": 7143,
+   "digest": "ca0dc17cd2003cf6"
+  }
+ },
+ "snapshotBytes": 11380,
+ "cost": {
+  "cpu": "12th Gen Intel(R) Core(TM) i7-12700",
+  "soloUsPerTick": 2.3,
+  "eightUsPerTick": 95.2,
+  "eightLargeMapUsPerTick": 81.4
+ }
+}

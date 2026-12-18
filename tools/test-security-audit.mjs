@@ -2,6 +2,7 @@
 // Tests JWT verification, server-authoritative economy/garage/locks,
 // removed legacy write routes, and deterministic single-player replay verification.
 
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import sqlite3 from 'sqlite3';
@@ -53,8 +54,12 @@ function makeInMemoryDb() {
         else resolve(row);
       });
     });
+  const exec = (sql) =>
+    new Promise((resolve, reject) => {
+      rawDb.exec(sql, (err) => (err ? reject(err) : resolve()));
+    });
   const close = () => new Promise((resolve) => rawDb.close(() => resolve()));
-  return { rawDb, run, get, close };
+  return { rawDb, run, get, exec, close };
 }
 
 async function testJwtVerification() {
@@ -128,22 +133,11 @@ async function testRemovedInsecureRoutes() {
 
 async function testServerEconomyAndGarage() {
   const db = makeInMemoryDb();
-  await db.run(`
-    CREATE TABLE player_saves (
-      user_id INTEGER PRIMARY KEY,
-      money INTEGER NOT NULL DEFAULT 2500,
-      garage_bays INTEGER NOT NULL DEFAULT 1,
-      active_build_idx INTEGER NOT NULL DEFAULT 0,
-      builds_json TEXT NOT NULL,
-      inventory_json TEXT NOT NULL,
-      cup_clears_json TEXT NOT NULL DEFAULT '{}',
-      has_job INTEGER NOT NULL DEFAULT 1,
-      job_miss_streak INTEGER NOT NULL DEFAULT 0,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
+  // Build from the shipped schema so this test cannot drift from it.
+  await db.exec(fs.readFileSync(new URL('../db/init.sql', import.meta.url), 'utf8'));
 
   const userId = 101;
+  await db.run('INSERT INTO users (id, username) VALUES (?, ?)', [userId, 'audit_user']);
   const initial = await loadPlayerSave(db, userId);
   assert.equal(initial.money, 2500);
   assert.equal(initial.garageBays, 1);

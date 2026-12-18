@@ -103,7 +103,7 @@ function logTournamentResultToState(state, { tournamentId, cupId, champTable, fi
       };
   return logCareerEvent(ensureCareer(state), { kind: 'tournament', key: `tourn:${tournamentId}`, ...ev });
 }
-import { replaySinglePlayerRace, auditLiveServerRace } from './replay-verifier.mjs';
+import { replaySinglePlayerRace, auditLiveServerRaceSliced } from './replay-verifier.mjs';
 
 /** Restore soft-lock TT part damage; returns true if state mutated. */
 function applySoftLockTtRestoreToState(state) {
@@ -246,6 +246,45 @@ export function logRaceEvent(event, fields = {}) {
   } catch {
     // ignore logging failure
   }
+}
+
+/**
+ * Secondary anti-cheat audit of a live race against the inputs the server applied.
+ *
+ * Log-only by default: the verdict is written to the race log after the fact and never touches
+ * the result. Set RACE_AUDIT_ENFORCE=1 to wait for the audit and withhold gross mismatches.
+ * Returns { verdict, rejection }; rejection is a ready-made response, or null when the result stands.
+ */
+async function auditLiveResult({ descriptor, serverInputLog, terminalResult, logFields, withheldMessage }) {
+  if (!serverInputLog) return { verdict: 'AUDIT_SKIPPED_NO_LOG', rejection: null };
+  const enforce = process.env.RACE_AUDIT_ENFORCE === '1';
+  const audit = auditLiveServerRaceSliced({ descriptor, serverInputLog, liveTerminal: terminalResult })
+    .then((res) => {
+      logRaceEvent(res.ok ? 'race.audit' : (enforce ? 'race.audit_reject' : 'race.audit_would_reject'), {
+        ...logFields,
+        verdict: res.verdict,
+        code: res.code,
+        error: res.error || res.reason,
+        wallMs: res.cpuMs,
+      });
+      return res;
+    });
+  if (!enforce) {
+    audit.catch((err) => console.warn('[Audit] Log-only audit failed:', err?.message || err));
+    return { verdict: 'AUDIT_LOG_ONLY', rejection: null };
+  }
+  const res = await audit;
+  return {
+    verdict: res.verdict,
+    rejection: res.ok
+      ? null
+      : {
+          ok: false,
+          status: 400,
+          code: res.code || 'AUDIT_GROSS_MISMATCH',
+          error: res.error || withheldMessage,
+        },
+  };
 }
 
 /** Single shared leaderboard — weather variants removed; lighting is time-of-day. */
@@ -1253,29 +1292,14 @@ export async function settleLiveTimeTrialFinish(db, {
     }
     const meta = safeJsonParse(sessRow.meta_json, {});
 
-    // Secondary fast forgiving anti-cheat audit against the server's applied input log.
-    // Only withholds results on gross mismatch; passes drift and audit errors.
-    const audit = serverInputLog
-      ? auditLiveServerRace({ descriptor, serverInputLog, liveTerminal: terminalResult })
-      : { ok: true, verdict: 'AUDIT_SKIPPED_NO_LOG' };
-    if (!audit.ok) {
-      logRaceEvent('race.audit_reject', {
-        correlationId,
-        userId,
-        mode: 'LIVE_TIME_TRIAL',
-        raceId,
-        round: 0,
-        code: audit.code,
-        error: audit.error,
-        cpuMs: audit.cpuMs,
-      });
-      return {
-        ok: false,
-        status: 400,
-        code: audit.code || 'AUDIT_GROSS_MISMATCH',
-        error: audit.error || 'Race result withheld by anti-cheat audit.',
-      };
-    }
+    const audit = await auditLiveResult({
+      descriptor,
+      serverInputLog,
+      terminalResult,
+      logFields: { correlationId, userId, mode: 'LIVE_TIME_TRIAL', raceId, round: 0 },
+      withheldMessage: 'Race result withheld by anti-cheat audit.',
+    });
+    if (audit.rejection) return audit.rejection;
 
     // First durability milestone: freeze the server-produced terminal state
     // before entering the economic transaction or notifying the client.
@@ -1766,27 +1790,14 @@ export async function settleLiveTournamentRoundFinish(db, {
       return { ok: false, status: 409, code: 'ROUND_MISMATCH', error: 'Tournament terminal result does not match the descriptor.' };
     }
 
-    const audit = serverInputLog
-      ? auditLiveServerRace({ descriptor, serverInputLog, liveTerminal: terminalResult })
-      : { ok: true, verdict: 'AUDIT_SKIPPED_NO_LOG' };
-    if (!audit.ok) {
-      logRaceEvent('race.audit_reject', {
-        correlationId,
-        userId,
-        mode: 'LIVE_TOURNAMENT',
-        raceId: tournamentId,
-        round: reqRound,
-        code: audit.code,
-        error: audit.error,
-        cpuMs: audit.cpuMs,
-      });
-      return {
-        ok: false,
-        status: 400,
-        code: audit.code || 'AUDIT_GROSS_MISMATCH',
-        error: audit.error || 'Tournament round result withheld by anti-cheat audit.',
-      };
-    }
+    const audit = await auditLiveResult({
+      descriptor,
+      serverInputLog,
+      terminalResult,
+      logFields: { correlationId, userId, mode: 'LIVE_TOURNAMENT', raceId: tournamentId, round: reqRound },
+      withheldMessage: 'Tournament round result withheld by anti-cheat audit.',
+    });
+    if (audit.rejection) return audit.rejection;
 
     await withDbTransaction(db, async () => {
       await db.run(
@@ -2553,27 +2564,14 @@ export async function settleLiveContestFinish(db, {
       return { ok: false, status: 409, code: 'ROUND_MISMATCH', error: 'Contest terminal result does not match the descriptor.' };
     }
 
-    const audit = serverInputLog
-      ? auditLiveServerRace({ descriptor, serverInputLog, liveTerminal: terminalResult })
-      : { ok: true, verdict: 'AUDIT_SKIPPED_NO_LOG' };
-    if (!audit.ok) {
-      logRaceEvent('race.audit_reject', {
-        correlationId,
-        userId,
-        mode: 'LIVE_CONTEST',
-        raceId: contestId,
-        round: 0,
-        code: audit.code,
-        error: audit.error,
-        cpuMs: audit.cpuMs,
-      });
-      return {
-        ok: false,
-        status: 400,
-        code: audit.code || 'AUDIT_GROSS_MISMATCH',
-        error: audit.error || 'Contest result withheld by anti-cheat audit.',
-      };
-    }
+    const audit = await auditLiveResult({
+      descriptor,
+      serverInputLog,
+      terminalResult,
+      logFields: { correlationId, userId, mode: 'LIVE_CONTEST', raceId: contestId, round: 0 },
+      withheldMessage: 'Contest result withheld by anti-cheat audit.',
+    });
+    if (audit.rejection) return audit.rejection;
 
     await withDbTransaction(db, async () => {
       await db.run(

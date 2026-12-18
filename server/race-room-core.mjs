@@ -4,8 +4,9 @@
 // one 60-second human finish window, and one headless AI fast-forward contract.
 
 import { DNF_REASONS } from '../public/src/config.js';
-import { FIXED_DT, isRacerDone, makeNeutralInput, normalizeRaceInput } from '../public/src/race-sim.js';
+import { FIXED_DT, isRacerDone, encodeRaceInputFrame, normalizeRaceInput } from '../public/src/race-sim.js';
 import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
+import { specScalars } from '../public/src/sim/state-fields.js';
 
 export const SNAPSHOT_EVERY_TICKS = 1; // 60 Hz authoritative snapshots
 export const FINISH_GRACE_SEC = 60; // 1 minute after 1st human finishes before remaining humans get no-part-break DNF
@@ -79,6 +80,11 @@ export function serializeRacerSnapshot(r, { idOverride = null, disconnected = fa
     hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
     hasSnorkel: Boolean(r.hasSnorkel),
     brokenPartLabels: Array.isArray(r.brokenPartLabels) ? r.brokenPartLabels : [],
+    // Only sent once something has broken, so an intact field costs nothing. Template-built AI
+    // cars have parts without uids, so the labels are what reliably says "this car is broken".
+    ...((r.brokenPartLabels && r.brokenPartLabels.length > 0) || (r.brokenPartUids && r.brokenPartUids.length > 0)
+      ? { brokenPartUids: r.brokenPartUids || [], specSync: specScalars(r.spec) }
+      : {}),
     splineIdx: r.splineIdx,
     trackT: r.trackT,
     lap: r.lap,
@@ -126,61 +132,29 @@ export function serializeBouldersSnapshot(boulders, { hitOnly = false } = {}) {
 }
 
 /**
- * Compact RLE input recorder for the inputs the server actually applied on each tick.
- * Used for both the fast forgiving post-race audit and top-5 disk replays.
+ * Records the inputs the server actually applied on each tick, in the same 5-field RLE that
+ * decodeInputsRLEStrict reads. Used for the post-race audit and top-5 disk replays.
  */
 export class ServerInputRecorder {
   constructor() {
-    this.streams = new Map(); // racerId -> Array<[count, throttle, brake, reverse, steer, drift, boost, shiftUp, shiftDown, toggle4wd]>
+    this.streams = new Map(); // racerId -> Array<[count, throttle, brake, steer, flags]>
   }
 
   reset() {
     this.streams.clear();
   }
 
-  record(racerId, rawInput) {
-    const inp = rawInput ? normalizeRaceInput(rawInput, { quantize: false }) : makeNeutralInput();
-    const t = Math.round(inp.throttle * 1000) / 1000;
-    const b = Math.round(inp.brake * 1000) / 1000;
-    const rev = inp.reverse ? 1 : 0;
-    const s = Math.round(inp.steer * 1000) / 1000;
-    const d = inp.drift ? 1 : 0;
-    const bo = inp.boost ? 1 : 0;
-    const su = inp.shiftUp ? 1 : 0;
-    const sd = inp.shiftDown ? 1 : 0;
-    const t4 = inp.toggle4wd ? 1 : 0;
-
+  record(racerId, appliedInput) {
     let arr = this.streams.get(racerId);
     if (!arr) {
       arr = [];
       this.streams.set(racerId, arr);
     }
-    const last = arr.length > 0 ? arr[arr.length - 1] : null;
-    if (
-      last &&
-      !su && !sd && !t4 &&
-      last[1] === t &&
-      last[2] === b &&
-      last[3] === rev &&
-      last[4] === s &&
-      last[5] === d &&
-      last[6] === bo &&
-      last[7] === 0 &&
-      last[8] === 0 &&
-      last[9] === 0
-    ) {
-      last[0] += 1;
-    } else {
-      arr.push([1, t, b, rev, s, d, bo, su, sd, t4]);
-    }
+    encodeRaceInputFrame(arr, normalizeRaceInput(appliedInput));
   }
 
   toJSON() {
-    const out = {};
-    for (const [id, arr] of this.streams.entries()) {
-      out[id] = arr;
-    }
-    return out;
+    return Object.fromEntries(this.streams);
   }
 }
 

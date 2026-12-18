@@ -4,7 +4,8 @@
 // - Remote entity interpolation (100ms jitter buffer + short extrapolation fallback)
 
 import { RACE_GRID_SIZE } from './config.js';
-import { stepRacerPhysics, stepBoulders } from './physics.js';
+import { stepRacerPhysics, stepBoulders, syncRacerBrokenParts } from './physics.js';
+import { normalizeRaceInput } from './race-sim.js';
 
 const FIXED_DT = 1 / 60;
 const MIN_INTERP_DELAY_MS = 24; // ~1.5 frames at 60Hz for tight collision alignment
@@ -31,7 +32,7 @@ function lerpAngle(a, b, t) {
   return a + wrapAngle(b - a) * t;
 }
 
-function applySnapshotToRacer(r, s) {
+export function applySnapshotToRacer(r, s) {
   if (!r || !s) return;
   r.x = s.x;
   r.y = s.y;
@@ -66,6 +67,9 @@ function applySnapshotToRacer(r, s) {
   r.driftExitTimer = s.driftExitTimer;
   r.rumble = s.rumble;
   r.controllerRumble = s.controllerRumble || 0;
+  // A part broke on the server: rebuild the local spec & hooks from the same build when we have
+  // it, then take the server's values below so prediction never runs on a stale vehicle.
+  if (Array.isArray(s.brokenPartUids)) syncRacerBrokenParts(r, s.brokenPartUids);
   r.gear = s.gear;
   if (s.maxGears !== undefined) r.maxGears = s.maxGears;
   if (s.inReverse !== undefined) r.inReverse = Boolean(s.inReverse);
@@ -81,6 +85,7 @@ function applySnapshotToRacer(r, s) {
   if (s.hasLightBar !== undefined) r.hasLightBar = Boolean(s.hasLightBar);
   if (s.hasCucarachaHorn !== undefined) r.hasCucarachaHorn = Boolean(s.hasCucarachaHorn);
   if (s.hasSnorkel !== undefined) r.hasSnorkel = Boolean(s.hasSnorkel);
+  if (s.specSync && r.spec) Object.assign(r.spec, s.specSync);
   if (Array.isArray(s.brokenPartLabels)) r.brokenPartLabels = s.brokenPartLabels;
   if (r.spec) {
     if (s.drivetrainMode !== undefined) r.spec.drivetrainMode = s.drivetrainMode;
@@ -234,18 +239,7 @@ export class OnlineClient {
     if (!raw) return;
 
     this.inputSeq++;
-    const cleanInput = {
-      throttle: raw.throttle,
-      brake: raw.brake,
-      reverse: Boolean(raw.reverse),
-      steer: raw.steer,
-      lean: 0,
-      drift: Boolean(raw.drift),
-      boost: Boolean(raw.boost),
-      shiftUp: Boolean(raw.shiftUp),
-      shiftDown: Boolean(raw.shiftDown),
-      toggle4wd: Boolean(raw.toggle4wd),
-    };
+    const cleanInput = normalizeRaceInput(raw);
 
     this._send({
       type: 'input',
@@ -269,18 +263,7 @@ export class OnlineClient {
       const rawP2 = this.inputReaderP2();
       if (rawP2) {
         this.inputSeqP2++;
-        const cleanP2 = {
-          throttle: rawP2.throttle,
-          brake: rawP2.brake,
-          reverse: Boolean(rawP2.reverse),
-          steer: rawP2.steer,
-          lean: 0,
-          drift: Boolean(rawP2.drift),
-          boost: Boolean(rawP2.boost),
-          shiftUp: Boolean(rawP2.shiftUp),
-          shiftDown: Boolean(rawP2.shiftDown),
-          toggle4wd: Boolean(rawP2.toggle4wd),
-        };
+        const cleanP2 = normalizeRaceInput(rawP2);
         this._send({
           type: 'input',
           raceId: this.privateRaceId || undefined,
@@ -826,18 +809,7 @@ export class OnlineClient {
 
     const authDone = authoritativeDone == null ? (this.authFinished || this.authExploded) : authoritativeDone;
     if (this.latestPhase === 'RACING' && !authDone) {
-      const cleanInput = {
-        throttle: input.throttle,
-        brake: input.brake,
-        reverse: Boolean(input.reverse),
-        steer: input.steer,
-        lean: 0,
-        drift: Boolean(input.drift),
-        boost: Boolean(input.boost),
-        shiftUp: Boolean(input.shiftUp),
-        shiftDown: Boolean(input.shiftDown),
-        toggle4wd: Boolean(input.toggle4wd),
-      };
+      const cleanInput = normalizeRaceInput(input);
 
       stepRacerPhysics(localRacer, cleanInput, track, dt, raceTime, particles, totalLaps);
       // Gate finish strictly on authoritative server state so local prediction

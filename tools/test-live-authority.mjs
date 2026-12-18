@@ -25,9 +25,11 @@ import {
   savePlayerStateUnlocked,
 } from '../server/player-service.mjs';
 import { VEHICLES, applyBuildToSpec } from '../public/src/config.js';
+import { getTournamentPayout } from '../public/src/track-data.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { createRacer, handleIntegrityDepleted } from '../public/src/physics.js';
 import { OnlineClient } from '../public/src/online-client.js';
+import { setCareerDay } from './test-support/career-day.mjs';
 
 function createTempDb() {
   const tmpFile = path.join(os.tmpdir(), `fullsend-live-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
@@ -302,6 +304,7 @@ async function main() {
   });
   assert.equal(contestDuplicate.data.receiptId, contestFirst.data.receiptId);
 
+  await setCareerDay(db, 1, 'tournament');
   const tournStart = await startTournamentSession(db, {
     userId: 1,
     cupId: 'green-circle',
@@ -334,7 +337,7 @@ async function main() {
     if (round === 5) finalPayout = settled.data.finalPayout;
   }
   assert.equal(payoutReceipts, 6);
-  assert.equal(finalPayout, 900);
+  assert.equal(finalPayout, getTournamentPayout('green-circle', 1, 'LOW'));
 
   // Verify PrivateRaceRoom immediately persists broken parts to SQLite before finish/disconnect/forfeit
   const breakStart = await startTimeTrialSession(db, {

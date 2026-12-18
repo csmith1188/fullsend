@@ -623,6 +623,40 @@ function forfeitAiRacer(racer) {
   racer.totalProgress = -100;
 }
 
+/** Recompute live stats, hooks & mechanical failure flags from racer.liveBuild. Returns the new spec. */
+function refreshRacerSpecFromBuild(racer) {
+  const newStats = computeBuildStats(racer.liveBuild, {
+    cargoWeightLbs: racer.cargoWeightLbs || 0,
+  });
+  const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
+  racer.spec = newSpec;
+  racer._partHooks = newStats._compiledHooks || compilePartHooksFromBuild(racer.liveBuild, PARTS_CATALOG, { includeCosmetic: true });
+  racer.capabilities = { ...(newStats.capabilities || {}) };
+  racer.drivetrainMode = newSpec.drivetrainMode;
+  racer.hasLightBar = Boolean(newSpec.hasLightBar);
+  racer.hasCucarachaHorn = Boolean(newSpec.hasCucarachaHorn);
+  racer.hasSnorkel = Boolean(newSpec.hasSnorkel);
+  return newSpec;
+}
+
+/**
+ * Online clients never roll their own breakage. When the server reports new broken part uids,
+ * mark the same parts on the local build and rebuild the spec so prediction matches.
+ */
+export function syncRacerBrokenParts(racer, brokenUids) {
+  const known = new Set(racer.brokenPartUids || []);
+  if (known.size === brokenUids.length && brokenUids.every((uid) => known.has(uid))) return;
+  racer.brokenPartUids = [...brokenUids];
+  if (!racer.liveBuild || !racer.liveBuild.parts) return;
+  const broken = new Set(brokenUids);
+  for (const installed of Object.values(racer.liveBuild.parts)) {
+    for (const inst of Array.isArray(installed) ? installed : [installed]) {
+      if (inst && inst.uid && broken.has(inst.uid)) inst.broken = true;
+    }
+  }
+  refreshRacerSpecFromBuild(racer);
+}
+
 /**
  * Progressive single-part breakage on < 0 integrity:
  * Breaks 1 random intact installed part (required or optional) using the racer's
@@ -683,18 +717,7 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   const restoreIntegrity = chosen.isOptional ? 10 : 25;
   racer.integrity = restoreIntegrity;
 
-  // Recompute live stats, hooks & mechanical failure flags from mutated build
-  const newStats = computeBuildStats(racer.liveBuild, {
-    cargoWeightLbs: racer.cargoWeightLbs || 0,
-  });
-  const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
-  racer.spec = newSpec;
-  racer._partHooks = newStats._compiledHooks || compilePartHooksFromBuild(racer.liveBuild, PARTS_CATALOG, { includeCosmetic: true });
-  racer.capabilities = { ...(newStats.capabilities || {}) };
-  racer.drivetrainMode = newSpec.drivetrainMode;
-  racer.hasLightBar = Boolean(newSpec.hasLightBar);
-  racer.hasCucarachaHorn = Boolean(newSpec.hasCucarachaHorn);
-  racer.hasSnorkel = Boolean(newSpec.hasSnorkel);
+  const newSpec = refreshRacerSpecFromBuild(racer);
   if (racer._partHooks && racer._partHooks.sim && racer._partHooks.sim.onDamageAndDurability) {
     const breakRes = runSimHook(
       racer._partHooks,

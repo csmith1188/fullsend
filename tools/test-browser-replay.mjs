@@ -39,6 +39,7 @@ import {
   savePlayerStateUnlocked,
   withUserLock,
 } from '../server/player-service.mjs';
+import { setCareerDay } from './test-support/career-day.mjs';
 
 const require = createRequire(import.meta.url);
 const express = require('express');
@@ -109,6 +110,14 @@ async function startTestHttpServer(db) {
   const app = express();
   app.use(express.static(path.resolve('public')));
   app.use(express.json({ limit: '1mb' }));
+  // The browser build of parts-registry.js discovers parts through this route (see app.js).
+  app.get('/parts-manifest.json', (req, res) => {
+    const files = fs.readdirSync(path.resolve('public/src/parts'), { recursive: true })
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => `parts/${f.split(path.sep).join('/')}`)
+      .sort();
+    res.json({ files });
+  });
 
   const userId = 1;
   const playerName = 'ChromeDriver';
@@ -331,6 +340,7 @@ async function startTestHttpServer(db) {
   });
 
   const server = http.createServer(app);
+  server.keepAliveTimeout = 10 * 60 * 1000; // races run for longer than the 5 s default between requests
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   return { server, baseUrl: `http://127.0.0.1:${port}` };
@@ -631,6 +641,7 @@ async function main() {
     // 5. Browser-generated Contest (8-racer AI grid + boulders)
     {
       await resetHighBuild(db, 1);
+      await setCareerDay(db, 1, 'contest');
       const start = await (await fetch(`${baseUrl}/api/races/contest/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -659,6 +670,7 @@ async function main() {
     // 6. Browser-generated Complete 6-Round Tournament
     {
       await resetHighBuild(db, 1);
+      await setCareerDay(db, 1, 'tournament');
       const beforeBal = (await loadPlayerSave(db, 1)).money;
       const start = await (await fetch(`${baseUrl}/api/races/tournament/start`, {
         method: 'POST',

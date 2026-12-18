@@ -2,6 +2,7 @@
 // Uses an isolated temporary SQLite database (never touches production db/database.db).
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,7 +48,23 @@ import {
 import { auditLiveServerRace } from '../server/replay-verifier.mjs';
 import { stepHumanFinishWindow, FINISH_GRACE_SEC } from '../server/race-room-core.mjs';
 import { recordServerRaceLeaderboardEntry, TOP_REPLAYS_LIMIT } from '../server/leaderboard-service.mjs';
+import { setCareerDay } from './test-support/career-day.mjs';
 import { getMapsByCup, getCupById, getCupEntryFee, getContestEntryFee, getContestPrize, getTournamentPayout } from '../public/src/track-data.js';
+
+// Race seeds, part uids and breakage rolls are random in production. Pin them here so a scenario
+// does not pass or fail depending on whether the scripted driver happened to wreck.
+// Set TEST_SEED to explore other sequences.
+{
+  let state = (Number(process.env.TEST_SEED) || 1) >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return (t ^ (t >>> 14)) >>> 0;
+  };
+  Math.random = () => next() / 4294967296;
+  crypto.randomBytes = (size) => Buffer.from(Array.from({ length: size }, () => next() & 0xff));
+}
 
 function createTempDb() {
   const tmpFile = path.join(os.tmpdir(), `fullsend-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
@@ -389,7 +406,9 @@ async function resetFreshBuild(db, userId, { highQuality = false } = {}) {
     }
     const backup = makeStarterBuild();
     backup.name = 'BACKUP RIG';
-    state.builds = [b, backup];
+    const secondBackup = makeStarterBuild();
+    secondBackup.name = 'BACKUP RIG 2';
+    state.builds = [b, backup, secondBackup];
     state.activeBuildIdx = 0;
     await savePlayerStateUnlocked(db, userId, state);
   });
@@ -491,6 +510,7 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
   const cup = getCupById('green-circle');
   const entryFee = getCupEntryFee(cup, 'LOW');
 
+  await setCareerDay(db, userId, 'tournament');
   const startRes = await startTournamentSession(db, {
     userId,
     cupId: 'green-circle',
@@ -540,6 +560,7 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
   assert.equal(wreckRes.ok, true);
   assert.equal(wreckRes.data.brokenParts.length, 1);
 
+  let backupIdx = 1;
   const r0Run = simulateDescriptorToFinish(currentDescriptor, { maxTicks: 60 * 600 });
   const r0Res = await settleTournamentRoundFinish(db, {
     userId,
@@ -562,9 +583,11 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
     );
     currentDescriptor = r0Res.data.nextDescriptor;
   } else {
+    // Race seeds are random, so the scripted driver sometimes wrecks here and uses up backup 1.
     const sw0 = await selectTournamentBackupBuild(db, { userId, tournamentId, buildIdx: 1 });
     assert.equal(sw0.ok, true);
     currentDescriptor = sw0.data.descriptor;
+    backupIdx = 2;
   }
 
   // 3. Round 1: forfeit with 2 broken parts -> switch to backup build (idx 1) for Round 2!
@@ -589,16 +612,19 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
   });
   assert.equal(r1Res.ok, true);
   assert.equal(r1Res.data.p1.exploded, true);
-  assert.equal(r1Res.data.pitGirlRepairedPart, null, 'Forfeit with 2 broken parts must NOT get Pit Girl repair');
+  assert.ok(
+    [reqUidA, reqUidB].includes(r1Res.data.pitGirlRepairedPart?.uid),
+    'Pit Girl fixes exactly one broken required part, also after a forfeit (MECHANICS.md)'
+  );
 
-  // Switch to backup vehicle (index 1)
+  // Switch to the next unused backup vehicle
   const switchRes = await selectTournamentBackupBuild(db, {
     userId,
     tournamentId,
-    buildIdx: 1,
+    buildIdx: backupIdx,
   });
   assert.equal(switchRes.ok, true, `Backup build switch failed: ${switchRes.error}`);
-  assert.equal(switchRes.data.descriptor.p1Build.name, 'BACKUP RIG');
+  assert.equal(switchRes.data.descriptor.p1Build.name, backupIdx === 1 ? 'BACKUP RIG' : 'BACKUP RIG 2');
   currentDescriptor = switchRes.data.descriptor;
 
   // 4. Complete Rounds 2, 3, 4, 5 (forfeit fast so test stays quick, and verify final payout + idempotency!)
@@ -661,6 +687,7 @@ async function testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db) {
 
   try {
     // 1. Live Contest settles once without strict client replay + posts to leaderboard
+    await setCareerDay(db, userId, 'contest');
     const contestStart = await startContestSession(db, {
       userId,
       cupId: 'green-circle',
@@ -687,8 +714,8 @@ async function testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db) {
       settleLiveContestFinish(db, { userId, playerName: 'LIVE_RACER', contestId, terminalResult: liveContestTerminal }),
       settleLiveContestFinish(db, { userId, playerName: 'LIVE_RACER', contestId, terminalResult: liveContestTerminal }),
     ]);
-    assert.equal(c1.ok, true);
-    assert.equal(c2.ok, true);
+    assert.equal(c1.ok, true, c1.error);
+    assert.equal(c2.ok, true, c2.error);
     assert.equal(c1.data.won, true);
     const expectedPrize = getContestPrize(getCupById('green-circle'), 'LOW');
     assert.equal(c1.data.payout, expectedPrize);
@@ -709,6 +736,7 @@ async function testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db) {
     assert.deepEqual(p2Slow.brokenPartUids, ['uid_existing'], 'Grace timeout DNF must NOT break any parts');
 
     // 3. Live Tournament adds points across Round 0 and Round 1 (no 0-point reset bug!)
+    await setCareerDay(db, userId, 'tournament');
     const tStart = await startTournamentSession(db, {
       userId,
       cupId: 'green-circle',
@@ -784,7 +812,7 @@ async function testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db) {
     assert.equal(grossCheatAudit.ok, false, 'Grossly impossible 5s finish must be rejected by audit');
     assert.equal(grossCheatAudit.verdict, 'GROSS_MISMATCH');
 
-    // 5. Top-5 disk replays per track & weather (6th slower/displaced run pruned from disk)
+    // 5. Top-5 disk replays per track, on one shared board for all weather (6th slower/displaced run pruned from disk)
     const times = [70, 68, 66, 64, 62, 60];
     for (const t of times) {
       await recordServerRaceLeaderboardEntry(db, {
@@ -796,11 +824,11 @@ async function testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db) {
         buildName: 'TEST RIG',
         finishTime: t,
         bestLapTime: t / 3,
-        replayPayload: { mode: 'TIME_TRIAL', raceId: `r-${t}`, serverInputLog: { P1: [[10, 1, 0, 0, 0, 0, 0, 0, 0, 0]] } },
+        replayPayload: { mode: 'TIME_TRIAL', raceId: `r-${t}`, serverInputLog: { P1: [[10, 1, 0, 0, 0]] } },
       });
     }
     const savedRows = await db.all(
-      `SELECT id, total_time, replay_path FROM leaderboard_entries WHERE map_id = 'baja-bypass' AND weather = 'night' AND is_rival = 0 AND replay_path IS NOT NULL ORDER BY total_time ASC`
+      `SELECT id, total_time, replay_path FROM leaderboard_entries WHERE map_id = 'baja-bypass' AND weather = 'clear' AND is_rival = 0 AND replay_path IS NOT NULL ORDER BY total_time ASC`
     );
     assert.equal(savedRows.length, TOP_REPLAYS_LIMIT, `Must keep exactly ${TOP_REPLAYS_LIMIT} replay files on disk`);
     for (const row of savedRows) {
@@ -846,6 +874,7 @@ async function testPoiRacePoolBackupAndSpareSwap(db) {
     await savePlayerStateUnlocked(db, userId, state);
   });
 
+  await setCareerDay(db, userId, 'tournament');
   const start = await startTournamentSession(db, {
     userId,
     cupId: 'green-circle',
@@ -921,17 +950,20 @@ async function testSplitScreenPlayer2Rules(db) {
     await savePlayerStateUnlocked(db, userId, state);
   });
 
+  await setCareerDay(db, userId, 'tournament');
   const same = await startTournamentSession(db, {
     userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: 0, clientRequestId: '2p-same',
   });
   assert.equal(same.code, 'SAME_VEHICLE', 'P2 may not race P1\'s car');
 
+  await setCareerDay(db, userId, 'tournament');
   const notHere = await startTournamentSession(db, {
     userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: elsewhereIdx,
     clientRequestId: '2p-not-here', fromWorld: true, homeBuildIds: [p1Id, p2Id],
   });
   assert.equal(notHere.code, 'BUILD_NOT_IN_POOL', 'P2 car left at the garage is not at the POI');
 
+  await setCareerDay(db, userId, 'tournament');
   const start = await startTournamentSession(db, {
     userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: 1,
     clientRequestId: '2p-ok', fromWorld: true, homeBuildIds: [p1Id, p2Id],
@@ -981,6 +1013,7 @@ async function testSplitScreenPlayer2Rules(db) {
     state.activeBuildIdx = 0;
     await savePlayerStateUnlocked(db, userId, state);
   });
+  await setCareerDay(db, userId, 'contest');
   const cStart = await startContestSession(db, {
     userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: 1, clientRequestId: '2p-contest',
   });

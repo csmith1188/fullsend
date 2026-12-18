@@ -401,7 +401,39 @@ export function replaySinglePlayerRace({
  * - Flags GROSS_MISMATCH only if a human's live outcome is grossly better than the replay
  *   (impossibly fast finish, or clean finish against a replay wreck / far-incomplete run).
  */
-export function auditLiveServerRace({
+export function auditLiveServerRace(args) {
+  const steps = auditSteps(args);
+  let res = steps.next();
+  while (!res.done) res = steps.next();
+  return res.value;
+}
+
+const AUDIT_SLICE_MS = 3;
+const AUDIT_TICKS_PER_STEP = 10;
+let auditQueue = Promise.resolve();
+
+/**
+ * Same audit, run in short slices so a full replay (over a second of CPU for an AI race)
+ * never stalls the 60 Hz rooms on this process. Audits run one at a time.
+ */
+export function auditLiveServerRaceSliced(args) {
+  const run = async () => {
+    const steps = auditSteps(args);
+    for (;;) {
+      const sliceStart = performance.now();
+      do {
+        const res = steps.next();
+        if (res.done) return res.value;
+      } while (performance.now() - sliceStart < AUDIT_SLICE_MS);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  const result = auditQueue.then(run);
+  auditQueue = result.catch(() => {});
+  return result;
+}
+
+function* auditSteps({
   descriptor,
   serverInputLog = null,
   liveTerminal = null,
@@ -494,6 +526,7 @@ export function auditLiveServerRace({
         collectCollisionEvents: false,
       });
       if (stepRes.allHumansDone) break;
+      if (tick % AUDIT_TICKS_PER_STEP === 0) yield;
     }
 
     const checkHuman = (label, live, replayRacer) => {

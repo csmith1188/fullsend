@@ -1,0 +1,63 @@
+// Acceptance targets for the physics overhaul, fixed before any force-model change.
+//
+// Relative targets are measured against baselines/c89c504.json. Do not move a number here to make
+// a result pass: if a target turns out to be wrong, change it with the reason next to it, and say
+// so in the phase report.
+
+export const BASELINE = 'c89c504';
+export const SEEDS = [1, 7, 42, 1337, 90210];
+export const REFERENCE_BUILDS = [
+  'benchmark_street_car', 'benchmark_rally_compact', 'benchmark_trail_suv', 'benchmark_lifted_truck',
+];
+
+/** [min, max]; null means unbounded on that side. `phase` is when the target starts to apply. */
+export const TARGETS = {
+  // --- Phase 2: force model, mass, power, torque ---
+  powerPlus20_topSpeedGain: { phase: 2, range: [0.05, 0.09] },
+  torquePlus20_topSpeedChange: { phase: 2, range: [-0.01, 0.01] },
+  massPlus20_zeroTo30TimeGain: { phase: 2, range: [0.12, 0.25] },
+  zeroTo60_vsBaseline: { phase: 2, range: [0.90, 1.10] },
+  topSpeed_vsBaseline: { phase: 2, range: [0.90, 1.10] },
+  physicsGuardTrips: { phase: 2, range: [0, 0] },
+
+  // --- Phase 3: gears, brakes, steering ---
+  // Legacy coasts 40 -> 15 wu/s in the same distance in every gear, so any ordering is new.
+  coastDecel_strictlyFallsWithGear: { phase: 3, exact: true },
+  coastDistanceTopGear_vsBaseline: { phase: 3, range: [1.8, 3.0] },
+  engineBrakeWhenAirborneOrDecoupled: { phase: 3, range: [0, 0] },
+  frontBrakeForce_vsBaseline: { phase: 3, range: [0.499, 0.501] },
+  rearBrakeForce_vsBaseline: { phase: 3, range: [0.999, 1.001] },
+  // Expected, reported, never forced: the 50% cut above is the requirement.
+  stopDistance_vsBaseline: { phase: 3, range: [1.5, 1.9], informational: true },
+  headingChangeAtRest10s_rad: { phase: 3, range: [0, 1e-6] },
+
+  // --- Phase 4: terrain, damage, gaps ---
+  abruptVsFilletedGradeDamage_lowClearance: { phase: 4, range: [3, null] },
+  rockVsDirtWear_sameGeometry: { phase: 4, range: [2.5, null] },
+  flatFloorCenteringForce_steerZero: { phase: 4, range: [0, 0] },
+  routeChoice_timeDifference: { phase: 4, range: [0, 0.05] },
+  quantizationNoiseDamage: { phase: 4, range: [0, 0] },
+
+  // --- Phase 5: flight and landing ---
+  flightVsClosedForm_relError: { phase: 5, range: [0, 0.02] },
+  pavedVsDirtFlight_absError: { phase: 5, range: [0, 1e-6] },
+  damageEventsPerLanding: { phase: 5, range: [1, 1] },
+  tunnellingAt400wuPerSec: { phase: 5, range: [0, 0] },
+
+  // --- Phases 6-9: stats, parts, whole races ---
+  marginalStatGain: { phase: 6, range: [Number.MIN_VALUE, null] },
+  midrangeStat_vsBaseline: { phase: 6, range: [0.999, 1.001] },
+  mapMedianLapTime_vsBaseline: { phase: 9, range: [0.88, 1.12] },
+  chassisSpread_matchedBudget: { phase: 9, range: [0, 0.08] },
+  sectorWinShare_anyBuild: { phase: 9, range: [0, 0.5] },
+  // The AI cannot finish every map in legacy either (abyss-marathon 1/20, cinder-bypass 10/20 with
+  // the reference builds), so the bar is: no build loses finishes overall, and no map loses more
+  // than one of a build's five seeds.
+  finishesPerBuild_vsBaseline: { phase: 9, range: [1, null] },
+  finishesLostPerMapAndBuild: { phase: 9, range: [0, 1] },
+
+  // --- Every phase ---
+  tickCost_vsBaseline: { phase: 0, range: [0, 1.5] },
+  snapshotBytes_vsBaseline: { phase: 0, range: [0, 1.10] },
+  nodeVsBrowserDivergentTicks: { phase: 0, range: [0, 0] },
+};
