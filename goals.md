@@ -4,6 +4,7 @@
 # Features
 - Stop refresh from cheating back to CVG
 - Pre-race banter voicelines
+- "You are X seconds ahead" -> Hold them off/you got a little time/bring it home
 - Increase job and prize money substantially (test for progression rate. Maybe double green but same black?)
 - Have to pick up builds from neighborhood
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts)
@@ -56,3 +57,8 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Graphics in menus
 - Dialogoue graphics/windows and exposition cutscenes
 - Cutscene / camera maker suite
+
+
+Jonny was a moonshiner outrunning the cops. He fled to the Devil's Teeth and escaped, but found himself in hell. Jonny outran the devil himself to keep his soul.
+
+"This radio must have a hell of a range if it can reach you in the afterlife. Spotter till the end."
