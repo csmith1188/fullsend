@@ -1329,7 +1329,7 @@ export async function buyRainforestPart(db, userId, { partId, qualityId, shopId 
     if (!quote.ok) return quote;
 
     const state = await loadPlayerStateRaw(db, userId);
-    const gate = assertCareerAction(state.career, 'shop');
+    const gate = assertCareerAction(state.career, quote.shop.id === 'rainforest' ? 'shop' : 'localShop');
     if (!gate.ok) return gate;
 
     if (!hasGarageSpace(state, PART_GARAGE_SPACE)) {
@@ -2987,7 +2987,7 @@ export async function getShopRepairQuotes(db, userId, rates) {
 export async function repairAtShop(db, userId, { partUid, buildId = null, expectedPrice = null, rates = {} }) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    const gate = assertCareerAction(state.career, 'shop');
+    const gate = assertCareerAction(state.career, 'localShop');
     if (!gate.ok) return gate;
     let inst = null;
     if (buildId) {
@@ -3018,7 +3018,7 @@ export async function repairAtShop(db, userId, { partUid, buildId = null, expect
 export async function tradeUpParts(db, userId, { uids, confirm = false }) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    const gate = assertCareerAction(state.career, 'shop');
+    const gate = assertCareerAction(state.career, 'localShop');
     if (!gate.ok) return gate;
     if (!Array.isArray(uids) || uids.length !== 3) {
       return { ok: false, status: 400, error: 'Load three parts.' };

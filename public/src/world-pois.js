@@ -19,6 +19,13 @@ export const WORLD_POIS = Object.freeze([
   { id: 'teeth', name: "DEVIL'S TEETH OFFROAD", kind: 'track', cupId: 'black-diamond', x: 287, y: 2848, radius: WORLD_POI_RADIUS },
 ]);
 
+const BUSINESS_POI_KINDS = Object.freeze(['gravel', 'dusty', 'mark', 'ace']);
+
+/** Storefronts that keep business hours (see isBusinessOpen in career-calendar.js). */
+export function isBusinessPoi(poi) {
+  return Boolean(poi) && BUSINESS_POI_KINDS.includes(poi.kind);
+}
+
 export const SHOP_PROFILES = Object.freeze({
   rainforest: {
     id: 'rainforest',

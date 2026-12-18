@@ -19,6 +19,9 @@ const STRUCT_LIGHT = (() => {
   return [l[0] / len, l[1] / len, l[2] / len];
 })();
 
+const STRUCT_LAMP_SETBACK = 4.0; // beam origin sits this far ahead of the car center
+const LAMP_HEIGHT = 2.2; // above the car's elevation
+
 const SPOT_MAX_DIST = 170;
 const SPOT_MAX_DIST_SQ = SPOT_MAX_DIST * SPOT_MAX_DIST;
 const SPOT_INV_MAX_DIST_SQ = 1 / SPOT_MAX_DIST_SQ;
@@ -314,7 +317,7 @@ export class Mode7Renderer {
     const spotlights = this._collectSpotlights(camera, racers, weatherMode);
     this._renderHeightTerrain(camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, waterLevelMap, timeSec, spotlights);
     if (options && options.structures && options.structures.length) {
-      this._renderStructuresSoftware(options.structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode);
+      this._renderStructuresSoftware(options.structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights);
     }
     this.terrainCtx.putImageData(this.terrainImage, 0, 0, 0, 0, vpW, vpH);
     ctx.drawImage(this.terrainCanvas, 0, 0, vpW, vpH, 0, 0, vpW, vpH);
@@ -404,6 +407,7 @@ export class Mode7Renderer {
       spotlights.push({
         ox,
         oy,
+        oz: (r.z || 0) + LAMP_HEIGHT,
         dx: ldx,
         dy: ldy,
         minX: Math.min(ox, tipX, c1x, c2x),
@@ -452,6 +456,44 @@ export class Mode7Renderer {
     out.warm = warm;
     out.white = white;
     out.total = total;
+    return out;
+  }
+
+  /**
+   * Headlight contribution on a structure surface point with outward normal n: the terrain beam
+   * cone plus surface facing and vertical beam spread. Keep in sync with STRUCTURE_FS in mode7-webgl.js.
+   */
+  _evalStructureLight(wx, wy, wz, nx, ny, nz, spotlights, headlightGain) {
+    let warm = 0;
+    let white = 0;
+    for (let s = 0; s < spotlights.length; s++) {
+      const sp = spotlights[s];
+      // Measure from the car center: the lamp itself can poke through a wall on contact
+      const vx = wx - (sp.ox - sp.dx * STRUCT_LAMP_SETBACK);
+      const vy = wy - (sp.oy - sp.dy * STRUCT_LAMP_SETBACK);
+      const distSq = vx * vx + vy * vy;
+      if (distSq > sp.maxDistSq || distSq < 0.25) continue;
+      const dot = vx * sp.dx + vy * sp.dy;
+      if (dot <= 0 || dot * dot <= distSq * sp.cosHalfSq) continue;
+      const lz = sp.oz - wz;
+      const planeDist = nz * lz - nx * vx - ny * vy;
+      if (planeDist <= 0) continue; // lamp is behind this wall / under this roof
+      const up = Math.max(0, nz);
+      const incidence = Math.min(1, (1.5 * planeDist) / Math.sqrt(distSq + lz * lz));
+      const facing = (incidence * (1 - up) + up) * Math.min(1, planeDist / 1.5);
+      const t = clamp((-lz / Math.sqrt(distSq) - 0.12) / 0.63, 0, 1);
+      const rise = 1 - 0.9 * t * t * (3 - 2 * t);
+      const cosRatio = ((dot * dot) / distSq - sp.cosHalfSq) * sp.invCosSpan;
+      const distFalloff = 1 - distSq * sp.invMaxDistSq;
+      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * headlightGain * sp.gainMult * facing * rise;
+      if (sp.isLed) white += contrib;
+      else warm += contrib;
+    }
+    const scale = Math.min(1, 1.35 / Math.max(1e-6, warm + white));
+    const out = this._spotEval;
+    out.warm = warm * scale;
+    out.white = white * scale;
+    out.total = out.warm + out.white;
     return out;
   }
 
@@ -762,7 +804,7 @@ export class Mode7Renderer {
    * Software-rasterize textured structure triangles into the terrain pixel + depth buffers
    * (2D canvas fallback for browsers without WebGL 2). Perspective-correct UVs, z-tested.
    */
-  _renderStructuresSoftware(structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode) {
+  _renderStructuresSoftware(structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights = null) {
     if (this._swStructSource !== structures) {
       this._swStructSource = structures;
       const tris = [];
@@ -784,6 +826,8 @@ export class Mode7Renderer {
 
     const wm = weatherMode || getWeatherMode('clear');
     const ambient = wm.ambient;
+    const headlightGain = wm.headlights ? (wm.headlightGain || 0.75) : 0;
+    const spotCount = spotlights ? spotlights.length : 0;
     const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
     const fogStart = MODE7.fogStart;
     const fogRange = MODE7.fogEnd - MODE7.fogStart;
@@ -897,9 +941,31 @@ export class Mode7Renderer {
               g = avg[1];
               b = avg[2];
             }
+            const texR = r;
+            const texG = g;
+            const texB = b;
             r *= shade;
             g *= shade;
             b *= shade;
+            if (spotCount > 0) {
+              const lat = ((cx - halfW) / kx) * z;
+              const light = this._evalStructureLight(
+                camX + fx * z + rx * lat,
+                camY + fy * z + ry * lat,
+                camZ - ((cy - horizonY) / focalY) * z,
+                nx, ny, nz, spotlights, headlightGain
+              );
+              if (light.total > 0) {
+                const lift = (1 - ambient) * Math.min(1, light.total);
+                const wf = light.white / light.total;
+                r += texR * lift * (1.05 - 0.03 * wf) + 58 * light.warm + 64 * light.white;
+                g += texG * lift * (1.00 + 0.04 * wf) + 52 * light.warm + 68 * light.white;
+                b += texB * lift * (0.84 + 0.24 * wf) + 34 * light.warm + 74 * light.white;
+                r = Math.min(255, r);
+                g = Math.min(255, g);
+                b = Math.min(255, b);
+              }
+            }
             if (z > fogStart) {
               const f = Math.min(0.88, (z - fogStart) / fogRange);
               r += (fogR - r) * f;

@@ -98,6 +98,8 @@ import {
   daylightFactor,
   CONTEST_START_HOUR,
   TOURNAMENT_FIRST_RACE_HOUR,
+  BUSINESS_OPEN_HOUR,
+  isBusinessOpen,
   GAME_MINUTES_PER_REAL_SECOND,
   SPONSOR_MODAL_TEXT,
   MONTH_NAMES,
@@ -110,7 +112,7 @@ import {
   getForecastForDate,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
-import { getShopProfile, findPoiAt, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
+import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
 import {
   tradeUpPreview,
   listContainers,
@@ -314,6 +316,8 @@ const gameState = {
   worldClock: '',
   worldTime: '',
   worldStopPoi: null,
+  // Track stop class picker: 'tournament' | 'contest', or null for the event list.
+  worldStopEvent: null,
   raceTime: 0,
   countdownTimer: 3.0,
   onlinePingMs: null,
@@ -472,7 +476,7 @@ function getActiveMenuSurface() {
   if (m === 'GARAGE_HUB') return `hub:${gameState.hubRoom || 'main'}`;
   if (m === 'WORLD_STOP') {
     const poiId = gameState.worldStopPoi && gameState.worldStopPoi.id;
-    return `world-stop:${poiId || 'unknown'}`;
+    return `world-stop:${poiId || 'unknown'}:${gameState.worldStopEvent || 'main'}`;
   }
   return m || null;
 }
@@ -3550,6 +3554,7 @@ function leaveWorldStop() {
   if (poi && poi.kind === 'track') restoreTrackPoiIntegrity(poi);
   worldPoiLatch = poi ? poi.id : null;
   gameState.worldStopPoi = null;
+  gameState.worldStopEvent = null;
   gameState.worldStopP2HomeId = null;
   gameState.shopRepair = false;
   gameState.mode = 'RACING';
@@ -3565,6 +3570,7 @@ async function openWorldStop(poi) {
   nullifyWorldPlayerSpeed(gameState.player);
   if (gameState.player2Active) nullifyWorldPlayerSpeed(gameState.player2);
   gameState.worldStopPoi = poi;
+  gameState.worldStopEvent = null;
   // P2 can't open a stop, but their car (and its cargo/trailer) counts if it is parked here too.
   const p2Car = gameState.player2Active ? gameState.player2 : null;
   gameState.worldStopP2HomeId = (p2Car && worldDriveP2Build && !worldDriveP2Build.isMinivan
@@ -3585,6 +3591,13 @@ async function openWorldStop(poi) {
     gameState.mode = 'WORLD_STOP';
     syncUICanvasVisibility();
     openJobQuiz();
+    return;
+  }
+  if (isBusinessPoi(poi) && !isBusinessOpen(playerStore.getCareer())) {
+    // After hours: show the CLOSED sign instead of the shop, focused on LEAVE.
+    menuNav.hubIdx = 1;
+    gameState.mode = 'WORLD_STOP';
+    syncUICanvasVisibility();
     return;
   }
   if (poi.kind === 'gravel') {
@@ -4036,54 +4049,92 @@ function currentRacePool({ includeTow = false } = {}) {
   return null;
 }
 
+/** Track stop: show the Low / Std / High picker for 'tournament' or 'contest', focused on the last class used. */
+function openWorldStopClassPicker(event) {
+  audio.playMenuSelect();
+  const lastClassId = event === 'tournament' ? gameState.selectedTournClassId : gameState.selectedContestClassId;
+  gameState.worldStopEvent = event;
+  menuNav.hubIdx = Math.max(0, CUP_CLASS_LIST.findIndex((c) => c.id === lastClassId));
+}
+
+function closeWorldStopClassPicker() {
+  audio.playMenuBack();
+  gameState.worldStopEvent = null;
+  menuNav.hubIdx = 0;
+}
+
+function enterWorldStopEvent(event, cup, cupClass, map) {
+  const isTournament = event === 'tournament';
+  if (isTournament) gameState.selectedTournClassId = cupClass.id;
+  else gameState.selectedContestClassId = cupClass.id;
+  const start = () => (isTournament ? startTournament(cup.id, cupClass.id) : startContest(cup.id, cupClass.id));
+  if (!gameState.player2Active) {
+    start();
+    return;
+  }
+  // Split screen: both players pick from what was brought here (tournaments include Pit Girl Tow).
+  const fee = isTournament ? getCupEntryFee(cup, cupClass.id) : getContestEntryFee(cup, cupClass.id);
+  promptRaceVehicles({
+    title: `${isTournament ? cup.name : `CONTEST • ${map.name}`} • ${cupClass.fullLabel}`,
+    subtitle: 'CARS AT THIS TRACK  •  SELECT A RACE-READY VEHICLE',
+    rightPill: fee > 0 ? `$${fee} ENTRY` : 'FREE ENTRY',
+    entryFee: fee,
+    includeTow: isTournament,
+    onStart: start,
+  });
+}
+
 function buildWorldStopView() {
   const poi = gameState.worldStopPoi;
-  if (!poi || gameState.mode !== 'WORLD_STOP' || poi.kind !== 'track') return null;
+  if (!poi || gameState.mode !== 'WORLD_STOP') return null;
+  if (isBusinessPoi(poi)) {
+    // Businesses only use this menu after hours; open shops go straight to their own screen.
+    return {
+      name: poi.name,
+      buttons: [
+        { label: `CLOSED • OPENS AT ${formatHour(BUSINESS_OPEN_HOUR)}`, disabled: true },
+        { label: 'LEAVE', variant: 'danger', onClick: () => leaveWorldStop() },
+      ],
+    };
+  }
+  if (poi.kind !== 'track') return null;
   const career = playerStore.getCareer();
   const buttons = [];
   const cup = getCupById(poi.cupId);
-  if (canStartTournament(career)) {
+  const maps = getMapsByCup(poi.cupId);
+  const map = maps[contestMapIndex(career) % maps.length] || maps[0];
+  const tournamentOpen = canStartTournament(career);
+  const contestOpen = canStartContest(career);
+
+  // Second step: pick the Low / Std / High class for the chosen event.
+  const event = gameState.worldStopEvent;
+  if ((event === 'tournament' && tournamentOpen) || (event === 'contest' && contestOpen)) {
+    const isTournament = event === 'tournament';
+    for (const cupClass of CUP_CLASS_LIST) {
+      const fee = isTournament ? getCupEntryFee(cup, cupClass.id) : getContestEntryFee(cup, cupClass.id);
+      const prize = isTournament ? getTournamentPayout(cup, 1, cupClass.id) : getContestPrize(cup, cupClass.id);
+      buttons.push({
+        label: `${cupClass.fullLabel} • $${fee.toLocaleString()} ENTRY • 1ST WINS $${prize.toLocaleString()}`,
+        onClick: () => enterWorldStopEvent(event, cup, cupClass, map),
+      });
+    }
+    buttons.push({ label: 'BACK', variant: 'danger', onClick: () => closeWorldStopClassPicker() });
+    return {
+      name: isTournament ? `${cup.shortName} TOURNAMENT • SELECT CLASS` : 'CONTEST • SELECT CLASS',
+      buttons,
+    };
+  }
+
+  if (tournamentOpen) {
     buttons.push({
       label: `${cup.shortName} TOURNAMENT • 1:00 PM`,
-      onClick: () => {
-        if (!gameState.player2Active) {
-          startTournament(poi.cupId, gameState.selectedTournClassId);
-          return;
-        }
-        // Split screen: both players pick from what was brought here (incl. Pit Girl Tow).
-        const cupClass = getCupClassById(gameState.selectedTournClassId);
-        const fee = getCupEntryFee(cup, cupClass.id);
-        promptRaceVehicles({
-          title: `${cup.name} • ${cupClass.fullLabel}`,
-          subtitle: 'CARS AT THIS TRACK  •  SELECT A RACE-READY VEHICLE',
-          rightPill: fee > 0 ? `$${fee} ENTRY` : 'FREE ENTRY',
-          entryFee: fee,
-          includeTow: true,
-          onStart: () => startTournament(poi.cupId, cupClass.id),
-        });
-      },
+      onClick: () => openWorldStopClassPicker('tournament'),
     });
   }
-  if (canStartContest(career)) {
-    const maps = getMapsByCup(poi.cupId);
-    const map = maps[contestMapIndex(career) % maps.length] || maps[0];
+  if (contestOpen) {
     buttons.push({
       label: `CONTEST • ${map.name} • 7:00 PM`,
-      onClick: () => {
-        if (!gameState.player2Active) {
-          startContest(poi.cupId, gameState.selectedContestClassId);
-          return;
-        }
-        const cupClass = getCupClassById(gameState.selectedContestClassId);
-        const fee = getContestEntryFee(cup, cupClass.id);
-        promptRaceVehicles({
-          title: `CONTEST • ${map.name}`,
-          subtitle: 'CARS AT THIS TRACK  •  SELECT A RACE-READY VEHICLE',
-          rightPill: fee > 0 ? `$${fee} ENTRY` : 'FREE ENTRY',
-          entryFee: fee,
-          onStart: () => startContest(poi.cupId, cupClass.id),
-        });
-      },
+      onClick: () => openWorldStopClassPicker('contest'),
     });
   }
   buttons.push({
@@ -8999,8 +9050,12 @@ function handleMenuBack() {
     if (menuNav.invZone === 'grid') leaveInventoryGrid();
     else uiActions.closeDock();
   } else if (m === 'WORLD_STOP') {
-    audio.playMenuBack();
-    leaveWorldStop();
+    if (gameState.worldStopEvent) {
+      closeWorldStopClassPicker();
+    } else {
+      audio.playMenuBack();
+      leaveWorldStop();
+    }
   } else if (m === 'PAUSED') {
     resumeRace();
   } else if (m === 'FINISHED') {
@@ -9604,7 +9659,7 @@ function runMenuPadActions(pads) {
     if (jp.a || jp.start) {
       if (m !== 'DOCK') menuUI.activateItemById(computeCurrentFocusId(true));
     } else if (jp.b) {
-      if (m === 'WORLD_STOP') leaveWorldStop();
+      if (m === 'WORLD_STOP') handleMenuBack();
       else if (m === 'DOCK') {
         // B in the part grid steps back to the list; B in the list closes.
         if (menuNav.invZone === 'grid') {

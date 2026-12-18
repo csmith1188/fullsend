@@ -3,6 +3,8 @@ import {
   daylightFactor,
   seasonalMinuteShift,
   canStartTournament,
+  isBusinessOpen,
+  assertCareerAction,
   makeDefaultCareer,
   recordLedger,
 } from '../public/src/career-calendar.js';
@@ -42,6 +44,16 @@ const dec = { month: 12, day: 1, yearOffset: 0, hour: 4, minute: 0 };
 assert.ok(seasonalMinuteShift(dec) > 180, 'Dec 1 shift is the seasonal peak');
 const after = { month: 12, day: 2, yearOffset: 0, hour: 4, minute: 0 };
 assert.equal(seasonalMinuteShift(after), seasonalMinuteShift(dec) - 1);
+
+// Cedar Valley shops: open 6AM up to (not including) 8PM; online shopping has no hours.
+const atClock = (hour, minute) => ({ ...makeDefaultCareer(), hour, minute });
+assert.equal(isBusinessOpen(atClock(6, 0)), true);
+assert.equal(isBusinessOpen(atClock(19, 59)), true);
+assert.equal(isBusinessOpen(atClock(20, 0)), false);
+assert.equal(isBusinessOpen(atClock(0, 30)), false);
+assert.equal(assertCareerAction(atClock(19, 59), 'localShop').ok, true);
+assert.equal(assertCareerAction(atClock(20, 0), 'localShop').code, 'CAREER_BUSINESS_CLOSED');
+assert.equal(assertCareerAction(atClock(23, 0), 'shop').ok, true);
 
 const satNoon = { ...makeDefaultCareer(), hour: 12, minute: 0 };
 satNoon.day = 7;

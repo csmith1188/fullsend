@@ -65,7 +65,7 @@ export const CUP_CLASSES = {
     quality: 'LOW',
     color: '#ff8a65',
     feeMult: 0.60,
-    payoutMult: 0.60,
+    payoutMult: 1.00,
     botDesc: 'All bots run LOW quality parts',
   },
   STANDARD: {
@@ -75,7 +75,7 @@ export const CUP_CLASSES = {
     quality: 'STANDARD',
     color: '#9ecbff',
     feeMult: 1.00,
-    payoutMult: 1.00,
+    payoutMult: 1.62,
     botDesc: 'All bots run STD quality parts',
   },
   HIGH: {
@@ -85,7 +85,7 @@ export const CUP_CLASSES = {
     quality: 'HIGH',
     color: '#ffe047',
     feeMult: 1.70,
-    payoutMult: 1.70,
+    payoutMult: 2.04,
     botDesc: 'All bots run HIGH quality parts',
   },
 };
@@ -247,8 +247,7 @@ export function getCupPayouts(cup, classId = 'STANDARD') {
   const c = typeof cup === 'string' ? getCupById(cup) : (cup || CUPS[0]);
   const cls = getCupClassById(classId);
   const basePayouts = Array.isArray(c.payouts) ? c.payouts : [1500, 900, 500];
-  if (cls.id === 'STANDARD') return [...basePayouts];
-  return basePayouts.map((p) => Math.round((p * cls.payoutMult) / 10) * 10);
+  return basePayouts.map((p) => Math.round((p * cls.payoutMult) / 5) * 5);
 }
 
 export function getTournamentPayout(cup, overallRank, classId = 'STANDARD') {
@@ -269,7 +268,10 @@ export function getContestEntryFee(cup, classId = 'STANDARD') {
 }
 
 export function getContestPrize(cup, classId = 'STANDARD') {
-  return getContestEntryFee(cup, classId) * 3;
+  const c = typeof cup === 'string' ? getCupById(cup) : (cup || CUPS[0]);
+  const cls = getCupClassById(classId);
+  const mult = Number(c.cashMult) || 1;
+  return Math.round((BASE_CONTEST_PRIZE * mult * cls.payoutMult) / 5) * 5;
 }
 
 // ---------------------------------------------------------------------------

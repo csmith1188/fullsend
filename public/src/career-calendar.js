@@ -9,6 +9,8 @@ export const CAREER_DEADLINE = Object.freeze({ month: 7, day: 31, yearOffset: 1 
 export const DAY_START_HOUR = 6;
 export const LATE_NIGHT_MORNING_HOUR = 8; // Next morning when a day is ended at/after midnight
 export const EVENING_HOUR = 18; // Jobs and contests close after 6:00 PM
+export const BUSINESS_OPEN_HOUR = 6; // Cedar Valley shops open at 6:00 AM
+export const BUSINESS_CLOSE_HOUR = 20; // Cedar Valley shops close at 8:00 PM
 export const TOURNAMENT_ENTRY_HOUR = 12; // Saturday tournaments must be started at or before noon
 export const CONTEST_START_HOUR = 19; // Contests take place at 7:00 PM
 export const TOURNAMENT_FIRST_RACE_HOUR = 13; // Round 1 starts at 1:00 PM
@@ -741,6 +743,12 @@ export function canShop(career) {
   return true;
 }
 
+/** Cedar Valley storefronts (Ace's, Mark's, Dusty's, Heavy Metal). Online shopping never closes. */
+export function isBusinessOpen(career) {
+  const m = clockMinutes(career);
+  return m >= BUSINESS_OPEN_HOUR * 60 && m < BUSINESS_CLOSE_HOUR * 60;
+}
+
 export function canAdvanceDay(career) {
   if (!career || career.softLocked) return false;
   return true;
@@ -883,6 +891,19 @@ export function assertCareerAction(career, action) {
     case 'shop':
       if (c.softLocked) {
         return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      return { ok: true };
+    case 'localShop':
+      if (c.softLocked) {
+        return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      if (!isBusinessOpen(c)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'CAREER_BUSINESS_CLOSED',
+          error: `Closed. Open ${formatHour(BUSINESS_OPEN_HOUR)} to ${formatHour(BUSINESS_CLOSE_HOUR)}.`,
+        };
       }
       return { ok: true };
     case 'advanceDay':

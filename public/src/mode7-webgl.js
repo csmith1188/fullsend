@@ -19,6 +19,8 @@ import { viewRollTransform } from './screen-project.js';
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
 const MAX_SPOTLIGHTS = 8;
+const STRUCT_LAMP_SETBACK = 4.0; // beam origin sits this far ahead of the car center
+const LAMP_HEIGHT = 2.2; // above the car's elevation
 
 const SPOT_MAX_DIST = 170;
 const SPOT_MAX_DIST_SQ = SPOT_MAX_DIST * SPOT_MAX_DIST;
@@ -137,6 +139,31 @@ void main() {
 }
 `;
 
+// Headlight uniforms + light blending shared by the terrain and structure shaders
+// (include after the uAmbient declaration).
+const HEADLIGHT_GLSL = `
+uniform int uSpotCount;
+uniform float uHeadlightGain;
+uniform vec4 uSpotOriginDir[${MAX_SPOTLIGHTS}]; // ox, oy, dx, dy
+uniform vec4 uSpotParams[${MAX_SPOTLIGHTS}];    // maxDistSq, invMaxDistSq, cosHalfSq, invCosSpan
+uniform vec2 uSpotFlags[${MAX_SPOTLIGHTS}];     // gainMult, isLed (0 or 1)
+
+vec3 headlightAdd(vec3 baseCol, float warmLight, float whiteLight) {
+  float totalLight = warmLight + whiteLight;
+  if (totalLight <= 0.0) return vec3(0.0);
+  if (totalLight > 1.35) {
+    float capScale = 1.35 / totalLight;
+    warmLight *= capScale;
+    whiteLight *= capScale;
+    totalLight = 1.35;
+  }
+  float albedoLift = (1.0 - uAmbient) * min(1.0, totalLight);
+  vec3 mCol = mix(vec3(1.05, 1.00, 0.84), vec3(1.02, 1.04, 1.08), whiteLight / totalLight);
+  return baseCol * albedoLift * mCol
+       + (vec3(58.0, 52.0, 34.0) * warmLight + vec3(64.0, 68.0, 74.0) * whiteLight) / 255.0;
+}
+`;
+
 const TERRAIN_FS = `#version 300 es
 precision highp float;
 
@@ -158,12 +185,7 @@ uniform float uFogStart;
 uniform float uFogRange;
 uniform vec3 uFogColor;
 
-uniform int uSpotCount;
-uniform float uHeadlightGain;
-uniform vec4 uSpotOriginDir[${MAX_SPOTLIGHTS}]; // ox, oy, dx, dy
-uniform vec4 uSpotParams[${MAX_SPOTLIGHTS}];    // maxDistSq, invMaxDistSq, cosHalfSq, invCosSpan
-uniform vec2 uSpotFlags[${MAX_SPOTLIGHTS}];     // gainMult, isLed (0 or 1)
-
+${HEADLIGHT_GLSL}
 out vec4 fragColor;
 
 const float Z_NEAR = 4.0;
@@ -286,21 +308,7 @@ void main() {
       if (fl.y > 0.5) whiteLight += contrib;
       else warmLight += contrib;
     }
-    float totalLight = warmLight + whiteLight;
-    if (totalLight > 0.0) {
-      if (totalLight > 1.35) {
-        float capScale = 1.35 / totalLight;
-        warmLight *= capScale;
-        whiteLight *= capScale;
-        totalLight = 1.35;
-      }
-      float reveal = min(1.0, totalLight);
-      float albedoLift = (1.0 - uAmbient) * reveal;
-      float wFrac = whiteLight / totalLight;
-      vec3 mCol = mix(vec3(1.05, 1.00, 0.84), vec3(1.02, 1.04, 1.08), wFrac);
-      col += baseCol * albedoLift * mCol
-           + (vec3(58.0, 52.0, 34.0) * warmLight + vec3(64.0, 68.0, 74.0) * whiteLight) / 255.0;
-    }
+    col += headlightAdd(baseCol, warmLight, whiteLight);
   }
 
   col = min(col, vec3(1.0));
@@ -420,6 +428,8 @@ uniform vec3 uCamPos;
 uniform float uAmbient;
 uniform vec3 uFogColor;
 uniform vec3 uLightDir;
+${HEADLIGHT_GLSL}
+uniform float uSpotZ[${MAX_SPOTLIGHTS}]; // lamp elevation
 
 out vec4 fragColor;
 
@@ -429,9 +439,39 @@ void main() {
   if (dot(vNormal, toCam) <= 0.0) discard;
   vec4 tex = texture(uTex, vUV);
   if (tex.a < 0.5) discard;
-  float diff = max(dot(normalize(vNormal), uLightDir), 0.0);
+  vec3 n = normalize(vNormal);
+  float diff = max(dot(n, uLightDir), 0.0);
   float shade = 0.58 + 0.52 * diff;
-  vec3 col = min(tex.rgb * shade * uAmbient, vec3(1.0));
+  vec3 col = tex.rgb * shade * uAmbient;
+
+  // Same beam cone as the terrain, plus surface facing and vertical beam spread.
+  // Keep in sync with _evalStructureLight() in mode7.js.
+  float warmLight = 0.0;
+  float whiteLight = 0.0;
+  for (int s = 0; s < ${MAX_SPOTLIGHTS}; s++) {
+    if (s >= uSpotCount) break;
+    vec4 od = uSpotOriginDir[s];
+    vec4 pr = uSpotParams[s];
+    // Measure from the car center: the lamp itself can poke through a wall on contact
+    vec2 v = vWorld.xy - (od.xy - od.zw * ${STRUCT_LAMP_SETBACK.toFixed(1)});
+    float distSq = dot(v, v);
+    if (distSq > pr.x || distSq < 0.25) continue;
+    float d = dot(v, od.zw);
+    if (d <= 0.0 || d * d <= distSq * pr.z) continue;
+    vec3 toLamp = vec3(-v, uSpotZ[s] - vWorld.z);
+    float planeDist = dot(n, toLamp);
+    if (planeDist <= 0.0) continue; // lamp is behind this wall / under this roof
+    float facing = mix(min(1.0, 1.5 * planeDist / length(toLamp)), 1.0, max(n.z, 0.0))
+                 * min(1.0, planeDist / 1.5);
+    float rise = 1.0 - 0.9 * smoothstep(0.12, 0.75, -toLamp.z / sqrt(distSq));
+    float cosRatio = (d * d / distSq - pr.z) * pr.w;
+    float distFalloff = 1.0 - distSq * pr.y;
+    float contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio)
+                  * uHeadlightGain * uSpotFlags[s].x * facing * rise;
+    if (uSpotFlags[s].y > 0.5) whiteLight += contrib;
+    else warmLight += contrib;
+  }
+  col = min(col + headlightAdd(tex.rgb, warmLight, whiteLight), vec3(1.0));
   col = mix(col, uFogColor, vFog);
   fragColor = vec4(col, 1.0);
 }
@@ -532,6 +572,7 @@ export class WebGLMode7Renderer {
     this._spotOriginDir = new Float32Array(MAX_SPOTLIGHTS * 4);
     this._spotParams = new Float32Array(MAX_SPOTLIGHTS * 4);
     this._spotFlags = new Float32Array(MAX_SPOTLIGHTS * 2);
+    this._spotZ = new Float32Array(MAX_SPOTLIGHTS);
 
     this._drawList = [];
     this._drawPool = [];
@@ -594,6 +635,12 @@ export class WebGLMode7Renderer {
       uAmbient: gl.getUniformLocation(sp, 'uAmbient'),
       uFogColor: gl.getUniformLocation(sp, 'uFogColor'),
       uLightDir: gl.getUniformLocation(sp, 'uLightDir'),
+      uSpotCount: gl.getUniformLocation(sp, 'uSpotCount'),
+      uHeadlightGain: gl.getUniformLocation(sp, 'uHeadlightGain'),
+      uSpotOriginDir: gl.getUniformLocation(sp, 'uSpotOriginDir[0]'),
+      uSpotParams: gl.getUniformLocation(sp, 'uSpotParams[0]'),
+      uSpotFlags: gl.getUniformLocation(sp, 'uSpotFlags[0]'),
+      uSpotZ: gl.getUniformLocation(sp, 'uSpotZ[0]'),
     };
 
     this.structVao = gl.createVertexArray();
@@ -675,7 +722,7 @@ export class WebGLMode7Renderer {
     return tex;
   }
 
-  _renderStructures(structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB) {
+  _renderStructures(structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB, spotCount = 0, headlightGain = 0) {
     if (!structures || structures.length === 0) return;
     this._syncStructureGeometry(structures);
     if (!this._structBatches.length) return;
@@ -697,6 +744,15 @@ export class WebGLMode7Renderer {
     gl.uniform1f(this.sLoc.uAmbient, weatherMode.ambient);
     gl.uniform3f(this.sLoc.uFogColor, fogR, fogG, fogB);
     gl.uniform3f(this.sLoc.uLightDir, STRUCTURE_LIGHT[0], STRUCTURE_LIGHT[1], STRUCTURE_LIGHT[2]);
+    // Spotlight arrays were filled by the terrain pass for this viewport
+    gl.uniform1i(this.sLoc.uSpotCount, spotCount);
+    gl.uniform1f(this.sLoc.uHeadlightGain, headlightGain);
+    if (spotCount > 0) {
+      gl.uniform4fv(this.sLoc.uSpotOriginDir, this._spotOriginDir);
+      gl.uniform4fv(this.sLoc.uSpotParams, this._spotParams);
+      gl.uniform2fv(this.sLoc.uSpotFlags, this._spotFlags);
+      gl.uniform1fv(this.sLoc.uSpotZ, this._spotZ);
+    }
     gl.uniform1i(this.sLoc.uTex, 0);
     gl.activeTexture(gl.TEXTURE0);
 
@@ -1116,6 +1172,7 @@ export class WebGLMode7Renderer {
       spotlights.push({
         ox,
         oy,
+        oz: (r.z || 0) + LAMP_HEIGHT,
         dx: ldx,
         dy: ldy,
         minX: Math.min(ox, tipX, c1x, c2x),
@@ -1394,6 +1451,7 @@ export class WebGLMode7Renderer {
         this._spotParams[o4 + 1] = sp.invMaxDistSq;
         this._spotParams[o4 + 2] = sp.cosHalfSq;
         this._spotParams[o4 + 3] = sp.invCosSpan;
+        this._spotZ[s] = sp.oz;
         this._spotFlags[o2] = sp.gainMult;
         this._spotFlags[o2 + 1] = sp.isLed ? 1.0 : 0.0;
       }
@@ -1407,7 +1465,7 @@ export class WebGLMode7Renderer {
 
     // 2b. Textured 3D map structures (depth-tested against terrain, occlude billboards)
     if (options && options.structures && options.structures.length) {
-      this._renderStructures(options.structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB);
+      this._renderStructures(options.structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB, spotCount, headlightGain);
     }
 
     // -----------------------------------------------------------------------
