@@ -1,6 +1,6 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
-import { SCREEN_W, SCREEN_H, TOTAL_LAPS, RACE_GRID_SIZE, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode } from './config.js';
+import { SCREEN_W, SCREEN_H, TOTAL_LAPS, RACE_GRID_SIZE, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, RACE_COUNTDOWN_SEC } from './config.js';
 import { resolveMobileLayout } from './mobile-input.js';
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} HudRect */
@@ -222,7 +222,7 @@ function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact = false
     mode !== 'RACING' ||
     racer.exploded ||
     racer.finished ||
-    racer.wrongWay ||
+    racer.wrongWayAlert ||
     !Number.isFinite(totalLaps) ||
     racer.lap <= 1
   ) {
@@ -603,7 +603,8 @@ export function renderHUD(ctx, state, assets) {
   // --- Center Alerts: Countdown / Wrong Way / Boost ---
   if (mode === 'COUNTDOWN') {
     const sec = Math.ceil(countdownTimer);
-    const label = sec > 0 ? String(sec) : 'GO!';
+    // Blank during the pre-race banter hold, before the 3-2-1
+    const label = sec > RACE_COUNTDOWN_SEC ? '' : (sec > 0 ? String(sec) : 'GO!');
     ctx.textAlign = 'center';
     ctx.font = 'bold 42px "Courier New", monospace';
     ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
@@ -650,7 +651,7 @@ export function renderHUD(ctx, state, assets) {
       : 'WAITING FOR RACERS...';
     ctx.fillText(subTxt, SCREEN_W * 0.5, 84);
     ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && player.wrongWay && sessionMode !== 'WORLD') {
+  } else if (mode === 'RACING' && player.wrongWayAlert && sessionMode !== 'WORLD') {
     if (Math.floor(raceTime * 6) % 2 === 0) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 18px "Courier New", monospace';
@@ -674,7 +675,7 @@ export function renderHUD(ctx, state, assets) {
     ctx.font = 'bold 10px "Courier New", monospace';
     const boxW = Math.ceil(ctx.measureText(label).width) + 16;
     const bx = Math.round(SCREEN_W * 0.5 - boxW * 0.5);
-    const by = player.wrongWay ? 74 : 46;
+    const by = player.wrongWayAlert ? 74 : 46;
     ctx.fillStyle = urgent ? 'rgba(80, 12, 16, 0.85)' : 'rgba(8, 14, 26, 0.82)';
     ctx.fillRect(bx, by, boxW, 15);
     ctx.strokeStyle = urgent ? '#ff4d4d' : '#ffe047';
@@ -1181,7 +1182,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
       }
     });
     ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && racer.wrongWay && sessionMode !== 'WORLD') {
+  } else if (mode === 'RACING' && racer.wrongWayAlert && sessionMode !== 'WORLD') {
     if (Math.floor(raceTime * 6) % 2 === 0) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 14px "Courier New", monospace';
@@ -1282,7 +1283,8 @@ export function renderSplitScreenHUD(ctx, state, assets) {
   // Global centered Countdown across the split line
   if (state.mode === 'COUNTDOWN') {
     const sec = Math.ceil(state.countdownTimer);
-    const label = sec > 0 ? String(sec) : 'GO!';
+    // Blank during the pre-race banter hold, before the 3-2-1
+    const label = sec > RACE_COUNTDOWN_SEC ? '' : (sec > 0 ? String(sec) : 'GO!');
     ctx.textAlign = 'center';
     ctx.font = 'bold 42px "Courier New", monospace';
     ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';

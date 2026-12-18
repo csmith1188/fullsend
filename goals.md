@@ -1,19 +1,23 @@
 # Bugs
 - Login tab behavior
+- Bots need to be much much harder (fix physics first)
+- Still showing player as silver compact in scoreboard
 
 # Features
+- Finish Master Map
+- Finish all Green Circles
+    - Velocity flats dirt trail
+    - Grand Endurance
+    - Switchback Gorge
+- Finish all Blue Squares
+- Finish all Black Diamonds
+
+
 - Stop refresh from cheating back to CVG
-- Pre-race banter voicelines
-- "You are X seconds ahead" -> Hold them off/you got a little time/bring it home
-- Increase job and prize money substantially (test for progression rate. Maybe double green but same black?)
 - Have to pick up builds from neighborhood
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts)
 - Formbear
 - snow! (white grass, blue mud for ice)
-- Trophy room graphics
-    Local newspaper articles dated with achievements, records, wins, and story beats
-    Contest Ribbons fill wall
-    Tournament cups
 
 # Physics Rework
 https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
@@ -23,6 +27,7 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Big falls high damage unless armored 
 - parts adjust more specific stats, like drift, boost drain, boost power, regular brake power. different chassis want different types of bonuses, or can't use those parts, or those parts aren't as effective.
 - lateral slide when not moving. turning in place
+- Rocks do more damage
 
 # Maps
 - Switchback mountain (initial d style) with steep shortcuts
@@ -52,6 +57,10 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Stock Class
 - Facespace sells named stock with all standard parts but one part missing
 - Named cars w/ stock parts. Stock parts have special effects (inline 6 durability)
+- Trophy room graphics
+    Local newspaper articles dated with achievements, records, wins, and story beats
+    Contest Ribbons fill wall
+    Tournament cups
 
 # Next Phase
 - Graphics in menus

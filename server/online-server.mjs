@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   VEHICLES,
   TOTAL_LAPS,
+  getRaceStartTimer,
   RACE_GRID_SIZE,
   TOURNAMENT_POINTS,
   DNF_REASONS,
@@ -212,7 +213,7 @@ class OnlineRaceRoom {
       ? getTournamentLaps(this.cup, this.mapDef)
       : (this.mapDef.laps || TOTAL_LAPS);
     this.phase = 'COUNTDOWN'; // COUNTDOWN | RACING | INTERMISSION | FINISHED
-    this.countdownTimer = 3.0;
+    this.countdownTimer = getRaceStartTimer(true); // online rooms are always contests or tournaments
     this.raceTime = 0;
     this.finishGraceTimer = null;
     this.intermissionTimer = null;
@@ -1404,7 +1405,7 @@ class OnlineRaceRoom {
       ? getTournamentLaps(this.cup, this.mapDef)
       : (this.mapDef.laps || TOTAL_LAPS);
     this.phase = 'COUNTDOWN';
-    this.countdownTimer = 3.0;
+    this.countdownTimer = getRaceStartTimer(true); // online rooms are always contests or tournaments
     this.raceTime = 0;
     this.finishGraceTimer = null;
     this.finishLatched = false;

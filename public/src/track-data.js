@@ -99,20 +99,12 @@ export function getCupClassById(id) {
   return CUP_CLASSES[key] || CUP_CLASSES.STANDARD;
 }
 
-// Trophy shown on a cup card for the highest class the player has won.
-// Low -> bronze, Std -> silver, High -> gold.
+// Trophy shown for a cup (Tournament cup cards and Trophy Room), by the highest
+// class the player has won. Low -> bronze, Std -> silver, High -> gold.
 export const CLASS_TROPHY_METAL = {
   LOW: 'bronze',
   STANDARD: 'silver',
   HIGH: 'gold',
-};
-
-// Trophy Room: each cup has its own trophy, earned by winning that cup's tournament
-// in any class. Green -> bronze, Blue -> silver, Black -> gold.
-export const CUP_TROPHY_METAL = {
-  'green-circle': 'bronze',
-  'blue-square': 'silver',
-  'black-diamond': 'gold',
 };
 
 const CUP_CLASS_CLEAR_RANK = {

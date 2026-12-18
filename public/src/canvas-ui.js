@@ -1608,6 +1608,27 @@ export class CanvasMenuUI {
       ctx.closePath();
       ctx.fillStyle = cup.color || '#ff4d6d';
       ctx.fill();
+    } else if (cup.symbol === 'STAR') {
+      const tracePath = (r) => {
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI / 2 + (i * Math.PI) / 5;
+          const pr = i % 2 === 0 ? r : r * 0.5;
+          ctx.lineTo(cx + Math.cos(a) * pr, cy + Math.sin(a) * pr);
+        }
+        ctx.closePath();
+      };
+      // Slightly oversized so the points carry the same weight as the other symbols.
+      ctx.lineJoin = 'round';
+      tracePath(half * 1.16);
+      ctx.fillStyle = '#1c1604';
+      ctx.fill();
+      tracePath(half * 1.16 - 2);
+      ctx.fillStyle = cup.color || '#ffd83a';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     } else {
       const rx = Math.round(cx - half);
       const ry = Math.round(cy - half);
@@ -7622,7 +7643,7 @@ export class CanvasMenuUI {
       const symSize = 30;
       const nameX = bx + 18 + symSize + 12;
       this._drawCupSymbol(ctx, bx + 18 + symSize * 0.5, cupY + 28, symSize, cup);
-      ctx.font = FONT.HEAD;
+      ctx.font = FONT.BODY; // HEAD cuts off "BLACK DIAMOND CUP" at four columns
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       const nameTxt = this._fitText(ctx, cup.name, bx + bw - 14 - nameX);

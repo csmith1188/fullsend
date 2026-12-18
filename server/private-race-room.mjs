@@ -8,7 +8,7 @@ import {
   isRacerDone,
   FIXED_DT,
 } from '../public/src/race-sim.js';
-import { DNF_REASONS, TOURNAMENT_POINTS } from '../public/src/config.js';
+import { DNF_REASONS, TOURNAMENT_POINTS, getRaceStartTimer } from '../public/src/config.js';
 import { MAPS } from '../public/src/track-data.js';
 import { loadServerTrack } from './track-loader.mjs';
 import {
@@ -51,7 +51,7 @@ export class PrivateRaceRoom {
     this.closed = false;
     this.phase = 'COUNTDOWN'; // COUNTDOWN | RACING | PAUSED | ROUND_WAIT_NEXT | FINISHING | POST_FINISH_AI | FINISHED
     this.round = descriptor.round || 0;
-    this.countdownTimer = 3;
+    this.countdownTimer = getRaceStartTimer(descriptor.mode === 'CONTEST' || descriptor.mode === 'TOURNAMENT');
     this.raceTime = 0;
     this.finishGraceTimer = null;
     this.postFinishAiTimer = 0;

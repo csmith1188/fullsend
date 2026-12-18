@@ -17,6 +17,19 @@ export const SCREEN_H = 270;
 export const HORIZON_Y = 92; // Sky above, Mode 7 ground below
 
 export const TOTAL_LAPS = 3;
+// Start sequence: the 3-2-1 countdown. Contest & Tournament races hold on the grid first (a quiet
+// delay, then a banter voiceline), so their countdownTimer starts above RACE_COUNTDOWN_SEC.
+export const RACE_COUNTDOWN_SEC = 3;
+export const PRE_RACE_BANTER_DELAY_SEC = 1;
+export const PRE_RACE_BANTER_SEC = 2;
+
+/** How long a car must keep going the wrong way before the warning, so turning on a bypass doesn't trigger it. */
+export const WRONG_WAY_DELAY_SEC = 2;
+
+/** Initial countdownTimer for a race, including the pre-race banter hold when it has one. */
+export function getRaceStartTimer(hasBanter) {
+  return RACE_COUNTDOWN_SEC + (hasBanter ? PRE_RACE_BANTER_DELAY_SEC + PRE_RACE_BANTER_SEC : 0);
+}
 export const RACE_GRID_SIZE = 8;
 export const TOURNAMENT_POINTS = [12, 9, 7, 5, 4, 3, 2, 1];
 /** @deprecated Career modes no longer roll weather; Practice still picks weather explicitly. */

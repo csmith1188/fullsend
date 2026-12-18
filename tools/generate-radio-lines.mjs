@@ -5,6 +5,8 @@
 // Usage:
 //   node tools/generate-radio-lines.mjs
 //   node tools/generate-radio-lines.mjs --rival
+//   node tools/generate-radio-lines.mjs --banter
+//   node tools/generate-radio-lines.mjs --lead
 //   node tools/generate-radio-lines.mjs --list-presets
 //   node tools/generate-radio-lines.mjs --preset david --text "It's nice to meet you" --name test-david
 //   node tools/generate-radio-lines.mjs --voice "Microsoft Zira Desktop" --rate 2 --out public/assets/radio
@@ -172,6 +174,36 @@ export const RIVAL_RADIO_LINES = [
   { preset: 'ace', name: 'rival-ace-forfeit', text: 'My beautiful car!' },
 ];
 
+// Played during the pre-race hold in Contest & Tournament races
+export const BANTER_RADIO_LINES = [
+  { preset: 'zira', name: 'banter-pit-girl', text: "Let's show them what Team CVG can do." },
+  { preset: 'gravel', name: 'banter-gravel', text: 'Just stay out of my way.' },
+  { preset: 'david', name: 'banter-david', text: "I'll be happy just to make it in one piece." }, // Dusty
+  { preset: 'mark', name: 'banter-mark', text: "Let's have fun out there." },
+  { preset: 'ace', name: 'banter-ace', text: "You're gonna get smoked." },
+];
+
+// "You are about X seconds ahead" pieces plus follow-ups. `segment` clips are joined into one
+// transmission in-game, so only its outer ends get the mic click ('start') and squelch tail ('end').
+export const LEAD_RADIO_LINES = [
+  { preset: 'zira', name: 'lead-you-are-about', text: 'You are about', segment: 'start' },
+  { preset: 'zira', name: 'num-1', text: 'One', segment: 'mid' },
+  { preset: 'zira', name: 'num-2', text: 'Two', segment: 'mid' },
+  { preset: 'zira', name: 'num-3', text: 'Three', segment: 'mid' },
+  { preset: 'zira', name: 'num-4', text: 'Four', segment: 'mid' },
+  { preset: 'zira', name: 'num-5', text: 'Five', segment: 'mid' },
+  { preset: 'zira', name: 'num-6', text: 'Six', segment: 'mid' },
+  { preset: 'zira', name: 'num-7', text: 'Seven', segment: 'mid' },
+  { preset: 'zira', name: 'num-8', text: 'Eight', segment: 'mid' },
+  { preset: 'zira', name: 'num-9', text: 'Nine', segment: 'mid' },
+  { preset: 'zira', name: 'num-10', text: 'Ten', segment: 'mid' },
+  { preset: 'zira', name: 'lead-second-ahead', text: 'second ahead.', segment: 'end' },
+  { preset: 'zira', name: 'lead-seconds-ahead', text: 'seconds ahead.', segment: 'end' },
+  { preset: 'zira', name: 'hold-them-off', text: 'Hold them off!' },
+  { preset: 'zira', name: 'you-have-some-time', text: 'You have some time.' },
+  { preset: 'zira', name: 'bring-it-home', text: 'Bring it home!' },
+];
+
 function slugify(str) {
   return String(str)
     .toLowerCase()
@@ -193,6 +225,8 @@ function parseArgs(argv) {
     name: null,
     preset: null,
     rival: false,
+    banter: false,
+    lead: false,
     listPresets: false,
     engine: null,
     voice: null,
@@ -208,6 +242,8 @@ function parseArgs(argv) {
     else if (arg === '--name' && argv[i + 1]) opts.name = argv[++i];
     else if (arg === '--preset' && argv[i + 1]) opts.preset = argv[++i].toLowerCase();
     else if (arg === '--rival') opts.rival = true;
+    else if (arg === '--banter') opts.banter = true;
+    else if (arg === '--lead') opts.lead = true;
     else if (arg === '--list-presets') opts.listPresets = true;
     else if (arg === '--engine' && argv[i + 1]) opts.engine = argv[++i].toLowerCase();
     else if (arg === '--voice' && argv[i + 1]) opts.voice = argv[++i];
@@ -464,7 +500,7 @@ function resampleForRadio(samples, inSampleRate, targetSampleRate, formantShift 
   return out;
 }
 
-function processRadio16Bit(rawPath, outPath, seedKey, voiceProfile = {}) {
+function processRadio16Bit(rawPath, outPath, seedKey, voiceProfile = {}, segment = null) {
   const { sampleRate: inSampleRate, samples: rawInput } = readMonoWav(rawPath);
   const formantShift = Number.isFinite(voiceProfile.formant) ? voiceProfile.formant : 1.0;
   const dsp = {
@@ -516,8 +552,8 @@ function processRadio16Bit(rawPath, outPath, seedKey, voiceProfile = {}) {
   v = applyFilter(v, makeBiquad('lowpass', sampleRate, dsp.lpFreq + 200, 0.85));
 
   // Timeline: [lead-in mic click + chirp] + [voice + static bed] + [closing squelch tail]
-  const leadSamples = Math.floor(sampleRate * 0.085);
-  const tailSamples = Math.floor(sampleRate * 0.145);
+  const leadSamples = !segment || segment === 'start' ? Math.floor(sampleRate * 0.085) : 0;
+  const tailSamples = !segment || segment === 'end' ? Math.floor(sampleRate * 0.145) : 0;
   const totalSamples = leadSamples + v.length + tailSamples;
   const mix = new Float32Array(totalSamples);
 
@@ -645,7 +681,7 @@ function runBatch(lines, cfg, outDir, tmpDir) {
   }
 
   for (const job of jobs) {
-    const info = processRadio16Bit(job.rawPath, job.outPath, job.name, cfg);
+    const info = processRadio16Bit(job.rawPath, job.outPath, job.name, cfg, job.segment);
     const rel = path.relative(ROOT_DIR, job.outPath).replace(/\\/g, '/');
     console.log(`Generated ${rel} (${info.durationSec}s, ${info.bytes} bytes) [${cfg.presetName}] — "${job.text}"`);
   }
@@ -662,9 +698,14 @@ function main() {
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'offroadzero-radio-'));
   try {
-    if (opts.rival) {
+    if (opts.rival || opts.banter || opts.lead) {
       const byPreset = new Map();
-      for (const line of RIVAL_RADIO_LINES) {
+      const characterLines = [
+        ...(opts.rival ? RIVAL_RADIO_LINES : []),
+        ...(opts.banter ? BANTER_RADIO_LINES : []),
+        ...(opts.lead ? LEAD_RADIO_LINES : []),
+      ];
+      for (const line of characterLines) {
         if (opts.preset && line.preset !== opts.preset) continue;
         if (!byPreset.has(line.preset)) byPreset.set(line.preset, []);
         byPreset.get(line.preset).push(line);

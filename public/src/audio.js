@@ -3,6 +3,7 @@
 // race SFX (gear shifts, countdown, impact bangs/crashes, explosion), and 16-bit menu chimes.
 
 import { SURFACE_TYPES } from './track-data.js';
+import { RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC } from './config.js';
 import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
 
 const STORAGE_MUTE_KEY = 'fullsend_muted_v1';
@@ -77,6 +78,29 @@ const RADIO_CLIP_IDS = [
   'rival-david-forfeit',
   'rival-mark-forfeit',
   'rival-ace-forfeit',
+  // Pre-race banter (Contest & Tournament)
+  'banter-pit-girl',
+  'banter-gravel',
+  'banter-david',
+  'banter-mark',
+  'banter-ace',
+  // Lead-time callout: "You are about" + number + "second(s) ahead", then a follow-up
+  'lead-you-are-about',
+  'num-1',
+  'num-2',
+  'num-3',
+  'num-4',
+  'num-5',
+  'num-6',
+  'num-7',
+  'num-8',
+  'num-9',
+  'num-10',
+  'lead-second-ahead',
+  'lead-seconds-ahead',
+  'hold-them-off',
+  'you-have-some-time',
+  'bring-it-home',
 ];
 
 const RADIO_CLIP_TEXT = Object.freeze({
@@ -115,26 +139,38 @@ const RADIO_CLIP_TEXT = Object.freeze({
   'pack-it-up': "Pack it up. It's over.",
   // Rival radio subtitles
   'rival-gravel-passes-you': 'GRAVEL: Get outta my way!',
-  'rival-david-passes-you': 'DAVID: Eat my dust!',
+  'rival-david-passes-you': 'DUSTY: Eat my dust!',
   'rival-mark-passes-you': 'MARK: Better luck next time.',
   'rival-ace-passes-you': 'ACE: See ya never!',
   'rival-gravel-pass-them': "GRAVEL: I'm coming for ya!",
-  'rival-david-pass-them': 'DAVID: Get back here!',
+  'rival-david-pass-them': 'DUSTY: Get back here!',
   'rival-mark-pass-them': 'MARK: Ah dang!',
   'rival-ace-pass-them': 'ACE: Hmph!',
   'rival-gravel-you-hit-them': "GRAVEL: You'll pay for that!",
-  'rival-david-you-hit-them': 'DAVID: Watch it, pal!',
+  'rival-david-you-hit-them': 'DUSTY: Watch it, pal!',
   'rival-mark-you-hit-them': 'MARK: Watch the sportsmanship!',
   'rival-ace-you-hit-them': 'ACE: I just had this wrapped!',
   'rival-gravel-they-hit-you': 'GRAVEL: See you in hell!',
-  'rival-david-they-hit-you': 'DAVID: Have fun fixing that!',
+  'rival-david-they-hit-you': 'DUSTY: Have fun fixing that!',
   'rival-mark-they-hit-you': 'MARK: Sorry about that!',
   'rival-ace-they-hit-you': 'ACE: Get off the road!',
   'rival-gravel-forfeit': 'GRAVEL: Goddammit!',
-  'rival-david-forfeit': 'DAVID: Not another one!',
+  'rival-david-forfeit': 'DUSTY: Not another one!',
   'rival-mark-forfeit': 'MARK: I did my best.',
   'rival-ace-forfeit': 'ACE: My beautiful car!',
+  // Pre-race banter subtitles (Dusty uses the 'david' voice & portrait)
+  'banter-pit-girl': "Let's show them what Team CVG can do.",
+  'banter-gravel': 'GRAVEL: Just stay out of my way.',
+  'banter-david': "DUSTY: I'll be happy just to make it in one piece.",
+  'banter-mark': "MARK: Let's have fun out there.",
+  'banter-ace': "ACE: You're gonna get smoked.",
+  // Lead-time follow-ups (the spoken time itself is subtitled as one phrase)
+  'hold-them-off': 'Hold them off!',
+  'you-have-some-time': 'You have some time.',
+  'bring-it-home': 'Bring it home!',
 });
+
+const MAX_SPOKEN_LEAD_SEC = 10;
 
 const RIVAL_VOICES = ['gravel', 'david', 'mark', 'ace'];
 const RIVAL_VOICE_BY_CHASSIS_ID = Object.freeze({
@@ -197,7 +233,7 @@ function resolveRivalVoice(racer) {
 
 function resolveRadioCharacter(clipId) {
   if (typeof clipId === 'string') {
-    const match = /^rival-(gravel|david|mark|ace)-/.exec(clipId);
+    const match = /^(?:rival|banter)-(gravel|david|mark|ace)\b/.exec(clipId);
     if (match) return match[1];
   }
   return 'pit_girl';
@@ -212,16 +248,18 @@ const RADIO_POOLS = {
   wrongWay: ['got-turned-around', 'turn-it-around-champ', 'goin-the-wrong-way'],
   partBroken: ['something-fell-off', 'fix-that-later', 'doesnt-sound-good'],
   partDead: ['done-today', 'not-gonna-go', 'send-a-tow', 'pack-it-up'],
+  preRaceBanter: ['banter-pit-girl', 'banter-gravel', 'banter-david', 'banter-mark', 'banter-ace'],
 };
 
 function createPlayerRadioState() {
   return {
     prevLap: null,
     prevRank: null,
+    leadLap: 0, // latest lap started in 1st place
+    leadPending: false, // waiting for 2nd place to start leadLap
     lowIntegrityCooldown: 10,
     pitToppedCooldown: 10,
     wrongWayCooldown: 10,
-    wrongWayTimer: 0,
     loseFirstCooldown: 10,
     gainFirstCooldown: 10,
     lastPlaceCooldown: 10,
@@ -753,6 +791,7 @@ export class RetroAudioEngine {
     };
     this.lastPickedByPool = new Map();
     this.lastCountdownStep = null;
+    this.preRaceBanterPlayed = false;
     this.p1RevHold = 0.14;
     this.p2RevHold = 0.14;
     this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
@@ -1823,7 +1862,7 @@ export class RetroAudioEngine {
     return pick;
   }
 
-  _setRadioSubtitle(target, text, durationSec = 2.4, { isRival = false } = {}) {
+  _setRadioSubtitle(target, text, durationSec = 2.4, { isRival = false, priority = false } = {}) {
     if (!text) return;
     const key = target === 'p2' ? 'p2' : 'p1';
     this.radioSubtitles[key] = {
@@ -1831,6 +1870,7 @@ export class RetroAudioEngine {
       remaining: Math.max(0.8, durationSec),
       fadeSec: 0.3,
       isRival,
+      priority,
     };
   }
 
@@ -1952,13 +1992,31 @@ export class RetroAudioEngine {
     }
   }
 
-  queueRadioClips(clipIds, pan = 0, { interrupt = false, target = 'p1', isRival = false, character = null } = {}) {
+  /**
+   * @param {object} [opts]
+   * @param {boolean} [opts.priority] No other line can cut these clips off.
+   * @param {string} [opts.phrase] The clips are pieces of one sentence: subtitle them once with this text.
+   * @param {string} [opts.followUp] Ordinary (interruptible) clip to play after these.
+   */
+  queueRadioClips(clipIds, pan = 0, {
+    interrupt = false,
+    target = 'p1',
+    isRival = false,
+    character = null,
+    priority = false,
+    phrase = null,
+    followUp = null,
+  } = {}) {
     if (!clipIds || clipIds.length === 0) return false;
     const cleanIds = clipIds.filter(Boolean);
     if (cleanIds.length === 0) return false;
+    if (!priority && (this.radioCurrentItem?.priority || this.radioQueue.some((item) => item.priority))) {
+      return false;
+    }
 
     const canPlayAudio = this._canPlay() && this.volumes.radio > 0.001;
-    const valid = canPlayAudio ? cleanIds.filter((id) => this.radioBuffers.has(id)) : [];
+    let valid = canPlayAudio ? cleanIds.filter((id) => this.radioBuffers.has(id)) : [];
+    if (phrase && valid.length < cleanIds.length) valid = []; // never speak a sentence with a piece missing
 
     // Pit-girl radio ALWAYS takes priority over rival voice lines and interrupts them.
     // Rival voice lines are subordinate to all other voice lines and never interrupt.
@@ -1969,10 +2027,13 @@ export class RetroAudioEngine {
       const key = target === 'p2' ? 'p2' : 'p1';
       const activeSub = this.radioSubtitles[key];
       if (isRival && activeSub) return false;
+      if (!priority && activeSub?.priority) return false;
       if (!interrupt && activeSub && !activeSub.isRival) return false;
-      const text = cleanIds.map((id) => RADIO_CLIP_TEXT[id]).filter(Boolean).join(' ');
+      const text = [phrase || cleanIds.map((id) => RADIO_CLIP_TEXT[id]).filter(Boolean).join(' '), RADIO_CLIP_TEXT[followUp]]
+        .filter(Boolean)
+        .join(' ');
       if (text) {
-        this._setRadioSubtitle(target, text, Math.max(2.2, cleanIds.length * 1.6), { isRival });
+        this._setRadioSubtitle(target, text, Math.max(2.2, cleanIds.length * 1.6), { isRival, priority });
         this._setRadioPortraitCharacter(key, character || resolveRadioCharacter(cleanIds[0]));
         this.radioPortraitHold[key] = Math.max(1.6, cleanIds.length * 1.3);
         return true;
@@ -1990,6 +2051,7 @@ export class RetroAudioEngine {
       return false;
     }
 
+    const phraseSec = phrase ? valid.reduce((sum, id) => sum + this.radioBuffers.get(id).duration, 0) : 0;
     for (let i = 0; i < valid.length; i++) {
       this.radioQueue.push({
         id: valid[i],
@@ -1997,13 +2059,58 @@ export class RetroAudioEngine {
         target,
         isRival,
         character: character || resolveRadioCharacter(valid[i]),
-        gapMs: i < valid.length - 1 ? 75 : 0,
+        gapMs: phrase ? 0 : (i < valid.length - 1 ? 75 : 0),
+        priority,
+        // Phrase pieces share the first one's subtitle
+        ...(phrase ? { subtitle: i === 0 ? phrase : '', subtitleSec: phraseSec } : {}),
       });
+    }
+    if (followUp && this.radioBuffers.has(followUp)) {
+      this.radioQueue.push({ id: followUp, pan, target, isRival, character: character || resolveRadioCharacter(followUp), gapMs: 0 });
     }
     if (!this.radioSource && this.radioGapTimeout === null) {
       this._playNextRadioClip();
     }
     return true;
+  }
+
+  /** "You are about X seconds ahead", then a follow-up that depends on X. */
+  _announceLead(gapSec, pan, target) {
+    const sec = Math.round(gapSec);
+    let followUp = null;
+    if (sec >= 8) followUp = 'bring-it-home';
+    else if (sec >= 5) followUp = 'you-have-some-time';
+    else if (sec >= 2) followUp = 'hold-them-off';
+
+    if (sec >= 1 && sec <= MAX_SPOKEN_LEAD_SEC) {
+      const unit = sec === 1 ? 'second' : 'seconds';
+      this.queueRadioClips(['lead-you-are-about', `num-${sec}`, `lead-${unit}-ahead`], pan, {
+        interrupt: true,
+        target,
+        priority: true,
+        phrase: `You are about ${sec} ${unit} ahead.`,
+        followUp,
+      });
+    } else if (followUp) {
+      this.queueRadioClips([followUp], pan, { interrupt: true, target });
+    }
+  }
+
+  /** In 1st at the start of a lap: wait for the next car to start that same lap, then call out the gap. */
+  _updateLeadRadio(racer, radioState, racers, currentRank, pan, target) {
+    if (racer.finished || currentRank !== 1) {
+      radioState.leadPending = false;
+      return;
+    }
+    if (!radioState.leadPending) return;
+    let gapSec = Infinity;
+    for (const other of racers) {
+      if (!other || other === racer || other.exploded || other.lap !== racer.lap) continue;
+      gapSec = Math.min(gapSec, other.lapStartTime - racer.lapStartTime);
+    }
+    if (!Number.isFinite(gapSec)) return;
+    radioState.leadPending = false;
+    this._announceLead(gapSec, pan, target);
   }
 
   triggerRivalRadio(triggerType, rivalRacer, pan = 0, target = 'p1') {
@@ -2092,13 +2199,13 @@ export class RetroAudioEngine {
 
     this.radioCurrentIsRival = Boolean(item.isRival);
 
-    const subtitleText = RADIO_CLIP_TEXT[item.id];
+    const subtitleText = item.subtitle ?? RADIO_CLIP_TEXT[item.id];
     if (subtitleText) {
       this._setRadioSubtitle(
         item.target,
         subtitleText,
-        Math.max(buffer.duration + 0.75, 1.8),
-        { isRival: Boolean(item.isRival) }
+        Math.max((item.subtitleSec ?? buffer.duration) + 0.75, 1.8),
+        { isRival: Boolean(item.isRival), priority: Boolean(item.priority) }
       );
     }
 
@@ -2173,6 +2280,10 @@ export class RetroAudioEngine {
 
     // 1. Cross finish line (new lap started)
     if (radioState.prevLap !== null && racer.lap > radioState.prevLap && !racer.finished) {
+      if (isRankedRace && currentRank === 1 && racer.lap > radioState.leadLap) {
+        radioState.leadLap = racer.lap;
+        radioState.leadPending = true;
+      }
       const lapsLeft = Number.isFinite(totalLaps) ? (totalLaps - racer.lap + 1) : Infinity;
       const seq = [];
       if (lapsLeft === 1) {
@@ -2196,7 +2307,6 @@ export class RetroAudioEngine {
     radioState.prevLap = racer.lap;
 
     if (racer.finished) {
-      radioState.wrongWayTimer = 0;
       radioState.redlineTimer = 0;
       radioState.lugTimer = 0;
       radioState.prevRank = currentRank;
@@ -2263,15 +2373,10 @@ export class RetroAudioEngine {
     }
 
     // 5. Going wrong way (no more than once every 10s)
-    if (racer.wrongWay) {
-      radioState.wrongWayTimer += dt;
-      if (radioState.wrongWayTimer >= 0.2 && radioState.wrongWayCooldown <= 0) {
-        const clip = this._pickRandom('wrongWay', RADIO_POOLS.wrongWay);
-        this.queueRadioClips([clip], pan, { target });
-        radioState.wrongWayCooldown = 10;
-      }
-    } else {
-      radioState.wrongWayTimer = 0;
+    if (racer.wrongWayAlert && radioState.wrongWayCooldown <= 0) {
+      const clip = this._pickRandom('wrongWay', RADIO_POOLS.wrongWay);
+      this.queueRadioClips([clip], pan, { target });
+      radioState.wrongWayCooldown = 10;
     }
 
     // 6. Manual transmission shift reminders (10s repeat cooldown each)
@@ -2323,6 +2428,7 @@ export class RetroAudioEngine {
     this.rivalForfeitAnnounced.clear();
     this.stopRadio({ clearSubtitles: true });
     this.lastCountdownStep = null;
+    this.preRaceBanterPlayed = false;
     this.p1RevHold = 0.14;
     this.p2RevHold = 0.14;
     this._pauseBgm(true);
@@ -2366,6 +2472,7 @@ export class RetroAudioEngine {
       this.stopRadio({ clearSubtitles: gameState.mode !== 'PAUSED' });
       if (gameState.mode !== 'PAUSED') {
         this.lastCountdownStep = null;
+        this.preRaceBanterPlayed = false;
         this.p1PrevIntegrity = null;
         this.p2PrevIntegrity = null;
         this.p1ImpactCooldown = 0;
@@ -2390,8 +2497,13 @@ export class RetroAudioEngine {
       }
     }
 
-    // Countdown 16-bit beeps (3, 2, 1, GO!)
-    if (gameState.mode === 'COUNTDOWN') {
+    // Pre-race banter hold, then countdown 16-bit beeps (3, 2, 1, GO!)
+    if (gameState.mode === 'COUNTDOWN' && gameState.countdownTimer > RACE_COUNTDOWN_SEC) {
+      if (!this.preRaceBanterPlayed && gameState.countdownTimer <= RACE_COUNTDOWN_SEC + PRE_RACE_BANTER_SEC) {
+        this.preRaceBanterPlayed = true;
+        this.queueRadioClips([this._pickRandom('preRaceBanter', RADIO_POOLS.preRaceBanter)]);
+      }
+    } else if (gameState.mode === 'COUNTDOWN') {
       const step = gameState.countdownTimer > 0 ? Math.ceil(gameState.countdownTimer) : 0;
       if (step !== this.lastCountdownStep) {
         this.lastCountdownStep = step;
@@ -2458,6 +2570,7 @@ export class RetroAudioEngine {
           dt,
           'p1'
         );
+        if (isRankedRace) this._updateLeadRadio(p1, this.p1Radio, racers, p1Rank, p1Pan, 'p1');
         this.p1PrevIntegrity = p1.integrity;
       }
 
@@ -2539,6 +2652,7 @@ export class RetroAudioEngine {
           dt,
           'p2'
         );
+        if (isRankedRace) this._updateLeadRadio(p2, this.p2Radio, racers, p2Rank, 0.35, 'p2');
         this.p2PrevIntegrity = p2.integrity;
       }
 

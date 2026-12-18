@@ -3,7 +3,7 @@
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, WRONG_WAY_DELAY_SEC } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
@@ -5782,7 +5782,7 @@ async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed =
   }
   updateRaceLoading('SYNCING RACERS', 0.94);
   gameState.raceTime = 0;
-  gameState.countdownTimer = 3.0;
+  gameState.countdownTimer = getRaceStartTimer(sessionMode === 'CONTEST' || sessionMode === 'TOURNAMENT');
   if (waitForServerSync) {
     raceLoadingAwaitingServerSync = true;
     updateRaceLoading('WAITING FOR SERVER SYNC', 0.98);
@@ -10692,6 +10692,14 @@ function formatCareerTime(career) {
   return formatHour(career?.hour, career?.minute);
 }
 
+/** Sets racer.wrongWayAlert (HUD warning + voiceline) once wrongWay has held for the full delay. */
+function updateWrongWayAlert(racer, dt) {
+  if (!racer || gameState.mode === 'PAUSED') return;
+  const active = racer.wrongWay && gameState.mode === 'RACING';
+  racer.wrongWayTimer = active ? (racer.wrongWayTimer || 0) + dt : 0;
+  racer.wrongWayAlert = racer.wrongWayTimer >= WRONG_WAY_DELAY_SEC;
+}
+
 function updateRankings() {
   const sorted = [...gameState.racers].sort((a, b) => b.totalProgress - a.totalProgress);
   sorted.forEach((r, idx) => { r.rank = idx + 1; });
@@ -11781,6 +11789,8 @@ function loop(now) {
     mobileCont.throttle || 0
   );
   const p2LiveThrottle = latestPad2 ? (latestPad2.throttle || 0) : 0;
+  updateWrongWayAlert(gameState.player, frameDt);
+  if (gameState.player2Active) updateWrongWayAlert(gameState.player2, frameDt);
   audio.updateRaceAudio(gameState, p1LiveThrottle, p2LiveThrottle, frameDt);
 
   // Touch chrome only when touch/tilt is the active last-input scheme.

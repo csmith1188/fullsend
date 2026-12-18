@@ -3,9 +3,20 @@
 
 import { MONTH_NAMES } from './career-calendar.js';
 import {
-  CUPS, CUP_CLASS_LIST, CUP_TROPHY_METAL, MAPS, getCupById, getCupClassById,
+  CUPS, CUP_CLASS_LIST, CLASS_TROPHY_METAL, MAPS, getCupById, getCupClassById, getHighestClearedClassId,
 } from './track-data.js';
 import { openFormbarLogin } from './auth-client.js';
+
+// Display-only placeholder: the All Star Cup has no tournament yet, so it stays out of
+// CUPS (which drives menus, fees and racing). Once it is added there, delete this.
+const ALL_STAR_CUP = {
+  id: 'all-star',
+  name: 'ALL STAR CUP',
+  shortName: 'ALL STAR',
+  symbol: 'STAR',
+  color: '#ffd83a',
+};
+const TROPHY_ROOM_CUPS = [...CUPS, ALL_STAR_CUP];
 
 const MAP_NAME_BY_ID = Object.fromEntries(MAPS.map((m) => [m.id, m.name]));
 
@@ -56,7 +67,7 @@ export class TrophyRoomController {
     if (this._viewCache) return this._viewCache;
     const data = this.data || {};
     const clears = data.cupClears || {};
-    const cups = CUPS.map((cup) => {
+    const cups = TROPHY_ROOM_CUPS.map((cup) => {
       const entry = clears[cup.id] || {};
       const classes = CUP_CLASS_LIST.map((cls) => ({
         id: cls.id,
@@ -66,7 +77,8 @@ export class TrophyRoomController {
       }));
       return {
         cup,
-        metal: CUP_TROPHY_METAL[cup.id] || 'bronze',
+        // Unwon cups show a faded bronze silhouette.
+        metal: CLASS_TROPHY_METAL[getHighestClearedClassId(clears, cup.id)] || 'bronze',
         won: classes.some((c) => c.count > 0),
         classes,
       };
