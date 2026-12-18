@@ -5,6 +5,7 @@ import {
   sanitizeCareer,
   LATE_NIGHT_MORNING_HOUR,
   DAY_START_HOUR,
+  WEATHER_FORECAST_VERSION,
 } from '../public/src/career-calendar.js';
 import {
   makeDefaultPlayerSave,
@@ -13,7 +14,11 @@ import {
   recordTowOnState,
 } from '../server/player-service.mjs';
 
-const kinds = (state) => (state.career.morningReport?.events || []).map((e) => e.kind);
+// Daily rain is a random roll, so the general checks ignore it (covered separately below).
+const kinds = (state) => (state.career.morningReport?.events || [])
+  .map((e) => e.kind)
+  .filter((k) => k !== 'rainToday');
+const allKinds = (state) => (state.career.morningReport?.events || []).map((e) => e.kind);
 
 // Old saves without the new fields still load.
 {
@@ -90,6 +95,26 @@ const kinds = (state) => (state.career.morningReport?.events || []).map((e) => e
   recordTowOnState(state, { inTown: false });
   assert.equal(kinds(state)[0], 'tow');
   assert.deepEqual(state.career.dayLog, []);
+}
+
+// Weather forecast: rolled 7 days out, kept across day rolls, rain day reported.
+{
+  const state = makeDefaultPlayerSave();
+  state.career.hour = 20;
+  state.career.weatherForecastVersion = WEATHER_FORECAST_VERSION;
+  state.career.weatherForecast = [
+    { month: 6, day: 1, yearOffset: 0, rain: false },
+    { month: 6, day: 2, yearOffset: 0, rain: true },
+    { month: 6, day: 3, yearOffset: 0, rain: false },
+  ];
+  advanceCareerDayOnState(state); // -> June 2 (rain)
+  assert.equal(state.career.weatherForecast.length, 8);
+  assert.deepEqual(state.career.weatherForecast[0], { month: 6, day: 2, yearOffset: 0, rain: true });
+  assert.deepEqual(state.career.weatherForecast.at(-1).day, 9);
+  assert.ok(allKinds(state).includes('rainToday'));
+  advanceCareerDayOnState(state); // -> June 3 (dry), unacked rain item dropped as stale
+  assert.equal(state.career.weatherForecast[0].rain, false);
+  assert.ok(!allKinds(state).includes('rainToday'));
 }
 
 console.log('morning report checks passed');

@@ -16,7 +16,6 @@ import {
   VEHICLES,
   RACE_GRID_SIZE,
   TOURNAMENT_POINTS,
-  getWeatherMode,
   selectBalancedAiVehicles,
 } from '../public/src/config.js';
 import {
@@ -46,7 +45,7 @@ import {
   ensureCareer,
 } from './player-service.mjs';
 import { recordLedger, CONTEST_START_HOUR, TOURNAMENT_FIRST_RACE_HOUR, RACE_END_HOUR, logCareerEvent, formatOrdinal } from '../public/src/career-calendar.js';
-import { contestMapIndex, bumpCareerStat, recordContestWin } from '../public/src/career-calendar.js';
+import { contestMapIndex, bumpCareerStat, recordContestWin, isRainyDay } from '../public/src/career-calendar.js';
 import { DNF_REASONS } from '../public/src/config.js';
 
 function cupDisplayName(cupId) {
@@ -275,7 +274,7 @@ function sanitizeClientRequestId(raw) {
 export async function startTimeTrialSession(db, {
   userId,
   mapId,
-  weather: rawWeather,
+  weather: _rawWeather, // ignored: weather comes from the career forecast
   player2Active = false,
   player2BuildIdx = null,
   clientRequestId = null,
@@ -347,8 +346,9 @@ export async function startTimeTrialSession(db, {
 
     const raceId = crypto.randomBytes(12).toString('hex');
     const seed = randomSeed32();
-    const weather = normalizeLeaderboardWeather(rawWeather, false);
-    const isRain = Boolean(getWeatherMode(weather).isRain);
+    // Weather follows the career day's forecast (client request is ignored); boards stay shared.
+    const isRain = isRainyDay(state.career);
+    const weather = isRain ? 'rain' : 'clear';
 
     const descriptor = buildRaceDescriptor({
       mode: 'TIME_TRIAL',
@@ -565,7 +565,8 @@ export async function startTournamentSession(db, {
 
     const tournamentId = crypto.randomBytes(12).toString('hex');
     const seed = randomSeed32();
-    const isRain = false;
+    // Every round runs in the day's forecast weather.
+    const isRain = isRainyDay(state.career);
     const firstMap = cupMaps[0];
 
     const descriptor = buildRaceDescriptor({
@@ -573,7 +574,7 @@ export async function startTournamentSession(db, {
       raceId: tournamentId,
       round: 0,
       mapId: firstMap.id,
-      weather: 'clear',
+      weather: isRain ? 'rain' : 'clear',
       isRain,
       totalLaps: getTournamentLaps(cup, firstMap),
       includeAI: true,
@@ -753,9 +754,9 @@ export async function startContestSession(db, {
     const chosenMap = cupMaps[mapIdx] || cupMaps[0];
     const contestId = crypto.randomBytes(12).toString('hex');
     const seed = randomSeed32();
-    // Weather rolls removed — contests always run clear; lighting follows career clock (7:00 PM).
-    const weather = 'clear';
-    const isRain = false;
+    // Weather follows the career day's forecast; lighting follows career clock (7:00 PM).
+    const isRain = isRainyDay(state.career);
+    const weather = isRain ? 'rain' : 'clear';
     const track = loadServerTrack(chosenMap, isRain);
     if (!track) {
       return { ok: false, status: 500, code: 'TRACK_LOAD_FAILED', error: 'Failed to load the contest track.' };
@@ -1993,7 +1994,8 @@ export async function settleLiveTournamentRoundFinish(db, {
           }
           stateChanged = true;
           nextSeed = randomSeed32();
-          nextIsRain = false;
+          // Same day, same weather as the opening round.
+          nextIsRain = Boolean(descriptor.isRain);
           const nextMapId = Array.isArray(meta.maps) ? meta.maps[nextRound] : null;
           const nextMapDef = MAPS.find((m) => m.id === nextMapId) || MAPS[0];
           const updatedP1Build = state.builds.find((b) => b.id === meta.buildId) || descriptor.p1Build;
@@ -2006,8 +2008,8 @@ export async function settleLiveTournamentRoundFinish(db, {
             raceId: tournamentId,
             round: nextRound,
             mapId: nextMapDef.id,
-            weather: 'clear',
-            isRain: false,
+            weather: nextIsRain ? 'rain' : 'clear',
+            isRain: nextIsRain,
             totalLaps: getTournamentLaps(cup || meta.cupId, nextMapDef),
             includeAI: true,
             classId: descriptor.classId || 'STANDARD',
@@ -2337,7 +2339,8 @@ export async function settleTournamentRoundFinish(db, {
           }
           stateChanged = true;
           nextSeed = randomSeed32();
-          nextIsRain = false;
+          // Same day, same weather as the opening round.
+          nextIsRain = Boolean(descriptor.isRain);
           const nextMapId = Array.isArray(meta.maps) ? meta.maps[nextRound] : null;
           const nextMapDef = MAPS.find((m) => m.id === nextMapId) || MAPS[0];
           const updatedP1Build = state.builds.find((b) => b.id === meta.buildId) || descriptor.p1Build;
@@ -2350,8 +2353,8 @@ export async function settleTournamentRoundFinish(db, {
             raceId: tournamentId,
             round: nextRound,
             mapId: nextMapDef.id,
-            weather: 'clear',
-            isRain: false,
+            weather: nextIsRain ? 'rain' : 'clear',
+            isRain: nextIsRain,
             totalLaps: getTournamentLaps(cup || meta.cupId, nextMapDef),
             includeAI: true,
             classId: descriptor.classId || 'STANDARD',

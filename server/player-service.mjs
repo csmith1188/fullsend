@@ -64,6 +64,7 @@ import {
   logCareerEvent,
   buildMorningEvents,
   MORNING_EVENT_CAP,
+  ensureWeatherForecast,
 } from '../public/src/career-calendar.js';
 import { getShopProfile } from '../public/src/world-pois.js';
 import {
@@ -535,6 +536,8 @@ async function savePlayerStateRaw(db, userId, state) {
     ? Math.max(0, Math.floor(Number(state.jobRaiseLevel)))
     : 0;
   const career = sanitizeCareer(state.career);
+  // Roll any missing forecast days (date may have advanced) before persisting.
+  ensureWeatherForecast(career);
   // Unsaved ledger rows ride on the career object until here; never persist them in JSON.
   const pendingLedger = Array.isArray(career.pendingLedger) ? career.pendingLedger : [];
   delete career.pendingLedger;
@@ -727,6 +730,8 @@ async function loadPlayerStateRaw(db, userId) {
 
   const cupClears = sanitizeCupClears(rawClears);
   const career = sanitizeCareer(rawCareer);
+  // Older saves (and day rollovers since the last save) get their forecast rolled here.
+  ensureWeatherForecast(career);
   // Existing Black Diamond High clears count as story win if not soft-locked yet
   if (!career.softLocked && !career.storyWon) {
     const bdHigh = cupClears?.['black-diamond']?.HIGH;
@@ -1015,10 +1020,12 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
 
   // Morning Report: yesterday's log + overnight notices + today's schedule.
   // Stale "today" items from an unacked earlier report are dropped.
-  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay']);
+  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay', 'rainToday']);
   const carried = unackedEvents.filter((e) => e && !STALE_TODAY_KINDS.has(e.kind));
   // Re-read: helpers above call ensureCareer(), which replaces state.career.
   const today = ensureCareer(state);
+  // Roll the new forecast day before the Morning Report checks today's weather.
+  ensureWeatherForecast(today);
   const fresh = buildMorningEvents(today, { yesterday: yesterdayLog, sleptIn, notices });
   const events = carried.concat(fresh).slice(-MORNING_EVENT_CAP);
   today.dayLog = [];
@@ -2915,13 +2922,36 @@ export async function settleCrated(db, userId, { formbarId, inv, startId }) {
   });
 }
 
-export async function repairAtShop(db, userId, {
-  partUid,
-  buildId = null,
-  jobReward = 25,
-  jobRaiseBonus = 5,
-  complexityMultiplier = 1,
-}) {
+/**
+ * Heavy Metal price for one broken part: repair (or repair-in-place) questions x the player's
+ * job pay per correct answer (class base + raises). `rates` comes from the live class settings.
+ */
+function quoteShopRepairOnState(state, def, inPlace, { jobReward, jobRaiseBonus, complexityMultiplier } = {}) {
+  const raiseLevel = Math.max(0, Math.floor(Number(state.jobRaiseLevel) || 0));
+  const effectiveReward = Math.max(0, Math.floor(Number(jobReward) || 0))
+    + raiseLevel * Math.max(0, Math.floor(Number(jobRaiseBonus) || 0));
+  return getShopRepairQuote(def, { inPlace, jobReward: effectiveReward, complexityMultiplier });
+}
+
+/** Quotes for every broken part Heavy Metal can repair, keyed by part uid. */
+export async function getShopRepairQuotes(db, userId, rates) {
+  const state = await loadPlayerStateRaw(db, userId);
+  const quotes = {};
+  const add = (inst, inPlace) => {
+    const def = inst && inst.broken ? PARTS_CATALOG[inst.partId] : null;
+    if (def) quotes[inst.uid] = quoteShopRepairOnState(state, def, inPlace, rates);
+  };
+  for (const inst of state.inventory || []) {
+    if (inst && !inst.listedForSale) add(inst, false);
+  }
+  for (const build of state.builds || []) {
+    if (!build || build.listedForSale) continue;
+    for (const inst of getAllInstalledParts(build)) add(inst, true);
+  }
+  return { ok: true, quotes };
+}
+
+export async function repairAtShop(db, userId, { partUid, buildId = null, expectedPrice = null, rates = {} }) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     const gate = assertCareerAction(state.career, 'shop');
@@ -2938,15 +2968,11 @@ export async function repairAtShop(db, userId, {
     if (!inst.broken) return { ok: false, status: 400, error: 'That part is not broken.' };
     const def = PARTS_CATALOG[inst.partId];
     if (!def) return { ok: false, status: 400, error: 'Unknown part.' };
-    // Same per-correct rate the player's job pays (base + raises), so the shop costs what the questions would earn.
-    const raiseLevel = Math.max(0, Math.floor(Number(state.jobRaiseLevel) || 0));
-    const effectiveReward = Math.max(0, Math.floor(Number(jobReward) || 0))
-      + raiseLevel * Math.max(0, Math.floor(Number(jobRaiseBonus) || 0));
-    const { price } = getShopRepairQuote(def, {
-      inPlace: Boolean(buildId),
-      jobReward: effectiveReward,
-      complexityMultiplier,
-    });
+    const { price } = quoteShopRepairOnState(state, def, Boolean(buildId), rates);
+    // Never charge a different amount than the confirmation modal showed.
+    if (expectedPrice != null && Number(expectedPrice) !== price) {
+      return { ok: false, status: 409, error: `Repair price changed to $${price.toLocaleString()}. Try again.` };
+    }
     if (state.money < price) return { ok: false, status: 400, error: `Need $${price}.` };
     state.money -= price;
     inst.broken = false;

@@ -173,9 +173,11 @@ Vehicles use a **Manual (5-speed + R)**, **Automatic (4-speed + R)**, or **Overd
 | **Out of Bounds** | `0.00×` | `0.00×` | `4.0` | `3.00` | Instant vehicle explosion on ground contact/landing. |
 
 ### Weather & Mud Zones
-- **Contests, Tournaments, Time Trials, and Online** always run in **Clear** weather. Lighting (day/dusk/night ambient, headlights, skybox) follows the **career clock** only — Contests at **7:00 PM**, Tournament rounds at their start hour, Time Trials at the current clock. Dynamic weather is planned as a future feature.
+- **Daily career weather**: a day after a dry day has a **1 in 5 (20%)** chance to be a **rain day**; a day after a rain day has a **30%** chance, so wet spells can run several days in a row (about 22% of days rain overall). The server rolls the forecast **7 days ahead** (today + the next 7 days); a rolled day never changes. The Office **Calendar** shows a sun or rain-cloud icon on every forecast day, and a rain day adds a **RAIN TODAY** line to that morning's Morning Report.
+- **Contests, Tournaments, and Time Trials** run in that day's weather: on a rain day every one of them (every Tournament round included) runs wet. Time Trial leaderboards stay a single shared board per map regardless of weather. **Online** races always run **Clear**.
+- Lighting (day/dusk/night ambient, headlights, skybox) follows the **career clock** — Contests at **7:00 PM**, Tournament rounds at their start hour, Time Trials at the current clock.
 - **Practice** can still pick Clear / Rain / Night / Hell for local free-runs (no leaderboard).
-- When rain weather is active (Practice today; career weather later), each map activates its dedicated **mud overlay layer** (`*-mud.png`), combining intentional map-specific mud traps (apex puddles, split-lane strips, shortcut bogs, and basin crossings) with organic scattered mud puddles while preserving walls, Start/Finish, Pit Strips, and Boost Pads.
+- When rain weather is active (Practice, or a career rain day), each map activates its dedicated **mud overlay layer** (`*-mud.png`), combining intentional map-specific mud traps (apex puddles, split-lane strips, shortcut bogs, and basin crossings) with organic scattered mud puddles while preserving walls, Start/Finish, Pit Strips, and Boost Pads.
 - Rain races feature an overcast skybox, falling rain streaks, darkened wet terrain with visible mud zones on both the track and minimap, slick **Wet Asphalt** handling (favoring light, high-handling cars over heavy, low-handling builds on paved sections to balance heavy/lifted builds' advantage in **Mud**), and full **Mud** physics, AI routing, and squelch audio.
 
 ### Off-Road Lift Damage

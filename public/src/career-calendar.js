@@ -19,6 +19,14 @@ export const NOON_HOUR = 12;
 export const GAME_MINUTES_PER_REAL_SECOND = 2;
 export const RAINFOREST_SHIP_DAYS = 2;
 export const LEDGER_RECEIPT_CAP = 80;
+/** A day after a dry day rolls rain with this chance (1 in 5). */
+export const WEATHER_RAIN_CHANCE = 0.2;
+/** A day after a rain day rolls rain with this chance, so wet spells can run several days. */
+export const WEATHER_RAIN_FOLLOW_CHANCE = 0.3;
+/** Forecast covers today plus this many days ahead. */
+export const WEATHER_FORECAST_DAYS = 7;
+/** Bump to discard and reroll every save's forecast on its next server load. */
+export const WEATHER_FORECAST_VERSION = 2;
 
 export const WEEKDAY_NAMES = Object.freeze([
   'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT',
@@ -114,7 +122,75 @@ export function makeDefaultCareer() {
     morningReport: null,
     stats: makeDefaultCareerStats(),
     contestWins: [],
+    weatherForecast: [],
+    weatherForecastVersion: WEATHER_FORECAST_VERSION,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Daily weather forecast (rolled server-side; client only reads it)
+// ---------------------------------------------------------------------------
+function sanitizeForecastEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const month = Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1)));
+  const yearOffset = Math.max(0, Math.floor(Number(raw.yearOffset) || 0));
+  const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.day) || 1)));
+  return { month, day, yearOffset, rain: Boolean(raw.rain) };
+}
+
+/**
+ * Keep career.weatherForecast covering today .. today + WEATHER_FORECAST_DAYS: drops past
+ * days and rolls rain for any missing day: WEATHER_RAIN_FOLLOW_CHANCE after a rain day,
+ * else WEATHER_RAIN_CHANCE. Already-rolled days never change. A save from an older
+ * WEATHER_FORECAST_VERSION has its whole forecast rerolled. Call only on the server, so
+ * the client cannot pick its weather. Returns true if the forecast changed.
+ */
+export function ensureWeatherForecast(career, rng = Math.random) {
+  if (!career || typeof career !== 'object') return false;
+  const todayIdx = dayIndex(career);
+  const byIdx = new Map();
+  let changed = !Array.isArray(career.weatherForecast);
+  if (career.weatherForecastVersion !== WEATHER_FORECAST_VERSION) {
+    career.weatherForecast = [];
+    career.weatherForecastVersion = WEATHER_FORECAST_VERSION;
+    changed = true;
+  }
+  for (const raw of Array.isArray(career.weatherForecast) ? career.weatherForecast : []) {
+    const entry = sanitizeForecastEntry(raw);
+    const idx = entry ? dayIndex(entry) : -1;
+    if (!entry || idx < todayIdx || idx > todayIdx + WEATHER_FORECAST_DAYS || byIdx.has(idx)) {
+      changed = true;
+      continue;
+    }
+    byIdx.set(idx, entry);
+  }
+  const out = [];
+  for (let i = 0; i <= WEATHER_FORECAST_DAYS; i++) {
+    let entry = byIdx.get(todayIdx + i);
+    if (!entry) {
+      const date = addDays(career, i);
+      // Rolled in date order, so out[i - 1] is always the day before (today has no prior roll).
+      const prevRain = i > 0 && out[i - 1].rain;
+      const chance = prevRain ? WEATHER_RAIN_FOLLOW_CHANCE : WEATHER_RAIN_CHANCE;
+      entry = { month: date.month, day: date.day, yearOffset: date.yearOffset, rain: rng() < chance };
+      changed = true;
+    }
+    out.push(entry);
+  }
+  career.weatherForecast = out;
+  return changed;
+}
+
+/** Forecast entry for a date, or null when that day has not been rolled yet. */
+export function getForecastForDate(career, dateLike) {
+  const list = Array.isArray(career?.weatherForecast) ? career.weatherForecast : [];
+  return list.find((e) => e && compareDates(e, dateLike) === 0) || null;
+}
+
+/** True when the given date (default: the career's today) is forecast to rain. */
+export function isRainyDay(career, dateLike = career) {
+  const entry = getForecastForDate(career, dateLike);
+  return Boolean(entry && entry.rain);
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +361,13 @@ export function buildMorningEvents(career, { yesterday = [], sleptIn = false, no
       text: `${arrivingToday.length} Rainforest item${arrivingToday.length === 1 ? ' is' : 's are'} scheduled to arrive at ${formatHour(NOON_HOUR)} today.`,
     });
   }
+  if (isRainyDay(career)) {
+    events.push({
+      kind: 'rainToday',
+      title: 'RAIN TODAY',
+      text: 'Rain is falling all day. Contests, tournaments and time trials will run wet.',
+    });
+  }
   if (!career?.softLocked && isSaturday(career)) {
     events.push({
       kind: 'tournamentDay',
@@ -406,6 +489,11 @@ export function sanitizeCareer(raw) {
     contestWins: Array.isArray(raw.contestWins)
       ? raw.contestWins.slice(-CONTEST_WIN_CAP).map(sanitizeContestWin).filter(Boolean)
       : [],
+    weatherForecast: Array.isArray(raw.weatherForecast)
+      ? raw.weatherForecast.slice(0, WEATHER_FORECAST_DAYS + 8).map(sanitizeForecastEntry).filter(Boolean)
+      : [],
+    // Legacy saves have no version (0), so the server rerolls their forecast on load.
+    weatherForecastVersion: Math.max(0, Math.floor(Number(raw.weatherForecastVersion) || 0)),
   };
   // Carry unsaved ledger rows through re-sanitizing (ensureCareer). The server strips
   // this field before writing career_json, so it is never persisted.

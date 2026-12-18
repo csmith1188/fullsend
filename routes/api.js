@@ -789,27 +789,44 @@ router.post('/crated/:action', async (req, res) => {
   }
 });
 
+/** Live job pay + complexity for the session's class: Heavy Metal repair prices scale with them. */
+async function getShopRepairRates(req) {
+  let classSettings = null;
+  try {
+    classSettings = await getEffectiveClassSettings(await resolveSessionActiveClass(req));
+  } catch {
+    classSettings = null;
+  }
+  return {
+    jobReward: normalizeJobReward(classSettings && classSettings.jobReward),
+    jobRaiseBonus: normalizeJobRaiseBonus(classSettings && classSettings.jobRaiseBonus),
+    complexityMultiplier: (classSettings && classSettings.complexityMultiplier) || 1,
+  };
+}
+
+router.get('/shop/repair-quotes', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    return res.json(await playerService.getShopRepairQuotes(db, userId, await getShopRepairRates(req)));
+  } catch (err) {
+    console.error('[API] GET /api/shop/repair-quotes error:', err);
+    return res.status(500).json({ error: 'Failed to load repair prices' });
+  }
+});
+
 router.post('/shop/repair', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
     const { playerService } = await loadEsmModules();
-    let classSettings = null;
-    try {
-      classSettings = await getEffectiveClassSettings(await resolveSessionActiveClass(req));
-    } catch {
-      classSettings = null;
-    }
+    const expected = Number(req.body?.expectedPrice);
     const result = await playerService.repairAtShop(db, userId, {
       partUid: req.body?.partUid,
       buildId: req.body?.buildId || null,
-      jobReward: classSettings && Number.isFinite(Number(classSettings.jobReward))
-        ? Number(classSettings.jobReward)
-        : JOB_REWARD_PER_CORRECT,
-      jobRaiseBonus: classSettings && Number.isFinite(Number(classSettings.jobRaiseBonus))
-        ? Number(classSettings.jobRaiseBonus)
-        : JOB_RAISE_BONUS_DEFAULT,
-      complexityMultiplier: (classSettings && classSettings.complexityMultiplier) || 1,
+      expectedPrice: Number.isFinite(expected) && req.body?.expectedPrice != null ? expected : null,
+      rates: await getShopRepairRates(req),
     });
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);

@@ -59,7 +59,6 @@ import {
   getChassisColorIdx,
   getBuildColorIdx,
   getRainforestPrice,
-  getShopRepairQuote,
   getRainforestToolPrice,
   getShopCategories,
   getRainforestCatalogItems,
@@ -108,6 +107,7 @@ import {
   compareDates,
   CAREER_START,
   CAREER_DEADLINE,
+  getForecastForDate,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
 import { getShopProfile, findPoiAt, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
@@ -168,10 +168,13 @@ const currentUser = {
 };
 
 function getEffectiveJobReward({ raiseLevel = null, rewardOverride = null } = {}) {
-  if (Number.isFinite(Number(rewardOverride))) return Math.max(0, Math.floor(Number(rewardOverride)));
+  // Number(null) is 0, so test for a real override before treating it as one.
+  if (rewardOverride != null && Number.isFinite(Number(rewardOverride))) {
+    return Math.max(0, Math.floor(Number(rewardOverride)));
+  }
   const base = Number.isFinite(Number(currentUser.jobReward)) ? Number(currentUser.jobReward) : 25;
   const bonus = Number.isFinite(Number(currentUser.jobRaiseBonus)) ? Number(currentUser.jobRaiseBonus) : 5;
-  const level = Number.isFinite(Number(raiseLevel))
+  const level = raiseLevel != null && Number.isFinite(Number(raiseLevel))
     ? Number(raiseLevel)
     : (Number.isFinite(Number(playerStore.jobRaiseLevel)) ? Number(playerStore.jobRaiseLevel) : 0);
   return Math.max(0, Math.floor(base) + Math.max(0, Math.floor(level)) * Math.max(0, Math.floor(bonus)));
@@ -2933,12 +2936,15 @@ function buildCalendarView() {
         if (map) events.push({ kind: 'contest', text: map.name, color: cup.color, cupId: cup.id });
       }
     }
+    const forecast = getForecastForDate(career, date);
     cells.push({
       day,
       weekday,
       isToday: cmp === 0,
       isPast: cmp < 0,
       events,
+      // Only days already rolled (today .. 7 days out) show an icon.
+      weather: forecast ? (forecast.rain ? 'rain' : 'clear') : null,
     });
   }
   return {
@@ -3534,13 +3540,24 @@ async function openWorldStop(poi) {
   syncUICanvasVisibility();
 }
 
-/** Heavy Metal repair quote: required repair questions x job reward (mirrors server repairAtShop). */
-function shopRepairQuote(def, inPlace) {
-  return getShopRepairQuote(def, {
-    inPlace,
-    jobReward: getEffectiveJobReward(),
-    complexityMultiplier: (currentUser && Number(currentUser.complexityMultiplier)) || 1,
-  });
+/**
+ * Heavy Metal prices come from the server (live class job pay x repair questions), keyed by part uid.
+ * Reloaded when the shop opens, after each repair, and right before the confirmation modal.
+ */
+let repairQuotes = {};
+let repairQuotesLoading = null;
+
+function loadRepairQuotes() {
+  if (repairQuotesLoading) return repairQuotesLoading;
+  repairQuotesLoading = fetch('/api/shop/repair-quotes', { credentials: 'same-origin' })
+    .then((resp) => (resp.ok ? resp.json() : null))
+    .then((data) => {
+      repairQuotes = (data && data.quotes) || {};
+      return repairQuotes;
+    })
+    .catch(() => repairQuotes)
+    .finally(() => { repairQuotesLoading = null; });
+  return repairQuotesLoading;
 }
 
 /** Sprite body + livery for chassis tiles in the Dock grid. */
@@ -3853,8 +3870,8 @@ function buildRepairInventory(state) {
   const pushRepair = (inst, build) => {
     const def = PARTS_CATALOG[inst.partId];
     if (!def) return;
-    const quote = shopRepairQuote(def, Boolean(build));
-    const price = quote.price;
+    const quote = repairQuotes[inst.uid] || null;
+    const price = quote ? quote.price : null;
     items.push({
       kind: 'part',
       uid: inst.uid,
@@ -3870,8 +3887,7 @@ function buildRepairInventory(state) {
         def.name,
         String(inst.quality || 'STANDARD'),
         build ? `ON ${build.name}` : 'IN INVENTORY',
-        `${build ? 'REPAIR IN PLACE' : 'REPAIR'} $${price.toLocaleString()}`,
-        `${quote.questions}Q x $${quote.reward.toLocaleString()} JOB PAY`,
+        `${build ? 'REPAIR IN PLACE' : 'REPAIR'} ${price != null ? `$${price.toLocaleString()}` : '...'}`,
         build ? 'STAYS INSTALLED' : 'STAYS IN INVENTORY',
       ],
     });
@@ -3905,6 +3921,10 @@ function openDock(trade = false, returnMode = null, kind = null) {
   gameState.invKind = kind || (trade ? 'trade' : 'cargo');
   gameState.dockTrade = gameState.invKind === 'trade';
   gameState.dockKey = gameState.invKind === 'repair' ? 'inv' : null;
+  if (gameState.invKind === 'repair') {
+    repairQuotes = {};
+    loadRepairQuotes();
+  }
   gameState.tradeSlots = [null, null, null];
   gameState.tradeTarget = null;
   gameState.mode = 'DOCK';
@@ -4211,8 +4231,8 @@ async function confirmTradeUp() {
   notices.garage = reward && reward.kind === 'chassis' ? 'Received a bare chassis.' : 'Received a new part.';
 }
 
-/** Heavy Metal: show the repair price and ask before charging. */
-function confirmGravelRepair(partUid, buildId) {
+/** Heavy Metal: fetch the live price, show the total, and ask before charging. */
+async function confirmGravelRepair(partUid, buildId) {
   const build = buildId ? (playerStore.builds || []).find((b) => b && b.id === buildId) : null;
   const inst = build
     ? getAllInstalledParts(build).find((p) => p && p.uid === partUid)
@@ -4223,33 +4243,38 @@ function confirmGravelRepair(partUid, buildId) {
     notices.garage = 'Part not found.';
     return;
   }
-  const quote = shopRepairQuote(def, Boolean(build));
-  if (playerStore.getMoney() < quote.price) {
+  const quote = (await loadRepairQuotes())[partUid];
+  if (!quote) {
     audio.playMenuError();
-    notices.garage = `Need $${quote.price.toLocaleString()} to repair ${def.name}.`;
+    notices.garage = 'Could not get a repair price. Try again.';
+    return;
+  }
+  const price = quote.price;
+  if (playerStore.getMoney() < price) {
+    audio.playMenuError();
+    notices.garage = `Need $${price.toLocaleString()} to repair ${def.name}.`;
     return;
   }
   openConfirmModal({
     badge: 'HEAVY METAL REPAIR',
-    rightPill: `${String(inst.quality || 'STANDARD')} • ${quote.questions}Q`,
     title: `${build ? 'REPAIR IN PLACE' : 'REPAIR'} ${def.name}?`,
-    desc: `${quote.questions} skill-check question${quote.questions === 1 ? '' : 's'} x $${quote.reward.toLocaleString()} job pay. `
-      + (build ? `Stays installed on ${build.name || 'the vehicle'}.` : 'Stays in your inventory.'),
-    price: quote.price,
-    confirmLabel: `PAY $${quote.price.toLocaleString()}`,
+    price,
+    balanceText: `TOTAL COST: $${price.toLocaleString()}`,
+    confirmLabel: 'REPAIR',
     confirmVariant: 'gold',
-    onConfirm: () => gravelRepair(partUid, buildId),
+    onConfirm: () => gravelRepair(partUid, buildId, price),
   });
 }
 
-async function gravelRepair(partUid, buildId) {
+async function gravelRepair(partUid, buildId, expectedPrice) {
   const resp = await fetch('/api/shop/repair', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ partUid, buildId }),
+    body: JSON.stringify({ partUid, buildId, expectedPrice }),
   });
   const data = await resp.json().catch(() => ({}));
+  loadRepairQuotes();
   if (!resp.ok) {
     audio.playMenuError();
     notices.garage = data.error || 'Repair failed';
@@ -5606,7 +5631,7 @@ async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed =
   audio.resetRaceTracking();
   const effectiveWeather = (descriptor && descriptor.weather) || weather;
   const effectiveIsRain = descriptor ? Boolean(descriptor.isRain) : isRain;
-  // Contests/tournaments/online always clear; practice may still pass an explicit weather.
+  // Career races follow the server descriptor (daily forecast); online is clear; practice passes its pick.
   // Lighting for career modes comes from daylightFactor (time of day), not weather presets.
   const weatherMode = effectiveWeather
     ? getWeatherMode(effectiveWeather, effectiveIsRain != null ? Boolean(effectiveIsRain) : undefined)
@@ -6194,7 +6219,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 
     const clampedIdx = Math.max(0, Math.min(cupMaps.length - 1, mapIdx));
     const mapDef = cupMaps[clampedIdx] || cupMaps[0];
     gameState.selectedTTMapIdx = clampedIdx;
-    // Time Trials always clear; lighting follows the career clock.
+    // Offline fallback is clear; logged-in runs use the server descriptor (career day weather).
     const weatherMode = getWeatherMode('clear');
     if (!isLoggedIn) {
       const seed = Math.floor(Math.random() * 0x7fffffff);

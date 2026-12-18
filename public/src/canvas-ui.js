@@ -4729,6 +4729,55 @@ export class CanvasMenuUI {
     });
   }
 
+  /** Small ink-style forecast icon centered at (cx, cy), about `s` px wide: sun or rain cloud. */
+  _drawCalendarWeatherIcon(ctx, kind, cx, cy, s) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    if (kind === 'rain') {
+      // Gray cloud with three blue drops below.
+      const cy0 = cy - s * 0.12;
+      ctx.fillStyle = '#7d8496';
+      ctx.strokeStyle = '#3c4256';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx - s * 0.22, cy0 + s * 0.04, s * 0.2, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.arc(cx - s * 0.02, cy0 - s * 0.12, s * 0.25, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.arc(cx + s * 0.25, cy0 + s * 0.04, s * 0.18, Math.PI * 1.5, Math.PI * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#2a6fdb';
+      ctx.lineWidth = Math.max(1.5, s * 0.09);
+      for (const dx of [-0.24, 0, 0.24]) {
+        const x = cx + dx * s;
+        const y = cy0 + s * 0.34;
+        ctx.beginPath();
+        ctx.moveTo(x + s * 0.05, y);
+        ctx.lineTo(x - s * 0.03, y + s * 0.2);
+        ctx.stroke();
+      }
+    } else {
+      // Yellow sun with eight rays.
+      const rad = s * 0.24;
+      ctx.strokeStyle = '#e08a00';
+      ctx.lineWidth = Math.max(1.5, s * 0.08);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * rad * 1.4, cy + Math.sin(a) * rad * 1.4);
+        ctx.lineTo(cx + Math.cos(a) * rad * 2, cy + Math.sin(a) * rad * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#ffc61a';
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   /** One calendar day: number, today/past marks, contest maps per cup or TOURNAMENT stamp. */
   _drawCalendarDay(ctx, cell, r, compact) {
     const INK = '#1b1f4a';
@@ -4754,7 +4803,17 @@ export class CanvasMenuUI {
     ctx.fillStyle = INK;
     ctx.fillText(String(cell.day), r.x + 4, r.y + 3);
 
-    const tourney = cell.events.length === 1 && cell.events[0].kind === 'tournament';
+    // Forecast icon (only days already rolled): beside the number, or under it when compact.
+    if (cell.weather) {
+      if (compact) {
+        this._drawCalendarWeatherIcon(ctx, cell.weather, r.x + 12, r.y + 27, 16);
+      } else {
+        const numW = Math.ceil(ctx.measureText(String(cell.day)).width);
+        this._drawCalendarWeatherIcon(ctx, cell.weather, r.x + 4 + numW + 15, r.y + 13, 20);
+      }
+    }
+
+    const tourney =cell.events.length === 1 && cell.events[0].kind === 'tournament';
     if (tourney) {
       // Red rubber-stamp TOURNAMENT
       const cx = r.x + r.w * 0.5 + (compact ? 10 : 0);
@@ -10554,17 +10613,20 @@ export class CanvasMenuUI {
     ctx.textBaseline = 'top';
     ctx.fillText(this._fitText(ctx, c.title || 'BUY ITEM', fw - 32), UI_W * 0.5, fy + 68);
 
-    this._drawSubPanel(ctx, fx + 16, fy + 106, fw - 32, 92, '#0c1633', '#2d4c94');
-    ctx.font = FONT.BODY;
-    ctx.fillStyle = '#dce8ff';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    this._drawWrappedText(ctx, c.desc || '', fx + 26, fy + 116, fw - 52, 24, 3);
+    // Description box only when there is text: a bare price confirm skips it.
+    if (c.desc) {
+      this._drawSubPanel(ctx, fx + 16, fy + 106, fw - 32, 92, '#0c1633', '#2d4c94');
+      ctx.font = FONT.BODY;
+      ctx.fillStyle = '#dce8ff';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      this._drawWrappedText(ctx, c.desc, fx + 26, fy + 116, fw - 52, 24, 3);
+    }
 
-    ctx.font = FONT.BODY;
+    ctx.font = c.desc ? FONT.BODY : FONT.HEAD;
     ctx.fillStyle = COL.cyan;
     ctx.textAlign = 'center';
-    ctx.fillText(this._fitText(ctx, c.balanceText || '', fw - 32), UI_W * 0.5, fy + 216);
+    ctx.fillText(this._fitText(ctx, c.balanceText || '', fw - 32), UI_W * 0.5, c.desc ? fy + 216 : fy + 150);
 
     const btnW = 190;
     const btnY = fy + fh - 62;
