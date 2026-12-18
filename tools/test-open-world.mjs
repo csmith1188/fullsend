@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import {
+  daylightFactor,
+  seasonalMinuteShift,
+  canStartTournament,
+  isBusinessOpen,
+  assertCareerAction,
+  makeDefaultCareer,
+  recordLedger,
+} from '../public/src/career-calendar.js';
+import {
+  canLoad,
+  loadCargo,
+  tradeUpPreview,
+  chassisCargoSpace,
+  cargoWeightForBuild,
+  computeBuildStatsWithCargo,
+  partContainerKey,
+  unloadCargo,
+  listContainers,
+  getRacePool,
+  applyRaceInventorySpareSwaps,
+  isPitGirlTowLocked,
+  PIT_GIRL_TOW_KEY,
+} from '../public/src/cargo.js';
+import { computeBuildStats, PARTS_CATALOG } from '../public/src/parts-data.js';
+import {
+  TRAILER_HITCH_OFFSET,
+  TRAILER_MAX_ANGLE,
+  trailerFollowDistance,
+  trailerCameraExtra,
+  syncTrailerPose,
+  constrainReverseForTrailer,
+  hitchWorldPos,
+} from '../public/src/physics.js';
+
+const june = { month: 6, day: 1, yearOffset: 0, hour: 5, minute: 0 };
+assert.equal(seasonalMinuteShift(june), 0);
+assert.ok(Math.abs(daylightFactor(june) - 0.5) < 0.02, 'June 1 5:00 is halfway through dawn');
+assert.equal(daylightFactor({ ...june, hour: 12 }), 1);
+assert.equal(daylightFactor({ ...june, hour: 22 }), 0);
+
+const dec = { month: 12, day: 1, yearOffset: 0, hour: 4, minute: 0 };
+assert.ok(seasonalMinuteShift(dec) > 180, 'Dec 1 shift is the seasonal peak');
+const after = { month: 12, day: 2, yearOffset: 0, hour: 4, minute: 0 };
+assert.equal(seasonalMinuteShift(after), seasonalMinuteShift(dec) - 1);
+
+// Cedar Valley shops: open 6AM up to (not including) 8PM; online shopping has no hours.
+const atClock = (hour, minute) => ({ ...makeDefaultCareer(), hour, minute });
+assert.equal(isBusinessOpen(atClock(6, 0)), true);
+assert.equal(isBusinessOpen(atClock(19, 59)), true);
+assert.equal(isBusinessOpen(atClock(20, 0)), false);
+assert.equal(isBusinessOpen(atClock(0, 30)), false);
+assert.equal(assertCareerAction(atClock(19, 59), 'localShop').ok, true);
+assert.equal(assertCareerAction(atClock(20, 0), 'localShop').code, 'CAREER_BUSINESS_CLOSED');
+assert.equal(assertCareerAction(atClock(23, 0), 'shop').ok, true);
+
+const satNoon = { ...makeDefaultCareer(), hour: 12, minute: 0 };
+satNoon.day = 7;
+assert.equal(canStartTournament(satNoon), true);
+satNoon.minute = 1;
+assert.equal(canStartTournament(satNoon), false);
+
+assert.equal(chassisCargoSpace('cars'), 1);
+assert.equal(chassisCargoSpace('truck'), 4);
+
+const trailer = {
+  uid: 'trail',
+  partId: 'opt_trailer_medium',
+  quality: 'STANDARD',
+  broken: false,
+};
+const chassis = {
+  id: 'race',
+  name: 'HAULER',
+  chassisId: 'truck',
+  chassisQuality: 'STANDARD',
+  parts: {},
+};
+const tow = {
+  id: 'tow',
+  name: 'TOW RIG',
+  chassisId: 'truck',
+  chassisQuality: 'STANDARD',
+  parts: {
+    options: [trailer],
+  },
+};
+const spare = {
+  uid: 'spare_tire',
+  partId: 'tires_28',
+  quality: 'STANDARD',
+  broken: false,
+  stowedIn: null,
+};
+const state = {
+  builds: [chassis, tow],
+  inventory: [spare],
+  activeBuildIdx: 1,
+};
+const loaded = canLoad(state, 'p:trail', { kind: 'chassis', buildId: 'race' });
+assert.equal(loaded.ok, true, loaded.error || 'medium trailer should haul a chassis');
+assert.equal(loadCargo(state, 'p:trail', { kind: 'chassis', buildId: 'race' }).ok, true);
+assert.equal(chassis.stowedIn, 'p:trail');
+assert.equal(canLoad(state, 'b:race', { kind: 'chassis', buildId: 'race' }).ok, false);
+
+assert.equal(loadCargo(state, 'b:tow', { kind: 'part', uid: 'spare_tire' }).ok, true);
+const spareLbs = PARTS_CATALOG.tires_28.weight;
+const hauledLbs = computeBuildStats(chassis).totalWeight;
+const cargoLbs = cargoWeightForBuild(state, tow);
+assert.equal(cargoLbs, spareLbs + hauledLbs, 'tow cargo includes bed part + hauled chassis');
+const withCargo = computeBuildStatsWithCargo(tow, state);
+const bareTow = computeBuildStats(tow);
+assert.equal(withCargo.cargoWeight, cargoLbs);
+assert.equal(withCargo.totalWeight, bareTow.totalWeight + cargoLbs);
+assert.ok(partContainerKey(trailer.uid) === 'p:trail');
+
+// Pit Girl Tow: always present, locked 4PM-8PM.
+const towState = {
+  builds: [],
+  inventory: [{ uid: 'tw1', partId: 'tires_28', quality: 'STANDARD', broken: false }],
+  activeBuildIdx: 0,
+  career: { ...makeDefaultCareer(), hour: 15, minute: 0 },
+};
+const towC = listContainers(towState).find((c) => c.key === PIT_GIRL_TOW_KEY);
+assert.ok(towC && towC.capacity === 8 && towC.kind === 'tow', 'Pit Girl Tow always exists with 8 cargo');
+assert.equal(loadCargo(towState, PIT_GIRL_TOW_KEY, { kind: 'part', uid: 'tw1' }).ok, true);
+towState.career.hour = 17;
+assert.equal(isPitGirlTowLocked(towState.career), true);
+assert.equal(unloadCargo(towState, PIT_GIRL_TOW_KEY, { kind: 'part', uid: 'tw1' }).ok, false, 'Tow locked at 5PM');
+towState.career.hour = 16;
+assert.equal(isPitGirlTowLocked(towState.career), true, '4:00PM is locked');
+towState.career.hour = 20;
+assert.equal(unloadCargo(towState, PIT_GIRL_TOW_KEY, { kind: 'part', uid: 'tw1' }).ok, true, 'Tow unlocked at 8PM');
+
+// Race pool: driven car + bed + trailer (+ tow at tournaments).
+const towChassis = { id: 'towcar', name: 'T', chassisId: 'truck', chassisQuality: 'STANDARD', parts: {}, stowedIn: PIT_GIRL_TOW_KEY };
+state.builds.push(towChassis);
+const poolNoTow = getRacePool(state, { homeBuildId: 'tow' });
+assert.deepEqual([...poolNoTow.buildIds].sort(), ['race', 'tow']);
+assert.deepEqual(poolNoTow.containerKeys, ['b:tow', 'p:trail']);
+const poolTow = getRacePool(state, { homeBuildId: 'tow', includeTow: true });
+assert.ok(poolTow.buildIds.has('towcar') && poolTow.containerKeys.includes(PIT_GIRL_TOW_KEY));
+assert.equal(getRacePool(state, { homeBuildId: null, includeTow: true }).buildIds.size, 1, 'Minivan: tow only');
+// Split screen: P2's car parked at the POI adds its own bed/trailer.
+const p2Home = { id: 'p2home', name: 'P2', chassisId: 'truck', chassisQuality: 'STANDARD', parts: {} };
+state.builds.push(p2Home);
+const pool2 = getRacePool(state, { homeBuildIds: ['tow', 'p2home'] });
+assert.ok(pool2.buildIds.has('p2home') && pool2.buildIds.has('race') && pool2.buildIds.has('tow'));
+assert.ok(pool2.containerKeys.includes('b:p2home') && pool2.containerKeys.includes('p:trail'));
+
+// Spare swap: best quality, then best price; broken part takes the spare's spot.
+const brokenTire = { uid: 'bt', partId: 'tires_28', quality: 'STANDARD', broken: true };
+const swapBuild = { id: 'sw', name: 'SW', chassisId: 'truck', chassisQuality: 'STANDARD', parts: { tires: brokenTire } };
+const swapState = {
+  builds: [swapBuild],
+  inventory: [
+    { uid: 's_std', partId: 'tires_28', quality: 'STANDARD', broken: false, stowedIn: 'b:sw' },
+    { uid: 's_high', partId: 'tires_28', quality: 'HIGH', broken: false, stowedIn: PIT_GIRL_TOW_KEY },
+    { uid: 's_home', partId: 'tires_28', quality: 'HIGH', broken: false },
+  ],
+};
+const swapRes = applyRaceInventorySpareSwaps(swapState, 'sw', ['b:sw', PIT_GIRL_TOW_KEY]);
+assert.equal(swapRes.swaps.length, 1);
+assert.equal(swapBuild.parts.tires.uid, 's_high');
+assert.equal(swapState.inventory.find((p) => p.uid === 'bt').stowedIn, PIT_GIRL_TOW_KEY);
+assert.equal(swapState.inventory.length, 3, 'Swap is one-for-one');
+
+const preview = tradeUpPreview([
+  { quality: 'LOW' },
+  { quality: 'HIGH' },
+  { quality: 'STANDARD' },
+]);
+assert.equal(preview.quality, 'STANDARD');
+const high = tradeUpPreview([
+  { quality: 'HIGH' },
+  { quality: 'HIGH' },
+  { quality: 'HIGH' },
+]);
+assert.equal(high.kind, 'chassis');
+
+const career = makeDefaultCareer();
+recordLedger(career, { kind: 'spent', amount: 40, label: 'BOLT' });
+assert.equal(career.ledger.spent, 40);
+assert.equal(career.ledger.receipts.length, 1);
+
+assert.equal(TRAILER_HITCH_OFFSET, 5.2);
+const towRacer = {
+  x: 100,
+  y: 50,
+  heading: 0,
+  vx: 40,
+  vy: 0,
+  trailerLength: 3,
+  groundZ: 0,
+  exploded: false,
+};
+syncTrailerPose(towRacer, null, 0, 0);
+assert.equal(trailerFollowDistance(towRacer), 8.2);
+const hitch = hitchWorldPos(towRacer);
+assert.ok(Math.abs(hitch.x - (towRacer.x - TRAILER_HITCH_OFFSET)) < 1e-6, 'hitch is behind rear bumper');
+assert.ok(Math.abs(towRacer.trailerX - (hitch.x - 3)) < 1e-6, 'axle one bed-length behind hitch');
+const camExtra = trailerCameraExtra(towRacer);
+assert.ok(camExtra >= 6 && camExtra <= 8, `mild camera extra ${camExtra}`);
+
+// Reverse: stick folds trailer opposite input (trailerAngle += -steer).
+towRacer.vx = -30;
+towRacer.vy = 0;
+towRacer.trailerAngle = 0;
+towRacer.trailerVehicleYawDelta = 0;
+syncTrailerPose(towRacer, null, 1 / 60, 1);
+assert.ok(towRacer.trailerAngle < 0, 'steer +1 folds trailer opposite (negative angle)');
+
+// Vehicle yaw toward the trailer reduces relative fold (auto-align).
+const folded = -0.6;
+towRacer.trailerAngle = folded;
+towRacer.trailerVehicleYawDelta = folded * 0.25;
+towRacer.heading += towRacer.trailerVehicleYawDelta;
+syncTrailerPose(towRacer, null, 1 / 60, 0);
+assert.ok(towRacer.trailerAngle > folded, 'auto vehicle yaw toward trailer unfolds relative angle');
+
+towRacer.trailerAngle = 0;
+towRacer.heading = 0;
+for (let i = 0; i < 100; i++) {
+  towRacer.trailerVehicleYawDelta = 0;
+  syncTrailerPose(towRacer, null, 1 / 60, 1);
+}
+assert.ok(Math.abs(towRacer.trailerAngle) <= TRAILER_MAX_ANGLE + 1e-6, 'fold clamped to 90°');
+assert.ok(Math.abs(Math.abs(towRacer.trailerAngle) - TRAILER_MAX_ANGLE) < 0.05, 'held steer reaches jackknife');
+
+const beforeVx = -25;
+towRacer.vx = beforeVx;
+towRacer.vy = 0;
+towRacer.speed = 25;
+constrainReverseForTrailer(towRacer);
+const alongTrailer = towRacer.vx * Math.cos(towRacer.trailerHeading) + towRacer.vy * Math.sin(towRacer.trailerHeading);
+const perp = Math.abs(towRacer.vx * Math.sin(towRacer.trailerHeading) - towRacer.vy * Math.cos(towRacer.trailerHeading));
+assert.ok(perp < 0.05, 'jackknife reverse is constrained to trailer axis');
+assert.ok(Math.abs(alongTrailer) > 0.1 || Math.abs(towRacer.vx) < Math.abs(beforeVx), 'reverse velocity remapped at lock');
+
+// Forward pull unfolds toward straight.
+towRacer.vx = 40;
+towRacer.vy = 0;
+for (let i = 0; i < 120; i++) {
+  towRacer.x += towRacer.vx * (1 / 60);
+  syncTrailerPose(towRacer, null, 1 / 60, 0);
+}
+assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds trailer');
+
+console.log('open world checks passed');

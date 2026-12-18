@@ -1,0 +1,122 @@
+// Teacher Developer Console (browser-only). Toggled with the ` (Backquote) key.
+// Holds input/history state; canvas-ui.js draws it. Save-changing commands go to
+// POST /api/teacher/dev, which re-checks teacher permissions server-side.
+
+const MAX_LOG_LINES = 200;
+const MAX_INPUT = 64;
+
+export const DEV_CONSOLE_HELP = [
+  'STATUS               show date, time, money',
+  'TIME 18:30 | 6PM     set the clock (no day roll)',
+  'DATE 7/4 [YEAR]      set the calendar date (year 1 = first career year)',
+  'DAY [N] | DAY -N     end N days with normal processing, or go back N days',
+  'MONEY 5000 | +500    set or adjust cash',
+  'WEATHER              reroll the forecast for today and the next 7 days',
+  'UNLOCK               clear the career soft-lock',
+  'TIMESCALE N          open-world minutes per real second (0 pauses; this session)',
+  'CLEAR | CLOSE        clear log / close console (also ` or ESC)',
+];
+
+export class DevConsole {
+  /**
+   * @param {object} opts
+   * @param {(player: object) => void} opts.onPlayer  apply returned server save
+   * @param {(cmd: string, args: string[]) => (string|null)} [opts.onLocal]  local command hook; return a message or null if unhandled
+   */
+  constructor({ onPlayer, onLocal } = {}) {
+    this.isOpen = false;
+    this.input = '';
+    this.lines = [{ text: 'FULL SEND DEV CONSOLE  -  type HELP', kind: 'info' }];
+    this.history = [];
+    this.historyIdx = -1;
+    this.busy = false;
+    this.onPlayer = onPlayer || (() => {});
+    this.onLocal = onLocal || (() => null);
+  }
+
+  open() { this.isOpen = true; this.historyIdx = -1; }
+  close() { this.isOpen = false; }
+  toggle() { if (this.isOpen) this.close(); else this.open(); }
+
+  log(text, kind = 'info') {
+    for (const line of String(text).split('\n')) this.lines.push({ text: line, kind });
+    if (this.lines.length > MAX_LOG_LINES) this.lines.splice(0, this.lines.length - MAX_LOG_LINES);
+  }
+
+  /** Returns true when the key was consumed. Call only while open. */
+  handleKeyDown(e) {
+    if (e.code === 'Backquote' || e.code === 'Escape') {
+      this.close();
+      return true;
+    }
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+      if (!e.repeat) this.submit();
+      return true;
+    }
+    if (e.code === 'Backspace') {
+      this.input = this.input.slice(0, -1);
+      return true;
+    }
+    if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+      if (!this.history.length) return true;
+      if (e.code === 'ArrowUp') {
+        this.historyIdx = this.historyIdx < 0 ? this.history.length - 1 : Math.max(0, this.historyIdx - 1);
+      } else if (this.historyIdx >= 0) {
+        this.historyIdx += 1;
+        if (this.historyIdx >= this.history.length) this.historyIdx = -1;
+      }
+      this.input = this.historyIdx >= 0 ? this.history[this.historyIdx] : '';
+      return true;
+    }
+    if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && this.input.length < MAX_INPUT) {
+      this.input += e.key;
+    }
+    return true;
+  }
+
+  async submit() {
+    const raw = this.input.trim();
+    this.input = '';
+    this.historyIdx = -1;
+    if (!raw) return;
+    if (this.history[this.history.length - 1] !== raw) this.history.push(raw);
+    this.log(`> ${raw}`, 'cmd');
+
+    const [head, ...args] = raw.split(/\s+/);
+    const cmd = head.toLowerCase();
+
+    if (cmd === 'help' || cmd === '?') { this.log(DEV_CONSOLE_HELP.join('\n'), 'info'); return; }
+    if (cmd === 'clear' || cmd === 'cls') { this.lines = []; return; }
+    if (cmd === 'close' || cmd === 'exit') { this.close(); return; }
+
+    const local = this.onLocal(cmd, args);
+    if (local != null) { this.log(local, 'ok'); return; }
+
+    if (this.busy) { this.log('Busy - wait for the previous command.', 'err'); return; }
+    this.busy = true;
+    try {
+      const resp = await fetch('/api/teacher/dev', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ command: cmd, args }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || !data.ok) {
+        this.log((data && data.error) || `Request failed (${resp.status})`, 'err');
+        return;
+      }
+      if (data.player) this.onPlayer(data.player);
+      if (data.message) this.log(data.message, 'ok');
+    } catch (err) {
+      this.log(`Network error: ${err && err.message ? err.message : err}`, 'err');
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Snapshot for the canvas renderer. */
+  viewModel() {
+    return { lines: this.lines, input: this.input, busy: this.busy };
+  }
+}

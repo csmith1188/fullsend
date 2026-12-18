@@ -140,3 +140,22 @@ CREATE TABLE IF NOT EXISTS digipog_rewards (
 
 CREATE INDEX IF NOT EXISTS idx_digipog_rewards_status
     ON digipog_rewards(status, updated_at);
+
+CREATE TABLE IF NOT EXISTS ledger_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    label TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    qty INTEGER NOT NULL DEFAULT 1,
+    career_month INTEGER,
+    career_day INTEGER,
+    career_year_offset INTEGER,
+    career_hour INTEGER,
+    career_minute INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ledger_user_id
+    ON ledger_entries(user_id, id DESC);

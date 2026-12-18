@@ -3,7 +3,8 @@
 //   assets/track-map.png      (1024x1024 visual rallycross circuit)
 //   assets/track-surface.png  (1024x1024 color-coded collision/surface lookup)
 //   assets/track-height.png   (1024x1024 grayscale vertical heightmap)
-//   assets/suv-sprites.png    (1024x48, 16-angle 64x48 offroad SUV sprite sheet)
+//   assets/suv-sprites.png     (1024x48, 16-angle 64x48 offroad SUV sprite sheet)
+//   assets/minivan-sprites.png (1024x48, 16-angle 64x48 mom's minivan sprite sheet)
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1734,6 +1735,349 @@ function buildTruckModel() {
 }
 
 /**
+ * Mom's Minivan — Dodge Caravan silhouette.
+ * White one-box body with softened corners, a short nose, a long greenhouse,
+ * gray rocker cladding, and plain hubcaps. Body paint is warm white on purpose:
+ * the runtime livery swap only recolors blue pixels, so this sheet stays white.
+ * Geometry is a lofted rounded cross-section (not axis-aligned boxes).
+ */
+const MINIVAN_WHITE = [246, 244, 238];
+const MINIVAN_CLAD = [78, 80, 88];
+const MINIVAN_DARK = [26, 28, 34];
+const MINIVAN_GLASS = [24, 38, 54];
+const MINIVAN_TIRE = [20, 20, 24];
+const MINIVAN_RIM = [176, 180, 188];
+const MINIVAN_CHROME = [198, 204, 214];
+const MINIVAN_HEADLIGHT = [255, 250, 214];
+const MINIVAN_TAILLIGHT = [228, 32, 40];
+const MINIVAN_AMBER = [255, 154, 28];
+const MINIVAN_PLATE = [214, 198, 142];
+
+function triNormal(a, b, c) {
+  const abx = b[0] - a[0];
+  const aby = b[1] - a[1];
+  const abz = b[2] - a[2];
+  const acx = c[0] - a[0];
+  const acy = c[1] - a[1];
+  const acz = c[2] - a[2];
+  return [
+    aby * acz - abz * acy,
+    abz * acx - abx * acz,
+    abx * acy - aby * acx,
+  ];
+}
+
+function pushTri(tris, a, b, c, color, emissive = false) {
+  const n = triNormal(a, b, c);
+  const len = Math.hypot(n[0], n[1], n[2]);
+  if (len < 1e-7) return;
+  tris.push({
+    a, b, c, color, emissive,
+    n: [n[0] / len, n[1] / len, n[2] / len],
+  });
+}
+
+function pushTriOutward(tris, a, b, c, color, hint, emissive = false) {
+  const n = triNormal(a, b, c);
+  if (n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2] >= 0) {
+    pushTri(tris, a, b, c, color, emissive);
+  } else {
+    pushTri(tris, a, c, b, color, emissive);
+  }
+}
+
+function addQuadOutward(tris, p0, p1, p2, p3, color, hint, emissive = false) {
+  pushTriOutward(tris, p0, p1, p2, color, hint, emissive);
+  pushTriOutward(tris, p0, p2, p3, color, hint, emissive);
+}
+
+function addBoxMesh(tris, cx, cy, cz, sx, sy, sz, color, emissive = false) {
+  const hx = sx * 0.5;
+  const hy = sy * 0.5;
+  const hz = sz * 0.5;
+  const x0 = cx - hx;
+  const x1 = cx + hx;
+  const y0 = cy - hy;
+  const y1 = cy + hy;
+  const z0 = cz - hz;
+  const z1 = cz + hz;
+  const faces = [
+    [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1]],
+    [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1]],
+    [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0]],
+    [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0]],
+    [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0]],
+    [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0]],
+  ];
+  for (const face of faces) {
+    addQuadOutward(tris, face[0], face[1], face[2], face[3], color, face[4], emissive);
+  }
+}
+
+/** Rounded-rectangle ring in XY, counterclockwise when viewed from +Z. */
+function roundedRectRing(hw, y0, y1, radius, seg) {
+  const h = Math.max(0.05, y1 - y0);
+  const yTop = y0 + h;
+  const r = Math.min(Math.max(radius, 0.001), hw * 0.46, h * 0.46);
+  const pts = [];
+  const corners = [
+    [hw - r, y0 + r, -Math.PI / 2, 0],
+    [hw - r, yTop - r, 0, Math.PI / 2],
+    [-hw + r, yTop - r, Math.PI / 2, Math.PI],
+    [-hw + r, y0 + r, Math.PI, Math.PI * 1.5],
+  ];
+  for (const [ccx, ccy, a0, a1] of corners) {
+    for (let i = 0; i < seg; i++) {
+      const a = a0 + (a1 - a0) * (i / seg);
+      pts.push([ccx + Math.cos(a) * r, ccy + Math.sin(a) * r]);
+    }
+  }
+  return pts;
+}
+
+function interpKeys(keys, z) {
+  if (z <= keys[0][0]) return [z, keys[0][1], keys[0][2], keys[0][3]];
+  const last = keys[keys.length - 1];
+  if (z >= last[0]) return [z, last[1], last[2], last[3]];
+  for (let i = 0; i < keys.length - 1; i++) {
+    const a = keys[i];
+    const b = keys[i + 1];
+    if (z >= a[0] && z <= b[0]) {
+      const t = (z - a[0]) / (b[0] - a[0] || 1);
+      return [
+        z,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+      ];
+    }
+  }
+  return [z, last[1], last[2], last[3]];
+}
+
+function minivanArchLift(z) {
+  let lift = 0;
+  for (const wz of [1.02, -1.10]) {
+    const d = Math.abs(z - wz);
+    const r = 0.36;
+    if (d < r) {
+      const h = Math.sqrt(1 - (d * d) / (r * r)) * 0.30;
+      if (h > lift) lift = h;
+    }
+  }
+  return lift;
+}
+
+function sampleLoft(keys, step, withArch, cornerR, seg) {
+  const z0 = keys[0][0];
+  const z1 = keys[keys.length - 1][0];
+  const stations = [];
+  const rings = [];
+  for (let z = z0; z <= z1 + step * 0.25; z += step) {
+    const s = interpKeys(keys, Math.min(z, z1));
+    let y0 = s[1];
+    if (withArch) y0 += minivanArchLift(s[0]);
+    const y1 = Math.max(y0 + 0.1, s[2]);
+    const hw = Math.max(0.08, s[3]);
+    stations.push({ z: s[0], y0, y1, hw });
+    rings.push(roundedRectRing(hw, y0, y1, cornerR, seg).map(([x, y]) => [x, y, s[0]]));
+  }
+  return { stations, rings };
+}
+
+function addLoft(tris, keys, step, withArch, cornerR, seg, colorOf) {
+  const { stations, rings } = sampleLoft(keys, step, withArch, cornerR, seg);
+  const n = rings[0].length;
+  for (let i = 0; i < rings.length - 1; i++) {
+    const zMid = (stations[i].z + stations[i + 1].z) * 0.5;
+    for (let k = 0; k < n; k++) {
+      const k2 = (k + 1) % n;
+      const A = rings[i][k];
+      const B = rings[i][k2];
+      const C = rings[i + 1][k2];
+      const D = rings[i + 1][k];
+      const yMid = (A[1] + B[1] + C[1] + D[1]) * 0.25;
+      const xMid = (A[0] + B[0] + C[0] + D[0]) * 0.25;
+      const col = colorOf(zMid, yMid, xMid);
+      pushTri(tris, A, B, D, col);
+      pushTri(tris, B, C, D, col);
+    }
+  }
+  const cap = (ring, z, sign) => {
+    let cx = 0;
+    let cy = 0;
+    for (const p of ring) {
+      cx += p[0];
+      cy += p[1];
+    }
+    cx /= ring.length;
+    cy /= ring.length;
+    const center = [cx, cy, z];
+    for (let k = 0; k < ring.length; k++) {
+      const k2 = (k + 1) % ring.length;
+      const yMid = (ring[k][1] + ring[k2][1] + cy) / 3;
+      const col = colorOf(z, yMid, 0);
+      if (sign > 0) pushTri(tris, center, ring[k], ring[k2], col);
+      else pushTri(tris, center, ring[k2], ring[k], col);
+    }
+  };
+  cap(rings[rings.length - 1], stations[stations.length - 1].z, 1);
+  cap(rings[0], stations[0].z, -1);
+}
+
+function addCylinderX(tris, cx, cy, cz, radius, halfW, color, segs) {
+  const left = [];
+  const right = [];
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const y = cy + Math.sin(a) * radius;
+    const z = cz + Math.cos(a) * radius;
+    left.push([cx - halfW, y, z]);
+    right.push([cx + halfW, y, z]);
+  }
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    const my = (left[i][1] + left[j][1]) * 0.5 - cy;
+    const mz = (left[i][2] + left[j][2]) * 0.5 - cz;
+    addQuadOutward(tris, left[i], left[j], right[j], right[i], color, [0, my, mz]);
+  }
+  const cL = [cx - halfW, cy, cz];
+  const cR = [cx + halfW, cy, cz];
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    pushTriOutward(tris, cR, right[i], right[j], color, [1, 0, 0]);
+    pushTriOutward(tris, cL, left[i], left[j], color, [-1, 0, 0]);
+  }
+}
+
+function minivanLowerColor(z, y) {
+  if (y < 0.46) return MINIVAN_CLAD;
+  if (z > 1.48 && y < 0.60) return MINIVAN_CLAD;
+  if (z < -1.46 && y < 0.58) return MINIVAN_CLAD;
+  return MINIVAN_WHITE;
+}
+
+function buildMinivanMesh() {
+  const tris = [];
+  const SEG = 3;
+  const STEP = 0.07;
+
+  // Blunt Caravan nose: wide fascia, short hood, rounded corners rather than a point.
+  // z, y0, y1, halfWidth. Nose is +Z.
+  const lowerKeys = [
+    [-1.68, 0.42, 0.54, 0.40],
+    [-1.56, 0.34, 0.82, 0.66],
+    [-1.40, 0.30, 0.98, 0.78],
+    [-1.18, 0.28, 1.02, 0.82],
+    [0.95, 0.28, 1.02, 0.82],
+    [1.14, 0.28, 0.92, 0.80],
+    [1.36, 0.30, 0.84, 0.76],
+    [1.52, 0.34, 0.78, 0.70],
+    [1.64, 0.40, 0.64, 0.56],
+  ];
+  addLoft(tris, lowerKeys, STEP, true, 0.18, SEG, (z, y) => minivanLowerColor(z, y));
+
+  // Greenhouse stops where the windshield and hatch glass take over.
+  const cabinKeys = [
+    [-1.30, 0.94, 1.36, 0.60],
+    [-1.16, 0.96, 1.56, 0.68],
+    [-0.40, 0.96, 1.64, 0.72],
+    [0.36, 0.96, 1.64, 0.72],
+    [0.56, 0.98, 1.46, 0.64],
+  ];
+  addLoft(tris, cabinKeys, STEP, false, 0.16, SEG, () => MINIVAN_WHITE);
+
+  const wheelZ = [1.02, -1.10];
+  for (const side of [-1, 1]) {
+    for (const wz of wheelZ) {
+      addCylinderX(tris, side * 0.62, 0.28, wz, 0.32, 0.14, MINIVAN_DARK, 12);
+      addCylinderX(tris, side * 0.88, 0.27, wz, 0.25, 0.10, MINIVAN_TIRE, 12);
+      addCylinderX(tris, side * 0.92, 0.27, wz, 0.12, 0.11, MINIVAN_RIM, 10);
+    }
+  }
+
+  // Long side glass on the flat cabin. Gaps read as A/B/C pillars.
+  const windows = [
+    [0.16, 0.50, 1.06, 1.46],
+    [-0.40, 0.00, 1.06, 1.50],
+    [-1.08, -0.56, 1.06, 1.46],
+  ];
+  for (const [z0, z1, y0, y1] of windows) {
+    for (const side of [-1, 1]) {
+      const x = side * 0.76;
+      addQuadOutward(
+        tris,
+        [x, y0, z0],
+        [x, y0, z1],
+        [x, y1, z1],
+        [x, y1, z0],
+        MINIVAN_GLASS,
+        [side, 0, 0]
+      );
+    }
+  }
+
+  // Big raked windshield in front of the cabin, not buried in it.
+  addQuadOutward(
+    tris,
+    [-0.54, 1.00, 1.06],
+    [0.54, 1.00, 1.06],
+    [0.44, 1.54, 0.48],
+    [-0.44, 1.54, 0.48],
+    MINIVAN_GLASS,
+    [0, 0.4, 1]
+  );
+
+  // Hatch glass sticks out past the cabin's rear cap so the back view is mostly window.
+  addBoxMesh(tris, 0, 1.26, -1.40, 0.92, 0.48, 0.10, MINIVAN_GLASS);
+
+  // Gray door molding, only along the flat middle so it stays on the skin.
+  for (const side of [-1, 1]) {
+    const x = side * 0.86;
+    addQuadOutward(
+      tris,
+      [x, 0.58, -1.05],
+      [x, 0.58, 0.78],
+      [x, 0.68, 0.78],
+      [x, 0.68, -1.05],
+      MINIVAN_CLAD,
+      [side, 0, 0]
+    );
+  }
+
+  // Protruding lamps. Pale pixels vanish on white paint, so housings are dark and lamps are emissive.
+  for (const side of [-1, 1]) {
+    const x = side * 0.36;
+    addBoxMesh(tris, x, 0.74, 1.56, 0.30, 0.14, 0.10, MINIVAN_DARK);
+    addBoxMesh(tris, x, 0.75, 1.62, 0.22, 0.09, 0.08, MINIVAN_HEADLIGHT, true);
+    addBoxMesh(tris, x, 0.64, 1.60, 0.16, 0.055, 0.06, MINIVAN_AMBER, true);
+  }
+  addBoxMesh(tris, 0, 0.74, 1.58, 0.22, 0.12, 0.08, MINIVAN_DARK);
+  addBoxMesh(tris, 0, 0.74, 1.63, 0.18, 0.032, 0.05, MINIVAN_CHROME);
+
+  for (const side of [-1, 1]) {
+    addBoxMesh(tris, side * 0.58, 0.80, -1.58, 0.16, 0.40, 0.10, MINIVAN_TAILLIGHT, true);
+  }
+  addBoxMesh(tris, 0, 0.50, -1.62, 0.24, 0.11, 0.06, MINIVAN_PLATE);
+  // Rear-facing only, so it does not sit on the roof in the front view.
+  addQuadOutward(
+    tris,
+    [-0.10, 1.48, -1.46],
+    [0.10, 1.48, -1.46],
+    [0.10, 1.54, -1.46],
+    [-0.10, 1.54, -1.46],
+    MINIVAN_TAILLIGHT,
+    [0, 0.2, -1],
+    true
+  );
+
+  addBoxMesh(tris, -0.90, 1.10, 0.62, 0.16, 0.11, 0.16, MINIVAN_DARK);
+  addBoxMesh(tris, 0.90, 1.10, 0.62, 0.16, 0.11, 0.16, MINIVAN_DARK);
+
+  return tris;
+}
+
+/**
  * Lightweight Rally / Sport Car (Impreza / Miata / Civic style):
  * Low-slung wide street/rally stance, smaller street tires, sculpted hood with
  * rally scoop, sleek low cabin with B-pillar windows, twin exhausts, and rear wing.
@@ -1982,7 +2326,158 @@ function generateVehicleSpriteSheet(boxes, filename) {
   console.log(`Generated assets/${filename} (${sheetW}x${FH}, ${FRAMES} angles)`);
 }
 
+function renderTriangleFrame(tris, yawRad, fw, fh, shadeOpts = {}) {
+  const rgba = Buffer.alloc(fw * fh * 4);
+  const zbuf = new Float32Array(fw * fh).fill(Infinity);
+  const ambient = shadeOpts.ambient ?? 0.52;
+  const diffuse = shadeOpts.diffuse ?? 0.48;
+
+  const pitch = -0.26;
+  const cy = Math.cos(yawRad);
+  const sy = Math.sin(yawRad);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+
+  const lx = -0.35;
+  const ly = 0.85;
+  const lz = -0.4;
+  const llen = Math.hypot(lx, ly, lz);
+
+  const camDist = 6.2;
+  const focal = 92;
+
+  function transform(x, y, z) {
+    const yc = y - 0.85;
+    const rx = x * cy - z * sy;
+    const rz = x * sy + z * cy;
+    const py = yc * cp - rz * sp;
+    const pz = yc * sp + rz * cp + camDist;
+    return {
+      x: fw * 0.5 + (rx * focal) / pz,
+      y: fh * 0.56 - (py * focal) / pz,
+      z: pz,
+    };
+  }
+
+  function transformNormal(nx, ny, nz) {
+    const rx = nx * cy - nz * sy;
+    const rz = nx * sy + nz * cy;
+    const py = ny * cp - rz * sp;
+    const pz = ny * sp + rz * cp;
+    return [rx, py, pz];
+  }
+
+  function rasterTri(v0, v1, v2, r, g, b) {
+    const minX = clamp(Math.floor(Math.min(v0.x, v1.x, v2.x)), 0, fw - 1);
+    const maxX = clamp(Math.ceil(Math.max(v0.x, v1.x, v2.x)), 0, fw - 1);
+    const minY = clamp(Math.floor(Math.min(v0.y, v1.y, v2.y)), 0, fh - 1);
+    const maxY = clamp(Math.ceil(Math.max(v0.y, v1.y, v2.y)), 0, fh - 1);
+    const denom = (v1.y - v2.y) * (v0.x - v2.x) + (v2.x - v1.x) * (v0.y - v2.y);
+    if (Math.abs(denom) < 1e-5) return;
+
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const px = x + 0.5;
+        const py = y + 0.5;
+        const w0 = ((v1.y - v2.y) * (px - v2.x) + (v2.x - v1.x) * (py - v2.y)) / denom;
+        const w1 = ((v2.y - v0.y) * (px - v2.x) + (v0.x - v2.x) * (py - v2.y)) / denom;
+        const w2 = 1 - w0 - w1;
+        if (w0 >= -0.001 && w1 >= -0.001 && w2 >= -0.001) {
+          const z = w0 * v0.z + w1 * v1.z + w2 * v2.z;
+          const idx = y * fw + x;
+          if (z < zbuf[idx]) {
+            zbuf[idx] = z;
+            const p = idx * 4;
+            rgba[p] = clamp(Math.round(r), 0, 255);
+            rgba[p + 1] = clamp(Math.round(g), 0, 255);
+            rgba[p + 2] = clamp(Math.round(b), 0, 255);
+            rgba[p + 3] = 255;
+          }
+        }
+      }
+    }
+  }
+
+  for (const tri of tris) {
+    const [tnx, tny, tnz] = transformNormal(tri.n[0], tri.n[1], tri.n[2]);
+    if (tnz > 0.25) continue;
+    const ndl = Math.max(0, (tnx * lx + tny * ly + tnz * lz) / llen);
+    let shade = ambient + diffuse * ndl;
+    if (tri.emissive) shade = Math.max(shade, 0.9);
+    shade = Math.min(1, shade);
+    const r = tri.color[0] * shade;
+    const g = tri.color[1] * shade;
+    const b = tri.color[2] * shade;
+    rasterTri(transform(tri.a[0], tri.a[1], tri.a[2]), transform(tri.b[0], tri.b[1], tri.b[2]), transform(tri.c[0], tri.c[1], tri.c[2]), r, g, b);
+  }
+
+  const outlined = Buffer.from(rgba);
+  for (let y = 1; y < fh - 1; y++) {
+    for (let x = 1; x < fw - 1; x++) {
+      const idx = (y * fw + x) * 4;
+      if (rgba[idx + 3] !== 0) continue;
+      const hasNeighbor =
+        rgba[((y - 1) * fw + x) * 4 + 3] > 0 ||
+        rgba[((y + 1) * fw + x) * 4 + 3] > 0 ||
+        rgba[(y * fw + (x - 1)) * 4 + 3] > 0 ||
+        rgba[(y * fw + (x + 1)) * 4 + 3] > 0;
+      if (hasNeighbor) {
+        outlined[idx] = 14;
+        outlined[idx + 1] = 16;
+        outlined[idx + 2] = 22;
+        outlined[idx + 3] = 255;
+      }
+    }
+  }
+  return outlined;
+}
+
+function generateMeshSpriteSheet(tris, filename, shadeOpts) {
+  const FRAMES = 16;
+  const FW = 64;
+  const FH = 48;
+  const sheetW = FRAMES * FW;
+  const sheet = Buffer.alloc(sheetW * FH * 4);
+
+  for (let i = 0; i < FRAMES; i++) {
+    const yaw = (i / FRAMES) * Math.PI * 2;
+    const frame = renderTriangleFrame(tris, yaw, FW, FH, shadeOpts);
+    for (let y = 0; y < FH; y++) {
+      const srcOff = y * FW * 4;
+      const dstOff = (y * sheetW + i * FW) * 4;
+      frame.copy(sheet, dstOff, srcOff, srcOff + FW * 4);
+    }
+  }
+
+  fs.writeFileSync(path.join(ASSETS_DIR, filename), encodePNG(sheetW, FH, sheet));
+  console.log(`Generated assets/${filename} (${sheetW}x${FH}, ${FRAMES} angles, ${tris.length} tris)`);
+}
+
+function buildTrailerModel(bedLength) {
+  const WOOD = [122, 84, 48];
+  const FRAME = [48, 52, 58];
+  const TIRE = [24, 24, 28];
+  const RIM = [175, 182, 192];
+  const TAILLIGHT = [245, 38, 42];
+  const len = bedLength;
+  return [
+    makeBox(0, 0.42, -0.15, 1.35, 0.16, len, WOOD),
+    makeBox(0, 0.28, -0.15, 1.2, 0.12, len * 0.92, FRAME),
+    makeBox(0, 0.36, len * 0.55, 0.18, 0.1, 0.7, FRAME),
+    makeBox(-0.62, 0.28, -0.35, 0.28, 0.5, 0.5, TIRE),
+    makeBox(0.62, 0.28, -0.35, 0.28, 0.5, 0.5, TIRE),
+    makeBox(-0.62, 0.28, 0.15, 0.28, 0.5, 0.5, TIRE),
+    makeBox(0.62, 0.28, 0.15, 0.28, 0.5, 0.5, TIRE),
+    makeBox(-0.62, 0.28, -0.35, 0.12, 0.22, 0.22, RIM),
+    makeBox(0.62, 0.28, -0.35, 0.12, 0.22, 0.22, RIM),
+    makeBox(-0.48, 0.55, -len * 0.55, 0.16, 0.16, 0.08, TAILLIGHT),
+    makeBox(0.48, 0.55, -len * 0.55, 0.16, 0.16, 0.08, TAILLIGHT),
+  ];
+}
+
 const spritesOnly = process.argv.includes('--sprites-only');
+const minivanOnly = process.argv.includes('--minivan-only');
+const trailersOnly = process.argv.includes('--trailers-only');
 const mapsOnly = process.argv.includes('--maps-only');
 const sceneryOnly = process.argv.includes('--scenery-only');
 const cupArg = process.argv.find((a) => a.startsWith('--cup='));
@@ -1990,7 +2485,13 @@ const mapArg = process.argv.find((a) => a.startsWith('--map='));
 const filterCup = cupArg ? cupArg.slice('--cup='.length) : null;
 const filterMap = mapArg ? mapArg.slice('--map='.length) : null;
 
-if (sceneryOnly) {
+if (minivanOnly) {
+  generateMeshSpriteSheet(buildMinivanMesh(), 'minivan-sprites.png', { ambient: 0.68, diffuse: 0.32 });
+} else if (trailersOnly) {
+  generateVehicleSpriteSheet(buildTrailerModel(1.15), 'trailer-small-sprites.png');
+  generateVehicleSpriteSheet(buildTrailerModel(1.55), 'trailer-medium-sprites.png');
+  generateVehicleSpriteSheet(buildTrailerModel(2.05), 'trailer-large-sprites.png');
+} else if (sceneryOnly) {
   for (const mapDef of MAPS) {
     if (filterCup && (mapDef.cup || 'green-circle') !== filterCup) continue;
     if (filterMap && mapDef.id !== filterMap) continue;
@@ -2032,6 +2533,10 @@ if (sceneryOnly) {
     generateVehicleSpriteSheet(buildSUVModel(), 'suv-sprites.png');
     generateVehicleSpriteSheet(buildCherokeeModel(), 'cherokee-sprites.png');
     generateVehicleSpriteSheet(buildTruckModel(), 'truck-sprites.png');
+    generateMeshSpriteSheet(buildMinivanMesh(), 'minivan-sprites.png', { ambient: 0.68, diffuse: 0.32 });
+    generateVehicleSpriteSheet(buildTrailerModel(1.15), 'trailer-small-sprites.png');
+    generateVehicleSpriteSheet(buildTrailerModel(1.55), 'trailer-medium-sprites.png');
+    generateVehicleSpriteSheet(buildTrailerModel(2.05), 'trailer-large-sprites.png');
   }
 }
 

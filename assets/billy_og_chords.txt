@@ -1,0 +1,31 @@
+Song: billy_og
+Generated: 12/17/2026
+Key: F#m | Tempo: 152 BPM | Time: 4/4 | Chords: F#m B E D E7 D7
+
+CHORD PROGRESSION:
+==================
+
+|    M1 F#m        |    M2 F#m        |    M3 F#m        |    M4 F#m        |
+|    M5 F#m B      |    M6 B          |    M7 B          |    M8 E          |
+|    M9 E          |   M10 E          |   M11 E          |   M12 E          |
+|   M13 E D        |   M14 D          |   M15 D E7       |   M16 E7         |
+|   M17 E          |   M18 E7 D       |   M19 D E        |   M20 E F#m      |
+|   M21 F#m E      |   M22 E D        |   M23 D          |   M24 E          |
+|   M25 F#m        |   M26 F#m        |   M27 F#m        |   M28 F#m        |
+|   M29 F#m B      |   M30 B          |   M31 F#m        |   M32 F#m E      |
+|   M33 E          |   M34 E          |   M35 E          |   M36 E          |
+|   M37 D          |   M38 D          |   M39 E          |   M40 E          |
+|   M41 D E        |   M42 E D        |   M43 D E        |   M44 E          |
+|   M45 F#m        |   M46 E          |   M47 E D E      |   M48 E          |
+|   M49 E F#m      |   M50 F#m        |   M51 F#m        |   M52 F#m        |
+|   M53 B          |   M54 B          |   M55 F#m        |   M56 F#m        |
+|   M57 F#m        |   M58 E D        |   M59 D E7       |   M60 E7 D7      |
+|   M61 D7 D       |   M62 D D7       |   M63 D7 E7 E    |   M64 E          |
+|   M65 E          |   M66 E          |   M67 D E        |   M68 E          |
+|   M69 F#m E      |   M70 E D        |   M71 D          |   M72 E F#m      |
+|   M73 F#m        |   M74 F#m        |   M75 F#m        |   M76 F#m        |
+|   M77 F#m B      |   M78 B          |   M79 F#m        |   M80 F#m        |
+|   M81 F#m        |   M82 F#m        |   M83 E7 D       |   M84 D E7 D     |
+|   M85 D          |   M86 D          |   M87 D E7       |   M88 E7         |
+|   M89 E          |   M90 E          |   M91 E          |   M92 E          |
+|   M93 E          |   M94 E          |   M95 -          |   M96 -          |

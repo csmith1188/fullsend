@@ -71,8 +71,8 @@ export class MarketplaceManager {
     return { ok: true, listing: res.listing };
   }
 
-  async buyRainforestPart(partId, qualityId, playerStore) {
-    const res = await shopPost('/api/shop/rainforest/part', { partId, qualityId });
+  async buyRainforestPart(partId, qualityId, playerStore, shopId = 'rainforest') {
+    const res = await shopPost('/api/shop/rainforest/part', { partId, qualityId, shopId });
     if (!res.ok) return res;
     if (res.player && playerStore) playerStore.applyServerState(res.player);
     return {
@@ -84,8 +84,8 @@ export class MarketplaceManager {
     };
   }
 
-  async buyRainforestChassis(chassisId, qualityId, playerStore, colorIdx = null) {
-    const res = await shopPost('/api/shop/rainforest/chassis', { chassisId, qualityId, colorIdx });
+  async buyRainforestChassis(chassisId, qualityId, playerStore, colorIdx = null, shopId = 'rainforest') {
+    const res = await shopPost('/api/shop/rainforest/chassis', { chassisId, qualityId, colorIdx, shopId });
     if (!res.ok) return res;
     if (res.player && playerStore) playerStore.applyServerState(res.player);
     return {

@@ -293,9 +293,16 @@ export function renderHUD(ctx, state, assets) {
   // --- Top-left: Mode / Rank & Lap ---
   const sessionMode = state.sessionMode || 'TOURNAMENT';
   const totalLaps = state.totalLaps ?? TOTAL_LAPS;
-  drawPanel(ctx, 8, 6, 134, 42);
+  drawPanel(ctx, 8, 6, sessionMode === 'WORLD' ? 168 : 134, 42);
 
-  if (sessionMode === 'PRACTICE') {
+  if (sessionMode === 'WORLD') {
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillStyle = player.exploded ? '#ff4d4d' : '#ffe047';
+    ctx.fillText(player.exploded ? 'WRECKED' : 'CEDAR VALLEY', 14, 10);
+    ctx.font = '10px "Courier New", monospace';
+    ctx.fillStyle = '#52ffff';
+    ctx.fillText(state.worldClock || 'ON THE ROAD', 14, 28);
+  } else if (sessionMode === 'PRACTICE') {
     ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = player.exploded ? '#ff4d4d' : '#ffe047';
     ctx.fillText(player.exploded ? 'WRECKED' : 'PRACTICE', 14, 10);
@@ -575,10 +582,11 @@ export function renderHUD(ctx, state, assets) {
     ctx.textAlign = 'left';
   }
 
-  // Draw racer dots on minimap
+  // Draw racer dots on minimap (open world: local humans only)
   const trackSize = state.track ? state.track.getSize() : 1024;
   for (const r of racers) {
     if (r.disconnected || r.dnfReason === 'quit') continue;
+    if (sessionMode === 'WORLD' && !r.isHuman && !r.isPlayer) continue;
     const rx = mx + (r.x / trackSize) * mapSize;
     const ry = my + (r.y / trackSize) * mapSize;
     if (r.isPlayer) {
@@ -642,7 +650,7 @@ export function renderHUD(ctx, state, assets) {
       : 'WAITING FOR RACERS...';
     ctx.fillText(subTxt, SCREEN_W * 0.5, 84);
     ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && player.wrongWay) {
+  } else if (mode === 'RACING' && player.wrongWay && sessionMode !== 'WORLD') {
     if (Math.floor(raceTime * 6) % 2 === 0) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 18px "Courier New", monospace';
@@ -866,16 +874,20 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
     }
   }
 
-  // --- Top-left: P1/P2 Tag + Rank/Mode + Lap + Time ---
-  drawPanel(ctx, 6, 4, 136, 30);
-  ctx.fillStyle = accent;
-  ctx.fillRect(8, 6, 18, 11);
-  ctx.font = 'bold 9px "Courier New", monospace';
-  ctx.fillStyle = '#08101c';
-  ctx.fillText(`P${playerNum}`, 11, 7);
+  // --- Top-left: P1/P2 Tag + Rank/Mode + Lap + Time (open world: none; time sits under the minimap) ---
+  if (sessionMode !== 'WORLD') {
+    drawPanel(ctx, 6, 4, 136, 30);
+    ctx.fillStyle = accent;
+    ctx.fillRect(8, 6, 18, 11);
+    ctx.font = 'bold 9px "Courier New", monospace';
+    ctx.fillStyle = '#08101c';
+    ctx.fillText(`P${playerNum}`, 11, 7);
+  }
 
   const remainingCount = racers.reduce((acc, r) => acc + (r.exploded ? 0 : 1), 0);
-  if (sessionMode === 'PRACTICE') {
+  if (sessionMode === 'WORLD') {
+    // No top-left card in the open world.
+  } else if (sessionMode === 'PRACTICE') {
     ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = racer.exploded ? '#ff4d4d' : '#ffe047';
     ctx.fillText(racer.exploded ? 'WRECKED' : 'PRACTICE', 30, 7);
@@ -1169,7 +1181,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
       }
     });
     ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && racer.wrongWay) {
+  } else if (mode === 'RACING' && racer.wrongWay && sessionMode !== 'WORLD') {
     if (Math.floor(raceTime * 6) % 2 === 0) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 14px "Courier New", monospace';
@@ -1184,6 +1196,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
 
 export function renderSplitScreenHUD(ctx, state, assets) {
   const halfH = Math.floor(SCREEN_H / 2);
+  const sessionMode = state.sessionMode || 'TOURNAMENT';
 
   // Per-player HUDs
   renderSplitViewportHUD(ctx, state.player, 1, state, 0, halfH, assets);
@@ -1204,6 +1217,18 @@ export function renderSplitScreenHUD(ctx, state, assets) {
   const my = Math.round(halfH - mapSize * 0.5);
   drawPanel(ctx, mx - 3, my - 3, mapSize + 6, mapSize + 6);
   ctx.drawImage(assets.minimapCanvas, mx, my, mapSize, mapSize);
+
+  // Open world: time of day only, directly below the shared minimap
+  if (sessionMode === 'WORLD' && state.worldTime) {
+    const timeH = 12;
+    const timeY = my + mapSize + 5;
+    drawPanel(ctx, mx - 3, timeY, mapSize + 6, timeH);
+    ctx.font = 'bold 8px "Courier New", monospace';
+    ctx.fillStyle = '#ffe047';
+    ctx.textAlign = 'center';
+    ctx.fillText(state.worldTime, mx + mapSize * 0.5, timeY + 2);
+    ctx.textAlign = 'left';
+  }
 
   const mapName = state.track && state.track.mapDef ? state.track.mapDef.name : '';
   let badgeTop = my - 3;
@@ -1235,6 +1260,7 @@ export function renderSplitScreenHUD(ctx, state, assets) {
 
   const trackSize = state.track ? state.track.getSize() : 1024;
   for (const r of state.racers) {
+    if (sessionMode === 'WORLD' && r.playerNum !== 1 && r.playerNum !== 2) continue;
     const rx = mx + (r.x / trackSize) * mapSize;
     const ry = my + (r.y / trackSize) * mapSize;
     if (r.playerNum === 1) {

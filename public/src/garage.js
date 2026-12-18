@@ -13,21 +13,16 @@ import {
   getBuildColorIdx,
   getAllInstalledParts,
   getInstalledPartsForSlot,
+  buildHasPartId,
   isUnlimitedSlot,
   PART_GARAGE_SPACE,
+  LIVERY_COLORS,
 } from './parts-data.js';
+import { computeBuildStatsWithCargo } from './cargo.js';
+import { MINIVAN_COLOR } from './world-drive.js';
 
-export const LIVERY_COLORS = [
-  { name: 'COBALT', rgb: [45, 165, 255], hex: '#2da5ff' },
-  { name: 'CRIMSON', rgb: [245, 62, 54], hex: '#f53e36' },
-  { name: 'SUNBURST', rgb: [255, 198, 36], hex: '#ffc624' },
-  { name: 'TOXIC', rgb: [62, 224, 96], hex: '#3ee060' },
-  { name: 'AMETHYST', rgb: [186, 86, 255], hex: '#ba56ff' },
-  { name: 'TANGERINE', rgb: [255, 128, 36], hex: '#ff8024' },
-  { name: 'BAJA TEAL', rgb: [48, 214, 206], hex: '#30d6ce' },
-  { name: 'RALLY MAGENTA', rgb: [245, 76, 172], hex: '#f54cac' },
-  { name: 'ARCTIC SILVER', rgb: [212, 226, 244], hex: '#d4e2f4' },
-];
+// Livery data lives in parts-data.js (shared with the server); re-exported here for existing imports.
+export { LIVERY_COLORS };
 
 export class GarageController {
   constructor(playerStore, callbacks = {}) {
@@ -38,6 +33,8 @@ export class GarageController {
     this.viewOnly = false;
     this.inspectedListing = null;
     this.previewBuildIdx = null;
+    /** Non-fleet vehicle shown by pause VIEW CAR (e.g. Mom's Minivan). */
+    this.previewBuild = null;
     this.baseSuvImg = null;
     this.bodyBaseSheets = {};
     this.previewSheets = new Map();
@@ -50,10 +47,22 @@ export class GarageController {
     this.previewSheets.clear();
   }
 
-  setViewOnly(viewOnly, inspectedListing = null) {
+  setViewOnly(viewOnly, inspectedListing = null, previewBuildIdx = null, previewBuild = null) {
     this.viewOnly = Boolean(viewOnly);
     this.inspectedListing = this.viewOnly ? (inspectedListing || null) : null;
-    this.previewBuildIdx = this.viewOnly && !this.inspectedListing ? this.store.getActiveIndex() : null;
+    this.previewBuild = (this.viewOnly && !this.inspectedListing && previewBuild) ? previewBuild : null;
+    if (!this.viewOnly || this.inspectedListing || this.previewBuild) {
+      this.previewBuildIdx = null;
+    } else if (Number.isInteger(previewBuildIdx) && previewBuildIdx >= 0) {
+      this.previewBuildIdx = previewBuildIdx;
+    } else {
+      this.previewBuildIdx = this.store.getActiveIndex();
+    }
+  }
+
+  /** Pause "VIEW CAR" locks inspection to the current vehicle — no fleet switching. */
+  isPauseCarView() {
+    return Boolean(this.viewOnly && !this.inspectedListing);
   }
 
   isViewOnly() {
@@ -74,7 +83,14 @@ export class GarageController {
     }
   }
 
+  /** The non-fleet vehicle pause VIEW CAR is showing, if any. */
+  getPreviewBuild() {
+    return this.viewOnly ? this.previewBuild : null;
+  }
+
   getDisplayedBuildIndex() {
+    // Non-fleet preview (Mom's Minivan) matches no fleet slot.
+    if (this.viewOnly && this.previewBuild) return -1;
     const builds = this.store.getBuilds();
     if (this.viewOnly && this.previewBuildIdx !== null && builds.length > 0) {
       return Math.max(0, Math.min(builds.length - 1, this.previewBuildIdx));
@@ -84,6 +100,8 @@ export class GarageController {
 
   selectDisplayedBuild(idx) {
     if (this.inspectedListing) return;
+    // Pause VIEW CAR is locked to the current vehicle.
+    if (this.isPauseCarView()) return;
     const builds = this.store.getBuilds();
     if (builds.length === 0) return;
     const clamped = Math.max(0, Math.min(builds.length - 1, idx));
@@ -101,11 +119,29 @@ export class GarageController {
     this.syncUI();
   }
 
+  _cargoState() {
+    return {
+      builds: this.store.getBuilds(),
+      inventory: this.store.getInventory(),
+      activeBuildIdx: this.store.getActiveIndex(),
+    };
+  }
+
   _buildWithStats(b) {
     if (!b) return null;
-    const stats = computeBuildStats(b);
+    // FaceSpace inspect listings are not the player's fleet — skip cargo.
+    // Mom's Minivan is not in the fleet either — no cargo, fixed white paint.
+    const outsideFleet = b.isMinivan || (this.inspectedListing && this.inspectedListing.build === b);
+    const stats = outsideFleet
+      ? computeBuildStats(b)
+      : computeBuildStatsWithCargo(b, this._cargoState());
     const colIdx = getBuildColorIdx(b);
     const col = LIVERY_COLORS[colIdx] || LIVERY_COLORS[0];
+    if (b.isMinivan) {
+      const [r, g, bl] = MINIVAN_COLOR;
+      const hex = `#${[r, g, bl].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+      return { build: b, stats, colorIdx: colIdx, color: MINIVAN_COLOR, colorHex: hex };
+    }
     return { build: b, stats, colorIdx: colIdx, color: col.rgb, colorHex: col.hex };
   }
 
@@ -122,6 +158,9 @@ export class GarageController {
   getDisplayedBuildWithStats() {
     if (this.viewOnly && this.inspectedListing && this.inspectedListing.build) {
       return this._buildWithStats(this.inspectedListing.build);
+    }
+    if (this.viewOnly && this.previewBuild) {
+      return this._buildWithStats(this.previewBuild);
     }
     const builds = this.store.getBuilds();
     const b = builds[this.getDisplayedBuildIndex()] || this.store.getActiveBuild();
@@ -236,6 +275,12 @@ export class GarageController {
     if (!pInst || pInst.broken) return;
     const pDef = PARTS_CATALOG[pInst.partId];
     if (!pDef || !this.callbacks.onRequestSkillCheck) return;
+    if (buildHasPartId(build, pInst.partId)) {
+      if (this.callbacks.onNotice) {
+        this.callbacks.onNotice(`This vehicle already has ${pDef.name} installed (any quality).`);
+      }
+      return;
+    }
 
     this.callbacks.onRequestSkillCheck({
       action: 'install',
@@ -385,7 +430,9 @@ export class GarageController {
   drawTurntable(ctx, cx, cy, scale = 2.6) {
     const info = this.getDisplayedBuildWithStats();
     if (!info) return;
-    const sheet = this.getPreviewSheet(info.stats.body, info.colorIdx);
+    const sheet = info.build && info.build.isMinivan
+      ? this.getPreviewSheetByRgb(info.stats.body, info.color)
+      : this.getPreviewSheet(info.stats.body, info.colorIdx);
 
     ctx.save();
     ctx.imageSmoothingEnabled = false;

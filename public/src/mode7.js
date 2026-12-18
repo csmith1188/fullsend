@@ -3,9 +3,24 @@
 // - Front-to-back column heightmap projection using assets/track-map.png + assets/track-height.png
 // - Depth-sorted 16-angle SUV billboards with grounded shadows & airborne elevation separation
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
+import { getRacerSpriteSheet } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
+import { viewRollTransform } from './screen-project.js';
+import { trailerWorldPose } from './physics.js';
+import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
+import { getStructureTexture, getStructureTexturePixels } from './structure-textures.js';
+
+const STRUCT_Z_NEAR = 4.0;
+const STRUCT_LIGHT = (() => {
+  const l = [-0.5, -0.35, 0.8];
+  const len = Math.hypot(l[0], l[1], l[2]);
+  return [l[0] / len, l[1] / len, l[2] / len];
+})();
+
+const STRUCT_LAMP_SETBACK = 4.0; // beam origin sits this far ahead of the car center
+const LAMP_HEIGHT = 2.2; // above the car's elevation
 
 const SPOT_MAX_DIST = 170;
 const SPOT_MAX_DIST_SQ = SPOT_MAX_DIST * SPOT_MAX_DIST;
@@ -235,7 +250,10 @@ export class Mode7Renderer {
 
   render(camera, racers, particles, viewport = null, options = null) {
     const ctx = this.ctx;
-    const weatherMode = getWeatherMode(options && options.weather, Boolean(options && options.isRain));
+    const weatherMode = blendDaylight(
+      getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
+      options ? options.daylight : null
+    );
     const isRain = weatherMode.isRain;
     const vpX = viewport ? viewport.x : 0;
     const vpY = viewport ? viewport.y : 0;
@@ -257,7 +275,13 @@ export class Mode7Renderer {
     ctx.fillStyle = weatherMode.skyFill;
     ctx.fillRect(0, 0, vpW, vpH);
 
-    const activeSkyStrip = this.skyStrips[weatherMode.id] || this.skyStrips.clear;
+    const daylight = Number.isFinite(weatherMode.daylight)
+      ? clamp(weatherMode.daylight, 0, 1)
+      : (options && Number.isFinite(options.daylight) ? clamp(options.daylight, 0, 1) : 1);
+    const daySkyId = weatherMode.id || 'clear';
+    const nightSkyId = nightSkyWeatherId(weatherMode);
+    const daySkyStrip = this.skyStrips[daySkyId] || this.skyStrips.clear;
+    const nightSkyStrip = this.skyStrips[nightSkyId] || this.skyStrips.night;
     const yawNorm = normalizeAngle(camera.angle) / (Math.PI * 2);
     const scrollX = Math.floor(yawNorm * this.skyStripW) % this.skyStripW;
     const skyDrawH = Math.ceil(this.skyStripH * yScale);
@@ -266,11 +290,25 @@ export class Mode7Renderer {
       ctx.fillStyle = weatherMode.skyTopFill;
       ctx.fillRect(0, 0, vpW, skyTopY);
     }
-    const firstChunk = Math.min(vpW, this.skyStripW - scrollX);
-    ctx.drawImage(activeSkyStrip, scrollX, 0, firstChunk, this.skyStripH, 0, skyTopY, firstChunk, skyDrawH);
-    if (firstChunk < vpW) {
-      const rem = vpW - firstChunk;
-      ctx.drawImage(activeSkyStrip, 0, 0, rem, this.skyStripH, firstChunk, skyTopY, rem, skyDrawH);
+    const drawSkyStrip = (strip) => {
+      const firstChunk = Math.min(vpW, this.skyStripW - scrollX);
+      ctx.drawImage(strip, scrollX, 0, firstChunk, this.skyStripH, 0, skyTopY, firstChunk, skyDrawH);
+      if (firstChunk < vpW) {
+        const rem = vpW - firstChunk;
+        ctx.drawImage(strip, 0, 0, rem, this.skyStripH, firstChunk, skyTopY, rem, skyDrawH);
+      }
+    };
+    // Crossfade day ↔ night sky strips with the same daylight factor as terrain lighting.
+    if (daylight >= 0.999 || daySkyId === nightSkyId) {
+      drawSkyStrip(daySkyStrip);
+    } else if (daylight <= 0.001) {
+      drawSkyStrip(nightSkyStrip);
+    } else {
+      drawSkyStrip(daySkyStrip);
+      ctx.save();
+      ctx.globalAlpha = 1.0 - daylight;
+      drawSkyStrip(nightSkyStrip);
+      ctx.restore();
     }
 
     // 2. Heightmap-displaced Mode 7 terrain projection (+ self-levelling flat water planes + headlights)
@@ -278,6 +316,9 @@ export class Mode7Renderer {
     const timeSec = (options && options.time) || 0;
     const spotlights = this._collectSpotlights(camera, racers, weatherMode);
     this._renderHeightTerrain(camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, waterLevelMap, timeSec, spotlights);
+    if (options && options.structures && options.structures.length) {
+      this._renderStructuresSoftware(options.structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights);
+    }
     this.terrainCtx.putImageData(this.terrainImage, 0, 0, 0, 0, vpW, vpH);
     ctx.drawImage(this.terrainCanvas, 0, 0, vpW, vpH, 0, 0, vpW, vpH);
 
@@ -285,7 +326,10 @@ export class Mode7Renderer {
     const boulders = options && options.boulders ? options.boulders : null;
     const scenery = options && options.scenery ? options.scenery : null;
     this._rivalRacerId = (options && options.rivalRacerId) || null;
-    this._renderBillboards(ctx, camera, horizonY, racers, particles, vpW, vpH, focalX, focalY, yScale, boulders, scenery, weatherMode, spotlights);
+    // Parked dummy cars draw through the racer sprite path (but cast no headlights)
+    const dummyCars = options && options.dummyCars;
+    const billboardRacers = dummyCars && dummyCars.length ? racers.concat(dummyCars) : racers;
+    this._renderBillboards(ctx, camera, horizonY, billboardRacers, particles, vpW, vpH, focalX, focalY, yScale, boulders, scenery, weatherMode, spotlights);
 
     // 4. Radial focal-point speed-line particles (>90 MPH, tilted by nose/turn/drift angle)
     this._renderSpeedLines(ctx, camera, horizonY, particles, vpW, vpH, yScale);
@@ -295,6 +339,32 @@ export class Mode7Renderer {
       this._renderRainOverlay(ctx, vpW, vpH, camera.angle, options.time || 0, weatherMode.id === 'hell');
     }
 
+    ctx.restore();
+
+    // 6. Camera roll: copy the finished viewport aside and draw it back rotated + cover-zoomed.
+    const roll = viewRollTransform(camera, vpW, vpH);
+    if (roll) this._applyViewRoll(ctx, roll, vpX, vpY, vpW, vpH);
+  }
+
+  _applyViewRoll(ctx, roll, vpX, vpY, vpW, vpH) {
+    if (!this._rollCanvas) {
+      this._rollCanvas = document.createElement('canvas');
+      this._rollCtx = this._rollCanvas.getContext('2d');
+    }
+    if (this._rollCanvas.width !== vpW || this._rollCanvas.height !== vpH) {
+      this._rollCanvas.width = vpW;
+      this._rollCanvas.height = vpH;
+    }
+    this._rollCtx.drawImage(this.canvas, vpX, vpY, vpW, vpH, 0, 0, vpW, vpH);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(vpX, vpY, vpW, vpH);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.translate(vpX + vpW * 0.5, vpY + vpH * 0.5);
+    ctx.rotate(-roll.roll);
+    ctx.scale(roll.scale, roll.scale);
+    ctx.drawImage(this._rollCanvas, -vpW * 0.5, -vpH * 0.5);
     ctx.restore();
   }
 
@@ -337,6 +407,7 @@ export class Mode7Renderer {
       spotlights.push({
         ox,
         oy,
+        oz: (r.z || 0) + LAMP_HEIGHT,
         dx: ldx,
         dy: ldy,
         minX: Math.min(ox, tipX, c1x, c2x),
@@ -385,6 +456,44 @@ export class Mode7Renderer {
     out.warm = warm;
     out.white = white;
     out.total = total;
+    return out;
+  }
+
+  /**
+   * Headlight contribution on a structure surface point with outward normal n: the terrain beam
+   * cone plus surface facing and vertical beam spread. Keep in sync with STRUCTURE_FS in mode7-webgl.js.
+   */
+  _evalStructureLight(wx, wy, wz, nx, ny, nz, spotlights, headlightGain) {
+    let warm = 0;
+    let white = 0;
+    for (let s = 0; s < spotlights.length; s++) {
+      const sp = spotlights[s];
+      // Measure from the car center: the lamp itself can poke through a wall on contact
+      const vx = wx - (sp.ox - sp.dx * STRUCT_LAMP_SETBACK);
+      const vy = wy - (sp.oy - sp.dy * STRUCT_LAMP_SETBACK);
+      const distSq = vx * vx + vy * vy;
+      if (distSq > sp.maxDistSq || distSq < 0.25) continue;
+      const dot = vx * sp.dx + vy * sp.dy;
+      if (dot <= 0 || dot * dot <= distSq * sp.cosHalfSq) continue;
+      const lz = sp.oz - wz;
+      const planeDist = nz * lz - nx * vx - ny * vy;
+      if (planeDist <= 0) continue; // lamp is behind this wall / under this roof
+      const up = Math.max(0, nz);
+      const incidence = Math.min(1, (1.5 * planeDist) / Math.sqrt(distSq + lz * lz));
+      const facing = (incidence * (1 - up) + up) * Math.min(1, planeDist / 1.5);
+      const t = clamp((-lz / Math.sqrt(distSq) - 0.12) / 0.63, 0, 1);
+      const rise = 1 - 0.9 * t * t * (3 - 2 * t);
+      const cosRatio = ((dot * dot) / distSq - sp.cosHalfSq) * sp.invCosSpan;
+      const distFalloff = 1 - distSq * sp.invMaxDistSq;
+      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * headlightGain * sp.gainMult * facing * rise;
+      if (sp.isLed) white += contrib;
+      else warm += contrib;
+    }
+    const scale = Math.min(1, 1.35 / Math.max(1e-6, warm + white));
+    const out = this._spotEval;
+    out.warm = warm * scale;
+    out.white = white * scale;
+    out.total = out.warm + out.white;
     return out;
   }
 
@@ -691,6 +800,190 @@ export class Mode7Renderer {
     }
   }
 
+  /**
+   * Software-rasterize textured structure triangles into the terrain pixel + depth buffers
+   * (2D canvas fallback for browsers without WebGL 2). Perspective-correct UVs, z-tested.
+   */
+  _renderStructuresSoftware(structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights = null) {
+    if (this._swStructSource !== structures) {
+      this._swStructSource = structures;
+      const tris = [];
+      for (const s of structures) {
+        const mesh = buildStructureMesh(s);
+        for (const slot of STRUCTURE_MESH_SLOTS) {
+          const arr = mesh[slot];
+          const tex = structureTextureFor(s, slot);
+          const step = STRUCTURE_VERTEX_FLOATS * 3;
+          for (let i = 0; i + step <= arr.length; i += step) {
+            tris.push({ v: arr.slice(i, i + step), tex });
+          }
+        }
+      }
+      this._swStructTris = tris;
+    }
+    const tris = this._swStructTris;
+    if (!tris || !tris.length) return;
+
+    const wm = weatherMode || getWeatherMode('clear');
+    const ambient = wm.ambient;
+    const headlightGain = wm.headlights ? (wm.headlightGain || 0.75) : 0;
+    const spotCount = spotlights ? spotlights.length : 0;
+    const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
+    const fogStart = MODE7.fogStart;
+    const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const out = this.terrainPixels;
+    const depthBuf = this.depthBuffer;
+    const stride = SCREEN_W * 4;
+    const camX = camera.x;
+    const camY = camera.y;
+    const camZ = camera.z;
+    const fx = Math.cos(camera.angle);
+    const fy = Math.sin(camera.angle);
+    const rx = -fy;
+    const ry = fx;
+    const halfW = vpW * 0.5;
+    const kx = focalX / MODE7.fovScale;
+    const F = STRUCTURE_VERTEX_FLOATS;
+
+    for (let t = 0; t < tris.length; t++) {
+      const tri = tris[t];
+      const v = tri.v;
+      const nx = v[5];
+      const ny = v[6];
+      const nz = v[7];
+      // Back-face cull against the camera position
+      if (nx * (camX - v[0]) + ny * (camY - v[1]) + nz * (camZ - v[2]) <= 0) continue;
+
+      // Camera-space polygon: [z, lat, hRel, u, v]
+      let poly = [];
+      let anyFront = false;
+      for (let k = 0; k < 3; k++) {
+        const o = k * F;
+        const dx = v[o] - camX;
+        const dy = v[o + 1] - camY;
+        const z = dx * fx + dy * fy;
+        if (z > STRUCT_Z_NEAR) anyFront = true;
+        poly.push([z, dx * rx + dy * ry, camZ - v[o + 2], v[o + 3], v[o + 4]]);
+      }
+      if (!anyFront) continue;
+      // Clip against the near plane
+      const clipped = [];
+      for (let k = 0; k < poly.length; k++) {
+        const a = poly[k];
+        const b = poly[(k + 1) % poly.length];
+        const aIn = a[0] >= STRUCT_Z_NEAR;
+        const bIn = b[0] >= STRUCT_Z_NEAR;
+        if (aIn) clipped.push(a);
+        if (aIn !== bIn) {
+          const s = (STRUCT_Z_NEAR - a[0]) / (b[0] - a[0]);
+          clipped.push([
+            STRUCT_Z_NEAR,
+            a[1] + (b[1] - a[1]) * s,
+            a[2] + (b[2] - a[2]) * s,
+            a[3] + (b[3] - a[3]) * s,
+            a[4] + (b[4] - a[4]) * s,
+          ]);
+        }
+      }
+      if (clipped.length < 3) continue;
+      poly = clipped;
+
+      // Project: [sx, sy, 1/z, u/z, v/z]
+      const proj = poly.map((p) => {
+        const iz = 1 / p[0];
+        return [halfW + p[1] * kx * iz, horizonY + p[2] * focalY * iz, iz, p[3] * iz, p[4] * iz];
+      });
+
+      const diff = Math.max(0, nx * STRUCT_LIGHT[0] + ny * STRUCT_LIGHT[1] + nz * STRUCT_LIGHT[2]);
+      const shade = (0.58 + 0.52 * diff) * ambient;
+      const texEntry = getStructureTexture(tri.tex);
+      const pix = getStructureTexturePixels(texEntry);
+      const avg = texEntry ? texEntry.avg : [150, 146, 140];
+
+      for (let k = 1; k < proj.length - 1; k++) {
+        const A = proj[0];
+        const B = proj[k];
+        const C = proj[k + 1];
+        const area = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0]);
+        if (Math.abs(area) < 1e-6) continue;
+        const invArea = 1 / area;
+        const minX = Math.max(0, Math.floor(Math.min(A[0], B[0], C[0])));
+        const maxX = Math.min(vpW - 1, Math.ceil(Math.max(A[0], B[0], C[0])));
+        const minY = Math.max(0, Math.floor(Math.min(A[1], B[1], C[1])));
+        const maxY = Math.min(vpH - 1, Math.ceil(Math.max(A[1], B[1], C[1])));
+        for (let py = minY; py <= maxY; py++) {
+          const cy = py + 0.5;
+          for (let px = minX; px <= maxX; px++) {
+            const cx = px + 0.5;
+            const w0 = ((B[0] - cx) * (C[1] - cy) - (B[1] - cy) * (C[0] - cx)) * invArea;
+            const w1 = ((C[0] - cx) * (A[1] - cy) - (C[1] - cy) * (A[0] - cx)) * invArea;
+            const w2 = 1 - w0 - w1;
+            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+            const iz = w0 * A[2] + w1 * B[2] + w2 * C[2];
+            const z = 1 / iz;
+            const di = px * SCREEN_H + py;
+            if (z >= depthBuf[di]) continue;
+            let r;
+            let g;
+            let b;
+            if (pix) {
+              const tu = (w0 * A[3] + w1 * B[3] + w2 * C[3]) * z;
+              const tv = (w0 * A[4] + w1 * B[4] + w2 * C[4]) * z;
+              const ix = Math.floor((tu - Math.floor(tu)) * pix.width) % pix.width;
+              const iy = Math.floor((tv - Math.floor(tv)) * pix.height) % pix.height;
+              const ti = (iy * pix.width + ix) * 4;
+              if (pix.data[ti + 3] < 128) continue;
+              r = pix.data[ti];
+              g = pix.data[ti + 1];
+              b = pix.data[ti + 2];
+            } else {
+              r = avg[0];
+              g = avg[1];
+              b = avg[2];
+            }
+            const texR = r;
+            const texG = g;
+            const texB = b;
+            r *= shade;
+            g *= shade;
+            b *= shade;
+            if (spotCount > 0) {
+              const lat = ((cx - halfW) / kx) * z;
+              const light = this._evalStructureLight(
+                camX + fx * z + rx * lat,
+                camY + fy * z + ry * lat,
+                camZ - ((cy - horizonY) / focalY) * z,
+                nx, ny, nz, spotlights, headlightGain
+              );
+              if (light.total > 0) {
+                const lift = (1 - ambient) * Math.min(1, light.total);
+                const wf = light.white / light.total;
+                r += texR * lift * (1.05 - 0.03 * wf) + 58 * light.warm + 64 * light.white;
+                g += texG * lift * (1.00 + 0.04 * wf) + 52 * light.warm + 68 * light.white;
+                b += texB * lift * (0.84 + 0.24 * wf) + 34 * light.warm + 74 * light.white;
+                r = Math.min(255, r);
+                g = Math.min(255, g);
+                b = Math.min(255, b);
+              }
+            }
+            if (z > fogStart) {
+              const f = Math.min(0.88, (z - fogStart) / fogRange);
+              r += (fogR - r) * f;
+              g += (fogG - g) * f;
+              b += (fogB - b) * f;
+            }
+            const o = py * stride + (px << 2);
+            out[o] = r > 255 ? 255 : r;
+            out[o + 1] = g > 255 ? 255 : g;
+            out[o + 2] = b > 255 ? 255 : b;
+            out[o + 3] = 255;
+            depthBuf[di] = z;
+          }
+        }
+      }
+    }
+  }
+
   _renderBillboards(ctx, camera, horizonY, racers, particles, vpW = SCREEN_W, vpH = SCREEN_H, focalX = camera.focalLength, focalY = camera.focalLength, yScale = 1.0, boulders = null, scenery = null, weatherMode = null, spotlights = null) {
     const wm = weatherMode || getWeatherMode('clear');
     const ambient = wm.ambient;
@@ -816,7 +1109,41 @@ export class Mode7Renderer {
         scale,
         frame,
         racer: r,
+        isTrailer: false,
       });
+
+      if (r.trailerLength > 0 && !r.exploded && this.assets && this.assets.trailerSheets) {
+        const sheetImg = this.assets.trailerSheets[r.trailerSheetKey] || this.assets.trailerSheets.small;
+        if (sheetImg) {
+          const pose = trailerWorldPose(r);
+          const tdx = pose.x - camX;
+          const tdy = pose.y - camY;
+          const tz = tdx * fx + tdy * fy;
+          if (tz >= 6 && tz <= 460) {
+            const tlat = tdx * rx + tdy * ry;
+            const tsx = vpW * 0.5 + (tlat * focalX) / (tz * fovScale);
+            const camToTrailer = Math.atan2(tdy, tdx);
+            const tRel = normalizeAngle(camToTrailer - pose.heading);
+            let tFrame = Math.round((tRel / (Math.PI * 2)) * SPRITE_SHEET.frames) % SPRITE_SHEET.frames;
+            if (tFrame < 0) tFrame += SPRITE_SHEET.frames;
+            drawList.push({
+              kind: 'racer',
+              z: tz,
+              sx: tsx,
+              groundSy: horizonY + ((camZ - pose.groundZ) * focalY) / tz,
+              suvSy: horizonY + ((camZ - pose.groundZ) * focalY) / tz,
+              altitude: 0,
+              scale: (46 * yScale) / tz,
+              frame: tFrame,
+              racer: r,
+              sheet: sheetImg,
+              isTrailer: true,
+              worldX: pose.x,
+              worldY: pose.y,
+            });
+          }
+        }
+      }
     }
 
     // Collect 3D dust / spark / boost particles
@@ -1110,10 +1437,11 @@ export class Mode7Renderer {
         }
       } else {
         const r = item.racer;
-        const sheet = this.assets.suvSheets.get(r.vehicleId) || this.assets.suvSheetImg;
+        const sheet = item.sheet || getRacerSpriteSheet(this.assets, r);
+        if (!sheet) continue;
         const dw = SPRITE_SHEET.frameW * item.scale;
         const dh = SPRITE_SHEET.frameH * item.scale;
-        const bounce = r.bounceOffset ? r.bounceOffset * item.scale : 0;
+        const bounce = !item.isTrailer && r.bounceOffset ? r.bounceOffset * item.scale : 0;
 
         const drawX = Math.round(item.sx - dw * 0.5);
         const drawY = Math.round(item.suvSy - dh * 0.86 - bounce);
@@ -1210,7 +1538,7 @@ export class Mode7Renderer {
           ctx.fill();
 
           // Turbo exhaust glow when boosting
-          if (r.boostTimer > 0 || r.manualBoosting) {
+          if (!item.isTrailer && (r.boostTimer > 0 || r.manualBoosting)) {
             ctx.fillStyle = 'rgba(60, 235, 255, 0.55)';
             ctx.beginPath();
             ctx.ellipse(item.sx, item.suvSy - dh * 0.22, dw * 0.22, dh * 0.12, 0, 0, Math.PI * 2);
@@ -1220,7 +1548,9 @@ export class Mode7Renderer {
           // Draw SUV frame from 16-angle sprite sheet at true 3D elevation
           const srcX = item.frame * SPRITE_SHEET.frameW;
           const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
-          const rSpot = spotCount > 0 ? this._evalSpotlightAt(r.x, r.y, spotList, headlightGain) : null;
+          const spotX = item.isTrailer && item.worldX != null ? item.worldX : r.x;
+          const spotY = item.isTrailer && item.worldY != null ? item.worldY : r.y;
+          const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotList, headlightGain) : null;
           const rWarm = rSpot ? rSpot.warm : 0;
           const rWhite = rSpot ? rSpot.white : 0;
           const rTotal = rSpot ? rSpot.total : 0;

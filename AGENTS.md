@@ -14,12 +14,14 @@ npm start                              # Run Express + WebSocket server (default
 npm run init-db                        # Initialize SQLite schema (db/init.sql -> db/database.db)
 npm run migrate                        # Run init-db + all db/migrate-*.js scripts
 npm run generate-assets                # Regenerate all track PNGs & 16-angle vehicle sprites in public/assets/
+npm run generate-structure-textures    # Create the starter structure textures in public/assets/structures/ (keeps existing files; --force overwrites)
+npm run map-editor                     # Standalone Map Editor (default http://127.0.0.1:3002), incl. Structures mode
 npm run garage-studio                  # Launch standalone Advanced Garage Studio (default http://127.0.0.1:3004)
 node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simulation across Blue Square maps
 node tools/test-part-plugins.mjs       # Verify part auto-discovery, hook stacking, and template parity
 ```
 
-Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Diagnostic endpoint: `GET /debug` (teacher-only).
+Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`, `FORMBAR_CRATE_ITEM_START_ID` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Dock crates need `API_KEY` to belong to a Formbar **Manager** (`global.users.manage`, for POST/DELETE on another user's inventory), and `FORMBAR_CRATE_ITEM_START_ID` = the first id inserted by `db/formbar-crated-chassis.sql` (run against the Formbar DB). Diagnostic endpoint: `GET /debug` (teacher-only).
 
 ---
 
@@ -30,9 +32,11 @@ Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_C
 - `routes/api.js` — Authenticated REST API:
   - `GET/PUT /api/player` — career save (`money`, `activeBuildIdx`, `builds`, `inventory`).
   - `GET /api/leaderboards`, `POST /api/leaderboards/:mapId` — shared top-6 Time Trial boards (auto-seeded with 5 rivals).
+  - `GET /api/ledger` — itemized cash ledger (per-category all-time sums + newest 500 rows) for the Office Ledger menu.
+  - `POST /api/crated/{open,load,unload,settle}` — Dock CRATED container: bare chassis stored as Formbar inventory items (`public/src/crated.js`, `lib/formbar-inventory.js`). Pending changes live in `career.crateSync` until settled on Dock close.
   - `POST /api/quiz/start`, `POST /api/quiz/answer` — server-side Mechanic Skill Check sessions (teachers auto-skip).
 - `lib/config.js`, `lib/formbar-http.js`, `lib/formbar-auth.js`, `lib/db.js`, `lib/quizbank-client.js` — Formbar 3 client/API URL split, Bearer login verify + API-key REST, Promise-wrapped `sqlite3`, QuizBank mastery client (`POST /api/mastery/question` + `POST /api/mastery/answer` to advance `task_mastery`; override/DEFAULT_URL_PICK stay local-graded).
-- `db/init.sql`, `db/init-db.js`, `db/migrate-all.js` — SQLite schema (`users`, `player_saves`, `leaderboard_entries`).
+- `db/init.sql`, `db/init-db.js`, `db/migrate-all.js` — SQLite schema (`users`, `player_saves`, `leaderboard_entries`, `ledger_entries`). Money changes call `recordLedger()` (`public/src/career-calendar.js`); `savePlayerStateRaw` flushes the queued `career.pendingLedger` rows into `ledger_entries`.
 - `server/online-server.mjs` — Authoritative 60 Hz multiplayer server over WebSocket `/ws/online` (20 Hz snapshots, matchmaking queue, AI backfill, session-authenticated upgrade).
 - `server/track-loader.mjs` — Decodes `public/assets/maps/*-{surface,height}.png` via `pngjs` and caches server-side `Track` instances.
 
@@ -40,7 +44,9 @@ Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_C
 Imported by **both** the browser client and Node.js (`server/*.mjs`, `tools/*.mjs`):
 - `public/src/config.js` — Constants (`SCREEN_W=480`, `SCREEN_H=270`, `SPEED_SCALE=2.34375`, `GEAR_RATIOS`, `SURFACE_PHYSICS`, `VEHICLES`, `applyBuildToSpec`, `applyTuneToSpec`).
 - `public/src/track-data.js` — `CUPS`, `MAPS`, `SURFACE_TYPES`, `SURFACE_COLORS`, spline/branch builders.
-- `public/src/track.js` — Runtime `Track` (surface/heightmap sampling, spline progress, branches, start grid).
+- `public/src/track.js` — Runtime `Track` (surface/heightmap sampling, spline progress, branches, start grid, structures). `getHeightAt` includes structure roofs; `getTerrainHeightAt` is raw terrain.
+- `public/src/structures.js` — `mapDef.structures` geometry: normalize/clamp, 15° angle snap, lowest-ground base seating, roof/peak profile, push-out collision, mesh builder. Rendered by `mode7-webgl.js` (3D textured mesh) and `mode7.js` (software fallback); textures load via browser-only `structure-textures.js` from `public/assets/structures/`.
+- `public/src/dummy-cars.js` — `mapDef.dummyCars` parked vehicles: normalize, look (vehicle body + paint), ground seating, and two-circle collision items that `Track.setDummyCars` appends to `track.collidableScenery` (so physics/AI/online server need no extra paths). Renderers draw `options.dummyCars` through the racer sprite path (`getDummyCarSpriteSheet` in `assets.js` tints per body+paint). It reads `VEHICLES` lazily because config.js → physics.js → dummy-cars.js is an import cycle.
 - `public/src/parts-data.js` — Chassis catalog, quality tiers, build stat calculator, and `PARTS_CATALOG` auto-discovered via `public/src/parts-registry.js` from `public/src/parts/<category>/*.js`, with deterministic plugin hooks in `public/src/part-hooks.js`.
 - `public/src/vehicle-templates.js` — Isomorphic shared vehicle template store backed by `public/data/vehicle-templates.json` (used by AI builds, teacher builds, Balance Sim, Garage Studio, and balance tests).
 - `public/src/physics.js` — 60 Hz arcade rallycross physics (`createRacer`, `stepRacerPhysics`, `resolveRacerCollisions`, `updateParticles`).
@@ -64,7 +70,7 @@ Zero-framework vanilla ES modules with a **dual-canvas** layout:
 4. **Regenerate PNGs after track or sprite edits**: Any change to `MAPS`, branches, heights, surfaces, or walls in `public/src/track-data.js` (or sprite drawing in `tools/generate-assets.mjs`) requires running `npm run generate-assets` so `public/assets/` matches runtime spline/collision math.
 5. **Keep map lists in sync**: Adding or renaming a map requires updating both `MAPS` in `public/src/track-data.js` and `MAP_PAR_TIMES` in `routes/api.js` (used for leaderboard validation and rival seeding), then running `npm run generate-assets`.
 6. **Online multiplayer snapshot parity**: If you add or change racer state fields in `public/src/physics.js` that affect physics, collisions, or prediction, update both `serializeRacerSnapshot()` in `server/online-server.mjs` and `applySnapshotToRacer()` in `public/src/online-client.js`.
-7. **Canvas-only UI**: Do not add HTML/DOM overlays or CSS forms for menus/modals. All UI lives in `public/src/canvas-ui.js` within the fixed `1280x720` coordinate space using its 5-size `FONT` scale and 16-bit `COL` palette.
+7. **Canvas-only UI**: Do not add HTML/DOM overlays or CSS forms for menus/modals. All UI lives in `public/src/canvas-ui.js` within the fixed `1280x720` coordinate space using its 5-size `FONT` scale and 16-bit `COL` palette. Every BACK button must be selectable from keyboard/gamepad: pass `focusId` (never `focusId: null`) and register it in `getBackFocusTarget()` / `BACK_BUTTON_BY_MODE` in `main.js`, or put it in the menu's own focus list.
 8. **Backward-compatible saves**: `player-store.js` migrates older SQLite JSON saves (`migrateLegacyOptions`, `ensureStockDrivetrain`). Preserve save compatibility when adding new build/part fields.
 9. **Database & secrets hygiene**: Never commit `.env`, `db/database.db`, or `db/sessions.db`. If changing SQLite schema, update `db/init.sql` and add an idempotent `db/migrate-*.js` script.
 

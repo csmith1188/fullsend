@@ -148,6 +148,7 @@ const RIVAL_VOICE_BY_BODY = Object.freeze({
   cherokee: 'david',     // 4-DOOR SUV
   suv: 'mark',           // 2-DOOR COMPACT
   car: 'ace',            // CARS
+  minivan: 'pit_girl',   // MOM'S MINIVAN
 });
 const RIVAL_TRIGGER_CLIP_SUFFIX = Object.freeze({
   passes_you: 'passes-you',
@@ -1629,6 +1630,8 @@ export class RetroAudioEngine {
       this._playTone({ freq: 210, endFreq: 68, startOffset: 0.045, duration: 0.19, volume: 0.22, wave: 'square', pan });
       this._playTone({ freq: 980, endFreq: 310, startOffset: 0.015, duration: 0.075, volume: 0.14, wave: 'pulse25', pan });
     }
+    // Keep SFX; mute part-break / tow voicelines in open world.
+    if (this._worldDriveSilent) return;
     const poolKey = causedDead ? 'partDead' : 'partBroken';
     const clip = this._pickRandom(poolKey, RADIO_POOLS[poolKey]);
     if (clip) {
@@ -2004,6 +2007,8 @@ export class RetroAudioEngine {
   }
 
   triggerRivalRadio(triggerType, rivalRacer, pan = 0, target = 'p1') {
+    // Open world: no rival/pass/forfeit voicelines under existing race conditions.
+    if (this._worldDriveSilent) return false;
     const suffix = RIVAL_TRIGGER_CLIP_SUFFIX[triggerType];
     if (!suffix || !rivalRacer || isHumanRacer(rivalRacer)) return false;
 
@@ -2156,6 +2161,7 @@ export class RetroAudioEngine {
     dt,
     target = 'p1'
   ) {
+    if (this._worldDriveSilent) return;
     radioState.lowIntegrityCooldown = Math.max(0, radioState.lowIntegrityCooldown - dt);
     radioState.pitToppedCooldown = Math.max(0, radioState.pitToppedCooldown - dt);
     radioState.wrongWayCooldown = Math.max(0, radioState.wrongWayCooldown - dt);
@@ -2335,6 +2341,7 @@ export class RetroAudioEngine {
   }
 
   updateRaceAudio(gameState, p1Throttle = 0, p2Throttle = 0, dt = 1 / 60) {
+    this._worldDriveSilent = Boolean(gameState && gameState.sessionMode === 'WORLD');
     const healthNow = performance.now();
     if (this.ctx && !this.pageHidden && healthNow - this.lastHealthCheckAt >= 500) {
       this.lastHealthCheckAt = healthNow;
@@ -2569,7 +2576,7 @@ export class RetroAudioEngine {
     }
 
     // --- Subordinate Rival Radio Callouts (Pass / Overtake & Forfeit) ---
-    if (gameState.sessionMode !== 'TIME_TRIAL' && racers.length > 1) {
+    if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'WORLD' && racers.length > 1) {
       const p1Pan = p2 ? -0.35 : 0;
       if (p1 && !p1.exploded) {
         this._updateRivalPassRadio(p1, racers, this.p1RivalPassState, p1, p2, p1Pan, 'p1', isCountdown);

@@ -7,10 +7,28 @@ export const CAREER_START = Object.freeze({ month: 6, day: 1, yearOffset: 0 });
 export const CAREER_DEADLINE = Object.freeze({ month: 7, day: 31, yearOffset: 1 });
 
 export const DAY_START_HOUR = 6;
-export const EVENING_HOUR = 18; // After 6pm: End Day; no jobs/contests/TT/online
-export const DAY_END_HOUR = 24; // Midnight — advancing hour to 24 ends the day
+export const LATE_NIGHT_MORNING_HOUR = 8; // Next morning when a day is ended at/after midnight
+export const EVENING_HOUR = 18; // Jobs and contests close after 6:00 PM
+export const BUSINESS_OPEN_HOUR = 6; // Cedar Valley shops open at 6:00 AM
+export const BUSINESS_CLOSE_HOUR = 20; // Cedar Valley shops close at 8:00 PM
+export const TOURNAMENT_ENTRY_HOUR = 12; // Saturday tournaments must be started at or before noon
+export const CONTEST_START_HOUR = 19; // Contests take place at 7:00 PM
+export const TOURNAMENT_FIRST_RACE_HOUR = 13; // Round 1 starts at 1:00 PM
+export const RACE_END_HOUR = 21; // Finishing/quitting a contest or tournament jumps to 9:00 PM
+export const DAY_END_HOUR = 24; // Midnight rolls the calendar; clock continues at 12:00 AM
 export const NOON_HOUR = 12;
+/** Open-world pace: 1 real second advances this many career minutes. */
+export const GAME_MINUTES_PER_REAL_SECOND = 2;
 export const RAINFOREST_SHIP_DAYS = 2;
+export const LEDGER_RECEIPT_CAP = 80;
+/** A day after a dry day rolls rain with this chance (1 in 5). */
+export const WEATHER_RAIN_CHANCE = 0.2;
+/** A day after a rain day rolls rain with this chance, so wet spells can run several days. */
+export const WEATHER_RAIN_FOLLOW_CHANCE = 0.3;
+/** Forecast covers today plus this many days ahead. */
+export const WEATHER_FORECAST_DAYS = 7;
+/** Bump to discard and reroll every save's forecast on its next server load. */
+export const WEATHER_FORECAST_VERSION = 2;
 
 export const WEEKDAY_NAMES = Object.freeze([
   'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT',
@@ -29,17 +47,415 @@ export function daysInMonth(month, yearOffset = 0) {
   return DAYS_IN_MONTH[m] || 30;
 }
 
+export function makeDefaultLedger() {
+  return { spent: 0, entryFees: 0, winnings: 0, sales: 0, receipts: [] };
+}
+
+/** Ledger categories shared by the server (`ledger_entries.category`) and the Ledger menu chips. */
+export const LEDGER_CATEGORIES = Object.freeze([
+  Object.freeze({ id: 'WINNINGS', label: 'WINNINGS', color: '#ffd23f' }),
+  Object.freeze({ id: 'SALES', label: 'SALES', color: '#38d86b' }),
+  Object.freeze({ id: 'PURCHASES', label: 'PURCHASES', color: '#ff9b3d' }),
+  Object.freeze({ id: 'ENTRY_FEES', label: 'ENTRY FEES', color: '#ff5c8a' }),
+  Object.freeze({ id: 'REPAIRS', label: 'REPAIRS', color: '#52e5ff' }),
+  Object.freeze({ id: 'WAGES', label: 'JOB PAY', color: '#7fa8ff' }),
+  Object.freeze({ id: 'ADJUSTMENTS', label: 'ADJUST', color: '#b8b8c8' }),
+]);
+export const LEDGER_CATEGORY_IDS = Object.freeze(LEDGER_CATEGORIES.map((c) => c.id));
+export const LEDGER_PENDING_CAP = 200;
+
+/**
+ * Map a recordLedger kind + legacy amount to a ledger category and a signed amount
+ * (+ money in, - money out). Returns null for kinds that do not move money ('note').
+ */
+export function ledgerCategoryForKind(kind, amount, label = '') {
+  const dollars = Math.round(Number(amount) || 0);
+  const mag = Math.abs(dollars);
+  switch (kind) {
+    case 'spent':
+      if (/^REPAIR\b/i.test(String(label || ''))) return { category: 'REPAIRS', signedAmount: -mag };
+      return { category: 'PURCHASES', signedAmount: -mag };
+    case 'repair': return { category: 'REPAIRS', signedAmount: -mag };
+    // Legacy convention: positive = fee paid, negative = refund.
+    case 'entry': return { category: 'ENTRY_FEES', signedAmount: -dollars };
+    case 'winnings': return { category: 'WINNINGS', signedAmount: mag };
+    case 'sales': return { category: 'SALES', signedAmount: mag };
+    case 'wages': return { category: 'WAGES', signedAmount: mag };
+    // Adjustments carry their own sign.
+    case 'adjust': return { category: 'ADJUSTMENTS', signedAmount: dollars };
+    default: return null;
+  }
+}
+
+function sanitizePendingLedgerRow(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const category = String(raw.category || '');
+  if (!LEDGER_CATEGORY_IDS.includes(category)) return null;
+  const amount = Math.round(Number(raw.amount) || 0);
+  if (!Number.isFinite(amount) || amount === 0) return null;
+  const label = String(raw.label || '').trim().slice(0, 72) || category;
+  return {
+    category,
+    label,
+    amount,
+    month: Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1))),
+    day: Math.max(1, Math.min(31, Math.round(Number(raw.day) || 1))),
+    yearOffset: Math.max(0, Math.floor(Number(raw.yearOffset) || 0)),
+    hour: Math.max(0, Math.min(24, Math.round(Number(raw.hour) || 0))),
+    minute: Math.max(0, Math.min(59, Math.round(Number(raw.minute) || 0))),
+  };
+}
+
 export function makeDefaultCareer() {
   return {
     month: CAREER_START.month,
     day: CAREER_START.day,
     yearOffset: CAREER_START.yearOffset,
     hour: DAY_START_HOUR,
+    minute: 0,
     sponsorSeen: false,
     storyWon: false,
     softLocked: false,
     pendingShipments: [],
     ttBreakSnapshot: null,
+    ledger: makeDefaultLedger(),
+    fishTrophies: [],
+    dayLog: [],
+    morningReport: null,
+    stats: makeDefaultCareerStats(),
+    contestWins: [],
+    tournamentWins: [],
+    weatherForecast: [],
+    weatherForecastVersion: WEATHER_FORECAST_VERSION,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Daily weather forecast (rolled server-side; client only reads it)
+// ---------------------------------------------------------------------------
+function sanitizeForecastEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const month = Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1)));
+  const yearOffset = Math.max(0, Math.floor(Number(raw.yearOffset) || 0));
+  const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.day) || 1)));
+  return { month, day, yearOffset, rain: Boolean(raw.rain) };
+}
+
+/**
+ * Keep career.weatherForecast covering today .. today + WEATHER_FORECAST_DAYS: drops past
+ * days and rolls rain for any missing day: WEATHER_RAIN_FOLLOW_CHANCE after a rain day,
+ * else WEATHER_RAIN_CHANCE. Already-rolled days never change. A save from an older
+ * WEATHER_FORECAST_VERSION has its whole forecast rerolled. Call only on the server, so
+ * the client cannot pick its weather. Returns true if the forecast changed.
+ */
+export function ensureWeatherForecast(career, rng = Math.random) {
+  if (!career || typeof career !== 'object') return false;
+  const todayIdx = dayIndex(career);
+  const byIdx = new Map();
+  let changed = !Array.isArray(career.weatherForecast);
+  if (career.weatherForecastVersion !== WEATHER_FORECAST_VERSION) {
+    career.weatherForecast = [];
+    career.weatherForecastVersion = WEATHER_FORECAST_VERSION;
+    changed = true;
+  }
+  for (const raw of Array.isArray(career.weatherForecast) ? career.weatherForecast : []) {
+    const entry = sanitizeForecastEntry(raw);
+    const idx = entry ? dayIndex(entry) : -1;
+    if (!entry || idx < todayIdx || idx > todayIdx + WEATHER_FORECAST_DAYS || byIdx.has(idx)) {
+      changed = true;
+      continue;
+    }
+    byIdx.set(idx, entry);
+  }
+  const out = [];
+  for (let i = 0; i <= WEATHER_FORECAST_DAYS; i++) {
+    let entry = byIdx.get(todayIdx + i);
+    if (!entry) {
+      const date = addDays(career, i);
+      // Rolled in date order, so out[i - 1] is always the day before (today has no prior roll).
+      const prevRain = i > 0 && out[i - 1].rain;
+      const chance = prevRain ? WEATHER_RAIN_FOLLOW_CHANCE : WEATHER_RAIN_CHANCE;
+      entry = { month: date.month, day: date.day, yearOffset: date.yearOffset, rain: rng() < chance };
+      changed = true;
+    }
+    out.push(entry);
+  }
+  career.weatherForecast = out;
+  return changed;
+}
+
+/** Forecast entry for a date, or null when that day has not been rolled yet. */
+export function getForecastForDate(career, dateLike) {
+  const list = Array.isArray(career?.weatherForecast) ? career.weatherForecast : [];
+  return list.find((e) => e && compareDates(e, dateLike) === 0) || null;
+}
+
+/** True when the given date (default: the career's today) is forecast to rain. */
+export function isRainyDay(career, dateLike = career) {
+  const entry = getForecastForDate(career, dateLike);
+  return Boolean(entry && entry.rain);
+}
+
+// ---------------------------------------------------------------------------
+// Trophy Room stats (server-recorded at race start/settle)
+// ---------------------------------------------------------------------------
+export const CAREER_STAT_KEYS = Object.freeze([
+  'contestsEntered', 'contestsWon', 'tournamentsEntered', 'tournamentsWon',
+]);
+export const CONTEST_WIN_CAP = 500;
+export const TOURNAMENT_WIN_CAP = 200;
+
+export function makeDefaultCareerStats() {
+  const out = {};
+  for (const k of CAREER_STAT_KEYS) out[k] = 0;
+  return out;
+}
+
+function sanitizeCareerStats(raw) {
+  const out = makeDefaultCareerStats();
+  if (!raw || typeof raw !== 'object') return out;
+  for (const k of CAREER_STAT_KEYS) {
+    const n = Math.floor(Number(raw[k]));
+    out[k] = Number.isFinite(n) && n > 0 ? Math.min(999999, n) : 0;
+  }
+  return out;
+}
+
+function sanitizeContestWin(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const str = (v) => String(v || '').trim().slice(0, 48);
+  const cupId = str(raw.cupId);
+  if (!cupId) return null;
+  const month = Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1)));
+  const yearOffset = Math.max(0, Math.floor(Number(raw.yearOffset) || 0));
+  const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.day) || 1)));
+  const payout = Math.max(0, Math.round(Number(raw.payout) || 0));
+  return {
+    cupId,
+    mapId: str(raw.mapId),
+    classId: str(raw.classId) || 'STANDARD',
+    payout: Number.isFinite(payout) ? payout : 0,
+    month,
+    day,
+    yearOffset,
+  };
+}
+
+/** Add `delta` to a Trophy Room counter (floored at 0). Returns true if it changed. */
+export function bumpCareerStat(career, key, delta = 1) {
+  if (!career || typeof career !== 'object' || !CAREER_STAT_KEYS.includes(key)) return false;
+  career.stats = sanitizeCareerStats(career.stats);
+  const before = career.stats[key];
+  career.stats[key] = Math.max(0, before + Math.round(Number(delta) || 0));
+  return career.stats[key] !== before;
+}
+
+/** Append a contest win stamped with the current career date (oldest first, capped). */
+export function recordContestWin(career, { cupId, mapId = '', classId = 'STANDARD', payout = 0 } = {}) {
+  if (!career || typeof career !== 'object') return false;
+  const row = sanitizeContestWin({
+    cupId, mapId, classId, payout, month: career.month, day: career.day, yearOffset: career.yearOffset,
+  });
+  if (!row) return false;
+  if (!Array.isArray(career.contestWins)) career.contestWins = [];
+  career.contestWins.push(row);
+  if (career.contestWins.length > CONTEST_WIN_CAP) {
+    career.contestWins.splice(0, career.contestWins.length - CONTEST_WIN_CAP);
+  }
+  return true;
+}
+
+/** Append a tournament win stamped with the current career date (oldest first, capped). */
+export function recordTournamentWin(career, { cupId, classId = 'STANDARD', payout = 0 } = {}) {
+  if (!career || typeof career !== 'object') return false;
+  const row = sanitizeContestWin({
+    cupId, classId, payout, month: career.month, day: career.day, yearOffset: career.yearOffset,
+  });
+  if (!row) return false;
+  if (!Array.isArray(career.tournamentWins)) career.tournamentWins = [];
+  career.tournamentWins.push(row);
+  if (career.tournamentWins.length > TOURNAMENT_WIN_CAP) {
+    career.tournamentWins.splice(0, career.tournamentWins.length - TOURNAMENT_WIN_CAP);
+  }
+  return true;
+}
+
+export const DAY_LOG_CAP = 12;
+export const MORNING_EVENT_CAP = 16;
+
+function sanitizeDayEvent(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const title = String(raw.title || '').trim().slice(0, 32);
+  const text = String(raw.text || '').trim().slice(0, 240);
+  if (!title && !text) return null;
+  const ev = {
+    kind: String(raw.kind || 'note').slice(0, 24),
+    title: title || 'NOTICE',
+    text,
+  };
+  if (typeof raw.key === 'string' && raw.key.trim()) ev.key = raw.key.trim().slice(0, 64);
+  return ev;
+}
+
+function sanitizeMorningReport(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const events = Array.isArray(raw.events)
+    ? raw.events.map(sanitizeDayEvent).filter(Boolean).slice(0, MORNING_EVENT_CAP)
+    : [];
+  if (!events.length) return null;
+  const month = Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1)));
+  const yearOffset = Math.max(0, Math.floor(Number(raw.yearOffset) || 0));
+  const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.day) || 1)));
+  return { month, day, yearOffset, events };
+}
+
+/** Record something that happened today; reported in tomorrow's Morning Report. */
+export function logCareerEvent(career, { kind = 'note', title = '', text = '', key = null } = {}) {
+  if (!career || typeof career !== 'object') return false;
+  const ev = sanitizeDayEvent({ kind, title, text, key });
+  if (!ev) return false;
+  if (!Array.isArray(career.dayLog)) career.dayLog = [];
+  if (ev.key && career.dayLog.some((e) => e && e.key === ev.key)) return false;
+  career.dayLog.push(ev);
+  if (career.dayLog.length > DAY_LOG_CAP) career.dayLog.splice(0, career.dayLog.length - DAY_LOG_CAP);
+  return true;
+}
+
+function ordinal(n) {
+  const v = Math.round(Number(n) || 0);
+  const s = ['TH', 'ST', 'ND', 'RD'];
+  const m = v % 100;
+  return `${v}${s[(m - 20) % 10] || s[m] || s[0]}`;
+}
+export { ordinal as formatOrdinal };
+
+/**
+ * Ordered Morning Report events for the (already advanced) career date.
+ * `yesterday` = previous day's dayLog; `notices` = advanceCareerDayOnState notices.
+ */
+export function buildMorningEvents(career, { yesterday = [], sleptIn = false, notices = [] } = {}) {
+  const events = [];
+  for (const ev of Array.isArray(yesterday) ? yesterday : []) {
+    const clean = sanitizeDayEvent(ev);
+    if (clean) events.push(clean);
+  }
+  if (sleptIn) {
+    events.push({
+      kind: 'sleptIn',
+      title: 'STAYED UP LATE',
+      text: `You were out past midnight and slept in. Today starts at ${formatHour(LATE_NIGHT_MORNING_HOUR)}.`,
+    });
+  }
+  for (const n of Array.isArray(notices) ? notices : []) {
+    if (!n) continue;
+    if (n.type === 'faceSpaceSales' && Number(n.totalEarned) > 0) {
+      const count = (n.sold?.length || 0) + (n.soldBuilds?.length || 0);
+      events.push({
+        kind: 'faceSpace',
+        title: 'FACESPACE SALES',
+        text: `${count} listing${count === 1 ? '' : 's'} sold overnight for $${Number(n.totalEarned).toLocaleString()}.`,
+      });
+    } else if (n.type === 'shipment' && n.delivered?.length) {
+      events.push({
+        kind: 'delivered',
+        title: 'DELIVERY ARRIVED',
+        text: `${n.delivered.length} Rainforest item${n.delivered.length === 1 ? '' : 's'} arrived at the garage.`,
+      });
+    } else if (n.type === 'softLock') {
+      events.push({
+        kind: 'softLock',
+        title: 'SPONSOR PULLED OUT',
+        text: 'The year is up without a championship. Your sponsor sold the garage and track. Reset your career in Settings.',
+      });
+    }
+  }
+  const arrivingToday = (Array.isArray(career?.pendingShipments) ? career.pendingShipments : [])
+    .filter((s) => s && compareDates(career, {
+      month: s.arriveMonth, day: s.arriveDay, yearOffset: s.arriveYearOffset,
+    }) === 0);
+  if (arrivingToday.length) {
+    events.push({
+      kind: 'shipmentToday',
+      title: 'RAINFOREST DELIVERY',
+      text: `${arrivingToday.length} Rainforest item${arrivingToday.length === 1 ? ' is' : 's are'} scheduled to arrive at ${formatHour(NOON_HOUR)} today.`,
+    });
+  }
+  if (isRainyDay(career)) {
+    events.push({
+      kind: 'rainToday',
+      title: 'RAIN TODAY',
+      text: 'Rain is falling all day. Contests, tournaments and time trials will run wet.',
+    });
+  }
+  if (!career?.softLocked && isSaturday(career)) {
+    events.push({
+      kind: 'tournamentDay',
+      title: 'TOURNAMENT DAY',
+      text: `Today is a tournament day. Visit a circuit by ${formatHour(TOURNAMENT_ENTRY_HOUR)} to participate.`,
+    });
+  }
+  return events.slice(0, MORNING_EVENT_CAP);
+}
+
+function sanitizeLedger(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const num = (v) => {
+    const n = Math.round(Number(v) || 0);
+    return Number.isFinite(n) ? Math.max(0, n) : 0;
+  };
+  const receipts = [];
+  if (Array.isArray(src.receipts)) {
+    for (const row of src.receipts.slice(-LEDGER_RECEIPT_CAP)) {
+      if (!row || typeof row !== 'object') continue;
+      const label = String(row.label || '').trim().slice(0, 72);
+      if (!label) continue;
+      const amount = Math.round(Number(row.amount) || 0);
+      receipts.push({
+        kind: String(row.kind || 'note').slice(0, 16),
+        label,
+        amount: Number.isFinite(amount) ? amount : 0,
+        month: Math.max(1, Math.min(12, Math.round(Number(row.month) || 1))),
+        day: Math.max(1, Math.min(31, Math.round(Number(row.day) || 1))),
+        hour: Math.max(0, Math.min(23, Math.round(Number(row.hour) || 0))),
+        minute: Math.max(0, Math.min(59, Math.round(Number(row.minute) || 0))),
+      });
+    }
+  }
+  return {
+    spent: num(src.spent),
+    entryFees: num(src.entryFees),
+    winnings: num(src.winnings),
+    sales: num(src.sales),
+    receipts,
+  };
+}
+
+const CRATE_KEY_RE = /^[a-z0-9_]{1,32}:\d{1,2}$/;
+
+function sanitizeCrateCounts(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [key, val] of Object.entries(raw)) {
+    if (!CRATE_KEY_RE.test(key)) continue;
+    const n = Math.max(0, Math.min(9999, Math.round(Number(val) || 0)));
+    if (n > 0) out[key] = n;
+  }
+  return out;
+}
+
+/**
+ * Open Dock crate session (see server settleCrated). counts = what the player has now,
+ * baseline = what Formbar held when the Dock opened, unpacked = builds made from crates
+ * this session. null when nothing is waiting to sync.
+ */
+function sanitizeCrateSync(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    counts: sanitizeCrateCounts(raw.counts),
+    baseline: sanitizeCrateCounts(raw.baseline),
+    unpacked: Array.isArray(raw.unpacked)
+      ? raw.unpacked.map((id) => String(id || '').slice(0, 64)).filter(Boolean).slice(-200)
+      : [],
   };
 }
 
@@ -53,17 +469,25 @@ export function sanitizeCareer(raw) {
   const day = Math.max(1, Math.min(maxDay, Math.round(Number(raw.day) || d.day)));
   let hour = Math.round(Number(raw.hour));
   if (!Number.isFinite(hour)) hour = d.hour;
-  hour = Math.max(DAY_START_HOUR, Math.min(DAY_END_HOUR, hour));
+  hour = Math.max(0, Math.min(DAY_END_HOUR, hour));
+  let minute = Math.round(Number(raw.minute));
+  if (!Number.isFinite(minute)) minute = 0;
+  minute = Math.max(0, Math.min(59, minute));
+  if (hour >= DAY_END_HOUR) {
+    hour = DAY_END_HOUR;
+    minute = 0;
+  }
 
   const pendingShipments = Array.isArray(raw.pendingShipments)
     ? raw.pendingShipments.map(sanitizeShipment).filter(Boolean)
     : [];
 
-  return {
+  const out = {
     month,
     day,
     yearOffset,
     hour,
+    minute,
     sponsorSeen: Boolean(raw.sponsorSeen),
     storyWon: Boolean(raw.storyWon),
     softLocked: Boolean(raw.softLocked),
@@ -71,7 +495,88 @@ export function sanitizeCareer(raw) {
     ttBreakSnapshot: raw.ttBreakSnapshot && typeof raw.ttBreakSnapshot === 'object'
       ? raw.ttBreakSnapshot
       : null,
+    ledger: sanitizeLedger(raw.ledger),
+    fishTrophies: Array.isArray(raw.fishTrophies)
+      ? raw.fishTrophies.map((name) => String(name || '').trim().slice(0, 32)).filter(Boolean).slice(0, 20)
+      : [],
+    dayLog: Array.isArray(raw.dayLog)
+      ? raw.dayLog.map(sanitizeDayEvent).filter(Boolean).slice(-DAY_LOG_CAP)
+      : [],
+    morningReport: sanitizeMorningReport(raw.morningReport),
+    crateSync: sanitizeCrateSync(raw.crateSync),
+    stats: sanitizeCareerStats(raw.stats),
+    contestWins: Array.isArray(raw.contestWins)
+      ? raw.contestWins.slice(-CONTEST_WIN_CAP).map(sanitizeContestWin).filter(Boolean)
+      : [],
+    tournamentWins: Array.isArray(raw.tournamentWins)
+      ? raw.tournamentWins.slice(-TOURNAMENT_WIN_CAP).map(sanitizeContestWin).filter(Boolean)
+      : [],
+    weatherForecast: Array.isArray(raw.weatherForecast)
+      ? raw.weatherForecast.slice(0, WEATHER_FORECAST_DAYS + 8).map(sanitizeForecastEntry).filter(Boolean)
+      : [],
+    // Legacy saves have no version (0), so the server rerolls their forecast on load.
+    weatherForecastVersion: Math.max(0, Math.floor(Number(raw.weatherForecastVersion) || 0)),
   };
+  // Carry unsaved ledger rows through re-sanitizing (ensureCareer). The server strips
+  // this field before writing career_json, so it is never persisted.
+  if (Array.isArray(raw.pendingLedger) && raw.pendingLedger.length) {
+    const pending = raw.pendingLedger.map(sanitizePendingLedgerRow).filter(Boolean).slice(-LEDGER_PENDING_CAP);
+    if (pending.length) out.pendingLedger = pending;
+  }
+  return out;
+}
+
+export function clockMinutes(career) {
+  const hour = Math.max(0, Math.min(24, Math.round(Number(career?.hour) || 0)));
+  const minute = Math.max(0, Math.min(59, Math.round(Number(career?.minute) || 0)));
+  return hour * 60 + minute;
+}
+
+export function recordLedger(career, { kind = 'note', amount = 0, label = '' } = {}) {
+  if (!career || typeof career !== 'object') return;
+  if (!career.ledger || typeof career.ledger !== 'object') career.ledger = makeDefaultLedger();
+  const ledger = career.ledger;
+  const dollars = Math.round(Number(amount) || 0);
+  const text = String(label || kind || 'NOTE').trim().slice(0, 72);
+  if ((kind === 'spent' || kind === 'repair') && dollars > 0) ledger.spent = (ledger.spent || 0) + dollars;
+  else if (kind === 'entry') ledger.entryFees = (ledger.entryFees || 0) + Math.abs(dollars);
+  else if (kind === 'winnings' && dollars > 0) ledger.winnings = (ledger.winnings || 0) + dollars;
+  else if (kind === 'sales' && dollars > 0) ledger.sales = (ledger.sales || 0) + dollars;
+  if (!Array.isArray(ledger.receipts)) ledger.receipts = [];
+  ledger.receipts.push({
+    kind: String(kind).slice(0, 16),
+    label: text,
+    amount: dollars,
+    month: career.month || 6,
+    day: career.day || 1,
+    hour: career.hour || 0,
+    minute: career.minute || 0,
+  });
+  if (ledger.receipts.length > LEDGER_RECEIPT_CAP) {
+    ledger.receipts.splice(0, ledger.receipts.length - LEDGER_RECEIPT_CAP);
+  }
+
+  // Transient queue flushed into the `ledger_entries` table on the next server save.
+  const mapped = ledgerCategoryForKind(kind, dollars, text);
+  if (mapped && mapped.signedAmount !== 0) {
+    const row = sanitizePendingLedgerRow({
+      category: mapped.category,
+      label: text,
+      amount: mapped.signedAmount,
+      month: career.month,
+      day: career.day,
+      yearOffset: career.yearOffset,
+      hour: career.hour,
+      minute: career.minute,
+    });
+    if (row) {
+      if (!Array.isArray(career.pendingLedger)) career.pendingLedger = [];
+      career.pendingLedger.push(row);
+      if (career.pendingLedger.length > LEDGER_PENDING_CAP) {
+        career.pendingLedger.splice(0, career.pendingLedger.length - LEDGER_PENDING_CAP);
+      }
+    }
+  }
 }
 
 function sanitizeShipment(raw) {
@@ -178,11 +683,15 @@ export function contestMapIndex(dateLike) {
 }
 
 export function isEvening(career) {
-  return (Number(career?.hour) || DAY_START_HOUR) > EVENING_HOUR;
+  return clockMinutes(career) > EVENING_HOUR * 60;
 }
 
 export function isAtOrBeforeEveningGate(career) {
-  return (Number(career?.hour) || DAY_START_HOUR) <= EVENING_HOUR;
+  return clockMinutes(career) <= EVENING_HOUR * 60;
+}
+
+export function isAtOrBeforeNoon(career) {
+  return clockMinutes(career) <= TOURNAMENT_ENTRY_HOUR * 60;
 }
 
 export function compareDates(a, b) {
@@ -211,13 +720,12 @@ export function canStartContest(career) {
 
 export function canStartTournament(career) {
   if (!career || career.softLocked) return false;
-  if (!isAtOrBeforeEveningGate(career)) return false;
-  return isSaturday(career);
+  if (!isSaturday(career)) return false;
+  return isAtOrBeforeNoon(career);
 }
 
 export function canStartTimeTrialOrOnline(career) {
-  if (!career) return false;
-  return isAtOrBeforeEveningGate(career);
+  return Boolean(career);
 }
 
 export function canDoJobOrInterview(career) {
@@ -233,6 +741,12 @@ export function canDoGarageAction(career) {
 export function canShop(career) {
   if (!career || career.softLocked) return false;
   return true;
+}
+
+/** Cedar Valley storefronts (Ace's, Mark's, Dusty's, Heavy Metal). Online shopping never closes. */
+export function isBusinessOpen(career) {
+  const m = clockMinutes(career);
+  return m >= BUSINESS_OPEN_HOUR * 60 && m < BUSINESS_CLOSE_HOUR * 60;
 }
 
 export function canAdvanceDay(career) {
@@ -264,16 +778,60 @@ export function formatCareerDate(career) {
   return `${wd} ${mon} ${day}`;
 }
 
-export function formatHour(hour) {
-  const h = Math.round(Number(hour) || DAY_START_HOUR);
-  if (h === 24 || h === 0) return '12AM';
-  if (h === 12) return '12PM';
-  if (h > 12) return `${h - 12}PM`;
-  return `${h}AM`;
+export function formatHour(hour, minute = 0) {
+  const h = Math.round(Number(hour) || 0);
+  const m = Math.max(0, Math.min(59, Math.round(Number(minute) || 0)));
+  const mm = String(m).padStart(2, '0');
+  if (h === 24 || h === 0) return `12:${mm}AM`;
+  if (h === 12) return `12:${mm}PM`;
+  if (h > 12) return `${h - 12}:${mm}PM`;
+  return `${h}:${mm}AM`;
 }
 
 export function formatCareerClock(career) {
-  return `${formatCareerDate(career)}  ·  ${formatHour(career?.hour)}`;
+  return `${formatCareerDate(career)}  ·  ${formatHour(career?.hour, career?.minute)}`;
+}
+
+/** 12:00 AM through just before the normal 6:00 AM start, or hour 24 from a midnight wrap. */
+export function isOvernightHour(hour) {
+  const h = Math.round(Number(hour) || 0);
+  if (!Number.isFinite(h)) return false;
+  return h >= DAY_END_HOUR || (h >= 0 && h < DAY_START_HOUR);
+}
+
+/** Morning hour used when ending the current day. Overnight endings start at 8:00 AM. */
+export function nextMorningHour(career) {
+  return isOvernightHour(career?.hour) ? LATE_NIGHT_MORNING_HOUR : DAY_START_HOUR;
+}
+
+/** Minutes the dawn and dusk windows have slid since June 1. Reverses after Dec 1. */
+export function seasonalMinuteShift(dateLike) {
+  const y = Math.max(0, Math.floor(Number(dateLike?.yearOffset) || 0));
+  const today = dayIndex(dateLike || CAREER_START);
+  const june = dayIndex({ month: 6, day: 1, yearOffset: y });
+  const dec = dayIndex({ month: 12, day: 1, yearOffset: y });
+  const span = Math.max(1, dec - june);
+  if (today >= june && today <= dec) return today - june;
+  if (today > dec) return Math.max(0, span - (today - dec));
+  const prevDec = dayIndex({ month: 12, day: 1, yearOffset: y - 1 });
+  const prevJune = dayIndex({ month: 6, day: 1, yearOffset: y - 1 });
+  const prevSpan = Math.max(1, prevDec - prevJune);
+  return Math.max(0, prevSpan - (today - prevDec));
+}
+
+/** 0 = full night, 1 = full day. Dawn and dusk each last two hours. */
+export function daylightFactor(career) {
+  const shift = seasonalMinuteShift(career);
+  const m = clockMinutes(career);
+  const dawn0 = 4 * 60 + shift;
+  const dawn1 = 6 * 60 + shift;
+  const dusk0 = 19 * 60 + shift;
+  const dusk1 = 21 * 60 + shift;
+  if (m <= dawn0) return 0;
+  if (m < dawn1) return (m - dawn0) / (dawn1 - dawn0);
+  if (m <= dusk0) return 1;
+  if (m < dusk1) return 1 - (m - dusk0) / (dusk1 - dusk0);
+  return 0;
 }
 
 export const SPONSOR_MODAL_TEXT =
@@ -297,7 +855,7 @@ export function assertCareerAction(career, action) {
         return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
       }
       if (!isAtOrBeforeEveningGate(c)) {
-        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Too late — end the day instead.' };
+        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Contests close after 6:00 PM.' };
       }
       if (!isContestDay(c)) {
         return { ok: false, status: 400, code: 'CAREER_WEEKDAY', error: 'Contests run Sunday through Friday.' };
@@ -307,18 +865,15 @@ export function assertCareerAction(career, action) {
       if (c.softLocked) {
         return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
       }
-      if (!isAtOrBeforeEveningGate(c)) {
-        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Too late — end the day instead.' };
-      }
       if (!isSaturday(c)) {
         return { ok: false, status: 400, code: 'CAREER_WEEKDAY', error: 'Tournaments only run on Saturday.' };
+      }
+      if (!isAtOrBeforeNoon(c)) {
+        return { ok: false, status: 400, code: 'CAREER_NOON', error: 'Tournaments must be started at or before 12:00 PM.' };
       }
       return { ok: true };
     case 'timeTrial':
     case 'online':
-      if (!isAtOrBeforeEveningGate(c)) {
-        return { ok: false, status: 400, code: 'CAREER_EVENING', error: 'Time Trials and Online close after 6PM.' };
-      }
       return { ok: true };
     case 'job':
       if (c.softLocked) {
@@ -336,6 +891,19 @@ export function assertCareerAction(career, action) {
     case 'shop':
       if (c.softLocked) {
         return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      return { ok: true };
+    case 'localShop':
+      if (c.softLocked) {
+        return { ok: false, status: 403, code: 'CAREER_SOFT_LOCKED', error: 'Career locked. Reset in Settings.' };
+      }
+      if (!isBusinessOpen(c)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'CAREER_BUSINESS_CLOSED',
+          error: `Closed. Open ${formatHour(BUSINESS_OPEN_HOUR)} to ${formatHour(BUSINESS_CLOSE_HOUR)}.`,
+        };
       }
       return { ok: true };
     case 'advanceDay':

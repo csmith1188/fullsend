@@ -4,6 +4,8 @@
 
 import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, SPEED_TO_MPH, applyBuildToSpec, getVehicleHeight } from './config.js';
 import { SURFACE_TYPES, SCENERY_TYPES } from './track-data.js';
+import { STRUCTURE_RACER_MARGIN, structurePushOut } from './structures.js';
+import { dummyColorToHex } from './dummy-cars.js';
 import {
   REQUIRED_SLOTS,
   OPTIONAL_SLOTS,
@@ -358,6 +360,7 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     spec: vehicleSpec,
     baseSpec,
     liveBuild,
+    cargoWeightLbs: Math.max(0, Number(options && options.cargoWeightLbs) || Number(vehicleSpec.cargoWeightLbs) || 0),
     _partHooks: compiledHooks,
     capabilities: mergedCapabilities,
     partState: {},
@@ -494,8 +497,75 @@ export function updateParticles(particles, dt) {
   }
 }
 
+/**
+ * Instant wrecks (OOB, drowning) skip progressive single-part breakage, so they
+ * break 1–3 random intact parts here (at least 1 required, if any remain).
+ * Uses the racer's seeded PRNG so client, replay verifier, and online server agree.
+ */
+function breakPartsOnInstantWreck(racer, reason) {
+  if (racer.deferPartBreakageToServer) return;
+  if (!racer.liveBuild || !racer.liveBuild.parts) return;
+  if (!Array.isArray(racer.brokenPartUids)) racer.brokenPartUids = [];
+  if (!Array.isArray(racer.brokenEvents)) racer.brokenEvents = [];
+
+  const intactRequired = [];
+  for (const slot of REQUIRED_SLOTS) {
+    const inst = racer.liveBuild.parts[slot.key];
+    if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
+      intactRequired.push({ slotKey: slot.key, inst, isOptional: false });
+    }
+  }
+  const intactOptional = [];
+  for (const slot of OPTIONAL_SLOTS) {
+    for (const inst of getInstalledPartsForSlot(racer.liveBuild, slot.key)) {
+      if (inst && !inst.broken && PARTS_CATALOG[inst.partId]) {
+        intactOptional.push({ slotKey: slot.key, inst, isOptional: true });
+      }
+    }
+  }
+  const total = intactRequired.length + intactOptional.length;
+  if (total === 0) return;
+
+  const rollRand = () => {
+    const res = nextSeededRand(racer.rngState);
+    racer.rngState = res.nextState;
+    return res.value;
+  };
+  const takeRandom = (arr) => arr.splice(Math.min(arr.length - 1, Math.floor(rollRand() * arr.length)), 1)[0];
+
+  const count = 1 + Math.floor(rollRand() * Math.min(3, total));
+  const chosen = [];
+  if (intactRequired.length > 0) chosen.push(takeRandom(intactRequired));
+  const pool = [...intactRequired, ...intactOptional];
+  while (chosen.length < count && pool.length > 0) chosen.push(takeRandom(pool));
+
+  for (const c of chosen) {
+    c.inst.broken = true;
+    if (c.inst.uid && !racer.brokenPartUids.includes(c.inst.uid)) {
+      racer.brokenPartUids.push(c.inst.uid);
+    }
+    const def = PARTS_CATALOG[c.inst.partId];
+    racer.brokenEvents.push({
+      uid: c.inst.uid || null,
+      slotKey: c.slotKey,
+      partId: c.inst.partId,
+      partName: (def && def.name) || c.inst.partId,
+      detail: 'WRECKED',
+      isOptional: c.isOptional,
+      restoreIntegrity: 0,
+      causedDead: false,
+      wreck: true,
+      reason,
+    });
+  }
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer.lostGear, racer.tireDragSide);
+}
+
 function explodeRacer(racer, particles, reason = DNF_REASONS.IMPACT) {
   if (racer.exploded || racer.finished) return;
+  if (reason === DNF_REASONS.OOB || reason === DNF_REASONS.FISHING) {
+    breakPartsOnInstantWreck(racer, reason);
+  }
   racer.exploded = true;
   racer.dnfReason = reason || DNF_REASONS.IMPACT;
   racer.explodeTimer = 0;
@@ -614,7 +684,9 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   racer.integrity = restoreIntegrity;
 
   // Recompute live stats, hooks & mechanical failure flags from mutated build
-  const newStats = computeBuildStats(racer.liveBuild);
+  const newStats = computeBuildStats(racer.liveBuild, {
+    cargoWeightLbs: racer.cargoWeightLbs || 0,
+  });
   const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
   racer.spec = newSpec;
   racer._partHooks = newStats._compiledHooks || compilePartHooksFromBuild(racer.liveBuild, PARTS_CATALOG, { includeCosmetic: true });
@@ -726,7 +798,14 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   return false;
 }
 
-export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true) {
+export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true, rules = null) {
+  // Per-racer world flags only (traffic outside town). Do not apply global rules.world
+  // to humans — open world restores player handbrake, boost, and integrity damage.
+  const worldDrive = Boolean(racer && racer.worldDrive);
+  if (worldDrive && input) {
+    input = { ...input, drift: false, boost: false };
+  }
+  const noDamage = Boolean(racer && racer.worldNoDamage);
   racer.controllerRumble = 0;
   if (racer.exploded) {
     racer.inReverse = false;
@@ -834,7 +913,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   let fatalDamageReason = null;
   const applyIntegrityDamage = (amount, reason) => {
-    if (racer.finished || !(amount > 0)) return;
+    if (noDamage || racer.finished || !(amount > 0)) return;
     let effAmount = amount;
     if (simHooks && simHooks.onDamageAndDurability) {
       const dmgRes = runSimHook(
@@ -906,7 +985,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   // Drift is disabled when Rear Brakes are broken or at low Integrity (<= 8).
-  const driftActive = !rearBrakesBroken && Boolean(input.drift) && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished;
+  const driftActive = !worldDrive && !rearBrakesBroken && Boolean(input.drift) && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished;
   const effBrakeInput = frontBrakesBroken ? 0 : (input.brake ?? 0);
 
   // Drift wear damage over time (scales steeply with vehicle weight, mitigated by Wear Armor)
@@ -916,8 +995,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     racer.integrity = Math.max(0, racer.integrity - driftWearRate * dt);
   }
 
-  // Overweight wear damage over time (mitigated by Wear Armor)
-  if (racer.startedRace && !racer.finished && overweightRatio > 0) {
+  // Overweight wear damage over time (mitigated by Wear Armor). Only while moving > 1 MPH.
+  if (
+    racer.startedRace &&
+    !racer.finished &&
+    overweightRatio > 0 &&
+    racer.speed * SPEED_TO_MPH > 1
+  ) {
     const moveScale = 0.35 + 0.65 * clamp(racer.speed / 172, 0, 1.25);
     const wearDamageRate = overweightRatio * 14.0 * moveScale * wearMitigation;
     applyIntegrityDamage(wearDamageRate * dt, DNF_REASONS.WEAR);
@@ -1047,13 +1131,28 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const turnRate = spec.handling * handlingTurnScale * driveTurnMult * driftTurnBonus * trailBrakeTurnBonus * understeerMult * speedRatio * airControlMult;
 
   // Steering lock (broken steering) & broken tire pull (drags car to one random side)
-  let effectiveSteer = steeringBroken ? (racer.stuckSteer ?? 0) : (input.steer ?? 0);
+  const manualSteer = steeringBroken ? (racer.stuckSteer ?? 0) : (input.steer ?? 0);
+  let effectiveSteer = manualSteer;
   if (tiresBroken && racer.tireDragSide !== 0 && !racer.airborne && oldSpeed > 6) {
     const tirePull = racer.tireDragSide * 0.42 * clamp(oldSpeed / 45, 0.25, 1.0);
     effectiveSteer = clamp(effectiveSteer + tirePull, -1.25, 1.25);
   }
-  const dHeading = (effectiveSteer * turnRate + input.lean * 0.6 * airControlMult) * steerDir * dt;
+
+  // Trailer reverse: vehicle auto-steers toward the trailer; stick folds the trailer
+  // opposite the input (realistic reverse trailer controls).
+  const trailerReversing = Boolean(racer.trailerLength > 0) && !racer.exploded && oldFwdSpeed < -8;
+  racer.trailerSteerInput = trailerReversing ? clamp(manualSteer, -1, 1) : 0;
+  racer.trailerVehicleYawDelta = 0;
+  let headingSteerDir = steerDir;
+  if (trailerReversing) {
+    const fold = Number.isFinite(racer.trailerAngle) ? racer.trailerAngle : 0;
+    // Auto-align the nose toward the trailer facing (no reverse steer flip).
+    effectiveSteer = clamp(fold / (TRAILER_MAX_ANGLE * 0.85), -1.2, 1.2);
+    headingSteerDir = 1;
+  }
+  const dHeading = (effectiveSteer * turnRate + input.lean * 0.6 * airControlMult) * headingSteerDir * dt;
   racer.heading += dHeading;
+  if (trailerReversing) racer.trailerVehicleYawDelta = dHeading;
 
   // New basis vectors AFTER steering
   const nfx = Math.cos(racer.heading);
@@ -1714,6 +1813,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
   }
 
+  // Jackknifed trailers may only reverse along the trailer axis (maintain ±90°).
+  constrainReverseForTrailer(racer);
+
   // Live engine RPM tachometer (0 when engine is broken, free-rev in neutral when other parts cause DEAD, otherwise 0.12 idle .. 1.00 redline)
   if (engineBroken) {
     racer.rpm = 0;
@@ -1827,8 +1929,51 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       );
     }
   } else {
-    racer.x = nextX;
-    racer.y = nextY;
+    // Solid map structures: blocked below the roof line, otherwise the car rides over/onto it.
+    const hitStructure = track.getStructureCollision
+      ? track.getStructureCollision(nextX, nextY, racer.z, STRUCTURE_RACER_MARGIN)
+      : null;
+    if (hitStructure) {
+      const push = structurePushOut(hitStructure, nextX, nextY, racer.x, racer.y, STRUCTURE_RACER_MARGIN);
+      const vn = racer.vx * push.nx + racer.vy * push.ny;
+      if (vn < 0) {
+        // Reflect the into-wall component (restitution 0.35) and scrub some tangential speed
+        const tx = racer.vx - vn * push.nx;
+        const ty = racer.vy - vn * push.ny;
+        racer.vx = tx * 0.82 - vn * 0.35 * push.nx;
+        racer.vy = ty * 0.82 - vn * 0.35 * push.ny;
+      }
+      // Only move to the pushed-out spot if it is not inside another structure
+      if (!track.getStructureCollision(push.x, push.y, racer.z, STRUCTURE_RACER_MARGIN)) {
+        racer.x = push.x;
+        racer.y = push.y;
+      }
+      const impactSpeed = Math.max(0, -vn);
+      if (impactSpeed > 22 && racer.collisionDamageCooldown <= 0) {
+        const wallWeightMult = Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 1.35);
+        const wallSpeedMult = clamp(0.45 + (impactSpeed / 160) * 0.75, 0.45, 1.50);
+        applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT);
+        racer.collisionDamageCooldown = 0.35;
+        racer.rumble = 3.8;
+        for (let s = 0; s < 4; s++) {
+          spawnParticle(
+            particles,
+            racer.x,
+            racer.y,
+            racer.z + 4,
+            (Math.random() - 0.5) * 60,
+            (Math.random() - 0.5) * 60,
+            12 + Math.random() * 14,
+            2.2,
+            '#ffee66',
+            0.28
+          );
+        }
+      }
+    } else {
+      racer.x = nextX;
+      racer.y = nextY;
+    }
   }
 
   // Static scenery collision (only for collidable scenery inside the track zone;
@@ -2120,7 +2265,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // Detect wrong-way driving
   const dotTrack = nfx * closest.point.tx + nfy * closest.point.ty;
-  racer.wrongWay = racer.speed > 39 && dotTrack < -0.35;
+  racer.wrongWay = !worldDrive && racer.speed > 39 && dotTrack < -0.35;
 
   // Track initial start-line crossing from grid (t ~ 0.96..0.99 -> 0.01)
   if (!racer.startedRace) {
@@ -2178,6 +2323,172 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   if (simHooks && simHooks.onPhysicsStep) {
     runSimHook(racer._partHooks, 'onPhysicsStep', { racer, input, track, dt, raceTime, surface, phase: 'post' }, racer);
   }
+
+  syncTrailerPose(
+    racer,
+    track,
+    dt,
+    Number.isFinite(racer.trailerSteerInput) ? racer.trailerSteerInput : (input ? (input.steer ?? 0) : 0)
+  );
+}
+
+/**
+ * Hitch sits at the tow-vehicle rear bumper (~half of the 9.5 collision
+ * diameter). Bed length is hitch → axle so the trailer sits close behind with a
+ * small air gap.
+ */
+export const TRAILER_HITCH_OFFSET = 5.2;
+export const TRAILER_MAX_ANGLE = Math.PI / 2;
+const TRAILER_JACKKNIFE_EPS = 0.035;
+/** Radians of fold per (steer × reverseSpeed × second) while backing up. */
+const TRAILER_REVERSE_FOLD_RATE = 0.055;
+
+function normalizeTrailerAngle(a) {
+  let x = a;
+  while (x > Math.PI) x -= Math.PI * 2;
+  while (x < -Math.PI) x += Math.PI * 2;
+  return x;
+}
+
+/** Straight-line distance from the tow-vehicle center to the trailer axle. */
+export function trailerFollowDistance(racer) {
+  if (!racer || !(racer.trailerLength > 0)) return 0;
+  return TRAILER_HITCH_OFFSET + racer.trailerLength;
+}
+
+/**
+ * Mild chase-camera pullback while towing so the trailer stays in frame without
+ * the old full-span zoom-out.
+ */
+export function trailerCameraExtra(racer) {
+  if (!racer || !(racer.trailerLength > 0)) return 0;
+  return clamp(6 + racer.trailerLength * 0.35, 6, 8);
+}
+
+export function hitchWorldPos(racer) {
+  const heading = racer.heading || 0;
+  return {
+    x: racer.x - Math.cos(heading) * TRAILER_HITCH_OFFSET,
+    y: racer.y - Math.sin(heading) * TRAILER_HITCH_OFFSET,
+  };
+}
+
+/**
+ * When jackknifed at ±90°, reverse velocity may only slide along the trailer
+ * axis (maintaining the fold). Forward motion or opposite steer unfolds later
+ * in syncTrailerPose.
+ */
+export function constrainReverseForTrailer(racer) {
+  if (!racer || !(racer.trailerLength > 0) || racer.exploded) return;
+  const angle = Number.isFinite(racer.trailerAngle) ? racer.trailerAngle : 0;
+  if (Math.abs(angle) < TRAILER_MAX_ANGLE - TRAILER_JACKKNIFE_EPS) return;
+
+  const fx = Math.cos(racer.heading);
+  const fy = Math.sin(racer.heading);
+  const fwdSpeed = racer.vx * fx + racer.vy * fy;
+  if (fwdSpeed >= -0.5) return;
+
+  const th = Number.isFinite(racer.trailerHeading)
+    ? racer.trailerHeading
+    : racer.heading + angle;
+  const tfx = Math.cos(th);
+  const tfy = Math.sin(th);
+  const along = racer.vx * tfx + racer.vy * tfy;
+  racer.vx = tfx * along;
+  racer.vy = tfy * along;
+  racer.speed = Math.hypot(racer.vx, racer.vy);
+}
+
+/**
+ * Articulated trailer: hitch at the rear bumper, axle on a fixed bed length.
+ * Forward pulls the trailer. Reverse: the tow vehicle auto-steers toward the
+ * trailer, and stick input folds the trailer opposite the input
+ * (`trailerAngle += -steer`), clamped to ±90°.
+ */
+export function syncTrailerPose(racer, track, dt = 0, steer = 0) {
+  if (!racer || !(racer.trailerLength > 0) || racer.exploded) return;
+  const bed = racer.trailerLength;
+  const hitch = hitchWorldPos(racer);
+  const hx = hitch.x;
+  const hy = hitch.y;
+
+  const fx = Math.cos(racer.heading);
+  const fy = Math.sin(racer.heading);
+  const fwdSpeed = (racer.vx || 0) * fx + (racer.vy || 0) * fy;
+
+  let angle = Number.isFinite(racer.trailerAngle) ? racer.trailerAngle : 0;
+  const hasAxle = Number.isFinite(racer.trailerX) && Number.isFinite(racer.trailerY);
+  const vehicleYawDelta = Number.isFinite(racer.trailerVehicleYawDelta)
+    ? racer.trailerVehicleYawDelta
+    : 0;
+
+  if (!hasAxle || !(dt > 0)) {
+    if (hasAxle) {
+      const dx = hx - racer.trailerX;
+      const dy = hy - racer.trailerY;
+      if (dx * dx + dy * dy > 0.0001) {
+        angle = clamp(
+          normalizeTrailerAngle(Math.atan2(dy, dx) - racer.heading),
+          -TRAILER_MAX_ANGLE,
+          TRAILER_MAX_ANGLE
+        );
+      }
+    } else {
+      angle = 0;
+    }
+  } else if (fwdSpeed >= -8) {
+    // Forward / coast: hitch pulls the axle; heading tracks hitch from axle.
+    const dx = hx - racer.trailerX;
+    const dy = hy - racer.trailerY;
+    const dist2 = dx * dx + dy * dy;
+    if (dist2 > 0.0001 && dist2 < (bed + 80) * (bed + 80)) {
+      angle = clamp(
+        normalizeTrailerAngle(Math.atan2(dy, dx) - racer.heading),
+        -TRAILER_MAX_ANGLE,
+        TRAILER_MAX_ANGLE
+      );
+    }
+  } else {
+    // Reverse: vehicle already auto-yawed toward the trailer this tick, so the
+    // relative fold shrinks by that yaw. Stick input then aims the trailer the
+    // opposite way: trailerAngle += -controllerSteer.
+    angle -= vehicleYawDelta;
+    const revSpeed = Math.max(0, -fwdSpeed);
+    const steerIn = clamp(steer, -1, 1);
+    angle += -steerIn * Math.max(18, revSpeed) * TRAILER_REVERSE_FOLD_RATE * dt;
+    angle = clamp(angle, -TRAILER_MAX_ANGLE, TRAILER_MAX_ANGLE);
+  }
+
+  racer.trailerVehicleYawDelta = 0;
+  racer.trailerAngle = angle;
+  racer.trailerHeading = racer.heading + angle;
+  racer.trailerX = hx - Math.cos(racer.trailerHeading) * bed;
+  racer.trailerY = hy - Math.sin(racer.trailerHeading) * bed;
+  if (track && typeof track.getHeightAt === 'function') {
+    racer.trailerGroundZ = track.getHeightAt(racer.trailerX, racer.trailerY);
+  } else if (!Number.isFinite(racer.trailerGroundZ)) {
+    racer.trailerGroundZ = Number.isFinite(racer.groundZ) ? racer.groundZ : 0;
+  }
+}
+
+/** Trailer axle pose, falling back to a straight hitch line before the first step. */
+export function trailerWorldPose(racer) {
+  const bed = Number(racer && racer.trailerLength) || 0;
+  const angle = Number.isFinite(racer.trailerAngle) ? racer.trailerAngle : 0;
+  const heading = Number.isFinite(racer.trailerHeading)
+    ? racer.trailerHeading
+    : (racer.heading || 0) + angle;
+  const span = TRAILER_HITCH_OFFSET + bed;
+  const x = Number.isFinite(racer.trailerX)
+    ? racer.trailerX
+    : racer.x - Math.cos(racer.heading || 0) * span;
+  const y = Number.isFinite(racer.trailerY)
+    ? racer.trailerY
+    : racer.y - Math.sin(racer.heading || 0) * span;
+  const groundZ = Number.isFinite(racer.trailerGroundZ)
+    ? racer.trailerGroundZ
+    : (Number.isFinite(racer.groundZ) ? racer.groundZ : 0);
+  return { x, y, heading, groundZ, angle };
 }
 
 export function resolveRacerCollisions(racers, particles, collisionEvents = null) {
@@ -2233,7 +2544,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
           let dmgA = 0;
           let dmgB = 0;
 
-          if (a.collisionDamageCooldown <= 0 && !a.finished) {
+          if (!a.worldNoDamage && !a.worldDrive && a.collisionDamageCooldown <= 0 && !a.finished) {
             const impactMitA = 1.0 - clamp(a.spec.impactArmor ?? 0, 0, 0.70);
             dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
             a.integrity -= dmgA;
@@ -2242,7 +2553,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
             if (a.integrity < 0) handleIntegrityDepleted(a, particles, DNF_REASONS.IMPACT);
           }
 
-          if (b.collisionDamageCooldown <= 0 && !b.finished) {
+          if (!b.worldNoDamage && !b.worldDrive && b.collisionDamageCooldown <= 0 && !b.finished) {
             const impactMitB = 1.0 - clamp(b.spec.impactArmor ?? 0, 0, 0.70);
             dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
             b.integrity -= dmgB;
@@ -2274,6 +2585,48 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
             );
           }
         }
+      }
+    }
+  }
+
+  // Trailer axle counts as the tow vehicle. Impact damage lands on the tow
+  // vehicle; surface wear and boost drain are not applied again here.
+  const hitchOf = (racer) => {
+    if (!racer || !(racer.trailerLength > 0) || racer.exploded) return null;
+    const pose = trailerWorldPose(racer);
+    return { x: pose.x, y: pose.y };
+  };
+  for (let i = 0; i < racers.length; i++) {
+    const hitch = hitchOf(racers[i]);
+    if (!hitch) continue;
+    for (let j = 0; j < racers.length; j++) {
+      if (i === j) continue;
+      const other = racers[j];
+      if (!other || other.exploded) continue;
+      const dx = other.x - hitch.x;
+      const dy = other.y - hitch.y;
+      const d2 = dx * dx + dy * dy;
+      if (!(d2 > 0.0001 && d2 < minDist2)) continue;
+      const d = Math.sqrt(d2);
+      const nx = dx / d;
+      const ny = dy / d;
+      const overlap = (minDist - d) * 0.5;
+      racers[i].x -= nx * overlap;
+      racers[i].y -= ny * overlap;
+      other.x += nx * overlap;
+      other.y += ny * overlap;
+      const owner = racers[i];
+      const rel = (other.vx - owner.vx) * nx + (other.vy - owner.vy) * ny;
+      if (rel < 0 && !owner.worldNoDamage && !owner.worldDrive && owner.collisionDamageCooldown <= 0 && !owner.finished) {
+        const impactSpeed = -rel;
+        const baseDamage = clamp(5.65 + impactSpeed * 0.182, 6, 27);
+        const impactMit = 1.0 - clamp(owner.spec.impactArmor ?? 0, 0, 0.70);
+        const dmg = baseDamage * impactMit;
+        owner.integrity -= dmg;
+        owner.collisionDamageCooldown = 0.22;
+        owner.rumble = Math.max(owner.rumble, Math.min(4.2, 1.8 + dmg * 0.16));
+        if (owner.integrity < 0) handleIntegrityDepleted(owner, particles, DNF_REASONS.IMPACT);
+        if (collisionEvents) collisionEvents.push({ a: owner, b: other, dmgA: dmg, dmgB: 0 });
       }
     }
   }
@@ -2573,9 +2926,11 @@ export function resolveSceneryCollisions(racer, track, particles = null) {
       const mx = racer.x + nx * racerRadius;
       const my = racer.y + ny * racerRadius;
       const isTree = s.type === SCENERY_TYPES.TREE;
-      const chipColors = isTree
-        ? ['#6b4428', '#3e6e2e', '#62993e', '#472c18']
-        : ['#9c9186', '#c2b6a8', '#6e645b', '#d6b084'];
+      const chipColors = s.dummyCar
+        ? [dummyColorToHex(s.dummyCar.color), '#bfe4ff', '#2a2a30', dummyColorToHex(s.dummyCar.color)]
+        : isTree
+          ? ['#6b4428', '#3e6e2e', '#62993e', '#472c18']
+          : ['#9c9186', '#c2b6a8', '#6e645b', '#d6b084'];
       const chipCount = 7;
       for (let k = 0; k < chipCount; k++) {
         const ang = Math.atan2(-ny, -nx) + (Math.random() - 0.5) * 2.2;
@@ -2633,7 +2988,10 @@ export function stepBoulders(boulders, track, dt, particles = null) {
       b.vy = 0;
     } else {
       const nextSurf = track.getSurfaceAt(nextX, nextY);
-      if (nextSurf === SURFACE_TYPES.WALL && b.z < track.getHeightAt(nextX, nextY) - 0.5) {
+      if (
+        (nextSurf === SURFACE_TYPES.WALL && b.z < track.getHeightAt(nextX, nextY) - 0.5) ||
+        (track.getStructureCollision && track.getStructureCollision(nextX, nextY, b.z, b.radius || 0))
+      ) {
         b.vx *= -0.3;
         b.vy *= -0.3;
       } else {

@@ -23,7 +23,7 @@ function isBtnDown(gp, idx) {
   return Boolean(b && (b.pressed || b.value > 0.5));
 }
 
-function makeEmptyPadState() {
+export function makeEmptyPadState() {
   return {
     connected: false,
     name: null,

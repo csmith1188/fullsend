@@ -58,6 +58,24 @@ export const QUALITY_RANK = {
   HIGH: 2,
 };
 
+/** Trailer frames get lighter as quality rises (better steel / aluminum decks). */
+export const TRAILER_WEIGHT_MULT = {
+  LOW: 1.2,
+  STANDARD: 1.0,
+  HIGH: 0.75,
+};
+
+/**
+ * Installed weight (lbs) of one part at a given quality. Only trailers scale with
+ * quality today; every other part uses its catalog weight.
+ */
+export function getPartWeight(def, qualityId = 'STANDARD') {
+  const base = Math.max(0, Number(def && def.weight) || 0);
+  if (!def || !def.capabilities || !def.capabilities.trailer) return base;
+  const mult = TRAILER_WEIGHT_MULT[normalizeQualityId(qualityId)] ?? 1;
+  return Math.round(base * mult);
+}
+
 export function normalizeQualityId(qualityId) {
   if (!qualityId) return 'STANDARD';
   const key = String(qualityId).toUpperCase();
@@ -121,6 +139,7 @@ export const CHASSIS_CATALOG = {
     baseCost: 1600,
     baseWeight: 1650,
     maxWeight: 3600,
+    cargoSpace: 1,
     // ++ handling, ++ power, -- lift (lightest chassis)
     effects: { handling: 2, power: 2, lift: -2 },
   },
@@ -133,6 +152,7 @@ export const CHASSIS_CATALOG = {
     baseCost: 1800,
     baseWeight: 2200,
     maxWeight: 4550,
+    cargoSpace: 2,
     // + handling, - lift
     effects: { handling: 1, lift: -1 },
   },
@@ -145,6 +165,7 @@ export const CHASSIS_CATALOG = {
     baseCost: 2000,
     baseWeight: 2800,
     maxWeight: 5900,
+    cargoSpace: 3,
     // Neutral
     effects: {},
   },
@@ -157,6 +178,7 @@ export const CHASSIS_CATALOG = {
     baseCost: 2200,
     baseWeight: 3500,
     maxWeight: 7900,
+    cargoSpace: 4,
     // - handling, - power, + lift, + torque, + impact armor
     effects: { handling: -1, power: -1, lift: 1, torque: 1, impactArmor: 1 },
   },
@@ -173,7 +195,19 @@ export function getBuildColorIdx(build) {
 
 export const CHASSIS_LIST = Object.values(CHASSIS_CATALOG);
 
-export const MAX_LIVERY_COLORS = 9;
+export const LIVERY_COLORS = [
+  { name: 'COBALT', rgb: [45, 165, 255], hex: '#2da5ff' },
+  { name: 'CRIMSON', rgb: [245, 62, 54], hex: '#f53e36' },
+  { name: 'SUNBURST', rgb: [255, 198, 36], hex: '#ffc624' },
+  { name: 'TOXIC', rgb: [62, 224, 96], hex: '#3ee060' },
+  { name: 'AMETHYST', rgb: [186, 86, 255], hex: '#ba56ff' },
+  { name: 'TANGERINE', rgb: [255, 128, 36], hex: '#ff8024' },
+  { name: 'BAJA TEAL', rgb: [48, 214, 206], hex: '#30d6ce' },
+  { name: 'RALLY MAGENTA', rgb: [245, 76, 172], hex: '#f54cac' },
+  { name: 'ARCTIC SILVER', rgb: [212, 226, 244], hex: '#d4e2f4' },
+];
+
+export const MAX_LIVERY_COLORS = LIVERY_COLORS.length;
 
 export const GARAGE_BAY_CAPACITY = 12;
 export const CHASSIS_GARAGE_SPACE = 8;
@@ -221,14 +255,18 @@ export const RAINFOREST_CATEGORIES = [
   { id: 'tools', label: 'TOOLS', kind: 'tools' },
 ];
 
+/** Livery colors shops sell new chassis in (index into LIVERY_COLORS). Cobalt only. */
+export const SHOP_CHASSIS_COLOR_IDXS = Object.freeze([0]);
+
 export function getRainforestCatalogItems(categoryId, liveryColors = []) {
   const items = [];
   const cat = RAINFOREST_CATEGORIES.find((c) => c.id === categoryId) || RAINFOREST_CATEGORIES[0];
 
   if (cat.kind === 'all' || cat.kind === 'chassis') {
     const colorCount = Math.max(1, liveryColors.length);
+    const colorIdxs = SHOP_CHASSIS_COLOR_IDXS.filter((idx) => idx < colorCount);
     for (const ch of CHASSIS_LIST) {
-      for (let colorIdx = 0; colorIdx < colorCount; colorIdx++) {
+      for (const colorIdx of colorIdxs) {
         items.push({ kind: 'chassis', data: ch, colorIdx });
       }
     }
@@ -244,6 +282,7 @@ export function getRainforestCatalogItems(categoryId, liveryColors = []) {
   } else if (cat.kind === 'slot') {
     const slotSet = new Set(cat.slots || (cat.slot ? [cat.slot] : []));
     for (const p of PARTS_LIST) {
+      if (p.capabilities && p.capabilities.crate) continue;
       if (slotSet.has(p.slot)) {
         items.push({ kind: 'part', data: p });
       }
@@ -253,13 +292,67 @@ export function getRainforestCatalogItems(categoryId, liveryColors = []) {
       items.push({ kind: 'tool', data: t });
     }
     for (const p of PARTS_LIST) {
-      if (p.slot === 'tool') {
+      if (p.slot === 'tool' || (p.capabilities && p.capabilities.crate)) {
         items.push({ kind: 'part', data: p });
       }
     }
   }
 
   return items;
+}
+
+export function getShopCategories(profile = null) {
+  if (profile && profile.sellsChassis === false) {
+    return RAINFOREST_CATEGORIES.filter((c) => c.id !== 'CHASSIS');
+  }
+  return RAINFOREST_CATEGORIES;
+}
+
+export function expandShopCatalog(categoryId, liveryColors = [], profile = null) {
+  const shop = profile || {
+    id: 'rainforest',
+    qualities: ['LOW', 'STANDARD'],
+    sellsCrates: true,
+    sellsBays: true,
+    sellsTools: true,
+    sellsChassis: true,
+  };
+  const qualities = Array.isArray(shop.qualities) && shop.qualities.length > 0
+    ? shop.qualities
+    : ['LOW', 'STANDARD'];
+  const base = getRainforestCatalogItems(categoryId, liveryColors);
+  const out = [];
+  for (const item of base) {
+    if (item.kind === 'chassis') {
+      if (shop.sellsChassis === false) continue;
+      out.push({ ...item, qualityId: 'STANDARD' });
+      continue;
+    }
+    if (item.kind === 'tool') {
+      if (!shop.sellsBays) continue;
+      out.push(item);
+      continue;
+    }
+    const def = item.data;
+    const isCrate = Boolean(def && def.capabilities && def.capabilities.crate);
+    const isTool = Boolean(def && def.slot === 'tool');
+    if (isCrate) {
+      if (!shop.sellsCrates) continue;
+      out.push({ ...item, qualityId: 'STANDARD' });
+      continue;
+    }
+    if (isTool) {
+      if (!shop.sellsTools) continue;
+      for (const qualityId of qualities) {
+        out.push({ ...item, qualityId });
+      }
+      continue;
+    }
+    for (const qualityId of qualities) {
+      out.push({ ...item, qualityId });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +414,12 @@ export function getAllInstalledParts(build) {
     }
   }
   return list;
+}
+
+/** True if the build already has this catalog partId installed (quality ignored). */
+export function buildHasPartId(build, partId) {
+  if (!partId) return false;
+  return getAllInstalledParts(build).some((inst) => inst && inst.partId === partId);
 }
 
 // ---------------------------------------------------------------------------
@@ -436,8 +535,10 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
     const sign = v > 0 ? '+' : '';
     tokens.push(`${sign}${v.toFixed(1)} ${labels[k] || k.toUpperCase()}`);
   }
-  if (Number.isFinite(weight) && weight > 0) {
-    tokens.push(`${weight} LBS`);
+  // Callers pass the catalog weight; show the quality-adjusted value (trailers).
+  const shownWeight = def && Number.isFinite(weight) ? getPartWeight(def, qualityId) : weight;
+  if (Number.isFinite(shownWeight) && shownWeight > 0) {
+    tokens.push(`${shownWeight} LBS`);
   }
   return tokens.length > 0 ? tokens.join(' • ') : 'NEUTRAL';
 }
@@ -449,6 +550,17 @@ export function getRequiredQuestions(complexity, isRepair = false, inPlace = fal
     ? Number(complexityMultiplier)
     : 1;
   return Math.max(1, Math.ceil(unscaled * mult));
+}
+
+/**
+ * Heavy Metal shop repair: the skill-check questions the player would have answered
+ * (repair, or repair in place when installed) times the job reward per correct answer.
+ * No mechanic-tool discount: the shop does the work, not the player's tools.
+ */
+export function getShopRepairQuote(def, { inPlace = false, jobReward = 0, complexityMultiplier = 1 } = {}) {
+  const questions = getRequiredQuestions(def ? def.complexity : 1, true, Boolean(inPlace), complexityMultiplier);
+  const reward = Math.max(0, Math.floor(Number(jobReward) || 0));
+  return { questions, reward, price: questions * reward };
 }
 
 /** Break chance when a mechanic tool is used on a matching garage action. */
@@ -659,7 +771,7 @@ export function computeBrakeFactor(partId, qualityId = 'STANDARD') {
  * Compute full effective vehicle stats, decoupled 1-5 star ratings, weight totals,
  * and race readiness from a build's Chassis + installed Required & Optional parts.
  */
-export function computeBuildStats(build) {
+export function computeBuildStats(build, options = null) {
   const chassisDef = CHASSIS_CATALOG[build.chassisId] || CHASSIS_CATALOG.suv_4dr;
   const totals = {
     handling: 0,
@@ -682,6 +794,7 @@ export function computeBuildStats(build) {
   addEffects(chassisDef.effects, build.chassisQuality || 'STANDARD');
   let totalWeight = chassisDef.baseWeight || 2800;
   const maxWeight = chassisDef.maxWeight || 5000;
+  const cargoWeightLbs = Math.max(0, Number(options && options.cargoWeightLbs) || 0);
 
   // 2. Installed parts contribution & missing/broken required check
   const parts = build.parts || {};
@@ -704,7 +817,7 @@ export function computeBuildStats(build) {
       missingRequired.push(slot.label);
       brokenSlots[slot.key] = true;
       addEffects(def.effects, inst.quality, true);
-      totalWeight += def.weight || 0;
+      totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
         maxGears = def.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
@@ -715,7 +828,7 @@ export function computeBuildStats(build) {
     } else {
       brokenSlots[slot.key] = false;
       addEffects(def.effects, inst.quality, false);
-      totalWeight += def.weight || 0;
+      totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
         maxGears = def.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
@@ -731,7 +844,7 @@ export function computeBuildStats(build) {
     for (const inst of installed) {
       if (!inst || !PARTS_CATALOG[inst.partId]) continue;
       const def = PARTS_CATALOG[inst.partId];
-      totalWeight += def.weight || 0;
+      totalWeight += getPartWeight(def, inst.quality);
       if (inst.broken) {
         // Broken optional parts lose benefits & special features, keep negatives & weight.
         addEffects(def.effects, inst.quality, true);
@@ -740,6 +853,9 @@ export function computeBuildStats(build) {
       }
     }
   }
+
+  // Cargo in the vehicle bed and/or attached trailer bed counts toward curb weight.
+  totalWeight += cargoWeightLbs;
 
   // Compile active (intact) part hooks & declarative capabilities
   const compiledHooks = compilePartHooksFromBuild(build, PARTS_CATALOG, { includeCosmetic: true });
@@ -808,9 +924,12 @@ export function computeBuildStats(build) {
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
   const wearArmor = (frontAxleBroken || rearAxleBroken) ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
 
+  // Mom's loaner minivan: keep dedicated silhouette; parts come from the build.
+  const isMinivan = Boolean(build && build.isMinivan);
+
   let result = {
     chassisDef,
-    body: chassisDef.body,
+    body: isMinivan ? 'minivan' : chassisDef.body,
     totals,
     handlingNorm,
     liftNorm,
@@ -818,6 +937,7 @@ export function computeBuildStats(build) {
     torqueNorm,
     stars,
     totalWeight,
+    cargoWeight: cargoWeightLbs,
     maxWeight,
     weightRatio,
     overweightRatio,
@@ -851,6 +971,7 @@ export function computeBuildStats(build) {
     noPowerOutput,
     missingRequired,
     isRaceReady: missingRequired.length === 0,
+    isMinivan,
     _compiledHooks: compiledHooks,
   };
 
@@ -894,6 +1015,7 @@ export function cloneBuildForRace(build) {
     chassisQuality: build.chassisQuality || 'STANDARD',
     colorIdx: build.colorIdx,
     parts: clonedParts,
+    ...(build.isMinivan ? { isMinivan: true } : {}),
   };
 }
 

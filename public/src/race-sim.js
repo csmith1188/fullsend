@@ -8,6 +8,7 @@ import {
   RACE_GRID_SIZE,
   TOURNAMENT_POINTS,
   DNF_REASONS,
+  SPEED_SCALE,
   applyBuildToSpec,
   buildAiRacerSpec,
   selectBalancedAiVehicles,
@@ -17,6 +18,10 @@ import {
 import { MAPS, getCupById, getCupClassById, getTournamentLaps } from './track-data.js';
 import { computeBuildStats, cloneBuildForRace } from './parts-data.js';
 import {
+  detachRaceExtras,
+  buildRaceExtrasStash,
+} from './race-extras.js';
+import {
   createRacer,
   stepRacerPhysics,
   resolveRacerCollisions,
@@ -25,8 +30,11 @@ import {
   stepBoulders,
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
+import { isInTimeStop, WORLD_SPEED_CAP_MPH } from './world-pois.js';
+import { respawnWorldTraffic } from './world-drive.js';
 
-export const SIM_PROTOCOL_VERSION = 3;
+export const SIM_PROTOCOL_VERSION = 4;
+export { EXTRA_PARTS, detachRaceExtras, reattachRaceExtras, buildRaceExtrasStash } from './race-extras.js';
 export const FIXED_DT = 1 / 60;
 export const MAX_REPLAY_TICKS = 60 * 60 * 15; // 15 minutes max per race
 export const MAX_CHECKPOINTS = 600;
@@ -36,6 +44,33 @@ export { TOURNAMENT_POINTS };
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Starting integrity for a human car, from a { [buildId]: integrity } map recorded
+ * when the player arrived at a track POI. Cars not in the map (or no map) start full.
+ */
+export function resolveStartIntegrity(startIntegrityByBuild, buildId) {
+  if (!startIntegrityByBuild || typeof startIntegrityByBuild !== 'object' || buildId == null) return 100;
+  const v = Number(startIntegrityByBuild[buildId]);
+  if (!Number.isFinite(v)) return 100;
+  return clamp(Math.round(v * 100) / 100, 1, 100);
+}
+
+/** Sanitize a client-sent { [buildId]: integrity } map (string keys, 1..100 values, max 4). */
+export function sanitizeStartIntegrityMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  let n = 0;
+  for (const [id, val] of Object.entries(raw)) {
+    if (n >= 4) break;
+    if (typeof id !== 'string' || id.length === 0 || id.length > 64) continue;
+    const v = Number(val);
+    if (!Number.isFinite(v)) continue;
+    out[id] = clamp(Math.round(v * 100) / 100, 1, 100);
+    n += 1;
+  }
+  return n > 0 ? out : null;
 }
 
 /**
@@ -340,6 +375,13 @@ export function buildRaceDescriptor({
   aiVehicleIds = null,
   p1Color = null,
   p2Color = null,
+  // Cargo/trailer are parked for races; callers may still pass these for API
+  // compatibility, but they are forced to 0 after detachRaceExtras.
+  p1CargoWeightLbs = 0,
+  p2CargoWeightLbs = 0,
+  cargoState = null,
+  // { [buildId]: integrity } recorded at a track POI; contests/tournaments only.
+  startIntegrityByBuild = null,
 }) {
   const mapDef = MAPS.find((m) => m.id === mapId) || MAPS[0];
   const weatherMode = getWeatherMode(weather, isRain != null ? Boolean(isRain) : undefined);
@@ -347,11 +389,22 @@ export function buildRaceDescriptor({
     ? Math.floor(totalLaps)
     : (includeAI ? getTournamentLaps(mapDef.cup, mapDef) : (mapDef.laps || TOTAL_LAPS));
   const p2On = Boolean(player2Active);
-  const frozenP1 = cloneBuildForRace(p1Build);
-  const frozenP2 = p2On ? cloneBuildForRace(p2Build || p1Build) : null;
 
-  const p1Stats = frozenP1 ? computeBuildStats(frozenP1) : null;
-  const p2Stats = frozenP2 ? computeBuildStats(frozenP2) : null;
+  // Park vehicle cargo, trailer option, and trailer cargo for the race session.
+  const p1Detached = detachRaceExtras(p1Build, cargoState);
+  const frozenP1 = p1Detached.raceBuild;
+  const p1Extras = p1Detached.extras;
+  const p2Detached = p2On
+    ? detachRaceExtras(p2Build || p1Build, cargoState)
+    : { raceBuild: null, extras: [], cargoWeightLbs: 0 };
+  const frozenP2 = p2Detached.raceBuild;
+  const p2Extras = p2Detached.extras;
+
+  // Race builds never carry cargo mass (trailer + bed cargo are in extras).
+  const p1Cargo = 0;
+  const p2Cargo = 0;
+  const p1Stats = frozenP1 ? computeBuildStats(frozenP1, { cargoWeightLbs: p1Cargo }) : null;
+  const p2Stats = frozenP2 ? computeBuildStats(frozenP2, { cargoWeightLbs: p2Cargo }) : null;
 
   let resolvedAiIds = [];
   if (includeAI) {
@@ -387,6 +440,13 @@ export function buildRaceDescriptor({
     aiVehicleIds: resolvedAiIds,
     p1Color: Array.isArray(p1Color) ? [...p1Color] : null,
     p2Color: Array.isArray(p2Color) ? [...p2Color] : null,
+    p1CargoWeightLbs: p1Cargo,
+    p2CargoWeightLbs: p2Cargo,
+    p1Extras,
+    p2Extras,
+    extras: buildRaceExtrasStash(p1Extras, p2Extras),
+    p1StartIntegrity: resolveStartIntegrity(startIntegrityByBuild, frozenP1 && frozenP1.id),
+    p2StartIntegrity: p2On ? resolveStartIntegrity(startIntegrityByBuild, frozenP2 && frozenP2.id) : 100,
   };
 }
 
@@ -403,15 +463,20 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
     return { ok: false, code: 'UNKNOWN_MAP', error: `Unknown mapId: ${descriptor.mapId}` };
   }
 
-  const p1Build = cloneBuildForRace(descriptor.p1Build);
-  const p1Stats = p1Build ? computeBuildStats(p1Build) : null;
+  // Defensive: races never carry vehicle/trailer cargo or an installed trailer.
+  const p1Detached = detachRaceExtras(descriptor.p1Build, null);
+  const p1Build = p1Detached.raceBuild;
+  const p1CargoWeightLbs = 0;
+  const p1Stats = p1Build ? computeBuildStats(p1Build, { cargoWeightLbs: p1CargoWeightLbs }) : null;
   if (!p1Build || !p1Stats || (!allowIncomplete && !p1Stats.isRaceReady)) {
     return { ok: false, code: 'BUILD_NOT_READY', error: 'Player 1 build is not race-ready.' };
   }
 
   const p2On = Boolean(descriptor.player2Active);
-  const p2Build = p2On ? cloneBuildForRace(descriptor.p2Build || p1Build) : null;
-  const p2Stats = p2On ? computeBuildStats(p2Build) : null;
+  const p2Detached = p2On ? detachRaceExtras(descriptor.p2Build || p1Build, null) : { raceBuild: null };
+  const p2Build = p2Detached.raceBuild;
+  const p2CargoWeightLbs = 0;
+  const p2Stats = p2On ? computeBuildStats(p2Build, { cargoWeightLbs: p2CargoWeightLbs }) : null;
   if (p2On && (!p2Build || !p2Stats || (!allowIncomplete && !p2Stats.isRaceReady))) {
     return { ok: false, code: 'BUILD_NOT_READY', error: 'Player 2 build is not race-ready.' };
   }
@@ -497,6 +562,7 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
       build: racerBuild,
       baseSpec,
       seed,
+      cargoWeightLbs: isP1 ? p1CargoWeightLbs : (isP2 ? p2CargoWeightLbs : 0),
     });
     if (isP1) {
       racer.id = 'P1';
@@ -516,6 +582,10 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
       racer.isLocalPlayer = false;
     }
     racer.playerNum = isP1 ? 1 : (isP2 ? 2 : 0);
+    if (isHuman) {
+      const startInt = Number(isP1 ? descriptor.p1StartIntegrity : descriptor.p2StartIntegrity);
+      if (Number.isFinite(startInt)) racer.integrity = clamp(startInt, 1, 100);
+    }
     if (!isHuman) {
       initAIProfile(racer, slotIdx, aiDifficulty, seed);
     }
@@ -645,6 +715,16 @@ export function stepRaceSimulation(
 
   for (let i = 0; i < racers.length; i++) {
     const r = racers[i];
+    if (simState.worldRules && r.worldTraffic && !r.isHuman) {
+      if (r.exploded) {
+        respawnWorldTraffic(r, track);
+      }
+      const inTown = isInTimeStop(r.x, r.y);
+      r.worldInTown = inTown;
+      // Outside town: locked traffic. Inside town: full AI + damage.
+      r.worldDrive = !inTown;
+      r.worldNoDamage = !inTown;
+    }
     let input;
     if (r.playerNum === 1 && isRacing && !r.finished) {
       input = normP1;
@@ -652,8 +732,26 @@ export function stepRaceSimulation(
       input = normP2;
     } else {
       input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps, boulders);
+      if (
+        simState.worldRules
+        && r.worldTraffic
+        && !r.worldInTown
+        && r.speed >= WORLD_SPEED_CAP_MPH * SPEED_SCALE
+      ) {
+        input = { ...input, throttle: 0, boost: false };
+      }
     }
-    stepRacerPhysics(r, input, track, FIXED_DT, simState.raceTime, particles, totalLaps, simState.countLaps !== false);
+    stepRacerPhysics(
+      r,
+      input,
+      track,
+      FIXED_DT,
+      simState.raceTime,
+      particles,
+      totalLaps,
+      simState.countLaps !== false,
+      null
+    );
   }
 
   const collisionEvents = collectCollisionEvents ? [] : null;

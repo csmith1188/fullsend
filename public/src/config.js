@@ -19,7 +19,8 @@ export const HORIZON_Y = 92; // Sky above, Mode 7 ground below
 export const TOTAL_LAPS = 3;
 export const RACE_GRID_SIZE = 8;
 export const TOURNAMENT_POINTS = [12, 9, 7, 5, 4, 3, 2, 1];
-export const RAIN_CHANCE = 0.2; // 1-in-5 chance of rain when a race starts
+/** @deprecated Career modes no longer roll weather; Practice still picks weather explicitly. */
+export const RAIN_CHANCE = 0;
 
 // 5-speed transmission. torqueMult converts engine power into wheel torque.
 // 1st (1.85) and 4th (0.90) match FIRST_GEAR_RATIO and RATED_GEAR_RATIO in physics.js.
@@ -37,6 +38,25 @@ export const SPEED_TO_MPH = 1 / SPEED_SCALE; // Maxed Speed SUV (234.375 world u
 export const MODE7 = {
   camHeight: 20,       // Camera elevation above ground plane
   camBackDist: 28,     // Chase distance behind player vehicle
+  // Speed surge: camera drifts back when accelerating and closes in when braking, then recovers.
+  camSurgeAccelGain: 0.09,   // extra back-distance per world-unit/s² while speeding up
+  camSurgeBrakeGain: 0.06,   // forward pull per world-unit/s² while slowing down
+  camSurgeMaxBack: 7,        // max extra distance (pull-away)
+  camSurgeMaxForward: 13,    // max distance the camera closes in (28 -> 15 at the clamp)
+  camSurgeAccelClamp: 300,   // ignore per-tick spikes beyond this (wall hits, respawn, net corrections)
+  camSurgeAccelSmooth: 8,    // low-pass rate on measured acceleration (1/s)
+  camSurgeEase: 5,           // rate the offset follows its target, incl. recovery (1/s)
+  // Turn yaw/roll: on sharp turns the camera looks into the corner and banks toward it.
+  // (Measured AI yaw rates: ~1 rad/s typical cornering, 2-3 rad/s sharp turns.)
+  camTurnRateClamp: 4.0,     // ignore heading changes faster than this (rad/s): respawns, spin-outs
+  camTurnRateSmooth: 6,      // low-pass rate on measured yaw rate (1/s)
+  camTurnDeadzone: 0.3,      // yaw rate (rad/s) below which nothing happens (small corrections)
+  camTurnFullSpeed: 120,     // speed (world units/s, ~51 MPH) where the effect reaches full strength
+  camTurnYawGain: 0.10,      // look-into-turn angle (rad) per rad/s of yaw rate past the deadzone
+  camTurnYawMax: 0.15,       // max look-into-turn angle (~8.6 deg)
+  camTurnRollGain: 0.055,    // bank angle (rad) per rad/s past the deadzone; negative = lean outward
+  camTurnRollMax: 0.075,     // max bank (~4.3 deg); split-screen views use about half
+  camTurnEase: 4,            // rate yaw/roll follow their targets, incl. recovery (1/s)
   focalLength: 195,    // Perspective focal length
   fovScale: 1.0,       // Horizontal projection scale
   fogStart: 185,       // World distance where horizon haze begins
@@ -110,6 +130,64 @@ export function getWeatherMode(weatherId, isRain = false) {
   return isRain ? WEATHER_MODES.rain : WEATHER_MODES.clear;
 }
 
+function lerpChannel(a, b, t) {
+  return Math.round(a + (b - a) * t);
+}
+
+/** Night sky strip target for daylight crossfade (rain → hell, else night). */
+export function nightSkyWeatherId(weatherMode) {
+  if (!weatherMode) return 'night';
+  if (weatherMode.id === 'hell' || weatherMode.id === 'night') return weatherMode.id;
+  return weatherMode.isRain ? 'hell' : 'night';
+}
+
+/** Blend a weather preset toward night. daylight 1 is unchanged, 0 is night. */
+export function blendDaylight(weatherMode, daylight) {
+  if (!weatherMode || daylight == null || !Number.isFinite(daylight) || daylight >= 0.999) {
+    return weatherMode;
+  }
+  const t = daylight < 0 ? 0 : daylight > 1 ? 1 : daylight;
+  const night = weatherMode.isRain ? WEATHER_MODES.hell : WEATHER_MODES.night;
+  const lerp = (from, to) => from + (to - from) * t;
+  const daySky = parseCssTriplet(weatherMode.skyFill);
+  const nightSky = parseCssTriplet(night.skyFill);
+  const sky = daySky && nightSky
+    ? `rgb(${lerpChannel(nightSky[0], daySky[0], t)},${lerpChannel(nightSky[1], daySky[1], t)},${lerpChannel(nightSky[2], daySky[2], t)})`
+    : weatherMode.skyFill;
+  const dayTop = parseCssTriplet(weatherMode.skyTopFill);
+  const nightTop = parseCssTriplet(night.skyTopFill);
+  const skyTop = dayTop && nightTop
+    ? `rgb(${lerpChannel(nightTop[0], dayTop[0], t)},${lerpChannel(nightTop[1], dayTop[1], t)},${lerpChannel(nightTop[2], dayTop[2], t)})`
+    : weatherMode.skyTopFill;
+  return {
+    ...weatherMode,
+    daylight: t,
+    ambient: lerp(night.ambient, weatherMode.ambient),
+    headlights: t < 0.82 || Boolean(weatherMode.headlights),
+    headlightGain: lerp(night.headlightGain, weatherMode.headlightGain || 0),
+    fogColor: [
+      lerpChannel(night.fogColor[0], weatherMode.fogColor[0], t),
+      lerpChannel(night.fogColor[1], weatherMode.fogColor[1], t),
+      lerpChannel(night.fogColor[2], weatherMode.fogColor[2], t),
+    ],
+    skyFill: sky,
+    skyTopFill: skyTop,
+  };
+}
+
+function parseCssTriplet(color) {
+  if (!color || typeof color !== 'string') return null;
+  const hex = color.trim();
+  if (hex[0] === '#' && hex.length === 7) {
+    return [
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    ];
+  }
+  return null;
+}
+
 export const SPRITE_SHEET = {
   frames: 16,
   frameW: 64,
@@ -122,6 +200,7 @@ export const VEHICLE_BODY_HEIGHTS = {
   cherokee: 8.7,
   suv: 9.2,
   truck: 9.5,
+  minivan: 9.0,
 };
 
 export function getVehicleHeight(spec) {

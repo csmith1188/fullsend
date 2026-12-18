@@ -5,7 +5,6 @@ import {
   TOTAL_LAPS,
   RACE_GRID_SIZE,
   TOURNAMENT_POINTS,
-  RAIN_CHANCE,
   DNF_REASONS,
   applyBuildToSpec,
   buildAiRacerSpec,
@@ -19,6 +18,7 @@ import {
   getTournamentLaps,
 } from '../public/src/track-data.js';
 import { computeBuildStats, getBuildColorIdx, checkBuildClassEligibility } from '../public/src/parts-data.js';
+import { detachRaceExtras } from '../public/src/race-extras.js';
 import {
   createRacer,
   stepRacerPhysics,
@@ -205,7 +205,8 @@ class OnlineRaceRoom {
     this.round = 0;
     this.totalRounds = this.maps.length;
     this.mapDef = this.maps[0];
-    this.isRain = Math.random() < RAIN_CHANCE;
+    // Weather rolls removed — online races always run clear; lighting is time-of-day when applicable.
+    this.isRain = false;
     this.track = loadServerTrack(this.mapDef, this.isRain);
     this.totalLaps = this.mode === 'tournament'
       ? getTournamentLaps(this.cup, this.mapDef)
@@ -849,7 +850,7 @@ class OnlineRaceRoom {
   async _recordPublicLeaderboardFinishes() {
     if (!this.dbGet || !this.dbRun || !this.dbAll) return;
     const db = { get: this.dbGet, run: this.dbRun, all: this.dbAll };
-    const weather = this.isRain ? 'rain' : 'clear';
+    const weather = 'clear';
     const serverInputLog = this.inputRecorder.toJSON();
     for (const c of this.clients.values()) {
       const r = c.racer;
@@ -858,7 +859,7 @@ class OnlineRaceRoom {
         await recordServerRaceLeaderboardEntry(db, {
           mapId: this.mapDef.id,
           weather,
-          isWet: Boolean(this.isRain),
+          isWet: false,
           userId: c.userId ?? null,
           playerName: c.username || 'PLAYER',
           buildName: c.buildName || 'CUSTOM 4X4',
@@ -1102,12 +1103,11 @@ class OnlineRaceRoom {
 
         for (const c of this.clients.values()) {
           if (!c.connected) continue;
-          const rRes = roundRacerById.get(c.racerId);
-          const playerFinished = Boolean(rRes && rRes.finished && !rRes.exploded && !(c.racer && c.racer.exploded));
+          // Pit Girl fixes 1 broken part after finish, DNF, or forfeit, before legality is checked.
           const post = await this._applyPostRaceConsequences(c, {
             payout: 0,
             refreshFaceSpace: false,
-            allowPitGirlRepair: playerFinished,
+            allowPitGirlRepair: true,
           });
 
           let carBroken = false;
@@ -1398,7 +1398,7 @@ class OnlineRaceRoom {
 
     this.round += 1;
     this.mapDef = this.maps[this.round] || this.maps[0];
-    this.isRain = Math.random() < RAIN_CHANCE;
+    this.isRain = false;
     this.track = loadServerTrack(this.mapDef, this.isRain);
     this.totalLaps = this.mode === 'tournament'
       ? getTournamentLaps(this.cup, this.mapDef)
@@ -1561,17 +1561,21 @@ export function attachOnlineServer({
     return false;
   }
 
-  function buildInfoFromBuild(build, stateMoney) {
-    const stats = computeBuildStats(build);
-    const colorIdx = getBuildColorIdx(build);
+  function buildInfoFromBuild(build, stateMoney, cargoState = null) {
+    // Online races park trailer + cargo the same way offline descriptors do.
+    const detached = detachRaceExtras(build, cargoState);
+    const raceBuild = detached.raceBuild || build;
+    const stats = computeBuildStats(raceBuild, { cargoWeightLbs: 0 });
+    const colorIdx = getBuildColorIdx(raceBuild);
     const color = LIVERY_RGB[colorIdx] || LIVERY_RGB[0];
     return {
-      build,
-      buildId: build.id || null,
-      buildName: String(build.name || 'CUSTOM RIG').slice(0, 22),
+      build: raceBuild,
+      buildId: raceBuild.id || null,
+      buildName: String(raceBuild.name || 'CUSTOM RIG').slice(0, 22),
       stats,
       color,
       money: stateMoney,
+      extras: detached.extras,
     };
   }
 
@@ -1585,7 +1589,7 @@ export function attachOnlineServer({
     if (!build) {
       build = state.builds[state.activeBuildIdx] || state.builds[0] || makeStarterBuild();
     }
-    return buildInfoFromBuild(build, state.money);
+    return buildInfoFromBuild(build, state.money, state);
   }
 
   function getPlayerLegalBuilds(state) {
@@ -1595,9 +1599,10 @@ export function attachOnlineServer({
     for (let i = 0; i < builds.length; i++) {
       const b = builds[i];
       if (!b || b.listedForSale) continue;
-      const stats = computeBuildStats(b);
-      if (!stats || !stats.isRaceReady) continue;
-      const info = buildInfoFromBuild(b, state.money);
+      // Eligibility uses the garage build; race info strips trailer/cargo.
+      const garageStats = computeBuildStats(b);
+      if (!garageStats || !garageStats.isRaceReady) continue;
+      const info = buildInfoFromBuild(b, state.money, state);
       results.push({ ...info, isActive: i === activeIdx });
     }
     return results;

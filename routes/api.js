@@ -4,6 +4,7 @@ const path = require('path');
 const express = require('express');
 const config = require('../lib/config');
 const db = require('../lib/db');
+const formbarInventory = require('../lib/formbar-inventory');
 const { get, all, run } = db;
 const {
   issueStudentMasteryAttempts,
@@ -47,26 +48,13 @@ const {
 const router = express.Router();
 
 const LEADERBOARD_LIMIT = 5;
-const LEADERBOARD_WEATHERS = ['clear', 'rain', 'night', 'hell'];
+const LEADERBOARD_WEATHERS = ['clear'];
 const WEATHER_PAR_MULT = {
   clear: 1.0,
-  rain: 1.08,
-  night: 1.04,
-  hell: 1.14,
 };
 
-function normalizeLeaderboardWeather(weather, isWet = false) {
-  if (typeof weather === 'boolean') {
-    return weather ? 'rain' : 'clear';
-  }
-  if (typeof weather === 'string') {
-    const key = weather.trim().toLowerCase();
-    if (key === 'wet' || key === 'rain') return 'rain';
-    if (key === 'night') return 'night';
-    if (key === 'hell') return 'hell';
-    if (key === 'clear' || key === 'dry') return 'clear';
-  }
-  return isWet ? 'rain' : 'clear';
+function normalizeLeaderboardWeather(_weather, _isWet = false) {
+  return 'clear';
 }
 
 const JOB_REWARD_PER_CORRECT = DEFAULT_JOB_REWARD;
@@ -217,6 +205,10 @@ function prepareQuestionsForSession(bundle) {
   const questions = source === 'mastery'
     ? rawQuestions.map(prepareMasteryQuestion).filter((q) => q.attemptId != null && q.choices.length >= 2)
     : rawQuestions.map(prepareServerQuestion);
+  const sourceKey = (bundle && bundle.sourceKey) || null;
+  if (sourceKey) {
+    for (const q of questions) q.sourceKey = sourceKey;
+  }
   return {
     source,
     scope: (bundle && bundle.scope) || null,
@@ -238,8 +230,34 @@ function sanitizeQuestionForClient(q) {
  * Prefer held unanswered questions, then fetch the remainder.
  * Returns { scope, questions, gradesWithQuizBank, source }.
  */
+function overrideSourceKey(url) {
+  return `override:${String(url || '').trim()}`;
+}
+
 async function collectQuestionsForQuiz(req, count, options = {}) {
   const need = Math.max(1, Math.floor(Number(count) || 1));
+
+  // When a teacher override is active, held questions from another source
+  // (mastery, DEFAULT_URL_PICK, or an older override URL) are stale: drop them
+  // so the next check actually draws from the override.
+  const hasPreloadedClass = Object.prototype.hasOwnProperty.call(options, 'activeClass');
+  const activeClass = normalizeActiveClass(
+    hasPreloadedClass ? options.activeClass : await resolveSessionActiveClass(req)
+  );
+  const classSettings = activeClass
+    ? options.classSettings || (await getEffectiveClassSettings(activeClass))
+    : null;
+  options = { ...options, activeClass, classSettings };
+  if (classSettings && classSettings.quizOverrideEnabled && classSettings.quizOverrideUrl) {
+    const wantKey = overrideSourceKey(classSettings.quizOverrideUrl);
+    const heldAll = Array.isArray(req.session && req.session.heldQuizQuestions)
+      ? req.session.heldQuizQuestions
+      : [];
+    if (heldAll.length > 0) {
+      req.session.heldQuizQuestions = heldAll.filter((q) => q && q.sourceKey === wantKey);
+    }
+  }
+
   const held = takeHeldQuizQuestions(req, need);
   if (held.length >= need) {
     return {
@@ -384,7 +402,7 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
           url: settings.quizOverrideUrl,
           count,
         });
-        return { ...override, source: 'local' };
+        return { ...override, source: 'local', sourceKey: overrideSourceKey(settings.quizOverrideUrl) };
       } catch (err) {
         console.warn(
           `[API] Quiz override URL invalid or unreachable for class ${activeClass}; falling back to mastery API:`,
@@ -488,7 +506,6 @@ async function ensureAllMapRivalsSeeded() {
 }
 
 function formatLeaderboardRow(row, currentUserId) {
-  const weather = normalizeLeaderboardWeather(row.weather, Boolean(row.is_wet));
   return {
     id: row.id,
     name: row.player_name,
@@ -496,8 +513,8 @@ function formatLeaderboardRow(row, currentUserId) {
     time: Number(row.total_time),
     bestLap: Number(row.best_lap),
     isRival: Boolean(row.is_rival),
-    isWet: Boolean(row.is_wet) || weather === 'rain' || weather === 'hell',
-    weather,
+    isWet: false,
+    weather: 'clear',
     hasReplay: Boolean(row.replay_path),
     isPlayer: currentUserId != null && Number(row.user_id) === Number(currentUserId),
   };
@@ -600,6 +617,35 @@ router.post('/career/advance-day', async (req, res) => {
   }
 });
 
+router.post('/career/ack-morning', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.ackMorningReport(db, userId);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/ack-morning error:', err);
+    return res.status(500).json({ error: 'Failed to acknowledge morning report' });
+  }
+});
+
+router.post('/career/tow', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.towHome(db, userId, {
+      inTown: Boolean(req.body?.inTown),
+      endDay: Boolean(req.body?.endDay),
+    });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/tow error:', err);
+    return res.status(500).json({ error: 'Failed to record tow' });
+  }
+});
+
 router.post('/career/ack-sponsor', async (req, res) => {
   try {
     const userId = req.session.userId;
@@ -611,6 +657,229 @@ router.post('/career/ack-sponsor', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/career/ack-sponsor error:', err);
     return res.status(500).json({ error: 'Failed to acknowledge sponsor' });
+  }
+});
+
+router.post('/career/tick', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const minutes = Math.max(0, Math.min(24 * 60, Math.round(Number(req.body?.minutes) || 0)));
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.tickCareerMinutes(db, userId, minutes);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/tick error:', err);
+    return res.status(500).json({ error: 'Failed to advance career clock' });
+  }
+});
+
+router.post('/career/jump', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.jumpCareerClock(db, userId, req.body?.hour, req.body?.minute);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/jump error:', err);
+    return res.status(500).json({ error: 'Failed to set career clock' });
+  }
+});
+
+router.get('/ledger', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.getLedger(db, userId);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] GET /api/ledger error:', err);
+    return res.status(500).json({ error: 'Failed to load ledger' });
+  }
+});
+
+/** Number of (map, weather) leaderboards whose fastest entry belongs to this user. */
+async function countLeaderboardRecordsHeld(userId) {
+  const mapIds = Object.keys(MAP_PAR_TIMES);
+  if (!mapIds.length) return 0;
+  const row = await get(
+    `SELECT COUNT(*) AS n FROM (
+       SELECT user_id, is_rival,
+              ROW_NUMBER() OVER (PARTITION BY map_id, weather ORDER BY total_time ASC, id ASC) AS rn
+       FROM leaderboard_entries
+       WHERE map_id IN (${mapIds.map(() => '?').join(',')})
+     ) WHERE rn = 1 AND is_rival = 0 AND user_id = ?`,
+    [...mapIds, userId]
+  );
+  return Number(row && row.n) || 0;
+}
+
+router.get('/trophy-room', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const state = await playerService.loadPlayerSave(db, userId);
+    const career = state.career || {};
+    const cupClears = state.cupClears || {};
+    const stats = { ...(career.stats || {}) };
+
+    // Saves from before stats were tracked: every cup clear is a tournament win,
+    // and nobody wins more than they entered.
+    let clearCount = 0;
+    for (const entry of Object.values(cupClears)) {
+      for (const n of Object.values(entry || {})) clearCount += Math.max(0, Math.floor(Number(n) || 0));
+    }
+    const wins = Array.isArray(career.contestWins) ? career.contestWins : [];
+    stats.tournamentsWon = Math.max(Number(stats.tournamentsWon) || 0, clearCount);
+    stats.contestsWon = Math.max(Number(stats.contestsWon) || 0, wins.length);
+    stats.tournamentsEntered = Math.max(Number(stats.tournamentsEntered) || 0, stats.tournamentsWon);
+    stats.contestsEntered = Math.max(Number(stats.contestsEntered) || 0, stats.contestsWon);
+
+    let recordsHeld = 0;
+    try {
+      recordsHeld = await countLeaderboardRecordsHeld(userId);
+    } catch (err) {
+      console.error('[API] trophy-room records query failed:', err);
+    }
+    stats.recordsHeld = recordsHeld;
+
+    return res.json({
+      ok: true,
+      cupClears,
+      stats,
+      contestWins: wins.slice().reverse(),
+    });
+  } catch (err) {
+    console.error('[API] GET /api/trophy-room error:', err);
+    return res.status(500).json({ error: 'Failed to load trophy room' });
+  }
+});
+
+router.get('/cargo', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    return res.json(await playerService.getCargoView(db, userId));
+  } catch (err) {
+    console.error('[API] GET /api/cargo error:', err);
+    return res.status(500).json({ error: 'Failed to load cargo' });
+  }
+});
+
+router.post('/cargo/load', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.setCargoLoad(db, userId, {
+      key: req.body?.key,
+      item: req.body?.item,
+      unload: Boolean(req.body?.unload),
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/cargo/load error:', err);
+    return res.status(500).json({ error: 'Failed to update cargo' });
+  }
+});
+
+// Dock > CRATED: bare chassis stored as Formbar inventory items.
+// open = read Formbar, load/unload = local only, settle = push the difference to Formbar.
+const CRATED_ACTIONS = {
+  open: (svc, uid, ctx) => svc.openCrated(db, uid, ctx),
+  load: (svc, uid, ctx, body) => svc.loadCrated(db, uid, { buildId: body?.buildId }),
+  unload: (svc, uid, ctx, body) => svc.unloadCrated(db, uid, { chassisId: body?.chassisId, colorIdx: body?.colorIdx }),
+  settle: (svc, uid, ctx) => svc.settleCrated(db, uid, ctx),
+};
+
+router.post('/crated/:action', async (req, res) => {
+  const action = CRATED_ACTIONS[req.params.action];
+  if (!action) return res.status(404).json({ error: 'Unknown crate action' });
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const formbarId = await ensureSessionFormbarId(req);
+    if (formbarId == null) return res.status(503).json({ error: 'Formbar crates unavailable: no Formbar account linked.' });
+    if (!formbarInventory.isConfigured() || !config.crateItemStartId) {
+      return res.status(503).json({ error: 'Formbar crates unavailable on this server.' });
+    }
+    const { playerService } = await loadEsmModules();
+    const ctx = { formbarId, inv: formbarInventory, startId: config.crateItemStartId };
+    const result = await action(playerService, userId, ctx, req.body);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error(`[API] POST /api/crated/${req.params.action} error:`, err);
+    return res.status(500).json({ error: 'Failed to update crates' });
+  }
+});
+
+/** Live job pay + complexity for the session's class: Heavy Metal repair prices scale with them. */
+async function getShopRepairRates(req) {
+  let classSettings = null;
+  try {
+    classSettings = await getEffectiveClassSettings(await resolveSessionActiveClass(req));
+  } catch {
+    classSettings = null;
+  }
+  return {
+    jobReward: normalizeJobReward(classSettings && classSettings.jobReward),
+    jobRaiseBonus: normalizeJobRaiseBonus(classSettings && classSettings.jobRaiseBonus),
+    complexityMultiplier: (classSettings && classSettings.complexityMultiplier) || 1,
+  };
+}
+
+router.get('/shop/repair-quotes', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    return res.json(await playerService.getShopRepairQuotes(db, userId, await getShopRepairRates(req)));
+  } catch (err) {
+    console.error('[API] GET /api/shop/repair-quotes error:', err);
+    return res.status(500).json({ error: 'Failed to load repair prices' });
+  }
+});
+
+router.post('/shop/repair', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const expected = Number(req.body?.expectedPrice);
+    const result = await playerService.repairAtShop(db, userId, {
+      partUid: req.body?.partUid,
+      buildId: req.body?.buildId || null,
+      expectedPrice: Number.isFinite(expected) && req.body?.expectedPrice != null ? expected : null,
+      rates: await getShopRepairRates(req),
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/repair error:', err);
+    return res.status(500).json({ error: 'Failed to repair part' });
+  }
+});
+
+router.post('/shop/trade', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.tradeUpParts(db, userId, {
+      uids: req.body?.uids,
+      confirm: Boolean(req.body?.confirm),
+    });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/shop/trade error:', err);
+    return res.status(500).json({ error: 'Failed to trade parts' });
   }
 });
 
@@ -629,9 +898,9 @@ router.post('/career/reset', async (req, res) => {
 });
 
 /** Merge +1 career hour (quiz) into an API result payload. */
-async function mergeCareerQuizTick(playerService, db, userId, payload = {}) {
+async function mergeCareerQuizTick(playerService, db, userId, payload = {}, tickOpts = {}) {
   try {
-    const tick = await playerService.tickCareerAfterQuiz(db, userId);
+    const tick = await playerService.tickCareerAfterQuiz(db, userId, tickOpts);
     if (!tick || !tick.ok) return payload;
     if (tick.player) {
       payload.player = tick.player;
@@ -669,8 +938,9 @@ router.patch('/player/settings', async (req, res) => {
     const body = req.body || {};
     const hasAudio = Object.prototype.hasOwnProperty.call(body, 'audio');
     const hasControls = Object.prototype.hasOwnProperty.call(body, 'controls');
-    if (!hasAudio && !hasControls) {
-      return res.status(400).json({ error: 'Audio or control settings are required' });
+    const hasDisplay = Object.prototype.hasOwnProperty.call(body, 'display');
+    if (!hasAudio && !hasControls && !hasDisplay) {
+      return res.status(400).json({ error: 'Audio, control, or display settings are required' });
     }
 
     const updates = {};
@@ -779,6 +1049,17 @@ router.patch('/player/settings', async (req, res) => {
       updates.controls = controlSettings;
     }
 
+    if (hasDisplay) {
+      const display = body.display;
+      if (!display || typeof display !== 'object' || Array.isArray(display)) {
+        return res.status(400).json({ error: 'Display settings are required' });
+      }
+      if (typeof display.cameraEffects !== 'boolean') {
+        return res.status(400).json({ error: 'Invalid display setting: cameraEffects' });
+      }
+      updates.display = { cameraEffects: display.cameraEffects };
+    }
+
     const row = await get('SELECT settings_json FROM user_settings WHERE user_id = ?', [userId]);
     const stored = row ? JSON.parse(row.settings_json) : {};
     if (updates.controls && stored.controls && typeof stored.controls === 'object') {
@@ -830,13 +1111,29 @@ router.patch('/player/builds/:buildId', async (req, res) => {
     const { playerService } = await loadEsmModules();
     const result = await playerService.updateBuildCosmetics(db, userId, String(req.params.buildId || ''), {
       name: req.body?.name,
-      colorIdx: req.body?.colorIdx,
     });
     if (!result.ok) return res.status(400).json({ error: result.error });
     return res.json({ ok: true, player: result.player });
   } catch (err) {
     console.error('[API] PATCH /api/player/builds/:buildId error:', err);
     return res.status(500).json({ error: 'Failed to update build cosmetics' });
+  }
+});
+
+/** Persist world-drive / open-session part breakage onto a build. */
+router.post('/player/broken-parts', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const buildId = req.body?.buildId != null ? String(req.body.buildId) : null;
+    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.commitBrokenPartUids(db, userId, buildId, uids);
+    return res.json({ ok: true, brokenParts: result.brokenParts || [], player: result.player });
+  } catch (err) {
+    console.error('[API] POST /api/player/broken-parts error:', err);
+    return res.status(500).json({ error: 'Failed to commit broken parts' });
   }
 });
 
@@ -853,6 +1150,7 @@ router.post('/shop/rainforest/part', async (req, res) => {
     const result = await playerService.buyRainforestPart(db, userId, {
       partId: req.body?.partId,
       qualityId: req.body?.qualityId,
+      shopId: req.body?.shopId,
     });
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);
@@ -872,6 +1170,7 @@ router.post('/shop/rainforest/chassis', async (req, res) => {
       chassisId: req.body?.chassisId,
       qualityId: req.body?.qualityId,
       colorIdx: req.body?.colorIdx,
+      shopId: req.body?.shopId,
     });
     if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
     return res.json(result);
@@ -1101,34 +1400,51 @@ router.post('/garage/action/start', async (req, res) => {
 
     const activeClass = await resolveSessionActiveClass(req);
     const classSettings = await getEffectiveClassSettings(activeClass);
+    const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
+    const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
 
-    // Skip quizzes if All Players Question Bypass is enabled for this class,
-    // or if server-verified teacher has Teacher Question Bypass enabled.
+    // Question bypass still runs one confirm prompt per required skill-check answer (like Job).
     const shouldBypassQuiz =
       Boolean(classSettings && classSettings.allPlayersQuizBypass) ||
       (res.locals.isTeacher && (await getTeacherQuizBypass(userId)));
     if (shouldBypassQuiz) {
-      req.session.activeQuiz = null;
-      const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
-      if (!execRes.ok) {
-        return res.status(execRes.status || 400).json({ error: execRes.error });
+      const isTeacherPrompt = Boolean(res.locals.isTeacher);
+      const questions = [];
+      for (let i = 0; i < requiredStreak; i++) {
+        questions.push(makeTeacherGarageQuestion(pendingAction, isTeacherPrompt, i, requiredStreak));
       }
-      return req.session.save(() =>
-        res.json({
-          skipped: true,
-          done: true,
-          passed: true,
-          brokeItem: Boolean(execRes.brokeItem),
+      const sessionId = crypto.randomBytes(12).toString('hex');
+      req.session.activeQuiz = {
+        sessionId,
+        teacherMode: true,
+        isTeacherPrompt,
+        requiredStreak,
+        correctStreak: 0,
+        currentIndex: 0,
+        scope: null,
+        questions,
+        gradesWithQuizBank: false,
+        pendingAction,
+      };
+      return req.session.save((saveErr) => {
+        if (saveErr) {
+          console.error('[API] Quiz bypass session save error:', saveErr);
+          return res.status(500).json({ error: 'Failed to initialize quiz session' });
+        }
+        return res.json({
+          skipped: false,
+          resumed: false,
+          sessionId,
+          requiredStreak,
+          correctStreak: 0,
+          scope: null,
+          question: sanitizeQuestionForClient(questions[0]),
           brokeTool,
           brokeToolName,
-          count: execRes.count ?? null,
-          player: execRes.player || toolPlayer,
-        })
-      );
+          player: toolPlayer,
+        });
+      });
     }
-
-    const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
-    const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
     let preparedBundle = await collectQuestionsForQuiz(req, requiredStreak, {
       activeClass,
       classSettings,
@@ -1273,7 +1589,7 @@ router.post('/quiz/answer', async (req, res) => {
           requiredStreak: active.requiredStreak,
           count,
           player,
-        });
+        }, { deferDayEnd: true, settleOvernight: true });
         return req.session.save(() => res.json(result));
       }
 
@@ -1286,11 +1602,7 @@ router.post('/quiz/answer', async (req, res) => {
         correctStreak: active.correctStreak,
         requiredStreak: active.requiredStreak,
         nextQuestion: sanitizeQuestionForClient(nextQ),
-      });
-      if (result.advancedDay) {
-        req.session.activeQuiz = null;
-        result.done = true;
-      }
+      }, { deferDayEnd: true, settleOvernight: false });
       return req.session.save(() => res.json(result));
     }
 
@@ -1308,7 +1620,7 @@ router.post('/quiz/answer', async (req, res) => {
       correctStreak: active.correctStreak,
       requiredStreak: active.requiredStreak,
       player: failRes.player || null,
-    });
+    }, { deferDayEnd: true, settleOvernight: true });
     return req.session.save(() => res.json(result));
   } catch (err) {
     console.error('[API] POST /api/quiz/answer error:', err);
@@ -1322,6 +1634,30 @@ router.post('/quiz/answer', async (req, res) => {
 
 const JOB_MAX_MISS_STREAK = 3;
 const JOB_HIRE_STREAK = 5;
+
+const GARAGE_ACTION_LABELS = Object.freeze({
+  install: 'INSTALL',
+  remove: 'REMOVE',
+  repair_installed: 'REPAIR IN-PLACE',
+  repair_inventory: 'REPAIR',
+  breakdown: 'BREAK DOWN',
+  strip: 'STRIP ALL PARTS',
+});
+
+function makeTeacherGarageQuestion(pendingAction, isTeacher = true, questionIdx = 0, requiredStreak = 1) {
+  const prefix = isTeacher ? 'Teacher Mode' : 'Question Bypass';
+  const action = pendingAction && pendingAction.action;
+  const actionLabel = GARAGE_ACTION_LABELS[action] || String(action || 'GARAGE ACTION').toUpperCase();
+  const partName = (pendingAction && pendingAction.partName) || 'part';
+  const progress = requiredStreak > 1 ? ` (${questionIdx + 1}/${requiredStreak})` : '';
+  return {
+    id: `teacher-confirm-garage-${questionIdx}`,
+    prompt: `${prefix}: Confirm ${actionLabel} for ${partName}${progress}.`,
+    choices: ['CONFIRM'],
+    correctIndex: 0,
+    hierarchy: null,
+  };
+}
 
 function makeTeacherJobQuestion(rewardPerCorrect = JOB_REWARD_PER_CORRECT, isTeacher = true, isJobHunt = false) {
   const amt = Math.max(0, Math.floor(Number(rewardPerCorrect) || 0));
@@ -1613,6 +1949,38 @@ router.post('/quiz/job/answer', async (req, res) => {
       return res.status(400).json({ error: 'Job quiz question unavailable' });
     }
 
+    const { playerService } = await loadEsmModules();
+
+    // Jobs close at 6PM: a shift already open past closing ends without grading or paying.
+    const preState = await playerService.loadPlayerSave(db, userId);
+    const preGate = playerService.assertCareerAction(preState.career, 'job');
+    if (!preGate.ok) {
+      req.session.activeJobQuiz = null;
+      return req.session.save(() => res.json({
+        correct: false,
+        answered: false,
+        shiftOver: true,
+        error: preGate.error,
+        code: preGate.code,
+        reward: 0,
+        correctAnswerText: null,
+        hasJob: active.mode !== 'JOB_HUNT',
+        mode: active.mode,
+        fired: false,
+        hired: false,
+        raised: false,
+        done: true,
+        missStreak: active.missStreak || 0,
+        maxMisses: Number(active.maxMisses) || JOB_MAX_MISS_STREAK,
+        hireStreak: active.hireStreak || 0,
+        requiredHireStreak: Number(active.requiredHireStreak) || JOB_HIRE_STREAK,
+        correctCount: active.correctCount,
+        earnedCash: active.earnedCash,
+        playerMoney: null,
+        nextQuestion: null,
+      }));
+    }
+
     let graded;
     try {
       graded = await resolveQuestionCorrectness(req, currentQ, choiceIdx);
@@ -1650,7 +2018,6 @@ router.post('/quiz/job/answer', async (req, res) => {
     const isJobHunt = active.mode === 'JOB_HUNT';
     const maxMisses = Number(active.maxMisses) || JOB_MAX_MISS_STREAK;
     const requiredHireStreak = Number(active.requiredHireStreak) || JOB_HIRE_STREAK;
-    const { playerService } = await loadEsmModules();
 
     let reward = 0;
     let playerMoney = null;
@@ -1718,7 +2085,7 @@ router.post('/quiz/job/answer', async (req, res) => {
         }
         active.correctCount += 1;
         active.earnedCash += reward;
-        const creditRes = await playerService.creditMoney(db, userId, reward);
+        const creditRes = await playerService.creditMoney(db, userId, reward, { kind: 'wages', label: 'JOB PAY' });
         playerMoney = creditRes.money;
       } else if (active.missStreak >= maxMisses) {
         const fireRes = await playerService.setJobStatus(db, userId, false);
@@ -1836,10 +2203,11 @@ router.post('/quiz/job/answer', async (req, res) => {
       nextQuestion: sanitizeQuestionForClient(nextQ),
     });
 
-    // Jobs close after 6PM or when the day rolls over
-    const hour = Number(result.career?.hour);
-    if (result.advancedDay || (Number.isFinite(hour) && hour > 18)) {
+    // Jobs close after 6PM or when the day rolls over: this answer counts, then the shift ends.
+    const closed = result.career && !playerService.assertCareerAction(result.career, 'job').ok;
+    if (result.advancedDay || closed) {
       result.done = true;
+      result.shiftOver = true;
       result.nextQuestion = null;
       req.session.activeJobQuiz = null;
     }
@@ -1861,35 +2229,27 @@ router.get('/leaderboards', async (req, res) => {
     const rows = await all(
       `SELECT id, map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path
        FROM leaderboard_entries
-       ORDER BY map_id ASC, weather ASC, total_time ASC, id ASC`
+       WHERE weather = 'clear' OR weather IS NULL OR weather = ''
+       ORDER BY map_id ASC, total_time ASC, id ASC`
     );
 
-    const weatherBoards = {
-      clear: {},
-      rain: {},
-      night: {},
-      hell: {},
-    };
-    for (const w of LEADERBOARD_WEATHERS) {
-      for (const mapId of Object.keys(MAP_PAR_TIMES)) {
-        weatherBoards[w][mapId] = [];
-      }
+    const boards = {};
+    for (const mapId of Object.keys(MAP_PAR_TIMES)) {
+      boards[mapId] = [];
     }
 
     for (const row of rows) {
       if (!Object.prototype.hasOwnProperty.call(MAP_PAR_TIMES, row.map_id)) continue;
-      const w = normalizeLeaderboardWeather(row.weather, Boolean(row.is_wet));
-      const list = weatherBoards[w][row.map_id];
+      const list = boards[row.map_id];
       if (list && list.length < LEADERBOARD_LIMIT) {
         list.push(formatLeaderboardRow(row, req.session.userId));
       }
     }
 
-    const requestedWeather = normalizeLeaderboardWeather(req.query?.weather, false);
     return res.json({
-      weather: requestedWeather,
-      boards: weatherBoards[requestedWeather],
-      weatherBoards,
+      weather: 'clear',
+      boards,
+      weatherBoards: { clear: boards },
     });
   } catch (err) {
     console.error('[API] GET /api/leaderboards error:', err);
@@ -2099,6 +2459,12 @@ router.post('/races/tournament/start', async (req, res) => {
       player2Active: Boolean(req.body?.player2Active),
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
+      fromWorld: Boolean(req.body?.fromWorld),
+      homeBuildId: typeof req.body?.homeBuildId === 'string' ? req.body.homeBuildId : null,
+      homeBuildIds: Array.isArray(req.body?.homeBuildIds)
+        ? req.body.homeBuildIds.filter((id) => typeof id === 'string').slice(0, 2)
+        : null,
+      startIntegrityByBuild: req.body?.startIntegrityByBuild || null,
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TOURNAMENT')) {
       result.data.authorityMode = 'live';
@@ -2126,6 +2492,23 @@ router.post('/races/tournament/select-build', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/races/tournament/select-build error:', err);
     return res.status(500).json({ code: 'SELECT_BUILD_FAILED', error: 'Failed to switch tournament build' });
+  }
+});
+
+router.post('/races/tournament/abandon', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
+
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.recordTournamentAbandon(db, {
+      userId,
+      tournamentId: req.body?.tournamentId,
+    });
+    return sendSettlementResult(res, result);
+  } catch (err) {
+    console.error('[API] POST /api/races/tournament/abandon error:', err);
+    return res.status(500).json({ code: 'ABANDON_FAILED', error: 'Failed to record tournament quit' });
   }
 });
 
@@ -2209,6 +2592,7 @@ router.post('/races/contest/start', async (req, res) => {
       player2Active: Boolean(req.body?.player2Active),
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
+      startIntegrityByBuild: req.body?.startIntegrityByBuild || null,
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_CONTEST')) {
       result.data.authorityMode = 'live';
@@ -2653,13 +3037,22 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
     let moneyApplied = null;
 
     if (hasMoneyUpdate && moneyTarget) {
-      if (!moneyTarget.isSelf) {
-        await playerService.loadPlayerSave(db, moneyTarget.userId);
-      }
+      const targetBefore = moneyTarget.isSelf
+        ? teacherState
+        : await playerService.loadPlayerSave(db, moneyTarget.userId);
+      const moneyBefore = targetBefore ? Number(targetBefore.money) || 0 : 0;
       await run(
         'UPDATE player_saves SET money = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
         [parsedMoney, moneyTarget.userId]
       );
+      try {
+        await playerService.recordLedgerAdjustment(db, moneyTarget.userId, {
+          amount: parsedMoney - moneyBefore,
+          label: 'TEACHER ADJUST',
+        });
+      } catch (ledgerErr) {
+        console.warn('[API] teacher money ledger entry failed:', ledgerErr);
+      }
       if (moneyTarget.isSelf) {
         teacherMoney = parsedMoney;
       }
@@ -2694,6 +3087,23 @@ router.post('/teacher/settings', requireTeacher, async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/teacher/settings error:', err);
     return res.status(500).json({ error: 'Failed to save teacher settings' });
+  }
+});
+
+// Teacher developer console (` key in-game): edits the teacher's own save only.
+router.post('/teacher/dev', requireTeacher, async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const command = String(req.body?.command || '').slice(0, 32);
+    const args = Array.isArray(req.body?.args) ? req.body.args.slice(0, 8).map((a) => String(a).slice(0, 32)) : [];
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.applyTeacherDevCommand(db, userId, command, args);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/teacher/dev error:', err);
+    return res.status(500).json({ error: 'Dev command failed' });
   }
 });
 

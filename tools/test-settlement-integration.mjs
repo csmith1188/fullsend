@@ -47,7 +47,7 @@ import {
 import { auditLiveServerRace } from '../server/replay-verifier.mjs';
 import { stepHumanFinishWindow, FINISH_GRACE_SEC } from '../server/race-room-core.mjs';
 import { recordServerRaceLeaderboardEntry, TOP_REPLAYS_LIMIT } from '../server/leaderboard-service.mjs';
-import { getCupById, getCupEntryFee, getContestEntryFee, getContestPrize, getTournamentPayout } from '../public/src/track-data.js';
+import { getMapsByCup, getCupById, getCupEntryFee, getContestEntryFee, getContestPrize, getTournamentPayout } from '../public/src/track-data.js';
 
 function createTempDb() {
   const tmpFile = path.join(os.tmpdir(), `fullsend-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
@@ -815,6 +815,200 @@ async function testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db) {
   }
 }
 
+async function testPoiRacePoolBackupAndSpareSwap(db) {
+  const userId = 1;
+  await creditMoney(db, userId, 5000);
+  let homeId = null;
+  let towCarId = null;
+  let engineUid = null;
+  await withUserLock(userId, async () => {
+    const state = await loadPlayerStateUnlocked(db, userId);
+    const home = makeStarterBuild();
+    home.name = 'HOME RIG';
+    const outside = makeStarterBuild();
+    outside.name = 'LEFT AT GARAGE';
+    const towCar = makeStarterBuild();
+    towCar.name = 'TOW CAR';
+    towCar.stowedIn = 'tow:pitgirl';
+    state.builds = [home, outside, towCar];
+    state.activeBuildIdx = 0;
+    // Tournaments start Saturday at or before noon (June 7 y0 is a Saturday).
+    state.career = { ...(state.career || {}), month: 6, day: 7, yearOffset: 0, hour: 9, minute: 0, softLocked: false };
+    const enginePartId = home.parts.engine.partId;
+    state.inventory = [
+      { uid: 'spare_engine_low', partId: enginePartId, quality: 'LOW', broken: false, stowedIn: 'tow:pitgirl' },
+      { uid: 'spare_engine_high', partId: enginePartId, quality: 'HIGH', broken: false, stowedIn: 'tow:pitgirl' },
+      { uid: 'garage_engine', partId: enginePartId, quality: 'HIGH', broken: false },
+    ];
+    homeId = home.id;
+    towCarId = towCar.id;
+    engineUid = home.parts.engine.uid;
+    await savePlayerStateUnlocked(db, userId, state);
+  });
+
+  const start = await startTournamentSession(db, {
+    userId,
+    cupId: 'green-circle',
+    classId: 'LOW',
+    clientRequestId: 'poi-pool-tourn',
+    fromWorld: true,
+    homeBuildId: homeId,
+  });
+  assert.equal(start.ok, true, start.error);
+  const { tournamentId } = start.data;
+
+  const outsideSel = await selectTournamentBackupBuild(db, { userId, tournamentId, buildIdx: 1 });
+  assert.equal(outsideSel.ok, false, 'A car left at the garage is not an eligible backup');
+  assert.equal(outsideSel.code, 'BUILD_NOT_IN_POOL');
+
+  const r0 = await settleLiveTournamentRoundFinish(db, {
+    userId,
+    playerName: 'POI_RACER',
+    tournamentId,
+    round: 0,
+    terminalResult: {
+      raceId: tournamentId,
+      round: 0,
+      terminalTick: 3600,
+      raceTime: 60.0,
+      mode: 'TOURNAMENT',
+      p1: { id: 'P1', vehicleId: 'player_suv', playerNum: 1, finished: true, exploded: false, finishTime: 58, bestLapTime: 19, rank: 1, brokenPartUids: [engineUid] },
+      p2: null,
+      standings: [
+        { id: 'P1', vehicleId: 'player_suv', playerNum: 1, isHuman: true, rank: 1, finished: true, exploded: false, finishTime: 58, bestLapTime: 19 },
+      ],
+    },
+  });
+  assert.equal(r0.ok, true, r0.error);
+  assert.equal(r0.data.spareSwaps.length, 1, 'Broken engine is swapped for a spare from the race pool');
+  assert.equal(r0.data.spareSwaps[0].installed.uid, 'spare_engine_high', 'Highest-quality pool spare is used');
+  assert.equal(r0.data.pitGirlRepairedPart, null, 'Nothing left for Pit Girl after the swap');
+  assert.equal(r0.data.brokenParts.length, 0);
+  assert.equal(r0.data.nextDescriptor.p1Build.parts.engine.uid, 'spare_engine_high');
+  const after = await loadPlayerSave(db, userId);
+  const oldEngine = after.inventory.find((p) => p.uid === engineUid);
+  assert.ok(oldEngine && oldEngine.broken && oldEngine.stowedIn === 'tow:pitgirl', 'Broken engine takes the spare\'s tow spot');
+  assert.ok(after.inventory.some((p) => p.uid === 'garage_engine' && !p.stowedIn), 'Garage spares are never used');
+
+  const towIdx = after.builds.findIndex((b) => b.id === towCarId);
+  const towSel = await selectTournamentBackupBuild(db, { userId, tournamentId, buildIdx: towIdx });
+  assert.equal(towSel.ok, true, `Pit Girl Tow chassis must be an eligible backup: ${towSel.error}`);
+
+  console.log('[PASS] POI race pool limits backups and swaps in the best spare before Pit Girl');
+}
+
+async function testSplitScreenPlayer2Rules(db) {
+  const userId = 1;
+  await creditMoney(db, userId, 5000);
+  let p1Id = null;
+  let p2Id = null;
+  let elsewhereIdx = -1;
+  await withUserLock(userId, async () => {
+    const state = await loadPlayerStateUnlocked(db, userId);
+    const p1Car = makeStarterBuild();
+    p1Car.name = 'P1 CAR';
+    const p2Car = makeStarterBuild();
+    p2Car.name = 'P2 CAR';
+    const elsewhere = makeStarterBuild();
+    elsewhere.name = 'AT GARAGE';
+    state.builds = [p1Car, p2Car, elsewhere];
+    state.activeBuildIdx = 0;
+    state.inventory = [];
+    state.career = { ...(state.career || {}), month: 6, day: 7, yearOffset: 0, hour: 9, minute: 0, softLocked: false };
+    p1Id = p1Car.id;
+    p2Id = p2Car.id;
+    elsewhereIdx = 2;
+    await savePlayerStateUnlocked(db, userId, state);
+  });
+
+  const same = await startTournamentSession(db, {
+    userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: 0, clientRequestId: '2p-same',
+  });
+  assert.equal(same.code, 'SAME_VEHICLE', 'P2 may not race P1\'s car');
+
+  const notHere = await startTournamentSession(db, {
+    userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: elsewhereIdx,
+    clientRequestId: '2p-not-here', fromWorld: true, homeBuildIds: [p1Id, p2Id],
+  });
+  assert.equal(notHere.code, 'BUILD_NOT_IN_POOL', 'P2 car left at the garage is not at the POI');
+
+  const start = await startTournamentSession(db, {
+    userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: 1,
+    clientRequestId: '2p-ok', fromWorld: true, homeBuildIds: [p1Id, p2Id],
+  });
+  assert.equal(start.ok, true, start.error);
+  const { tournamentId } = start.data;
+  const totalRounds = getMapsByCup('green-circle').length;
+  let last = null;
+  for (let round = 0; round < totalRounds; round++) {
+    last = await settleLiveTournamentRoundFinish(db, {
+      userId,
+      playerName: 'SPLIT',
+      tournamentId,
+      round,
+      terminalResult: {
+        raceId: tournamentId,
+        round,
+        terminalTick: 3600,
+        raceTime: 60,
+        mode: 'TOURNAMENT',
+        p1: { id: 'P1', playerNum: 1, finished: true, exploded: false, finishTime: 61, bestLapTime: 20, rank: 2, brokenPartUids: [] },
+        p2: { id: 'P2', playerNum: 2, finished: true, exploded: false, finishTime: 58, bestLapTime: 19, rank: 1, brokenPartUids: [] },
+        standings: [
+          { id: 'P2', playerNum: 2, isHuman: true, rank: 1, finished: true, exploded: false, finishTime: 58, bestLapTime: 19 },
+          { id: 'P1', playerNum: 1, isHuman: true, rank: 2, finished: true, exploded: false, finishTime: 61, bestLapTime: 20 },
+        ],
+      },
+    });
+    assert.equal(last.ok, true, `2P round ${round}: ${last.error}`);
+  }
+  assert.equal(last.data.isFinalRound, true);
+  assert.ok(last.data.cupCleared, 'Tournament is won when only Player 2 wins');
+  assert.ok(last.data.finalPayout > 0, 'Player 2 win pays out');
+
+  const tagged = await db.all(
+    "SELECT build_name FROM leaderboard_entries WHERE user_id = ? AND (build_name LIKE '%(P2)%' OR build_name LIKE '%(P1)%')",
+    [userId]
+  );
+  assert.equal(tagged.length, 0, 'Split-screen records are saved as Player 1 (no P1/P2 tag)');
+  const p2Rows = await db.all("SELECT build_name FROM leaderboard_entries WHERE user_id = ? AND build_name = 'P2 CAR'", [userId]);
+  assert.ok(p2Rows.length > 0, 'P2 finishes are recorded under the player');
+
+  // Contest: P2 winning wins the contest.
+  await withUserLock(userId, async () => {
+    const state = await loadPlayerStateUnlocked(db, userId);
+    state.career = { ...(state.career || {}), month: 6, day: 8, yearOffset: 0, hour: 9, minute: 0, softLocked: false };
+    state.activeBuildIdx = 0;
+    await savePlayerStateUnlocked(db, userId, state);
+  });
+  const cStart = await startContestSession(db, {
+    userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: 1, clientRequestId: '2p-contest',
+  });
+  assert.equal(cStart.ok, true, cStart.error);
+  const contest = await settleLiveContestFinish(db, {
+    userId,
+    playerName: 'SPLIT',
+    contestId: cStart.data.contestId,
+    terminalResult: {
+      raceId: cStart.data.contestId,
+      round: 0,
+      terminalTick: 3600,
+      raceTime: 60,
+      mode: 'CONTEST',
+      p1: { id: 'P1', playerNum: 1, finished: true, exploded: false, finishTime: 61, bestLapTime: 20, rank: 2, brokenPartUids: [] },
+      p2: { id: 'P2', playerNum: 2, finished: true, exploded: false, finishTime: 58, bestLapTime: 19, rank: 1, brokenPartUids: [] },
+      standings: [
+        { id: 'P2', playerNum: 2, isHuman: true, rank: 1, finished: true, exploded: false, finishTime: 58, bestLapTime: 19 },
+        { id: 'P1', playerNum: 1, isHuman: true, rank: 2, finished: true, exploded: false, finishTime: 61, bestLapTime: 20 },
+      ],
+    },
+  });
+  assert.equal(contest.ok, true, contest.error);
+  assert.equal(contest.data.won, true, 'Contest is won when only Player 2 wins');
+
+  console.log('[PASS] Split screen: different cars, P2 pool check, either player wins, P2 records saved as P1');
+}
+
 async function main() {
   const db = createTempDb();
   try {
@@ -824,6 +1018,8 @@ async function main() {
     await testContestAtomicityAndConcurrency(db);
     await testFullTournamentWithRejectionRepairAndBackup(db);
     await testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db);
+    await testPoiRacePoolBackupAndSpareSwap(db);
+    await testSplitScreenPlayer2Rules(db);
     console.log('\nAll settlement & integration tests passed.');
   } finally {
     await db.close();

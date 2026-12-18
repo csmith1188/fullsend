@@ -7,7 +7,6 @@ import {
   REQUIRED_SLOTS,
   getPartsForSlot,
   getChassisColorIdx,
-  MAX_LIVERY_COLORS,
   isBuildBare,
   GARAGE_BAY_CAPACITY,
   CHASSIS_GARAGE_SPACE,
@@ -166,6 +165,49 @@ export class PlayerStore {
     return data;
   }
 
+  /** Clear the Morning Report locally right away, then on the server. */
+  async ackMorningReport() {
+    if (this.career) this.career.morningReport = null;
+    const data = await apiJson('/api/career/ack-morning', { method: 'POST', body: '{}' });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
+  /** Log an open-world tow; `endDay` also ends the day (red tow). */
+  async towHome(inTown, { endDay = false } = {}) {
+    const data = await apiJson('/api/career/tow', {
+      method: 'POST',
+      body: JSON.stringify({ inTown: Boolean(inTown), endDay: Boolean(endDay) }),
+    });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
+  /** Log quitting a tournament between/during rounds (for tomorrow's Morning Report). */
+  async abandonTournament(tournamentId) {
+    if (!tournamentId) return null;
+    const data = await apiJson('/api/races/tournament/abandon', {
+      method: 'POST',
+      body: JSON.stringify({ tournamentId }),
+    });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
+  /** Persist broken installed-part UIDs onto a build (open-world tow / damage). */
+  async commitBrokenParts(buildId, brokenPartUids = []) {
+    const uids = Array.isArray(brokenPartUids)
+      ? brokenPartUids.filter((u) => typeof u === 'string' && u.length > 0)
+      : [];
+    if (!buildId || uids.length === 0) return null;
+    const data = await apiJson('/api/player/broken-parts', {
+      method: 'POST',
+      body: JSON.stringify({ buildId, brokenPartUids: uids }),
+    });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
   async resetCareer() {
     const data = await apiJson('/api/career/reset', { method: 'POST', body: '{}' });
     if (data && data.player) this.applyServerState(data.player, { force: true });
@@ -317,22 +359,6 @@ export class PlayerStore {
         if (res && res.player) this.applyServerState(res.player);
       })
       .catch((err) => console.error('Failed to sync build name:', err));
-  }
-
-  cycleActiveBuildColor(dir = 1, maxColors = MAX_LIVERY_COLORS) {
-    const b = this.getActiveBuild();
-    if (!b) return;
-    const nextColor = ((b.colorIdx || 0) + dir + maxColors) % maxColors;
-    b.colorIdx = nextColor;
-    if (this.onChange) this.onChange();
-    apiJson(`/api/player/builds/${encodeURIComponent(b.id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ colorIdx: nextColor }),
-    })
-      .then((res) => {
-        if (res && res.player) this.applyServerState(res.player);
-      })
-      .catch((err) => console.error('Failed to sync build color:', err));
   }
 
   getInventory() {

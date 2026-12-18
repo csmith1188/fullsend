@@ -6,6 +6,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
 import { patchGameMapInTrackData } from './track-data-writer.mjs';
+import { normalizeStructureDef, isValidStructureTextureName } from '../../public/src/structures.js';
+import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const PUBLIC_SRC_DIR = path.join(ROOT, 'public', 'src');
@@ -14,11 +16,13 @@ const GAME_ASSETS_DIR = path.join(ROOT, 'public', 'assets');
 const CUSTOM_MAPS_DIR = path.join(ROOT, 'custom-maps');
 const EDITOR_PUBLIC_DIR = path.join(import.meta.dirname, 'public');
 const TRACK_DATA_PATH = path.join(PUBLIC_SRC_DIR, 'track-data.js');
+const STRUCTURE_TEX_DIR = path.join(GAME_ASSETS_DIR, 'structures');
 
 const PORT = Number(process.env.MAP_EDITOR_PORT) || 3002;
 const HOST = process.env.MAP_EDITOR_HOST || '127.0.0.1';
 
 fs.mkdirSync(CUSTOM_MAPS_DIR, { recursive: true });
+fs.mkdirSync(STRUCTURE_TEX_DIR, { recursive: true });
 
 const MAP_ID_RE = /^[a-z0-9][a-z0-9-_]{0,63}$/;
 
@@ -76,6 +80,34 @@ function serializePoint(p) {
   return out;
 }
 
+function serializeStructures(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((s) => {
+    const n = normalizeStructureDef(s);
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const walls = Object.keys(n.walls).length ? { walls: n.walls } : {};
+    return {
+      x: r1(n.x),
+      y: r1(n.y),
+      width: r1(n.width),
+      depth: r1(n.depth),
+      angle: n.angle,
+      height: r1(n.height),
+      peakHeight: r1(n.peakHeight),
+      ridgePos: Math.round(n.ridgePos * 1000) / 1000,
+      wallTexture: n.wallTexture,
+      roofTexture: n.roofTexture,
+      ...walls,
+      texScale: r1(n.texScale),
+    };
+  });
+}
+
+function serializeDummyCars(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((d) => normalizeDummyCarDef(d));
+}
+
 function serializeEditableMapDef(mapDef) {
   return {
     id: mapDef.id,
@@ -123,6 +155,8 @@ function serializeEditableMapDef(mapDef) {
           return out;
         })
       : [],
+    structures: serializeStructures(mapDef.structures),
+    dummyCars: serializeDummyCars(mapDef.dummyCars),
   };
 }
 
@@ -376,6 +410,48 @@ app.post('/api/maps/custom/:id', (req, res) => {
       id,
       writtenFiles,
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Structure texture library (public/assets/structures/), shared by all maps
+app.get('/api/structure-textures', (req, res) => {
+  try {
+    const files = fs.readdirSync(STRUCTURE_TEX_DIR, { withFileTypes: true })
+      .filter((e) => e.isFile() && isValidStructureTextureName(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ files, folder: 'public/assets/structures' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upload a texture image (browser re-encodes to PNG). Body: { name, data: dataURL/base64 PNG, overwrite }
+app.post('/api/structure-textures', (req, res) => {
+  try {
+    const { name, data, overwrite } = req.body || {};
+    const base = String(name || '')
+      .replace(/\.[A-Za-z0-9]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+    if (!base) return res.status(400).json({ error: 'Invalid texture name' });
+    const fileName = `${base}.png`;
+    if (!isValidStructureTextureName(fileName)) {
+      return res.status(400).json({ error: 'Invalid texture name' });
+    }
+    const buf = decodeBase64Png(data);
+    if (!buf) return res.status(400).json({ error: 'Missing PNG data' });
+    const target = path.join(STRUCTURE_TEX_DIR, fileName);
+    if (fs.existsSync(target) && !overwrite) {
+      return res.status(409).json({ error: `Texture '${fileName}' already exists`, fileName });
+    }
+    fs.writeFileSync(target, buf);
+    res.json({ ok: true, fileName, path: `public/assets/structures/${fileName}` });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

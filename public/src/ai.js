@@ -843,6 +843,23 @@ function scoreCandidateLane(
       }
     }
 
+    // Solid map structures: any corridor sample inside a (grown) footprint below its roof
+    if (track && track.structures && track.structures.length > 0 && track.getStructureCollision) {
+      const grow = racerRadius + 3.0;
+      for (let k = 0; k <= segCount; k++) {
+        const p = corridorPts[k];
+        if (track.getStructureCollision(p.x, p.y, racer.z, grow)) {
+          cost += 320;
+        }
+        if (k < segCount) {
+          const q = corridorPts[k + 1];
+          const mx = (p.x + q.x) * 0.5;
+          const my = (p.y + q.y) * 0.5;
+          if (track.getStructureCollision(mx, my, racer.z, grow)) cost += 320;
+        }
+      }
+    }
+
     if (boulders && boulders.length > 0) {
       for (let j = 0; j < boulders.length; j++) {
         const b = boulders[j];
@@ -1063,15 +1080,23 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // -------------------------------------------------------------------------
   // 1. Branch Route Planning, Mid-Path Switching & State Transitions
   // -------------------------------------------------------------------------
+  // World traffic outside the town fence stays on the main route only (no branches / pathfind).
+  const worldTrafficLocked = Boolean(racer.worldTraffic && !racer.worldInTown);
   let approachBranch = null;
   let approachDistT = Infinity;
   ai.routeRecheckTimer = Math.max(0, (ai.routeRecheckTimer || 0) - dt);
   const forceRouteRecheck = ai.routeRecheckTimer <= 0;
   if (forceRouteRecheck) ai.routeRecheckTimer = 0.45;
 
+  if (worldTrafficLocked) {
+    ai.activeBranchIdx = -1;
+    ai.branchHintIdx = -1;
+    ai.approachingBranchIdx = -1;
+  }
+
   // Mid-path: if already on a branch, re-check whether the nearby main track is now better
   // (integrity dropped/healed, wear budget changed, stuck on a bad line, etc.) and cut over.
-  if (ai.activeBranchIdx >= 0) {
+  if (!worldTrafficLocked && ai.activeBranchIdx >= 0) {
     const br = branches[ai.activeBranchIdx];
     if (!br) {
       ai.activeBranchIdx = -1;
@@ -1121,7 +1146,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
 
   // Mid-path: while on the main track inside a branch's span, cut onto a nearby better branch
   // when conditions change (not only at the fork mouth).
-  if (ai.activeBranchIdx < 0 && ai.goAroundSplineIdx < 0 && branches.length > 0 && !racer.finished && !racer.airborne) {
+  if (!worldTrafficLocked && ai.activeBranchIdx < 0 && ai.goAroundSplineIdx < 0 && branches.length > 0 && !racer.finished && !racer.airborne) {
     let bestSwitch = null;
     for (let i = 0; i < branches.length; i++) {
       const br = branches[i];
@@ -1158,7 +1183,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
   }
 
-  if (ai.activeBranchIdx < 0 && branches.length > 0 && !racer.finished) {
+  if (!worldTrafficLocked && ai.activeBranchIdx < 0 && branches.length > 0 && !racer.finished) {
     for (let i = 0; i < branches.length; i++) {
       const br = branches[i];
       const dT = forwardDeltaT(racer.trackT, br.entryT);
@@ -1297,6 +1322,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // Standard main-spline lookahead (normalized by track.totalLength so 1.5x Blue Square maps
     // have the same world-space lookahead as 1.0x Green Circle maps!)
     const lenScale = 3000 / Math.max(1800, track.totalLength || 3000);
+    const driveDir = racer.worldReverse ? -1 : 1;
     const baseLookAheadT = (0.025 + clamp(racer.speed / 5400, 0, 0.025)) * lenScale;
     // Shorten lookahead when decisively changing lanes (pulling off a pit strip to boost for a jump,
     // or snapping onto an available pit strip while missing significant integrity).
@@ -1305,9 +1331,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const lookAheadT = snappingOffPit
       ? baseLookAheadT * 0.45
       : (snappingOntoPit ? baseLookAheadT * 0.65 : baseLookAheadT);
-    const nearSample = track.sampleAtT(guideT + 0.012 * lenScale);
-    targetSample = track.sampleAtT(guideT + lookAheadT);
-    const farSample = track.sampleAtT(guideT + baseLookAheadT * 1.85);
+    const nearSample = track.sampleAtT(guideT + 0.012 * lenScale * driveDir);
+    targetSample = track.sampleAtT(guideT + lookAheadT * driveDir);
+    const farSample = track.sampleAtT(guideT + baseLookAheadT * 1.85 * driveDir);
 
     const signedCorner = wrapAngle(farSample.heading - nearSample.heading);
     cornerSharpness = Math.abs(signedCorner);
@@ -1328,8 +1354,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
 
     const lookOffsets = [0.010 * lenScale, 0.022 * lenScale, 0.036 * lenScale];
-    const sampleLookFn = (idx) => track.sampleAtT(guideT + lookOffsets[idx]);
-    const midPointFn = () => track.sampleAtT(guideT + 0.018 * lenScale);
+    const sampleLookFn = (idx) => track.sampleAtT(guideT + lookOffsets[idx] * driveDir);
+    const midPointFn = () => track.sampleAtT(guideT + 0.018 * lenScale * driveDir);
 
     if (!racer.startedRace) {
       // Hold assigned staggered grid lane off the line to prevent start-grid collisions
@@ -1439,6 +1465,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         }
       }
     }
+    if (!obstacleAhead && track && track.getStructureCollision &&
+        track.getStructureCollision(checkX, checkY, racer.z, 5.5)) {
+      obstacleAhead = true;
+    }
     if (!obstacleAhead && boulders) {
       for (let i = 0; i < boulders.length; i++) {
         const b = boulders[i];
@@ -1528,6 +1558,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   } else if (targetPit && pitNeed > 0.25) {
     laneRate = Math.max(laneRate, 6.5 + pitNeed * 2.8);
   }
+  // Outside town, traffic stays locked to its road-side lane (no free pathfinding).
+  if (worldTrafficLocked && Number.isFinite(racer.worldLane)) bestLane = racer.worldLane;
   ai.currentLane += (bestLane - ai.currentLane) * Math.min(1, laneRate * dt);
 
   const tx = targetSample.x + targetSample.nx * ai.currentLane;

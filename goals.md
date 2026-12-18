@@ -1,38 +1,28 @@
 # Bugs
+- Login tab behavior
 
 # Features
-- Show connected class to user. button to change classes
+- Stop refresh from cheating back to CVG
+- Pre-race banter voicelines
+- "You are X seconds ahead" -> Hold them off/you got a little time/bring it home
+- Increase job and prize money substantially (test for progression rate. Maybe double green but same black?)
+- Have to pick up builds from neighborhood
+- Cops (Can't drive over 50 or offroad/offspline, illegal parts)
+- Formbear
+- snow! (white grass, blue mud for ice)
+- Trophy room graphics
+    Local newspaper articles dated with achievements, records, wins, and story beats
+    Contest Ribbons fill wall
+    Tournament cups
 
-- Full unit testing suite
+# Physics Rework
+https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
-
-- Split screen games. Team scoring. Player (P1) and Player (P2) in online.
-
-# Story
-- Menu is drivable map (with buildings). No car == drive your mom's menuvan
-    - Default map is Cedar Valley Track
-    - moves in real time
-    - the act of driving to each "menu" is a time penatly
-    - answering questions costs time, regardless of success
-    - NPCs have schedules.
-        - see/hear them on the road
-        - they will practice on the course for money (invincible on the track)
-        - Hitting them outside of the course is a penatly
-    - must get your vehicles to the tournament on time, legally
-    - illegal shortcuts or illegal parts get you stopped by cops (og nascar cop chase?)
-    - can buy a trailer and load up a vehicle
-    - can trailer parts to the race. if you have the part, you can swap it out between races and stay in. For this to work, parts must break in a predictable manner (no completely random breaks)
-    - chassis have cargo space
-    - garage has computer. shop in real time. computer gives tutorials and tips an metube
-- Trophy Room / Office shows calender, win record, earnings vs entry fees, money spent of parts/services, reciept list and awards.
-- Show modal notifications at the beginning of each day, if there are any.
-
-# Characters
-- Gravel: Shop to pay to repair instead of doing it yourself. Half of retail price to repair.
-- David: Recolors your car. Scrap low quality parts for random better part
-- Mark: Sells high end. Amazon only sells low and std
-- Ace: Autoparts store is more expnsive low and standard but instant
-- Pit Girl: Will trailor one vehicle to a tournament
+- Realsim driving. full manual, clutchless manual, cut brake power, increase coasting. (increasing coasting by weight will also prevent slowing in dirt?) - engine braking
+- Physics rework for better airborne. Maybe better parts keep you grounded on pavement?
+- Big falls high damage unless armored 
+- parts adjust more specific stats, like drift, boost drain, boost power, regular brake power. different chassis want different types of bonuses, or can't use those parts, or those parts aren't as effective.
+- lateral slide when not moving. turning in place
 
 # Maps
 - Switchback mountain (initial d style) with steep shortcuts
@@ -43,8 +33,10 @@
 - Large puddles S curve with snorkel shortcut
 
 # Ideas
-- Crate up a Chassis to import/export to fbay
-
+- Custom master map preview with labels. or add label layer
+- rigs use gas (regular integrity drain on accelerating)
+- Show connected class to user. button to change classes
+- Parking minigame (closest stop to center multiplied by speed)
 - Scanlines, vignette, pixel denisity consistency, screen buzz
 - Aspect Ratio settings for playing on SNES
 - fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
@@ -53,10 +45,20 @@
 - Nitro?
 - 6 and 10 speed transmissions for supercars and truck acceleration
 - engine mileage and maintenance wear
-- Faceplace player to player?
-- Grand Prix vs Custom tournaments
+- Faceplace player to player sales?
+- Custom tournaments/Cups
 - Tow Challenge
 - Rock climbing mode/map
 - Stock Class
 - Facespace sells named stock with all standard parts but one part missing
 - Named cars w/ stock parts. Stock parts have special effects (inline 6 durability)
+
+# Next Phase
+- Graphics in menus
+- Dialogoue graphics/windows and exposition cutscenes
+- Cutscene / camera maker suite
+
+
+Jonny was a moonshiner outrunning the cops. He fled to the Devil's Teeth and escaped, but found himself in hell. Jonny outran the devil himself to keep his soul.
+
+"This radio must have a hell of a range if it can reach you in the afterlife. Spotter till the end."

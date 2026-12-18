@@ -75,11 +75,12 @@ export class ChaseView3D {
 
   async _loadVehicleSprites() {
     try {
-      const [carImg, suvImg, cherokeeImg, truckImg] = await Promise.all([
+      const [carImg, suvImg, cherokeeImg, truckImg, minivanImg] = await Promise.all([
         loadImage('/game-assets/car-sprites.png'),
         loadImage('/game-assets/suv-sprites.png'),
         loadImage('/game-assets/cherokee-sprites.png'),
         loadImage('/game-assets/truck-sprites.png'),
+        loadImage('/game-assets/minivan-sprites.png').catch(() => null),
       ]);
       this.assets.suvSheetImg = suvImg;
       this.assets.bodyBaseSheets = {
@@ -87,6 +88,7 @@ export class ChaseView3D {
         suv: suvImg,
         cherokee: cherokeeImg,
         truck: truckImg,
+        ...(minivanImg ? { minivan: minivanImg } : {}),
       };
       this._liveryKeyByVehicle.clear();
     } catch (err) {

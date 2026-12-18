@@ -9,6 +9,7 @@
     "init-db": "node db/init-db.js",
     "migrate": "node db/migrate-all.js",
     "generate-assets": "node tools/generate-assets.mjs",
+    "generate-structure-textures": "node tools/generate-structure-textures.mjs",
     "map-editor": "node tools/map-editor/server.mjs",
     "balance-sim": "node tools/balance-sim/server.mjs",
     "garage-studio": "node tools/garage-studio/server.mjs",

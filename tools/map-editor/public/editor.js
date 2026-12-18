@@ -27,6 +27,8 @@ import {
 } from './brushes.js';
 import { SplineEditor } from './spline-editor.js';
 import { Viewport3D } from './viewport-3d.js';
+import { createStructureTool } from './structure-tool.js';
+import { createDummyCarTool } from './dummy-car-tool.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -145,6 +147,8 @@ const state = {
     mud: { visible: true, opacity: 0.85 },
     scenery: { visible: true, opacity: 1.0 },
     spline: { visible: true, opacity: 1.0 },
+    structures: { visible: true, opacity: 0.9 },
+    dummyCars: { visible: true, opacity: 1 },
     grid: { visible: false, opacity: 0.35 },
   },
 
@@ -185,6 +189,40 @@ const viewport3D = new Viewport3D($('canvas-3d'), {
     $('vp3d-coords').textContent = `X:${Math.round(cam.x)} Y:${Math.round(cam.y)} Z:${cam.z.toFixed(1)} Yaw:${deg}° (${backend})`;
   },
 });
+
+let lastStructure3DSync = 0;
+const structureTool = createStructureTool({
+  state,
+  captureSnapshot,
+  pushUndo,
+  render2D,
+  showToast,
+  onStructuresChanged: (throttled) => {
+    const now = performance.now();
+    if (throttled && now - lastStructure3DSync < 50) return;
+    lastStructure3DSync = now;
+    viewport3D.updateStructures(state.mapDef);
+    updateStatusSource();
+  },
+});
+
+let lastDummyCar3DSync = 0;
+const dummyCarTool = createDummyCarTool({
+  state,
+  captureSnapshot,
+  pushUndo,
+  render2D,
+  showToast,
+  getAssets: () => viewport3D.assets,
+  onDummyCarsChanged: (throttled) => {
+    const now = performance.now();
+    if (throttled && now - lastDummyCar3DSync < 50) return;
+    lastDummyCar3DSync = now;
+    viewport3D.updateDummyCars(state.mapDef);
+    updateStatusSource();
+  },
+});
+viewport3D.onCarSheetsLoaded = () => dummyCarTool.syncPanel();
 
 // ---------------------------------------------------------------------------
 // Buffer Initialization & Undo/Redo Snapshots
@@ -501,6 +539,12 @@ function render2D() {
     ctx2D.stroke();
   }
 
+  // 6b. Structures (footprints, roof texture preview, peak line, handles)
+  structureTool.drawOverlay(ctx2D, state.mode === 'structure');
+
+  // 6c. Dummy cars (parked vehicles)
+  dummyCarTool.drawOverlay(ctx2D, state.mode === 'dummycar');
+
   // 7. Spline overlay
   if (state.layers.spline.visible && state.mapDef) {
     splineEditor.drawOverlay(ctx2D, state.mapDef, state.view.zoom, state.mode === 'spline', state.splineTarget);
@@ -673,7 +717,7 @@ function getAffectedLayersForCurrentMode() {
   if (state.mode === 'height') return ['height'];
   if (state.mode === 'mud') return ['mud'];
   if (state.mode === 'scenery') return ['scenery'];
-  if (state.mode === 'spline') return ['mapDef'];
+  if (state.mode === 'spline' || state.mode === 'structure' || state.mode === 'dummycar') return ['mapDef'];
   return [];
 }
 
@@ -712,6 +756,20 @@ canvas2D.addEventListener('mousedown', (e) => {
       $('height-target').value = elev;
       showToast(`Sampled elevation: ${elev.toFixed(1)}`, 1400);
     }
+    return;
+  }
+
+  // Structures mode (place / select / move / resize / rotate / right-click delete)
+  if (state.mode === 'structure') {
+    structureTool.onPointerDown(w.x, w.y, e);
+    render2D();
+    return;
+  }
+
+  // Dummy Cars mode (place / select / move / turn / right-click delete)
+  if (state.mode === 'dummycar') {
+    dummyCarTool.onPointerDown(w.x, w.y, e);
+    render2D();
     return;
   }
 
@@ -825,6 +883,13 @@ window.addEventListener('mousemove', (e) => {
     updateCursorStatus(w.x, w.y);
   }
 
+  if (state.mode === 'structure' && structureTool.onPointerMove(w.x, w.y, e)) {
+    return;
+  }
+  if (state.mode === 'dummycar' && dummyCarTool.onPointerMove(w.x, w.y, e)) {
+    return;
+  }
+
   if (state.mode === 'spline' && state.mapDef) {
     const res = splineEditor.onPointerMove(state.mapDef, w.x, w.y, state.view.zoom);
     if (res.changed) {
@@ -857,6 +922,11 @@ window.addEventListener('mouseup', () => {
     state.panning = false;
     state.panStart = null;
     canvas2D.style.cursor = state.spaceDown ? 'grab' : 'crosshair';
+    return;
+  }
+
+  if (structureTool.onPointerUp() || dummyCarTool.onPointerUp()) {
+    render2D();
     return;
   }
 
@@ -932,6 +1002,16 @@ canvas2D.addEventListener('wheel', (e) => {
   //  - Square brush: rotate between 0 and 90 degrees
   if (e.ctrlKey) {
     const dir = e.deltaY < 0 ? 1 : -1;
+    if (state.mode === 'structure') {
+      structureTool.onWheel(e);
+      render2D();
+      return;
+    }
+    if (state.mode === 'dummycar') {
+      dummyCarTool.onWheel(e);
+      render2D();
+      return;
+    }
     if (state.brushShape === 'square') {
       state.brushAngleDeg = clamp(state.brushAngleDeg + dir * 5, 0, 90);
       $('brush-angle').value = String(state.brushAngleDeg);
@@ -987,6 +1067,24 @@ window.addEventListener('keydown', (e) => {
     state.spaceDown = true;
     canvas2D.style.cursor = 'grab';
     e.preventDefault();
+  }
+  if (
+    state.mode === 'structure' &&
+    state.mapDef &&
+    document.activeElement !== $('canvas-3d') &&
+    structureTool.onKeyDown(e)
+  ) {
+    e.preventDefault();
+    return;
+  }
+  if (
+    state.mode === 'dummycar' &&
+    state.mapDef &&
+    document.activeElement !== $('canvas-3d') &&
+    dummyCarTool.onKeyDown(e)
+  ) {
+    e.preventDefault();
+    return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
@@ -1182,6 +1280,8 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
     controlPoints,
     branches: [],
     pitStrips: [],
+    structures: [],
+    dummyCars: [],
   };
   state.fileTargets = {
     trackData: `custom-maps/${id}/track-data.json`,
@@ -1330,6 +1430,8 @@ function populateInspector() {
   renderBranchesInspector();
   renderPitsInspector();
   syncSplineTargetControls();
+  structureTool.onMapDefReplaced();
+  dummyCarTool.onMapDefReplaced();
 }
 
 function getActiveSplineTarget() {
@@ -2016,7 +2118,13 @@ function setMode(mode) {
     setLayerVis('scenery', true);
   } else if (mode === 'spline' && !state.layers.spline.visible) {
     setLayerVis('spline', true);
+  } else if (mode === 'structure' && !state.layers.structures.visible) {
+    setLayerVis('structures', true);
+  } else if (mode === 'dummycar' && !state.layers.dummyCars.visible) {
+    setLayerVis('dummyCars', true);
   }
+  if (mode === 'structure') structureTool.syncPanel();
+  if (mode === 'dummycar') dummyCarTool.syncPanel();
   render2D();
 }
 
@@ -2621,8 +2729,10 @@ function bindTooltips() {
 // ---------------------------------------------------------------------------
 async function boot() {
   bindUI();
+  structureTool.bindPanel();
+  dummyCarTool.bindPanel();
   resize2DCanvas();
-  await refreshMapList();
+  await Promise.all([refreshMapList(), structureTool.loadTextureList()]);
   const firstVal = $('map-select').value;
   if (firstVal && firstVal.includes(':')) {
     const [source, id] = firstVal.split(':');

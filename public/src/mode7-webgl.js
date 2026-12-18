@@ -6,14 +6,21 @@
 // - Single-draw rain streaks + 2D #hud-canvas overlay for crisp pixel HUD & online nameplates
 // - Automatic fallback to 2D Canvas Mode7Renderer when WebGL 2 is unavailable
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
+import { getRacerSpriteSheet } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer, buildHorizonStrip } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
+import { trailerWorldPose } from './physics.js';
+import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
+import { getStructureTexture, getStructureTextureVersion } from './structure-textures.js';
+import { viewRollTransform } from './screen-project.js';
 
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
 const MAX_SPOTLIGHTS = 8;
+const STRUCT_LAMP_SETBACK = 4.0; // beam origin sits this far ahead of the car center
+const LAMP_HEIGHT = 2.2; // above the car's elevation
 
 const SPOT_MAX_DIST = 170;
 const SPOT_MAX_DIST_SQ = SPOT_MAX_DIST * SPOT_MAX_DIST;
@@ -132,6 +139,31 @@ void main() {
 }
 `;
 
+// Headlight uniforms + light blending shared by the terrain and structure shaders
+// (include after the uAmbient declaration).
+const HEADLIGHT_GLSL = `
+uniform int uSpotCount;
+uniform float uHeadlightGain;
+uniform vec4 uSpotOriginDir[${MAX_SPOTLIGHTS}]; // ox, oy, dx, dy
+uniform vec4 uSpotParams[${MAX_SPOTLIGHTS}];    // maxDistSq, invMaxDistSq, cosHalfSq, invCosSpan
+uniform vec2 uSpotFlags[${MAX_SPOTLIGHTS}];     // gainMult, isLed (0 or 1)
+
+vec3 headlightAdd(vec3 baseCol, float warmLight, float whiteLight) {
+  float totalLight = warmLight + whiteLight;
+  if (totalLight <= 0.0) return vec3(0.0);
+  if (totalLight > 1.35) {
+    float capScale = 1.35 / totalLight;
+    warmLight *= capScale;
+    whiteLight *= capScale;
+    totalLight = 1.35;
+  }
+  float albedoLift = (1.0 - uAmbient) * min(1.0, totalLight);
+  vec3 mCol = mix(vec3(1.05, 1.00, 0.84), vec3(1.02, 1.04, 1.08), whiteLight / totalLight);
+  return baseCol * albedoLift * mCol
+       + (vec3(58.0, 52.0, 34.0) * warmLight + vec3(64.0, 68.0, 74.0) * whiteLight) / 255.0;
+}
+`;
+
 const TERRAIN_FS = `#version 300 es
 precision highp float;
 
@@ -153,12 +185,7 @@ uniform float uFogStart;
 uniform float uFogRange;
 uniform vec3 uFogColor;
 
-uniform int uSpotCount;
-uniform float uHeadlightGain;
-uniform vec4 uSpotOriginDir[${MAX_SPOTLIGHTS}]; // ox, oy, dx, dy
-uniform vec4 uSpotParams[${MAX_SPOTLIGHTS}];    // maxDistSq, invMaxDistSq, cosHalfSq, invCosSpan
-uniform vec2 uSpotFlags[${MAX_SPOTLIGHTS}];     // gainMult, isLed (0 or 1)
-
+${HEADLIGHT_GLSL}
 out vec4 fragColor;
 
 const float Z_NEAR = 4.0;
@@ -281,21 +308,7 @@ void main() {
       if (fl.y > 0.5) whiteLight += contrib;
       else warmLight += contrib;
     }
-    float totalLight = warmLight + whiteLight;
-    if (totalLight > 0.0) {
-      if (totalLight > 1.35) {
-        float capScale = 1.35 / totalLight;
-        warmLight *= capScale;
-        whiteLight *= capScale;
-        totalLight = 1.35;
-      }
-      float reveal = min(1.0, totalLight);
-      float albedoLift = (1.0 - uAmbient) * reveal;
-      float wFrac = whiteLight / totalLight;
-      vec3 mCol = mix(vec3(1.05, 1.00, 0.84), vec3(1.02, 1.04, 1.08), wFrac);
-      col += baseCol * albedoLift * mCol
-           + (vec3(58.0, 52.0, 34.0) * warmLight + vec3(64.0, 68.0, 74.0) * whiteLight) / 255.0;
-    }
+    col += headlightAdd(baseCol, warmLight, whiteLight);
   }
 
   col = min(col, vec3(1.0));
@@ -363,6 +376,113 @@ void main() {
 }
 `;
 
+// Map structures: true 3D triangles projected with the same Mode 7 camera model as the
+// raymarched terrain (clip.w = forward distance), so the hardware depth buffer correctly
+// interleaves buildings, hills and billboards.
+const STRUCTURE_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPos;    // world x, world y, elevation
+layout(location = 1) in vec2 aUV;
+layout(location = 2) in vec3 aNormal; // outward face normal (x, y, up)
+
+uniform vec3 uCamPos;
+uniform vec4 uCamBasis; // fx, fy, rx, ry
+uniform vec4 uProj;     // vpW, vpH, focalX, focalY
+uniform vec2 uProj2;    // horizonY, fovScale
+uniform vec2 uFog;      // fogStart, fogRange
+
+out vec2 vUV;
+out vec3 vNormal;
+out vec3 vWorld;
+out float vFog;
+
+const float Z_NEAR = 4.0;
+const float Z_FAR = 500.0;
+
+void main() {
+  vec2 d = aPos.xy - uCamPos.xy;
+  float z = dot(d, uCamBasis.xy);
+  float lat = dot(d, uCamBasis.zw);
+  float clipX = lat * (2.0 * uProj.z / (uProj2.y * uProj.x));
+  float clipY = z * (1.0 - 2.0 * uProj2.x / uProj.y) - (uCamPos.z - aPos.z) * 2.0 * uProj.w / uProj.y;
+  float clipZ = ((Z_FAR + Z_NEAR) * z - 2.0 * Z_NEAR * Z_FAR) / (Z_FAR - Z_NEAR);
+  gl_Position = vec4(clipX, clipY, clipZ, z);
+  vUV = aUV;
+  vNormal = aNormal;
+  vWorld = aPos;
+  vFog = clamp((z - uFog.x) / uFog.y, 0.0, 0.88);
+}
+`;
+
+const STRUCTURE_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUV;
+in vec3 vNormal;
+in vec3 vWorld;
+in float vFog;
+
+uniform sampler2D uTex;
+uniform vec3 uCamPos;
+uniform float uAmbient;
+uniform vec3 uFogColor;
+uniform vec3 uLightDir;
+${HEADLIGHT_GLSL}
+uniform float uSpotZ[${MAX_SPOTLIGHTS}]; // lamp elevation
+
+out vec4 fragColor;
+
+void main() {
+  // Cull faces turned away from the camera (also lets a chase cam inside a building see out)
+  vec3 toCam = uCamPos - vWorld;
+  if (dot(vNormal, toCam) <= 0.0) discard;
+  vec4 tex = texture(uTex, vUV);
+  if (tex.a < 0.5) discard;
+  vec3 n = normalize(vNormal);
+  float diff = max(dot(n, uLightDir), 0.0);
+  float shade = 0.58 + 0.52 * diff;
+  vec3 col = tex.rgb * shade * uAmbient;
+
+  // Same beam cone as the terrain, plus surface facing and vertical beam spread.
+  // Keep in sync with _evalStructureLight() in mode7.js.
+  float warmLight = 0.0;
+  float whiteLight = 0.0;
+  for (int s = 0; s < ${MAX_SPOTLIGHTS}; s++) {
+    if (s >= uSpotCount) break;
+    vec4 od = uSpotOriginDir[s];
+    vec4 pr = uSpotParams[s];
+    // Measure from the car center: the lamp itself can poke through a wall on contact
+    vec2 v = vWorld.xy - (od.xy - od.zw * ${STRUCT_LAMP_SETBACK.toFixed(1)});
+    float distSq = dot(v, v);
+    if (distSq > pr.x || distSq < 0.25) continue;
+    float d = dot(v, od.zw);
+    if (d <= 0.0 || d * d <= distSq * pr.z) continue;
+    vec3 toLamp = vec3(-v, uSpotZ[s] - vWorld.z);
+    float planeDist = dot(n, toLamp);
+    if (planeDist <= 0.0) continue; // lamp is behind this wall / under this roof
+    float facing = mix(min(1.0, 1.5 * planeDist / length(toLamp)), 1.0, max(n.z, 0.0))
+                 * min(1.0, planeDist / 1.5);
+    float rise = 1.0 - 0.9 * smoothstep(0.12, 0.75, -toLamp.z / sqrt(distSq));
+    float cosRatio = (d * d / distSq - pr.z) * pr.w;
+    float distFalloff = 1.0 - distSq * pr.y;
+    float contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio)
+                  * uHeadlightGain * uSpotFlags[s].x * facing * rise;
+    if (uSpotFlags[s].y > 0.5) whiteLight += contrib;
+    else warmLight += contrib;
+  }
+  col = min(col + headlightAdd(tex.rgb, warmLight, whiteLight), vec3(1.0));
+  col = mix(col, uFogColor, vFog);
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+const STRUCTURE_LIGHT = (() => {
+  const l = [-0.5, -0.35, 0.8];
+  const len = Math.hypot(l[0], l[1], l[2]);
+  return [l[0] / len, l[1] / len, l[2] / len];
+})();
+
 const RAIN_VS = `#version 300 es
 precision highp float;
 
@@ -385,6 +505,38 @@ out vec4 fragColor;
 
 void main() {
   fragColor = vColor;
+}
+`;
+
+// Camera-roll composite: samples the offscreen viewport image rotated about its center and zoomed
+// just enough to cover the corners (see viewRollTransform in screen-project.js).
+const ROLL_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 aPos; // full-viewport quad in [-1..1]
+out vec2 vUv;
+
+void main() {
+  vUv = aPos * 0.5 + 0.5;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+
+const ROLL_FS = `#version 300 es
+precision highp float;
+
+uniform sampler2D uTex;
+uniform vec4 uRoll; // cos, sin, 1/zoom, unused
+uniform vec2 uSize; // viewport size in pixels
+
+in vec2 vUv;
+out vec4 fragColor;
+
+void main() {
+  // Output pixel relative to the viewport center (y down), inverse-rotated back into the source.
+  vec2 q = vec2((vUv.x - 0.5) * uSize.x, (0.5 - vUv.y) * uSize.y);
+  vec2 p = vec2(q.x * uRoll.x - q.y * uRoll.y, q.x * uRoll.y + q.y * uRoll.x) * uRoll.z;
+  fragColor = texture(uTex, vec2(p.x / uSize.x + 0.5, 0.5 - p.y / uSize.y));
 }
 `;
 
@@ -420,6 +572,7 @@ export class WebGLMode7Renderer {
     this._spotOriginDir = new Float32Array(MAX_SPOTLIGHTS * 4);
     this._spotParams = new Float32Array(MAX_SPOTLIGHTS * 4);
     this._spotFlags = new Float32Array(MAX_SPOTLIGHTS * 2);
+    this._spotZ = new Float32Array(MAX_SPOTLIGHTS);
 
     this._drawList = [];
     this._drawPool = [];
@@ -429,12 +582,15 @@ export class WebGLMode7Renderer {
     this._uploadedColorSource = null;
     this._uploadedHeightSource = null;
     this._uploadedWaterSource = null;
+    this._rollTargets = new Map(); // "WxH" -> offscreen framebuffer for camera roll
+    this._rollXf = null;
 
     this._initPrograms();
     this._initTerrainMesh();
     this._initBillboardBatch();
     this._initRainBuffer();
     this._initStaticTextures();
+    this._initStructurePass();
 
     this.trackColorTex = null;
     this.trackHeightWaterTex = null;
@@ -451,6 +607,7 @@ export class WebGLMode7Renderer {
     canvas.addEventListener('webglcontextrestored', () => {
       this.contextLost = false;
       this._spriteTexCache = new WeakMap();
+      this._rollTargets = new Map();
       this._uploadedColorSource = null;
       this._uploadedHeightSource = null;
       this._uploadedWaterSource = null;
@@ -459,8 +616,152 @@ export class WebGLMode7Renderer {
       this._initBillboardBatch();
       this._initRainBuffer();
       this._initStaticTextures();
+      this._initStructurePass();
       this.setMapAssets(this.assets, null);
     });
+  }
+
+  _initStructurePass() {
+    const gl = this.gl;
+    const sp = createProgram(gl, STRUCTURE_VS, STRUCTURE_FS);
+    this.structProg = sp;
+    this.sLoc = {
+      uCamPos: gl.getUniformLocation(sp, 'uCamPos'),
+      uCamBasis: gl.getUniformLocation(sp, 'uCamBasis'),
+      uProj: gl.getUniformLocation(sp, 'uProj'),
+      uProj2: gl.getUniformLocation(sp, 'uProj2'),
+      uFog: gl.getUniformLocation(sp, 'uFog'),
+      uTex: gl.getUniformLocation(sp, 'uTex'),
+      uAmbient: gl.getUniformLocation(sp, 'uAmbient'),
+      uFogColor: gl.getUniformLocation(sp, 'uFogColor'),
+      uLightDir: gl.getUniformLocation(sp, 'uLightDir'),
+      uSpotCount: gl.getUniformLocation(sp, 'uSpotCount'),
+      uHeadlightGain: gl.getUniformLocation(sp, 'uHeadlightGain'),
+      uSpotOriginDir: gl.getUniformLocation(sp, 'uSpotOriginDir[0]'),
+      uSpotParams: gl.getUniformLocation(sp, 'uSpotParams[0]'),
+      uSpotFlags: gl.getUniformLocation(sp, 'uSpotFlags[0]'),
+      uSpotZ: gl.getUniformLocation(sp, 'uSpotZ[0]'),
+    };
+
+    this.structVao = gl.createVertexArray();
+    gl.bindVertexArray(this.structVao);
+    this.structVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.structVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, 4, gl.STATIC_DRAW);
+    const stride = STRUCTURE_VERTEX_FLOATS * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 3 * 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 5 * 4);
+    gl.bindVertexArray(null);
+
+    // Neutral grey stand-in while a texture image is loading (or missing)
+    this.structFallbackTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.structFallbackTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([150, 146, 140, 255]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+    this._structSource = null;  // structures array the VBO was built from
+    this._structBatches = [];   // [{ name, first, count }]
+    this._structTexGL = new Map(); // texture name -> { tex, image }
+  }
+
+  _syncStructureGeometry(structures) {
+    if (this._structSource === structures) return;
+    this._structSource = structures;
+    const gl = this.gl;
+    const groups = new Map();
+    for (const s of structures) {
+      const mesh = buildStructureMesh(s);
+      for (const slot of STRUCTURE_MESH_SLOTS) {
+        const tris = mesh[slot];
+        if (!tris.length) continue;
+        const name = structureTextureFor(s, slot);
+        let arr = groups.get(name);
+        if (!arr) {
+          arr = [];
+          groups.set(name, arr);
+        }
+        for (let i = 0; i < tris.length; i++) arr.push(tris[i]);
+      }
+    }
+    let total = 0;
+    for (const arr of groups.values()) total += arr.length;
+    const data = new Float32Array(total);
+    const batches = [];
+    let off = 0;
+    for (const [name, arr] of groups) {
+      data.set(arr, off);
+      batches.push({ name, first: off / STRUCTURE_VERTEX_FLOATS, count: arr.length / STRUCTURE_VERTEX_FLOATS });
+      off += arr.length;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.structVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, total > 0 ? data : new Float32Array(1), gl.STATIC_DRAW);
+    this._structBatches = batches;
+  }
+
+  _getStructureGLTexture(name) {
+    const entry = getStructureTexture(name);
+    if (!entry || !entry.loaded || !entry.image) return this.structFallbackTex;
+    const cached = this._structTexGL.get(name);
+    if (cached && cached.image === entry.image) return cached.tex;
+    const gl = this.gl;
+    const tex = cached ? cached.tex : gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, entry.image);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    this._structTexGL.set(name, { tex, image: entry.image, version: getStructureTextureVersion() });
+    return tex;
+  }
+
+  _renderStructures(structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB, spotCount = 0, headlightGain = 0) {
+    if (!structures || structures.length === 0) return;
+    this._syncStructureGeometry(structures);
+    if (!this._structBatches.length) return;
+    const gl = this.gl;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+
+    gl.useProgram(this.structProg);
+    const fx = Math.cos(camera.angle);
+    const fy = Math.sin(camera.angle);
+    gl.uniform3f(this.sLoc.uCamPos, camera.x, camera.y, camera.z);
+    gl.uniform4f(this.sLoc.uCamBasis, fx, fy, -fy, fx);
+    gl.uniform4f(this.sLoc.uProj, vpW, vpH, focalX, focalY);
+    gl.uniform2f(this.sLoc.uProj2, horizonY, MODE7.fovScale);
+    gl.uniform2f(this.sLoc.uFog, MODE7.fogStart, MODE7.fogEnd - MODE7.fogStart);
+    gl.uniform1f(this.sLoc.uAmbient, weatherMode.ambient);
+    gl.uniform3f(this.sLoc.uFogColor, fogR, fogG, fogB);
+    gl.uniform3f(this.sLoc.uLightDir, STRUCTURE_LIGHT[0], STRUCTURE_LIGHT[1], STRUCTURE_LIGHT[2]);
+    // Spotlight arrays were filled by the terrain pass for this viewport
+    gl.uniform1i(this.sLoc.uSpotCount, spotCount);
+    gl.uniform1f(this.sLoc.uHeadlightGain, headlightGain);
+    if (spotCount > 0) {
+      gl.uniform4fv(this.sLoc.uSpotOriginDir, this._spotOriginDir);
+      gl.uniform4fv(this.sLoc.uSpotParams, this._spotParams);
+      gl.uniform2fv(this.sLoc.uSpotFlags, this._spotFlags);
+      gl.uniform1fv(this.sLoc.uSpotZ, this._spotZ);
+    }
+    gl.uniform1i(this.sLoc.uTex, 0);
+    gl.activeTexture(gl.TEXTURE0);
+
+    gl.bindVertexArray(this.structVao);
+    for (const batch of this._structBatches) {
+      gl.bindTexture(gl.TEXTURE_2D, this._getStructureGLTexture(batch.name));
+      gl.drawArrays(gl.TRIANGLES, batch.first, batch.count);
+    }
+    gl.bindVertexArray(null);
   }
 
   resize() {
@@ -508,6 +809,70 @@ export class WebGLMode7Renderer {
     // Rain lines program
     const rp = createProgram(gl, RAIN_VS, RAIN_FS);
     this.rainProg = rp;
+
+    // Camera-roll composite program
+    const rollP = createProgram(gl, ROLL_VS, ROLL_FS);
+    this.rollProg = rollP;
+    this.rollLoc = {
+      uTex: gl.getUniformLocation(rollP, 'uTex'),
+      uRoll: gl.getUniformLocation(rollP, 'uRoll'),
+      uSize: gl.getUniformLocation(rollP, 'uSize'),
+    };
+  }
+
+  // Offscreen color+depth target the size of one viewport; the frame renders here when the camera
+  // is rolled, then _compositeRoll draws it rotated into the real viewport.
+  _getRollTarget(w, h) {
+    const key = `${w}x${h}`;
+    let target = this._rollTargets.get(key);
+    if (target) return target;
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    if (!complete) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteRenderbuffer(depth);
+      gl.deleteTexture(tex);
+      target = { fbo: null };
+    } else {
+      target = { fbo, tex, depth };
+    }
+    this._rollTargets.set(key, target);
+    return target;
+  }
+
+  _compositeRoll(target, xf, vpX, glVpY, vpW, vpH) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(vpX, glVpY, vpW, vpH);
+    gl.scissor(vpX, glVpY, vpW, vpH);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.rollProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, target.tex);
+    gl.uniform1i(this.rollLoc.uTex, 0);
+    gl.uniform4f(this.rollLoc.uRoll, xf.cos, xf.sin, 1 / xf.scale, 0);
+    gl.uniform2f(this.rollLoc.uSize, vpW, vpH);
+    gl.bindVertexArray(this.terrainVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
   _initTerrainMesh() {
@@ -807,6 +1172,7 @@ export class WebGLMode7Renderer {
       spotlights.push({
         ox,
         oy,
+        oz: (r.z || 0) + LAMP_HEIGHT,
         dx: ldx,
         dy: ldy,
         minX: Math.min(ox, tipX, c1x, c2x),
@@ -921,7 +1287,10 @@ export class WebGLMode7Renderer {
       this.setMapAssets(this.assets, waterLevelMap);
     }
 
-    const weatherMode = getWeatherMode(options && options.weather, Boolean(options && options.isRain));
+    const weatherMode = blendDaylight(
+      getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
+      options ? options.daylight : null
+    );
     const isRain = weatherMode.isRain;
     const vpX = viewport ? viewport.x : 0;
     const vpY = viewport ? viewport.y : 0;
@@ -936,8 +1305,19 @@ export class WebGLMode7Renderer {
     // WebGL viewport has origin at bottom-left
     const glVpY = SCREEN_H - vpY - vpH;
     gl.enable(gl.SCISSOR_TEST);
-    gl.viewport(vpX, glVpY, vpW, vpH);
-    gl.scissor(vpX, glVpY, vpW, vpH);
+    // Camera roll: render the viewport offscreen, then composite it rotated (step 6).
+    const rollXf = viewRollTransform(camera, vpW, vpH);
+    const rollTarget = rollXf ? this._getRollTarget(vpW, vpH) : null;
+    const useRoll = Boolean(rollTarget && rollTarget.fbo);
+    this._rollXf = useRoll ? rollXf : null;
+    if (useRoll) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rollTarget.fbo);
+      gl.viewport(0, 0, vpW, vpH);
+      gl.scissor(0, 0, vpW, vpH);
+    } else {
+      gl.viewport(vpX, glVpY, vpW, vpH);
+      gl.scissor(vpX, glVpY, vpW, vpH);
+    }
 
     const skyFillRgb = parseCssColor(weatherMode.skyFill);
     gl.depthMask(true);
@@ -977,21 +1357,44 @@ export class WebGLMode7Renderer {
       );
     }
 
-    const activeSkyTex = this.skyStripTextures[weatherMode.id] || this.skyStripTextures.clear;
+    const daylight = Number.isFinite(weatherMode.daylight)
+      ? clamp(weatherMode.daylight, 0, 1)
+      : (options && Number.isFinite(options.daylight) ? clamp(options.daylight, 0, 1) : 1);
+    const daySkyId = weatherMode.id || 'clear';
+    const nightSkyId = nightSkyWeatherId(weatherMode);
+    const daySkyTex = this.skyStripTextures[daySkyId] || this.skyStripTextures.clear;
+    const nightSkyTex = this.skyStripTextures[nightSkyId] || this.skyStripTextures.night;
     const yawNorm = normalizeAngle(camera.angle) / (Math.PI * 2);
     const skyDrawH = Math.ceil(this.skyStripH * yScale);
     const u0 = yawNorm;
     const u1 = yawNorm + vpW / this.skyStripW;
     const sy0Ndc = 1.0 - (skyTopY / vpH) * 2.0;
     const sy1Ndc = 1.0 - ((skyTopY + skyDrawH) / vpH) * 2.0;
-    this._pushQuad(
-      activeSkyTex,
-      -1.0, sy0Ndc, 1.0, sy1Ndc, 0.999,
-      u0, 0.0, u1, 1.0,
-      1.0, 1.0, 1.0, 1.0,
-      1.0, 0.0, 0.0, 0.0
-    );
-    this._flushQuads();
+    const pushSky = (tex, alpha) => {
+      this._pushQuad(
+        tex,
+        -1.0, sy0Ndc, 1.0, sy1Ndc, 0.999,
+        u0, 0.0, u1, 1.0,
+        1.0, 1.0, 1.0, alpha,
+        1.0, 0.0, 0.0, 0.0
+      );
+    };
+    // Crossfade day ↔ night sky strips with the same daylight factor as terrain lighting.
+    if (daylight >= 0.999 || daySkyId === nightSkyId) {
+      pushSky(daySkyTex, 1.0);
+      this._flushQuads();
+    } else if (daylight <= 0.001) {
+      pushSky(nightSkyTex, 1.0);
+      this._flushQuads();
+    } else {
+      pushSky(daySkyTex, 1.0);
+      this._flushQuads();
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      pushSky(nightSkyTex, 1.0 - daylight);
+      this._flushQuads();
+      gl.disable(gl.BLEND);
+    }
 
     // -----------------------------------------------------------------------
     // 2. GPU Heightfield Mode 7 Terrain (writes hardware depth buffer)
@@ -1048,6 +1451,7 @@ export class WebGLMode7Renderer {
         this._spotParams[o4 + 1] = sp.invMaxDistSq;
         this._spotParams[o4 + 2] = sp.cosHalfSq;
         this._spotParams[o4 + 3] = sp.invCosSpan;
+        this._spotZ[s] = sp.oz;
         this._spotFlags[o2] = sp.gainMult;
         this._spotFlags[o2 + 1] = sp.isLed ? 1.0 : 0.0;
       }
@@ -1059,16 +1463,24 @@ export class WebGLMode7Renderer {
     gl.bindVertexArray(this.terrainVao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
+    // 2b. Textured 3D map structures (depth-tested against terrain, occlude billboards)
+    if (options && options.structures && options.structures.length) {
+      this._renderStructures(options.structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB, spotCount, headlightGain);
+    }
+
     // -----------------------------------------------------------------------
     // 3. Hardware Depth-Tested Billboards, Ground Shadows, & 3D Particles
     // -----------------------------------------------------------------------
     const boulders = options && options.boulders ? options.boulders : null;
     const scenery = options && options.scenery ? options.scenery : null;
     this._rivalRacerId = (options && options.rivalRacerId) || null;
+    // Parked dummy cars draw through the racer sprite path (but cast no headlights)
+    const dummyCars = options && options.dummyCars;
+    const billboardRacers = dummyCars && dummyCars.length ? racers.concat(dummyCars) : racers;
     this._renderBillboards(
       camera,
       horizonY,
-      racers,
+      billboardRacers,
       particles,
       vpX,
       vpY,
@@ -1096,6 +1508,13 @@ export class WebGLMode7Renderer {
     // -----------------------------------------------------------------------
     if (isRain) {
       this._renderRainOverlay(vpW, vpH, camera.angle, timeSec, weatherMode.id === 'hell');
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. Camera roll composite (offscreen viewport -> rotated into the canvas)
+    // -----------------------------------------------------------------------
+    if (useRoll) {
+      this._compositeRoll(rollTarget, rollXf, vpX, glVpY, vpW, vpH);
     }
 
     gl.bindVertexArray(null);
@@ -1231,7 +1650,41 @@ export class WebGLMode7Renderer {
       it.scale = (50 * yScale) / z;
       it.frame = frame;
       it.racer = r;
+      it.trailerSheet = null;
+      it.worldX = r.x;
+      it.worldY = r.y;
       drawList.push(it);
+      if (r.trailerLength > 0 && !r.exploded && this.assets && this.assets.trailerSheets) {
+        const sheetImg = this.assets.trailerSheets[r.trailerSheetKey] || this.assets.trailerSheets.small;
+        if (sheetImg) {
+          const pose = trailerWorldPose(r);
+          const tdx = pose.x - camX;
+          const tdy = pose.y - camY;
+          const tz = tdx * fx + tdy * fy;
+          if (tz >= 6 && tz <= 460) {
+            const tlat = tdx * rx + tdy * ry;
+            const tsx = vpW * 0.5 + (tlat * focalX) / (tz * fovScale);
+            const camToTrailer = Math.atan2(tdy, tdx);
+            const tRel = normalizeAngle(camToTrailer - pose.heading);
+            let tFrame = Math.round((tRel / (Math.PI * 2)) * SPRITE_SHEET.frames) % SPRITE_SHEET.frames;
+            if (tFrame < 0) tFrame += SPRITE_SHEET.frames;
+            const trailer = this._allocDrawItem();
+            trailer.kind = 'racer';
+            trailer.z = tz;
+            trailer.sx = tsx;
+            trailer.groundSy = horizonY + ((camZ - pose.groundZ) * focalY) / tz;
+            trailer.suvSy = trailer.groundSy;
+            trailer.altitude = 0;
+            trailer.scale = (46 * yScale) / tz;
+            trailer.frame = tFrame;
+            trailer.racer = r;
+            trailer.trailerSheet = sheetImg;
+            trailer.worldX = pose.x;
+            trailer.worldY = pose.y;
+            drawList.push(trailer);
+          }
+        }
+      }
     }
 
     // Collect 3D particles
@@ -1417,10 +1870,12 @@ export class WebGLMode7Renderer {
       } else {
         // Racer
         const r = item.racer;
-        const sheet = this.assets.suvSheets.get(r.vehicleId) || this.assets.suvSheetImg;
+        const isTrailer = Boolean(item.trailerSheet);
+        const sheet = item.trailerSheet || getRacerSpriteSheet(this.assets, r);
+        if (!sheet) continue;
         const dw = SPRITE_SHEET.frameW * item.scale;
         const dh = SPRITE_SHEET.frameH * item.scale;
-        const bounce = r.bounceOffset ? r.bounceOffset * item.scale : 0;
+        const bounce = !isTrailer && r.bounceOffset ? r.bounceOffset * item.scale : 0;
         const drawX = Math.round(item.sx - dw * 0.5);
         const drawY = Math.round(item.suvSy - dh * 0.86 - bounce);
         const drawW = Math.round(dw);
@@ -1465,7 +1920,7 @@ export class WebGLMode7Renderer {
 
           const ndcZ = depthFromZ(Math.max(4.01, item.z - (2.5 + item.z * 0.025)));
 
-          if (r.boostTimer > 0 || r.manualBoosting) {
+          if (!isTrailer && (r.boostTimer > 0 || r.manualBoosting)) {
             const glowY = item.suvSy - dh * 0.22;
             const gRx = dw * 0.22;
             const gRy = dh * 0.12;
@@ -1483,7 +1938,9 @@ export class WebGLMode7Renderer {
           }
 
           const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
-          const rSpot = spotCount > 0 ? this._evalSpotlightAt(r.x, r.y, spotlights, headlightGain) : null;
+          const spotX = isTrailer && item.worldX != null ? item.worldX : r.x;
+          const spotY = isTrailer && item.worldY != null ? item.worldY : r.y;
+          const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotlights, headlightGain) : null;
           const rWarm = rSpot ? rSpot.warm : 0;
           const rWhite = rSpot ? rSpot.white : 0;
           const rTotal = rSpot ? rSpot.total : 0;
@@ -1534,6 +1991,14 @@ export class WebGLMode7Renderer {
     ctx.rect(vpX, vpY, vpW, vpH);
     ctx.clip();
     ctx.translate(vpX, vpY);
+    const roll = this._rollXf;
+    if (roll) {
+      // Match the rolled 3D view so nameplates stay over their cars.
+      ctx.translate(vpW * 0.5, vpH * 0.5);
+      ctx.rotate(-roll.roll);
+      ctx.scale(roll.scale, roll.scale);
+      ctx.translate(-vpW * 0.5, -vpH * 0.5);
+    }
     ctx.font = 'bold 8px "Courier New", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
