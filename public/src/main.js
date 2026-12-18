@@ -2836,6 +2836,8 @@ function hubActionsForRoom(room) {
 // ---------------------------------------------------------------------------
 const CALENDAR_HOLD_MS = 1000;
 const CALENDAR_SCROLL_MS = 1500;
+const CALENDAR_SLIDE_MS = 500; // photo <-> dates on request
+const CALENDAR_MONTH_SLIDE_MS = 300;
 const CALENDAR_MONTH_FULL = Object.freeze([
   '', 'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
   'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER',
@@ -2862,7 +2864,9 @@ function openCalendar() {
   gameState.calendarView = {
     month: ((key - 1) % 12) + 1,
     yearOffset: Math.floor((key - 1) / 12),
-    openedAt: performance.now(),
+    // 0 = photo, 1 = dates. Opens on the photo, then scrolls to the dates by itself.
+    scroll: { from: 0, to: 1, startAt: performance.now() + CALENDAR_HOLD_MS, ms: CALENDAR_SCROLL_MS },
+    slide: null,
   };
   syncUICanvasVisibility();
 }
@@ -2875,29 +2879,53 @@ function closeCalendar() {
 /** 0 = photo at the top, 1 = scrolled to the date grid. */
 function calendarScrollT(view = gameState.calendarView) {
   if (!view) return 1;
-  const t = (performance.now() - view.openedAt - CALENDAR_HOLD_MS) / CALENDAR_SCROLL_MS;
-  return Math.max(0, Math.min(1, t));
+  const { from, to, startAt, ms } = view.scroll;
+  const p = ms > 0 ? Math.max(0, Math.min(1, (performance.now() - startAt) / ms)) : 1;
+  return from + (to - from) * p;
 }
 
-function skipCalendarIntro() {
+/** Scroll to the photo (0) or the dates (1) from wherever the page is now. */
+function calendarScrollTo(to) {
   const view = gameState.calendarView;
-  if (!view || calendarScrollT(view) >= 1) return false;
-  view.openedAt = performance.now() - CALENDAR_HOLD_MS - CALENDAR_SCROLL_MS;
+  if (!view) return false;
+  const from = calendarScrollT(view);
+  const holding = view.scroll.to !== from && performance.now() < view.scroll.startAt;
+  if (view.scroll.to === to && !holding) return false;
+  view.scroll = { from, to, startAt: performance.now(), ms: CALENDAR_SLIDE_MS * Math.abs(to - from) };
+  audio.playMenuMove();
   return true;
+}
+
+function calendarShowPhoto() {
+  return calendarScrollTo(0);
+}
+
+function calendarShowDates() {
+  return calendarScrollTo(1);
 }
 
 function calendarShiftMonth(dir) {
   const view = gameState.calendarView;
   if (!view) return false;
-  skipCalendarIntro();
+  // Browsing photos during the opening hold keeps the calendar on the photo.
+  if (calendarScrollT(view) === 0) view.scroll = { from: 0, to: 0, startAt: 0, ms: 0 };
   const { min, max } = calendarMonthRange();
   const cur = calendarMonthKey(view.month, view.yearOffset);
   const next = Math.max(min, Math.min(max, cur + (dir < 0 ? -1 : 1)));
   if (next === cur) return false;
+  view.slide = { month: view.month, yearOffset: view.yearOffset, dir: dir < 0 ? -1 : 1, startAt: performance.now() };
   view.month = ((next - 1) % 12) + 1;
   view.yearOffset = Math.floor((next - 1) / 12);
   audio.playMenuMove();
   return true;
+}
+
+/** Touch swipes move the page with the finger: down pulls the photo into view, left brings the next month. */
+function calendarSwipe(dir) {
+  if (dir === 'left') calendarShiftMonth(1);
+  else if (dir === 'right') calendarShiftMonth(-1);
+  else if (dir === 'down') calendarShowPhoto();
+  else if (dir === 'up') calendarShowDates();
 }
 
 function handleCalendarNav(nav, jp) {
@@ -2908,16 +2936,12 @@ function handleCalendarNav(nav, jp) {
   }
   if (nav.left) calendarShiftMonth(-1);
   else if (nav.right) calendarShiftMonth(1);
-  else if (nav.up || nav.down || jp.a || jp.start) skipCalendarIntro();
+  else if (nav.down || jp.a || jp.start) calendarShowDates();
 }
 
-function buildCalendarView() {
-  const view = gameState.calendarView;
-  if (!view || gameState.mode !== 'CALENDAR') return null;
-  const { month, yearOffset } = view;
+/** One month's page: label, day cells and events. */
+function buildCalendarPage(month, yearOffset) {
   const career = playerStore.getCareer();
-  const { min, max } = calendarMonthRange();
-  const key = calendarMonthKey(month, yearOffset);
   const days = daysInMonth(month, yearOffset);
   const firstWeekday = weekdayIndex({ month, day: 1, yearOffset });
   const cells = [];
@@ -2955,6 +2979,23 @@ function buildCalendarView() {
     firstWeekday,
     days,
     cells,
+  };
+}
+
+function buildCalendarView() {
+  const view = gameState.calendarView;
+  if (!view || gameState.mode !== 'CALENDAR') return null;
+  const { min, max } = calendarMonthRange();
+  const key = calendarMonthKey(view.month, view.yearOffset);
+  let slide = null;
+  if (view.slide) {
+    const t = (performance.now() - view.slide.startAt) / CALENDAR_MONTH_SLIDE_MS;
+    if (t >= 1) view.slide = null;
+    else slide = { page: buildCalendarPage(view.slide.month, view.slide.yearOffset), dir: view.slide.dir, t: Math.max(0, t) };
+  }
+  return {
+    page: buildCalendarPage(view.month, view.yearOffset),
+    slide,
     canPrev: key > min,
     canNext: key < max,
     scrollT: calendarScrollT(view),
@@ -8411,7 +8452,8 @@ const uiActions = {
     audio.playMenuBack();
     closeCalendar();
   },
-  skipCalendarIntro: () => skipCalendarIntro(),
+  calendarSwipe: (dir) => calendarSwipe(dir),
+  calendarShowDates: () => calendarShowDates(),
   hubBack: () => {
     const room = gameState.hubRoom;
     // Back on the main hub menu always picks LEAVE (or END DAY / LEAVE after 6 PM).
@@ -9243,7 +9285,14 @@ function getBackFocusTarget() {
     return room === 'main' ? null : { key: `hub:${room}`, id: 'hub-back', dir: 'up' };
   }
   const id = BACK_BUTTON_BY_MODE[m];
-  return id ? { key: `mode:${m}`, id, dir: 'up' } : null;
+  if (!id) return null;
+  const target = { key: `mode:${m}`, id, dir: 'up' };
+  if (m === 'CALENDAR') {
+    // UP again from BACK slides up to the photo; DOWN from BACK on the photo goes to the dates.
+    target.onPushPast = calendarShowPhoto;
+    target.onReturn = calendarShowDates;
+  }
+  return target;
 }
 
 /** Drop a stale BACK focus once its surface is gone; returns the focused target, if any. */
@@ -9287,7 +9336,11 @@ function handleGamepadMenuActions(pads) {
     }
     if (toContent) {
       backFocusKey = null;
-      audio.playMenuMove();
+      if (!(nav.down && target.onReturn && target.onReturn())) audio.playMenuMove();
+      return;
+    }
+    if (nav[target.dir] && target.onPushPast && target.onPushPast()) {
+      backFocusKey = null;
       return;
     }
     if (nav.up || nav.down || nav.left || nav.right) return;

@@ -67,6 +67,13 @@ const FONT = {
   SMALL: '700 16px "Courier New", Consolas, monospace',
 };
 
+const CALENDAR_PHOTO_MONTHS = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+const SWIPE_MIN_PX = 48; // logical px before a press counts as a swipe
+const WHEEL_SWIPE_COOLDOWN_MS = 350;
+
 // Consistent Element Dimensions
 const DIM = {
   BTN_H: 46,
@@ -164,6 +171,9 @@ export class CanvasMenuUI {
     this._officeHubImg.src = 'assets/ui/office-hub.png';
     this._calendarImg = new Image();
     this._calendarImg.src = 'assets/ui/calendar.png';
+    this._calendarPhotos = {};
+    this._swipe = null; // press on an onSwipe hit item, until it becomes a swipe or a tap
+    this._wheelSwipeAt = 0;
 
     this.resize();
     this._bindEvents();
@@ -221,12 +231,18 @@ export class CanvasMenuUI {
   }
 
   _bindEvents() {
-    window.addEventListener('pointerup', () => {
+    window.addEventListener('pointerup', (e) => {
+      const swipe = this._swipe;
+      if (swipe && swipe.pointerId === e.pointerId) {
+        this._swipe = null;
+        if (swipe.item.onTap) swipe.item.onTap();
+      }
       this.activeDragItem = null;
       this._mobileZoneDragKey = null;
       this._clearMobileDrivePreview();
     });
     window.addEventListener('pointercancel', () => {
+      this._swipe = null;
       this.activeDragItem = null;
       this._mobileZoneDragKey = null;
       this._clearMobileDrivePreview();
@@ -241,6 +257,18 @@ export class CanvasMenuUI {
       if (this.activeDragItem && this.activeDragItem.onDrag) {
         this.activeDragItem.onDrag(pt.x, pt.y);
         this.canvas.style.cursor = 'ew-resize';
+        return;
+      }
+
+      const swipe = this._swipe;
+      if (swipe && swipe.pointerId === e.pointerId) {
+        const dx = pt.x - swipe.x;
+        const dy = pt.y - swipe.y;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) >= SWIPE_MIN_PX) {
+          this._swipe = null;
+          if (Math.abs(dx) > Math.abs(dy)) swipe.item.onSwipe(dx < 0 ? 'left' : 'right');
+          else swipe.item.onSwipe(dy < 0 ? 'up' : 'down');
+        }
         return;
       }
 
@@ -304,6 +332,7 @@ export class CanvasMenuUI {
           this.activeDragItem = hit;
           hit.onDrag(pt.x, pt.y);
         }
+        if (hit.onSwipe) this._swipe = { item: hit, pointerId: e.pointerId, x: pt.x, y: pt.y };
         if (hit.onClick) hit.onClick();
       }
     });
@@ -316,9 +345,19 @@ export class CanvasMenuUI {
           e.preventDefault();
           const cur = this.scrollOffsets[z.key] || 0;
           this.scrollOffsets[z.key] = Math.max(0, Math.min(z.maxScroll, cur + e.deltaY * 0.7));
-          break;
+          return;
         }
       }
+      // Wheel / trackpad over a swipeable page: one step per flick.
+      const hit = this._hitTest(pt.x, pt.y);
+      if (!hit || !hit.onSwipe) return;
+      e.preventDefault();
+      if (this.callbacks.isMenuInputBlocked && this.callbacks.isMenuInputBlocked()) return;
+      const now = performance.now();
+      if (now - this._wheelSwipeAt < WHEEL_SWIPE_COOLDOWN_MS) return;
+      this._wheelSwipeAt = now;
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) hit.onSwipe(e.deltaX > 0 ? 'left' : 'right');
+      else if (e.deltaY) hit.onSwipe(e.deltaY > 0 ? 'up' : 'down');
     }, { passive: false });
   }
 
@@ -4587,18 +4626,28 @@ export class CanvasMenuUI {
     });
   }
 
+  /** Photo page for a month (assets/ui/calendar/<month>-year-<n>.png), loaded on first use. */
+  _getCalendarPhoto(month, yearOffset) {
+    const name = CALENDAR_PHOTO_MONTHS[month - 1];
+    const key = `${name}-year-${yearOffset + 1}`;
+    let img = this._calendarPhotos[key];
+    if (!img) {
+      img = new Image();
+      img.src = `assets/ui/calendar/${key}.png`;
+      this._calendarPhotos[key] = img;
+    }
+    return img;
+  }
+
   /**
-   * Office Calendar: assets/ui/calendar.png drawn 960 wide (centered). Holds on the photo,
-   * then scrolls until the image bottom meets the screen bottom, leaving the SMTWTFS grid
-   * in view. Each day cell lists the contest map per cup (Sun-Fri) or TOURNAMENT (Sat).
+   * Office Calendar: the month's page drawn 960 wide (centered). Scrolls between the photo
+   * (scrollT 0) and the SMTWTFS grid (scrollT 1, image bottom on the screen bottom); changing
+   * month slides the old page out sideways. Swipes and the wheel work anywhere on the page.
    */
   _renderCalendar(ctx, vm, focusId) {
     const cal = vm.calendarView;
-    const IMG_W = 1024;
-    const IMG_H = 1536;
     const dw = 960;
-    const scale = dw / IMG_W;
-    const dh = Math.round(IMG_H * scale);
+    const dh = 1440;
     const ox = Math.round((UI_W - dw) * 0.5);
     const t = cal ? cal.scrollT : 1;
     const ease = t < 0.5 ? 2 * t * t : 1 - ((-2 * t + 2) ** 2) / 2;
@@ -4606,86 +4655,34 @@ export class CanvasMenuUI {
 
     ctx.fillStyle = COL.black;
     ctx.fillRect(0, 0, UI_W, UI_H);
-    const img = this._calendarImg;
-    const imgReady = img && img.complete && img.naturalWidth > 0;
-    if (imgReady) {
-      ctx.save();
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(img, ox, oy, dw, dh);
-      ctx.restore();
-    } else {
-      ctx.fillStyle = '#f3e6cf';
-      ctx.fillRect(ox, oy, dw, dh);
-    }
-
-    // Click anywhere during the intro to jump to the grid (buttons registered later win).
-    if (t < 1 && vm.actions.skipCalendarIntro) {
-      this._registerHit({ id: 'calendar-skip', x: 0, y: 0, w: UI_W, h: UI_H, onClick: vm.actions.skipCalendarIntro });
-    }
 
     if (cal) {
-      // Printed grid, image pixels (sampled from the PNG's grid lines): cell interiors.
-      const COLS = [[44, 181], [187, 315], [321, 446], [451, 577], [583, 708], [714, 842], [847, 980]];
-      const ROWS = [[939, 1042], [1047, 1145], [1150, 1245], [1250, 1348], [1354, 1460]];
-      const sx = (x) => ox + x * scale;
-      const sy = (y) => oy + y * scale;
-      const cellRect = (row, col) => {
-        const x = Math.round(sx(COLS[col][0]));
-        const y = Math.round(sy(ROWS[row][0]));
-        return { x, y, w: Math.round(sx(COLS[col][1])) - x, h: Math.round(sy(ROWS[row][1])) - y };
-      };
-
-      // Month label on the navy band above the grid.
-      const bandY = Math.round(sy(826));
-      if (bandY > -30 && bandY < UI_H + 30) {
-        ctx.save();
-        ctx.font = FONT.HEAD;
-        ctx.textBaseline = 'middle';
-        ctx.textAlign = 'center';
-        const label = `${cal.monthLabel}  ·  ${cal.yearLabel}`;
-        const lw = Math.ceil(ctx.measureText(label).width) + 36;
-        const lx = Math.round(UI_W * 0.5 - lw * 0.5);
-        ctx.fillStyle = '#1a1c45';
-        ctx.fillRect(lx, bandY - 17, lw, 34);
-        ctx.strokeStyle = COL.gold;
-        ctx.lineWidth = 2;
-        ctx.strokeRect(lx + 1, bandY - 16, lw - 2, 32);
-        ctx.fillStyle = COL.black;
-        ctx.fillText(label, UI_W * 0.5 + 2, bandY + 3);
-        ctx.fillStyle = COL.gold;
-        ctx.fillText(label, UI_W * 0.5, bandY + 1);
-        ctx.restore();
+      const { page, slide } = cal;
+      if (slide) {
+        const p = 1 - (1 - slide.t) ** 2;
+        const shift = Math.round(UI_W * p) * slide.dir;
+        this._drawCalendarPage(ctx, slide.page, ox - shift, oy, dw, dh);
+        this._drawCalendarPage(ctx, page, ox - shift + UI_W * slide.dir, oy, dw, dh);
+      } else {
+        this._drawCalendarPage(ctx, page, ox, oy, dw, dh);
       }
-
-      // Lay days onto the 5-row grid; a 6th week shares row 5 (e.g. 23/30).
-      const grid = Array.from({ length: 5 }, () => Array.from({ length: 7 }, () => []));
-      for (const cell of cal.cells) {
-        const slot = cal.firstWeekday + cell.day - 1;
-        const row = Math.min(4, Math.floor(slot / 7));
-        grid[row][slot % 7].push(cell);
-      }
-      for (let row = 0; row < 5; row++) {
-        for (let col = 0; col < 7; col++) {
-          const list = grid[row][col];
-          if (!list.length) continue;
-          const r = cellRect(row, col);
-          if (r.y + r.h < 0 || r.y > UI_H) continue;
-          if (list.length === 1) {
-            this._drawCalendarDay(ctx, list[0], r, false);
-          } else {
-            const half = Math.floor(r.h / 2);
-            this._drawCalendarDay(ctx, list[0], { x: r.x, y: r.y, w: r.w, h: half - 1 }, true);
-            this._drawCalendarDay(ctx, list[1], { x: r.x, y: r.y + half + 1, w: r.w, h: r.h - half - 1 }, true);
-            ctx.strokeStyle = '#1b1f4a';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(r.x + 2, r.y + half);
-            ctx.lineTo(r.x + r.w - 2, r.y + half);
-            ctx.stroke();
-          }
-        }
-      }
+      // Fetch the neighboring photos so they are ready to slide in.
+      if (cal.canPrev) this._getCalendarPhoto(page.month === 1 ? 12 : page.month - 1, page.yearOffset - (page.month === 1 ? 1 : 0));
+      if (cal.canNext) this._getCalendarPhoto(page.month === 12 ? 1 : page.month + 1, page.yearOffset + (page.month === 12 ? 1 : 0));
     }
+
+    // Whole page takes swipes; a plain tap goes to the dates (buttons registered later win).
+    this._registerHit({
+      id: 'calendar-page',
+      x: 0,
+      y: 0,
+      w: UI_W,
+      h: UI_H,
+      cursor: 'default',
+      hoverSound: false,
+      onSwipe: vm.actions.calendarSwipe,
+      onTap: vm.actions.calendarShowDates,
+    });
 
     // Gutter controls: BACK, previous / next month.
     this._drawButton(ctx, {
@@ -4727,6 +4724,92 @@ export class CanvasMenuUI {
       focusId,
       onClick: vm.actions.calendarNext,
     });
+  }
+
+  /** One month's page at (ox, oy): photo, month label and filled-in date grid. */
+  _drawCalendarPage(ctx, cal, ox, oy, dw, dh) {
+    const IMG_W = 1024;
+    const IMG_H = 1536;
+    const scale = dw / IMG_W;
+    const photo = this._getCalendarPhoto(cal.month, cal.yearOffset);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    if (photo.complete && photo.naturalWidth > 0) {
+      ctx.drawImage(photo, ox, oy, dw, dh);
+    } else {
+      // Photo still loading: blank navy top half over the shared printed grid.
+      ctx.fillStyle = '#1a1c45';
+      ctx.fillRect(ox, oy, dw, dh);
+      const grid = this._calendarImg;
+      const gy = 800;
+      if (grid.complete && grid.naturalWidth > 0) {
+        ctx.drawImage(grid, 0, gy, IMG_W, IMG_H - gy, ox, oy + gy * scale, dw, (IMG_H - gy) * scale);
+      }
+    }
+    ctx.restore();
+
+    // Printed grid, image pixels (sampled from the PNG's grid lines): cell interiors.
+    const COLS = [[44, 181], [187, 315], [321, 446], [451, 577], [583, 708], [714, 842], [847, 980]];
+    const ROWS = [[939, 1042], [1047, 1145], [1150, 1245], [1250, 1348], [1354, 1460]];
+    const sx = (x) => ox + x * scale;
+    const sy = (y) => oy + y * scale;
+    const cellRect = (row, col) => {
+      const x = Math.round(sx(COLS[col][0]));
+      const y = Math.round(sy(ROWS[row][0]));
+      return { x, y, w: Math.round(sx(COLS[col][1])) - x, h: Math.round(sy(ROWS[row][1])) - y };
+    };
+
+    // Month label on the navy band above the grid; rides the screen bottom while on the photo.
+    const bandY = Math.min(Math.round(sy(826)), UI_H - 19);
+    if (bandY > -30 && bandY < UI_H + 30) {
+      ctx.save();
+      ctx.font = FONT.HEAD;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'center';
+      const label = `${cal.monthLabel}  ·  ${cal.yearLabel}`;
+      const lw = Math.ceil(ctx.measureText(label).width) + 36;
+      const cx = ox + dw * 0.5;
+      const lx = Math.round(cx - lw * 0.5);
+      ctx.fillStyle = '#1a1c45';
+      ctx.fillRect(lx, bandY - 17, lw, 34);
+      ctx.strokeStyle = COL.gold;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(lx + 1, bandY - 16, lw - 2, 32);
+      ctx.fillStyle = COL.black;
+      ctx.fillText(label, cx + 2, bandY + 3);
+      ctx.fillStyle = COL.gold;
+      ctx.fillText(label, cx, bandY + 1);
+      ctx.restore();
+    }
+
+    // Lay days onto the 5-row grid; a 6th week shares row 5 (e.g. 23/30).
+    const grid = Array.from({ length: 5 }, () => Array.from({ length: 7 }, () => []));
+    for (const cell of cal.cells) {
+      const slot = cal.firstWeekday + cell.day - 1;
+      const row = Math.min(4, Math.floor(slot / 7));
+      grid[row][slot % 7].push(cell);
+    }
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col < 7; col++) {
+        const list = grid[row][col];
+        if (!list.length) continue;
+        const r = cellRect(row, col);
+        if (r.y + r.h < 0 || r.y > UI_H) continue;
+        if (list.length === 1) {
+          this._drawCalendarDay(ctx, list[0], r, false);
+        } else {
+          const half = Math.floor(r.h / 2);
+          this._drawCalendarDay(ctx, list[0], { x: r.x, y: r.y, w: r.w, h: half - 1 }, true);
+          this._drawCalendarDay(ctx, list[1], { x: r.x, y: r.y + half + 1, w: r.w, h: r.h - half - 1 }, true);
+          ctx.strokeStyle = '#1b1f4a';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(r.x + 2, r.y + half);
+          ctx.lineTo(r.x + r.w - 2, r.y + half);
+          ctx.stroke();
+        }
+      }
+    }
   }
 
   /** Small ink-style forecast icon centered at (cx, cy), about `s` px wide: sun or rain cloud. */
