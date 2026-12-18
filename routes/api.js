@@ -205,6 +205,10 @@ function prepareQuestionsForSession(bundle) {
   const questions = source === 'mastery'
     ? rawQuestions.map(prepareMasteryQuestion).filter((q) => q.attemptId != null && q.choices.length >= 2)
     : rawQuestions.map(prepareServerQuestion);
+  const sourceKey = (bundle && bundle.sourceKey) || null;
+  if (sourceKey) {
+    for (const q of questions) q.sourceKey = sourceKey;
+  }
   return {
     source,
     scope: (bundle && bundle.scope) || null,
@@ -226,8 +230,34 @@ function sanitizeQuestionForClient(q) {
  * Prefer held unanswered questions, then fetch the remainder.
  * Returns { scope, questions, gradesWithQuizBank, source }.
  */
+function overrideSourceKey(url) {
+  return `override:${String(url || '').trim()}`;
+}
+
 async function collectQuestionsForQuiz(req, count, options = {}) {
   const need = Math.max(1, Math.floor(Number(count) || 1));
+
+  // When a teacher override is active, held questions from another source
+  // (mastery, DEFAULT_URL_PICK, or an older override URL) are stale: drop them
+  // so the next check actually draws from the override.
+  const hasPreloadedClass = Object.prototype.hasOwnProperty.call(options, 'activeClass');
+  const activeClass = normalizeActiveClass(
+    hasPreloadedClass ? options.activeClass : await resolveSessionActiveClass(req)
+  );
+  const classSettings = activeClass
+    ? options.classSettings || (await getEffectiveClassSettings(activeClass))
+    : null;
+  options = { ...options, activeClass, classSettings };
+  if (classSettings && classSettings.quizOverrideEnabled && classSettings.quizOverrideUrl) {
+    const wantKey = overrideSourceKey(classSettings.quizOverrideUrl);
+    const heldAll = Array.isArray(req.session && req.session.heldQuizQuestions)
+      ? req.session.heldQuizQuestions
+      : [];
+    if (heldAll.length > 0) {
+      req.session.heldQuizQuestions = heldAll.filter((q) => q && q.sourceKey === wantKey);
+    }
+  }
+
   const held = takeHeldQuizQuestions(req, need);
   if (held.length >= need) {
     return {
@@ -372,7 +402,7 @@ async function fetchQuestionsForRequest(req, count = 1, options = {}) {
           url: settings.quizOverrideUrl,
           count,
         });
-        return { ...override, source: 'local' };
+        return { ...override, source: 'local', sourceKey: overrideSourceKey(settings.quizOverrideUrl) };
       } catch (err) {
         console.warn(
           `[API] Quiz override URL invalid or unreachable for class ${activeClass}; falling back to mastery API:`,
