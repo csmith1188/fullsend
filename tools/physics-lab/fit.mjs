@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BASELINE, REFERENCE_BUILDS, TARGETS } from './targets.mjs';
-import { loadProvingGround, runSector } from './proving-ground.mjs';
+import { loadProvingGround, loadProvingGroundTrack, runSector } from './proving-ground.mjs';
 import { DT, REPO_ROOT, labBuilds, loadSim, makeStrip, parseArgs, round, spawnOnStrip, stepOnStrip, withManualShifts } from './lib.mjs';
 
 const args = parseArgs();
@@ -462,11 +462,142 @@ async function reportPhase4() {
   return { rows, checks };
 }
 
+// --- Phase 5: contact, flight, landing ------------------------------------------------------
+
+/** Closed-form flight from a release state: exact gravity, quadratic aero on horizontal speed. */
+function closedFormDistance(track, from, veh) {
+  const g = sim.physics.GRAVITY;
+  const vh = Math.hypot(from.vx, from.vy);
+  const ux = from.vx / vh;
+  const uy = from.vy / vh;
+  const k = (sim.physics.K_AERO * veh.cda) / Math.max(sim.physics.MASS_MIN, veh.mass);
+  const xAt = (t) => (k > 0 ? Math.log(1 + k * vh * t) / k : vh * t);
+  // The release state is the last tick on the ramp: the arc first clears the lip, then lands.
+  let left = false;
+  for (let t = 1e-4; t < 6; t += 1e-4) {
+    const d = xAt(t);
+    const gap = from.z + from.vz * t - 0.5 * g * t * t - track.getHeightAt(from.x + ux * d, from.y + uy * d);
+    if (!left) left = gap > 1e-3;
+    else if (gap <= 0) return d;
+  }
+  return null;
+}
+const flightFrom = (log, u, before = 10, after = 6) => log.find((f) => f.from && f.from.s >= u - before && f.from.s <= u + after);
+const flightDist = (f) => Math.hypot(f.to.x - f.from.x, f.to.y - f.from.y);
+const strictlyUp = (a) => a.every((v, i) => i === 0 || v > a[i - 1]);
+const nonDecreasing = (a) => a.every((v, i) => i === 0 || v >= a[i - 1] - 1e-9);
+
+async function reportPhase5() {
+  const pg = await loadProvingGround();
+  const track = await loadProvingGroundTrack(sim, pg);
+  const byId = Object.fromEntries(pg.sectors.SECTORS.map((s) => [s.id, s]));
+  const F = pg.layout.LANE_FACTS;
+  const run = (sector, build, opts = {}) => runSector(sim, pg, sector, structuredClone(build), { seed: 1, ...opts });
+  const rows = {};
+  const checks = [];
+  const allFlights = [];
+  // J02 at 190 wu/s with a gate on every crest top: release iff v^2 / R > g (outside a +-8% band).
+  const j02 = { ...byId['J02.crests'], start: { ...byId['J02.crests'].start, speed: 190 }, drive: { cruise: 190 },
+    gates: F.J02.map((c) => ({ u: c.top, label: `${c.surface}:R${c.R}` })) };
+  for (const id of PACE_BUILDS) {
+    const build = builds[id];
+    const row = { j01: {}, j02: [], j03: [], j04: [] };
+    // J01: three ramps (10/20/30%) on pavement and dirt. Flight against the closed form from the
+    // release state, and launch vz against the ramp tangent.
+    for (const sid of ['J01.ramps-paved', 'J01.ramps-dirt']) {
+      const m = await run(byId[sid], build);
+      allFlights.push(...m.flightLog);
+      row.j01[sid] = F.J01.ramps.map((rp) => {
+        const f = flightFrom(m.flightLog, rp.lip);
+        if (!f) return { grade: rp.grade, missing: true };
+        const vh = Math.hypot(f.from.vx, f.from.vy);
+        const cf = closedFormDistance(track, f.from, m.vehicle);
+        const d = flightDist(f);
+        return { grade: rp.grade, vh: round(vh, 1), launch: round(f.from.vz / (vh * rp.grade), 4), dist: round(d, 2), closed: round(cf, 2), err: round(d / cf - 1, 4), impact: f.impact, damage: f.damage };
+      });
+      for (const j of row.j01[sid]) {
+        checks.push({ target: `J01_flight_vs_closedForm_2% (${sid.split('-')[1]} ${j.grade * 100}%)`, build: id, value: j.missing ? 'no flight' : [j.dist, j.closed, j.err], pass: !j.missing && Math.abs(j.err) <= 0.02 });
+        checks.push({ target: `J01_launchVz_isRampTangent_2% (${sid.split('-')[1]} ${j.grade * 100}%)`, build: id, value: j.missing ? 'no flight' : j.launch, pass: !j.missing && Math.abs(j.launch - 1) <= 0.02 });
+      }
+    }
+    // J02 crest release.
+    {
+      const m = await run(j02, build);
+      allFlights.push(...m.flightLog);
+      const g = sim.physics.GRAVITY;
+      row.j02 = F.J02.map((c, i) => {
+        const v = m.gateSpeeds[i] ? m.gateSpeeds[i].mph / MPH : null;
+        const released = m.flightLog.some((f) => f.from && f.from.s >= c.start && f.from.s <= c.end);
+        const ratio = Number.isFinite(v) ? (v * v) / c.R / g : null;
+        return { surface: c.surface, R: c.R, v: Number.isFinite(v) ? round(v, 1) : null, ratio: ratio != null ? round(ratio, 3) : null, released };
+      });
+      const decisive = row.j02.filter((c) => c.ratio != null && Math.abs(c.ratio - 1) > 0.08);
+      checks.push({ target: 'J02_release_iff_v2/R>g (every surface)', build: id, value: row.j02.map((c) => `${c.surface[0]}${c.R}:${c.ratio}${c.released ? 'R' : ''}`).join(' '),
+        pass: decisive.length > 0 && decisive.every((c) => c.released === c.ratio > 1) });
+    }
+    // J03 drops 5/10/20/40: impact and damage rise with the drop.
+    {
+      const m = await run(byId['J03.drops'], build);
+      allFlights.push(...m.flightLog);
+      row.j03 = F.J03.drops.map((dp) => {
+        const f = flightFrom(m.flightLog, dp.edge);
+        return f ? { d: dp.d, impact: f.impact, damage: f.damage, dist: round(flightDist(f), 1) } : { d: dp.d, missing: true };
+      });
+      row.j03stalled = m.stalled;
+      const ok = row.j03.every((j) => !j.missing);
+      checks.push({ target: 'J03_impact_rises_with_drop', build: id, value: row.j03.map((j) => j.impact), pass: ok && strictlyUp(row.j03.map((j) => j.impact)) });
+      checks.push({ target: 'J03_damage_rises_with_drop', build: id, value: row.j03.map((j) => j.damage), pass: ok && nonDecreasing(row.j03.map((j) => j.damage)) && row.j03[3].damage > row.j03[0].damage });
+      // Informational: a Lift-0 car with no armour can break a part on the 40 wu drop (~66).
+      checks.push({ target: 'J03_drops_finish (informational)', build: id, value: `${m.stalled ? 'stalled' : 'ok'} lost ${round(m.flightLog.reduce((a, f) => a + f.damage, 0), 1)}`, pass: true });
+    }
+    // J04: the same lip onto -20%, 0 and +20%.
+    {
+      const m = await run(byId['J04.landings'], build);
+      allFlights.push(...m.flightLog);
+      row.j04 = F.J04.slopes.map((s, i) => {
+        const f = flightFrom(m.flightLog, F.J04.u0 + i * 320 + 50);
+        return f ? { slope: s, impact: f.impact, fallVz: f.fallVz, slopeFactor: round(f.impact / Math.max(1e-6, f.fallVz), 3), damage: f.damage } : { slope: s, missing: true };
+      });
+      const ok = row.j04.every((j) => !j.missing);
+      // J04's landing ramps start at ground level, so the -20% landing also falls further (v1
+      // geometry). The slope's own effect is the impact per unit of fall speed.
+      checks.push({ target: 'J04_slopeFactor (impact / fall speed) down < flat < up', build: id, value: row.j04.map((j) => j.slopeFactor), pass: ok && strictlyUp(row.j04.map((j) => j.slopeFactor)) });
+      checks.push({ target: 'J04_raw_impact (informational: fall height differs in v1 geometry)', build: id, value: row.j04.map((j) => `${j.impact}@${j.fallVz}`), pass: true });
+    }
+    rows[id] = row;
+  }
+  // Impact Armor at maximum Lift: less landing damage, identical flights.
+  for (const id of ['benchmark_lifted_truck', 'benchmark_street_car']) {
+    const bare = await run(byId['J03.drops'], builds[id], { specMutate: (s) => { s.liftFactor = 1; s.impactArmor = 0; } });
+    const armd = await run(byId['J03.drops'], builds[id], { specMutate: (s) => { s.liftFactor = 1; s.impactArmor = 0.7; } });
+    const path = (m) => JSON.stringify(m.flightLog.map((f) => [f.from, f.to, f.impact]));
+    const dmg = (m) => round(m.flightLog.reduce((a, f) => a + f.damage, 0), 2);
+    checks.push({ target: 'armour_lowers_landing_damage (Lift 1)', build: id, value: [dmg(bare), dmg(armd)], pass: dmg(armd) < dmg(bare) && dmg(bare) > 0 });
+    checks.push({ target: 'armour_leaves_path_unchanged (Lift 1)', build: id, value: [bare.flightLog.length, armd.flightLog.length], pass: path(bare) === path(armd) });
+  }
+  const multi = allFlights.filter((f) => f.events > 1).length;
+  checks.push({ target: 'one_damage_event_per_landing', value: [allFlights.length, multi], pass: allFlights.length > 0 && multi === 0 });
+  checks.push({ target: 'physicsGuardTrips', value: sim.physics.physicsGuard.trips, pass: sim.physics.physicsGuard.trips === 0 });
+  return { rows, checks };
+}
+
 function printChecks(checks, label) {
   for (const c of checks) console.log(`${c.exempt ? 'EXEMPT' : c.pass ? 'PASS' : 'FAIL'}  ${c.target}${c.build ? ` ${c.build}` : ''}  ${JSON.stringify(c.value)}${c.exempt ? `  (${c.exempt})` : ''}`);
   const failed = checks.filter((c) => !c.pass).length;
   console.log(`\n${checks.length - failed}/${checks.length} ${label} checks pass.`);
   return failed;
+}
+
+if (String(args.phase || '') === '5') {
+  const out5 = await reportPhase5();
+  for (const [id, r] of Object.entries(out5.rows)) {
+    const j1 = r.j01['J01.ramps-paved'].map((j) => (j.missing ? '-' : `${j.dist}/${j.closed}`)).join(' ');
+    console.log(id.padEnd(26), 'J01 paved', j1, '| J03 dmg', r.j03.map((j) => j.damage).join('/'), '| J04 impact', r.j04.map((j) => j.impact).join('/'), 'dmg', r.j04.map((j) => j.damage).join('/'));
+  }
+  console.log('');
+  const failed5 = printChecks(out5.checks, 'Phase 5');
+  if (args.json) fs.writeFileSync(path.resolve(args.json), `${JSON.stringify(out5, null, 1)}\n`);
+  process.exit(failed5 ? 1 : 0);
 }
 
 if (String(args.phase || '') === '4') {

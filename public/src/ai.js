@@ -26,6 +26,10 @@ import {
   sampleFootprint,
   geometryDamageRates,
   abrasionRate,
+  predictFlight,
+  landingDamage,
+  CONTACT_DROOP,
+  GRAVITY,
 } from './physics.js';
 
 const AI_FOOTPRINT = {};
@@ -343,20 +347,19 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, routeM
         }
       }
 
-      // Drop / crest landing damage when a sudden downward transition launches a low-lift car
-      const slopeDrop = prevSlope - fwdSlope;
-      if (liftFactor < 0.62 && effSpeed > 85 && (slopeDrop > 0.22 || stepSlope < -0.34)) {
-        const dropHeight = Math.max(0, hHere - hAhead) + Math.max(0, slopeDrop - 0.22) * 8.0;
-        const estFallV = Math.sqrt(2 * 135 * dropHeight);
-        const hFar = track.getHeightAt(wx + pt.tx * 7.0, wy + pt.ty * 7.0);
-        const landFwdSlope = (hFar - hAhead) / 3.5;
-        const fwdHarsh = landFwdSlope < 0
-          ? effSpeed * landFwdSlope
-          : effSpeed * Math.max(0, landFwdSlope - 0.22);
-        const impactV = Math.max(0, estFallV + fwdHarsh);
-        if (impactV > 18) {
-          const dropDmg = Math.min(12, impactV * terrainVuln * impactMitigation * 0.08);
-          if (dropDmg >= 1.5) segInclineDropDmg += dropDmg;
+      // Drop / crest landing: if the ground 3.5 wu ahead falls below the car's ballistic arc by
+      // more than the suspension droop, predict the flight with the racer step's own rules
+      // (sim/jump-predictor.js) and charge its landing damage. Every chassis; Lift and Impact
+      // Armor enter exactly as in physics.js.
+      {
+        const t = 3.5 / Math.max(1, effSpeed);
+        const arcZ = hHere + effSpeed * prevSlope * t - 0.5 * GRAVITY * t * t;
+        if (hAhead < arcZ - CONTACT_DROOP) {
+          const flight = predictFlight({
+            z0: hHere, vz0: effSpeed * clamp(prevSlope, -1, 1), vh0: effSpeed,
+            groundAt: (d) => track.getHeightAt(wx + pt.tx * d, wy + pt.ty * d), maxT: 3,
+          });
+          segInclineDropDmg += landingDamage(flight.impact, liftFactor, impactMitigation);
         }
       }
 

@@ -23,6 +23,7 @@ import {
 } from './race-extras.js';
 import {
   createRacer,
+  restingHeightAt,
   stepRacerPhysics,
   resolveRacerCollisions,
   spawnTrackBoulders,
@@ -633,7 +634,7 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
     }
 
     const slot = grid[slotIdx];
-    const initialZ = track.getHeightAt(slot.x, slot.y);
+    const initialZ = restingHeightAt(track, slot.x, slot.y, slot.heading);
     const transMode = isP1 ? p1Stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
     const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode, {
       build: racerBuild,

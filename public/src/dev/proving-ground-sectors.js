@@ -21,7 +21,8 @@ import {
   L14_WATER, LANE_FACTS, LANES, P04_ARCS, PG_NOISE_SEED, PROVING_GROUND_VERSION, X02, X03, X04, lapGeometry,
 } from './proving-ground.js';
 
-export const MANIFEST_VERSION = 1;
+// v2 (physics v5 Phase 5): J03.drops stops before the true gap; J03.gap is its own scenario.
+export const MANIFEST_VERSION = 2;
 export const MAP_VERSION = PROVING_GROUND_VERSION;
 
 // Pinned digest of the generated layers (computeTrackBufferDigest(track).combined, dry).
@@ -133,8 +134,11 @@ export const SECTORS = [
     expect: 'Identical flight to the paved twin (1e-6)' }),
   laneRun('J02.crests', 'J02', 'L17', { drive: { cruise: 140 }, surfaces: [S.PAVEMENT, S.DIRT_TRACK, S.DIRT], metrics: ['jumps'],
     expect: 'Tighter crests release earlier at the same speed, on every surface' }),
-  laneRun('J03.drops', 'J03', 'L18', { to: LANE_FACTS.J03.end, drive: { cruise: 110 }, surfaces: [S.PAVEMENT], metrics: ['jumps', 'damageByCause'],
+  // The drops end before the true gap: a flat-lip 60 wu gap is its own scenario (manifest v2).
+  laneRun('J03.drops', 'J03', 'L18', { to: LANE_FACTS.J03.gap.start - 40, drive: { cruise: 110 }, surfaces: [S.PAVEMENT], metrics: ['jumps', 'damageByCause'],
     expect: 'Landing damage rises with drop height; armour lowers it, path unchanged' }),
+  laneRun('J03.gap', 'J03', 'L18', { from: LANE_FACTS.J03.gap.start - 200, to: LANE_FACTS.J03.end, drive: { cruise: 110 }, surfaces: [S.PAVEMENT], metrics: ['jumps', 'damageByCause'],
+    expect: 'A flat-lip 60 wu gap is not cleared at road speed: the car meets the far face (no tunnelling)' }),
   laneRun('J04.landings', 'J04', 'L18', { from: LANE_FACTS.J04.u0 - 60, drive: { cruise: 110 }, surfaces: [S.PAVEMENT], metrics: ['jumps', 'damageByCause'],
     expect: 'Damage: downslope landing < flat < upslope' }),
 

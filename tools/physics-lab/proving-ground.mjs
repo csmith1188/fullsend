@@ -231,7 +231,33 @@ export async function runSector(sim, pg, sector, build, { seed = 1, specMutate =
   // Damage by cause (physics v5 resolver only; legacy code has no observer and reports {}).
   m.damageByCause = {};
   const observe = sim.physics.setDamageObserver;
-  if (observe) observe((who, cause, amount) => { if (who === r) m.damageByCause[cause] = (m.damageByCause[cause] || 0) + amount; });
+  // Per-flight log (physics v5): release state (last tick in full contact), touchdown, impact.
+  m.flightLog = [];
+  let lastContact = null;
+  let curFlight = null;
+  if (observe) {
+    observe((who, cause, amount) => {
+      if (who !== r) return;
+      m.damageByCause[cause] = (m.damageByCause[cause] || 0) + amount;
+      if (cause === 'landing' && m.flightLog.length) {
+        const f = m.flightLog[m.flightLog.length - 1];
+        f.damage += amount;
+        f.events += 1;
+      }
+    });
+  }
+  if (sim.physics.setLandingObserver) {
+    sim.physics.setLandingObserver((who, info) => {
+      if (who !== r) return;
+      const from = curFlight || lastContact;
+      m.flightLog.push({
+        from: from ? { x: round(from.x, 3), y: round(from.y, 3), z: round(from.z, 3), vx: round(from.vx, 3), vy: round(from.vy, 3), vz: round(from.vz, 3), s: round(from.s, 1) } : null,
+        to: { x: round(info.x, 3), y: round(info.y, 3), z: round(info.z, 3), s: round(follower.locate(info.x, info.y).s, 1) },
+        airTime: round(info.airTime, 3), impact: round(info.impact, 2), fallVz: round(info.fallVz ?? 0, 2), damage: 0, events: 0, surface: info.surface,
+      });
+      curFlight = null;
+    });
+  }
   const drive = sector.drive;
 
   for (let k = 0; k < maxTicks; k++) {
@@ -286,9 +312,12 @@ export async function runSector(sim, pg, sector, build, { seed = 1, specMutate =
     if (r.brokenPartUids.length > lastBroken) { m.integrityLost += 0; m.brokenParts += r.brokenPartUids.length - lastBroken; }
     lastIntegrity = r.integrity;
     lastBroken = r.brokenPartUids.length;
+    if (!r.airborne && r.z - r.groundZ <= 1e-6) {
+      lastContact = { x: r.x, y: r.y, z: r.z, vx: r.vx, vy: r.vy, vz: r.vz, s: follower.locate(r.x, r.y).s };
+    }
     if (r.airborne) {
       m.airTime += DT;
-      if (!wasAir) { m.jumps += 1; flightFrom = { x: r.x, y: r.y }; }
+      if (!wasAir) { m.jumps += 1; flightFrom = { x: r.x, y: r.y }; curFlight = lastContact; }
       lastVz = r.vz;
     } else if (wasAir) {
       m.maxLandingVz = Math.max(m.maxLandingVz, Math.abs(lastVz));
@@ -330,9 +359,14 @@ export async function runSector(sim, pg, sector, build, { seed = 1, specMutate =
   }
   if (!m.endReason) m.endReason = 'timeout';
   if (observe) observe(null);
+  if (sim.physics.setLandingObserver) sim.physics.setLandingObserver(null);
   m.exitSpeed = r.speed;
   m.restDisplacement = Math.hypot(r.x - x0, r.y - y0);
   if (!Number.isFinite(m.minSpeed)) m.minSpeed = r.speed;
+  m.vehicle = {
+    mass: sim.physics.drivelineFromSpec ? sim.physics.drivelineFromSpec(r.spec).mass : r.spec.weightFactor,
+    cda: r.spec.cda ?? 1, liftFactor: r.spec.liftFactor ?? 0.5, impactArmor: r.spec.impactArmor ?? 0,
+  };
   return finish(m, MPH);
 }
 
@@ -360,6 +394,8 @@ function finish(m, MPH) {
     stalled: m.stalled,
     recoveries: m.recoveries,
     damageByCause: Object.fromEntries(Object.entries(m.damageByCause || {}).map(([k, v]) => [k, round(v, 2)])),
+    flightLog: m.flightLog.map((f) => ({ ...f, damage: round(f.damage, 2) })),
+    vehicle: m.vehicle,
     rollback: round(m.rollback, 2),
     maxSpeedStepMph: round(m.maxSpeedStep * MPH, 2),
     impactMph: round(m.impactSpeed * MPH, 2),

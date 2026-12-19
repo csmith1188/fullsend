@@ -22,9 +22,20 @@ export * from './sim/driveline.js';
 export * from './sim/materials.js';
 export { DAMAGE_CAUSES, setDamageObserver } from './sim/damage-model.js';
 import { DAMAGE_CAUSES, resolveDamage } from './sim/damage-model.js';
-import { sampleFootprint, axleCompression, geometryDamageRates, abrasionRate, flankContact, flankDamage } from './sim/terrain-contact.js';
+import {
+  sampleFootprint, axleCompression, geometryDamageRates, abrasionRate, flankContact, flankDamage, heightQuantum, sweepFace,
+  supportHeightAt, FOOTPRINT_HALF_LENGTH,
+} from './sim/terrain-contact.js';
 export * from './sim/terrain-contact.js';
+import {
+  CONTACT_DROOP, CONTACT_UP_ACCEL, CONTACT_SMOOTH_PER_LEVEL, ballisticZ, sweepTouchdown, groundGradient, removeNormalVelocity,
+  landingDamage, landingScrub, airDragScale, notifyLanding,
+} from './sim/jump-predictor.js';
+export * from './sim/jump-predictor.js';
 const FOOTPRINT_SCRATCH = {};
+const CONTACT_FOOTPRINT = {};
+const LANDING_GRAD = { hx: 0, hy: 0 };
+const LANDING_VEL = { vx: 0, vy: 0, vz: 0 };
 import {
   REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE,
   LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH, MANUAL_SHIFT_COOLDOWN, AUTO_SHIFT_COOLDOWN,
@@ -190,6 +201,15 @@ function computeBrokenPartLabels(liveBuild, lostGear = null, tireDragSide = 0) {
     }
   }
   return labels;
+}
+
+/**
+ * Height a car at rest sits at: its footprint's support height (sim/terrain-contact.js), the same
+ * ground the contact model follows. Spawns, resets and touchdowns use it, so a car placed on 8-bit
+ * pixel noise does not start a fraction of a unit above its ground and fall with the drive cut.
+ */
+export function restingHeightAt(track, x, y, heading = 0) {
+  return supportHeightAt(track, x, y, Math.cos(heading), Math.sin(heading));
 }
 
 export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, transmission = 'AUTO', options = null) {
@@ -750,6 +770,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   racer.surface = surface;
   const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
   const prevGroundZ = track.getHeightAt(racer.x, racer.y);
+  // Flying = airborne, or on the ballistic arc above the ground before the suspension droop runs out.
+  // A body on its arc has no normal force: no drive, brakes, grade force, grip or steering.
+  const groundQuantum = heightQuantum(track);
+  const flying = racer.airborne || racer.z > (racer.groundZ ?? prevGroundZ) + groundQuantum + 1e-9;
 
   if (simHooks && simHooks.onPhysicsStep) {
     runSimHook(racer._partHooks, 'onPhysicsStep', { racer, input, track, dt, raceTime, surface, phase: 'pre' }, racer);
@@ -908,7 +932,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     applyIntegrityDamage(wearDamageRate * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.OVERWEIGHT);
   }
 
-  const isBoosting = !racer.airborne && (racer.boostTimer > 0 || racer.manualBoosting) && !onPitStrip;
+  const isBoosting = !flying && (racer.boostTimer > 0 || racer.manualBoosting) && !onPitStrip;
   if (driftActive && !racer.airborne && racer.speed > 55 && racer.integrity < 30) {
     racer.rumble = Math.max(racer.rumble, 0.75);
     racer.controllerRumble = 0.75;
@@ -1007,13 +1031,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     ? clamp(1 / (1 + excessSpeed * speedPenaltyRate * 0.22), 0.72, 1.0)
     : clamp(1 / (1 + excessSpeed * speedPenaltyRate), 0.28, 1.0);
   const grassUndersteerScale = activeDrive === 'FWD' ? 0.29 : 0.58;
-  const grassHighSpeedUndersteer = (!racer.airborne && isGrass && highSpeedNorm > 0.35)
+  const grassHighSpeedUndersteer = (!flying && isGrass && highSpeedNorm > 0.35)
     ? clamp(1.0 - (highSpeedNorm - 0.35) * grassUndersteerScale, 0.48, 1.0)
     : 1.0;
   const understeerMult = speedTurnMult * grassHighSpeedUndersteer;
   // Gentle trail-brake turn-in when straight; fades out as lateral slip grows so regular braking doesn't worsen oversteer
   const slipFade = 1.0 - clamp((Math.abs(oldLatSpeed) - 10) / 25, 0, 1);
-  const trailBrakeTurnBonus = (!racer.airborne && !driftActive && effBrakeInput > 0 && oldFwdSpeed > 25)
+  const trailBrakeTurnBonus = (!flying && !driftActive && effBrakeInput > 0 && oldFwdSpeed > 25)
     ? (1.0 + effBrakeInput * 0.10 * slipFade)
     : 1.0;
   const rawDriftTurnBonus =
@@ -1022,12 +1046,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     activeDrive === 'AWD' ? 1.58 :
     1.75;
   const rearDriftTurnScale = 0.88 + 0.14 * rearBrakeFactor;
-  const driftTurnBonus = (!racer.airborne && driftActive) ? rawDriftTurnBonus * rearDriftTurnScale : 1.0;
+  const driftTurnBonus = (!flying && driftActive) ? rawDriftTurnBonus * rearDriftTurnScale : 1.0;
   const driveTurnMult =
     activeDrive === 'RWD' ? 1.04 :
     (activeDrive === '4WD' && isPavedSurface) ? 0.90 :
     1.0;
-  const airControlMult = racer.airborne ? 0.24 : (surfCfg.steerMult ?? 1.0);
+  // No steering in the air: the wheels have nothing to push on.
+  const airControlMult = flying ? 0 : (surfCfg.steerMult ?? 1.0);
   const steerDir = oldFwdSpeed < 0 ? -1 : 1;
   const handlingTurnScale = effHandlingFactor / Math.max(0.4, baseHandlingFactor);
   const turnRate = spec.handling * handlingTurnScale * driveTurnMult * driftTurnBonus * trailBrakeTurnBonus * understeerMult * speedRatio * airControlMult;
@@ -1035,7 +1060,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // Steering lock (broken steering) & broken tire pull (drags car to one random side)
   const manualSteer = steeringBroken ? (racer.stuckSteer ?? 0) : (input.steer ?? 0);
   let effectiveSteer = manualSteer;
-  if (tiresBroken && racer.tireDragSide !== 0 && !racer.airborne && oldSpeed > 6) {
+  if (tiresBroken && racer.tireDragSide !== 0 && !flying && oldSpeed > 6) {
     const tirePull = racer.tireDragSide * 0.42 * clamp(oldSpeed / 45, 0.25, 1.0);
     effectiveSteer = clamp(effectiveSteer + tirePull, -1.25, 1.25);
   }
@@ -1068,7 +1093,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // nose momentum instead of losing it all to sideways inertia in the old move direction).
   let fwdSpeed;
   let latSpeed;
-  if (!racer.airborne && oldFwdSpeed > 19) {
+  if (!flying && oldFwdSpeed > 19) {
     const surfCarveScale = clamp(effLateralGrip / 7.4, 0.15, 1.0);
     const rawCarve = driftActive
       ? (0.10 + effHandlingQuality * 0.50)
@@ -1085,7 +1110,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   // Rear-brake tail kick-out + drift yaw instability (better rear brakes kick crisper and hold a cleaner angle)
-  if (!racer.airborne && driftActive && racer.speed > 59.5) {
+  if (!flying && driftActive && racer.speed > 59.5) {
     const kickMult =
       activeDrive === 'RWD' ? 1.08 :
       activeDrive === 'AWD' ? 0.72 :
@@ -1118,7 +1143,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // Regular braking corrects oversteer by aligning the nose back toward the velocity vector
   // (stronger & crisper with better Front Brakes; disabled if Front Brakes are broken)
-  if (!racer.airborne && !driftActive && effBrakeInput > 0 && Math.abs(latSpeed) > 10 && fwdSpeed > 20) {
+  if (!flying && !driftActive && effBrakeInput > 0 && Math.abs(latSpeed) > 10 && fwdSpeed > 20) {
     const slipNorm = clamp((Math.abs(latSpeed) - 10) / 40, 0, 1);
     racer.heading += Math.sign(latSpeed) * effBrakeInput * 1.05 * frontBrakeFactor * slipNorm * dt;
   }
@@ -1197,11 +1222,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   racer.inReverse = isManualTrans ? (racer.gear === 0) : false;
   let isReversing = false;
 
-  if (racer.airborne) {
-    // Airborne: aero only. No drive, brakes or boost thrust (they need the wheels on the ground).
+  if (flying) {
+    // Airborne: light aero on the horizontal speed, direction unchanged. No drive, brakes, boost
+    // or steering (they need the wheels on the ground), so heading never bends the arc.
     const airMass = clamp(drivelineFromSpec(spec).mass ?? spec.weightFactor ?? 1, MASS_MIN, MASS_MAX);
-    fwdSpeed = stepLongitudinal(fwdSpeed, 0, aeroForce(spec.cda ?? 1, Math.abs(fwdSpeed)), airMass, dt);
-    latSpeed *= Math.exp(-0.9 * dt);
+    const airScale = airDragScale(Math.hypot(fwdSpeed, latSpeed), spec.cda ?? 1, airMass, dt);
+    fwdSpeed *= airScale;
+    latSpeed *= airScale;
   } else {
     // Grounded acceleration, braking, lift damage, slope gravity & boost.
     // The gearbox converts speed-blended Power & Torque into wheel torque.
@@ -1241,7 +1268,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // Sample terrain slope early so dirt/rock lift damage can use pitch angle & rate!
     // One footprint sample (wheelbase x track) feeds grade, camber and terrain damage.
     const fp = sampleFootprint(track, racer.x, racer.y, nfx, nfy, nrx, nry, FOOTPRINT_SCRATCH);
-    const fwdSlope = fp.grade;
+    const fwdSlope = fp.supportGrade;
     const clampedSlope = clamp(fwdSlope, -0.85, 0.85);
     const latSlope = fp.cross;
     const pitchAngle = Math.abs(clampedSlope);
@@ -1657,8 +1684,32 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   // Integrate horizontal position
-  const nextX = racer.x + racer.vx * dt;
-  const nextY = racer.y + racer.vy * dt;
+  const preMoveX = racer.x;
+  const preMoveY = racer.y;
+  let nextX = racer.x + racer.vx * dt;
+  let nextY = racer.y + racer.vy * dt;
+  // Swept face check (grounded or drooping): ground rising steeper than this car can climb stops
+  // it at the face, at any speed, with the same response and damage as flank contact. (Airborne
+  // cars meet faces through the swept touchdown.)
+  if (!racer.airborne) {
+    const climbSlope = LEDGE_BASE_SLOPE + (liftFactor - 0.5) * LEDGE_LIFT_GAIN;
+    const face = sweepFace(track, racer.x, racer.y, nextX, nextY, racer.z, climbSlope);
+    if (face) {
+      nextX = face.x;
+      nextY = face.y;
+      const into = -(racer.vx * face.nx + racer.vy * face.ny);
+      if (into > 0) {
+        racer.vx += into * face.nx;
+        racer.vy += into * face.ny;
+        racer.speed = Math.hypot(racer.vx, racer.vy);
+        const faceDmg = flankDamage(into) * lowLiftVulnerability(liftFactor) * impactMitigation;
+        if (faceDmg >= 0.5) {
+          applyIntegrityDamage(faceDmg, DNF_REASONS.IMPACT, DAMAGE_CAUSES.FLANK);
+          racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + faceDmg * 0.16));
+        }
+      }
+    }
+  }
   const nextSurf = track.getSurfaceAt(nextX, nextY);
 
   // Car-height barrier wall: bounce off if below wall top, otherwise allow jumping over it!
@@ -1784,69 +1835,70 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   }
 
   // -------------------------------------------------------------------------
-  // Vertical Height & Airborne Mechanics (using assets/track-height.png)
+  // Contact, flight and landing (physics v5: sim/jump-predictor.js)
   // -------------------------------------------------------------------------
-  const newGroundZ = track.getHeightAt(racer.x, racer.y);
+  // The body rests on its footprint (single-pixel pits and bumps bridged, real edges kept).
+  const newGroundZ = sampleFootprint(
+    track, racer.x, racer.y, Math.cos(racer.heading), Math.sin(racer.heading), -Math.sin(racer.heading), Math.cos(racer.heading), CONTACT_FOOTPRINT
+  ).supportH;
   racer.groundZ = newGroundZ;
   if (!racer.airborne) {
-    const groundDeltaVz = (newGroundZ - prevGroundZ) / dt;
-    // Pavement stays planted over hills. Off-road crests and groove walls can throw a car airborne.
-    const isPavedSurface =
-      surface === SURFACE_TYPES.PAVEMENT ||
-      surface === SURFACE_TYPES.START_FINISH ||
-      surface === SURFACE_TYPES.BOOST ||
-      surface === SURFACE_TYPES.PIT_STRIP;
-    // Track natural upward terrain velocity proportional to actual speed & slope.
-    // Both surfaces cap the same so a 2x hill does not throw the car off the map.
-    if (groundDeltaVz > 3.0) {
-      const naturalVz = clamp(groundDeltaVz * 0.52, 0, 18);
-      racer.recentClimbVz = Math.max(racer.recentClimbVz * 0.65, naturalVz);
-    } else {
-      racer.recentClimbVz *= Math.exp(-18 * dt);
-    }
-
-    const minLaunchSpeed = isPavedSurface ? 155 : 140;
-    const dropThreshold = isPavedSurface ? 0.95 : 0.85;
-    const minClimbVz = isPavedSurface ? 11.5 : 10.0;
-    const minDropVz = isPavedSurface ? -28 : -25;
-
-    const predictedZ = racer.z + racer.recentClimbVz * dt - 0.5 * GRAVITY * dt * dt;
-    const isRampDropoff =
-      racer.speed > 55 &&
-      predictedZ > newGroundZ + 3.0 &&
-      groundDeltaVz < -120;
-    if (
-      isRampDropoff ||
-      (racer.speed > minLaunchSpeed &&
-        predictedZ > newGroundZ + dropThreshold &&
-        (racer.recentClimbVz > minClimbVz || groundDeltaVz < minDropVz))
-    ) {
-      racer.airborne = true;
-      racer.airTime = 0;
-      const launchMult = isRampDropoff ? 0.95 : (isPavedSurface ? 0.72 : 0.85);
-      const maxLaunchVz = isRampDropoff ? 20 : (isPavedSurface ? 15 : 18);
-      racer.vz = clamp(racer.recentClimbVz * launchMult, 0, maxLaunchVz);
-      racer.z = Math.max(racer.z, newGroundZ + 0.45);
-      racer.recentClimbVz = 0;
-    } else {
+    const vzBall = racer.vz - GRAVITY * dt;
+    const zBall = ballisticZ(racer.z, racer.vz, dt);
+    if (zBall <= newGroundZ + groundQuantum) {
+      // The ground carries the body. Its vertical speed follows the ground's, filtered over a
+      // distance that grows with the height quantum (zero on 16-bit maps), so 8-bit steps are not
+      // felt. The suspension lifts the body at most CONTACT_UP_ACCEL; the rest of a sudden rise is
+      // compression (terrain-contact.js), not upward speed.
+      const vzGround = (newGroundZ - racer.z) / dt;
+      const smoothLen = Math.min(FOOTPRINT_HALF_LENGTH, CONTACT_SMOOTH_PER_LEVEL * groundQuantum);
+      const follow = dt / (dt + smoothLen / Math.max(1, Math.abs(racer.speed)));
+      const vzFollow = racer.vz + (vzGround - racer.vz) * follow;
+      racer.vz = clamp(vzFollow, vzBall, racer.vz + CONTACT_UP_ACCEL * dt);
       racer.z = newGroundZ;
-      racer.vz = 0;
+    } else {
+      // The ground falls away faster than gravity: the body flies its own arc on drooping
+      // suspension, and past the droop the wheels are off the ground. Same rule on every surface.
+      racer.vz = vzBall;
+      racer.z = zBall;
+      if (racer.z - newGroundZ > CONTACT_DROOP) {
+        racer.airborne = true;
+        racer.airTime = 0;
+      }
     }
   } else {
     racer.airTime += dt;
-    // One gravity in flight. Inputs do not change the arc.
+    // One gravity in flight, exact arc. Inputs do not change it.
+    const zStart = racer.z;
+    racer.z = ballisticZ(racer.z, racer.vz, dt);
     racer.vz -= GRAVITY * dt;
     racer.vz *= guardSpeedScale(racer.vz, 'vz');
-    racer.z += racer.vz * dt;
 
-    // Check touchdown
-    if (racer.z <= newGroundZ) {
+    // Swept touchdown along this tick's path (no passing through thin ridges at speed).
+    const hit = sweepTouchdown(track, preMoveX, preMoveY, zStart, racer.x, racer.y, racer.z);
+    if (hit) {
       const landedAirTime = racer.airTime;
-      const landVz = racer.vz;
-      racer.z = newGroundZ;
-      racer.vz = 0;
+      racer.x = hit.x;
+      racer.y = hit.y;
+      const landZ = restingHeightAt(track, hit.x, hit.y, racer.heading);
+      racer.z = landZ;
+      racer.groundZ = landZ;
       racer.airborne = false;
       racer.airTime = 0;
+
+      // The velocity into the ground is removed; its size is the impact. A downslope landing as
+      // steep as the fall costs nothing; an upslope adds the climb to the fall.
+      const grad = groundGradient(track, hit.x, hit.y, LANDING_GRAD);
+      LANDING_VEL.vx = racer.vx;
+      LANDING_VEL.vy = racer.vy;
+      LANDING_VEL.vz = racer.vz;
+      const fallVz = Math.max(0, -racer.vz);
+      const impactV = removeNormalVelocity(LANDING_VEL, grad.hx, grad.hy);
+      const scrub = landingScrub(impactV, liftFactor);
+      racer.vx = LANDING_VEL.vx * (1 - scrub);
+      racer.vy = LANDING_VEL.vy * (1 - scrub);
+      racer.vz = LANDING_VEL.vz;
+      racer.speed = Math.hypot(racer.vx, racer.vy);
 
       // Landing out of bounds after jumping over the wall -> EXPLODE! (never after finishing)
       const landedSurf = track.getSurfaceAt(racer.x, racer.y);
@@ -1860,31 +1912,14 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         racer.vy *= 0.5;
       }
 
-      // Slope-matched landing. A downslope cancels fall speed. Mild uphill grades are normal
-      // on tall maps and do not count; only the slope past that grade, or a sideways berm, slams.
-      // Lift and Impact Armor soak the hit so a crest on a 2x hill is not a wreck.
-      const landFwdSlope = track.getSlopeAlong(racer.x, racer.y, nfx, nfy, 3.0);
-      const landLatSlope = track.getSlopeAlong(racer.x, racer.y, nrx, nry, 3.0);
-      const fwdHarsh = landFwdSlope < 0
-        ? fwdSpeed * landFwdSlope
-        : Math.max(0, fwdSpeed) * Math.max(0, landFwdSlope - 0.22);
-      const impactV = Math.max(0, -landVz + fwdHarsh + latSpeed * landLatSlope);
-      if (landedAirTime > 0.18 && impactV > 18 && liftFactor < 0.62) {
-        const liftVuln = lowLiftVulnerability(liftFactor);
-        const impactDmg = Math.min(12, impactV * liftVuln * impactMitigation * 0.08);
-        if (impactDmg >= 1.5) {
-          applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT, DAMAGE_CAUSES.LANDING);
-          racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + impactDmg * 0.16));
-        }
-        const scrub = clamp((impactV - 18) * (1.15 - liftFactor) * 0.007, 0, 0.28);
-        if (scrub > 0) {
-          fwdSpeed *= 1 - scrub;
-          latSpeed *= 1 - scrub * 0.55;
-          racer.vx = nfx * fwdSpeed + nrx * latSpeed;
-          racer.vy = nfy * fwdSpeed + nry * latSpeed;
-          racer.speed = Math.hypot(racer.vx, racer.vy);
-        }
-        if (racer.integrity < 0 && !racer.finished) {
+      // Every chassis takes landing damage past its suspension's safe speed. Impact Armor scales
+      // the damage only (the path is the same with or without it). One event per landing.
+      const impactDmg = landingDamage(impactV, liftFactor, impactMitigation);
+      notifyLanding(racer, { impact: impactV, fallVz, airTime: landedAirTime, x: racer.x, y: racer.y, z: racer.z, surface: landedSurf });
+      if (impactDmg > 0 && !racer.finished) {
+        applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT, DAMAGE_CAUSES.LANDING);
+        racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + impactDmg * 0.16));
+        if (racer.integrity < 0) {
           if (handleIntegrityDepleted(racer, particles, fatalDamageReason || DNF_REASONS.IMPACT)) {
             return;
           }
@@ -1892,11 +1927,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       }
 
       if (landedAirTime > 0.18) {
-        racer.rumble = Math.min(2.2, 0.8 + landedAirTime * 1.4);
+        racer.rumble = Math.max(racer.rumble, Math.min(2.2, 0.8 + landedAirTime * 1.4));
         // Touchdown suspension dust ring (no free speed boost)
-        const puffColor = surface === SURFACE_TYPES.DIRT_TRACK
+        const puffColor = landedSurf === SURFACE_TYPES.DIRT_TRACK
           ? '#a86d3b'
-          : (surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.ROCKS || surface === SURFACE_TYPES.OFFROAD)
+          : (landedSurf === SURFACE_TYPES.DIRT || landedSurf === SURFACE_TYPES.ROCKS || landedSurf === SURFACE_TYPES.OFFROAD)
             ? '#e0a96d'
             : '#d8eeff';
         for (let k = 0; k < 6; k++) {

@@ -15,6 +15,8 @@ export const FOOTPRINT_HALF_WIDTH = 2.5;
 // wheel follows: flank contact, flight and landing handle it, so roughness, scrape and compression
 // skip it (otherwise one cliff would count as every kind of damage at once).
 export const FOLLOW_SLOPE = LEDGE_BASE_SLOPE;
+export const SUPPORT_TOLERANCE = 2.0;     // wu of second difference the support averages on 8-bit maps
+export const SUPPORT_LEVELS = 12;         // ...capped at this many height levels (16-bit maps: ~0.02 wu)
 export const AXLE_PROBE = 3.0;             // half-span of the per-axle curvature probe (wu)
 
 // Suspension and clearance, from the Lift stat (0..1). World units / g.
@@ -58,6 +60,13 @@ const deadband = (v, d) => (v > d ? v - d : v < -d ? v + d : 0);
  *   roughness  RMS residual of the samples about their plane, deadbanded (wu)
  *   centerH    filtered height under the centre
  *   ledge      the footprint spans ground steeper than FOLLOW_SLOPE (kink and roughness are 0)
+ *   supportGrade  grade of the half of the wheelbase still on followable ground when the other
+ *              half is over a ledge (a lip, a drop, the foot of a wall); otherwise grade. The
+ *              force model uses it, so a lip does not read as a -85% slope under the wheels.
+ *   supportH   height the body rests on, at the centre: the centre samples moved toward the
+ *              row (column) means by at most a third of the tolerance (2 wu on 8-bit maps). That
+ *              bridges single-pixel pits, bumps and terrace steps; a lip, drop or wall edge shifts
+ *              it by at most 0.67 wu (8-bit) or ~0.006 wu (16-bit).
  */
 export function sampleFootprint(track, x, y, fx, fy, rx, ry, out = {}) {
   const L = FOOTPRINT_HALF_LENGTH;
@@ -79,13 +88,26 @@ export function sampleFootprint(track, x, y, fx, fy, rx, ry, out = {}) {
   const grade = (rowF - rowR) / (2 * L);
   const cross = (colR - colL) / (2 * W);
   const kinkRaw = (rowF - 2 * rowC + rowR) / L;
-  let ledge = false;
-  for (let j = 0; j < 3 && !ledge; j++) {
-    if (Math.abs(h[6 + j] - h[3 + j]) > FOLLOW_SLOPE * L || Math.abs(h[3 + j] - h[j]) > FOLLOW_SLOPE * L) ledge = true;
+  let frontLedge = false;
+  let rearLedge = false;
+  for (let j = 0; j < 3; j++) {
+    if (Math.abs(h[6 + j] - h[3 + j]) > FOLLOW_SLOPE * L) frontLedge = true;
+    if (Math.abs(h[3 + j] - h[j]) > FOLLOW_SLOPE * L) rearLedge = true;
   }
-  for (let i = 0; i < 3 && !ledge; i++) {
-    if (Math.abs(h[3 * i + 2] - h[3 * i + 1]) > FOLLOW_SLOPE * W || Math.abs(h[3 * i + 1] - h[3 * i]) > FOLLOW_SLOPE * W) ledge = true;
+  let leftLedge = false;
+  let rightLedge = false;
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(h[3 * i + 1] - h[3 * i]) > FOLLOW_SLOPE * W) leftLedge = true;
+    if (Math.abs(h[3 * i + 2] - h[3 * i + 1]) > FOLLOW_SLOPE * W) rightLedge = true;
   }
+  let ledge = frontLedge || rearLedge;
+  if (leftLedge || rightLedge) ledge = true;
+  // Support height: the middle sample moved toward the mean of three in a line (mean - middle =
+  // second difference / 3), by at most a third of the tolerance. Ripples and stair steps up to the
+  // tolerance are averaged; a real edge shifts the support by at most tol / 3 and the shift is
+  // monotonic (no bump). 8-bit maps carry terrace steps of ~1 wu that look flat in play, so the
+  // tolerance is SUPPORT_TOLERANCE there; 16-bit maps have nothing to bridge (12 levels ~0.02 wu).
+  out.supportH = supportOf(h, supportCap(q));
   let ss = 0;
   k = 0;
   for (let i = -1; i <= 1; i++) {
@@ -95,6 +117,7 @@ export function sampleFootprint(track, x, y, fx, fy, rx, ry, out = {}) {
     }
   }
   out.grade = grade;
+  out.supportGrade = frontLedge && !rearLedge ? (rowC - rowR) / L : rearLedge && !frontLedge ? (rowF - rowC) / L : grade;
   out.cross = cross;
   out.ledge = ledge;
   out.kink = ledge ? 0 : deadband(kinkRaw, (2 * q) / L);
@@ -104,12 +127,44 @@ export function sampleFootprint(track, x, y, fx, fy, rx, ry, out = {}) {
   return out;
 }
 
+function supportCap(q) {
+  return Math.min(SUPPORT_TOLERANCE, SUPPORT_LEVELS * q) / 3;
+}
+function pick3(a, b, c, cap) {
+  const m = (a - 2 * b + c) / 3;
+  return b + (m > cap ? cap : m < -cap ? -cap : m);
+}
+// Support height from nine footprint samples (rear row first; see sampleFootprint).
+function supportOf(h, cap) {
+  return pick3(pick3(h[0], h[1], h[2], cap), pick3(h[3], h[4], h[5], cap), pick3(h[6], h[7], h[8], cap), cap);
+}
+
+const SUPPORT_SCRATCH = new Float64Array(9);
+/** Support height (what the body rests on) for a footprint centred at (x, y) facing (fx, fy). */
+export function supportHeightAt(track, x, y, fx, fy) {
+  const L = FOOTPRINT_HALF_LENGTH;
+  const W = FOOTPRINT_HALF_WIDTH;
+  const rx = -fy;
+  const ry = fx;
+  const h = SUPPORT_SCRATCH;
+  let k = 0;
+  for (let i = -1; i <= 1; i++) {
+    for (let j = -1; j <= 1; j++) {
+      h[k++] = track.getHeightAt(x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
+    }
+  }
+  return supportOf(h, supportCap(heightQuantum(track)));
+}
+
 /**
  * Suspension compression (wu/s^2): speed^2 times the concave curvature under the worse axle,
- * measured as a second difference over +-AXLE_PROBE on the centreline. Smooth terrain gives
- * v^2 * curvature; an abrupt edge peaks at v^2 * dGrade / AXLE_PROBE while it passes under the axle
- * (about seven times a 40 wu fillet's), and is sampled several times on the way, so the result does
- * not depend on the tick phase. Deadbanded by one height level. Stateless.
+ * measured as a second difference over +-AXLE_PROBE on the centreline of the support surface
+ * (supportHeightAt: the ground the body rides on). Smooth terrain gives v^2 * curvature; an abrupt
+ * edge peaks at v^2 * dGrade / AXLE_PROBE while it passes under the axle (about seven times a 40 wu
+ * fillet's), and is sampled several times on the way, so the result does not depend on the tick
+ * phase. On 8-bit maps the support bridges pixel noise and ~1 wu terrace steps that look flat in
+ * play, so they never bottom the suspension out; on 16-bit maps the support is the raw surface
+ * (within ~0.006 wu). Deadbanded by one height level. Stateless.
  */
 export function axleCompression(track, x, y, fx, fy, speed) {
   const v = Math.abs(speed);
@@ -120,9 +175,9 @@ export function axleCompression(track, x, y, fx, fy, speed) {
   for (const s of [FOOTPRINT_HALF_LENGTH, -FOOTPRINT_HALF_LENGTH]) {
     const ax = x + fx * s;
     const ay = y + fy * s;
-    const hA = track.getHeightAt(ax + fx * P, ay + fy * P);
-    const h0 = track.getHeightAt(ax, ay);
-    const hB = track.getHeightAt(ax - fx * P, ay - fy * P);
+    const hA = supportHeightAt(track, ax + fx * P, ay + fy * P, fx, fy);
+    const h0 = supportHeightAt(track, ax, ay, fx, fy);
+    const hB = supportHeightAt(track, ax - fx * P, ay - fy * P, fx, fy);
     if (Math.abs(hA - h0) > FOLLOW_SLOPE * P || Math.abs(h0 - hB) > FOLLOW_SLOPE * P) continue;
     const k = deadband(hA - 2 * h0 + hB, dead);
     if (k > worst) worst = k;
@@ -186,6 +241,43 @@ export function flankDamage(speedInto) {
  * `climbSlope` from the car's height z. Returns null or { nx, ny } = horizontal unit normal of the
  * flank pointing away from it (downhill), so the caller can remove the velocity going into it.
  */
+/**
+ * Swept face check for a car on (or drooping just above) the ground moving (x0, y0) -> (x1, y1):
+ * the first point where the ground rises more steeply than climbSlope over FLANK_PROBE (the flank
+ * probe's own test, applied every FACE_STEP along the path), searched FACE_LEAD beyond the move so
+ * the footprint's leading samples, not the centre, meet it. A fast car cannot skip a wall between flank probes. Returns the furthest
+ * point it may reach this tick (short of the face by the probe) and the face's outward normal.
+ */
+export const FACE_STEP = 1.0;
+export const FACE_LEAD = FOOTPRINT_HALF_LENGTH + FACE_STEP;
+export function sweepFace(track, x0, y0, x1, y1, z, climbSlope) {
+  const dist = Math.hypot(x1 - x0, y1 - y0);
+  if (!(dist > 1e-6)) return null;
+  const ux = (x1 - x0) / dist;
+  const uy = (y1 - y0) / dist;
+  const span = dist + FACE_LEAD;
+  const n = Math.max(1, Math.ceil(span / FACE_STEP));
+  const ds = span / n;
+  const q = heightQuantum(track);
+  for (let i = 1; i <= n; i++) {
+    const s = ds * i;
+    const x = x0 + ux * s;
+    const y = y0 + uy * s;
+    const h = track.getHeightAt(x, y);
+    // Reference FLANK_PROBE behind along the path (the body itself near the start).
+    const back = s - FLANK_PROBE;
+    const ref = back <= 0 ? z : track.getHeightAt(x0 + ux * back, y0 + uy * back);
+    if ((h - ref - q) / FLANK_PROBE > climbSlope) {
+      const reach = Math.max(0, Math.min(dist, ds * (i - 1) - FACE_LEAD));
+      const gx = track.getHeightAt(x + 1.5, y) - track.getHeightAt(x - 1.5, y);
+      const gy = track.getHeightAt(x, y + 1.5) - track.getHeightAt(x, y - 1.5);
+      const g = Math.hypot(gx, gy);
+      return { x: x0 + ux * reach, y: y0 + uy * reach, nx: g > 1e-9 ? -gx / g : -ux, ny: g > 1e-9 ? -gy / g : -uy };
+    }
+  }
+  return null;
+}
+
 export function flankContact(track, x, y, z, dx, dy, climbSlope) {
   const q = heightQuantum(track);
   const px = x + dx * FLANK_PROBE;

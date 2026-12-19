@@ -22,6 +22,7 @@ import { computeBuildStats, getBuildColorIdx, checkBuildClassEligibility } from 
 import { detachRaceExtras } from '../public/src/race-extras.js';
 import {
   createRacer,
+  restingHeightAt,
   stepRacerPhysics,
   resolveRacerCollisions,
   spawnTrackBoulders,
@@ -234,7 +235,7 @@ class OnlineRaceRoom {
     let aiVehicleIdx = 0;
     for (let slotIdx = 0; slotIdx < MAX_PLAYERS; slotIdx++) {
       const slot = grid[slotIdx];
-      const initialZ = this.track.getHeightAt(slot.x, slot.y);
+      const initialZ = restingHeightAt(this.track, slot.x, slot.y, slot.heading);
 
       if (slotIdx < humans.length) {
         const h = humans[slotIdx];
@@ -367,7 +368,7 @@ class OnlineRaceRoom {
     for (let slotIdx = 0; slotIdx < prevRacers.length; slotIdx++) {
       const prev = prevRacers[slotIdx];
       const slot = grid[slotIdx];
-      const initialZ = this.track.getHeightAt(slot.x, slot.y);
+      const initialZ = restingHeightAt(this.track, slot.x, slot.y, slot.heading);
       const client = prev.isHuman ? this.clients.get(prev.id) : null;
 
       if (client) {

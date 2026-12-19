@@ -10,6 +10,7 @@ import { Track } from './track.js';
 import { createMode7Renderer } from './mode7-webgl.js';
 import {
   createRacer,
+  restingHeightAt,
   stepRacerPhysics,
   resolveRacerCollisions,
   spawnTrackBoulders,
@@ -426,7 +427,7 @@ function placeOnProvingGround(pose) {
   r.vy = Math.sin(pose.heading) * (pose.speed || 0);
   r.vz = 0;
   r.speed = pose.speed || 0;
-  r.groundZ = track.getHeightAt(pose.x, pose.y);
+  r.groundZ = restingHeightAt(track, pose.x, pose.y, pose.heading);
   r.z = r.groundZ;
   r.airborne = false;
   r.airTime = 0;

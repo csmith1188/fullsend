@@ -122,6 +122,23 @@ async function initSchema(db) {
  * Drive a descriptor headlessly using the exact shared race-sim module to produce
  * authentic RLE inputs and checkpoints.
  */
+// Drives a manual car the way a player would. The AI's reverse request (brake + reverse) is an
+// automatic-gearbox action: on a manual it shifts down into R and backs out on throttle, then
+// shifts back into 1st when the AI stops reversing. Otherwise it shifts by RPM.
+function manualHarnessInput(racer, raw) {
+  if (racer.transmission !== 'MANUAL') return { ...raw, shiftUp: false, shiftDown: false };
+  if (raw.reverse) {
+    if (racer.gear > 0) return { ...raw, shiftUp: false, shiftDown: true };
+    return { ...raw, throttle: raw.brake > 0 ? raw.brake : 1, brake: 0, shiftUp: false, shiftDown: false };
+  }
+  if (racer.gear === 0) return { ...raw, shiftUp: true, shiftDown: false };
+  return {
+    ...raw,
+    shiftUp: racer.rpm >= 0.9 && racer.gear < 5,
+    shiftDown: racer.rpm <= 0.35 && racer.gear > 1,
+  };
+}
+
 function simulateDescriptorToFinish(descriptor, { maxTicks = 60 * 240, forceBreakCount = 0, forfeitAtTick = null } = {}) {
   const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
   const sim = createRaceSimulation(descriptor, track);
@@ -145,21 +162,15 @@ function simulateDescriptorToFinish(descriptor, { maxTicks = 60 * 240, forceBrea
     if (!sim.p1.finished) {
       const raw1 = computeAIInput(sim.p1, track, sim.racers, sim.p1, FIXED_DT, sim.totalLaps);
       p1Input = normalizeRaceInput({
-        ...raw1,
+        ...manualHarnessInput(sim.p1, raw1),
         boost: forceBreakCount > 0 && sim.p1.brokenPartUids.length < forceBreakCount ? true : raw1.boost,
-        shiftUp: sim.p1.transmission === 'MANUAL' && sim.p1.rpm >= 0.9 && sim.p1.gear < 5,
-        shiftDown: sim.p1.transmission === 'MANUAL' && sim.p1.rpm <= 0.35 && sim.p1.gear > 1,
       });
       encodeRaceInputFrame(p1RLE, p1Input);
     }
 
     if (sim.player2Active && sim.p2 && !sim.p2.finished) {
       const raw2 = computeAIInput(sim.p2, track, sim.racers, sim.p2, FIXED_DT, sim.totalLaps);
-      p2Input = normalizeRaceInput({
-        ...raw2,
-        shiftUp: sim.p2.transmission === 'MANUAL' && sim.p2.rpm >= 0.9 && sim.p2.gear < 5,
-        shiftDown: sim.p2.transmission === 'MANUAL' && sim.p2.rpm <= 0.35 && sim.p2.gear > 1,
-      });
+      p2Input = normalizeRaceInput(manualHarnessInput(sim.p2, raw2));
       encodeRaceInputFrame(p2RLE, p2Input);
     }
 
@@ -577,12 +588,23 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
   assert.equal(r0Res.data.isFinalRound, false);
   if (!r0Res.data.p1.exploded) {
     assert.ok(r0Res.data.pitGirlRepairedPart, 'Pit Girl must repair single broken required part on clean finish');
-    assert.equal(r0Res.data.pitGirlRepairedPart.uid, firstReqPartUid);
-    assert.equal(
-      r0Res.data.nextDescriptor.p1Build.parts.frontBrakes.broken,
-      false,
-      'Next round descriptor must reflect Pit Girl repair'
-    );
+    const stillBroken = (r0Res.data.brokenParts || []).map((bp) => bp.uid);
+    if (stillBroken.length === 0) {
+      assert.equal(r0Res.data.pitGirlRepairedPart.uid, firstReqPartUid);
+      assert.equal(
+        r0Res.data.nextDescriptor.p1Build.parts.frontBrakes.broken,
+        false,
+        'Next round descriptor must reflect Pit Girl repair'
+      );
+    } else {
+      // A race collision broke another required part too (random seed). The Pit Girl repairs the
+      // first broken required slot, which may be that one; the other stays broken.
+      const repairedUid = r0Res.data.pitGirlRepairedPart.uid;
+      assert.ok(!stillBroken.includes(repairedUid), 'repaired part is no longer listed as broken');
+      const nextParts = r0Res.data.nextDescriptor.p1Build.parts;
+      const repairedSlot = Object.values(nextParts).find((p) => p && p.uid === repairedUid);
+      assert.ok(repairedSlot && repairedSlot.broken === false, 'Next round descriptor must reflect Pit Girl repair');
+    }
   }
   // Race seeds are random: the scripted driver sometimes wrecks here, or finishes with another
   // required part broken in a collision (Pit Girl repairs one). Either way backup 1 is used up.
