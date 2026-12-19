@@ -142,6 +142,9 @@ function serializePartModule(partData, preservedHooksBlock = null) {
     }
   }
 
+  if (partData.intrinsic === true || (Array.isArray(partData.intrinsic) && partData.intrinsic.length > 0)) {
+    ordered.intrinsic = partData.intrinsic;
+  }
   if (partData.meta && Object.keys(partData.meta).length > 0) {
     ordered.meta = partData.meta;
   }
@@ -187,6 +190,7 @@ async function loadFreshPartFile(relPath) {
     weight: def.weight,
     complexity: def.complexity,
     effects: def.effects,
+    intrinsic: def.intrinsic ?? null,
     meta: def.meta || {},
     featureLabels: def.featureLabels || [],
     capabilities: def.capabilities || {},
@@ -298,6 +302,9 @@ app.put('/api/parts/:id', async (req, res) => {
     const existingAbs = path.join(PUBLIC_SRC_DIR, existingRel);
     const existingSource = await fs.promises.readFile(existingAbs, 'utf8');
     const preservedHooks = extractHooksBlock(existingSource);
+    // Intrinsic drawbacks are kept unless the editor sends its own value.
+    const existingIntrinsicMatch = existingSource.match(/"intrinsic":\s*(true|\[[^\]]*\])/);
+    const existingIntrinsic = existingIntrinsicMatch ? JSON.parse(existingIntrinsicMatch[1]) : null;
 
     const cleanMeta = {};
     if (body.meta && typeof body.meta === 'object') {
@@ -318,6 +325,7 @@ app.put('/api/parts/:id', async (req, res) => {
       weight: Number(body.weight),
       complexity: Number(body.complexity),
       effects: body.effects || {},
+      intrinsic: body.intrinsic !== undefined ? body.intrinsic : existingIntrinsic,
       meta: cleanMeta,
       featureLabels: Array.isArray(body.featureLabels)
         ? body.featureLabels.map((s) => String(s).trim()).filter(Boolean)
@@ -377,6 +385,7 @@ app.post('/api/parts', async (req, res) => {
       weight: Number(body.weight ?? 50),
       complexity: Number(body.complexity ?? 1),
       effects: body.effects || {},
+      intrinsic: body.intrinsic ?? null,
       meta: body.meta || {},
       featureLabels: Array.isArray(body.featureLabels) ? body.featureLabels : [],
       capabilities: body.capabilities || {},

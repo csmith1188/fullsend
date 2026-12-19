@@ -10,5 +10,6 @@ export default {
   "effects": {
     "handling": -2,
     "torque": 3
-  }
+  },
+  "intrinsic": true
 };

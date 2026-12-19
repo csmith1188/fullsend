@@ -12,5 +12,6 @@ export default {
     "power": 8,
     "torque": 6,
     "wearArmor": 1
-  }
+  },
+  "intrinsic": true
 };

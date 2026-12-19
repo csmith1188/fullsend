@@ -30,6 +30,7 @@ import {
   landingDamage,
   CONTACT_DROOP,
   GRAVITY,
+  LIFT_FACTOR_MAX,
 } from './physics.js';
 
 const AI_FOOTPRINT = {};
@@ -66,7 +67,7 @@ export function classifySplineTerrain(avgMix) {
  */
 export function computeBuildTerrainPref(spec) {
   const handlingFactor = clamp(spec?.handlingFactor ?? 1.0, 0.70, 1.40);
-  const liftFactor = clamp(spec?.liftFactor ?? 0.5, 0, 1);
+  const liftFactor = clamp(spec?.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const handlingNorm = clamp((handlingFactor - 0.78) / 0.52, 0, 1);
   return clamp(0.5 + (liftFactor - handlingNorm) * 0.55, 0, 1);
 }
@@ -185,7 +186,7 @@ function isTInSpan(t, startT, spanT) {
  */
 function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, routeMeta = {}) {
   const spec = racer.spec;
-  const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
+  const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const weightFactor = clamp(spec.weightFactor ?? 1.0, 0.65, 1.85);
   const push = cruisePush(spec);
@@ -648,7 +649,7 @@ function scoreCandidateLane(
   const spec = racer.spec;
   const push = cruisePush(spec);
   const cPush = climbPush(spec);
-  const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
+  const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const liftMitigation = 1.0 - clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
@@ -1501,7 +1502,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const hNow = track.getHeightAt(racer.x, racer.y);
   const hStep = track.getHeightAt(racer.x + fx * 3.5, racer.y + fy * 3.5);
   const aheadStepSlope = Math.max(aheadSlope, (hStep - hNow) / 3.5);
-  const aiLiftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
+  const aiLiftFactor = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const maxClimbNow = Math.max(0.32, 0.30 + clamp(cPush, 0.55, 1.75) * 0.28 + (aiLiftFactor - 0.5) * 0.22);
   const hillStalled = !racer.airborne && aheadStepSlope > maxClimbNow * 0.85 && fwdSpeed < 22;
 

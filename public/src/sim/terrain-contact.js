@@ -6,7 +6,7 @@
 //
 // Nine samples over the wheelbase x track (3 rows of 3). Everything derived from them has a
 // deadband of at least one height level, so 8-bit heightmap quantization is never felt as bumps.
-import { GRAVITY, LEDGE_BASE_SLOPE } from './constants.js';
+import { GRAVITY, LEDGE_BASE_SLOPE, LIFT_FACTOR_MAX } from './constants.js';
 import { heightEncodingOf, maxHeightOf, HEIGHT_ENCODINGS } from '../height-codec.js';
 
 export const FOOTPRINT_HALF_LENGTH = 4.75;
@@ -187,15 +187,15 @@ export function axleCompression(track, x, y, fx, fy, speed) {
 
 /** Residual amplitude the suspension absorbs, by Lift. */
 export function roughAbsorb(lift) {
-  return ROUGH_ABSORB_BASE + clamp(lift ?? 0.5, 0, 1) * ROUGH_ABSORB_LIFT;
+  return ROUGH_ABSORB_BASE + clamp(lift ?? 0.5, 0, LIFT_FACTOR_MAX) * ROUGH_ABSORB_LIFT;
 }
 /** Compression (wu/s^2) the suspension takes before bottoming out, by Lift. */
 export function bottomOutCapacity(lift) {
-  return GRAVITY * (BOTTOM_CAP_BASE + clamp(lift ?? 0.5, 0, 1) * BOTTOM_CAP_LIFT);
+  return GRAVITY * (BOTTOM_CAP_BASE + clamp(lift ?? 0.5, 0, LIFT_FACTOR_MAX) * BOTTOM_CAP_LIFT);
 }
 /** Belly clearance (wu), by Lift. */
 export function bellyClearance(lift) {
-  return CLEARANCE_BASE + clamp(lift ?? 0.5, 0, 1) * CLEARANCE_LIFT;
+  return CLEARANCE_BASE + clamp(lift ?? 0.5, 0, LIFT_FACTOR_MAX) * CLEARANCE_LIFT;
 }
 
 /**

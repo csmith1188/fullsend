@@ -13,7 +13,7 @@
 //    The velocity into the ground (along its normal) is removed; its size is the impact speed.
 //  - Landing damage = LANDING_DAMAGE * (impact - safe)^2. The suspension (Lift) raises the safe
 //    speed; Impact Armor scales the damage only, never the path.
-import { GRAVITY } from './constants.js';
+import { GRAVITY, LIFT_FACTOR_MAX } from './constants.js';
 import { aeroForce, stepLongitudinal } from './driveline.js';
 
 export const CONTACT_DROOP = 1.0;               // wu of droop before the wheels leave the ground
@@ -49,7 +49,7 @@ export function ballisticZ(z, vz, dt) {
 
 /** Safe normal impact speed for a Lift factor (0..1). */
 export function landingSafeSpeed(liftFactor) {
-  return LANDING_SAFE_BASE + LANDING_SAFE_LIFT * clamp(liftFactor ?? 0.5, 0, 1);
+  return LANDING_SAFE_BASE + LANDING_SAFE_LIFT * clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
 }
 
 /** Integrity lost for a normal impact speed. impactMitigation is 1 - Impact Armor. */

@@ -2,6 +2,7 @@
 // and Build Stat Calculator for Full Send.
 
 import { loadPartsRegistry } from './parts-registry.js';
+import { STAT_SOFT_CEILING, STAT_SOFT_FLOOR, STAT_SOFT_KNEE } from './sim/constants.js';
 import {
   compilePartHooksFromBuild,
   runSimHook,
@@ -140,8 +141,8 @@ export const CHASSIS_CATALOG = {
     baseWeight: 1650,
     maxWeight: 3600,
     cargoSpace: 1,
-    // ++ handling, ++ power, -- lift (lightest chassis)
-    effects: { handling: 2, power: 2, lift: -2 },
+    // Low, slippery and quick to turn; sits low (see CHASSIS_PHYSICAL)
+    effects: {},
   },
   compact_2dr: {
     id: 'compact_2dr',
@@ -153,8 +154,8 @@ export const CHASSIS_CATALOG = {
     baseWeight: 2200,
     maxWeight: 4550,
     cargoSpace: 2,
-    // + handling, - lift
-    effects: { handling: 1, lift: -1 },
+    // Short wheelbase: turns in quickly; sits a little low
+    effects: {},
   },
   suv_4dr: {
     id: 'suv_4dr',
@@ -179,10 +180,45 @@ export const CHASSIS_CATALOG = {
     baseWeight: 3500,
     maxWeight: 7900,
     cargoSpace: 4,
-    // - handling, - power, + lift, + torque, + impact armor
-    effects: { handling: -1, power: -1, lift: 1, torque: 1, impactArmor: 1 },
+    // Body-on-frame (impact armor); tall, bluff, slow to turn, short axle ratio
+    effects: { impactArmor: 1 },
   },
 };
+
+/**
+ * Chassis identity as physical properties (physics v5, Phase 6), not stat bonuses. Relative to the
+ * neutral 4-door SUV:
+ *   cda         drag area (rated speed is where power meets rolling + aero drag)
+ *   yawInertia  resistance to turning; steering response and slip recovery scale by 1 / yawInertia
+ *   clearance   ride height added to the suspension's Lift (linear norm, before the soft cap)
+ *   axleRatio   final drive: multiplies wheel torque (launch, hills) without changing rated speed
+ * Calibrated so a mid-range STANDARD build matches the legacy chassis bonuses (cars +2 handling
+ * +2 power -2 lift; compact +1 handling -1 lift; truck -1 handling -1 power +1 lift +1 torque):
+ * a car is slippery (same top speed from less power) and short-geared (same launch); a truck is
+ * bluff and tall-geared, so it launches and tops out as before on the same parts.
+ * Advantages (cda < 1, yawInertia < 1, clearance > 0, axleRatio > 1) scale with chassis quality
+ * like any benefit; disadvantages are intrinsic and do not.
+ */
+export const CHASSIS_PHYSICAL = Object.freeze({
+  cars: Object.freeze({ cda: 0.83, yawInertia: 0.964, clearance: -0.096, axleRatio: 1.161 }),
+  compact_2dr: Object.freeze({ cda: 1.0, yawInertia: 0.982, clearance: -0.048, axleRatio: 1.0 }),
+  suv_4dr: Object.freeze({ cda: 1.0, yawInertia: 1.0, clearance: 0, axleRatio: 1.0 }),
+  truck: Object.freeze({ cda: 1.13, yawInertia: 1.018, clearance: 0.048, axleRatio: 0.95 }),
+});
+
+/** Physical properties of a chassis at a quality: advantages scale by the quality's posMult. */
+export function chassisPhysical(chassisId, qualityId = 'STANDARD') {
+  const base = CHASSIS_PHYSICAL[chassisId] || CHASSIS_PHYSICAL.suv_4dr;
+  const q = QUALITIES[normalizeQualityId(qualityId)] || QUALITIES.STANDARD;
+  const lowerIsBetter = (v) => (v < 1 ? 1 - (1 - v) * q.posMult : v);
+  const higherIsBetter = (v, neutral) => (v > neutral ? neutral + (v - neutral) * q.posMult : v);
+  return {
+    cda: lowerIsBetter(base.cda),
+    yawInertia: lowerIsBetter(base.yawInertia),
+    clearance: higherIsBetter(base.clearance, 0),
+    axleRatio: higherIsBetter(base.axleRatio, 1),
+  };
+}
 
 export function getChassisColorIdx(chassisId) {
   return (CHASSIS_CATALOG[chassisId] || CHASSIS_CATALOG.suv_4dr).colorIdx;
@@ -494,17 +530,24 @@ export function checkPartRequirements(partDef, build, qualityId = 'STANDARD') {
   return { ok: true };
 }
 
+/** True when a part declares the drawback on `stat` intrinsic (`intrinsic: true` or a list of stats). */
+export function isIntrinsicDrawback(intrinsic, stat) {
+  return intrinsic === true || (Array.isArray(intrinsic) && intrinsic.includes(stat));
+}
+
 /**
  * Apply quality scaling to raw effect deltas:
  *   Low quality  -> weakens (+) effects and worsens (-) effects
  *   High quality -> amplifies (+) effects and softens (-) effects
+ * Intrinsic drawbacks (the physical cost of what the part does: a gear ratio, ride height, axle
+ * geometry, mass) are the same at every quality. `intrinsic` is the part's declaration.
  */
-export function getAdjustedEffects(rawEffects, qualityId = 'STANDARD') {
+export function getAdjustedEffects(rawEffects, qualityId = 'STANDARD', intrinsic = null) {
   const q = QUALITIES[qualityId] || QUALITIES.STANDARD;
   const out = {};
   for (const [stat, val] of Object.entries(rawEffects || {})) {
     if (!val) continue;
-    const scaled = val > 0 ? val * q.posMult : val * q.negMult;
+    const scaled = val > 0 ? val * q.posMult : (isIntrinsicDrawback(intrinsic, stat) ? val : val * q.negMult);
     out[stat] = Number(scaled.toFixed(2));
   }
   return out;
@@ -515,7 +558,7 @@ export function getAdjustedEffects(rawEffects, qualityId = 'STANDARD') {
  * clearly see how Low/Standard/High quality changes positive & negative stats.
  */
 export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight = null, partId = null) {
-  const adj = getAdjustedEffects(rawEffects, qualityId);
+  const adj = getAdjustedEffects(rawEffects, qualityId, partId && PARTS_CATALOG[partId] ? PARTS_CATALOG[partId].intrinsic : null);
   const labels = {
     handling: 'HND',
     lift: 'LIFT',
@@ -749,10 +792,48 @@ export const STAT_BOUNDS = Object.fromEntries(
   })
 );
 
-function normalizeStat(statKey, rawVal) {
+const NORM_QUANTUM = 1e6; // effective norms are rounded so every platform derives identical specs
+
+/**
+ * Raw stat points -> effective norm (physics v5 soft caps). Linear, exactly as before, through
+ * the middle (1 - 2 * STAT_SOFT_KNEE) of the legacy [minNorm, maxNorm] range; beyond each knee an
+ * exponential approach to STAT_SOFT_CEILING / STAT_SOFT_FLOOR with slope 1 at the knee. Strictly
+ * increasing, continuous in value and slope, and never reaches either bound. `offset` is added to
+ * the linear norm first (chassis clearance for Lift).
+ */
+export function softStatNorm(statKey, rawVal, offset = 0) {
   const cfg = STAT_NORM_CONFIG[statKey];
   if (!cfg) return 0.5;
-  return clamp(cfg.base + rawVal * cfg.slope, cfg.minNorm, cfg.maxNorm);
+  const lin = cfg.base + rawVal * cfg.slope + offset;
+  const span = cfg.maxNorm - cfg.minNorm;
+  const kneeHi = cfg.maxNorm - STAT_SOFT_KNEE * span;
+  const kneeLo = cfg.minNorm + STAT_SOFT_KNEE * span;
+  let n = lin;
+  if (lin > kneeHi) {
+    const a = STAT_SOFT_CEILING - kneeHi;
+    n = kneeHi + a * (1 - Math.exp(-(lin - kneeHi) / a));
+  } else if (lin < kneeLo) {
+    const a = kneeLo - STAT_SOFT_FLOOR;
+    n = kneeLo - a * (1 - Math.exp(-(kneeLo - lin) / a));
+  }
+  return Math.round(n * NORM_QUANTUM) / NORM_QUANTUM;
+}
+
+/** Raw total, linear norm, effective norm, and the effective gain of one more / one less point. */
+export function statDetail(statKey, rawVal, offset = 0) {
+  const cfg = STAT_NORM_CONFIG[statKey];
+  const effective = softStatNorm(statKey, rawVal, offset);
+  return {
+    raw: rawVal,
+    linear: cfg ? cfg.base + rawVal * cfg.slope + offset : 0.5,
+    effective,
+    marginal: softStatNorm(statKey, rawVal + 1, offset) - effective,
+    marginalDown: effective - softStatNorm(statKey, rawVal - 1, offset),
+  };
+}
+
+function normalizeStat(statKey, rawVal, offset = 0) {
+  return softStatNorm(statKey, rawVal, offset);
 }
 
 export function computeBrakeFactor(partId, qualityId = 'STANDARD') {
@@ -782,8 +863,8 @@ export function computeBuildStats(build, options = null) {
     impactArmor: 0,
   };
 
-  const addEffects = (raw, quality, negativesOnly = false) => {
-    const adj = getAdjustedEffects(raw, quality);
+  const addEffects = (raw, quality, negativesOnly = false, intrinsic = null) => {
+    const adj = getAdjustedEffects(raw, quality, intrinsic);
     for (const [k, v] of Object.entries(adj)) {
       if (negativesOnly && v > 0) continue;
       if (k in totals) totals[k] += v;
@@ -816,7 +897,7 @@ export function computeBuildStats(build, options = null) {
       // Broken parts lose all positive benefits, keep all negative effects, and keep their weight.
       missingRequired.push(slot.label);
       brokenSlots[slot.key] = true;
-      addEffects(def.effects, inst.quality, true);
+      addEffects(def.effects, inst.quality, true, def.intrinsic);
       totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
@@ -827,7 +908,7 @@ export function computeBuildStats(build, options = null) {
       }
     } else {
       brokenSlots[slot.key] = false;
-      addEffects(def.effects, inst.quality, false);
+      addEffects(def.effects, inst.quality, false, def.intrinsic);
       totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
@@ -847,9 +928,9 @@ export function computeBuildStats(build, options = null) {
       totalWeight += getPartWeight(def, inst.quality);
       if (inst.broken) {
         // Broken optional parts lose benefits & special features, keep negatives & weight.
-        addEffects(def.effects, inst.quality, true);
+        addEffects(def.effects, inst.quality, true, def.intrinsic);
       } else {
-        addEffects(def.effects, inst.quality, false);
+        addEffects(def.effects, inst.quality, false, def.intrinsic);
       }
     }
   }
@@ -902,11 +983,19 @@ export function computeBuildStats(build, options = null) {
   const isOverweight = totalWeight > maxWeight;
   const overweightRatio = isOverweight ? (totalWeight - maxWeight) / maxWeight : 0;
 
-  // Convert raw point totals into decoupled normalized gameplay factors (0..1)
+  // Raw point totals -> effective norms through the soft caps (0 < norm < 1.15). Chassis ride
+  // height adds to Lift before the cap; the chassis' other physical properties act in the spec.
+  const physical = chassisPhysical(chassisDef.id, build.chassisQuality || 'STANDARD');
   const handlingNorm = normalizeStat('handling', totals.handling);
-  const liftNorm = suspensionBroken ? 0 : normalizeStat('lift', totals.lift);
+  const liftNorm = suspensionBroken ? 0 : normalizeStat('lift', totals.lift, physical.clearance);
   const powerNorm = normalizeStat('power', totals.power);
   const torqueNorm = normalizeStat('torque', totals.torque);
+  const statDetails = {
+    handling: statDetail('handling', totals.handling),
+    lift: suspensionBroken ? { ...statDetail('lift', totals.lift, physical.clearance), effective: 0, marginal: 0, marginalDown: 0 } : statDetail('lift', totals.lift, physical.clearance),
+    power: statDetail('power', totals.power),
+    torque: statDetail('torque', totals.torque),
+  };
 
   // Scale 1.0★–5.0★ display ratings directly from the physics norms (1.0★ = floor, 5.0★ = cap)
   const stars = {
@@ -935,6 +1024,8 @@ export function computeBuildStats(build, options = null) {
     liftNorm,
     powerNorm,
     torqueNorm,
+    statDetails,
+    chassisPhysical: physical,
     stars,
     totalWeight,
     cargoWeight: cargoWeightLbs,

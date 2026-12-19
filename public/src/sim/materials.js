@@ -29,12 +29,12 @@ export function terrainRoughness(absLatSlope, pitchAngle, pitchChange) {
 
 /** Low-lift vehicles bottom out on berms and hard landings. High lift soaks the hit. */
 export function lowLiftVulnerability(liftFactor) {
-  return 1.35 - clamp(liftFactor ?? 0.5, 0, 1) * 0.75;
+  return 1.35 - clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX) * 0.75;
 }
 
 /** Off-road camber pull. Light, low-lift cars slot into the groove; heavy lifted rigs do not. */
 export function offroadCamberScale(liftFactor, weightFactor) {
-  const lift = clamp(liftFactor ?? 0.5, 0, 1);
+  const lift = clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
   return clamp((1.15 - lift) / weight, 0.35, 1.40);
 }
@@ -44,7 +44,7 @@ export function offroadCamberScale(liftFactor, weightFactor) {
  * Rough mounds fall back to the lift curve and cost speed unless push is high.
  */
 export function dirtResistance(liftFactor, roughness, push) {
-  const lift = clamp(liftFactor ?? 0.5, 0, 1);
+  const lift = clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const liftCurve = Math.pow(lift, 2.3);
   const liftSpeed = 0.58 + 0.60 * liftCurve;
   const smoothSpeed = 0.94;
@@ -65,7 +65,7 @@ export function dirtResistance(liftFactor, roughness, push) {
 // Physics v5 materials.
 // ---------------------------------------------------------------------------
 
-import { NEUTRAL_POWER, RATED_REF_SPEED, K_AERO } from './constants.js';
+import { NEUTRAL_POWER, RATED_REF_SPEED, K_AERO, LIFT_FACTOR_MAX } from './constants.js';
 
 /**
  * Per material: c0 = rolling resistance per unit mass at any speed; grip = peak tyre grip as a

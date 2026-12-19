@@ -37,7 +37,7 @@ const CONTACT_FOOTPRINT = {};
 const LANDING_GRAD = { hx: 0, hy: 0 };
 const LANDING_VEL = { vx: 0, vy: 0, vz: 0 };
 import {
-  REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE,
+  REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE, LIFT_FACTOR_MAX,
   LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH, MANUAL_SHIFT_COOLDOWN, AUTO_SHIFT_COOLDOWN,
   AUTO_SHIFT_CUT, AUTO_REVERSE_MAX_SPEED, AUTO_REVERSE_HOLD, PARKING_HOLD_SPEED,
 } from './sim/constants.js';
@@ -141,7 +141,8 @@ export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVE
   const driveline = drivelineFromSpec(spec);
   const mass = clamp(driveline.mass ?? spec.weightFactor ?? 1, MASS_MIN, MASS_MAX);
   const v = Math.max(0, speed);
-  const hf = handlingFactor ?? spec.handlingFactor ?? 1;
+  // Yaw inertia (chassis) changes turning, not braking.
+  const hf = (handlingFactor ?? spec.handlingFactor ?? 1) / (spec.yawResponse ?? 1);
   const weightBrakeMult = Math.pow(1 / brakeWeightFactor(mass), 1.15) / Math.max(1.0, Math.sqrt(spec.weightWearMult ?? 1));
   const base = (spec.baseAccel ?? 159.375) * surfCfg.accelMult * weightBrakeMult * clamp(0.75 + hf * 0.25, 0.75, 1.15);
   const front = spec.frontBrakesBroken
@@ -840,7 +841,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   //  - liftArmor: reduces dirt/rock lift damage (and lift-damage slowdown)
   //  - impactArmor: reduces wall, unclimbable hill, and car-to-car impact damage
   //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain
-  const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, 1);
+  const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const liftArmor = clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const impactArmor = clamp(spec.impactArmor ?? 0, 0, 0.70);
   const wearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
@@ -1389,7 +1390,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     let driveForce = 0;
     let brakeForce = 0;
     const weightBrakeMult = Math.pow(1 / brakeWeightFactor(mass), 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
-    const handlingBrakeMult = clamp(0.75 + effHandlingFactor * 0.25, 0.75, 1.15);
+    // Yaw inertia (chassis) changes turning, not braking.
+    const handlingBrakeMult = clamp(0.75 + (effHandlingFactor / (spec.yawResponse ?? 1)) * 0.25, 0.75, 1.15);
     const grassBrakePenalty = isGrass ? (0.72 / (1.0 + highSpeedNorm * 0.95)) : 1.0;
     const wetPaveBrakePenalty = isWetPavement ? WET_PAVEMENT_BRAKE_MULT : 1.0;
     const baseBrakePower = (spec.baseAccel ?? 159.375) * brakeSurfMult * weightBrakeMult * handlingBrakeMult * grassBrakePenalty * wetPaveBrakePenalty;

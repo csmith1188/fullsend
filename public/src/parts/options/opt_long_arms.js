@@ -11,5 +11,6 @@ export default {
     "handling": -1,
     "lift": 2,
     "wearArmor": 1
-  }
+  },
+  "intrinsic": true
 };

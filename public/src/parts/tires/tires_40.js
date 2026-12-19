@@ -13,5 +13,6 @@ export default {
     "torque": 3,
     "wearArmor": 1,
     "impactArmor": 1
-  }
+  },
+  "intrinsic": true
 };

@@ -11,6 +11,7 @@ export default {
     "power": 3,
     "torque": -3
   },
+  "intrinsic": true,
   "meta": {
     "transmissionMode": "AUTO",
     "maxGears": 4

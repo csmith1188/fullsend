@@ -15,6 +15,7 @@ export default {
     "wearArmor": 1,
     "impactArmor": 1
   },
+  "intrinsic": true,
   "meta": {
     "drivetrainMode": "4WD"
   }

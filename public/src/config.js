@@ -425,6 +425,16 @@ export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale =
  *
  * `lab` scales P, T or mass before the speed is solved. Physics-lab sweeps only.
  */
+/**
+ * Soft floor: v unchanged above `knee`; below it an exponential approach to `floor` with slope 1
+ * at the knee, so a worse stat is always a little worse and never reaches the floor.
+ */
+function softFloor(v, floor, knee) {
+  if (v >= knee) return v;
+  const a = knee - floor;
+  return knee - a * (1 - Math.exp(-(knee - v) / a));
+}
+
 export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
   const dPower = (buildStats.powerNorm - 0.5) * 2;       // [-0.9 .. +1.0]
   const dTorque = (buildStats.torqueNorm - 0.5) * 2;
@@ -435,13 +445,17 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
   const weightFactor = mass;
   const isOverweight = Boolean(buildStats.isOverweight) && buildStats.totalWeight > buildStats.maxWeight;
   const overweight = isOverweight ? Math.min(0.55, Math.max(0, buildStats.overweightRatio || 0)) : 0;
+  // Chassis physical properties (parts-data.js CHASSIS_PHYSICAL): drag area, yaw inertia, axle ratio.
+  const physical = buildStats.chassisPhysical || null;
+  const cda = (physical?.cda ?? baseSpec.cda ?? 1) * (lab?.cdaScale ?? 1);
+  const yawResponse = 1 / (physical?.yawInertia ?? 1);
   const drive = drivelineSpec({
     dPower,
     dTorque,
     mass,
-    cda: baseSpec.cda ?? 1,
+    cda,
     powerScale: lab?.powerScale ?? 1,
-    torqueScale: lab?.torqueScale ?? 1,
+    torqueScale: (lab?.torqueScale ?? 1) * (physical?.axleRatio ?? 1),
     tuning: lab?.tuning ?? null,
   });
 
@@ -469,8 +483,11 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
     powerFactor,
     enginePower,
     torqueFlat,
-    handling: baseSpec.handling * Math.max(0.80, (1 + dHandling * 0.24) * handlingWeightMult),
-    handlingFactor: Math.max(0.78, (1 + dHandling * 0.34) * handlingWeightMult),
+    // Soft floors (were hard floors at 0.80 / 0.78): the worst builds keep about the old value
+    // and every handling point still counts.
+    handling: baseSpec.handling * softFloor((1 + dHandling * 0.24) * handlingWeightMult, 0.76, 0.92) * yawResponse,
+    handlingFactor: softFloor((1 + dHandling * 0.34) * handlingWeightMult, 0.74, 0.90) * yawResponse,
+    yawResponse,
     liftFactor: lift * (1 - OVERWEIGHT_LIFT_LOSS * overweight),
     weightFactor,
     weightWearMult,

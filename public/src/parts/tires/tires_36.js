@@ -12,5 +12,6 @@ export default {
     "lift": 2,
     "torque": 2,
     "wearArmor": 1
-  }
+  },
+  "intrinsic": true
 };

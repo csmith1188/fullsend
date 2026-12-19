@@ -241,7 +241,17 @@ function brakeComponent(s, build, speed, input, legacyCoupling) {
     const drag = 0.55 / Math.pow(w, 0.55); // legacy pavement coast drag (surfDrag * coastWeightScale)
     delta /= 1 - drag * DT;
   }
-  return delta;
+  // The brake base force carries clamp(0.75 + 0.25 x handling factor) on pavement (both versions).
+  // Dividing it out compares the brake scale itself at equal handling: Phase 6 soft caps and chassis
+  // properties change some builds' handling factor by design, which is reported separately.
+  const hf = (coast.spec.handlingFactor ?? 1) / (coast.spec.yawResponse ?? 1);
+  const handlingBrakeMult = Math.min(1.15, Math.max(0.75, 0.75 + hf * 0.25));
+  return delta / handlingBrakeMult;
+}
+function handlingBrakeMultOf(s, build) {
+  const { racer } = spawnOnStrip(s, build, flat, { speed: 100, gear: 4 });
+  const hf = (racer.spec.handlingFactor ?? 1) / (racer.spec.yawResponse ?? 1);
+  return Math.min(1.15, Math.max(0.75, 0.75 + hf * 0.25));
 }
 
 /** Coasting deceleration in one gear with the engine decoupled (airborne, or a broken driveline). */
@@ -325,7 +335,9 @@ async function reportPhase3() {
     const stop = rollUntil(sim, build, { from: 160, to: 2, input: { brake: 1 }, gear: 4 });
     let front = null;
     let rear = null;
+    let handlingBrakeShift = null;
     if (legacy) {
+      handlingBrakeShift = round(handlingBrakeMultOf(sim, build) / handlingBrakeMultOf(legacy, legacyBuilds[id]), 4);
       front = [60, 100].map((v) => round(brakeComponent(sim, build, v, { brake: 1 }, false) / brakeComponent(legacy, legacyBuilds[id], v, { brake: 1 }, true), 4));
       rear = round(brakeComponent(sim, build, 100, { drift: true }, false) / brakeComponent(legacy, legacyBuilds[id], 100, { drift: true }, true), 4);
     }
@@ -336,6 +348,7 @@ async function reportPhase3() {
       coastTopGear: round(top.distance, 1), coastTopGear_vsBaseline: round(top.distance / b.coast160to40.distance, 3),
       stop: round(stop.distance, 1), stopDistance_vsBaseline: round(stop.distance / b.stopFrom160.distance, 3),
       frontBrake_vsBaseline: front, rearBrake_vsBaseline: rear, frontBrakeEndToEnd_vsBaseline: frontEndToEnd,
+      handlingBrakeShift_vsBaseline: handlingBrakeShift,
       decoupledSpread: decoupledCoastSpread(build),
       headingAtRest: headingAtRest(build),
       reverseArcs: reverseArcSigns(build),
@@ -348,6 +361,7 @@ async function reportPhase3() {
     checks.push({ target: 'engineBrakeWhenAirborneOrDecoupled', build: id, value: r.decoupledSpread, pass: inRange(r.decoupledSpread, TARGETS.engineBrakeWhenAirborneOrDecoupled) });
     checks.push({ target: 'frontBrakeForce_vsBaseline', build: id, value: front, pass: front != null && front.every((x) => inRange(x, TARGETS.frontBrakeForce_vsBaseline)), ...(front == null ? { exempt: 'needs --legacy' } : {}) });
     checks.push({ target: 'rearBrakeForce_vsBaseline', build: id, value: rear, pass: rear != null && inRange(rear, TARGETS.rearBrakeForce_vsBaseline), ...(rear == null ? { exempt: 'needs --legacy' } : {}) });
+    if (handlingBrakeShift != null) checks.push({ target: 'brake handling multiplier vs baseline (informational: Phase 6 handling changes)', build: id, value: handlingBrakeShift, pass: true });
     checks.push({ target: 'stopDistance_vsBaseline (informational)', build: id, value: r.stopDistance_vsBaseline, pass: true, ...(inRange(r.stopDistance_vsBaseline, TARGETS.stopDistance_vsBaseline) ? {} : { exempt: 'informational, outside 1.5-1.9' }) });
     checks.push({ target: 'headingChangeAtRest10s_rad', build: id, value: r.headingAtRest, pass: inRange(r.headingAtRest, TARGETS.headingChangeAtRest10s_rad) });
     checks.push({ target: 'reverseArcOppositeSign', build: id, value: r.reverseArcs, pass: r.reverseArcs[0] === -r.reverseArcs[1] && r.reverseArcs[0] !== 0 });

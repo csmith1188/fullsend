@@ -292,7 +292,7 @@ Builds have three independent damage-mitigation stats:
 ## 6. Vehicle Builds, Parts & Quality System
 
 ### Quality Tiers
-Every chassis and part has a quality tier that scales both its positive and negative stat effects, price, and breakage risk during failed mechanic checks:
+Every chassis and part has a quality tier that scales its benefits, its non-intrinsic drawbacks, price, and breakage risk during failed mechanic checks. **Intrinsic drawbacks** (physics v5) are the physical cost of what a part does — a transmission's gear ratio, a lift kit's or big tyre's handling loss, an independent axle's lower ride height, a heavy engine's mass up front — and are the **same at every quality**: High quality no longer softens them and Low quality no longer worsens them. Every part with a drawback declares it intrinsic except **drum brakes**, whose handling penalty still scales with quality. Part tooltips show the adjusted values.
 
 | Quality | Positive Effects (`+`) | Negative Effects (`-`) | Cost Mult | Break Chance on Failed Check |
 | --- | --- | --- | --- | --- |
@@ -300,14 +300,18 @@ Every chassis and part has a quality tier that scales both its positive and nega
 | **STANDARD** | `1.00×` | `1.00×` | `1.00×` | `35%` |
 | **HIGH** | `1.35×` | `0.65×` | `1.70×` | `20%` |
 
+The Negative Effects column applies only to drawbacks that are not intrinsic.
+
 ### Chassis Catalog
 
-| Chassis | Examples | Base Cost | Base Weight | Max Weight | Raw Effects |
-| --- | --- | --- | --- | --- | --- |
-| **Cars** | Impreza / Miata / Civic | `$1,600` | `1,650 lbs` | `3,600 lbs` | `+2 HND, +2 PWR, -2 LIFT` |
-| **2-Door Compact** | Wrangler / FJ | `$1,800` | `2,200 lbs` | `4,550 lbs` | `+1 HND, -1 LIFT` |
-| **4-Door SUV** | Cherokee / 4Runner / Explorer | `$2,000` | `2,800 lbs` | `5,900 lbs` | Neutral |
-| **Full-Size Truck** | Tacoma / Ram 1500 / F-150 | `$2,200` | `3,500 lbs` | `7,900 lbs` | `-1 HND, -1 PWR, +1 LIFT, +1 TRQ, +1 IMP ARM` |
+| Chassis | Examples | Base Cost | Base Weight | Max Weight | Drag area (CdA) | Yaw inertia | Ride height (Lift norm) | Axle ratio | Other |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Cars** | Impreza / Miata / Civic | `$1,600` | `1,650 lbs` | `3,600 lbs` | `0.83` | `0.964` | `-0.096` | `1.161` | |
+| **2-Door Compact** | Wrangler / FJ | `$1,800` | `2,200 lbs` | `4,550 lbs` | `1.00` | `0.982` | `-0.048` | `1.00` | |
+| **4-Door SUV** | Cherokee / 4Runner / Explorer | `$2,000` | `2,800 lbs` | `5,900 lbs` | `1.00` | `1.00` | `0` | `1.00` | Neutral |
+| **Full-Size Truck** | Tacoma / Ram 1500 / F-150 | `$2,200` | `3,500 lbs` | `7,900 lbs` | `1.13` | `1.018` | `+0.048` | `0.95` | `+1 IMP ARM` (frame) |
+
+**Chassis identity is physical (physics v5)**, not stat bonuses: **drag area** sets the rated top speed for a given power; **yaw inertia** divides steering response and slip recovery (not braking); **ride height** adds to the suspension's Lift before the soft cap; the **axle ratio** multiplies wheel torque (launch, hills) without changing top speed. A car is slippery and short-geared, a truck bluff and tall-geared with a frame that takes hits. The values are calibrated so a mid-range Standard build drives as it did with the old bonuses (`+2 HND +2 PWR -2 LIFT` car, `+1 HND -1 LIFT` compact, `-1 HND -1 PWR +1 LIFT +1 TRQ` truck). A chassis's **advantages** (CdA or yaw below 1, extra ride height, axle above 1) scale with chassis quality like any benefit; its **disadvantages** are intrinsic.
 
 ### Part Slots & Catalog
 A build has **11 Required Slots** (1 part each) and **1 Unlimited Options Slot** (stack multiple optional upgrades within your chassis weight budget):
@@ -347,7 +351,7 @@ A build has **11 Required Slots** (1 part each) and **1 Unlimited Options Slot**
   - *Snorkel* (`DEEP WATER INTAKE` — prevents underwater DNF when submerged ≥ half vehicle height, 20 lbs, C1)
 
 ### Weight & Stat Scaling
-- Raw stat totals are converted into normalized `0..1` physics factors (`Handling`, `Lift`, `Power`, `Torque`) via `STAT_NORM_CONFIG`, and displayed **1.0★–5.0★** ratings map directly from those same physics norms (`1.0★` = physics floor, `5.0★` = physics cap): `Handling` (`-12.5` to `+17.2`), `Lift` (`-5.8` to `+15.0`), `Power` (`-7.3` to `+13.8`), and `Torque` (`-8.3` to `+15.5`).
+- Raw stat totals are converted into physics norms (`Handling`, `Lift`, `Power`, `Torque`) via `STAT_NORM_CONFIG` with **soft caps** (physics v5): the mapping is linear, exactly as before, through the middle 60% of each stat's old range (`Handling` `-6.6` to `+11.3`, `Lift` `-1.7` to `+10.8`, `Power` `-3.1` to `+9.6`, `Torque` `-3.5` to `+10.8` raw), then bends smoothly toward a ceiling of `1.15` above and a floor of `0` below, which it never reaches. There is no hard cap any more: every extra point is worth a little, with diminishing returns, at both ends. `computeBuildStats` reports each stat's raw total, effective norm and the gain from one more (and one fewer) point in `statDetails`. Displayed **1.0★–5.0★** ratings still map from the norm (`0` = 1.0★, `1.0` and above = 5.0★). The handling floors in the spec are soft too, so the least-handling builds keep about their old value and still gain from every point.
 - **Mass** is the real build weight (`mass = totalWeight / 4600`; sanity bounds `0.2–5` only, never reached by a legal build), so a 2,945 lb car and a 7,900 lb truck are 0.64 and 1.72. Every force divides by it, and rolling resistance and grade scale with it, so lighter builds accelerate, climb and brake faster (Garage `LAUNCH` readout). Rated top speed falls slightly with weight through rolling resistance; aero does not depend on weight. Lighter builds also turn faster and take less **barrier-wall** impact damage, while heavier builds take **less** damage (and deal **more**) in car-to-car collisions and movable **Rock Boulder** hits, and take **more** damage when slamming into immovable walls. Dirt berms, terrain steps and hard landings do **not** scale their impact damage with weight; they scale with low Lift.
 - **Cargo Mass**: Outside of races, `totalWeight` includes chassis + installed parts **plus** every part in the vehicle bed and every part/chassis in an attached trailer (a hauled chassis adds its own installed weight and any cargo still loaded on it). When a race/tournament/contest starts, vehicle cargo, any installed trailer option, and that trailer's cargo are parked for the session (`EXTRA_PARTS` / race extras stash) and the race build runs without them; they are available again after the race or tournament ends.
 - **Overweight Penalty**: If `totalWeight > maxWeight`, the suspension sags (Lift is reduced by `overweight × 0.5`) and handling and braking are reduced; the extra weight is already in the mass, so it is not counted twice. The vehicle takes continuous **Overweight Wear Damage** to Integrity while moving above **1 MPH** (mitigated by Wear Armor; no wear while sitting still).
@@ -540,6 +544,7 @@ Ordinary stat-based parts only need metadata and `effects`:
 - `weight` (number, required): Weight in lbs.
 - `complexity` (integer `0..3`, required): Skill check complexity tier.
 - `effects` (object, optional): `{ handling, lift, power, torque, wearArmor, impactArmor }` (forbidden on `tool` parts).
+- `intrinsic` (`true` or string[], optional): drawbacks that are the physical cost of the part and do not change with quality. `true` covers every negative effect; a list names the stats (each must have a negative effect).
 - `meta` (object, optional): Slot metadata such as `{ transmissionMode, maxGears }`, `{ drivetrainMode }`, or tool `{ toolAction: 'remove'|'repair'|'install' }`.
 - `featureLabels` (string[], optional): Extra UI summary badges shown in Garage & Marketplaces.
 - `capabilities` (object, optional): Declarative flags synced in online snapshots and queryable via `hasRacerCapability()` / `getRacerCapability()` (e.g. `deepWaterIntake`, `ledLightBar`, `customHorn`).

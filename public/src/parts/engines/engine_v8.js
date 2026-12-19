@@ -11,5 +11,6 @@ export default {
     "handling": -1,
     "power": 5,
     "torque": 3
-  }
+  },
+  "intrinsic": true
 };

@@ -10,5 +10,6 @@ export default {
   "effects": {
     "handling": 2,
     "lift": -1
-  }
+  },
+  "intrinsic": true
 };
