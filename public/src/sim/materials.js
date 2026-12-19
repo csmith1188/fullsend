@@ -71,18 +71,20 @@ import { NEUTRAL_POWER, RATED_REF_SPEED, K_AERO } from './constants.js';
  * Per material: c0 = rolling resistance per unit mass at any speed; grip = peak tyre grip as a
  * multiple of g (drive and, from Phase 3, braking). Water is mud plus a depth term.
  */
+// abrasion: underbody / tyre wear per distance (Phase 4), 1.0 = rocks. Geometry damage (roughness,
+// kinks, flanks) is separate and identical on every material.
 export const MATERIALS = {
-  PAVEMENT: { c0: 8, grip: 1.15 },
-  START_FINISH: { c0: 8, grip: 1.15 },
-  PIT_STRIP: { c0: 8, grip: 1.15 },
-  BOOST: { c0: 8, grip: 1.15 },
-  DIRT_TRACK: { c0: 10, grip: 0.95 },
-  GRASS: { c0: 11, grip: 0.55 },
-  DIRT: { c0: 14, grip: 0.80 },
-  MUD: { c0: 18, grip: 0.45 },
-  WATER: { c0: 18, grip: 0.45 },
-  ROCKS: { c0: 18, grip: 0.70 },
-  OFFROAD: { c0: 18, grip: 0.70 },
+  PAVEMENT: { c0: 8, grip: 1.15, abrasion: 0 },
+  START_FINISH: { c0: 8, grip: 1.15, abrasion: 0 },
+  PIT_STRIP: { c0: 8, grip: 1.15, abrasion: 0 },
+  BOOST: { c0: 8, grip: 1.15, abrasion: 0 },
+  DIRT_TRACK: { c0: 10, grip: 0.95, abrasion: 0.02 },
+  GRASS: { c0: 11, grip: 0.55, abrasion: 0 },
+  DIRT: { c0: 14, grip: 0.80, abrasion: 0.03 },
+  MUD: { c0: 18, grip: 0.45, abrasion: 0 },
+  WATER: { c0: 18, grip: 0.45, abrasion: 0 },
+  ROCKS: { c0: 18, grip: 0.70, abrasion: 1.0 },
+  OFFROAD: { c0: 18, grip: 0.70, abrasion: 0.7 },
 };
 
 export function materialFor(surface) {

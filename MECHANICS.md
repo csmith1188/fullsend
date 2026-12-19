@@ -100,7 +100,7 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 - **Effective Handling** blends chassis/part Handling with Lift depending on the surface:
   - **Pavement / Boost / Pit (Dry)**: 100% Handling bonus, 0% Lift bonus.
   - **Wet Pavement (Rain)**: Reduced lateral grip (`0.68×`), slightly degraded braking (`0.86×`), and weight-scaled effective handling (`0.84 × (1 / weightFactor)^0.45`, clamped `0.62×–0.96×`), so light, high-handling cars retain crisp wet-asphalt cornering while heavy, low-handling builds understeer, slide wider, and need earlier braking.
-  - **Dirt Track (Smooth Dirt)**: `50%` of normal Handling (`baseHandlingFactor × 0.5`) + `100%` Lift bonus, and zero Lift Damage.
+  - **Dirt Track (Smooth Dirt)**: `50%` of normal Handling (`baseHandlingFactor × 0.5`) + `100%` Lift bonus, and near-zero abrasion (`0.02`).
   - **Dirt / Rocks / Offroad**: 50% Handling bonus + 75% Lift bonus.
   - **Mud**: 0% Handling bonus + 100% Lift bonus.
   - **Grass**: Slick low-friction surface with strong high-speed understeer and braking penalties.
@@ -155,8 +155,7 @@ Vehicles use a **Manual (5-speed + R)**, **Automatic (4-speed + R)**, or **Overd
 ### Elevation, Slopes & Airborne Physics
 - Tracks use a bilinearly interpolated heightmap (`track-height.png`) to compute forward slope, step slope, and lateral banking.
 - **Uphill / Downhill Gravity**: grade is the along-slope part of gravity (`mass × 135 × sin(grade)`) in the same force sum as the engine, on every surface and with or without throttle. 1st gear out-pulls steep grades and 5th bogs; a car with too little torque for a grade stalls and rolls back. Rolling resistance alone holds a car still on grades up to about 6%.
-- **Steep Ledges**: a forward step steeper than the ledge threshold (`0.85 + (Lift − 0.5) × 0.44` rise per run, measured 3.5 units ahead) stops forward progress like a wall and deals **Impact Damage**. This is geometry only: torque, gear and surface do not change it, and the car is never thrown backwards. Terrain-step damage scales with low-lift vulnerability (`1.35 - lift × 0.75`) and is mitigated by Impact Armor. It does **not** use the barrier-wall weight multiplier.
-- **Groove Berms**: Driving sideways into a flank steeper than the ledge threshold (lateral speed `> 36`) scrapes the undercarriage: same low-lift impact (capped lower than a head-on step), plus a bleed of lateral and forward speed. A lifted rig whose clearance already clears the flank drives over it. Sitting in the trough with little lateral speed does not count.
+- **Steep Ledges & Flanks**: ground ahead **in the direction the car is travelling** that rises more steeply than the car can climb (`0.85 + (Lift − 0.5) × 0.44` rise per run, measured 3.5 units ahead) acts like a wall with no bounce: the velocity going into the flank is removed and the rest (sliding along it) is kept. One rule covers head-on ledges, groove walls and berms at any angle. Damage grows with the square of the speed into the flank (`12 × (v² − 32²) / 100²`, capped at `28`; nothing below `32` units/s), scaled by low-lift vulnerability (`1.35 − Lift × 0.75`) and Impact Armor. Geometry only: torque, gear, surface and weight do not change it, and the car is never thrown backwards.
 - **Banked Corners**: On pavement, lateral slope pulls every vehicle toward the inside apex. On dirt, rocks, and off-track, that pull is scaled by `clamp((1.15 - lift) / weight, 0.35, 1.40)`, so light low-lift cars are sucked into the groove and heavy lifted rigs can drive straight over the mounds.
 - **Jumps & Air Control**: Crests and drop-offs launch the vehicle airborne above `155` on pavement and above `140` off-road. Pavement vertical launch is capped at `15`; off-road crests are capped at `18`. Airborne cars fall under the same `g = 135` whatever the inputs, slow only by aero drag, and have reduced steering (`0.24×`). Brake, throttle and boost do nothing in the air.
 - **Slope-Matched Landings**: On touchdown after `0.18s` of air, fall speed is `max(0, -vz)`. A downslope cancels that fall. Uphill grades steeper than `0.22`, and lateral speed into a side slope, add to the impact. Builds below `0.62` lift take integrity damage: `impact × low-lift vulnerability × Impact Armor mitigation` (capped at `12`, ignored below `18` impact). Higher-lift landings scrub a little speed and do not take that hit. Mild crests and tiny hops do no damage.
@@ -171,11 +170,11 @@ Physics v5: **Speed Mult** is now the pace a neutral car settles at (through rol
 | --- | --- | --- | --- | --- | --- |
 | **Asphalt / Start-Finish** | `1.00×` | `1.00×` | `7.4` | `0.55` | Full Handling bonus; zero wear. |
 | **Canyon Dirt** | `0.42×–0.96×` (groove vs mound) | `0.76×` (Lift-scaled) | `5.2` | `1.15` plus roughness | Smooth groove stays near `0.94×`. Rough mounds fall back to the lift curve and lose more speed unless wheel torque per weight is high. |
-| **Dirt Track** | `0.95×` | `0.92×` | `4.8` | `0.70` | Smooth, darker packed dirt. Cars keep **50%** of their normal Handling plus **full Lift** handling bonus; zero Lift Damage. |
-| **Rocky Trail** | `0.38×–1.12×` (Lift-scaled) | `0.60×` (Lift-scaled) | `4.4` | `1.75` | **2×** Dirt Lift Damage; heavy slowdown for low-lift builds. |
-| **Rough Off-Track** | `0.40×–1.10×` (Lift-scaled) | `0.62×` (Lift-scaled) | `2.1` | `1.70` | **2×** Dirt Lift Damage; rough rumble & slowdown. |
-| **Grass (Slip)** | `0.93×` | `0.90×` | `0.85` | `0.72` | Minimal speed loss, zero Lift Damage, but very slippery (`0.58×` steer, poor high-speed braking). |
-| **Mud** | `0.78×` | `0.74×` | `1.45` | `1.35` | Slick surface, zero Lift Damage, uses **100% Lift** for handling. |
+| **Dirt Track** | `0.95×` | `0.92×` | `4.8` | `0.70` | Smooth, darker packed dirt. Cars keep **50%** of their normal Handling plus **full Lift** handling bonus; near-zero abrasion (`0.02`). |
+| **Rocky Trail** | `0.38×–1.12×` (Lift-scaled) | `0.60×` (Lift-scaled) | `4.4` | `1.75` | Abrasion `1.0` (the harshest surface); heavy slowdown for low-lift builds. |
+| **Rough Off-Track** | `0.40×–1.10×` (Lift-scaled) | `0.62×` (Lift-scaled) | `2.1` | `1.70` | Abrasion `0.7`; rough rumble & slowdown. |
+| **Grass (Slip)** | `0.93×` | `0.90×` | `0.85` | `0.72` | Minimal speed loss, no abrasion, but very slippery (`0.58×` steer, poor high-speed braking). |
+| **Mud** | `0.78×` | `0.74×` | `1.45` | `1.35` | Slick surface, no abrasion, uses **100% Lift** for handling. |
 | **Water** | `0.22×–0.78×` (depth-scaled) | `0.33×–0.74×` (depth-scaled) | `1.45` | `1.35×`–`4.32×` | Runtime surface override over water pools. Behaves as Mud, but cuts speed proportionally to how deep the car is submerged. Driving half the car's height underwater without an intact **Snorkel** causes an instant DNF (`ATTEMPTED FISHING MINIGAME`), treated as a normal wreck. |
 | **Boost Pad** | `1.38×` | `1.40×` | `6.5` | `0.35` | Triggers a free `0.85s` speed boost (`0.6s` cooldown) when grounded. |
 | **Pit Strip (+)** | `0.98×` | `0.98×` | `7.0` | `0.55` | Restores Integrity at **+42/s** while grounded; manual boost disabled here. |
@@ -190,19 +189,23 @@ Physics v5: **Speed Mult** is now the pace a neutral car settles at (through rol
 - When rain weather is active (Practice, or a career rain day), each map activates its dedicated **mud overlay layer** (`*-mud.png`), combining intentional map-specific mud traps (apex puddles, split-lane strips, shortcut bogs, and basin crossings) with organic scattered mud puddles while preserving walls, Start/Finish, Pit Strips, and Boost Pads.
 - Rain races feature an overcast skybox, falling rain streaks, darkened wet terrain with visible mud zones on both the track and minimap, slick **Wet Asphalt** handling (favoring light, high-handling cars over heavy, low-handling builds on paved sections to balance heavy/lifted builds' advantage in **Mud**), and full **Mud** physics, AI routing, and squelch audio.
 
-### Off-Road Lift Damage
-On **Dirt**, **Rocks**, and **Rough Off-Track**, Integrity wear is decoupled from surface speed and scales with:
-- Speed (`speed^1.85`, so slowing down significantly reduces damage),
-- Terrain pitch angle, sudden pitch changes, and cross-slope,
-- Surface multiplier (`1×` Dirt, `2×` Rocks / Off-Track),
-- Reduced by **Lift Armor**.
+### Terrain Damage (physics v5: geometry + material)
+Terrain wear has two independent parts. **Geometry** is the shape of the ground and costs the same on every surface: a bumpy paved road and the same bumps in dirt wear a car identically. **Material** adds abrasion per distance on harsh surfaces. A steady slope of any steepness costs nothing, and slowing down or more **Lift** reduces every term.
 
-On **Dirt**, wear follows slope roughness (`|lateral slope|`, pitch change, and a smaller share of steady pitch). A clean groove run barely wears the car. Rippled mound flanks bottom out low-lift builds. Rocks and off-track shoulders keep a higher baseline.
+The car reads the ground from nine height samples over its wheelbase and track (plus a curvature probe under each axle). Anything smaller than one heightmap level is ignored, so 8-bit terrain steps are never felt as bumps. Ground steeper than a wheel can follow (a ledge, wall or drop) is handled by flank contact, flight and landing instead, never counted twice.
+
+- **Bottom-out** (dips, the foot of a ramp, abrupt edges): suspension compression is `speed² × curvature` under the worse axle; an abrupt grade change hits as `speed² × Δgrade / 3`. Compression above the suspension's capacity (`g × (2.5 + 3.5 × Lift)`) costs `10` Integrity/s per `g` over, reduced by **Impact Armor**. A filleted 30% ramp at road speed costs nothing; the same ramp with an abrupt edge does, and a lifted truck takes a fraction of a street car's hit.
+- **Belly scrape** (crests, ramp tops): the hump under the middle of the car over a crest beyond belly clearance (`0.3 + 0.5 × Lift` units) costs `12` Integrity/s per unit at 100 units/s (× speed²), reduced by **Wear Armor**.
+- **Rough traversal**: ground roughness (residual height noise under the car) beyond what the suspension soaks (`0.35 + 0.9 × Lift` units) costs `9` Integrity/s per unit at 100 units/s (× speed²).
+- **Abrasion** (material): `2.8 × abrasion × (speed / 100)^1.5` Integrity/s, reduced by **Lift Armor**. Abrasion: Rocks `1.0`, Rough Off-Track `0.7`, Dirt `0.03`, Dirt Track `0.02`; pavement, grass, mud and water `0`. Rock wear is far above dirt on the same bumps (the Proving Ground requires `≥ 2.5×`; it measures `11–33×`).
+- **Flank contact** (ledges, groove walls, berms): see **Steep Ledges & Flanks** above.
+
+Rocks surfaces still spawn movable boulders (see Rock Boulders); those hits are a separate collision.
 
 ### Dirt Groove vs Mounds
 Winding dirt sections are a depressed rut with rippled mounds on either side. Both are still the Dirt surface; physics tells them apart from the heightmap.
 
-- **In the groove** (low roughness): packed-dirt speed near `0.94×`, light camber that centers a low-lift car, and very little lift wear.
+- **In the groove** (low roughness): packed-dirt speed near `0.94×` and very little wear. Nothing steers a car toward the groove centre: cross-slope pulls every vehicle equally (`g × sin`), and a car that meets a wall too steep for its clearance loses only the speed going into it.
 - **On the mounds** (high roughness): speed blends back toward the old lift curve (`0.58×` at no lift up to `1.18×` at full lift), then drops further by up to about `24%` when roughness exceeds wheel torque per weight. The same roughness is also mass-scaled resistance subtracted from wheel torque. Drag rises with the speed ratio. A car in 4th/5th bogs. A high-torque truck holds more speed.
 - Roughness does not create a new surface, and track images are unchanged.
 
@@ -222,8 +225,8 @@ Winding dirt sections are a depressed rut with rippled mounds on either side. Bo
 
 ### Armor Types
 Builds have three independent damage-mitigation stats:
-1. **Lift Armor** (up to **92%**): Reduces Dirt/Rocks/Off-Track Lift Damage. Derived directly from the **Lift** stat (`liftNorm × 0.78`).
-2. **Impact Armor** (up to **70%**): Reduces Barrier Wall hits, unclimbable hill and berm impacts, slope-matched landing damage, dynamic boulder impacts, and car-to-car collision damage. Comes from the Full-Size Truck chassis, Leaf Springs, Heavy Straight Axles, Hydraulic Assist Steering, 40" Crawler Tires, and armor options (**Stinger Bumper**, **Rock Sliders**, **Panel Armor**, **Roll Cage**) (`~3.9%` per point, capping at `18` raw points).
+1. **Lift Armor** (up to **92%**): Reduces material **abrasion** (Rocks, Off-Track, Dirt). Derived directly from the **Lift** stat (`liftNorm × 0.78`). Lift also raises suspension capacity, belly clearance and the roughness the suspension soaks (see Terrain Damage).
+2. **Impact Armor** (up to **70%**): Reduces Barrier Wall hits, flank contact (ledges, groove walls, berms), suspension bottom-out, slope-matched landing damage, dynamic boulder impacts, and car-to-car collision damage. Comes from the Full-Size Truck chassis, Leaf Springs, Heavy Straight Axles, Hydraulic Assist Steering, 40" Crawler Tires, and armor options (**Stinger Bumper**, **Rock Sliders**, **Panel Armor**, **Roll Cage**) (`~3.9%` per point, capping at `18` raw points).
    - *Design Note (Weight Tradeoff)*: Heavy Impact Armor parts intentionally trade wall-impact resilience for combat and obstacle-clearing mass. Because immovable **Barrier Walls** scale damage up with vehicle weight (`weightFactor^1.35`), stacking heavy armor increases wall-hit self-damage and braking distance; however, that same added weight benefits movable collisions—heavier armored rigs take **less** damage from and deal **more** damage to other cars, and absorb/punt movable **Rock Boulders** the same way (via boulder-to-car weight ratio and mass-weighted impulse).
 3. **Wear Armor** (up to **70%**): Reduces continuous **Overweight** wear damage, weight-scaled **Drift Wear**, and **Manual Boost** Integrity drain. Comes from Drum Brakes, Leaf/Spring/Bypass Suspension, Straight/Heavy Axles, Pitman/Hydro Steering, Heavy Diesel, 36"/40" Tires, and offroad/armor options (`+14%` per point).
 

@@ -20,6 +20,11 @@ import {
 export * from './sim/constants.js';
 export * from './sim/driveline.js';
 export * from './sim/materials.js';
+export { DAMAGE_CAUSES, setDamageObserver } from './sim/damage-model.js';
+import { DAMAGE_CAUSES, resolveDamage } from './sim/damage-model.js';
+import { sampleFootprint, axleCompression, geometryDamageRates, abrasionRate, flankContact, flankDamage } from './sim/terrain-contact.js';
+export * from './sim/terrain-contact.js';
+const FOOTPRINT_SCRATCH = {};
 import {
   REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE,
   LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH, MANUAL_SHIFT_COOLDOWN, AUTO_SHIFT_COOLDOWN,
@@ -822,26 +827,12 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const weightWearMult = spec.weightWearMult ?? 1.0;
 
   let fatalDamageReason = null;
-  const applyIntegrityDamage = (amount, reason) => {
-    if (noDamage || racer.finished || !(amount > 0)) return;
-    let effAmount = amount;
-    if (simHooks && simHooks.onDamageAndDurability) {
-      const dmgRes = runSimHook(
-        racer._partHooks,
-        'onDamageAndDurability',
-        { racer, track, dt, raceTime, surface, phase: 'integrityDamage', reason },
-        { amount: effAmount, reason }
-      );
-      if (dmgRes && Number.isFinite(dmgRes.amount)) {
-        effAmount = Math.max(0, dmgRes.amount);
-      }
-    }
-    if (!(effAmount > 0)) return;
-    const wasAlive = racer.integrity >= 0;
-    racer.integrity -= effAmount;
-    if (wasAlive && racer.integrity < 0) {
-      fatalDamageReason = reason;
-    }
+  const damageCtx = { track, dt, raceTime, surface };
+  const applyIntegrityDamage = (amount, reason, cause, nonLethal = false) => {
+    if (noDamage) return 0;
+    const res = resolveDamage(racer, amount, cause, reason, { nonLethal, ctx: damageCtx });
+    if (res.fatal) fatalDamageReason = reason;
+    return res.applied;
   };
 
   // Drivetrain mode & mid-race Selectable 4WD toggle (2WD/RWD <-> 4WD)
@@ -881,7 +872,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         racer.fuel = Math.max(0, (racer.fuel ?? 100) - fuelRes.fuelBurnRate * dt);
       }
     }
-    racer.integrity = Math.max(0, racer.integrity - boostDrainRate * dt);
+    applyIntegrityDamage(boostDrainRate * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.BOOST, true);
   } else if (simHooks && simHooks.onFuelConsumption && racer.startedRace && !racer.finished) {
     const fuelRes = runSimHook(
       racer._partHooks,
@@ -902,7 +893,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   if (racer.startedRace && !racer.airborne && driftActive && racer.speed > DRIFT_WEAR_MIN_SPEED) {
     const driveDriftWearMult = activeDrive === 'FWD' ? 0.45 : 1.0;
     const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, wearArmor) * driveDriftWearMult;
-    racer.integrity = Math.max(0, racer.integrity - driftWearRate * dt);
+    applyIntegrityDamage(driftWearRate * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.DRIFT, true);
   }
 
   // Overweight wear damage over time (mitigated by Wear Armor). Only while moving > 1 MPH.
@@ -914,7 +905,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   ) {
     const moveScale = 0.35 + 0.65 * clamp(racer.speed / 172, 0, 1.25);
     const wearDamageRate = overweightRatio * 14.0 * moveScale * wearMitigation;
-    applyIntegrityDamage(wearDamageRate * dt, DNF_REASONS.WEAR);
+    applyIntegrityDamage(wearDamageRate * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.OVERWEIGHT);
   }
 
   const isBoosting = !racer.airborne && (racer.boostTimer > 0 || racer.manualBoosting) && !onPitStrip;
@@ -1248,11 +1239,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       surface === SURFACE_TYPES.OFFROAD;
 
     // Sample terrain slope early so dirt/rock lift damage can use pitch angle & rate!
-    const fwdSlope = track.getSlopeAlong(racer.x, racer.y, nfx, nfy, 3.0);
+    // One footprint sample (wheelbase x track) feeds grade, camber and terrain damage.
+    const fp = sampleFootprint(track, racer.x, racer.y, nfx, nfy, nrx, nry, FOOTPRINT_SCRATCH);
+    const fwdSlope = fp.grade;
     const clampedSlope = clamp(fwdSlope, -0.85, 0.85);
-    const aheadHeight = track.getHeightAt(racer.x + nfx * 3.5, racer.y + nfy * 3.5);
-    const stepSlope = (aheadHeight - racer.z) / 3.5;
-    const latSlope = track.getSlopeAlong(racer.x, racer.y, nrx, nry, 3.0);
+    const latSlope = fp.cross;
     const pitchAngle = Math.abs(clampedSlope);
     const pitchChange = Math.max(0, Math.abs(clampedSlope - racer.prevFwdSlope) - 0.04);
     const rawRoughness = terrainRoughness(Math.abs(latSlope), pitchAngle, pitchChange);
@@ -1288,13 +1279,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       else if (activeDrive === 'RWD') brakeSurfMult *= 0.88;
     }
 
-    // Dirt & Rocks:
-    //  - Lift Damage is decoupled from surface speed: depends on speed/distance travelled,
-    //    terrain pitch angle, and Lift Armor (Rocks double dirt's lift damage).
-    //  - Surface pace depends directly on Lift: higher-lift cars go over dirt/rocks faster.
-    //  - Mud has zero lift damage (only low friction + full lift handling bonuses).
+    // Dirt & Rocks pace depends on Lift: higher-lift cars go over dirt/rocks faster.
+    // (Damage is no longer surface-gated: see the terrain damage block below.)
     if (isOffroadSurface) {
-      const surfaceLiftMult = (isRocks || surface === SURFACE_TYPES.OFFROAD) ? 2.0 : 1.0;
       const dLift = liftFactor - 0.5;
       const liftCurve = Math.pow(liftFactor, 2.3);
       let minLiftMult;
@@ -1311,24 +1298,28 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       }
 
       // Groove floor is packed and fast. Mound flanks keep the lift curve.
-      // Rocks and off-track shoulders stay fully lift-gated.
-      let wearPitch = 0.55 + pitchAngle * 3.0 + pitchChange * 1.8;
       if (surface === SURFACE_TYPES.DIRT) {
-        const dirt = dirtResistance(liftFactor, roughness, DIRT_NEUTRAL_PUSH);
-        surfSpeedMult = dirt.speedMult;
-        wearPitch = dirt.wearPitch;
+        surfSpeedMult = dirtResistance(liftFactor, roughness, DIRT_NEUTRAL_PUSH).speedMult;
       } else {
         surfSpeedMult = minLiftMult + (maxLiftMult - minLiftMult) * liftCurve;
       }
       brakeSurfMult = clamp(brakeSurfMult * (1.0 + dLift * 0.85), 0.58, 1.48);
+    }
 
-      if (racer.speed > 18) {
-        const speedNorm = clamp(racer.speed / 172, 0, 1.4);
-        // Steep speed exponent so slowing down genuinely minimizes lift damage, while blasting fast punishes low-lift builds
-        const speedDistFactor = Math.pow(speedNorm, 1.85);
-        const liftDamageRate = 6.8 * surfaceLiftMult * speedDistFactor * wearPitch * liftMitigation;
-        applyIntegrityDamage(liftDamageRate * dt, DNF_REASONS.WEAR);
+    // Terrain damage: geometry (residual roughness, dips that bottom the suspension out, crests
+    // that scrape the belly) is the same on every material; the material adds abrasion per
+    // distance (rocks >> dirt, pavement 0). Slowing and Lift reduce every term.
+    if (racer.speed > 8 && !racer.finished) {
+      const compression = axleCompression(track, racer.x, racer.y, nfx, nfy, fwdSpeed);
+      const geo = geometryDamageRates(fp, racer.speed, liftFactor, compression);
+      if (geo.rough > 0) applyIntegrityDamage(geo.rough * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.ROUGH);
+      if (geo.bottomOut > 0) {
+        const dmg = applyIntegrityDamage(geo.bottomOut * impactMitigation * dt, DNF_REASONS.IMPACT, DAMAGE_CAUSES.BOTTOM_OUT);
+        if (dmg > 0) racer.rumble = Math.max(racer.rumble, Math.min(4.2, 2.2 + geo.bottomOut * 0.04));
       }
+      if (geo.scrape > 0) applyIntegrityDamage(geo.scrape * wearMitigation * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.SCRAPE);
+      const abrasion = abrasionRate(material.abrasion, racer.speed) * liftMitigation;
+      if (abrasion > 0) applyIntegrityDamage(abrasion * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.ABRASION);
     }
 
     let tractionScale = 1.0;
@@ -1470,80 +1461,44 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       fwdSpeed = Math.max(20, fwdSpeed - baseBrakePower * rearBrakeFactor * rearScrubMult * dt);
     }
 
-    // 2) Abrupt ledges stop the car like a wall when they are taller than its clearance allows.
-    // Geometry only: torque, gear and surface do not change the ledge (grades are in the force sum).
-    // Terrain impacts use low-lift vulnerability (not vehicle weight). Barrier walls stay weight-scaled.
+    // Flank contact (ledges, groove walls, berms): ground ahead along the direction of travel that
+    // rises more steeply than the car can climb removes the velocity going into it, like a wall
+    // with no bounce, and charges damage by that speed squared. One rule for head-on and oblique
+    // hits; nothing pushes the car toward a groove centre. Climbable slope comes from Lift.
     const ledgeSlope = LEDGE_BASE_SLOPE + (liftFactor - 0.5) * LEDGE_LIFT_GAIN;
-    const terrainVuln = lowLiftVulnerability(liftFactor);
-    if (stepSlope > ledgeSlope && fwdSpeed > 0) {
-      const excess = stepSlope - ledgeSlope;
-      if (racer.inclineDamageCooldown <= 0 && fwdSpeed > 32) {
-        const rawImpact = (5 + excess * 36) * clamp(fwdSpeed / 100, 0.4, 1.5) * terrainVuln;
-        const impactDmg = Math.min(28, rawImpact * impactMitigation);
-        if (impactDmg >= 1.5) {
-          applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
-          racer.inclineDamageCooldown = 0.35;
-          racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + impactDmg * 0.16));
-          const sparkCount = impactDmg > 6 ? 5 : 2;
-          for (let s = 0; s < sparkCount; s++) {
-            spawnParticle(
-              particles,
-              racer.x + nfx * 5 + (Math.random() - 0.5) * 4,
-              racer.y + nfy * 5 + (Math.random() - 0.5) * 4,
-              racer.z + 1.5,
-              (Math.random() - 0.5) * 42,
-              (Math.random() - 0.5) * 42,
-              10 + Math.random() * 10,
-              2.2,
-              '#ffdd55',
-              0.26
-            );
-          }
-        }
-      }
-      // Contact removes the velocity going into the ledge; it never throws the car backwards.
-      fwdSpeed *= Math.exp(-(6 + excess * 28) * dt);
-      if (fwdSpeed < 14) fwdSpeed = 0;
-    }
-
-    // Oblique or sideways contact with a groove wall / berm. Only counts when actually
-    // driving into the flank, so sitting in the trough does not scrape the car.
-    if (Math.abs(latSpeed) > 36) {
-      const sideSign = latSpeed >= 0 ? 1 : -1;
-      const sideHeight = track.getHeightAt(
-        racer.x + nrx * sideSign * 3.0,
-        racer.y + nry * sideSign * 3.0
-      );
-      const latStep = (sideHeight - racer.z) / 3.0;
-      if (latStep > ledgeSlope) {
-        const excess = latStep - ledgeSlope;
-        if (racer.inclineDamageCooldown <= 0) {
-          const closing = Math.abs(latSpeed);
-          const rawImpact = (4 + excess * 30) * clamp(closing / 90, 0.35, 1.45) * terrainVuln;
-          const impactDmg = Math.min(16, rawImpact * impactMitigation);
-          if (impactDmg >= 1.5) {
-            applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
-            racer.inclineDamageCooldown = 0.35;
+    const planarSpeed = Math.hypot(fwdSpeed, latSpeed);
+    if (planarSpeed > 1) {
+      const dirX = (nfx * fwdSpeed + nrx * latSpeed) / planarSpeed;
+      const dirY = (nfy * fwdSpeed + nry * latSpeed) / planarSpeed;
+      const flank = flankContact(track, racer.x, racer.y, racer.z, dirX, dirY, ledgeSlope);
+      if (flank) {
+        const nF = flank.nx * nfx + flank.ny * nfy;
+        const nR = flank.nx * nrx + flank.ny * nry;
+        const into = -(fwdSpeed * nF + latSpeed * nR);
+        if (into > 0) {
+          fwdSpeed += into * nF;
+          latSpeed += into * nR;
+          const impactDmg = flankDamage(into) * lowLiftVulnerability(liftFactor) * impactMitigation;
+          if (impactDmg >= 0.5) {
+            applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT, DAMAGE_CAUSES.FLANK);
             racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + impactDmg * 0.16));
-            const sparkCount = impactDmg > 6 ? 4 : 2;
-            for (let s = 0; s < sparkCount; s++) {
+            const sparkCount = impactDmg > 6 ? 5 : 2;
+            for (let sp = 0; sp < sparkCount; sp++) {
               spawnParticle(
                 particles,
-                racer.x + nrx * sideSign * 4 + (Math.random() - 0.5) * 3,
-                racer.y + nry * sideSign * 4 + (Math.random() - 0.5) * 3,
-                racer.z + 1.2,
-                nrx * sideSign * 18 + (Math.random() - 0.5) * 30,
-                nry * sideSign * 18 + (Math.random() - 0.5) * 30,
-                8 + Math.random() * 10,
-                2.0,
+                racer.x - flank.nx * 4 + (Math.random() - 0.5) * 4,
+                racer.y - flank.ny * 4 + (Math.random() - 0.5) * 4,
+                racer.z + 1.5,
+                (Math.random() - 0.5) * 42,
+                (Math.random() - 0.5) * 42,
+                10 + Math.random() * 10,
+                2.2,
                 '#ffdd55',
-                0.22
+                0.26
               );
             }
           }
         }
-        latSpeed *= Math.exp(-(4 + excess * 16) * dt);
-        fwdSpeed *= Math.exp(-(excess * 5.5) * dt);
       }
     }
 
@@ -1697,7 +1652,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
 
     if (engineWearRate > 0) {
-      applyIntegrityDamage(engineWearRate * wearMitigation * dt, DNF_REASONS.WEAR);
+      applyIntegrityDamage(engineWearRate * wearMitigation * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.ENGINE);
     }
   }
 
@@ -1746,7 +1701,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       // and impact speed, mitigated by Impact Armor.
       const wallWeightMult = Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 1.35);
       const wallSpeedMult = clamp(0.45 + (wallImpactSpeed / 160) * 0.75, 0.45, 1.50);
-      applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT);
+      applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT, DAMAGE_CAUSES.WALL);
       racer.collisionDamageCooldown = 0.35;
     }
     racer.rumble = 3.8;
@@ -1790,7 +1745,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       if (impactSpeed > 22 && racer.collisionDamageCooldown <= 0) {
         const wallWeightMult = Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 1.35);
         const wallSpeedMult = clamp(0.45 + (impactSpeed / 160) * 0.75, 0.45, 1.50);
-        applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT);
+        applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT, DAMAGE_CAUSES.WALL);
         racer.collisionDamageCooldown = 0.35;
         racer.rumble = 3.8;
         for (let s = 0; s < 4; s++) {
@@ -1918,7 +1873,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         const liftVuln = lowLiftVulnerability(liftFactor);
         const impactDmg = Math.min(12, impactV * liftVuln * impactMitigation * 0.08);
         if (impactDmg >= 1.5) {
-          applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT);
+          applyIntegrityDamage(impactDmg, DNF_REASONS.IMPACT, DAMAGE_CAUSES.LANDING);
           racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + impactDmg * 0.16));
         }
         const scrub = clamp((impactV - 18) * (1.15 - liftFactor) * 0.007, 0, 0.28);
@@ -2377,7 +2332,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
           if (!a.worldNoDamage && !a.worldDrive && a.collisionDamageCooldown <= 0 && !a.finished) {
             const impactMitA = 1.0 - clamp(a.spec.impactArmor ?? 0, 0, 0.70);
             dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
-            a.integrity -= dmgA;
+            dmgA = resolveDamage(a, dmgA, DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
             a.collisionDamageCooldown = 0.22;
             a.rumble = Math.max(a.rumble, Math.min(4.2, 1.8 + dmgA * 0.16));
             if (a.integrity < 0) handleIntegrityDepleted(a, particles, DNF_REASONS.IMPACT);
@@ -2386,7 +2341,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
           if (!b.worldNoDamage && !b.worldDrive && b.collisionDamageCooldown <= 0 && !b.finished) {
             const impactMitB = 1.0 - clamp(b.spec.impactArmor ?? 0, 0, 0.70);
             dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
-            b.integrity -= dmgB;
+            dmgB = resolveDamage(b, dmgB, DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
             b.collisionDamageCooldown = 0.22;
             b.rumble = Math.max(b.rumble, Math.min(4.2, 1.8 + dmgB * 0.16));
             if (b.integrity < 0) handleIntegrityDepleted(b, particles, DNF_REASONS.IMPACT);
@@ -2452,7 +2407,7 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
         const baseDamage = clamp(5.65 + impactSpeed * 0.182, 6, 27);
         const impactMit = 1.0 - clamp(owner.spec.impactArmor ?? 0, 0, 0.70);
         const dmg = baseDamage * impactMit;
-        owner.integrity -= dmg;
+        resolveDamage(owner, dmg, DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT);
         owner.collisionDamageCooldown = 0.22;
         owner.rumble = Math.max(owner.rumble, Math.min(4.2, 1.8 + dmg * 0.16));
         if (owner.integrity < 0) handleIntegrityDepleted(owner, particles, DNF_REASONS.IMPACT);
@@ -2639,7 +2594,7 @@ export function resolveBoulderCollisions(racers, boulders, particles) {
         const baseDamage = clamp(2.5 + effectiveImpact * 0.095, 3, 18);
         const weightRatio = clamp(mBoulder / mCar, 0.35, 2.65);
         const dmg = Math.min(42, baseDamage * weightRatio * impactMit);
-        r.integrity -= dmg;
+        resolveDamage(r, dmg, DAMAGE_CAUSES.BOULDER, DNF_REASONS.IMPACT);
         r.collisionDamageCooldown = 0.22;
         r.rumble = Math.max(r.rumble, Math.min(4.2, 1.8 + dmg * 0.16));
         if (r.integrity < 0) handleIntegrityDepleted(r, particles, DNF_REASONS.IMPACT);
@@ -2739,7 +2694,7 @@ export function resolveSceneryCollisions(racer, track, particles = null) {
       const impactMit = 1.0 - clamp(racer.spec.impactArmor ?? 0, 0, 0.70);
       const baseDamage = clamp(3.5 + effectiveImpact * 0.11, 4, 22);
       const dmg = Math.min(44, baseDamage * impactMit);
-      racer.integrity -= dmg;
+      resolveDamage(racer, dmg, DAMAGE_CAUSES.SCENERY, DNF_REASONS.IMPACT);
       racer.collisionDamageCooldown = 0.24;
       racer.rumble = Math.max(racer.rumble, Math.min(4.2, 1.8 + dmg * 0.16));
       if (racer.integrity < 0) {

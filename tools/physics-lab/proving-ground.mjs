@@ -171,13 +171,18 @@ function gearForSpeed(sim, racer, speed) {
   return racer.maxGears;
 }
 
-export async function runSector(sim, pg, sector, build, { seed = 1 } = {}) {
+export async function runSector(sim, pg, sector, build, { seed = 1, specMutate = null } = {}) {
   const isRain = sector.weather === 'rain';
   const track = await loadProvingGroundTrack(sim, pg, isRain);
   const desc = sim.raceSim.buildRaceDescriptor({ mode: 'PRACTICE', mapId: pg.mapDef.id, seed, isRain, weather: isRain ? 'rain' : 'clear', p1Build: build });
   const st = sim.raceSim.createRaceSimulation(desc, track);
   if (!st.ok) throw new Error(`${sector.id}: ${st.error}`);
+  // Rocks surfaces spawn dynamic boulders. They are the X02 obstacle test, not terrain: other
+  // sectors measure the ground alone (R03 used to be decided by boulder hits).
+  if (sector.fixture !== 'X02' && Array.isArray(st.boulders)) st.boulders.length = 0;
   const r = st.p1;
+  // One-variable sweeps (lab only): adjust the spawned spec, e.g. +1 Handling star.
+  if (specMutate) specMutate(r.spec);
   if (sector.cargoLbs) {
     r.cargoWeightLbs = sector.cargoLbs;
     r.spec = sim.config.applyBuildToSpec(r.baseSpec, sim.parts.computeBuildStats(r.liveBuild, { cargoWeightLbs: sector.cargoLbs }));
@@ -223,6 +228,10 @@ export async function runSector(sim, pg, sector, build, { seed = 1 } = {}) {
   let gateIdx = 0;
   const gates = sector.gates || [];
   const maxTicks = Math.round((sector.timeout || 60) / DT);
+  // Damage by cause (physics v5 resolver only; legacy code has no observer and reports {}).
+  m.damageByCause = {};
+  const observe = sim.physics.setDamageObserver;
+  if (observe) observe((who, cause, amount) => { if (who === r) m.damageByCause[cause] = (m.damageByCause[cause] || 0) + amount; });
   const drive = sector.drive;
 
   for (let k = 0; k < maxTicks; k++) {
@@ -320,6 +329,7 @@ export async function runSector(sim, pg, sector, build, { seed = 1 } = {}) {
     if (e.t != null && m.time >= e.t) { m.endReason = 'time'; break; }
   }
   if (!m.endReason) m.endReason = 'timeout';
+  if (observe) observe(null);
   m.exitSpeed = r.speed;
   m.restDisplacement = Math.hypot(r.x - x0, r.y - y0);
   if (!Number.isFinite(m.minSpeed)) m.minSpeed = r.speed;
@@ -349,6 +359,7 @@ function finish(m, MPH) {
     stopDistance: m.stopDistance,
     stalled: m.stalled,
     recoveries: m.recoveries,
+    damageByCause: Object.fromEntries(Object.entries(m.damageByCause || {}).map(([k, v]) => [k, round(v, 2)])),
     rollback: round(m.rollback, 2),
     maxSpeedStepMph: round(m.maxSpeedStep * MPH, 2),
     impactMph: round(m.impactSpeed * MPH, 2),

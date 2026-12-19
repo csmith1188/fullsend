@@ -19,10 +19,11 @@ npm run map-editor                     # Standalone Map Editor (default http://1
 npm run garage-studio                  # Launch standalone Advanced Garage Studio (default http://127.0.0.1:3004)
 node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simulation across Blue Square maps
 node tools/test-part-plugins.mjs       # Verify part auto-discovery, hook stacking, and template parity
-npm run test:physics                   # Sim-state hash coverage, Proving Ground geometry/codec/reward refusal, power/torque, parts
+npm run test:physics                   # Sim-state hash coverage, single damage path + terrain deadband, Proving Ground geometry/codec/reward refusal, power/torque, parts
 node tools/generate-proving-ground.mjs # Regenerate public/assets/dev-maps/proving-ground-*.png (then test-proving-ground --pin)
 node tools/physics-lab/run.mjs --all   # Every Proving Ground sector + scripted/AI lap for the reference builds
 node tools/physics-lab/fit.mjs         # Phase 2 force-model targets vs the c89c504 baseline (--search fits the stat mapping)
+node tools/physics-lab/fit.mjs --phase 4   # Terrain / clearance / damage / gap checks on the Proving Ground (--phase 3 --legacy <dir> for brakes/gears)
 ```
 
 Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`, `FORMBAR_CRATE_ITEM_START_ID` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Dock crates need `API_KEY` to belong to a Formbar **Manager** (`global.users.manage`, for POST/DELETE on another user's inventory), and `FORMBAR_CRATE_ITEM_START_ID` = the first id inserted by `db/formbar-crated-chassis.sql` (run against the Formbar DB). Diagnostic endpoint: `GET /debug` (teacher-only).
@@ -55,6 +56,7 @@ Imported by **both** the browser client and Node.js (`server/*.mjs`, `tools/*.mj
 - `public/src/vehicle-templates.js` — Isomorphic shared vehicle template store backed by `public/data/vehicle-templates.json` (used by AI builds, teacher builds, Balance Sim, Garage Studio, and balance tests).
 - `public/src/physics.js` — 60 Hz arcade rallycross physics (`createRacer`, `stepRacerPhysics`, `resolveRacerCollisions`, `updateParticles`).
 - `public/src/sim/constants.js`, `sim/driveline.js`, `sim/materials.js` — Physics v5 force model (signed sum of drive, rolling, terrain, aero, brake and grade forces; real mass; P/T/CdA; no speed caps; one `GRAVITY`). `applyBuildToSpec` solves the rated speed as the flat-pavement equilibrium. The only speed bound is the outlier guard (`physicsGuard.trips` must stay 0). Legacy torque helpers there remain only for the AI route planner and Garage Studio until Phase 8.
+- `public/src/sim/terrain-contact.js`, `sim/damage-model.js` — Terrain footprint sampler (grade, cross slope, kink, roughness, per-axle compression, flank contact; one-height-level deadband) and the single damage path. **Every integrity loss goes through `resolveDamage()`** (cause tag + `onDamageAndDurability` hook, once per event); `tools/test-damage-paths.mjs` fails on any other subtraction. Geometry damage is material-independent; materials add only abrasion (`MATERIALS` in `sim/materials.js`).
 - `public/src/ai.js` — Stat-aware AI route planning (branch evaluation), lookahead lane optimization, cornering, and boost logic.
 
 ### Frontend Client (`views/index.ejs`, `public/src/`)

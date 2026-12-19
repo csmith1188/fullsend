@@ -23,6 +23,7 @@ import {
 } from '../public/src/race-sim.js';
 import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
+import { computeBuildStats } from '../public/src/parts-data.js';
 import { loadServerTrack } from '../server/track-loader.mjs';
 import {
   loadPlayerSave,
@@ -176,7 +177,8 @@ function simulateDescriptorToFinish(descriptor, { maxTicks = 60 * 240, forceBrea
     if (forfeitAtTick != null && sim.tick >= forfeitAtTick) {
       return { sim, p1RLE, p2RLE, checkpoints, forfeit: true };
     }
-    if (sim.p1.spec && sim.p1.spec.noPowerOutput && sim.p1.speed < 1 && sim.tick > 180) {
+    // A stopped car with no power or broken steering quits, as the game's AI does after 3 s.
+    if (sim.p1.spec && (sim.p1.spec.noPowerOutput || sim.p1.spec.steeringBroken) && sim.p1.speed < 1 && sim.tick > 180) {
       return { sim, p1RLE, p2RLE, checkpoints, forfeit: true };
     }
     if (stepRes.allHumansDone) {
@@ -581,9 +583,13 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
       false,
       'Next round descriptor must reflect Pit Girl repair'
     );
+  }
+  // Race seeds are random: the scripted driver sometimes wrecks here, or finishes with another
+  // required part broken in a collision (Pit Girl repairs one). Either way backup 1 is used up.
+  const r0NextReady = !r0Res.data.p1.exploded && computeBuildStats(r0Res.data.nextDescriptor.p1Build).isRaceReady;
+  if (r0NextReady) {
     currentDescriptor = r0Res.data.nextDescriptor;
   } else {
-    // Race seeds are random, so the scripted driver sometimes wrecks here and uses up backup 1.
     const sw0 = await selectTournamentBackupBuild(db, { userId, tournamentId, buildIdx: 1 });
     assert.equal(sw0.ok, true);
     currentDescriptor = sw0.data.descriptor;

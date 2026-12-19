@@ -22,7 +22,13 @@ import {
   MANUAL_BOOST_WEAR_RATE,
   WHEEL_TORQUE_REF_SPEED,
   estimateBrakingDecel,
+  MATERIALS,
+  sampleFootprint,
+  geometryDamageRates,
+  abrasionRate,
 } from './physics.js';
+
+const AI_FOOTPRINT = {};
 
 // 4th gear: the ratio a clean run wants to hold when estimating resistance.
 const CRUISE_TORQUE_MULT = GEAR_RATIOS[3].torqueMult;
@@ -295,11 +301,14 @@ function evaluateRouteOption(samples, totalDist, halfWidth, racer, track, routeM
         const dirt = dirtResistance(liftFactor, roughness, push);
         const rockSpeed = 0.38 + 0.74 * liftCurve;
         surfSpeedMult = dirt.speedMult + (rockSpeed - dirt.speedMult) * rockiness;
-        const surfLiftMult = 1.0 + rockiness * 1.0;
-        const rockPitch = 0.55 + Math.abs(fwdSlope) * 3.0 + pitchChange * 1.8;
-        const pitchFactor = dirt.wearPitch + (rockPitch - dirt.wearPitch) * rockiness;
-        const cruiseNorm = clamp((baseCruiseSpeed * surfSpeedMult) / 172, 0.2, 1.4);
-        estLiftDamageRate = 6.8 * surfLiftMult * Math.pow(cruiseNorm, 1.85) * pitchFactor * liftMitigation;
+        const abrasion = MATERIALS.DIRT.abrasion + (MATERIALS.ROCKS.abrasion - MATERIALS.DIRT.abrasion) * rockiness;
+        estLiftDamageRate = abrasionRate(abrasion, baseCruiseSpeed * surfSpeedMult) * liftMitigation;
+      }
+      // Geometry wear from the shared footprint model (the same on every surface).
+      {
+        const fp = sampleFootprint(track, wx, wy, pt.tx, pt.ty, pt.nx, pt.ny, AI_FOOTPRINT);
+        const geo = geometryDamageRates(fp, baseCruiseSpeed * surfSpeedMult, liftFactor);
+        estLiftDamageRate += geo.rough + geo.bottomOut * impactMitigation + geo.scrape * (1 - wearArmor);
       }
 
       // Slope speed modulation & stall risk
