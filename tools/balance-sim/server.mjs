@@ -24,6 +24,12 @@ async function loadFreshTrackData() {
   return import(url);
 }
 
+// Dev maps (the Proving Ground) live outside MAPS on purpose; the balance sim lists them separately.
+async function loadDevMaps() {
+  const mod = await import(pathToFileURL(path.join(PUBLIC_SRC_DIR, 'dev-maps.js')).href);
+  return mod.DEV_MAPS || [];
+}
+
 function getGameAssetRelPaths(mapDef) {
   const assets = mapDef.assets || {};
   const id = mapDef.id;
@@ -137,7 +143,14 @@ app.get('/api/maps', async (req, res) => {
       name: c.name,
       shortName: c.shortName,
     }));
-    res.json({ gameMaps, customMaps, cups });
+    const devMaps = (await loadDevMaps()).map((m) => ({
+      id: m.id,
+      name: m.name,
+      size: m.size,
+      laps: m.laps || 3,
+      version: m.version,
+    }));
+    res.json({ gameMaps, customMaps, cups, devMaps });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -149,10 +162,11 @@ app.get('/api/maps/:source/:id', async (req, res) => {
     const { source, id } = req.params;
     const cacheBust = `?v=${Date.now()}`;
 
-    if (source === 'game') {
-      const mod = await loadFreshTrackData();
-      const mapDef = (mod.MAPS || []).find((m) => m.id === id);
-      if (!mapDef) return res.status(404).json({ error: `Game map '${id}' not found` });
+    if (source === 'game' || source === 'dev') {
+      const mapDef = source === 'game'
+        ? ((await loadFreshTrackData()).MAPS || []).find((m) => m.id === id)
+        : (await loadDevMaps()).find((m) => m.id === id);
+      if (!mapDef) return res.status(404).json({ error: `${source === 'dev' ? 'Dev' : 'Game'} map '${id}' not found` });
       const relPaths = getGameAssetRelPaths(mapDef);
       const layerUrls = {};
       const layerExists = {};
@@ -162,7 +176,7 @@ app.get('/api/maps/:source/:id', async (req, res) => {
         layerUrls[key] = layerExists[key] ? `${assetRelToUrl(relPaths[key])}${cacheBust}` : null;
       }
       return res.json({
-        source: 'game',
+        source,
         mapDef,
         layerUrls,
         layerExists,

@@ -16,6 +16,9 @@ Commands change **your own save only**. The server checks teacher permission for
 | `WEATHER` | Rerolls the rain forecast for today and the next 7 days, using the normal rain odds, and prints the result. Today can come up the same again |
 | `UNLOCK` | Clears the career soft-lock |
 | `TIMESCALE N` | Sets how fast the open-world clock runs, in in-game minutes per real second (default 2; `0` pauses it). Lasts until the page reloads |
+| `PROVING [sector]` | Opens the Proving Ground physics test map as a Practice session with your active build. With a sector (`P05.climb5-30`) or fixture (`J03`) it puts the car at that test's start. `PROVING LIST` lists them. Refused during any other race |
+| `PGRESET` | Puts the car back at the start of the current Proving Ground sector |
+| `PGOVERLAY` | Shows or hides the physics readout on the Proving Ground: speed, gear, contact, grade, cross slope, slip, integrity and the last damage event |
 | `HELP` | Lists the commands |
 | `CLEAR` | Clears the console log |
 | `CLOSE` | Closes the console |
@@ -29,4 +32,5 @@ Commands change **your own save only**. The server checks teacher permission for
 ## Notes
 
 - Commands are not case-sensitive.
+- The Proving Ground is a Practice session: nothing is saved, paid or ranked, and every Time Trial, tournament, contest, online and leaderboard route rejects the map. It is not listed in the Practice menu.
 - `WEATHER` affects the Calendar and any Contest, Tournament or Time Trial you start afterwards. A race or tournament already under way keeps its weather, and open-world driving is always clear.

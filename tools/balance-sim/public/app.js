@@ -238,7 +238,7 @@ function initStaticSelects() {
 async function loadMapList() {
   const resp = await fetch('/api/maps');
   if (!resp.ok) throw new Error(`Failed to fetch map list: HTTP ${resp.status}`);
-  const { gameMaps, customMaps, cups } = await resp.json();
+  const { gameMaps, customMaps, cups, devMaps = [] } = await resp.json();
 
   mapSelect.innerHTML = '';
   const cupNameMap = new Map(cups.map((c) => [c.id, c.name || c.shortName || c.id]));
@@ -256,6 +256,18 @@ async function loadMapList() {
       const opt = document.createElement('option');
       opt.value = `game:${m.id}`;
       opt.textContent = `${m.name} (${m.laps}L • par ${m.parTime}s)`;
+      grp.appendChild(opt);
+    }
+    mapSelect.appendChild(grp);
+  }
+
+  if (devMaps.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = 'Dev Maps';
+    for (const m of devMaps) {
+      const opt = document.createElement('option');
+      opt.value = `dev:${m.id}`;
+      opt.textContent = `${m.name} v${m.version} (${m.laps}L)`;
       grp.appendChild(opt);
     }
     mapSelect.appendChild(grp);

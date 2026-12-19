@@ -3,6 +3,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { MAPS } from '../public/src/track-data.js';
 
 export const LEADERBOARD_LIMIT = 5;
 export const TOP_REPLAYS_LIMIT = 5;
@@ -147,6 +148,10 @@ export async function recordServerRaceLeaderboardEntry(db, {
   replayPayload = null,
 }) {
   if (!db || !mapId || !Number.isFinite(finishTime) || finishTime <= 0) {
+    return { insertedId: null, replaySaved: false, replayPath: null };
+  }
+  // Only race maps have boards; dev maps (Proving Ground) and custom maps never do.
+  if (!MAPS.some((m) => m.id === mapId)) {
     return { insertedId: null, replaySaved: false, replayPath: null };
   }
 

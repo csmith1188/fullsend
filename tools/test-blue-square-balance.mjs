@@ -7,8 +7,9 @@ import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 
 import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '../public/src/config.js';
-import { getMapsByCup, MAX_TERRAIN_HEIGHT, SURFACE_TYPES } from '../public/src/track-data.js';
+import { getMapsByCup, SURFACE_TYPES } from '../public/src/track-data.js';
 import { Track } from '../public/src/track.js';
+import { decodeTrackHeight } from '../public/src/height-codec.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { getTemplatesByGroup, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
 import { createRacer, stepRacerPhysics, MANUAL_BOOST_WEAR_RATE } from '../public/src/physics.js';
@@ -110,19 +111,7 @@ function loadTrack(mapDef) {
   const trackSurface = decodePNG(surfPath);
   const trackHeightRaw = decodePNG(heightPath);
 
-  const totalPx = trackHeightRaw.width * trackHeightRaw.height;
-  const heightValues = new Float32Array(totalPx);
-  const maxHeight = mapDef.maxHeight || MAX_TERRAIN_HEIGHT;
-  const scale = maxHeight / 255;
-  for (let i = 0; i < totalPx; i++) {
-    heightValues[i] = trackHeightRaw.data[i * 4] * scale;
-  }
-  const trackHeight = {
-    width: trackHeightRaw.width,
-    height: trackHeightRaw.height,
-    maxHeight,
-    values: heightValues,
-  };
+  const trackHeight = decodeTrackHeight(trackHeightRaw, mapDef);
   return new Track(trackSurface, trackHeight, mapDef);
 }
 

@@ -39,7 +39,7 @@ import {
   isRacerDone as simIsRacerDone,
   buildRaceExtrasStash,
 } from './race-sim.js';
-import { renderHUD, renderSplitScreenHUD, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
+import { renderHUD, renderSplitScreenHUD, renderProvingOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
 import {
   mobileInput,
   loadMobileSettingsFromStorage,
@@ -381,6 +381,7 @@ const devConsole = new DevConsole({
     garage.syncUI();
   },
   onLocal: (cmd, args) => {
+    if (cmd === 'proving' || cmd === 'pgreset' || cmd === 'pgoverlay') return runProvingCommand(cmd, args);
     if (cmd !== 'timescale') return null;
     if (!args.length) return `Timescale: ${devWorldTimeScale} min/sec (default ${GAME_MINUTES_PER_REAL_SECOND})`;
     const n = Number(args[0]);
@@ -392,6 +393,105 @@ const devConsole = new DevConsole({
 
 function canUseDevConsole() {
   return Boolean(isLoggedIn && currentUser.isTeacher);
+}
+
+// --- Proving Ground (teacher dev console only) ---------------------------------------------
+// Runs as an ordinary Practice session: no race session, settlement, payout or leaderboard, and
+// every reward route rejects the map id. The map and sector modules load on first use only.
+const PROVING_GROUND_ID = 'proving-ground';
+const provingGround = { overlay: false, sectorId: null, pose: null, mods: null, prevIntegrity: null, lastDamage: null };
+
+async function loadProvingGroundModules() {
+  if (!provingGround.mods) {
+    const [maps, sectors] = await Promise.all([import('./dev-maps.js'), import('./dev/proving-ground-sectors.js')]);
+    provingGround.mods = { mapDef: maps.getDevMapById(PROVING_GROUND_ID), sectors };
+  }
+  return provingGround.mods;
+}
+
+function isProvingGroundSession() {
+  return gameState.sessionMode === 'PRACTICE' && Boolean(gameState.currentMap) && gameState.currentMap.id === PROVING_GROUND_ID;
+}
+
+/** Same placement as the physics lab's placeRacer, plus the camera. */
+function placeOnProvingGround(pose) {
+  const r = gameState.player;
+  const track = gameState.track;
+  if (!r || !track || !pose) return false;
+  r.x = pose.x;
+  r.y = pose.y;
+  r.heading = pose.heading;
+  r.visualYaw = 0;
+  r.vx = Math.cos(pose.heading) * (pose.speed || 0);
+  r.vy = Math.sin(pose.heading) * (pose.speed || 0);
+  r.vz = 0;
+  r.speed = pose.speed || 0;
+  r.groundZ = track.getHeightAt(pose.x, pose.y);
+  r.z = r.groundZ;
+  r.airborne = false;
+  r.airTime = 0;
+  r.prevFwdSlope = 0;
+  r.splineIdx = track.findClosestSpline(pose.x, pose.y).index;
+  r.trackT = track.spline[r.splineIdx].t;
+  initCameraBehindRacer(gameState.camera, r);
+  provingGround.prevIntegrity = r.integrity;
+  return true;
+}
+
+function provingGroundBusy() {
+  const inRace = ['COUNTDOWN', 'RACING', 'PAUSED', 'FINISHED'].includes(gameState.mode);
+  return inRace && gameState.sessionMode !== 'PRACTICE';
+}
+
+/** Console commands PROVING [sector|fixture], PGRESET, PGOVERLAY. Returns the line to log. */
+function runProvingCommand(cmd, args) {
+  if (!canUseDevConsole()) return 'Teacher only.';
+  if (cmd === 'pgoverlay') {
+    provingGround.overlay = !provingGround.overlay;
+    return `Proving Ground overlay ${provingGround.overlay ? 'ON' : 'OFF'}`;
+  }
+  if (cmd === 'pgreset') {
+    if (!isProvingGroundSession()) return 'Not on the Proving Ground. Use PROVING [sector].';
+    if (!provingGround.pose) return 'No sector selected: PROVING <sector> first (or PROVING to list).';
+    return placeOnProvingGround(provingGround.pose) ? `Reset to ${provingGround.sectorId}` : 'Reset failed: no car on track.';
+  }
+  // PROVING [query]
+  if (provingGroundBusy()) return 'Leave the current race first (the Proving Ground runs as Practice only).';
+  const query = (args[0] || '').toUpperCase();
+  loadProvingGroundModules().then(async ({ mapDef, sectors }) => {
+    if (query === 'LIST' || query === '?') {
+      devConsole.log(`Fixtures: ${sectors.FIXTURES.join(' ')}`, 'info');
+      devConsole.log(`Sectors: ${sectors.SECTORS.map((s) => s.id).join(' ')}`, 'info');
+      return;
+    }
+    let sector = null;
+    if (query) {
+      sector = sectors.SECTORS.find((s) => s.id.toUpperCase() === query)
+        || sectors.SECTORS.find((s) => s.fixture === query)
+        || sectors.SECTORS.find((s) => s.id.toUpperCase().startsWith(query));
+      if (!sector) {
+        devConsole.log(`Unknown sector ${query}. PROVING LIST shows them all.`, 'err');
+        return;
+      }
+    }
+    if (!isProvingGroundSession()) {
+      devConsole.close();
+      await startPractice(gameState.weather || 'clear', mapDef);
+    }
+    if (!isProvingGroundSession()) {
+      devConsole.log('Could not start the Proving Ground (no active build?).', 'err');
+      return;
+    }
+    if (sector) {
+      provingGround.sectorId = sector.id;
+      provingGround.pose = sectors.resolveStartPose(sector);
+      placeOnProvingGround(provingGround.pose);
+      devConsole.log(`${sector.id}: ${sector.expect || sector.fixture}`, 'ok');
+    } else {
+      devConsole.log(`Proving Ground v${mapDef.version} (Practice). PROVING LIST for sectors.`, 'ok');
+    }
+  }).catch((err) => devConsole.log(`Proving Ground failed: ${err && err.message ? err.message : err}`, 'err'));
+  return query ? `Loading Proving Ground: ${query}...` : 'Loading Proving Ground...';
 }
 let worldPoiLatch = null;
 let masterMapDef = null;
@@ -11854,6 +11954,9 @@ function loop(now) {
     } else {
       gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, null, renderOpts);
       renderHUD(gameState.renderer.hudCtx, gameState, gameState.assets);
+      if (provingGround.overlay && isProvingGroundSession()) {
+        renderProvingOverlay(gameState.renderer.hudCtx, gameState.player, gameState.track, provingGround);
+      }
     }
   } else if (gameState.renderer && gameState.mode !== 'PAUSED') {
     gameState.renderer.clearHud();

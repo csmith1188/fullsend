@@ -30,7 +30,8 @@ export class Track {
     this.heightValues = trackHeight ? trackHeight.values : null;
     this.heightW = trackHeight ? trackHeight.width : this.width;
     this.heightH = trackHeight ? trackHeight.height : this.height;
-    this.spline = buildTrackSpline(28, mapDef);
+    // Dense hand-built paths (dev maps) set splineSamples; every race map uses the default 28.
+    this.spline = buildTrackSpline(mapDef.splineSamples || 28, mapDef);
     this.totalLength = 0;
     for (let i = 0; i < this.spline.length; i++) {
       const a = this.spline[i];

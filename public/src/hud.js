@@ -1195,6 +1195,54 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
   ctx.restore();
 }
 
+/**
+ * Proving Ground physics readout (teacher dev console PGOVERLAY; off by default). `pg` keeps
+ * the previous integrity so the last damage event and where it happened can be shown.
+ * Grade and cross slope are measured over +-5 wu along and across the heading.
+ */
+export function renderProvingOverlay(ctx, r, track, pg) {
+  if (!r || !track) return;
+  const c = Math.cos(r.heading);
+  const s = Math.sin(r.heading);
+  const fwd = r.vx * c + r.vy * s;
+  const lat = -r.vx * s + r.vy * c;
+  const slip = Math.atan2(lat, Math.max(1, Math.abs(fwd)));
+  const grade = track.getSlopeAlong(r.x, r.y, c, s, 5);
+  const cross = track.getSlopeAlong(r.x, r.y, -s, c, 5);
+  if (pg.prevIntegrity != null && r.integrity < pg.prevIntegrity - 1e-6) {
+    pg.lastDamage = {
+      amount: pg.prevIntegrity - r.integrity,
+      surface: r.surface,
+      airborne: Boolean(r.airborne),
+      speed: Math.abs(r.speed) * SPEED_TO_MPH,
+    };
+  }
+  pg.prevIntegrity = r.integrity;
+  const d = pg.lastDamage;
+  const lines = [
+    `PG ${pg.sectorId || 'free'}`,
+    `${(Math.abs(r.speed) * SPEED_TO_MPH).toFixed(1)} mph  ${r.inReverse ? 'R' : `G${r.gear}`}  rpm ${(r.rpm ?? 0).toFixed(2)}`,
+    `${r.airborne ? `AIR ${(r.airTime || 0).toFixed(2)}s vz ${(r.vz || 0).toFixed(0)}` : 'GROUND'}  ${r.surface}`,
+    `grade ${(grade * 100).toFixed(1)}%  cross ${(cross * 100).toFixed(1)}%`,
+    `slip ${((slip * 180) / Math.PI).toFixed(1)} deg  lat ${lat.toFixed(1)}`,
+    `z ${(r.z || 0).toFixed(2)}  ground ${(r.groundZ || 0).toFixed(2)}`,
+    `int ${r.integrity.toFixed(1)}  broken ${(r.brokenPartUids || []).length}`,
+    d ? `last -${d.amount.toFixed(1)} ${d.airborne ? 'AIR ' : ''}${d.surface} @${d.speed.toFixed(0)}mph` : 'last damage: none',
+    `x ${r.x.toFixed(0)} y ${r.y.toFixed(0)} hd ${((r.heading * 180) / Math.PI).toFixed(0)}`,
+  ];
+  ctx.save();
+  ctx.textBaseline = 'top';
+  ctx.font = '8px "Courier New", monospace';
+  const w = 168;
+  const h = lines.length * 9 + 6;
+  const x = 8;
+  const y = Math.max(54, SCREEN_H - h - 70);
+  drawPanel(ctx, x, y, w, h);
+  ctx.fillStyle = '#d8f3ff';
+  lines.forEach((line, i) => ctx.fillText(fitHudText(ctx, line, w - 8), x + 4, y + 4 + i * 9));
+  ctx.restore();
+}
+
 export function renderSplitScreenHUD(ctx, state, assets) {
   const halfH = Math.floor(SCREEN_H / 2);
   const sessionMode = state.sessionMode || 'TOURNAMENT';

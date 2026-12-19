@@ -4,6 +4,7 @@
 import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '/shared/config.js';
 import { MAX_TERRAIN_HEIGHT, SURFACE_TYPES, getCupById } from '/shared/track-data.js';
 import { Track } from '/shared/track.js';
+import { decodeTrackHeight } from '/shared/height-codec.js';
 import { computeBuildStats } from '/shared/parts-data.js';
 import {
   createRacer,
@@ -129,20 +130,7 @@ export class BalanceSimEngine {
     const mudData = mudImg ? imageToPixelData(mudImg) : null;
     const sceneryData = sceneryImg ? imageToPixelData(sceneryImg) : null;
 
-    const totalPx = heightRaw.width * heightRaw.height;
-    const heightValues = new Float32Array(totalPx);
-    const maxHeight = mapDef.maxHeight || MAX_TERRAIN_HEIGHT;
-    const scale = maxHeight / 255;
-    for (let i = 0; i < totalPx; i++) {
-      heightValues[i] = heightRaw.data[i * 4] * scale;
-    }
-
-    const heightObj = {
-      width: heightRaw.width,
-      height: heightRaw.height,
-      maxHeight,
-      values: heightValues,
-    };
+    const heightObj = decodeTrackHeight(heightRaw, mapDef);
 
     const rainCanvas = buildRainMapCanvas(mapImg, mudData);
     const rainPreviewCanvas = previewImg ? buildRainMapCanvas(previewImg, mudData) : rainCanvas;
