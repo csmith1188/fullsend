@@ -226,6 +226,71 @@ function applyMultiply(current, factor) {
 }
 
 /**
+ * Legal ranges for numeric fields that simulation hooks return (physics v5, Phase 7). Every sim hook
+ * result passes through sanitizeSimResult(): a non-finite number keeps the previous value, a value
+ * outside its range is clamped, and both are counted in hookGuard (tools read it; tests require 0).
+ */
+export const SIM_HOOK_FIELD_RANGES = Object.freeze({
+  frontBrakeFactor: [0, 2],
+  rearBrakeFactor: [0, 2],
+  effHandlingFactor: [0.2, 2.5],
+  effLateralGrip: [0.05, 3],
+  enginePower: [0, 10],
+  torqueFlat: [-2, 2],
+  power: [0, 1e6],
+  torque: [0, 1e5],
+  gearWheel: [0, 1e5],
+  climbWheel: [0, 1e5],
+  accel: [0, 5000],
+  surfSpeedMult: [0.05, 2],
+  surfAccelMult: [0.05, 3],
+  surfDrag: [0, 20],
+  boostDrainRate: [0, 1000],
+  fuelBurnRate: [0, 1000],
+  amount: [0, 1000],
+  restoreIntegrity: [0, 100],
+});
+
+/** Counter for rejected or clamped sim hook outputs. Not simulation state. */
+export const hookGuard = { rejected: 0, clamped: 0, last: null };
+
+function sanitizeNumber(key, v, prev, partId, hookName) {
+  if (!Number.isFinite(v)) {
+    hookGuard.rejected += 1;
+    hookGuard.last = `${hookName}:${partId}:${key}:nonfinite`;
+    return Number.isFinite(prev) ? prev : undefined;
+  }
+  const range = SIM_HOOK_FIELD_RANGES[key];
+  if (range && (v < range[0] || v > range[1])) {
+    hookGuard.clamped += 1;
+    hookGuard.last = `${hookName}:${partId}:${key}:${v}`;
+    return v < range[0] ? range[0] : range[1];
+  }
+  return v;
+}
+
+/** Range-check one sim hook result against the value it replaces. */
+export function sanitizeSimResult(hookName, partId, prev, res) {
+  if (typeof res === 'number') {
+    const out = sanitizeNumber('value', res, prev, partId, hookName);
+    return out === undefined ? prev : out;
+  }
+  if (!res || typeof res !== 'object' || Array.isArray(res)) return res;
+  let out = res;
+  for (const key of Object.keys(res)) {
+    const v = res[key];
+    if (typeof v !== 'number') continue;
+    const fixed = sanitizeNumber(key, v, prev && typeof prev === 'object' ? prev[key] : undefined, partId, hookName);
+    if (fixed !== v) {
+      if (out === res) out = { ...res };
+      if (fixed === undefined) delete out[key];
+      else out[key] = fixed;
+    }
+  }
+  return out;
+}
+
+/**
  * Execute all registered hooks for `domain` ('sim' | 'cosmetic') and `hookName`.
  *
  * Execution & stacking semantics:
@@ -256,7 +321,7 @@ export function runPartHook(compiledHooks, domain, hookName, ctx, initialValue) 
     };
     const res = entry.handler(entryCtx, initialValue, initialValue);
     if (res !== undefined) {
-      return res;
+      return domain === 'sim' ? sanitizeSimResult(hookName, entry.partId, initialValue, res) : res;
     }
   }
 
@@ -272,8 +337,11 @@ export function runPartHook(compiledHooks, domain, hookName, ctx, initialValue) 
       quality: entry.quality,
       partDef: entry.partDef,
     };
-    const res = entry.handler(entryCtx, current, initialValue);
+    let res = entry.handler(entryCtx, current, initialValue);
     if (res === undefined) continue;
+    // add / multiply deltas are not values, so only their finiteness is checked (applyAdd and
+    // applyMultiply already skip non-finite numbers); the stacked result is range-checked below.
+    if (domain === 'sim' && entry.mode === 'modify') res = sanitizeSimResult(hookName, entry.partId, current, res);
 
     if (entry.mode === 'add') {
       current = applyAdd(current, res);
@@ -282,6 +350,7 @@ export function runPartHook(compiledHooks, domain, hookName, ctx, initialValue) 
     } else {
       current = res;
     }
+    if (domain === 'sim' && entry.mode !== 'modify') current = sanitizeSimResult(hookName, entry.partId, current, current);
   }
 
   return current;

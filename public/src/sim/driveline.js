@@ -132,7 +132,10 @@ export const TORQUE_LOW_NEUTRAL_RATIO = NEUTRAL_FIRST_GEAR_FORCE / (FIRST_GEAR_R
  * Everything the force model needs from a build. Gear ranges scale with rated speed (a faster
  * build is geared longer), so wheel torque per gear scales with P / ratedSpeed.
  */
-export function drivelineSpec({ dPower = 0, dTorque = 0, mass = 1, cda = 1, powerScale = 1, torqueScale = 1, tuning = null }) {
+export function drivelineSpec({
+  dPower = 0, dTorque = 0, mass = 1, cda = 1, powerScale = 1, torqueScale = 1, tuning = null,
+  torqueLowScale = 1, torqueHighScale = 1, cRoll = C_ROLL_PAVEMENT, firstGearRatio = FIRST_GEAR_RATIO,
+}) {
   // `tuning` overrides the fitted stat mapping. tools/physics-lab/fit.mjs only.
   const powerGain = tuning?.powerStatGain ?? POWER_STAT_GAIN;
   const torqueGain = tuning?.torqueStatGain ?? TORQUE_STAT_GAIN;
@@ -142,12 +145,12 @@ export function drivelineSpec({ dPower = 0, dTorque = 0, mass = 1, cda = 1, powe
     ? tuning.firstGearForce / (FIRST_GEAR_RATIO * (NEUTRAL_POWER / NEUTRAL_RATED))
     : TORQUE_LOW_NEUTRAL_RATIO;
   const P = powerFromDelta(dPower, powerGain) * powerScale;
-  const ratedSpeed = solveRatedSpeed({ power: P, mass, cda });
+  const ratedSpeed = solveRatedSpeed({ power: P, mass, cda, cRoll });
   const forceAtRated = P / ratedSpeed;
   const torqueStat = Math.max(TORQUE_STAT_FLOOR, 1 + torqueGain * dTorque);
-  const T = lowRatio * torqueStat * forceAtRated * torqueScale;
-  const Thigh = Math.max(TORQUE_HIGH_FLOOR, highRatio * (1 + highGain * dTorque)) * forceAtRated * torqueScale;
-  const launch = Math.max(0, FIRST_GEAR_RATIO * T - C_ROLL_PAVEMENT * mass) / mass;
+  const T = lowRatio * torqueStat * forceAtRated * torqueScale * torqueLowScale;
+  const Thigh = Math.max(TORQUE_HIGH_FLOOR, highRatio * (1 + highGain * dTorque)) * forceAtRated * torqueScale * torqueHighScale;
+  const launch = Math.max(0, firstGearRatio * T - cRoll * mass) / mass;
   return { P, T, Thigh, mass, cda, ratedSpeed, launchAccel: launch };
 }
 
@@ -261,9 +264,9 @@ const ENGINE_BRAKE_RATIO = ENGINE_BRAKE_FIRST_GEAR / (NEUTRAL_POWER / NEUTRAL_RA
  * drag past redline whatever the throttle. Like drive torque it scales with P / ratedSpeed (gearing).
  * Zero when the clutch is open, the driveline is broken, or the car is airborne (callers decide).
  */
-export function engineBrakeForce(driveline, ratedSpeed, gearRatio, rpm, throttle = 0) {
+export function engineBrakeForce(driveline, ratedSpeed, gearRatio, rpm, throttle = 0, scale = 1) {
   const forceAtRated = driveline.P / Math.max(1, ratedSpeed || RATED_REF_SPEED);
-  const base = ENGINE_BRAKE_RATIO * forceAtRated * (gearRatio / FIRST_GEAR_RATIO);
+  const base = ENGINE_BRAKE_RATIO * forceAtRated * (gearRatio / FIRST_GEAR_RATIO) * scale;
   const r = Math.max(0, rpm);
   const off = 1 - clamp(throttle, 0, 1);
   return base * (Math.min(r, 1) * off + Math.max(0, r - 1) * OVER_REV_DRAG);
@@ -299,4 +302,75 @@ export function frontBrakeGripLimit(mass, peakGrip, normalScale = 1) {
 /** Most braking force the rear tyres can take (handbrake parking hold). */
 export function rearBrakeGripLimit(mass, peakGrip, normalScale = 1) {
   return peakGrip * GRAVITY * mass * (1 - FRONT_BRAKE_AXLE_SHARE) * normalScale;
+}
+
+// ---------------------------------------------------------------------------
+// Physics v5, Phase 7: per-build gearing from the mechanical profile.
+// ---------------------------------------------------------------------------
+
+import { BASE_GEAR_RATIOS } from './constants.js';
+
+const gearTableCache = new Map();
+
+/**
+ * Gear table for a spec: the base ratios scaled by final drive (all gears), low range (1st) and the
+ * top-gear ratio (the highest gear the box has). A taller ratio reaches further per gear and pulls
+ * less; a shorter one pulls harder and revs out sooner. Specs without a profile get the base table.
+ */
+export function gearTable(spec) {
+  const fd = Number.isFinite(spec?.mechFinalDrive) ? spec.mechFinalDrive : 1;
+  const lr = Number.isFinite(spec?.mechLowRange) ? spec.mechLowRange : 1;
+  const tg = Number.isFinite(spec?.mechTopGear) ? spec.mechTopGear : 1;
+  const top = clamp(Math.round(spec?.maxGears ?? BASE_GEAR_RATIOS.length), 1, BASE_GEAR_RATIOS.length);
+  if (fd === 1 && lr === 1 && tg === 1) return BASE_GEAR_RATIOS;
+  const key = `${fd}|${lr}|${tg}|${top}`;
+  let table = gearTableCache.get(key);
+  if (!table) {
+    table = Object.freeze(BASE_GEAR_RATIOS.map((g) => {
+      const scale = fd * (g.gear === 1 ? lr : 1) * (g.gear === top && top > 1 ? tg : 1);
+      return Object.freeze({ gear: g.gear, maxSpeedFrac: g.maxSpeedFrac / scale, torqueMult: g.torqueMult * scale });
+    }));
+    gearTableCache.set(key, table);
+  }
+  return table;
+}
+
+/** One gear's entry (1-based gear number, clamped to the table). */
+export function gearEntry(spec, gear) {
+  const table = gearTable(spec);
+  return table[clamp(gear - 1, 0, table.length - 1)];
+}
+
+/**
+ * Highest flat-pavement speed any of the build's gears can hold (drive >= rolling + aero). Equal to
+ * the rated speed when a gear tops out above it; lower when short gearing revs out first.
+ */
+export function gearedTopSpeed(spec, { cRoll = C_ROLL_PAVEMENT * (spec?.mechRollResist ?? 1) } = {}) {
+  const driveline = drivelineFromSpec(spec);
+  const mass = clamp(driveline.mass ?? spec.mass ?? 1, MASS_MIN, MASS_MAX);
+  const cda = driveline.cda ?? spec.cda ?? 1;
+  const rated = spec.topSpeed || RATED_REF_SPEED;
+  const table = gearTable(spec);
+  const top = clamp(Math.round(spec.maxGears ?? table.length), 1, table.length);
+  const net = (g, v) => {
+    const rpm = gearRpm(v, rated, g.maxSpeedFrac);
+    return engineDriveForce(driveline, g.torqueMult, rpm, v, { gear: g.gear }) - cRoll * mass - K_AERO * cda * v * v;
+  };
+  let best = 0;
+  for (let i = 0; i < top; i++) {
+    const g = table[i];
+    // Drive is zero past 1 + 1/OVER_REV_FALLOFF of the gear's range; scan down to the last v that holds.
+    let v = Math.ceil(Math.max(MIN_GEAR_SPEED_RANGE, rated * g.maxSpeedFrac) * (1 + 1 / OVER_REV_FALLOFF)) + 1;
+    while (v > best && net(g, v) < 0) v -= 1;
+    if (v <= best) continue;
+    let lo = v;
+    let hi = v + 1;
+    for (let k = 0; k < 24; k++) {
+      const m = (lo + hi) / 2;
+      if (net(g, m) >= 0) lo = m;
+      else hi = m;
+    }
+    best = Math.max(best, lo);
+  }
+  return best;
 }

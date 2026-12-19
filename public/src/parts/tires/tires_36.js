@@ -10,8 +10,14 @@ export default {
   "effects": {
     "handling": -2,
     "lift": 2,
-    "torque": 2,
     "wearArmor": 1
   },
-  "intrinsic": true
+  "intrinsic": true,
+  "mech": {
+    "gripPaved": 0.97,
+    "gripLoose": 1.06,
+    "gripMud": 1.3,
+    "rollResist": 1.08,
+    "finalDrive": 0.96
+  }
 };

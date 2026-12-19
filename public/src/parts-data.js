@@ -3,6 +3,7 @@
 
 import { loadPartsRegistry } from './parts-registry.js';
 import { STAT_SOFT_CEILING, STAT_SOFT_FLOOR, STAT_SOFT_KNEE } from './sim/constants.js';
+import { combineMech } from './sim/mech-profile.js';
 import {
   compilePartHooksFromBuild,
   runSimHook,
@@ -879,6 +880,13 @@ export function computeBuildStats(build, options = null) {
 
   // 2. Installed parts contribution & missing/broken required check
   const parts = build.parts || {};
+  // Mechanical profile contributions (sim/mech-profile.js), combined order-independently below.
+  const mechContribs = [];
+  const addMech = (def, inst, broken) => {
+    if (!def.mech) return;
+    const q = QUALITIES[inst.quality] || QUALITIES.STANDARD;
+    mechContribs.push({ id: def.id, mech: def.mech, posMult: q.posMult, broken });
+  };
   const missingRequired = [];
   const brokenSlots = {};
   let transmissionMode = 'AUTO';
@@ -898,6 +906,7 @@ export function computeBuildStats(build, options = null) {
       missingRequired.push(slot.label);
       brokenSlots[slot.key] = true;
       addEffects(def.effects, inst.quality, true, def.intrinsic);
+      addMech(def, inst, true);
       totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
@@ -909,6 +918,7 @@ export function computeBuildStats(build, options = null) {
     } else {
       brokenSlots[slot.key] = false;
       addEffects(def.effects, inst.quality, false, def.intrinsic);
+      addMech(def, inst, false);
       totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
@@ -929,8 +939,10 @@ export function computeBuildStats(build, options = null) {
       if (inst.broken) {
         // Broken optional parts lose benefits & special features, keep negatives & weight.
         addEffects(def.effects, inst.quality, true, def.intrinsic);
+        addMech(def, inst, true);
       } else {
         addEffects(def.effects, inst.quality, false, def.intrinsic);
+        addMech(def, inst, false);
       }
     }
   }
@@ -1026,6 +1038,7 @@ export function computeBuildStats(build, options = null) {
     torqueNorm,
     statDetails,
     chassisPhysical: physical,
+    mech: combineMech(mechContribs),
     stars,
     totalWeight,
     cargoWeight: cargoWeightLbs,

@@ -12,8 +12,8 @@ import {
   getRainforestPrice,
   STAT_BOUNDS,
 } from '/shared/parts-data.js';
-import { VEHICLES, GEAR_RATIOS, SPEED_TO_MPH, applyBuildToSpec } from '/shared/config.js';
-import { wheelTorque, effectiveMass } from '/shared/physics.js';
+import { VEHICLES, SPEED_TO_MPH, applyBuildToSpec } from '/shared/config.js';
+import { wheelTorque, effectiveMass, gearTable } from '/shared/physics.js';
 import { instantiateTemplateBuild } from '/shared/vehicle-templates.js';
 
 const GROUP_ORDER = ['ai', 'premade', 'benchmark', 'custom'];
@@ -248,7 +248,8 @@ export function initTemplateEditor({ showToast, setStatus }) {
 
     // Per-gear wheel torque push bars
     const mass = effectiveMass(spec.weightFactor, spec.overweightRatio);
-    const gearPush = GEAR_RATIOS.slice(0, spec.maxGears || 5).map((g) => {
+    // The build's own gearing (final drive, low range, overdrive from the part profiles).
+    const gearPush = gearTable(spec).slice(0, spec.maxGears || 5).map((g) => {
       const midSpd = spec.topSpeed * g.maxSpeedFrac * 0.55;
       const wt = wheelTorque(spec.enginePower, spec.torqueFlat, g.torqueMult, midSpd);
       return { gear: g.gear, push: wt / mass };

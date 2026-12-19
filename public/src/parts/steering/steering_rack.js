@@ -11,5 +11,8 @@ export default {
     "handling": 2,
     "lift": -1
   },
-  "intrinsic": true
+  "intrinsic": true,
+  "mech": {
+    "yawRamp": 0.9
+  }
 };

@@ -9,9 +9,11 @@ export default {
   "complexity": 3,
   "effects": {
     "lift": 1,
-    "torque": 2,
     "wearArmor": 1,
     "impactArmor": 1
+  },
+  "mech": {
+    "lowRange": 1.3
   },
   "meta": {
     "drivetrainMode": "SELECT_4WD"

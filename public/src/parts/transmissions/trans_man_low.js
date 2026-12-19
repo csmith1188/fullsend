@@ -7,11 +7,10 @@ export default {
   "baseCost": 480,
   "weight": 160,
   "complexity": 1,
-  "effects": {
-    "power": -3,
-    "torque": 3
+  "effects": {},
+  "mech": {
+    "finalDrive": 1.12
   },
-  "intrinsic": true,
   "meta": {
     "transmissionMode": "MANUAL",
     "maxGears": 5

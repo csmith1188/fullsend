@@ -1,0 +1,174 @@
+// Part mechanical profiles (physics v5, Phase 7). Isomorphic data + pure functions: no DOM.
+//
+// A part module may carry a `mech` block of plain numbers. It describes what the part does to the
+// machine (torque curve, gearing, tyre grip per material, suspension travel, aero), as opposed to
+// `effects`, which are the four broad stat points (Power, Torque, Handling, Lift) and armour.
+//
+// Every field has a neutral value, a legal range, a stacking rule and a "better" direction:
+//   multiply  values multiply (1 = neutral)        add  values add (0 = neutral)
+//   max       the largest value wins (1 = neutral)
+// Quality follows the rule for effects: the beneficial part of a deviation scales with the
+// quality's posMult; a drawback is physical and does not scale. Fields with no better direction
+// (gearing, engine braking) are tradeoffs and do not scale. A broken part keeps its drawbacks and
+// loses its benefits. After stacking, the total is clamped to the field's range.
+//
+// computeMechProfile() is deterministic for any install order (contributions are sorted by part id
+// before they are combined) and quantized to 1e-6 so the result hashes the same everywhere.
+
+export const MECH_FIELDS = Object.freeze({
+  powerScale: { neutral: 1, min: 0.8, max: 1.25, stack: 'multiply', better: 'higher', label: 'Peak power' },
+  torqueLow: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'Low-rpm pull' },
+  torqueHigh: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'High-rpm pull' },
+  parasitic: { neutral: 0, min: 0, max: 0.2, stack: 'add', better: 'lower', label: 'Driveline loss' },
+  engineBrake: { neutral: 1, min: 0.4, max: 2.5, stack: 'multiply', better: null, label: 'Engine braking' },
+  shiftTime: { neutral: 1, min: 0.5, max: 2, stack: 'multiply', better: 'lower', label: 'Shift time' },
+  finalDrive: { neutral: 1, min: 0.8, max: 1.3, stack: 'multiply', better: null, label: 'Final drive (>1 shorter)' },
+  topGear: { neutral: 1, min: 0.7, max: 1.2, stack: 'multiply', better: null, label: 'Top-gear ratio (<1 overdrive)' },
+  lowRange: { neutral: 1, min: 1, max: 2.2, stack: 'max', better: 'higher', label: '1st-gear crawl ratio' },
+  gripPaved: { neutral: 1, min: 0.7, max: 1.4, stack: 'multiply', better: 'higher', label: 'Grip: pavement' },
+  gripLoose: { neutral: 1, min: 0.7, max: 1.4, stack: 'multiply', better: 'higher', label: 'Grip: dirt, rocks, grass' },
+  gripMud: { neutral: 1, min: 0.7, max: 1.9, stack: 'multiply', better: 'higher', label: 'Grip: mud, water' },
+  rollResist: { neutral: 1, min: 0.7, max: 1.5, stack: 'multiply', better: 'lower', label: 'Rolling resistance' },
+  bind: { neutral: 0, min: 0, max: 0.4, stack: 'add', better: 'lower', label: 'Driveline bind (turning on grip)' },
+  travel: { neutral: 0, min: -12, max: 20, stack: 'add', better: 'higher', label: 'Suspension travel (wu/s safe landing)' },
+  damping: { neutral: 1, min: 0.5, max: 1.6, stack: 'multiply', better: 'lower', label: 'Rough-ground harshness' },
+  skid: { neutral: 0, min: 0, max: 0.8, stack: 'add', better: 'higher', label: 'Underbody protection' },
+  cda: { neutral: 1, min: 0.75, max: 1.4, stack: 'multiply', better: 'lower', label: 'Drag area' },
+  downforce: { neutral: 0, min: 0, max: 0.5, stack: 'add', better: 'higher', label: 'Downforce (g at rated speed)' },
+  yawRamp: { neutral: 1, min: 0.6, max: 1.5, stack: 'multiply', better: 'lower', label: 'Speed for full steering' },
+});
+
+export const MECH_FIELD_NAMES = Object.freeze(Object.keys(MECH_FIELDS).sort());
+
+/** Spec scalar name for a profile field (flat numbers so snapshots and hashes carry them). */
+export function mechSpecKey(field) {
+  return `mech${field.charAt(0).toUpperCase()}${field.slice(1)}`;
+}
+
+function quantize(v) {
+  return Math.round(v * 1e6) / 1e6;
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/** Neutral profile (every field at its neutral value). */
+export function neutralMechProfile() {
+  const out = {};
+  for (const f of MECH_FIELD_NAMES) out[f] = MECH_FIELDS[f].neutral;
+  return out;
+}
+
+/**
+ * Validate a part's `mech` block. Returns { ok, errors, value } where value is a sorted, frozen copy
+ * holding only non-neutral fields (or null when there are none).
+ */
+export function validateMechBlock(raw, partId = 'unknown') {
+  const errors = [];
+  if (raw == null) return { ok: true, errors, value: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, errors: [`${partId}: mech must be an object of numbers`], value: null };
+  }
+  const value = {};
+  for (const key of Object.keys(raw).sort()) {
+    const def = MECH_FIELDS[key];
+    const v = raw[key];
+    if (!def) { errors.push(`${partId}: unknown mech field "${key}"`); continue; }
+    if (typeof v !== 'number' || !Number.isFinite(v)) { errors.push(`${partId}: mech.${key} must be a finite number`); continue; }
+    if (v < def.min || v > def.max) { errors.push(`${partId}: mech.${key}=${v} outside [${def.min}, ${def.max}]`); continue; }
+    if (v !== def.neutral) value[key] = v;
+  }
+  return { ok: errors.length === 0, errors, value: Object.keys(value).length ? Object.freeze(value) : null };
+}
+
+/** Is a value of `field` a benefit (relative to neutral)? */
+export function isMechBenefit(field, v) {
+  const def = MECH_FIELDS[field];
+  if (!def || !def.better || v === def.neutral) return false;
+  return def.better === 'higher' ? v > def.neutral : v < def.neutral;
+}
+
+/**
+ * One part's contribution after quality and breakage. posMult scales the beneficial deviation;
+ * drawbacks and tradeoff fields are unchanged; a broken part drops its benefits.
+ */
+export function adjustMechBlock(mech, posMult = 1, broken = false) {
+  const out = {};
+  if (!mech) return out;
+  for (const field of Object.keys(mech).sort()) {
+    const def = MECH_FIELDS[field];
+    if (!def) continue;
+    const v = mech[field];
+    if (isMechBenefit(field, v)) {
+      if (broken) continue;
+      out[field] = def.neutral + (v - def.neutral) * posMult;
+    } else {
+      out[field] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Combine contributions [{ id, mech, posMult, broken }] into a full, clamped profile.
+ * Order-independent: contributions are sorted by id (then by original index for duplicates).
+ */
+export function combineMech(contributions) {
+  const list = (contributions || [])
+    .map((c, i) => ({ ...c, i }))
+    .filter((c) => c && c.mech)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.i - b.i));
+  const out = neutralMechProfile();
+  for (const c of list) {
+    const adj = adjustMechBlock(c.mech, c.posMult ?? 1, Boolean(c.broken));
+    for (const field of Object.keys(adj).sort()) {
+      const def = MECH_FIELDS[field];
+      const v = adj[field];
+      if (def.stack === 'multiply') out[field] *= v;
+      else if (def.stack === 'add') out[field] += v;
+      else if (def.stack === 'max') out[field] = Math.max(out[field], v);
+    }
+  }
+  for (const field of MECH_FIELD_NAMES) {
+    const def = MECH_FIELDS[field];
+    out[field] = quantize(clamp(out[field], def.min, def.max));
+  }
+  return out;
+}
+
+/** Fields that differ from neutral, for tooltips and reports. */
+export function mechDiff(profile) {
+  const out = {};
+  for (const f of MECH_FIELD_NAMES) {
+    if (profile && profile[f] !== MECH_FIELDS[f].neutral) out[f] = profile[f];
+  }
+  return out;
+}
+
+/** Surface groups the grip fields apply to. */
+export const MECH_GRIP_GROUP = Object.freeze({
+  PAVEMENT: 'gripPaved', START_FINISH: 'gripPaved', PIT_STRIP: 'gripPaved', BOOST: 'gripPaved',
+  DIRT_TRACK: 'gripLoose', DIRT: 'gripLoose', ROCKS: 'gripLoose', OFFROAD: 'gripLoose', GRASS: 'gripLoose',
+  MUD: 'gripMud', WATER: 'gripMud',
+});
+
+/** Tyre grip multiplier for a surface from a spec (1 when the spec has no profile). */
+export function mechGripFor(spec, surface) {
+  const field = MECH_GRIP_GROUP[surface] || 'gripLoose';
+  const v = spec ? spec[mechSpecKey(field)] : undefined;
+  return Number.isFinite(v) ? v : 1;
+}
+
+/** Read one profile scalar from a spec, neutral when absent. */
+export function mechOf(spec, field) {
+  const v = spec ? spec[mechSpecKey(field)] : undefined;
+  return Number.isFinite(v) ? v : MECH_FIELDS[field].neutral;
+}
+
+/** Copy a profile onto a spec as flat scalars (mechGripMud, ...). */
+export function mechSpecScalars(profile) {
+  const out = {};
+  for (const f of MECH_FIELD_NAMES) out[mechSpecKey(f)] = profile ? profile[f] : MECH_FIELDS[f].neutral;
+  return out;
+}

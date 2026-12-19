@@ -145,6 +145,15 @@ function serializePartModule(partData, preservedHooksBlock = null) {
   if (partData.intrinsic === true || (Array.isArray(partData.intrinsic) && partData.intrinsic.length > 0)) {
     ordered.intrinsic = partData.intrinsic;
   }
+  // Mechanical profile (sim/mech-profile.js): finite numbers only, keys sorted for stable diffs.
+  if (partData.mech && typeof partData.mech === 'object') {
+    const mech = {};
+    for (const key of Object.keys(partData.mech).sort()) {
+      const v = Number(partData.mech[key]);
+      if (Number.isFinite(v)) mech[key] = v;
+    }
+    if (Object.keys(mech).length > 0) ordered.mech = mech;
+  }
   if (partData.meta && Object.keys(partData.meta).length > 0) {
     ordered.meta = partData.meta;
   }
@@ -191,6 +200,7 @@ async function loadFreshPartFile(relPath) {
     complexity: def.complexity,
     effects: def.effects,
     intrinsic: def.intrinsic ?? null,
+    mech: def.mech ?? null,
     meta: def.meta || {},
     featureLabels: def.featureLabels || [],
     capabilities: def.capabilities || {},
@@ -305,6 +315,9 @@ app.put('/api/parts/:id', async (req, res) => {
     // Intrinsic drawbacks are kept unless the editor sends its own value.
     const existingIntrinsicMatch = existingSource.match(/"intrinsic":\s*(true|\[[^\]]*\])/);
     const existingIntrinsic = existingIntrinsicMatch ? JSON.parse(existingIntrinsicMatch[1]) : null;
+    // So is the mechanical profile.
+    const existingMechMatch = existingSource.match(/"mech":\s*(\{[^}]*\})/);
+    const existingMech = existingMechMatch ? JSON.parse(existingMechMatch[1]) : null;
 
     const cleanMeta = {};
     if (body.meta && typeof body.meta === 'object') {
@@ -326,6 +339,7 @@ app.put('/api/parts/:id', async (req, res) => {
       complexity: Number(body.complexity),
       effects: body.effects || {},
       intrinsic: body.intrinsic !== undefined ? body.intrinsic : existingIntrinsic,
+      mech: body.mech !== undefined ? body.mech : existingMech,
       meta: cleanMeta,
       featureLabels: Array.isArray(body.featureLabels)
         ? body.featureLabels.map((s) => String(s).trim()).filter(Boolean)
@@ -386,6 +400,7 @@ app.post('/api/parts', async (req, res) => {
       complexity: Number(body.complexity ?? 1),
       effects: body.effects || {},
       intrinsic: body.intrinsic ?? null,
+      mech: body.mech ?? null,
       meta: body.meta || {},
       featureLabels: Array.isArray(body.featureLabels) ? body.featureLabels : [],
       capabilities: body.capabilities || {},

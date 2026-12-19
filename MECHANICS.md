@@ -191,6 +191,7 @@ Physics v5: **Speed Mult** is now the pace a neutral car settles at (through rol
 - **Practice** can still pick Clear / Rain / Night / Hell for local free-runs (no leaderboard).
 - When rain weather is active (Practice, or a career rain day), each map activates its dedicated **mud overlay layer** (`*-mud.png`), combining intentional map-specific mud traps (apex puddles, split-lane strips, shortcut bogs, and basin crossings) with organic scattered mud puddles while preserving walls, Start/Finish, Pit Strips, and Boost Pads.
 - Rain races feature an overcast skybox, falling rain streaks, darkened wet terrain with visible mud zones on both the track and minimap, slick **Wet Asphalt** handling (favoring light, high-handling cars over heavy, low-handling builds on paved sections to balance heavy/lifted builds' advantage in **Mud**), and full **Mud** physics, AI routing, and squelch audio.
+- **Mud physics** (physics v5): mud has dirt's rolling resistance at rest, a slower pace through speed-dependent drag, and low grip (0.45 g). Whether a stopped car can drive out of a mud hole depends on its tyres, driven axles and gearing: mud tyres (36" ×1.30, 40" ×1.50 mud grip), lockers (×1.25), AWD/4WD (all wheels driven) and low range all help; 28" street tyres (×0.85) and two-wheel drive struggle on any mud climb. `node tools/physics-lab/climb-check.mjs --rain` lists the spots on each map where a build cannot start from rest.
 
 ### Terrain Damage (physics v5: geometry + material)
 Terrain wear has two independent parts. **Geometry** is the shape of the ground and costs the same on every surface: a bumpy paved road and the same bumps in dirt wear a car identically. **Material** adds abrasion per distance on harsh surfaces. A steady slope of any steepness costs nothing, and slowing down or more **Lift** reduces every term.
@@ -316,39 +317,74 @@ The Negative Effects column applies only to drawbacks that are not intrinsic.
 ### Part Slots & Catalog
 A build has **11 Required Slots** (1 part each) and **1 Unlimited Options Slot** (stack multiple optional upgrades within your chassis weight budget):
 
-- **Front Suspension**: *Front Leaf Springs* (`+2 LIFT, -2 HND, +1 WEAR ARM, +1 IMP ARM`, 165 lbs, C0), *Front Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Front Coilovers* (`+2 HND, -1 LIFT`, 115 lbs, C2), *Front Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, 155 lbs, C3)
-- **Rear Suspension**: *Rear Leaf Springs* (`+2 LIFT, -1 HND, +1 WEAR ARM, +1 IMP ARM`, 165 lbs, C0), *Rear Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Rear Coilovers* (`+2 HND, -1 LIFT`, 115 lbs, C2), *Rear Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, 155 lbs, C3)
+Each entry lists stat effects, then the part's mechanical profile in brackets where it has one (see **Mechanical Profiles** below).
+
+- **Front Suspension**: *Front Leaf Springs* (`+2 LIFT, -2 HND, +1 WEAR ARM, +1 IMP ARM`, [harsh ×1.10], 165 lbs, C0), *Front Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Front Coilovers* (`+2 HND, -1 LIFT`, [travel −3, harsh ×1.05], 115 lbs, C2), *Front Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, [travel +5, harsh ×0.85], 155 lbs, C3)
+- **Rear Suspension**: *Rear Leaf Springs* (`+2 LIFT, -1 HND, +1 WEAR ARM, +1 IMP ARM`, [harsh ×1.10], 165 lbs, C0), *Rear Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Rear Coilovers* (`+2 HND, -1 LIFT`, [travel −3, harsh ×1.05], 115 lbs, C2), *Rear Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, [travel +5, harsh ×0.85], 155 lbs, C3)
 - **Front / Rear Axles**: *Independent Axle* (`+2 HND, -1 LIFT`, 110/120 lbs, C1), *Straight Axle* (`+1 LIFT, +1 WEAR ARM`, 250/270 lbs, C1), *Heavy Straight Axle* (`-1 HND, +1 LIFT, +2 WEAR ARM, +1 IMP ARM`, 440/460 lbs, C2)
 - **Front / Rear Brakes**: *Drum Brakes* (`-1 HND, +1 WEAR ARM`, 60/55 lbs, C0), *Disc Brakes* (`+1 HND`, 42/38 lbs, C1)
-- **Steering**: *Rack and Pinion* (`+2 HND, -1 LIFT`, 40 lbs, C2), *Pitman Arm* (`+1 LIFT, +1 WEAR ARM`, 75 lbs, C1), *Hydraulic Assist Steering* (`+1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, 110 lbs, C3)
-- **Engine**: *Inline-4 Engine* (`+1 HND, +2 PWR, +1 TRQ`, 310 lbs, C1), *V6 Engine* (`+3 PWR, +3 TRQ`, 490 lbs, C2), *Performance V8 Engine* (`-1 HND, +5 PWR, +3 TRQ`, 660 lbs, C3), *Heavy Diesel Engine* (`-2 HND, +2 PWR, +6 TRQ, +1 WEAR ARM`, 860 lbs, C3)
-- **Tires**: *28" Street Tires* (`+2 HND, -1 LIFT, -1 TRQ`, 160 lbs, C0), *32" All-Terrain Tires* (`+1 LIFT`, 260 lbs, C1), *36" Mud-Terrain Tires* (`-2 HND, +2 LIFT, +2 TRQ, +1 WEAR ARM`, 400 lbs, C2), *40" Crawler Tires* (`-3 HND, +3 LIFT, +3 TRQ, +1 WEAR ARM, +1 IMP ARM`, 560 lbs, C3)
-- **Transmission** (Manual = 5-speed + R, 160 lbs, C1; Auto = 4-speed + R, 240 lbs, C2; Overdrive Auto = 5-speed + R, 240 lbs, C2, higher cost):
-  - *High-Gear* (`+3 PWR, -3 TRQ`)
-  - *Med-Gear* (Neutral)
-  - *Low-Gear* (`-3 PWR, +3 TRQ`)
+- **Steering**: *Rack and Pinion* (`+2 HND, -1 LIFT`, [full steering at ×0.9 speed], 40 lbs, C2), *Pitman Arm* (`+1 LIFT, +1 WEAR ARM`, [×1.1], 75 lbs, C1), *Hydraulic Assist Steering* (`+1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [×0.8], 110 lbs, C3)
+- **Engine**: *Inline-4 Engine* (`+1 HND, +2 PWR, +1 TRQ`, [high-rpm pull ×1.06, engine braking ×0.85], 310 lbs, C1), *V6 Engine* (`+3 PWR, +3 TRQ`, 490 lbs, C2), *Performance V8 Engine* (`-1 HND, +6 PWR, +3 TRQ`, [high-rpm pull ×1.08, engine braking ×1.1], 660 lbs, C3), *Heavy Diesel Engine* (`-2 HND, +6 PWR, +7 TRQ, +1 WEAR ARM`, [low-rpm pull ×1.12, high-rpm pull ×0.88, engine braking ×1.6], 860 lbs, C3). The V8 is the top-end engine; the diesel pulls hardest low down and holds descents, but is heavier and runs out of breath sooner.
+- **Tires** (no tyre adds Torque; grip depends on the material): *28" Street Tires* (`+2 HND, -1 LIFT`, [grip pavement ×1.06 / loose ×0.94 / mud ×0.85, rolling ×0.92, final drive ×1.03], 160 lbs, C0), *32" All-Terrain Tires* (`+1 LIFT`, reference grip, 260 lbs, C1), *36" Mud-Terrain Tires* (`-2 HND, +2 LIFT, +1 WEAR ARM`, [grip ×0.97 / ×1.06 / ×1.30, rolling ×1.08, final drive ×0.96], 400 lbs, C2), *40" Crawler Tires* (`-3 HND, +3 LIFT, +1 WEAR ARM, +1 IMP ARM`, [grip ×0.94 / ×1.10 / ×1.50, rolling ×1.15, final drive ×0.92], 560 lbs, C3). A bigger tyre is taller gearing: more reach, less pull.
+- **Transmission** (Manual = 5-speed + R, 160 lbs, C1; Auto = 4-speed + R, 240 lbs, C2; Overdrive Auto = 5-speed + R, 240 lbs, C2, higher cost). A gearbox no longer adds Power or Torque; it sets the gearing:
+  - *High-Gear* ([final drive ×0.90]): taller in every gear: more reach on boost and descents, less pull.
+  - *Med-Gear*: reference gearing.
+  - *Low-Gear* ([final drive ×1.12]): shorter: harder launches and climbs, revs out sooner (a 4-speed tops out below its rated speed).
+  - *Overdrive* boxes add [top-gear ratio ×0.88, driveline loss 2%]: a long top gear that coasts further and pulls weakly.
 - **Drivetrain**:
   - *Front-Wheel Drive* (`-1 HND, +1 PWR, +1 WEAR ARM`, 85 lbs, C0, `FWD`)
   - *Rear-Wheel Drive* (`+2 HND, +1 PWR`, 140 lbs, C1, `RWD`)
-  - *Full-Time AWD* (`+1 HND, +2 TRQ`, 210 lbs, C2, `AWD`)
-  - *4WD Transfer Case* (`-2 HND, +1 LIFT, -1 PWR, +3 TRQ, +1 WEAR ARM, +1 IMP ARM`, 270 lbs, C2, `4WD`)
-  - *Selectable 4WD* (`+1 LIFT, +2 TRQ, +1 WEAR ARM, +1 IMP ARM`, 300 lbs, C3, `2/4WD` mid-race toggle)
+  - *Full-Time AWD* (`+1 HND`, [grip loose / mud ×1.04, driveline loss 3%], 210 lbs, C2, `AWD`)
+  - *4WD Transfer Case* (`-2 HND, +1 LIFT, -1 PWR, +1 WEAR ARM, +1 IMP ARM`, [low range ×1.6 in 1st, mud grip ×1.05], 270 lbs, C2, `4WD`)
+  - *Selectable 4WD* (`+1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [low range ×1.3 in 1st], 300 lbs, C3, `2/4WD` mid-race toggle)
+  - An engaged part-time 4WD centre binds on pavement while turning (scrub ×0.08); AWD has a centre differential and does not.
 - **Options (Unlimited)**:
-  - *Sway Bars* (`+2 HND, -2 LIFT`, 55 lbs, C1)
-  - *Long Arms* (`-1 HND, +2 LIFT, +1 WEAR ARM`, 145 lbs, C2)
-  - *Diff Lockers* (`-2 HND, +3 TRQ`, 115 lbs, C2)
+  - *Sway Bars* (`+2 HND, -2 LIFT`, [travel −4], 55 lbs, C1)
+  - *Long Arms* (`-1 HND, +2 LIFT, +1 WEAR ARM`, [travel +5], 145 lbs, C2)
+  - *Diff Lockers* (`-2 HND`, [grip loose ×1.10 / mud ×1.25, bind 0.12 on pavement], 115 lbs, C2)
   - *Slip Yoke Eliminator* (`+1 HND, +1 LIFT, +1 WEAR ARM`, 75 lbs, C3)
   - *Stinger Bumper* (`-1 HND, +1 WEAR ARM, +2 IMP ARM`, 210 lbs, C1)
-  - *Rock Sliders* (`-1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, 190 lbs, C1)
+  - *Rock Sliders* (`-1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [underbody 0.15], 190 lbs, C1)
   - *Panel Armor* (`-1 HND, +2 WEAR ARM, +2 IMP ARM`, 260 lbs, C1)
-  - *Turbocharger* (`+3 PWR`, 65 lbs, C3)
-  - *Supercharger* (`+1 PWR, +3 TRQ`, 115 lbs, C3)
+  - *Turbocharger* (`+3 PWR`, [low-rpm pull ×0.94 (lag), high-rpm pull ×1.06], 65 lbs, C3)
+  - *Supercharger* (`+1 PWR, +3 TRQ`, [low-rpm pull ×1.05, driveline loss 3%], 115 lbs, C3)
   - *Cold Air Intake* (`+1 PWR`, 25 lbs, C0)
   - *Roll Cage* (`+1 HND, +1 WEAR ARM, +2 IMP ARM`, 180 lbs, C2)
-  - *Skid Plate* (`+1 LIFT, +2 WEAR ARM`, 130 lbs, C1)
+  - *Skid Plate* (`+1 LIFT, +2 WEAR ARM`, [underbody 0.35], 130 lbs, C1)
+  - *Rear Wing Spoiler* (`DOWNFORCE AT SPEED`, [downforce 0.22, drag ×1.05], 30 lbs, C1, $640)
+  - *Body Kit Side Skirts* (`-1 LIFT`, [downforce 0.12, drag ×0.98], 45 lbs, C1, $520)
   - *Light Bar* (`WIDE LED BEAM`, 25 lbs, C1)
   - *La Cucaracha Horn* (`LA CUCARACHA HORN`, 15 lbs, C0)
   - *Snorkel* (`DEEP WATER INTAKE` — prevents underwater DNF when submerged ≥ half vehicle height, 20 lbs, C1)
+
+### Mechanical Profiles (physics v5)
+A part may carry a `mech` block alongside its stat effects. Stats are the broad strokes (Power, Torque, Handling, Lift); the profile is what the part physically does to the machine. `computeBuildStats` combines every installed part's profile into `stats.mech`, and `applyBuildToSpec` puts it on the spec as flat `mech*` numbers (so online snapshots and the replay hash carry them).
+
+| Field | Neutral | Range | Stacks | What it does |
+|---|---|---|---|---|
+| `powerScale` | 1 | 0.8–1.25 | × | Peak power (sustained speed) |
+| `torqueLow` / `torqueHigh` | 1 | 0.6–1.6 | × | Pull at low / high rpm (launch and hills / upper part of each gear) |
+| `parasitic` | 0 | 0–0.2 | + | Share of engine output lost in the driveline |
+| `engineBrake` | 1 | 0.4–2.5 | × | Engine braking off throttle |
+| `shiftTime` | 1 | 0.5–2 | × | Shift (clutch-open) time |
+| `finalDrive` | 1 | 0.8–1.3 | × | Every gear: above 1 is shorter (more pull, less reach) |
+| `topGear` | 1 | 0.7–1.2 | × | Highest gear only (below 1 is an overdrive) |
+| `lowRange` | 1 | 1–2.2 | max | 1st-gear crawl ratio |
+| `gripPaved` / `gripLoose` / `gripMud` | 1 | 0.7–1.4 (mud 1.9) | × | Tyre grip on pavement / dirt, Dirt Track, rocks, grass / mud and water |
+| `rollResist` | 1 | 0.7–1.5 | × | Rolling resistance |
+| `bind` | 0 | 0–0.4 | + | Locked-driveline scrub when turning on pavement |
+| `travel` | 0 | −12–20 | + | Suspension travel, added to the safe landing speed (wu/s) |
+| `damping` | 1 | 0.5–1.6 | × | Rough-ground damage (harshness) |
+| `skid` | 0 | 0–0.8 | + | Underbody protection (scrape and bottom-out damage) |
+| `cda` | 1 | 0.75–1.4 | × | Drag area |
+| `downforce` | 0 | 0–0.5 | + | Extra load at rated speed, in g (grows with speed²), while on the ground |
+| `yawRamp` | 1 | 0.6–1.5 | × | Speed at which steering reaches full authority |
+
+- **Quality**: the beneficial part of a deviation scales with the quality's positive multiplier; drawbacks (and tradeoff fields such as gearing and engine braking) never scale. A **broken** part keeps its drawbacks and loses its benefits, like stat effects.
+- **Stacking** is order-independent (parts are combined in part-id order) and the total is clamped to each field's range.
+- **Gearing**: a build's gear table is the base 5-speed table scaled by `finalDrive` (all gears), `lowRange` (1st) and `topGear` (the box's highest gear). The Garage-relevant **geared top speed** (`spec.gearedTopSpeed`) is the highest flat-pavement speed any gear can hold; it equals the rated speed unless short gearing revs out first.
+- **Downforce** raises grip with speed² and pulls a grounded or drooping body down harder, so a car with a wing follows small crests at speed instead of floating off them. Once the car is airborne only gravity acts; downforce never changes a flight.
+- **Sim hooks** are range-checked centrally: a non-finite number a hook returns is rejected (the previous value stays) and a value outside its legal range is clamped (`SIM_HOOK_FIELD_RANGES` in `part-hooks.js`); `hookGuard` counts both and the shipped catalog trips neither.
 
 ### Weight & Stat Scaling
 - Raw stat totals are converted into physics norms (`Handling`, `Lift`, `Power`, `Torque`) via `STAT_NORM_CONFIG` with **soft caps** (physics v5): the mapping is linear, exactly as before, through the middle 60% of each stat's old range (`Handling` `-6.6` to `+11.3`, `Lift` `-1.7` to `+10.8`, `Power` `-3.1` to `+9.6`, `Torque` `-3.5` to `+10.8` raw), then bends smoothly toward a ceiling of `1.15` above and a floor of `0` below, which it never reaches. There is no hard cap any more: every extra point is worth a little, with diminishing returns, at both ends. `computeBuildStats` reports each stat's raw total, effective norm and the gain from one more (and one fewer) point in `statDetails`. Displayed **1.0★–5.0★** ratings still map from the norm (`0` = 1.0★, `1.0` and above = 5.0★). The handling floors in the spec are soft too, so the least-handling builds keep about their old value and still gain from every point.
@@ -545,6 +581,7 @@ Ordinary stat-based parts only need metadata and `effects`:
 - `complexity` (integer `0..3`, required): Skill check complexity tier.
 - `effects` (object, optional): `{ handling, lift, power, torque, wearArmor, impactArmor }` (forbidden on `tool` parts).
 - `intrinsic` (`true` or string[], optional): drawbacks that are the physical cost of the part and do not change with quality. `true` covers every negative effect; a list names the stats (each must have a negative effect).
+- `mech` (object of numbers, optional): the part's mechanical profile (see **Mechanical Profiles**). Unknown fields, non-finite numbers and values outside a field's range are rejected at load.
 - `meta` (object, optional): Slot metadata such as `{ transmissionMode, maxGears }`, `{ drivetrainMode }`, or tool `{ toolAction: 'remove'|'repair'|'install' }`.
 - `featureLabels` (string[], optional): Extra UI summary badges shown in Garage & Marketplaces.
 - `capabilities` (object, optional): Declarative flags synced in online snapshots and queryable via `hasRacerCapability()` / `getRacerCapability()` (e.g. `deepWaterIntake`, `ledLightBar`, `customHorn`).

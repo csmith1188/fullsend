@@ -11,11 +11,14 @@ export default {
     "handling": -2,
     "lift": 1,
     "power": -1,
-    "torque": 3,
     "wearArmor": 1,
     "impactArmor": 1
   },
   "intrinsic": true,
+  "mech": {
+    "lowRange": 1.6,
+    "gripMud": 1.05
+  },
   "meta": {
     "drivetrainMode": "4WD"
   }

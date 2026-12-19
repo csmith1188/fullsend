@@ -74,9 +74,22 @@ function crawlGrade(build, lab = null) {
 function gripLimitedLaunch(build, tuning = null) {
   const { spec } = spawnOnStrip(sim, build, flat, { lab: tuning ? { tuning } : null });
   const drive = spec.drivetrainMode === 'SELECT_4WD' ? 'RWD' : spec.drivetrainMode;
-  const first = sim.config.GEAR_RATIOS[0];
+  // The build's own 1st gear (low range, final drive) and tyre grip (Phase 7 mech profile).
+  const first = sim.physics.gearTable ? sim.physics.gearTable(spec)[0] : sim.config.GEAR_RATIOS[0];
+  const tyre = sim.physics.mechGripFor ? sim.physics.mechGripFor(spec, 'PAVEMENT') : 1;
   const engine = sim.physics.engineDriveForce(spec, first.torqueMult, 0, 0, { gear: 1 });
-  const grip = sim.physics.tractionLimit(spec.mass, sim.physics.MATERIALS.PAVEMENT.grip, drive);
+  const grip = sim.physics.tractionLimit(spec.mass, sim.physics.MATERIALS.PAVEMENT.grip * tyre, drive);
+  return engine >= grip;
+}
+
+/** At its crawl limit the build has more 1st-gear force than its tyres can put down (low range). */
+function gripLimitedCrawl(build, grade, tuning = null) {
+  const { spec } = spawnOnStrip(sim, build, flat, { lab: tuning ? { tuning } : null });
+  const drive = spec.drivetrainMode === 'SELECT_4WD' ? 'RWD' : spec.drivetrainMode;
+  const first = sim.physics.gearTable ? sim.physics.gearTable(spec)[0] : sim.config.GEAR_RATIOS[0];
+  const tyre = sim.physics.mechGripFor ? sim.physics.mechGripFor(spec, 'PAVEMENT') : 1;
+  const engine = sim.physics.engineDriveForce(spec, first.torqueMult, 0, 0, { gear: 1 });
+  const grip = sim.physics.tractionLimit(spec.mass, sim.physics.MATERIALS.PAVEMENT.grip * tyre, drive, sim.physics.slopeCos(grade));
   return engine >= grip;
 }
 
@@ -164,6 +177,7 @@ function report(tuning = null) {
       crawlGradeTorquePlus20: round(crawlGrade(build, lab({ torqueScale: 1.2 }))),
       gripLimitedLaunch: gripLimitedLaunch(build, tuning),
     };
+    rows[id].gripLimitedCrawl = gripLimitedCrawl(build, rows[id].crawlGrade, tuning);
   }
   const checks = [];
   for (const key of ['powerPlus20_topSpeedGain', 'torquePlus20_topSpeedChange', 'massPlus20_zeroTo30TimeGain', 'zeroTo60_vsBaseline', 'topSpeed_vsBaseline']) {
@@ -187,7 +201,14 @@ function report(tuning = null) {
       checks.push({ target: 'torquePlus20_higherCrawlAndLaunch', build: id, value: [r.crawlGrade, r.crawlGradeTorquePlus20, r.torquePlus20_zeroTo30Change], pass: true, exempt: 'grip-limited launch' });
       continue;
     }
-    checks.push({ target: 'torquePlus20_higherCrawlAndLaunch', build: id, value: [r.crawlGrade, r.crawlGradeTorquePlus20, r.torquePlus20_zeroTo30Change], pass: r.crawlGradeTorquePlus20 > r.crawlGrade && r.torquePlus20_zeroTo30Change < 0 });
+    // A grip-limited crawl (low range) cannot rise with torque; the launch still has to.
+    const crawlOk = r.crawlGradeTorquePlus20 > r.crawlGrade || (r.gripLimitedCrawl && r.crawlGradeTorquePlus20 >= r.crawlGrade);
+    checks.push({
+      target: 'torquePlus20_higherCrawlAndLaunch', build: id,
+      value: [r.crawlGrade, r.crawlGradeTorquePlus20, r.torquePlus20_zeroTo30Change],
+      pass: crawlOk && r.torquePlus20_zeroTo30Change < 0,
+      ...(r.gripLimitedCrawl ? { exempt: 'grip-limited crawl (launch still checked)' } : {}),
+    });
   }
   // Mass no longer saturates: the lightest legal car and the heaviest legal truck stay distinct.
   const light = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], { ...sim.parts.computeBuildStats(builds.benchmark_street_car), totalWeight: 2945 });

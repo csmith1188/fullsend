@@ -3,8 +3,9 @@
 
 import { computeBuildStats, normalizeQualityId, runSimHook } from './parts-data.js';
 import { buildAiTemplatesMap } from './vehicle-templates.js';
-import { enginePowerFromDelta, torqueFlatFromDelta, massFromWeight, drivelineSpec } from './sim/driveline.js';
-import { TORQUE_FLAT_SCALE, OVERWEIGHT_LIFT_LOSS } from './sim/constants.js';
+import { enginePowerFromDelta, torqueFlatFromDelta, massFromWeight, drivelineSpec, gearTable, gearedTopSpeed } from './sim/driveline.js';
+import { neutralMechProfile, mechSpecScalars } from './sim/mech-profile.js';
+import { TORQUE_FLAT_SCALE, OVERWEIGHT_LIFT_LOSS, BASE_GEAR_RATIOS, C_ROLL_PAVEMENT } from './sim/constants.js';
 
 export const SCREEN_W = 480;
 export const SCREEN_H = 270;
@@ -32,13 +33,8 @@ export const RAIN_CHANCE = 0;
 // 5-speed transmission. torqueMult converts engine power into wheel torque.
 // 1st (1.85) and 4th (0.90) match FIRST_GEAR_RATIO and RATED_GEAR_RATIO in physics.js.
 // 5th is a short overdrive.
-export const GEAR_RATIOS = [
-  { gear: 1, maxSpeedFrac: 0.28, torqueMult: 1.85 },
-  { gear: 2, maxSpeedFrac: 0.50, torqueMult: 1.48 },
-  { gear: 3, maxSpeedFrac: 0.75, torqueMult: 1.15 },
-  { gear: 4, maxSpeedFrac: 1.02, torqueMult: 0.90 },
-  { gear: 5, maxSpeedFrac: 1.38, torqueMult: 0.65 },
-];
+// Defined in sim/constants.js; a build's own table (gearing parts) comes from gearTable(spec).
+export const GEAR_RATIOS = BASE_GEAR_RATIOS;
 export const SPEED_SCALE = 2.34375; // 2.34375x faster world movement (+25% over 1.875x) while keeping MPH readout identical
 export const SPEED_TO_MPH = 1 / SPEED_SCALE; // Maxed Speed SUV (234.375 world units/s) = 100 MPH
 
@@ -447,15 +443,25 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
   const overweight = isOverweight ? Math.min(0.55, Math.max(0, buildStats.overweightRatio || 0)) : 0;
   // Chassis physical properties (parts-data.js CHASSIS_PHYSICAL): drag area, yaw inertia, axle ratio.
   const physical = buildStats.chassisPhysical || null;
-  const cda = (physical?.cda ?? baseSpec.cda ?? 1) * (lab?.cdaScale ?? 1);
+  // Part mechanical profile (sim/mech-profile.js): torque curve, gearing, grip, travel, aero.
+  const mech = buildStats.mech || neutralMechProfile();
+  const cda = (physical?.cda ?? baseSpec.cda ?? 1) * mech.cda * (lab?.cdaScale ?? 1);
   const yawResponse = 1 / (physical?.yawInertia ?? 1);
+  const maxGears = buildStats.maxGears ?? (buildStats.transmissionMode === 'MANUAL' ? 5 : 4);
+  const mechScalars = mechSpecScalars(mech);
+  const firstGearRatio = gearTable({ ...mechScalars, maxGears })[0].torqueMult;
+  const delivered = 1 - mech.parasitic;
   const drive = drivelineSpec({
     dPower,
     dTorque,
     mass,
     cda,
-    powerScale: lab?.powerScale ?? 1,
-    torqueScale: (lab?.torqueScale ?? 1) * (physical?.axleRatio ?? 1),
+    powerScale: (lab?.powerScale ?? 1) * mech.powerScale * delivered,
+    torqueScale: (lab?.torqueScale ?? 1) * (physical?.axleRatio ?? 1) * delivered,
+    torqueLowScale: mech.torqueLow,
+    torqueHighScale: mech.torqueHigh,
+    cRoll: C_ROLL_PAVEMENT * mech.rollResist,
+    firstGearRatio,
     tuning: lab?.tuning ?? null,
   });
 
@@ -496,7 +502,7 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
     impactArmor: buildStats.impactArmor || 0,
     wearArmor: buildStats.wearArmor || 0,
     transmissionMode: buildStats.transmissionMode || 'AUTO',
-    maxGears: buildStats.maxGears ?? (buildStats.transmissionMode === 'MANUAL' ? 5 : 4),
+    maxGears,
     drivetrainMode: buildStats.drivetrainMode || 'AWD',
     baseDrivetrainMode: buildStats.baseDrivetrainMode || buildStats.drivetrainMode || 'AWD',
     frontBrakeFactor: buildStats.frontBrakeFactor ?? 1.0,
@@ -519,11 +525,14 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
     suspensionBroken: Boolean(buildStats.suspensionBroken),
     noPowerOutput: Boolean(buildStats.noPowerOutput),
     offroadGrip: baseSpec.offroadGrip * Math.max(0.72, (1 + dHandling * 0.10) * handlingWeightMult),
+    ...mechScalars,
   };
 
   if (buildStats._compiledHooks && buildStats._compiledHooks.sim && buildStats._compiledHooks.sim.onBuildSpec) {
     spec = runSimHook(buildStats._compiledHooks, 'onBuildSpec', { buildStats, baseSpec }, spec);
   }
+  // Highest speed the gearbox can actually hold on flat pavement (short gearing can rev out first).
+  spec.gearedTopSpeed = gearedTopSpeed(spec);
   return spec;
 }
 

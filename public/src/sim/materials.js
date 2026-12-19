@@ -81,7 +81,10 @@ export const MATERIALS = {
   DIRT_TRACK: { c0: 10, grip: 0.95, abrasion: 0.02 },
   GRASS: { c0: 11, grip: 0.55, abrasion: 0 },
   DIRT: { c0: 14, grip: 0.80, abrasion: 0.03 },
-  MUD: { c0: 18, grip: 0.45, abrasion: 0 },
+  // Rain mud is wet ground: dirt's rolling resistance at rest (the extra mud loss is speed-dependent
+  // terrain drag, so the mud pace is unchanged) with mud grip. Phase 7: a stopped car is held by grip,
+  // tyres and driven axles, not by a static bog term.
+  MUD: { c0: 14, grip: 0.45, abrasion: 0 },
   WATER: { c0: 18, grip: 0.45, abrasion: 0 },
   ROCKS: { c0: 18, grip: 0.70, abrasion: 1.0 },
   OFFROAD: { c0: 18, grip: 0.70, abrasion: 0.7 },

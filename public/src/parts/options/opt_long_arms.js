@@ -12,5 +12,8 @@ export default {
     "lift": 2,
     "wearArmor": 1
   },
-  "intrinsic": true
+  "intrinsic": true,
+  "mech": {
+    "travel": 5
+  }
 };

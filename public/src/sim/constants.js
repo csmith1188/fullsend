@@ -171,3 +171,19 @@ export const STAT_SOFT_FLOOR = 0;
 export const STAT_SOFT_KNEE = 0.2;
 /** Sanity bound on liftFactor in physics: above the soft ceiling plus any chassis clearance. Never binds. */
 export const LIFT_FACTOR_MAX = 1.5;
+
+// Physics v5, Phase 7: part mechanical profiles (sim/mech-profile.js).
+// Base 5-speed ratios (config.js re-exports these as GEAR_RATIOS). torqueMult converts engine force
+// into wheel force; maxSpeedFrac is the gear's redline as a fraction of rated speed. A build's own
+// table scales them by final drive, 1st-gear low range and top-gear ratio (driveline.js gearTable).
+export const BASE_GEAR_RATIOS = Object.freeze([
+  Object.freeze({ gear: 1, maxSpeedFrac: 0.28, torqueMult: 1.85 }),
+  Object.freeze({ gear: 2, maxSpeedFrac: 0.50, torqueMult: 1.48 }),
+  Object.freeze({ gear: 3, maxSpeedFrac: 0.75, torqueMult: 1.15 }),
+  Object.freeze({ gear: 4, maxSpeedFrac: 1.02, torqueMult: 0.90 }),
+  Object.freeze({ gear: 5, maxSpeedFrac: 1.38, torqueMult: 0.65 }),
+]);
+// A locked centre (part-time 4WD engaged) scrubs on high-grip surfaces while turning.
+export const LOCKED_CENTER_BIND = 0.08;
+// Bind scrub force at full steer = bind * BIND_SCRUB * grip * g * mass (high-grip surfaces only).
+export const BIND_SCRUB = 0.25;

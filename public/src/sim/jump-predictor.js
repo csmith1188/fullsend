@@ -47,20 +47,23 @@ export function ballisticZ(z, vz, dt) {
   return z + vz * dt - 0.5 * GRAVITY * dt * dt;
 }
 
-/** Safe normal impact speed for a Lift factor (0..1). */
-export function landingSafeSpeed(liftFactor) {
-  return LANDING_SAFE_BASE + LANDING_SAFE_LIFT * clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
+/**
+ * Safe normal impact speed for a Lift factor (0..1). `travel` (wu/s, part mech profile) is extra
+ * suspension travel: long-travel bypass shocks and arms raise it, stiff sway bars lower it.
+ */
+export function landingSafeSpeed(liftFactor, travel = 0) {
+  return Math.max(0, LANDING_SAFE_BASE + LANDING_SAFE_LIFT * clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX) + (travel || 0));
 }
 
 /** Integrity lost for a normal impact speed. impactMitigation is 1 - Impact Armor. */
-export function landingDamage(impact, liftFactor, impactMitigation = 1) {
-  const excess = Math.max(0, impact - landingSafeSpeed(liftFactor));
+export function landingDamage(impact, liftFactor, impactMitigation = 1, travel = 0) {
+  const excess = Math.max(0, impact - landingSafeSpeed(liftFactor, travel));
   return LANDING_DAMAGE * excess * excess * clamp(impactMitigation, 0, 1);
 }
 
 /** Fraction of horizontal speed the suspension and tyres scrub on a hard landing (armour-free). */
-export function landingScrub(impact, liftFactor) {
-  const excess = Math.max(0, impact - landingSafeSpeed(liftFactor));
+export function landingScrub(impact, liftFactor, travel = 0) {
+  const excess = Math.max(0, impact - landingSafeSpeed(liftFactor, travel));
   return Math.min(LANDING_SCRUB_MAX, excess * LANDING_SCRUB);
 }
 

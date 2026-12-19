@@ -10,5 +10,8 @@ export default {
   "effects": {
     "lift": 1,
     "wearArmor": 2
+  },
+  "mech": {
+    "skid": 0.35
   }
 };

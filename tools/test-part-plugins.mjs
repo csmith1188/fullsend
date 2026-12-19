@@ -60,9 +60,22 @@ function test(name, fn) {
 
 console.log('Running Full Send Part Plugin & Template Verification...\n');
 
+// Phase 7 (part specialization) re-specced Power/Torque on these parts: the free Torque on tyres,
+// lockers and 4WD/AWD drivetrains and the raw Power/Torque on transmissions became mechanical
+// profiles (gearing, grip per material, low range), and the diesel/V8 pair was split into pull vs
+// top end. Prices, weights, IDs and every other stat still match the legacy CSV (decision D5).
+const PHASE7_POWER_TORQUE_RESPEC = new Set([
+  'engine_v8', 'engine_diesel',
+  'trans_auto_low', 'trans_auto_high', 'trans_man_low', 'trans_man_high', 'trans_od_low', 'trans_od_high',
+  'drivetrain_awd', 'drivetrain_4wd_tcase', 'drivetrain_4wd_select', 'opt_lockers',
+  'tires_28', 'tires_36', 'tires_40',
+]);
+// Parts added after the legacy CSV (Phase 7 downforce parts).
+const POST_CSV_PARTS = new Set(['opt_spoiler', 'opt_side_skirts']);
+
 // 1. Parity with legacy parts.csv (+ inventory-only mechanic tools)
-test('All 65 parts auto-discovered; legacy parts.csv values still match', () => {
-  assert.equal(PARTS_LIST.length, 65, 'Expected 65 parts (58 vehicle + 3 tools + 3 trailers + 1 crate)');
+test('All 67 parts auto-discovered; legacy parts.csv values still match', () => {
+  assert.equal(PARTS_LIST.length, 67, 'Expected 67 parts (60 vehicle + 3 tools + 3 trailers + 1 crate)');
   const toolParts = PARTS_LIST.filter((p) => p.slot === 'tool');
   assert.equal(toolParts.length, 3, 'Expected 3 mechanic tools');
   for (const tool of toolParts) {
@@ -90,13 +103,23 @@ test('All 65 parts auto-discovered; legacy parts.csv values still match', () => 
       assert.equal(part.weight, Number(rec.weight));
       assert.equal(part.complexity, Number(rec.complexity));
       for (const k of ['handling', 'lift', 'power', 'torque', 'wearArmor', 'impactArmor']) {
+        if ((k === 'power' || k === 'torque') && PHASE7_POWER_TORQUE_RESPEC.has(id)) continue;
         const expected = Number(rec[k] || 0);
         const actual = Number(part.effects[k] || 0);
         assert.equal(actual, expected, `Stat mismatch ${id}.${k}`);
       }
+      if (PHASE7_POWER_TORQUE_RESPEC.has(id)) {
+        assert.ok(part.mech, `${id}: re-specced Power/Torque must come with a mech profile`);
+      }
       if (rec.transmissionMode.trim()) assert.equal(part.transmissionMode, rec.transmissionMode.trim());
       if (rec.maxGears.trim()) assert.equal(part.maxGears, Number(rec.maxGears.trim()));
       if (rec.drivetrainMode.trim()) assert.equal(part.drivetrainMode, rec.drivetrainMode.trim());
+    }
+    // Every vehicle part is either in the legacy CSV or declared as added after it.
+    const csvIds = new Set(lines.slice(1).map((l) => parseCsvLine(l)[headers.indexOf('id')].trim()));
+    for (const part of PARTS_LIST) {
+      if (part.slot === 'tool' || part.capabilities?.trailer || part.capabilities?.crate) continue;
+      assert.ok(csvIds.has(part.id) || POST_CSV_PARTS.has(part.id), `${part.id} is neither in parts.csv nor in POST_CSV_PARTS`);
     }
   }
 });

@@ -11,5 +11,8 @@ export default {
     "handling": 2,
     "lift": -2
   },
-  "intrinsic": true
+  "intrinsic": true,
+  "mech": {
+    "travel": -4
+  }
 };

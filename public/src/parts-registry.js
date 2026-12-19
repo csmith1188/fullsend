@@ -8,6 +8,7 @@ import {
   COSMETIC_HOOK_SET,
   normalizeHookDescriptor,
 } from './part-hooks.js';
+import { validateMechBlock } from './sim/mech-profile.js';
 
 export const VALID_PART_SLOTS = Object.freeze([
   'frontSuspension',
@@ -179,6 +180,13 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
     }
   }
 
+  // Validate the optional mechanical profile (sim/mech-profile.js): known fields, finite, in range.
+  const mechCheck = validateMechBlock(raw.mech, id);
+  if (!mechCheck.ok) {
+    throw new Error(`[PartsRegistry] ${mechCheck.errors.join('; ')}`);
+  }
+  const mech = mechCheck.value;
+
   // Validate optional meta (transmissionMode, maxGears, drivetrainMode, etc.)
   const meta = raw.meta && typeof raw.meta === 'object' ? { ...raw.meta } : {};
   const transmissionMode = String(meta.transmissionMode ?? raw.transmissionMode ?? '').trim();
@@ -275,6 +283,7 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
     complexity,
     effects,
     intrinsic,
+    mech,
     icon: raw.icon ? String(raw.icon) : `assets/parts/${id}.png`,
     featureLabels,
     capabilities,

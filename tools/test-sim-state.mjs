@@ -40,11 +40,14 @@ function startRace({ mode = 'TIME_TRIAL', mapId = 'canyon-rally', includeAI = fa
 }
 
 /** Drive P1 with the AI through the normal input path, recording what was applied. */
-function drive(race, ticks, recorder = null) {
+function drive(race, ticks, recorder = null, { untilFieldDone = false } = {}) {
   const { state, track } = race;
   const p1 = state.p1;
   if (!p1.ai) initAIProfile(p1, 0, 1.0, 7);
-  for (let k = 0; k < ticks && !(p1.finished || p1.exploded); k++) {
+  const done = () => (untilFieldDone
+    ? state.racers.every((r) => r.finished || r.exploded)
+    : (p1.finished || p1.exploded));
+  for (let k = 0; k < ticks && !done(); k++) {
     const raw = computeAIInput(p1, track, state.racers, p1, 1 / 60, state.totalLaps, state.boulders);
     const input = normalizeRaceInput(withManualShifts(p1, raw));
     recorder?.record('P1', input); // same stream key as PrivateRaceRoom
@@ -53,7 +56,8 @@ function drive(race, ticks, recorder = null) {
   return race;
 }
 
-const field = drive(startRace({ mode: 'TOURNAMENT', mapId: 'diablo-bypass', includeAI: true }), 60 * 60);
+// Field coverage: keep the AI field running even if P1 wrecks, so lap-completion fields appear.
+const field = drive(startRace({ mode: 'TOURNAMENT', mapId: 'diablo-bypass', includeAI: true }), 60 * 60, null, { untilFieldDone: true });
 
 // Races strip trailers, so tow one on an open strip to cover the trailer fields.
 const towing = (() => {
