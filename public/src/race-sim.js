@@ -43,7 +43,8 @@ import {
   specScalars,
 } from './sim/state-fields.js';
 
-export const SIM_PROTOCOL_VERSION = 4;
+// 5: physics v5 force model (real mass, P/T/CdA, no speed caps). v4 replays and sessions are rejected.
+export const SIM_PROTOCOL_VERSION = 5;
 export { EXTRA_PARTS, detachRaceExtras, reattachRaceExtras, buildRaceExtrasStash } from './race-extras.js';
 export const FIXED_DT = 1 / 60;
 export const MAX_REPLAY_TICKS = 60 * 60 * 15; // 15 minutes max per race

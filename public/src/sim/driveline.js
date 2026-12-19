@@ -1,0 +1,246 @@
+// Engine, gearbox and drive-force helpers.
+// Isomorphic: shared by browser, server and tools. No DOM access.
+
+import {
+  FIRST_GEAR_RATIO, TORQUE_FLAT_SCALE, WHEEL_TORQUE_REF_SPEED, POWER_INFLUENCE_LOW, POWER_INFLUENCE_HIGH,
+  TORQUE_INFLUENCE_LOW, TORQUE_INFLUENCE_HIGH, MIN_DRIVE_OUTPUT, ROLL_RESIST, GRADE_RESIST, ROUGH_RESIST,
+  AERO_RESIST_COEFF, TORQUE_ACCEL_SCALE, POWER_SPEED_COEFF, WEIGHT_SPEED_EXP, OVERWEIGHT_SPEED_PENALTY,
+} from './constants.js';
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+export function enginePowerFromDelta(dPower) {
+  return Math.max(0.45, 1 + (dPower ?? 0) * 0.55);
+}
+
+export function torqueFlatFromDelta(dTorque) {
+  return (dTorque ?? 0) * TORQUE_FLAT_SCALE;
+}
+
+/**
+ * Speed-dependent wheel torque: both Power and Torque benefit from gearing,
+ * with Torque dominating low-speed pulling and Power dominating high-speed acceleration.
+ */
+export function wheelTorque(enginePower, torqueFlat, gearRatio, forwardSpeed = 0) {
+  const speedProgress = clamp(Math.max(0, forwardSpeed || 0) / WHEEL_TORQUE_REF_SPEED, 0, 1);
+  const powerInfluence = POWER_INFLUENCE_LOW + (POWER_INFLUENCE_HIGH - POWER_INFLUENCE_LOW) * speedProgress;
+  const torqueInfluence = TORQUE_INFLUENCE_LOW + (TORQUE_INFLUENCE_HIGH - TORQUE_INFLUENCE_LOW) * speedProgress;
+  const driveOutput = Math.max(
+    MIN_DRIVE_OUTPUT,
+    1 + ((enginePower ?? 1) - 1) * powerInfluence + (torqueFlat ?? 0) * torqueInfluence
+  );
+  return gearRatio * driveOutput;
+}
+
+/** Race mass. Overweight builds fold into the same resistance the torque has to beat. */
+export function effectiveMass(weightFactor, overweightRatio = 0) {
+  const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
+  const overweight = Math.max(0, overweightRatio ?? 0);
+  return clamp(weight * (1 + overweight * 0.5), 0.65, 2.4);
+}
+
+/** Rolling, grade, dirt-mound (mass-scaled) and aerodynamic (speed^2) resistance. */
+export function driveResistance({ weight, slope = 0, roughness = 0, onDirt = false, forwardSpeed = 0 } = {}) {
+  const mass = Math.max(0.65, weight ?? 1);
+  const roll = ROLL_RESIST * mass;
+  const grade = Math.max(0, slope || 0) * GRADE_RESIST * mass;
+  const rough = onDirt ? Math.max(0, (roughness || 0) - 0.12) * ROUGH_RESIST * mass : 0;
+  const speedNorm = Math.max(0, forwardSpeed || 0) / WHEEL_TORQUE_REF_SPEED;
+  const aero = AERO_RESIST_COEFF * speedNorm * speedNorm;
+  return roll + grade + rough + aero;
+}
+
+/** Net torque divided by mass, in world units/s^2. */
+export function torqueAccel(deliveredTorque, resistance, weight, scale = TORQUE_ACCEL_SCALE) {
+  const mass = Math.max(0.65, weight ?? 1);
+  return Math.max(0, (deliveredTorque ?? 0) - (resistance ?? 0)) / mass * scale;
+}
+
+/** Wheel torque per unit mass. Dirt mounds and climb limits read this. */
+export function drivePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio = 0, forwardSpeed = 0) {
+  const mass = effectiveMass(weightFactor, overweightRatio);
+  return wheelTorque(enginePower, torqueFlat, gearRatio, forwardSpeed) / mass;
+}
+
+export function resistancePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio = 0, forwardSpeed = 0) {
+  return drivePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio, forwardSpeed);
+}
+
+/** Rated asphalt speed in 4th gear from Power delta and weight (Torque affects acceleration/pull, not rated cap). */
+export function ratedTopSpeed(baseTop, powerDelta, weightFactor, overweightRatio = 0) {
+  const powerScale = Math.max(0.55, 1 + (powerDelta ?? 0) * POWER_SPEED_COEFF);
+  const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
+  const overweight = Math.min(0.55, Math.max(0, overweightRatio ?? 0));
+  return baseTop
+    * powerScale
+    * Math.pow(weight, -WEIGHT_SPEED_EXP)
+    * (1 - overweight * OVERWEIGHT_SPEED_PENALTY);
+}
+
+/** 1st-gear launch accel on flat pavement (0 MPH), for the garage readout. */
+export function launchAccel(enginePower, torqueFlat, weightFactor, overweightRatio = 0, firstGearRatio = FIRST_GEAR_RATIO) {
+  const mass = effectiveMass(weightFactor, overweightRatio);
+  const delivered = wheelTorque(enginePower, torqueFlat, firstGearRatio, 0);
+  return torqueAccel(delivered, ROLL_RESIST * mass, mass);
+}
+
+// ---------------------------------------------------------------------------
+// Physics v5 driveline.
+// ---------------------------------------------------------------------------
+
+import {
+  GRAVITY, RATED_REF_SPEED, NEUTRAL_POWER, C_ROLL_PAVEMENT, K_AERO, NEUTRAL_FIRST_GEAR_FORCE,
+  TORQUE_HIGH_RATIO, TORQUE_BLEND_LOW_RPM, TORQUE_BLEND_HIGH_RPM, LUG_RPM, LUG_FLOOR,
+  OVER_REV_FALLOFF, MIN_DRIVE_SPEED, MIN_GEAR_SPEED_RANGE, POWER_STAT_GAIN, TORQUE_STAT_GAIN,
+  TORQUE_STAT_FLOOR, MASS_MIN, MASS_MAX, DRIVEN_AXLE_SHARE, GUARD_MAX_SPEED, GUARD_MAX_VZ,
+  TORQUE_HIGH_STAT_GAIN, TORQUE_HIGH_FLOOR,
+} from './constants.js';
+
+/** Race mass from build weight in lb (1.0 = 4,600 lb). */
+export function massFromWeight(weightLb) {
+  const lb = Number.isFinite(weightLb) && weightLb > 0 ? weightLb : 4600;
+  return clamp(lb / 4600, MASS_MIN, MASS_MAX);
+}
+
+export function powerFromDelta(dPower, gain = POWER_STAT_GAIN) {
+  return NEUTRAL_POWER * Math.exp(gain * (dPower ?? 0));
+}
+
+export function aeroForce(cda, speed) {
+  return K_AERO * (cda ?? 1) * speed * Math.abs(speed);
+}
+
+/** Speed where wheel power meets rolling + aero resistance on flat ground. Deterministic bisection. */
+export function solveRatedSpeed({ power, mass, cda = 1, cRoll = C_ROLL_PAVEMENT }) {
+  let lo = 1;
+  let hi = 4000;
+  for (let i = 0; i < 64; i++) {
+    const v = (lo + hi) / 2;
+    if (power / v > cRoll * mass + K_AERO * cda * v * v) lo = v;
+    else hi = v;
+  }
+  return (lo + hi) / 2;
+}
+
+const NEUTRAL_RATED = solveRatedSpeed({ power: NEUTRAL_POWER, mass: 1, cda: 1 });
+/** Neutral low-rpm torque, as a multiple of the force needed at rated speed. */
+export const TORQUE_LOW_NEUTRAL_RATIO = NEUTRAL_FIRST_GEAR_FORCE / (FIRST_GEAR_RATIO * (NEUTRAL_POWER / NEUTRAL_RATED));
+
+/**
+ * Everything the force model needs from a build. Gear ranges scale with rated speed (a faster
+ * build is geared longer), so wheel torque per gear scales with P / ratedSpeed.
+ */
+export function drivelineSpec({ dPower = 0, dTorque = 0, mass = 1, cda = 1, powerScale = 1, torqueScale = 1, tuning = null }) {
+  // `tuning` overrides the fitted stat mapping. tools/physics-lab/fit.mjs only.
+  const powerGain = tuning?.powerStatGain ?? POWER_STAT_GAIN;
+  const torqueGain = tuning?.torqueStatGain ?? TORQUE_STAT_GAIN;
+  const highRatio = tuning?.torqueHighRatio ?? TORQUE_HIGH_RATIO;
+  const highGain = tuning?.torqueHighStatGain ?? TORQUE_HIGH_STAT_GAIN;
+  const lowRatio = tuning?.firstGearForce != null
+    ? tuning.firstGearForce / (FIRST_GEAR_RATIO * (NEUTRAL_POWER / NEUTRAL_RATED))
+    : TORQUE_LOW_NEUTRAL_RATIO;
+  const P = powerFromDelta(dPower, powerGain) * powerScale;
+  const ratedSpeed = solveRatedSpeed({ power: P, mass, cda });
+  const forceAtRated = P / ratedSpeed;
+  const torqueStat = Math.max(TORQUE_STAT_FLOOR, 1 + torqueGain * dTorque);
+  const T = lowRatio * torqueStat * forceAtRated * torqueScale;
+  const Thigh = Math.max(TORQUE_HIGH_FLOOR, highRatio * (1 + highGain * dTorque)) * forceAtRated * torqueScale;
+  const launch = Math.max(0, FIRST_GEAR_RATIO * T - C_ROLL_PAVEMENT * mass) / mass;
+  return { P, T, Thigh, mass, cda, ratedSpeed, launchAccel: launch };
+}
+
+/** Engine speed as a fraction of the current gear's range (1 = redline). */
+export function gearRpm(speed, ratedSpeed, maxSpeedFrac) {
+  return Math.max(0, speed) / Math.max(MIN_GEAR_SPEED_RANGE, (ratedSpeed || RATED_REF_SPEED) * maxSpeedFrac);
+}
+
+function torqueBlend(rpm) {
+  return clamp((rpm - TORQUE_BLEND_LOW_RPM) / (TORQUE_BLEND_HIGH_RPM - TORQUE_BLEND_LOW_RPM), 0, 1);
+}
+
+export function powerCurve(rpm) {
+  return rpm <= 1 ? 1 : Math.max(0, 1 - OVER_REV_FALLOFF * (rpm - 1));
+}
+
+/**
+ * Wheel force the engine can deliver through one gear at `speed` (>= 0), before traction:
+ * min(torque * ratio * curve(rpm), P * curve(rpm) / v).
+ */
+export function engineDriveForce({ P, T, Thigh }, gearRatio, rpm, speed, { gear = 1, powerMult = 1 } = {}) {
+  const tLow = T * powerMult;
+  const tHigh = Math.max(tLow, Thigh * powerMult);
+  let torque = gearRatio * (tLow + (tHigh - tLow) * torqueBlend(rpm));
+  if (gear >= 2 && rpm < LUG_RPM) torque *= LUG_FLOOR + (1 - LUG_FLOOR) * (rpm / LUG_RPM);
+  const power = (P * powerMult * powerCurve(rpm)) / Math.max(Math.abs(speed), MIN_DRIVE_SPEED);
+  return Math.max(0, Math.min(torque, power));
+}
+
+/** Most force the driven tyres can put down. */
+export function tractionLimit(mass, peakGrip, driveMode, normalScale = 1) {
+  const share = DRIVEN_AXLE_SHARE[driveMode] ?? DRIVEN_AXLE_SHARE.AWD;
+  return peakGrip * GRAVITY * mass * share * normalScale;
+}
+
+/** Along-slope and normal components of gravity for a rise/run slope. */
+export function slopeSin(slope) {
+  return slope / Math.sqrt(1 + slope * slope);
+}
+
+export function slopeCos(slope) {
+  return 1 / Math.sqrt(1 + slope * slope);
+}
+
+/**
+ * Integrate one tick of longitudinal motion. `propulsive` (drive + gravity) is signed;
+ * `resist` (rolling, aero, brakes, terrain) is a magnitude that opposes motion. Resistance can
+ * bring the car to rest and hold it there, but never pushes it backwards.
+ */
+export function stepLongitudinal(speed, propulsive, resist, mass, dt) {
+  const m = Math.max(MASS_MIN, mass);
+  const v = speed + (propulsive / m) * dt;
+  const stop = (Math.max(0, resist) / m) * dt;
+  if (Math.abs(v) <= stop) return 0;
+  return v > 0 ? v - stop : v + stop;
+}
+
+/** Trip counter for the outlier guard. Not simulation state: tools read and reset it. */
+export const physicsGuard = { trips: 0, last: null };
+
+/** Returns a factor <= 1 that brings speed and vz inside the guard, counting any trip. */
+export function guardSpeedScale(speed, reason = 'speed') {
+  if (!Number.isFinite(speed)) {
+    physicsGuard.trips += 1;
+    physicsGuard.last = `${reason}:nonfinite`;
+    return 0;
+  }
+  const limit = reason === 'vz' ? GUARD_MAX_VZ : GUARD_MAX_SPEED;
+  if (Math.abs(speed) <= limit) return 1;
+  physicsGuard.trips += 1;
+  physicsGuard.last = `${reason}:${Math.round(speed)}`;
+  return limit / Math.abs(speed);
+}
+
+const derivedDriveline = new WeakMap();
+
+/**
+ * P, T and Thigh for a spec. Build specs carry them; a bare preset (no P) is solved so that its
+ * own topSpeed is the equilibrium, which keeps legacy presets at their listed pace.
+ */
+export function drivelineFromSpec(spec) {
+  if (Number.isFinite(spec.P) && Number.isFinite(spec.T) && Number.isFinite(spec.Thigh)) return spec;
+  let out = derivedDriveline.get(spec);
+  if (!out) {
+    const mass = clamp(spec.mass ?? spec.weightFactor ?? 1, MASS_MIN, MASS_MAX);
+    const cda = spec.cda ?? 1;
+    const v = Math.max(MIN_GEAR_SPEED_RANGE, spec.topSpeed || RATED_REF_SPEED);
+    const P = v * (C_ROLL_PAVEMENT * mass + K_AERO * cda * v * v);
+    const dTorque = (spec.torqueFlat ?? 0) / 0.40;
+    const torqueStat = Math.max(TORQUE_STAT_FLOOR, 1 + TORQUE_STAT_GAIN * dTorque);
+    const Thigh = Math.max(TORQUE_HIGH_FLOOR, TORQUE_HIGH_RATIO * (1 + TORQUE_HIGH_STAT_GAIN * dTorque)) * (P / v);
+    out = { P, T: TORQUE_LOW_NEUTRAL_RATIO * torqueStat * (P / v), Thigh, mass, cda };
+    derivedDriveline.set(spec, out);
+  }
+  return out;
+}

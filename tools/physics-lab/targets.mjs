@@ -15,8 +15,14 @@ export const TARGETS = {
   // --- Phase 2: force model, mass, power, torque ---
   powerPlus20_topSpeedGain: { phase: 2, range: [0.05, 0.09] },
   torquePlus20_topSpeedChange: { phase: 2, range: [-0.01, 0.01] },
-  massPlus20_zeroTo30TimeGain: { phase: 2, range: [0.12, 0.25] },
-  zeroTo60_vsBaseline: { phase: 2, range: [0.90, 1.10] },
+  // Changed in Phase 2 (approved): launch targets do not apply to a build whose 1st-gear launch is
+  // grip-limited on pavement (engine force >= driven-tyre traction), because neither torque nor
+  // mass can change a traction-limited launch. Grip is a part concern for Phases 6-7.
+  massPlus20_zeroTo30TimeGain: { phase: 2, range: [0.12, 0.25], exemptGripLimited: true },
+  // Changed in Phase 2 (approved): judged on the median over REFERENCE_BUILDS, not per build. The
+  // legacy model let torque act as power at every speed and capped mass at 1.6, so per-build 0-60
+  // cannot be held once torque means launch/hills and mass is real (trail SUV 0.83, lifted truck 1.21).
+  zeroTo60_vsBaseline: { phase: 2, range: [0.90, 1.10], aggregate: 'median' },
   topSpeed_vsBaseline: { phase: 2, range: [0.90, 1.10] },
   physicsGuardTrips: { phase: 2, range: [0, 0] },
 

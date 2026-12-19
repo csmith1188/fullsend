@@ -3,14 +3,8 @@
 
 import { computeBuildStats, normalizeQualityId, runSimHook } from './parts-data.js';
 import { buildAiTemplatesMap } from './vehicle-templates.js';
-import {
-  enginePowerFromDelta,
-  torqueFlatFromDelta,
-  ratedTopSpeed,
-  launchAccel,
-  FIRST_GEAR_RATIO,
-  TORQUE_FLAT_SCALE,
-} from './physics.js';
+import { enginePowerFromDelta, torqueFlatFromDelta, massFromWeight, drivelineSpec } from './sim/driveline.js';
+import { TORQUE_FLAT_SCALE, OVERWEIGHT_LIFT_LOSS } from './sim/constants.js';
 
 export const SCREEN_W = 480;
 export const SCREEN_H = 270;
@@ -381,12 +375,25 @@ export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale =
   const enginePower = Math.max(0.45, powerFactor);
   const torqueFlat = (torqueFactor - 1) * TORQUE_FLAT_SCALE;
   const weightFactor = baseSpec.weightFactor ?? 1.0;
+  // Rated speed scales roughly with P^0.4, so difficulty's speed scale becomes a power scale.
+  const drive = drivelineSpec({
+    dPower: dSpeed,
+    dTorque: torqueFactor - 1,
+    mass: weightFactor,
+    cda: baseSpec.cda ?? 1,
+    powerScale: Math.pow(Math.max(0.5, difficultyScale), 2.5),
+  });
 
   return {
     ...baseSpec,
     baseAccel: baseSpec.accel * (1 + diffDelta * 1.3),
-    topSpeed: ratedTopSpeed(baseSpec.topSpeed, dSpeed, weightFactor, 0) * difficultyScale,
-    accel: launchAccel(enginePower, torqueFlat, weightFactor, 0, FIRST_GEAR_RATIO),
+    topSpeed: drive.ratedSpeed,
+    accel: drive.launchAccel,
+    P: drive.P,
+    T: drive.T,
+    Thigh: drive.Thigh,
+    mass: drive.mass,
+    cda: drive.cda,
     dPower: dSpeed,
     torqueFactor,
     powerFactor,
@@ -410,18 +417,33 @@ export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale =
 /**
  * Apply computed Chassis + Parts + Quality stats from computeBuildStats(build)
  * onto the player's base vehicle spec.
- * Acceleration, top speed, and handling are derived from Weight, Torque, and Power.
+ *
+ * Physics v5: mass is the real build weight (1.0 = 4,600 lb); Power sets wheel power P, Torque
+ * sets low-rpm wheel torque T, and the rated top speed is the flat-pavement equilibrium of P
+ * against rolling and aero resistance. Overweight builds sag (less lift) and lose handling;
+ * the extra weight is already in the mass.
+ *
+ * `lab` scales P, T or mass before the speed is solved. Physics-lab sweeps only.
  */
-export function applyBuildToSpec(baseSpec, buildStats) {
+export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
   const dPower = (buildStats.powerNorm - 0.5) * 2;       // [-0.9 .. +1.0]
   const dTorque = (buildStats.torqueNorm - 0.5) * 2;
   const dHandling = (buildStats.handlingNorm - 0.5) * 2;
   const lift = buildStats.liftNorm;
 
-  // Calibrated around 4,600 lbs (starter 4-Door SUV with axles & steering) so baseline controls stay identical
-  const weightFactor = Math.max(0.65, Math.min(1.60, (buildStats.totalWeight || 4600) / 4600));
+  const mass = massFromWeight(buildStats.totalWeight || 4600) * (lab?.massScale ?? 1);
+  const weightFactor = mass;
   const isOverweight = Boolean(buildStats.isOverweight) && buildStats.totalWeight > buildStats.maxWeight;
   const overweight = isOverweight ? Math.min(0.55, Math.max(0, buildStats.overweightRatio || 0)) : 0;
+  const drive = drivelineSpec({
+    dPower,
+    dTorque,
+    mass,
+    cda: baseSpec.cda ?? 1,
+    powerScale: lab?.powerScale ?? 1,
+    torqueScale: lab?.torqueScale ?? 1,
+    tuning: lab?.tuning ?? null,
+  });
 
   const enginePower = enginePowerFromDelta(dPower);
   const torqueFlat = torqueFlatFromDelta(dTorque);
@@ -435,8 +457,13 @@ export function applyBuildToSpec(baseSpec, buildStats) {
     ...baseSpec,
     baseAccel: baseSpec.accel,
     body: buildStats.body,
-    topSpeed: ratedTopSpeed(baseSpec.topSpeed, dPower, weightFactor, overweight),
-    accel: launchAccel(enginePower, torqueFlat, weightFactor, overweight, FIRST_GEAR_RATIO),
+    topSpeed: drive.ratedSpeed,
+    accel: drive.launchAccel,
+    P: drive.P,
+    T: drive.T,
+    Thigh: drive.Thigh,
+    mass: drive.mass,
+    cda: drive.cda,
     dPower,
     torqueFactor,
     powerFactor,
@@ -444,7 +471,7 @@ export function applyBuildToSpec(baseSpec, buildStats) {
     torqueFlat,
     handling: baseSpec.handling * Math.max(0.80, (1 + dHandling * 0.24) * handlingWeightMult),
     handlingFactor: Math.max(0.78, (1 + dHandling * 0.34) * handlingWeightMult),
-    liftFactor: lift,
+    liftFactor: lift * (1 - OVERWEIGHT_LIFT_LOSS * overweight),
     weightFactor,
     weightWearMult,
     overweightRatio: overweight,

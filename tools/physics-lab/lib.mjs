@@ -71,9 +71,10 @@ export function labBuilds(sim) {
 }
 
 /** Put a real build on a strip, rolling at `speed` along +x. */
-export function spawnOnStrip(sim, build, strip, { speed = 0, gear = 1, transmission = null, seed = 1 } = {}) {
+export function spawnOnStrip(sim, build, strip, { speed = 0, gear = 1, transmission = null, seed = 1, lab = null } = {}) {
   const stats = sim.parts.computeBuildStats(build);
-  const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], stats);
+  // `lab` (P/T/mass scales, stat-mapping tuning) is understood by physics v5 and ignored by legacy.
+  const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], stats, lab);
   const mode = transmission || spec.transmissionMode;
   const racer = sim.physics.createRacer(
     mode === 'MANUAL' ? { ...spec, maxGears: 5 } : spec,

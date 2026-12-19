@@ -17,75 +17,24 @@ import {
   compilePartHooksFromBuild,
   runSimHook,
 } from './parts-data.js';
+export * from './sim/constants.js';
+export * from './sim/driveline.js';
+export * from './sim/materials.js';
+import {
+  REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE,
+  LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH,
+} from './sim/constants.js';
+import {
+  drivelineFromSpec, gearRpm, engineDriveForce, tractionLimit, slopeSin, slopeCos, aeroForce,
+  stepLongitudinal, guardSpeedScale,
+} from './sim/driveline.js';
+import {
+  computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff,
+} from './sim/materials.js';
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
-
-/**
- * Water speed multiplier proportional to how deep the car is submerged (0 = dry/mud, 1 = fully under).
- */
-export function computeWaterSpeedScale(submersionRatio) {
-  const sub = clamp(submersionRatio || 0, 0, 1);
-  return 1.0 - sub * 0.72;
-}
-
-/**
- * Slope variance that separates a smooth dirt groove from rippled mound flanks.
- * Steady climbs count less than cross-slope and sudden pitch changes.
- */
-export function terrainRoughness(absLatSlope, pitchAngle, pitchChange) {
-  return clamp(
-    (absLatSlope || 0) * 1.15 +
-      (pitchChange || 0) * 2.4 +
-      Math.max(0, (pitchAngle || 0) - 0.08) * 0.55,
-    0,
-    1.6
-  );
-}
-
-/** 4th gear converts a neutral engine into the rated-speed torque. */
-export const RATED_GEAR_RATIO = 0.90;
-/** 1st gear ratio. Launch accel for a neutral 4,600 lb car is calibrated to this. */
-export const FIRST_GEAR_RATIO = 1.85;
-/** Reverse is a shorter ratio than 1st. */
-export const REVERSE_GEAR_RATIO = 2.35;
-/** Flat torque points land as this much wheel torque at the normalized midpoint of 0. */
-export const TORQUE_FLAT_SCALE = 0.40;
-/** Power's direct influence on rated top speed (was 0.21). */
-export const POWER_SPEED_COEFF = 0.40;
-/** Weight's reduced direct exponent on rated top speed (was 0.28). */
-export const WEIGHT_SPEED_EXP = 0.10;
-/** Overweight rated top-speed penalty multiplier. */
-export const OVERWEIGHT_SPEED_PENALTY = 0.28;
-/** Fixed neutral reference speed (82 MPH = 192.1875 world u/s) for Power/Torque speed blending & aero drag. */
-export const WHEEL_TORQUE_REF_SPEED = 192.1875;
-/** Speed-dependent Power vs. Torque influence weights in wheelTorque(). */
-export const POWER_INFLUENCE_LOW = 0.35;
-export const POWER_INFLUENCE_HIGH = 1.00;
-export const TORQUE_INFLUENCE_LOW = 1.50;
-export const TORQUE_INFLUENCE_HIGH = 0.65;
-/** Floor on normalized drive output so negative Power/Torque can never yield zero/negative thrust. */
-export const MIN_DRIVE_OUTPUT = 0.25;
-/** Rolling resistance, scaled by mass. Paid in every gear before the car can accelerate. */
-export const ROLL_RESIST = 0.22;
-/** Uphill grade resistance per unit of slope, scaled by mass. */
-export const GRADE_RESIST = 1.85;
-/** Extra dirt-mound resistance per unit of roughness above the groove floor. */
-export const ROUGH_RESIST = 0.35;
-/** High-speed aerodynamic resistance at WHEEL_TORQUE_REF_SPEED (scales with speed^2, mass-independent). */
-export const AERO_RESIST_COEFF = 0.08;
-/** How much positive flat torque raises the lugging floor in tall gears (3rd-5th). */
-export const TORQUE_LUG_RELIEF = 0.25;
-/** Maximum boosted gear cap fraction (prevents stacked 5th-gear * 1.25 runaway). */
-export const BOOST_MAX_GEAR_CAP_FRAC = 1.42;
-/** Maximum drift-boosted gear cap fraction. */
-export const DRIFT_BOOST_MAX_GEAR_CAP_FRAC = 1.24;
-/**
- * World units/s^2 per unit of net torque/weight.
- * Neutral 1st gear (ratio 1.85, no flat torque, weight 1) launches at 159.375 * 0.42.
- */
-export const TORQUE_ACCEL_SCALE = (159.375 * 0.42) / (FIRST_GEAR_RATIO - ROLL_RESIST);
 
 /** Manual turbo boost integrity drain per second before Wear Armor. */
 export const MANUAL_BOOST_WEAR_RATE = 25.5;
@@ -142,113 +91,22 @@ export function computeDriftWearRate(weightFactor, speed, wearArmor = 0) {
   return DRIFT_WEAR_BASE_RATE * weightScale * speedScale * wearMitigation;
 }
 
-export function enginePowerFromDelta(dPower) {
-  return Math.max(0.45, 1 + (dPower ?? 0) * 0.55);
-}
-
-export function torqueFlatFromDelta(dTorque) {
-  return (dTorque ?? 0) * TORQUE_FLAT_SCALE;
-}
-
 /**
- * Speed-dependent wheel torque: both Power and Torque benefit from gearing,
- * with Torque dominating low-speed pulling and Power dominating high-speed acceleration.
+ * The automatic box only upshifts when the next gear pulls at least as hard at this speed, so it
+ * never shifts into a gear that cannot hold the current pace (power-limited, not torque-limited).
  */
-export function wheelTorque(enginePower, torqueFlat, gearRatio, forwardSpeed = 0) {
-  const speedProgress = clamp(Math.max(0, forwardSpeed || 0) / WHEEL_TORQUE_REF_SPEED, 0, 1);
-  const powerInfluence = POWER_INFLUENCE_LOW + (POWER_INFLUENCE_HIGH - POWER_INFLUENCE_LOW) * speedProgress;
-  const torqueInfluence = TORQUE_INFLUENCE_LOW + (TORQUE_INFLUENCE_HIGH - TORQUE_INFLUENCE_LOW) * speedProgress;
-  const driveOutput = Math.max(
-    MIN_DRIVE_OUTPUT,
-    1 + ((enginePower ?? 1) - 1) * powerInfluence + (torqueFlat ?? 0) * torqueInfluence
-  );
-  return gearRatio * driveOutput;
-}
-
-/** Race mass. Overweight builds fold into the same resistance the torque has to beat. */
-export function effectiveMass(weightFactor, overweightRatio = 0) {
-  const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
-  const overweight = Math.max(0, overweightRatio ?? 0);
-  return clamp(weight * (1 + overweight * 0.5), 0.65, 2.4);
-}
-
-/** Rolling, grade, dirt-mound (mass-scaled) and aerodynamic (speed^2) resistance. */
-export function driveResistance({ weight, slope = 0, roughness = 0, onDirt = false, forwardSpeed = 0 } = {}) {
-  const mass = Math.max(0.65, weight ?? 1);
-  const roll = ROLL_RESIST * mass;
-  const grade = Math.max(0, slope || 0) * GRADE_RESIST * mass;
-  const rough = onDirt ? Math.max(0, (roughness || 0) - 0.12) * ROUGH_RESIST * mass : 0;
-  const speedNorm = Math.max(0, forwardSpeed || 0) / WHEEL_TORQUE_REF_SPEED;
-  const aero = AERO_RESIST_COEFF * speedNorm * speedNorm;
-  return roll + grade + rough + aero;
-}
-
-/** Net torque divided by mass, in world units/s^2. */
-export function torqueAccel(deliveredTorque, resistance, weight, scale = TORQUE_ACCEL_SCALE) {
-  const mass = Math.max(0.65, weight ?? 1);
-  return Math.max(0, (deliveredTorque ?? 0) - (resistance ?? 0)) / mass * scale;
-}
-
-/** Wheel torque per unit mass. Dirt mounds and climb limits read this. */
-export function drivePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio = 0, forwardSpeed = 0) {
-  const mass = effectiveMass(weightFactor, overweightRatio);
-  return wheelTorque(enginePower, torqueFlat, gearRatio, forwardSpeed) / mass;
-}
-
-export function resistancePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio = 0, forwardSpeed = 0) {
-  return drivePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio, forwardSpeed);
-}
-
-/** Rated asphalt speed in 4th gear from Power delta and weight (Torque affects acceleration/pull, not rated cap). */
-export function ratedTopSpeed(baseTop, powerDelta, weightFactor, overweightRatio = 0) {
-  const powerScale = Math.max(0.55, 1 + (powerDelta ?? 0) * POWER_SPEED_COEFF);
-  const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
-  const overweight = Math.min(0.55, Math.max(0, overweightRatio ?? 0));
-  return baseTop
-    * powerScale
-    * Math.pow(weight, -WEIGHT_SPEED_EXP)
-    * (1 - overweight * OVERWEIGHT_SPEED_PENALTY);
-}
-
-/** 1st-gear launch accel on flat pavement (0 MPH), for the garage readout. */
-export function launchAccel(enginePower, torqueFlat, weightFactor, overweightRatio = 0, firstGearRatio = FIRST_GEAR_RATIO) {
-  const mass = effectiveMass(weightFactor, overweightRatio);
-  const delivered = wheelTorque(enginePower, torqueFlat, firstGearRatio, 0);
-  return torqueAccel(delivered, ROLL_RESIST * mass, mass);
-}
-
-/** Low-lift vehicles bottom out on berms and hard landings. High lift soaks the hit. */
-export function lowLiftVulnerability(liftFactor) {
-  return 1.35 - clamp(liftFactor ?? 0.5, 0, 1) * 0.75;
-}
-
-/** Off-road camber pull. Light, low-lift cars slot into the groove; heavy lifted rigs do not. */
-export function offroadCamberScale(liftFactor, weightFactor) {
-  const lift = clamp(liftFactor ?? 0.5, 0, 1);
-  const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
-  return clamp((1.15 - lift) / weight, 0.35, 1.40);
-}
-
-/**
- * Dirt speed, drag, and wear. A smooth groove stays near packed-dirt speed.
- * Rough mounds fall back to the lift curve and cost speed unless push is high.
- */
-export function dirtResistance(liftFactor, roughness, push) {
-  const lift = clamp(liftFactor ?? 0.5, 0, 1);
-  const liftCurve = Math.pow(lift, 2.3);
-  const liftSpeed = 0.58 + 0.60 * liftCurve;
-  const smoothSpeed = 0.94;
-  // The trough has some width. Only real mound roughness falls back to the lift curve.
-  const roughBlend = clamp(((roughness || 0) - 0.16) / 0.85, 0, 1);
-  let speedMult = smoothSpeed + (liftSpeed - smoothSpeed) * roughBlend;
-  const resistScale = clamp(Math.max(0, (roughness || 0) - 0.12) / Math.max(0.45, push || 0.45), 0, 1.15);
-  speedMult *= 1 - resistScale * 0.24;
-  speedMult = clamp(speedMult, 0.42, 0.96);
-  return {
-    speedMult,
-    dragMult: 1 + resistScale * 0.75,
-    wearPitch: 0.05 + Math.max(0, (roughness || 0) - 0.12) * 1.9,
-  };
+function autoUpshiftPays(spec, gear, speed, lostGear) {
+  let next = gear + 1;
+  if (lostGear != null && next === lostGear) next += 1;
+  const cur = GEAR_RATIOS[clamp(gear - 1, 0, GEAR_RATIOS.length - 1)];
+  const nxt = GEAR_RATIOS[clamp(next - 1, 0, GEAR_RATIOS.length - 1)];
+  if (!cur || !nxt || nxt === cur) return true;
+  const driveline = drivelineFromSpec(spec);
+  const rated = spec.topSpeed || RATED_REF_SPEED;
+  const v = Math.max(0, speed);
+  const fCur = engineDriveForce(driveline, cur.torqueMult, gearRpm(v, rated, cur.maxSpeedFrac), v, { gear });
+  const fNext = engineDriveForce(driveline, nxt.torqueMult, gearRpm(v, rated, nxt.maxSpeedFrac), v, { gear: next });
+  return fNext >= fCur * 0.98;
 }
 
 function nextValidManualGear(curGear, dir, lostGear, maxGears = GEAR_RATIOS.length) {
@@ -1286,7 +1144,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // downshift when slowing, climbing grades, or dropping out of overdrive powerband
     const upshiftRpm = racer.gear === 4 ? 0.95 : 0.91;
     const canEnterOverdrive = racer.gear < 4 || racer.prevFwdSlope < 0.04;
-    if (racer.rpm > upshiftRpm && racer.gear < maxGears && oldFwdSpeed > 24 && canEnterOverdrive) {
+    if (
+      racer.rpm > upshiftRpm && racer.gear < maxGears && oldFwdSpeed > 24 && canEnterOverdrive &&
+      autoUpshiftPays(spec, racer.gear, oldFwdSpeed, racer.lostGear)
+    ) {
       racer.gear += 1;
       racer.shiftCooldown = 0.22;
     } else if (
@@ -1306,50 +1167,47 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   let isReversing = false;
 
   if (racer.airborne) {
-    // Airborne horizontal physics: minimal air drag, no surface slowdown, and no mid-air boost thrust
-    // (boost increases engine power, which only drives the vehicle when wheels are grounded).
-    const airDrag = input.brake > 0 ? 0.22 : 0.08;
-    fwdSpeed -= fwdSpeed * airDrag * dt;
+    // Airborne: aero only. No drive, brakes or boost thrust (they need the wheels on the ground).
+    const airMass = clamp(drivelineFromSpec(spec).mass ?? spec.weightFactor ?? 1, MASS_MIN, MASS_MAX);
+    fwdSpeed = stepLongitudinal(fwdSpeed, 0, aeroForce(spec.cda ?? 1, Math.abs(fwdSpeed)), airMass, dt);
     latSpeed *= Math.exp(-0.9 * dt);
   } else {
     // Grounded acceleration, braking, lift damage, slope gravity & boost.
     // The gearbox converts speed-blended Power & Torque into wheel torque.
     // Boost adds full-authority engine power through the gearbox so acceleration,
     // climb push, and dirt push scale naturally with gearing, mass, and traction.
-    const baseEnginePower = spec.enginePower ?? spec.powerFactor ?? 1.0;
+    // Physics v5: one signed sum of longitudinal forces.
+    //   m * dv/dt = drive - rolling - terrain - aero - brakes - m * g * sin(grade)
+    // Drive is min(torque through the gear, power / speed, traction). Resistances can stop the car
+    // and hold it, never push it backwards. No speed caps: top speed is where drive meets resistance.
     const isDriftBoosting = isBoosting && driftActive;
     const boostPowerMult = isBoosting ? (isDriftBoosting ? DRIFT_BOOST_POWER_MULT : BOOST_POWER_MULT) : 1.0;
-    const torqueFlat = spec.torqueFlat ?? 0;
+    const driveline = drivelineFromSpec(spec);
+    const mass = clamp(driveline.mass ?? spec.mass ?? spec.weightFactor ?? 1.0, MASS_MIN, MASS_MAX);
+    const cda = driveline.cda ?? spec.cda ?? 1;
+    // Legacy-scaled consumers (brakes) still read the clamped weight factor until Phase 3.
     const weightFactor = clamp(spec.weightFactor ?? 1.0, 0.65, 1.85);
-    const mass = effectiveMass(weightFactor, spec.overweightRatio ?? 0);
-    const boostWheelBonus = isBoosting
-      ? gearCfg.torqueMult * (boostPowerMult - 1) * baseEnginePower
-      : 0;
-    let gearWheel = wheelTorque(baseEnginePower, torqueFlat, gearCfg.torqueMult, fwdSpeed) + boostWheelBonus;
-    let climbWheel = wheelTorque(baseEnginePower, torqueFlat, gearCfg.torqueMult, Math.min(Math.max(0, fwdSpeed), 40)) + boostWheelBonus;
+    const torqueFlat = spec.torqueFlat ?? 0;
+    const ratedSpeed = spec.topSpeed || RATED_REF_SPEED;
+    const fwdRpm = gearRpm(Math.max(0, fwdSpeed), ratedSpeed, gearCfg.maxSpeedFrac);
+    let engineForce = engineDriveForce(driveline, gearCfg.torqueMult, fwdRpm, Math.max(0, fwdSpeed), {
+      gear: racer.gear,
+      powerMult: boostPowerMult,
+    });
     if (simHooks && simHooks.onPowerAndTorque) {
+      // gearWheel / climbWheel are wheel force (mass * wu/s^2) in physics v5.
       const ptRes = runSimHook(
         racer._partHooks,
         'onPowerAndTorque',
         { racer, input, track, dt, raceTime, surface, gear: racer.gear, rpm: racer.rpm, isBoosting, gearRatio: gearCfg.torqueMult, forwardSpeed: fwdSpeed },
-        { enginePower: baseEnginePower, torqueFlat, gearWheel, climbWheel }
+        { enginePower: spec.enginePower ?? 1, torqueFlat, power: driveline.P * boostPowerMult, torque: driveline.T * boostPowerMult, gearWheel: engineForce, climbWheel: engineForce }
       );
-      if (ptRes) {
-        if (Number.isFinite(ptRes.gearWheel)) gearWheel = Math.max(0, ptRes.gearWheel);
-        if (Number.isFinite(ptRes.climbWheel)) climbWheel = Math.max(0, ptRes.climbWheel);
-      }
+      if (ptRes && Number.isFinite(ptRes.gearWheel)) engineForce = Math.max(0, ptRes.gearWheel);
     }
-    const push = gearWheel / mass;
-    const climbPush = climbWheel / mass;
     const isOffroadSurface =
       surface === SURFACE_TYPES.DIRT ||
       surface === SURFACE_TYPES.ROCKS ||
       surface === SURFACE_TYPES.OFFROAD;
-    const isPavedClimb =
-      surface === SURFACE_TYPES.PAVEMENT ||
-      surface === SURFACE_TYPES.START_FINISH ||
-      surface === SURFACE_TYPES.BOOST ||
-      surface === SURFACE_TYPES.PIT_STRIP;
 
     // Sample terrain slope early so dirt/rock lift damage can use pitch angle & rate!
     const fwdSlope = track.getSlopeAlong(racer.x, racer.y, nfx, nfy, 3.0);
@@ -1363,34 +1221,39 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const driveRoughScale = activeDrive === '4WD' ? 0.78 : (activeDrive === 'AWD' ? 0.90 : 1.0);
     const roughness = surface === SURFACE_TYPES.DIRT ? rawRoughness * driveRoughScale : rawRoughness;
 
+    // Material: rolling resistance and peak grip. Legacy surface pace (lift curves, water depth,
+    // mound roughness) becomes terrain drag that a neutral car balances at that pace.
+    const material = materialFor(surface);
+    let peakGrip = material.grip;
     let surfSpeedMult = surfCfg.speedMult;
-    let surfAccelMult = surfCfg.accelMult;
-    let surfDrag = surfCfg.drag;
+    // Brakes keep the legacy surface multiplier until Phase 3 rebuilds them on grip.
+    let brakeSurfMult = surfCfg.accelMult;
 
     // Water behaves as mud, but cuts speed proportionally to how deep the car is submerged
     if (isWater) {
       const clampedSub = clamp(submersionRatio, 0, 1);
       surfSpeedMult *= computeWaterSpeedScale(clampedSub);
-      surfAccelMult *= Math.max(0.45, 1.0 - clampedSub * 0.50);
-      surfDrag *= 1.0 + clampedSub * 2.2;
+      brakeSurfMult *= Math.max(0.45, 1.0 - clampedSub * 0.50);
+      peakGrip *= Math.max(0.45, 1.0 - clampedSub * 0.50);
     }
 
-    // Drivetrain traction scaling on loose/off-road surfaces
+    // Drivetrain on loose surfaces: traction comes from the driven-axle share in tractionLimit();
+    // the legacy multipliers remain only on the brake path.
     if (isOffroadSurface || isMud) {
-      if (activeDrive === '4WD') surfAccelMult *= 1.16;
-      else if (activeDrive === 'AWD') surfAccelMult *= 1.08;
-      else if (activeDrive === 'FWD') surfAccelMult *= 0.93;
-      else if (activeDrive === 'RWD') surfAccelMult *= (surface === SURFACE_TYPES.DIRT ? 0.93 : 0.88);
+      if (activeDrive === '4WD') brakeSurfMult *= 1.16;
+      else if (activeDrive === 'AWD') brakeSurfMult *= 1.08;
+      else if (activeDrive === 'FWD') brakeSurfMult *= 0.93;
+      else if (activeDrive === 'RWD') brakeSurfMult *= (surface === SURFACE_TYPES.DIRT ? 0.93 : 0.88);
     } else if (isGrass) {
-      if (activeDrive === 'AWD' || activeDrive === '4WD') surfAccelMult *= 1.08;
-      else if (activeDrive === 'FWD') surfAccelMult *= 0.95;
-      else if (activeDrive === 'RWD') surfAccelMult *= 0.88;
+      if (activeDrive === 'AWD' || activeDrive === '4WD') brakeSurfMult *= 1.08;
+      else if (activeDrive === 'FWD') brakeSurfMult *= 0.95;
+      else if (activeDrive === 'RWD') brakeSurfMult *= 0.88;
     }
 
     // Dirt & Rocks:
     //  - Lift Damage is decoupled from surface speed: depends on speed/distance travelled,
     //    terrain pitch angle, and Lift Armor (Rocks double dirt's lift damage).
-    //  - Surface speed & drag depend directly on Lift: higher-lift cars go over dirt/rocks faster!
+    //  - Surface pace depends directly on Lift: higher-lift cars go over dirt/rocks faster.
     //  - Mud has zero lift damage (only low friction + full lift handling bonuses).
     if (isOffroadSurface) {
       const surfaceLiftMult = (isRocks || surface === SURFACE_TYPES.OFFROAD) ? 2.0 : 1.0;
@@ -1409,23 +1272,17 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         maxLiftMult = 1.18;
       }
 
-      // Groove floor is packed and fast. Mound flanks keep the lift curve and need torque.
+      // Groove floor is packed and fast. Mound flanks keep the lift curve.
       // Rocks and off-track shoulders stay fully lift-gated.
       let wearPitch = 0.55 + pitchAngle * 3.0 + pitchChange * 1.8;
       if (surface === SURFACE_TYPES.DIRT) {
-        const dirt = dirtResistance(liftFactor, roughness, push);
+        const dirt = dirtResistance(liftFactor, roughness, DIRT_NEUTRAL_PUSH);
         surfSpeedMult = dirt.speedMult;
         wearPitch = dirt.wearPitch;
-        surfDrag = Math.max(0.32, surfDrag * (1.0 - dLift * 0.95) * dirt.dragMult);
       } else {
         surfSpeedMult = minLiftMult + (maxLiftMult - minLiftMult) * liftCurve;
-        surfDrag = Math.max(0.32, surfDrag * (1.0 - dLift * 0.95));
       }
-      surfAccelMult = clamp(surfAccelMult * (1.0 + dLift * 0.85), 0.58, 1.48);
-
-      // High-torque rigs retain slightly better momentum through rough off-road surfaces
-      const torqueDragRelief = clamp((push - 0.90) * 0.16, 0, 0.18);
-      surfDrag = Math.max(0.30, surfDrag * (1.0 - torqueDragRelief));
+      brakeSurfMult = clamp(brakeSurfMult * (1.0 + dLift * 0.85), 0.58, 1.48);
 
       if (racer.speed > 18) {
         const speedNorm = clamp(racer.speed / 172, 0, 1.4);
@@ -1436,114 +1293,55 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       }
     }
 
-    // Soften mud drag modestly for high-torque rigs (without eliminating mud slip/Lift advantage)
-    if (isMud) {
-      const mudTorqueRelief = clamp((push - 0.90) * 0.14, 0, 0.16);
-      surfDrag = Math.max(0.50, surfDrag * (1.0 - mudTorqueRelief));
-    }
-
+    let tractionScale = 1.0;
     if (simHooks && simHooks.onSuspensionAndTerrain) {
+      // surfSpeedMult sets the surface pace (terrain drag); surfAccelMult scales traction and brakes.
       const stRes = runSimHook(
         racer._partHooks,
         'onSuspensionAndTerrain',
         { racer, input, track, dt, raceTime, surface, liftFactor, roughness, submersionRatio, isMud, isWater, isOffroadSurface },
-        { phase: 'surface', surfSpeedMult, surfAccelMult, surfDrag }
+        { phase: 'surface', surfSpeedMult, surfAccelMult: brakeSurfMult, surfDrag: surfCfg.drag }
       );
       if (stRes) {
         if (Number.isFinite(stRes.surfSpeedMult)) surfSpeedMult = Math.max(0.05, stRes.surfSpeedMult);
-        if (Number.isFinite(stRes.surfAccelMult)) surfAccelMult = Math.max(0.05, stRes.surfAccelMult);
-        if (Number.isFinite(stRes.surfDrag)) surfDrag = Math.max(0.05, stRes.surfDrag);
+        if (Number.isFinite(stRes.surfAccelMult) && brakeSurfMult > 0) {
+          const nextMult = Math.max(0.05, stRes.surfAccelMult);
+          tractionScale = nextMult / brakeSurfMult;
+          brakeSurfMult = nextMult;
+        }
       }
     }
 
-    // Gear top-speed ceiling & acceleration curve (lugging penalty if too high a gear at low RPM)
     const steerMag = Math.abs(effectiveSteer);
     // Higher effective handling maintains more forward (nose) momentum through both normal turns and drifts!
     const turnMomentumAssist = effHandlingQuality * (driftActive ? 0.88 : 0.68);
-    const cornerSpeedCapMult = 1.0 - steerMag * 0.09 * (1.0 - turnMomentumAssist);
 
-    const surfaceTopSpd = spec.topSpeed * surfSpeedMult * cornerSpeedCapMult;
-    const gearCapSpd = spec.topSpeed * gearCfg.maxSpeedFrac * cornerSpeedCapMult;
-    // On pavement/boost (surfSpeedMult >= 1.0), 5th-gear overdrive can pull past rated 4th-gear topSpeed up to gearCapSpd * surfSpeedMult.
-    // On slower off-road surfaces (surfSpeedMult < 1.0), cap by surfaceTopSpd without trapping lower gears!
-    let maxSpd = surfSpeedMult >= 1.0
-      ? gearCapSpd * surfSpeedMult
-      : Math.min(gearCapSpd, surfaceTopSpd);
-    let activeGearCap = gearCapSpd;
-    const minPowerRpm = racer.gear >= 5 ? 0.60 : (racer.gear === 4 ? 0.48 : 0.34);
-    const lugFloor = clamp(0.40 + Math.max(0, torqueFlat) * TORQUE_LUG_RELIEF, 0.40, 0.65);
-    const lugMult = (racer.gear >= 3 && racer.rpm < minPowerRpm)
-      ? clamp(lugFloor + (racer.rpm / minPowerRpm) * (1.0 - lugFloor), lugFloor, 1.0)
-      : 1.0;
-    // Progressive upper-RPM taper so gears wind out naturally under all-or-nothing throttle
-    const gearProg = clamp(Math.max(0, fwdSpeed) / Math.max(1, maxSpd), 0, 1);
-    const powerCurve = 1.0 - 0.28 * gearProg * gearProg;
-    const onDirt = surface === SURFACE_TYPES.DIRT;
-    const delivered = noPowerOutput ? 0 : (gearWheel * surfAccelMult);
-    const resistance = driveResistance({
-      weight: mass,
-      slope: clampedSlope,
-      roughness,
-      onDirt,
-      forwardSpeed: fwdSpeed,
-    });
-    let accel = noPowerOutput ? 0 : (torqueAccel(delivered, resistance, mass) * lugMult * powerCurve);
-    if (isBoosting) {
-      const boostCapFrac = isDriftBoosting
-        ? Math.min(DRIFT_BOOST_MAX_GEAR_CAP_FRAC, gearCfg.maxSpeedFrac * 1.12)
-        : Math.min(BOOST_MAX_GEAR_CAP_FRAC, gearCfg.maxSpeedFrac * 1.25);
-      const boostMaxMult = isDriftBoosting ? 1.10 : 1.22;
-      activeGearCap = spec.topSpeed * boostCapFrac;
-      maxSpd = Math.max(maxSpd * boostMaxMult, spec.topSpeed * surfSpeedMult * boostCapFrac);
-    }
-
-    if (simHooks && simHooks.onAccelAndTopSpeed) {
-      const asRes = runSimHook(
-        racer._partHooks,
-        'onAccelAndTopSpeed',
-        { racer, input, track, dt, raceTime, surface, gear: racer.gear, isBoosting, isDriftBoosting },
-        { accel, maxSpd, activeGearCap }
-      );
-      if (asRes) {
-        if (Number.isFinite(asRes.accel)) accel = Math.max(0, asRes.accel);
-        if (Number.isFinite(asRes.maxSpd)) maxSpd = Math.max(1, asRes.maxSpd);
-        if (Number.isFinite(asRes.activeGearCap)) activeGearCap = Math.max(1, asRes.activeGearCap);
-      }
-    }
-
-    // Cap forward acceleration by total speed so lateral slip cannot stack orthogonally with
-    // forward throttle/boost to exceed maxSpd (especially while drifting + boosting).
-    const maxFwdForTotalSpeed = Math.sqrt(Math.max(0, maxSpd * maxSpd - latSpeed * latSpeed));
+    const gradeCos = slopeCos(clampedSlope);
+    const gravityAlong = -mass * GRAVITY * slopeSin(clampedSlope);
+    const terrainDrag = terrainDragCoeff(surfSpeedMult, material.c0);
+    const absFwd = Math.abs(fwdSpeed);
+    const rollingForce = (material.c0 * gradeCos + terrainDrag * absFwd * absFwd) * mass;
+    const dragForce = aeroForce(cda, absFwd);
+    const traction = tractionLimit(mass, peakGrip * tractionScale, activeDrive, gradeCos);
 
     const effectiveThrottle = noPowerOutput
       ? 0
       : (isBoosting && !racer.inReverse && input.brake <= 0 ? Math.max(input.throttle, 1) : input.throttle);
-    let reverseAccel = 0;
-    let reverseShortfall = 0;
+    let driveForce = 0;
+    let brakeForce = 0;
     const weightBrakeMult = Math.pow(1 / weightFactor, 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
     const handlingBrakeMult = clamp(0.75 + effHandlingFactor * 0.25, 0.75, 1.15);
     const grassBrakePenalty = isGrass ? (0.72 / (1.0 + highSpeedNorm * 0.95)) : 1.0;
     const wetPaveBrakePenalty = isWetPavement ? WET_PAVEMENT_BRAKE_MULT : 1.0;
-    const baseBrakePower = (spec.baseAccel ?? 159.375) * surfAccelMult * weightBrakeMult * handlingBrakeMult * grassBrakePenalty * wetPaveBrakePenalty;
+    const baseBrakePower = (spec.baseAccel ?? 159.375) * brakeSurfMult * weightBrakeMult * handlingBrakeMult * grassBrakePenalty * wetPaveBrakePenalty;
 
     const applyReverseDrive = (driveInput) => {
       isReversing = true;
       racer.inReverse = true;
       const revSpd = Math.max(0, -fwdSpeed);
-      const revWheel = wheelTorque(baseEnginePower, torqueFlat, REVERSE_GEAR_RATIO, revSpd);
-      const revSurfMult = Math.max(0.72, surfAccelMult);
-      const revResist = driveResistance({
-        weight: mass,
-        slope: Math.max(0, -clampedSlope),
-        roughness,
-        onDirt,
-        forwardSpeed: revSpd,
-      });
-      const revProg = clamp(Math.max(0, -fwdSpeed) / 61, 0, 1);
-      const revPowerCurve = 1.0 - 0.18 * revProg * revProg;
-      reverseAccel = torqueAccel(revWheel * revSurfMult, revResist, mass) * revPowerCurve;
-      reverseShortfall = Math.max(0, revResist - revWheel * revSurfMult) / mass * TORQUE_ACCEL_SCALE;
-      fwdSpeed -= driveInput * reverseAccel * dt;
+      const revRpm = revSpd / REVERSE_SPEED_RANGE;
+      const revForce = noPowerOutput ? 0 : engineDriveForce(driveline, REVERSE_GEAR_RATIO, revRpm, revSpd);
+      driveForce = -driveInput * Math.min(revForce, traction);
     };
 
     if (input.brake > 0) {
@@ -1557,19 +1355,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
           const oversteerBrakeRelief = (!driftActive && Math.abs(latSpeed) > 12)
             ? (1.0 - clamp((Math.abs(latSpeed) - 12) / 50, 0, 1) * 0.38)
             : 1.0;
-          fwdSpeed -= effBrakeInput * brakePower * 0.62 * speedBrakeTaper * oversteerBrakeRelief * dt;
+          brakeForce = effBrakeInput * brakePower * 0.62 * speedBrakeTaper * oversteerBrakeRelief * mass;
         }
       } else if (isManualTrans || effectiveThrottle > 0 || noPowerOutput) {
-        // Brake to a stop (forward or backward) without engaging reverse
-        if (effBrakeInput > 0) {
-          if (fwdSpeed > 0) {
-            fwdSpeed = Math.max(0, fwdSpeed - effBrakeInput * brakePower * 0.55 * dt);
-          } else if (fwdSpeed < 0) {
-            fwdSpeed = Math.min(0, fwdSpeed + effBrakeInput * brakePower * 0.55 * dt);
-          }
-        }
+        // Brake to a stop (forward or backward) and hold, without engaging reverse
+        if (effBrakeInput > 0) brakeForce = effBrakeInput * brakePower * 0.55 * mass;
       } else {
-        // Automatic transmission: holding Brake at low/zero speed engages high-torque reverse gear
+        // Automatic transmission: holding Brake at low/zero speed engages reverse gear
         applyReverseDrive(input.brake);
       }
     } else if (effectiveThrottle > 0) {
@@ -1577,35 +1369,22 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         // Manual transmission shifted into R: throttle drives in reverse
         applyReverseDrive(effectiveThrottle);
       } else {
-        // 1st gear crawls when torque is close to the grade. A no-torque car still stalls.
-        const gradeResist = Math.max(0, clampedSlope) * GRADE_RESIST * mass;
-        const liftClearanceEarly = (liftFactor - 0.5) * 0.22;
-        const paveClimbBonusEarly = isPavedClimb ? 0.20 : 0;
-        const driveClimbBonusEarly = activeDrive === '4WD' ? 0.08 : 0;
-        const climbLimit = Math.max(0.42, 0.36 + clamp(climbPush, 0.55, 1.75) * 0.28 + liftClearanceEarly + paveClimbBonusEarly + driveClimbBonusEarly);
-        if (
-          racer.gear === 1 &&
-          fwdSpeed < 24 &&
-          clampedSlope > 0.02 &&
-          stepSlope <= climbLimit &&
-          delivered > gradeResist * 0.45 &&
-          delivered < gradeResist * 1.25
-        ) {
-          const crawl = torqueAccel(delivered, resistance - gradeResist, mass) * lugMult * powerCurve * 0.35;
-          accel = Math.max(accel, crawl);
-        }
-        if (fwdSpeed < maxFwdForTotalSpeed) {
-          fwdSpeed = Math.min(maxFwdForTotalSpeed, fwdSpeed + effectiveThrottle * accel * dt);
-        } else if (fwdSpeed > activeGearCap) {
-          // Soft rev-limiter engine braking when over the current gear's speed cap
-          fwdSpeed -= (fwdSpeed - activeGearCap) * 5.2 * dt;
-        } else if (fwdSpeed > maxSpd) {
-          // Carrying momentum onto a slower surface (e.g. pavement -> dirt): bleed speed gradually
-          const surfaceBleedRate = Math.max(0.75, surfDrag * 0.90);
-          fwdSpeed -= (fwdSpeed - maxSpd) * surfaceBleedRate * dt;
-        }
+        driveForce = effectiveThrottle * Math.min(engineForce, traction);
       }
     }
+
+    if (simHooks && simHooks.onAccelAndTopSpeed && driveForce > 0) {
+      // Speed caps were removed in physics v5: maxSpd / activeGearCap are the rated speed, read-only.
+      const asRes = runSimHook(
+        racer._partHooks,
+        'onAccelAndTopSpeed',
+        { racer, input, track, dt, raceTime, surface, gear: racer.gear, isBoosting, isDriftBoosting },
+        { accel: driveForce / mass, maxSpd: ratedSpeed, activeGearCap: ratedSpeed }
+      );
+      if (asRes && Number.isFinite(asRes.accel)) driveForce = Math.max(0, asRes.accel) * mass;
+    }
+
+    fwdSpeed = stepLongitudinal(fwdSpeed, driveForce + gravityAlong, rollingForce + dragForce + brakeForce, mass, dt);
 
     // Light rear-brake speed scrub when pulling the handbrake/drift at speed without regular brake
     if (driftActive && input.brake <= 0 && fwdSpeed > 32) {
@@ -1613,35 +1392,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       fwdSpeed = Math.max(20, fwdSpeed - baseBrakePower * rearBrakeFactor * rearScrubMult * dt);
     }
 
-    // Grade is already inside drive torque. Coasting still rolls back down the hill.
-    // A throttle that comes up short rolls back only by the missing torque, so a near-miss
-    // can downshift instead of being thrown down the grade. Downhill still pulls forward.
-    if (clampedSlope > 0.02) {
-      const driving = effectiveThrottle > 0 && input.brake <= 0 && !isReversing;
-      if (!driving) {
-        fwdSpeed -= clampedSlope * 148.0 * dt;
-      } else if (accel <= 1) {
-        const shortfall = Math.max(0, resistance - delivered) / mass * TORQUE_ACCEL_SCALE;
-        fwdSpeed -= shortfall * dt;
-      }
-    } else if (clampedSlope < -0.02) {
-      const downhillSlope = -clampedSlope;
-      if (!isReversing) {
-        fwdSpeed += downhillSlope * 116.0 * dt;
-      } else if (reverseAccel <= 0.5) {
-        fwdSpeed += Math.max(downhillSlope * 116.0, reverseShortfall) * dt;
-      }
-    }
-
-    // 2) Very sudden steep inclines/ledges stall the car if wheel torque cannot clear them.
+    // 2) Abrupt ledges stop the car like a wall when they are taller than its clearance allows.
+    // Geometry only: torque, gear and surface do not change the ledge (grades are in the force sum).
     // Terrain impacts use low-lift vulnerability (not vehicle weight). Barrier walls stay weight-scaled.
-    const liftClearance = (liftFactor - 0.5) * 0.22;
-    const paveClimbBonus = isPavedClimb ? 0.20 : 0;
-    const driveClimbBonus = activeDrive === '4WD' ? 0.08 : 0;
-    const maxClimbSlope = Math.max(0.42, 0.36 + clamp(climbPush, 0.55, 1.75) * 0.28 + liftClearance + paveClimbBonus + driveClimbBonus);
+    const ledgeSlope = LEDGE_BASE_SLOPE + (liftFactor - 0.5) * LEDGE_LIFT_GAIN;
     const terrainVuln = lowLiftVulnerability(liftFactor);
-    if (stepSlope > maxClimbSlope && fwdSpeed > 0) {
-      const excess = stepSlope - maxClimbSlope;
+    if (stepSlope > ledgeSlope && fwdSpeed > 0) {
+      const excess = stepSlope - ledgeSlope;
       if (racer.inclineDamageCooldown <= 0 && fwdSpeed > 32) {
         const rawImpact = (5 + excess * 36) * clamp(fwdSpeed / 100, 0.4, 1.5) * terrainVuln;
         const impactDmg = Math.min(28, rawImpact * impactMitigation);
@@ -1666,10 +1423,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
           }
         }
       }
-      // Bleed forward speed sharply — effectively stopping forward progress like a wall
-      const stallFactor = Math.exp(-(6 + excess * 28) * dt);
-      fwdSpeed *= stallFactor;
-      if (fwdSpeed < 14) fwdSpeed = -Math.min(28, excess * 51.5);
+      // Contact removes the velocity going into the ledge; it never throws the car backwards.
+      fwdSpeed *= Math.exp(-(6 + excess * 28) * dt);
+      if (fwdSpeed < 14) fwdSpeed = 0;
     }
 
     // Oblique or sideways contact with a groove wall / berm. Only counts when actually
@@ -1681,8 +1437,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         racer.y + nry * sideSign * 3.0
       );
       const latStep = (sideHeight - racer.z) / 3.0;
-      if (latStep > maxClimbSlope) {
-        const excess = latStep - maxClimbSlope;
+      if (latStep > ledgeSlope) {
+        const excess = latStep - ledgeSlope;
         if (racer.inclineDamageCooldown <= 0) {
           const closing = Math.abs(latSpeed);
           const rawImpact = (4 + excess * 30) * clamp(closing / 90, 0.35, 1.45) * terrainVuln;
@@ -1715,21 +1471,12 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
     racer.prevFwdSlope += (clampedSlope - racer.prevFwdSlope) * Math.min(1, 14 * dt);
 
-    // Lateral bank / camber. Pavement banks pull every vehicle. Off-road camber
-    // slots light low-lift cars into the groove and mostly lets heavy rigs drive straight.
-    const camberScale = isOffroadSurface ? offroadCamberScale(liftFactor, weightFactor) : 1;
-    latSpeed -= clamp(latSlope, -0.5, 0.5) * 108 * camberScale * dt;
+    // Lateral bank / camber: the same gravity, projected across the slope, for every vehicle.
+    latSpeed -= GRAVITY * slopeSin(clamp(latSlope, -0.5, 0.5)) * dt;
 
-    // Aerodynamic, surface & cornering-scrub drag
-    // Higher effective handling dramatically reduces cornering speed scrub in both normal turns and drifts.
-    // Heavier builds carry more coasting/braking inertia against surface drag.
-    const coastWeightScale = 1 / Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 0.55);
-    const activeDrag = ((effectiveThrottle > 0 && input.brake <= 0) || isReversing) ? surfDrag * 0.08 : surfDrag * coastWeightScale;
+    // Cornering scrub. Higher effective handling reduces it in both normal turns and drifts.
     const cornerScrub = steerMag * 0.16 * (1.0 - turnMomentumAssist);
-    fwdSpeed -= fwdSpeed * (activeDrag + cornerScrub) * dt;
-    // Only clamp reverse speed and absolute gear ceiling so entering dirt from pavement bleeds speed gradually
-    const hardFwdCeiling = Math.max(maxSpd, activeGearCap * 1.05);
-    fwdSpeed = clamp(fwdSpeed, -61, hardFwdCeiling);
+    fwdSpeed -= fwdSpeed * cornerScrub * dt;
 
     // Lateral grip: pronounced effective-handling & high-speed slip!
     // At high speeds, all builds lose lateral bite (low effective-handling builds slide into uncontrolled drifts).
@@ -1784,12 +1531,12 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         const retention = (racer.driftExitTimer > 0 && !driftActive)
           ? Math.min(0.95, baseRetention + driftExitBonus)
           : baseRetention;
-        fwdSpeed = Math.min(maxSpd, fwdSpeed + maxFwdGain * retention);
+        fwdSpeed += maxFwdGain * retention;
       } else if (!driftActive) {
         // When using regular (front) brakes to correct oversteer, redirect scrubbed lateral slip
         // into forward momentum so catching a slide doesn't kill your speed
         const brakeRecoveryRetention = clamp(0.35 + 0.32 * frontBrakeFactor, 0.45, 0.78);
-        fwdSpeed = Math.min(maxSpd, fwdSpeed + maxFwdGain * brakeRecoveryRetention);
+        fwdSpeed += maxFwdGain * brakeRecoveryRetention;
       }
     }
 
@@ -1811,29 +1558,15 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
   }
 
-  // Reassemble world velocity and smoothly enforce speed ceiling (preserving 5th gear & boost)
+  // Reassemble world velocity. The outlier guard is the only speed bound and never trips in play.
   racer.vx = nfx * fwdSpeed + nrx * latSpeed;
   racer.vy = nfy * fwdSpeed + nry * latSpeed;
   racer.speed = Math.hypot(racer.vx, racer.vy);
-  if (!racer.airborne) {
-    const steerMagCap = Math.abs(effectiveSteer);
-    const tmCap = effHandlingQuality * (driftActive ? 0.88 : 0.68);
-    const turnMultCap = 1.0 - steerMagCap * 0.16 * (1.0 - tmCap);
-    const boostGearFrac = isBoosting
-      ? (driftActive
-          ? Math.max(gearCfg.maxSpeedFrac, Math.min(1.11, gearCfg.maxSpeedFrac * 1.12))
-          : Math.max(gearCfg.maxSpeedFrac, Math.min(1.24, gearCfg.maxSpeedFrac * 1.25)))
-      : gearCfg.maxSpeedFrac;
-    const gearTopCap = fwdSpeed < 0
-      ? 61
-      : spec.topSpeed * boostGearFrac * turnMultCap;
-    if (racer.speed > gearTopCap) {
-      const targetSpd = racer.speed - (racer.speed - gearTopCap) * Math.min(1, 3.8 * dt);
-      const scale = targetSpd / racer.speed;
-      racer.vx *= scale;
-      racer.vy *= scale;
-      racer.speed = targetSpd;
-    }
+  const guardScale = guardSpeedScale(racer.speed, 'speed');
+  if (guardScale < 1) {
+    racer.vx *= guardScale;
+    racer.vy *= guardScale;
+    racer.speed = Math.hypot(racer.vx, racer.vy);
   }
 
   // Jackknifed trailers may only reverse along the trailer axis (maintain ±90°).
@@ -2018,8 +1751,6 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // -------------------------------------------------------------------------
   const newGroundZ = track.getHeightAt(racer.x, racer.y);
   racer.groundZ = newGroundZ;
-  const GRAVITY = 135;
-
   if (!racer.airborne) {
     const groundDeltaVz = (newGroundZ - prevGroundZ) / dt;
     // Pavement stays planted over hills. Off-road crests and groove walls can throw a car airborne.
@@ -2066,15 +1797,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
   } else {
     racer.airTime += dt;
-    // Subtle air pitch control: Brake (S/Down) slightly flattens descent, Throttle (W/Up) settles quicker
-    let effGravity = GRAVITY;
-    if (input.brake > 0 && racer.vz < 6) {
-      effGravity = GRAVITY * 0.86;
-    } else if (input.throttle > 0 && racer.airTime > 0.12) {
-      effGravity = GRAVITY * 1.08;
-    }
-
-    racer.vz -= effGravity * dt;
+    // One gravity in flight. Inputs do not change the arc.
+    racer.vz -= GRAVITY * dt;
+    racer.vz *= guardSpeedScale(racer.vz, 'vz');
     racer.z += racer.vz * dt;
 
     // Check touchdown
