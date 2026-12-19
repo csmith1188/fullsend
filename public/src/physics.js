@@ -99,6 +99,50 @@ export function wetPavementHandlingMult(weightFactor = 1.0) {
 }
 
 /**
+ * Which handling blend a surface uses: 'mud' (mud, or water the car is in), 'dirtTrack',
+ * 'dirt' (dirt, offroad, rocks), 'wetPaved' (paved in rain) or 'paved' (everything else).
+ */
+export function handlingSurfaceKind(surface, { isRain = false, inWater = false } = {}) {
+  if (surface === SURFACE_TYPES.MUD || (surface === SURFACE_TYPES.WATER && inWater)) return 'mud';
+  if (surface === SURFACE_TYPES.DIRT_TRACK) return 'dirtTrack';
+  if (surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.OFFROAD || surface === SURFACE_TYPES.ROCKS) return 'dirt';
+  const paved = surface === SURFACE_TYPES.PAVEMENT || surface === SURFACE_TYPES.START_FINISH
+    || surface === SURFACE_TYPES.BOOST || surface === SURFACE_TYPES.PIT_STRIP;
+  return paved && isRain ? 'wetPaved' : 'paved';
+}
+
+/**
+ * Effective handling on a surface, before part hooks. The racer step and the AI planner both
+ * use this, so the AI judges corners with the handling the car really has there.
+ *  - paved: 100% handling; dirt track: 50% handling + full lift bonus;
+ *  - dirt/rocks: half the handling bonus + 75% lift bonus; mud: lift bonus only;
+ *  - wet paved: handling scaled down by weight.
+ */
+export function effectiveHandlingFor(spec, kind, liftFactor = clamp(spec?.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX)) {
+  const base = spec?.handlingFactor ?? 1.0;
+  const hBonus = base - 1.0;
+  const lBonus = (liftFactor - 0.5) * 1.05;
+  if (kind === 'mud') return clamp(1.0 + lBonus, 0.45, 1.65);
+  if (kind === 'dirtTrack') return clamp(base * 0.5 + lBonus, 0.35, 1.65);
+  if (kind === 'dirt') return clamp(1.0 + hBonus * 0.5 + lBonus * 0.75, 0.45, 1.65);
+  if (kind === 'wetPaved') return clamp(base * wetPavementHandlingMult(spec?.weightFactor ?? 1.0), 0.45, 1.65);
+  return base;
+}
+
+/**
+ * Surface pace on dirt, rocks and offroad as a fraction of rated speed: higher lift crosses them
+ * faster; the dirt groove floor depends on roughness. Becomes terrain drag (terrainDragCoeff).
+ */
+export function offroadPaceMult(surface, liftFactor, roughness) {
+  if (surface === SURFACE_TYPES.DIRT) return dirtResistance(liftFactor, roughness, DIRT_NEUTRAL_PUSH).speedMult;
+  const liftCurve = Math.pow(liftFactor, 2.3);
+  const [minLiftMult, maxLiftMult] = surface === SURFACE_TYPES.ROCKS
+    ? [0.38, 1.12]
+    : (surface === SURFACE_TYPES.OFFROAD ? [0.40, 1.10] : [0.58, 1.18]);
+  return minLiftMult + (maxLiftMult - minLiftMult) * liftCurve;
+}
+
+/**
  * Continuous drift wear rate (Integrity/s), scaled by vehicle weight and mitigated by Wear Armor.
  */
 export function computeDriftWearRate(weightFactor, speed, wearArmor = 0) {
@@ -967,11 +1011,6 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const baseHandlingFactor = spec.handlingFactor ?? 1.0;
   let frontBrakeFactor = clamp(spec.frontBrakeFactor ?? 1.0, 0.65, 1.35);
   let rearBrakeFactor = clamp(spec.rearBrakeFactor ?? 1.0, 0.65, 1.35);
-  const hBonus = baseHandlingFactor - 1.0;
-  const lBonus = (liftFactor - 0.5) * 1.05;
-  const isDirtLike = surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.OFFROAD;
-  const isDirtTrack = surface === SURFACE_TYPES.DIRT_TRACK;
-  const isRocks = surface === SURFACE_TYPES.ROCKS;
   const carHeight = getVehicleHeight(spec);
   const waterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
   const submergedDepth = waterLevel >= 0 ? Math.max(0, waterLevel - racer.z) : 0;
@@ -987,19 +1026,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     surface === SURFACE_TYPES.PIT_STRIP;
   const isWetPavement = Boolean(track && track.isRain) && isPavedSurface;
 
-  let effHandlingFactor = baseHandlingFactor;
-  if (isMud) {
-    effHandlingFactor = clamp(1.0 + lBonus, 0.45, 1.65);
-  } else if (isDirtTrack) {
-    // Smooth dirt track: keep half pavement handling and apply full lift handling bonus
-    effHandlingFactor = clamp(baseHandlingFactor * 0.5 + lBonus, 0.35, 1.65);
-  } else if (isDirtLike || isRocks) {
-    // Handling bonuses are halved on dirt/rocks; Lift provides strong offroad handling benefits
-    effHandlingFactor = clamp(1.0 + hBonus * 0.5 + lBonus * 0.75, 0.45, 1.65);
-  } else if (isWetPavement) {
-    // Rain degrades pavement handling, penalizing heavy / low-handling builds much more than light high-handling cars
-    effHandlingFactor = clamp(baseHandlingFactor * wetPavementHandlingMult(spec.weightFactor ?? 1.0), 0.45, 1.65);
-  }
+  let effHandlingFactor = effectiveHandlingFor(
+    spec,
+    handlingSurfaceKind(surface, { isRain: Boolean(track && track.isRain), inWater: isWater }),
+    liftFactor
+  );
   let effLateralGrip = isWetPavement ? surfCfg.lateralGrip * WET_PAVEMENT_GRIP_MULT : surfCfg.lateralGrip;
   if (simHooks && simHooks.onTractionAndHandling) {
     const trRes = runSimHook(
@@ -1328,26 +1359,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // (Damage is no longer surface-gated: see the terrain damage block below.)
     if (isOffroadSurface) {
       const dLift = liftFactor - 0.5;
-      const liftCurve = Math.pow(liftFactor, 2.3);
-      let minLiftMult;
-      let maxLiftMult;
-      if (isRocks) {
-        minLiftMult = 0.38;
-        maxLiftMult = 1.12;
-      } else if (surface === SURFACE_TYPES.OFFROAD) {
-        minLiftMult = 0.40;
-        maxLiftMult = 1.10;
-      } else {
-        minLiftMult = 0.58;
-        maxLiftMult = 1.18;
-      }
-
       // Groove floor is packed and fast. Mound flanks keep the lift curve.
-      if (surface === SURFACE_TYPES.DIRT) {
-        surfSpeedMult = dirtResistance(liftFactor, roughness, DIRT_NEUTRAL_PUSH).speedMult;
-      } else {
-        surfSpeedMult = minLiftMult + (maxLiftMult - minLiftMult) * liftCurve;
-      }
+      surfSpeedMult = offroadPaceMult(surface, liftFactor, roughness);
       brakeSurfMult = clamp(brakeSurfMult * (1.0 + dLift * 0.85), 0.58, 1.48);
     }
 
@@ -2506,6 +2519,19 @@ function makeBoulderRand(seed) {
  * Spawn boulders of varying random size wherever SURFACE_TYPES.ROCKS exists on the track.
  * Deterministic when `seed != null` (used by seeded Time Trial / Tournament replays).
  */
+/**
+ * Integrity cost of hitting a boulder of weight `boulderWeight` at `impactSpeed` (the racer step's
+ * own rule; the AI route planner prices boulder fields with it). Heavier boulders and lighter
+ * cars hurt more; Impact Armor scales the result.
+ */
+export function boulderImpactDamage(spec, boulderWeight, impactSpeed) {
+  const mCar = clamp(spec?.weightFactor ?? 1.0, 0.65, 1.85);
+  const impactMit = 1.0 - clamp(spec?.impactArmor ?? 0, 0, 0.70);
+  const baseDamage = clamp(2.5 + impactSpeed * 0.095, 3, 18);
+  const weightRatio = clamp(boulderWeight / mCar, 0.35, 2.65);
+  return Math.min(42, baseDamage * weightRatio * impactMit);
+}
+
 export function spawnTrackBoulders(track, seed = null) {
   if (!track) return [];
   const rand = makeBoulderRand(seed);
@@ -2660,10 +2686,7 @@ export function resolveBoulderCollisions(racers, boulders, particles) {
 
       // Integrity damage scaled by impact speed, boulder-to-car weight ratio, and Impact Armor
       if (r.collisionDamageCooldown <= 0 && !r.finished) {
-        const impactMit = 1.0 - clamp(r.spec.impactArmor ?? 0, 0, 0.70);
-        const baseDamage = clamp(2.5 + effectiveImpact * 0.095, 3, 18);
-        const weightRatio = clamp(mBoulder / mCar, 0.35, 2.65);
-        const dmg = Math.min(42, baseDamage * weightRatio * impactMit);
+        const dmg = boulderImpactDamage(r.spec, mBoulder, effectiveImpact);
         resolveDamage(r, dmg, DAMAGE_CAUSES.BOULDER, DNF_REASONS.IMPACT);
         r.collisionDamageCooldown = 0.22;
         r.rumble = Math.max(r.rumble, Math.min(4.2, 1.8 + dmg * 0.16));

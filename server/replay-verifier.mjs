@@ -20,6 +20,8 @@ import {
   computeTrackBufferDigest,
   hashSimulationState,
   snapshotSimulationState,
+  checkSimCompat,
+  simCompatHash,
 } from '../public/src/race-sim.js';
 import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
 import { loadServerTrack } from './track-loader.mjs';
@@ -32,7 +34,28 @@ export {
   TOURNAMENT_POINTS,
   decodeInputsRLE,
   decodeInputsRLEStrict,
+  checkSimCompat,
+  simCompatHash,
 };
+
+const trackDigestCache = new WeakMap();
+
+/**
+ * Record the server track's digest on a session descriptor, so a race that started
+ * on different map data is refused rather than scored.
+ */
+export function stampTrackDigest(descriptor) {
+  if (!descriptor || !descriptor.mapId) return descriptor;
+  const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
+  if (!track) return descriptor;
+  let digest = trackDigestCache.get(track);
+  if (digest === undefined) {
+    digest = computeTrackBufferDigest(track)?.combined || null;
+    trackDigestCache.set(track, digest);
+  }
+  descriptor.trackDigest = digest;
+  return descriptor;
+}
 
 function validateCheckpoints(checkpoints) {
   const checkpointMap = new Map();
@@ -95,6 +118,7 @@ export function replaySinglePlayerRace({
   checkpoints = [],
   forfeit = false,
   protocolVersion = null,
+  compatHash = null,
   reconcileCheckpoints = true,
   collectTrace = false,
 }) {
@@ -127,6 +151,16 @@ export function replaySinglePlayerRace({
 
   const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
   const trackDigest = computeTrackBufferDigest(track);
+  // A stored session must have been made under these exact rules and this exact track.
+  const compat = checkSimCompat({ clientCompat: compatHash, descriptor, track });
+  if (compat) {
+    return {
+      ok: false,
+      code: compat.code,
+      error: compat.error,
+      diagnostics: { scope: compat.scope, serverCompat: compat.serverCompat, sessionCompat: descriptor.compat || null, clientCompat: compatHash, trackDigest },
+    };
+  }
   const sim = createRaceSimulation(descriptor, track);
   if (!sim.ok) {
     return {

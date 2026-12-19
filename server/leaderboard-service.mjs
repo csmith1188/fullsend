@@ -4,8 +4,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { MAPS } from '../public/src/track-data.js';
+import { SIM_PROTOCOL_VERSION, simCompatHash } from '../public/src/race-sim.js';
 
 export const LEADERBOARD_LIMIT = 5;
+/**
+ * Boards show only times set under the current physics. Rows from older physics keep
+ * their version and stay in the table (archived, never deleted); rivals are seeded per
+ * version. Rows without a version predate physics v5 and default to 4.
+ */
+export const LEADERBOARD_PHYSICS_VERSION = SIM_PROTOCOL_VERSION;
+export const LEGACY_PHYSICS_VERSION = 4;
 export const TOP_REPLAYS_LIMIT = 5;
 /** Single shared board per map — alternate weather scoreboards removed. */
 export const LEADERBOARD_WEATHERS = ['clear'];
@@ -15,24 +23,24 @@ export const WEATHER_PAR_MULT = {
 };
 
 export const MAP_PAR_TIMES = {
-  'canyon-rally': 68,
-  'shortcut-circuit': 65,
-  'baja-bypass': 62,
-  'switchback-gorge': 84,
-  'velocity-flats': 64,
-  'endurance-ring': 112,
-  'razor-shortcuts': 102,
-  'diablo-bypass': 98,
-  'serpent-gorge': 132,
-  'velocity-ridge': 100,
-  'hourglass-pass': 112,
-  'titan-endurance': 175,
-  'obsidian-basin': 152,
-  'dagger-cut': 86,
-  'cinder-bypass': 88,
-  'fang-switchbacks': 202,
-  'mach-canyon': 146,
-  'abyss-marathon': 262,
+  'canyon-rally': 66,
+  'shortcut-circuit': 70,
+  'baja-bypass': 72,
+  'switchback-gorge': 85,
+  'velocity-flats': 63,
+  'endurance-ring': 113,
+  'razor-shortcuts': 104,
+  'diablo-bypass': 122,
+  'serpent-gorge': 133,
+  'velocity-ridge': 106,
+  'hourglass-pass': 111,
+  'titan-endurance': 185,
+  'obsidian-basin': 160,
+  'dagger-cut': 88,
+  'cinder-bypass': 90,
+  'fang-switchbacks': 206,
+  'mach-canyon': 156,
+  'abyss-marathon': 267,
 };
 
 export function getReplaysBaseDir() {
@@ -65,8 +73,14 @@ export async function ensureLeaderboardSchema(db) {
   if (!names.has('replay_path')) {
     await db.run('ALTER TABLE leaderboard_entries ADD COLUMN replay_path TEXT');
   }
+  if (!names.has('physics_version')) {
+    await db.run(`ALTER TABLE leaderboard_entries ADD COLUMN physics_version INTEGER NOT NULL DEFAULT ${LEGACY_PHYSICS_VERSION}`);
+  }
   await db.run(
     'CREATE INDEX IF NOT EXISTS idx_leaderboard_map_weather_time ON leaderboard_entries(map_id, weather, total_time ASC)'
+  );
+  await db.run(
+    'CREATE INDEX IF NOT EXISTS idx_leaderboard_map_weather_version_time ON leaderboard_entries(map_id, weather, physics_version, total_time ASC)'
   );
 }
 
@@ -74,8 +88,8 @@ export async function ensureMapRivalsSeeded(db, mapId, weather = 'clear') {
   if (!db || !mapId) return;
   const w = normalizeLeaderboardWeather(weather);
   const existing = await db.get(
-    'SELECT id FROM leaderboard_entries WHERE map_id = ? AND weather = ? AND is_rival = 1 LIMIT 1',
-    [mapId, w]
+    'SELECT id FROM leaderboard_entries WHERE map_id = ? AND weather = ? AND physics_version = ? AND is_rival = 1 LIMIT 1',
+    [mapId, w, LEADERBOARD_PHYSICS_VERSION]
   );
   if (existing) return;
 
@@ -92,9 +106,9 @@ export async function ensureMapRivalsSeeded(db, mapId, weather = 'clear') {
 
   for (const r of rivals) {
     await db.run(
-      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path)
-       VALUES (?, NULL, ?, ?, ?, ?, 1, ?, ?, NULL)`,
-      [mapId, r.name, r.build, r.time, r.time / 3, wetFlag, w]
+      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path, physics_version)
+       VALUES (?, NULL, ?, ?, ?, ?, 1, ?, ?, NULL, ?)`,
+      [mapId, r.name, r.build, r.time, r.time / 3, wetFlag, w, LEADERBOARD_PHYSICS_VERSION]
     );
   }
 }
@@ -121,10 +135,10 @@ export async function getBoardForMap(db, mapId, currentUserId = null, weather = 
   const rows = await db.all(
     `SELECT id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path
      FROM leaderboard_entries
-     WHERE map_id = ? AND weather = ?
+     WHERE map_id = ? AND weather = ? AND physics_version = ?
      ORDER BY total_time ASC, id ASC
      LIMIT ?`,
-    [mapId, w, LEADERBOARD_LIMIT]
+    [mapId, w, LEADERBOARD_PHYSICS_VERSION, LEADERBOARD_LIMIT]
   );
   return rows.map((row) => formatLeaderboardRow(row, currentUserId));
 }
@@ -164,9 +178,9 @@ export async function recordServerRaceLeaderboardEntry(db, {
     : Number(finishTime) / Math.max(1, Number(totalLaps) || 3);
 
   const ins = await db.run(
-    `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path)
-     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
-    [mapId, userId ?? null, safeName, safeBuild, Number(finishTime), bestLap, wetFlag, w]
+    `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path, physics_version)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?)`,
+    [mapId, userId ?? null, safeName, safeBuild, Number(finishTime), bestLap, wetFlag, w, LEADERBOARD_PHYSICS_VERSION]
   );
   const insertedId = ins?.lastID ?? null;
   if (!insertedId || typeof db.all !== 'function') {
@@ -181,9 +195,9 @@ export async function recordServerRaceLeaderboardEntry(db, {
       const realRows = await db.all(
         `SELECT id, total_time, replay_path
          FROM leaderboard_entries
-         WHERE map_id = ? AND weather = ? AND is_rival = 0
+         WHERE map_id = ? AND weather = ? AND physics_version = ? AND is_rival = 0
          ORDER BY total_time ASC, id ASC`,
-        [mapId, w]
+        [mapId, w, LEADERBOARD_PHYSICS_VERSION]
       );
       const topIds = new Set(realRows.slice(0, TOP_REPLAYS_LIMIT).map((r) => r.id));
 
@@ -198,6 +212,9 @@ export async function recordServerRaceLeaderboardEntry(db, {
 
         const fileBody = JSON.stringify({
           version: 1,
+          // A replay only plays back under the rules it was recorded with.
+          simProtocolVersion: SIM_PROTOCOL_VERSION,
+          simCompat: simCompatHash(),
           entryId: insertedId,
           mapId,
           weather: w,

@@ -23,7 +23,7 @@ import {
 import { materialFor, } from '../public/src/sim/materials.js';
 import { mechGripFor, mechOf } from '../public/src/sim/mech-profile.js';
 import { landingSafeSpeed } from '../public/src/sim/jump-predictor.js';
-import { DRIVEN_AXLE_SHARE, GRAVITY, OVER_REV_FALLOFF } from '../public/src/sim/constants.js';
+import { C_ROLL_PAVEMENT, DRIVEN_AXLE_SHARE, GRAVITY, OVER_REV_FALLOFF } from '../public/src/sim/constants.js';
 import { runPartHook, sanitizeSimResult, hookGuard } from '../public/src/part-hooks.js';
 import { getTemplateById, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
 
@@ -76,7 +76,9 @@ function metrics(build) {
       rated: spec.topSpeed,
       geared: spec.gearedTopSpeed,
       reach: spec.topSpeed * top.maxSpeedFrac * (1 + 1 / OVER_REV_FALLOFF),
-      launch: spec.accel,
+      // Engine pull through 1st gear (what gearing and torque change). The garage LAUNCH figure
+      // (spec.accel) is this capped by pavement traction, which a gearing swap cannot move.
+      launch: Math.max(0, gears[0].torqueMult * spec.T - C_ROLL_PAVEMENT * mechOf(spec, 'rollResist') * spec.mass) / spec.mass,
       climbDirt: climbGrade(spec, 'DIRT'),
       climbMud: climbGrade(spec, 'MUD'),
       climbPaved: climbGrade(spec, 'PAVEMENT'),

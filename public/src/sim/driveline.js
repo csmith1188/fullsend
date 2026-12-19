@@ -1,11 +1,7 @@
 // Engine, gearbox and drive-force helpers.
 // Isomorphic: shared by browser, server and tools. No DOM access.
 
-import {
-  FIRST_GEAR_RATIO, TORQUE_FLAT_SCALE, WHEEL_TORQUE_REF_SPEED, POWER_INFLUENCE_LOW, POWER_INFLUENCE_HIGH,
-  TORQUE_INFLUENCE_LOW, TORQUE_INFLUENCE_HIGH, MIN_DRIVE_OUTPUT, ROLL_RESIST, GRADE_RESIST, ROUGH_RESIST,
-  AERO_RESIST_COEFF, TORQUE_ACCEL_SCALE, POWER_SPEED_COEFF, WEIGHT_SPEED_EXP, OVERWEIGHT_SPEED_PENALTY,
-} from './constants.js';
+import { FIRST_GEAR_RATIO, TORQUE_FLAT_SCALE } from './constants.js';
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -17,73 +13,6 @@ export function enginePowerFromDelta(dPower) {
 
 export function torqueFlatFromDelta(dTorque) {
   return (dTorque ?? 0) * TORQUE_FLAT_SCALE;
-}
-
-/**
- * Speed-dependent wheel torque: both Power and Torque benefit from gearing,
- * with Torque dominating low-speed pulling and Power dominating high-speed acceleration.
- */
-export function wheelTorque(enginePower, torqueFlat, gearRatio, forwardSpeed = 0) {
-  const speedProgress = clamp(Math.max(0, forwardSpeed || 0) / WHEEL_TORQUE_REF_SPEED, 0, 1);
-  const powerInfluence = POWER_INFLUENCE_LOW + (POWER_INFLUENCE_HIGH - POWER_INFLUENCE_LOW) * speedProgress;
-  const torqueInfluence = TORQUE_INFLUENCE_LOW + (TORQUE_INFLUENCE_HIGH - TORQUE_INFLUENCE_LOW) * speedProgress;
-  const driveOutput = Math.max(
-    MIN_DRIVE_OUTPUT,
-    1 + ((enginePower ?? 1) - 1) * powerInfluence + (torqueFlat ?? 0) * torqueInfluence
-  );
-  return gearRatio * driveOutput;
-}
-
-/** Race mass. Overweight builds fold into the same resistance the torque has to beat. */
-export function effectiveMass(weightFactor, overweightRatio = 0) {
-  const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
-  const overweight = Math.max(0, overweightRatio ?? 0);
-  return clamp(weight * (1 + overweight * 0.5), 0.65, 2.4);
-}
-
-/** Rolling, grade, dirt-mound (mass-scaled) and aerodynamic (speed^2) resistance. */
-export function driveResistance({ weight, slope = 0, roughness = 0, onDirt = false, forwardSpeed = 0 } = {}) {
-  const mass = Math.max(0.65, weight ?? 1);
-  const roll = ROLL_RESIST * mass;
-  const grade = Math.max(0, slope || 0) * GRADE_RESIST * mass;
-  const rough = onDirt ? Math.max(0, (roughness || 0) - 0.12) * ROUGH_RESIST * mass : 0;
-  const speedNorm = Math.max(0, forwardSpeed || 0) / WHEEL_TORQUE_REF_SPEED;
-  const aero = AERO_RESIST_COEFF * speedNorm * speedNorm;
-  return roll + grade + rough + aero;
-}
-
-/** Net torque divided by mass, in world units/s^2. */
-export function torqueAccel(deliveredTorque, resistance, weight, scale = TORQUE_ACCEL_SCALE) {
-  const mass = Math.max(0.65, weight ?? 1);
-  return Math.max(0, (deliveredTorque ?? 0) - (resistance ?? 0)) / mass * scale;
-}
-
-/** Wheel torque per unit mass. Dirt mounds and climb limits read this. */
-export function drivePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio = 0, forwardSpeed = 0) {
-  const mass = effectiveMass(weightFactor, overweightRatio);
-  return wheelTorque(enginePower, torqueFlat, gearRatio, forwardSpeed) / mass;
-}
-
-export function resistancePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio = 0, forwardSpeed = 0) {
-  return drivePush(enginePower, torqueFlat, gearRatio, weightFactor, overweightRatio, forwardSpeed);
-}
-
-/** Rated asphalt speed in 4th gear from Power delta and weight (Torque affects acceleration/pull, not rated cap). */
-export function ratedTopSpeed(baseTop, powerDelta, weightFactor, overweightRatio = 0) {
-  const powerScale = Math.max(0.55, 1 + (powerDelta ?? 0) * POWER_SPEED_COEFF);
-  const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
-  const overweight = Math.min(0.55, Math.max(0, overweightRatio ?? 0));
-  return baseTop
-    * powerScale
-    * Math.pow(weight, -WEIGHT_SPEED_EXP)
-    * (1 - overweight * OVERWEIGHT_SPEED_PENALTY);
-}
-
-/** 1st-gear launch accel on flat pavement (0 MPH), for the garage readout. */
-export function launchAccel(enginePower, torqueFlat, weightFactor, overweightRatio = 0, firstGearRatio = FIRST_GEAR_RATIO) {
-  const mass = effectiveMass(weightFactor, overweightRatio);
-  const delivered = wheelTorque(enginePower, torqueFlat, firstGearRatio, 0);
-  return torqueAccel(delivered, ROLL_RESIST * mass, mass);
 }
 
 // ---------------------------------------------------------------------------

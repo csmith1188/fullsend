@@ -8,13 +8,10 @@ import { decodeTrackHeight } from '/shared/height-codec.js';
 import { computeBuildStats } from '/shared/parts-data.js';
 import {
   createRacer,
-  stepRacerPhysics,
-  resolveRacerCollisions,
   MANUAL_BOOST_WEAR_RATE,
   spawnTrackBoulders,
-  resolveBoulderCollisions,
-  stepBoulders,
 } from '/shared/physics.js';
+import { stepWorld } from '/shared/sim/world-step.js';
 import { initAIProfile, computeAIInput } from '/shared/ai.js';
 
 export const FIXED_DT = 1 / 60;
@@ -300,36 +297,55 @@ export class BalanceSimEngine {
     this.tickCount++;
     const sampleTrailNow = this.tickCount % TRAIL_SAMPLE_INTERVAL === 0;
     const allRacers = this.simCars.map((sc) => sc.racer);
+    const bySim = new Map(this.simCars.map((sc) => [sc.racer, sc]));
+    const stepped = [];
 
-    for (const sc of this.simCars) {
-      const r = sc.racer;
-      const t = sc.telemetry;
-
-      if (r.finished || r.exploded) continue;
+    // Inputs are computed inside stepWorld, just before each car steps, as in a race.
+    const inputFor = (r) => {
+      const sc = bySim.get(r);
+      if (!sc || r.finished || r.exploded) return null;
       anyActive = true;
-
+      const t = sc.telemetry;
       t.lastProgress = r.totalProgress;
-      const prevInt = r.integrity;
-      const prevRumble = r.rumble;
-      const prevX = r.x;
-      const prevY = r.y;
-      const prevZ = r.z;
-
       // In collision mode, pass allRacers so bots exhibit real traffic awareness;
       // in ghost mode, pass [r] so cars never swerve for each other.
       const visibleRacers = this.collisionsEnabled ? allRacers : [r];
       const activeBoulders = this.collisionsEnabled ? this.sharedBoulders : sc.boulders;
       const input = computeAIInput(r, this.track, visibleRacers, null, FIXED_DT, this.totalLaps, activeBoulders);
       if (input.toggle4wd) t.fourWdToggles++;
-      stepRacerPhysics(r, input, this.track, FIXED_DT, this.raceTime, this.particles, this.totalLaps, true);
+      stepped.push({
+        sc, input,
+        prevInt: r.integrity, prevRumble: r.rumble, prevX: r.x, prevY: r.y, prevZ: r.z,
+        hitBefore: sc.boulders ? sc.boulders.reduce((n, b) => n + (b.hit ? 1 : 0), 0) : 0,
+      });
+      return input;
+    };
 
-      // In ghost mode, step each car's independent track boulders here
+    if (this.collisionsEnabled) {
+      stepWorld(
+        { racers: allRacers, track: this.track, boulders: this.sharedBoulders, raceTime: this.raceTime, totalLaps: this.totalLaps },
+        inputFor,
+        { dt: FIXED_DT, particles: this.particles },
+      );
+    } else {
+      // Ghost mode: every car runs alone on its own copy of the track boulders.
+      for (const sc of this.simCars) {
+        stepWorld(
+          { racers: [sc.racer], track: this.track, boulders: sc.boulders, raceTime: this.raceTime, totalLaps: this.totalLaps },
+          inputFor,
+          { dt: FIXED_DT, particles: this.particles, collide: false },
+        );
+      }
+    }
+
+    for (const step of stepped) {
+      const { sc, input, prevInt, prevRumble, prevX, prevY, prevZ } = step;
+      const r = sc.racer;
+      const t = sc.telemetry;
+
       if (!this.collisionsEnabled && sc.boulders && sc.boulders.length > 0) {
-        const hitBefore = sc.boulders.reduce((n, b) => n + (b.hit ? 1 : 0), 0);
-        resolveBoulderCollisions([r], sc.boulders, this.particles);
-        stepBoulders(sc.boulders, this.track, FIXED_DT, this.particles);
         const hitAfter = sc.boulders.reduce((n, b) => n + (b.hit ? 1 : 0), 0);
-        if (hitAfter > hitBefore) t.boulderHits += (hitAfter - hitBefore);
+        if (hitAfter > step.hitBefore) t.boulderHits += (hitAfter - step.hitBefore);
       }
 
       // Keep particle array bounded
@@ -433,16 +449,6 @@ export class BalanceSimEngine {
         if (sc.trail.length > MAX_TRAIL_POINTS) {
           sc.trail.shift();
         }
-      }
-    }
-
-    if (this.collisionsEnabled && anyActive) {
-      if (allRacers.length > 1) {
-        resolveRacerCollisions(allRacers, this.particles);
-      }
-      if (this.sharedBoulders && this.sharedBoulders.length > 0) {
-        resolveBoulderCollisions(allRacers, this.sharedBoulders, this.particles);
-        stepBoulders(this.sharedBoulders, this.track, FIXED_DT, this.particles);
       }
     }
 

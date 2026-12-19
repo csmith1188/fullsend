@@ -11,11 +11,7 @@ import { createMode7Renderer } from './mode7-webgl.js';
 import {
   createRacer,
   restingHeightAt,
-  stepRacerPhysics,
-  resolveRacerCollisions,
   spawnTrackBoulders,
-  resolveBoulderCollisions,
-  stepBoulders,
   updateParticles,
   trailerCameraExtra,
 } from './physics.js';
@@ -32,6 +28,7 @@ import {
   buildRaceDescriptor,
   createRaceSimulation,
   stepRaceSimulation,
+  stepWorld,
   applyForfeitToSim,
   buildCheckpointEntry,
   computeTrackBufferDigest,
@@ -39,6 +36,7 @@ import {
   snapshotSimulationState,
   isRacerDone as simIsRacerDone,
   buildRaceExtrasStash,
+  simCompatHash,
 } from './race-sim.js';
 import { renderHUD, renderSplitScreenHUD, renderProvingOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
 import {
@@ -1804,6 +1802,8 @@ const onlineClient = new OnlineClient({
     } else if (sess && sess.mode === 'TOURNAMENT') {
       await cancelFailedPaidRace('TOURNAMENT', sess.tournamentId, sess.round || 0);
     }
+    // Stale page after an update: the entry fee was refunded above; fetch the new code.
+    if (reloadOnCompatMismatch(err)) return;
     audio.playMenuError();
   },
   onDisconnect: () => {
@@ -1902,7 +1902,7 @@ function formatBuildSummary(build) {
   if (!build) return '';
   const st = statsForPlayerBuild(build);
   const eff = applyBuildToSpec(VEHICLES[0], st);
-  const mph = Math.round(eff.topSpeed * SPEED_TO_MPH);
+  const mph = Math.round((eff.gearedTopSpeed ?? eff.topSpeed) * SPEED_TO_MPH);
   const wt = `${st.totalWeight.toLocaleString()}/${st.maxWeight.toLocaleString()} LBS${st.isOverweight ? ' [OVERWEIGHT]' : ''}`;
   return `${build.name} (${st.chassisDef.name}) | ${mph} MPH | LIFT ${st.stars.lift.toFixed(1)}★ | HND ${st.stars.handling.toFixed(1)}★ | TRQ ${st.stars.torque.toFixed(1)}★ | PWR ${st.stars.power.toFixed(1)}★ | WT ${wt} | ${st.transmissionMode}`;
 }
@@ -4586,7 +4586,7 @@ function getLegalVehicleEntries({ maxClassId = null, allowIncomplete = false, in
       buildIdx,
       build,
       stats,
-      mph: Math.round(eff.topSpeed * SPEED_TO_MPH),
+      mph: Math.round((eff.gearedTopSpeed ?? eff.topSpeed) * SPEED_TO_MPH),
       colorIdx,
       color,
       classCheck,
@@ -5503,6 +5503,34 @@ function initCameraBehindRacer(cam, r) {
   cam.surgeAccel = 0;
   cam.surgePrevSpeed = undefined; // re-seeded from the racer's speed on the next update
   cam.playerNum = r.playerNum || 1;
+}
+
+// The browser's simulation compatibility hash (sim/compat.js). Rules never change
+// inside one page load, so it is computed once.
+let cachedClientCompat = null;
+function clientCompatHash() {
+  if (!cachedClientCompat) cachedClientCompat = simCompatHash();
+  return cachedClientCompat;
+}
+
+/**
+ * The server runs different rules than this page (an update went out while it was open).
+ * Reload once to fetch the new code; if the hashes still differ, report it and stay put.
+ */
+function reloadOnCompatMismatch(data) {
+  if (!data || data.code !== 'VERSION_MISMATCH' || data.scope !== 'client') return false;
+  const key = 'fullsend.compatReload';
+  const target = String(data.serverCompat || 'unknown');
+  try {
+    if (sessionStorage.getItem(key) === target) {
+      console.error('[Compat] Still mismatched after reload', { client: clientCompatHash(), server: target });
+      audio.playMenuError();
+      return true;
+    }
+    sessionStorage.setItem(key, target);
+  } catch { /* storage blocked: reload anyway */ }
+  window.location.reload();
+  return true;
 }
 
 function makeClientRequestId() {
@@ -6470,6 +6498,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 
         player2Active: p2Active,
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
         clientRequestId: makeClientRequestId(),
+        compatHash: clientCompatHash(),
       }),
     });
     if (resp.status === 401) {
@@ -6477,6 +6506,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 
       return;
     }
     const data = await resp.json().catch(() => null);
+    if (reloadOnCompatMismatch(data)) return;
     if (!resp.ok || !data || !data.raceId) {
       audio.playMenuError();
       return;
@@ -6558,6 +6588,7 @@ async function startTournament(
         player2Active: p2Active,
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
         clientRequestId: makeClientRequestId(),
+        compatHash: clientCompatHash(),
         fromWorld: Boolean(racePool),
         homeBuildIds: racePool ? racePool.homeBuildIds : null,
         startIntegrityByBuild: fromWorld ? trackPoiStartIntegrity() : null,
@@ -6569,6 +6600,7 @@ async function startTournament(
     }
     startData = await resp.json().catch(() => null);
     tournamentStartData = startData;
+    if (reloadOnCompatMismatch(startData)) return;
     if (!resp.ok || !startData || !startData.tournamentId) {
       audio.playMenuError();
       return;
@@ -6697,6 +6729,7 @@ async function startContest(
         player2Active: p2Active,
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
         clientRequestId: makeClientRequestId(),
+        compatHash: clientCompatHash(),
         startIntegrityByBuild: gameState.sessionMode === 'WORLD' ? trackPoiStartIntegrity() : null,
       }),
     });
@@ -6706,6 +6739,7 @@ async function startContest(
     }
     const startData = await resp.json().catch(() => null);
     contestStartData = startData;
+    if (reloadOnCompatMismatch(startData)) return;
     if (!resp.ok || !startData || !startData.contestId) {
       audio.playMenuError();
       return;
@@ -7824,6 +7858,7 @@ async function showFinishScreen(sortedRacers) {
     checkpoints: sess.checkpoints.map((cp) => [cp[0], cp[1].map((s) => [...s])]),
     forfeit: Boolean(sess.forfeited),
     protocolVersion: SIM_PROTOCOL_VERSION,
+    compatHash: clientCompatHash(),
     clientClaim: {
       p1Finished: Boolean(p && p.finished),
       p1Exploded: Boolean(p && p.exploded),
@@ -11226,25 +11261,15 @@ function stepSimulation(dt) {
       ) {
         leadHuman = gameState.player2;
       }
-      for (const r of gameState.racers) {
-        let input;
-        if (r.playerNum === 1 && isRacing && !r.finished) input = p1NormInput;
-        else if (r.playerNum === 2 && isRacing && !r.finished) input = p2NormInput;
-        else input = computeAIInput(r, gameState.track, gameState.racers, leadHuman, dt, gameState.totalLaps, gameState.boulders);
-        stepRacerPhysics(
-          r,
-          input,
-          gameState.track,
-          dt,
-          gameState.raceTime,
-          gameState.particles,
-          gameState.totalLaps,
-          gameState.sessionMode !== 'PRACTICE'
-        );
-      }
-      if (gameState.racers.length > 1) resolveRacerCollisions(gameState.racers, gameState.particles);
-      resolveBoulderCollisions(gameState.racers, gameState.boulders, gameState.particles);
-      stepBoulders(gameState.boulders, gameState.track, dt, gameState.particles);
+      stepWorld(gameState, (r) => {
+        if (r.playerNum === 1 && isRacing && !r.finished) return p1NormInput;
+        if (r.playerNum === 2 && isRacing && !r.finished) return p2NormInput;
+        return computeAIInput(r, gameState.track, gameState.racers, leadHuman, dt, gameState.totalLaps, gameState.boulders);
+      }, {
+        dt,
+        particles: gameState.particles,
+        countLaps: gameState.sessionMode !== 'PRACTICE',
+      });
       sorted = updateRankings();
       allHumansDone = gameState.player2Active && gameState.player2
         ? (simIsRacerDone(gameState.player) && simIsRacerDone(gameState.player2))

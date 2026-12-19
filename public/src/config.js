@@ -3,8 +3,9 @@
 
 import { computeBuildStats, normalizeQualityId, runSimHook } from './parts-data.js';
 import { buildAiTemplatesMap } from './vehicle-templates.js';
-import { enginePowerFromDelta, torqueFlatFromDelta, massFromWeight, drivelineSpec, gearTable, gearedTopSpeed } from './sim/driveline.js';
-import { neutralMechProfile, mechSpecScalars } from './sim/mech-profile.js';
+import { enginePowerFromDelta, torqueFlatFromDelta, massFromWeight, drivelineSpec, gearTable, gearedTopSpeed, tractionLimit } from './sim/driveline.js';
+import { neutralMechProfile, mechSpecScalars, mechGripFor } from './sim/mech-profile.js';
+import { MATERIALS } from './sim/materials.js';
 import { TORQUE_FLAT_SCALE, OVERWEIGHT_LIFT_LOSS, BASE_GEAR_RATIOS, C_ROLL_PAVEMENT } from './sim/constants.js';
 
 export const SCREEN_W = 480;
@@ -533,6 +534,14 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
   }
   // Highest speed the gearbox can actually hold on flat pavement (short gearing can rev out first).
   spec.gearedTopSpeed = gearedTopSpeed(spec);
+  // Garage launch figure: 1st-gear pull, but no more than the driven tyres can put down on dry
+  // pavement (a light, powerful two-wheel-drive car spins its tyres off the line).
+  if (Number.isFinite(spec.accel) && Number.isFinite(spec.mass)) {
+    const launchMode = spec.drivetrainMode === 'SELECT_4WD' ? 'RWD' : (spec.drivetrainMode || 'AWD');
+    const grip = MATERIALS.PAVEMENT.grip * mechGripFor(spec, 'PAVEMENT');
+    const roll = C_ROLL_PAVEMENT * (spec.mechRollResist ?? 1) * spec.mass;
+    spec.accel = Math.min(spec.accel, Math.max(0, tractionLimit(spec.mass, grip, launchMode) - roll) / spec.mass);
+  }
   return spec;
 }
 

@@ -3,12 +3,7 @@
 // crossed the finish line, clones their current state and simulates them forward with
 // the shared 60 Hz physics + AI modules until all remaining racers finish or wreck.
 
-import {
-  stepRacerPhysics,
-  resolveRacerCollisions,
-  resolveBoulderCollisions,
-  stepBoulders,
-} from './physics.js';
+import { stepWorld } from './sim/world-step.js';
 import { cloneBuildForRace } from './parts-data.js';
 import { initAIProfile, computeAIInput } from './ai.js';
 
@@ -121,19 +116,11 @@ export function extrapolateUnfinishedRacers({
     if (activeRacers.length === 0) break;
 
     const leadRef = activeRacers[0];
-    for (let i = 0; i < activeRacers.length; i++) {
-      const r = activeRacers[i];
-      const input = computeAIInput(r, track, activeRacers, leadRef, dt, totalLaps, simBoulders);
-      stepRacerPhysics(r, input, track, dt, simTime, dummyParticles, totalLaps);
-    }
-
-    if (activeRacers.length > 1) {
-      resolveRacerCollisions(activeRacers, dummyParticles);
-    }
-    if (simBoulders.length > 0) {
-      resolveBoulderCollisions(activeRacers, simBoulders, dummyParticles);
-      stepBoulders(simBoulders, track, dt, dummyParticles);
-    }
+    stepWorld(
+      { racers: activeRacers, track, boulders: simBoulders, raceTime: simTime, totalLaps },
+      (r) => computeAIInput(r, track, activeRacers, leadRef, dt, totalLaps, simBoulders),
+      { dt, particles: dummyParticles },
+    );
   }
 
   simRacers.sort(compareRaceResults);

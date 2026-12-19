@@ -3,7 +3,7 @@
 // and optional surface / height / spline tuning overlays.
 
 import { SURFACE_TYPES } from '/shared/track-data.js';
-import { computeBuildTerrainPref, evaluateBranchDesirability } from '/shared/ai.js';
+import { evaluateBranchDesirability } from '/shared/ai.js';
 
 function desirabilityToColor(score, alpha = 0.92) {
   const t = Math.max(0, Math.min(1, Number(score) || 0));
@@ -23,27 +23,6 @@ function desirabilityToColor(score, alpha = 0.92) {
     b = Math.round(21 + (94 - 21) * f);
   }
   return `rgba(${r},${g},${b},${alpha})`;
-}
-
-function surfaceToTerrainMix(surf) {
-  switch (surf) {
-    case SURFACE_TYPES.PAVEMENT:
-    case SURFACE_TYPES.START_FINISH:
-    case SURFACE_TYPES.BOOST:
-    case SURFACE_TYPES.PIT_STRIP:
-      return 0.0;
-    case SURFACE_TYPES.DIRT_TRACK:
-      return 0.5;
-    case SURFACE_TYPES.DIRT:
-      return 0.85;
-    case SURFACE_TYPES.OFFROAD:
-    case SURFACE_TYPES.MUD:
-      return 1.0;
-    case SURFACE_TYPES.GRASS:
-      return 0.65;
-    default:
-      return 0.5;
-  }
 }
 
 const SPEED_STOPS = [
@@ -495,17 +474,6 @@ export class MapView {
 
     const invZ = 1 / this.zoom;
     const hasCar = Boolean(targetCar && targetCar.racer && targetCar.spec);
-    const buildPref = hasCar ? computeBuildTerrainPref(targetCar.spec) : 0.5;
-    const mainHasCustomMix = (this.track.mapDef?.controlPoints || []).some(
-      (pt) => pt && pt.terrainMix !== undefined && pt.terrainMix !== null && Number.isFinite(Number(pt.terrainMix))
-    );
-
-    const mixToDesirability = (mix, deltaShift = 0) => {
-      const dist = Math.abs(buildPref - mix);
-      // 0 distance -> 1.0 (green), 0.35 -> 0.5 (yellow), >=0.70 -> 0.0 (red)
-      const base = 1 - Math.min(1, dist / 0.70);
-      return Math.max(0, Math.min(1, base + deltaShift));
-    };
 
     const drawColoredPath = (pts, closed, getScore, lineWidth) => {
       if (!pts || pts.length < 2) return;
@@ -537,39 +505,19 @@ export class MapView {
     ctx.lineJoin = 'round';
 
     if (hasCar) {
+      // Main line is the reference (yellow = break-even). Each branch is coloured by the AI's own
+      // route cost for this car against the main span it bypasses (time, damage incl. boulders,
+      // stall risk, pit healing): green = cheaper, red = dearer, saturating at 6 s either way.
       const mainWidth = Math.max(2.2, 3.2 * invZ);
-      drawColoredPath(
-        spline,
-        true,
-        (a, b) => {
-          const mixA = mainHasCustomMix && Number.isFinite(a.terrainMix)
-            ? a.terrainMix
-            : surfaceToTerrainMix(this.track.getSurfaceAt(a.x, a.y));
-          const mixB = mainHasCustomMix && Number.isFinite(b.terrainMix)
-            ? b.terrainMix
-            : surfaceToTerrainMix(this.track.getSurfaceAt(b.x, b.y));
-          return mixToDesirability((mixA + mixB) * 0.5, 0);
-        },
-        mainWidth
-      );
+      drawColoredPath(spline, true, () => 0.5, mainWidth);
 
-      // Branches: combine per-point terrain affinity + actual AI route cost delta vs main spline
       const branchWidth = Math.max(2.4, 3.5 * invZ);
       for (const br of this.track.branches || []) {
         const pts = (br.pts && br.pts.length >= 2) ? br.pts : (br.points || []);
         if (pts.length < 2) continue;
-        const evalInfo = evaluateBranchDesirability(targetCar.racer, this.track, br);
-        const deltaShift = Math.max(-0.35, Math.min(0.35, evalInfo.deltaSec / 4.0));
-        drawColoredPath(
-          pts,
-          false,
-          (a, b) => {
-            const mixA = Number.isFinite(a.terrainMix) ? a.terrainMix : evalInfo.branchMix;
-            const mixB = Number.isFinite(b.terrainMix) ? b.terrainMix : evalInfo.branchMix;
-            return mixToDesirability((mixA + mixB) * 0.5, deltaShift);
-          },
-          branchWidth
-        );
+        const evalInfo = evaluateBranchDesirability(targetCar.racer, this.track, br, targetCar.boulders || null);
+        const score = Math.max(0, Math.min(1, 0.5 + evalInfo.deltaSec / 12));
+        drawColoredPath(pts, false, () => score, branchWidth);
       }
     } else {
       ctx.beginPath();

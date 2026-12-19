@@ -3,7 +3,7 @@
 
 import { loadPartsRegistry } from './parts-registry.js';
 import { STAT_SOFT_CEILING, STAT_SOFT_FLOOR, STAT_SOFT_KNEE } from './sim/constants.js';
-import { combineMech } from './sim/mech-profile.js';
+import { combineMech, formatMechTokens } from './sim/mech-profile.js';
 import {
   compilePartHooksFromBuild,
   runSimHook,
@@ -578,6 +578,11 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
   for (const [k, v] of Object.entries(adj)) {
     const sign = v > 0 ? '+' : '';
     tokens.push(`${sign}${v.toFixed(1)} ${labels[k] || k.toUpperCase()}`);
+  }
+  // What the part does mechanically (gearing, grip per surface, travel...), at this quality.
+  if (def && def.mech) {
+    const posMult = (QUALITIES[normalizeQualityId(qualityId)] || QUALITIES.STANDARD).posMult ?? 1;
+    tokens.push(...formatMechTokens(def.mech, posMult, 3));
   }
   // Callers pass the catalog weight; show the quality-adjusted value (trailers).
   const shownWeight = def && Number.isFinite(weight) ? getPartWeight(def, qualityId) : weight;

@@ -172,3 +172,52 @@ export function mechSpecScalars(profile) {
   for (const f of MECH_FIELD_NAMES) out[mechSpecKey(f)] = profile ? profile[f] : MECH_FIELDS[f].neutral;
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Tooltip text for a part's mechanical profile (garage and shops).
+// ---------------------------------------------------------------------------
+
+const pct = (v) => `${v > 0 ? '+' : ''}${Math.round(v * 100)}%`;
+const MECH_TOKEN = {
+  powerScale: (v) => `POWER ${pct(v - 1)}`,
+  torqueLow: (v) => `LOW-END ${pct(v - 1)}`,
+  torqueHigh: (v) => `TOP-END ${pct(v - 1)}`,
+  parasitic: (v) => `LOSS ${Math.round(v * 100)}%`,
+  engineBrake: (v) => `ENG BRAKE x${v.toFixed(1)}`,
+  shiftTime: (v) => `SHIFTS ${pct(v - 1)}`,
+  finalDrive: (v) => (v > 1 ? `SHORT GEARS ${pct(v - 1)}` : `TALL GEARS ${pct(v - 1)}`),
+  topGear: (v) => (v < 1 ? 'OD TOP GEAR' : `TOP GEAR ${pct(v - 1)}`),
+  lowRange: (v) => `LOW RANGE x${v.toFixed(1)}`,
+  gripPaved: (v) => `GRIP PAVED ${pct(v - 1)}`,
+  gripLoose: (v) => `GRIP DIRT ${pct(v - 1)}`,
+  gripMud: (v) => `GRIP MUD ${pct(v - 1)}`,
+  rollResist: (v) => `ROLLING ${pct(v - 1)}`,
+  bind: () => 'BINDS ON PAVEMENT',
+  travel: (v) => `TRAVEL ${v > 0 ? '+' : ''}${Math.round(v)}`,
+  damping: (v) => (v < 1 ? `PLUSH ${pct(v - 1)}` : `HARSH ${pct(v - 1)}`),
+  skid: (v) => `UNDERBODY ${Math.round(v * 100)}%`,
+  cda: (v) => `DRAG ${pct(v - 1)}`,
+  downforce: (v) => `DOWNFORCE +${Math.round(v * 100)}`,
+  yawRamp: (v) => (v < 1 ? `QUICK STEER ${pct(v - 1)}` : `SLOW STEER ${pct(v - 1)}`),
+};
+
+/**
+ * Short labels for a part's mechanical profile at a quality (benefits scaled by quality,
+ * drawbacks fixed), most significant first. `limit` caps the count for small tooltips.
+ */
+export function formatMechTokens(mech, posMult = 1, limit = 4) {
+  const adj = adjustMechBlock(mech, posMult, false);
+  const ranked = [];
+  for (const field of Object.keys(adj)) {
+    const def = MECH_FIELDS[field];
+    const fmt = MECH_TOKEN[field];
+    if (!def || !fmt) continue;
+    const v = adj[field];
+    const span = Math.max(1e-9, def.max - def.min);
+    const weight = Math.abs(v - def.neutral) / span;
+    if (weight < 1e-6) continue;
+    ranked.push({ field, weight, text: fmt(v) });
+  }
+  ranked.sort((a, b) => b.weight - a.weight || (a.field < b.field ? -1 : 1));
+  return ranked.slice(0, limit).map((r) => r.text);
+}

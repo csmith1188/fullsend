@@ -2,6 +2,7 @@
 // track digest or the online snapshot silently miss something, "the hashes match" proves nothing.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { DNF_REASONS, VEHICLES, applyBuildToSpec, getDnfBannerText } from '../public/src/config.js';
 import { computeAIInput, initAIProfile } from '../public/src/ai.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
@@ -9,7 +10,7 @@ import { handleIntegrityDepleted, syncTrailerPose } from '../public/src/physics.
 import {
   buildRaceDescriptor, computeTrackBufferDigest, createRaceSimulation, decodeInputsRLEStrict,
   diffSimulationSnapshots, hashSimulationState, normalizeRaceInput, snapshotSimulationState,
-  stepRaceSimulation,
+  stepRaceSimulation, simCompatHash, checkSimCompat, reissueRaceDescriptor, encodeRaceInputFrame,
 } from '../public/src/race-sim.js';
 import {
   AI_STATE_EXACT, AI_STATE_FLOATS, AI_STATE_MAPS, BOULDER_STATE_EXACT, BOULDER_STATE_FLOATS,
@@ -17,7 +18,7 @@ import {
 } from '../public/src/sim/state-fields.js';
 import { applySnapshotToRacer } from '../public/src/online-client.js';
 import { ServerInputRecorder, serializeRacerSnapshot } from '../server/race-room-core.mjs';
-import { auditLiveServerRace } from '../server/replay-verifier.mjs';
+import { auditLiveServerRace, replaySinglePlayerRace, stampTrackDigest } from '../server/replay-verifier.mjs';
 import { loadServerTrack } from '../server/track-loader.mjs';
 import { labBuilds, loadSim, makeStrip, spawnOnStrip, stepOnStrip, withManualShifts } from './physics-lab/lib.mjs';
 
@@ -216,6 +217,72 @@ test('benchmark builds use real chassis', () => {
     const spec = applyBuildToSpec(VEHICLES[0], computeBuildStats(build));
     assert.ok(spec.topSpeed > 0 && spec.weightFactor > 0, id);
   }
+});
+
+test('races made under other rules or another track are refused, then re-issued cleanly', () => {
+  const descriptor = stampTrackDigest(buildRaceDescriptor({ mode: 'TIME_TRIAL', mapId: 'canyon-rally', seed: 11, p1Build: clone(builds.benchmark_street_car) }));
+  assert.equal(descriptor.compat, simCompatHash());
+  assert.match(descriptor.compat, /^v5-[\w.]+-[0-9a-f]{16}$/);
+  const track = loadServerTrack('canyon-rally', false);
+  assert.equal(checkSimCompat({ descriptor, track, clientCompat: simCompatHash() }), null);
+  assert.equal(checkSimCompat({ clientCompat: 'missing' })?.scope, 'client');
+  assert.equal(checkSimCompat({ descriptor: { ...descriptor, compat: 'v5-v5.7-0000000000000000' } })?.scope, 'session');
+  assert.equal(checkSimCompat({ descriptor: { ...descriptor, version: 4 } })?.scope, 'session');
+  assert.equal(checkSimCompat({ descriptor: { ...descriptor, trackDigest: 'deadbeef' }, track })?.scope, 'track');
+
+  // Record a short honest run, then replay it under each kind of mismatch: refused, never scored.
+  const state = createRaceSimulation(descriptor, track);
+  const p1 = state.p1;
+  initAIProfile(p1, 0, 1.0, 11);
+  const rle = [];
+  for (let k = 0; k < 600; k++) {
+    const input = normalizeRaceInput(withManualShifts(p1, computeAIInput(p1, track, state.racers, p1, 1 / 60, state.totalLaps, state.boulders)));
+    encodeRaceInputFrame(rle, input);
+    stepRaceSimulation(state, { p1Input: input, isRacing: true, particles: [] });
+  }
+  const replay = (d, extra = {}) => replaySinglePlayerRace({ descriptor: d, p1InputsRLE: rle, forfeit: true, ...extra });
+  assert.equal(replay(descriptor, { compatHash: simCompatHash() }).ok, true);
+  for (const [label, d, extra] of [
+    ['old rules', { ...descriptor, compat: 'v5-v5.7-0000000000000000' }, {}],
+    ['no hash (pre-check session)', { ...descriptor, compat: undefined }, {}],
+    ['changed track', { ...descriptor, trackDigest: 'deadbeef:0:0:0:0:0' }, {}],
+    ['stale page', descriptor, { compatHash: 'v5-v5.7-0000000000000000' }],
+  ]) {
+    const res = replay(d, extra);
+    assert.equal(res.ok, false, label);
+    assert.equal(res.code, 'VERSION_MISMATCH', label);
+  }
+
+  // Re-issue keeps the race identity, seed, builds and extras; only the rules move.
+  const old = { ...descriptor, compat: 'v5-v5.7-0000000000000000', extras: { parked: true }, p1StartIntegrity: 83 };
+  const next = reissueRaceDescriptor(old);
+  assert.equal(next.compat, simCompatHash());
+  for (const k of ['mode', 'raceId', 'round', 'mapId', 'weather', 'seed', 'totalLaps']) assert.deepEqual(next[k], old[k], k);
+  assert.deepEqual(next.p1Build, old.p1Build);
+  assert.deepEqual(next.extras, { parked: true });
+  assert.equal(next.p1StartIntegrity, 83);
+  assert.equal(next.reissuedFrom, 'v5-v5.7-0000000000000000');
+  assert.equal(checkSimCompat({ descriptor: stampTrackDigest(next), track }), null);
+});
+
+test('every multi-racer loop goes through stepWorld', () => {
+  // Racer-racer contact, boulders and the tick-boundary snap live in sim/world-step.js only.
+  // Single-racer prediction (online-client) and physics probes in tools may call stepRacerPhysics.
+  const worldCallers = [
+    'public/src/race-sim.js', 'public/src/main.js', 'public/src/race-extrapolator.js',
+    'server/online-server.mjs', 'server/private-race-room.mjs', 'server/replay-verifier.mjs',
+    'tools/balance-sim/public/sim-engine.js',
+  ];
+  const forbidden = /\b(resolveRacerCollisions|resolveBoulderCollisions|stepBoulders|stepRacerPhysics)\s*\(/;
+  for (const rel of worldCallers) {
+    const src = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+    const hit = src.split(/\r?\n/).findIndex((line) => forbidden.test(line) && !/^\s*(\/\/|\*)/.test(line));
+    assert.equal(hit, -1, `${rel}:${hit + 1} steps the world outside stepWorld`);
+  }
+  const online = readFileSync(new URL('../public/src/online-client.js', import.meta.url), 'utf8');
+  assert.ok(!/resolveRacerCollisions|resolveBoulderCollisions/.test(online), 'online prediction must not resolve contacts');
+  assert.equal((online.match(/stepRacerPhysics\(/g) || []).length, (online.match(/quantizeRacerState\(/g) || []).length,
+    'every predicted step is snapped like the server');
 });
 
 console.log(`\nSimulation state: all ${passed} checks passed.`);

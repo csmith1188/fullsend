@@ -62,25 +62,31 @@ const JOB_RAISE_BONUS_DEFAULT = DEFAULT_JOB_RAISE_BONUS;
 const JOB_RAISE_STREAK_DEFAULT = DEFAULT_JOB_RAISE_STREAK;
 const JOB_ANSWER_MIN_INTERVAL_MS = 350;
 
+// Boards show only times set under the current physics (SIM_PROTOCOL_VERSION in
+// public/src/race-sim.js; tools/test-leaderboard-version.mjs keeps them equal).
+// Older rows stay in the table, archived.
+const LEADERBOARD_PHYSICS_VERSION = 5;
+const LEGACY_PHYSICS_VERSION = 4;
+
 const MAP_PAR_TIMES = {
-  'canyon-rally': 68,
-  'shortcut-circuit': 65,
-  'baja-bypass': 62,
-  'switchback-gorge': 84,
-  'velocity-flats': 64,
-  'endurance-ring': 112,
-  'razor-shortcuts': 102,
-  'diablo-bypass': 98,
-  'serpent-gorge': 132,
-  'velocity-ridge': 100,
-  'hourglass-pass': 112,
-  'titan-endurance': 175,
-  'obsidian-basin': 152,
-  'dagger-cut': 86,
-  'cinder-bypass': 88,
-  'fang-switchbacks': 202,
-  'mach-canyon': 146,
-  'abyss-marathon': 262,
+  'canyon-rally': 66,
+  'shortcut-circuit': 70,
+  'baja-bypass': 72,
+  'switchback-gorge': 85,
+  'velocity-flats': 63,
+  'endurance-ring': 113,
+  'razor-shortcuts': 104,
+  'diablo-bypass': 122,
+  'serpent-gorge': 133,
+  'velocity-ridge': 106,
+  'hourglass-pass': 111,
+  'titan-endurance': 185,
+  'obsidian-basin': 160,
+  'dagger-cut': 88,
+  'cinder-bypass': 90,
+  'fang-switchbacks': 206,
+  'mach-canyon': 156,
+  'abyss-marathon': 267,
 };
 
 // Cached ESM module imports (shared isomorphic simulation + server services)
@@ -142,6 +148,8 @@ function sendSettlementResult(res, result) {
     error: result.error || 'Request failed.',
   };
   if (result.expectedRound != null) body.expectedRound = result.expectedRound;
+  if (result.scope) body.scope = result.scope;
+  if (result.serverCompat) body.serverCompat = result.serverCompat;
   if (result.diagnostics) body.diagnostics = result.diagnostics;
   return res.status(result.status || 400).json(body);
 }
@@ -449,8 +457,15 @@ function ensureLeaderboardSchema() {
       if (!hasReplayPath) {
         await run('ALTER TABLE leaderboard_entries ADD COLUMN replay_path TEXT');
       }
+      const hasPhysicsVersion = Array.isArray(cols) && cols.some((col) => col.name === 'physics_version');
+      if (!hasPhysicsVersion) {
+        await run(`ALTER TABLE leaderboard_entries ADD COLUMN physics_version INTEGER NOT NULL DEFAULT ${LEGACY_PHYSICS_VERSION}`);
+      }
       await run(
         'CREATE INDEX IF NOT EXISTS idx_leaderboard_map_weather_time ON leaderboard_entries(map_id, weather, total_time ASC)'
+      );
+      await run(
+        'CREATE INDEX IF NOT EXISTS idx_leaderboard_map_weather_version_time ON leaderboard_entries(map_id, weather, physics_version, total_time ASC)'
       );
     })().catch((err) => {
       _leaderboardSchemaPromise = null;
@@ -467,8 +482,8 @@ async function ensureMapRivalsSeeded(mapId, weather = 'clear') {
   if (_seededBoards.has(cacheKey)) return;
 
   const existing = await get(
-    'SELECT id FROM leaderboard_entries WHERE map_id = ? AND weather = ? AND is_rival = 1 LIMIT 1',
-    [mapId, w]
+    'SELECT id FROM leaderboard_entries WHERE map_id = ? AND weather = ? AND physics_version = ? AND is_rival = 1 LIMIT 1',
+    [mapId, w, LEADERBOARD_PHYSICS_VERSION]
   );
   if (existing) {
     _seededBoards.add(cacheKey);
@@ -488,9 +503,9 @@ async function ensureMapRivalsSeeded(mapId, weather = 'clear') {
 
   for (const r of rivals) {
     await run(
-      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
-       VALUES (?, NULL, ?, ?, ?, ?, 1, ?, ?)`,
-      [mapId, r.name, r.build, r.time, r.time / 3, wetFlag, w]
+      `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, physics_version)
+       VALUES (?, NULL, ?, ?, ?, ?, 1, ?, ?, ?)`,
+      [mapId, r.name, r.build, r.time, r.time / 3, wetFlag, w, LEADERBOARD_PHYSICS_VERSION]
     );
   }
   _seededBoards.add(cacheKey);
@@ -526,10 +541,10 @@ async function getBoardForMap(mapId, currentUserId, weather = 'clear') {
   const rows = await all(
     `SELECT id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path
      FROM leaderboard_entries
-     WHERE map_id = ? AND weather = ?
+     WHERE map_id = ? AND weather = ? AND physics_version = ?
      ORDER BY total_time ASC, id ASC
      LIMIT ?`,
-    [mapId, w, LEADERBOARD_LIMIT]
+    [mapId, w, LEADERBOARD_PHYSICS_VERSION, LEADERBOARD_LIMIT]
   );
 
   return rows.map((row) => formatLeaderboardRow(row, currentUserId));
@@ -704,14 +719,15 @@ router.get('/ledger', async (req, res) => {
 async function countLeaderboardRecordsHeld(userId) {
   const mapIds = Object.keys(MAP_PAR_TIMES);
   if (!mapIds.length) return 0;
+  await ensureLeaderboardSchema();
   const row = await get(
     `SELECT COUNT(*) AS n FROM (
        SELECT user_id, is_rival,
               ROW_NUMBER() OVER (PARTITION BY map_id, weather ORDER BY total_time ASC, id ASC) AS rn
        FROM leaderboard_entries
-       WHERE map_id IN (${mapIds.map(() => '?').join(',')})
+       WHERE map_id IN (${mapIds.map(() => '?').join(',')}) AND physics_version = ?
      ) WHERE rn = 1 AND is_rival = 0 AND user_id = ?`,
-    [...mapIds, userId]
+    [...mapIds, LEADERBOARD_PHYSICS_VERSION, userId]
   );
   return Number(row && row.n) || 0;
 }
@@ -2229,8 +2245,9 @@ router.get('/leaderboards', async (req, res) => {
     const rows = await all(
       `SELECT id, map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path
        FROM leaderboard_entries
-       WHERE weather = 'clear' OR weather IS NULL OR weather = ''
-       ORDER BY map_id ASC, total_time ASC, id ASC`
+       WHERE (weather = 'clear' OR weather IS NULL OR weather = '') AND physics_version = ?
+       ORDER BY map_id ASC, total_time ASC, id ASC`,
+      [LEADERBOARD_PHYSICS_VERSION]
     );
 
     const boards = {};
@@ -2279,6 +2296,8 @@ router.post('/races/time-trial/start', async (req, res) => {
       player2Active: Boolean(req.body?.player2Active),
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
+      // A page that sends no hash predates the check and runs older rules.
+      compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : 'missing',
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TIME_TRIAL')) {
       result.data.authorityMode = 'live';
@@ -2435,6 +2454,7 @@ router.post('/races/time-trial/finish', async (req, res) => {
       checkpoints: req.body?.checkpoints,
       forfeit: Boolean(req.body?.forfeit),
       protocolVersion: req.body?.protocolVersion,
+      compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : null,
       clientClaim: req.body?.clientClaim,
       ensureMapRivalsSeeded,
       getBoardForMap,
@@ -2459,6 +2479,8 @@ router.post('/races/tournament/start', async (req, res) => {
       player2Active: Boolean(req.body?.player2Active),
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
+      // A page that sends no hash predates the check and runs older rules.
+      compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : 'missing',
       fromWorld: Boolean(req.body?.fromWorld),
       homeBuildId: typeof req.body?.homeBuildId === 'string' ? req.body.homeBuildId : null,
       homeBuildIds: Array.isArray(req.body?.homeBuildIds)
@@ -2567,6 +2589,7 @@ router.post('/races/tournament/round-finish', async (req, res) => {
       checkpoints: req.body?.checkpoints,
       forfeit: Boolean(req.body?.forfeit),
       protocolVersion: req.body?.protocolVersion,
+      compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : null,
       clientClaim: req.body?.clientClaim,
     });
     return sendSettlementResult(res, result);
@@ -2592,6 +2615,8 @@ router.post('/races/contest/start', async (req, res) => {
       player2Active: Boolean(req.body?.player2Active),
       player2BuildIdx: req.body?.player2BuildIdx,
       clientRequestId: req.body?.clientRequestId,
+      // A page that sends no hash predates the check and runs older rules.
+      compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : 'missing',
       startIntegrityByBuild: req.body?.startIntegrityByBuild || null,
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_CONTEST')) {
@@ -2677,6 +2702,7 @@ router.post('/races/contest/finish', async (req, res) => {
       checkpoints: req.body?.checkpoints,
       forfeit: Boolean(req.body?.forfeit),
       protocolVersion: req.body?.protocolVersion,
+      compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : null,
       clientClaim: req.body?.clientClaim,
     });
     return sendSettlementResult(res, result);

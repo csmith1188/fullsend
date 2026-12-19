@@ -13,7 +13,7 @@ import {
   STAT_BOUNDS,
 } from '/shared/parts-data.js';
 import { VEHICLES, SPEED_TO_MPH, applyBuildToSpec } from '/shared/config.js';
-import { wheelTorque, effectiveMass, gearTable } from '/shared/physics.js';
+import { drivelineFromSpec, engineDriveForce, gearRpm, gearTable, gearedTopSpeed, GRAVITY } from '/shared/physics.js';
 import { instantiateTemplateBuild } from '/shared/vehicle-templates.js';
 
 const GROUP_ORDER = ['ai', 'premade', 'benchmark', 'custom'];
@@ -226,7 +226,8 @@ export function initTemplateEditor({ showToast, setStatus }) {
       readinessBadge.className = 'badge badge-ok';
     }
 
-    const topMph = (spec.topSpeed * SPEED_TO_MPH).toFixed(1);
+    // The speed the build really reaches: rated speed, or less if its gearing revs out first.
+    const topMph = ((spec.gearedTopSpeed ?? gearedTopSpeed(spec)) * SPEED_TO_MPH).toFixed(1);
     const launchAccelVal = spec.accel.toFixed(1);
     const weightPct = Math.min(100, Math.round((stats.totalWeight / Math.max(1, stats.maxWeight)) * 100));
     const weightFillClass = stats.isOverweight
@@ -246,15 +247,16 @@ export function initTemplateEditor({ showToast, setStatus }) {
       if (def) retailCost += getRainforestPrice(def.baseCost, previewQuality);
     }
 
-    // Per-gear wheel torque push bars
-    const mass = effectiveMass(spec.weightFactor, spec.overweightRatio);
-    // The build's own gearing (final drive, low range, overdrive from the part profiles).
+    // Per-gear wheel push (physics v5 force model, in g) at mid-range of each gear, through the
+    // build's own gearing (final drive, low range, overdrive from the part profiles).
+    const driveline = drivelineFromSpec(spec);
+    const mass = driveline.mass ?? spec.mass ?? 1;
     const gearPush = gearTable(spec).slice(0, spec.maxGears || 5).map((g) => {
       const midSpd = spec.topSpeed * g.maxSpeedFrac * 0.55;
-      const wt = wheelTorque(spec.enginePower, spec.torqueFlat, g.torqueMult, midSpd);
-      return { gear: g.gear, push: wt / mass };
+      const f = engineDriveForce(driveline, g.torqueMult, gearRpm(midSpd, spec.topSpeed, g.maxSpeedFrac), midSpd, { gear: g.gear });
+      return { gear: g.gear, push: f / mass / GRAVITY };
     });
-    const maxGearPush = Math.max(2.2, ...gearPush.map((g) => g.push));
+    const maxGearPush = Math.max(0.8, ...gearPush.map((g) => g.push));
 
     // Active plugin hooks & capabilities
     const hookTags = [];
@@ -297,7 +299,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
     telemetryEl.innerHTML = `
       <div class="kpi-grid">
         <div class="kpi-box">
-          <div class="kpi-label">Rated Top Speed</div>
+          <div class="kpi-label">Top Speed (geared)</div>
           <div class="kpi-val">${topMph} MPH</div>
         </div>
         <div class="kpi-box">
@@ -357,7 +359,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
             .map((g) => {
               const h = Math.round(Math.min(100, (g.push / maxGearPush) * 100));
               return `
-                <div class="gear-col" title="Gear ${g.gear}: ${g.push.toFixed(2)} push">
+                <div class="gear-col" title="Gear ${g.gear}: ${g.push.toFixed(2)} g">
                   <div class="gear-bar" style="height:${h}%"></div>
                   <div class="gear-lbl">G${g.gear}</div>
                 </div>`;

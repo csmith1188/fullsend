@@ -9,40 +9,6 @@ export const FIRST_GEAR_RATIO = 1.85;
 export const REVERSE_GEAR_RATIO = 2.35;
 /** Flat torque points land as this much wheel torque at the normalized midpoint of 0. */
 export const TORQUE_FLAT_SCALE = 0.40;
-/** Power's direct influence on rated top speed (was 0.21). */
-export const POWER_SPEED_COEFF = 0.40;
-/** Weight's reduced direct exponent on rated top speed (was 0.28). */
-export const WEIGHT_SPEED_EXP = 0.10;
-/** Overweight rated top-speed penalty multiplier. */
-export const OVERWEIGHT_SPEED_PENALTY = 0.28;
-/** Fixed neutral reference speed (82 MPH = 192.1875 world u/s) for Power/Torque speed blending & aero drag. */
-export const WHEEL_TORQUE_REF_SPEED = 192.1875;
-/** Speed-dependent Power vs. Torque influence weights in wheelTorque(). */
-export const POWER_INFLUENCE_LOW = 0.35;
-export const POWER_INFLUENCE_HIGH = 1.00;
-export const TORQUE_INFLUENCE_LOW = 1.50;
-export const TORQUE_INFLUENCE_HIGH = 0.65;
-/** Floor on normalized drive output so negative Power/Torque can never yield zero/negative thrust. */
-export const MIN_DRIVE_OUTPUT = 0.25;
-/** Rolling resistance, scaled by mass. Paid in every gear before the car can accelerate. */
-export const ROLL_RESIST = 0.22;
-/** Uphill grade resistance per unit of slope, scaled by mass. */
-export const GRADE_RESIST = 1.85;
-/** Extra dirt-mound resistance per unit of roughness above the groove floor. */
-export const ROUGH_RESIST = 0.35;
-/** High-speed aerodynamic resistance at WHEEL_TORQUE_REF_SPEED (scales with speed^2, mass-independent). */
-export const AERO_RESIST_COEFF = 0.08;
-/** How much positive flat torque raises the lugging floor in tall gears (3rd-5th). */
-export const TORQUE_LUG_RELIEF = 0.25;
-/** Maximum boosted gear cap fraction (prevents stacked 5th-gear * 1.25 runaway). */
-export const BOOST_MAX_GEAR_CAP_FRAC = 1.42;
-/** Maximum drift-boosted gear cap fraction. */
-export const DRIFT_BOOST_MAX_GEAR_CAP_FRAC = 1.24;
-/**
- * World units/s^2 per unit of net torque/weight.
- * Neutral 1st gear (ratio 1.85, no flat torque, weight 1) launches at 159.375 * 0.42.
- */
-export const TORQUE_ACCEL_SCALE = (159.375 * 0.42) / (FIRST_GEAR_RATIO - ROLL_RESIST);
 
 // ---------------------------------------------------------------------------
 // Physics v5: signed sum of forces.

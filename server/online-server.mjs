@@ -23,14 +23,12 @@ import { detachRaceExtras } from '../public/src/race-extras.js';
 import {
   createRacer,
   restingHeightAt,
-  stepRacerPhysics,
-  resolveRacerCollisions,
   spawnTrackBoulders,
-  resolveBoulderCollisions,
-  stepBoulders,
 } from '../public/src/physics.js';
+import { stepWorld } from '../public/src/sim/world-step.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
-import { normalizeRaceInput } from '../public/src/race-sim.js';
+import { normalizeRaceInput, checkSimCompat, reissueRaceDescriptor } from '../public/src/race-sim.js';
+import { stampTrackDigest } from './replay-verifier.mjs';
 import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
 import { PrivateRaceRoom } from './private-race-room.mjs';
 import {
@@ -660,7 +658,7 @@ class OnlineRaceRoom {
       }
       if (!leadHuman) leadHuman = this.racers[0];
 
-      for (const r of this.racers) {
+      stepWorld(this, (r) => {
         let input;
         const client = r.isHuman ? this.clients.get(r.id) : null;
         if (client && client.connected && !r.finished) {
@@ -681,13 +679,8 @@ class OnlineRaceRoom {
         } else {
           input = normalizeRaceInput(null);
         }
-
-        stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
-      }
-
-      resolveRacerCollisions(this.racers, this.dummyParticles);
-      resolveBoulderCollisions(this.racers, this.boulders, this.dummyParticles);
-      stepBoulders(this.boulders, this.track, dt, this.dummyParticles);
+        return input;
+      }, { dt, particles: this.dummyParticles });
 
       // Immediately commit & broadcast any mid-race single-part breaks for human clients
       for (const c of this.clients.values()) {
@@ -739,15 +732,7 @@ class OnlineRaceRoom {
       // Humans are done; AI continue racing live until all finish or any human clicks Next.
       this.tickCount++;
       this.raceTime += dt;
-      for (const r of this.racers) {
-        if (!r.isHuman && !r.exploded && !r.finished) {
-          const input = computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps, this.boulders);
-          stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
-        }
-      }
-      resolveRacerCollisions(this.racers, this.dummyParticles);
-      resolveBoulderCollisions(this.racers, this.boulders, this.dummyParticles);
-      stepBoulders(this.boulders, this.track, dt, this.dummyParticles);
+      this._stepAiOnly(dt);
       const anyAiRunning = this.racers.some((r) => !r.isHuman && !isRacerDone(r));
       if (!anyAiRunning || this.raceTime >= MAX_RACE_TIME_SEC) {
         this._finishMatch([...this.racers].sort((a, b) => b.totalProgress - a.totalProgress));
@@ -759,21 +744,22 @@ class OnlineRaceRoom {
       if (anyAiRunning) {
         this.tickCount++;
         this.raceTime += dt;
-        for (const r of this.racers) {
-          if (!r.isHuman && !r.exploded && !r.finished) {
-            const input = computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps, this.boulders);
-            stepRacerPhysics(r, input, this.track, dt, this.raceTime, this.dummyParticles, this.totalLaps);
-          }
-        }
-        resolveRacerCollisions(this.racers, this.dummyParticles);
-        resolveBoulderCollisions(this.racers, this.boulders, this.dummyParticles);
-        stepBoulders(this.boulders, this.track, dt, this.dummyParticles);
+        this._stepAiOnly(dt);
       }
     }
 
     if (this.tickCount % SNAPSHOT_EVERY_TICKS === 0) {
       this._broadcastSnapshot();
     }
+  }
+
+  /** After the humans are done: only unfinished AI drive; everyone stays collidable. */
+  _stepAiOnly(dt) {
+    stepWorld(this, (r) => (
+      (!r.isHuman && !r.exploded && !r.finished)
+        ? computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps, this.boulders)
+        : null
+    ), { dt, particles: this.dummyParticles });
   }
 
   handleFastForward() {
@@ -2198,8 +2184,19 @@ export function attachOnlineServer({
       }
       if (!msg || typeof msg.type !== 'string') return;
 
+      // Every join names the rules the page runs; a page that sends none predates the check.
+      const clientCompatError = () => checkSimCompat({
+        clientCompat: typeof msg.compatHash === 'string' ? msg.compatHash.slice(0, 64) : 'missing',
+      });
+
       if (msg.type === 'ping') {
         sendJson(ws, { type: 'pong', t: msg.t, serverTime: Date.now() });
+      } else if (msg.type === 'join_private_race' && clientCompatError()) {
+        const err = clientCompatError();
+        sendJson(ws, { type: 'private_join_error', code: err.code, scope: err.scope, serverCompat: err.serverCompat, error: err.error });
+      } else if ((msg.type === 'join_queue' || msg.type === 'join_any_tournament') && clientCompatError()) {
+        const err = clientCompatError();
+        sendJson(ws, { type: 'queue_error', code: err.code, scope: err.scope, serverCompat: err.serverCompat, error: err.error });
       } else if (msg.type === 'join_private_race') {
         const raceId = String(msg.raceId || '').slice(0, 64);
         const round = Number(msg.round);
@@ -2209,7 +2206,7 @@ export function attachOnlineServer({
           dbGet(
             'SELECT status, mode, descriptor_json FROM race_sessions WHERE user_id = ? AND race_id = ? AND round = ?',
             [entry.userId, raceId, round]
-          ).then((row) => {
+          ).then(async (row) => {
             if (!row) {
               sendJson(ws, { type: 'private_join_error', code: 'SESSION_MISSING', error: 'Private race session not found.' });
               return;
@@ -2219,6 +2216,27 @@ export function attachOnlineServer({
             if (!descriptor || String(descriptor.raceId) !== raceId) {
               sendJson(ws, { type: 'private_join_error', code: 'ROUND_MISMATCH', error: 'Race descriptor mismatch.' });
               return;
+            }
+            const roomKeyForCompat = `${raceId}:${round}`;
+            if (row.status !== 'SETTLED' && !privateRooms.has(roomKeyForCompat)) {
+              // An update landed after this session was made (e.g. between tournament rounds).
+              // Re-issue the round under the current rules and race it from the start.
+              const sessionMismatch = checkSimCompat({ descriptor, track: loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain)) });
+              if (sessionMismatch) {
+                const previous = descriptor.compat || `v${descriptor.version ?? '?'}`;
+                try {
+                  descriptor = stampTrackDigest(reissueRaceDescriptor(descriptor));
+                } catch (err) {
+                  sendJson(ws, { type: 'private_join_error', code: 'VERSION_MISMATCH', error: 'This race was made by an earlier version of the game and cannot be resumed.' });
+                  return;
+                }
+                await dbRun(
+                  `UPDATE race_sessions SET descriptor_json = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE user_id = ? AND race_id = ? AND round = ? AND status != 'SETTLED'`,
+                  [JSON.stringify(descriptor), entry.userId, raceId, round]
+                );
+                console.warn(`[Online] Re-issued ${descriptor.mode} ${raceId}:${round} under ${descriptor.compat} (was ${previous}, scope ${sessionMismatch.scope})`);
+              }
             }
             const roomKey = `${raceId}:${round}`;
             // Close any previous round room for the same raceId so round N+1 never reuses round N

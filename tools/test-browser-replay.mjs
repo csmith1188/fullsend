@@ -19,7 +19,10 @@ import {
   SIM_PROTOCOL_VERSION,
   computeTrackBufferDigest,
   diffSimulationSnapshots,
+  simCompatHash,
+  checkSimCompat,
 } from '../public/src/race-sim.js';
+import { simCompatComponents } from '../public/src/sim/compat.js';
 import { MAPS } from '../public/src/track-data.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { loadServerTrack } from '../server/track-loader.mjs';
@@ -149,10 +152,15 @@ async function startTestHttpServer(db) {
         computeTrackBufferDigest,
         hashSimulationState,
         snapshotSimulationState,
+        simCompatHash,
       } from './src/race-sim.js';
+      import { simCompatComponents } from './src/sim/compat.js';
       import { initAIProfile, computeAIInput } from './src/ai.js';
 
       window.__HARNESS__ = {
+        getCompat() {
+          return { hash: simCompatHash(), components: simCompatComponents() };
+        },
         async getTrackDigest(mapId, isRain) {
           const mapDef = MAPS.find((m) => m.id === mapId);
           const bundle = await loadMapBundle(mapDef);
@@ -535,6 +543,17 @@ async function main() {
   const chrome = await launchChromeCdp(`${baseUrl}/test-harness.html`);
 
   try {
+    // 0. The browser computes the same simulation compatibility hash as Node.
+    {
+      const bCompat = await chrome.evalJs('window.__HARNESS__.getCompat()');
+      const nComponents = simCompatComponents();
+      const differing = Object.keys(nComponents).filter((k) => nComponents[k] !== bCompat.components[k]);
+      assert.equal(bCompat.hash, simCompatHash(), `Compat hash differs between Chrome and Node in: ${differing.join(', ')}`);
+      const stale = checkSimCompat({ clientCompat: 'v5-stale-0000000000000000' });
+      assert.equal(stale && stale.code, 'VERSION_MISMATCH');
+      console.log(`[PASS] Browser vs Node simulation compatibility hash (${bCompat.hash}, ${Object.keys(nComponents).length} components)`);
+    }
+
     // 1. Track Buffer Parity across multiple maps (dry & rain)
     const sampleMaps = ['canyon-rally', 'baja-bypass', 'hourglass-pass', 'obsidian-basin'];
     for (const mapId of sampleMaps) {
@@ -556,7 +575,7 @@ async function main() {
       const start = await (await fetch(`${baseUrl}/api/races/time-trial/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mapId: 'canyon-rally', weather: 'clear', clientRequestId: 'br-tt-1' }),
+        body: JSON.stringify({ mapId: 'canyon-rally', weather: 'clear', clientRequestId: 'br-tt-1', compatHash: (await chrome.evalJs('window.__HARNESS__.getCompat()')).hash }),
       })).json();
       const browserRun = await chrome.evalJs(
         `window.__HARNESS__.runBrowserRace(${JSON.stringify(start.descriptor)}, { maxTicks: 18000 })`
@@ -570,6 +589,7 @@ async function main() {
         checkpoints: browserRun.checkpoints,
         forfeit: browserRun.forfeited,
         protocolVersion: browserRun.protocolVersion,
+        compatHash: simCompatHash(),
       };
       const fin1 = await (await fetch(`${baseUrl}/api/races/time-trial/finish`, {
         method: 'POST',
