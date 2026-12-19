@@ -123,3 +123,38 @@ export const GUARD_MAX_SPEED = 900;
 export const GUARD_MAX_VZ = 600;
 /** Mound-roughness reference for the legacy dirt pace curve: neutral 4th-gear pull, torque-independent. */
 export const DIRT_NEUTRAL_PUSH = 0.9;
+
+// ---------------------------------------------------------------------------
+// Physics v5, Phase 3: gearbox, brakes, reverse, steering, tyres.
+// ---------------------------------------------------------------------------
+
+/**
+ * Engine braking in 1st gear at redline, neutral build (force). Scales with ratio, rpm and P / rated speed.
+ * Seed 30; fitted to 26 so every reference build coasts 1.8-3x the legacy distance in top gear
+ * (tools/physics-lab/fit.mjs --phase 3). At 30 the light street car coasted only 1.75x.
+ */
+export const ENGINE_BRAKE_FIRST_GEAR = 26;
+/** Extra engine drag per unit of rpm past redline (multiple of the redline engine brake). Not a speed clamp. */
+export const OVER_REV_DRAG = 3;
+/** Shift timing. The clutch is open (no drive, no engine braking) for the cut time after a shift. */
+export const MANUAL_SHIFT_COOLDOWN = 0.06;
+export const AUTO_SHIFT_COOLDOWN = 0.22;
+export const AUTO_SHIFT_CUT = 0.06;
+/** The one place the front (service) brake is scaled. Rear brake, handbrake and engine braking are not. */
+export const FRONT_SERVICE_BRAKE_SCALE = 0.5;
+/** Legacy brake weight curve range, kept so catalog brake factors mean what they meant. */
+export const BRAKE_WEIGHT_MIN = 0.65;
+export const BRAKE_WEIGHT_MAX = 1.60;
+/** Share of the car's weight the front brakes can use (caps the service brake by grip). */
+export const FRONT_BRAKE_AXLE_SHARE = 0.65;
+/** Automatic reverse: below this speed, brake held this long (or a fresh press at rest) selects R. */
+export const AUTO_REVERSE_MAX_SPEED = 3;
+export const AUTO_REVERSE_HOLD = 0.25;
+/** Steering: yaw scales with speed up to this speed (no turning on the spot). */
+export const YAW_RAMP_SPEED = 48;
+/** Friction ellipse: lateral grip left at full longitudinal use is sqrt(1 - K). */
+export const ELLIPSE_LATERAL_K = 0.75;
+/** Least drive traction left while cornering at the grip limit. */
+export const LATERAL_TRACTION_FLOOR = 0.3;
+/** Handbrake parking hold: below this speed the Drift button locks the rear wheels (up to rear grip). */
+export const PARKING_HOLD_SPEED = 3;

@@ -75,6 +75,7 @@ export function applySnapshotToRacer(r, s) {
   if (s.inReverse !== undefined) r.inReverse = Boolean(s.inReverse);
   r.rpm = s.rpm;
   r.shiftCooldown = s.shiftCooldown;
+  if (s.autoReverseTimer !== undefined) r.autoReverseTimer = s.autoReverseTimer;
   if (s.fourWdEngaged !== undefined) r.fourWdEngaged = Boolean(s.fourWdEngaged);
   if (s.drivetrainCooldown !== undefined) r.drivetrainCooldown = s.drivetrainCooldown;
   if (s.drivetrainMode !== undefined) r.drivetrainMode = s.drivetrainMode;

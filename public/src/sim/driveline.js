@@ -244,3 +244,59 @@ export function drivelineFromSpec(spec) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Physics v5, Phase 3: engine braking and the service brake.
+// ---------------------------------------------------------------------------
+
+import {
+  ENGINE_BRAKE_FIRST_GEAR, OVER_REV_DRAG, FRONT_SERVICE_BRAKE_SCALE, BRAKE_WEIGHT_MIN, BRAKE_WEIGHT_MAX,
+  FRONT_BRAKE_AXLE_SHARE,
+} from './constants.js';
+
+const ENGINE_BRAKE_RATIO = ENGINE_BRAKE_FIRST_GEAR / (NEUTRAL_POWER / NEUTRAL_RATED);
+
+/**
+ * Engine braking force (>= 0) through an engaged gear: E * ratio * rpm * (1 - throttle), plus over-rev
+ * drag past redline whatever the throttle. Like drive torque it scales with P / ratedSpeed (gearing).
+ * Zero when the clutch is open, the driveline is broken, or the car is airborne (callers decide).
+ */
+export function engineBrakeForce(driveline, ratedSpeed, gearRatio, rpm, throttle = 0) {
+  const forceAtRated = driveline.P / Math.max(1, ratedSpeed || RATED_REF_SPEED);
+  const base = ENGINE_BRAKE_RATIO * forceAtRated * (gearRatio / FIRST_GEAR_RATIO);
+  const r = Math.max(0, rpm);
+  const off = 1 - clamp(throttle, 0, 1);
+  return base * (Math.min(r, 1) * off + Math.max(0, r - 1) * OVER_REV_DRAG);
+}
+
+/** Brake weight factor on the legacy curve (so a brake part keeps its catalog meaning). */
+export function brakeWeightFactor(mass) {
+  return clamp(mass ?? 1, BRAKE_WEIGHT_MIN, BRAKE_WEIGHT_MAX);
+}
+
+/**
+ * Service (front) brake deceleration in wu/s^2 at full pedal, before the brake input. `base` is
+ * the surface- and build-scaled brake power; the legacy speed taper and slide relief stay.
+ * FRONT_SERVICE_BRAKE_SCALE is applied here and nowhere else.
+ */
+export function serviceBrakeAccel(base, frontBrakeFactor, speed, { latSpeed = 0, driftActive = false } = {}) {
+  const power = base * frontBrakeFactor;
+  if (speed > 12.5) {
+    const taper = 0.65 + 0.35 * clamp(speed / 110, 0, 1);
+    const relief = (!driftActive && Math.abs(latSpeed) > 12)
+      ? 1.0 - clamp((Math.abs(latSpeed) - 12) / 50, 0, 1) * 0.38
+      : 1.0;
+    return power * 0.62 * taper * relief * FRONT_SERVICE_BRAKE_SCALE;
+  }
+  return power * 0.55 * FRONT_SERVICE_BRAKE_SCALE;
+}
+
+/** Most braking force the front tyres can take. */
+export function frontBrakeGripLimit(mass, peakGrip, normalScale = 1) {
+  return peakGrip * GRAVITY * mass * FRONT_BRAKE_AXLE_SHARE * normalScale;
+}
+
+/** Most braking force the rear tyres can take (handbrake parking hold). */
+export function rearBrakeGripLimit(mass, peakGrip, normalScale = 1) {
+  return peakGrip * GRAVITY * mass * (1 - FRONT_BRAKE_AXLE_SHARE) * normalScale;
+}

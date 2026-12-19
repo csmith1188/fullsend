@@ -22,12 +22,17 @@ export * from './sim/driveline.js';
 export * from './sim/materials.js';
 import {
   REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE,
-  LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH,
+  LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH, MANUAL_SHIFT_COOLDOWN, AUTO_SHIFT_COOLDOWN,
+  AUTO_SHIFT_CUT, AUTO_REVERSE_MAX_SPEED, AUTO_REVERSE_HOLD, PARKING_HOLD_SPEED,
 } from './sim/constants.js';
 import {
   drivelineFromSpec, gearRpm, engineDriveForce, tractionLimit, slopeSin, slopeCos, aeroForce,
-  stepLongitudinal, guardSpeedScale,
+  stepLongitudinal, guardSpeedScale, engineBrakeForce, brakeWeightFactor, serviceBrakeAccel, frontBrakeGripLimit,
+  rearBrakeGripLimit,
 } from './sim/driveline.js';
+import {
+  longitudinalUsage, lateralGripScale, lateralTractionScale, yawSpeedRamp, holdsLaterally,
+} from './sim/tire-model.js';
 import {
   computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff,
 } from './sim/materials.js';
@@ -107,6 +112,29 @@ function autoUpshiftPays(spec, gear, speed, lostGear) {
   const fCur = engineDriveForce(driveline, cur.torqueMult, gearRpm(v, rated, cur.maxSpeedFrac), v, { gear });
   const fNext = engineDriveForce(driveline, nxt.torqueMult, gearRpm(v, rated, nxt.maxSpeedFrac), v, { gear: next });
   return fNext >= fCur * 0.98;
+}
+
+/**
+ * Deceleration (wu/s^2) a build can count on when it brakes at `speed` on `surface`: half-scale
+ * service brake (capped by front grip), engine braking in 4th, rolling and aero. Planning only (AI and
+ * lab drivers), so they brake from the same force model the car runs on.
+ */
+export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVEMENT, handlingFactor = null } = {}) {
+  const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
+  const material = materialFor(surface);
+  const driveline = drivelineFromSpec(spec);
+  const mass = clamp(driveline.mass ?? spec.weightFactor ?? 1, MASS_MIN, MASS_MAX);
+  const v = Math.max(0, speed);
+  const hf = handlingFactor ?? spec.handlingFactor ?? 1;
+  const weightBrakeMult = Math.pow(1 / brakeWeightFactor(mass), 1.15) / Math.max(1.0, Math.sqrt(spec.weightWearMult ?? 1));
+  const base = (spec.baseAccel ?? 159.375) * surfCfg.accelMult * weightBrakeMult * clamp(0.75 + hf * 0.25, 0.75, 1.15);
+  const front = spec.frontBrakesBroken
+    ? 0
+    : Math.min(serviceBrakeAccel(base, clamp(spec.frontBrakeFactor ?? 1, 0.65, 1.35), v), frontBrakeGripLimit(1, material.grip));
+  const rated = spec.topSpeed || RATED_REF_SPEED;
+  const g4 = GEAR_RATIOS[3] || GEAR_RATIOS[GEAR_RATIOS.length - 1];
+  const engine = spec.noPowerOutput ? 0 : engineBrakeForce(driveline, rated, g4.torqueMult, Math.min(1, gearRpm(v, rated, g4.maxSpeedFrac))) / mass;
+  return front + engine + material.c0 + aeroForce(driveline.cda ?? spec.cda ?? 1, v) / mass;
 }
 
 function nextValidManualGear(curGear, dir, lostGear, maxGears = GEAR_RATIOS.length) {
@@ -284,6 +312,7 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     manualBoosting: false,
     wasDrifting: false,
     driftExitTimer: 0,
+    autoReverseTimer: -1, // -1 = brake released; counts time held at rest (automatic reverse)
     rumble: 0,
     controllerRumble: 0,
 
@@ -971,7 +1000,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // so real inertia naturally creates sideways drift, oversteer, and high-speed understeer!
   // Turn radius is tight when moving slowly and widens progressively with speed;
   // effective Handling directly counteracts the speed-widening penalty.
-  const speedRatio = clamp(Math.abs(oldFwdSpeed) / 48, 0.42, 1.0);
+  // Yaw needs the wheels to be rolling: zero at a standstill (no turning on the spot), legacy curve above 20 wu/s.
+  const speedRatio = yawSpeedRamp(oldFwdSpeed);
   const highSpeedNorm = clamp(racer.speed / 211, 0, 1.30);
   const excessSpeed = Math.max(0, highSpeedNorm - 0.18);
   let speedPenaltyRate = 1.65 / Math.pow(clamp(effHandlingFactor, 0.45, 1.65), 1.15);
@@ -1007,7 +1037,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     (activeDrive === '4WD' && isPavedSurface) ? 0.90 :
     1.0;
   const airControlMult = racer.airborne ? 0.24 : (surfCfg.steerMult ?? 1.0);
-  const steerDir = oldFwdSpeed < -12.5 ? -1 : 1;
+  const steerDir = oldFwdSpeed < 0 ? -1 : 1;
   const handlingTurnScale = effHandlingFactor / Math.max(0.4, baseHandlingFactor);
   const turnRate = spec.handling * handlingTurnScale * driveTurnMult * driftTurnBonus * trailBrakeTurnBonus * understeerMult * speedRatio * airControlMult;
 
@@ -1031,7 +1061,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     effectiveSteer = clamp(fold / (TRAILER_MAX_ANGLE * 0.85), -1.2, 1.2);
     headingSteerDir = 1;
   }
-  const dHeading = (effectiveSteer * turnRate + input.lean * 0.6 * airControlMult) * headingSteerDir * dt;
+  // Lean (shoulder strafe) was removed in physics v5: it yawed and pushed the car with no tyre force.
+  const dHeading = effectiveSteer * turnRate * headingSteerDir * dt;
   racer.heading += dHeading;
   if (trailerReversing) racer.trailerVehicleYawDelta = dHeading;
 
@@ -1110,7 +1141,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // Visual drift/slip yaw spans multiple 16-angle SUV frames when sliding sideways!
   const slipAngle = Math.atan2(latSpeed, Math.max(39, Math.abs(fwdSpeed)));
-  const targetVisualYaw = clamp(effectiveSteer * 0.24 + input.lean * 0.20 - slipAngle * 0.85, -0.72, 0.72);
+  const targetVisualYaw = clamp(effectiveSteer * 0.24 - slipAngle * 0.85, -0.72, 0.72);
   racer.visualYaw += (targetVisualYaw - racer.visualYaw) * Math.min(1, 11 * dt);
 
   // --- Transmission & Tachometer (Manual 5-Speed, Auto 4-Speed, or Overdrive Auto 5-Speed) ---
@@ -1130,13 +1161,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       const nextG = nextValidManualGear(racer.gear, 1, racer.lostGear, maxGears);
       if (nextG !== racer.gear) {
         racer.gear = nextG;
-        racer.shiftCooldown = 0.06;
+        racer.shiftCooldown = MANUAL_SHIFT_COOLDOWN;
       }
     } else if (input.shiftDown && racer.shiftCooldown <= 0) {
       const nextG = nextValidManualGear(racer.gear, -1, racer.lostGear, maxGears);
       if (nextG !== racer.gear && (nextG > 0 || oldFwdSpeed <= 20)) {
         racer.gear = nextG;
-        racer.shiftCooldown = 0.06;
+        racer.shiftCooldown = MANUAL_SHIFT_COOLDOWN;
       }
     }
   } else if (!racer.airborne && racer.shiftCooldown <= 0) {
@@ -1144,14 +1175,21 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // downshift when slowing, climbing grades, or dropping out of overdrive powerband
     const upshiftRpm = racer.gear === 4 ? 0.95 : 0.91;
     const canEnterOverdrive = racer.gear < 4 || racer.prevFwdSlope < 0.04;
+    // Off throttle the box holds its gear (engine braking on descents) unless the engine over-revs.
+    const curGearCfg = GEAR_RATIOS[clamp(racer.gear - 1, 0, GEAR_RATIOS.length - 1)];
+    const overRevving = gearRpm(oldFwdSpeed, spec.topSpeed, curGearCfg.maxSpeedFrac) > 1.02;
+    const onThrottle = (input.throttle ?? 0) > 0 || racer.manualBoosting || racer.boostTimer > 0;
     if (
-      racer.rpm > upshiftRpm && racer.gear < maxGears && oldFwdSpeed > 24 && canEnterOverdrive &&
-      autoUpshiftPays(spec, racer.gear, oldFwdSpeed, racer.lostGear)
+      racer.gear < maxGears && oldFwdSpeed > 24 &&
+      (overRevving || (onThrottle && racer.rpm > upshiftRpm && canEnterOverdrive &&
+        autoUpshiftPays(spec, racer.gear, oldFwdSpeed, racer.lostGear)))
     ) {
       racer.gear += 1;
-      racer.shiftCooldown = 0.22;
+      racer.shiftCooldown = AUTO_SHIFT_COOLDOWN;
     } else if (
       racer.gear > 1 &&
+      // Never downshift into a gear that would over-rev at this speed.
+      gearRpm(oldFwdSpeed, spec.topSpeed, GEAR_RATIOS[clamp(racer.gear - 2, 0, GEAR_RATIOS.length - 1)].maxSpeedFrac) < 0.95 &&
       (
         racer.rpm < 0.44 ||
         (racer.gear === 5 && (racer.rpm < 0.62 || racer.prevFwdSlope > 0.06)) ||
@@ -1159,9 +1197,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       )
     ) {
       racer.gear -= 1;
-      racer.shiftCooldown = 0.22;
+      racer.shiftCooldown = AUTO_SHIFT_COOLDOWN;
     }
   }
+  // Clutch open for the shift's torque cut: no drive and no engine braking.
+  const clutchOpen = isManualTrans ? racer.shiftCooldown > 0 : racer.shiftCooldown > AUTO_SHIFT_COOLDOWN - AUTO_SHIFT_CUT;
   const gearCfg = GEAR_RATIOS[clamp(racer.gear - 1, 0, GEAR_RATIOS.length - 1)];
   racer.inReverse = isManualTrans ? (racer.gear === 0) : false;
   let isReversing = false;
@@ -1185,8 +1225,6 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const driveline = drivelineFromSpec(spec);
     const mass = clamp(driveline.mass ?? spec.mass ?? spec.weightFactor ?? 1.0, MASS_MIN, MASS_MAX);
     const cda = driveline.cda ?? spec.cda ?? 1;
-    // Legacy-scaled consumers (brakes) still read the clamped weight factor until Phase 3.
-    const weightFactor = clamp(spec.weightFactor ?? 1.0, 0.65, 1.85);
     const torqueFlat = spec.torqueFlat ?? 0;
     const ratedSpeed = spec.topSpeed || RATED_REF_SPEED;
     const fwdRpm = gearRpm(Math.max(0, fwdSpeed), ratedSpeed, gearCfg.maxSpeedFrac);
@@ -1322,18 +1360,40 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const absFwd = Math.abs(fwdSpeed);
     const rollingForce = (material.c0 * gradeCos + terrainDrag * absFwd * absFwd) * mass;
     const dragForce = aeroForce(cda, absFwd);
-    const traction = tractionLimit(mass, peakGrip * tractionScale, activeDrive, gradeCos);
+    // Friction ellipse: cornering uses part of the grip the driven tyres need to put power down.
+    const lateralAccel = Math.abs(fwdSpeed * dHeading) / Math.max(dt, 1e-6);
+    const traction = tractionLimit(mass, peakGrip * tractionScale, activeDrive, gradeCos) *
+      lateralTractionScale(lateralAccel, peakGrip * tractionScale);
 
     const effectiveThrottle = noPowerOutput
       ? 0
       : (isBoosting && !racer.inReverse && input.brake <= 0 ? Math.max(input.throttle, 1) : input.throttle);
     let driveForce = 0;
     let brakeForce = 0;
-    const weightBrakeMult = Math.pow(1 / weightFactor, 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
+    const weightBrakeMult = Math.pow(1 / brakeWeightFactor(mass), 1.15) / Math.max(1.0, Math.sqrt(weightWearMult));
     const handlingBrakeMult = clamp(0.75 + effHandlingFactor * 0.25, 0.75, 1.15);
     const grassBrakePenalty = isGrass ? (0.72 / (1.0 + highSpeedNorm * 0.95)) : 1.0;
     const wetPaveBrakePenalty = isWetPavement ? WET_PAVEMENT_BRAKE_MULT : 1.0;
     const baseBrakePower = (spec.baseAccel ?? 159.375) * brakeSurfMult * weightBrakeMult * handlingBrakeMult * grassBrakePenalty * wetPaveBrakePenalty;
+
+    // A driven gear only drives (and engine-brakes) with the clutch closed.
+    if (clutchOpen) engineForce = 0;
+
+    // Automatic reverse is deliberate: come to rest, then hold Brake AUTO_REVERSE_HOLD seconds, or
+    // press Brake fresh while already at rest. Already reversing keeps reversing while Brake is held.
+    const brakeHeld = input.brake > 0;
+    const atRest = Math.abs(fwdSpeed) < AUTO_REVERSE_MAX_SPEED;
+    if (!brakeHeld) {
+      racer.autoReverseTimer = -1;
+    } else if (racer.autoReverseTimer < 0) {
+      racer.autoReverseTimer = atRest ? AUTO_REVERSE_HOLD : 0;
+    } else if (atRest) {
+      racer.autoReverseTimer += dt;
+    } else if (fwdSpeed > 0) {
+      racer.autoReverseTimer = 0;
+    }
+    // The timer keeps its value while reversing (brake held, rolling backwards), so reverse continues.
+    const autoReverseReady = racer.autoReverseTimer >= AUTO_REVERSE_HOLD;
 
     const applyReverseDrive = (driveInput) => {
       isReversing = true;
@@ -1344,25 +1404,23 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       driveForce = -driveInput * Math.min(revForce, traction);
     };
 
+    // Service (front) brake force. FRONT_SERVICE_BRAKE_SCALE lives in serviceBrakeAccel only.
+    const serviceBrakeForce = effBrakeInput > 0
+      ? Math.min(
+          effBrakeInput * serviceBrakeAccel(baseBrakePower, frontBrakeFactor, Math.abs(fwdSpeed), { latSpeed, driftActive }) * mass,
+          frontBrakeGripLimit(mass, peakGrip * tractionScale, gradeCos)
+        )
+      : 0;
+
     if (input.brake > 0) {
       // Regular braking always takes priority over throttle (supports pressing B while thumb is still on A).
-      // Softer progressive deceleration scaled primarily by Front Brakes and Vehicle Weight.
       // Disabled when Front Brakes are broken (frontBrakesBroken -> effBrakeInput === 0).
-      const brakePower = baseBrakePower * frontBrakeFactor;
-      if (fwdSpeed > 12.5) {
-        if (effBrakeInput > 0) {
-          const speedBrakeTaper = 0.65 + 0.35 * clamp(fwdSpeed / 110, 0, 1);
-          const oversteerBrakeRelief = (!driftActive && Math.abs(latSpeed) > 12)
-            ? (1.0 - clamp((Math.abs(latSpeed) - 12) / 50, 0, 1) * 0.38)
-            : 1.0;
-          brakeForce = effBrakeInput * brakePower * 0.62 * speedBrakeTaper * oversteerBrakeRelief * mass;
-        }
-      } else if (isManualTrans || effectiveThrottle > 0 || noPowerOutput) {
-        // Brake to a stop (forward or backward) and hold, without engaging reverse
-        if (effBrakeInput > 0) brakeForce = effBrakeInput * brakePower * 0.55 * mass;
-      } else {
-        // Automatic transmission: holding Brake at low/zero speed engages reverse gear
+      if (!isManualTrans && !noPowerOutput && effectiveThrottle <= 0 && autoReverseReady) {
+        // Automatic transmission: a deliberate stop-and-hold engages reverse gear
         applyReverseDrive(input.brake);
+      } else {
+        // Brake to a stop (forward or backward) and hold, without engaging reverse
+        brakeForce = serviceBrakeForce;
       }
     } else if (effectiveThrottle > 0) {
       if (isManualTrans && racer.gear === 0) {
@@ -1384,7 +1442,27 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       if (asRes && Number.isFinite(asRes.accel)) driveForce = Math.max(0, asRes.accel) * mass;
     }
 
-    fwdSpeed = stepLongitudinal(fwdSpeed, driveForce + gravityAlong, rollingForce + dragForce + brakeForce, mass, dt);
+    // Engine braking through the engaged gear (off throttle), plus over-rev drag. Needs the clutch
+    // closed, a working driveline, and the gear turning the way the car is rolling.
+    let engineBrake = 0;
+    if (!clutchOpen && !noPowerOutput) {
+      if (racer.inReverse || isReversing) {
+        if (fwdSpeed < 0) {
+          const reverseThrottle = driveForce < 0 ? 1 : 0;
+          engineBrake = engineBrakeForce(driveline, ratedSpeed, REVERSE_GEAR_RATIO, -fwdSpeed / REVERSE_SPEED_RANGE, reverseThrottle);
+        }
+      } else if (fwdSpeed > 0 && racer.gear >= 1) {
+        engineBrake = engineBrakeForce(driveline, ratedSpeed, gearCfg.torqueMult, fwdRpm, driveForce > 0 ? effectiveThrottle : 0);
+      }
+    }
+
+    // Handbrake parking hold: at (near) rest the Drift button locks the rear wheels, up to rear-tyre grip.
+    const parkingHold = (input.drift && !rearBrakesBroken && Math.abs(fwdSpeed) < PARKING_HOLD_SPEED)
+      ? Math.min(baseBrakePower * rearBrakeFactor * mass, rearBrakeGripLimit(mass, peakGrip * tractionScale, gradeCos))
+      : 0;
+
+    fwdSpeed = stepLongitudinal(fwdSpeed, driveForce + gravityAlong, rollingForce + dragForce + brakeForce + engineBrake + parkingHold, mass, dt);
+    const longUsage = longitudinalUsage(Math.abs(driveForce) + brakeForce, mass, peakGrip * tractionScale);
 
     // Light rear-brake speed scrub when pulling the handbrake/drift at speed without regular brake
     if (driftActive && input.brake <= 0 && fwdSpeed > 32) {
@@ -1472,7 +1550,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     racer.prevFwdSlope += (clampedSlope - racer.prevFwdSlope) * Math.min(1, 14 * dt);
 
     // Lateral bank / camber: the same gravity, projected across the slope, for every vehicle.
-    latSpeed -= GRAVITY * slopeSin(clamp(latSlope, -0.5, 0.5)) * dt;
+    // A car at rest stays put while the cross-slope pull is within its grip (static hold).
+    const camberAccel = GRAVITY * slopeSin(clamp(latSlope, -0.5, 0.5));
+    if (holdsLaterally(fwdSpeed, latSpeed, camberAccel, peakGrip * tractionScale)) {
+      latSpeed = 0;
+    } else {
+      latSpeed -= camberAccel * dt;
+    }
 
     // Cornering scrub. Higher effective handling reduces it in both normal turns and drifts.
     const cornerScrub = steerMag * 0.16 * (1.0 - turnMomentumAssist);
@@ -1511,10 +1595,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       racer.heading -= Math.sign(latSpeed) * (0.85 - effHandlingFactor) * 0.9 * oversteerScale * dt;
     }
 
-    // Lean/strafe impulse (Q/E shoulder keys)
-    if (input.lean !== 0) {
-      latSpeed += input.lean * 112.5 * dt;
-    }
+    // Friction ellipse: drive and braking use part of the tyre the slide recovery needs.
+    grip *= lateralGripScale(longUsage);
 
     // Decay lateral slip toward zero based on effective grip.
     // Higher effective handling redirects more scrubbed lateral momentum into forward (nose) speed

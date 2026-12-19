@@ -215,6 +215,10 @@ export async function runSector(sim, pg, sector, build, { seed = 1 } = {}) {
   let lastVz = 0;
   let lastSpeed = r.speed;
   let stallTicks = 0;
+  let stuckSec = 0;
+  let backing = 0;
+  let backSteer = 1;
+  m.recoveries = 0;
   let bestS = start.s;
   let gateIdx = 0;
   const gates = sector.gates || [];
@@ -245,7 +249,20 @@ export async function runSector(sim, pg, sector, build, { seed = 1 } = {}) {
         drift = Boolean(drive.rest.drift);
       }
     }
-    const input = sim.raceSim.normalizeRaceInput(withManualShifts(r, { throttle, brake, steer, drift }));
+    // Recovery for throttle programs: pinned against something for 1 s, back up 1.2 s with opposite
+    // lock (no car can pivot on the spot). Five tries without escaping counts as a stall.
+    const drivenProgram = !drive || drive === 'full' || (typeof drive === 'object' && drive.cruise != null);
+    let raw = { throttle, brake, steer, drift };
+    if (drivenProgram) {
+      if (backing > 0) {
+        backing -= DT;
+        raw = { throttle: 0, brake: 1, reverse: true, steer: backSteer };
+      } else {
+        stuckSec = throttle > 0.5 && Math.abs(r.speed) < 4 && !r.airborne && m.time > 1.5 ? stuckSec + DT : 0;
+        if (stuckSec > 1) { stuckSec = 0; backing = 1.2; backSteer = -steer || 1; m.recoveries += 1; }
+      }
+    }
+    const input = sim.raceSim.normalizeRaceInput(withManualShifts(r, raw));
     sim.raceSim.stepRaceSimulation(st, { p1Input: input, isRacing: true, particles: [] });
     m.time += DT;
 
@@ -284,7 +301,8 @@ export async function runSector(sim, pg, sector, build, { seed = 1 } = {}) {
       m.gateSpeeds.push({ label: gates[gateIdx].label, mph: round(mph, 1), t: round(m.time, 3) });
       gateIdx += 1;
     }
-    if (throttle > 0.5 && r.speed < 1 && m.time > 1.5) stallTicks += 1; else stallTicks = 0;
+    if (throttle > 0.5 && r.speed < 1 && m.time > 1.5 && backing <= 0) stallTicks += 1; else stallTicks = 0;
+    if (m.recoveries >= 5) { m.stalled = true; m.endReason = 'stalled'; break; }
 
     // End conditions.
     if (r.exploded || r.finished) { m.dnf = r.dnfReason || 'finished'; m.endReason = 'dnf'; break; }
@@ -330,6 +348,7 @@ function finish(m, MPH) {
     zeroTo80: round(m.zeroTo80),
     stopDistance: m.stopDistance,
     stalled: m.stalled,
+    recoveries: m.recoveries,
     rollback: round(m.rollback, 2),
     maxSpeedStepMph: round(m.maxSpeedStep * MPH, 2),
     impactMph: round(m.impactSpeed * MPH, 2),
@@ -472,7 +491,7 @@ function makeRoute(pts, closed) {
  * pinned against something (back up with opposite lock for 1.2 s). Not the race AI: this
  * measures the car, not the AI's corner logic.
  */
-export async function runScriptedLap(sim, pg, build, { seed = 1, maxSec = 420, decel = 60, onTick = null } = {}) {
+export async function runScriptedLap(sim, pg, build, { seed = 1, maxSec = 420, decel = null, onTick = null } = {}) {
   const track = await loadProvingGroundTrack(sim, pg, false);
   const S = sim.trackData.SURFACE_TYPES;
   const caps = {};
@@ -531,19 +550,23 @@ export async function runScriptedLap(sim, pg, build, { seed = 1, maxSec = 420, d
       }
     }
     const steerWant = Math.max(-1, Math.min(1, angleDiff(Math.atan2(target.y - r.y, target.x - r.x) - r.heading) * LAP_STEER_GAIN * sign));
-    const horizon = Math.ceil(((r.speed * r.speed) / (2 * decel) + 40) / route.spacing);
+    // Plan braking with the deceleration the car really has (shared force model), 15% held back.
+    const planDecel = decel ?? (sim.physics.estimateBrakingDecel
+      ? 0.85 * sim.physics.estimateBrakingDecel(r.spec, r.speed, { surface: r.surface || 'PAVEMENT' })
+      : 60);
+    const horizon = Math.ceil(((r.speed * r.speed) / (2 * planDecel) + 40) / route.spacing);
     let allowed = Infinity;
     for (let j = 0; j <= horizon; j++) {
       const idx = route.closed ? (loc.idx + j) % route.n : Math.min(route.n - 1, loc.idx + j);
       const c = Math.abs(route.curv[idx]);
       if (c < 1 / 2000) continue;
       const vReq = speedForRadius(capAt(route.follower.path.pts[idx]), 1 / c);
-      allowed = Math.min(allowed, Math.sqrt(vReq * vReq + 2 * decel * j * route.spacing));
+      allowed = Math.min(allowed, Math.sqrt(vReq * vReq + 2 * planDecel * j * route.spacing));
     }
     let input;
     if (backing > 0) {
       backing -= DT;
-      input = { throttle: 0, brake: 1, steer: backSteer };
+      input = withManualShifts(r, { throttle: 0, brake: 1, reverse: true, steer: backSteer });
     } else {
       const throttle = r.speed < allowed - 4 ? 1 : Math.max(0, (allowed - r.speed) * 0.1);
       const brake = r.speed > allowed + 6 ? Math.min(1, (r.speed - allowed) * 0.05) : 0;

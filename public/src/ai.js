@@ -21,6 +21,7 @@ import {
   LOW_INTEGRITY_ACTION_FLOOR,
   MANUAL_BOOST_WEAR_RATE,
   WHEEL_TORQUE_REF_SPEED,
+  estimateBrakingDecel,
 } from './physics.js';
 
 // 4th gear: the ratio a clean run wants to hold when estimating resistance.
@@ -1628,6 +1629,29 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     brake = 0.55;
   }
 
+  // Braking point from the shared force model (physics v5 brakes are half strength): scan ahead as far
+  // as this car needs to slow down, and brake once the next sharp corner is inside that distance.
+  if (ai.activeBranchIdx < 0 && !racer.airborne && racer.speed > 45 && track.totalLength > 0) {
+    const aBrake = Math.max(20, estimateBrakingDecel(spec, racer.speed, { surface: aiSurf, handlingFactor }));
+    const reach = Math.min(720, (racer.speed * racer.speed) / (2 * aBrake) + 160);
+    const scanDir = racer.worldReverse ? -1 : 1;
+    let brakePointExcess = 0;
+    for (let d = 20; d <= reach; d += 30) {
+      const a = track.sampleAtT(guideT + (d / track.totalLength) * scanDir);
+      const b = track.sampleAtT(guideT + ((d + 140) / track.totalLength) * scanDir);
+      const s = Math.abs(wrapAngle(b.heading - a.heading));
+      if (s <= 0.34) continue;
+      const scale = s > 0.95 ? 0.60 : (s > 0.68 ? 0.76 : 1.0);
+      const vc = 138 * clamp(effHandlingForCorner, (aiWetPaved || aiDirtTrack) ? 0.62 : 0.82, 1.42) * scale * skillSpeedScale * 1.07;
+      const vAllowed = Math.sqrt(vc * vc + 2 * aBrake * Math.max(0, d - 10));
+      if (racer.speed > vAllowed) brakePointExcess = Math.max(brakePointExcess, racer.speed - vAllowed);
+    }
+    if (brakePointExcess > 0) {
+      throttle = 0;
+      brake = Math.max(brake, clamp(0.5 + brakePointExcess / 30, 0.5, 1));
+    }
+  }
+
   // If facing a steep climb, approaching a jump, or recovering from rollback, stay on full throttle!
   if (aheadSlope > 0.08 || ai.stuckTimer > 0.2 || (approachingJump && Math.abs(headingErr) < 0.38)) {
     throttle = 1.0;
@@ -1838,7 +1862,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     brake,
     reverse,
     steer: finalSteer,
-    lean: Math.abs(headingErr) > 0.25 ? Math.sign(headingErr) * 0.35 : 0,
+    lean: 0, // physics v5 has no lean; the AI gets no control a human lacks
     drift: !reverse && wantsDrift,
     boost,
     toggle4wd,

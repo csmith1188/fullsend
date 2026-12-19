@@ -3,6 +3,7 @@
 //   node tools/physics-lab/fit.mjs            # report the Phase 2 targets with the shipped constants
 //   node tools/physics-lab/fit.mjs --search   # coordinate search of the stat mapping, then report
 //   node tools/physics-lab/fit.mjs --json out.json
+//   node tools/physics-lab/fit.mjs --phase 3 --legacy <c89c504 checkout>   # Phase 3 gearbox/brake/steering checks
 //
 // Global seeds (g = 135, P = 4,900, rolling 8, aero 17.5 at 192 wu/s, 1st-gear force 76) define
 // the neutral car and are not moved by the search unless --fit-first-gear is given. The search
@@ -194,6 +195,182 @@ function report(tuning = null) {
   checks.push({ target: 'underpowered_stalls', build: 'premade_truck_low', value: round(weak), pass: weak < rows.benchmark_lifted_truck.crawlGrade });
   checks.push({ target: 'physicsGuardTrips', value: sim.physics.physicsGuard.trips, pass: inRange(sim.physics.physicsGuard.trips, TARGETS.physicsGuardTrips) });
   return { tuning, rows, checks };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: gearbox, engine braking, brakes, reverse, steering at rest.
+// ---------------------------------------------------------------------------
+
+function rollUntil(s, build, { from, to, input, gear, transmission = null, maxSec = 120 }) {
+  const { racer } = spawnOnStrip(s, build, flat, { speed: from, gear, transmission });
+  let k = 0;
+  while (racer.vx > to && k < maxSec / DT) stepOnStrip(s, racer, flat, input, k++);
+  return { distance: racer.x, seconds: k * DT };
+}
+
+/** Deceleration of one input over the first three ticks, minus coasting (same formula as the baseline). */
+function inputOnlyDecel(s, build, speed, input) {
+  const loss = (inp) => {
+    const { racer } = spawnOnStrip(s, build, flat, { speed, gear: 4 });
+    for (let k = 0; k < 3; k++) stepOnStrip(s, racer, flat, inp, k);
+    return (speed - racer.vx) / (3 * DT);
+  };
+  return loss(input) - loss({});
+}
+
+/**
+ * One input's deceleration on a single tick, minus coasting. Legacy applied surface drag to the speed
+ * left after braking (v -= v * drag * dt), which hides part of the brake in a difference; for the
+ * legacy sim that coupling is divided back out, using its pavement coast drag. Valid below legacy's
+ * gear caps (60 and 100 wu/s), so the brake component itself is compared.
+ */
+function brakeComponent(s, build, speed, input, legacyCoupling) {
+  const step = (inp) => {
+    const { racer } = spawnOnStrip(s, build, flat, { speed, gear: 4 });
+    stepOnStrip(s, racer, flat, inp, 0);
+    return { v: racer.vx, spec: racer.spec };
+  };
+  const coast = step({});
+  const braked = step(input);
+  let delta = (coast.v - braked.v) / DT;
+  if (legacyCoupling) {
+    const w = Math.max(0.65, Math.min(1.85, coast.spec.weightFactor ?? 1));
+    const drag = 0.55 / Math.pow(w, 0.55); // legacy pavement coast drag (surfDrag * coastWeightScale)
+    delta /= 1 - drag * DT;
+  }
+  return delta;
+}
+
+/** Coasting deceleration in one gear with the engine decoupled (airborne, or a broken driveline). */
+function decoupledCoastSpread(build) {
+  const decel = (gear, mode) => {
+    const { racer } = spawnOnStrip(sim, build, flat, { speed: 120, gear, transmission: 'MANUAL' });
+    if (mode === 'air') { racer.airborne = true; racer.z = 400; racer.vz = 0; }
+    if (mode === 'broken') racer.spec = { ...racer.spec, noPowerOutput: true };
+    if (mode === 'clutch') racer.shiftCooldown = 5;
+    for (let k = 0; k < 6; k++) stepOnStrip(sim, racer, flat, {}, k);
+    return racer.vx;
+  };
+  let spread = 0;
+  for (const mode of ['air', 'broken', 'clutch']) {
+    const v = [1, 2, 3, 4, 5].map((g) => decel(g, mode));
+    spread = Math.max(spread, Math.max(...v) - Math.min(...v));
+  }
+  return spread;
+}
+
+/** Max |heading change| over 10 s at rest with steer, lean and handbrake in every combination. */
+function headingAtRest(build) {
+  let worst = 0;
+  const sequences = [
+    { steer: 1 }, { steer: -1 }, { lean: 1 }, { lean: -1, steer: 1 }, { drift: true, steer: 1 }, { drift: true, steer: -1, lean: 1 },
+  ];
+  for (const input of sequences) {
+    const { racer } = spawnOnStrip(sim, build, flat, { speed: 0 });
+    const h0 = racer.heading;
+    for (let k = 0; k < 600; k++) stepOnStrip(sim, racer, flat, input, k);
+    worst = Math.max(worst, Math.abs(racer.heading - h0));
+  }
+  return worst;
+}
+
+/** Sign of the heading change rolling forward and backward with steer +1. Reverse must be opposite. */
+function reverseArcSigns(build) {
+  const turn = (speed, input) => {
+    const { racer } = spawnOnStrip(sim, build, flat, { speed, transmission: 'MANUAL', gear: speed < 0 ? 0 : 1 });
+    racer.vx = speed; racer.speed = Math.abs(speed);
+    const h0 = racer.heading;
+    for (let k = 0; k < 30; k++) stepOnStrip(sim, racer, flat, input, k);
+    return Math.sign(racer.heading - h0);
+  };
+  return [turn(30, { steer: 1 }), turn(-30, { steer: 1 })];
+}
+
+/** Automatic reverse: does braking at rest reverse immediately on a fresh press, and not while still rolling? */
+function autoReverseBehaviour(build) {
+  // Rolling at 10 wu/s, hold brake: must stop first (no reverse within the first 0.25 s after stopping).
+  const { racer } = spawnOnStrip(sim, build, flat, { speed: 10, transmission: 'AUTO' });
+  let stoppedAt = null;
+  let reversedAt = null;
+  for (let k = 0; k < 240; k++) {
+    stepOnStrip(sim, racer, flat, { brake: 1 }, k);
+    if (stoppedAt == null && Math.abs(racer.vx) < 3) stoppedAt = (k + 1) * DT;
+    if (reversedAt == null && racer.vx < -0.5) reversedAt = (k + 1) * DT;
+  }
+  // At rest, released, then a fresh press: reverses at once.
+  const rest = spawnOnStrip(sim, build, flat, { speed: 0, transmission: 'AUTO' }).racer;
+  for (let k = 0; k < 10; k++) stepOnStrip(sim, rest, flat, {}, k);
+  let freshAt = null;
+  for (let k = 0; k < 60; k++) {
+    stepOnStrip(sim, rest, flat, { brake: 1 }, k + 10);
+    if (freshAt == null && rest.vx < -0.5) freshAt = (k + 1) * DT;
+  }
+  return { stoppedAt, reversedAt, holdBeforeReverse: reversedAt != null && stoppedAt != null ? reversedAt - stoppedAt : null, freshPressReverseAfter: freshAt };
+}
+
+async function reportPhase3() {
+  const legacy = args.legacy ? await loadSim(path.resolve(args.legacy)) : null;
+  const legacyBuilds = legacy ? labBuilds(legacy) : null;
+  const rows = {};
+  const checks = [];
+  for (const id of TARGET_BUILDS) {
+    const build = builds[id];
+    const b = base.builds[id];
+    const coastByGear = [1, 2, 3, 4, 5].map((gear) => rollUntil(sim, build, { from: 40, to: 15, input: {}, gear, transmission: 'MANUAL' }));
+    const coastDecel = coastByGear.map((c) => round(25 / c.seconds, 2));
+    const top = rollUntil(sim, build, { from: 160, to: 40, input: {}, gear: 4 });
+    const stop = rollUntil(sim, build, { from: 160, to: 2, input: { brake: 1 }, gear: 4 });
+    let front = null;
+    let rear = null;
+    if (legacy) {
+      front = [60, 100].map((v) => round(brakeComponent(sim, build, v, { brake: 1 }, false) / brakeComponent(legacy, legacyBuilds[id], v, { brake: 1 }, true), 4));
+      rear = round(brakeComponent(sim, build, 100, { drift: true }, false) / brakeComponent(legacy, legacyBuilds[id], 100, { drift: true }, true), 4);
+    }
+    // End to end over three ticks against the recorded baseline (legacy caps contaminate 160 for heavy builds).
+    const frontEndToEnd = [60, 100, 160].map((v) => round(inputOnlyDecel(sim, build, v, { brake: 1 }) / b.brakeOnlyDecel[`at${v}`], 3));
+    rows[id] = {
+      coastDecelByGear: coastDecel,
+      coastTopGear: round(top.distance, 1), coastTopGear_vsBaseline: round(top.distance / b.coast160to40.distance, 3),
+      stop: round(stop.distance, 1), stopDistance_vsBaseline: round(stop.distance / b.stopFrom160.distance, 3),
+      frontBrake_vsBaseline: front, rearBrake_vsBaseline: rear, frontBrakeEndToEnd_vsBaseline: frontEndToEnd,
+      decoupledSpread: decoupledCoastSpread(build),
+      headingAtRest: headingAtRest(build),
+      reverseArcs: reverseArcSigns(build),
+      autoReverse: autoReverseBehaviour(build),
+    };
+    const r = rows[id];
+    const strictly = coastDecel.every((d, i) => i === 0 || d < coastDecel[i - 1]);
+    checks.push({ target: 'coastDecel_strictlyFallsWithGear', build: id, value: coastDecel, pass: strictly });
+    checks.push({ target: 'coastDistanceTopGear_vsBaseline', build: id, value: r.coastTopGear_vsBaseline, pass: inRange(r.coastTopGear_vsBaseline, TARGETS.coastDistanceTopGear_vsBaseline) });
+    checks.push({ target: 'engineBrakeWhenAirborneOrDecoupled', build: id, value: r.decoupledSpread, pass: inRange(r.decoupledSpread, TARGETS.engineBrakeWhenAirborneOrDecoupled) });
+    checks.push({ target: 'frontBrakeForce_vsBaseline', build: id, value: front, pass: front != null && front.every((x) => inRange(x, TARGETS.frontBrakeForce_vsBaseline)), ...(front == null ? { exempt: 'needs --legacy' } : {}) });
+    checks.push({ target: 'rearBrakeForce_vsBaseline', build: id, value: rear, pass: rear != null && inRange(rear, TARGETS.rearBrakeForce_vsBaseline), ...(rear == null ? { exempt: 'needs --legacy' } : {}) });
+    checks.push({ target: 'stopDistance_vsBaseline (informational)', build: id, value: r.stopDistance_vsBaseline, pass: true, ...(inRange(r.stopDistance_vsBaseline, TARGETS.stopDistance_vsBaseline) ? {} : { exempt: 'informational, outside 1.5-1.9' }) });
+    checks.push({ target: 'headingChangeAtRest10s_rad', build: id, value: r.headingAtRest, pass: inRange(r.headingAtRest, TARGETS.headingChangeAtRest10s_rad) });
+    checks.push({ target: 'reverseArcOppositeSign', build: id, value: r.reverseArcs, pass: r.reverseArcs[0] === -r.reverseArcs[1] && r.reverseArcs[0] !== 0 });
+    const ar = r.autoReverse;
+    checks.push({ target: 'autoReverse_stopThenHold', build: id, value: ar, pass: ar.holdBeforeReverse != null && ar.holdBeforeReverse >= 0.25 - 1e-9 && ar.freshPressReverseAfter != null && ar.freshPressReverseAfter <= 0.1 });
+  }
+  checks.push({ target: 'physicsGuardTrips', value: sim.physics.physicsGuard.trips, pass: sim.physics.physicsGuard.trips === 0 });
+  return { rows, checks };
+}
+
+function printChecks(checks, label) {
+  for (const c of checks) console.log(`${c.exempt ? 'EXEMPT' : c.pass ? 'PASS' : 'FAIL'}  ${c.target}${c.build ? ` ${c.build}` : ''}  ${JSON.stringify(c.value)}${c.exempt ? `  (${c.exempt})` : ''}`);
+  const failed = checks.filter((c) => !c.pass).length;
+  console.log(`\n${checks.length - failed}/${checks.length} ${label} checks pass.`);
+  return failed;
+}
+
+if (String(args.phase || '') === '3') {
+  const out3 = await reportPhase3();
+  for (const [id, r] of Object.entries(out3.rows)) {
+    console.log(id.padEnd(26), 'coast/gear', JSON.stringify(r.coastDecelByGear), 'coast160-40', r.coastTopGear, `(${r.coastTopGear_vsBaseline}x)`, 'stop', r.stop, `(${r.stopDistance_vsBaseline}x)`);
+  }
+  console.log('');
+  const failed3 = printChecks(out3.checks, 'Phase 3');
+  if (args.json) fs.writeFileSync(path.resolve(args.json), `${JSON.stringify(out3, null, 1)}\n`);
+  process.exit(failed3 ? 1 : 0);
 }
 
 let tuning = null;

@@ -11,7 +11,7 @@ export const RACER_STATE_FLOATS = [
   'totalProgress', 'trackT', 'rpm', 'airTime', 'recentClimbVz', 'prevFwdSlope',
   'shiftCooldown', 'drivetrainCooldown', 'boostTimer', 'boostPadCooldown', 'driftExitTimer',
   'collisionDamageCooldown', 'inclineDamageCooldown', 'explodeTimer', 'aiForfeitTimer',
-  'lastSteerInput', 'stuckSteer', 'waterSubmersion', 'fuel', 'cargoWeightLbs',
+  'lastSteerInput', 'stuckSteer', 'autoReverseTimer', 'waterSubmersion', 'fuel', 'cargoWeightLbs',
   'finishTime', 'lapStartTime', 'bestLapTime', 'lastLapTime',
   'trailerLength', 'trailerX', 'trailerY', 'trailerGroundZ', 'trailerHeading', 'trailerAngle',
   'trailerSteerInput', 'trailerVehicleYawDelta',
