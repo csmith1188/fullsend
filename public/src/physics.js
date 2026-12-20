@@ -1340,7 +1340,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const downforceLoad = mechOf(spec, 'downforce') * (fwdSpeed / RATED_REF_SPEED) ** 2 / mass;
     peakGrip *= 1 + downforceLoad;
     let surfSpeedMult = surfCfg.speedMult;
-    // Brakes keep the legacy surface multiplier until Phase 3 rebuilds them on grip.
+    // Brake strength keeps the per-surface multiplier the catalog brake factors were tuned on;
+    // tyre grip (frontBrakeGripLimit / rearBrakeGripLimit below) caps the force it produces.
     let brakeSurfMult = surfCfg.accelMult;
 
     // Water behaves as mud, but cuts speed proportionally to how deep the car is submerged
@@ -1352,7 +1353,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     }
 
     // Drivetrain on loose surfaces: traction comes from the driven-axle share in tractionLimit();
-    // the legacy multipliers remain only on the brake path.
+    // these drivetrain multipliers act only on brake strength.
     if (isOffroadSurface || isMud) {
       if (activeDrive === '4WD') brakeSurfMult *= 1.16;
       else if (activeDrive === 'AWD') brakeSurfMult *= 1.08;

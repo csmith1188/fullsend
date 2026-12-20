@@ -32,7 +32,7 @@ export const TOURNAMENT_POINTS = [12, 9, 7, 5, 4, 3, 2, 1];
 export const RAIN_CHANCE = 0;
 
 // 5-speed transmission. torqueMult converts engine power into wheel torque.
-// 1st (1.85) and 4th (0.90) match FIRST_GEAR_RATIO and RATED_GEAR_RATIO in physics.js.
+// 1st (1.85) matches FIRST_GEAR_RATIO in sim/constants.js; 4th (0.90) holds the rated speed.
 // 5th is a short overdrive.
 // Defined in sim/constants.js; a build's own table (gearing parts) comes from gearTable(spec).
 export const GEAR_RATIOS = BASE_GEAR_RATIOS;

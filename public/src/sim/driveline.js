@@ -264,12 +264,6 @@ export function gearTable(spec) {
   return table;
 }
 
-/** One gear's entry (1-based gear number, clamped to the table). */
-export function gearEntry(spec, gear) {
-  const table = gearTable(spec);
-  return table[clamp(gear - 1, 0, table.length - 1)];
-}
-
 /**
  * Highest flat-pavement speed any of the build's gears can hold (drive >= rolling + aero). Equal to
  * the rated speed when a gear tops out above it; lower when short gearing revs out first.

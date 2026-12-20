@@ -1,8 +1,6 @@
 // Longitudinal physics constants.
 // Isomorphic: shared by browser, server and tools. No DOM access.
 
-/** 4th gear converts a neutral engine into the rated-speed torque. */
-export const RATED_GEAR_RATIO = 0.90;
 /** 1st gear ratio. Launch accel for a neutral 4,600 lb car is calibrated to this. */
 export const FIRST_GEAR_RATIO = 1.85;
 /** Reverse is a shorter ratio than 1st. */
@@ -16,8 +14,8 @@ export const TORQUE_FLAT_SCALE = 0.40;
 //   m * dv/dt = F_drive - F_roll - F_aero - F_brake - m * g * sin(grade)
 //
 // Units: 1 wu = 1 px, speed in wu/s (2.34375 wu/s = 1 mph), mass 1.0 = 4,600 lb,
-// force = mass * wu/s^2. The legacy constants above remain only for the AI route planner and
-// Garage Studio readouts, which move onto the shared predictors in Phase 8.
+// force = mass * wu/s^2. The ratios above are the stock driveline references; a build's own
+// gear table comes from gearTable(spec) in driveline.js.
 // ---------------------------------------------------------------------------
 
 /** One gravity for grade, camber and flight. */

@@ -128,7 +128,6 @@ const BRANCH_LANE_FRACS = [-0.62, -0.32, 0, 0.32, 0.62];
 const MAIN_SPLINE_TERRAIN_MIX = 0.50;
 const DIRT_TRACK_MIX_MIN = 0.40;
 const DIRT_TRACK_MIX_MAX = 0.60;
-const TERRAIN_AFFINITY_WEIGHT_SEC = 12.0;
 const LANE_LEEWAY_COST_MARGIN = 11.0;
 
 /**
@@ -892,10 +891,6 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
 function routeDetail(e) {
   const r = (v) => Math.round((v || 0) * 100) / 100;
   return { time: r(e.time), wear: r(e.wear), liftDamage: r(e.liftDamage), dropDamage: r(e.inclineDropDamage), boulderDamage: r(e.boulderDamage), heal: r(e.heal), stall: r(e.stallRisk), wearPenalty: r(e.wearPenaltySec) };
-}
-
-export function shouldTakeBranch(racer, track, branch) {
-  return evaluateBranchDesirability(racer, track, branch).take;
 }
 
 /**
@@ -2100,18 +2095,6 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // Speed modulation based on corner sharpness, narrow branch width, sharp branch entry, AND surface-effective Handling
   const aiSurf = racer.surface;
   const aiOffroad = aiSurf === SURFACE_TYPES.DIRT || aiSurf === SURFACE_TYPES.ROCKS || aiSurf === SURFACE_TYPES.OFFROAD;
-  const aiDirtTrack = aiSurf === SURFACE_TYPES.DIRT_TRACK;
-  const aiPaved =
-    aiSurf === SURFACE_TYPES.PAVEMENT ||
-    aiSurf === SURFACE_TYPES.START_FINISH ||
-    aiSurf === SURFACE_TYPES.BOOST ||
-    aiSurf === SURFACE_TYPES.PIT_STRIP;
-  const aiWetPaved = Boolean(track && track.isRain) && aiPaved;
-  const effHandlingForCorner = effectiveHandlingFor(
-    spec,
-    handlingSurfaceKind(aiSurf, { isRain: Boolean(track && track.isRain), inWater: aiSurf === SURFACE_TYPES.WATER && (racer.waterSubmersion || 0) > 0 }),
-    aiLiftFactor
-  );
   const effectiveSharpness = Math.max(cornerSharpness, approachEntrySharpness * 0.9);
   const sharpCorner = effectiveSharpness > SHARP_CORNER;
   const cornerSafeSpeed = aiCornerSpeed(spec, aiSurf, aiLiftFactor, Boolean(track && track.isRain), effectiveSharpness, activeBranchHalfW, ai.skill);

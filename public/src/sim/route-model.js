@@ -179,6 +179,3 @@ export function cruisePull(spec) {
   }
   return v;
 }
-
-/** The neutral car's steepest paved climb from a crawl (lane scoring scales from it). */
-export const NEUTRAL_MAX_CLIMB = maxClimbGrade(NEUTRAL_SPEC, SURFACE_TYPES.PAVEMENT);

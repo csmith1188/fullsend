@@ -33,9 +33,9 @@ node tools/test-flight.mjs             # Flight invariants, incl. crest release 
 node tools/test-leaderboard-version.mjs # Leaderboard physics_version: archive legacy rows, seed/record/replay under v5, par-time copies agree
 ```
 
-See `PHYSICS_TUNING.md` for the Proving Ground, the physics-lab tools and how to tune constants or parts.
+See `PHYSICS_TUNING.md` for the Proving Ground, the physics-lab tools and how to tune constants or parts. See `PHYSICS_ROLLOUT.md` for deploying physics v5, the smoke checklist and rollback.
 
-Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`, `FORMBAR_CRATE_ITEM_START_ID` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Dock crates need `API_KEY` to belong to a Formbar **Manager** (`global.users.manage`, for POST/DELETE on another user's inventory), and `FORMBAR_CRATE_ITEM_START_ID` = the first id inserted by `db/formbar-crated-chassis.sql` (run against the Formbar DB). Diagnostic endpoint: `GET /debug` (teacher-only).
+Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`, `FORMBAR_CRATE_ITEM_START_ID` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Dock crates need `API_KEY` to belong to a Formbar **Manager** (`global.users.manage`, for POST/DELETE on another user's inventory), and `FORMBAR_CRATE_ITEM_START_ID` = the first id inserted by `db/formbar-crated-chassis.sql` (run against the Formbar DB). Diagnostic endpoint: `GET /debug` (teacher-only). `RACE_AUDIT_ENFORCE=1` (server only, off by default) makes the live race audit withhold gross mismatches; off, it only logs `race.audit_would_reject`.
 
 ---
 

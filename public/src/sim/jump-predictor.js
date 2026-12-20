@@ -250,8 +250,3 @@ export function minLaunchSpeedToClear({ lipZ, lipGrade = 0, clearDist, clearZ, m
   return hi;
 }
 
-/** Normal impact speed for a fall of dropHeight onto ground of grade landSlope at horizontal speed. */
-export function dropImpactSpeed(dropHeight, speed, landSlope = 0) {
-  const vz = -Math.sqrt(2 * GRAVITY * Math.max(0, dropHeight));
-  return normalImpactSpeed(speed, 0, vz, landSlope, 0);
-}

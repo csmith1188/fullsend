@@ -32,13 +32,6 @@ export function lowLiftVulnerability(liftFactor) {
   return 1.35 - clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX) * 0.75;
 }
 
-/** Off-road camber pull. Light, low-lift cars slot into the groove; heavy lifted rigs do not. */
-export function offroadCamberScale(liftFactor, weightFactor) {
-  const lift = clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
-  const weight = clamp(weightFactor ?? 1, 0.65, 1.85);
-  return clamp((1.15 - lift) / weight, 0.35, 1.40);
-}
-
 /**
  * Dirt speed, drag, and wear. A smooth groove stays near packed-dirt speed.
  * Rough mounds fall back to the lift curve and cost speed unless push is high.
