@@ -168,6 +168,40 @@ function resolvePlayer2Build(state, activeBuild, player2BuildIdx) {
   return { ok: true, build };
 }
 
+/**
+ * Race inventory check for a Time Trial / Contest / Tournament start. From a track POI
+ * (fromWorld) every racing car must be in the pool: the cars driven there, their bed and
+ * trailer cargo, and the Pit Girl Tow. Elsewhere no racing car may be loaded as cargo.
+ * Returns { ok: true, racePool } (racePool null off-POI) or a settlement-style error.
+ */
+function resolveStartRacePool(state, { fromWorld = false, homeBuildIds = null, homeBuildId = null }, builds) {
+  const knownId = (id) => typeof id === 'string' && state.builds.some((b) => b && b.id === id);
+  const racing = builds.filter(Boolean);
+  if (!fromWorld) {
+    if (racing.some((b) => b.stowedIn)) {
+      return { ok: false, status: 400, code: 'BUILD_STOWED', error: 'That vehicle is loaded as cargo. Unload it first.' };
+    }
+    return { ok: true, racePool: null };
+  }
+  const racePool = {
+    homeBuildIds: Array.from(new Set([
+      ...(Array.isArray(homeBuildIds) ? homeBuildIds : []),
+      homeBuildId,
+    ].filter(knownId))).slice(0, 2),
+    includeTow: true,
+  };
+  const pool = getRacePool(state, racePool);
+  if (racing.some((b) => !pool.buildIds.has(b.id))) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BUILD_NOT_IN_POOL',
+      error: 'That vehicle is not here. Race a car you drove, or one in its cargo, trailer, or the Pit Girl Tow.',
+    };
+  }
+  return { ok: true, racePool };
+}
+
 /** Swap broken parts on the racing build for spares in the race pool (POI tournaments only). */
 function applyTournamentSpareSwaps(state, meta) {
   const pool = racePoolForMeta(state, meta);
@@ -320,6 +354,8 @@ export async function startTimeTrialSession(db, {
   player2BuildIdx = null,
   clientRequestId = null,
   compatHash = null,
+  fromWorld = false,
+  homeBuildIds = null,
 }) {
   const correlationId = makeCorrelationId();
   const mapDef = MAPS.find((m) => m.id === mapId);
@@ -381,6 +417,8 @@ export async function startTimeTrialSession(db, {
       if (!p2Res.ok) return p2Res;
       p2Build = p2Res.build;
     }
+    const poolRes = resolveStartRacePool(state, { fromWorld, homeBuildIds }, [activeBuild, p2Build]);
+    if (!poolRes.ok) return poolRes;
 
     // Soft-lock: snapshot broken parts so TT damage is restored on finish/quit
     const career = ensureCareer(state);
@@ -541,29 +579,9 @@ export async function startTournamentSession(db, {
       p2Build = p2Res.build;
     }
 
-    const knownId = (id) => typeof id === 'string' && state.builds.some((b) => b && b.id === id);
-    const racePool = fromWorld
-      ? {
-          homeBuildIds: Array.from(new Set([
-            ...(Array.isArray(homeBuildIds) ? homeBuildIds : []),
-            homeBuildId,
-          ].filter(knownId))).slice(0, 2),
-          includeTow: true,
-        }
-      : null;
-    if (racePool) {
-      const pool = getRacePool(state, racePool);
-      if (!pool.buildIds.has(activeBuild.id) || (p2Build && !pool.buildIds.has(p2Build.id))) {
-        return {
-          ok: false,
-          status: 400,
-          code: 'BUILD_NOT_IN_POOL',
-          error: 'That vehicle is not here. Race a car you drove, or one in its cargo, trailer, or the Pit Girl Tow.',
-        };
-      }
-    } else if (activeBuild.stowedIn || (p2Build && p2Build.stowedIn)) {
-      return { ok: false, status: 400, code: 'BUILD_STOWED', error: 'That vehicle is loaded as cargo. Unload it first.' };
-    }
+    const poolRes = resolveStartRacePool(state, { fromWorld, homeBuildIds, homeBuildId }, [activeBuild, p2Build]);
+    if (!poolRes.ok) return poolRes;
+    const { racePool } = poolRes;
 
     const entryFee = getCupEntryFee(cup, cupClass.id);
     if (entryFee > 0 && state.money < entryFee) {
@@ -723,6 +741,8 @@ export async function startContestSession(db, {
   clientRequestId = null,
   startIntegrityByBuild = null,
   compatHash = null,
+  fromWorld = false,
+  homeBuildIds = null,
 }) {
   const correlationId = makeCorrelationId();
   const cup = getCupById(cupId);
@@ -790,6 +810,8 @@ export async function startContestSession(db, {
       if (!p2Res.ok) return p2Res;
       p2Build = p2Res.build;
     }
+    const poolRes = resolveStartRacePool(state, { fromWorld, homeBuildIds }, [activeBuild, p2Build]);
+    if (!poolRes.ok) return poolRes;
 
     const entryFee = getContestEntryFee(cup, cupClass.id);
     const prize = getContestPrize(cup, cupClass.id);
@@ -1044,6 +1066,242 @@ export async function recordTournamentAbandon(db, { userId, tournamentId }) {
     const clockMoved = applyRaceEndClockToState(state, userId);
     const player = (logged || clockMoved) ? await savePlayerStateUnlocked(db, userId, state) : state;
     return { ok: true, status: 200, data: { logged, player } };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Quit Tournament (DNF for this and every remaining round, then final standings)
+// ---------------------------------------------------------------------------
+
+function seededRng(seedText) {
+  let h = 2166136261;
+  const s = String(seedText);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let a = h >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * One unplayed round decided on paper: every human is a DNF (0 PTS) and the rivals finish
+ * in a seeded order that favours their form so far. Fully simulating a round costs seconds of
+ * server CPU per round, so a quit never runs the physics for races nobody drives.
+ */
+export function paperRaceRound(standings, { seedText, roundsPlayed = 0 } = {}) {
+  const rng = seededRng(seedText);
+  const played = Math.max(0, Number(roundsPlayed) || 0);
+  const maxPts = TOURNAMENT_POINTS[0] || 12;
+  const rivals = standings
+    .filter((e) => !e.isPlayer)
+    .map((e) => {
+      const form = played > 0 ? Math.min(1, (Number(e.points) || 0) / (played * maxPts)) : 0.5;
+      return { id: e.id, score: form * 0.6 + rng() };
+    })
+    .sort((a, b) => b.score - a.score);
+  const roundPoints = {};
+  const result = [];
+  rivals.forEach((r, idx) => {
+    const pts = TOURNAMENT_POINTS[idx] || 0;
+    roundPoints[r.id] = pts;
+    result.push({ id: r.id, rank: idx + 1, roundPoints: pts, exploded: false, dnfReason: null });
+  });
+  for (const e of standings.filter((s) => s.isPlayer)) {
+    roundPoints[e.id] = 0;
+    result.push({ id: e.id, rank: result.length + 1, roundPoints: 0, exploded: true, dnfReason: DNF_REASONS.QUIT });
+  }
+  return { roundPoints, result };
+}
+
+export async function quitTournament(db, { userId, tournamentId, digipogDeps = null }) {
+  if (!tournamentId || typeof tournamentId !== 'string') {
+    return { ok: false, status: 400, code: 'SESSION_MISSING', error: 'Missing tournamentId.' };
+  }
+  const QUIT_MODE = 'TOURNAMENT_QUIT';
+  return withUserLock(userId, async () => {
+    const existing = await checkExistingReceipt(db, {
+      userId,
+      mode: QUIT_MODE,
+      raceId: tournamentId,
+      round: 0,
+      inputDigest: 'quit',
+    });
+    if (existing) return existing;
+
+    const sessRow = await db.get(
+      `SELECT round, status, descriptor_json, meta_json, committed_break_uids_json
+       FROM race_sessions
+       WHERE user_id = ? AND mode = 'TOURNAMENT' AND race_id = ? AND status IN ('STARTED', 'FINISHING')
+       ORDER BY round DESC LIMIT 1`,
+      [userId, tournamentId]
+    );
+    if (!sessRow) {
+      return { ok: false, status: 404, code: 'SESSION_MISSING', error: 'No tournament in progress.' };
+    }
+
+    const quitRound = Number(sessRow.round) || 0;
+    const descriptor = safeJsonParse(sessRow.descriptor_json, {});
+    const meta = safeJsonParse(sessRow.meta_json, {});
+    const priorBreakUids = safeJsonParse(sessRow.committed_break_uids_json, []);
+    const cup = getCupById(meta.cupId);
+    const classId = descriptor.classId || meta.classId || 'STANDARD';
+    const totalRounds = Number(meta.totalRounds) || (Array.isArray(meta.maps) ? meta.maps.length : 6);
+    const lastRound = Math.max(quitRound, totalRounds - 1);
+
+    const standingsMap = new Map(
+      (Array.isArray(meta.standings) ? meta.standings : []).map((e) => [e.id, { ...e }])
+    );
+    const quitRounds = [];
+    for (let r = quitRound; r <= lastRound; r++) {
+      const current = Array.from(standingsMap.values());
+      const paper = paperRaceRound(current, { seedText: `${tournamentId}:${r}`, roundsPlayed: r });
+      for (const [id, pts] of Object.entries(paper.roundPoints)) {
+        const entry = standingsMap.get(id);
+        if (entry) entry.points = (Number(entry.points) || 0) + pts;
+      }
+      quitRounds.push({
+        round: r,
+        mapId: Array.isArray(meta.maps) ? meta.maps[r] || null : null,
+        roundPoints: paper.roundPoints,
+        roundStandings: paper.result,
+      });
+    }
+    const champTable = Array.from(standingsMap.values()).sort((a, b) => b.points - a.points);
+    const p1ChampRank = champTable.findIndex((e) => e.playerNum === 1 || (e.isPlayer && !e.playerNum)) + 1;
+    const p2ChampRank = descriptor.player2Active ? champTable.findIndex((e) => e.playerNum === 2) + 1 : Infinity;
+    const bestChampRank = Math.min(p1ChampRank || Infinity, p2ChampRank || Infinity);
+    const playerWon = bestChampRank === 1;
+    const finalPayout = Number.isFinite(bestChampRank) ? getTournamentPayout(cup, bestChampRank, classId) : 0;
+    const receiptId = `tourn-quit:${tournamentId}`;
+
+    let responsePayload = null;
+    let pendingDigipogReward = null;
+    let balanceBefore = 0;
+    let balanceAfter = 0;
+    try {
+      await withDbTransaction(db, async () => {
+        const state = await loadPlayerStateUnlocked(db, userId);
+        balanceBefore = state.money;
+
+        // Damage already committed during the quit round stays. No Pit Girl or spares: nobody raced.
+        let brokenParts = [];
+        if (!descriptor.player2Active && Array.isArray(priorBreakUids) && priorBreakUids.length > 0) {
+          brokenParts = applyBrokenPartUidsToState(state, meta.buildId, priorBreakUids).brokenParts;
+        }
+
+        let cupCleared = false;
+        if (finalPayout > 0) {
+          state.money = Math.max(0, Math.round(state.money + finalPayout));
+          recordLedger(ensureCareer(state), { kind: 'winnings', amount: finalPayout, label: 'TOURNAMENT PAYOUT' });
+        }
+        if (playerWon) {
+          bumpCareerStat(ensureCareer(state), 'tournamentsWon', 1);
+          recordTournamentWin(ensureCareer(state), {
+            cupId: (cup && cup.id) || meta.cupId,
+            classId,
+            payout: finalPayout,
+          });
+          cupCleared = Boolean(applyCupClearToState(state, (cup && cup.id) || meta.cupId, classId).changed);
+          if (finalPayout > 0) {
+            pendingDigipogReward = await enqueueDigipogRewardUnlocked(db, {
+              userId,
+              mode: 'TOURNAMENT',
+              raceId: tournamentId,
+              round: lastRound,
+              receiptId,
+              payout: finalPayout,
+              ...(digipogDeps && digipogDeps.rewardPercent !== undefined ? { rewardPercent: digipogDeps.rewardPercent } : {}),
+              ...(digipogDeps && digipogDeps.logFn ? { logFn: digipogDeps.logFn } : {}),
+            });
+          }
+        }
+
+        const racesLeft = lastRound - quitRound + 1;
+        const placeText = Number.isFinite(bestChampRank) ? `${formatOrdinal(bestChampRank)} overall` : 'out of the running';
+        logCareerEvent(ensureCareer(state), {
+          kind: 'tournament',
+          key: `tourn:${tournamentId}`,
+          title: 'TOURNAMENT QUIT',
+          text: `You quit the ${cupDisplayName(meta.cupId)} tournament with ${racesLeft} race${racesLeft === 1 ? '' : 's'} left and finished ${placeText}${finalPayout > 0 ? `, earning $${finalPayout.toLocaleString()}` : ''}.`,
+        });
+        applyRaceEndClockToState(state, userId);
+
+        const savedPlayer = await savePlayerStateUnlocked(db, userId, state);
+        balanceAfter = savedPlayer.money;
+
+        responsePayload = {
+          verified: true,
+          quit: true,
+          tournamentId,
+          receiptId,
+          isFinalRound: true,
+          quitRound,
+          totalRounds,
+          quitRounds,
+          champTable,
+          finalPayout,
+          digipogReward: pendingDigipogReward,
+          cupCleared,
+          brokenParts,
+          player: savedPlayer,
+        };
+
+        const responseJson = JSON.stringify(responsePayload);
+        await db.run(
+          `INSERT INTO race_settlement_receipts
+             (user_id, mode, race_id, round, input_digest, status, payout, balance_before, balance_after, response_json)
+           VALUES (?, ?, ?, 0, 'quit', 'SETTLED', ?, ?, ?, ?)`,
+          [userId, QUIT_MODE, tournamentId, finalPayout, balanceBefore, balanceAfter, responseJson]
+        );
+        // A stale round-finish for the quit round now meets ALREADY_SETTLED instead of paying twice.
+        await db.run(
+          `INSERT OR IGNORE INTO race_settlement_receipts
+             (user_id, mode, race_id, round, input_digest, status, payout, balance_before, balance_after, response_json)
+           VALUES (?, 'TOURNAMENT', ?, ?, 'quit', 'SETTLED', 0, ?, ?, ?)`,
+          [userId, tournamentId, quitRound, balanceBefore, balanceAfter, responseJson]
+        );
+        await db.run(
+          `UPDATE race_sessions
+           SET status = 'SETTLED', updated_at = CURRENT_TIMESTAMP
+           WHERE user_id = ? AND mode = 'TOURNAMENT' AND race_id = ? AND status IN ('STARTED', 'FINISHING')`,
+          [userId, tournamentId]
+        );
+      });
+    } catch (err) {
+      logRaceEvent('race.error', {
+        userId,
+        mode: 'TOURNAMENT',
+        raceId: tournamentId,
+        round: quitRound,
+        code: 'QUIT_FAILED',
+        error: err && err.message ? err.message : String(err),
+      });
+      return { ok: false, status: 500, code: 'QUIT_FAILED', error: 'Failed to record the tournament quit. Please retry.' };
+    }
+
+    if (pendingDigipogReward && pendingDigipogReward.receiptId) {
+      const resolvedReward = await dispatchDigipogReward(db, pendingDigipogReward.receiptId, digipogDeps || {});
+      if (resolvedReward) responsePayload.digipogReward = resolvedReward;
+    }
+
+    logRaceEvent('race.quit', {
+      userId,
+      mode: 'TOURNAMENT',
+      raceId: tournamentId,
+      quitRound,
+      totalRounds,
+      bestChampRank: Number.isFinite(bestChampRank) ? bestChampRank : null,
+      finalPayout,
+      balanceBefore,
+      balanceAfter,
+    });
+    return { ok: true, status: 200, data: responsePayload };
   });
 }
 
@@ -1799,6 +2057,10 @@ export async function settleLiveTournamentRoundFinish(db, {
     );
     if (!sessRow) {
       return { ok: false, status: 400, code: 'SESSION_MISSING', error: 'Invalid or expired Tournament session.' };
+    }
+    if (sessRow.status === 'SETTLED' || sessRow.status === 'CANCELLED') {
+      // e.g. the player quit the tournament while this round's room was still settling.
+      return { ok: false, status: 409, code: 'ALREADY_SETTLED', error: 'This tournament round is already closed.' };
     }
 
     const descriptor = safeJsonParse(sessRow.descriptor_json, {});

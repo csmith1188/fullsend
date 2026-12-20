@@ -221,12 +221,18 @@ export function createWorldSimulation({
   player2Active = false,
   seed = 1,
   cargoState = null,
+  spawn: spawnOverride = null,
+  p2Spawn = null,
 } = {}) {
   if (!track || !p1Build) return { ok: false, error: 'Missing world track or vehicle.' };
   const p1Stats = cargoState
     ? computeBuildStatsWithCargo(p1Build, cargoState)
     : computeBuildStats(p1Build);
-  const spawn = findWorldSpawn(track);
+  // A saved pose (returning from a Time Trial) puts the car back where it was parked.
+  const validPose = (pose) => Boolean(pose && Number.isFinite(pose.x) && Number.isFinite(pose.y));
+  const spawn = validPose(spawnOverride)
+    ? { x: spawnOverride.x, y: spawnOverride.y, heading: Number(spawnOverride.heading) || 0 }
+    : findWorldSpawn(track);
   const racers = [];
 
   const p1Base = {
@@ -263,11 +269,13 @@ export function createWorldSimulation({
       ...(Array.isArray(p2Color) ? { color: [...p2Color] } : {}),
     };
     const p2Spec = applyBuildToSpec(p2Base, p2Stats);
-    const p2Slot = {
-      x: spawn.x + Math.cos((spawn.heading || 0) + Math.PI / 2) * 14,
-      y: spawn.y + Math.sin((spawn.heading || 0) + Math.PI / 2) * 14,
-      heading: spawn.heading || 0,
-    };
+    const p2Slot = validPose(p2Spawn)
+      ? { x: p2Spawn.x, y: p2Spawn.y, heading: Number(p2Spawn.heading) || 0 }
+      : {
+          x: spawn.x + Math.cos((spawn.heading || 0) + Math.PI / 2) * 14,
+          y: spawn.y + Math.sin((spawn.heading || 0) + Math.PI / 2) * 14,
+          heading: spawn.heading || 0,
+        };
     p2 = createRacer(p2Spec, p2Slot, true, 1, track.getHeightAt(p2Slot.x, p2Slot.y), p2Stats.transmissionMode || 'AUTO', {
       build: p2Build,
       baseSpec: p2Base,

@@ -7,6 +7,7 @@ import {
   sampleSplineAtT,
   getBranchTerrainMix,
 } from '/shared/track-data.js';
+import { computeControlBanks, normalizeGrade } from './road-grade.js';
 
 function terrainMixColor(mix) {
   const m = Math.max(0, Math.min(1, Number(mix) || 0));
@@ -30,6 +31,11 @@ function interpolatePointOverrides(a, b, defHalfW, defWallOff, defMix = 0.0) {
   const out = {};
   const hasHw = Number.isFinite(Number(a?.halfWidth)) || Number.isFinite(Number(b?.halfWidth));
   const hasWo = Number.isFinite(Number(a?.wallOffset)) || Number.isFinite(Number(b?.wallOffset));
+  const bkA = Number(a?.bank) > 0 ? Number(a.bank) : 0;
+  const bkB = Number(b?.bank) > 0 ? Number(b.bank) : 0;
+  if (bkA > 0 || bkB > 0) {
+    out.bank = Math.round((bkA + bkB) * 0.5 * 2) / 2;
+  }
   const hasMx =
     (a?.terrainMix !== undefined && a?.terrainMix !== null && Number.isFinite(Number(a.terrainMix))) ||
     (b?.terrainMix !== undefined && b?.terrainMix !== null && Number.isFinite(Number(b.terrainMix)));
@@ -455,6 +461,7 @@ export class SplineEditor {
           const hasOverride =
             Number.isFinite(Number(p.halfWidth)) ||
             Number.isFinite(Number(p.wallOffset)) ||
+            Number(p.bank) > 0 ||
             (p.terrainMix !== undefined && p.terrainMix !== null && Number.isFinite(Number(p.terrainMix)));
           const r = (isSel ? 7 : isHov ? 6.5 : 5) * invZ;
           if (hasOverride) {
@@ -475,6 +482,9 @@ export class SplineEditor {
       }
     }
 
+    // 5b. Bank ticks on the active spline: an arrow from each banked point toward its low side.
+    if (interactive) this.drawBankTicks(ctx, mapDef, activeTarget, invZ);
+
     // 6. Main control point handles
     if (interactive) {
       const pts = mapDef.controlPoints;
@@ -485,6 +495,7 @@ export class SplineEditor {
         const hasOverride =
           Number.isFinite(Number(p.halfWidth)) ||
           Number.isFinite(Number(p.wallOffset)) ||
+          Number(p.bank) > 0 ||
           (p.terrainMix !== undefined && p.terrainMix !== null && Number.isFinite(Number(p.terrainMix)));
         const r = (isSel ? 8 : isHov ? 7 : 5.5) * invZ;
 
@@ -509,6 +520,55 @@ export class SplineEditor {
       }
     }
 
+    ctx.restore();
+  }
+
+  drawBankTicks(ctx, mapDef, activeTarget, invZ) {
+    let pts;
+    let closed;
+    let cps;
+    let host;
+    if (typeof activeTarget === 'string' && activeTarget.startsWith('branch:')) {
+      host = (mapDef.branches || [])[Number(activeTarget.slice(7))];
+      if (!host || !Array.isArray(host.points) || host.points.length < 2) return;
+      pts = buildBranchSpline(host.points, 48, {
+        halfWidth: host.halfWidth ?? 26,
+        wallOffset: host.wallOffset ?? 44,
+        terrainMix: getBranchTerrainMix(host),
+      });
+      closed = false;
+      cps = host.points;
+    } else {
+      host = mapDef;
+      cps = mapDef.controlPoints || [];
+      if (cps.length < 3) return;
+      pts = buildTrackSpline(48, mapDef);
+      closed = true;
+    }
+    if (!normalizeGrade(host.grade).bank || pts.length < 2) return;
+    const { sigma, ctrlIndex } = computeControlBanks({ pts, closed, samplesPerSegment: 48, controlPoints: cps, bankOn: true });
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#ffb347';
+    ctx.lineWidth = 2 * invZ;
+    for (let i = 0; i < sigma.length; i++) {
+      const s = sigma[i];
+      if (Math.abs(s) < 0.01) continue;
+      const p = pts[ctrlIndex[i]];
+      const dir = s > 0 ? -1 : 1; // height = road + lateral * sigma along +normal: low side is -sign(sigma)
+      const len = (12 + 60 * Math.abs(s)) * invZ;
+      const ex = p.x + p.nx * dir * len;
+      const ey = p.y + p.ny * dir * len;
+      const head = 5 * invZ;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(ex, ey);
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(ex - p.nx * dir * head + p.tx * head, ey - p.ny * dir * head + p.ty * head);
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(ex - p.nx * dir * head - p.tx * head, ey - p.ny * dir * head - p.ty * head);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 

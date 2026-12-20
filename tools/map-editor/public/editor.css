@@ -318,6 +318,20 @@ input[type="range"] {
   line-height: 1.4;
 }
 
+/* Road grading: controls whose feature is off keep their value but dim. */
+.field-row.is-disabled {
+  opacity: 0.4;
+}
+.field-row.is-disabled input {
+  cursor: not-allowed;
+}
+.grade-readout {
+  white-space: pre-line;
+}
+.grade-readout .warn {
+  color: #ffb347;
+}
+
 /* Layer controls */
 .layer-list {
   display: flex;
@@ -684,5 +698,17 @@ input[type="range"] {
   gap: 5px;
 }
 #dcar-selected-actions.hidden {
+  display: none;
+}
+
+/* Flag Poles mode */
+#fpole-selected-actions {
+  display: flex;
+  gap: 5px;
+}
+#fpole-selected-actions.hidden {
+  display: none;
+}
+#fpole-image-file.hidden {
   display: none;
 }

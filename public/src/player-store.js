@@ -214,12 +214,43 @@ export class PlayerStore {
     return data;
   }
 
+  /**
+   * First career load of this page session: the server charges the refresh / disconnect
+   * penalty if the save was still out in Cedar Valley. The result waits in
+   * `pendingReconnectPenalty` for the hub to show.
+   */
+  async resumeSessionOnce() {
+    const userId = typeof window !== 'undefined' && window.FULL_SEND_USER
+      ? String(window.FULL_SEND_USER.userId ?? '')
+      : '';
+    if (this._resumedUserId === userId && this._resumePromise) return this._resumePromise;
+    this._resumedUserId = userId;
+    this._resumePromise = apiJson('/api/career/resume', { method: 'POST', body: '{}' })
+      .then((data) => {
+        if (data && data.penalty) this.pendingReconnectPenalty = data.penalty;
+      })
+      .catch((err) => {
+        console.error('Career resume failed', err);
+      });
+    return this._resumePromise;
+  }
+
+  /** Tell the server whether the player is out of the garage (refresh / disconnect penalty). */
+  async setAwayFromGarage(away) {
+    const data = await apiJson('/api/career/away', {
+      method: 'POST',
+      body: JSON.stringify({ away: Boolean(away) }),
+    });
+    return Boolean(data && data.ok);
+  }
+
   async loadFromServer() {
     if (typeof window !== 'undefined' && window.FULL_SEND_USER && !window.FULL_SEND_USER.isLoggedIn) {
       this.resetToGuest();
       return;
     }
     try {
+      await this.resumeSessionOnce();
       const data = await apiJson('/api/player', { method: 'GET' });
       this.applyServerState(data);
       if (data && typeof window !== 'undefined' && window.FULL_SEND_USER) {

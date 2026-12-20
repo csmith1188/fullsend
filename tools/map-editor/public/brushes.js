@@ -12,6 +12,16 @@ import {
   getBranchTerrainMix,
   sampleSplineAtT,
 } from '/shared/track-data.js';
+import {
+  buildGradeProfile,
+  gradedHeight,
+  REGION,
+  bilinear,
+  measureWallSlopes,
+  WALL_BAND,
+} from './road-grade.js';
+
+export { getPointBank, SPLINE_BANK_MAX } from './road-grade.js';
 
 export const SURFACE_PALETTE = [
   { type: SURFACE_TYPES.PAVEMENT, label: 'Pavement', color: '#4040ff', rgb: SURFACE_COLORS.PAVEMENT },
@@ -1851,6 +1861,410 @@ function closestOnSegments(segs, x, y) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Spline road grading (heights). Math in road-grade.js; this part finds each pixel's nearest
+// centreline point, applies the overlap rules and writes the heightmap.
+// ---------------------------------------------------------------------------
+export const GRADE_SPS = 48; // polyline samples per control segment (same as the paint stamp)
+const GRID_CELL = 16;
+const COARSE = 8; // fine segments per coarse chord in the nearest-segment search
+
+/** The spline a stamp target names: polyline, control points and the object holding `grade`. */
+export function getSplineGeometry(mapDef, target = 'main') {
+  if (!mapDef) return null;
+  if (typeof target === 'string' && target.startsWith('branch:')) {
+    const idx = Number(target.slice(7));
+    const br = (mapDef.branches || [])[idx];
+    if (!br || !Array.isArray(br.points) || br.points.length < 2) return null;
+    const defHalfW = br.halfWidth ?? 26;
+    const defWallOff = br.wallOffset ?? 44;
+    const defMix = getBranchTerrainMix(br);
+    const pts = buildBranchSpline(br.points, GRADE_SPS, { halfWidth: defHalfW, wallOffset: defWallOff, terrainMix: defMix });
+    return { isBranch: true, idx, host: br, controlPoints: br.points, pts, closed: false, defHalfW, defWallOff, defMix };
+  }
+  const cps = mapDef.controlPoints || [];
+  if (cps.length < 3) return null;
+  const defHalfW = mapDef.trackHalfWidth || 46;
+  const defWallOff = mapDef.wallOffset || 76;
+  return { isBranch: false, idx: -1, host: mapDef, controlPoints: cps, pts: buildTrackSpline(GRADE_SPS, mapDef), closed: true, defHalfW, defWallOff, defMix: 0 };
+}
+
+// Uniform grid of segment indices; each segment is binned by its (padded) bounding box.
+function buildSegGrid(segs, w, h, padOf) {
+  const gw = Math.max(1, Math.ceil(w / GRID_CELL));
+  const gh = Math.max(1, Math.ceil(h / GRID_CELL));
+  const cells = new Array(gw * gh);
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    const pad = padOf(s);
+    const bx = s.ax + s.vx;
+    const by = s.ay + s.vy;
+    const cx0 = clamp(Math.floor((Math.min(s.ax, bx) - pad) / GRID_CELL), 0, gw - 1);
+    const cx1 = clamp(Math.floor((Math.max(s.ax, bx) + pad) / GRID_CELL), 0, gw - 1);
+    const cy0 = clamp(Math.floor((Math.min(s.ay, by) - pad) / GRID_CELL), 0, gh - 1);
+    const cy1 = clamp(Math.floor((Math.max(s.ay, by) + pad) / GRID_CELL), 0, gh - 1);
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const k = cy * gw + cx;
+        (cells[k] || (cells[k] = [])).push(i);
+      }
+    }
+  }
+  return { gw, gh, cells };
+}
+
+function gridCell(grid, cx, cy) {
+  return grid.cells[cy * grid.gw + cx] || null;
+}
+
+// Squared distance from (x, y) to a segment.
+function segDist2(s, x, y) {
+  const wx = x - s.ax;
+  const wy = y - s.ay;
+  let frac = s.invLen2 > 0 ? (wx * s.vx + wy * s.vy) * s.invLen2 : 0;
+  if (frac < 0) frac = 0;
+  else if (frac > 1) frac = 1;
+  const dx = wx - s.vx * frac;
+  const dy = wy - s.vy * frac;
+  return dx * dx + dy * dy;
+}
+
+/**
+ * Segments of one grid cell that can be the nearest for some pixel in the cell (exact pruning:
+ * a segment whose lower-bound distance to the cell exceeds the best upper bound cannot win),
+ * and only if some pixel can be within `reach(seg)` of it. Returns null when nothing qualifies.
+ */
+function nearestCandidates(segs, raw, cx, cy, reach) {
+  if (!raw) return null;
+  const x0 = cx * GRID_CELL;
+  const y0 = cy * GRID_CELL;
+  const x1 = x0 + GRID_CELL - 1;
+  const y1 = y0 + GRID_CELL - 1;
+  const mx = (x0 + x1) * 0.5;
+  const my = (y0 + y1) * 0.5;
+  const halfDiag = Math.SQRT2 * (GRID_CELL - 1) * 0.5;
+  let upper = Infinity;
+  const lower = new Float64Array(raw.length);
+  for (let k = 0; k < raw.length; k++) {
+    const sg = segs[raw[k]];
+    const dc = Math.sqrt(segDist2(sg, mx, my));
+    lower[k] = Math.max(0, dc - halfDiag);
+    // Distance to a segment is convex, so its max over the cell is at a corner.
+    const far = Math.sqrt(Math.max(segDist2(sg, x0, y0), segDist2(sg, x1, y0), segDist2(sg, x0, y1), segDist2(sg, x1, y1)));
+    if (far < upper) upper = far;
+  }
+  const out = [];
+  for (let k = 0; k < raw.length; k++) {
+    if (lower[k] > upper) continue;
+    if (lower[k] > reach(segs[raw[k]])) continue;
+    out.push(raw[k]);
+  }
+  return out.length ? out : null;
+}
+
+// Other splines, per spline: the segments that can be nearest for some pixel of the cell, kept
+// only if some pixel can be inside that spline's interior. Returns an array of index lists.
+function otherSplineCandidates(segs, ownerCount, raw, cx, cy) {
+  if (!raw) return null;
+  const groups = new Array(ownerCount);
+  for (let k = 0; k < raw.length; k++) {
+    const o = segs[raw[k]].owner;
+    (groups[o] || (groups[o] = [])).push(raw[k]);
+  }
+  const out = [];
+  for (let o = 0; o < ownerCount; o++) {
+    if (!groups[o]) continue;
+    const list = nearestCandidates(segs, groups[o], cx, cy, (sg) => Math.max(sg.woA, sg.woB));
+    if (list) out.push(list);
+  }
+  return out.length ? out : null;
+}
+
+/**
+ * Grade one spline's road into state.heightFloat, reading heights only from `src` (a snapshot).
+ *   target    'main' | 'branch:<idx>'
+ *   src       Float32Array source heights (never state.heightFloat itself)
+ *   addWalls  raise the WALL band beyond wallOffset (same rules as the paint stamp)
+ *   override  optional { smooth: false, cutDepth: 0 } for a Re-level-only stamp
+ * Overlap rules: the main road floor always writes; a branch floor never writes over the main
+ * floor; wall blends and WALL bands never write over any other spline's floor.
+ * Returns { rect, profile, geo, stats } (rect null when nothing to grade).
+ */
+export function gradeSplineHeights(state, target, { src, addWalls = true, override = null, measureWalls = true } = {}) {
+  const { width: w, height: h, mapDef } = state;
+  const out = state.heightFloat;
+  const geo = getSplineGeometry(mapDef, target);
+  if (!geo || geo.pts.length < 2 || !src || !out || src === out) return { rect: null, geo };
+  const maxH = Number(mapDef.maxHeight) || 44;
+  const quantum = maxH / 255;
+  const band = addWalls ? WALL_BAND : 0;
+
+  const segs = buildSplineSegments(geo.pts, geo.closed, geo.defHalfW, geo.defWallOff, geo.defMix, band);
+  if (!segs.length) return { rect: null, geo };
+  // Coarse chords (every COARSE fine segments) find the right stretch; fine segments refine it.
+  const coarsePts = geo.pts.filter((_, i) => i % COARSE === 0);
+  if (!geo.closed && (geo.pts.length - 1) % COARSE !== 0) coarsePts.push(geo.pts[geo.pts.length - 1]);
+  const coarse = buildSplineSegments(coarsePts, geo.closed, geo.defHalfW, geo.defWallOff, geo.defMix, band);
+  const segGrid = buildSegGrid(coarse, w, h, (s) => Math.max(s.woA, s.woB) + band + 4);
+  const nSegs = segs.length;
+
+  // Other splines: floor and interior tests (owner flag isMain).
+  const otherSegs = [];
+  let otherCount = 0;
+  const pushOther = (pts, closed, hw, wo, isMain) => {
+    if (pts.length < 2) return;
+    const owner = otherCount++;
+    for (const s of buildSplineSegments(pts, closed, hw, wo, 0, 0)) {
+      s.isMain = isMain;
+      s.owner = owner;
+      otherSegs.push(s);
+    }
+  };
+  if (geo.isBranch) {
+    pushOther(buildTrackSpline(GRADE_SPS, mapDef), true, mapDef.trackHalfWidth || 46, mapDef.wallOffset || 76, true);
+  }
+  (mapDef.branches || []).forEach((b, bi) => {
+    if (geo.isBranch && bi === geo.idx) return;
+    if (!b || !Array.isArray(b.points) || b.points.length < 2) return;
+    const hw = b.halfWidth ?? 26;
+    const wo = b.wallOffset ?? 44;
+    pushOther(buildBranchSpline(b.points, GRADE_SPS, { halfWidth: hw, wallOffset: wo, terrainMix: getBranchTerrainMix(b) }), false, hw, wo, false);
+  });
+  const otherGrid = otherSegs.length ? buildSegGrid(otherSegs, w, h, (s) => Math.max(s.woA, s.woB) + 1) : null;
+
+  const profile = buildGradeProfile({
+    pts: geo.pts,
+    closed: geo.closed,
+    samplesPerSegment: GRADE_SPS,
+    controlPoints: geo.controlPoints,
+    grade: geo.host.grade,
+    sampleHeight: (x, y) => bilinear(src, w, h, x, y),
+    override,
+  });
+
+  let minX = w - 1;
+  let minY = h - 1;
+  let maxX = 0;
+  let maxY = 0;
+  for (const s of segs) {
+    if (s.minX < minX) minX = s.minX;
+    if (s.minY < minY) minY = s.minY;
+    if (s.maxX > maxX) maxX = s.maxX;
+    if (s.maxY > maxY) maxY = s.maxY;
+  }
+  const x0 = clamp(Math.floor(minX), 0, w - 1);
+  const y0 = clamp(Math.floor(minY), 0, h - 1);
+  const x1 = clamp(Math.ceil(maxX), 0, w - 1);
+  const y1 = clamp(Math.ceil(maxY), 0, h - 1);
+  const rw = x1 - x0 + 1;
+  const rh = y1 - y0 + 1;
+  const mask = new Uint8Array(rw * rh); // 0 untouched, 1 floor, 2 blend, 3 band, 4 protected
+  const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
+
+  const stats = { maxCut: 0, maxFill: 0, clippedLow: 0, clippedHigh: 0, steps: 0, junctionSteps: 0, written: 0, protected: 0 };
+  const r = {};
+  const reach = (sg) => Math.max(sg.woA, sg.woB) + band;
+  const gcx0 = Math.floor(x0 / GRID_CELL);
+  const gcx1 = Math.floor(x1 / GRID_CELL);
+  const gcy0 = Math.floor(y0 / GRID_CELL);
+  const gcy1 = Math.floor(y1 / GRID_CELL);
+  for (let gcy = gcy0; gcy <= gcy1; gcy++) {
+    for (let gcx = gcx0; gcx <= gcx1; gcx++) {
+      const cands = nearestCandidates(coarse, gridCell(segGrid, gcx, gcy), gcx, gcy, (sg) => reach(sg) + 4);
+      if (!cands) continue;
+      const others = otherGrid ? otherSplineCandidates(otherSegs, otherCount, gridCell(otherGrid, gcx, gcy), gcx, gcy) : null;
+      const py0 = Math.max(y0, gcy * GRID_CELL);
+      const py1 = Math.min(y1, gcy * GRID_CELL + GRID_CELL - 1);
+      const px0 = Math.max(x0, gcx * GRID_CELL);
+      const px1 = Math.min(x1, gcx * GRID_CELL + GRID_CELL - 1);
+      for (let y = py0; y <= py1; y++) {
+        for (let x = px0; x <= px1; x++) {
+          // Nearest coarse chord, then the nearest fine segment around it.
+          let cBest = -1;
+          let cD2 = Infinity;
+          for (let c = 0; c < cands.length; c++) {
+            const d2c = segDist2(coarse[cands[c]], x, y);
+            if (d2c < cD2) {
+              cD2 = d2c;
+              cBest = cands[c];
+            }
+          }
+          if (cBest < 0) continue;
+          let best = null;
+          let bestD2 = Infinity;
+          let bestFrac = 0;
+          let bestDx = 0;
+          let bestDy = 0;
+          // The winning chord's own fine segments plus half a chord either side.
+          const k0 = cBest * COARSE - COARSE / 2;
+          const k1 = (cBest + 1) * COARSE + COARSE / 2;
+          for (let kk = k0; kk < k1; kk++) {
+            let k = kk;
+            if (geo.closed) k = ((k % nSegs) + nSegs) % nSegs;
+            else if (k < 0 || k >= nSegs) continue;
+            const sg = segs[k];
+            const wx = x - sg.ax;
+            const wy = y - sg.ay;
+            let frac = sg.invLen2 > 0 ? (wx * sg.vx + wy * sg.vy) * sg.invLen2 : 0;
+            if (frac < 0) frac = 0;
+            else if (frac > 1) frac = 1;
+            const dx = wx - sg.vx * frac;
+            const dy = wy - sg.vy * frac;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              best = sg;
+              bestFrac = frac;
+              bestDx = dx;
+              bestDy = dy;
+            }
+          }
+          if (!best) continue;
+          const f = bestFrac;
+          const hw = best.hwA + (best.hwB - best.hwA) * f;
+          const wo = best.woA + (best.woB - best.woA) * f;
+          const lim = wo + band;
+          if (bestD2 > lim * lim) continue;
+          const d = Math.sqrt(bestD2);
+          const segLen = Math.sqrt(best.vx * best.vx + best.vy * best.vy) || 1;
+          const nx = -best.vy / segLen;
+          const ny = best.vx / segLen;
+          const side = bestDx * nx + bestDy * ny >= 0 ? 1 : -1;
+          const arcLen = best.arcA + (best.arcB - best.arcA) * f;
+          const idx = y * w + x;
+          const srcH = src[idx];
+
+          let rimH = srcH;
+          if (band > 0 && d > wo) {
+            // Terrain just beyond the band: this stamp never writes there, so a re-stamp cannot stack.
+            const rimD = wo + band + 1;
+            const cxp = best.ax + best.vx * f;
+            const cyp = best.ay + best.vy * f;
+            rimH = bilinear(src, w, h, cxp + nx * side * rimD, cyp + ny * side * rimD);
+          }
+          gradedHeight(profile, arcLen, d, side, hw, wo, srcH, rimH, band > 0, WALL_HEIGHT, r);
+          if (r.region === REGION.NONE) continue;
+
+          // Overlap with other splines.
+          let inOtherFloor = false;
+          let inMainFloor = false;
+          let inOtherInterior = false;
+          if (others) {
+            // Each other spline: its nearest segment decides (as the paint stamp does).
+            for (let o = 0; o < others.length; o++) {
+              const list = others[o];
+              let os = null;
+              let oD2 = Infinity;
+              let oFrac = 0;
+              for (let c = 0; c < list.length; c++) {
+                const sg = otherSegs[list[c]];
+                const wx = x - sg.ax;
+                const wy = y - sg.ay;
+                let frac = sg.invLen2 > 0 ? (wx * sg.vx + wy * sg.vy) * sg.invLen2 : 0;
+                if (frac < 0) frac = 0;
+                else if (frac > 1) frac = 1;
+                const dx = wx - sg.vx * frac;
+                const dy = wy - sg.vy * frac;
+                const d2 = dx * dx + dy * dy;
+                if (d2 < oD2) {
+                  oD2 = d2;
+                  os = sg;
+                  oFrac = frac;
+                }
+              }
+              if (!os) continue;
+              const ohw = os.hwA + (os.hwB - os.hwA) * oFrac;
+              const owo = os.woA + (os.woB - os.woA) * oFrac;
+              if (oD2 <= ohw * ohw) {
+                inOtherFloor = true;
+                if (os.isMain) inMainFloor = true;
+              }
+              if (oD2 <= owo * owo) inOtherInterior = true;
+            }
+          }
+          const mi = (y - y0) * rw + (x - x0);
+          if (r.region === REGION.FLOOR) {
+            if (geo.isBranch && inMainFloor) {
+              mask[mi] = 4;
+              stats.protected++;
+              continue;
+            }
+          } else if (r.region === REGION.BLEND) {
+            if (inOtherFloor) {
+              mask[mi] = 4;
+              stats.protected++;
+              continue;
+            }
+          } else {
+            // WALL band: same exclusions as the paint stamp's WALL ring.
+            if (inOtherFloor || inOtherInterior) continue;
+            const param = best.paramA + (best.paramB - best.paramA) * f;
+            if (geo.isBranch && (param <= 0.001 || param >= 0.999)) continue;
+            if (surfData) {
+              const si = idx * 4;
+              if (isDrivableRoadSurface(classifySurfaceRGB(surfData[si], surfData[si + 1], surfData[si + 2]))) continue;
+            }
+          }
+
+          let hv = r.h;
+          if (hv < 0) {
+            hv = 0;
+            stats.clippedLow++;
+          } else if (hv > maxH) {
+            hv = maxH;
+            stats.clippedHigh++;
+          }
+          out[idx] = hv;
+          mask[mi] = r.region;
+          stats.written++;
+          if (r.region !== REGION.BAND) {
+            const delta = hv - srcH;
+            if (-delta > stats.maxCut) stats.maxCut = -delta;
+            if (delta > stats.maxFill) stats.maxFill = delta;
+          }
+        }
+      }
+    }
+  }
+
+  // Steps on the floor: neighbouring floor pixels (or a floor pixel and a protected one) that
+  // differ by more than a road could (self-overlap at a hairpin, a junction with another road).
+  const stepTol = Math.max(0.75, quantum * 3);
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const mi = (y - y0) * rw + (x - x0);
+      if (mask[mi] !== REGION.FLOOR) continue;
+      const hv = out[y * w + x];
+      if (x < x1) {
+        const m2 = mask[mi + 1];
+        if ((m2 === REGION.FLOOR || m2 === 4) && Math.abs(out[y * w + x + 1] - hv) > stepTol) {
+          if (m2 === 4) stats.junctionSteps++;
+          else stats.steps++;
+        }
+      }
+      if (y < y1) {
+        const m2 = mask[mi + rw];
+        if ((m2 === REGION.FLOOR || m2 === 4) && Math.abs(out[(y + 1) * w + x] - hv) > stepTol) {
+          if (m2 === 4) stats.junctionSteps++;
+          else stats.steps++;
+        }
+      }
+    }
+  }
+
+  if (measureWalls) {
+    stats.walls = measureWallSlopes(
+      profile,
+      geo.pts,
+      (x, y) => bilinear(out, w, h, x, y),
+      (p) => ({ hw: geo.pts[p.seg].halfWidth, wo: geo.pts[p.seg].wallOffset })
+    );
+  }
+  stats.clampedPoints = profile.clampedPoints;
+  syncHeightFloatToImageData(state, x0, y0, x1, y1);
+  return { rect: { x0, y0, x1, y1 }, profile, geo, stats };
+}
+
 /**
  * Helper: stamp spline(s) + walls onto surface & visual map layers.
  * - target = 'all': stamps full canvas (main + all branches + OOB outside) for new starter maps.
@@ -1865,6 +2279,8 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
   const addWalls = options.addWalls !== false;
   const addCenterMarkings = Boolean(options.addCenterMarkings);
   const addEdgeStripes = Boolean(options.addEdgeStripes);
+  // Grading (gradeSplineHeights) already wrote the WALL band heights: paint only.
+  const writeWallHeights = !options.skipWallHeights;
 
   const surfData = state.surfaceImageData.data;
   const mapData = state.mapImageData.data;
@@ -2082,7 +2498,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
         }
         mapData[idx + 3] = 255;
 
-        if (sType === SURFACE_TYPES.WALL && heightFloat) {
+        if (sType === SURFACE_TYPES.WALL && heightFloat && writeWallHeights) {
           const cx = clamp(Math.round(hit.cx), 0, w - 1);
           const cy = clamp(Math.round(hit.cy), 0, h - 1);
           const baseH = heightFloat[cy * w + cx];
@@ -2181,7 +2597,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
       mapData[idx + 2] = vb;
       mapData[idx + 3] = 255;
 
-      if (sType === SURFACE_TYPES.WALL && heightFloatAll) {
+      if (sType === SURFACE_TYPES.WALL && heightFloatAll && writeWallHeights) {
         const wallSrc = inMainWall ? mainHit : bestBrHit;
         const cx = clamp(Math.round(wallSrc.cx), 0, w - 1);
         const cy = clamp(Math.round(wallSrc.cy), 0, h - 1);

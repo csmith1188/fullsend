@@ -272,6 +272,146 @@ export function restingHeightAt(track, x, y, heading = 0) {
   return supportHeightAt(track, x, y, Math.cos(heading), Math.sin(heading));
 }
 
+// ---------------------------------------------------------------------------
+// Barrier walls. A wall stops a car whose body is below its top; a car never ends up on the far
+// side of a wall it touched. Only a clean flight over the wall can land beyond it.
+// ---------------------------------------------------------------------------
+const WALL_CLEAR_MARGIN = 0.5;  // body this far below the wall top still clears it
+const WALL_SWEEP_STEP = 0.5;    // path sample spacing (wu): no tunnelling through corners at speed
+const WALL_BOUNCE_PUSH = 3.2;   // how far a bounce moves the car off the wall
+const WALL_EXIT_REACH = 32;     // how far a clipped car is searched back out of a wall
+const WALL_RING_DIRS = 16;
+const WALL_RING_COS = new Float64Array(WALL_RING_DIRS);
+const WALL_RING_SIN = new Float64Array(WALL_RING_DIRS);
+for (let k = 0; k < WALL_RING_DIRS; k++) {
+  WALL_RING_COS[k] = Math.cos((k / WALL_RING_DIRS) * Math.PI * 2);
+  WALL_RING_SIN[k] = Math.sin((k / WALL_RING_DIRS) * Math.PI * 2);
+}
+
+function isWallOrOob(surface) {
+  return surface === SURFACE_TYPES.WALL || surface === SURFACE_TYPES.OUT_OF_BOUNDS;
+}
+
+/**
+ * First wall pixel the car's centre meets on its way from (x0, y0) to (x1, y1) with its body at
+ * `z` below the wall top. Returns the last point before it (on the approach side) and the wall
+ * point, or null when the path is clear.
+ */
+function sweepWall(track, x0, y0, x1, y1, z, out) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / WALL_SWEEP_STEP));
+  let px = x0;
+  let py = y0;
+  for (let i = 1; i <= n; i++) {
+    const t = i / n;
+    const sx = x0 + dx * t;
+    const sy = y0 + dy * t;
+    if (track.getSurfaceAt(sx, sy) === SURFACE_TYPES.WALL && z < track.getHeightAt(sx, sy) - WALL_CLEAR_MARGIN) {
+      out.x = px;
+      out.y = py;
+      out.hx = sx;
+      out.hy = sy;
+      return out;
+    }
+    px = sx;
+    py = sy;
+  }
+  return null;
+}
+const WALL_SWEEP_HIT = { x: 0, y: 0, hx: 0, hy: 0 };
+
+/**
+ * Unit normal of the wall at (x, y), pointing out of it toward (ax, ay) (the approach side).
+ * Estimated from which nearby pixels are not wall; falls back to the direction toward (ax, ay).
+ */
+function wallNormalToward(track, x, y, ax, ay, out) {
+  let nx = 0;
+  let ny = 0;
+  for (let r = 2; r <= 4; r += 2) {
+    for (let k = 0; k < WALL_RING_DIRS; k++) {
+      if (track.getSurfaceAt(x + WALL_RING_COS[k] * r, y + WALL_RING_SIN[k] * r) !== SURFACE_TYPES.WALL) {
+        nx += WALL_RING_COS[k];
+        ny += WALL_RING_SIN[k];
+      }
+    }
+  }
+  const tx = ax - x;
+  const ty = ay - y;
+  const tLen = Math.hypot(tx, ty);
+  const nLen = Math.hypot(nx, ny);
+  if (nLen > 1e-6 && (tLen < 1e-6 || nx * tx + ny * ty > 0)) {
+    out.x = nx / nLen;
+    out.y = ny / nLen;
+  } else if (tLen > 1e-6) {
+    out.x = tx / tLen;
+    out.y = ty / tLen;
+  } else {
+    out.x = 0;
+    out.y = 0;
+  }
+  return out;
+}
+const WALL_NORMAL = { x: 0, y: 0 };
+
+/** True when a car centred at (x, y) and a little further along (dx, dy) is on open ground. */
+function wallPushClear(track, x, y, dx, dy) {
+  return !isWallOrOob(track.getSurfaceAt(x, y)) && !isWallOrOob(track.getSurfaceAt(x + dx, y + dy));
+}
+
+/**
+ * Nearest open ground (not wall, not out of bounds) for a car whose centre is inside a wall at
+ * (x, y). Searched first straight back along (bx, by) (the way it came in), then in rings, the
+ * side facing (bx, by) preferred. Returns the point with a one-unit margin off the wall, or null.
+ */
+function findWallExit(track, x, y, bx, by, out) {
+  const bLen = Math.hypot(bx, by);
+  if (bLen > 1e-6) {
+    const ux = bx / bLen;
+    const uy = by / bLen;
+    for (let d = WALL_SWEEP_STEP; d <= WALL_EXIT_REACH; d += WALL_SWEEP_STEP) {
+      const sx = x + ux * d;
+      const sy = y + uy * d;
+      if (!isWallOrOob(track.getSurfaceAt(sx, sy))) {
+        const mx = sx + ux;
+        const my = sy + uy;
+        const useMargin = !isWallOrOob(track.getSurfaceAt(mx, my));
+        out.x = useMargin ? mx : sx;
+        out.y = useMargin ? my : sy;
+        out.nx = ux;
+        out.ny = uy;
+        return out;
+      }
+    }
+  }
+  const ux = bLen > 1e-6 ? bx / bLen : 0;
+  const uy = bLen > 1e-6 ? by / bLen : 0;
+  for (let r = 1; r <= WALL_EXIT_REACH; r++) {
+    let best = -1;
+    let bestDot = -Infinity;
+    for (let k = 0; k < WALL_RING_DIRS; k++) {
+      if (isWallOrOob(track.getSurfaceAt(x + WALL_RING_COS[k] * r, y + WALL_RING_SIN[k] * r))) continue;
+      const dot = WALL_RING_COS[k] * ux + WALL_RING_SIN[k] * uy;
+      if (dot > bestDot) {
+        bestDot = dot;
+        best = k;
+      }
+    }
+    if (best >= 0) {
+      const c = WALL_RING_COS[best];
+      const s = WALL_RING_SIN[best];
+      const useMargin = !isWallOrOob(track.getSurfaceAt(x + c * (r + 1), y + s * (r + 1)));
+      out.x = x + c * (useMargin ? r + 1 : r);
+      out.y = y + s * (useMargin ? r + 1 : r);
+      out.nx = c;
+      out.ny = s;
+      return out;
+    }
+  }
+  return null;
+}
+const WALL_EXIT = { x: 0, y: 0, nx: 0, ny: 0 };
+
 export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, transmission = 'AUTO', options = null) {
   const rawBuild = (options && options.build) || (vehicleSpec && vehicleSpec._build) || null;
   const liveBuild = rawBuild ? cloneBuildForRace(rawBuild) : null;
@@ -1771,41 +1911,61 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       }
     }
   }
-  const nextSurf = track.getSurfaceAt(nextX, nextY);
-
-  // Car-height barrier wall: bounce off if below wall top, otherwise allow jumping over it!
-  const wallTopZ = nextSurf === SURFACE_TYPES.WALL ? track.getHeightAt(nextX, nextY) : -Infinity;
-  const hitWall = nextSurf === SURFACE_TYPES.WALL && racer.z < wallTopZ - 0.5;
+  // Car-height barrier wall: bounce off if below wall top, otherwise allow jumping over it! The
+  // whole path is swept, so a fast car cannot skip through a wall corner between two ticks.
+  const wallHit = sweepWall(track, racer.x, racer.y, nextX, nextY, racer.z, WALL_SWEEP_HIT);
+  const hitWall = wallHit !== null;
 
   if (hitWall) {
-    // Bounce safely back toward closest road centerline (main track or active branch)
+    // The car stays on the side it approached from: it bounces from where it was this tick
+    // (its path up to the wall is open) along a direction that points out of the wall on that
+    // side and lands on open ground (never inside the wall or out of bounds).
+    const baseX = racer.x;
+    const baseY = racer.y;
+    const wallN = wallNormalToward(track, wallHit.hx, wallHit.hy, baseX, baseY, WALL_NORMAL);
+    const wallImpactSpeed = Math.hypot(racer.vx, racer.vy);
     const closest = track.findClosestRoadCenter
       ? track.findClosestRoadCenter(racer.x, racer.y, racer.splineIdx)
       : track.findClosestSpline(racer.x, racer.y, racer.splineIdx);
     const toCenterX = closest.point.x - racer.x;
     const toCenterY = closest.point.y - racer.y;
     const len = Math.hypot(toCenterX, toCenterY);
-    const wallImpactSpeed = Math.hypot(racer.vx, racer.vy);
-    let pushX = len > 0.001 ? toCenterX / len : 0;
-    let pushY = len > 0.001 ? toCenterY / len : 0;
-
-    // If hitting a wall that crosses the road centerline (e.g. Hourglass Pass far wall),
-    // toCenter is tiny or points into the wall — bounce back opposite to velocity instead.
+    let pushX = 0;
+    let pushY = 0;
+    let pushDist = WALL_BOUNCE_PUSH;
+    const centerX = len > 0.001 ? toCenterX / len : 0;
+    const centerY = len > 0.001 ? toCenterY / len : 0;
+    const backX = wallImpactSpeed > 0.001 ? -racer.vx / wallImpactSpeed : -Math.cos(racer.heading);
+    const backY = wallImpactSpeed > 0.001 ? -racer.vy / wallImpactSpeed : -Math.sin(racer.heading);
+    const reach = WALL_BOUNCE_PUSH;
+    const margin = 4 - WALL_BOUNCE_PUSH;
     if (
-      len < 4 ||
-      track.getSurfaceAt(racer.x + pushX * 4, racer.y + pushY * 4) === SURFACE_TYPES.WALL
+      // Toward the closest road centreline (main track or active branch), when that is away from
+      // this wall. A wall across the centreline (e.g. Hourglass Pass far wall) or a road on the
+      // far side of a thin wall fails this test.
+      len >= 4 && centerX * wallN.x + centerY * wallN.y > 0 &&
+      wallPushClear(track, baseX + centerX * reach, baseY + centerY * reach, centerX * margin, centerY * margin)
     ) {
-      if (wallImpactSpeed > 0.001) {
-        pushX = -racer.vx / wallImpactSpeed;
-        pushY = -racer.vy / wallImpactSpeed;
-      } else {
-        pushX = -Math.cos(racer.heading);
-        pushY = -Math.sin(racer.heading);
-      }
+      pushX = centerX;
+      pushY = centerY;
+    } else if (
+      (wallN.x !== 0 || wallN.y !== 0) &&
+      wallPushClear(track, baseX + wallN.x * reach, baseY + wallN.y * reach, wallN.x * margin, wallN.y * margin)
+    ) {
+      pushX = wallN.x;
+      pushY = wallN.y;
+    } else if (wallPushClear(track, baseX + backX * reach, baseY + backY * reach, backX * margin, backY * margin)) {
+      pushX = backX;
+      pushY = backY;
+    } else {
+      // Nowhere open to move to: stay put and only take the velocity response.
+      pushX = wallN.x !== 0 || wallN.y !== 0 ? wallN.x : backX;
+      pushY = wallN.x !== 0 || wallN.y !== 0 ? wallN.y : backY;
+      pushDist = 0;
     }
 
-    racer.x += pushX * 3.2;
-    racer.y += pushY * 3.2;
+    racer.x = baseX + pushX * pushDist;
+    racer.y = baseY + pushY * pushDist;
     racer.vx = racer.vx * 0.45 + pushX * 61;
     racer.vy = racer.vy * 0.45 + pushY * 61;
     if (racer.collisionDamageCooldown <= 0) {
@@ -2012,6 +2172,66 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
             puffColor,
             0.34
           );
+        }
+      }
+    }
+  }
+
+  // Wall clip: a car resting on a wall (it came down on the wall top, or was shoved into it) is
+  // not over the wall. It goes back out on the side it came from and bounces off like any other
+  // wall hit, instead of driving along the top and dropping off the far side out of bounds.
+  if (!racer.airborne && track.getSurfaceAt(racer.x, racer.y) === SURFACE_TYPES.WALL) {
+    const clipX = racer.x;
+    const clipY = racer.y;
+    const clipSpeed = Math.hypot(racer.vx, racer.vy);
+    // The way it came in: back along its motion, else back along its heading.
+    const backX = clipSpeed > 0.001 ? -racer.vx : -Math.cos(racer.heading);
+    const backY = clipSpeed > 0.001 ? -racer.vy : -Math.sin(racer.heading);
+    const exit = findWallExit(track, clipX, clipY, backX, backY, WALL_EXIT);
+    if (exit) {
+      racer.x = exit.x;
+      racer.y = exit.y;
+      const n = wallNormalToward(track, clipX, clipY, exit.x, exit.y, WALL_NORMAL);
+      const nx = n.x !== 0 || n.y !== 0 ? n.x : exit.nx;
+      const ny = n.x !== 0 || n.y !== 0 ? n.y : exit.ny;
+      // Remove the motion into the wall, then the usual wall bounce.
+      const vIn = racer.vx * nx + racer.vy * ny;
+      if (vIn < 0) {
+        racer.vx -= vIn * nx;
+        racer.vy -= vIn * ny;
+      }
+      racer.vx = racer.vx * 0.45 + nx * 61;
+      racer.vy = racer.vy * 0.45 + ny * 61;
+      racer.speed = Math.hypot(racer.vx, racer.vy);
+      const restZ = restingHeightAt(track, racer.x, racer.y, racer.heading);
+      racer.z = restZ;
+      racer.groundZ = restZ;
+      racer.vz = 0;
+      racer.airTime = 0;
+      if (racer.collisionDamageCooldown <= 0 && !racer.finished) {
+        const wallWeightMult = Math.pow(clamp(spec.weightFactor ?? 1.0, 0.65, 1.85), 1.35);
+        const wallSpeedMult = clamp(0.45 + (clipSpeed / 160) * 0.75, 0.45, 1.50);
+        applyIntegrityDamage(6 * wallWeightMult * wallSpeedMult * impactMitigation, DNF_REASONS.IMPACT, DAMAGE_CAUSES.WALL);
+        racer.collisionDamageCooldown = 0.35;
+      }
+      racer.rumble = 3.8;
+      for (let s = 0; s < 4; s++) {
+        spawnParticle(
+          particles,
+          racer.x,
+          racer.y,
+          racer.z + 4,
+          (Math.random() - 0.5) * 60,
+          (Math.random() - 0.5) * 60,
+          12 + Math.random() * 14,
+          2.2,
+          '#ffee66',
+          0.28
+        );
+      }
+      if (racer.integrity < 0 && !racer.finished) {
+        if (handleIntegrityDepleted(racer, particles, fatalDamageReason || DNF_REASONS.IMPACT)) {
+          return;
         }
       }
     }
@@ -2822,7 +3042,9 @@ export function resolveSceneryCollisions(racer, track, particles = null) {
       const isTree = s.type === SCENERY_TYPES.TREE;
       const chipColors = s.dummyCar
         ? [dummyColorToHex(s.dummyCar.color), '#bfe4ff', '#2a2a30', dummyColorToHex(s.dummyCar.color)]
-        : isTree
+        : s.flagPole
+          ? ['#d8dce2', '#9aa2ac', '#f0c850', '#6e7680']
+          : isTree
           ? ['#6b4428', '#3e6e2e', '#62993e', '#472c18']
           : ['#9c9186', '#c2b6a8', '#6e645b', '#d6b084'];
       const chipCount = 7;

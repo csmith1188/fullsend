@@ -1,7 +1,6 @@
 # Bugs
 - Login tab behavior
-- Bots need to be much much harder (fix physics first)
-- Still showing player as silver compact in scoreboard
+- Bots need to be much much harder with rubber banding
 
 # Features
 - Finish Master Map
@@ -12,24 +11,24 @@
 - Finish all Blue Squares
 - Finish all Black Diamonds
 
-
-- Stop refresh from cheating back to CVG
+- tail lights
 - Have to pick up builds from neighborhood
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts)
 - Formbear
 - snow! (white grass, blue mud for ice)
-
-# Physics Rework
-https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
-- Handling effects lateral slopes. Higher handling: more likely to be guided by gap, less damage from being guided, must turn harder into gap wall to overcome it. gap walls are very tall, so overcoming the handling gap guiding angle caused a lot of damage to non-lifted cars as they leave the gap.
-- Realsim driving. full manual, clutchless manual, cut brake power, increase coasting. (increasing coasting by weight will also prevent slowing in dirt?) - engine braking
-- Physics rework for better airborne. Maybe better parts keep you grounded on pavement?
-- Big falls high damage unless armored 
-- parts adjust more specific stats, like drift, boost drain, boost power, regular brake power. different chassis want different types of bonuses, or can't use those parts, or those parts aren't as effective.
-- lateral slide when not moving. turning in place
-- Rocks do more damage
+- Literal, Actual, Hell
+- Dialogoue graphics/windows and exposition cutscenes
+- Event gates / Cutscene / camera maker suite
+- Other types of events:
+    - Tow Challenge
+    - Rock climbing mode/map
+    - Cedar Valley road race
+    - County fair demolition derbies
+    - One tournament a month. Qualifiers one week before tournament
+    - Previous tournament wins bypass qualifiers
 
 # Maps
+- Stadium Lights. Stadium stands
 - Switchback mountain (initial d style) with steep shortcuts
 - Rally forest
 - Lake in center/one edge of map with bridge
@@ -52,8 +51,6 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
 - engine mileage and maintenance wear
 - Faceplace player to player sales?
 - Custom tournaments/Cups
-- Tow Challenge
-- Rock climbing mode/map
 - Stock Class
 - Facespace sells named stock with all standard parts but one part missing
 - Named cars w/ stock parts. Stock parts have special effects (inline 6 durability)
@@ -62,12 +59,12 @@ https://chatgpt.com/c/6b194c4a-1f3c-83e9-a9b8-0712674ffa79
     Contest Ribbons fill wall
     Tournament cups
 
-# Next Phase
-- Graphics in menus
-- Dialogoue graphics/windows and exposition cutscenes
-- Cutscene / camera maker suite
+Jonny was a moonshiner outrunning the cops in an OG stock car.
+Or maybe he was actually "Jenny" running coke in a street car.
+Or maybe he was a vietnam draft dodger in a CJ.
+Or maybe he was a confederate desterer at the end of the war on a horse.
 
-
-Jonny was a moonshiner outrunning the cops. He fled to the Devil's Teeth and escaped, but found himself in hell. Jonny outran the devil himself to keep his soul.
+He fled to the Devil's Teeth and escaped, but found himself in hell. Most stories say he outran the devil himself to keep his soul. He was never seen again. Some say he mended his ways and has been given a second chance to live. Others say his spirit lives on in the valley or in others.
 
 "This radio must have a hell of a range if it can reach you in the afterlife. Spotter till the end."
+"You have something Jonny didn't. Team CVG"

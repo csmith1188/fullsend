@@ -14,6 +14,7 @@ import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { trailerWorldPose } from './physics.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTextureVersion } from './structure-textures.js';
+import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
 import { viewRollTransform } from './screen-project.js';
 
 const Z_NEAR = 4.0;
@@ -830,8 +831,9 @@ export class WebGLMode7Renderer {
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // NEAREST: the rotated view keeps hard pixel edges (jaggies are the look; bilinear blurred it).
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const depth = gl.createRenderbuffer();
@@ -1127,6 +1129,7 @@ export class WebGLMode7Renderer {
       scenery: null,
       boulder: null,
       racer: null,
+      flagPole: null,
     };
     this._drawPool.push(obj);
     this._drawPoolIdx++;
@@ -1224,6 +1227,25 @@ export class WebGLMode7Renderer {
     return out;
   }
 
+  /** Flag images: mipmapped so a small, moving striped flag does not shimmer. */
+  _getFlagTexture(source) {
+    if (!source) return this.whiteTex;
+    let tex = this._spriteTexCache.get(source);
+    if (tex) return tex;
+    const gl = this.gl;
+    tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this._spriteTexCache.set(source, tex);
+    return tex;
+  }
+
   _flushQuads() {
     if (this.quadVertCount === 0) return;
     const gl = this.gl;
@@ -1234,6 +1256,32 @@ export class WebGLMode7Renderer {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.quadData.subarray(0, this.quadVertCount * BILLBOARD_STRIDE));
     gl.drawArrays(gl.TRIANGLES, 0, this.quadVertCount);
     this.quadVertCount = 0;
+  }
+
+  /**
+   * Any 4-cornered quad (NDC): A top-left (u0,v0), B bottom-left (u0,v1), C top-right (u1,v0),
+   * D bottom-right (u1,v1). Used for the waving flag strips.
+   */
+  _pushQuadPts(tex, ax, ay, bx, by, cx, cy, dx, dy, ndcZ, u0, v0, u1, v1, r, g, b, a, shade, warm, white, fog) {
+    if (this.quadBoundTex !== tex || this.quadVertCount + 6 > MAX_BATCH_QUADS * 6) {
+      this._flushQuads();
+      this.quadBoundTex = tex;
+    }
+    const d = this.quadData;
+    let o = this.quadVertCount * BILLBOARD_STRIDE;
+    const verts = this._quadPtsScratch || (this._quadPtsScratch = new Float32Array(24));
+    verts[0] = ax; verts[1] = ay; verts[2] = u0; verts[3] = v0;
+    verts[4] = bx; verts[5] = by; verts[6] = u0; verts[7] = v1;
+    verts[8] = cx; verts[9] = cy; verts[10] = u1; verts[11] = v0;
+    verts[12] = cx; verts[13] = cy; verts[14] = u1; verts[15] = v0;
+    verts[16] = bx; verts[17] = by; verts[18] = u0; verts[19] = v1;
+    verts[20] = dx; verts[21] = dy; verts[22] = u1; verts[23] = v1;
+    for (let i = 0; i < 24; i += 4) {
+      d[o++] = verts[i]; d[o++] = verts[i + 1]; d[o++] = ndcZ; d[o++] = verts[i + 2]; d[o++] = verts[i + 3];
+      d[o++] = r;  d[o++] = g;  d[o++] = b;    d[o++] = a;
+      d[o++] = shade; d[o++] = warm; d[o++] = white; d[o++] = fog;
+    }
+    this.quadVertCount += 6;
   }
 
   _pushQuad(tex, x0, y0, x1, y1, ndcZ, u0, v0, u1, v1, r, g, b, a, shade, warm, white, fog) {
@@ -1477,6 +1525,9 @@ export class WebGLMode7Renderer {
     // Parked dummy cars draw through the racer sprite path (but cast no headlights)
     const dummyCars = options && options.dummyCars;
     const billboardRacers = dummyCars && dummyCars.length ? racers.concat(dummyCars) : racers;
+    // Flag poles join the billboard depth sort; their cloth animates with the frame time
+    this._frameFlagPoles = (options && options.flagPoles) || null;
+    this._frameTime = timeSec;
     this._renderBillboards(
       camera,
       horizonY,
@@ -1687,6 +1738,30 @@ export class WebGLMode7Renderer {
       }
     }
 
+    // Collect flag poles (pole + waving cloth drawn as one item)
+    const flagPoles = this._frameFlagPoles;
+    if (flagPoles && flagPoles.length > 0) {
+      for (let i = 0; i < flagPoles.length; i++) {
+        const pole = flagPoles[i];
+        const dx = pole.x - camX;
+        const dy = pole.y - camY;
+        const z = dx * fx + dy * fy;
+        if (z < 6 || z > 460) continue;
+        const lat = dx * rx + dy * ry;
+        const sx = vpW * 0.5 + (lat * focalX) / (z * fovScale);
+        const reach = (pole.flagLength * focalX) / (z * fovScale);
+        if (sx + reach < -20 || sx - reach > vpW + 20) continue;
+
+        const it = this._allocDrawItem();
+        it.kind = 'flagpole';
+        it.z = z;
+        it.sx = sx;
+        it.groundSy = horizonY + ((camZ - pole.groundZ) * focalY) / z;
+        it.flagPole = pole;
+        drawList.push(it);
+      }
+    }
+
     // Collect 3D particles
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
@@ -1808,6 +1883,89 @@ export class WebGLMode7Renderer {
           1.0, 1.0, 1.0, fadeAlpha,
           bShade, bWarm, bWhite, bFog
         );
+      } else if (item.kind === 'flagpole') {
+        const pole = item.flagPole;
+        const z = item.z;
+        const pFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
+        const pSpot = spotCount > 0 ? this._evalSpotlightAt(pole.x, pole.y, spotlights, headlightGain) : null;
+        const pWarm = pSpot ? pSpot.warm : 0;
+        const pWhite = pSpot ? pSpot.white : 0;
+        const pTotal = pSpot ? pSpot.total : 0;
+        const pShade = Math.min(1.0, ambient + (1 - ambient) * (pTotal > 1.0 ? 1.0 : pTotal));
+
+        // Small contact shadow, then a two-tone pole (lit left, shaded right) and a gold finial
+        const pxPerUnit = focalX / (z * fovScale);
+        const topSy = horizonY + ((camZ - (pole.groundZ + pole.height)) * focalY) / z;
+        const halfW = Math.max(0.5, FLAG_POLE_VISUAL_RADIUS * pxPerUnit);
+        const shR = Math.max(1, 2.2 * pxPerUnit);
+        this._pushQuad(
+          this.shadowTex,
+          toNdcX(item.sx - shR), toNdcY(item.groundSy - shR * 0.35),
+          toNdcX(item.sx + shR), toNdcY(item.groundSy + shR * 0.35),
+          depthFromZ(Math.max(4.01, z - (3.0 + z * 0.03))),
+          0, 0, 1, 1,
+          8 / 255, 10 / 255, 16 / 255, 0.38,
+          1.0, 0.0, 0.0, 0.0
+        );
+        const poleZ = depthFromZ(Math.max(4.01, z - 0.6));
+        this._pushQuad(
+          this.whiteTex,
+          toNdcX(item.sx - halfW), toNdcY(topSy), toNdcX(item.sx), toNdcY(item.groundSy),
+          poleZ, 0, 0, 1, 1,
+          0.88, 0.9, 0.94, 1.0,
+          pShade, pWarm, pWhite, pFog
+        );
+        this._pushQuad(
+          this.whiteTex,
+          toNdcX(item.sx), toNdcY(topSy), toNdcX(item.sx + halfW), toNdcY(item.groundSy),
+          poleZ, 0, 0, 1, 1,
+          0.56, 0.6, 0.66, 1.0,
+          pShade, pWarm, pWhite, pFog
+        );
+        const finR = Math.max(0.75, FLAG_FINIAL_RADIUS * pxPerUnit);
+        this._pushQuad(
+          this.whiteTex,
+          toNdcX(item.sx - finR), toNdcY(topSy - finR * 1.6), toNdcX(item.sx + finR), toNdcY(topSy + finR * 0.4),
+          poleZ, 0, 0, 1, 1,
+          0.95, 0.78, 0.3, 1.0,
+          pShade, pWarm, pWhite, pFog
+        );
+
+        // Cloth: FLAG_STRIPS trapezoids between projected vertical edges
+        const entry = getFlagImage(pole.image);
+        if (entry && entry.loaded && entry.image) {
+          const tex = this._getFlagTexture(entry.image);
+          const pts = (this._flagPts = computeFlagCloth(pole, this._frameTime || 0, flagAspect(entry), this._flagPts));
+          const proj = this._flagProj || (this._flagProj = []);
+          for (let k = 0; k < pts.length; k++) {
+            const p = pts[k];
+            const pdx = p.x - camX;
+            const pdy = p.y - camY;
+            const pz = pdx * fx + pdy * fy;
+            let e = proj[k];
+            if (!e) e = proj[k] = { ok: false, z: 0, x: 0, top: 0, bot: 0 };
+            e.ok = pz > 4.5;
+            if (!e.ok) continue;
+            e.z = pz;
+            e.x = toNdcX(vpW * 0.5 + ((pdx * rx + pdy * ry) * focalX) / (pz * fovScale));
+            e.top = toNdcY(horizonY + ((camZ - p.zTop) * focalY) / pz);
+            e.bot = toNdcY(horizonY + ((camZ - p.zBot) * focalY) / pz);
+          }
+          for (let k = 0; k < pts.length - 1; k++) {
+            const a = proj[k];
+            const b = proj[k + 1];
+            if (!a.ok || !b.ok) continue;
+            const ripple = Math.min(1.0, (pts[k].shade + pts[k + 1].shade) * 0.5);
+            this._pushQuadPts(
+              tex,
+              a.x, a.top, a.x, a.bot, b.x, b.top, b.x, b.bot,
+              depthFromZ(Math.max(4.01, Math.min(a.z, b.z) - 0.8)),
+              pts[k].u, 0, pts[k + 1].u, 1,
+              ripple, ripple, ripple, 1.0,
+              pShade, pWarm, pWhite, pFog
+            );
+          }
+        }
       } else if (item.kind === 'scenery') {
         const s = item.scenery;
         const sheet = item.sheet;

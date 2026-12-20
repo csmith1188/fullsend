@@ -500,6 +500,8 @@ let worldDriveP2Build = null;
 // Integrity recorded on arrival at a track POI: { poiId, p1, p2, byBuild: { [buildId]: integrity } }.
 // Contest/tournament races start at it; leaving the POI restores it. Cleared at Cedar Valley Garage.
 let worldPoiIntegrity = null;
+// Where the world cars were parked when a Time Trial started from a track POI (see captureWorldReturn).
+let worldTimeTrialReturn = null;
 let rfCategory = 'ALL';
 let finishData = null;
 let finishScreenSeq = 0;
@@ -1635,6 +1637,7 @@ const onlineClient = new OnlineClient({
   onRoundHumansDone: (msg) => {
     // All humans have finished/DNF'd a tournament round while AI are still racing live.
     // Open Tournament Screen 1 immediately with NEXT wired to fast-forward the official AI result.
+    if (activeRaceSession && typeof activeRaceSession.onLiveSettled === 'function') return;
     if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
       const t = gameState.tournament;
       const cup = t.cup || getCupById(t.cupId);
@@ -1789,6 +1792,11 @@ const onlineClient = new OnlineClient({
       activeRaceSession.liveError = msg.result?.error || 'Race result withheld by anti-cheat audit.';
     } else if (msg.settlementStatus === 'SAVE_RETRYABLE_ERROR') {
       activeRaceSession.liveError = msg.result?.error || 'Live terminal result could not be persisted.';
+    }
+    if (typeof activeRaceSession.onLiveSettled === 'function') {
+      // LEAVE (Time Trial) or QUIT TOURNAMENT is waiting on this result and moves on itself.
+      activeRaceSession.onLiveSettled(receipt);
+      return;
     }
     gameState.mode = 'FINISHED';
     syncUICanvasVisibility();
@@ -2480,29 +2488,10 @@ function requestQuitSession(onConfirm, targetLabel = 'MAIN MENU') {
   const inOfflineTourn = gameState.sessionMode === 'TOURNAMENT' && Boolean(gameState.tournament);
   const inOnlineTourn = gameState.sessionMode === 'ONLINE' && Boolean(gameState.onlineTournament);
 
-  // Mid-tournament (either paused during a round, or on a non-final round finish screen)
+  // Mid-tournament (either paused during a round, or on a non-final round finish screen):
+  // the full QUIT TOURNAMENT flow (DNF for the rest, final standings, payout if earned).
   if (inOfflineTourn && (inActiveMap || isTournamentInProgress())) {
-    const t = gameState.tournament;
-    const cup = t.cup || getCupById(t.cupId);
-    const fee = t.entryFee || cup.entryFee || 0;
-    openConfirmModal({
-      badge: 'QUIT TOURNAMENT?',
-      rightPill: fee > 0 ? `$${fee} ENTRY` : '',
-      title: `ABANDON ${cup.name}?`,
-      desc: fee > 0
-        ? `Leaving now quits the tournament and goes to ${targetLabel}. Your $${fee} entry fee will NOT be refunded and you will forfeit all payouts.`
-        : `Leaving now quits the tournament and returns to ${targetLabel}. Your current standings will be lost.`,
-      confirmLabel: 'QUIT TOURNAMENT',
-      confirmVariant: 'danger',
-      onConfirm: (...args) => {
-        if (t.tournamentId && !t.completed && isLoggedIn) {
-          playerStore.abandonTournament(t.tournamentId).catch((err) => {
-            console.error('Failed to record tournament quit:', err);
-          });
-        }
-        return onConfirm(...args);
-      },
-    });
+    requestQuitTournament({ onLeave: onConfirm });
     return;
   }
 
@@ -2781,6 +2770,10 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   finishScreenSeq += 1;
   restoreRaceExtrasAfterSession();
   worldPoiIntegrity = null;
+  worldTimeTrialReturn = null;
+  // Back at the garage: no longer at a track POI, so its race inventory no longer applies.
+  gameState.worldStopPoi = null;
+  gameState.worldStopEvent = null;
   gameState.mode = 'GARAGE_HUB';
   gameState.hubRoom = 'main';
   menuNav.hubSpot = 'garage';
@@ -3230,8 +3223,12 @@ function leaveGarageWithPlayers(build, buildIdx) {
   });
 }
 
-async function startWorldDrive(build, buildIdx = null, p2Pick = undefined) {
-  if (!build) return;
+/**
+ * Enter Cedar Valley. `resume` (from captureWorldReturn) puts the cars back where they were
+ * parked before a Time Trial instead of at the garage. Resolves true once the world is live.
+ */
+async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { resume = null } = {}) {
+  if (!build) return false;
   // P2's car: an explicit pick from the garage, else the car P2 already had (null = none yet).
   if (p2Pick !== undefined) worldDriveP2Build = p2Pick && p2Pick.isMinivan ? makeMinivanBuild() : (p2Pick || null);
   if (!gameState.player2Active) worldDriveP2Build = null;
@@ -3242,6 +3239,8 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined) {
   }
   worldDriveBuild = build;
   worldPoiIntegrity = null;
+  worldTimeTrialReturn = null;
+  setCareerAwayFromGarage(true);
   if (Number.isInteger(buildIdx) && buildIdx >= 0 && !build.isMinivan) {
     playerStore.selectBuild(buildIdx);
   }
@@ -3280,6 +3279,8 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined) {
       player2Active: Boolean(gameState.player2Active && p2Build),
       seed: Math.floor(Math.random() * 0x7fffffff),
       cargoState,
+      spawn: resume ? resume.p1 : null,
+      p2Spawn: resume ? resume.p2 : null,
     });
     if (!sim.ok) throw new Error(sim.error || 'Could not start Cedar Valley');
     gameState.simState = sim;
@@ -3293,20 +3294,34 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined) {
     gameState.weather = 'clear';
     gameState.isRain = false;
     gameState.raceTime = 0;
-    worldClockAcc = 0;
-    // Spawn sits on the garage POI — latch so we don't immediately re-enter.
-    worldPoiLatch = 'garage';
-    if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.clear();
-    else gameState.worldFenceBrokenUids = new Set();
+    if (resume) {
+      // Back from a Time Trial: parked on that track's POI, with the integrity it had there.
+      worldPoiLatch = resume.poiId || null;
+      if (Number.isFinite(resume.p1 && resume.p1.integrity)) gameState.player.integrity = resume.p1.integrity;
+      if (gameState.player2 && Number.isFinite(resume.p2 && resume.p2.integrity)) gameState.player2.integrity = resume.p2.integrity;
+      gameState.worldStopPoi = null;
+      gameState.worldStopEvent = null;
+      gameState.worldStopP2HomeId = null;
+      gameState.shopRepair = false;
+      if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
+    } else {
+      worldClockAcc = 0;
+      // Spawn sits on the garage POI — latch so we don't immediately re-enter.
+      worldPoiLatch = 'garage';
+      if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.clear();
+      else gameState.worldFenceBrokenUids = new Set();
+    }
     initCameraBehindRacer(gameState.camera, gameState.player);
     if (gameState.player2) initCameraBehindRacer(gameState.camera2, gameState.player2);
     gameState.mode = 'RACING';
     raceLoadingReturnMode = null;
     syncUICanvasVisibility();
+    return true;
   } catch (err) {
     console.error(err);
     cancelRaceLoading(true);
     audio.playMenuError();
+    return false;
   }
 }
 
@@ -3487,6 +3502,60 @@ let worldTowInFlight = false;
 let worldClockFlushInFlight = false;
 let midnightReturnInFlight = false;
 
+/**
+ * Refresh / disconnect penalty. The server keeps `career.awayFromGarage` while the player is
+ * out in Cedar Valley; a page that reloads with it still set pays 2 career hours
+ * (applyReconnectPenaltyOnState). Drive-out sets it; landing in the hub by any path clears it.
+ */
+let careerAwayWanted = false;
+let careerAwayServer = false;
+let careerAwayInFlight = false;
+let careerAwayRetryAt = 0;
+
+function setCareerAwayFromGarage(away) {
+  careerAwayWanted = Boolean(away);
+  flushCareerAwayFlag();
+}
+
+function flushCareerAwayFlag() {
+  if (!isLoggedIn || careerAwayInFlight || careerAwayWanted === careerAwayServer) return;
+  if (performance.now() < careerAwayRetryAt) return;
+  const sending = careerAwayWanted;
+  careerAwayInFlight = true;
+  playerStore.setAwayFromGarage(sending)
+    .then((ok) => {
+      if (ok) careerAwayServer = sending;
+      else careerAwayRetryAt = performance.now() + 5000;
+    })
+    .catch((err) => {
+      console.error('Career away flag failed', err);
+      careerAwayRetryAt = performance.now() + 5000;
+    })
+    .finally(() => {
+      careerAwayInFlight = false;
+      flushCareerAwayFlag();
+    });
+}
+
+/** Per frame: clear the away flag once back at the hub, and report a reconnect penalty there. */
+function syncCareerAwayFlag() {
+  if (gameState.mode === 'GARAGE_HUB' && careerAwayWanted) careerAwayWanted = false;
+  flushCareerAwayFlag();
+  const penalty = playerStore.pendingReconnectPenalty;
+  if (!penalty || gameState.mode !== 'GARAGE_HUB') return;
+  if (sponsorModal || activeConfirm || settingsModal) return;
+  playerStore.pendingReconnectPenalty = null;
+  // A penalty that ran past midnight is reported by the Morning Report instead.
+  if (penalty.advancedDay) return;
+  openConfirmModal({
+    badge: 'LOST CONNECTION',
+    title: `+${penalty.hours} HOURS`,
+    desc: `You left Cedar Valley mid-outing (page refresh or disconnect). Getting back to Cedar Valley Garage cost ${penalty.hours} hours. It is now ${formatCareerClock(playerStore.getCareer())}.`,
+    confirmLabel: 'OK',
+    onConfirm: () => {},
+  });
+}
+
 /** Force the player out of Cedar Valley into the garage hub when the calendar rolls at midnight. */
 async function sendHomeAtMidnight({ fromQuiz = false } = {}) {
   if (midnightReturnInFlight) return;
@@ -3531,12 +3600,8 @@ async function executeWorldTowHome() {
     const repaired = repairWorldFenceBrokenParts();
     const stayBroken = collectBrokenPartUidsFromBuild(live);
     await persistWorldBrokenParts(stayBroken);
+    // Blue tow is free and silent: no day change and nothing in tomorrow's Morning Report.
     const tick = await flushWorldClock();
-    try {
-      await playerStore.towHome(true);
-    } catch (err) {
-      console.error('World tow log failed', err);
-    }
     if (tick && tick.advancedDay) {
       worldTowInFlight = false;
       return;
@@ -4130,10 +4195,7 @@ function playerCargoState() {
   };
 }
 
-/**
- * Cars/spares the player brought: driven car + its bed + trailer (+ Pit Girl Tow at tournaments).
- * Returns null outside the open world (legacy: whole garage).
- */
+/** The cars the player drove to the current stop (P1, plus P2 when parked there too). */
 function worldHomeBuildIds() {
   const ids = [];
   if (worldDriveBuild && !worldDriveBuild.isMinivan) ids.push(worldDriveBuild.id);
@@ -4141,13 +4203,26 @@ function worldHomeBuildIds() {
   return ids;
 }
 
-function currentRacePool({ includeTow = false } = {}) {
-  if (gameState.sessionMode === 'WORLD' && worldDriveBuild) {
-    return getRacePool(playerCargoState(), { homeBuildIds: worldHomeBuildIds(), includeTow });
-  }
+/** Start-request fields that tell the server which cars were driven to this track POI. */
+function racePoolStartFields() {
+  const fromWorld = Boolean(worldDriveBuild && currentRacePool());
+  return { fromWorld, homeBuildIds: fromWorld ? worldHomeBuildIds() : null };
+}
+
+/**
+ * Race inventory: the driven car(s), everything in their beds and trailers, and the
+ * Pit Girl Tow. Applies in Cedar Valley, through a Time Trial / Contest started at a
+ * track POI, and for a POI tournament's whole run. Null elsewhere (whole garage).
+ */
+function currentRacePool() {
   const t = gameState.tournament;
   if (t && t.racePool) return getRacePool(playerCargoState(), t.racePool);
-  return null;
+  if (!worldDriveBuild) return null;
+  const sm = gameState.sessionMode;
+  const poi = gameState.worldStopPoi;
+  const atTrackPoi = Boolean(poi && poi.kind === 'track') && (sm === 'TIME_TRIAL' || sm === 'CONTEST');
+  if (sm !== 'WORLD' && !atTrackPoi) return null;
+  return getRacePool(playerCargoState(), { homeBuildIds: worldHomeBuildIds(), includeTow: true });
 }
 
 /** Track stop: show the Low / Std / High picker for 'tournament' or 'contest', focused on the last class used. */
@@ -4169,18 +4244,13 @@ function enterWorldStopEvent(event, cup, cupClass, map) {
   if (isTournament) gameState.selectedTournClassId = cupClass.id;
   else gameState.selectedContestClassId = cupClass.id;
   const start = () => (isTournament ? startTournament(cup.id, cupClass.id) : startContest(cup.id, cupClass.id));
-  if (!gameState.player2Active) {
-    start();
-    return;
-  }
-  // Split screen: both players pick from what was brought here (tournaments include Pit Girl Tow).
+  // Pick a race-ready rig from the race inventory: driven car, its bed/trailer, Pit Girl Tow.
   const fee = isTournament ? getCupEntryFee(cup, cupClass.id) : getContestEntryFee(cup, cupClass.id);
   promptRaceVehicles({
     title: `${isTournament ? cup.name : `CONTEST • ${map.name}`} • ${cupClass.fullLabel}`,
     subtitle: 'CARS AT THIS TRACK  •  SELECT A RACE-READY VEHICLE',
     rightPill: fee > 0 ? `$${fee} ENTRY` : 'FREE ENTRY',
     entryFee: fee,
-    includeTow: isTournament,
     onStart: start,
   });
 }
@@ -4566,10 +4636,10 @@ function openLastOnlineMenu() {
   }
 }
 
-function getLegalVehicleEntries({ maxClassId = null, allowIncomplete = false, includeTow = false, ignorePool = false } = {}) {
+function getLegalVehicleEntries({ maxClassId = null, allowIncomplete = false, ignorePool = false } = {}) {
   const builds = playerStore.getBuilds();
   const entries = [];
-  const pool = ignorePool ? null : currentRacePool({ includeTow });
+  const pool = ignorePool ? null : currentRacePool();
   builds.forEach((build, buildIdx) => {
     if (!build || build.listedForSale) return;
     if (pool) {
@@ -4610,14 +4680,13 @@ function openVehicleSelectModal({
   playerNum = 1,
   p1PickedBuildIdx = null,
   excludeBuildIdx = null,
-  includeTow = false,
   ignorePool = false,
   onSelect = null,
   onCancel = null,
   onGarage = null,
   onRemovePlayer2 = null,
 } = {}) {
-  const entries = getLegalVehicleEntries({ maxClassId, allowIncomplete, includeTow, ignorePool })
+  const entries = getLegalVehicleEntries({ maxClassId, allowIncomplete, ignorePool })
     .filter((e) => !(Number.isInteger(excludeBuildIdx) && e.buildIdx === excludeBuildIdx));
   const fee = Math.max(0, Number(entryFee) || 0);
   const errorText = (fee > 0 && playerStore.getMoney() < fee)
@@ -4631,6 +4700,8 @@ function openVehicleSelectModal({
   if (!resolvedEmpty) {
     if (allowIncomplete) {
       resolvedEmpty = 'No vehicles in your Garage. Buy a chassis from Rainforest.com or FaceSpace.';
+    } else if (!ignorePool && currentRacePool()) {
+      resolvedEmpty = 'No race-ready vehicles at this track. Race the car you drove here, one in its bed or trailer, or one in the Pit Girl Tow.';
     } else if (maxClassId && getLegalVehicleEntries().length > 0) {
       const cupClass = getCupClassById(maxClassId);
       resolvedEmpty = `None of your race-ready vehicles meet the ${cupClass.fullLabel} limit (max ${cupClass.label} quality parts online).`;
@@ -4741,7 +4812,6 @@ function promptRaceVehicles({
   rightPill = '',
   entryFee = 0,
   allowIncomplete = false,
-  includeTow = false,
   maxClassId = null,
   onStart,
 }) {
@@ -4752,7 +4822,6 @@ function promptRaceVehicles({
       rightPill,
       entryFee,
       allowIncomplete,
-      includeTow,
       maxClassId,
       loadingOnSelect: true,
       onSelect: () => onStart(),
@@ -4768,7 +4837,6 @@ function promptRaceVehicles({
       rightPill,
       entryFee,
       allowIncomplete,
-      includeTow,
       maxClassId,
       playerNum: 1,
       syncBuildOnSelect: true,
@@ -4780,7 +4848,6 @@ function promptRaceVehicles({
           rightPill: rightPill || '2P SPLIT SCREEN',
           entryFee,
           allowIncomplete,
-          includeTow,
           maxClassId,
           playerNum: 2,
           p1PickedBuildIdx: p1BuildIdx,
@@ -5209,10 +5276,9 @@ function leaveTimeTrialMenu() {
     syncUICanvasVisibility();
     return;
   }
-  if (gameState.sessionMode === 'TIME_TRIAL' && gameState.worldStopPoi) {
-    // Finished/forfeited a POI time trial — return to the track stop picker.
-    gameState.mode = 'WORLD_STOP';
-    syncUICanvasVisibility();
+  if (gameState.sessionMode === 'TIME_TRIAL') {
+    // After a Time Trial the world sim is gone: never reopen the stop over the ended race.
+    leaveTimeTrialToWorld();
     return;
   }
   openMainMenu();
@@ -5278,17 +5344,27 @@ function getPauseItems() {
       items.push({ label: 'VIEW CAR', run: () => uiActions.openGarageFromPause() });
     }
   } else {
-    const forfeitable = sm === 'TOURNAMENT' || sm === 'CONTEST' || sm === 'TIME_TRIAL';
-    items.push(forfeitable
-      ? { label: 'FORFEIT', variant: 'danger', run: () => uiActions.forfeitRound() }
-      : { label: 'RESTART', run: () => uiActions.restartRace() });
+    // Only paid races (Contest / Tournament) can be forfeited; Practice restarts.
+    if (sm === 'TOURNAMENT' || sm === 'CONTEST') {
+      items.push({ label: 'FORFEIT', variant: 'danger', run: () => uiActions.forfeitRound() });
+    } else if (sm === 'PRACTICE') {
+      items.push({ label: 'RESTART', run: () => uiActions.restartRace() });
+    }
     items.push({ label: 'VIEW CAR', run: () => uiActions.openGarageFromPause() });
     items.push({ label: 'SETTINGS', run: () => uiActions.openSettings() });
-    items.push({
-      label: 'MENU',
-      variant: 'danger',
-      run: () => { audio.playMenuBack(); requestQuitSession(() => openMainMenu(), 'MAIN MENU'); },
-    });
+    if (sm === 'TOURNAMENT') {
+      items.push({
+        label: 'QUIT TOURNAMENT',
+        variant: 'danger',
+        run: () => { audio.playMenuBack(); requestQuitTournament(); },
+      });
+    } else if (sm === 'TIME_TRIAL' || sm === 'PRACTICE') {
+      items.push({
+        label: 'LEAVE',
+        variant: 'danger',
+        run: () => { audio.playMenuBack(); requestLeaveRace(); },
+      });
+    }
   }
   if (gameState.player2Active && sm !== 'ONLINE') {
     items.push({ label: 'REMOVE PLAYER 2', variant: 'danger', run: () => requestRemovePlayer2() });
@@ -5315,35 +5391,426 @@ function resumeRace() {
 }
 
 // ---------------------------------------------------------------------------
+// Leaving a race: waiting screens, LEAVE (Time Trial / Practice), QUIT TOURNAMENT
+// ---------------------------------------------------------------------------
+
+/**
+ * Finish-screen placeholder while the game waits on the server, so the player is never left
+ * staring at a frozen pause menu. `onResend` adds a button if the wait drags on.
+ */
+function showRaceWaitScreen({ badge, title, subtitle, slowSubtitle = '', onResend = null }) {
+  const data = {
+    _waiting: true,
+    badge,
+    rankTitle: title,
+    subtitle,
+    rows: [],
+    buttons: [{ label: 'PLEASE WAIT', variant: 'secondary', disabled: true, onClick: null }],
+  };
+  closeSettingsModal();
+  finishData = data;
+  gameState.mode = 'FINISHED';
+  menuNav.finishIdx = 0;
+  menuNav.finishRow = 0;
+  audio.silenceEngines(0.08);
+  syncUICanvasVisibility();
+  if (slowSubtitle) {
+    setTimeout(() => { if (finishData === data) data.subtitle = slowSubtitle; }, 8000);
+  }
+  if (onResend) {
+    setTimeout(() => {
+      if (finishData !== data) return;
+      data.buttons = [{
+        label: 'RESEND',
+        variant: 'secondary',
+        onClick: () => { audio.playMenuSelect(); onResend(); },
+      }];
+    }, 25000);
+  }
+  return data;
+}
+
+function raceWaitBadge() {
+  const sm = gameState.sessionMode;
+  const mapName = (gameState.currentMap && gameState.currentMap.name) || '';
+  if (sm === 'TOURNAMENT' && gameState.tournament) {
+    const t = gameState.tournament;
+    const cup = t.cup || getCupById(t.cupId);
+    return `${cup ? cup.shortName : 'TOURNAMENT'} • RD ${(t.round || 0) + 1}/${t.totalRounds} • ${mapName}`;
+  }
+  return `${sm.replace(/_/g, ' ')} • ${mapName}`;
+}
+
+/** Resolves after the browser has painted the current frame (lets a wait message show first). */
+function nextPaint() {
+  return new Promise((resolve) => {
+    let done = false;
+    const go = () => {
+      if (done) return;
+      done = true;
+      setTimeout(resolve, 0);
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(go);
+    setTimeout(go, 100); // hidden tabs never fire rAF
+  });
+}
+
+/** Live (server-run) forfeit: the room settles the DNF, then onRaceFinished shows the result. */
+function showLiveForfeitWait() {
+  showRaceWaitScreen({
+    badge: raceWaitBadge(),
+    title: 'RETIRING...',
+    subtitle: 'Waiting for the race server to record your DNF...',
+    slowSubtitle: 'The race server is taking longer than usual. Still waiting...',
+    onResend: () => onlineClient.sendForfeit(),
+  });
+}
+
+/** Resolves with the live receipt (or null on timeout) instead of opening the finish screen. */
+function waitForLiveSettle(sess, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (receipt) => {
+      if (done) return;
+      done = true;
+      if (sess.onLiveSettled === finish) sess.onLiveSettled = null;
+      resolve(receipt || null);
+    };
+    sess.onLiveSettled = finish;
+    setTimeout(() => finish(null), timeoutMs);
+  });
+}
+
+async function postJsonWithTimeout(url, body, timeoutMs = 20000) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(body),
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
+    const data = await resp.json().catch(() => null);
+    return { ok: resp.ok, status: resp.status, data };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Where the world cars stand right now (taken when a Time Trial starts from a track POI). */
+function captureWorldReturn() {
+  const pose = (r) => (r ? { x: r.x, y: r.y, heading: r.heading, integrity: r.integrity } : null);
+  return {
+    poiId: gameState.worldStopPoi ? gameState.worldStopPoi.id : null,
+    p1: pose(gameState.player),
+    p2: gameState.player2Active ? pose(gameState.player2) : null,
+  };
+}
+
+/**
+ * Leave a Time Trial (finished, DNF or abandoned) back to the spot in Cedar Valley where the
+ * car was parked. Never back to the Cedar Valley Garage, never back into the ended race.
+ * Without a saved spot (title-screen / guest Time Trial) it goes to the menu.
+ */
+async function leaveTimeTrialToWorld() {
+  const ret = worldTimeTrialReturn;
+  if (!ret || !ret.p1 || !worldDriveBuild) {
+    openMainMenu();
+    return;
+  }
+  const sess = activeRaceSession;
+  const wasLive = Boolean(sess && sess.liveAuthority);
+  const pendingWreck = sess && sess.wreckBreakChain;
+  beginRaceLoading('LEAVING THE TRACK', 0.2);
+  maybeTriggerImmediateWreckBreakage();
+  onlineClient.disconnect();
+  closeSettingsModal();
+  vehicleSelectModal = null;
+  finishData = null;
+  finishScreenSeq += 1;
+  pendingFinishSubmission = null;
+  restoreRaceExtrasAfterSession();
+  resetRaceInputLog(null);
+  gameState.tournament = null;
+  gameState.contest = null;
+  try {
+    if (pendingWreck) await pendingWreck.catch(() => {});
+    if (wasLive) {
+      updateRaceLoading('SYNCING YOUR GARAGE', 0.4);
+      await playerStore.loadFromServer().catch(() => {});
+    }
+  } finally {
+    garage.syncUI();
+  }
+  const ok = await startWorldDrive(getWorldDriveStoreBuild(), null, undefined, { resume: ret });
+  if (!ok) openMainMenu();
+}
+
+/** Abandon a Time Trial mid-run: settle it as a DNF (so soft-lock repairs still apply), then leave. */
+async function leaveTimeTrialRun() {
+  const sess = activeRaceSession;
+  if (sess && !sess.settled) {
+    if (sess.liveAuthority) {
+      beginRaceLoading('RECORDING YOUR DNF', 0.15);
+      const settled = waitForLiveSettle(sess, 10000);
+      onlineClient.sendForfeit();
+      await settled;
+    } else if (sess.raceId && isLoggedIn) {
+      beginRaceLoading('RECORDING YOUR DNF', 0.15);
+      if (gameState.simState) applyForfeitToSim(gameState.simState);
+      sess.forfeited = true;
+      try {
+        await awaitPendingWreckBreakage(sess);
+        const p = gameState.player;
+        const res = await postJsonWithTimeout('/api/races/time-trial/finish', {
+          raceId: sess.raceId,
+          p1Inputs: sess.p1InputsRLE.map((e) => [...e]),
+          p2Inputs: sess.p2InputsRLE.map((e) => [...e]),
+          checkpoints: sess.checkpoints.map((cp) => [cp[0], cp[1].map((s) => [...s])]),
+          forfeit: true,
+          protocolVersion: SIM_PROTOCOL_VERSION,
+          compatHash: clientCompatHash(),
+          clientClaim: {
+            p1Finished: Boolean(p && p.finished),
+            p1Exploded: true,
+            p1FinishTime: null,
+            p1Rank: p ? p.rank : null,
+            tickCount: sess.tickCount || 0,
+          },
+        }, 15000);
+        if (res.ok && res.data && res.data.player) playerStore.applyServerState(res.data.player);
+        if (!res.ok) console.warn('[LeaveTT] DNF not recorded:', res.status, res.data && res.data.code);
+        sess.settled = true;
+      } catch (err) {
+        // Never trap the player on the track; committed wreck damage already stands.
+        console.error('[LeaveTT] Failed to record DNF:', err);
+      }
+    }
+  }
+  await leaveTimeTrialToWorld();
+}
+
+/** Pause → LEAVE for Time Trial and Practice. */
+function requestLeaveRace() {
+  const sm = gameState.sessionMode;
+  const mapName = (gameState.currentMap && gameState.currentMap.name) || 'THE TRACK';
+  if (sm === 'TIME_TRIAL') {
+    const toWorld = Boolean(worldTimeTrialReturn && worldDriveBuild);
+    openConfirmModal({
+      badge: 'LEAVE TIME TRIAL?',
+      title: `LEAVE ${mapName}?`,
+      desc: `This run ends as a DNF with no time. Parts broken during it stay broken. You go back to ${toWorld ? 'Cedar Valley, where you parked' : 'the menu'}.`,
+      confirmLabel: 'LEAVE',
+      confirmVariant: 'danger',
+      onConfirm: () => { leaveTimeTrialRun(); },
+    });
+    return;
+  }
+  openConfirmModal({
+    badge: 'LEAVE PRACTICE?',
+    title: `LEAVE ${mapName}?`,
+    desc: 'Practice ends and you go back to the garage. Nothing from this run is saved, and no parts were broken.',
+    confirmLabel: 'LEAVE',
+    confirmVariant: 'danger',
+    onConfirm: () => openMainMenu(),
+  });
+}
+
+/** Races the player would forfeit by quitting now (this one too if it is not settled yet). */
+function tournamentRacesLeft() {
+  const t = gameState.tournament;
+  if (!t || t.completed) return 0;
+  const currentSettled = !activeRaceSession || Boolean(activeRaceSession.settled);
+  const firstRound = (t.round || 0) + (currentSettled ? 1 : 0);
+  return Math.max(0, (t.totalRounds || 0) - firstRound);
+}
+
+/** QUIT TOURNAMENT (pause menu, finish screen, BACK): spell out the consequences, then quit. */
+function requestQuitTournament({ onLeave = null } = {}) {
+  const t = gameState.tournament;
+  if (!t) return;
+  const left = tournamentRacesLeft();
+  if (left <= 0) {
+    gameState.tournament = null;
+    (onLeave || openMainMenu)();
+    return;
+  }
+  const cup = t.cup || getCupById(t.cupId);
+  const fee = t.entryFee || (cup && cup.entryFee) || 0;
+  const thisRace = Boolean(activeRaceSession && !activeRaceSession.settled);
+  let dnfText;
+  if (thisRace) {
+    dnfText = left === 1 ? 'DNF (0 PTS) in this final race.' : `DNF (0 PTS) in this race and the ${left - 1} after it.`;
+  } else {
+    dnfText = left === 1 ? 'DNF (0 PTS) in the last race.' : `DNF (0 PTS) in all ${left} remaining races.`;
+  }
+  openConfirmModal({
+    badge: 'QUIT TOURNAMENT?',
+    rightPill: fee > 0 ? `$${fee} ENTRY` : '',
+    title: `QUIT ${cup ? cup.name : 'TOURNAMENT'}?`,
+    desc: `${dnfText} Rivals' races still count, and you are paid only for the final place you still hold.`,
+    balanceText: fee > 0 ? `YOUR $${fee} ENTRY FEE IS NOT REFUNDED` : 'THE TOURNAMENT ENDS NOW',
+    confirmLabel: 'QUIT TOURNAMENT',
+    confirmVariant: 'danger',
+    onConfirm: () => { quitTournamentFlow({ onLeave }); },
+  });
+}
+
+async function quitTournamentFlow({ onLeave = null } = {}) {
+  const t = gameState.tournament;
+  if (!t || !t.tournamentId) return;
+  const cup = t.cup || getCupById(t.cupId);
+  const sess = activeRaceSession;
+  const badge = `${cup ? cup.name : 'TOURNAMENT'} • QUITTING`;
+  // Drop any round result still being saved: the quit settles that round itself.
+  finishScreenSeq += 1;
+  pendingFinishSubmission = null;
+  showRaceWaitScreen({ badge, title: 'QUITTING TOURNAMENT...', subtitle: 'Retiring from the race...' });
+
+  if (sess && sess.liveAuthority && !sess.settled) {
+    // The live room owns this round: let it record the forfeit before the rest is scored.
+    showRaceWaitScreen({
+      badge,
+      title: 'QUITTING TOURNAMENT...',
+      subtitle: 'Waiting for the race server to record your DNF...',
+      slowSubtitle: 'The race server is taking longer than usual. Still waiting...',
+    });
+    const settled = waitForLiveSettle(sess, 25000);
+    onlineClient.sendForfeit();
+    const receipt = await settled;
+    if (receipt && receipt.isFinalRound) {
+      // That was the last race: the tournament ended normally.
+      gameState.mode = 'FINISHED';
+      syncUICanvasVisibility();
+      await showFinishScreen(gameState.racers);
+      return;
+    }
+  } else if (sess && !sess.settled) {
+    await awaitPendingWreckBreakage(sess).catch(() => {});
+  }
+  onlineClient.disconnect();
+
+  showRaceWaitScreen({
+    badge,
+    title: 'QUITTING TOURNAMENT...',
+    subtitle: 'Scoring the remaining races and final standings...',
+    slowSubtitle: 'The race office is taking longer than usual. Still waiting...',
+  });
+  let res = null;
+  try {
+    res = await postJsonWithTimeout('/api/races/tournament/quit', { tournamentId: t.tournamentId }, 20000);
+  } catch (err) {
+    console.error('[QuitTournament] network error:', err);
+  }
+  if (gameState.tournament !== t) return;
+  if (res && res.status === 401) openFormbarLogin({ fallbackToRedirect: false });
+  if (!res || !res.ok || !res.data || !res.data.quit) {
+    audio.playMenuError();
+    const errText = (res && res.data && res.data.error) || 'Could not reach the server.';
+    finishData = {
+      badge: `${cup ? cup.name : 'TOURNAMENT'} • QUIT FAILED`,
+      verificationStatus: 'RETRYABLE_ERROR',
+      rankTitle: 'QUIT NOT SAVED',
+      subtitle: `${errText} Press RETRY to try again.`,
+      rows: [],
+      buttons: [
+        { label: 'RETRY', variant: 'active', onClick: () => { audio.playMenuSelect(); quitTournamentFlow({ onLeave }); } },
+        {
+          // Escape hatch if the server stays unreachable: the tournament is left unsettled.
+          label: 'LEAVE',
+          variant: 'danger',
+          onClick: () => { gameState.tournament = null; (onLeave || openMainMenu)(); },
+        },
+      ],
+    };
+    menuNav.finishIdx = 0;
+    syncUICanvasVisibility();
+    return;
+  }
+  resetRaceInputLog(null);
+  if (res.data.player) playerStore.applyServerState(res.data.player);
+  garage.syncUI();
+  showTournamentQuitResult(res.data, { onLeave });
+}
+
+function showTournamentQuitResult(data, { onLeave = null } = {}) {
+  const t = gameState.tournament;
+  if (!t) return;
+  const cup = t.cup || getCupById(t.cupId);
+  const cls = t.cupClass || getCupClassById(t.classId || 'STANDARD');
+  const champ = Array.isArray(data.champTable) ? data.champTable : [];
+  t.completed = true;
+  t.nextDescriptor = null;
+  t.standings = new Map(champ.map((e) => [e.id, { ...e }]));
+
+  const p2On = Boolean(gameState.player2Active);
+  const p1Rank = champ.findIndex((e) => e.playerNum === 1 || (e.isPlayer && !e.playerNum)) + 1;
+  const p2Rank = p2On ? champ.findIndex((e) => e.playerNum === 2) + 1 : 0;
+  const ranks = [p1Rank, p2Rank].filter((r) => r > 0);
+  const best = ranks.length > 0 ? Math.min(...ranks) : champ.length;
+  const payout = Number(data.finalPayout) || 0;
+  const racesLeft = Array.isArray(data.quitRounds) ? data.quitRounds.length : 0;
+  const payTag = payout > 0 ? ` (+$${payout.toLocaleString()})` : ' — NO PAYOUT';
+  const brokenNames = Array.isArray(data.brokenParts)
+    ? data.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId)
+    : [];
+
+  const racerById = racerLookup(gameState.racers);
+  const rows = champ.map((entry, idx) => {
+    const rObj = racerById.get(entry.id);
+    return {
+      left: `${ordinal(idx + 1)}  ${entry.name}${!p2On && entry.isPlayer ? ' (YOU)' : ''}`,
+      right: `${entry.isPlayer ? 'QUIT | ' : ''}${entry.points} PTS`,
+      rowClass: entry.playerNum === 2 ? 'player2-row' : (entry.isPlayer ? 'player-row' : ''),
+      body: entry.body || (rObj && rObj.body) || 'suv',
+      color: entry.color || (rObj && rObj.color) || [180, 200, 230],
+    };
+  });
+
+  const digipog = data.digipogReward && Number(data.digipogReward.amount) > 0
+    ? { amount: Number(data.digipogReward.amount), status: data.digipogReward.status === 'AWARDED' ? 'AWARDED' : 'PENDING' }
+    : null;
+  finishData = {
+    _step: 'standings',
+    verificationStatus: 'VERIFIED_DNF',
+    badge: `${cup ? cup.name : 'TOURNAMENT'} • ${cls ? cls.fullLabel : ''} • QUIT`,
+    rankTitle: `${best === 1 ? 'CHAMPION!' : `${ordinal(best)} OVERALL`}${payTag}`,
+    subtitle: brokenNames.length > 0
+      ? `Quit with ${racesLeft} race${racesLeft === 1 ? '' : 's'} left (DNF each)  •  Broken: ${brokenNames.join(', ')}`
+      : `You quit with ${racesLeft} race${racesLeft === 1 ? '' : 's'} left: a DNF (0 PTS) in each. Final standings:`,
+    digipogReward: digipog,
+    rows,
+    buttons: [{
+      label: 'LEAVE',
+      variant: 'active',
+      onClick: () => {
+        gameState.tournament = null;
+        (onLeave || openMainMenu)();
+      },
+    }],
+  };
+  gameState.mode = 'FINISHED';
+  menuNav.finishIdx = 0;
+  menuNav.finishRow = 0;
+  syncUICanvasVisibility();
+  if (payout > 0) audio.playMenuCash();
+  else audio.playMenuError();
+}
+
+// ---------------------------------------------------------------------------
 // Map Loading & Session Launchers
 // ---------------------------------------------------------------------------
+/**
+ * The picked car is race-ready and here: inside a race pool it must be in the race
+ * inventory (a loaded car counts); elsewhere it must not be loaded as cargo.
+ */
 function checkActiveBuildReady() {
   const b = playerStore.getActiveBuild();
-  if (!b) return false;
-  return !b.listedForSale && !b.stowedIn && computeBuildStats(b).isRaceReady;
-}
-
-function prepareWorldRaceVehicle({ includeTow = false } = {}) {
-  if (worldDriveBuild && !worldDriveBuild.isMinivan && !worldDriveBuild.stowedIn && computeBuildStats(worldDriveBuild).isRaceReady) {
-    const idx = playerStore.getBuilds().findIndex((b) => b && b.id === worldDriveBuild.id);
-    if (idx >= 0) playerStore.selectBuild(idx);
-    return true;
-  }
-  const pool = currentRacePool({ includeTow });
-  if (!pool) return false;
-  const builds = playerStore.getBuilds();
-  const idx = builds.findIndex((b) => b && !b.listedForSale && pool.buildIds.has(b.id) && computeBuildStats(b).isRaceReady);
-  if (idx < 0) return false;
-  playerStore.selectBuild(idx);
-  return true;
-}
-
-/** P1 already picked (2P vehicle prompts): their car must be race-ready and at this POI. */
-function activeBuildReadyInPool({ includeTow = false } = {}) {
-  const b = playerStore.getActiveBuild();
   if (!b || b.listedForSale || !computeBuildStats(b).isRaceReady) return false;
-  const pool = currentRacePool({ includeTow });
-  return !pool || pool.buildIds.has(b.id);
+  const pool = currentRacePool();
+  return pool ? pool.buildIds.has(b.id) : !b.stowedIn;
 }
 
 /** Race-ready builds. Loaded (stowed) cars only count when a race pool brought them along. */
@@ -5363,7 +5830,7 @@ function spareSwapNamesFrom(swaps) {
 }
 
 function getTournamentBackupIndices() {
-  const pool = currentRacePool({ includeTow: true });
+  const pool = currentRacePool();
   const builds = playerStore.getBuilds();
   const all = getValidBuildIndices({ allowStowed: Boolean(pool) });
   return pool ? all.filter((idx) => builds[idx] && pool.buildIds.has(builds[idx].id)) : all;
@@ -5431,7 +5898,7 @@ function resolveTournamentRivalId(localPlayerId) {
   const myIdx = ranked.findIndex((e) => e && e.id === localPlayerId);
   if (myIdx <= 0) return null;
 
-  const liveById = new Map(gameState.racers.map((r) => [r.id, r]));
+  const liveById = racerLookup(gameState.racers);
   for (let i = myIdx - 1; i >= 0; i--) {
     const entry = ranked[i];
     if (!entry || !entry.id) continue;
@@ -6077,6 +6544,25 @@ function handleOnlinePlayerDisconnected(racerId) {
   }
 }
 
+/**
+ * Racer lookup for scoreboards. Standings rows name the local player by vehicle id
+ * ('player_suv' / PLAYER2_VEHICLE_ID: tournament tables, server round results) while the race
+ * racer is 'P1' / 'P2', so a plain id map misses the player and the row falls back to the
+ * default silver SUV. Index by id first, then vehicle id and the player slots.
+ */
+function racerLookup(racers) {
+  const map = new Map();
+  const list = (racers || []).filter(Boolean);
+  for (const r of list) if (r.id != null) map.set(r.id, r);
+  const alias = (key, r) => { if (key != null && !map.has(key)) map.set(key, r); };
+  for (const r of list) {
+    alias(r.vehicleId, r);
+    if (r.playerNum === 1) { alias(VEHICLES[0].id, r); alias('P1', r); }
+    if (r.playerNum === 2) { alias(PLAYER2_VEHICLE_ID, r); alias('P2', r); }
+  }
+  return map;
+}
+
 function formatRaceResultRight(r) {
   const pts = Number(r.roundPoints) || 0;
   const isDisconnected = Boolean(r.disconnected || r.dnfReason === DNF_REASONS.QUIT);
@@ -6089,6 +6575,8 @@ function formatRaceResultRight(r) {
   if (r.exploded) {
     return `DNF (${getDnfShortLabel(r.dnfReason)}) | 0 PTS`;
   }
+  // Provisional table after a forfeit: the rest of the field is still out there.
+  if (r.finished === false && !r.extrapolated && !(r.finishTime > 0)) return 'RACING...';
   const timeStr = r.finishTime != null && r.finishTime > 0
     ? `${r.extrapolated ? '~' : ''}${formatTime(r.finishTime)}`
     : 'DNF';
@@ -6164,7 +6652,7 @@ function showOnlineRoundFinished(msg) {
     subtitle = `Next: ${msg.nextMapName || 'Next Round'} starting in ${msg.intermissionSec || 10}s  •  Payouts at Tournament End`;
   }
 
-  const racerById = new Map(gameState.racers.map((r) => [r.id, r]));
+  const racerById = racerLookup(gameState.racers);
   const rows = standings.map((s) => {
     const isMe = s.id === localId;
     const isDisconnected = !isMe && Boolean(s.disconnected || s.dnfReason === DNF_REASONS.QUIT);
@@ -6286,7 +6774,7 @@ function showOnlineFinishScreen(msg) {
   let rows;
   let onPrimary;
 
-  const racerById = new Map(gameState.racers.map((r) => [r.id, r]));
+  const racerById = racerLookup(gameState.racers);
 
   if (isTournament) {
     const classTag = msg.classLabel || getCupClassById(msg.classId || 'STANDARD').fullLabel;
@@ -6457,6 +6945,10 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 
     cancelRaceLoading();
     return;
   }
+  // From a track POI: remember where the world cars are parked so LEAVE comes back here.
+  if (gameState.sessionMode === 'WORLD' && gameState.player) {
+    worldTimeTrialReturn = captureWorldReturn();
+  }
   beginRaceLoading('CONTACTING RACE SERVER', 0.16);
   isStartingRace = true;
   try {
@@ -6499,6 +6991,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
         clientRequestId: makeClientRequestId(),
         compatHash: clientCompatHash(),
+        ...racePoolStartFields(),
       }),
     });
     if (resp.status === 401) {
@@ -6550,17 +7043,12 @@ async function startTournament(
   cupId = gameState.selectedTournCupId,
   classId = gameState.selectedTournClassId
 ) {
-  const fromWorld = gameState.sessionMode === 'WORLD' && Boolean(worldDriveBuild);
-  const worldReady = fromWorld
-    ? (gameState.player2Active ? activeBuildReadyInPool({ includeTow: true }) : prepareWorldRaceVehicle({ includeTow: true }))
-    : false;
-  if (isStartingRace || (fromWorld ? !worldReady : !checkActiveBuildReady())) {
+  if (isStartingRace || !checkActiveBuildReady()) {
     cancelRaceLoading();
     return;
   }
-  const racePool = fromWorld
-    ? { homeBuildIds: worldHomeBuildIds(), includeTow: true }
-    : null;
+  const { fromWorld, homeBuildIds } = racePoolStartFields();
+  const racePool = fromWorld ? { homeBuildIds, includeTow: true } : null;
   const cup = getCupById(cupId);
   const cupClass = getCupClassById(classId);
   const entryFee = getCupEntryFee(cup, cupClass.id);
@@ -6695,10 +7183,7 @@ async function startContest(
   cupId = gameState.selectedContestCupId,
   classId = gameState.selectedContestClassId
 ) {
-  const contestWorldReady = gameState.sessionMode === 'WORLD'
-    ? (gameState.player2Active ? activeBuildReadyInPool() : prepareWorldRaceVehicle())
-    : checkActiveBuildReady();
-  if (isStartingRace || !contestWorldReady) {
+  if (isStartingRace || !checkActiveBuildReady()) {
     cancelRaceLoading();
     return;
   }
@@ -6730,6 +7215,7 @@ async function startContest(
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
         clientRequestId: makeClientRequestId(),
         compatHash: clientCompatHash(),
+        ...racePoolStartFields(),
         startIntegrityByBuild: gameState.sessionMode === 'WORLD' ? trackPoiStartIntegrity() : null,
       }),
     });
@@ -6867,6 +7353,7 @@ async function forfeitTournamentRound() {
   if (gameState.sessionMode !== 'TOURNAMENT' || !gameState.tournament) return;
   if (activeRaceSession && activeRaceSession.liveAuthority) {
     onlineClient.sendForfeit();
+    showLiveForfeitWait();
     return;
   }
   let sorted;
@@ -6897,6 +7384,8 @@ async function forfeitTournamentRound() {
     activeRaceSession.forfeited = true;
   }
 
+  showRaceWaitScreen({ badge: raceWaitBadge(), title: 'RETIRING...', subtitle: 'Recording your DNF...' });
+  await nextPaint();
   gameState.mode = 'FINISHED';
   syncUICanvasVisibility();
   await showFinishScreen(sorted);
@@ -6921,6 +7410,7 @@ async function forfeitTimeTrial() {
   if (gameState.sessionMode !== 'TIME_TRIAL') return;
   if (activeRaceSession && activeRaceSession.liveAuthority) {
     onlineClient.sendForfeit();
+    showLiveForfeitWait();
     return;
   }
   let sorted;
@@ -6951,6 +7441,8 @@ async function forfeitTimeTrial() {
     activeRaceSession.forfeited = true;
   }
 
+  showRaceWaitScreen({ badge: raceWaitBadge(), title: 'RETIRING...', subtitle: 'Recording your DNF...' });
+  await nextPaint();
   gameState.mode = 'FINISHED';
   syncUICanvasVisibility();
   await showFinishScreen(sorted);
@@ -6973,6 +7465,7 @@ async function forfeitContest() {
   if (gameState.sessionMode !== 'CONTEST' || !gameState.contest) return;
   if (activeRaceSession && activeRaceSession.liveAuthority) {
     onlineClient.sendForfeit();
+    showLiveForfeitWait();
     return;
   }
   let sorted;
@@ -7003,6 +7496,8 @@ async function forfeitContest() {
     activeRaceSession.forfeited = true;
   }
 
+  showRaceWaitScreen({ badge: raceWaitBadge(), title: 'RETIRING...', subtitle: 'Recording your DNF...' });
+  await nextPaint();
   gameState.mode = 'FINISHED';
   syncUICanvasVisibility();
   await showFinishScreen(sorted);
@@ -7113,10 +7608,13 @@ async function showFinishScreen(sortedRacers) {
     !sess.liveAuthority
   );
   const needsServerVerify = needsTTVerify || needsTournVerify || needsContestVerify;
+  // After a forfeit the field may have most of the race left: extrapolating it here would
+  // freeze the page for seconds. The server computes the official order anyway.
+  const skipExtrapolation = Boolean(sess && sess.forfeited && needsServerVerify);
 
   // Freeze/cache provisional extrapolation ONCE using deep-cloning extrapolator so live state is never mutated.
   let cachedProvisionalTourn = null;
-  if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
+  if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament && !skipExtrapolation) {
     const t = gameState.tournament;
     const extrapolated = extrapolateUnfinishedRacers({
       racers: gameState.racers,
@@ -7151,14 +7649,16 @@ async function showFinishScreen(sortedRacers) {
   let cachedProvisionalContest = null;
   if (gameState.sessionMode === 'CONTEST' && gameState.contest) {
     const c = gameState.contest;
-    const extrapolated = extrapolateUnfinishedRacers({
-      racers: gameState.racers,
-      track: gameState.track,
-      boulders: gameState.boulders,
-      raceTime: gameState.raceTime,
-      totalLaps: gameState.totalLaps,
-      seed: c.seed || 1,
-    });
+    const extrapolated = skipExtrapolation
+      ? [...(sortedRacers || gameState.racers)]
+      : extrapolateUnfinishedRacers({
+          racers: gameState.racers,
+          track: gameState.track,
+          boulders: gameState.boulders,
+          raceTime: gameState.raceTime,
+          totalLaps: gameState.totalLaps,
+          seed: c.seed || 1,
+        });
     cachedProvisionalContest = extrapolated.map((r, idx) => ({
       id: r.id,
       name: r.name,
@@ -7340,31 +7840,23 @@ async function showFinishScreen(sortedRacers) {
         });
       });
 
+      // The run is over: the only way on is off the course, back to where the car was parked.
       if (isFailed) {
         buttons = [
           { label: isRejected ? 'RETRY VERIFY' : 'RETRY SAVE', variant: 'secondary', onClick: onRetry },
           {
-            label: 'CHANGE TRACK',
-            variant: 'secondary',
+            label: 'LEAVE',
+            variant: 'danger',
             onClick: () => {
               pendingFinishSubmission = null;
               resetRaceInputLog(null);
-              openTimeTrialMenu();
+              leaveTimeTrialToWorld();
             },
           },
-          { label: 'MENU', variant: 'danger', onClick: () => openMainMenu() },
         ];
       } else {
         buttons = [
-          { label: 'CHANGE TRACK', variant: 'secondary', onClick: () => openTimeTrialMenu() },
-          { label: 'CHANGE CAR', variant: 'secondary', onClick: () => promptTimeTrialVehicle(gameState.selectedTTMapIdx) },
-          {
-            label: 'RETRY',
-            variant: 'active',
-            disabled: !stillReady,
-            onClick: stillReady ? () => startTimeTrial(gameState.selectedTTMapIdx, boardWeather) : null,
-          },
-          { label: 'MENU', variant: 'danger', onClick: () => openMainMenu() },
+          { label: 'LEAVE', variant: 'active', onClick: () => leaveTimeTrialToWorld() },
         ];
       }
     } else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
@@ -7422,6 +7914,11 @@ async function showFinishScreen(sortedRacers) {
       }
 
       const roundStandingsById = new Map(roundStandings.map((r) => [r.id, r]));
+      for (const r of roundStandings) {
+        const aliases = [r.racerId, r.playerNum === 1 ? VEHICLES[0].id : null, r.playerNum === 2 ? PLAYER2_VEHICLE_ID : null,
+          r.playerNum === 1 ? 'P1' : null, r.playerNum === 2 ? 'P2' : null];
+        for (const key of aliases) if (key != null && !roundStandingsById.has(key)) roundStandingsById.set(key, r);
+      }
       const p1Race = roundStandingsById.get(p.id) || { rank: p.rank, exploded: p.exploded, dnfReason: p.dnfReason, roundPoints: roundPoints.get(p.id) || 0 };
       const p2Race = p2 ? (roundStandingsById.get(p2.id) || { rank: p2.rank, exploded: p2.exploded, dnfReason: p2.dnfReason, roundPoints: roundPoints.get(p2.id) || 0 }) : null;
 
@@ -7485,7 +7982,9 @@ async function showFinishScreen(sortedRacers) {
             : `${ordinal(p1Race.rank)} PLACE! (+${p1RoundPts} PTS)`;
         }
         if (isVerifying) {
-          subtitle = 'Verifying round results with server...';
+          subtitle = skipExtrapolation
+            ? 'Simulating the rest of the field and saving your DNF...'
+            : 'Verifying round results with server...';
         } else if (pitGirlSummary && brokenSummary) {
           subtitle = `${pitGirlSummary}  •  ${brokenSummary}`;
         } else if (pitGirlSummary) {
@@ -7497,7 +7996,7 @@ async function showFinishScreen(sortedRacers) {
         }
       }
 
-      const roundRacerById = new Map(gameState.racers.map((r) => [r.id, r]));
+      const roundRacerById = racerLookup(gameState.racers);
       champTable.forEach((entry, idx) => {
         const gain = isFailed ? 0 : (roundPoints.get(entry.id) || 0);
         const rObj = roundRacerById.get(entry.id);
@@ -7510,8 +8009,8 @@ async function showFinishScreen(sortedRacers) {
           left: `${ordinal(idx + 1)}  ${entry.name}${tag}`,
           right: `${roundTag} | ${entry.points} PTS`,
           rowClass: entry.playerNum === 2 ? 'player2-row' : (entry.isPlayer ? 'player-row' : ''),
-          body: (rObj && rObj.body) || 'suv',
-          color: (rObj && rObj.color) || [180, 200, 230],
+          body: entry.body || (rObj && rObj.body) || 'suv',
+          color: entry.color || (rObj && rObj.color) || [180, 200, 230],
         });
       });
 
@@ -7551,7 +8050,7 @@ async function showFinishScreen(sortedRacers) {
         tournamentRaceResults = {
           badge: `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • RACE RESULTS`,
           rankTitle: raceRankTitle,
-          subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}${pitGirlSummary ? `  •  ${pitGirlSummary}` : ''}${isVerifying ? '  •  UNVERIFIED' : '  •  Press NEXT for Tournament Standings'}`,
+          subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}${pitGirlSummary ? `  •  ${pitGirlSummary}` : ''}${isVerifying ? (skipExtrapolation ? '  •  SIMULATING THE REST OF THE FIELD...' : '  •  UNVERIFIED') : '  •  Press NEXT for Tournament Standings'}`,
           rows: raceRows,
           buttons: [
             {
@@ -7569,16 +8068,7 @@ async function showFinishScreen(sortedRacers) {
         // NEVER unlock next round, backup vehicle, or awards on failure!
         buttons = [
           { label: isRejected ? 'RETRY VERIFY' : 'RETRY SAVE', variant: 'secondary', onClick: onRetry },
-          {
-            label: 'QUIT',
-            variant: 'danger',
-            onClick: () => {
-              pendingFinishSubmission = null;
-              resetRaceInputLog(null);
-              gameState.tournament = null;
-              openMainMenu();
-            },
-          },
+          { label: 'QUIT TOURNAMENT', variant: 'danger', onClick: () => requestQuitTournament() },
         ];
       } else if (isVerifying) {
         buttons = [
@@ -7594,8 +8084,8 @@ async function showFinishScreen(sortedRacers) {
         if (isFinalRound) {
           buttons = [
             {
-              label: 'QUIT',
-              variant: 'danger',
+              label: 'LEAVE',
+              variant: 'active',
               onClick: () => {
                 gameState.tournament = null;
                 openMainMenu();
@@ -7618,12 +8108,9 @@ async function showFinishScreen(sortedRacers) {
             onClick: (stillReady && hasNextDescriptor) ? () => startTournamentRound(nextRoundIdx) : null,
           });
           buttons.push({
-            label: 'QUIT',
+            label: 'QUIT TOURNAMENT',
             variant: 'danger',
-            onClick: () => {
-              gameState.tournament = null;
-              openMainMenu();
-            },
+            onClick: () => requestQuitTournament(),
           });
         }
       }
@@ -7638,7 +8125,7 @@ async function showFinishScreen(sortedRacers) {
         ? serverContestRes.standings
         : (cachedProvisionalContest || []);
 
-      const racerById = new Map(gameState.racers.map((r) => [r.id, r]));
+      const racerById = racerLookup(gameState.racers);
       const p1Res = contestStandings.find((r) => r.playerNum === 1 || r.id === p.id) || p;
       const p2Res = p2 ? (contestStandings.find((r) => r.playerNum === 2 || r.id === p2.id) || p2) : null;
       const p1Won = Boolean(!p1Res.exploded && p1Res.rank === 1);
@@ -7665,7 +8152,9 @@ async function showFinishScreen(sortedRacers) {
         subtitle = `${errorText || 'Network/server error. Replay retained — press RETRY SAVE.'}`;
       } else if (isVerifying) {
         rankTitle = p1Won || p2Won ? '1ST PLACE (VERIFYING...)' : `${p1Res.exploded ? 'DNF' : ordinal(p1Res.rank)} (VERIFYING...)`;
-        subtitle = 'Judges are reviewing the footage and determining result...';
+        subtitle = skipExtrapolation
+          ? 'Simulating the rest of the field and saving your DNF...'
+          : 'Judges are reviewing the footage and determining result...';
       } else if (won && contestPayout > 0) {
         const winnerPrefix = p2 ? (p1Won ? 'P1 WINS CONTEST!' : 'P2 WINS CONTEST!') : '1ST PLACE!';
         rankTitle = `${winnerPrefix} (+$${contestPayout.toLocaleString()})`;
@@ -8618,6 +9107,10 @@ const uiActions = {
       returnToGarageHub();
       return;
     }
+    if (gameState.sessionMode === 'TIME_TRIAL' && gameState.mode === 'FINISHED') {
+      leaveTimeTrialToWorld();
+      return;
+    }
     requestQuitSession(() => openMainMenu(), 'CEDAR VALLEY GARAGE');
   },
   towHome: () => {
@@ -9195,12 +9688,17 @@ function handleMenuBack() {
   } else if (m === 'PAUSED') {
     resumeRace();
   } else if (m === 'FINISHED') {
+    // Waiting on the server: BACK must not abandon what is being saved.
+    if (finishData && finishData._waiting) return;
     const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
       ? finishData.backupBuildIndices
       : [];
     if (menuNav.finishRow === 0 && backups.length > 1) {
       audio.playMenuBack();
       menuNav.finishRow = 1;
+    } else if (gameState.sessionMode === 'TIME_TRIAL') {
+      audio.playMenuBack();
+      leaveTimeTrialToWorld();
     } else {
       audio.playMenuBack();
       requestQuitSession(() => openMainMenu(), 'MAIN MENU');
@@ -11341,9 +11839,9 @@ function buildRaceStatusData() {
 
   const colorById = new Map();
   const bodyById = new Map();
-  for (const r of gameState.racers) {
-    colorById.set(r.id, r.color || [180, 200, 230]);
-    bodyById.set(r.id, r.body || 'suv');
+  for (const [key, r] of racerLookup(gameState.racers)) {
+    colorById.set(key, r.color || [180, 200, 230]);
+    bodyById.set(key, r.body || 'suv');
   }
 
   const sortedRacers = [...gameState.racers].sort((a, b) => {
@@ -11403,7 +11901,7 @@ function buildRaceStatusData() {
     };
   });
 
-  const racerByIdLive = new Map(gameState.racers.map((r) => [r.id, r]));
+  const racerByIdLive = racerLookup(gameState.racers);
 
   let tournamentInfo = null;
   if (isOnline && gameState.onlineTournament) {
@@ -11701,6 +12199,7 @@ function loop(now) {
   const catchingUp = asleep || wasAsleep;
   wasAsleep = asleep;
   lastTime = now;
+  syncCareerAwayFlag();
 
   const simDt = Math.min(catchingUp ? MAX_UNFOCUSED_FRAME_DT : MAX_FOCUSED_FRAME_DT, elapsed);
   const frameDt = Math.min(MAX_FOCUSED_FRAME_DT, elapsed);
@@ -11952,6 +12451,7 @@ function loop(now) {
       scenery: gameState.track ? gameState.track.scenery : null,
       structures: gameState.track ? gameState.track.structures : null,
       dummyCars: gameState.track ? gameState.track.dummyCars : null,
+      flagPoles: gameState.track ? gameState.track.flagPoles : null,
       waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
       isRain: gameState.isRain,
       weather: gameState.weather,

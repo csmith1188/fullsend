@@ -604,6 +604,15 @@
       "vehicle": "ai_teal"
     }
   ],
+  "flagPoles": [
+    {
+      "x": 897.4,
+      "y": 1131.5,
+      "angle": 45,
+      "height": 32,
+      "image": "american-flag.png"
+    }
+  ],
   "assets": {
     "map": "master-map.png",
     "preview": "master-preview.png",

@@ -29,6 +29,7 @@ export const QUALITIES = {
     negMult: 1.35,   // Worsens negative (-) effects
     costMult: 0.60,
     breakChance: 0.50,
+    repairInPlaceBreakChance: 0.20,
   },
   STANDARD: {
     id: 'STANDARD',
@@ -38,6 +39,7 @@ export const QUALITIES = {
     negMult: 1.0,
     costMult: 1.0,
     breakChance: 0.35,
+    repairInPlaceBreakChance: 0.15,
   },
   HIGH: {
     id: 'HIGH',
@@ -47,12 +49,17 @@ export const QUALITIES = {
     negMult: 0.65,   // Softens negative (-) effects
     costMult: 1.70,
     breakChance: 0.20,
+    repairInPlaceBreakChance: 0.10,
   },
 };
 
 export const QUALITY_LIST = [QUALITIES.LOW, QUALITIES.STANDARD, QUALITIES.HIGH];
 
-export const REPAIR_IN_PLACE_BREAK_CHANCE = 0.30;
+/** Break chance rolled after a completed Repair In-Place, by the part's quality. */
+export function getRepairInPlaceBreakChance(qualityId = 'STANDARD') {
+  const q = QUALITIES[String(qualityId || 'STANDARD').toUpperCase()] || QUALITIES.STANDARD;
+  return q.repairInPlaceBreakChance;
+}
 
 export const QUALITY_RANK = {
   LOW: 0,

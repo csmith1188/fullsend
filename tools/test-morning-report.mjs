@@ -40,7 +40,9 @@ const allKinds = (state) => (state.career.morningReport?.events || []).map((e) =
   const state = makeDefaultPlayerSave();
   state.career.hour = 21;
   logCareerEvent(state.career, { kind: 'contest', title: 'CONTEST LOST', text: 'You finished 3RD.' });
-  recordTowOnState(state, { inTown: true });
+  // A blue (inside-the-fence) tow is never reported; a red one is.
+  assert.equal(recordTowOnState(state, { inTown: true }), false);
+  recordTowOnState(state, { inTown: false });
   advanceCareerDayOnState(state);
   assert.equal(state.career.day, 2);
   assert.equal(state.career.hour, DAY_START_HOUR);

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { normalizeStructureDef } from '../../public/src/structures.js';
 import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
+import { normalizeFlagPoleDef } from '../../public/src/flag-poles.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TRACK_DATA_PATH = path.join(ROOT, 'public', 'src', 'track-data.js');
@@ -251,6 +252,9 @@ function formatPointObj(p) {
   if (p.terrainMix !== undefined && p.terrainMix !== null && Number.isFinite(Number(p.terrainMix))) {
     fields.push(`terrainMix: ${roundNum(Math.max(0, Math.min(1, Number(p.terrainMix))), 2)}`);
   }
+  if (Number(p.bank) > 0) {
+    fields.push(`bank: ${roundNum(Math.min(16, Number(p.bank)), 1)}`);
+  }
   return `{ ${fields.join(', ')} }`;
 }
 
@@ -258,6 +262,29 @@ function formatControlPoints(points, indent = '    ') {
   if (!Array.isArray(points) || points.length === 0) return '[]';
   const lines = points.map((p) => `${indent}  ${formatPointObj(p)},`);
   return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+// Editor-only road grading settings (kept in step with public/road-grade.js serializeGrade).
+function formatGrade(g) {
+  if (!g || typeof g !== 'object') return null;
+  const clampN = (v, lo, hi, d) => (Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Number(v))) : d);
+  const fields = [];
+  if (g.smooth) fields.push('smooth: true');
+  const strength = clampN(g.smoothStrength, 0, 1, 0.5);
+  if (strength !== 0.5) fields.push(`smoothStrength: ${roundNum(strength, 2)}`);
+  if (g.bank) fields.push('bank: true');
+  const cut = clampN(g.cutDepth, 0, 20, 0);
+  if (cut > 0) fields.push(`cutDepth: ${roundNum(cut, 1)}`);
+  const taper = clampN(g.cutTaper, 0, 160, 0);
+  if (taper > 0) fields.push(`cutTaper: ${Math.round(taper)}`);
+  return fields.length ? `{ ${fields.join(', ')} }` : null;
+}
+
+function formatStamped(st) {
+  if (!st || typeof st !== 'object') return null;
+  const cut = Math.max(0, Math.min(20, Number(st.cutDepth) || 0));
+  const strength = Math.max(0, Math.min(1, Number(st.smoothStrength) || 0));
+  return `{ cutDepth: ${roundNum(cut, 1)}, smooth: ${Boolean(st.smooth)}, smoothStrength: ${roundNum(strength, 2)} }`;
 }
 
 function formatBranches(branches, indent = '    ') {
@@ -277,6 +304,10 @@ function formatBranches(branches, indent = '    ') {
     if (Number.isFinite(Number(b.crestHeight)) && Number(b.crestHeight) !== 0) {
       props.push(`${inner}crestHeight: ${roundNum(b.crestHeight, 2)},`);
     }
+    const gradeSrc = formatGrade(b.grade);
+    if (gradeSrc) props.push(`${inner}grade: ${gradeSrc},`);
+    const stampedSrc = formatStamped(b.stamped);
+    if (stampedSrc) props.push(`${inner}stamped: ${stampedSrc},`);
     const ptsLines = (b.points || []).map(
       (p) => `${inner}  ${formatPointObj(p)},`
     );
@@ -348,6 +379,22 @@ function formatDummyCars(cars, indent = '    ') {
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
 
+function formatFlagPoles(poles, indent = '    ') {
+  if (!Array.isArray(poles) || poles.length === 0) return '[]';
+  const lines = poles.map((p) => {
+    const n = normalizeFlagPoleDef(p);
+    const fields = [
+      `x: ${roundNum(n.x, 1)}`,
+      `y: ${roundNum(n.y, 1)}`,
+      `angle: ${roundNum(n.angle, 1)}`,
+      `height: ${roundNum(n.height, 1)}`,
+      `image: ${formatString(n.image)}`,
+    ];
+    return `${indent}  { ${fields.join(', ')} },`;
+  });
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
 /**
  * Validate ESM syntax via `node --input-type=module --check` without writing temp files.
  */
@@ -384,11 +431,19 @@ export function patchGameMapInTrackData(mapId, updates) {
   if (Number.isFinite(Number(updates.trackHalfWidth))) formattedEntries.push(['trackHalfWidth', String(roundNum(updates.trackHalfWidth, 1))]);
   if (Number.isFinite(Number(updates.wallOffset))) formattedEntries.push(['wallOffset', String(roundNum(updates.wallOffset, 1))]);
   if (Number.isFinite(Number(updates.parTime))) formattedEntries.push(['parTime', String(roundNum(updates.parTime, 1))]);
+  {
+    // An object reset to defaults overwrites a stale entry with null.
+    const gradeSrc = formatGrade(updates.grade);
+    if (gradeSrc || (updates.grade && typeof updates.grade === 'object')) formattedEntries.push(['grade', gradeSrc || 'null']);
+    const stampedSrc = formatStamped(updates.stamped);
+    if (stampedSrc) formattedEntries.push(['stamped', stampedSrc]);
+  }
   if (Array.isArray(updates.controlPoints)) formattedEntries.push(['controlPoints', formatControlPoints(updates.controlPoints)]);
   if (Array.isArray(updates.branches)) formattedEntries.push(['branches', formatBranches(updates.branches)]);
   if (Array.isArray(updates.pitStrips)) formattedEntries.push(['pitStrips', formatPitStrips(updates.pitStrips)]);
   if (Array.isArray(updates.structures)) formattedEntries.push(['structures', formatStructures(updates.structures)]);
   if (Array.isArray(updates.dummyCars)) formattedEntries.push(['dummyCars', formatDummyCars(updates.dummyCars)]);
+  if (Array.isArray(updates.flagPoles)) formattedEntries.push(['flagPoles', formatFlagPoles(updates.flagPoles)]);
 
   // Apply replacements one at a time (re-parsing offsets each step keeps positions exact)
   for (const [key, formattedVal] of formattedEntries) {

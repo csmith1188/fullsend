@@ -17,6 +17,8 @@ export const TOURNAMENT_FIRST_RACE_HOUR = 13; // Round 1 starts at 1:00 PM
 export const RACE_END_HOUR = 21; // Finishing/quitting a contest or tournament jumps to 9:00 PM
 export const DAY_END_HOUR = 24; // Midnight rolls the calendar; clock continues at 12:00 AM
 export const NOON_HOUR = 12;
+/** Refreshing or losing the connection while out of the garage costs this many career hours. */
+export const RECONNECT_PENALTY_HOURS = 2;
 /** Open-world pace: 1 real second advances this many career minutes. */
 export const GAME_MINUTES_PER_REAL_SECOND = 2;
 export const RAINFOREST_SHIP_DAYS = 2;
@@ -122,6 +124,7 @@ export function makeDefaultCareer() {
     fishTrophies: [],
     dayLog: [],
     morningReport: null,
+    awayFromGarage: false,
     stats: makeDefaultCareerStats(),
     contestWins: [],
     tournamentWins: [],
@@ -503,6 +506,9 @@ export function sanitizeCareer(raw) {
       ? raw.dayLog.map(sanitizeDayEvent).filter(Boolean).slice(-DAY_LOG_CAP)
       : [],
     morningReport: sanitizeMorningReport(raw.morningReport),
+    // Set while the player is out in Cedar Valley; a new page session that finds it set
+    // pays RECONNECT_PENALTY_HOURS (server/player-service.mjs applyReconnectPenaltyOnState).
+    awayFromGarage: Boolean(raw.awayFromGarage),
     crateSync: sanitizeCrateSync(raw.crateSync),
     stats: sanitizeCareerStats(raw.stats),
     contestWins: Array.isArray(raw.contestWins)

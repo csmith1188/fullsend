@@ -1070,6 +1070,60 @@ async function testSplitScreenPlayer2Rules(db) {
   console.log('[PASS] Split screen: different cars, P2 pool check, either player wins, P2 records saved as P1');
 }
 
+/** Time Trials and Contests pick from the same race inventory as tournaments (Pit Girl Tow included). */
+async function testRaceInventoryForTimeTrialAndContest(db) {
+  const userId = 1;
+  await creditMoney(db, userId, 5000);
+  let homeId = null;
+  await withUserLock(userId, async () => {
+    const state = await loadPlayerStateUnlocked(db, userId);
+    const home = makeStarterBuild();
+    home.name = 'HOME RIG';
+    const outside = makeStarterBuild();
+    outside.name = 'LEFT AT GARAGE';
+    const towCar = makeStarterBuild();
+    towCar.name = 'TOW CAR';
+    towCar.stowedIn = 'tow:pitgirl';
+    state.builds = [home, outside, towCar];
+    state.activeBuildIdx = 2;
+    state.inventory = [];
+    state.career = { ...(state.career || {}), month: 7, day: 1, yearOffset: 0, hour: 9, minute: 0, softLocked: false };
+    homeId = home.id;
+    await savePlayerStateUnlocked(db, userId, state);
+  });
+  const setActive = (idx) => withUserLock(userId, async () => {
+    const state = await loadPlayerStateUnlocked(db, userId);
+    state.activeBuildIdx = idx;
+    await savePlayerStateUnlocked(db, userId, state);
+  });
+  const mapId = getMapsByCup('green-circle')[0].id;
+  const pool = { fromWorld: true, homeBuildIds: [homeId] };
+
+  await setCareerDay(db, userId, 'contest');
+  const ttTow = await startTimeTrialSession(db, { userId, mapId, clientRequestId: 'tt-tow', ...pool });
+  assert.equal(ttTow.ok, true, `Time Trial must accept a Pit Girl Tow car at a track POI: ${ttTow.error}`);
+  const ttLoose = await startTimeTrialSession(db, { userId, mapId, clientRequestId: 'tt-tow-offpoi' });
+  assert.equal(ttLoose.code, 'BUILD_STOWED', 'Away from a track POI a loaded car cannot race');
+
+  await setActive(1);
+  const ttOutside = await startTimeTrialSession(db, { userId, mapId, clientRequestId: 'tt-outside', ...pool });
+  assert.equal(ttOutside.code, 'BUILD_NOT_IN_POOL', 'A car left at the garage is not at the track');
+  const cOutside = await startContestSession(db, {
+    userId, cupId: 'green-circle', classId: 'LOW', clientRequestId: 'contest-outside', ...pool,
+  });
+  assert.equal(cOutside.code, 'BUILD_NOT_IN_POOL', 'Contest refuses a car left at the garage');
+  assert.equal((await loadPlayerSave(db, userId)).money >= 5000, true, 'A refused start charges no entry fee');
+
+  await setActive(2);
+  const cTow = await startContestSession(db, {
+    userId, cupId: 'green-circle', classId: 'LOW', clientRequestId: 'contest-tow', ...pool,
+  });
+  assert.equal(cTow.ok, true, `Contest must accept a Pit Girl Tow car at a track POI: ${cTow.error}`);
+  assert.equal(cTow.data.descriptor.p1Build.name, 'TOW CAR');
+
+  console.log('[PASS] Time Trials and Contests race any car in the race inventory (Pit Girl Tow included)');
+}
+
 async function main() {
   const db = createTempDb();
   try {
@@ -1081,6 +1135,7 @@ async function main() {
     await testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db);
     await testPoiRacePoolBackupAndSpareSwap(db);
     await testSplitScreenPlayer2Rules(db);
+    await testRaceInventoryForTimeTrialAndContest(db);
     console.log('\nAll settlement & integration tests passed.');
   } finally {
     await db.close();

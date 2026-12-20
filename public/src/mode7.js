@@ -11,6 +11,7 @@ import { viewRollTransform } from './screen-project.js';
 import { trailerWorldPose } from './physics.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTexturePixels } from './structure-textures.js';
+import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
 
 const STRUCT_Z_NEAR = 4.0;
 const STRUCT_LIGHT = (() => {
@@ -329,6 +330,9 @@ export class Mode7Renderer {
     // Parked dummy cars draw through the racer sprite path (but cast no headlights)
     const dummyCars = options && options.dummyCars;
     const billboardRacers = dummyCars && dummyCars.length ? racers.concat(dummyCars) : racers;
+    // Flag poles join the billboard depth sort; their cloth animates with the frame time
+    this._frameFlagPoles = (options && options.flagPoles) || null;
+    this._frameTime = timeSec;
     this._renderBillboards(ctx, camera, horizonY, billboardRacers, particles, vpW, vpH, focalX, focalY, yScale, boulders, scenery, weatherMode, spotlights);
 
     // 4. Radial focal-point speed-line particles (>90 MPH, tilted by nose/turn/drift angle)
@@ -360,7 +364,7 @@ export class Mode7Renderer {
     ctx.beginPath();
     ctx.rect(vpX, vpY, vpW, vpH);
     ctx.clip();
-    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingEnabled = false; // hard pixel edges, no blur (jaggies are the look)
     ctx.translate(vpX + vpW * 0.5, vpY + vpH * 0.5);
     ctx.rotate(-roll.roll);
     ctx.scale(roll.scale, roll.scale);
@@ -1146,6 +1150,28 @@ export class Mode7Renderer {
       }
     }
 
+    // Collect flag poles (pole + waving cloth drawn as one item)
+    const flagPoles = this._frameFlagPoles;
+    if (flagPoles && flagPoles.length > 0) {
+      for (const pole of flagPoles) {
+        const dx = pole.x - camX;
+        const dy = pole.y - camY;
+        const z = dx * fx + dy * fy;
+        if (z < 6 || z > 460) continue;
+        const lat = dx * rx + dy * ry;
+        const sx = vpW * 0.5 + (lat * focalX) / (z * fovScale);
+        const reach = (pole.flagLength * focalX) / (z * fovScale);
+        if (sx + reach < -20 || sx - reach > vpW + 20) continue;
+        drawList.push({
+          kind: 'flagpole',
+          z,
+          sx,
+          groundSy: horizonY + ((camZ - pole.groundZ) * focalY) / z,
+          flagPole: pole,
+        });
+      }
+    }
+
     // Collect 3D dust / spark / boost particles
     for (const p of particles) {
       if (p.kind === 'speedline') continue;
@@ -1175,8 +1201,104 @@ export class Mode7Renderer {
     const depthBuf = this.depthBuffer;
     const clipYs = this._clipYs;
 
+    // First row (top-down) in a column where terrain/walls are nearer than compareZ
+    const visibleBottom = (col, compareZ) => {
+      if (col < 0 || col >= vpW) return 0;
+      const colOffset = col * SCREEN_H;
+      let lo = 0;
+      let hi = vpH;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (depthBuf[colOffset + mid] >= compareZ) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const shadeCss = (r, g, b, shade, fog) => {
+      const m = (c, f) => Math.round(c * shade * (1 - fog) + f * fog);
+      return `rgb(${m(r, fogR)}, ${m(g, fogG)}, ${m(b, fogB)})`;
+    };
+
     for (const item of drawList) {
-      if (item.kind === 'particle') {
+      if (item.kind === 'flagpole') {
+        const pole = item.flagPole;
+        const z = item.z;
+        const pFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
+        const pSpot = spotCount > 0 ? this._evalSpotlightAt(pole.x, pole.y, spotList, headlightGain) : null;
+        const pTotal = pSpot ? pSpot.total : 0;
+        const pShade = Math.min(1.0, ambient + (1 - ambient) * (pTotal > 1.0 ? 1.0 : pTotal));
+        const pxPerUnit = focalX / (z * fovScale);
+        const topSy = Math.round(horizonY + ((camZ - (pole.groundZ + pole.height)) * focalY) / z);
+        const baseSy = Math.round(item.groundSy);
+        const halfW = Math.max(0.5, FLAG_POLE_VISUAL_RADIUS * pxPerUnit);
+        const px0 = Math.round(item.sx - halfW);
+        const px1 = Math.max(px0, Math.round(item.sx + halfW) - 1);
+        const lightCol = shadeCss(224, 230, 240, pShade, pFog);
+        const darkCol = shadeCss(143, 153, 168, pShade, pFog);
+        for (let c = px0; c <= px1; c++) {
+          let lo = visibleBottom(c, z - 1.5);
+          if (lo >= baseSy - 2) lo = baseSy + 1;
+          const bottom = Math.min(baseSy, lo);
+          if (bottom <= topSy) continue;
+          ctx.fillStyle = c <= item.sx - 0.5 || px0 === px1 ? lightCol : darkCol;
+          ctx.fillRect(c, topSy, 1, bottom - topSy);
+        }
+        const finR = Math.max(0.75, FLAG_FINIAL_RADIUS * pxPerUnit);
+        if (visibleBottom(Math.round(item.sx), z - 1.5) > topSy) {
+          ctx.fillStyle = shadeCss(242, 199, 77, pShade, pFog);
+          ctx.fillRect(Math.round(item.sx - finR), Math.round(topSy - finR * 1.6), Math.max(1, Math.round(finR * 2)), Math.max(1, Math.round(finR * 2)));
+        }
+
+        const entry = getFlagImage(pole.image);
+        if (entry && entry.loaded && entry.image) {
+          const img = entry.image;
+          const imgW = img.naturalWidth || img.width;
+          const imgH = img.naturalHeight || img.height;
+          const pts = (this._flagPts = computeFlagCloth(pole, this._frameTime || 0, flagAspect(entry), this._flagPts));
+          let prev = null;
+          for (let k = 0; k < pts.length; k++) {
+            const p = pts[k];
+            const pdx = p.x - camX;
+            const pdy = p.y - camY;
+            const pz = pdx * fx + pdy * fy;
+            const cur = pz > 4.5
+              ? {
+                  z: pz,
+                  x: vpW * 0.5 + ((pdx * rx + pdy * ry) * focalX) / (pz * fovScale),
+                  top: horizonY + ((camZ - p.zTop) * focalY) / pz,
+                  bot: horizonY + ((camZ - p.zBot) * focalY) / pz,
+                }
+              : null;
+            if (prev && cur) {
+              const x0 = Math.round(Math.min(prev.x, cur.x));
+              const x1 = Math.round(Math.max(prev.x, cur.x));
+              const w = Math.max(1, x1 - x0);
+              const top = Math.round((prev.top + cur.top) * 0.5);
+              const bot = Math.round((prev.bot + cur.bot) * 0.5);
+              const lo = visibleBottom(Math.round((x0 + x1) * 0.5), Math.min(prev.z, cur.z) - 1.5);
+              const bottom = Math.min(bot, lo);
+              if (bottom > top && x0 + w > 0 && x0 < vpW) {
+                const u0 = pts[k - 1].u;
+                const srcX = Math.floor(u0 * imgW);
+                const srcW = Math.max(1, Math.round((p.u - u0) * imgW));
+                const srcH = Math.max(1, Math.round(imgH * ((bottom - top) / Math.max(1, bot - top))));
+                ctx.drawImage(img, srcX, 0, Math.min(srcW, imgW - srcX), Math.min(srcH, imgH), x0, top, w, bottom - top);
+                const ripple = Math.min(1.0, (pts[k - 1].shade + p.shade) * 0.5);
+                const dark = 1 - pShade * ripple;
+                if (dark > 0.02) {
+                  ctx.fillStyle = `rgba(0, 0, 0, ${Math.min(0.9, dark * (1 - pFog)).toFixed(3)})`;
+                  ctx.fillRect(x0, top, w, bottom - top);
+                }
+                if (pFog > 0.02) {
+                  ctx.fillStyle = `rgba(${fogR}, ${fogG}, ${fogB}, ${pFog.toFixed(3)})`;
+                  ctx.fillRect(x0, top, w, bottom - top);
+                }
+              }
+            }
+            prev = cur;
+          }
+        }
+      } else if (item.kind === 'particle') {
         const px = Math.round(item.sx);
         const py = Math.round(item.sy);
         if (px >= 0 && px < vpW && py >= 0 && py < vpH) {

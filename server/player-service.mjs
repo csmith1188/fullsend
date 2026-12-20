@@ -14,7 +14,7 @@ import {
   SHOP_CHASSIS_COLOR_IDXS,
   PARTS_CATALOG,
   QUALITIES,
-  REPAIR_IN_PLACE_BREAK_CHANCE,
+  getRepairInPlaceBreakChance,
   RAINFOREST_TOOLS,
   GARAGE_BAY_CAPACITY,
   CHASSIS_GARAGE_SPACE,
@@ -70,6 +70,7 @@ import {
   compareDates,
   CAREER_START,
   CAREER_DEADLINE,
+  RECONNECT_PENALTY_HOURS,
 } from '../public/src/career-calendar.js';
 import { getShopProfile } from '../public/src/world-pois.js';
 import {
@@ -1074,23 +1075,19 @@ export async function ackMorningReport(db, userId) {
 }
 
 /**
- * Log an open-world tow. Normally goes on today's log (reported tomorrow morning).
- * If an unacked Morning Report exists, the day rolled during this outing (the
- * hub modal blocks leaving otherwise), so the tow belongs in that report.
+ * Log a red (outside-the-fence) open-world tow. Normally goes on today's log (reported
+ * tomorrow morning). If an unacked Morning Report exists, the day rolled during this
+ * outing (the hub modal blocks leaving otherwise), so the tow belongs in that report.
+ * A blue (inside-the-fence) tow is free and is never reported.
  */
 export function recordTowOnState(state, { inTown = false } = {}) {
+  if (inTown) return false;
   const career = ensureCareer(state);
-  const ev = inTown
-    ? {
-        kind: 'tow',
-        title: 'TOWED BACK',
-        text: 'You broke down in town and got towed back to Cedar Valley Garage. Fence damage was repaired for free.',
-      }
-    : {
-        kind: 'tow',
-        title: 'TOWED BACK',
-        text: 'You broke down out past town and got towed back to Cedar Valley Garage. Your damage was kept.',
-      };
+  const ev = {
+    kind: 'tow',
+    title: 'TOWED BACK',
+    text: 'You broke down out past town and got towed back to Cedar Valley Garage. Your damage was kept.',
+  };
   const report = career.morningReport;
   if (report && Array.isArray(report.events) && report.events.length < MORNING_EVENT_CAP) {
     report.events.unshift(ev);
@@ -1108,7 +1105,7 @@ export async function towHome(db, userId, { inTown = false, endDay = false } = {
     const state = await loadPlayerStateRaw(db, userId);
     recordTowOnState(state, { inTown });
     let dayRes = null;
-    if (endDay && assertCareerAction(state.career, 'advanceDay').ok) {
+    if (endDay && !inTown && assertCareerAction(state.career, 'advanceDay').ok) {
       dayRes = advanceCareerDayOnState(state, { userId });
     }
     const saved = await savePlayerStateRaw(db, userId, state);
@@ -2062,8 +2059,8 @@ export async function executeGarageAction(db, userId, pendingAction) {
       const installed = getInstalledPartsForSlot(build, slotKey);
       const target = installed.find((p) => p.uid === partUid);
       if (!target) return { ok: false, status: 400, error: 'Installed part no longer present.' };
-      // Completing an in-place repair rolls a flat 30% break chance regardless of quality.
-      const brokeItem = Math.random() < REPAIR_IN_PLACE_BREAK_CHANCE;
+      // Completing an in-place repair rolls a quality-based break chance (LOW 20%, STD 15%, HIGH 10%).
+      const brokeItem = Math.random() < getRepairInPlaceBreakChance(target.quality);
       if (brokeItem) {
         target.broken = true;
         return { ok: true, brokeItem: true, player: state };
@@ -2601,6 +2598,88 @@ export async function jumpCareerClock(db, userId, hour, minute = 0) {
     jumpCareerClockOnState(state, hour, minute, { userId });
     const player = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player };
+  });
+}
+
+/**
+ * Mark the player as out of (true) or back in (false) Cedar Valley Garage. The client sets it
+ * when it drives out and clears it when it lands back in the hub, so a page that reloads while
+ * it is still set was refreshed or lost its connection mid-outing.
+ */
+export async function setCareerAway(db, userId, away) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    const next = Boolean(away);
+    if (career.awayFromGarage === next) return { ok: true, away: next };
+    career.awayFromGarage = next;
+    await savePlayerStateRaw(db, userId, state);
+    return { ok: true, away: next };
+  });
+}
+
+/**
+ * Refresh / disconnect penalty. A new page session that finds `awayFromGarage` still set
+ * clears it and advances the clock RECONNECT_PENALTY_HOURS. Reaching midnight ends the day
+ * there (next morning 8:00 AM, the same sleep-in as any late night) and the leftover hours
+ * are dropped. A clock already past midnight (a garage check that ran over) just settles
+ * the night. Soft-locked careers only clear the flag.
+ */
+export function applyReconnectPenaltyOnState(state, { userId = null } = {}) {
+  const career = ensureCareer(state);
+  const none = { applied: false, advancedDay: false, minutes: 0, notices: [], faceSpace: null };
+  if (!career.awayFromGarage) return none;
+  career.awayFromGarage = false;
+  if (career.softLocked) return none;
+
+  let result;
+  let minutes = 0;
+  if (isOvernightHour(career.hour)) {
+    result = settleOvernightDayOnState(state, { userId });
+  } else {
+    const now = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
+    minutes = Math.min(RECONNECT_PENALTY_HOURS * 60, Math.max(0, DAY_END_HOUR * 60 - now));
+    result = advanceCareerMinutesOnState(state, minutes, { userId });
+  }
+
+  if (result.advancedDay) {
+    const today = ensureCareer(state);
+    const ev = {
+      kind: 'disconnect',
+      title: 'LOST CONNECTION',
+      text: `You left Cedar Valley mid-outing (refresh or disconnect). Getting back to the garage cost ${RECONNECT_PENALTY_HOURS} hours and ran past midnight.`,
+    };
+    if (today.morningReport && Array.isArray(today.morningReport.events)) {
+      today.morningReport.events.unshift(ev);
+      today.morningReport.events = today.morningReport.events.slice(0, MORNING_EVENT_CAP);
+    } else {
+      today.morningReport = { month: today.month, day: today.day, yearOffset: today.yearOffset, events: [ev] };
+    }
+  }
+
+  return {
+    applied: true,
+    advancedDay: Boolean(result.advancedDay),
+    minutes,
+    notices: result.notices || [],
+    faceSpace: result.faceSpace || null,
+  };
+}
+
+/** Called once per page session (boot / login). Applies the refresh / disconnect penalty. */
+export async function resumeCareerSession(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    if (!ensureCareer(state).awayFromGarage) return { ok: true, penalty: null, player: state };
+    const res = applyReconnectPenaltyOnState(state, { userId });
+    const player = await savePlayerStateRaw(db, userId, state);
+    return {
+      ok: true,
+      penalty: res.applied
+        ? { hours: RECONNECT_PENALTY_HOURS, minutes: res.minutes, advancedDay: res.advancedDay }
+        : null,
+      player,
+    };
   });
 }
 

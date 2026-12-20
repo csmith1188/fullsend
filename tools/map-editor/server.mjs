@@ -8,6 +8,7 @@ import express from 'express';
 import { patchGameMapInTrackData } from './track-data-writer.mjs';
 import { normalizeStructureDef, isValidStructureTextureName } from '../../public/src/structures.js';
 import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
+import { normalizeFlagPoleDef, isValidFlagImageName } from '../../public/src/flag-poles.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const PUBLIC_SRC_DIR = path.join(ROOT, 'public', 'src');
@@ -17,12 +18,14 @@ const CUSTOM_MAPS_DIR = path.join(ROOT, 'custom-maps');
 const EDITOR_PUBLIC_DIR = path.join(import.meta.dirname, 'public');
 const TRACK_DATA_PATH = path.join(PUBLIC_SRC_DIR, 'track-data.js');
 const STRUCTURE_TEX_DIR = path.join(GAME_ASSETS_DIR, 'structures');
+const FLAG_IMAGE_DIR = path.join(GAME_ASSETS_DIR, 'flags');
 
 const PORT = Number(process.env.MAP_EDITOR_PORT) || 3002;
 const HOST = process.env.MAP_EDITOR_HOST || '127.0.0.1';
 
 fs.mkdirSync(CUSTOM_MAPS_DIR, { recursive: true });
 fs.mkdirSync(STRUCTURE_TEX_DIR, { recursive: true });
+fs.mkdirSync(FLAG_IMAGE_DIR, { recursive: true });
 
 const MAP_ID_RE = /^[a-z0-9][a-z0-9-_]{0,63}$/;
 
@@ -77,6 +80,44 @@ function serializePoint(p) {
   if (p.terrainMix !== undefined && p.terrainMix !== null && Number.isFinite(Number(p.terrainMix))) {
     out.terrainMix = Math.max(0, Math.min(1, Number(p.terrainMix)));
   }
+  // Editor-only: per-point Bank for road grading (the game reads only the height PNG).
+  if (Number(p.bank) > 0) {
+    out.bank = Math.min(16, Number(p.bank));
+  }
+  return out;
+}
+
+// Editor-only road grading settings (see public/road-grade.js; kept in step with serializeGrade).
+const GRADE_STRENGTH_DEFAULT = 0.5;
+function serializeGradeField(g) {
+  if (!g || typeof g !== 'object') return null;
+  const clampN = (v, lo, hi, d) => (Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Number(v))) : d);
+  const out = {};
+  if (g.smooth) out.smooth = true;
+  const strength = clampN(g.smoothStrength, 0, 1, GRADE_STRENGTH_DEFAULT);
+  if (strength !== GRADE_STRENGTH_DEFAULT) out.smoothStrength = Math.round(strength * 100) / 100;
+  if (g.bank) out.bank = true;
+  const cut = clampN(g.cutDepth, 0, 20, 0);
+  if (cut > 0) out.cutDepth = Math.round(cut * 10) / 10;
+  const taper = clampN(g.cutTaper, 0, 160, 0);
+  if (taper > 0) out.cutTaper = Math.round(taper);
+  return Object.keys(out).length ? out : null;
+}
+// What the last grading stamp of a spline used (re-stamp warning after a reload).
+function serializeStampedField(st) {
+  if (!st || typeof st !== 'object') return null;
+  return {
+    cutDepth: Math.max(0, Math.min(20, Number(st.cutDepth) || 0)),
+    smooth: Boolean(st.smooth),
+    smoothStrength: Math.max(0, Math.min(1, Number(st.smoothStrength) || 0)),
+  };
+}
+function gradeProps(obj) {
+  const out = {};
+  const g = serializeGradeField(obj && obj.grade);
+  if (g) out.grade = g;
+  const st = serializeStampedField(obj && obj.stamped);
+  if (st) out.stamped = st;
   return out;
 }
 
@@ -108,6 +149,11 @@ function serializeDummyCars(list) {
   return list.map((d) => normalizeDummyCarDef(d));
 }
 
+function serializeFlagPoles(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((d) => normalizeFlagPoleDef(d));
+}
+
 function serializeEditableMapDef(mapDef) {
   return {
     id: mapDef.id,
@@ -121,6 +167,7 @@ function serializeEditableMapDef(mapDef) {
     maxHeight: mapDef.maxHeight || 44,
     trackHalfWidth: mapDef.trackHalfWidth || 46,
     wallOffset: mapDef.wallOffset || 76,
+    ...gradeProps(mapDef),
     controlPoints: Array.isArray(mapDef.controlPoints)
       ? mapDef.controlPoints.map(serializePoint)
       : [],
@@ -137,6 +184,7 @@ function serializeEditableMapDef(mapDef) {
             rocky: terrainMix >= 0.75 || Boolean(b.rocky),
             windingLow: Boolean(b.windingLow),
             crestHeight: b.crestHeight || 0,
+            ...gradeProps(b),
             points: Array.isArray(b.points) ? b.points.map(serializePoint) : [],
           };
         })
@@ -157,6 +205,7 @@ function serializeEditableMapDef(mapDef) {
       : [],
     structures: serializeStructures(mapDef.structures),
     dummyCars: serializeDummyCars(mapDef.dummyCars),
+    flagPoles: serializeFlagPoles(mapDef.flagPoles),
   };
 }
 
@@ -452,6 +501,47 @@ app.post('/api/structure-textures', (req, res) => {
     }
     fs.writeFileSync(target, buf);
     res.json({ ok: true, fileName, path: `public/assets/structures/${fileName}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Flag image library (public/assets/flags/), shared by all maps
+app.get('/api/flag-images', (req, res) => {
+  try {
+    const files = fs.readdirSync(FLAG_IMAGE_DIR, { withFileTypes: true })
+      .filter((e) => e.isFile() && isValidFlagImageName(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ files, folder: 'public/assets/flags' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upload a flag image (browser re-encodes to PNG). Body: { name, data: dataURL/base64 PNG, overwrite }
+app.post('/api/flag-images', (req, res) => {
+  try {
+    const { name, data, overwrite } = req.body || {};
+    const base = String(name || '')
+      .replace(/\.[A-Za-z0-9]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+    const fileName = `${base}.png`;
+    if (!base || !isValidFlagImageName(fileName)) {
+      return res.status(400).json({ error: 'Invalid image name' });
+    }
+    const buf = decodeBase64Png(data);
+    if (!buf) return res.status(400).json({ error: 'Missing PNG data' });
+    const target = path.join(FLAG_IMAGE_DIR, fileName);
+    if (fs.existsSync(target) && !overwrite) {
+      return res.status(409).json({ error: `Flag image '${fileName}' already exists`, fileName });
+    }
+    fs.writeFileSync(target, buf);
+    res.json({ ok: true, fileName, path: `public/assets/flags/${fileName}` });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

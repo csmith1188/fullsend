@@ -154,6 +154,16 @@ function sendSettlementResult(res, result) {
   return res.status(result.status || 400).json(body);
 }
 
+/** Race-start fields naming the cars driven to a track POI (its race inventory). */
+function racePoolBody(body) {
+  return {
+    fromWorld: Boolean(body?.fromWorld),
+    homeBuildIds: Array.isArray(body?.homeBuildIds)
+      ? body.homeBuildIds.filter((id) => typeof id === 'string').slice(0, 2)
+      : null,
+  };
+}
+
 function randomSeed32() {
   return crypto.randomBytes(4).readUInt32BE(0) || 1;
 }
@@ -699,6 +709,34 @@ router.post('/career/jump', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/career/jump error:', err);
     return res.status(500).json({ error: 'Failed to set career clock' });
+  }
+});
+
+router.post('/career/away', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.setCareerAway(db, userId, Boolean(req.body?.away));
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/away error:', err);
+    return res.status(500).json({ error: 'Failed to update career location' });
+  }
+});
+
+// Once per page session: a save still marked away from the garage was refreshed or
+// disconnected mid-outing and pays the reconnect penalty.
+router.post('/career/resume', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.resumeCareerSession(db, userId);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/resume error:', err);
+    return res.status(500).json({ error: 'Failed to resume career' });
   }
 });
 
@@ -2298,6 +2336,7 @@ router.post('/races/time-trial/start', async (req, res) => {
       clientRequestId: req.body?.clientRequestId,
       // A page that sends no hash predates the check and runs older rules.
       compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : 'missing',
+      ...racePoolBody(req.body),
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TIME_TRIAL')) {
       result.data.authorityMode = 'live';
@@ -2481,11 +2520,8 @@ router.post('/races/tournament/start', async (req, res) => {
       clientRequestId: req.body?.clientRequestId,
       // A page that sends no hash predates the check and runs older rules.
       compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : 'missing',
-      fromWorld: Boolean(req.body?.fromWorld),
+      ...racePoolBody(req.body),
       homeBuildId: typeof req.body?.homeBuildId === 'string' ? req.body.homeBuildId : null,
-      homeBuildIds: Array.isArray(req.body?.homeBuildIds)
-        ? req.body.homeBuildIds.filter((id) => typeof id === 'string').slice(0, 2)
-        : null,
       startIntegrityByBuild: req.body?.startIntegrityByBuild || null,
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_TOURNAMENT')) {
@@ -2531,6 +2567,24 @@ router.post('/races/tournament/abandon', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/races/tournament/abandon error:', err);
     return res.status(500).json({ code: 'ABANDON_FAILED', error: 'Failed to record tournament quit' });
+  }
+});
+
+// Quit Tournament: DNF for the current and every remaining round, then pay out final standings.
+router.post('/races/tournament/quit', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
+
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.quitTournament(db, {
+      userId,
+      tournamentId: req.body?.tournamentId,
+    });
+    return sendSettlementResult(res, result);
+  } catch (err) {
+    console.error('[API] POST /api/races/tournament/quit error:', err);
+    return res.status(500).json({ code: 'QUIT_FAILED', error: 'Failed to record the tournament quit' });
   }
 });
 
@@ -2617,6 +2671,7 @@ router.post('/races/contest/start', async (req, res) => {
       clientRequestId: req.body?.clientRequestId,
       // A page that sends no hash predates the check and runs older rules.
       compatHash: typeof req.body?.compatHash === 'string' ? req.body.compatHash.slice(0, 64) : 'missing',
+      ...racePoolBody(req.body),
       startIntegrityByBuild: req.body?.startIntegrityByBuild || null,
     });
     if (result.ok && liveAuthorityEnabled('LIVE_AUTHORITY_CONTEST')) {

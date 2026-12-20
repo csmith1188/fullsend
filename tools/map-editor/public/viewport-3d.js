@@ -12,9 +12,11 @@ import {
   createGrassTuftSpriteSheet,
 } from '/shared/assets.js';
 import { setStructureTextureBaseUrl } from '/shared/structure-textures.js';
+import { setFlagImageBaseUrl } from '/shared/flag-render.js';
 
 // The editor serves public/assets/ at /game-assets/
 setStructureTextureBaseUrl('/game-assets/structures/');
+setFlagImageBaseUrl('/game-assets/flags/');
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -255,8 +257,9 @@ export class Viewport3D {
   updateStructures(mapDef) {
     if (this.track && typeof this.track.setStructures === 'function') {
       this.track.setStructures((mapDef && mapDef.structures) || []);
-      // Dummy cars can sit on roofs, so re-seat them too
+      // Dummy cars and flag poles can sit on roofs, so re-seat them too
       this.updateDummyCars(mapDef);
+      this.updateFlagPoles(mapDef);
     }
   }
 
@@ -264,6 +267,13 @@ export class Viewport3D {
   updateDummyCars(mapDef) {
     if (this.track && typeof this.track.setDummyCars === 'function') {
       this.track.setDummyCars((mapDef && mapDef.dummyCars) || []);
+    }
+  }
+
+  /** Rebuild flag poles (re-seat + collision) after an edit. */
+  updateFlagPoles(mapDef) {
+    if (this.track && typeof this.track.setFlagPoles === 'function') {
+      this.track.setFlagPoles((mapDef && mapDef.flagPoles) || []);
     }
   }
 
@@ -383,6 +393,8 @@ export class Viewport3D {
           scenery: this.track ? this.track.scenery : null,
           structures: this.track ? this.track.structures : null,
           dummyCars: this.track ? this.track.dummyCars : null,
+          flagPoles: this.track ? this.track.flagPoles : null,
+          time: now * 0.001,
           waterLevelMap: this.track ? this.track.waterLevelMap : null,
         });
         if (this.onStatusChange) {

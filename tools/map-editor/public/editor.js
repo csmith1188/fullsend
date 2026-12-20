@@ -19,16 +19,23 @@ import {
   renderHeightHeatmap,
   stampSplineToTrackLayers,
   stampPitStripToTrackLayers,
+  getPointBank,
+  SPLINE_BANK_MAX,
+  gradeSplineHeights,
+  getSplineGeometry,
+  GRADE_SPS,
   sampleVisualTextureRGB,
   createChunkDirtyGrid,
   markAllChunksDirty,
   markChunksDirtyForRect,
   consumeDirtyChunkRects,
 } from './brushes.js';
+import { normalizeGrade, classifyWallSlope, computeControlBanks, CUT_DEPTH_MAX, CUT_TAPER_MAX } from './road-grade.js';
 import { SplineEditor } from './spline-editor.js';
 import { Viewport3D } from './viewport-3d.js';
 import { createStructureTool } from './structure-tool.js';
 import { createDummyCarTool } from './dummy-car-tool.js';
+import { createFlagPoleTool } from './flag-pole-tool.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -86,6 +93,12 @@ const state = {
   heightCtx: null,
   heightImageData: null,
   heightFloat: null,
+  // Road grading: live preview session, per-spline restore records, edit generation of heights.
+  gradeSession: null,
+  gradeRecords: new Map(),
+  gradeAnswers: new Map(),
+  heightGen: 0,
+  lastGradeStats: null,
 
   heightHeatCanvas: null,
   heightHeatCtx: null,
@@ -149,6 +162,7 @@ const state = {
     spline: { visible: true, opacity: 1.0 },
     structures: { visible: true, opacity: 0.9 },
     dummyCars: { visible: true, opacity: 1 },
+    flagPoles: { visible: true, opacity: 1 },
     grid: { visible: false, opacity: 0.35 },
   },
 
@@ -223,6 +237,22 @@ const dummyCarTool = createDummyCarTool({
   },
 });
 viewport3D.onCarSheetsLoaded = () => dummyCarTool.syncPanel();
+
+let lastFlagPole3DSync = 0;
+const flagPoleTool = createFlagPoleTool({
+  state,
+  captureSnapshot,
+  pushUndo,
+  render2D,
+  showToast,
+  onFlagPolesChanged: (throttled) => {
+    const now = performance.now();
+    if (throttled && now - lastFlagPole3DSync < 50) return;
+    lastFlagPole3DSync = now;
+    viewport3D.updateFlagPoles(state.mapDef);
+    updateStatusSource();
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Buffer Initialization & Undo/Redo Snapshots
@@ -347,6 +377,7 @@ function restoreSnapshot(snap) {
       state.surfaceImageData.data.set(snap.layers.surface);
       state.surfaceCtx.putImageData(state.surfaceImageData, 0, 0);
     } else if (key === 'height') {
+      state.heightGen++;
       state.heightFloat.set(snap.layers.height);
       syncHeightFloatToImageData(state, 0, 0, state.width - 1, state.height - 1);
       state.heightCtx.putImageData(state.heightImageData, 0, 0);
@@ -371,6 +402,7 @@ function pushUndo(beforeSnap) {
   if (!beforeSnap) return;
   const keys = Object.keys(beforeSnap.layers);
   const afterSnap = captureSnapshot(keys);
+  if (keys.includes('height')) state.heightGen++;
   state.undoStack.push({ before: beforeSnap, after: afterSnap });
   if (state.undoStack.length > 24) state.undoStack.shift();
   state.redoStack.length = 0;
@@ -380,17 +412,21 @@ function pushUndo(beforeSnap) {
 
 function doUndo() {
   if (!state.undoStack.length) return;
+  cancelGradeSession();
   const entry = state.undoStack.pop();
   state.redoStack.push(entry);
   restoreSnapshot(entry.before);
+  scheduleGradePreview();
   showToast('Undid last action', 1200);
 }
 
 function doRedo() {
   if (!state.redoStack.length) return;
+  cancelGradeSession();
   const entry = state.redoStack.pop();
   state.undoStack.push(entry);
   restoreSnapshot(entry.after);
+  scheduleGradePreview();
   showToast('Redid action', 1200);
 }
 
@@ -544,6 +580,13 @@ function render2D() {
 
   // 6c. Dummy cars (parked vehicles)
   dummyCarTool.drawOverlay(ctx2D, state.mode === 'dummycar');
+
+  // 6d. Flag poles
+  flagPoleTool.drawOverlay(ctx2D, state.mode === 'flagpole');
+
+  // 6d. Road grading preview: cut (red) / fill (blue) tint
+  const gradeOv = state.gradeSession && state.gradeSession.overlay;
+  if (gradeOv) ctx2D.drawImage(gradeOv.canvas, gradeOv.x, gradeOv.y);
 
   // 7. Spline overlay
   if (state.layers.spline.visible && state.mapDef) {
@@ -717,7 +760,7 @@ function getAffectedLayersForCurrentMode() {
   if (state.mode === 'height') return ['height'];
   if (state.mode === 'mud') return ['mud'];
   if (state.mode === 'scenery') return ['scenery'];
-  if (state.mode === 'spline' || state.mode === 'structure' || state.mode === 'dummycar') return ['mapDef'];
+  if (state.mode === 'spline' || state.mode === 'structure' || state.mode === 'dummycar' || state.mode === 'flagpole') return ['mapDef'];
   return [];
 }
 
@@ -773,6 +816,13 @@ canvas2D.addEventListener('mousedown', (e) => {
     return;
   }
 
+  // Flag Poles mode (place / select / move / turn / right-click delete)
+  if (state.mode === 'flagpole') {
+    flagPoleTool.onPointerDown(w.x, w.y, e);
+    render2D();
+    return;
+  }
+
   // 3D Camera Teleport mode
   if (state.mode === 'camera' && e.button === 0) {
     viewport3D.teleportTo(w.x, w.y);
@@ -793,6 +843,7 @@ canvas2D.addEventListener('mousedown', (e) => {
       pushUndo(beforeSnap);
       populateInspector();
       sync3D(false);
+      scheduleGradePreview();
     } else if (splineEditor.dragging) {
       state.pendingSnapshot = beforeSnap;
     }
@@ -889,10 +940,14 @@ window.addEventListener('mousemove', (e) => {
   if (state.mode === 'dummycar' && dummyCarTool.onPointerMove(w.x, w.y, e)) {
     return;
   }
+  if (state.mode === 'flagpole' && flagPoleTool.onPointerMove(w.x, w.y, e)) {
+    return;
+  }
 
   if (state.mode === 'spline' && state.mapDef) {
     const res = splineEditor.onPointerMove(state.mapDef, w.x, w.y, state.view.zoom);
     if (res.changed) {
+      scheduleGradePreview();
       render2D();
     } else if (inside) {
       render2D();
@@ -925,7 +980,7 @@ window.addEventListener('mouseup', () => {
     return;
   }
 
-  if (structureTool.onPointerUp() || dummyCarTool.onPointerUp()) {
+  if (structureTool.onPointerUp() || dummyCarTool.onPointerUp() || flagPoleTool.onPointerUp()) {
     render2D();
     return;
   }
@@ -937,6 +992,7 @@ window.addEventListener('mouseup', () => {
       state.pendingSnapshot = null;
       populateInspector();
       sync3D(false);
+      scheduleGradePreview();
     }
     return;
   }
@@ -1012,6 +1068,11 @@ canvas2D.addEventListener('wheel', (e) => {
       render2D();
       return;
     }
+    if (state.mode === 'flagpole') {
+      flagPoleTool.onWheel(e);
+      render2D();
+      return;
+    }
     if (state.brushShape === 'square') {
       state.brushAngleDeg = clamp(state.brushAngleDeg + dir * 5, 0, 90);
       $('brush-angle').value = String(state.brushAngleDeg);
@@ -1084,6 +1145,20 @@ window.addEventListener('keydown', (e) => {
     dummyCarTool.onKeyDown(e)
   ) {
     e.preventDefault();
+    return;
+  }
+  if (
+    state.mode === 'flagpole' &&
+    state.mapDef &&
+    document.activeElement !== $('canvas-3d') &&
+    flagPoleTool.onKeyDown(e)
+  ) {
+    e.preventDefault();
+    return;
+  }
+  if (e.key === 'Escape' && state.gradeSession) {
+    e.preventDefault();
+    discardGradePreview();
     return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -1193,6 +1268,7 @@ async function loadMap(source, id) {
     return;
   }
   const data = await res.json();
+  resetGradeState();
   state.source = data.source;
   state.mapDef = data.mapDef;
   state.fileTargets = data.fileTargets || {};
@@ -1251,6 +1327,7 @@ async function loadMap(source, id) {
 }
 
 function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
+  resetGradeState();
   const half = size * 0.5;
   const rx = size * 0.34;
   const ry = size * 0.30;
@@ -1282,6 +1359,7 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
     pitStrips: [],
     structures: [],
     dummyCars: [],
+    flagPoles: [],
   };
   state.fileTargets = {
     trackData: `custom-maps/${id}/track-data.json`,
@@ -1358,6 +1436,7 @@ async function saveCustomMap(targetId) {
     showToast('Invalid ID: use lowercase letters, numbers, hyphens, underscores', 3200);
     return;
   }
+  settleGradePreviewBeforeSave();
   showToast(`Saving custom-maps/${id}/…`, 2000);
   const res = await fetch(`/api/maps/custom/${encodeURIComponent(id)}`, {
     method: 'POST',
@@ -1383,6 +1462,7 @@ async function saveCustomMap(targetId) {
 
 async function overwriteGameMap() {
   if (state.source !== 'game' || !state.mapDef) return;
+  settleGradePreviewBeforeSave();
   const id = state.mapDef.id;
   showToast(`Overwriting game map '${id}'…`, 2000);
   const res = await fetch(`/api/maps/game/${encodeURIComponent(id)}`, {
@@ -1432,6 +1512,7 @@ function populateInspector() {
   syncSplineTargetControls();
   structureTool.onMapDefReplaced();
   dummyCarTool.onMapDefReplaced();
+  flagPoleTool.onMapDefReplaced();
 }
 
 function getActiveSplineTarget() {
@@ -1452,6 +1533,14 @@ function formatTerrainMixLabel(mix) {
   const rockyPct = Math.round(clamp(Number(mix) || 0, 0, 1) * 100);
   const pavePct = 100 - rockyPct;
   return `${pavePct}% Pave / ${rockyPct}% Rock`;
+}
+
+// Bank = outside-edge rise above the centreline (height units); show the tilt it gives at this width.
+function formatBankLabel(bank, halfWidth) {
+  const b = clamp(Number(bank) || 0, 0, SPLINE_BANK_MAX);
+  if (b <= 0) return 'Off';
+  const deg = Math.round((Math.atan2(b, Math.max(1, Number(halfWidth) || 1)) * 180) / Math.PI);
+  return `${b.toFixed(1)} (~${deg}\u00b0)`;
 }
 
 function getSelectedSplinePoint() {
@@ -1505,11 +1594,12 @@ function syncSelectedPointControls() {
   const hwCustom = Number.isFinite(Number(info.pt.halfWidth));
   const woCustom = Number.isFinite(Number(info.pt.wallOffset));
   const mxCustom = info.pt.terrainMix !== undefined && info.pt.terrainMix !== null && Number.isFinite(Number(info.pt.terrainMix));
+  const bkCustom = getPointBank(info.pt) > 0;
   const hw = hwCustom ? Number(info.pt.halfWidth) : info.defHalfW;
   const wo = woCustom ? Number(info.pt.wallOffset) : info.defWallOff;
   const mx = mxCustom ? clamp(Number(info.pt.terrainMix), 0, 1) : info.defTerrainMix;
 
-  $('selected-point-label').textContent = `${info.label}${(hwCustom || woCustom || mxCustom) ? ' (Custom)' : ' (Default)'}`;
+  $('selected-point-label').textContent = `${info.label}${(hwCustom || woCustom || mxCustom || bkCustom) ? ' (Custom)' : ' (Default)'}`;
   const hwSlider = $('point-halfwidth');
   const woSlider = $('point-walloffset');
   const mxSlider = $('point-terrainmix');
@@ -1526,6 +1616,17 @@ function syncSelectedPointControls() {
   if (mxSlider) {
     mxSlider.value = String(Math.round(mx * 100));
     $('val-point-terrainmix').textContent = formatTerrainMixLabel(mx);
+  }
+
+  const bkSlider = $('point-bank');
+  if (bkSlider) {
+    const bk = getPointBank(info.pt);
+    const host = info.kind === 'branch' ? (state.mapDef.branches || [])[info.branchIdx] : state.mapDef;
+    const bankOn = normalizeGrade(host && host.grade).bank;
+    bkSlider.max = String(SPLINE_BANK_MAX);
+    bkSlider.value = String(bk);
+    $('val-point-bank').textContent = `${formatBankLabel(bk, hw)}${pointBankDetail(info)}`;
+    setRowDisabled('row-point-bank', 'point-bank', !bankOn);
   }
 
   const makeStartBtn = $('btn-make-start-line');
@@ -1582,7 +1683,422 @@ function syncSplineTargetControls() {
   if (branchActions) branchActions.classList.toggle('hidden', target.kind !== 'branch');
   const joinBtn = $('btn-join-closest-branch');
   if (joinBtn) joinBtn.disabled = branches.length < 2;
+  syncGradeControls();
   syncSelectedPointControls();
+  scheduleGradePreview();
+}
+
+// ---------------------------------------------------------------------------
+// Road grading: controls, live preview session, stamp commit
+// ---------------------------------------------------------------------------
+// A session grades the active spline from a snapshot S of the heightmap into state.heightFloat,
+// so the 2D heights, the heat map and the 3D view all show the result. Every recompute restores
+// the previous rect from S first, so previews never accumulate. Stamp commits (undo restores
+// `base`, the terrain before the session); Esc / Discard / mode switch / undo restore `base`.
+
+function gradeHostFor(target) {
+  const geo = getSplineGeometry(state.mapDef, target);
+  return geo ? geo.host : null;
+}
+
+function stampOptions() {
+  return {
+    addWalls: $('chk-stamp-walls') ? $('chk-stamp-walls').checked : true,
+    addCenterMarkings: $('chk-stamp-center') ? $('chk-stamp-center').checked : false,
+    addEdgeStripes: $('chk-stamp-edges') ? $('chk-stamp-edges').checked : false,
+    gradeTerrain: $('chk-stamp-grade') ? $('chk-stamp-grade').checked : true,
+  };
+}
+
+function gradePreviewWanted() {
+  return Boolean(
+    state.mapDef &&
+      state.heightFloat &&
+      state.mode === 'spline' &&
+      $('chk-grade-preview')?.checked &&
+      stampOptions().gradeTerrain
+  );
+}
+
+function unionRect(a, b) {
+  if (!a) return b ? { ...b } : null;
+  if (!b) return { ...a };
+  return { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
+}
+
+function copyRectInto(dst, src, rect) {
+  if (!rect) return;
+  const w = state.width;
+  for (let y = rect.y0; y <= rect.y1; y++) {
+    dst.set(src.subarray(y * w + rect.x0, y * w + rect.x1 + 1), y * w + rect.x0);
+  }
+}
+
+function extractRect(src, rect) {
+  const w = state.width;
+  const rw = rect.x1 - rect.x0 + 1;
+  const out = new Float32Array(rw * (rect.y1 - rect.y0 + 1));
+  for (let y = rect.y0; y <= rect.y1; y++) out.set(src.subarray(y * w + rect.x0, y * w + rect.x1 + 1), (y - rect.y0) * rw);
+  return out;
+}
+
+function pasteRect(dst, rect, data) {
+  const w = state.width;
+  const rw = rect.x1 - rect.x0 + 1;
+  for (let y = rect.y0; y <= rect.y1; y++) dst.set(data.subarray((y - rect.y0) * rw, (y - rect.y0 + 1) * rw), y * w + rect.x0);
+}
+
+function flushHeightRect(rect) {
+  if (!rect) return;
+  syncHeightFloatToImageData(state, rect.x0, rect.y0, rect.x1, rect.y1);
+  flushDirtyRect(['height'], rect);
+}
+
+/** Forget sessions and restore records (new map loaded: the buffers are replaced). */
+function resetGradeState() {
+  state.gradeSession = null;
+  state.gradeRecords.clear();
+  state.gradeAnswers.clear();
+  state.heightGen++;
+  state.lastGradeStats = null;
+  updateGradeReadout();
+}
+
+function openGradeSession(target) {
+  if (!state.mapDef || !state.heightFloat) return null;
+  const host = gradeHostFor(target);
+  if (!host) return null;
+  const base = state.heightFloat.slice();
+  const S = base.slice();
+  let rect = null;
+  // Same editor session, nothing else touched the heights since this spline's last stamp:
+  // grade from the terrain as it was before that stamp, so a re-stamp is exact.
+  const rec = state.gradeRecords.get(target);
+  let restored = false;
+  if (rec && rec.heightGen === state.heightGen) {
+    pasteRect(S, rec.rect, rec.before);
+    rect = { ...rec.rect };
+    restored = true;
+  }
+  let override = null;
+  if (!restored && host.stamped) {
+    let answer = state.gradeAnswers.get(target);
+    if (!answer) {
+      const st = host.stamped;
+      const smoothTxt = st.smooth ? `${Math.round((Number(st.smoothStrength) || 0) * 100)}%` : 'off';
+      const ok = window.confirm(
+        `This road was already graded in an earlier session (cut ${Number(st.cutDepth) || 0}, smoothing ${smoothTxt}).\n\n` +
+          'Grading again starts from the current ground, so cut and smoothing add up.\n\n' +
+          'OK = grade again with the current settings\n' +
+          'Cancel = re-level only (Cut 0 and no smoothing for this stamp; banking and walls still apply)'
+      );
+      answer = ok ? 'again' : 'relevel';
+      state.gradeAnswers.set(target, answer);
+    }
+    if (answer === 'relevel') override = { smooth: false, cutDepth: 0 };
+  }
+  return { target, base, S, rect, dirty: rect ? { ...rect } : null, result: null, override, overlay: null, ms: 0 };
+}
+
+function buildGradeOverlay(ses) {
+  const r = ses.rect;
+  if (!r) {
+    ses.overlay = null;
+    return;
+  }
+  const rw = r.x1 - r.x0 + 1;
+  const rh = r.y1 - r.y0 + 1;
+  let ov = ses.overlay;
+  if (!ov || ov.canvas.width !== rw || ov.canvas.height !== rh) {
+    const off = createOffscreen(rw, rh);
+    ov = { canvas: off.canvas, ctx: off.ctx, img: off.ctx.createImageData(rw, rh) };
+  }
+  const q = (Number(state.mapDef.maxHeight) || 44) / 255;
+  const data = ov.img.data;
+  const hf = state.heightFloat;
+  const S = ses.S;
+  const w = state.width;
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      const i = (r.y0 + y) * w + (r.x0 + x);
+      const d = hf[i] - S[i];
+      const o = (y * rw + x) * 4;
+      if (Math.abs(d) <= q) {
+        data[o + 3] = 0;
+        continue;
+      }
+      const a = Math.round(Math.min(1, Math.abs(d) / 8) * 120 + 30);
+      if (d < 0) {
+        data[o] = 255;
+        data[o + 1] = 70;
+        data[o + 2] = 60;
+      } else {
+        data[o] = 70;
+        data[o + 1] = 150;
+        data[o + 2] = 255;
+      }
+      data[o + 3] = a;
+    }
+  }
+  ov.ctx.putImageData(ov.img, 0, 0);
+  ov.x = r.x0;
+  ov.y = r.y0;
+  ses.overlay = ov;
+}
+
+let gradeTrailing3D = 0;
+function recomputeGradeSession() {
+  const ses = state.gradeSession;
+  if (!ses) return;
+  const t0 = performance.now();
+  const prev = ses.rect;
+  if (prev) copyRectInto(state.heightFloat, ses.S, prev);
+  const res = gradeSplineHeights(state, ses.target, {
+    src: ses.S,
+    addWalls: stampOptions().addWalls,
+    override: ses.override,
+  });
+  ses.result = res;
+  ses.rect = res.rect;
+  const touched = unionRect(prev, res.rect);
+  ses.dirty = unionRect(ses.dirty, touched);
+  flushHeightRect(touched);
+  ses.ms = performance.now() - t0;
+  buildGradeOverlay(ses);
+  state.lastGradeStats = res.stats ? { ...res.stats, ms: ses.ms, override: ses.override } : null;
+  updateGradeReadout();
+  sync3DThrottled(false);
+  clearTimeout(gradeTrailing3D);
+  gradeTrailing3D = setTimeout(() => sync3D(false), 160);
+  render2D();
+}
+
+let gradeTimer = 0;
+let gradeLastRun = 0;
+/**
+ * Recompute the preview soon (throttled to ~12/s with a trailing run). Sessions open only in the
+ * deferred run, never mid-way through an undo restoring layers.
+ */
+function scheduleGradePreview() {
+  clearTimeout(gradeTimer);
+  if (!gradePreviewWanted()) {
+    if (state.gradeSession) cancelGradeSession();
+    return;
+  }
+  const wait = Math.max(0, 80 - (performance.now() - gradeLastRun));
+  gradeTimer = setTimeout(() => requestAnimationFrame(runGradePreview), wait);
+}
+
+function runGradePreview() {
+  if (!gradePreviewWanted()) {
+    if (state.gradeSession) cancelGradeSession();
+    return;
+  }
+  const target = state.splineTarget || 'main';
+  if (state.gradeSession && state.gradeSession.target !== target) cancelGradeSession();
+  if (!state.gradeSession) {
+    state.gradeSession = openGradeSession(target);
+    if (!state.gradeSession) return;
+    $('btn-grade-discard')?.classList.remove('hidden');
+  }
+  gradeLastRun = performance.now();
+  recomputeGradeSession();
+}
+
+/** Restore the terrain from before the session. */
+function cancelGradeSession() {
+  const ses = state.gradeSession;
+  clearTimeout(gradeTimer);
+  if (!ses) return;
+  state.gradeSession = null;
+  if (ses.dirty) {
+    copyRectInto(state.heightFloat, ses.base, ses.dirty);
+    flushHeightRect(ses.dirty);
+  }
+  $('btn-grade-discard')?.classList.add('hidden');
+  updateGradeReadout();
+  sync3D(false);
+  render2D();
+}
+
+function discardGradePreview() {
+  const chk = $('chk-grade-preview');
+  if (chk) chk.checked = false;
+  cancelGradeSession();
+  showToast('Grading preview discarded', 1400);
+}
+
+/** Before saving: a preview must be stamped or discarded so no preview height reaches a PNG. */
+function settleGradePreviewBeforeSave() {
+  if (!state.gradeSession) return;
+  const keep = window.confirm('Stamp the previewed road grading before saving?\n\nOK = stamp it\nCancel = discard the preview');
+  if (keep) commitSplineStamp();
+  else discardGradePreview();
+}
+
+function splineLabel(target) {
+  return target.startsWith('branch:') ? `Branch #${Number(target.slice(7)) + 1}` : 'Main Spline';
+}
+
+/** Stamp the active spline: grading (unless Grade terrain is off) + surface / visual paint. */
+function commitSplineStamp() {
+  if (!state.mapDef) return;
+  const target = state.splineTarget || 'main';
+  const opts = stampOptions();
+
+  if (!opts.gradeTerrain) {
+    // Paint only (and the old WALL ring height), exactly like before grading existed.
+    cancelGradeSession();
+    const layers = opts.addWalls ? ['map', 'surface', 'height'] : ['map', 'surface'];
+    const before = captureSnapshot(layers);
+    const rect = stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, opts);
+    flushDirtyRect(layers, rect);
+    pushUndo(before);
+    sync3D(opts.addWalls);
+    render2D();
+    showToast(`Stamped ${splineLabel(target)} (paint only${opts.addWalls ? ', walls' : ''})`, 2200);
+    return;
+  }
+
+  let ses = state.gradeSession;
+  if (ses && ses.target !== target) {
+    cancelGradeSession();
+    ses = null;
+  }
+  if (!ses) {
+    ses = openGradeSession(target);
+    if (!ses) return;
+    state.gradeSession = ses;
+  }
+  clearTimeout(gradeTimer);
+  recomputeGradeSession(); // always grade with the latest settings
+  const res = ses.result;
+  if (!res || !res.rect) {
+    cancelGradeSession();
+    showToast(`${splineLabel(target)} has too few points to stamp`, 2200);
+    return;
+  }
+
+  const before = {
+    layers: {
+      map: new Uint8ClampedArray(state.mapImageData.data),
+      surface: new Uint8ClampedArray(state.surfaceImageData.data),
+      height: ses.base,
+      mapDef: structuredClone(state.mapDef),
+    },
+  };
+  // Grading ran on the pre-paint surface (WALL ring exclusions); now paint, without the old
+  // centreline-based WALL heights.
+  const paintRect = stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, { ...opts, skipWallHeights: true });
+  flushDirtyRect(['map', 'surface'], paintRect);
+  flushHeightRect(ses.dirty);
+
+  const host = gradeHostFor(target);
+  const g = normalizeGrade(host && host.grade);
+  if (host) {
+    host.stamped = ses.override
+      ? { cutDepth: 0, smooth: false, smoothStrength: g.smoothStrength }
+      : { cutDepth: g.cutDepth, smooth: g.smooth, smoothStrength: g.smoothStrength };
+  }
+  state.gradeSession = null;
+  $('btn-grade-discard')?.classList.add('hidden');
+  pushUndo(before);
+  // Re-stamping this spline later in this editor session starts from the pre-stamp terrain.
+  state.gradeRecords.set(target, { rect: { ...res.rect }, before: extractRect(ses.S, res.rect), heightGen: state.heightGen });
+  sync3D(true);
+  updateGradeReadout();
+  render2D();
+  const notes = [];
+  if (g.smooth && !ses.override) notes.push(`smooth ${Math.round(g.smoothStrength * 100)}%`);
+  if (g.bank) notes.push('banked');
+  if (g.cutDepth > 0 && !ses.override) notes.push(`cut ${g.cutDepth}`);
+  if (ses.override) notes.push('re-level only');
+  showToast(`Stamped ${splineLabel(target)}: graded${notes.length ? ` (${notes.join(', ')})` : ''}${opts.addWalls ? ' + walls' : ''}`, 2400);
+  if (gradePreviewWanted()) scheduleGradePreview();
+}
+
+function updateGradeReadout() {
+  const el = $('grade-readout');
+  if (!el) return;
+  const st = state.lastGradeStats;
+  if (!st) {
+    el.textContent = 'Preview grading to see wall slopes.';
+    return;
+  }
+  const lines = [];
+  const prefix = state.gradeSession ? '' : 'Last stamp: ';
+  if (st.walls) {
+    const L = classifyWallSlope(st.walls.left);
+    const R = classifyWallSlope(st.walls.right);
+    lines.push(`${prefix}Walls L ${st.walls.left.toFixed(2)} ${L.label}`);
+    lines.push(`Walls R ${st.walls.right.toFixed(2)} ${R.label}`);
+  }
+  lines.push(`Cut max ${st.maxCut.toFixed(1)} · Fill max ${st.maxFill.toFixed(1)} · ${Math.round(st.ms || 0)} ms`);
+  const warn = [];
+  if (st.clippedLow) warn.push(`${st.clippedLow} px clipped at 0 (less cut, or raise Max Height)`);
+  if (st.clippedHigh) warn.push(`${st.clippedHigh} px clipped at Max Height`);
+  if (st.junctionSteps) warn.push(`${st.junctionSteps} step px where this road meets another`);
+  if (st.steps) warn.push(`${st.steps} step px inside the road (overlapping bend?)`);
+  if (st.clampedPoints && st.clampedPoints.length) warn.push(`Bank capped at point${st.clampedPoints.length > 1 ? 's' : ''} ${st.clampedPoints.join(', ')}`);
+  if (st.override) warn.push('Re-level only (graded in an earlier session)');
+  el.innerHTML = '';
+  el.appendChild(document.createTextNode(lines.join('\n')));
+  for (const w of warn) {
+    const span = document.createElement('span');
+    span.className = 'warn';
+    span.textContent = `\n⚠ ${w}`;
+    el.appendChild(span);
+  }
+}
+
+function setRowDisabled(rowId, inputId, disabled) {
+  const row = $(rowId);
+  const input = $(inputId);
+  if (row) row.classList.toggle('is-disabled', disabled);
+  if (input) input.disabled = disabled;
+}
+
+/** Show the active spline's grading settings (stored values survive the checkboxes). */
+function syncGradeControls() {
+  if (!state.mapDef || !$('chk-grade-smooth')) return;
+  const target = getActiveSplineTarget();
+  const host = target.kind === 'branch' ? target.branch : state.mapDef;
+  const g = normalizeGrade(host.grade);
+  $('chk-grade-smooth').checked = g.smooth;
+  $('grade-smooth-strength').value = String(Math.round(g.smoothStrength * 100));
+  $('val-grade-smooth-strength').textContent = `${Math.round(g.smoothStrength * 100)}%`;
+  setRowDisabled('row-grade-smooth-strength', 'grade-smooth-strength', !g.smooth);
+  $('chk-grade-bank').checked = g.bank;
+  $('grade-cut').max = String(CUT_DEPTH_MAX);
+  $('grade-cut').value = String(g.cutDepth);
+  $('val-grade-cut').textContent = g.cutDepth > 0 ? `${g.cutDepth.toFixed(1)} u` : '0';
+  const isMain = target.kind !== 'branch';
+  $('grade-taper').max = String(CUT_TAPER_MAX);
+  $('grade-taper').value = String(g.cutTaper);
+  $('val-grade-taper').textContent = isMain ? 'branches only' : (g.cutTaper > 0 ? `${Math.round(g.cutTaper)} wu` : 'Off');
+  setRowDisabled('row-grade-taper', 'grade-taper', isMain);
+}
+
+/** Curve / effective-bank text for the selected point's label. */
+function pointBankDetail(info) {
+  const target = info.kind === 'branch' ? `branch:${info.branchIdx}` : 'main';
+  const geo = getSplineGeometry(state.mapDef, target);
+  if (!geo) return '';
+  const g = normalizeGrade(geo.host.grade);
+  const banks = computeControlBanks({
+    pts: geo.pts,
+    closed: geo.closed,
+    samplesPerSegment: GRADE_SPS,
+    controlPoints: geo.controlPoints,
+    bankOn: true,
+  });
+  const c = banks.curvature[info.index] || 0;
+  const dir = Math.abs(c) < 0.05 ? 'straight' : `${c > 0 ? 'right' : 'left'} curve ${Math.round(Math.abs(c) * 100)}%`;
+  if (!g.bank) return ` · ${dir} · Bank Roads off`;
+  const sig = Math.abs(banks.sigma[info.index] || 0);
+  const deg = Math.round((Math.atan(sig) * 180) / Math.PI);
+  const capped = banks.clamped.includes(info.index) ? ' (capped)' : '';
+  return ` · ${dir} → ${deg}\u00b0${capped}`;
 }
 
 function splitBranchAtIndex(idx) {
@@ -2101,6 +2617,7 @@ function updateScenerySwatchUI() {
 }
 
 function setMode(mode) {
+  if (mode !== 'spline') cancelGradeSession();
   state.mode = mode;
   document.querySelectorAll('#mode-buttons .mode-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.mode === mode);
@@ -2122,9 +2639,13 @@ function setMode(mode) {
     setLayerVis('structures', true);
   } else if (mode === 'dummycar' && !state.layers.dummyCars.visible) {
     setLayerVis('dummyCars', true);
+  } else if (mode === 'flagpole' && !state.layers.flagPoles.visible) {
+    setLayerVis('flagPoles', true);
   }
   if (mode === 'structure') structureTool.syncPanel();
   if (mode === 'dummycar') dummyCarTool.syncPanel();
+  if (mode === 'flagpole') flagPoleTool.syncPanel();
+  if (mode === 'spline') scheduleGradePreview();
   render2D();
 }
 
@@ -2382,35 +2903,16 @@ function bindUI() {
   $('btn-snap-start').addEventListener('click', snapStart);
   $('btn-snap-start-left').addEventListener('click', snapStart);
 
-  // Stamp active spline only to track (driven by Point Terrain Mix blend + optional wall heights & road markings)
-  $('btn-stamp-spline').addEventListener('click', () => {
-    if (!state.mapDef) return;
-    const addWalls = $('chk-stamp-walls') ? $('chk-stamp-walls').checked : true;
-    const addCenterMarkings = $('chk-stamp-center') ? $('chk-stamp-center').checked : false;
-    const addEdgeStripes = $('chk-stamp-edges') ? $('chk-stamp-edges').checked : false;
-    const layers = addWalls ? ['map', 'surface', 'height'] : ['map', 'surface'];
-    const before = captureSnapshot(layers);
-    const target = state.splineTarget || 'main';
-    const rect = stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, {
-      addWalls,
-      addCenterMarkings,
-      addEdgeStripes,
-    });
-    flushDirtyRect(layers, rect);
-    pushUndo(before);
-    sync3D(false);
-    render2D();
-    const label = target.startsWith('branch:') ? `Branch #${Number(target.slice(7)) + 1}` : 'Main Spline';
-    showToast(
-      addWalls
-        ? `Stamped ${label} from Terrain Mix onto visual + surface + wall height layers`
-        : `Stamped ${label} from Terrain Mix (no walls)`,
-      2200
-    );
-  });
+  // Stamp the active spline: road grading (heights) + Terrain Mix surface / visual paint.
+  $('btn-stamp-spline').addEventListener('click', () => commitSplineStamp());
+  $('btn-grade-discard')?.addEventListener('click', () => discardGradePreview());
+  $('chk-grade-preview')?.addEventListener('change', () => scheduleGradePreview());
+  $('chk-stamp-grade')?.addEventListener('change', () => scheduleGradePreview());
+  $('chk-stamp-walls')?.addEventListener('change', () => scheduleGradePreview());
 
   const applyMaxHeightChange = (rawVal) => {
     if (!state.mapDef) return;
+    cancelGradeSession();
     const newMaxH = clamp(Number(rawVal) || 44, 4, 300);
     const oldMaxH = Math.max(1, Number(state.mapDef.maxHeight) || 44);
     if (Math.abs(newMaxH - oldMaxH) < 1e-4) {
@@ -2519,6 +3021,75 @@ function bindUI() {
   bindSplineSizingSlider('spline-halfwidth', 'val-spline-halfwidth', 'trackHalfWidth', 'halfWidth', 'meta-halfwidth', [12, 120], [12, 80]);
   bindSplineSizingSlider('spline-walloffset', 'val-spline-walloffset', 'wallOffset', 'wallOffset', 'meta-walloffset', [20, 180], [18, 120]);
 
+  // Road grading controls: stored per spline in `grade`, unchecked features keep their values.
+  const editActiveGrade = (mutate) => {
+    const target = getActiveSplineTarget();
+    const host = target.kind === 'branch' ? target.branch : state.mapDef;
+    const g = normalizeGrade(host.grade);
+    mutate(g);
+    host.grade = g;
+    syncGradeControls();
+    syncSelectedPointControls();
+    scheduleGradePreview();
+    render2D();
+  };
+  const bindGradeCheckbox = (id, key) => {
+    $(id)?.addEventListener('change', (e) => {
+      if (!state.mapDef) return;
+      const before = captureSnapshot(['mapDef']);
+      editActiveGrade((g) => {
+        g[key] = Boolean(e.target.checked);
+      });
+      pushUndo(before);
+    });
+  };
+  const bindGradeSlider = (id, toValue) => {
+    const el = $(id);
+    if (!el) return;
+    let beforeSnap = null;
+    el.addEventListener('pointerdown', () => {
+      if (state.mapDef) beforeSnap = captureSnapshot(['mapDef']);
+    });
+    el.addEventListener('input', (e) => {
+      if (!state.mapDef) return;
+      if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+      editActiveGrade((g) => toValue(g, Number(e.target.value)));
+    });
+    el.addEventListener('change', () => {
+      if (beforeSnap) {
+        pushUndo(beforeSnap);
+        beforeSnap = null;
+      }
+    });
+  };
+  bindGradeCheckbox('chk-grade-smooth', 'smooth');
+  bindGradeCheckbox('chk-grade-bank', 'bank');
+  bindGradeSlider('grade-smooth-strength', (g, v) => {
+    g.smoothStrength = clamp(Math.round(v) / 100, 0, 1);
+  });
+  bindGradeSlider('grade-cut', (g, v) => {
+    g.cutDepth = clamp(Math.round(v * 2) / 2, 0, CUT_DEPTH_MAX);
+  });
+  bindGradeSlider('grade-taper', (g, v) => {
+    g.cutTaper = clamp(Math.round(v), 0, CUT_TAPER_MAX);
+  });
+  // Any other spline-panel or branch-inspector edit (widths, offsets, split/join, flip...) re-runs
+  // an open preview; a no-op when the preview is off.
+  const splinePanel = document.querySelector('[data-for-mode="spline"]');
+  if (splinePanel) {
+    splinePanel.addEventListener('input', () => scheduleGradePreview());
+    splinePanel.addEventListener('click', (e) => {
+      if (e.target && e.target.tagName === 'BUTTON' && e.target.id !== 'btn-stamp-spline' && e.target.id !== 'btn-grade-discard') {
+        scheduleGradePreview();
+      }
+    });
+  }
+  const branchesList = $('branches-list');
+  if (branchesList) {
+    branchesList.addEventListener('input', () => scheduleGradePreview());
+    branchesList.addEventListener('change', () => scheduleGradePreview());
+  }
+
   const bindPointSizingSlider = (sliderId, valId, propKey) => {
     let beforeSnap = null;
     const slider = $(sliderId);
@@ -2573,6 +3144,35 @@ function bindUI() {
     }
   }
 
+  {
+    let beforeSnap = null;
+    const bkSlider = $('point-bank');
+    if (bkSlider) {
+      bkSlider.addEventListener('pointerdown', () => {
+        if (state.mapDef) beforeSnap = captureSnapshot(['mapDef']);
+      });
+      bkSlider.addEventListener('input', (e) => {
+        const info = getSelectedSplinePoint();
+        if (!info) return;
+        if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+        const bank = Math.round(clamp(Number(e.target.value) || 0, 0, SPLINE_BANK_MAX) * 2) / 2;
+        if (bank > 0) info.pt.bank = bank;
+        else delete info.pt.bank;
+        const hw = Number.isFinite(Number(info.pt.halfWidth)) ? Number(info.pt.halfWidth) : info.defHalfW;
+        $('val-point-bank').textContent = formatBankLabel(bank, hw);
+        syncSelectedPointControls();
+        scheduleGradePreview();
+        render2D();
+      });
+      bkSlider.addEventListener('change', () => {
+        if (beforeSnap) {
+          pushUndo(beforeSnap);
+          beforeSnap = null;
+        }
+      });
+    }
+  }
+
   $('btn-reset-point-sizing')?.addEventListener('click', () => {
     const info = getSelectedSplinePoint();
     if (!info) return;
@@ -2580,8 +3180,10 @@ function bindUI() {
     delete info.pt.halfWidth;
     delete info.pt.wallOffset;
     delete info.pt.terrainMix;
+    delete info.pt.bank;
     pushUndo(before);
     syncSelectedPointControls();
+    scheduleGradePreview();
     render2D();
   });
 
@@ -2731,8 +3333,9 @@ async function boot() {
   bindUI();
   structureTool.bindPanel();
   dummyCarTool.bindPanel();
+  flagPoleTool.bindPanel();
   resize2DCanvas();
-  await Promise.all([refreshMapList(), structureTool.loadTextureList()]);
+  await Promise.all([refreshMapList(), structureTool.loadTextureList(), flagPoleTool.loadImageList()]);
   const firstVal = $('map-select').value;
   if (firstVal && firstVal.includes(':')) {
     const [source, id] = firstVal.split(':');

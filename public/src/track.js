@@ -16,6 +16,7 @@ import {
   STRUCTURE_STEP_TOLERANCE,
 } from './structures.js';
 import { buildDummyCars } from './dummy-cars.js';
+import { buildFlagPoles } from './flag-poles.js';
 import { minLaunchSpeedToClear } from './sim/jump-predictor.js';
 
 const STRUCTURE_GRID_CELL = 32;
@@ -26,6 +27,7 @@ export class Track {
     this.width = trackSurface.width;
     this.height = trackSurface.height;
     this.surfaceData = trackSurface.data;
+    this.wallSeamsRepaired = this._repairWallSeams();
     this.mudData = trackMud ? trackMud.data : null;
     this.isRain = Boolean(this.mudData);
     this.heightValues = trackHeight ? trackHeight.values : null;
@@ -122,6 +124,23 @@ export class Track {
     // Parked dummy cars sit on ground incl. roofs, so they are seated after structures.
     this.dummyCars = [];
     this.setDummyCars(mapDef.dummyCars || []);
+
+    // Flag poles: thin colliders on the ground incl. roofs; the flag is cosmetic.
+    this.flagPoles = [];
+    this.setFlagPoles(mapDef.flagPoles || []);
+  }
+
+  /**
+   * (Re)build flag poles. Each pole's collision circle lives in collidableScenery
+   * (type FLAG_POLE), so physics and AI treat it like other static obstacles.
+   */
+  setFlagPoles(defs) {
+    this.collidableScenery = this.collidableScenery.filter((s) => !s.flagPole);
+    this.flagPoles = buildFlagPoles(defs, (x, y) => this.getHeightAt(x, y));
+    for (const pole of this.flagPoles) {
+      for (const c of pole.collision) this.collidableScenery.push(c);
+    }
+    return this.flagPoles;
   }
 
   /**
@@ -135,6 +154,71 @@ export class Track {
       for (const c of car.collision) this.collidableScenery.push(c);
     }
     return this.dummyCars;
+  }
+
+  /**
+   * Wall seams: an out-of-bounds sliver at most two pixels thick that touches a wall and
+   * drivable ground takes the colour of the nearest drivable pixel. Anti-aliased or resampled
+   * wall edges (wall red fading into dark ground) decode as OUT_OF_BOUNDS along the road side of
+   * the wall, an invisible kill line a car meets when it scrapes or bounces off the wall. Real
+   * out-of-bounds areas are wide bands and are left alone. Runs once, in place, before anything
+   * else reads the surface, so every consumer (physics, AI, online server, track digest) agrees.
+   * Returns the number of pixels repaired.
+   */
+  _repairWallSeams() {
+    const w = this.width;
+    const h = this.height;
+    const d = this.surfaceData;
+    if (!d || !(w > 0) || !(h > 0) || d.length < w * h * 4) return 0;
+    const FREE = 0;
+    const WALL = 1;
+    const OOB = 2;
+    const cls = new Uint8Array(w * h);
+    let anyOob = false;
+    for (let p = 0, i = 0; p < w * h; p++, i += 4) {
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      if (r > 200 && g < 60 && b < 60) cls[p] = WALL;
+      else if (r > 90 && r <= 180 && g < 50 && b < 50) { cls[p] = OOB; anyOob = true; }
+    }
+    if (!anyOob) return 0;
+    const SEAM_MAX_OOB = 10; // of the 25 pixels in a 5x5 window: a band at most ~2 px thick
+    const fixes = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (cls[y * w + x] !== OOB) continue;
+        let oob = 0;
+        let wall = 0;
+        let free = -1;
+        let freeD2 = Infinity;
+        for (let dy = -2; dy <= 2; dy++) {
+          const yy = y + dy;
+          for (let dx = -2; dx <= 2; dx++) {
+            const xx = x + dx;
+            // Off the map is out of bounds.
+            if (xx < 0 || yy < 0 || xx >= w || yy >= h) { oob++; continue; }
+            const c = cls[yy * w + xx];
+            if (c === OOB) oob++;
+            else if (c === WALL) wall++;
+            else {
+              const d2 = dx * dx + dy * dy;
+              if (d2 < freeD2) { freeD2 = d2; free = yy * w + xx; }
+            }
+          }
+        }
+        if (oob <= SEAM_MAX_OOB && wall > 0 && free >= 0) fixes.push(y * w + x, free);
+      }
+    }
+    for (let k = 0; k < fixes.length; k += 2) {
+      const to = fixes[k] * 4;
+      const from = fixes[k + 1] * 4;
+      d[to] = d[from];
+      d[to + 1] = d[from + 1];
+      d[to + 2] = d[from + 2];
+      d[to + 3] = d[from + 3];
+    }
+    return fixes.length / 2;
   }
 
   /**

@@ -15,6 +15,7 @@ npm run init-db                        # Initialize SQLite schema (db/init.sql -
 npm run migrate                        # Run init-db + all db/migrate-*.js scripts
 npm run generate-assets                # Regenerate all track PNGs & 16-angle vehicle sprites in public/assets/
 npm run generate-structure-textures    # Create the starter structure textures in public/assets/structures/ (keeps existing files; --force overwrites)
+npm run generate-flag-images           # Create the starter flag images in public/assets/flags/ (american-flag.png; --force overwrites)
 npm run map-editor                     # Standalone Map Editor (default http://127.0.0.1:3002), incl. Structures mode
 npm run garage-studio                  # Launch standalone Advanced Garage Studio (default http://127.0.0.1:3004)
 node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simulation across Blue Square maps
@@ -30,7 +31,9 @@ node tools/physics-lab/loopholes.mjs  # Exploit probes: armour stacking, overwei
 node tools/physics-lab/matrix.mjs     # Parallel AI time-trial matrix, 5 builds x 18 maps x 5 seeds vs c89c504: Phase 9 targets, DNFs, damage, dominance (--set premades, --cost-base <c89c504 checkout> for side-by-side tick cost)
 node tools/test-garage-readout.mjs     # Garage top speed / launch vs what every reference build really does on flat pavement
 node tools/test-flight.mjs             # Flight invariants, incl. crest release with downforce = the predictor the AI plans with
+node tools/test-wall-clip.mjs          # Wall contact never means OOB: hits, wall-top landings and shoves stay on the approach side; clean flights over still OOB; wall seams repaired on load
 node tools/test-leaderboard-version.mjs # Leaderboard physics_version: archive legacy rows, seed/record/replay under v5, par-time copies agree
+node tools/test-road-grade.mjs         # Map editor road grading (brushes.js gradeSplineHeights + road-grade.js): smoothing/cut/bank/wall rules, no accumulation, overlap precedence, reference builds through graded channels
 ```
 
 See `PHYSICS_TUNING.md` for the Proving Ground, the physics-lab tools and how to tune constants or parts. See `PHYSICS_ROLLOUT.md` for deploying physics v5, the smoke checklist and rollback.
@@ -61,6 +64,7 @@ Imported by **both** the browser client and Node.js (`server/*.mjs`, `tools/*.mj
 - `public/src/track.js` — Runtime `Track` (surface/heightmap sampling, spline progress, branches, start grid, structures). `getHeightAt` includes structure roofs; `getTerrainHeightAt` is raw terrain.
 - `public/src/structures.js` — `mapDef.structures` geometry: normalize/clamp, 15° angle snap, lowest-ground base seating, roof/peak profile, push-out collision, mesh builder. Rendered by `mode7-webgl.js` (3D textured mesh) and `mode7.js` (software fallback); textures load via browser-only `structure-textures.js` from `public/assets/structures/`.
 - `public/src/dummy-cars.js` — `mapDef.dummyCars` parked vehicles: normalize, look (vehicle body + paint), ground seating, and two-circle collision items that `Track.setDummyCars` appends to `track.collidableScenery` (so physics/AI/online server need no extra paths). Renderers draw `options.dummyCars` through the racer sprite path (`getDummyCarSpriteSheet` in `assets.js` tints per body+paint). It reads `VEHICLES` lazily because config.js → physics.js → dummy-cars.js is an import cycle.
+- `public/src/flag-poles.js` — `mapDef.flagPoles`: normalize (15° heading snap, height clamp, image name), ground seating, and one thin collider per pole that `Track.setFlagPoles` appends to `track.collidableScenery` (a rule module, in the compat hash). The waving cloth is render-only in `public/src/flag-render.js` (`computeFlagCloth`, flag image loader for `public/assets/flags/`), drawn by `mode7-webgl.js` and `mode7.js` from `options.flagPoles` + `options.time`; tune the wave there without touching the compat hash.
 - `public/src/parts-data.js` — Chassis catalog, quality tiers, build stat calculator, and `PARTS_CATALOG` auto-discovered via `public/src/parts-registry.js` from `public/src/parts/<category>/*.js`, with deterministic plugin hooks in `public/src/part-hooks.js`. Stats go through soft caps (`softStatNorm`: linear in the middle 60%, smooth approach to 1.15 / 0, `statDetails` reports raw/effective/marginal); parts may declare `intrinsic` drawbacks that quality does not scale; chassis identity is `CHASSIS_PHYSICAL` (CdA, yaw inertia, ride height, axle ratio) applied in `applyBuildToSpec`, not stat bonuses. `tools/test-soft-caps.mjs` and `tools/test-build-legality.mjs` guard them.
 - `public/src/vehicle-templates.js` — Isomorphic shared vehicle template store backed by `public/data/vehicle-templates.json` (used by AI builds, teacher builds, Balance Sim, Garage Studio, and balance tests).
 - `public/src/physics.js` — 60 Hz arcade rallycross physics (`createRacer`, `stepRacerPhysics`, `resolveRacerCollisions`, `updateParticles`).
