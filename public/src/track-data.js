@@ -1626,6 +1626,8 @@ export const MAPS = [
       { tStart: 0.76, tEnd: 0.8, lateral: 26, halfWid: 8 },
     ],
     parTime: 185,
+    structures: [],
+    dummyCars: [],
   },
   {
     id: 'mach-canyon',

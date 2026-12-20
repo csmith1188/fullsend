@@ -15,6 +15,7 @@ import {
 import { VEHICLES, SPEED_TO_MPH, applyBuildToSpec } from '/shared/config.js';
 import { drivelineFromSpec, engineDriveForce, gearRpm, gearTable, gearedTopSpeed, GRAVITY } from '/shared/physics.js';
 import { instantiateTemplateBuild } from '/shared/vehicle-templates.js';
+import { buildReadout, readoutRows, buildLegalityProblems } from '/shared/build-readout.js';
 
 const GROUP_ORDER = ['ai', 'premade', 'benchmark', 'custom'];
 const GROUP_LABELS = {
@@ -213,9 +214,15 @@ export function initTemplateEditor({ showToast, setStatus }) {
     const build = instantiateTemplateBuild(tpl, previewQuality);
     const stats = computeBuildStats(build);
     const spec = applyBuildToSpec(VEHICLES[0], stats);
+    const readout = buildReadout(stats, spec);
+    // Shipped groups must pass tools/test-build-legality.mjs; judge the template at its own quality.
+    const legality = buildLegalityProblems(instantiateTemplateBuild(tpl), tpl.quality || 'STANDARD');
 
     // Readiness badge
-    if (!stats.isRaceReady) {
+    if (legality.length > 0 && tpl.group !== 'custom') {
+      readinessBadge.textContent = 'NOT LEGAL';
+      readinessBadge.className = 'badge badge-danger';
+    } else if (!stats.isRaceReady) {
       readinessBadge.textContent = 'INCOMPLETE';
       readinessBadge.className = 'badge badge-danger';
     } else if (stats.isOverweight) {
@@ -274,11 +281,14 @@ export function initTemplateEditor({ showToast, setStatus }) {
     const statBar = (label, norm, stars, raw, statKey, fillClass) => {
       const pct = Math.round(Math.max(0, Math.min(1, norm)) * 100);
       const b = STAT_BOUNDS[statKey];
+      // Soft caps: what one more point is still worth (1.0 in the linear middle, less near the caps).
+      const d = stats.statDetails && stats.statDetails[statKey];
+      const marginal = d && Number.isFinite(d.marginal) ? ` &bull; next pt ${d.marginal.toFixed(2)}x` : '';
       return `
         <div class="stat-bar-block">
           <div class="stat-bar-head">
             <span class="stat-bar-label">${label} (${stars.toFixed(1)}&#9733;)</span>
-            <span class="stat-bar-val">${raw >= 0 ? '+' : ''}${raw.toFixed(1)} pts [${b.min}..${b.max}]</span>
+            <span class="stat-bar-val">${raw >= 0 ? '+' : ''}${raw.toFixed(1)} pts [${b.min}..${b.max}]${marginal}</span>
           </div>
           <div class="bar-track"><div class="bar-fill ${fillClass}" style="width:${pct}%"></div></div>
         </div>`;
@@ -315,6 +325,27 @@ export function initTemplateEditor({ showToast, setStatus }) {
           <div class="kpi-val">$${retailCost.toLocaleString()}</div>
         </div>
       </div>
+
+      ${legality.length > 0 ? `
+      <section class="card card-warn">
+        <div class="card-title">${tpl.group === 'custom' ? 'Not legal to ship (fine for a custom draft)' : 'Not legal: test-build-legality will fail'}</div>
+        <ul class="problem-list">${legality.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+      </section>` : ''}
+
+      <section class="card">
+        <div class="card-title">Physics v5 Readout</div>
+        <div class="readout-rows">
+          ${readoutRows(readout).map(([k, v]) => `<div class="readout-row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Mechanical Profile (combined)</div>
+        ${readout.mech.length === 0
+          ? '<div class="hint-text">Neutral: no part changes the machine beyond its stat points.</div>'
+          : `<div class="readout-rows">${readout.mech.map((m) => `<div class="readout-row"><span title="${esc(m.field)}">${esc(m.label)}</span><span>${Number(m.value.toFixed(3))}</span></div>`).join('')}</div>`}
+        ${readout.chassis ? `<div class="hint-text" style="margin-top:6px">Chassis: CdA x${readout.chassis.cda}, yaw inertia x${readout.chassis.yawInertia}, ride height ${readout.chassis.clearance >= 0 ? '+' : ''}${readout.chassis.clearance}, axle ratio x${readout.chassis.axleRatio}</div>` : ''}
+      </section>
 
       <section class="card">
         <div class="card-title">Weight Budget</div>
@@ -542,8 +573,13 @@ export function initTemplateEditor({ showToast, setStatus }) {
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
       dirty = false;
-      setStatus(`Saved ${data.count} templates`);
-      showToast(`Saved ${data.count} templates to public/data/vehicle-templates.json`);
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      setStatus(`Saved ${data.count} templates${warnings.length ? ` (${warnings.length} legality warning${warnings.length > 1 ? 's' : ''})` : ''}`);
+      if (warnings.length) {
+        showToast(`Saved, but these shipped builds are not legal: ${warnings.join(' | ')}`, true);
+      } else {
+        showToast(`Saved ${data.count} templates to public/data/vehicle-templates.json`);
+      }
     } catch (err) {
       setStatus('Save failed');
       showToast(`Template save failed: ${err.message}`, true);

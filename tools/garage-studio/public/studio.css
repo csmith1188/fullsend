@@ -686,3 +686,44 @@ body {
   border-color: var(--danger);
   background: #33101b;
 }
+
+/* Physics v5 readout, combined mech profile and legality (template editor) */
+.readout-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+}
+
+.readout-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.readout-row span:first-child {
+  color: var(--muted, #8b9ab4);
+}
+
+.readout-row span:last-child {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.card-warn {
+  border-color: #b4532a;
+}
+
+.problem-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11px;
+  color: #ffb08a;
+}
+
+.mech-cell {
+  font-size: 10px;
+  color: var(--muted, #8b9ab4);
+  white-space: nowrap;
+}

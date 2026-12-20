@@ -13,8 +13,9 @@
 //    The velocity into the ground (along its normal) is removed; its size is the impact speed.
 //  - Landing damage = LANDING_DAMAGE * (impact - safe)^2. The suspension (Lift) raises the safe
 //    speed; Impact Armor scales the damage only, never the path.
-import { GRAVITY, LIFT_FACTOR_MAX } from './constants.js';
+import { GRAVITY, LIFT_FACTOR_MAX, RATED_REF_SPEED, MASS_MIN, MASS_MAX } from './constants.js';
 import { aeroForce, stepLongitudinal } from './driveline.js';
+import { mechOf } from './mech-profile.js';
 
 export const CONTACT_DROOP = 1.0;               // wu of droop before the wheels leave the ground
 export const CONTACT_UP_ACCEL = 3 * GRAVITY;    // most upward acceleration the suspension gives the body
@@ -40,6 +41,17 @@ export function notifyLanding(racer, info) {
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Downward acceleration on a grounded or drooping body at `speed`: gravity plus the build's
+ * downforce (spoilers, skirts), which grows with the square of speed and is shared by the mass.
+ * A car with downforce follows a crest that would float a car without it. In flight only gravity
+ * acts. The racer step and every crest planner read this one formula.
+ */
+export function contactGravity(spec, speed) {
+  return GRAVITY + GRAVITY * mechOf(spec, 'downforce') * (speed / RATED_REF_SPEED) ** 2 /
+    clamp(spec?.mass ?? 1, MASS_MIN, MASS_MAX);
 }
 
 /** Exact constant-gravity step (no integration error in the arc). */
@@ -140,14 +152,35 @@ export function airDragScale(speed, cda, mass, dt) {
  * Predict a flight with the racer step's own rules, along one direction.
  *   groundAt(d) -> ground height d wu past the launch point.
  * Starts airborne at height z0 above the datum with vertical speed vz0 and horizontal speed vh0.
- * Returns { t, distance, landZ, impactVz, impact (normal, uses landing slope), landSlope }.
+ * With `contactAccel` (contactGravity at the launch speed) it starts on the ground instead: the
+ * body drops on its drooping suspension under that acceleration, as the racer step does, and only
+ * flies (gravity alone) once it is more than CONTACT_DROOP above the ground. If the ground catches
+ * it first the car never left: `released` is false and the impact is 0.
+ * Returns { released, t, distance, landZ, impactVz, impact (normal, uses landing slope), landSlope }.
  */
-export function predictFlight({ z0, vz0, vh0, groundAt, cda = 1, mass = 1, dt = 1 / 60, maxT = 6 }) {
+export function predictFlight({ z0, vz0, vh0, groundAt, cda = 1, mass = 1, dt = 1 / 60, maxT = 6, contactAccel = null }) {
   let z = z0;
   let vz = vz0;
   let vh = vh0;
   let d = 0;
   let t = 0;
+  if (contactAccel != null) {
+    let released = false;
+    while (t < maxT) {
+      const nz = z + vz * dt - 0.5 * contactAccel * dt * dt;
+      const nd = d + vh * dt;
+      const g = groundAt(nd);
+      t += dt;
+      if (nz <= g) {
+        return { released: false, t, distance: nd, landZ: g, impactVz: 0, impact: 0, landSlope: 0, vh };
+      }
+      z = nz;
+      vz -= contactAccel * dt;
+      d = nd;
+      if (z - g > CONTACT_DROOP) { released = true; break; }
+    }
+    if (!released) return { released: false, t, distance: d, landZ: z, impactVz: 0, impact: 0, landSlope: 0, vh };
+  }
   while (t < maxT) {
     // Same order as the racer step: aero first, then the move.
     vh *= airDragScale(vh, cda, mass, dt);
@@ -168,6 +201,7 @@ export function predictFlight({ z0, vz0, vh0, groundAt, cda = 1, mass = 1, dt = 
       const landVz = vz + (nvz - vz) * hi;
       const landSlope = (groundAt(landD + NORMAL_PROBE) - groundAt(landD - NORMAL_PROBE)) / (2 * NORMAL_PROBE);
       return {
+        released: true,
         t: t + dt * hi,
         distance: landD,
         landZ: groundAt(landD),
@@ -182,7 +216,7 @@ export function predictFlight({ z0, vz0, vh0, groundAt, cda = 1, mass = 1, dt = 
     d = nd;
     t += dt;
   }
-  return { t, distance: d, landZ: z, impactVz: -vz, impact: Math.max(0, -vz), landSlope: 0, vh };
+  return { released: true, t, distance: d, landZ: z, impactVz: -vz, impact: Math.max(0, -vz), landSlope: 0, vh };
 }
 
 /** Vertical speed at a lip: the body leaves along the ground it was following. */

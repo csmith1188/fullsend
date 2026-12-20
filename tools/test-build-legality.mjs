@@ -5,10 +5,11 @@
 //   node tools/test-build-legality.mjs
 import assert from 'node:assert/strict';
 import { loadSim, labBuilds } from './physics-lab/lib.mjs';
+// The same rules Garage Studio applies when a template is edited or saved.
+import { buildLegalityProblems } from '../public/src/build-readout.js';
 
 const sim = await loadSim();
-const { parts, config, templates } = sim;
-const C = await import('../public/src/sim/constants.js');
+const { templates } = sim;
 const { makeStarterBuild } = await import('../server/player-service.mjs');
 
 const builds = labBuilds(sim);
@@ -17,27 +18,8 @@ const qualityOf = Object.fromEntries(templates.getAllTemplates().map((t) => [t.i
 let checked = 0;
 
 for (const [id, build] of Object.entries(builds)) {
-  assert.ok(parts.CHASSIS_CATALOG[build.chassisId], `${id}: unknown chassis ${build.chassisId}`);
-  const st = parts.computeBuildStats(build);
-  assert.ok(st.isRaceReady, `${id}: not race-ready (missing ${st.missingRequired.join(', ')})`);
-  assert.ok(!st.isOverweight, `${id}: overweight ${st.totalWeight} / ${st.maxWeight} lb`);
-  const classId = qualityOf[id] || 'STANDARD';
-  const elig = parts.checkBuildClassEligibility(build, classId);
-  assert.ok(elig.eligible, `${id}: has ${elig.violatingCount} part(s) above class ${classId}`);
-  for (const inst of parts.getAllInstalledParts(build)) {
-    const def = parts.PARTS_CATALOG[inst.partId];
-    assert.ok(def, `${id}: unknown part ${inst.partId}`);
-    const req = parts.checkPartRequirements(def, build, inst.quality);
-    assert.ok(!req || req.ok !== false, `${id}: ${inst.partId} requirements not met`);
-  }
-  for (const k of ['handlingNorm', 'liftNorm', 'powerNorm', 'torqueNorm']) {
-    assert.ok(st[k] > C.STAT_SOFT_FLOOR && st[k] < C.STAT_SOFT_CEILING, `${id}: ${k} ${st[k]} outside the soft caps`);
-  }
-  const spec = config.applyBuildToSpec(config.VEHICLES[0], st);
-  for (const k of ['P', 'T', 'Thigh', 'mass', 'cda', 'topSpeed', 'accel', 'handling', 'handlingFactor', 'liftFactor']) {
-    assert.ok(Number.isFinite(spec[k]) && spec[k] > 0, `${id}: spec.${k} = ${spec[k]}`);
-  }
-  assert.ok(spec.liftFactor < C.LIFT_FACTOR_MAX, `${id}: liftFactor ${spec.liftFactor} at the sanity bound`);
+  const problems = buildLegalityProblems(build, qualityOf[id] || 'STANDARD');
+  assert.deepEqual(problems, [], `${id}: ${problems.join('; ')}`);
   checked += 1;
 }
 

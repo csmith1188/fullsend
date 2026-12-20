@@ -710,7 +710,7 @@ export const SURFACE_PHYSICS = {
     color: '#d4823a',
     speedMult: 0.95,     // Smooth packed dirt: fast, 50% normal handling + full lift handling bonus, no lift damage
     accelMult: 0.92,
-    lateralGrip: 4.8,
+    lateralGrip: 6.1,
     drag: 0.70,
     rumble: 0.15,
     wearRate: 0.0,

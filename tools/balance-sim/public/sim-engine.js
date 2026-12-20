@@ -8,11 +8,14 @@ import { decodeTrackHeight } from '/shared/height-codec.js';
 import { computeBuildStats } from '/shared/parts-data.js';
 import {
   createRacer,
-  MANUAL_BOOST_WEAR_RATE,
   spawnTrackBoulders,
+  setDamageObserver,
+  DAMAGE_CAUSES,
 } from '/shared/physics.js';
 import { stepWorld } from '/shared/sim/world-step.js';
+import { simCompatHash } from '/shared/race-sim.js';
 import { initAIProfile, computeAIInput } from '/shared/ai.js';
+import { buildReadout } from '/shared/build-readout.js';
 
 export const FIXED_DT = 1 / 60;
 const TRAIL_SAMPLE_INTERVAL = 2; // Sample every 2 physics ticks (30 Hz)
@@ -26,6 +29,12 @@ for (const [name, code] of Object.entries(SURFACE_TYPES)) {
 
 export function getSurfaceName(code) {
   return SURFACE_NAME_BY_CODE[code] || `CODE_${code}`;
+}
+
+function emptyCauseTable() {
+  const out = {};
+  for (const cause of Object.values(DAMAGE_CAUSES)) out[cause] = 0;
+  return out;
 }
 
 function loadImage(url) {
@@ -199,6 +208,7 @@ export class BalanceSimEngine {
       const initZ = this.track.getHeightAt(slot.x, slot.y);
       const stats = computeBuildStats(entry.build);
       const spec = applyBuildToSpec(VEHICLES[0], stats);
+      const readout = buildReadout(stats, spec);
       const racer = createRacer(spec, slot, false, idx, initZ, 'AUTO', {
         build: entry.build,
         baseSpec: VEHICLES[0],
@@ -237,6 +247,7 @@ export class BalanceSimEngine {
         entry,
         stats,
         spec,
+        readout,
         racer,
         boulders,
         trail: [
@@ -266,6 +277,11 @@ export class BalanceSimEngine {
           brakeFrames: 0,
           fourWdToggles: 0,
           boulderHits: 0,
+          // Every integrity loss, by cause, from the simulation's single damage path (resolveDamage).
+          damageByCause: emptyCauseTable(),
+          damageEvents: emptyCauseTable(),
+          partBreakRestore: 0,
+          crestLiftFrames: 0,
           airTimeTotal: 0,
           airEvents: 0,
           wasAirborne: false,
@@ -315,57 +331,63 @@ export class BalanceSimEngine {
       if (input.toggle4wd) t.fourWdToggles++;
       stepped.push({
         sc, input,
-        prevInt: r.integrity, prevRumble: r.rumble, prevX: r.x, prevY: r.y, prevZ: r.z,
-        hitBefore: sc.boulders ? sc.boulders.reduce((n, b) => n + (b.hit ? 1 : 0), 0) : 0,
+        prevInt: r.integrity, prevX: r.x, prevY: r.y, prevZ: r.z,
       });
       return input;
     };
 
-    if (this.collisionsEnabled) {
-      stepWorld(
-        { racers: allRacers, track: this.track, boulders: this.sharedBoulders, raceTime: this.raceTime, totalLaps: this.totalLaps },
-        inputFor,
-        { dt: FIXED_DT, particles: this.particles },
-      );
-    } else {
-      // Ghost mode: every car runs alone on its own copy of the track boulders.
-      for (const sc of this.simCars) {
+    // Damage by cause, straight from resolveDamage (the one path every integrity loss takes).
+    setDamageObserver((racer, cause, amount) => {
+      const sc = bySim.get(racer);
+      if (!sc) return;
+      const t = sc.telemetry;
+      t.damageByCause[cause] = (t.damageByCause[cause] || 0) + amount;
+      t.damageEvents[cause] = (t.damageEvents[cause] || 0) + 1;
+      if (cause === DAMAGE_CAUSES.BOOST) t.boostDmg += amount;
+      else t.otherDmg += amount;
+      if (cause === DAMAGE_CAUSES.WALL || cause === DAMAGE_CAUSES.FLANK) t.wallHits++;
+      if (cause === DAMAGE_CAUSES.BOULDER) t.boulderHits++;
+    });
+    try {
+      if (this.collisionsEnabled) {
         stepWorld(
-          { racers: [sc.racer], track: this.track, boulders: sc.boulders, raceTime: this.raceTime, totalLaps: this.totalLaps },
+          { racers: allRacers, track: this.track, boulders: this.sharedBoulders, raceTime: this.raceTime, totalLaps: this.totalLaps },
           inputFor,
-          { dt: FIXED_DT, particles: this.particles, collide: false },
+          { dt: FIXED_DT, particles: this.particles },
         );
+      } else {
+        // Ghost mode: every car runs alone on its own copy of the track boulders.
+        for (const sc of this.simCars) {
+          stepWorld(
+            { racers: [sc.racer], track: this.track, boulders: sc.boulders, raceTime: this.raceTime, totalLaps: this.totalLaps },
+            inputFor,
+            { dt: FIXED_DT, particles: this.particles, collide: false },
+          );
+        }
       }
+    } finally {
+      setDamageObserver(null);
     }
 
     for (const step of stepped) {
-      const { sc, input, prevInt, prevRumble, prevX, prevY, prevZ } = step;
+      const { sc, input, prevInt, prevX, prevY, prevZ } = step;
       const r = sc.racer;
       const t = sc.telemetry;
-
-      if (!this.collisionsEnabled && sc.boulders && sc.boulders.length > 0) {
-        const hitAfter = sc.boulders.reduce((n, b) => n + (b.hit ? 1 : 0), 0);
-        if (hitAfter > step.hitBefore) t.boulderHits += (hitAfter - step.hitBefore);
-      }
 
       // Keep particle array bounded
       if (this.particles.length > 200) {
         this.particles.length = 0;
       }
 
-      const dInt = r.integrity - prevInt;
-      if (dInt > 0) {
-        t.pitHeal += dInt;
-      } else if (dInt < 0) {
-        const wearMit = 1 - Math.max(0, Math.min(0.70, r.spec.wearArmor ?? 0));
-        const estBoost = r.manualBoosting ? MANUAL_BOOST_WEAR_RATE * wearMit * FIXED_DT : 0;
-        if (r.manualBoosting) t.boostDmg += Math.min(-dInt, estBoost);
-        t.otherDmg += Math.max(0, -dInt - estBoost);
+      // Integrity gains are not damage: pit-strip repair, or the restore after a part breaks.
+      // (Losses are counted by cause in the damage observer above.)
+      const gained = r.integrity - prevInt;
+      if (gained > 0) {
+        if (r.surface === SURFACE_TYPES.PIT_STRIP) t.pitHeal += gained;
+        else t.partBreakRestore += gained;
       }
-
-      if (r.rumble >= 2.75 && prevRumble < 2.75) {
-        t.wallHits++;
-      }
+      // The AI lifting off (or braking) for a crest or drop it would land too hard from.
+      if (r.ai && r.ai.crestSafeSpeed > 0 && input.throttle <= 0) t.crestLiftFrames++;
 
       if (r.airborne) {
         t.airTimeTotal += FIXED_DT;
@@ -581,6 +603,7 @@ export class BalanceSimEngine {
           bestLapSec: bestLapSec != null ? r2(bestLapSec) : null,
         },
         speed: {
+          gearedTopMph: r1((spec.gearedTopSpeed ?? spec.topSpeed) * SPEED_TO_MPH),
           ratedTopMph: r1(spec.topSpeed * SPEED_TO_MPH),
           peakMph: r1(t.maxMph),
           avgMph: t.totalFrames > 0 ? r1((t.speedSum / t.totalFrames) * SPEED_TO_MPH) : 0,
@@ -592,6 +615,9 @@ export class BalanceSimEngine {
           terrainAndImpactDmg: r1(t.otherDmg),
           boostWearDmg: r1(t.boostDmg),
           pitHeal: r1(t.pitHeal),
+          partBreakRestore: r1(t.partBreakRestore),
+          damageByCause: Object.fromEntries(Object.entries(t.damageByCause).filter(([, v]) => v >= 0.05).map(([k, v]) => [k, r1(v)])),
+          damageEvents: Object.fromEntries(Object.entries(t.damageEvents).filter(([, v]) => v > 0)),
           wallHits: t.wallHits,
           wreckReason: t.wreckReason || null,
           brokenPartsInRace: brokenInRace,
@@ -604,6 +630,7 @@ export class BalanceSimEngine {
           manualBoostTimeSec: r2(t.manualBoostFrames * FIXED_DT),
           padBoostTimeSec: r2(t.padBoostFrames * FIXED_DT),
           brakeTimeSec: r2(t.brakeFrames * FIXED_DT),
+          crestLiftTimeSec: r2(t.crestLiftFrames * FIXED_DT),
           fourWdToggles: t.fourWdToggles,
           boulderHits: t.boulderHits,
           airEvents: t.airEvents,
@@ -638,9 +665,31 @@ export class BalanceSimEngine {
             impact: Math.round(s.impactArmor * 100),
             wear: Math.round(s.wearArmor * 100),
           },
+          // Soft caps: raw points, effective norm and the gain from one more point.
+          statDetails: s.statDetails
+            ? Object.fromEntries(Object.entries(s.statDetails).map(([k, d]) => [k, { raw: r2(d.raw), effective: r2(d.effective), marginal: r2(d.marginal) }]))
+            : null,
+          mechProfile: Object.fromEntries((sc.readout?.mech || []).map((m) => [m.field, r2(m.value)])),
+          chassisPhysical: s.chassisPhysical || null,
           requiredParts,
           optionalParts,
         },
+        // What the build physically is (physics v5), from the same functions the racer step uses.
+        physics: sc.readout ? {
+          massRel: r2(sc.readout.mass),
+          powerP: Math.round(sc.readout.power),
+          torqueT: r1(sc.readout.torque),
+          cda: r2(sc.readout.cda),
+          downforce: r2(sc.readout.downforce),
+          downforceGripAtTopPct: r1(sc.readout.downforceLoadAtTop * 100),
+          launchAccel: r1(sc.readout.launchAccel),
+          grip: Object.fromEntries(Object.entries(sc.readout.grip).map(([k, v]) => [k, r2(v)])),
+          maxClimbGradePct: Object.fromEntries(Object.entries(sc.readout.climb).map(([k, v]) => [k, r1(v * 100)])),
+          sustainedMph: Object.fromEntries(Object.entries(sc.readout.sustainedMph).map(([k, v]) => [k, r1(v)])),
+          brakeDecel: { at60Mph: r1(sc.readout.brakeDecel.at60Mph), atTop: r1(sc.readout.brakeDecel.atTop) },
+          crestHoldMph: Object.fromEntries(Object.entries(sc.readout.crestHoldMph).map(([k, v]) => [`r${k}`, Number.isFinite(v) ? r1(v) : null])),
+          landingSafeSpeed: r1(sc.readout.landingSafeSpeed),
+        } : null,
       };
     });
 
@@ -649,9 +698,10 @@ export class BalanceSimEngine {
       : null;
 
     return {
-      schema: 'full-send-balance-sim/v1',
+      schema: 'full-send-balance-sim/v2',
       exportedAt: new Date().toISOString(),
       meta: {
+        simCompatHash: simCompatHash(),
         map: mapDef
           ? {
               id: mapDef.id,

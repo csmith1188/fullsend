@@ -37,7 +37,7 @@ import * as RaceExtrapolator from '../race-extrapolator.js';
 import { getAllTemplates } from '../vehicle-templates.js';
 
 /** Bump by hand for a behaviour change the automatic hash cannot see (e.g. a private helper). */
-export const PHYSICS_REVISION = 'v5.9';
+export const PHYSICS_REVISION = 'v5.10';
 
 // Exports that are runtime counters or caches, not rules.
 const MUTABLE_EXPORTS = new Set(['physicsGuard', 'hookGuard']);

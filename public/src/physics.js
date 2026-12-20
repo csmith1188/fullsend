@@ -29,7 +29,7 @@ import {
 export * from './sim/terrain-contact.js';
 import {
   CONTACT_DROOP, CONTACT_UP_ACCEL, CONTACT_SMOOTH_PER_LEVEL, ballisticZ, sweepTouchdown, groundGradient, removeNormalVelocity,
-  landingDamage, landingScrub, airDragScale, notifyLanding,
+  landingDamage, landingScrub, airDragScale, notifyLanding, contactGravity,
 } from './sim/jump-predictor.js';
 export * from './sim/jump-predictor.js';
 const FOOTPRINT_SCRATCH = {};
@@ -52,7 +52,7 @@ import {
   longitudinalUsage, lateralGripScale, lateralTractionScale, yawSpeedRamp, holdsLaterally,
 } from './sim/tire-model.js';
 import {
-  computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff,
+  computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff, MATERIALS,
 } from './sim/materials.js';
 
 function clamp(v, lo, hi) {
@@ -123,7 +123,11 @@ export function effectiveHandlingFor(spec, kind, liftFactor = clamp(spec?.liftFa
   const hBonus = base - 1.0;
   const lBonus = (liftFactor - 0.5) * 1.05;
   if (kind === 'mud') return clamp(1.0 + lBonus, 0.45, 1.65);
-  if (kind === 'dirtTrack') return clamp(base * 0.5 + lBonus, 0.35, 1.65);
+  if (kind === 'dirtTrack') {
+    // Packed dirt: pavement handling scaled by the tyres' grip there, and never worse than loose dirt.
+    const packed = base * MATERIALS.DIRT_TRACK.grip / MATERIALS.PAVEMENT.grip;
+    return clamp(Math.max(packed, 1.0 + hBonus * 0.5 + lBonus * 0.75), 0.45, 1.65);
+  }
   if (kind === 'dirt') return clamp(1.0 + hBonus * 0.5 + lBonus * 0.75, 0.45, 1.65);
   if (kind === 'wetPaved') return clamp(base * wetPavementHandlingMult(spec?.weightFactor ?? 1.0), 0.45, 1.65);
   return base;
@@ -179,10 +183,11 @@ function autoUpshiftPays(spec, gear, speed, lostGear) {
 
 /**
  * Deceleration (wu/s^2) a build can count on when it brakes at `speed` on `surface`: half-scale
- * service brake (capped by front grip), engine braking in 4th, rolling and aero. Planning only (AI and
- * lab drivers), so they brake from the same force model the car runs on.
+ * service brake (capped by front grip, which downforce raises with speed), engine braking in 4th,
+ * rolling, aero and gravity on `slope` (rise/run along the travel, + uphill: downhill takes longer
+ * to stop). Planning only (AI and lab drivers), so they brake from the same force model the car runs on.
  */
-export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVEMENT, handlingFactor = null } = {}) {
+export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVEMENT, handlingFactor = null, slope = 0 } = {}) {
   const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
   const material = materialFor(surface);
   const driveline = drivelineFromSpec(spec);
@@ -192,16 +197,20 @@ export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVE
   const hf = (handlingFactor ?? spec.handlingFactor ?? 1) / (spec.yawResponse ?? 1);
   const weightBrakeMult = Math.pow(1 / brakeWeightFactor(mass), 1.15) / Math.max(1.0, Math.sqrt(spec.weightWearMult ?? 1));
   const base = (spec.baseAccel ?? 159.375) * surfCfg.accelMult * weightBrakeMult * clamp(0.75 + hf * 0.25, 0.75, 1.15);
+  const cos = slopeCos(slope);
+  // Peak grip as the racer step has it at this speed: tyres per material, plus downforce load.
+  const peakGrip = material.grip * mechGripFor(spec, surface) * (1 + mechOf(spec, 'downforce') * (v / RATED_REF_SPEED) ** 2 / mass);
   const front = spec.frontBrakesBroken
     ? 0
-    : Math.min(serviceBrakeAccel(base, clamp(spec.frontBrakeFactor ?? 1, 0.65, 1.35), v), frontBrakeGripLimit(1, material.grip * mechGripFor(spec, surface)));
+    : Math.min(serviceBrakeAccel(base, clamp(spec.frontBrakeFactor ?? 1, 0.65, 1.35), v), frontBrakeGripLimit(1, peakGrip, cos));
   const rated = spec.topSpeed || RATED_REF_SPEED;
   const gears = gearTable(spec);
   const g4 = gears[Math.min(3, gears.length - 1)];
   const engine = spec.noPowerOutput
     ? 0
     : engineBrakeForce(driveline, rated, g4.torqueMult, Math.min(1, gearRpm(v, rated, g4.maxSpeedFrac)), 0, mechOf(spec, 'engineBrake')) / mass;
-  return front + engine + material.c0 * mechOf(spec, 'rollResist') + aeroForce(driveline.cda ?? spec.cda ?? 1, v) / mass;
+  return front + engine + material.c0 * mechOf(spec, 'rollResist') * cos + aeroForce(driveline.cda ?? spec.cda ?? 1, v) / mass
+    + GRAVITY * slopeSin(slope);
 }
 
 function nextValidManualGear(curGear, dir, lostGear, maxGears = GEAR_RATIOS.length) {
@@ -1896,10 +1905,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   if (!racer.airborne) {
     // Downforce (spoilers, skirts) pulls a grounded or drooping body down harder at speed, so it
     // follows small crests instead of floating off them. In flight only gravity acts.
-    const downAccel = GRAVITY * mechOf(spec, 'downforce') * (racer.speed / RATED_REF_SPEED) ** 2 /
-      clamp(spec.mass ?? 1, MASS_MIN, MASS_MAX);
-    const vzBall = racer.vz - (GRAVITY + downAccel) * dt;
-    const zBall = racer.z + racer.vz * dt - 0.5 * (GRAVITY + downAccel) * dt * dt;
+    const gContact = contactGravity(spec, racer.speed);
+    const vzBall = racer.vz - gContact * dt;
+    const zBall = racer.z + racer.vz * dt - 0.5 * gContact * dt * dt;
     if (zBall <= newGroundZ + groundQuantum) {
       // The ground carries the body. Its vertical speed follows the ground's, filtered over a
       // distance that grows with the height quantum (zero on 16-bit maps), so 8-bit steps are not

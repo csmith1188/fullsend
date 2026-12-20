@@ -22,6 +22,9 @@
 //    pixel noise are below what the suspension feels). Cars spawn at their resting height.
 // 14. A touchdown leaves the body at its resting height (no float with the drive cut afterwards).
 // 15. A visible dip on an 8-bit map still costs damage (positive control for 13).
+// 16. Downforce on crests: the speed at which a car leaves a convex crest matches the shared
+//    predictor the AI plans with (predictFlight with contactAccel = contactGravity), and a spoiler
+//    raises it, so a downforce build is not told to lift off where it would stay planted.
 import assert from 'node:assert/strict';
 import { loadSim, makeStrip, labBuilds } from './physics-lab/lib.mjs';
 import { setDamageObserver } from '../public/src/sim/damage-model.js';
@@ -382,6 +385,57 @@ check('a visible 8-bit dip still costs damage (45% sides, 4 wu deep, 160 wu/s)',
   for (let k = 0; k < 200 && r.x < 450; k++) step(r, strip, { throttle: r.speed < 160 ? 1 : 0 }, k);
   setDamageObserver(null);
   assert.ok(total > 1, `dip damage ${total.toFixed(2)}`);
+});
+
+check('crest release with downforce matches the shared predictor, and a spoiler raises it', () => {
+  for (const K of [0.004, 0.002]) {
+    // Flat to x=100, then a parabolic crest (curvature 2K), then the tangent line down.
+    const h = (x) => (x <= 100 ? 50 : (x <= 200 ? 50 - K * (x - 100) ** 2 : 50 - K * 1e4 - 2 * K * 100 * (x - 200)));
+    const strip = makeStrip({ height: h });
+    const bisect = (leaves) => {
+      let lo = 30;
+      let hi = 400;
+      for (let i = 0; i < 24; i++) {
+        const m = (lo + hi) / 2;
+        if (leaves(m)) hi = m;
+        else lo = m;
+      }
+      return hi;
+    };
+    const release = {};
+    for (const [name, extra] of [['bare', []], ['spoiler', ['opt_spoiler']]]) {
+      const build = structuredClone(builds.benchmark_street_car);
+      build.parts.options = [...build.parts.options, ...extra.map((partId) => ({ partId, quality: 'STANDARD', broken: false }))];
+      const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], sim.parts.computeBuildStats(build));
+      // Racer step: lowest speed (at the start of the crest) that leaves the ground before x=200.
+      let vAtCrest = null;
+      const physLeaves = (v) => {
+        const r = P.createRacer(spec, { x: 40, y: 0, heading: 0, t: 0.5 }, true, 0, h(40), spec.transmissionMode, { build, seed: 1 });
+        r.vx = v;
+        r.speed = v;
+        r.gear = 4;
+        r.startedRace = true;
+        r.z = r.groundZ = P.restingHeightAt(strip, 40, 0, 0);
+        let vAt = null;
+        for (let k = 0; k < 600 && r.x < 200; k++) {
+          step(r, strip, { throttle: 1 }, k);
+          if (r.x >= 100 && vAt == null) vAt = r.speed;
+          if (r.airborne) { vAtCrest = vAt; return true; }
+        }
+        return false;
+      };
+      bisect(physLeaves);
+      const vPred = bisect((v) => P.predictFlight({
+        z0: h(100), vz0: 0, vh0: v, groundAt: (d) => h(100 + d), maxT: 3, contactAccel: P.contactGravity(spec, v),
+      }).released);
+      assert.ok(vAtCrest != null, `K=${K} ${name}: the car never left the crest`);
+      const err = Math.abs(vPred - vAtCrest) / vAtCrest;
+      assert.ok(err < 0.04, `K=${K} ${name}: predicted release ${vPred.toFixed(1)} vs racer step ${vAtCrest.toFixed(1)} wu/s`);
+      release[name] = vAtCrest;
+    }
+    assert.ok(release.spoiler > release.bare * 1.05,
+      `K=${K}: spoiler release ${release.spoiler.toFixed(1)} not above bare ${release.bare.toFixed(1)} wu/s`);
+  }
 });
 
 console.log(`\n${passed} flight checks passed.`);

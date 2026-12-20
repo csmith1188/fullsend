@@ -56,7 +56,7 @@ Never edit a fixture to make a result pass.
 | `node tools/physics-lab/record-baseline.mjs --src <dir> --label <name>` | Record a versioned baseline (strip tests, AI laps on every map, tick cost) |
 | `node tools/test-garage-readout.mjs` | Garage top speed (2%) and launch (5%) against measured runs for every reference build |
 | `node tools/test-blue-square-balance.mjs`, `test-black-diamond-balance.mjs` | Headless lap times, DNFs and archetype balance on the cup maps |
-| `npm run balance-sim` | Visual balance sim; map view colours each branch by the selected car's real AI route cost |
+| `npm run balance-sim` | Visual balance sim; map view colours each branch by the selected car's real AI route cost. Inspector shows the physics v5 build readout; telemetry and the v2 JSON export give damage by cause from `resolveDamage`, AI crest lift-off time, soft-cap details and the mech profile |
 
 Targets live in `tools/physics-lab/targets.mjs`, fixed before tuning. If a target is wrong, change it with the reason beside it and say so in the report; never move it to make a result pass.
 

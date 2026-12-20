@@ -23,6 +23,7 @@ import {
   cloneCarEntry,
 } from './premades.js';
 import { getTemplateById, getTemplatesByGroup, instantiateTemplateBuild } from '/shared/vehicle-templates.js';
+import { buildReadout, readoutRows } from '/shared/build-readout.js';
 import { BalanceSimEngine, FIXED_DT, getSurfaceName } from './sim-engine.js';
 import { MapView } from './map-view.js';
 import { ChaseView3D } from './chase-3d.js';
@@ -610,7 +611,8 @@ function renderRoster() {
     const r = sc ? sc.racer : null;
     const t = sc ? sc.telemetry : null;
 
-    let statusText = `${Math.round(spec.topSpeed * SPEED_TO_MPH)} MPH max`;
+    // The speed the build really reaches (rated, or less where its gearing revs out first).
+    let statusText = `${Math.round((spec.gearedTopSpeed ?? spec.topSpeed) * SPEED_TO_MPH)} MPH max`;
     let statusClass = 'car-card-status';
     let intPct = 100;
 
@@ -683,21 +685,34 @@ function renderInspectorStats() {
   statWeightBadge.textContent = `${stats.totalWeight} / ${stats.maxWeight} lbs${stats.isOverweight ? ' OVER!' : ''}`;
   statWeightBadge.classList.toggle('overweight', stats.isOverweight);
 
+  const readout = buildReadout(stats, spec);
+  // Star rating, raw points, and the effective gain of one more point past the soft cap.
+  const statCell = (key) => {
+    const d = stats.statDetails && stats.statDetails[key];
+    const marginal = d && Number.isFinite(d.marginal) ? ` Δ${d.marginal.toFixed(3)}` : '';
+    return `${stats.stars[key].toFixed(1)}★ (${stats.totals[key].toFixed(1)}${marginal})`;
+  };
   const items = [
-    ['Top Speed', `${Math.round(spec.topSpeed * SPEED_TO_MPH)} MPH`],
-    ['Drive / Trans', `${formatDrivetrainLabel(stats.drivetrainMode)} / ${stats.maxGears}G`],
-    ['Handling', `${stats.stars.handling.toFixed(1)}★ (${stats.totals.handling.toFixed(1)})`],
-    ['Lift', `${stats.stars.lift.toFixed(1)}★ (${stats.totals.lift.toFixed(1)})`],
-    ['Power', `${stats.stars.power.toFixed(1)}★ (${stats.totals.power.toFixed(1)})`],
-    ['Torque', `${stats.stars.torque.toFixed(1)}★ (${stats.totals.torque.toFixed(1)})`],
+    ...readoutRows(readout),
+    ['Drive / Trans', `${formatDrivetrainLabel(stats.drivetrainMode)} / ${stats.transmissionMode} ${stats.maxGears}G`],
+    ['Handling', statCell('handling')],
+    ['Lift', statCell('lift')],
+    ['Power', statCell('power')],
+    ['Torque', statCell('torque')],
     ['Lift Armor', `${Math.round(stats.liftArmor * 100)}%`],
     ['Impact Armor', `${Math.round(stats.impactArmor * 100)}%`],
     ['Wear Armor', `${Math.round(stats.wearArmor * 100)}%`],
     ['Race Ready', stats.isRaceReady ? 'YES' : `MISSING (${stats.missingRequired.length})`],
   ];
+  if (readout.mech.length > 0) {
+    items.push(['Mech Profile', readout.mech.map((m) => `${m.field} ${Number(m.value.toFixed(3))}`).join(', ')]);
+  }
 
   inspStatsGrid.innerHTML = items
-    .map(([k, v]) => `<div class="stat-item"><span class="k">${k}</span><span class="v">${v}</span></div>`)
+    .map(([k, v]) => {
+      const wide = String(v).length > 24 ? ' wide' : '';
+      return `<div class="stat-item${wide}"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+    })
     .join('');
 }
 
@@ -842,13 +857,19 @@ function renderTelemetry() {
   const avgPave = t.paveFrames > 0 ? (t.paveSpeedSum / t.paveFrames) * SPEED_TO_MPH : 0;
   const avgOff = t.offroadFrames > 0 ? (t.offroadSpeedSum / t.offroadFrames) * SPEED_TO_MPH : 0;
   telAvgs.textContent = `${avgPave.toFixed(0)} / ${avgOff.toFixed(0)} MPH`;
-  telWalls.textContent = String(t.wallHits);
+  telWalls.textContent = `${t.wallHits} • lift-off ${(t.crestLiftFrames * FIXED_DT).toFixed(1)}s`;
 
   const intPct = Math.max(0, Math.round(r.integrity));
   telIntPct.textContent = `${intPct}%`;
   telIntBar.style.width = `${intPct}%`;
   telIntBar.style.background = intPct > 60 ? '#34d399' : intPct > 30 ? '#facc15' : '#ff5a67';
-  telDmgBreakdown.textContent = `Dmg: -${Math.round(t.otherDmg)} • Boost: -${Math.round(t.boostDmg)} • Pit: +${Math.round(t.pitHeal)}`;
+  // Largest damage causes from the single damage path, then boost wear and pit repair.
+  const topCauses = Object.entries(t.damageByCause || {})
+    .filter(([cause, v]) => v >= 0.5 && cause !== 'boost')
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([cause, v]) => `${cause} -${Math.round(v)}`);
+  telDmgBreakdown.textContent = `Dmg: -${Math.round(t.otherDmg)}${topCauses.length ? ` (${topCauses.join(', ')})` : ''} • Boost: -${Math.round(t.boostDmg)} • Pit: +${Math.round(t.pitHeal)}`;
 
   if (t.lapTimes.length === 0) {
     telLaps.textContent = '—';

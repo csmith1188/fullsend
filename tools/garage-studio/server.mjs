@@ -31,6 +31,22 @@ const PART_ID_RE = /^[a-z0-9_]+$/;
 const CATEGORY_RE = /^[a-z0-9_-]+$/;
 const VALID_GROUPS = new Set(['ai', 'premade', 'benchmark', 'custom']);
 const VALID_CHASSIS = new Set(['cars', 'compact_2dr', 'suv_4dr', 'truck']);
+const VALID_QUALITIES = new Set(['LOW', 'STANDARD', 'HIGH']);
+
+/** Legality problems for templates, judged by the shared build rules with a fresh parts catalog. */
+async function templateLegalityWarnings(templates) {
+  const parts = await import(pathToFileURL(path.join(PUBLIC_SRC_DIR, 'parts-data.js')).href);
+  const { instantiateTemplateBuild } = await import(pathToFileURL(path.join(PUBLIC_SRC_DIR, 'vehicle-templates.js')).href);
+  const { buildLegalityProblems } = await import(pathToFileURL(path.join(PUBLIC_SRC_DIR, 'build-readout.js')).href);
+  await parts.reloadPartsCatalog(String(Date.now()));
+  const out = [];
+  for (const tpl of templates) {
+    for (const problem of buildLegalityProblems(instantiateTemplateBuild(tpl), tpl.quality)) {
+      out.push(`${tpl.id}: ${problem}`);
+    }
+  }
+  return out;
+}
 
 async function listPartFiles() {
   const files = [];
@@ -312,15 +328,18 @@ app.put('/api/parts/:id', async (req, res) => {
     const existingAbs = path.join(PUBLIC_SRC_DIR, existingRel);
     const existingSource = await fs.promises.readFile(existingAbs, 'utf8');
     const preservedHooks = extractHooksBlock(existingSource);
-    // Intrinsic drawbacks are kept unless the editor sends its own value.
-    const existingIntrinsicMatch = existingSource.match(/"intrinsic":\s*(true|\[[^\]]*\])/);
-    const existingIntrinsic = existingIntrinsicMatch ? JSON.parse(existingIntrinsicMatch[1]) : null;
-    // So is the mechanical profile.
-    const existingMechMatch = existingSource.match(/"mech":\s*(\{[^}]*\})/);
-    const existingMech = existingMechMatch ? JSON.parse(existingMechMatch[1]) : null;
+    // The validated module as it stands: intrinsic drawbacks, mechanical profile and meta keys the
+    // editor does not show (tool actions, ...) are kept unless the editor sends its own value.
+    const existingDef = await loadFreshPartFile(existingRel);
+    const existingIntrinsic = existingDef.intrinsic ?? null;
+    const existingMech = existingDef.mech ?? null;
 
-    const cleanMeta = {};
+    const cleanMeta = { ...(existingDef.meta || {}) };
     if (body.meta && typeof body.meta === 'object') {
+      // The three slot fields the editor shows: what it sends replaces them (blank clears).
+      delete cleanMeta.transmissionMode;
+      delete cleanMeta.maxGears;
+      delete cleanMeta.drivetrainMode;
       if (body.meta.transmissionMode) cleanMeta.transmissionMode = String(body.meta.transmissionMode).trim();
       if (body.meta.maxGears !== undefined && body.meta.maxGears !== '' && body.meta.maxGears !== null) {
         cleanMeta.maxGears = Number(body.meta.maxGears);
@@ -332,7 +351,7 @@ app.put('/api/parts/:id', async (req, res) => {
       id,
       slot,
       category,
-      required: slot !== 'options',
+      required: slot !== 'options' && slot !== 'tool', // options and tools are never required
       name: String(body.name || id).trim(),
       baseCost: Number(body.baseCost),
       weight: Number(body.weight),
@@ -393,7 +412,7 @@ app.post('/api/parts', async (req, res) => {
       id,
       slot,
       category,
-      required: slot !== 'options',
+      required: slot !== 'options' && slot !== 'tool', // options and tools are never required
       name: String(body.name || id).trim(),
       baseCost: Number(body.baseCost ?? 400),
       weight: Number(body.weight ?? 50),
@@ -440,6 +459,12 @@ app.put('/api/templates', async (req, res) => {
 
     const files = await listPartFiles();
     const validPartIds = new Set(files.map((f) => path.basename(f, '.js')));
+    // Each part's slot, so a template cannot put a part in a slot it does not fit.
+    const partSlot = new Map();
+    for (const rel of files) {
+      const def = await loadFreshPartFile(rel);
+      partSlot.set(def.id, def.slot);
+    }
     const seenIds = new Set();
     const sanitized = [];
 
@@ -462,11 +487,19 @@ app.put('/api/templates', async (req, res) => {
         return res.status(400).json({ error: `Invalid chassisId "${chassisId}" on template "${id}"` });
       }
 
+      const quality = String(tpl.quality || 'STANDARD').toUpperCase();
+      if (!VALID_QUALITIES.has(quality)) {
+        return res.status(400).json({ error: `Invalid quality "${quality}" on template "${id}"` });
+      }
+
       const required = {};
       for (const [slotKey, partId] of Object.entries(tpl.required || {})) {
         if (!partId) continue;
         if (!validPartIds.has(partId)) {
           return res.status(400).json({ error: `Unknown required part "${partId}" on template "${id}"` });
+        }
+        if (slotKey === 'options' || !VALID_PART_SLOT_SET.has(slotKey) || partSlot.get(partId) !== slotKey) {
+          return res.status(400).json({ error: `Part "${partId}" (slot ${partSlot.get(partId)}) cannot go in slot "${slotKey}" on template "${id}"` });
         }
         required[slotKey] = partId;
       }
@@ -477,6 +510,9 @@ app.put('/api/templates', async (req, res) => {
         if (!validPartIds.has(partId)) {
           return res.status(400).json({ error: `Unknown optional part "${partId}" on template "${id}"` });
         }
+        if (partSlot.get(partId) !== 'options') {
+          return res.status(400).json({ error: `Part "${partId}" is not an optional part (slot ${partSlot.get(partId)}) on template "${id}"` });
+        }
         options.push(partId);
       }
 
@@ -486,7 +522,7 @@ app.put('/api/templates', async (req, res) => {
         name: String(tpl.name || id).trim(),
         desc: String(tpl.desc || '').trim(),
         chassisId,
-        quality: String(tpl.quality || 'STANDARD').toUpperCase(),
+        quality,
         colorIdx: Number.isInteger(tpl.colorIdx) ? tpl.colorIdx : 0,
         required,
         options,
@@ -500,7 +536,10 @@ app.put('/api/templates', async (req, res) => {
     await fs.promises.writeFile(tmpPath, outJson, 'utf8');
     await fs.promises.rename(tmpPath, TEMPLATES_JSON_PATH);
 
-    res.json({ ok: true, count: sanitized.length });
+    // Shipped builds (AI, premade, benchmark) must stay legal (tools/test-build-legality.mjs):
+    // report what would fail so the designer sees it at save time.
+    const warnings = await templateLegalityWarnings(sanitized.filter((t) => t.group !== 'custom'));
+    res.json({ ok: true, count: sanitized.length, warnings });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
