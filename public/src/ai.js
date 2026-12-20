@@ -23,6 +23,10 @@ import {
   effectiveHandlingFor,
   handlingSurfaceKind,
   sampleFootprint,
+  sweepFace,
+  faceClimbSlope,
+  FLANK_PROBE,
+  FLANK_SAFE_SPEED,
   geometryDamageRates,
   abrasionRate,
   predictFlight,
@@ -36,16 +40,17 @@ import {
 import { sustainedSpeed, maxClimbGrade, cruisePull, longitudinalBudget } from './sim/route-model.js';
 
 const AI_FOOTPRINT = {};
-const LANE_FOOTPRINT = {};
 // Same radius resolveBoulderCollisions uses for a racer.
 const AI_RACER_RADIUS = 4.75;
-// Route pricing of boulder fields. Measured with this AI (25 races, 5 builds x 5 boulder maps):
-// of the boulders a bot passed within racer radius + boulder radius + 6 wu, it hit 57%.
+// Route pricing of boulder fields. Measured with this AI (80 races, 5 builds x 8 boulder maps x 2 seeds,
+// 607 passes): of the boulders a bot passed within racer radius + boulder radius + 6 wu, it hit 36%.
+// The rate does not depend on road width (every boulder sits on 40-60 wu half-width road).
 // Seconds a route is charged per point of expected Integrity loss (x1.25 below 75, x1.85 below 55).
-// Integrity is renewable at pit strips, so a healthy car trades a little of it for time.
-const WEAR_SEC_PER_POINT = 0.12;
+// Integrity a route does not cost is spent on boost, so a point is worth what boost buys with it:
+// 0.037 s per point measured (30 races, 6 maps x 5 builds, boost on vs off).
+const WEAR_SEC_PER_POINT = 0.04;
 const BOULDER_ENCOUNTER_CLEARANCE = 6;
-const BOULDER_HIT_RATE = 0.57;
+const BOULDER_HIT_RATE = 0.36;
 
 /** Integrity a bot will risk on one obstacle or crest: a little while healthy, less as it wears. */
 function damageBudget(integrity) {
@@ -75,8 +80,20 @@ function boulderPassSpeed(spec, boulder, integrity) {
 // Speed a bot slows to before a boulder on its line: steering is near full authority there and a
 // hit costs about half what it does at race pace.
 const BOULDER_CAUTION_SPEED = 45;
+const LANE_FOOTPRINT = {};
 const AHEAD_FOOTPRINT = {};
 
+const ESCAPE_FORWARD_SEC = 0.55;
+const ESCAPE_REVERSE_STEP = 0.3;   // s more reverse per repeated recovery at one spot
+const ESCAPE_FORWARD_STEP = 0.2;
+const ESCAPE_MAX_REPEATS = 5;
+const FACE_CAUTION_MIN_SPEED = 40;
+// wu/s: lift this far before coasting would only just reach a crest's safe speed (one 0.1 s check of slack).
+const CREST_LIFT_MARGIN = 4;
+const CREST_LANE_BLEND = 60;                    // wu over which the walk moves from the car's lane to the chosen one
+const CREST_SLOPE_SPAN = 18;                    // wu: 3 planner steps
+const CREST_CONTACT_PROBES = [3.5, 7, 10.5, 14]; // wu past the lip
+const AIM_PULL_IN = [0.6, 0.35, 0.18];
 const MAIN_LANE_FRACS = [-0.70, -0.48, -0.26, 0, 0.26, 0.48, 0.70];
 const BRANCH_LANE_FRACS = [-0.62, -0.32, 0, 0.32, 0.62];
 const MAIN_SPLINE_TERRAIN_MIX = 0.50;
@@ -150,6 +167,8 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     lastProgressX: racer.x || 0,
     lastProgressY: racer.y || 0,
     recoveryTimer: 0,
+    escapeTimer: 0,
+    escapeAttempts: 0,
     recoverySteer: 0,
     blockedLane: null,
     blockedLaneTimer: 0,
@@ -166,6 +185,7 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     // Lift-off before crests and drops (crestSafeSpeed 0 = nothing ahead) and run-up recovery.
     crestCheckTimer: 0,
     crestSafeSpeed: 0,
+    crestCoastSpeed: 0,
     crestDist: 0,
     runupAttempts: 0,
     runupResetTimer: 0,
@@ -180,7 +200,10 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
  * car's lane), finds where the ground falls away from the car's ballistic arc by more than the
  * suspension droop (the racer step's release rule), predicts the flight with the shared
  * jump-predictor and returns the highest speed whose landing costs no more than `budget`
- * integrity. Returns null when nothing ahead launches the car into a damaging landing.
+ * integrity. Speed is carried along the line (route-model drive and resistance, gravity on each
+ * step's grade) twice: on throttle, which is what the landing is judged at, and coasting, which is
+ * what lifting off now would reach the lip at. Returns null when nothing ahead launches the car
+ * into a damaging landing; otherwise { safeSpeed, dist, vThrottle, vCoast }.
  */
 function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null) {
   const spec = racer.spec;
@@ -201,36 +224,63 @@ function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null
     if (uu <= 1) return track.sampleBranchAtU(branch, uu);
     return track.sampleAtT(branch.exitT + ((uu - 1) * len) / total);
   };
+  // Start from where the car actually is across the path and drift toward its chosen lane, so the
+  // walk follows the car over the crest it is about to take, not the target lane's.
+  const sp0 = sampleAhead(0);
+  const laneNow = (racer.x - sp0.x) * sp0.nx + (racer.y - sp0.y) * sp0.ny;
   const pointAt = (d) => {
     const sp = sampleAhead(d);
-    return { x: sp.x + sp.nx * lane, y: sp.y + sp.ny * lane, tx: sp.tx, ty: sp.ty };
+    const l = laneNow + (lane - laneNow) * Math.min(1, d / CREST_LANE_BLEND);
+    return { x: sp.x + sp.nx * l, y: sp.y + sp.ny * l, tx: sp.tx, ty: sp.ty };
   };
+  const flat = longitudinalBudget(spec, racer.surface, 0, speed);
+  const mass = Math.max(0.2, flat.mass);
+  const aThrottleFlat = (flat.drive - flat.resist) / mass;
+  const aCoastFlat = -flat.resist / mass;
+  let vT2 = speed * speed;
+  let vC2 = speed * speed;
   let prev = pointAt(0);
   let prevH = track.getHeightAt(prev.x, prev.y);
+  // Heights behind the lip: the body's vertical speed follows a filtered ground slope (the racer
+  // step's ground-speed filter), so the launch slope is taken over CREST_SLOPE_SPAN, not one step.
+  const back = [prevH, prevH, prevH];
   for (let d = STEP; d <= reach; d += STEP) {
     const lip = pointAt(d);
     const hLip = track.getHeightAt(lip.x, lip.y);
-    const approach = clamp((hLip - prevH) / STEP, -1, 1);
+    const stepSlope = clamp((hLip - prevH) / STEP, -1, 1);
+    const approach = clamp((hLip - back[0]) / CREST_SLOPE_SPAN, -1, 1);
+    back.shift();
+    back.push(hLip);
     prev = lip;
     prevH = hLip;
+    const aGrade = -GRAVITY * stepSlope / Math.sqrt(1 + stepSlope * stepSlope);
+    vT2 = Math.max(0, vT2 + 2 * (aThrottleFlat + aGrade) * STEP);
+    vC2 = Math.max(0, vC2 + 2 * (aCoastFlat + aGrade) * STEP);
+    const vT = Math.sqrt(vT2);
+    const vC = Math.sqrt(vC2);
     const groundAt = (dd) => track.getHeightAt(lip.x + lip.tx * dd, lip.y + lip.ty * dd);
     const landingCost = (v) => {
-      const t = 3.5 / Math.max(1, v);
-      const arcZ = hLip + v * approach * t - 0.5 * GRAVITY * t * t;
-      if (groundAt(3.5) >= arcZ - CONTACT_DROOP) return 0; // stays in contact
+      // Stays in contact if the ground keeps within the droop of the arc for the next few metres.
+      let leaves = false;
+      for (const dd of CREST_CONTACT_PROBES) {
+        const t = dd / Math.max(1, v);
+        const arcZ = hLip + v * approach * t - 0.5 * GRAVITY * t * t;
+        if (groundAt(dd) < arcZ - CONTACT_DROOP) { leaves = true; break; }
+      }
+      if (!leaves) return 0;
       const flight = predictFlight({ z0: hLip, vz0: v * approach, vh0: v, groundAt, maxT: 3 });
       return landingDamage(flight.impact, lift, impactMit, travel);
     };
-    if (landingCost(speed) <= budget) continue;
+    if (landingCost(vT) <= budget) continue;
     let lo = 20;
-    let hi = speed;
-    if (landingCost(lo) > budget) return { safeSpeed: lo, dist: d };
+    let hi = vT;
+    if (landingCost(lo) > budget) return { safeSpeed: lo, dist: d, vThrottle: vT, vCoast: vC };
     for (let k = 0; k < 10; k++) {
       const m = (lo + hi) / 2;
       if (landingCost(m) <= budget) lo = m;
       else hi = m;
     }
-    return { safeSpeed: lo, dist: d };
+    return { safeSpeed: lo, dist: d, vThrottle: vT, vCoast: vC };
   }
   return null;
 }
@@ -600,8 +650,12 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
   const branchCost = branchEval.cost;
   const mainCost = mainEval.cost;
   const deltaSec = mainCost - branchCost;
+  // A bot does not commit to an optional route it cannot climb under power when the main road
+  // has no such climb: stalling on a narrow branch rolls it back off the road, which seconds of
+  // stall time do not price.
+  const branchStallsOnly = branchEval.stallRisk > 0 && !(mainEval.stallRisk > 0);
   return {
-    take: branchCost < mainCost,
+    take: branchCost < mainCost && !branchStallsOnly,
     deltaSec,
     branchCost,
     mainCost,
@@ -735,6 +789,7 @@ function scoreCandidateLane(
   // Sample 3 lookahead distances along this lane and record corridor points for obstacle checks
   let prevSlope = racer.prevFwdSlope || 0;
   const corridorPts = [{ x: racer.x, y: racer.y }];
+  let prevLook = null;
 
   for (let i = 0; i < 3; i++) {
     const sp = sampleLookFn(i);
@@ -751,6 +806,14 @@ function scoreCandidateLane(
     }
     const wx = sp.x + sp.nx * lane;
     const wy = sp.y + sp.ny * lane;
+    // A lane offset wider than the turn's radius on its inside stops moving forward: its samples
+    // bunch at the centre of the hairpin, and the path out of there is not the road.
+    if (prevLook) {
+      const pathStep = Math.hypot(sp.x - prevLook.sx, sp.y - prevLook.sy);
+      const laneStep = Math.hypot(wx - prevLook.wx, wy - prevLook.wy);
+      if (pathStep > 4 && laneStep < pathStep * 0.35) cost += 260;
+    }
+    prevLook = { sx: sp.x, sy: sp.y, wx, wy };
     corridorPts.push({ x: wx, y: wy });
     const surf = track.getSurfaceAt(wx, wy);
 
@@ -973,6 +1036,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   }
   if (ai.recoveryTimer > 0) {
     ai.recoveryTimer = Math.max(0, ai.recoveryTimer - dt);
+  }
+  if (ai.escapeTimer > 0) {
+    ai.escapeTimer = Math.max(0, ai.escapeTimer - dt);
   }
   if (ai.blockedLaneTimer > 0) {
     ai.blockedLaneTimer = Math.max(0, ai.blockedLaneTimer - dt);
@@ -1280,6 +1346,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // 2. Lookahead Sampling & Candidate Lane Selection (Branch OR Main Track)
   // -------------------------------------------------------------------------
   let targetSample;
+  // Nearer aim point on the same guide path (frac of the lookahead), for when the straight line to
+  // targetSample would meet a face this car cannot climb (cutting the inside of a banked corner).
+  let aimAt = null;
   let cornerSharpness;
   let turnDir;
   let bestLane = 0;
@@ -1311,6 +1380,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     } else {
       targetSample = track.sampleBranchAtU(br, targetU);
     }
+    aimAt = (frac) => track.sampleBranchAtU(br, clamp(bc.u + lookU * frac, 0, 0.98));
 
     const farSample = farU >= 0.98
       ? track.sampleAtT(br.exitT + 0.028)
@@ -1326,8 +1396,11 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       clamp(bc.u + 56 / Math.max(120, br.length), 0, 1),
     ];
     const midU = clamp(bc.u + 28 / Math.max(120, br.length), 0, 1);
-    const sampleLookFn = (idx) => track.sampleBranchAtU(br, lookUs[idx]);
-    const midPointFn = () => track.sampleBranchAtU(br, midU);
+    // Same points for every candidate lane: sample once per tick.
+    const lookCache = [];
+    let midCache = null;
+    const sampleLookFn = (idx) => (lookCache[idx] ??= track.sampleBranchAtU(br, lookUs[idx]));
+    const midPointFn = () => (midCache ??= track.sampleBranchAtU(br, midU));
 
     const maxBrLane = Math.max(6, localBrWallOff - 6);
     const branchLanes = BRANCH_LANE_FRACS.map((f) => clamp(f * localBrHalfW, -maxBrLane, maxBrLane));
@@ -1399,6 +1472,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       : (snappingOntoPit ? baseLookAheadT * 0.65 : baseLookAheadT);
     const nearSample = track.sampleAtT(guideT + 0.012 * lenScale * driveDir);
     targetSample = track.sampleAtT(guideT + lookAheadT * driveDir);
+    aimAt = (frac) => track.sampleAtT(guideT + lookAheadT * frac * driveDir);
     const farSample = track.sampleAtT(guideT + baseLookAheadT * 1.85 * driveDir);
 
     const signedCorner = wrapAngle(farSample.heading - nearSample.heading);
@@ -1420,8 +1494,11 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
 
     const lookOffsets = [0.010 * lenScale, 0.022 * lenScale, 0.036 * lenScale];
-    const sampleLookFn = (idx) => track.sampleAtT(guideT + lookOffsets[idx] * driveDir);
-    const midPointFn = () => track.sampleAtT(guideT + 0.018 * lenScale * driveDir);
+    // Same points for every candidate lane: sample once per tick.
+    const lookCache = [];
+    let midCache = null;
+    const sampleLookFn = (idx) => (lookCache[idx] ??= track.sampleAtT(guideT + lookOffsets[idx] * driveDir));
+    const midPointFn = () => (midCache ??= track.sampleAtT(guideT + 0.018 * lenScale * driveDir));
 
     if (!racer.startedRace) {
       // Hold assigned staggered grid lane off the line to prevent start-grid collisions
@@ -1520,6 +1597,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
 
   // Check if pinned directly behind permanent scenery or an active boulder
   let obstacleAhead = false;
+  let obstacleLat = 0; // which side of the nose the obstacle is on (+ right)
   if (!racer.finished && !racer.airborne && fwdSpeed < 30) {
     const checkX = racer.x + fx * 9;
     const checkY = racer.y + fy * 9;
@@ -1533,6 +1611,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         const dy = s.y - checkY;
         if (dx * dx + dy * dy < rSum * rSum) {
           obstacleAhead = true;
+          obstacleLat = (s.x - racer.x) * -fy + (s.y - racer.y) * fx;
           break;
         }
       }
@@ -1550,6 +1629,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         const dy = b.y - checkY;
         if (dx * dx + dy * dy < rSum * rSum) {
           obstacleAhead = true;
+          obstacleLat = (b.x - racer.x) * -fy + (b.y - racer.y) * fx;
           break;
         }
       }
@@ -1572,11 +1652,16 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // Clear the run-up count once the car is properly under way again.
   if (fwdSpeed > 45) {
     ai.runupResetTimer = (ai.runupResetTimer || 0) + dt;
-    if (ai.runupResetTimer > 2.5) ai.runupAttempts = 0;
+    if (ai.runupResetTimer > 2.5) {
+      ai.runupAttempts = 0;
+      ai.escapeAttempts = 0;
+    }
   }
 
+  // Still gaining speed only counts on open ground: pinned on a boulder or wall, each bounce off it
+  // reads as acceleration.
   const isStalling = !racer.finished && !racer.airborne && (
-    (fwdSpeed < 20 && !gainingSpeed) ||
+    (fwdSpeed < 20 && !(gainingSpeed && !obstacleAhead && !wallAhead)) ||
     movedDist < 10 * dt ||
     wallAhead && fwdSpeed < 26 ||
     hillStalled
@@ -1622,7 +1707,27 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const rightClear = track.getSurfaceAt(racer.x + rx * 14, racer.y + ry * 14) !== SURFACE_TYPES.WALL;
     if (leftClear && !rightClear) ai.recoverySteer = -0.85;
     else if (rightClear && !leftClear) ai.recoverySteer = 0.85;
-    else ai.recoverySteer = ai.currentLane >= 0 ? -0.75 : 0.75;
+    // Pinned on a boulder, tree or structure: swing the nose away from it.
+    else if (obstacleAhead) ai.recoverySteer = obstacleLat > 0 ? -0.85 : 0.85;
+    else {
+      // Both sides open: turn toward where the guide path goes on.
+      const aimErr = wrapAngle(Math.atan2(
+        targetSample.y + targetSample.ny * ai.currentLane - racer.y,
+        targetSample.x + targetSample.nx * ai.currentLane - racer.x
+      ) - racer.heading);
+      ai.recoverySteer = Math.abs(aimErr) > 0.2 ? Math.sign(aimErr) * 0.85 : (ai.currentLane >= 0 ? -0.75 : 0.75);
+    }
+    // Pinned on an obstacle or a wall: after backing off, keep turning the same way going forward
+    // (a three-point turn), or the next forward push steers straight back into it.
+    // Each repeat at the same spot backs off and turns for longer: steering needs speed to turn
+    // the car (no pivot at rest), so a short shuffle against a wall never comes round.
+    if ((obstacleAhead || wallAhead) && !hillStalled) {
+      ai.escapeAttempts = Math.min(ESCAPE_MAX_REPEATS, (ai.escapeAttempts || 0) + 1);
+      ai.recoveryTimer += ESCAPE_REVERSE_STEP * (ai.escapeAttempts - 1);
+      ai.escapeTimer = ai.recoveryTimer + ESCAPE_FORWARD_SEC + ESCAPE_FORWARD_STEP * (ai.escapeAttempts - 1);
+    } else {
+      ai.escapeTimer = 0;
+    }
     ai.stallTimer = 0;
 
     // If repeatedly stalled on a branch near entry/exit, abort branch guidance back to main track
@@ -1649,8 +1754,28 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   if (worldTrafficLocked && Number.isFinite(racer.worldLane)) bestLane = racer.worldLane;
   ai.currentLane += (bestLane - ai.currentLane) * Math.min(1, laneRate * dt);
 
-  const tx = targetSample.x + targetSample.nx * ai.currentLane;
-  const ty = targetSample.y + targetSample.ny * ai.currentLane;
+  let tx = targetSample.x + targetSample.nx * ai.currentLane;
+  let ty = targetSample.y + targetSample.ny * ai.currentLane;
+  // Don't steer across ground the racer step would stop us at: the same face rule (sweepFace,
+  // faceClimbSlope), along the line to the aim point. Pull the aim point in along the path until
+  // that line is clear, so the car follows the corner instead of cutting into the bank.
+  // Only a clear line to drivable ground replaces the aim; otherwise the aim stays where it was.
+  if (aimAt && !racer.airborne) {
+    const climb = faceClimbSlope(aiLiftFactor);
+    if (sweepFace(track, racer.x, racer.y, tx, ty, racer.z, climb, FLANK_PROBE)) {
+      for (const frac of AIM_PULL_IN) {
+        const s = aimAt(frac);
+        const px = s.x + s.nx * ai.currentLane;
+        const py = s.y + s.ny * ai.currentLane;
+        const surf = track.getSurfaceAt(px, py);
+        if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS || surf === SURFACE_TYPES.WATER) continue;
+        if (sweepFace(track, racer.x, racer.y, px, py, racer.z, climb, FLANK_PROBE)) continue;
+        tx = px;
+        ty = py;
+        break;
+      }
+    }
+  }
   const desiredHeading = Math.atan2(ty - racer.y, tx - racer.x);
   const headingErr = wrapAngle(desiredHeading - racer.heading);
 
@@ -1771,12 +1896,38 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
   }
 
+  // A face on the line the car is actually travelling (a groove wall it would slide into, a bank
+  // past a bend): the racer step stops it there and charges flank damage for the speed into it.
+  // Arrive no faster than that speed costs nothing (FLANK_SAFE_SPEED into the face).
+  let faceCaution = false;
+  if (!racer.airborne && !racer.finished && !approachingJump && racer.speed > FACE_CAUTION_MIN_SPEED) {
+    const v = racer.speed;
+    const ux = racer.vx / v;
+    const uy = racer.vy / v;
+    const aBrake = Math.max(20, estimateBrakingDecel(spec, v, { surface: aiSurf, handlingFactor }));
+    const look = (v * v) / (2 * aBrake) + 12;
+    const face = sweepFace(track, racer.x, racer.y, racer.x + ux * look, racer.y + uy * look, racer.z,
+      faceClimbSlope(aiLiftFactor), FLANK_PROBE);
+    if (face) {
+      const into = Math.max(0.15, -(ux * face.nx + uy * face.ny));
+      const vAtFace = FLANK_SAFE_SPEED / into;
+      const gap = Math.hypot(face.x - racer.x, face.y - racer.y);
+      const vAllowed = Math.sqrt(vAtFace * vAtFace + 2 * aBrake * gap);
+      if (v > vAllowed) {
+        faceCaution = true;
+        throttle = 0;
+        brake = Math.max(brake, clamp(0.4 + (v - vAllowed) / 30, 0.4, 1));
+      }
+    }
+  }
+
   // Lift off before a crest or drop that would launch this car into a damaging landing (real
   // ballistics, no flight help). Designed jumps that need launch speed are left to the jump logic.
   let liftingOff = false;
   ai.crestCheckTimer = (ai.crestCheckTimer || 0) - dt;
   if (racer.airborne || racer.finished || approachingJump || (ai.activeBranchIdx >= 0 && !activeBranchPath) || ai.goAroundSplineIdx >= 0 || racer.speed < 50) {
     ai.crestSafeSpeed = 0;
+    ai.crestCoastSpeed = 0;
     ai.crestDist = 0;
   } else if (ai.crestCheckTimer <= 0) {
     ai.crestCheckTimer = 0.1;
@@ -1785,21 +1936,19 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const crest = crestLiftOffSpeed(racer, track, guideT, ai.currentLane, budget, activeBranchPath);
     ai.crestSafeSpeed = crest ? crest.safeSpeed : 0;
     ai.crestDist = crest ? crest.dist : 0;
+    ai.crestCoastSpeed = crest ? crest.vCoast : 0;
   } else if (ai.crestDist > 0) {
     ai.crestDist = Math.max(0, ai.crestDist - racer.speed * dt);
   }
-  if (ai.crestSafeSpeed > 0 && racer.speed > ai.crestSafeSpeed) {
-    // Lift only as late as coasting (rolling, terrain and aero drag; engine braking is extra
-    // margin) still reaches the safe speed at the lip; brake only if even that is too late.
-    const dv2 = racer.speed * racer.speed - ai.crestSafeSpeed * ai.crestSafeSpeed;
-    const coastBudget = longitudinalBudget(spec, aiSurf, aheadSlope, racer.speed);
-    const aCoast = Math.max(6, coastBudget.resist / Math.max(0.2, coastBudget.mass));
-    if (dv2 / (2 * aCoast) + 12 >= ai.crestDist) {
+  if (ai.crestSafeSpeed > 0) {
+    // Lift only as late as coasting (rolling, terrain and aero drag, gravity on the grade; engine
+    // braking is extra margin) still reaches the lip at the safe speed; brake once even coasting
+    // would arrive too fast.
+    if (ai.crestCoastSpeed >= ai.crestSafeSpeed - CREST_LIFT_MARGIN) {
       liftingOff = true;
       throttle = 0;
-      const aBrake = Math.max(20, estimateBrakingDecel(spec, racer.speed, { surface: aiSurf, handlingFactor }));
-      if (dv2 / (2 * (aBrake + aCoast)) + 12 >= ai.crestDist) {
-        brake = Math.max(brake, clamp((racer.speed - ai.crestSafeSpeed) / 25, 0.3, 1));
+      if (ai.crestCoastSpeed > ai.crestSafeSpeed + CREST_LIFT_MARGIN) {
+        brake = Math.max(brake, clamp((ai.crestCoastSpeed - ai.crestSafeSpeed) / 25, 0.3, 1));
       }
     }
   }
@@ -1898,7 +2047,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     88
   );
 
-  const canBoostNow = !racer.airborne && racer.surface !== SURFACE_TYPES.PIT_STRIP && !racer.finished && !liftingOff && !boulderCaution;
+  const canBoostNow = !racer.airborne && racer.surface !== SURFACE_TYPES.PIT_STRIP && !racer.finished && !liftingOff && !boulderCaution && !faceCaution;
   let boost = false;
   if (canBoostNow) {
     if (
@@ -1974,6 +2123,11 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       boost = false;
       // Counter-steer while reversing so the nose pivots toward the open road/flatter line
       finalSteer = -(ai.recoverySteer || Math.sign(headingErr || 1) * 0.75);
+    } else if (ai.escapeTimer > 0 && ai.recoverySteer) {
+      throttle = Math.min(throttle || 0.75, 0.75);
+      brake = 0;
+      boost = false;
+      finalSteer = ai.recoverySteer;
     } else if (ai.goAroundSplineIdx >= 0 && ((Math.abs(headingErr) > 0.65 && wallAhead) || (Math.abs(headingErr) > 1.35 && fwdSpeed < 20))) {
       throttle = 0;
       brake = 1.0;

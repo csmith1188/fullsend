@@ -403,7 +403,7 @@ export const MAPS = [
       { tStart: 0.52, tEnd: 0.59, lateral: -26, halfWid: 9 },
       { tStart: 0.35, tEnd: 0, lateral: 0, halfWid: 9, branchIdx: 2 },
     ],
-    parTime: 70,
+    parTime: 72,
     maxHeight: 44,
   },
   {
@@ -482,7 +482,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.105, lateral: 27, halfWid: 9 },
       { tStart: 0.64, tEnd: 0.71, lateral: -26, halfWid: 9 },
     ],
-    parTime: 72,
+    parTime: 64,
     maxHeight: 44,
   },
   {
@@ -545,7 +545,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.085, lateral: 25, halfWid: 8 },
       { tStart: 0.72, tEnd: 0.77, lateral: -24, halfWid: 8 },
     ],
-    parTime: 85,
+    parTime: 84,
   },
   {
     id: 'velocity-flats',
@@ -598,7 +598,7 @@ export const MAPS = [
       { tStart: 0.02, tEnd: 0.12, lateral: 30, halfWid: 9 },
       { tStart: 0.71, tEnd: 0.79, lateral: -30, halfWid: 9 },
     ],
-    parTime: 63,
+    parTime: 64,
   },
   {
     id: 'endurance-ring',
@@ -763,7 +763,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.095, lateral: 29, halfWid: 9 },
       { tStart: 0.50, tEnd: 0.56, lateral: -28, halfWid: 9 },
     ],
-    parTime: 104,
+    parTime: 97,
   },
   {
     id: 'diablo-bypass',
@@ -844,7 +844,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.095, lateral: 28, halfWid: 9 },
       { tStart: 0.5, tEnd: 0.57, lateral: -28, halfWid: 9 },
     ],
-    parTime: 122,
+    parTime: 118,
   },
   {
     id: 'serpent-gorge',
@@ -987,7 +987,7 @@ export const MAPS = [
       { tStart: 0.02, tEnd: 0.11, lateral: 30, halfWid: 9 },
       { tStart: 0.70, tEnd: 0.78, lateral: -30, halfWid: 9 },
     ],
-    parTime: 106,
+    parTime: 105,
   },
   {
     id: 'hourglass-pass',
@@ -1156,7 +1156,7 @@ export const MAPS = [
       { tStart: 0.44, tEnd: 0.49, lateral: -30, halfWid: 9 },
       { tStart: 0.74, tEnd: 0.795, lateral: 30, halfWid: 9 },
     ],
-    parTime: 185,
+    parTime: 177,
   },
 
   // -------------------------------------------------------------------------
@@ -1242,7 +1242,7 @@ export const MAPS = [
       { tStart: 0.45, tEnd: 0.50, lateral: -28, halfWid: 9 },
       { tStart: 0.72, tEnd: 0.77, lateral: 28, halfWid: 9 },
     ],
-    parTime: 160,
+    parTime: 157,
   },
   {
     id: 'dagger-cut',
@@ -1356,7 +1356,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.075, lateral: 29, halfWid: 9 },
       { tStart: 0.50, tEnd: 0.55, lateral: -28, halfWid: 9 },
     ],
-    parTime: 88,
+    parTime: 89,
   },
   {
     id: 'cinder-bypass',
@@ -1478,7 +1478,7 @@ export const MAPS = [
       { tStart: 0.48, tEnd: 0.54, lateral: -28, halfWid: 9 },
       { tStart: 0.77, tEnd: 0.83, lateral: 28, halfWid: 9 },
     ],
-    parTime: 90,
+    parTime: 122,
   },
   {
     id: 'fang-switchbacks',
@@ -1625,7 +1625,7 @@ export const MAPS = [
       { tStart: 0.47, tEnd: 0.51, lateral: -26, halfWid: 8 },
       { tStart: 0.76, tEnd: 0.8, lateral: 26, halfWid: 8 },
     ],
-    parTime: 206,
+    parTime: 185,
   },
   {
     id: 'mach-canyon',
@@ -1704,7 +1704,7 @@ export const MAPS = [
       { tStart: 0.52, tEnd: 0.57, lateral: -30, halfWid: 9 },
       { tStart: 0.79, tEnd: 0.84, lateral: 30, halfWid: 9 },
     ],
-    parTime: 156,
+    parTime: 155,
   },
   {
     id: 'abyss-marathon',
@@ -1797,7 +1797,7 @@ export const MAPS = [
       { tStart: 0.58, tEnd: 0.62, lateral: 30, halfWid: 9 },
       { tStart: 0.82, tEnd: 0.86, lateral: -30, halfWid: 9 },
     ],
-    parTime: 267,
+    parTime: 266,
   },
 ];
 

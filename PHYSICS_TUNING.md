@@ -50,6 +50,8 @@ Never edit a fixture to make a result pass.
 | `node tools/physics-lab/fit.mjs --phase 4` | Terrain, clearance, damage, gaps |
 | `node tools/physics-lab/fit.mjs --phase 5` | Flight vs closed form, crest release, landing damage, armour path invariance |
 | `node tools/physics-lab/climb-check.mjs --both` | Climb-from-rest traps on every map's main route, dry and rain (report only) |
+| `node tools/physics-lab/loopholes.mjs` | Exploit probes against the real rules (armour cap, overweight, reverse laps, boost in the air, gear-dump braking, broken parts, wall-riding in gaps, air shortcuts across sector windows); `--only gear,air` runs a subset. Exit 1 on a failed probe; geometry findings print as reports |
+| `node tools/physics-lab/matrix.mjs` | AI time trials for starter + 4 benchmarks on all 18 maps and 5 seeds, in parallel worker processes, scored against the Phase 9 targets and the `c89c504` laps. `--set premades` runs the 12 premade templates (chassis spread per quality tier); `--cost-base <c89c504 checkout>` measures tick cost side by side on this machine (the stored baseline figures came from another machine); `--in <json>` re-prints a saved run; `--maps`, `--builds`, `--seeds`, `--jobs`, `--rain` narrow it |
 | `node tools/physics-lab/parity.mjs --base <dir>` | Prove a refactor did not change driving: same races, two checkouts, every tick compared |
 | `node tools/physics-lab/record-baseline.mjs --src <dir> --label <name>` | Record a versioned baseline (strip tests, AI laps on every map, tick cost) |
 | `node tools/test-garage-readout.mjs` | Garage top speed (2%) and launch (5%) against measured runs for every reference build |
@@ -100,3 +102,5 @@ When you change physics on purpose:
 ## 6. Reading AI results
 
 AI lap surveys are noisy: boulder hits, pit strips and part breakage depend on timing, so one seed can turn a finish into a DNF. Compare medians and DNF counts over several seeds (`SEEDS` in `targets.mjs`) and look at damage by cause (`setDamageObserver` in `sim/damage-model.js`) before changing AI code. When a bot strands, check in this order: broken parts (a broken drivetrain means no drive at all), Integrity, surface and grade (can the build climb it, `maxClimbGrade`), then the AI's own recovery state.
+
+The AI has a few measured constants (`BOULDER_HIT_RATE`, `WEAR_SEC_PER_POINT` in `ai.js`). They describe this AI, so they move when the AI does: re-measure them across every relevant map after an AI change, and never fit one to make a single map pass. A map that only one rate makes finishable is usually hiding an unpriced hazard (a ditch, a narrow climb, a missing pit strip); find it instead.

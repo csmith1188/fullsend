@@ -41,8 +41,14 @@ export const MECH_FIELDS = Object.freeze({
 export const MECH_FIELD_NAMES = Object.freeze(Object.keys(MECH_FIELDS).sort());
 
 /** Spec scalar name for a profile field (flat numbers so snapshots and hashes carry them). */
+const SPEC_KEYS = new Map();
 export function mechSpecKey(field) {
-  return `mech${field.charAt(0).toUpperCase()}${field.slice(1)}`;
+  let key = SPEC_KEYS.get(field);
+  if (key === undefined) {
+    key = `mech${field.charAt(0).toUpperCase()}${field.slice(1)}`;
+    SPEC_KEYS.set(field, key);
+  }
+  return key;
 }
 
 function quantize(v) {

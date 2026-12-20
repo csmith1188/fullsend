@@ -42,8 +42,8 @@ export const RACER_CONFIG = [
 export const AI_STATE_FLOATS = [
   'preferredLane', 'currentLane', 'skill', 'difficulty', 'boostCooldown', 'driftBoostCooldown',
   'driftBoostAggression', 'stuckTimer', 'stallTimer', 'lastProgressX', 'lastProgressY',
-  'recoveryTimer', 'recoverySteer', 'blockedLane', 'blockedLaneTimer', 'branchStuckTimer',
-  'routeRecheckTimer', 'reverseRunupTimer', 'crestCheckTimer', 'crestSafeSpeed', 'crestDist',
+  'recoveryTimer', 'escapeTimer', 'escapeAttempts', 'recoverySteer', 'blockedLane', 'blockedLaneTimer', 'branchStuckTimer',
+  'routeRecheckTimer', 'reverseRunupTimer', 'crestCheckTimer', 'crestSafeSpeed', 'crestCoastSpeed', 'crestDist',
   'runupAttempts', 'runupResetTimer', 'prevFwdSpeed', 'fwdAccelAvg',
 ];
 

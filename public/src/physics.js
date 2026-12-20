@@ -24,7 +24,7 @@ export { DAMAGE_CAUSES, setDamageObserver } from './sim/damage-model.js';
 import { DAMAGE_CAUSES, resolveDamage } from './sim/damage-model.js';
 import {
   sampleFootprint, axleCompression, geometryDamageRates, abrasionRate, flankContact, flankDamage, heightQuantum, sweepFace,
-  supportHeightAt, FOOTPRINT_HALF_LENGTH,
+  faceClimbSlope, supportHeightAt, FOOTPRINT_HALF_LENGTH,
 } from './sim/terrain-contact.js';
 export * from './sim/terrain-contact.js';
 import {
@@ -1517,6 +1517,13 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         engineBrake = engineBrakeForce(driveline, ratedSpeed, gearCfg.torqueMult, fwdRpm, driveForce > 0 ? effectiveThrottle : 0, mechOf(spec, 'engineBrake'));
       }
     }
+    // Engine braking (over-rev drag included) acts through the driven tyres: it can take no more than
+    // their traction, and with the service brakes the tyres can take no more than their grip.
+    if (engineBrake > 0) {
+      const allTyres = tractionLimit(mass, peakGrip * tractionScale, 'AWD', gradeCos) *
+        lateralTractionScale(lateralAccel, peakGrip * tractionScale);
+      engineBrake = Math.min(engineBrake, traction, Math.max(0, allTyres - brakeForce));
+    }
 
     // Handbrake parking hold: at (near) rest the Drift button locks the rear wheels, up to rear-tyre grip.
     const parkingHold = (input.drift && !rearBrakesBroken && Math.abs(fwdSpeed) < PARKING_HOLD_SPEED)
@@ -1536,7 +1543,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // rises more steeply than the car can climb removes the velocity going into it, like a wall
     // with no bounce, and charges damage by that speed squared. One rule for head-on and oblique
     // hits; nothing pushes the car toward a groove centre. Climbable slope comes from Lift.
-    const ledgeSlope = LEDGE_BASE_SLOPE + (liftFactor - 0.5) * LEDGE_LIFT_GAIN;
+    const ledgeSlope = faceClimbSlope(liftFactor);
     const planarSpeed = Math.hypot(fwdSpeed, latSpeed);
     if (planarSpeed > 1) {
       const dirX = (nfx * fwdSpeed + nrx * latSpeed) / planarSpeed;
@@ -1736,7 +1743,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // it at the face, at any speed, with the same response and damage as flank contact. (Airborne
   // cars meet faces through the swept touchdown.)
   if (!racer.airborne) {
-    const climbSlope = LEDGE_BASE_SLOPE + (liftFactor - 0.5) * LEDGE_LIFT_GAIN;
+    const climbSlope = faceClimbSlope(liftFactor);
     const face = sweepFace(track, racer.x, racer.y, nextX, nextY, racer.z, climbSlope);
     if (face) {
       nextX = face.x;

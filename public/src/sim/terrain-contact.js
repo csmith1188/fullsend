@@ -6,7 +6,7 @@
 //
 // Nine samples over the wheelbase x track (3 rows of 3). Everything derived from them has a
 // deadband of at least one height level, so 8-bit heightmap quantization is never felt as bumps.
-import { GRAVITY, LEDGE_BASE_SLOPE, LIFT_FACTOR_MAX } from './constants.js';
+import { GRAVITY, LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, LIFT_FACTOR_MAX } from './constants.js';
 import { heightEncodingOf, maxHeightOf, HEIGHT_ENCODINGS } from '../height-codec.js';
 
 export const FOOTPRINT_HALF_LENGTH = 4.75;
@@ -250,13 +250,18 @@ export function flankDamage(speedInto) {
  */
 export const FACE_STEP = 1.0;
 export const FACE_LEAD = FOOTPRINT_HALF_LENGTH + FACE_STEP;
-export function sweepFace(track, x0, y0, x1, y1, z, climbSlope) {
+/** Steepest rise (over FLANK_PROBE) a grounded car with this Lift drives up instead of meeting as a face. */
+export function faceClimbSlope(liftFactor) {
+  return LEDGE_BASE_SLOPE + (liftFactor - 0.5) * LEDGE_LIFT_GAIN;
+}
+// `step` is FACE_STEP in the racer step; the AI looks along longer paths with a coarser step.
+export function sweepFace(track, x0, y0, x1, y1, z, climbSlope, step = FACE_STEP) {
   const dist = Math.hypot(x1 - x0, y1 - y0);
   if (!(dist > 1e-6)) return null;
   const ux = (x1 - x0) / dist;
   const uy = (y1 - y0) / dist;
   const span = dist + FACE_LEAD;
-  const n = Math.max(1, Math.ceil(span / FACE_STEP));
+  const n = Math.max(1, Math.ceil(span / step));
   const ds = span / n;
   const q = heightQuantum(track);
   for (let i = 1; i <= n; i++) {
