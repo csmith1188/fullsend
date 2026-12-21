@@ -71,7 +71,19 @@ export function compareRaceResults(a, b) {
  * @returns {Array} Sorted array of cloned racer states with updated `rank`, `finished`,
  *                  `finishTime`, `exploded`, `dnfReason`, and `extrapolated` flags.
  */
-export function extrapolateUnfinishedRacers({
+export function extrapolateUnfinishedRacers(args) {
+  const steps = extrapolationSteps(args);
+  let res = steps.next();
+  while (!res.done) res = steps.next();
+  return res.value;
+}
+
+/**
+ * The same extrapolation as a generator that yields after every simulated tick, so a server
+ * can spread it over many event-loop turns. Early forfeits leave minutes of racing to simulate.
+ * The input racers and boulders are cloned on the first step.
+ */
+export function* extrapolationSteps({
   racers = [],
   track,
   boulders = [],
@@ -121,6 +133,7 @@ export function extrapolateUnfinishedRacers({
       (r) => computeAIInput(r, track, activeRacers, leadRef, dt, totalLaps, simBoulders),
       { dt, particles: dummyParticles },
     );
+    yield;
   }
 
   simRacers.sort(compareRaceResults);

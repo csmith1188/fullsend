@@ -1,10 +1,8 @@
 # Bugs
 - Login tab behavior
 - Bots need to be much much harder with rubber banding
-- Disallow taking mom's minivan by loading last chassis. one must be unloaded before leaving
 
 # Features
-- chassis quality determines option slots
 - Finish Master Map
 - Finish all Green Circles
     - Velocity flats dirt trail
@@ -13,14 +11,13 @@
 - Finish all Blue Squares
 - Finish all Black Diamonds
 
-- tail lights
-- Have to pick up builds from neighborhood
+- Have to pick up builds from neighborhood (need to finish master map first)
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
 - Formbear
 - snow! (white grass, blue mud for ice)
 - Literal, Actual, Hell
 - Dialogoue graphics/windows and exposition cutscenes
-- Event gates / Cutscene / camera maker suite
+- Event gates / 3d Cutscene / camera maker suite
 - Other types of events:
     - Tow Challenge
     - Rock climbing mode/map

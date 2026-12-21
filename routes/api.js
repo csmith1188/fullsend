@@ -1214,26 +1214,6 @@ router.post('/shop/rainforest/part', async (req, res) => {
   }
 });
 
-router.post('/shop/rainforest/chassis', async (req, res) => {
-  try {
-    const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
-
-    const { playerService } = await loadEsmModules();
-    const result = await playerService.buyRainforestChassis(db, userId, {
-      chassisId: req.body?.chassisId,
-      qualityId: req.body?.qualityId,
-      colorIdx: req.body?.colorIdx,
-      shopId: req.body?.shopId,
-    });
-    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
-    return res.json(result);
-  } catch (err) {
-    console.error('[API] POST /api/shop/rainforest/chassis error:', err);
-    return res.status(500).json({ error: 'Failed to purchase chassis' });
-  }
-});
-
 router.post('/shop/rainforest/tool', async (req, res) => {
   try {
     const userId = req.session.userId;

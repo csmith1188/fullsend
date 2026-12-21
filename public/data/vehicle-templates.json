@@ -91,7 +91,7 @@
         "transmission": "trans_auto_high",
         "drivetrain": "drivetrain_rwd"
       },
-      "options": ["opt_sway_bars", "opt_turbo", "opt_intake", "opt_skid_plate", "opt_spoiler"]
+      "options": ["opt_turbo", "opt_sway_bars", "opt_intake"]
     },
     {
       "id": "ai_violet",
@@ -229,7 +229,7 @@
         "transmission": "trans_auto_high",
         "drivetrain": "drivetrain_rwd"
       },
-      "options": ["opt_sway_bars", "opt_turbo", "opt_intake", "opt_spoiler"]
+      "options": ["opt_sway_bars", "opt_turbo", "opt_intake"]
     },
     {
       "id": "premade_cars_high",

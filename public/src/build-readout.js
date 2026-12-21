@@ -12,6 +12,8 @@ import {
   checkBuildClassEligibility,
   checkPartRequirements,
   getAllInstalledParts,
+  getInstalledPartsForSlot,
+  buildOptionSlotCount,
 } from './parts-data.js';
 import {
   GRAVITY,
@@ -150,7 +152,7 @@ export function readoutRows(ro) {
 /**
  * Why a build would not be legal to ship as a template (AI opponent, premade, benchmark), or []
  * when it is: race-ready, within its chassis weight limit, eligible for the class its quality
- * implies, every part's requirements met, stats inside the soft caps, and a finite physics spec.
+ * implies, within its chassis's option slots (no duplicates, one trailer), every part's requirements met, stats inside the soft caps, and a finite physics spec.
  * tools/test-build-legality.mjs, Garage Studio's template editor and its save check all use this.
  */
 export function buildLegalityProblems(build, classId = 'STANDARD') {
@@ -159,6 +161,11 @@ export function buildLegalityProblems(build, classId = 'STANDARD') {
   const st = computeBuildStats(build);
   if (!st.isRaceReady) problems.push(`not race-ready (missing ${st.missingRequired.join(', ')})`);
   if (st.isOverweight) problems.push(`overweight ${st.totalWeight} / ${st.maxWeight} lb`);
+  const options = getInstalledPartsForSlot(build, 'options');
+  const optionSlots = buildOptionSlotCount(build);
+  if (options.length > optionSlots) problems.push(`${options.length} options in ${optionSlots} option slots`);
+  if (new Set(options.map((o) => o.partId)).size < options.length) problems.push('duplicate options');
+  if (options.filter((o) => PARTS_CATALOG[o.partId]?.capabilities?.trailer).length > 1) problems.push('more than one trailer');
   const elig = checkBuildClassEligibility(build, classId);
   if (!elig.eligible) problems.push(`${elig.violatingCount} part(s) above class ${classId}`);
   for (const inst of getAllInstalledParts(build)) {

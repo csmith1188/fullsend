@@ -23,6 +23,7 @@ import {
   isPitGirlTowLocked,
   PIT_GIRL_TOW_KEY,
 } from '../public/src/cargo.js';
+import { listDriveableLeaveBuilds, listUnloadableLeaveBuilds, makeMinivanBuild } from '../public/src/world-drive.js';
 import { computeBuildStats, PARTS_CATALOG } from '../public/src/parts-data.js';
 import {
   TRAILER_HITCH_OFFSET,
@@ -246,5 +247,18 @@ for (let i = 0; i < 120; i++) {
   syncTrailerPose(towRacer, null, 1 / 60, 0);
 }
 assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds trailer');
+
+// Mom's minivan: refused while a driveable car is loaded in a container the Dock can unload.
+{
+  const isReady = (b) => computeBuildStats(b).isRaceReady;
+  const car = { ...makeMinivanBuild(), id: 'only', isMinivan: false, stowedIn: PIT_GIRL_TOW_KEY };
+  const at = (hour, build = car) => ({ builds: [build], inventory: [], career: atClock(hour, 0) });
+  assert.equal(isReady(car), true);
+  assert.equal(listDriveableLeaveBuilds([car], isReady).length, 0, 'loaded car is not in the leave list');
+  assert.deepEqual(listUnloadableLeaveBuilds(at(12), isReady), [car], 'loaded driveable car blocks the minivan');
+  assert.equal(listUnloadableLeaveBuilds(at(17), isReady).length, 0, 'car in the locked tow does not block');
+  assert.equal(listUnloadableLeaveBuilds(at(12, { ...car, parts: {} }), isReady).length, 0, 'loaded bare chassis does not block');
+  assert.equal(listUnloadableLeaveBuilds(at(12, { ...car, stowedIn: null }), isReady).length, 0, 'unloaded car is not cargo');
+}
 
 console.log('open world checks passed');

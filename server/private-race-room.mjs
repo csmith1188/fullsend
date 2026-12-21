@@ -230,8 +230,9 @@ export class PrivateRaceRoom {
   handleFastForward() {
     if (this.closed) return;
     if (this.finishLatched) {
-      // Already settled; re-emit race_finished so the client advances cleanly
-      this._broadcastRaceFinished();
+      // Already settled; re-emit race_finished so the client advances cleanly.
+      // Still settling: the broadcast at the end of _freezeTerminal carries the result.
+      if (this.receipt) this._broadcastRaceFinished();
       return;
     }
     if (this.phase === 'ROUND_WAIT_NEXT') {
@@ -255,6 +256,28 @@ export class PrivateRaceRoom {
       }
     }
     this._freezeTerminal('FORFEIT');
+  }
+
+  /**
+   * Player quits the whole tournament. The quit request scores this round and the rest itself,
+   * so an unfinished round is dropped here instead of simulating the field to the flag.
+   * A round a player already finished keeps its real result.
+   */
+  async handleQuitTournament(ws) {
+    if (this.closed || this.finishLatched) return;
+    const humans = this.sim.racers.filter((r) => r.playerNum === 1 || (this.descriptor.player2Active && r.playerNum === 2));
+    if (this.descriptor.mode !== 'TOURNAMENT' || humans.some((r) => r.finished && !r.exploded)) {
+      this.handleForfeit(ws);
+      return;
+    }
+    this.finishLatched = true;
+    this.phase = 'FINISHED';
+    this._clearInputs();
+    this._commitBrokenPartsNow();
+    try { await this._breakCommitChain; } catch {}
+    this.settlementStatus = 'ABANDONED';
+    this._broadcastRaceFinished();
+    this.close();
   }
 
   _clearInputs() {
@@ -501,9 +524,9 @@ export class PrivateRaceRoom {
     }
   }
 
-  _buildOfficialTerminalResult() {
+  async _buildOfficialTerminalResult() {
     const officialSorted = this.descriptor.includeAI
-      ? computeOfficialStandingsSnapshot({
+      ? await computeOfficialStandingsSnapshot({
           racers: this.sim.racers,
           track: this.track,
           boulders: this.sim.boulders,
@@ -593,11 +616,11 @@ export class PrivateRaceRoom {
     this._commitBrokenPartsNow();
     try { await this._breakCommitChain; } catch {}
 
-    const terminal = this._buildOfficialTerminalResult();
-    terminal.reason = reason;
-    const serverInputLog = this.inputRecorder.toJSON();
-
+    let terminal = null;
     try {
+      terminal = await this._buildOfficialTerminalResult();
+      terminal.reason = reason;
+      const serverInputLog = this.inputRecorder.toJSON();
       const raceSettlement = await import('./race-settlement.mjs');
       const db = { get: this.dbGet, run: this.dbRun, all: this.dbAll };
       let result;

@@ -30,6 +30,10 @@ import {
 } from '../server/race-settlement.mjs';
 import { setCareerDay } from './test-support/career-day.mjs';
 
+import { PrivateRaceRoom } from '../server/private-race-room.mjs';
+import { extrapolateUnfinishedRacersSliced } from '../server/race-room-core.mjs';
+import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
+
 function createTempDb() {
   const tmpFile = path.join(os.tmpdir(), `fullsend-quit-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
   const rawDb = new sqlite3.Database(tmpFile);
@@ -170,6 +174,81 @@ async function testNoTournament(db, userId) {
   console.log('  ok unknown tournament refused');
 }
 
+function makeRoom(db, userId, session) {
+  const sent = [];
+  const ws = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+  const room = new PrivateRaceRoom({
+    id: session.tournamentId,
+    descriptor: session.descriptor,
+    userId,
+    ws,
+    username: 'TestDriver',
+    dbGet: db.get,
+    dbRun: db.run,
+    dbAll: db.all,
+  });
+  // This test drives the room by hand.
+  clearInterval(room.interval);
+  return { room, ws, finished: () => sent.find((m) => m.type === 'race_finished') };
+}
+
+const sessionStatus = async (db, id) =>
+  (await db.get("SELECT status FROM race_sessions WHERE race_id = ? AND round = 0", [id])).status;
+
+async function testLiveRoomQuit(db, userId) {
+  const session = await startTourn(db, userId, 'live-quit-1');
+  const { room, ws, finished } = makeRoom(db, userId, session);
+  await room.handleQuitTournament(ws);
+  assert.equal(finished().settlementStatus, 'ABANDONED', 'unfinished round is dropped, not simulated');
+  assert.equal(room.closed, true, 'room is closed');
+  assert.equal(await sessionStatus(db, session.tournamentId), 'STARTED', 'the quit request still owns the round');
+  const res = await quitTournament(db, { userId, tournamentId: session.tournamentId });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.quitRound, 0);
+
+  // A round the player already finished keeps its real result.
+  const second = await startTourn(db, userId, 'live-quit-2');
+  const live = makeRoom(db, userId, second);
+  live.room.sim.p1.finished = true;
+  live.room.sim.p1.finishTime = 1;
+  let forfeited = false;
+  live.room.handleForfeit = () => { forfeited = true; };
+  await live.room.handleQuitTournament(live.ws);
+  assert.equal(forfeited, true, 'finished round goes through the normal settlement');
+  assert.equal(live.finished(), undefined);
+  live.room.close();
+  await quitTournament(db, { userId, tournamentId: second.tournamentId });
+  console.log('  ok live quit drops an unfinished round at once and keeps a finished one');
+}
+
+async function testEarlyForfeitDoesNotStall(db, userId) {
+  const session = await startTourn(db, userId, 'live-forfeit-1');
+  const { room } = makeRoom(db, userId, session);
+  const args = {
+    racers: room.sim.racers,
+    track: room.track,
+    boulders: room.sim.boulders,
+    raceTime: 0,
+    totalLaps: room.sim.totalLaps,
+    seed: room.sim.seed,
+    maxSimSec: 20,
+  };
+  const pick = (list) => list.map((r) => [r.id, r.rank, r.finished, r.exploded, r.finishTime, r.totalProgress]);
+  const t0 = performance.now();
+  const expected = pick(extrapolateUnfinishedRacers(args));
+  const syncMs = performance.now() - t0;
+
+  let turns = 0;
+  const timer = setInterval(() => { turns += 1; }, 5);
+  const sliced = pick(await extrapolateUnfinishedRacersSliced(args));
+  clearInterval(timer);
+  assert.deepEqual(sliced, expected, 'slicing does not change the result');
+  assert.ok(turns >= 10, `other work runs while the race is simulated (${turns} timer turns)`);
+  room.close();
+  await quitTournament(db, { userId, tournamentId: session.tournamentId });
+  console.log(`  ok early forfeit shares the process (${Math.round(syncMs)} ms of racing, ${turns} timer turns)`);
+}
+
 async function main() {
   const db = createTempDb();
   try {
@@ -179,6 +258,8 @@ async function main() {
     await testQuitAtRoundZero(db, 1);
     await testLeaderStillWins(db, 1);
     await testNoTournament(db, 1);
+    await testLiveRoomQuit(db, 1);
+    await testEarlyForfeitDoesNotStall(db, 1);
     console.log('\nTournament quit tests passed.');
   } finally {
     await db.close();

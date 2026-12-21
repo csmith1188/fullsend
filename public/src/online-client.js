@@ -465,8 +465,8 @@ export class OnlineClient {
     this._send({ type: 'select_tournament_build', buildIdx });
   }
 
-  sendForfeit() {
-    this._send({ type: 'forfeit' });
+  sendForfeit({ quitTournament = false } = {}) {
+    this._send(quitTournament ? { type: 'forfeit', quitTournament: true } : { type: 'forfeit' });
   }
 
   _send(payload) {

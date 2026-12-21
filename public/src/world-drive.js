@@ -12,7 +12,7 @@ import {
   getChassisColorIdx,
 } from './parts-data.js';
 import { createRacer, spawnTrackBoulders, syncTrailerPose } from './physics.js';
-import { computeBuildStatsWithCargo } from './cargo.js';
+import { computeBuildStatsWithCargo, findContainer } from './cargo.js';
 import { initAIProfile } from './ai.js';
 import {
   TIME_STOP_SIZE,
@@ -33,7 +33,7 @@ export const MOM_MINIVAN_VEHICLE_ID = 'mom_minivan';
 
 /**
  * Leave-menu vehicles the player can actually drive.
- * Mom's Minivan is the fallback only when this list is empty.
+ * Mom's Minivan is the fallback only when this list and listUnloadableLeaveBuilds are empty.
  */
 export function listDriveableLeaveBuilds(builds, isReady) {
   const ready = [];
@@ -45,6 +45,20 @@ export function listDriveableLeaveBuilds(builds, isReady) {
     ready.push({ build, idx });
   }
   return ready;
+}
+
+/**
+ * Driveable vehicles loaded as cargo that the Dock can unload right now. While one exists,
+ * the garage does not lend Mom's Minivan. A chassis in the locked Pit Girl Tow (4PM-8PM)
+ * does not count: it cannot be unloaded, so blocking on it would trap the player.
+ */
+export function listUnloadableLeaveBuilds(state, isReady) {
+  return ((state && state.builds) || []).filter((build) => {
+    if (!build || !build.stowedIn || build.listedForSale || build.isMinivan) return false;
+    const container = findContainer(state, build.stowedIn);
+    if (!container || container.locked) return false;
+    return typeof isReady !== 'function' || isReady(build);
+  });
 }
 
 /** Same cheapest Low parts as the starter Ford Explorer, but Auto Med-Gear (LOW). */

@@ -29,7 +29,6 @@ import { stepWorld } from '../public/src/sim/world-step.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 import { normalizeRaceInput, checkSimCompat, reissueRaceDescriptor } from '../public/src/race-sim.js';
 import { stampTrackDigest } from './replay-verifier.mjs';
-import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
 import { PrivateRaceRoom } from './private-race-room.mjs';
 import {
   SNAPSHOT_EVERY_TICKS,
@@ -39,7 +38,7 @@ import {
   serializeBouldersSnapshot,
   ServerInputRecorder,
   stepHumanFinishWindow,
-  computeOfficialStandingsSnapshot,
+  extrapolateUnfinishedRacersSliced,
 } from './race-room-core.mjs';
 import { recordServerRaceLeaderboardEntry } from './leaderboard-service.mjs';
 import { loadServerTrack } from './track-loader.mjs';
@@ -998,7 +997,7 @@ class OnlineRaceRoom {
     await this._recordPublicLeaderboardFinishes();
 
     if (this.mode === 'tournament') {
-      const extrapolatedRacers = extrapolateUnfinishedRacers({
+      const extrapolatedRacers = await extrapolateUnfinishedRacersSliced({
         racers: this.racers,
         track: this.track,
         boulders: this.boulders,
@@ -1240,7 +1239,7 @@ class OnlineRaceRoom {
 
     // Single Race mode (no entry fee, no cash payout, still resolves explosion breakage & FaceSpace sales)
     this.phase = 'FINISHED';
-    const extrapolatedSingle = extrapolateUnfinishedRacers({
+    const extrapolatedSingle = await extrapolateUnfinishedRacersSliced({
       racers: this.racers,
       track: this.track,
       boulders: this.boulders,
@@ -2330,7 +2329,8 @@ export function attachOnlineServer({
         if (entry.room && entry.racerId) {
           if (typeof entry.room.handleForfeit === 'function') {
             if (entry.room instanceof PrivateRaceRoom) {
-              entry.room.handleForfeit(ws);
+              if (msg.quitTournament) entry.room.handleQuitTournament(ws);
+              else entry.room.handleForfeit(ws);
             } else {
               entry.room.handleForfeit(entry.racerId);
             }

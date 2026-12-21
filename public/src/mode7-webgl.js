@@ -7,7 +7,7 @@
 // - Automatic fallback to 2D Canvas Mode7Renderer when WebGL 2 is unavailable
 
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
-import { getRacerSpriteSheet } from './assets.js';
+import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer, buildHorizonStrip } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
@@ -2118,6 +2118,22 @@ export class WebGLMode7Renderer {
             1.0, 1.0, 1.0, 1.0,
             rShade, rWarm, rWhite, rFog
           );
+
+          // Tail lights: unshaded, and they carry further through fog than the bodywork
+          const tailSheet = racerTailLightsOn(r, weatherMode) ? getTailLightSheet(sheet) : null;
+          if (tailSheet) {
+            this._pushQuad(
+              this._getSpriteTexture(tailSheet),
+              toNdcX(drawX),
+              toNdcY(drawY),
+              toNdcX(drawX + drawW),
+              toNdcY(drawY + drawH),
+              ndcZ,
+              u0, 0, u1, 1,
+              1.0, 1.0, 1.0, 1.0 - rFog * 0.5,
+              1.0, 0.0, 0.0, 0.0
+            );
+          }
         }
 
         const isRival = this._rivalRacerId && r.id === this._rivalRacerId;

@@ -8,6 +8,7 @@ import {
   getPartsForSlot,
   computeBuildStats,
   formatDrivetrainLabel,
+  buildOptionSlotCount,
 } from '/shared/parts-data.js';
 import {
   MAX_SIM_CARS,
@@ -775,7 +776,7 @@ function renderRequiredPartsEditor(entry) {
 
 function renderOptionalPartsEditor(entry) {
   const opts = entry.build.parts.options || [];
-  optCountEl.textContent = String(opts.length);
+  optCountEl.textContent = `${opts.length}/${buildOptionSlotCount(entry.build)}`;
   optionalPartsList.innerHTML = '';
 
   const allOptParts = getPartsForSlot('options');
@@ -1020,6 +1021,7 @@ inspChassis.addEventListener('change', () => {
   const entry = getSelectedEntry();
   if (!entry) return;
   entry.build.chassisId = inspChassis.value;
+  renderOptionalPartsEditor(entry);
   markBuildEdited();
 });
 
@@ -1035,6 +1037,7 @@ inspChassisQuality.addEventListener('change', () => {
   const entry = getSelectedEntry();
   if (!entry) return;
   entry.build.chassisQuality = inspChassisQuality.value;
+  renderOptionalPartsEditor(entry);
   markBuildEdited();
 });
 

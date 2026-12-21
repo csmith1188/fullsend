@@ -286,7 +286,6 @@ export const RAINFOREST_TOOLS = [
 
 export const RAINFOREST_CATEGORIES = [
   { id: 'ALL', label: 'ALL', kind: 'all' },
-  { id: 'CHASSIS', label: 'CHASSIS', kind: 'chassis' },
   { id: 'suspension', label: 'SUSPENSION', kind: 'slot', slots: ['frontSuspension', 'rearSuspension'] },
   { id: 'axles', label: 'AXLES', kind: 'slot', slots: ['frontAxle', 'rearAxle'] },
   { id: 'brakes', label: 'BRAKES', kind: 'slot', slots: ['frontBrakes', 'rearBrakes'] },
@@ -299,22 +298,9 @@ export const RAINFOREST_CATEGORIES = [
   { id: 'tools', label: 'TOOLS', kind: 'tools' },
 ];
 
-/** Livery colors shops sell new chassis in (index into LIVERY_COLORS). Cobalt only. */
-export const SHOP_CHASSIS_COLOR_IDXS = Object.freeze([0]);
-
-export function getRainforestCatalogItems(categoryId, liveryColors = []) {
+export function getRainforestCatalogItems(categoryId) {
   const items = [];
   const cat = RAINFOREST_CATEGORIES.find((c) => c.id === categoryId) || RAINFOREST_CATEGORIES[0];
-
-  if (cat.kind === 'all' || cat.kind === 'chassis') {
-    const colorCount = Math.max(1, liveryColors.length);
-    const colorIdxs = SHOP_CHASSIS_COLOR_IDXS.filter((idx) => idx < colorCount);
-    for (const ch of CHASSIS_LIST) {
-      for (const colorIdx of colorIdxs) {
-        items.push({ kind: 'chassis', data: ch, colorIdx });
-      }
-    }
-  }
 
   if (cat.kind === 'all') {
     for (const p of PARTS_LIST) {
@@ -345,33 +331,20 @@ export function getRainforestCatalogItems(categoryId, liveryColors = []) {
   return items;
 }
 
-export function getShopCategories(profile = null) {
-  if (profile && profile.sellsChassis === false) {
-    return RAINFOREST_CATEGORIES.filter((c) => c.id !== 'CHASSIS');
-  }
-  return RAINFOREST_CATEGORIES;
-}
-
-export function expandShopCatalog(categoryId, liveryColors = [], profile = null) {
+export function expandShopCatalog(categoryId, profile = null) {
   const shop = profile || {
     id: 'rainforest',
     qualities: ['LOW', 'STANDARD'],
     sellsCrates: true,
     sellsBays: true,
     sellsTools: true,
-    sellsChassis: true,
   };
   const qualities = Array.isArray(shop.qualities) && shop.qualities.length > 0
     ? shop.qualities
     : ['LOW', 'STANDARD'];
-  const base = getRainforestCatalogItems(categoryId, liveryColors);
+  const base = getRainforestCatalogItems(categoryId);
   const out = [];
   for (const item of base) {
-    if (item.kind === 'chassis') {
-      if (shop.sellsChassis === false) continue;
-      out.push({ ...item, qualityId: 'STANDARD' });
-      continue;
-    }
     if (item.kind === 'tool') {
       if (!shop.sellsBays) continue;
       out.push(item);
@@ -417,7 +390,7 @@ export const REQUIRED_SLOTS = [
 ];
 
 export const OPTIONAL_SLOTS = [
-  { key: 'options', label: 'OPTIONS', unlimited: true },
+  { key: 'options', label: 'OPTIONS', multi: true },
 ];
 
 export const LEGACY_OPTIONAL_SLOT_KEYS = [
@@ -432,8 +405,29 @@ export const LEGACY_OPTIONAL_SLOT_KEYS = [
 
 export const ALL_SLOTS = [...REQUIRED_SLOTS, ...OPTIONAL_SLOTS];
 
-export function isUnlimitedSlot(slotKey) {
-  return ALL_SLOTS.some((s) => s.key === slotKey && Boolean(s.unlimited));
+/** True for the Options slot, which holds a list of parts (up to optionSlotCount). */
+export function isMultiSlot(slotKey) {
+  return ALL_SLOTS.some((s) => s.key === slotKey && Boolean(s.multi));
+}
+
+/**
+ * How many Options a chassis can hold, by chassis type and chassis quality. Everything in the
+ * Options slot counts, trailers and broken parts included.
+ */
+export const CHASSIS_OPTION_SLOTS = Object.freeze({
+  cars: Object.freeze({ LOW: 2, STANDARD: 3, HIGH: 4 }),
+  compact_2dr: Object.freeze({ LOW: 3, STANDARD: 4, HIGH: 5 }),
+  suv_4dr: Object.freeze({ LOW: 3, STANDARD: 4, HIGH: 5 }),
+  truck: Object.freeze({ LOW: 4, STANDARD: 6, HIGH: 8 }),
+});
+
+export function optionSlotCount(chassisId, qualityId = 'STANDARD') {
+  const row = CHASSIS_OPTION_SLOTS[chassisId] || CHASSIS_OPTION_SLOTS.suv_4dr;
+  return row[normalizeQualityId(qualityId)];
+}
+
+export function buildOptionSlotCount(build) {
+  return optionSlotCount(build && build.chassisId, build && build.chassisQuality);
 }
 
 export function getInstalledPartsForSlot(build, slotKey) {
@@ -536,6 +530,45 @@ export function checkPartRequirements(partDef, build, qualityId = 'STANDARD') {
     }
   }
   return { ok: true };
+}
+
+/**
+ * The build rules for adding one more part to a vehicle: free slot, option slots left on this
+ * chassis, no second copy of a part, one trailer, and the part's own requirements. Used by the
+ * garage (client and server) and by the FaceSpace build generator.
+ * Returns { ok: boolean, code?: string, reason?: string }.
+ */
+export function checkPartInstall(partDef, build, qualityId = 'STANDARD') {
+  if (!partDef || !build) return { ok: false, code: 'UNKNOWN', reason: 'Unknown part or vehicle.' };
+  if (isToolPart(partDef)) {
+    return { ok: false, code: 'TOOL', reason: 'Mechanic tools cannot be installed on a vehicle.' };
+  }
+  const caps = partDef.capabilities || {};
+  if (caps.crate) {
+    return { ok: false, code: 'CRATE', reason: 'Crates are loaded from the Dock, not installed.' };
+  }
+  const installed = getInstalledPartsForSlot(build, partDef.slot);
+  if (!isMultiSlot(partDef.slot) && installed.length > 0) {
+    return { ok: false, code: 'OCCUPIED', reason: 'Remove the installed part in this slot before installing a new one.' };
+  }
+  if (buildHasPartId(build, partDef.id)) {
+    return { ok: false, code: 'DUPLICATE', reason: `This vehicle already has ${partDef.name} installed (any quality).` };
+  }
+  if (isMultiSlot(partDef.slot)) {
+    const slots = buildOptionSlotCount(build);
+    if (installed.length >= slots) {
+      return {
+        ok: false,
+        code: 'OPTIONS_FULL',
+        reason: `Option slots full (${installed.length}/${slots}). Remove an option or use a higher quality chassis.`,
+      };
+    }
+  }
+  if (caps.trailer && installed.some((p) => PARTS_CATALOG[p.partId]?.capabilities?.trailer)) {
+    return { ok: false, code: 'TRAILER', reason: 'Only one trailer can be installed.' };
+  }
+  const req = checkPartRequirements(partDef, build, qualityId);
+  return req.ok ? req : { ...req, code: 'REQUIREMENTS' };
 }
 
 /** True when a part declares the drawback on `stat` intrinsic (`intrinsic: true` or a list of stats). */

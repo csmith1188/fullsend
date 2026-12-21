@@ -5,7 +5,7 @@
 
 import { DNF_REASONS } from '../public/src/config.js';
 import { FIXED_DT, isRacerDone, encodeRaceInputFrame, normalizeRaceInput } from '../public/src/race-sim.js';
-import { extrapolateUnfinishedRacers } from '../public/src/race-extrapolator.js';
+import { extrapolationSteps } from '../public/src/race-extrapolator.js';
 import { specScalars } from '../public/src/sim/state-fields.js';
 
 export const SNAPSHOT_EVERY_TICKS = 1; // 60 Hz authoritative snapshots
@@ -209,7 +209,7 @@ export function stepHumanFinishWindow({ humanRacers, finishGraceTimer, dt }) {
  * If any AI racers are still running, runs an instant headless extrapolation on a deep clone
  * without mutating the live room racers (so the live room can keep ticking AI visually).
  */
-export function computeOfficialStandingsSnapshot({ racers, track, boulders, raceTime, totalLaps, seed }) {
+export async function computeOfficialStandingsSnapshot({ racers, track, boulders, raceTime, totalLaps, seed }) {
   const anyAiRunning = racers.some((r) => !r.isHuman && !isRacerDone(r));
   if (!anyAiRunning) {
     const sorted = [...racers].sort((a, b) => {
@@ -227,7 +227,7 @@ export function computeOfficialStandingsSnapshot({ racers, track, boulders, race
     }));
   }
 
-  return extrapolateUnfinishedRacers({
+  return extrapolateUnfinishedRacersSliced({
     racers,
     track,
     boulders,
@@ -235,4 +235,29 @@ export function computeOfficialStandingsSnapshot({ racers, track, boulders, race
     totalLaps,
     seed,
   });
+}
+
+const EXTRAPOLATE_SLICE_MS = 4;
+let activeExtrapolations = 0;
+
+/**
+ * `extrapolateUnfinishedRacers` in short slices. Run in one go, an early forfeit blocks this
+ * process for many seconds and freezes every other race on it. Concurrent runs share one slice.
+ */
+export async function extrapolateUnfinishedRacersSliced(args) {
+  const steps = extrapolationSteps(args);
+  activeExtrapolations += 1;
+  try {
+    for (;;) {
+      const sliceStart = performance.now();
+      const budgetMs = EXTRAPOLATE_SLICE_MS / activeExtrapolations;
+      do {
+        const res = steps.next();
+        if (res.done) return res.value;
+      } while (performance.now() - sliceStart < budgetMs);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  } finally {
+    activeExtrapolations -= 1;
+  }
 }

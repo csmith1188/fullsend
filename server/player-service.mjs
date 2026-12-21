@@ -11,7 +11,6 @@ import {
   CHASSIS_CATALOG,
   CHASSIS_LIST,
   MAX_LIVERY_COLORS,
-  SHOP_CHASSIS_COLOR_IDXS,
   PARTS_CATALOG,
   QUALITIES,
   getRepairInPlaceBreakChance,
@@ -31,9 +30,10 @@ import {
   getShopRepairQuote,
   getAllInstalledParts,
   getInstalledPartsForSlot,
-  buildHasPartId,
+  buildOptionSlotCount,
+  checkPartInstall,
   isBuildBare,
-  isUnlimitedSlot,
+  isMultiSlot,
   computeBuildStats,
   findOwnedMechanicTool,
   applyMechanicToolDiscount,
@@ -312,7 +312,7 @@ export function sanitizeBuild(raw) {
   for (const slot of ALL_SLOTS) {
     const val = temp.parts[slot.key];
     if (!val) continue;
-    if (isUnlimitedSlot(slot.key)) {
+    if (isMultiSlot(slot.key)) {
       const arr = Array.isArray(val) ? val : [val];
       const cleaned = [];
       for (const item of arr) {
@@ -1374,87 +1374,6 @@ export async function buyRainforestPart(db, userId, { partId, qualityId, shopId 
   });
 }
 
-export async function buyRainforestChassis(db, userId, { chassisId, qualityId, colorIdx, shopId = 'rainforest' }) {
-  return withUserLock(userId, async () => {
-    const def = CHASSIS_CATALOG[chassisId];
-    const shop = getShopProfile(shopId || 'rainforest');
-    if (!def) return { ok: false, status: 400, error: 'Unknown chassis.' };
-    if (shop.sellsChassis === false) {
-      return { ok: false, status: 400, error: 'This shop does not sell chassis.' };
-    }
-    if (qualityId !== 'STANDARD') {
-      return { ok: false, status: 400, error: 'Chassis are only sold in Standard quality.' };
-    }
-
-    const state = await loadPlayerStateRaw(db, userId);
-    const gate = assertCareerAction(state.career, 'shop');
-    if (!gate.ok) return gate;
-
-    if (!hasGarageSpace(state, CHASSIS_GARAGE_SPACE)) {
-      const sp = getGarageSpaceInfo(state);
-      return {
-        ok: false,
-        status: 400,
-        error: `Not enough garage space (need ${CHASSIS_GARAGE_SPACE}, ${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Rainforest > Tools!`,
-      };
-    }
-    // Count pending chassis shipments toward bay capacity
-    const pendingChassis = (state.career?.pendingShipments || []).filter((s) => s.kind === 'chassis').length;
-    if (state.builds.length + pendingChassis >= MAX_BUILDS) {
-      return { ok: false, status: 400, error: `Garage full (max ${MAX_BUILDS} builds).` };
-    }
-
-    const price = Math.max(10, Math.round(getRainforestPrice(def.baseCost, qualityId) * shop.priceMult / 10) * 10);
-    if (state.money < price) {
-      return { ok: false, status: 400, error: `Need $${price} (you have $${state.money}).` };
-    }
-
-    // Shops only sell the colors in SHOP_CHASSIS_COLOR_IDXS (Cobalt); anything else falls back to the first.
-    const resolvedColorIdx = SHOP_CHASSIS_COLOR_IDXS.includes(colorIdx) ? colorIdx : SHOP_CHASSIS_COLOR_IDXS[0];
-
-    const newBuild = {
-      id: makeUid('build'),
-      name: `${def.name.slice(0, 12)} #${state.builds.length + 1 + pendingChassis}`,
-      chassisId: def.id,
-      chassisQuality: qualityId,
-      colorIdx: resolvedColorIdx,
-      drivetrainMigrated: true,
-      drivetrainSlotMigrated: true,
-      parts: {},
-    };
-
-    state.money = Math.round(state.money - price);
-    const career = ensureCareer(state);
-    recordLedger(career, { kind: 'spent', amount: price, label: `${def.name} CHASSIS (${qualityId})` });
-    if (shop.instant) {
-      state.builds.push(newBuild);
-      state.activeBuildIdx = state.builds.length - 1;
-      const saved = await savePlayerStateRaw(db, userId, state);
-      return { ok: true, price, colorIdx: resolvedColorIdx, build: newBuild, pending: false, player: saved };
-    }
-    const arrive = shipmentArriveDate(career);
-    const shipment = {
-      id: makeUid('ship'),
-      kind: 'chassis',
-      payload: newBuild,
-      arriveMonth: arrive.month,
-      arriveDay: arrive.day,
-      arriveYearOffset: arrive.yearOffset,
-    };
-    career.pendingShipments.push(shipment);
-    const saved = await savePlayerStateRaw(db, userId, state);
-    return {
-      ok: true,
-      price,
-      colorIdx: resolvedColorIdx,
-      build: newBuild,
-      pending: true,
-      shipment,
-      player: saved,
-    };
-  });
-}
-
 export async function buyRainforestTool(db, userId, { toolId }) {
   return withUserLock(userId, async () => {
     const tool = RAINFOREST_TOOLS.find((t) => t.id === toolId);
@@ -1507,41 +1426,48 @@ function rollQuality() {
   return 'HIGH';
 }
 
-function generateFaceSpaceListing(idx) {
+/** Parts for a random rig, following the garage's build rules (checkPartInstall). */
+function rollFaceSpaceParts(chassis, chassisQuality, missingSlots) {
+  const build = { chassisId: chassis.id, chassisQuality, parts: {} };
+  const addRandomPart = (slotKey) => {
+    const candidates = getPartsForSlot(slotKey)
+      .map((def) => ({ def, quality: rollQuality() }))
+      .filter(({ def, quality }) => checkPartInstall(def, build, quality).ok);
+    if (candidates.length === 0) return;
+    const { def, quality } = pickRandom(candidates);
+    const inst = createPartInstance(def.id, quality, false);
+    if (isMultiSlot(slotKey)) build.parts[slotKey] = [...(build.parts[slotKey] || []), inst];
+    else build.parts[slotKey] = inst;
+  };
+
+  for (const slot of REQUIRED_SLOTS) {
+    if (!missingSlots.has(slot.key)) addRandomPart(slot.key);
+  }
+  if (Math.random() < 0.45) {
+    const count = Math.min(buildOptionSlotCount(build), Math.random() < 0.35 ? 2 : 1);
+    for (let i = 0; i < count; i++) addRandomPart('options');
+  }
+  return build;
+}
+
+export function generateFaceSpaceListing(idx) {
   const chassis = pickRandom(CHASSIS_LIST);
   const chassisQuality = rollQuality();
   const isCompleteListing = idx % 2 === 0;
-  const parts = {};
-  let rawValue = chassis.baseCost * QUALITIES[chassisQuality].costMult;
-
   const missingCount = isCompleteListing ? 0 : (1 + Math.floor(Math.random() * 3));
-  const missingIndices = new Set();
-  while (missingIndices.size < missingCount) {
-    missingIndices.add(Math.floor(Math.random() * REQUIRED_SLOTS.length));
-  }
+  const missingSlots = new Set();
+  while (missingSlots.size < missingCount) missingSlots.add(pickRandom(REQUIRED_SLOTS).key);
 
-  REQUIRED_SLOTS.forEach((slot, sIdx) => {
-    if (missingIndices.has(sIdx)) return;
-    const candidates = getPartsForSlot(slot.key);
-    const chosen = pickRandom(candidates);
-    const q = rollQuality();
-    parts[slot.key] = createPartInstance(chosen.id, q, false);
-    rawValue += chosen.baseCost * QUALITIES[q].costMult;
-  });
-
-  if (Math.random() < 0.45) {
-    const optCandidates = getPartsForSlot('options');
-    if (optCandidates.length > 0) {
-      const optCount = 1 + (Math.random() < 0.35 ? 1 : 0);
-      parts.options = [];
-      for (let i = 0; i < optCount; i++) {
-        const chosen = pickRandom(optCandidates);
-        const q = rollQuality();
-        parts.options.push(createPartInstance(chosen.id, q, false));
-        rawValue += chosen.baseCost * QUALITIES[q].costMult;
-      }
-    }
+  // Reroll the parts until the rig is within its chassis weight limit.
+  let rolled = rollFaceSpaceParts(chassis, chassisQuality, missingSlots);
+  for (let tries = 0; tries < 200 && computeBuildStats(rolled).isOverweight; tries++) {
+    rolled = rollFaceSpaceParts(chassis, chassisQuality, missingSlots);
   }
+  const { parts } = rolled;
+  const rawValue = getAllInstalledParts(rolled).reduce(
+    (sum, inst) => sum + PARTS_CATALOG[inst.partId].baseCost * QUALITIES[inst.quality].costMult,
+    chassis.baseCost * QUALITIES[chassisQuality].costMult
+  );
 
   const discount = isCompleteListing ? 0.62 : 0.46;
   const price = Math.max(450, Math.round((rawValue * discount) / 25) * 25);
@@ -1867,9 +1793,6 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
   }
 
   if (action === 'install') {
-    if (!isUnlimitedSlot(slotKey) && getInstalledPartsForSlot(build, slotKey).length > 0) {
-      return { ok: false, status: 400, error: 'Remove the installed part in this slot before installing a new one.' };
-    }
     const pInst = state.inventory.find((p) => p.uid === partUid);
     if (!pInst || pInst.broken || pInst.listedForSale) {
       return { ok: false, status: 400, error: 'Intact inventory part not found.' };
@@ -1878,28 +1801,10 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     if (!def || def.slot !== slotKey) {
       return { ok: false, status: 400, error: 'Part does not fit this slot.' };
     }
-    if (isToolPart(def)) {
-      return { ok: false, status: 400, error: 'Mechanic tools cannot be installed on a vehicle.' };
-    }
-    if (isCrateDef(def)) {
-      return { ok: false, status: 400, error: 'Crates are loaded from the Dock, not installed.' };
-    }
-    if (buildHasPartId(build, pInst.partId)) {
-      return {
-        ok: false,
-        status: 400,
-        error: `This vehicle already has ${def.name} installed (any quality).`,
-      };
-    }
-    if (isTrailerDef(def)) {
-      const installed = getInstalledPartsForSlot(build, 'options');
-      const hasTrailer = installed.some((p) => isTrailerDef(PARTS_CATALOG[p.partId]));
-      if (hasTrailer) {
-        return { ok: false, status: 400, error: 'Only one trailer can be installed.' };
-      }
-      if (build.stowedIn) {
-        return { ok: false, status: 400, error: 'Unload this vehicle from cargo before hitching a trailer.' };
-      }
+    const rules = checkPartInstall(def, build, pInst.quality);
+    if (!rules.ok) return { ok: false, status: 400, error: rules.reason };
+    if (isTrailerDef(def) && build.stowedIn) {
+      return { ok: false, status: 400, error: 'Unload this vehicle from cargo before hitching a trailer.' };
     }
     if (pInst.stowedIn) {
       return { ok: false, status: 400, error: 'Unload this part from cargo before installing it.' };
@@ -2029,7 +1934,7 @@ export async function executeGarageAction(db, userId, pendingAction) {
       const invIdx = state.inventory.findIndex((p) => p.uid === partUid);
       const part = state.inventory.splice(invIdx, 1)[0];
       if (!build.parts) build.parts = {};
-      if (isUnlimitedSlot(slotKey)) {
+      if (isMultiSlot(slotKey)) {
         if (!Array.isArray(build.parts[slotKey])) {
           build.parts[slotKey] = build.parts[slotKey] ? [build.parts[slotKey]] : [];
         }
@@ -2040,7 +1945,7 @@ export async function executeGarageAction(db, userId, pendingAction) {
     } else if (action === 'remove') {
       const build = state.builds.find((b) => b.id === buildId);
       let removed = null;
-      if (isUnlimitedSlot(slotKey) || Array.isArray(build.parts[slotKey])) {
+      if (isMultiSlot(slotKey) || Array.isArray(build.parts[slotKey])) {
         const arr = Array.isArray(build.parts[slotKey]) ? build.parts[slotKey] : [build.parts[slotKey]];
         const idx = arr.findIndex((p) => p && p.uid === partUid);
         if (idx >= 0) {

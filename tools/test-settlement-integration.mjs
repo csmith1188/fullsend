@@ -54,8 +54,9 @@ import { getMapsByCup, getCupById, getCupEntryFee, getContestEntryFee, getContes
 
 // Race seeds, part uids and breakage rolls are random in production. Pin them here so a scenario
 // does not pass or fail depending on whether the scripted driver happened to wreck.
-// Set TEST_SEED to explore other sequences.
-{
+// Set TEST_SEED to explore other sequences. main() pins again before each scenario, so code that
+// draws more or fewer random numbers in one cannot change the race seeds of the next.
+function pinRandom() {
   let state = (Number(process.env.TEST_SEED) || 1) >>> 0;
   const next = () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -66,6 +67,7 @@ import { getMapsByCup, getCupById, getCupEntryFee, getContestEntryFee, getContes
   Math.random = () => next() / 4294967296;
   crypto.randomBytes = (size) => Buffer.from(Array.from({ length: size }, () => next() & 0xff));
 }
+pinRandom();
 
 function createTempDb() {
   const tmpFile = path.join(os.tmpdir(), `fullsend-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
@@ -1128,13 +1130,21 @@ async function main() {
   const db = createTempDb();
   try {
     await initSchema(db);
+    pinRandom();
     await testExtrapolatorIsolation();
+    pinRandom();
     await testTimeTrialLifecycleAndIdempotency(db);
+    pinRandom();
     await testContestAtomicityAndConcurrency(db);
+    pinRandom();
     await testFullTournamentWithRejectionRepairAndBackup(db);
+    pinRandom();
     await testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db);
+    pinRandom();
     await testPoiRacePoolBackupAndSpareSwap(db);
+    pinRandom();
     await testSplitScreenPlayer2Rules(db);
+    pinRandom();
     await testRaceInventoryForTimeTrialAndContest(db);
     console.log('\nAll settlement & integration tests passed.');
   } finally {

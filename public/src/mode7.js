@@ -4,7 +4,7 @@
 // - Depth-sorted 16-angle SUV billboards with grounded shadows & airborne elevation separation
 
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
-import { getRacerSpriteSheet } from './assets.js';
+import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { viewRollTransform } from './screen-project.js';
@@ -1697,6 +1697,14 @@ export class Mode7Renderer {
             fogG,
             fogB
           );
+
+          // Tail lights: unshaded, and they carry further through fog than the bodywork
+          const tailSheet = racerTailLightsOn(r, wm) ? getTailLightSheet(sheet) : null;
+          if (tailSheet) {
+            ctx.globalAlpha = 1 - rFog * 0.5;
+            ctx.drawImage(tailSheet, srcX, 0, SPRITE_SHEET.frameW, SPRITE_SHEET.frameH, drawX, drawY, drawW, drawH);
+            ctx.globalAlpha = 1;
+          }
         }
 
         if (needsClip) {

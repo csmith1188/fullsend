@@ -1,6 +1,6 @@
 // Marketplaces (Server-Authoritative):
 //   1. FaceSpace: Rotating used builds generated on the server (refreshed after verified races).
-//   2. Rainforest.com: Individual parts, bare chassis, and garage tools validated and priced on the server.
+//   2. Rainforest.com: Individual parts and garage tools validated and priced on the server.
 
 import { openFormbarLogin } from './auth-client.js';
 
@@ -79,19 +79,6 @@ export class MarketplaceManager {
       ok: true,
       price: res.price,
       part: res.part,
-      pending: Boolean(res.pending),
-      shipment: res.shipment || null,
-    };
-  }
-
-  async buyRainforestChassis(chassisId, qualityId, playerStore, colorIdx = null, shopId = 'rainforest') {
-    const res = await shopPost('/api/shop/rainforest/chassis', { chassisId, qualityId, colorIdx, shopId });
-    if (!res.ok) return res;
-    if (res.player && playerStore) playerStore.applyServerState(res.player);
-    return {
-      ok: true,
-      price: res.price,
-      colorIdx: res.colorIdx,
       pending: Boolean(res.pending),
       shipment: res.shipment || null,
     };

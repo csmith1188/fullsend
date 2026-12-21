@@ -6,6 +6,8 @@ import {
   REQUIRED_SLOTS,
   PARTS_CATALOG,
   getPartsForSlot,
+  optionSlotCount,
+  checkPartInstall,
   computeBuildStats,
   formatEffectsSummary,
   formatDrivetrainLabel,
@@ -53,6 +55,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
   const reqSlotsEl = document.getElementById('tpl-required-slots');
   const optSelectEl = document.getElementById('tpl-opt-select');
   const optChipsEl = document.getElementById('tpl-options-chips');
+  const optCountEl = document.getElementById('tpl-options-count');
   const telemetryEl = document.getElementById('tpl-telemetry');
   const readinessBadge = document.getElementById('tpl-readiness-badge');
 
@@ -180,6 +183,8 @@ export function initTemplateEditor({ showToast, setStatus }) {
 
     // Optional parts chips
     const optIds = Array.isArray(tpl.options) ? tpl.options : [];
+    const optSlots = optionSlotCount(tpl.chassisId, tpl.quality);
+    optCountEl.textContent = `${optIds.length}/${optSlots} slots`;
     if (optIds.length === 0) {
       optChipsEl.innerHTML = '<div class="hint-text">No optional parts equipped.</div>';
     } else {
@@ -487,6 +492,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
     tpl.chassisId = chassisSel.value;
     markDirty();
     renderTemplateList();
+    renderEditorForm();
     renderTelemetry();
   });
 
@@ -496,6 +502,11 @@ export function initTemplateEditor({ showToast, setStatus }) {
     const pid = optSelectEl.value;
     if (!pid) return;
     if (!Array.isArray(tpl.options)) tpl.options = [];
+    const rules = checkPartInstall(PARTS_CATALOG[pid], instantiateTemplateBuild(tpl), tpl.quality);
+    if (!rules.ok) {
+      showToast(rules.reason, true);
+      return;
+    }
     tpl.options.push(pid);
     markDirty();
     renderTemplateList();

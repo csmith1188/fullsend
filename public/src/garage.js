@@ -13,8 +13,7 @@ import {
   getBuildColorIdx,
   getAllInstalledParts,
   getInstalledPartsForSlot,
-  buildHasPartId,
-  isUnlimitedSlot,
+  checkPartInstall,
   PART_GARAGE_SPACE,
   LIVERY_COLORS,
 } from './parts-data.js';
@@ -265,20 +264,13 @@ export class GarageController {
     if (this.viewOnly) return;
     const build = this.store.getActiveBuild();
     if (!build) return;
-    if (!isUnlimitedSlot(slotKey) && getInstalledPartsForSlot(build, slotKey).length > 0) {
-      if (this.callbacks.onNotice) {
-        this.callbacks.onNotice('Remove the installed part in this slot before installing a new one.');
-      }
-      return;
-    }
     const pInst = this.store.getInventory().find((p) => p.uid === partUid);
     if (!pInst || pInst.broken) return;
     const pDef = PARTS_CATALOG[pInst.partId];
     if (!pDef || !this.callbacks.onRequestSkillCheck) return;
-    if (buildHasPartId(build, pInst.partId)) {
-      if (this.callbacks.onNotice) {
-        this.callbacks.onNotice(`This vehicle already has ${pDef.name} installed (any quality).`);
-      }
+    const rules = checkPartInstall(pDef, build, pInst.quality);
+    if (!rules.ok) {
+      if (this.callbacks.onNotice) this.callbacks.onNotice(rules.reason);
       return;
     }
 

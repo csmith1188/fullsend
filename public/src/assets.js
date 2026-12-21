@@ -1,7 +1,7 @@
 // Asset loader: loads standalone PNGs, caches per-map textures/heightmaps,
 // and generates palette-swapped SUV sprite sheets for AI and custom player builds.
 
-import { VEHICLES } from './config.js';
+import { VEHICLES, SPRITE_SHEET } from './config.js';
 import { MAPS } from './track-data.js';
 import { decodeTrackHeight } from './height-codec.js';
 import { PARTS_LIST } from './parts-data.js';
@@ -140,6 +140,9 @@ function imageToPixelData(img) {
   };
 }
 
+const tintedSheetBase = new WeakMap(); // tinted sheet -> untinted base image
+const tailLightSheets = new WeakMap(); // untinted base image -> tail light overlay sheet
+
 /**
  * Recolor the primary blue body paint pixels of the base SUV sprite sheet
  * into a target RGB livery while preserving tires, windows, headlights, and taillights.
@@ -171,6 +174,77 @@ export function createTintedSpriteSheet(baseImg, targetRGB) {
   }
 
   ctx.putImageData(imgData, 0, 0);
+  tintedSheetBase.set(c, baseImg);
+  return c;
+}
+
+const TAIL_LAMP_RGB = [255, 58, 44];
+const TAIL_HALO_RGB = [255, 26, 20];
+const TAIL_HALO_RADIUS = 4; // sprite pixels
+const TAIL_HALO_ALPHA = 0.5;
+const TAIL_REAR_FRAMES = 6; // frames either side of the dead-astern view that can show the rear lamps
+
+/** True when a racer's tail lights are lit: the same rule as its headlight beam. */
+export function racerTailLightsOn(racer, weatherMode) {
+  return Boolean(
+    racer && weatherMode && weatherMode.headlights
+    && !racer.isDummy && !racer.exploded && !racer.disconnected && racer.headlightsOn !== false
+  );
+}
+
+/**
+ * Emissive overlay for a vehicle or trailer sprite sheet: its red lamp pixels at full brightness
+ * plus a soft halo, transparent elsewhere, with the same frame layout as the sheet. Lamps are found
+ * on the untinted base sheet, so red paint never glows. Built on first use, once per base sheet.
+ */
+export function getTailLightSheet(sheet) {
+  if (!sheet || !sheet.width) return null;
+  const base = tintedSheetBase.get(sheet) || sheet;
+  const cached = tailLightSheets.get(base);
+  if (cached) return cached;
+
+  const { width, height, data: src } = imageToPixelData(base);
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext('2d');
+  const out = ctx.createImageData(width, height);
+  const d = out.data;
+  const { frames, frameW } = SPRITE_SHEET;
+
+  for (let f = 0; f < frames; f++) {
+    if (Math.min(f, frames - f) > TAIL_REAR_FRAMES) continue;
+    const x0 = f * frameW;
+    const x1 = x0 + frameW;
+    for (let y = 0; y < height; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * width + x) * 4;
+        const r = src[i];
+        if (src[i + 3] < 128 || r < 110 || r < src[i + 1] * 2.4 || r < src[i + 2] * 2.2) continue;
+        // Halo stays inside this frame so it cannot bleed into the next view angle
+        for (let hy = Math.max(0, y - TAIL_HALO_RADIUS); hy <= Math.min(height - 1, y + TAIL_HALO_RADIUS); hy++) {
+          for (let hx = Math.max(x0, x - TAIL_HALO_RADIUS); hx <= Math.min(x1 - 1, x + TAIL_HALO_RADIUS); hx++) {
+            const fall = 1 - Math.hypot(hx - x, hy - y) / (TAIL_HALO_RADIUS + 1);
+            if (fall <= 0) continue;
+            const alpha = Math.round(255 * TAIL_HALO_ALPHA * fall * fall);
+            const h = (hy * width + hx) * 4;
+            if (alpha <= d[h + 3]) continue;
+            d[h] = TAIL_HALO_RGB[0];
+            d[h + 1] = TAIL_HALO_RGB[1];
+            d[h + 2] = TAIL_HALO_RGB[2];
+            d[h + 3] = alpha;
+          }
+        }
+        d[i] = TAIL_LAMP_RGB[0];
+        d[i + 1] = TAIL_LAMP_RGB[1];
+        d[i + 2] = TAIL_LAMP_RGB[2];
+        d[i + 3] = 255;
+      }
+    }
+  }
+
+  ctx.putImageData(out, 0, 0);
+  tailLightSheets.set(base, c);
   return c;
 }
 

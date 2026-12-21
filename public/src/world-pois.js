@@ -36,7 +36,6 @@ export const SHOP_PROFILES = Object.freeze({
     sellsCrates: true,
     sellsBays: true,
     sellsTools: true,
-    sellsChassis: true,
   },
   mark: {
     id: 'mark',
@@ -47,7 +46,6 @@ export const SHOP_PROFILES = Object.freeze({
     sellsCrates: false,
     sellsBays: false,
     sellsTools: true,
-    sellsChassis: false,
   },
   ace: {
     id: 'ace',
@@ -58,7 +56,6 @@ export const SHOP_PROFILES = Object.freeze({
     sellsCrates: true,
     sellsBays: false,
     sellsTools: true,
-    sellsChassis: false,
   },
 });
 

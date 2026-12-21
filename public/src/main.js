@@ -55,12 +55,10 @@ import {
   computeBuildStats,
   checkBuildClassEligibility,
   formatEffectsSummary,
-  getChassisColorIdx,
   getBuildColorIdx,
   getRainforestPrice,
   getRainforestToolPrice,
-  getShopCategories,
-  getRainforestCatalogItems,
+  RAINFOREST_CATEGORIES,
   expandShopCatalog,
   getAllInstalledParts,
   getInstalledPartsForSlot,
@@ -110,7 +108,7 @@ import {
   CAREER_DEADLINE,
   getForecastForDate,
 } from './career-calendar.js';
-import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
+import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
 import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
 import {
   tradeUpPreview,
@@ -130,12 +128,14 @@ import {
   canCrateBuild,
   crateTotal,
 } from './crated.js';
+import { SceneFade } from './scene-fade.js';
 
 // Shared TOURNAMENT_POINTS imported from ./config.js
 
 const canvas = document.getElementById('game-canvas');
 const hudCanvas = document.getElementById('hud-canvas');
 const uiCanvas = document.getElementById('ui-canvas');
+const sceneFade = new SceneFade(document.getElementById('fade-canvas'));
 
 function generateGuestName() {
   const adjs = [
@@ -765,11 +765,13 @@ function syncMenuInputGate() {
 
 function isMenuInputInGrace() {
   if (!menuInputGate.surface) return false;
+  // The new menu is not on screen yet while the scene fade still shows the old picture.
+  if (sceneFade.holding) return true;
   return (performance.now() - menuInputGate.openedAt) < MENU_INPUT_GRACE_MS;
 }
 
 function isMenuInputBlocked() {
-  return isMenuInputInGrace() || isP2Turn();
+  return sceneFade.holding || isMenuInputInGrace() || isP2Turn();
 }
 
 // ---------------------------------------------------------------------------
@@ -1891,6 +1893,9 @@ function isRaceStatusOverlayActive() {
 }
 
 function syncUICanvasVisibility() {
+  sceneFade.observe(gameState.mode);
+  // Keep the outgoing picture as it is until the screen is black; the frame loop re-syncs then.
+  if (sceneFade.holding) return;
   const inRace = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN';
   const showRaceOverlay = inRace && isRaceStatusOverlayActive();
   const hideUI = inRace && !showRaceOverlay;
@@ -3128,7 +3133,7 @@ function hubLeaveAction() {
 
 /**
  * LEAVE: pick the car to drive out with the standard vehicle-select modal.
- * Mom's minivan loaner only when no owned vehicle is race-ready.
+ * Mom's minivan loaner only when no owned vehicle is race-ready, loaded cargo included.
  */
 function openLeaveVehicleSelect() {
   const ready = listDriveableLeaveBuilds(
@@ -3136,6 +3141,14 @@ function openLeaveVehicleSelect() {
     (build) => statsForPlayerBuild(build).isRaceReady
   );
   if (ready.length === 0) {
+    const loaded = listUnloadableLeaveBuilds(
+      playerCargoState(),
+      (build) => statsForPlayerBuild(build).isRaceReady
+    );
+    if (loaded.length > 0) {
+      openUnloadBeforeLeaveModal(loaded);
+      return;
+    }
     leaveGarageWithPlayers(makeMinivanBuild(), null);
     return;
   }
@@ -3154,6 +3167,22 @@ function openLeaveVehicleSelect() {
     onSelect: (idx) => {
       const build = playerStore.getBuilds()[idx];
       if (build) leaveGarageWithPlayers(build, idx);
+    },
+  });
+}
+
+/** Every driveable car is loaded as cargo: unload one at the Dock before leaving. */
+function openUnloadBeforeLeaveModal(loaded) {
+  openConfirmModal({
+    badge: 'CANNOT LEAVE',
+    title: 'UNLOAD A VEHICLE FIRST',
+    desc: "All your driveable vehicles are loaded as cargo. Unload one at the Dock. Mom's minivan is only for when you have nothing to drive.",
+    confirmLabel: 'GO TO DOCK',
+    confirmVariant: 'gold',
+    onConfirm: () => {
+      openDock(false);
+      // Open on the container that holds the first loaded car.
+      gameState.dockKey = loaded[0].stowedIn;
     },
   });
 }
@@ -3355,6 +3384,68 @@ function worldDriveNeedsTow() {
   return Boolean(stats && stats.missingRequired && stats.missingRequired.length > 0);
 }
 
+/** True when a build cannot be driven: a required part is broken or missing. */
+function buildCannotDrive(build) {
+  if (!build || build.isMinivan) return false;
+  const stats = computeBuildStats(build);
+  return Boolean(stats && stats.missingRequired && stats.missingRequired.length > 0);
+}
+
+/**
+ * True when leaving the current Time Trial would put the player back on the master map in a
+ * car that cannot drive, so LEAVE has to be TOW HOME.
+ */
+function timeTrialReturnNeedsTow() {
+  if (!worldTimeTrialReturn || !worldTimeTrialReturn.p1 || !worldDriveBuild || worldDriveBuild.isMinivan) return false;
+  if (activeRaceSession && !activeRaceSession.settled && !gameState.player2Active) {
+    // Soft-locked players get this run's damage back when it settles.
+    if (playerStore.getCareer()?.softLocked) return false;
+    // Breaks from this run may not have reached the save yet.
+    const live = gameState.player && gameState.player.liveBuild;
+    if (live && live.id === worldDriveBuild.id && buildCannotDrive(live)) return true;
+  }
+  return buildCannotDrive(getWorldDriveStoreBuild());
+}
+
+/** Red tow from a menu: say what it costs before the day ends. */
+function confirmRedTow(onConfirm, lead = '') {
+  openConfirmModal({
+    badge: 'TOW HOME?',
+    title: 'TOW TO CEDAR VALLEY GARAGE?',
+    desc: `${lead}Your car can't be driven. The tow ends the day and all damage stays.`,
+    confirmLabel: 'TOW HOME',
+    confirmVariant: 'danger',
+    onConfirm,
+  });
+}
+
+/** Leave a Cedar Valley stop for the open road, or by tow when the car cannot drive. */
+function leaveWorldStopOrTow() {
+  if (!worldDriveNeedsTow()) leaveWorldStop();
+  else if (worldPlayerInTownFence()) executeWorldTowHome();
+  else confirmRedTow(() => executeWorldTowHome());
+}
+
+function worldStopLeaveButton() {
+  const tow = worldDriveNeedsTow();
+  return {
+    label: tow ? 'TOW HOME' : 'LEAVE',
+    variant: tow && worldPlayerInTownFence() ? 'info' : 'danger',
+    onClick: () => leaveWorldStopOrTow(),
+  };
+}
+
+/** True when the open shop / Dock / garage screen's BACK button leads straight to the master map. */
+function menuBackLeavesToWorld() {
+  if (gameState.sessionMode !== 'WORLD' || !gameState.worldStopPoi) return false;
+  const toWorld = (mode) => mode === 'WORLD' || mode === 'WORLD_STOP';
+  const m = gameState.mode;
+  if (m === 'DOCK') return toWorld(gameState.dockReturnMode);
+  if (m === 'FACEPLACE' || m === 'RAINFOREST') return toWorld(returnModeFromShop);
+  if (m === 'GARAGE') return toWorld(returnModeFromGarage) || Boolean(gameState.shopRepair);
+  return false;
+}
+
 function worldPlayerInTownFence() {
   const p = gameState.player;
   return Boolean(p && isInTimeStop(p.x, p.y));
@@ -3498,6 +3589,20 @@ function repairWorldFenceBrokenParts() {
   return repaired;
 }
 
+/** A shop repaired an installed part: fix it on the car being driven too, not only in the save. */
+function syncWorldRepairToLiveCars(uid) {
+  if (!uid || gameState.sessionMode !== 'WORLD') return;
+  for (const racer of [gameState.player, gameState.player2]) {
+    const parts = racer && racer.liveBuild && racer.liveBuild.parts;
+    if (!parts) continue;
+    const inst = Object.values(parts).flat().find((p) => p && p.uid === uid && p.broken);
+    if (!inst) continue;
+    inst.broken = false;
+    recomputeWorldPlayerFromLiveBuild(racer);
+  }
+  if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.delete(uid);
+}
+
 let worldTowInFlight = false;
 let worldClockFlushInFlight = false;
 let midnightReturnInFlight = false;
@@ -3589,10 +3694,9 @@ async function sendHomeAtMidnight({ fromQuiz = false } = {}) {
   }
 }
 
-async function executeWorldTowHome() {
+async function executeWorldTowHome({ inTown = worldPlayerInTownFence() } = {}) {
   if (worldTowInFlight) return;
   worldTowInFlight = true;
-  const inTown = worldPlayerInTownFence();
   const live = getWorldDriveLiveBuild();
   if (inTown) {
     // Blue tow: free-repair fence breaks only; parts broken outside the fence stay broken.
@@ -4264,7 +4368,7 @@ function buildWorldStopView() {
       name: poi.name,
       buttons: [
         { label: `CLOSED • OPENS AT ${formatHour(BUSINESS_OPEN_HOUR)}`, disabled: true },
-        { label: 'LEAVE', variant: 'danger', onClick: () => leaveWorldStop() },
+        worldStopLeaveButton(),
       ],
     };
   }
@@ -4315,7 +4419,7 @@ function buildWorldStopView() {
       openTimeTrialMenu();
     },
   });
-  buttons.push({ label: 'LEAVE', variant: 'danger', onClick: () => leaveWorldStop() });
+  buttons.push(worldStopLeaveButton());
   return { name: poi.name, buttons };
 }
 
@@ -4575,6 +4679,7 @@ async function gravelRepair(partUid, buildId, expectedPrice) {
     playerStore.applyServerState(data.player);
     garage.syncUI();
   }
+  syncWorldRepairToLiveCars(partUid);
   audio.playMenuCash();
   notices.garage = `Repaired for $${data.price}.`;
 }
@@ -5196,7 +5301,7 @@ function closeGarage() {
     && gameState.sessionMode === 'WORLD'
     && gameState.worldStopPoi
   ) {
-    leaveWorldStop();
+    leaveWorldStopOrTow();
     return;
   }
   if (returnModeFromGarage === 'GARAGE_HUB') {
@@ -5225,7 +5330,7 @@ function openRainforest(fromMode, shopId = 'rainforest') {
   if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
   menuUI.commitBuildNameEdit();
   shopProfileId = shopId || 'rainforest';
-  const shopCats = getShopCategories(getShopProfile(shopProfileId));
+  const shopCats = RAINFOREST_CATEGORIES;
   if (!shopCats.some((c) => c.id === rfCategory)) rfCategory = shopCats[0].id;
   returnModeFromShop = fromMode;
   gameState.mode = 'RAINFOREST';
@@ -5245,7 +5350,7 @@ function closeShop() {
     && gameState.sessionMode === 'WORLD'
     && gameState.worldStopPoi
   ) {
-    leaveWorldStop();
+    leaveWorldStopOrTow();
   }
   else openMainMenu();
 }
@@ -5277,8 +5382,14 @@ function leaveTimeTrialMenu() {
     return;
   }
   if (gameState.sessionMode === 'TIME_TRIAL') {
-    // After a Time Trial the world sim is gone: never reopen the stop over the ended race.
-    leaveTimeTrialToWorld();
+    // CHANGE COURSE after a DNF: BACK returns to the results. The world sim is gone, so never
+    // reopen the track stop over the ended race.
+    if (finishData) {
+      gameState.mode = 'FINISHED';
+      syncUICanvasVisibility();
+    } else {
+      leaveFinishedTimeTrial();
+    }
     return;
   }
   openMainMenu();
@@ -5360,7 +5471,7 @@ function getPauseItems() {
       });
     } else if (sm === 'TIME_TRIAL' || sm === 'PRACTICE') {
       items.push({
-        label: 'LEAVE',
+        label: sm === 'TIME_TRIAL' && timeTrialReturnNeedsTow() ? 'TOW HOME' : 'LEAVE',
         variant: 'danger',
         run: () => { audio.playMenuBack(); requestLeaveRace(); },
       });
@@ -5513,8 +5624,9 @@ function captureWorldReturn() {
  * Leave a Time Trial (finished, DNF or abandoned) back to the spot in Cedar Valley where the
  * car was parked. Never back to the Cedar Valley Garage, never back into the ended race.
  * Without a saved spot (title-screen / guest Time Trial) it goes to the menu.
+ * `tow`: the parked car cannot drive, so tow it home instead (re-checked once the run settled).
  */
-async function leaveTimeTrialToWorld() {
+async function leaveTimeTrialToWorld({ tow = false } = {}) {
   const ret = worldTimeTrialReturn;
   if (!ret || !ret.p1 || !worldDriveBuild) {
     openMainMenu();
@@ -5544,12 +5656,39 @@ async function leaveTimeTrialToWorld() {
   } finally {
     garage.syncUI();
   }
+  if (tow && timeTrialReturnNeedsTow()) {
+    updateRaceLoading('TOWING HOME', 0.6);
+    worldTimeTrialReturn = null;
+    // The raced car is not necessarily the parked one: tow from the saved build.
+    gameState.simState = null;
+    gameState.racers = [];
+    gameState.player = null;
+    gameState.player2 = null;
+    // Every track stop is outside the town fence, so this is always the red tow.
+    await executeWorldTowHome({ inTown: false });
+    raceLoadingReturnMode = null;
+    if (gameState.mode === 'RACE_LOADING') returnToGarageHub();
+    return;
+  }
   const ok = await startWorldDrive(getWorldDriveStoreBuild(), null, undefined, { resume: ret });
   if (!ok) openMainMenu();
 }
 
+/** LEAVE / TOW HOME / BACK on the Time Trial results screen. */
+function leaveFinishedTimeTrial() {
+  if (timeTrialReturnNeedsTow()) confirmRedTow(() => leaveTimeTrialToWorld({ tow: true }));
+  else leaveTimeTrialToWorld();
+}
+
+/** RETRY after a DNF: same car if it still runs, else pick another from the race inventory. */
+function retryTimeTrial() {
+  const ready = checkActiveBuildReady() && (!gameState.player2Active || Boolean(getPlayer2BuildInfo()));
+  if (ready) startTimeTrial(gameState.selectedTTMapIdx);
+  else promptTimeTrialVehicle(gameState.selectedTTMapIdx);
+}
+
 /** Abandon a Time Trial mid-run: settle it as a DNF (so soft-lock repairs still apply), then leave. */
-async function leaveTimeTrialRun() {
+async function leaveTimeTrialRun({ tow = false } = {}) {
   const sess = activeRaceSession;
   if (sess && !sess.settled) {
     if (sess.liveAuthority) {
@@ -5589,7 +5728,7 @@ async function leaveTimeTrialRun() {
       }
     }
   }
-  await leaveTimeTrialToWorld();
+  await leaveTimeTrialToWorld({ tow });
 }
 
 /** Pause → LEAVE for Time Trial and Practice. */
@@ -5597,6 +5736,10 @@ function requestLeaveRace() {
   const sm = gameState.sessionMode;
   const mapName = (gameState.currentMap && gameState.currentMap.name) || 'THE TRACK';
   if (sm === 'TIME_TRIAL') {
+    if (timeTrialReturnNeedsTow()) {
+      confirmRedTow(() => leaveTimeTrialRun({ tow: true }), 'This run ends as a DNF. ');
+      return;
+    }
     const toWorld = Boolean(worldTimeTrialReturn && worldDriveBuild);
     openConfirmModal({
       badge: 'LEAVE TIME TRIAL?',
@@ -5670,15 +5813,15 @@ async function quitTournamentFlow({ onLeave = null } = {}) {
   showRaceWaitScreen({ badge, title: 'QUITTING TOURNAMENT...', subtitle: 'Retiring from the race...' });
 
   if (sess && sess.liveAuthority && !sess.settled) {
-    // The live room owns this round: let it record the forfeit before the rest is scored.
+    // The live room owns this round: it drops an unfinished one, or settles a finished one first.
     showRaceWaitScreen({
       badge,
       title: 'QUITTING TOURNAMENT...',
-      subtitle: 'Waiting for the race server to record your DNF...',
+      subtitle: 'Waiting for the race server to close this race...',
       slowSubtitle: 'The race server is taking longer than usual. Still waiting...',
     });
-    const settled = waitForLiveSettle(sess, 25000);
-    onlineClient.sendForfeit();
+    const settled = waitForLiveSettle(sess, 60000);
+    onlineClient.sendForfeit({ quitTournament: true });
     const receipt = await settled;
     if (receipt && receipt.isFinalRound) {
       // That was the last race: the tournament ended normally.
@@ -7840,24 +7983,28 @@ async function showFinishScreen(sortedRacers) {
         });
       });
 
-      // The run is over: the only way on is off the course, back to where the car was parked.
+      // The run is over: leave the course for the spot where the car was parked, or by tow if that
+      // car cannot drive. A DNF can also go again while a race-ready car is left in the race inventory.
+      const leaveButton = {
+        label: timeTrialReturnNeedsTow() ? 'TOW HOME' : 'LEAVE',
+        variant: 'danger',
+        onClick: () => leaveFinishedTimeTrial(),
+      };
+      const allDnf = Boolean(authP1.exploded && (!authP2 || authP2.exploded));
       if (isFailed) {
         buttons = [
           { label: isRejected ? 'RETRY VERIFY' : 'RETRY SAVE', variant: 'secondary', onClick: onRetry },
-          {
-            label: 'LEAVE',
-            variant: 'danger',
-            onClick: () => {
-              pendingFinishSubmission = null;
-              resetRaceInputLog(null);
-              leaveTimeTrialToWorld();
-            },
-          },
+          leaveButton,
+        ];
+      } else if (allDnf && getTournamentBackupIndices().length > 0) {
+        buttons = [
+          { label: 'CHANGE COURSE', variant: 'secondary', onClick: () => openTimeTrialMenu() },
+          { label: 'CHANGE CAR', variant: 'secondary', onClick: () => promptTimeTrialVehicle(gameState.selectedTTMapIdx) },
+          { label: 'RETRY', variant: 'active', onClick: () => retryTimeTrial() },
+          leaveButton,
         ];
       } else {
-        buttons = [
-          { label: 'LEAVE', variant: 'active', onClick: () => leaveTimeTrialToWorld() },
-        ];
+        buttons = [leaveButton];
       }
     } else if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
       const t = gameState.tournament;
@@ -8626,53 +8773,6 @@ function handleBuyFaceSpaceListing(l, { fromGarageInspect = false } = {}) {
   });
 }
 
-function handleBuyRfChassis(ch, colorIdx = null) {
-  const profile = getShopProfile(shopProfileId);
-  if (profile.sellsChassis === false) {
-    audio.playMenuError();
-    notices.rf = 'This shop does not sell chassis.';
-    return;
-  }
-  const qId = 'STANDARD';
-  const qObj = QUALITIES[qId] || QUALITIES.STANDARD;
-  const price = Math.max(10, Math.round(getRainforestPrice(ch.baseCost, qId) * profile.priceMult / 10) * 10);
-  const resolvedColorIdx = Number.isInteger(colorIdx) ? colorIdx : getChassisColorIdx(ch.id);
-  const livery = LIVERY_COLORS[resolvedColorIdx] || LIVERY_COLORS[0];
-  if (playerStore.getBuilds().length >= 5) {
-    audio.playMenuError();
-    notices.rf = 'Garage full (max 5 vehicles, regardless of garage space).';
-    return;
-  }
-  if (!playerStore.hasGarageSpace(CHASSIS_GARAGE_SPACE)) {
-    const sp = playerStore.getGarageSpaceInfo();
-    audio.playMenuError();
-    notices.rf = `Need ${CHASSIS_GARAGE_SPACE} garage space (${sp.free} free in ${sp.bays} bay${sp.bays === 1 ? '' : 's'}). Buy a Bay in Tools!`;
-    return;
-  }
-  if (playerStore.getMoney() < price) {
-    audio.playMenuError();
-    notices.rf = `Need $${price} (you have $${playerStore.getMoney()}).`;
-    return;
-  }
-  openConfirmModal({
-    badge: 'RAINFOREST.COM',
-    title: `${qObj.label} ${livery.name} ${ch.name}`,
-    price,
-    desc: `${ch.examples} • ${livery.name} Paint • Uses ${CHASSIS_GARAGE_SPACE} garage space • ${ch.baseWeight.toLocaleString()}/${ch.maxWeight.toLocaleString()} LBS`,
-    onConfirm: async () => {
-      const res = await marketplace.buyRainforestChassis(ch.id, qId, playerStore, resolvedColorIdx, shopProfileId);
-      if (res.ok) audio.playMenuCash();
-      else audio.playMenuError();
-      notices.rf = res.ok
-        ? (res.pending
-          ? `Ordered ${qObj.label} ${livery.name} ${ch.name} — arrives ${formatShipmentArriveLabel(res.shipment)}.`
-          : `Purchased ${qObj.label} ${livery.name} ${ch.name} chassis!`)
-        : res.reason;
-      garage.syncUI();
-    },
-  });
-}
-
 function handleBuyRfPart(part, qualityId = null) {
   const qId = qualityId || rfQuality;
   const profile = getShopProfile(shopProfileId);
@@ -9108,7 +9208,7 @@ const uiActions = {
       return;
     }
     if (gameState.sessionMode === 'TIME_TRIAL' && gameState.mode === 'FINISHED') {
-      leaveTimeTrialToWorld();
+      leaveFinishedTimeTrial();
       return;
     }
     requestQuitSession(() => openMainMenu(), 'CEDAR VALLEY GARAGE');
@@ -9162,7 +9262,7 @@ const uiActions = {
       && gameState.sessionMode === 'WORLD'
       && gameState.worldStopPoi
     ) {
-      leaveWorldStop();
+      leaveWorldStopOrTow();
     } else if (back === 'GARAGE') {
       openGarage(returnModeFromGarage || 'GARAGE_HUB');
     } else {
@@ -9408,7 +9508,6 @@ const uiActions = {
     menuUI.resetScroll('rainforest');
     menuNav.shopZone = getShopGridCount('RAINFOREST') > 0 ? 'GRID' : 'CATS';
   },
-  buyRfChassis: (ch, colorIdx, qualityId) => handleBuyRfChassis(ch, colorIdx, qualityId),
   buyRfPart: (part, qualityId) => handleBuyRfPart(part, qualityId),
   buyRfTool: (tool) => handleBuyRfTool(tool),
   resumeRace: () => resumeRace(),
@@ -9511,7 +9610,7 @@ function getShopGridCount(mode) {
       playerStore.getInventory().length
     );
   }
-  return expandShopCatalog(rfCategory, LIVERY_COLORS, getShopProfile(shopProfileId)).length;
+  return expandShopCatalog(rfCategory, getShopProfile(shopProfileId)).length;
 }
 
 function getFinishBtnCount() {
@@ -9683,7 +9782,7 @@ function handleMenuBack() {
       closeWorldStopClassPicker();
     } else {
       audio.playMenuBack();
-      leaveWorldStop();
+      leaveWorldStopOrTow();
     }
   } else if (m === 'PAUSED') {
     resumeRace();
@@ -9698,7 +9797,7 @@ function handleMenuBack() {
       menuNav.finishRow = 1;
     } else if (gameState.sessionMode === 'TIME_TRIAL') {
       audio.playMenuBack();
-      leaveTimeTrialToWorld();
+      leaveFinishedTimeTrial();
     } else {
       audio.playMenuBack();
       requestQuitSession(() => openMainMenu(), 'MAIN MENU');
@@ -9918,7 +10017,7 @@ function computeCurrentFocusId(showFocus) {
       menuNav.shopZone = 'CATS';
     }
     if (menuNav.shopZone === 'CATS') {
-      const catIdx = Math.max(0, getShopCategories(getShopProfile(shopProfileId)).findIndex((c) => c.id === rfCategory));
+      const catIdx = Math.max(0, RAINFOREST_CATEGORIES.findIndex((c) => c.id === rfCategory));
       return `rf-cat-${catIdx}`;
     }
     const qIdx = Math.max(0, RF_QUALITY_ORDER.indexOf(rfQuality));
@@ -10481,7 +10580,7 @@ function runMenuPadActions(pads) {
         handleMenuBack();
       }
     } else if (menuNav.shopZone === 'CATS') {
-      const cats = getShopCategories(getShopProfile(shopProfileId));
+      const cats = RAINFOREST_CATEGORIES;
       const curIdx = Math.max(0, cats.findIndex((c) => c.id === rfCategory));
       const moved = stepRow(curIdx, cats.length, nav, true);
       if (moved.leave === 'next' || jp.a) {
@@ -12024,6 +12123,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     sessionMode: gameState.sessionMode,
     pauseItems: gameState.mode === 'PAUSED' ? getPauseItems() : null,
     pauseOwner: gameState.pausedBy === 2 && gameState.player2Active ? 2 : 1,
+    backIsTow: menuBackLeavesToWorld() && worldDriveNeedsTow(),
     worldNeedsTow: gameState.sessionMode === 'WORLD' && worldDriveNeedsTow(),
     worldTowInTown: gameState.sessionMode === 'WORLD' && worldPlayerInTownFence(),
     onlinePlayerDone: gameState.sessionMode === 'ONLINE' && isRacerDone(gameState.player),
@@ -12388,7 +12488,10 @@ function loop(now) {
   const stepDt = (catchingUp && isOnlineActive && simDt > 0.1)
     ? Math.min(simDt, FIXED_DT)
     : simDt;
-  accumulator += stepDt;
+  // An offline race or drive waits for its first visible frame; online ones follow the server clock.
+  sceneFade.observe(gameState.mode);
+  const holdSim = sceneFade.holding && !isOnlineActive;
+  if (!holdSim) accumulator += stepDt;
   while (accumulator >= FIXED_DT) {
     stepSimulation(FIXED_DT);
     accumulator -= FIXED_DT;
@@ -12435,6 +12538,14 @@ function loop(now) {
       },
     }
     : null;
+
+  sceneFade.observe(gameState.mode);
+  if (sceneFade.update(catchingUp ? visualDt : frameDt)) syncUICanvasVisibility();
+  if (sceneFade.holding) {
+    // Draw nothing: the canvases keep showing the old scene under the closing veil.
+    scheduleLoop();
+    return;
+  }
 
   if (
     gameState.renderer &&

@@ -2,7 +2,7 @@
 // Single source of truth consumed by the main game (AI_BUILD_TEMPLATES, teacher test builds),
 // Balance Simulator (PREMADE_TEMPLATES), headless balance tests, and Garage Studio.
 
-import { normalizeQualityId } from './parts-data.js';
+import { normalizeQualityId, optionSlotCount } from './parts-data.js';
 
 async function loadTemplatesJson(cacheBust = '') {
   const isNode = import.meta.url.startsWith('file:');
@@ -86,7 +86,9 @@ export function buildPremadeTemplatesMatrix() {
 }
 
 /**
- * Instantiate a live Full Send build object from a template definition.
+ * Instantiate a live Full Send build object from a template definition. At an overridden quality
+ * the options are cut to the slots that chassis quality has (they are listed in priority order);
+ * at its own quality the template is used as written, so legality checks see any excess.
  */
 export function instantiateTemplateBuild(tpl, qualityOverride = null) {
   const quality = normalizeQualityId(qualityOverride || (tpl && tpl.quality) || 'STANDARD');
@@ -96,8 +98,10 @@ export function instantiateTemplateBuild(tpl, qualityOverride = null) {
       parts[slotKey] = { partId, quality, broken: false };
     }
   }
+  const slots = qualityOverride ? optionSlotCount(tpl.chassisId, quality) : Infinity;
   parts.options = ((tpl && tpl.options) || [])
     .filter(Boolean)
+    .slice(0, slots)
     .map((partId) => ({ partId, quality, broken: false }));
 
   return {

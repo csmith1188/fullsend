@@ -42,9 +42,9 @@ import {
   getToolEffectLabel,
   getAllInstalledParts,
   getInstalledPartsForSlot,
-  buildHasPartId,
-  getShopCategories,
-  getRainforestCatalogItems,
+  buildOptionSlotCount,
+  checkPartInstall,
+  RAINFOREST_CATEGORIES,
   expandShopCatalog,
   GARAGE_BAY_CAPACITY,
   CHASSIS_GARAGE_SPACE,
@@ -106,7 +106,7 @@ const COL = {
 };
 
 // Radial Garage Slot Ordering (clockwise starting at 12 o'clock)
-// 11 Required slots + 1 Unlimited Options category = 12 radial nodes
+// 11 Required slots + 1 multi-part Options category = 12 radial nodes
 export const GARAGE_RADIAL_SLOTS = [
   { key: 'engine', short: 'ENGINE', required: true },
   { key: 'steering', short: 'STEER', required: true },
@@ -119,7 +119,7 @@ export const GARAGE_RADIAL_SLOTS = [
   { key: 'rearSuspension', short: 'REAR SUSP', required: true },
   { key: 'rearBrakes', short: 'REAR BRK', required: true },
   { key: 'rearAxle', short: 'REAR AXLE', required: true },
-  { key: 'options', short: 'OPTIONS', required: false, unlimited: true },
+  { key: 'options', short: 'OPTIONS', required: false, multi: true },
 ];
 
 // Garage Center Arena Geometry (shared with gamepad radial navigation)
@@ -5336,7 +5336,7 @@ export class CanvasMenuUI {
       y: fy + 12,
       w: 100,
       h: DIM.TAB_H,
-      label: 'BACK',
+      label: vm.backIsTow ? 'TOW HOME' : 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
       focusId,
@@ -5551,7 +5551,7 @@ export class CanvasMenuUI {
       y: topY,
       w: 88,
       h: DIM.TAB_H,
-      label: 'BACK',
+      label: vm.backIsTow ? 'TOW HOME' : 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
       focusId,
@@ -5976,6 +5976,8 @@ export class CanvasMenuUI {
 
   _drawGarageRadialCenter(ctx, x, y, w, h, vm, focusId) {
     this._drawSubPanel(ctx, x, y, w, h, '#081024', COL.frameInner);
+    const { build } = vm.garageInfo;
+    const optionSlots = buildOptionSlotCount(build);
 
     // Heading
     ctx.fillStyle = '#1b2f63';
@@ -5987,12 +5989,11 @@ export class CanvasMenuUI {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(
-      `CHASSIS & PARTS (${REQUIRED_SLOTS.length} REQ • ∞ OPTIONS)`,
+      `CHASSIS & PARTS (${REQUIRED_SLOTS.length} REQ • ${optionSlots} OPTION SLOTS)`,
       x + 12,
       y + 18
     );
 
-    const { build } = vm.garageInfo;
     const cx = GARAGE_CENTER.cx;
     const cy = GARAGE_CENTER.cy;
     const selectedKey = vm.selectedSlotKey;
@@ -6053,7 +6054,7 @@ export class CanvasMenuUI {
         ctx.strokeStyle = COL.red;
         ctx.lineWidth = 2;
         ctx.setLineDash([6, 4]);
-      } else if (n.slot.unlimited && n.installed.length > 0) {
+      } else if (n.slot.multi && n.installed.length > 0) {
         ctx.strokeStyle = COL.cyan;
         ctx.lineWidth = 2.5;
         ctx.globalAlpha = 0.82;
@@ -6101,13 +6102,13 @@ export class CanvasMenuUI {
         ? COL.gold
         : (n.isMissingReq || n.hasBroken)
           ? COL.red
-          : n.slot.unlimited && n.installed.length > 0
+          : n.slot.multi && n.installed.length > 0
             ? COL.cyan
             : n.q
               ? n.q.color
               : '#355485';
 
-      if (n.slot.unlimited && n.installed.length >= 2) {
+      if (n.slot.multi && n.installed.length >= 2) {
         // Multi-option 2x2 mosaic preview inside the Options node
         ctx.fillStyle = '#0b1426';
         ctx.fillRect(bx, by, iconSize, iconSize);
@@ -6147,11 +6148,11 @@ export class CanvasMenuUI {
           n.def ? n.def.id : null,
           borderCol,
           vm.assets,
-          n.slot.unlimited ? 'OPT ∞' : (n.slot.required ? 'REQ' : 'OPT')
+          n.slot.multi ? `0/${optionSlots}` : (n.slot.required ? 'REQ' : 'OPT')
         );
       }
 
-      // Bottom-left badge: broken indicator, installed count for unlimited Options, or quality label for single slots
+      // Bottom-left badge: broken indicator, used/total slots for Options, or quality label for single slots
       if (n.hasBroken) {
         ctx.fillStyle = '#441016';
         ctx.fillRect(bx + 2, by + iconSize - 17, 38, 15);
@@ -6163,8 +6164,8 @@ export class CanvasMenuUI {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('BRK', bx + 21, by + iconSize - 9);
-      } else if (n.slot.unlimited && n.installed.length > 0) {
-        const badgeText = `×${n.installed.length}`;
+      } else if (n.slot.multi && n.installed.length > 0) {
+        const badgeText = `${n.installed.length}/${optionSlots}`;
         ctx.fillStyle = '#092238';
         ctx.fillRect(bx + 2, by + iconSize - 17, 34, 15);
         ctx.strokeStyle = COL.cyan;
@@ -6280,9 +6281,9 @@ export class CanvasMenuUI {
 
     const slotMeta = ALL_SLOTS.find((s) => s.key === vm.selectedSlotKey) || ALL_SLOTS[0];
     const isReq = REQUIRED_SLOTS.some((r) => r.key === slotMeta.key);
-    const isUnlimited = Boolean(slotMeta.unlimited);
+    const isMulti = Boolean(slotMeta.multi);
     const titleMaxW = vm.garageInspectorLocked ? w - 102 : w - 24;
-    const slotTag = isReq ? '[REQ]' : (isUnlimited ? '[∞]' : '[OPT]');
+    const slotTag = isReq ? '[REQ]' : '[OPT]';
     ctx.fillText(
       this._fitText(ctx, `INSPECTOR: ${slotMeta.label} ${slotTag}`, titleMaxW),
       x + 12,
@@ -6300,6 +6301,7 @@ export class CanvasMenuUI {
     const installedParts = getInstalledPartsForSlot(build, slotMeta.key);
     const invParts = vm.getSlotInventory(slotMeta.key);
     const viewOnly = vm.garageViewOnly;
+    const optionSlots = buildOptionSlotCount(build);
 
     // Scrollable region inside Inspector
     const clip = { x: x + 4, y: y + 38, w: w - 8, h: h - 42 };
@@ -6319,8 +6321,8 @@ export class CanvasMenuUI {
     ctx.fillStyle = COL.cyan;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    const instHeader = isUnlimited
-      ? `INSTALLED (${installedParts.length} • UNLIMITED)`
+    const instHeader = isMulti
+      ? `INSTALLED (${installedParts.length}/${optionSlots} OPTION SLOTS)`
       : 'INSTALLED';
     ctx.fillText(instHeader, clip.x + 4, curY);
     curY += 22;
@@ -6425,7 +6427,7 @@ export class CanvasMenuUI {
           ctx,
           isReq
             ? `MISSING REQ: ${slotMeta.label}`
-            : (isUnlimited ? 'No options installed. Add unlimited below!' : `Nothing installed in ${slotMeta.label}.`),
+            : (isMulti ? `No options installed (${optionSlots} slots).` : `Nothing installed in ${slotMeta.label}.`),
           innerW - 16
         ),
         clip.x + 10,
@@ -6527,22 +6529,24 @@ export class CanvasMenuUI {
               invForTools,
               complexityMult
             );
-            const slotOccupied = !isUnlimited && installedParts.length > 0;
-            const alreadyInstalled = buildHasPartId(build, pInst.partId);
-            const installBlocked = slotOccupied || alreadyInstalled;
+            const rules = checkPartInstall(pDef, build, pInst.quality);
+            const blockedLabels = {
+              OCCUPIED: 'REMOVE INSTALLED FIRST',
+              DUPLICATE: 'ALREADY INSTALLED',
+              OPTIONS_FULL: 'OPTION SLOTS FULL',
+              TRAILER: 'ONE TRAILER ONLY',
+            };
             this._drawButton(ctx, {
               id: `garage-insp-inv-${idx}`,
               x: clip.x + 8,
               y: curY + 106,
               w: innerW - 14,
               h: DIM.TAB_H,
-              label: alreadyInstalled
-                ? 'ALREADY INSTALLED'
-                : (slotOccupied
-                  ? 'REMOVE INSTALLED FIRST'
-                  : `INSTALL (${installQs}Q CHECK)`),
+              label: rules.ok
+                ? `INSTALL (${installQs}Q CHECK)`
+                : (blockedLabels[rules.code] || 'CANNOT INSTALL'),
               variant: 'secondary',
-              disabled: installBlocked,
+              disabled: !rules.ok,
               font: FONT.SMALL,
               focusId,
               clip,
@@ -6584,7 +6588,7 @@ export class CanvasMenuUI {
       y: topY,
       w: 88,
       h: DIM.TAB_H,
-      label: 'BACK',
+      label: vm.backIsTow ? 'TOW HOME' : 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
       focusId,
@@ -6726,7 +6730,7 @@ export class CanvasMenuUI {
           ctx.fillText(
             this._fitText(
               ctx,
-              `${statusTxt} • ${installedReqCount}/${REQUIRED_SLOTS.length} REQ${optParts.length > 0 ? ` • +${optParts.length} OPT` : ''}`,
+              `${statusTxt} • ${installedReqCount}/${REQUIRED_SLOTS.length} REQ • ${optParts.length}/${buildOptionSlotCount(l.build)} OPT`,
               iw
             ),
             ix,
@@ -6996,7 +7000,7 @@ export class CanvasMenuUI {
       y: topY,
       w: 88,
       h: DIM.TAB_H,
-      label: 'BACK',
+      label: vm.backIsTow ? 'TOW HOME' : 'BACK',
       variant: 'danger',
       font: FONT.SMALL,
       focusId,
@@ -7032,7 +7036,7 @@ export class CanvasMenuUI {
 
     // Subbar: Individual Slot & Category Tabs
     const subY = topY + DIM.TAB_H + 8;
-    const shopCats = getShopCategories(vm.shopProfile);
+    const shopCats = RAINFOREST_CATEGORIES;
     const catCount = shopCats.length;
     const catGap = 4;
     const availW = fw - 16;
@@ -7055,8 +7059,8 @@ export class CanvasMenuUI {
       cx += btnW + catGap;
     });
 
-    // Build filtered catalog list (every playable color per chassis + slot-sorted parts)
-    const items = expandShopCatalog(vm.rfCategory, LIVERY_COLORS, vm.shopProfile);
+    // Build filtered catalog list (slot-sorted parts and tools)
+    const items = expandShopCatalog(vm.rfCategory, vm.shopProfile);
     const activeCatMeta = shopCats.find((c) => c.id === vm.rfCategory) || shopCats[0];
     const priceMult = vm.shopProfile && vm.shopProfile.priceMult ? vm.shopProfile.priceMult : 1;
 
@@ -7130,11 +7134,9 @@ export class CanvasMenuUI {
           scrollKey: 'rainforest',
           scrollBounds: { y: by, h: cardH },
           onClick: () => (
-            item.kind === 'chassis'
-              ? vm.actions.buyRfChassis(item.data, item.colorIdx, item.qualityId)
-              : item.kind === 'tool'
-                ? vm.actions.buyRfTool(item.data)
-                : vm.actions.buyRfPart(item.data, item.qualityId)
+            item.kind === 'tool'
+              ? vm.actions.buyRfTool(item.data)
+              : vm.actions.buyRfPart(item.data, item.qualityId)
           ),
         });
         return;
@@ -7223,62 +7225,6 @@ export class CanvasMenuUI {
           scrollKey: 'rainforest',
           scrollBounds: { y: by, h: cardH },
           onClick: () => vm.actions.buyRfTool(tool),
-        });
-      } else if (item.kind === 'chassis') {
-        const ch = item.data;
-        const qId = item.qualityId || 'STANDARD';
-        const price = Math.max(10, Math.round(getRainforestPrice(ch.baseCost, qId) * priceMult / 10) * 10);
-        const colIdx = item.colorIdx;
-        const livery = LIVERY_COLORS[colIdx] || LIVERY_COLORS[0];
-
-        this._drawSubPanel(ctx, bx + 8, by + 8, 92, 68, '#091129', livery.hex);
-        vm.garage.drawChassisPreview(ctx, bx + 8, by + 8, 92, 68, ch.body, colIdx, 0.35);
-
-        const ix = bx + 108;
-        const iw = cardW - 116;
-        // Color swatch + Chassis Name
-        ctx.fillStyle = livery.hex;
-        ctx.fillRect(ix, by + 11, 14, 18);
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(ix + 0.5, by + 11.5, 13, 17);
-
-        ctx.font = FONT.HEAD;
-        ctx.fillStyle = '#ffffff';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillText(this._fitText(ctx, `${livery.name} ${ch.name}`, iw - 128), ix + 20, by + 8);
-
-        ctx.fillStyle = COL.green;
-        ctx.textAlign = 'right';
-        ctx.fillText(`$${price.toLocaleString()}`, bx + cardW - 10, by + 8);
-
-        ctx.font = FONT.SMALL;
-        ctx.fillStyle = '#9bb6db';
-        ctx.textAlign = 'left';
-        ctx.fillText(
-          this._fitText(ctx, `${ch.examples} • ${qObj.label} • ${CHASSIS_GARAGE_SPACE} SPACE • ${ch.baseWeight.toLocaleString()}/${ch.maxWeight.toLocaleString()} LBS`, iw),
-          ix,
-          by + 38
-        );
-
-        ctx.fillStyle = '#a8c4e8';
-        this._drawWrappedText(ctx, formatEffectsSummary(ch.effects, item.qualityId || 'STANDARD'), ix, by + 62, iw, 20, 2);
-
-        this._drawButton(ctx, {
-          id: `rf-grid-${idx}`,
-          x: bx + 8,
-          y: by + cardH - 46,
-          w: cardW - 16,
-          h: DIM.TAB_H,
-          label: `BUY ${livery.name} CHASSIS ($${price.toLocaleString()})`,
-          variant: 'secondary',
-          font: FONT.SMALL,
-          focusId,
-          clip,
-          scrollKey: 'rainforest',
-          scrollBounds: { y: by, h: cardH },
-          onClick: () => vm.actions.buyRfChassis(ch, colIdx, item.qualityId),
         });
       } else {
         const part = item.data;

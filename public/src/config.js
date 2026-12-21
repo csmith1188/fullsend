@@ -1,7 +1,7 @@
 // Core configuration, Mode 7 projection parameters, and vehicle presets.
 // Structured so brand-name offroad SUVs/trucks can be expanded cleanly later.
 
-import { computeBuildStats, normalizeQualityId, runSimHook } from './parts-data.js';
+import { computeBuildStats, normalizeQualityId, optionSlotCount, runSimHook } from './parts-data.js';
 import { buildAiTemplatesMap } from './vehicle-templates.js';
 import { enginePowerFromDelta, torqueFlatFromDelta, massFromWeight, drivelineSpec, gearTable, gearedTopSpeed, tractionLimit } from './sim/driveline.js';
 import { neutralMechProfile, mechSpecScalars, mechGripFor } from './sim/mech-profile.js';
@@ -642,7 +642,8 @@ export function createAiBuild(aiVehicle, classId = 'STANDARD') {
   for (const [slotKey, partId] of Object.entries(tpl.required)) {
     parts[slotKey] = { partId, quality, broken: false };
   }
-  parts.options = (tpl.options || []).map((partId) => ({ partId, quality, broken: false }));
+  // A lower class has fewer option slots: template options are in priority order, so the last ones go.
+  parts.options = (tpl.options || []).slice(0, optionSlotCount(tpl.chassisId, quality)).map((partId) => ({ partId, quality, broken: false }));
   return {
     id: `ai_build_${id || 'bot'}_${quality}`,
     name: (typeof aiVehicle === 'object' && aiVehicle && aiVehicle.name) || 'AI RACER',
