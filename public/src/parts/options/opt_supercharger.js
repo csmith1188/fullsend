@@ -10,5 +10,9 @@ export default {
   "effects": {
     "power": 1,
     "torque": 3
+  },
+  "mech": {
+    "torqueLow": 1.05,
+    "parasitic": 0.03
   }
 };

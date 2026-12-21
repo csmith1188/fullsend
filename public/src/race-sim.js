@@ -23,13 +23,13 @@ import {
 } from './race-extras.js';
 import {
   createRacer,
-  stepRacerPhysics,
-  resolveRacerCollisions,
+  restingHeightAt,
   spawnTrackBoulders,
-  resolveBoulderCollisions,
-  stepBoulders,
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
+import { stepWorld } from './sim/world-step.js';
+import { getSimCompatHash } from './sim/compat.js';
+export { stepWorld, quantizeRacerState, quantizeWorld } from './sim/world-step.js';
 import { isInTimeStop, WORLD_SPEED_CAP_MPH } from './world-pois.js';
 import { respawnWorldTraffic } from './world-drive.js';
 import {
@@ -43,9 +43,42 @@ import {
   specScalars,
 } from './sim/state-fields.js';
 
-export const SIM_PROTOCOL_VERSION = 4;
+// 5: physics v5 force model (real mass, P/T/CdA, no speed caps). v4 replays and sessions are rejected.
+export const SIM_PROTOCOL_VERSION = 5;
 export { EXTRA_PARTS, detachRaceExtras, reattachRaceExtras, buildRaceExtrasStash } from './race-extras.js';
 export const FIXED_DT = 1 / 60;
+
+/** Engine compatibility hash for this protocol (see sim/compat.js). */
+export function simCompatHash() {
+  return getSimCompatHash(SIM_PROTOCOL_VERSION);
+}
+
+/**
+ * Refuse a race whose rules are not the ones this process runs. Returns null when
+ * compatible, otherwise a VERSION_MISMATCH result (never re-scored, nothing charged).
+ *   clientCompat: the hash the browser computed (stale cached page if different)
+ *   descriptor:   a stored session descriptor (protocol, engine hash, track digest)
+ *   track:        the server's track for that descriptor, to compare its digest
+ */
+export function checkSimCompat({ clientCompat = null, descriptor = null, track = null } = {}) {
+  const current = simCompatHash();
+  const mismatch = (scope, error) => ({ ok: false, status: 409, code: 'VERSION_MISMATCH', scope, error, serverCompat: current });
+  if (clientCompat != null && String(clientCompat) !== current) {
+    return mismatch('client', 'Full Send has been updated. Reload the page to race.');
+  }
+  if (descriptor) {
+    if (Number(descriptor.version) !== SIM_PROTOCOL_VERSION || descriptor.compat !== current) {
+      return mismatch('session', 'This race started under a previous version of the game and cannot be scored. Nothing was charged.');
+    }
+    if (track && descriptor.trackDigest) {
+      const digest = computeTrackBufferDigest(track);
+      if (!digest || digest.combined !== descriptor.trackDigest) {
+        return mismatch('track', 'The track changed after this race started, so it cannot be scored. Nothing was charged.');
+      }
+    }
+  }
+  return null;
+}
 export const MAX_REPLAY_TICKS = 60 * 60 * 15; // 15 minutes max per race
 export const MAX_CHECKPOINTS = 600;
 export const REPLAY_CHECKPOINT_INTERVAL = 120;
@@ -494,6 +527,7 @@ export function buildRaceDescriptor({
 
   return {
     version: SIM_PROTOCOL_VERSION,
+    compat: simCompatHash(),
     mode,
     raceId,
     round: Number.isInteger(round) ? round : 0,
@@ -518,6 +552,40 @@ export function buildRaceDescriptor({
     p1StartIntegrity: resolveStartIntegrity(startIntegrityByBuild, frozenP1 && frozenP1.id),
     p2StartIntegrity: p2On ? resolveStartIntegrity(startIntegrityByBuild, frozenP2 && frozenP2.id) : 100,
   };
+}
+
+/**
+ * Rebuild an unsettled session's descriptor under the rules this process runs, after an
+ * update landed mid-session. Same mode, race, round, map, weather, laps, seed, builds,
+ * AI field, parked extras and start integrity; only the rules (and anything they derive)
+ * change. The round is raced again from the start: old inputs are never re-scored.
+ */
+export function reissueRaceDescriptor(old) {
+  const next = buildRaceDescriptor({
+    mode: old.mode,
+    raceId: old.raceId,
+    round: old.round,
+    mapId: old.mapId,
+    weather: old.weather,
+    isRain: old.isRain,
+    totalLaps: old.totalLaps,
+    includeAI: old.includeAI,
+    classId: old.classId,
+    seed: old.seed,
+    player2Active: old.player2Active,
+    p1Build: old.p1Build,
+    p2Build: old.p2Build,
+    aiVehicleIds: old.aiVehicleIds,
+    p1Color: old.p1Color,
+    p2Color: old.p2Color,
+  });
+  next.p1Extras = old.p1Extras ?? next.p1Extras;
+  next.p2Extras = old.p2Extras ?? next.p2Extras;
+  next.extras = old.extras ?? next.extras;
+  next.p1StartIntegrity = old.p1StartIntegrity ?? next.p1StartIntegrity;
+  next.p2StartIntegrity = old.p2StartIntegrity ?? next.p2StartIntegrity;
+  next.reissuedFrom = old.compat || `v${old.version ?? '?'}`;
+  return next;
 }
 
 /**
@@ -632,7 +700,7 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
     }
 
     const slot = grid[slotIdx];
-    const initialZ = track.getHeightAt(slot.x, slot.y);
+    const initialZ = restingHeightAt(track, slot.x, slot.y, slot.heading);
     const transMode = isP1 ? p1Stats.transmissionMode : (isP2 ? p2Stats.transmissionMode : 'AUTO');
     const racer = createRacer(spec, slot, isHuman, i, initialZ, transMode, {
       build: racerBuild,
@@ -715,47 +783,6 @@ function q6(v) {
 }
 
 /**
- * Snap continuous kinematic state to 1e-6 deterministic precision at tick boundaries
- * identically on both client and server so 1-ULP transcendental differences (Math.sin/cos/exp/pow)
- * across JS engines can never compound over multi-lap races.
- */
-function quantizeSimBoundaries(simState) {
-  const racers = simState.racers;
-  for (let i = 0; i < racers.length; i++) {
-    const r = racers[i];
-    r.x = q6(r.x);
-    r.y = q6(r.y);
-    r.z = q6(r.z);
-    r.vx = q6(r.vx);
-    r.vy = q6(r.vy);
-    r.vz = q6(r.vz);
-    r.heading = q6(r.heading);
-    r.speed = q6(r.speed);
-    r.integrity = q6(r.integrity);
-    r.totalProgress = q6(r.totalProgress);
-    r.rpm = q6(r.rpm);
-    r.airTime = q6(r.airTime);
-    if (r.finishTime != null && Number.isFinite(r.finishTime)) {
-      r.finishTime = q6(r.finishTime);
-    }
-    if (r.bestLapTime != null && Number.isFinite(r.bestLapTime)) {
-      r.bestLapTime = q6(r.bestLapTime);
-    }
-  }
-  const boulders = simState.boulders;
-  if (Array.isArray(boulders)) {
-    for (let i = 0; i < boulders.length; i++) {
-      const b = boulders[i];
-      b.x = q6(b.x);
-      b.y = q6(b.y);
-      b.z = q6(b.z);
-      b.vx = q6(b.vx || 0);
-      b.vy = q6(b.vy || 0);
-    }
-  }
-}
-
-/**
  * Advance the race simulation by exactly one fixed 1/60s tick.
  * Shared verbatim between Browser client and Node replay verifier.
  */
@@ -789,8 +816,7 @@ export function stepRaceSimulation(
   const normP1 = p1Input ? normalizeRaceInput(p1Input, { quantize: false }) : makeNeutralInput();
   const normP2 = p2Input ? normalizeRaceInput(p2Input, { quantize: false }) : makeNeutralInput();
 
-  for (let i = 0; i < racers.length; i++) {
-    const r = racers[i];
+  const inputFor = (r) => {
     if (simState.worldRules && r.worldTraffic && !r.isHuman) {
       if (r.exploded) {
         respawnWorldTraffic(r, track);
@@ -801,42 +827,27 @@ export function stepRaceSimulation(
       r.worldDrive = !inTown;
       r.worldNoDamage = !inTown;
     }
-    let input;
-    if (r.playerNum === 1 && isRacing && !r.finished) {
-      input = normP1;
-    } else if (r.playerNum === 2 && isRacing && !r.finished) {
-      input = normP2;
-    } else {
-      input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps, boulders);
-      if (
-        simState.worldRules
-        && r.worldTraffic
-        && !r.worldInTown
-        && r.speed >= WORLD_SPEED_CAP_MPH * SPEED_SCALE
-      ) {
-        input = { ...input, throttle: 0, boost: false };
-      }
+    if (r.playerNum === 1 && isRacing && !r.finished) return normP1;
+    if (r.playerNum === 2 && isRacing && !r.finished) return normP2;
+    let input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps, boulders);
+    if (
+      simState.worldRules
+      && r.worldTraffic
+      && !r.worldInTown
+      && r.speed >= WORLD_SPEED_CAP_MPH * SPEED_SCALE
+    ) {
+      input = { ...input, throttle: 0, boost: false };
     }
-    stepRacerPhysics(
-      r,
-      input,
-      track,
-      FIXED_DT,
-      simState.raceTime,
-      particles,
-      totalLaps,
-      simState.countLaps !== false,
-      null
-    );
-  }
+    return input;
+  };
 
   const collisionEvents = collectCollisionEvents ? [] : null;
-  if (racers.length > 1) {
-    resolveRacerCollisions(racers, particles, collisionEvents);
-  }
-  resolveBoulderCollisions(racers, boulders, particles);
-  stepBoulders(boulders, track, FIXED_DT, particles);
-  quantizeSimBoundaries(simState);
+  stepWorld(simState, inputFor, {
+    dt: FIXED_DT,
+    particles,
+    collisionEvents,
+    countLaps: simState.countLaps !== false,
+  });
 
   const sorted = sortRacersByProgress(racers);
   simState.sorted = sorted;

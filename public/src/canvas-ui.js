@@ -5836,7 +5836,9 @@ export class CanvasMenuUI {
     // Derived Specs Card
     curY += 82;
     const eff = applyBuildToSpec(VEHICLES[0], stats);
-    const topMph = Math.round(eff.topSpeed * SPEED_TO_MPH);
+    // What the car really reaches on flat pavement (rated speed, or less if its gearing revs out
+    // first); tools/test-garage-readout.mjs holds it within 2% of the measured speed.
+    const topMph = Math.round((eff.gearedTopSpeed ?? eff.topSpeed) * SPEED_TO_MPH);
     const launchMphS = (eff.accel * SPEED_TO_MPH).toFixed(1);
     const liftArmorPct = Math.round((stats.liftArmor ?? stats.liftNorm * 0.68) * 100);
     const impactArmorPct = Math.round((stats.impactArmor ?? 0) * 100);

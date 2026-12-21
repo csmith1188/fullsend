@@ -16,6 +16,7 @@ import {
   STRUCTURE_STEP_TOLERANCE,
 } from './structures.js';
 import { buildDummyCars } from './dummy-cars.js';
+import { minLaunchSpeedToClear } from './sim/jump-predictor.js';
 
 const STRUCTURE_GRID_CELL = 32;
 
@@ -30,7 +31,8 @@ export class Track {
     this.heightValues = trackHeight ? trackHeight.values : null;
     this.heightW = trackHeight ? trackHeight.width : this.width;
     this.heightH = trackHeight ? trackHeight.height : this.height;
-    this.spline = buildTrackSpline(28, mapDef);
+    // Dense hand-built paths (dev maps) set splineSamples; every race map uses the default 28.
+    this.spline = buildTrackSpline(mapDef.splineSamples || 28, mapDef);
     this.totalLength = 0;
     for (let i = 0; i < this.spline.length; i++) {
       const a = this.spline[i];
@@ -510,20 +512,11 @@ export class Track {
       const clearZ = hasWallInGap ? maxWallZ : h[landIdx];
       const clampedLipSlope = Math.max(0, lipSlope);
 
-      // Solve minimum horizontal launch speed to clear farHazardPt above clearZ (physics GRAVITY = 135)
-      let lo = 60;
-      let hi = 320;
-      for (let iter = 0; iter < 14; iter++) {
-        const v = (lo + hi) * 0.5;
-        const climbVz = Math.min(20, Math.max(0, v * clampedLipSlope * 0.52 * 0.95));
-        const dz = h[lipIdx] - (clearZ + 1.0);
-        const disc = climbVz * climbVz + 2 * 135 * dz;
-        const tFlight = disc > 0 ? (climbVz + Math.sqrt(disc)) / 135 : 0;
-        const reach = v * tFlight * 0.96;
-        if (reach >= clearDist) hi = v;
-        else lo = v;
-      }
-      const minLaunchSpeed = hi;
+      // Lowest launch speed that clears farHazardPt 1 wu above clearZ, by the racer step's own
+      // flight rules (sim/jump-predictor.js): the car leaves the lip along its grade.
+      const minLaunchSpeed = minLaunchSpeedToClear({
+        lipZ: h[lipIdx], lipGrade: clampedLipSlope, clearDist: clearDist / 0.96, clearZ, margin: 1, lo: 60, hi: 320,
+      });
       const targetLaunchSpeed = minLaunchSpeed + 22;
 
       // Detect if an alternate open spline pass crosses through the gap (e.g. underpass road)

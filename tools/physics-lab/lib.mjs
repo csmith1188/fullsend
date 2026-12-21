@@ -71,9 +71,10 @@ export function labBuilds(sim) {
 }
 
 /** Put a real build on a strip, rolling at `speed` along +x. */
-export function spawnOnStrip(sim, build, strip, { speed = 0, gear = 1, transmission = null, seed = 1 } = {}) {
+export function spawnOnStrip(sim, build, strip, { speed = 0, gear = 1, transmission = null, seed = 1, lab = null } = {}) {
   const stats = sim.parts.computeBuildStats(build);
-  const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], stats);
+  // `lab` (P/T/mass scales, stat-mapping tuning) is understood by physics v5 and ignored by legacy.
+  const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], stats, lab);
   const mode = transmission || spec.transmissionMode;
   const racer = sim.physics.createRacer(
     mode === 'MANUAL' ? { ...spec, maxGears: 5 } : spec,
@@ -98,7 +99,15 @@ const DOWNSHIFT_RPM = [0, 0, 0.34, 0.42, 0.54, 0.64]; // just above each gear's 
  * manual build would be measured in first gear. No effect on automatics.
  */
 export function withManualShifts(racer, input) {
-  if (racer.transmission !== 'MANUAL' || racer.shiftCooldown > 0) return input;
+  if (racer.transmission !== 'MANUAL') return input;
+  // Asked to reverse: physics has no reverse input, so a manual driver shifts down into R and uses
+  // the throttle there (Brake on a manual only brakes).
+  if (input.reverse) {
+    if (racer.gear === 0) return { ...input, throttle: Math.max(input.throttle || 0, input.brake || 0), brake: 0 };
+    const out = { ...input, throttle: 0 };
+    return racer.shiftCooldown > 0 ? out : { ...out, shiftDown: true };
+  }
+  if (racer.shiftCooldown > 0) return input;
   const forward = !input.reverse && input.throttle > 0;
   if (racer.gear === 0) return forward ? { ...input, shiftUp: true } : input;
   if (racer.rpm > 0.9 && racer.gear < racer.maxGears) return { ...input, shiftUp: true };

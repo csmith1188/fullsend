@@ -25,6 +25,7 @@ import {
   sampleSplineAtT,
   isTInDirtRanges,
 } from '../public/src/track-data.js';
+import { decodeHeightValues } from '../public/src/height-codec.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const ASSETS_DIR = path.join(ROOT, 'public', 'assets');
@@ -2499,13 +2500,7 @@ if (minivanOnly) {
     const heightPath = path.join(ROOT, 'public', mapDef.assets.height);
     const surfacePng = PNG.sync.read(fs.readFileSync(surfacePath));
     const heightPng = PNG.sync.read(fs.readFileSync(heightPath));
-    const totalPx = heightPng.width * heightPng.height;
-    const heightVals = new Float32Array(totalPx);
-    const maxHeight = mapDef.maxHeight || MAX_TERRAIN_HEIGHT;
-    const hScale = maxHeight / 255;
-    for (let i = 0; i < totalPx; i++) {
-      heightVals[i] = heightPng.data[i * 4] * hScale;
-    }
+    const heightVals = decodeHeightValues(heightPng.data, heightPng.width, heightPng.height, mapDef);
     const { sceneryLayer, sceneryCounts } = generateSceneryLayer(
       surfacePng.width,
       surfacePng.height,

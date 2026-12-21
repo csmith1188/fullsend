@@ -1,0 +1,177 @@
+{
+  "id": "velocity-flats-custom",
+  "cup": "green-circle",
+  "name": "VELOCITY FLATS",
+  "badge": "TOP-SPEED STRAIGHTS",
+  "subtitle": "Long high-speed straightaways, balanced dirt & asphalt.",
+  "size": 1024,
+  "laps": 3,
+  "parTime": 63,
+  "maxHeight": 88,
+  "trackHalfWidth": 48,
+  "wallOffset": 72,
+  "controlPoints": [
+    {
+      "x": 155,
+      "y": 780,
+      "halfWidth": 58,
+      "wallOffset": 89
+    },
+    {
+      "x": 155,
+      "y": 480
+    },
+    {
+      "x": 142.5,
+      "y": 204.2,
+      "wallOffset": 79
+    },
+    {
+      "x": 271.3,
+      "y": 129.8,
+      "wallOffset": 78
+    },
+    {
+      "x": 530,
+      "y": 135
+    },
+    {
+      "x": 802.3,
+      "y": 132.4,
+      "halfWidth": 66,
+      "wallOffset": 84,
+      "terrainMix": 0.4
+    },
+    {
+      "x": 880,
+      "y": 260,
+      "halfWidth": 71,
+      "wallOffset": 83,
+      "terrainMix": 1
+    },
+    {
+      "x": 880,
+      "y": 520,
+      "halfWidth": 96,
+      "wallOffset": 128,
+      "terrainMix": 1
+    },
+    {
+      "x": 865.4,
+      "y": 780.8,
+      "halfWidth": 120,
+      "wallOffset": 127,
+      "terrainMix": 1
+    },
+    {
+      "x": 717.7,
+      "y": 865.7,
+      "halfWidth": 120,
+      "wallOffset": 94,
+      "terrainMix": 1
+    },
+    {
+      "x": 500,
+      "y": 880,
+      "halfWidth": 103,
+      "wallOffset": 102,
+      "terrainMix": 1
+    },
+    {
+      "x": 385,
+      "y": 891.9,
+      "halfWidth": 96,
+      "wallOffset": 106,
+      "terrainMix": 1
+    },
+    {
+      "x": 219.7,
+      "y": 879.9,
+      "halfWidth": 68,
+      "wallOffset": 92,
+      "terrainMix": 0.4
+    }
+  ],
+  "branches": [
+    {
+      "surface": "DIRT",
+      "terrainMix": 0.75,
+      "halfWidth": 26,
+      "wallOffset": 44,
+      "rocky": true,
+      "windingLow": false,
+      "crestHeight": 5,
+      "points": [
+        {
+          "x": 814.1,
+          "y": 169.5,
+          "terrainMix": 0.2
+        },
+        {
+          "x": 868.5,
+          "y": 324,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 936.8,
+          "y": 479.1,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 931.8,
+          "y": 587.5,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 840.1,
+          "y": 667.6,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 748.4,
+          "y": 851,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 617,
+          "y": 840.7,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 376.4,
+          "y": 937.5,
+          "terrainMix": 0.4
+        },
+        {
+          "x": 193,
+          "y": 867.2,
+          "terrainMix": 0.2
+        }
+      ]
+    }
+  ],
+  "pitStrips": [
+    {
+      "tStart": 0.02,
+      "tEnd": 0.12,
+      "lateral": 30,
+      "halfWid": 9
+    },
+    {
+      "tStart": 0.71,
+      "tEnd": 0.79,
+      "lateral": 20,
+      "halfWid": 9
+    }
+  ],
+  "structures": [],
+  "dummyCars": [],
+  "assets": {
+    "map": "velocity-flats-custom-map.png",
+    "preview": "velocity-flats-custom-preview.png",
+    "surface": "velocity-flats-custom-surface.png",
+    "height": "velocity-flats-custom-height.png",
+    "mud": "velocity-flats-custom-mud.png",
+    "scenery": "velocity-flats-custom-scenery.png"
+  }
+}

@@ -2,7 +2,8 @@
 // and generates palette-swapped SUV sprite sheets for AI and custom player builds.
 
 import { VEHICLES } from './config.js';
-import { MAPS, MAX_TERRAIN_HEIGHT } from './track-data.js';
+import { MAPS } from './track-data.js';
+import { decodeTrackHeight } from './height-codec.js';
 import { PARTS_LIST } from './parts-data.js';
 import { SKY_IMAGE_PATHS, setSkyImages } from './sky-layers.js';
 
@@ -244,19 +245,7 @@ export async function loadMapBundle(mapDef) {
     data: rainPx,
   };
 
-  const totalPx = trackHeightRaw.width * trackHeightRaw.height;
-  const heightValues = new Float32Array(totalPx);
-  const maxHeight = mapDef.maxHeight || MAX_TERRAIN_HEIGHT;
-  const scale = maxHeight / 255;
-  for (let i = 0; i < totalPx; i++) {
-    heightValues[i] = trackHeightRaw.data[i * 4] * scale;
-  }
-  const trackHeight = {
-    width: trackHeightRaw.width,
-    height: trackHeightRaw.height,
-    maxHeight,
-    values: heightValues,
-  };
+  const trackHeight = decodeTrackHeight(trackHeightRaw, mapDef);
 
   const previewSource = trackPreviewImg || trackSurfaceImg;
   const previewCanvas = document.createElement('canvas');

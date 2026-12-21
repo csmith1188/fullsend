@@ -9,5 +9,9 @@ export default {
   "complexity": 3,
   "effects": {
     "power": 3
+  },
+  "mech": {
+    "torqueLow": 0.94,
+    "torqueHigh": 1.06
   }
 };

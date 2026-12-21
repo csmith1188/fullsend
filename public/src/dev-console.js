@@ -14,6 +14,9 @@ export const DEV_CONSOLE_HELP = [
   'WEATHER              reroll the forecast for today and the next 7 days',
   'UNLOCK               clear the career soft-lock',
   'TIMESCALE N          open-world minutes per real second (0 pauses; this session)',
+  'PROVING [SECTOR]     physics test map as Practice; PROVING LIST for sectors',
+  'PGRESET              back to the start of the current Proving Ground sector',
+  'PGOVERLAY            toggle the physics readout (Proving Ground only)',
   'CLEAR | CLOSE        clear log / close console (also ` or ESC)',
 ];
 

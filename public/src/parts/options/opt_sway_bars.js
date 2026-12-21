@@ -10,5 +10,9 @@ export default {
   "effects": {
     "handling": 2,
     "lift": -2
+  },
+  "intrinsic": true,
+  "mech": {
+    "travel": -4
   }
 };

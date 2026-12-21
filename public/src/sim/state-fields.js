@@ -11,7 +11,7 @@ export const RACER_STATE_FLOATS = [
   'totalProgress', 'trackT', 'rpm', 'airTime', 'recentClimbVz', 'prevFwdSlope',
   'shiftCooldown', 'drivetrainCooldown', 'boostTimer', 'boostPadCooldown', 'driftExitTimer',
   'collisionDamageCooldown', 'inclineDamageCooldown', 'explodeTimer', 'aiForfeitTimer',
-  'lastSteerInput', 'stuckSteer', 'waterSubmersion', 'fuel', 'cargoWeightLbs',
+  'lastSteerInput', 'stuckSteer', 'autoReverseTimer', 'waterSubmersion', 'fuel', 'cargoWeightLbs',
   'finishTime', 'lapStartTime', 'bestLapTime', 'lastLapTime',
   'trailerLength', 'trailerX', 'trailerY', 'trailerGroundZ', 'trailerHeading', 'trailerAngle',
   'trailerSteerInput', 'trailerVehicleYawDelta',
@@ -42,8 +42,9 @@ export const RACER_CONFIG = [
 export const AI_STATE_FLOATS = [
   'preferredLane', 'currentLane', 'skill', 'difficulty', 'boostCooldown', 'driftBoostCooldown',
   'driftBoostAggression', 'stuckTimer', 'stallTimer', 'lastProgressX', 'lastProgressY',
-  'recoveryTimer', 'recoverySteer', 'blockedLane', 'blockedLaneTimer', 'branchStuckTimer',
-  'routeRecheckTimer', 'reverseRunupTimer',
+  'recoveryTimer', 'escapeTimer', 'escapeAttempts', 'recoverySteer', 'blockedLane', 'blockedLaneTimer', 'branchStuckTimer',
+  'routeRecheckTimer', 'reverseRunupTimer', 'crestCheckTimer', 'crestSafeSpeed', 'crestCoastSpeed', 'crestDist',
+  'runupAttempts', 'runupResetTimer', 'prevFwdSpeed', 'fwdAccelAvg',
 ];
 
 export const AI_STATE_EXACT = [

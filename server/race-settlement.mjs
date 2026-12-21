@@ -11,6 +11,7 @@ import {
   sanitizeStartIntegrityMap,
   resolveStartIntegrity,
   computeTrackBufferDigest,
+  checkSimCompat,
 } from '../public/src/race-sim.js';
 import {
   VEHICLES,
@@ -103,7 +104,7 @@ function logTournamentResultToState(state, { tournamentId, cupId, champTable, fi
       };
   return logCareerEvent(ensureCareer(state), { kind: 'tournament', key: `tourn:${tournamentId}`, ...ev });
 }
-import { replaySinglePlayerRace, auditLiveServerRaceSliced } from './replay-verifier.mjs';
+import { replaySinglePlayerRace, auditLiveServerRaceSliced, stampTrackDigest } from './replay-verifier.mjs';
 
 /** Restore soft-lock TT part damage; returns true if state mutated. */
 function applySoftLockTtRestoreToState(state) {
@@ -131,6 +132,7 @@ import {
   ensureMapRivalsSeeded as ensureMapRivalsSeededShared,
   getBoardForMap as getBoardForMapShared,
   recordServerRaceLeaderboardEntry,
+  LEADERBOARD_PHYSICS_VERSION,
 } from './leaderboard-service.mjs';
 import { loadServerTrack } from './track-loader.mjs';
 import {
@@ -317,12 +319,16 @@ export async function startTimeTrialSession(db, {
   player2Active = false,
   player2BuildIdx = null,
   clientRequestId = null,
+  compatHash = null,
 }) {
   const correlationId = makeCorrelationId();
   const mapDef = MAPS.find((m) => m.id === mapId);
   if (!mapDef) {
     return { ok: false, status: 400, code: 'UNKNOWN_MAP', error: 'Unknown mapId' };
   }
+  // A stale cached page runs different rules: refuse before anything is charged.
+  const compatErr = checkSimCompat({ clientCompat: compatHash });
+  if (compatErr) return compatErr;
   const reqId = sanitizeClientRequestId(clientRequestId);
 
   return withUserLock(userId, async () => {
@@ -405,6 +411,7 @@ export async function startTimeTrialSession(db, {
       p2Build,
       cargoState: state,
     });
+    stampTrackDigest(descriptor);
 
     const meta = {
       buildId: activeBuild.id,
@@ -467,12 +474,15 @@ export async function startTournamentSession(db, {
   homeBuildId = null,
   homeBuildIds = null,
   startIntegrityByBuild = null,
+  compatHash = null,
 }) {
   const correlationId = makeCorrelationId();
   const cup = getCupById(cupId);
   if (!cup) {
     return { ok: false, status: 400, code: 'UNKNOWN_CUP', error: 'Unknown cupId' };
   }
+  const compatErr = checkSimCompat({ clientCompat: compatHash });
+  if (compatErr) return compatErr;
   const cupClass = getCupClassById(classId);
   const reqId = sanitizeClientRequestId(clientRequestId);
 
@@ -626,6 +636,7 @@ export async function startTournamentSession(db, {
       cargoState: state,
       startIntegrityByBuild: poiIntegrity,
     });
+    stampTrackDigest(descriptor);
 
     const track = loadServerTrack(firstMap, isRain);
     if (!track) {
@@ -711,12 +722,15 @@ export async function startContestSession(db, {
   player2BuildIdx = null,
   clientRequestId = null,
   startIntegrityByBuild = null,
+  compatHash = null,
 }) {
   const correlationId = makeCorrelationId();
   const cup = getCupById(cupId);
   if (!cup) {
     return { ok: false, status: 400, code: 'UNKNOWN_CUP', error: 'Unknown cupId' };
   }
+  const compatErr = checkSimCompat({ clientCompat: compatHash });
+  if (compatErr) return compatErr;
   const cupClass = getCupClassById(classId);
   const reqId = sanitizeClientRequestId(clientRequestId);
 
@@ -818,6 +832,7 @@ export async function startContestSession(db, {
       cargoState: state,
       startIntegrityByBuild: sanitizeStartIntegrityMap(startIntegrityByBuild),
     });
+    stampTrackDigest(descriptor);
 
     const meta = {
       cupId: cup.id,
@@ -1507,6 +1522,7 @@ export async function settleTimeTrialFinish(db, {
   checkpoints,
   forfeit = false,
   protocolVersion = null,
+  compatHash = null,
   clientClaim = null,
   ensureMapRivalsSeeded,
   getBoardForMap,
@@ -1547,6 +1563,7 @@ export async function settleTimeTrialFinish(db, {
       checkpoints,
       forfeit: Boolean(forfeit),
       protocolVersion,
+      compatHash,
     });
 
     if (!replay.ok) {
@@ -1611,27 +1628,27 @@ export async function settleTimeTrialFinish(db, {
           if (replay.p1.finished && !replay.p1.exploded && replay.p1.finishTime > 0) {
             const bestLap = Number.isFinite(replay.p1.bestLapTime) ? replay.p1.bestLapTime : replay.p1.finishTime / 3;
             const ins = await db.run(
-              `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
-               VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-              [descriptor.mapId, userId, safePlayerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet, weather]
+              `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, physics_version)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+              [descriptor.mapId, userId, safePlayerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet, weather, LEADERBOARD_PHYSICS_VERSION]
             );
             insertedIds.push(ins.lastID);
           }
           if (replay.p2 && replay.p2.finished && !replay.p2.exploded && replay.p2.finishTime > 0) {
             const bestLap = Number.isFinite(replay.p2.bestLapTime) ? replay.p2.bestLapTime : replay.p2.finishTime / 3;
             const ins = await db.run(
-              `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
-               VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-              [descriptor.mapId, userId, safePlayerName, p2BuildNameBase.slice(0, 32), replay.p2.finishTime, bestLap, isWet, weather]
+              `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, physics_version)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+              [descriptor.mapId, userId, safePlayerName, p2BuildNameBase.slice(0, 32), replay.p2.finishTime, bestLap, isWet, weather, LEADERBOARD_PHYSICS_VERSION]
             );
             insertedIds.push(ins.lastID);
           }
         } else if (replay.p1.finished && !replay.p1.exploded && replay.p1.finishTime > 0) {
           const bestLap = Number.isFinite(replay.p1.bestLapTime) ? replay.p1.bestLapTime : replay.p1.finishTime / 3;
           const ins = await db.run(
-            `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather)
-             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-            [descriptor.mapId, userId, safePlayerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet, weather]
+            `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, physics_version)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+            [descriptor.mapId, userId, safePlayerName, buildNameBase.slice(0, 32), replay.p1.finishTime, bestLap, isWet, weather, LEADERBOARD_PHYSICS_VERSION]
           );
           insertedIds.push(ins.lastID);
         }
@@ -2037,6 +2054,7 @@ export async function settleLiveTournamentRoundFinish(db, {
             cargoState: state,
             startIntegrityByBuild: meta.startIntegrityByBuild || null,
           });
+          stampTrackDigest(nextDescriptor);
           await db.run(
             `INSERT INTO race_sessions (user_id, mode, race_id, round, status, descriptor_json, meta_json, committed_break_uids_json)
              VALUES (?, 'TOURNAMENT', ?, ?, 'STARTED', ?, ?, '[]')`,
@@ -2155,6 +2173,7 @@ export async function settleTournamentRoundFinish(db, {
   checkpoints,
   forfeit = false,
   protocolVersion = null,
+  compatHash = null,
   clientClaim = null,
   faultHook = null,
   digipogDeps = null,
@@ -2215,6 +2234,7 @@ export async function settleTournamentRoundFinish(db, {
       checkpoints,
       forfeit: Boolean(forfeit),
       protocolVersion,
+      compatHash,
     });
 
     if (!replay.ok) {
@@ -2387,6 +2407,7 @@ export async function settleTournamentRoundFinish(db, {
             cargoState: state,
             startIntegrityByBuild: meta.startIntegrityByBuild || null,
           });
+          stampTrackDigest(nextDescriptor);
 
           const nextMeta = {
             ...meta,
@@ -2798,6 +2819,7 @@ export async function settleContestFinish(db, {
   checkpoints,
   forfeit = false,
   protocolVersion = null,
+  compatHash = null,
   clientClaim = null,
   faultHook = null,
   digipogDeps = null,
@@ -2839,6 +2861,7 @@ export async function settleContestFinish(db, {
       checkpoints,
       forfeit: Boolean(forfeit),
       protocolVersion,
+      compatHash,
     });
 
     if (!replay.ok) {

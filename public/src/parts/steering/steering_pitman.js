@@ -10,5 +10,8 @@ export default {
   "effects": {
     "lift": 1,
     "wearArmor": 1
+  },
+  "mech": {
+    "yawRamp": 1.1
   }
 };

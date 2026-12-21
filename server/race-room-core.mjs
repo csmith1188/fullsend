@@ -59,6 +59,7 @@ export function serializeRacerSnapshot(r, { idOverride = null, disconnected = fa
     inReverse: Boolean(r.inReverse),
     rpm: r.rpm,
     shiftCooldown: r.shiftCooldown,
+    autoReverseTimer: r.autoReverseTimer ?? -1,
     fourWdEngaged: Boolean(r.fourWdEngaged),
     drivetrainCooldown: r.drivetrainCooldown || 0,
     drivetrainMode: r.drivetrainMode || (r.spec && r.spec.drivetrainMode) || 'AWD',

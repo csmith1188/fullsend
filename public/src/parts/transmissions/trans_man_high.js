@@ -7,9 +7,9 @@ export default {
   "baseCost": 480,
   "weight": 160,
   "complexity": 1,
-  "effects": {
-    "power": 3,
-    "torque": -3
+  "effects": {},
+  "mech": {
+    "finalDrive": 0.9
   },
   "meta": {
     "transmissionMode": "MANUAL",

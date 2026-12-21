@@ -5,9 +5,12 @@
 
 import { RACE_GRID_SIZE } from './config.js';
 import { stepRacerPhysics, stepBoulders, syncRacerBrokenParts } from './physics.js';
-import { normalizeRaceInput } from './race-sim.js';
+import { normalizeRaceInput, simCompatHash } from './race-sim.js';
+import { quantizeRacerState } from './sim/world-step.js';
 
 const FIXED_DT = 1 / 60;
+let cachedCompat = null;
+const compatHash = () => (cachedCompat || (cachedCompat = simCompatHash()));
 const MIN_INTERP_DELAY_MS = 24; // ~1.5 frames at 60Hz for tight collision alignment
 const MAX_INTERP_DELAY_MS = 75;
 const SNAP_ERROR_THRESHOLD = 28;
@@ -75,6 +78,7 @@ export function applySnapshotToRacer(r, s) {
   if (s.inReverse !== undefined) r.inReverse = Boolean(s.inReverse);
   r.rpm = s.rpm;
   r.shiftCooldown = s.shiftCooldown;
+  if (s.autoReverseTimer !== undefined) r.autoReverseTimer = s.autoReverseTimer;
   if (s.fourWdEngaged !== undefined) r.fourWdEngaged = Boolean(s.fourWdEngaged);
   if (s.drivetrainCooldown !== undefined) r.drivetrainCooldown = s.drivetrainCooldown;
   if (s.drivetrainMode !== undefined) r.drivetrainMode = s.drivetrainMode;
@@ -309,6 +313,7 @@ export class OnlineClient {
         raceId: this.privateRaceId,
         round: this.privateRound,
         protocolVersion: 3,
+        compatHash: compatHash(),
       });
     });
     ws.addEventListener('message', (ev) => {
@@ -396,9 +401,9 @@ export class OnlineClient {
       this._sendPing();
       this.pingInterval = setInterval(() => this._sendPing(), 2000);
       if (normAny) {
-        this._send({ type: 'join_any_tournament', scope: normScope });
+        this._send({ type: 'join_any_tournament', scope: normScope, compatHash: compatHash() });
       } else {
-        this._send({ type: 'join_queue', mode: normMode, cupId: normCupId, classId: normClassId, scope: normScope });
+        this._send({ type: 'join_queue', mode: normMode, cupId: normCupId, classId: normClassId, scope: normScope, compatHash: compatHash() });
       }
     });
 
@@ -550,6 +555,8 @@ export class OnlineClient {
       if (this.callbacks.onPrivateJoinError) {
         this.callbacks.onPrivateJoinError({
           code: msg.code || 'PRIVATE_JOIN_FAILED',
+          scope: msg.scope || null,
+          serverCompat: msg.serverCompat || null,
           error: msg.error || 'Unable to join the private race.',
         });
       }
@@ -732,6 +739,8 @@ export class OnlineClient {
           this.dummyParticles,
           totalLaps
         );
+        // Same tick-boundary snap as the server's stepWorld.
+        quantizeRacerState(localRacer);
         // Never allow client prediction to mark the player finished before server confirms
         if (localRacer.finished && !this.authFinished) {
           localRacer.finished = false;
@@ -812,6 +821,7 @@ export class OnlineClient {
       const cleanInput = normalizeRaceInput(input);
 
       stepRacerPhysics(localRacer, cleanInput, track, dt, raceTime, particles, totalLaps);
+      quantizeRacerState(localRacer);
       // Gate finish strictly on authoritative server state so local prediction
       // never falsely finishes the car or halts input before the server confirms.
       if (localRacer.finished && !authDone) {

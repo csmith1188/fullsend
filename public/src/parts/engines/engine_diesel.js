@@ -9,8 +9,14 @@ export default {
   "complexity": 3,
   "effects": {
     "handling": -2,
-    "power": 8,
-    "torque": 6,
+    "power": 6,
+    "torque": 7,
     "wearArmor": 1
+  },
+  "intrinsic": true,
+  "mech": {
+    "torqueLow": 1.12,
+    "torqueHigh": 0.88,
+    "engineBrake": 1.6
   }
 };

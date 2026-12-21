@@ -14,7 +14,8 @@ import {
   computeBuildStats,
   checkBuildClassEligibility,
 } from '../public/src/parts-data.js';
-import { createRacer, stepRacerPhysics } from '../public/src/physics.js';
+import { createRacer } from '../public/src/physics.js';
+import { stepWorld } from '../public/src/sim/world-step.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 import { loadServerTrack } from '../server/track-loader.mjs';
 
@@ -98,7 +99,7 @@ function simulateSolo(track, mapDef, aiVehicle, classId) {
     t += DT;
     particles.length = 0;
     const input = computeAIInput(racer, track, [racer], racer, DT);
-    stepRacerPhysics(racer, input, track, DT, t, particles, mapDef.laps || 3);
+    stepWorld({ racers: [racer], track, boulders: null, raceTime: t, totalLaps: mapDef.laps || 3 }, () => input, { dt: DT, particles });
     if (racer.finished) {
       return {
         finished: !racer.exploded,

@@ -12,9 +12,10 @@ import {
   getRainforestPrice,
   STAT_BOUNDS,
 } from '/shared/parts-data.js';
-import { VEHICLES, GEAR_RATIOS, SPEED_TO_MPH, applyBuildToSpec } from '/shared/config.js';
-import { wheelTorque, effectiveMass } from '/shared/physics.js';
+import { VEHICLES, SPEED_TO_MPH, applyBuildToSpec } from '/shared/config.js';
+import { drivelineFromSpec, engineDriveForce, gearRpm, gearTable, gearedTopSpeed, GRAVITY } from '/shared/physics.js';
 import { instantiateTemplateBuild } from '/shared/vehicle-templates.js';
+import { buildReadout, readoutRows, buildLegalityProblems } from '/shared/build-readout.js';
 
 const GROUP_ORDER = ['ai', 'premade', 'benchmark', 'custom'];
 const GROUP_LABELS = {
@@ -213,9 +214,15 @@ export function initTemplateEditor({ showToast, setStatus }) {
     const build = instantiateTemplateBuild(tpl, previewQuality);
     const stats = computeBuildStats(build);
     const spec = applyBuildToSpec(VEHICLES[0], stats);
+    const readout = buildReadout(stats, spec);
+    // Shipped groups must pass tools/test-build-legality.mjs; judge the template at its own quality.
+    const legality = buildLegalityProblems(instantiateTemplateBuild(tpl), tpl.quality || 'STANDARD');
 
     // Readiness badge
-    if (!stats.isRaceReady) {
+    if (legality.length > 0 && tpl.group !== 'custom') {
+      readinessBadge.textContent = 'NOT LEGAL';
+      readinessBadge.className = 'badge badge-danger';
+    } else if (!stats.isRaceReady) {
       readinessBadge.textContent = 'INCOMPLETE';
       readinessBadge.className = 'badge badge-danger';
     } else if (stats.isOverweight) {
@@ -226,7 +233,8 @@ export function initTemplateEditor({ showToast, setStatus }) {
       readinessBadge.className = 'badge badge-ok';
     }
 
-    const topMph = (spec.topSpeed * SPEED_TO_MPH).toFixed(1);
+    // The speed the build really reaches: rated speed, or less if its gearing revs out first.
+    const topMph = ((spec.gearedTopSpeed ?? gearedTopSpeed(spec)) * SPEED_TO_MPH).toFixed(1);
     const launchAccelVal = spec.accel.toFixed(1);
     const weightPct = Math.min(100, Math.round((stats.totalWeight / Math.max(1, stats.maxWeight)) * 100));
     const weightFillClass = stats.isOverweight
@@ -246,14 +254,16 @@ export function initTemplateEditor({ showToast, setStatus }) {
       if (def) retailCost += getRainforestPrice(def.baseCost, previewQuality);
     }
 
-    // Per-gear wheel torque push bars
-    const mass = effectiveMass(spec.weightFactor, spec.overweightRatio);
-    const gearPush = GEAR_RATIOS.slice(0, spec.maxGears || 5).map((g) => {
+    // Per-gear wheel push (physics v5 force model, in g) at mid-range of each gear, through the
+    // build's own gearing (final drive, low range, overdrive from the part profiles).
+    const driveline = drivelineFromSpec(spec);
+    const mass = driveline.mass ?? spec.mass ?? 1;
+    const gearPush = gearTable(spec).slice(0, spec.maxGears || 5).map((g) => {
       const midSpd = spec.topSpeed * g.maxSpeedFrac * 0.55;
-      const wt = wheelTorque(spec.enginePower, spec.torqueFlat, g.torqueMult, midSpd);
-      return { gear: g.gear, push: wt / mass };
+      const f = engineDriveForce(driveline, g.torqueMult, gearRpm(midSpd, spec.topSpeed, g.maxSpeedFrac), midSpd, { gear: g.gear });
+      return { gear: g.gear, push: f / mass / GRAVITY };
     });
-    const maxGearPush = Math.max(2.2, ...gearPush.map((g) => g.push));
+    const maxGearPush = Math.max(0.8, ...gearPush.map((g) => g.push));
 
     // Active plugin hooks & capabilities
     const hookTags = [];
@@ -271,11 +281,14 @@ export function initTemplateEditor({ showToast, setStatus }) {
     const statBar = (label, norm, stars, raw, statKey, fillClass) => {
       const pct = Math.round(Math.max(0, Math.min(1, norm)) * 100);
       const b = STAT_BOUNDS[statKey];
+      // Soft caps: what one more point is still worth (1.0 in the linear middle, less near the caps).
+      const d = stats.statDetails && stats.statDetails[statKey];
+      const marginal = d && Number.isFinite(d.marginal) ? ` &bull; next pt ${d.marginal.toFixed(2)}x` : '';
       return `
         <div class="stat-bar-block">
           <div class="stat-bar-head">
             <span class="stat-bar-label">${label} (${stars.toFixed(1)}&#9733;)</span>
-            <span class="stat-bar-val">${raw >= 0 ? '+' : ''}${raw.toFixed(1)} pts [${b.min}..${b.max}]</span>
+            <span class="stat-bar-val">${raw >= 0 ? '+' : ''}${raw.toFixed(1)} pts [${b.min}..${b.max}]${marginal}</span>
           </div>
           <div class="bar-track"><div class="bar-fill ${fillClass}" style="width:${pct}%"></div></div>
         </div>`;
@@ -296,7 +309,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
     telemetryEl.innerHTML = `
       <div class="kpi-grid">
         <div class="kpi-box">
-          <div class="kpi-label">Rated Top Speed</div>
+          <div class="kpi-label">Top Speed (geared)</div>
           <div class="kpi-val">${topMph} MPH</div>
         </div>
         <div class="kpi-box">
@@ -312,6 +325,27 @@ export function initTemplateEditor({ showToast, setStatus }) {
           <div class="kpi-val">$${retailCost.toLocaleString()}</div>
         </div>
       </div>
+
+      ${legality.length > 0 ? `
+      <section class="card card-warn">
+        <div class="card-title">${tpl.group === 'custom' ? 'Not legal to ship (fine for a custom draft)' : 'Not legal: test-build-legality will fail'}</div>
+        <ul class="problem-list">${legality.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+      </section>` : ''}
+
+      <section class="card">
+        <div class="card-title">Physics v5 Readout</div>
+        <div class="readout-rows">
+          ${readoutRows(readout).map(([k, v]) => `<div class="readout-row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Mechanical Profile (combined)</div>
+        ${readout.mech.length === 0
+          ? '<div class="hint-text">Neutral: no part changes the machine beyond its stat points.</div>'
+          : `<div class="readout-rows">${readout.mech.map((m) => `<div class="readout-row"><span title="${esc(m.field)}">${esc(m.label)}</span><span>${Number(m.value.toFixed(3))}</span></div>`).join('')}</div>`}
+        ${readout.chassis ? `<div class="hint-text" style="margin-top:6px">Chassis: CdA x${readout.chassis.cda}, yaw inertia x${readout.chassis.yawInertia}, ride height ${readout.chassis.clearance >= 0 ? '+' : ''}${readout.chassis.clearance}, axle ratio x${readout.chassis.axleRatio}</div>` : ''}
+      </section>
 
       <section class="card">
         <div class="card-title">Weight Budget</div>
@@ -356,7 +390,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
             .map((g) => {
               const h = Math.round(Math.min(100, (g.push / maxGearPush) * 100));
               return `
-                <div class="gear-col" title="Gear ${g.gear}: ${g.push.toFixed(2)} push">
+                <div class="gear-col" title="Gear ${g.gear}: ${g.push.toFixed(2)} g">
                   <div class="gear-bar" style="height:${h}%"></div>
                   <div class="gear-lbl">G${g.gear}</div>
                 </div>`;
@@ -539,8 +573,13 @@ export function initTemplateEditor({ showToast, setStatus }) {
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
       dirty = false;
-      setStatus(`Saved ${data.count} templates`);
-      showToast(`Saved ${data.count} templates to public/data/vehicle-templates.json`);
+      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+      setStatus(`Saved ${data.count} templates${warnings.length ? ` (${warnings.length} legality warning${warnings.length > 1 ? 's' : ''})` : ''}`);
+      if (warnings.length) {
+        showToast(`Saved, but these shipped builds are not legal: ${warnings.join(' | ')}`, true);
+      } else {
+        showToast(`Saved ${data.count} templates to public/data/vehicle-templates.json`);
+      }
     } catch (err) {
       setStatus('Save failed');
       showToast(`Template save failed: ${err.message}`, true);

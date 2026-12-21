@@ -9,7 +9,14 @@ export default {
   "complexity": 0,
   "effects": {
     "handling": 2,
-    "lift": -1,
-    "torque": -1
+    "lift": -1
+  },
+  "intrinsic": true,
+  "mech": {
+    "gripPaved": 1.06,
+    "gripLoose": 0.94,
+    "gripMud": 0.85,
+    "rollResist": 0.92,
+    "finalDrive": 1.03
   }
 };

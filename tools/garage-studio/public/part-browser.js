@@ -2,6 +2,7 @@
 
 import {
   ALL_SLOTS,
+  QUALITIES,
   getRainforestPrice,
   getFaceSpaceSellPrice,
   getAdjustedEffects,
@@ -11,6 +12,24 @@ import {
   SLOT_TO_CATEGORY,
   EFFECT_KEYS,
 } from '/shared/parts-registry.js';
+import { MECH_FIELDS, MECH_FIELD_NAMES, formatMechTokens, validateMechBlock } from '/shared/sim/mech-profile.js';
+
+const STACK_LABEL = { multiply: 'x', add: '+', max: 'max' };
+
+/** Intrinsic declaration as editable text: '' (none), 'true' (every drawback) or 'lift, handling'. */
+function intrinsicToText(intrinsic) {
+  if (intrinsic === true) return 'true';
+  if (Array.isArray(intrinsic)) return intrinsic.join(', ');
+  return '';
+}
+
+function intrinsicFromText(text) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  if (t.toLowerCase() === 'true') return true;
+  const list = t.split(',').map((s) => s.trim()).filter(Boolean);
+  return list.length ? list : null;
+}
 
 function esc(str) {
   return String(str ?? '')
@@ -95,6 +114,7 @@ export function initPartBrowser({ showToast, setStatus, onPartsChanged }) {
             ${fmtStatCell(eff.torque)}
             ${fmtStatCell(eff.wearArmor)}
             ${fmtStatCell(eff.impactArmor)}
+            <td class="mech-cell">${esc(p.mech ? formatMechTokens(p.mech, 1, 2).join(' • ') : '')}</td>
             <td>${hookBadge}</td>
           </tr>`;
       })
@@ -151,8 +171,12 @@ export function initPartBrowser({ showToast, setStatus, onPartsChanged }) {
     const rfHigh = getRainforestPrice(part.baseCost, 'HIGH');
     const fsStd = getFaceSpaceSellPrice(part.id, 'STANDARD', false);
 
-    const adjHigh = getAdjustedEffects(eff, 'HIGH');
-    const adjLow = getAdjustedEffects(eff, 'LOW');
+    // Same rules as the game: intrinsic drawbacks do not scale; mech benefits scale with quality.
+    const adjHigh = getAdjustedEffects(eff, 'HIGH', part.intrinsic ?? null);
+    const adjLow = getAdjustedEffects(eff, 'LOW', part.intrinsic ?? null);
+    const mechHigh = part.mech ? formatMechTokens(part.mech, QUALITIES.HIGH.posMult, 8) : [];
+    const mechLow = part.mech ? formatMechTokens(part.mech, QUALITIES.LOW.posMult, 8) : [];
+    const mech = part.mech || {};
 
     inspectorBodyEl.innerHTML = `
       <section class="card">
@@ -215,6 +239,31 @@ export function initPartBrowser({ showToast, setStatus, onPartsChanged }) {
       </section>
 
       <section class="card">
+        <div class="card-title">Intrinsic Drawbacks</div>
+        <label class="field">
+          <span>Blank = none, <code>true</code> = every negative effect, or a list (e.g. <code>lift, handling</code>). Intrinsic drawbacks are the same at every quality.</span>
+          <input id="pe-intrinsic" type="text" value="${esc(intrinsicToText(part.intrinsic))}" placeholder="(none)" />
+        </label>
+      </section>
+
+      <section class="card">
+        <div class="card-title">Mechanical Profile (physics v5)</div>
+        <div class="hint-text" style="margin-bottom:6px">What the part does to the machine. Blank = neutral. Benefits scale with quality; drawbacks and tradeoff fields (no better direction) do not. Totals stack as shown and are clamped to the range.</div>
+        <div class="form-grid-3">
+          ${MECH_FIELD_NAMES.map((f) => {
+            const d = MECH_FIELDS[f];
+            const step = d.max - d.min > 4 ? 1 : 0.01;
+            const dir = d.better ? `${d.better} is better` : 'tradeoff';
+            return `
+            <label class="field" title="${esc(`${d.label}: neutral ${d.neutral}, range ${d.min}..${d.max}, stacks ${d.stack}, ${dir}`)}">
+              <span>${esc(f)} <small>(${esc(STACK_LABEL[d.stack] || d.stack)} ${d.min}..${d.max})</small></span>
+              <input id="pe-mech-${esc(f)}" type="number" step="${step}" min="${d.min}" max="${d.max}" value="${mech[f] ?? ''}" placeholder="${d.neutral}" />
+            </label>`;
+          }).join('')}
+        </div>
+      </section>
+
+      <section class="card">
         <div class="card-title">Slot Metadata (Optional)</div>
         <div class="form-grid-3">
           <label class="field">
@@ -256,8 +305,8 @@ export function initPartBrowser({ showToast, setStatus, onPartsChanged }) {
           </div>
         </div>
         <div class="hint-text" style="margin-top:8px">
-          <strong>LOW quality:</strong> ${esc(JSON.stringify(adjLow))}<br />
-          <strong>HIGH quality:</strong> ${esc(JSON.stringify(adjHigh))}
+          <strong>LOW quality:</strong> ${esc(JSON.stringify(adjLow))}${mechLow.length ? ` • ${esc(mechLow.join(', '))}` : ''}<br />
+          <strong>HIGH quality:</strong> ${esc(JSON.stringify(adjHigh))}${mechHigh.length ? ` • ${esc(mechHigh.join(', '))}` : ''}
         </div>
       </section>
 
@@ -312,17 +361,30 @@ export function initPartBrowser({ showToast, setStatus, onPartsChanged }) {
     if (mg !== '') meta.maxGears = Number(mg);
     if (dm) meta.drivetrainMode = dm;
 
+    const mech = {};
+    for (const f of MECH_FIELD_NAMES) {
+      const raw = document.getElementById(`pe-mech-${f}`).value.trim();
+      if (raw === '') continue;
+      const v = Number(raw);
+      if (Number.isFinite(v) && v !== MECH_FIELDS[f].neutral) mech[f] = v;
+    }
+    const mechCheck = validateMechBlock(mech, id || 'new part');
+    if (!mechCheck.ok) throw new Error(mechCheck.errors.join('; '));
+    const intrinsic = intrinsicFromText(document.getElementById('pe-intrinsic').value);
+
     const existing = getSelectedPart();
     return {
       id,
       name,
       slot,
       category,
-      required: slot !== 'options',
+      required: slot !== 'options' && slot !== 'tool', // options and tools are never required
       baseCost,
       weight,
       complexity,
       effects,
+      intrinsic,
+      mech: Object.keys(mech).length ? mech : null,
       meta,
       featureLabels,
       capabilities: existing && !isCreatingNew ? existing.capabilities || {} : {},

@@ -310,7 +310,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.115, lateral: 29, halfWid: 9 },
       { tStart: 0.675, tEnd: 0.745, lateral: -27, halfWid: 9 },
     ],
-    parTime: 68,
+    parTime: 66,
     maxHeight: 88,
   },
   {
@@ -403,7 +403,7 @@ export const MAPS = [
       { tStart: 0.52, tEnd: 0.59, lateral: -26, halfWid: 9 },
       { tStart: 0.35, tEnd: 0, lateral: 0, halfWid: 9, branchIdx: 2 },
     ],
-    parTime: 65,
+    parTime: 72,
     maxHeight: 44,
   },
   {
@@ -482,7 +482,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.105, lateral: 27, halfWid: 9 },
       { tStart: 0.64, tEnd: 0.71, lateral: -26, halfWid: 9 },
     ],
-    parTime: 62,
+    parTime: 64,
     maxHeight: 44,
   },
   {
@@ -662,7 +662,7 @@ export const MAPS = [
       { tStart: 0.45, tEnd: 0.50, lateral: -29, halfWid: 9 },
       { tStart: 0.75, tEnd: 0.805, lateral: 29, halfWid: 9 },
     ],
-    parTime: 112,
+    parTime: 113,
   },
 
   // -------------------------------------------------------------------------
@@ -763,7 +763,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.095, lateral: 29, halfWid: 9 },
       { tStart: 0.50, tEnd: 0.56, lateral: -28, halfWid: 9 },
     ],
-    parTime: 102,
+    parTime: 97,
   },
   {
     id: 'diablo-bypass',
@@ -844,7 +844,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.095, lateral: 28, halfWid: 9 },
       { tStart: 0.5, tEnd: 0.57, lateral: -28, halfWid: 9 },
     ],
-    parTime: 98,
+    parTime: 118,
   },
   {
     id: 'serpent-gorge',
@@ -919,7 +919,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.075, lateral: 26, halfWid: 8 },
       { tStart: 0.71, tEnd: 0.76, lateral: -26, halfWid: 8 },
     ],
-    parTime: 132,
+    parTime: 133,
   },
   {
     id: 'velocity-ridge',
@@ -987,7 +987,7 @@ export const MAPS = [
       { tStart: 0.02, tEnd: 0.11, lateral: 30, halfWid: 9 },
       { tStart: 0.70, tEnd: 0.78, lateral: -30, halfWid: 9 },
     ],
-    parTime: 100,
+    parTime: 105,
   },
   {
     id: 'hourglass-pass',
@@ -1079,7 +1079,7 @@ export const MAPS = [
       // Pit strip going directly up the asphalt ramp over the narrow dirt road!
       { tStart: 0.708, tEnd: 0.746, lateral: 0, halfWid: 11 },
     ],
-    parTime: 112,
+    parTime: 111,
   },
   {
     id: 'titan-endurance',
@@ -1156,7 +1156,7 @@ export const MAPS = [
       { tStart: 0.44, tEnd: 0.49, lateral: -30, halfWid: 9 },
       { tStart: 0.74, tEnd: 0.795, lateral: 30, halfWid: 9 },
     ],
-    parTime: 175,
+    parTime: 177,
   },
 
   // -------------------------------------------------------------------------
@@ -1242,7 +1242,7 @@ export const MAPS = [
       { tStart: 0.45, tEnd: 0.50, lateral: -28, halfWid: 9 },
       { tStart: 0.72, tEnd: 0.77, lateral: 28, halfWid: 9 },
     ],
-    parTime: 152,
+    parTime: 157,
   },
   {
     id: 'dagger-cut',
@@ -1356,7 +1356,7 @@ export const MAPS = [
       { tStart: 0.015, tEnd: 0.075, lateral: 29, halfWid: 9 },
       { tStart: 0.50, tEnd: 0.55, lateral: -28, halfWid: 9 },
     ],
-    parTime: 86,
+    parTime: 89,
   },
   {
     id: 'cinder-bypass',
@@ -1478,7 +1478,7 @@ export const MAPS = [
       { tStart: 0.48, tEnd: 0.54, lateral: -28, halfWid: 9 },
       { tStart: 0.77, tEnd: 0.83, lateral: 28, halfWid: 9 },
     ],
-    parTime: 88,
+    parTime: 122,
   },
   {
     id: 'fang-switchbacks',
@@ -1625,7 +1625,9 @@ export const MAPS = [
       { tStart: 0.47, tEnd: 0.51, lateral: -26, halfWid: 8 },
       { tStart: 0.76, tEnd: 0.8, lateral: 26, halfWid: 8 },
     ],
-    parTime: 202,
+    parTime: 185,
+    structures: [],
+    dummyCars: [],
   },
   {
     id: 'mach-canyon',
@@ -1704,7 +1706,7 @@ export const MAPS = [
       { tStart: 0.52, tEnd: 0.57, lateral: -30, halfWid: 9 },
       { tStart: 0.79, tEnd: 0.84, lateral: 30, halfWid: 9 },
     ],
-    parTime: 146,
+    parTime: 155,
   },
   {
     id: 'abyss-marathon',
@@ -1797,7 +1799,7 @@ export const MAPS = [
       { tStart: 0.58, tEnd: 0.62, lateral: 30, halfWid: 9 },
       { tStart: 0.82, tEnd: 0.86, lateral: -30, halfWid: 9 },
     ],
-    parTime: 262,
+    parTime: 266,
   },
 ];
 

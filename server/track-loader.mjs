@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { PNG } from 'pngjs';
-import { MAPS, MAX_TERRAIN_HEIGHT } from '../public/src/track-data.js';
+import { MAPS } from '../public/src/track-data.js';
+import { decodeTrackHeight } from '../public/src/height-codec.js';
 import { Track } from '../public/src/track.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -67,20 +68,7 @@ export function loadServerTrack(mapDefOrId, isRain = false) {
     }
   }
 
-  const totalPx = heightPng.width * heightPng.height;
-  const heightValues = new Float32Array(totalPx);
-  const maxHeight = mapDef.maxHeight || MAX_TERRAIN_HEIGHT;
-  const scale = maxHeight / 255;
-  for (let i = 0; i < totalPx; i++) {
-    heightValues[i] = heightPng.data[i * 4] * scale;
-  }
-
-  const trackHeight = {
-    width: heightPng.width,
-    height: heightPng.height,
-    maxHeight,
-    values: heightValues,
-  };
+  const trackHeight = decodeTrackHeight(heightPng, mapDef);
 
   const track = new Track(trackSurface, trackHeight, mapDef, trackMud, trackScenery);
   trackCache.set(cacheKey, track);

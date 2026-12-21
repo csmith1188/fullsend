@@ -9,7 +9,12 @@ export default {
   "complexity": 3,
   "effects": {
     "handling": -1,
-    "power": 5,
+    "power": 6,
     "torque": 3
+  },
+  "intrinsic": true,
+  "mech": {
+    "torqueHigh": 1.08,
+    "engineBrake": 1.1
   }
 };

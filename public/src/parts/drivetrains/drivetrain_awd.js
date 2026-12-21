@@ -8,8 +8,12 @@ export default {
   "weight": 210,
   "complexity": 2,
   "effects": {
-    "handling": 1,
-    "torque": 2
+    "handling": 1
+  },
+  "mech": {
+    "gripLoose": 1.04,
+    "gripMud": 1.04,
+    "parasitic": 0.03
   },
   "meta": {
     "drivetrainMode": "AWD"

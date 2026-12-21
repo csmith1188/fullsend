@@ -8,6 +8,7 @@ import {
   COSMETIC_HOOK_SET,
   normalizeHookDescriptor,
 } from './part-hooks.js';
+import { validateMechBlock } from './sim/mech-profile.js';
 
 export const VALID_PART_SLOTS = Object.freeze([
   'frontSuspension',
@@ -154,6 +155,38 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
     }
   }
 
+  // Validate optional intrinsic drawbacks: true (every negative effect) or a list of stats whose
+  // negative effect is the physical cost of the part and does not change with quality.
+  let intrinsic = null;
+  if (raw.intrinsic !== undefined && raw.intrinsic !== null && raw.intrinsic !== false) {
+    if (raw.intrinsic === true) {
+      intrinsic = true;
+    } else if (Array.isArray(raw.intrinsic)) {
+      intrinsic = [];
+      for (const k of raw.intrinsic) {
+        const key = String(k);
+        if (!EFFECT_KEY_SET.has(key)) {
+          throw new Error(`[PartsRegistry] Unknown intrinsic stat "${key}" on part "${id}"`);
+        }
+        if (!(effects[key] < 0)) {
+          throw new Error(`[PartsRegistry] intrinsic stat "${key}" on part "${id}" is not a drawback (effect must be negative)`);
+        }
+        if (!intrinsic.includes(key)) intrinsic.push(key);
+      }
+      intrinsic.sort();
+      if (intrinsic.length === 0) intrinsic = null;
+    } else {
+      throw new Error(`[PartsRegistry] intrinsic must be true or an array of stats on part "${id}"`);
+    }
+  }
+
+  // Validate the optional mechanical profile (sim/mech-profile.js): known fields, finite, in range.
+  const mechCheck = validateMechBlock(raw.mech, id);
+  if (!mechCheck.ok) {
+    throw new Error(`[PartsRegistry] ${mechCheck.errors.join('; ')}`);
+  }
+  const mech = mechCheck.value;
+
   // Validate optional meta (transmissionMode, maxGears, drivetrainMode, etc.)
   const meta = raw.meta && typeof raw.meta === 'object' ? { ...raw.meta } : {};
   const transmissionMode = String(meta.transmissionMode ?? raw.transmissionMode ?? '').trim();
@@ -249,6 +282,8 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
     weight,
     complexity,
     effects,
+    intrinsic,
+    mech,
     icon: raw.icon ? String(raw.icon) : `assets/parts/${id}.png`,
     featureLabels,
     capabilities,

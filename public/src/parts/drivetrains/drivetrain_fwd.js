@@ -12,6 +12,7 @@ export default {
     "power": 1,
     "wearArmor": 1
   },
+  "intrinsic": true,
   "meta": {
     "drivetrainMode": "FWD"
   }

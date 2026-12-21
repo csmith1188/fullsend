@@ -8,7 +8,12 @@ export default {
   "weight": 115,
   "complexity": 2,
   "effects": {
-    "handling": -2,
-    "torque": 3
+    "handling": -2
+  },
+  "intrinsic": true,
+  "mech": {
+    "gripLoose": 1.1,
+    "gripMud": 1.25,
+    "bind": 0.12
   }
 };

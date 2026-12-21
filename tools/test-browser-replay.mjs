@@ -19,8 +19,12 @@ import {
   SIM_PROTOCOL_VERSION,
   computeTrackBufferDigest,
   diffSimulationSnapshots,
+  simCompatHash,
+  checkSimCompat,
 } from '../public/src/race-sim.js';
+import { simCompatComponents } from '../public/src/sim/compat.js';
 import { MAPS } from '../public/src/track-data.js';
+import { computeBuildStats } from '../public/src/parts-data.js';
 import { loadServerTrack } from '../server/track-loader.mjs';
 import { replaySinglePlayerRace } from '../server/replay-verifier.mjs';
 import {
@@ -30,6 +34,7 @@ import {
   settleTimeTrialFinish,
   settleTournamentRoundFinish,
   settleContestFinish,
+  selectTournamentBackupBuild,
 } from '../server/race-settlement.mjs';
 import {
   loadPlayerSave,
@@ -147,10 +152,15 @@ async function startTestHttpServer(db) {
         computeTrackBufferDigest,
         hashSimulationState,
         snapshotSimulationState,
+        simCompatHash,
       } from './src/race-sim.js';
+      import { simCompatComponents } from './src/sim/compat.js';
       import { initAIProfile, computeAIInput } from './src/ai.js';
 
       window.__HARNESS__ = {
+        getCompat() {
+          return { hash: simCompatHash(), components: simCompatComponents() };
+        },
         async getTrackDigest(mapId, isRain) {
           const mapDef = MAPS.find((m) => m.id === mapId);
           const bundle = await loadMapBundle(mapDef);
@@ -253,7 +263,8 @@ async function startTestHttpServer(db) {
               applyForfeitToSim(sim);
               break;
             }
-            if (sim.p1.spec && sim.p1.spec.noPowerOutput && sim.p1.speed < 1 && sim.tick > 180) {
+            // A stopped car with no power or broken steering quits, as the game's AI does after 3 s.
+            if (sim.p1.spec && (sim.p1.spec.noPowerOutput || sim.p1.spec.steeringBroken) && sim.p1.speed < 1 && sim.tick > 180) {
               forfeited = true;
               applyForfeitToSim(sim);
               break;
@@ -327,6 +338,10 @@ async function startTestHttpServer(db) {
   });
   app.post('/api/races/tournament/start', async (req, res) => {
     const r = await startTournamentSession(db, { userId, ...req.body });
+    res.status(r.status || 200).json(r.ok ? r.data : r);
+  });
+  app.post('/api/races/tournament/select-build', async (req, res) => {
+    const r = await selectTournamentBackupBuild(db, { userId, ...req.body });
     res.status(r.status || 200).json(r.ok ? r.data : r);
   });
   app.post('/api/races/tournament/round-finish', async (req, res) => {
@@ -528,6 +543,17 @@ async function main() {
   const chrome = await launchChromeCdp(`${baseUrl}/test-harness.html`);
 
   try {
+    // 0. The browser computes the same simulation compatibility hash as Node.
+    {
+      const bCompat = await chrome.evalJs('window.__HARNESS__.getCompat()');
+      const nComponents = simCompatComponents();
+      const differing = Object.keys(nComponents).filter((k) => nComponents[k] !== bCompat.components[k]);
+      assert.equal(bCompat.hash, simCompatHash(), `Compat hash differs between Chrome and Node in: ${differing.join(', ')}`);
+      const stale = checkSimCompat({ clientCompat: 'v5-stale-0000000000000000' });
+      assert.equal(stale && stale.code, 'VERSION_MISMATCH');
+      console.log(`[PASS] Browser vs Node simulation compatibility hash (${bCompat.hash}, ${Object.keys(nComponents).length} components)`);
+    }
+
     // 1. Track Buffer Parity across multiple maps (dry & rain)
     const sampleMaps = ['canyon-rally', 'baja-bypass', 'hourglass-pass', 'obsidian-basin'];
     for (const mapId of sampleMaps) {
@@ -549,7 +575,7 @@ async function main() {
       const start = await (await fetch(`${baseUrl}/api/races/time-trial/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mapId: 'canyon-rally', weather: 'clear', clientRequestId: 'br-tt-1' }),
+        body: JSON.stringify({ mapId: 'canyon-rally', weather: 'clear', clientRequestId: 'br-tt-1', compatHash: (await chrome.evalJs('window.__HARNESS__.getCompat()')).hash }),
       })).json();
       const browserRun = await chrome.evalJs(
         `window.__HARNESS__.runBrowserRace(${JSON.stringify(start.descriptor)}, { maxTicks: 18000 })`
@@ -563,6 +589,7 @@ async function main() {
         checkpoints: browserRun.checkpoints,
         forfeit: browserRun.forfeited,
         protocolVersion: browserRun.protocolVersion,
+        compatHash: simCompatHash(),
       };
       const fin1 = await (await fetch(`${baseUrl}/api/races/time-trial/finish`, {
         method: 'POST',
@@ -703,6 +730,17 @@ async function main() {
         if (rd < 5) {
           assert.ok(fin.nextDescriptor, `Missing nextDescriptor after round ${rd}`);
           desc = fin.nextDescriptor;
+          // Race seeds are random: round 0 can finish with two required parts broken in collisions
+          // (Pit Girl repairs one). A player then switches to the backup build, and so do we.
+          if (!computeBuildStats(desc.p1Build).isRaceReady) {
+            const sw = await (await fetch(`${baseUrl}/api/races/tournament/select-build`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ tournamentId: start.tournamentId, buildIdx: 1 }),
+            })).json();
+            assert.ok(sw.descriptor, `Backup build switch failed after round ${rd}: ${JSON.stringify(sw)}`);
+            desc = sw.descriptor;
+          }
         } else {
           finalRes = fin;
         }

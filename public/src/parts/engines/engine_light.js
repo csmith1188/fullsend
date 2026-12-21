@@ -11,5 +11,9 @@ export default {
     "handling": 1,
     "power": 2,
     "torque": 1
+  },
+  "mech": {
+    "torqueHigh": 1.06,
+    "engineBrake": 0.85
   }
 };

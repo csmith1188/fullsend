@@ -12,5 +12,9 @@ export default {
     "lift": 1,
     "wearArmor": 1,
     "impactArmor": 1
+  },
+  "intrinsic": true,
+  "mech": {
+    "skid": 0.15
   }
 };

@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS leaderboard_entries (
     is_wet INTEGER NOT NULL DEFAULT 0,
     weather TEXT NOT NULL DEFAULT 'clear',
     replay_path TEXT,
+    -- Physics the time was set under. Boards show only the current version; older
+    -- rows stay archived. Unversioned rows predate physics v5 (migrate-019).
+    physics_version INTEGER NOT NULL DEFAULT 4,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 );

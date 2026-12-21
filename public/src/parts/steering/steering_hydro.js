@@ -12,5 +12,8 @@ export default {
     "lift": 1,
     "wearArmor": 1,
     "impactArmor": 1
+  },
+  "mech": {
+    "yawRamp": 0.8
   }
 };

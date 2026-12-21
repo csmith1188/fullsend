@@ -11,5 +11,9 @@ export default {
     "handling": 1,
     "lift": 3,
     "wearArmor": 1
+  },
+  "mech": {
+    "travel": 5,
+    "damping": 0.85
   }
 };
