@@ -16,6 +16,7 @@ import {
   buildGradeProfile,
   gradedHeight,
   REGION,
+  normalizeGrade,
   bilinear,
   measureWallSlopes,
   WALL_BAND,
@@ -1868,6 +1869,9 @@ function closestOnSegments(segs, x, y) {
 export const GRADE_SPS = 48; // polyline samples per control segment (same as the paint stamp)
 const GRID_CELL = 16;
 const COARSE = 8; // fine segments per coarse chord in the nearest-segment search
+// A road running inside another road's floor within this angle of it is a lane of that road.
+export const LANE_MAX_ANGLE_DEG = 45;
+const LANE_MIN_COS = Math.cos((LANE_MAX_ANGLE_DEG * Math.PI) / 180);
 
 /** The spline a stamp target names: polyline, control points and the object holding `grade`. */
 export function getSplineGeometry(mapDef, target = 'main') {
@@ -2032,6 +2036,84 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
   });
   const otherGrid = otherSegs.length ? buildSegGrid(otherSegs, w, h, (s) => Math.max(s.woA, s.woB) + 1) : null;
 
+  // Lanes. Where this road's floor overlaps another road's floor while running along it, this
+  // road is a lane of that road (a rut, a split lane), not a crossing: its floor and walls write
+  // over that road's floor there. Each continuous stretch of overlap is judged as a whole by its
+  // length-weighted mean angle to the other road (a rut that wanders across a wide road is still
+  // a lane; a crossing is steep all the way through). Crossings, and roads side by side whose
+  // floors do not overlap, keep the protection below. One bit per other spline (owner), per fine
+  // segment of this road.
+  const laneBits = new Uint32Array(nSegs);
+  if (otherGrid && otherCount <= 32) {
+    const ownBest = new Float64Array(otherCount);
+    const ownSeg = new Int32Array(otherCount);
+    const ownFrac = new Float64Array(otherCount);
+    const segLen = new Float64Array(nSegs);
+    const overlapCos = new Float32Array(nSegs * otherCount).fill(-1); // -1 = floors apart
+    for (let k = 0; k < nSegs; k++) {
+      const sg = segs[k];
+      const len = Math.sqrt(sg.vx * sg.vx + sg.vy * sg.vy);
+      segLen[k] = len;
+      if (len < 1e-6) continue;
+      const mx = sg.ax + sg.vx * 0.5;
+      const my = sg.ay + sg.vy * 0.5;
+      const gcx = Math.floor(mx / GRID_CELL);
+      const gcy = Math.floor(my / GRID_CELL);
+      if (gcx < 0 || gcy < 0 || gcx >= otherGrid.gw || gcy >= otherGrid.gh) continue;
+      const cell = gridCell(otherGrid, gcx, gcy);
+      if (!cell) continue;
+      ownBest.fill(Infinity);
+      ownSeg.fill(-1);
+      for (let c = 0; c < cell.length; c++) {
+        const os = otherSegs[cell[c]];
+        const wx = mx - os.ax;
+        const wy = my - os.ay;
+        let frac = os.invLen2 > 0 ? (wx * os.vx + wy * os.vy) * os.invLen2 : 0;
+        if (frac < 0) frac = 0;
+        else if (frac > 1) frac = 1;
+        const dx = wx - os.vx * frac;
+        const dy = wy - os.vy * frac;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < ownBest[os.owner]) {
+          ownBest[os.owner] = d2;
+          ownSeg[os.owner] = cell[c];
+          ownFrac[os.owner] = frac;
+        }
+      }
+      for (let o = 0; o < otherCount; o++) {
+        if (ownSeg[o] < 0) continue;
+        const os = otherSegs[ownSeg[o]];
+        const ohw = os.hwA + (os.hwB - os.hwA) * ownFrac[o];
+        const reachLane = ohw + (sg.hwA + sg.hwB) * 0.5;
+        if (ownBest[o] > reachLane * reachLane) continue;
+        const olen = Math.sqrt(os.vx * os.vx + os.vy * os.vy);
+        if (olen < 1e-6) continue;
+        overlapCos[k * otherCount + o] = Math.abs(sg.vx * os.vx + sg.vy * os.vy) / (len * olen);
+      }
+    }
+    for (let o = 0; o < otherCount; o++) {
+      let k = 0;
+      while (k < nSegs) {
+        if (overlapCos[k * otherCount + o] < 0) {
+          k++;
+          continue;
+        }
+        let k1 = k;
+        let wSum = 0;
+        let cSum = 0;
+        while (k1 < nSegs && overlapCos[k1 * otherCount + o] >= 0) {
+          wSum += segLen[k1];
+          cSum += segLen[k1] * overlapCos[k1 * otherCount + o];
+          k1++;
+        }
+        if (wSum > 0 && cSum / wSum >= LANE_MIN_COS) {
+          for (let j = k; j < k1; j++) laneBits[j] |= 1 << o;
+        }
+        k = k1;
+      }
+    }
+  }
+
   const profile = buildGradeProfile({
     pts: geo.pts,
     closed: geo.closed,
@@ -2058,10 +2140,14 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
   const y1 = clamp(Math.ceil(maxY), 0, h - 1);
   const rw = x1 - x0 + 1;
   const rh = y1 - y0 + 1;
-  const mask = new Uint8Array(rw * rh); // 0 untouched, 1 floor, 2 blend, 3 band, 4 protected
+  // 0 untouched, 1 floor, 2 blend, 3 band, 4 protected floor, 5 protected blend (MASK_*).
+  const mask = new Uint8Array(rw * rh);
+  // The height each floor / blend pixel was graded to before clipping (NaN elsewhere), so the
+  // committed heightmap can be checked against it (verifyGradeCommit).
+  const targets = new Float32Array(rw * rh).fill(NaN);
   const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
 
-  const stats = { maxCut: 0, maxFill: 0, clippedLow: 0, clippedHigh: 0, steps: 0, junctionSteps: 0, written: 0, protected: 0 };
+  const stats = { maxCut: 0, maxFill: 0, clippedLow: 0, clippedHigh: 0, steps: 0, junctionSteps: 0, written: 0, protected: 0, lane: 0 };
   const r = {};
   const reach = (sg) => Math.max(sg.woA, sg.woB) + band;
   const gcx0 = Math.floor(x0 / GRID_CELL);
@@ -2091,6 +2177,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
           }
           if (cBest < 0) continue;
           let best = null;
+          let bestK = -1;
           let bestD2 = Infinity;
           let bestFrac = 0;
           let bestDx = 0;
@@ -2114,6 +2201,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
             if (d2 < bestD2) {
               bestD2 = d2;
               best = sg;
+              bestK = k;
               bestFrac = frac;
               bestDx = dx;
               bestDy = dy;
@@ -2149,6 +2237,8 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
           let inOtherFloor = false;
           let inMainFloor = false;
           let inOtherInterior = false;
+          let inLane = false;
+          const lanes = laneBits[bestK];
           if (others) {
             // Each other spline: its nearest segment decides (as the paint stamp does).
             for (let o = 0; o < others.length; o++) {
@@ -2176,28 +2266,34 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
               const ohw = os.hwA + (os.hwB - os.hwA) * oFrac;
               const owo = os.woA + (os.woB - os.woA) * oFrac;
               if (oD2 <= ohw * ohw) {
-                inOtherFloor = true;
-                if (os.isMain) inMainFloor = true;
+                if ((lanes >>> os.owner) & 1) {
+                  inLane = true;
+                } else {
+                  inOtherFloor = true;
+                  if (os.isMain) inMainFloor = true;
+                }
               }
               if (oD2 <= owo * owo) inOtherInterior = true;
             }
           }
           const mi = (y - y0) * rw + (x - x0);
           if (r.region === REGION.FLOOR) {
+            targets[mi] = r.h;
             if (geo.isBranch && inMainFloor) {
-              mask[mi] = 4;
+              mask[mi] = MASK_PROTECTED_FLOOR;
               stats.protected++;
               continue;
             }
           } else if (r.region === REGION.BLEND) {
+            targets[mi] = r.h;
             if (inOtherFloor) {
-              mask[mi] = 4;
+              mask[mi] = MASK_PROTECTED_BLEND;
               stats.protected++;
               continue;
             }
           } else {
-            // WALL band: same exclusions as the paint stamp's WALL ring.
-            if (inOtherFloor || inOtherInterior) continue;
+            // WALL band: same exclusions as the paint stamp's WALL ring (never inside a road).
+            if (inOtherFloor || inOtherInterior || inLane) continue;
             const param = best.paramA + (best.paramB - best.paramA) * f;
             if (geo.isBranch && (param <= 0.001 || param >= 0.999)) continue;
             if (surfData) {
@@ -2217,6 +2313,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
           out[idx] = hv;
           mask[mi] = r.region;
           stats.written++;
+          if (inLane) stats.lane++;
           if (r.region !== REGION.BAND) {
             const delta = hv - srcH;
             if (-delta > stats.maxCut) stats.maxCut = -delta;
@@ -2237,15 +2334,15 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
       const hv = out[y * w + x];
       if (x < x1) {
         const m2 = mask[mi + 1];
-        if ((m2 === REGION.FLOOR || m2 === 4) && Math.abs(out[y * w + x + 1] - hv) > stepTol) {
-          if (m2 === 4) stats.junctionSteps++;
+        if ((m2 === REGION.FLOOR || m2 >= MASK_PROTECTED_FLOOR) && Math.abs(out[y * w + x + 1] - hv) > stepTol) {
+          if (m2 >= MASK_PROTECTED_FLOOR) stats.junctionSteps++;
           else stats.steps++;
         }
       }
       if (y < y1) {
         const m2 = mask[mi + rw];
-        if ((m2 === REGION.FLOOR || m2 === 4) && Math.abs(out[(y + 1) * w + x] - hv) > stepTol) {
-          if (m2 === 4) stats.junctionSteps++;
+        if ((m2 === REGION.FLOOR || m2 >= MASK_PROTECTED_FLOOR) && Math.abs(out[(y + 1) * w + x] - hv) > stepTol) {
+          if (m2 >= MASK_PROTECTED_FLOOR) stats.junctionSteps++;
           else stats.steps++;
         }
       }
@@ -2262,7 +2359,92 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
   }
   stats.clampedPoints = profile.clampedPoints;
   syncHeightFloatToImageData(state, x0, y0, x1, y1);
-  return { rect: { x0, y0, x1, y1 }, profile, geo, stats };
+  return { rect: { x0, y0, x1, y1 }, profile, geo, stats, mask, targets };
+}
+
+const MASK_PROTECTED_FLOOR = 4;
+const MASK_PROTECTED_BLEND = 5;
+
+/**
+ * Check a grade against the heightmap as committed: the 8-bit height layer the map saves
+ * (state.heightImageData) and the float buffer, pixel by pixel against the targets the grade
+ * computed. `original` is the terrain the grade started from (its src snapshot).
+ * Floor pixels count as missed when the committed height is more than half a height level from
+ * their target: clipped at 0 or Max Height, or kept by another road's floor.
+ */
+export function verifyGradeCommit(state, res, original) {
+  if (!res || !res.rect || !res.mask || !res.targets || !original) return null;
+  const { width: w, mapDef } = state;
+  const maxH = Number(mapDef.maxHeight) || 44;
+  const q = maxH / 255;
+  const tol = q * 0.5 + 1e-3;
+  const hf = state.heightFloat;
+  const h8 = state.heightImageData ? state.heightImageData.data : null;
+  const { x0, y0, x1, y1 } = res.rect;
+  const rw = x1 - x0 + 1;
+  const g = res.profile ? res.profile.grade : null;
+  const out = {
+    requestedCut: Number(gradeRequestedCut(res)) || 0,
+    effectiveCut: g ? Number(g.cutDepth) || 0 : 0,
+    floorCells: 0,
+    floorModified: 0,
+    wallCells: 0,
+    wallModified: 0,
+    maxRequestedCut: 0,
+    maxActualCut: 0,
+    maxActualFill: 0,
+    avgFloorExcavation: 0,
+    maxFloorError: 0,
+    floorMissed: 0,
+    missedClippedLow: 0,
+    missedClippedHigh: 0,
+    missedProtected: 0,
+    intersectionCells: (res.stats ? res.stats.protected + res.stats.lane : 0),
+    laneCells: res.stats ? res.stats.lane : 0,
+    protectedCells: res.stats ? res.stats.protected : 0,
+  };
+  let excavation = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const mi = (y - y0) * rw + (x - x0);
+      const m = res.mask[mi];
+      if (!m || m === REGION.BAND) continue;
+      const idx = y * w + x;
+      const o = original[idx];
+      const f = hf[idx];
+      const committed = h8 ? h8[idx * 4] * q : f;
+      const isFloor = m === REGION.FLOOR || m === MASK_PROTECTED_FLOOR;
+      const change = f - o;
+      if (-change > out.maxActualCut) out.maxActualCut = -change;
+      if (change > out.maxActualFill) out.maxActualFill = change;
+      if (!isFloor) {
+        out.wallCells++;
+        if (Math.abs(change) > 1e-6) out.wallModified++;
+        continue;
+      }
+      const t = res.targets[mi];
+      out.floorCells++;
+      if (Math.abs(change) > 1e-6) out.floorModified++;
+      excavation += o - f;
+      if (o - t > out.maxRequestedCut) out.maxRequestedCut = o - t;
+      const err = Math.abs(committed - t);
+      if (err > out.maxFloorError) out.maxFloorError = err;
+      if (err > tol) {
+        out.floorMissed++;
+        if (m === MASK_PROTECTED_FLOOR) out.missedProtected++;
+        else if (t < 0) out.missedClippedLow++;
+        else if (t > maxH) out.missedClippedHigh++;
+      }
+    }
+  }
+  out.avgFloorExcavation = out.floorCells ? excavation / out.floorCells : 0;
+  return out;
+}
+
+/** The Cut Depth the spline asks for (before a Re-level-only override). */
+function gradeRequestedCut(res) {
+  const host = res.geo && res.geo.host;
+  return host ? normalizeGrade(host.grade).cutDepth : 0;
 }
 
 /**

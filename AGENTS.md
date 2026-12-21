@@ -33,7 +33,7 @@ node tools/test-garage-readout.mjs     # Garage top speed / launch vs what every
 node tools/test-flight.mjs             # Flight invariants, incl. crest release with downforce = the predictor the AI plans with
 node tools/test-wall-clip.mjs          # Wall contact never means OOB: hits, wall-top landings and shoves stay on the approach side; clean flights over still OOB; wall seams repaired on load
 node tools/test-leaderboard-version.mjs # Leaderboard physics_version: archive legacy rows, seed/record/replay under v5, par-time copies agree
-node tools/test-road-grade.mjs         # Map editor road grading (brushes.js gradeSplineHeights + road-grade.js): smoothing/cut/bank/wall rules, no accumulation, overlap precedence, reference builds through graded channels
+node tools/test-road-grade.mjs         # Map editor road grading (brushes.js gradeSplineHeights + road-grade.js): smoothing/cut/bank/wall rules, no accumulation, excavation tests A-J (flat 100 -> 80 groove, hill table, save/reload, renderer + physics agree, a car drives down into the groove), lanes vs crossings, committed-height diagnostics (verifyGradeCommit), reference builds through graded channels
 ```
 
 See `PHYSICS_TUNING.md` for the Proving Ground, the physics-lab tools and how to tune constants or parts. See `PHYSICS_ROLLOUT.md` for deploying physics v5, the smoke checklist and rollback.

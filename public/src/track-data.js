@@ -801,7 +801,7 @@ export const MAPS = [
       { x: 964.7, y: 1018.5, halfWidth: 81, wallOffset: 103, terrainMix: 1 },
       { x: 751.1, y: 1039.8, terrainMix: 1 },
       { x: 545, y: 1085, terrainMix: 1 },
-      { x: 365, y: 1175 },
+      { x: 402.1, y: 1128 },
     ],
     dirtRanges: [[0.14, 0.93]],
     branches: [
@@ -819,7 +819,6 @@ export const MAPS = [
           { x: 1294.7, y: 584.6 },
           { x: 1275, y: 727.7, bank: 6 },
           { x: 1149.1, y: 799.6, bank: 3 },
-          { x: 1058.7, y: 781.9 },
         ],
       },
       {
@@ -856,6 +855,8 @@ export const MAPS = [
         wallOffset: 29,
         rocky: true,
         crestHeight: 5,
+        grade: { smooth: true, smoothStrength: 0.66 },
+        stamped: { cutDepth: 0, smooth: true, smoothStrength: 0.66 },
         points: [
           { x: 499.8, y: 353.7, terrainMix: 0.4 },
           { x: 719, y: 331.8, terrainMix: 0.4 },
@@ -872,10 +873,13 @@ export const MAPS = [
         wallOffset: 30,
         rocky: true,
         crestHeight: 5,
+        grade: { smooth: true, bank: true },
+        stamped: { cutDepth: 0, smooth: true, smoothStrength: 0.5 },
         points: [
-          { x: 1045.3, y: 826.7 },
-          { x: 1044.2, y: 958.7 },
-          { x: 872.1, y: 1002.1 },
+          { x: 1041.2, y: 849.8, terrainMix: 0.5 },
+          { x: 987.7, y: 879.4, terrainMix: 0.5, bank: 3 },
+          { x: 907.5, y: 958.3, terrainMix: 0.5, bank: 3 },
+          { x: 874.5, y: 1029.3, terrainMix: 0.49 },
         ],
       },
       {
@@ -908,12 +912,14 @@ export const MAPS = [
       { t: 0.79, span: 0.040, height: 10.2 },
     ],
     pitStrips: [
-      { tStart: 0.015, tEnd: 0.095, lateral: 28, halfWid: 9 },
-      { tStart: 0.5, tEnd: 0.57, lateral: -28, halfWid: 9 },
+      { tStart: -0.015, tEnd: 0.08, lateral: 28, halfWid: 9 },
+      { tStart: 0.48, tEnd: 0.55, lateral: -36, halfWid: 10 },
+      { tStart: 0.35, tEnd: 0.75, lateral: -20, halfWid: 13, branchIdx: 1 },
     ],
     parTime: 118,
     structures: [],
     dummyCars: [],
+    flagPoles: [],
   },
   {
     id: 'serpent-gorge',

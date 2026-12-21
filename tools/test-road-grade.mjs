@@ -663,6 +663,323 @@ section('Physics: graded channels and gap walls');
   dm.setDamageObserver(null);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Excavation spec (tests A-J): ground at 100, so Max Height 128 (one 8-bit level = 0.502).
+// Height pixel (x, y) is the height at world (x, y): the physics' bilinear (Track.getTerrainHeightAt)
+// and the grader both use that convention. Straight roads run along y = 256 (row r is at lateral
+// r - 256) or y = 256.5 (row r is at lateral r - 256.5), so every lateral of the cross-section
+// table lands on a pixel.
+// ---------------------------------------------------------------------------------------------
+const XMAXH = 128;
+const XQ = XMAXH / 255;
+const straightAt = (y, n = 3) => Array.from({ length: n }, (_, i) => ({ x: 40 + (432 * i) / (n - 1), y }));
+function xState(points, { hw = 5, wo = 10, grade: g = {}, terrain = () => 100, extra = {} } = {}) {
+  return makeState(branchMap(points, { halfWidth: hw, wallOffset: wo, grade: g }, { maxHeight: XMAXH, ...extra }), terrain);
+}
+const rowOf = (lat, centreY) => Math.round(centreY + lat);
+const { PNG } = await import(pathToFileURL(path.join(ROOT, 'node_modules', 'pngjs', 'lib', 'png.js')).href);
+const codecX = await from('public/src/height-codec.js');
+const { Track } = await from('public/src/track.js');
+
+section('Excavation A: flat 100, Cut 20, Road Width 10, Wall Offset 5 per side');
+{
+  const table = [[-15, 100], [-10, 100], [-7.5, 90], [-5, 80], [0, 80], [5, 80], [7.5, 90], [10, 100], [15, 100]];
+  const sInt = xState(straightAt(256), { grade: { cutDepth: 20 } });
+  const gInt = grade(sInt);
+  const sHalf = xState(straightAt(256.5), { grade: { cutDepth: 20 } });
+  grade(sHalf);
+  for (const x of [100, 256, 400]) {
+    const got = table.map(([lat]) => (Number.isInteger(lat) ? at(sInt, x, rowOf(lat, 256)) : at(sHalf, x, rowOf(lat, 256.5))));
+    const ok = table.every(([, want], i) => near(got[i], want, 1e-3));
+    check(ok, `x=${x} cross-section ${table.map(([l], i) => `${l}:${got[i].toFixed(2)}`).join(' ')}`);
+  }
+  let floorBad = 0;
+  let outsideBad = 0;
+  let wallBad = 0;
+  for (let x = 60; x <= 452; x++) {
+    for (let lat = -5; lat <= 5; lat++) if (at(sInt, x, rowOf(lat, 256)) !== 80) floorBad++;
+    for (const lat of [-6, 6, -9, 9]) {
+      const v = at(sInt, x, rowOf(lat, 256));
+      if (!(v > 80 && v < 100)) wallBad++;
+    }
+    for (let lat = 10; lat <= 30; lat++) {
+      if (at(sInt, x, rowOf(lat, 256)) !== 100 || at(sInt, x, rowOf(-lat, 256)) !== 100) outsideBad++;
+    }
+  }
+  check(floorBad === 0, `floor is exactly 80 across the full 10 wide, full length (${floorBad} px off)`);
+  check(wallBad === 0, `walls rise between 80 and 100 just outside the floor (${wallBad} px off)`);
+  check(outsideBad === 0, `terrain beyond Wall Offset stays 100 (${outsideBad} px changed)`);
+  const v = brushes.verifyGradeCommit(sInt, gInt.res, gInt.src);
+  check(v.requestedCut === 20 && v.effectiveCut === 20, `diagnostics: Cut requested ${v.requestedCut}, applied ${v.effectiveCut}`);
+  check(near(v.avgFloorExcavation, 20, 1e-3) && near(v.maxActualCut, 20, 1e-3) && v.maxActualFill === 0, `diagnostics: avg floor lowering ${v.avgFloorExcavation.toFixed(3)}, max cut ${v.maxActualCut}, max fill ${v.maxActualFill}`);
+  check(v.floorMissed === 0 && v.maxFloorError <= XQ / 2 + 1e-3 && v.floorModified === v.floorCells && v.floorCells > 0, `diagnostics on the committed 8-bit layer: ${v.floorCells} floor px all changed, 0 missed, max error ${v.maxFloorError.toFixed(3)} <= ${(XQ / 2).toFixed(3)}`);
+}
+
+section('Excavation B: Smooth Road and Bank Roads off/on all give 80 on flat ground');
+for (const smooth of [false, true]) {
+  for (const bank of [false, true]) {
+    const pts = straightAt(256).map((p) => ({ ...p, bank: 8 }));
+    const s = xState(pts, { grade: { cutDepth: 20, smooth, smoothStrength: 1, bank } });
+    grade(s);
+    let bad = 0;
+    for (let x = 60; x <= 452; x += 3) for (let lat = -5; lat <= 5; lat++) if (!near(at(s, x, rowOf(lat, 256)), 80, 1e-3)) bad++;
+    check(bad === 0, `smooth ${smooth ? 'on' : 'off'}, bank ${bank ? 'on' : 'off'}: floor 80 (${bad} px off)`);
+  }
+}
+
+section('Excavation C: hill 100 -> 120 -> 100, Cut 5');
+{
+  const hillC = (x) => {
+    const u = (x - 256) / 400;
+    return Math.abs(u) < 0.5 ? 100 + 20 * Math.cos(Math.PI * u) ** 2 : 100;
+  };
+  const pts = [{ x: 56, y: 256 }, { x: 256, y: 256 }, { x: 456, y: 256 }];
+  for (const [smooth, strength, want] of [
+    [false, 1, [95, 115, 95]],
+    [true, 0, [95, 115, 95]],
+    [true, 0.5, [95, 105, 95]],
+    [true, 1, [95, 95, 95]],
+  ]) {
+    const s = xState(pts, { hw: 12, wo: 24, grade: { cutDepth: 5, smooth, smoothStrength: strength }, terrain: (x) => hillC(x) });
+    grade(s);
+    const got = [56, 256, 456].map((x) => at(s, x, 256));
+    check(got.every((g2, i) => near(g2, want[i], 0.05)), `Smooth ${smooth ? 'on' : 'off'} ${Math.round(strength * 100)}%: start/peak/end ${got.map((g2) => g2.toFixed(2)).join(' / ')} (want ${want.join(' / ')})`);
+  }
+}
+
+section('Excavation D: hillside leveling (cut side and fill side, floor level across)');
+{
+  const terrain = (x, y) => 100 + 0.4 * (y - 256) + 5 * Math.sin(x * 0.02);
+  const s = xState(straightAt(256), { hw: 12, wo: 24, grade: { cutDepth: 5 }, terrain });
+  const g = grade(s);
+  let spread = 0;
+  let centreErr = 0;
+  for (let x = 60; x <= 452; x += 7) {
+    const c = at(s, x, 256);
+    for (let lat = -12; lat <= 12; lat++) spread = Math.max(spread, Math.abs(at(s, x, rowOf(lat, 256)) - c));
+    centreErr = Math.max(centreErr, Math.abs(c - (terrain(x, 256) - 5)));
+  }
+  check(spread <= 1e-4, `floor level across at every station (max spread ${spread.toFixed(5)})`);
+  check(centreErr <= 0.1, `centreline = ground - Cut (max error ${centreErr.toFixed(3)})`);
+  const uphill = at(s, 256, rowOf(12, 256)) - g.src[rowOf(12, 256) * W + 256];
+  const downhill = at(s, 256, rowOf(-12, 256)) - g.src[rowOf(-12, 256) * W + 256];
+  check(uphill < -5 && downhill > -5, `uphill edge cut deeper (${uphill.toFixed(2)}) than the downhill edge (${downhill.toFixed(2)})`);
+}
+
+section('Excavation E: Wall Offset changes the walls only');
+{
+  const runs = [10, 20, 30].map((wo) => {
+    const s = xState(straightAt(256), { wo, grade: { cutDepth: 20 } });
+    grade(s);
+    return { wo, s };
+  });
+  let floorDiff = 0;
+  let outside = 0;
+  for (let x = 60; x <= 452; x += 5) {
+    for (let lat = -5; lat <= 5; lat++) {
+      const r = rowOf(lat, 256);
+      if (at(runs[1].s, x, r) !== at(runs[0].s, x, r) || at(runs[2].s, x, r) !== at(runs[0].s, x, r)) floorDiff++;
+    }
+    for (const { wo, s } of runs) for (const lat of [wo, wo + 5, -wo, -wo - 5]) if (at(s, x, rowOf(lat, 256)) !== 100) outside++;
+  }
+  check(floorDiff === 0, `floor identical for Wall Offset 5, 15, 25 per side (${floorDiff} px differ)`);
+  check(outside === 0, `ground at and beyond each Wall Offset untouched (${outside} px changed)`);
+  const mid = runs.map(({ s }) => at(s, 256, rowOf(7, 256)));
+  check(mid[0] > mid[1] && mid[1] > mid[2], `wider Wall Offset, gentler wall (lateral 7: ${mid.map((m) => m.toFixed(2)).join(' > ')})`);
+}
+
+section('Excavation F: Bank Roads toggle');
+{
+  const pts = [{ x: 60, y: 420 }, { x: 256, y: 160, bank: 8 }, { x: 452, y: 420 }];
+  const make = (bank) => {
+    const s = xState(pts, { hw: 20, wo: 40, grade: { cutDepth: 5, bank } });
+    const g = grade(s);
+    return { s, g };
+  };
+  const off = make(false);
+  const on = make(true);
+  // Apex: the polyline point with the smallest y.
+  const apex = off.g.res.geo.pts.reduce((a, b) => (b.y < a.y ? b : a));
+  const ax = Math.round(apex.x);
+  const ay = Math.floor(apex.y);
+  const spreadOf = (s) => Math.abs(at(s, ax, ay - 15) - at(s, ax, ay + 15));
+  check(spreadOf(off.s) <= 1e-4, `bank off: floor level across at the apex (${spreadOf(off.s).toFixed(4)})`);
+  check(spreadOf(on.s) > 1, `bank on: floor tilted across at the apex (${spreadOf(on.s).toFixed(2)})`);
+  check(near(at(on.s, ax, ay), at(off.s, ax, ay), 0.6), `centreline height kept by bank (${at(off.s, ax, ay).toFixed(2)} vs ${at(on.s, ax, ay).toFixed(2)})`);
+}
+
+section('Excavation G: the excavation survives save and reload');
+{
+  const s = xState(straightAt(256), { grade: { cutDepth: 20 } });
+  grade(s);
+  brushes.syncHeightFloatToImageData(s, 0, 0, W - 1, H - 1);
+  const png = new PNG({ width: W, height: H });
+  png.data = Buffer.from(s.heightImageData.data);
+  const decoded = PNG.sync.read(PNG.sync.write(png));
+  const loaded = codecX.decodeTrackHeight(decoded, s.mapDef);
+  let floorBad = 0;
+  let outsideBad = 0;
+  for (let x = 60; x <= 452; x += 3) {
+    for (let lat = -5; lat <= 5; lat++) if (Math.abs(loaded.values[rowOf(lat, 256) * W + x] - 80) > XQ / 2) floorBad++;
+    if (Math.abs(loaded.values[rowOf(20, 256) * W + x] - 100) > XQ / 2) outsideBad++;
+  }
+  check(floorBad === 0 && outsideBad === 0, `reloaded height PNG: floor 80 and ground 100 within half a level (${floorBad}, ${outsideBad} px off)`);
+  const g = { smooth: true, smoothStrength: 0.35, bank: true, cutDepth: 12.5, cutTaper: 40 };
+  const back = RG.normalizeGrade(JSON.parse(JSON.stringify({ grade: RG.serializeGrade(g) })).grade);
+  check(JSON.stringify(back) === JSON.stringify(RG.normalizeGrade(g)), `grade settings survive JSON save/load (${JSON.stringify(back)})`);
+}
+
+section('Excavation H: renderer and physics read the excavated heightmap; a car drives down into it');
+{
+  const s = xState(straightAt(256), { grade: { cutDepth: 20 } });
+  grade(s);
+  brushes.syncHeightFloatToImageData(s, 0, 0, W - 1, H - 1);
+  const saved = s.heightImageData.data;
+  const loaded = codecX.decodeTrackHeight({ width: W, height: H, data: saved }, s.mapDef);
+  // mode7-webgl setMapAssets packs round(h * 255 / maxHeight): the editor packs heightFloat, the game
+  // packs the decoded PNG. Both must give the saved bytes.
+  let editorTex = 0;
+  let gameTex = 0;
+  for (let i = 0; i < W * H; i++) {
+    if (clampN(Math.round(s.heightFloat[i] * (255 / XMAXH)), 0, 255) !== saved[i * 4]) editorTex++;
+    if (clampN(Math.round(loaded.values[i] * (255 / XMAXH)), 0, 255) !== saved[i * 4]) gameTex++;
+  }
+  check(editorTex === 0 && gameTex === 0, `renderer height texture = saved layer, editor and game (${editorTex}, ${gameTex} px differ)`);
+  const surf = { width: W, height: H, data: new Uint8ClampedArray(W * H * 4).fill(255) };
+  const track = new Track(surf, loaded, { id: 'excavation-h', ...s.mapDef }, null, null);
+  const floorPhys = track.getHeightAt(256.5, 256.3);
+  const outsidePhys = track.getHeightAt(256.5, 256 + 20);
+  check(Math.abs(floorPhys - 80) <= XQ / 2 && Math.abs(outsidePhys - 100) <= XQ / 2, `Track.getHeightAt (physics): floor ${floorPhys.toFixed(2)}, ground ${outsidePhys.toFixed(2)}`);
+
+  // A tapered cut: the road starts at ground level and runs down into a 20-deep groove.
+  const lab = await from('tools/physics-lab/lib.mjs');
+  const dm = await from('public/src/sim/damage-model.js');
+  const sim = await lab.loadSim(ROOT);
+  const builds = lab.labBuilds(sim);
+  const pts = [{ x: 10, y: 256 }, { x: 256, y: 256 }, { x: 502, y: 256 }];
+  const sg = xState(pts, { hw: 12, wo: 18, grade: { cutDepth: 20, cutTaper: 140 } });
+  grade(sg);
+  const rgba = codecX.encodeHeightValues(sg.heightFloat, XMAXH);
+  const values = codecX.decodeHeightValues(rgba, W, H, { maxHeight: XMAXH });
+  const X0 = 20;
+  const hAt = (x, y) => RG.bilinear(values, W, H, x + X0, y + 256);
+  const strip = lab.makeStrip({ surface: 'DIRT_TRACK', height: hAt });
+  strip.heightValues = values;
+  strip.mapDef = { maxHeight: XMAXH };
+  let geomDamage = 0;
+  dm.setDamageObserver((r, cause, amt) => {
+    if (['rough', 'scrape', 'bottomOut', 'landing'].includes(cause)) geomDamage += amt;
+  });
+  for (const id of Object.keys(builds)) {
+    const { racer } = lab.spawnOnStrip(sim, builds[id], strip, { speed: 15, seed: 5 });
+    const z0 = racer.z;
+    let floorZ = null;
+    let t = 0;
+    geomDamage = 0;
+    for (; t < 60 * 10 && racer.x < 300; t++) {
+      const st = clampN(-racer.y * 0.08 - wrap(racer.heading) * 2.2, -1, 1);
+      lab.stepOnStrip(sim, racer, strip, lab.withManualShifts(racer, { throttle: 0.8, steer: st }), t);
+      if (racer.x > 200 && floorZ === null && !racer.airborne) floorZ = racer.z;
+    }
+    check(z0 > 99 && floorZ !== null && Math.abs(floorZ - 80) < 1 && geomDamage === 0, `${id}: drives from the ground (${z0.toFixed(1)}) down into the groove (${floorZ === null ? 'never' : floorZ.toFixed(1)}), no geometry damage (${geomDamage.toFixed(2)})`);
+    // Then turn into the wall: 20 high over 6 is a face, the car stays in the groove.
+    racer.heading = 1.1;
+    const v = Math.hypot(racer.vx, racer.vy);
+    racer.vx = Math.cos(1.1) * v;
+    racer.vy = Math.sin(1.1) * v;
+    let maxLat = Math.abs(racer.y);
+    for (let k = 0; k < 60; k++, t++) {
+      lab.stepOnStrip(sim, racer, strip, lab.withManualShifts(racer, { throttle: 1, steer: 0 }), t);
+      maxLat = Math.max(maxLat, Math.abs(racer.y));
+    }
+    check(maxLat < 18, `${id}: the groove wall holds it (max lateral ${maxLat.toFixed(1)} < Wall Offset 18)`);
+  }
+  dm.setDamageObserver(null);
+}
+
+section('Excavation I: preview is stable (same settings, same bytes; never accumulates)');
+{
+  const s = xState(straightAt(256), { grade: { cutDepth: 20 } });
+  const S = s.heightFloat.slice();
+  const first = brushes.gradeSplineHeights(s, 'branch:0', { src: S, addWalls: false });
+  const ref = s.heightFloat.slice();
+  let stable = true;
+  for (let k = 0; k < 10; k++) {
+    s.mapDef.branches[0].grade.cutDepth = k % 2 ? 5 : 20; // move the slider and back
+    s.heightFloat.set(S);
+    brushes.gradeSplineHeights(s, 'branch:0', { src: S, addWalls: false });
+  }
+  s.mapDef.branches[0].grade.cutDepth = 20;
+  s.heightFloat.set(S);
+  brushes.gradeSplineHeights(s, 'branch:0', { src: S, addWalls: false });
+  stable = sameBytes(new Uint8Array(ref.buffer), new Uint8Array(s.heightFloat.buffer));
+  check(Boolean(first.rect) && stable, 'eleven recomputes with the slider moved in between: identical heights');
+  check(at(s, 256, 256) === 80, `still 80 after the preview loop (${at(s, 256, 256)})`);
+}
+
+section('Excavation J: sampling independence');
+{
+  const a = xState(straightAt(256, 3), { grade: { cutDepth: 20 } });
+  const b = xState(straightAt(256, 9), { grade: { cutDepth: 20 } });
+  grade(a);
+  grade(b);
+  let diff = 0;
+  for (let x = 60; x <= 452; x += 2) for (let lat = -12; lat <= 12; lat++) diff = Math.max(diff, Math.abs(at(a, x, rowOf(lat, 256)) - at(b, x, rowOf(lat, 256))));
+  check(diff <= 1e-3, `3 vs 9 control points on the same line: same groove (max diff ${diff.toExponential(2)})`);
+}
+
+section('Intersections: lanes inside a road grade; crossings and side-by-side roads keep protection');
+{
+  // Main loop with a long straight top edge at y = 200, half-width 40, flat ground at 100.
+  const loop = [
+    { x: 40, y: 200 }, { x: 150, y: 200 }, { x: 256, y: 200 }, { x: 362, y: 200 }, { x: 472, y: 200 },
+    { x: 472, y: 470 }, { x: 256, y: 470 }, { x: 40, y: 470 },
+  ];
+  const withBranch = (points, g = { cutDepth: 10 }, hw = 8, wo = 16) => {
+    const s = makeState({ maxHeight: XMAXH, trackHalfWidth: 40, wallOffset: 60, controlPoints: loop, branches: [{ terrainMix: 0.5, halfWidth: hw, wallOffset: wo, points, grade: g }] }, () => 100);
+    const gr = grade(s);
+    return { s, ...gr, v: brushes.verifyGradeCommit(s, gr.res, gr.src) };
+  };
+
+  // A rut inside the main road, running along it: fully excavated.
+  const lane = withBranch([{ x: 120, y: 210 }, { x: 256, y: 214 }, { x: 392, y: 210 }]);
+  check(lane.v.floorMissed === 0 && lane.res.stats.protected === 0 && lane.v.laneCells > 0, `lane inside the main road: every floor px reaches its target (${lane.v.floorMissed} missed, ${lane.res.stats.protected} protected, ${lane.v.laneCells} lane px)`);
+  check(near(at(lane.s, 256, 214), 90, 1e-3), `lane floor lowered by Cut 10 (${at(lane.s, 256, 214)})`);
+
+  // The same rut wandering across the road at ~58 deg mid-run is still a lane.
+  const wander = withBranch([{ x: 160, y: 220 }, { x: 200, y: 222 }, { x: 222, y: 186 }, { x: 300, y: 184 }, { x: 340, y: 186 }]);
+  check(wander.v.floorMissed === 0 && wander.res.stats.protected === 0, `rut that wanders across the road: fully excavated (${wander.v.floorMissed} missed, ${wander.res.stats.protected} protected)`);
+
+  // A crossing at 90 deg: the main floor is left alone, the branch is cut outside it, and the
+  // diagnostics say where and why the floor missed its target.
+  const cross = withBranch([{ x: 256, y: 100 }, { x: 256, y: 200 }, { x: 256, y: 300 }]);
+  let mainTouched = 0;
+  for (let y = 166; y <= 234; y++) for (let x = 246; x <= 266; x++) if (at(cross.s, x, y) !== 100) mainTouched++;
+  check(mainTouched === 0, `crossing: main floor untouched (${mainTouched} px changed)`);
+  check(near(at(cross.s, 256, 120), 90, 1e-3), `crossing: branch cut outside the main road (${at(cross.s, 256, 120)})`);
+  check(cross.v.missedProtected > 0 && cross.v.missedProtected === cross.v.floorMissed, `crossing: diagnostics report the protected floor (${cross.v.missedProtected} px)`);
+
+  // Side by side, floors apart (on the straight; the loop bulges toward it near its corners): the
+  // branch's wall blend does not reach onto the main floor.
+  const side = withBranch([{ x: 190, y: 146 }, { x: 256, y: 146 }, { x: 322, y: 146 }], { cutDepth: 10 }, 8, 30);
+  let sideTouched = 0;
+  for (let y = 160; y <= 240; y++) for (let x = 150; x <= 360; x += 3) if (at(side.s, x, y) !== 100) sideTouched++;
+  check(sideTouched === 0 && side.res.stats.lane === 0, `side by side: main floor untouched by the branch walls (${sideTouched} px changed, ${side.res.stats.lane} lane px)`);
+}
+
+section('Committed-height diagnostics: clipping and Re-level only');
+{
+  const s = xState(straightAt(256), { hw: 10, wo: 20, grade: { cutDepth: 20 }, terrain: () => 8 });
+  const g = grade(s);
+  const v = brushes.verifyGradeCommit(s, g.res, g.src);
+  check(v.floorMissed > 0 && v.missedClippedLow === v.floorMissed && near(v.avgFloorExcavation, 8, 1e-3), `cut below 0: ${v.missedClippedLow} floor px reported clipped at 0, floor lowered avg ${v.avgFloorExcavation.toFixed(2)} of Cut 20`);
+  const s2 = xState(straightAt(256), { grade: { cutDepth: 20 } });
+  const S = s2.heightFloat.slice();
+  const r2 = brushes.gradeSplineHeights(s2, 'branch:0', { src: S, addWalls: false, override: { smooth: false, cutDepth: 0 } });
+  const v2 = brushes.verifyGradeCommit(s2, r2, S);
+  check(v2.requestedCut === 20 && v2.effectiveCut === 0 && v2.avgFloorExcavation === 0, `Re-level only: Cut 20 requested, 0 applied, floor lowered ${v2.avgFloorExcavation}`);
+}
+
 function clampN(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }

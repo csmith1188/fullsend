@@ -37,6 +37,7 @@
 - Large puddles S curve with snorkel shortcut
 
 # Ideas
+- remove pit strips in time trials (analogous to only three mushrooms in mario kart. enhances important of getting there in one piece)
 - Custom master map preview with labels. or add label layer
 - rigs use gas (regular integrity drain on accelerating)
 - Show connected class to user. button to change classes

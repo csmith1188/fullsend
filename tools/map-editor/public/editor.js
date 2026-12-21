@@ -22,6 +22,7 @@ import {
   getPointBank,
   SPLINE_BANK_MAX,
   gradeSplineHeights,
+  verifyGradeCommit,
   getSplineGeometry,
   GRADE_SPS,
   sampleVisualTextureRGB,
@@ -1865,7 +1866,9 @@ function recomputeGradeSession() {
   flushHeightRect(touched);
   ses.ms = performance.now() - t0;
   buildGradeOverlay(ses);
-  state.lastGradeStats = res.stats ? { ...res.stats, ms: ses.ms, override: ses.override } : null;
+  state.lastGradeStats = res.stats
+    ? { ...res.stats, ms: ses.ms, override: ses.override, verify: verifyGradeCommit(state, res, ses.S), committed: false }
+    : null;
   updateGradeReadout();
   sync3DThrottled(false);
   clearTimeout(gradeTrailing3D);
@@ -2003,6 +2006,11 @@ function commitSplineStamp() {
   state.gradeSession = null;
   $('btn-grade-discard')?.classList.add('hidden');
   pushUndo(before);
+  // Diagnostics from the heightmap as committed (after the paint pass), not from the targets.
+  if (state.lastGradeStats) {
+    state.lastGradeStats.verify = verifyGradeCommit(state, res, ses.S);
+    state.lastGradeStats.committed = true;
+  }
   // Re-stamping this spline later in this editor session starts from the pre-stamp terrain.
   state.gradeRecords.set(target, { rect: { ...res.rect }, before: extractRect(ses.S, res.rect), heightGen: state.heightGen });
   sync3D(true);
@@ -2025,24 +2033,52 @@ function updateGradeReadout() {
     el.textContent = 'Preview grading to see wall slopes.';
     return;
   }
+  const v = st.verify;
   const lines = [];
-  const prefix = state.gradeSession ? '' : 'Last stamp: ';
+  lines.push(state.gradeSession ? 'Preview:' : 'Last stamp (committed heightmap):');
+  if (v) {
+    const cutTxt = v.requestedCut === v.effectiveCut ? `${v.requestedCut}` : `${v.requestedCut} requested, ${v.effectiveCut} applied`;
+    lines.push(`Cut ${cutTxt} · floor lowered avg ${v.avgFloorExcavation.toFixed(1)}`);
+    lines.push(`Actual cut max ${v.maxActualCut.toFixed(1)} · fill max ${v.maxActualFill.toFixed(1)}`);
+    lines.push(`Floor ${v.floorModified}/${v.floorCells} px changed · walls ${v.wallModified}/${v.wallCells}`);
+    lines.push(`Floor vs target: max error ${v.maxFloorError.toFixed(2)}`);
+  }
   if (st.walls) {
     const L = classifyWallSlope(st.walls.left);
     const R = classifyWallSlope(st.walls.right);
-    lines.push(`${prefix}Walls L ${st.walls.left.toFixed(2)} ${L.label}`);
+    lines.push(`Walls L ${st.walls.left.toFixed(2)} ${L.label}`);
     lines.push(`Walls R ${st.walls.right.toFixed(2)} ${R.label}`);
   }
-  lines.push(`Cut max ${st.maxCut.toFixed(1)} · Fill max ${st.maxFill.toFixed(1)} · ${Math.round(st.ms || 0)} ms`);
+  lines.push(`${Math.round(st.ms || 0)} ms`);
   const warn = [];
-  if (st.clippedLow) warn.push(`${st.clippedLow} px clipped at 0 (less cut, or raise Max Height)`);
-  if (st.clippedHigh) warn.push(`${st.clippedHigh} px clipped at Max Height`);
-  if (st.junctionSteps) warn.push(`${st.junctionSteps} step px where this road meets another`);
+  if (v && v.floorMissed) {
+    const why = [];
+    if (v.missedClippedLow) why.push(`${v.missedClippedLow} hit height 0: raise the ground here or Max Height`);
+    if (v.missedClippedHigh) why.push(`${v.missedClippedHigh} hit Max Height`);
+    if (v.missedProtected) why.push(`${v.missedProtected} kept as the main road's floor (crossing)`);
+    warn.push(`${v.floorMissed} floor px missed their target${why.length ? ` (${why.join('; ')})` : ''}`);
+  }
+  if (v && v.effectiveCut > 0 && v.floorCells && v.avgFloorExcavation < v.effectiveCut * 0.5) {
+    warn.push(`Floor lowered avg ${v.avgFloorExcavation.toFixed(1)}, less than half the Cut ${v.effectiveCut}`);
+  }
+  if (v && v.protectedCells) warn.push(`${v.protectedCells} px left to another road this one crosses`);
+  if (st.clippedHigh && !(v && v.missedClippedHigh)) warn.push(`${st.clippedHigh} wall px clipped at Max Height`);
+  if (st.junctionSteps) {
+    const host = gradeHostFor(state.gradeSession ? state.gradeSession.target : state.splineTarget || 'main');
+    const g = normalizeGrade(host && host.grade);
+    const hint = state.splineTarget && state.splineTarget.startsWith('branch:') && g.cutDepth > 0 && !g.cutTaper ? ' (Cut Taper ramps a branch cut in)' : '';
+    warn.push(`${st.junctionSteps} step px where this road meets another${hint}`);
+  }
   if (st.steps) warn.push(`${st.steps} step px inside the road (overlapping bend?)`);
   if (st.clampedPoints && st.clampedPoints.length) warn.push(`Bank capped at point${st.clampedPoints.length > 1 ? 's' : ''} ${st.clampedPoints.join(', ')}`);
   if (st.override) warn.push('Re-level only (graded in an earlier session)');
   el.innerHTML = '';
   el.appendChild(document.createTextNode(lines.join('\n')));
+  if (v && v.laneCells) {
+    const span = document.createElement('span');
+    span.textContent = `\nLane inside another road: ${v.laneCells} px graded over it`;
+    el.appendChild(span);
+  }
   for (const w of warn) {
     const span = document.createElement('span');
     span.className = 'warn';

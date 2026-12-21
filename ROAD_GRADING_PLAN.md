@@ -1,6 +1,6 @@
 # Spline Road Stamping & Terrain Grading Overhaul — Implementation Plan
 
-Status (2026-12-20): Phases 0–5 implemented with the section 10 defaults, plus Cut Taper from Phase 6. Not done: grade anchors, RG16 export, and grading in the `'all'` starter-map stamp (starter terrain is flat, so it makes no difference there). Code: `tools/map-editor/public/road-grade.js` (math), `brushes.js` `gradeSplineHeights`, `editor.js` (controls, preview session, commit, restore records), `spline-editor.js` (bank ticks), `server.mjs` / `track-data-writer.mjs` (`grade`, `stamped`). Test: `node tools/test-road-grade.mjs`. Facts below were read from the working tree before implementation.
+Status (2026-12-20): Phases 0–5 implemented with the section 10 defaults, plus Cut Taper from Phase 6. Not done: grade anchors, RG16 export, and grading in the `'all'` starter-map stamp (starter terrain is flat, so it makes no difference there). Code: `tools/map-editor/public/road-grade.js` (math), `brushes.js` `gradeSplineHeights`, `editor.js` (controls, preview session, commit, restore records), `spline-editor.js` (bank ticks), `server.mjs` / `track-data-writer.mjs` (`grade`, `stamped`). Test: `node tools/test-road-grade.mjs`. Excavation fix (same day): lanes inside another road now grade (section 3.3), and the readout reports the committed heightmap (`verifyGradeCommit`: requested vs applied Cut, floor px changed, floor vs target error, missed floor px and why). Facts below were read from the working tree before implementation.
 
 ---
 
@@ -150,7 +150,8 @@ Why these choices:
 Protection is decided by geometry, using the other splines' segment lists (already built for walls):
 
 - **A stamp's blend and wall regions never write onto another spline's road floor** (`d_other ≤ hw_other`).
-- **A branch's road floor never writes onto the main spline's floor.** The main floor always writes.
+- **A branch's road floor never writes onto the main spline's floor where it crosses it.** The main floor always writes.
+- **Lanes are the exception** (added after the excavation diagnosis): where a road's floor overlaps another road's floor while running along it, that road is a lane of the other (a rut inside a wide road), and its floor, blend and cut write over the other road's floor. Each continuous stretch of overlap is judged by its length-weighted mean angle (`LANE_MAX_ANGLE_DEG` = 45 in brushes.js), so a rut that wanders across the road is still a lane, and a crossing is steep throughout. Without this, a branch drawn inside the main road had its whole cut cancelled (velocity-flats-custom's rut: 98% of its pixels were protected) and the stamp looked like paint on the old ground.
 - Junctions work out by themselves:
   - Branch endpoints are sampled from current terrain, so a branch stamped after the main road starts at the main road's graded height.
   - Where the floors overlap, the main road keeps its grade.
