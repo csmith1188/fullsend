@@ -58,6 +58,7 @@ Zero-framework vanilla ES modules with a **dual-canvas** layout:
 - `#ui-canvas` (`1280x720`): `canvas-ui.js` renders **all** menus, Garage radial wheel, FaceSpace, Rainforest.com, Quiz modal, Pause/Finish screens.
 - `main.js` — Game state machine, fixed-timestep loop, input handling, mode transitions, and wiring between controllers.
 - `assets.js` — PNG loader, per-map pixel/heightmap buffers, runtime sprite livery tinting.
+- `sky-layers.js` — Three-layer parallax sky (sky/mountains/trees, `public/assets/sky/fullsend-v2-*.png`); clear/night use the art, rain/hell are graded from day/night with the sun/moon and stars erased. Drawn by both `mode7.js` and `mode7-webgl.js`.
 - `player-store.js`, `garage.js`, `marketplace.js`, `quiz.js`, `leaderboards.js`, `online-client.js`, `gamepad.js`, `audio.js` — Domain controllers and Web Audio 16-bit synth.
 
 ---
