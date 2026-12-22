@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Full Send · Rig Lab</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="rig-lab.css">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand-title" title="What every part does to the rig · real physics v5">RIG LAB</span>
+    <label>Base <select id="base-select"></select></label>
+    <label>Chassis <select id="chassis-select"></select></label>
+    <label>Quality <select id="chassis-quality"></select></label>
+    <div class="seg" id="install-quality" title="Quality used when you install a part">
+      <span class="seg-label">Install as</span>
+      <button data-q="LOW">LOW</button><button data-q="STANDARD">STD</button><button data-q="HIGH">HIGH</button>
+    </div>
+    <button id="reset-build" class="btn">Reset build</button>
+    <div id="problems" class="problems"></div>
+  </header>
+
+  <main class="layout">
+    <div class="main">
+      <section class="panel views">
+        <div class="panel-head">
+          <h2 id="rig-title">Rig</h2>
+          <div class="view-tools">
+            <div class="seg" id="view-surface" title="Surface the tyre contact patches show">
+              <span class="seg-label">Contact patch on</span>
+              <button data-s="PAVEMENT">Pavement</button><button data-s="DIRT">Dirt</button><button data-s="MUD">Mud</button>
+            </div>
+            <label class="check"><input type="checkbox" id="animate-travel" checked> Animate travel</label>
+          </div>
+        </div>
+        <div class="view-row">
+          <figure><figcaption>Side view</figcaption><canvas id="side-view" class="rig-canvas"></canvas></figure>
+          <figure><figcaption>Top view, body off</figcaption><canvas id="top-view" class="rig-canvas"></canvas></figure>
+        </div>
+        <div class="legend" id="legend"></div>
+      </section>
+
+      <section class="panel scen">
+        <div class="scen-controls">
+          <label class="scen-pick">Simulation <select id="scen-select"></select></label>
+          <div id="scen-knobs" class="scen-knobs"></div>
+          <label class="compare-pick" title="Also run this scenario with a template build (its own parts, no overrides)">Compare to <select id="compare-select"></select></label>
+          <div class="transport">
+            <button id="scen-play" class="btn">Pause</button>
+            <button id="scen-restart" class="btn">Restart</button>
+            <label>Speed <select id="scen-rate">
+              <option value="0.1">0.1x</option><option value="0.25">0.25x</option><option value="0.5">0.5x</option>
+              <option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>
+            </select></label>
+            <label class="check" title="Drive the side and top views with the current frame"><input type="checkbox" id="scen-live" checked> Show on rig</label>
+          </div>
+        </div>
+        <div class="scrub">
+          <span id="scen-blurb" class="blurb"></span>
+          <input type="range" id="scen-scrub" min="0" max="0" value="0" step="1">
+          <span id="scen-time">0.00 s</span>
+        </div>
+        <div class="scen-body" id="scen-body">
+          <div class="lane-plots">
+            <div class="lane-title">
+              <span><span class="swatch now"></span>Installed parts</span>
+              <span id="compare-keys" class="compare-keys"></span>
+            </div>
+            <canvas id="scen-view" class="l-view"></canvas>
+            <canvas id="scen-strip" class="l-strip"></canvas>
+            <canvas id="scen-chart" class="l-chart"></canvas>
+          </div>
+          <div class="lane-calc"><h3>Calculations</h3><div id="scen-readout" class="calc"></div></div>
+        </div>
+      </section>
+
+      <section class="panel side">
+        <div class="tabs" role="tablist">
+          <button class="tab on" data-tab="catalogue" role="tab">Parts catalogue</button>
+          <button class="tab" data-tab="params" role="tab">Rig parameters <span id="override-count" class="count hidden"></span></button>
+        </div>
+        <div class="tab-body" data-tab="catalogue">
+          <p class="hint"><b>Click</b> install · <b>click again</b> put back the previous part · <b>right-click</b> remove, slot left empty · <span class="prev-key">PREV</span> = previous part</p>
+          <div id="catalogue" class="catalogue"></div>
+        </div>
+        <div class="tab-body hidden" data-tab="params">
+          <div class="tab-tools">
+            <p class="hint">Sliders override the part value. Overrides feed the real simulation.</p>
+            <button id="reset-all" class="btn small">Reset all</button>
+          </div>
+          <div id="params" class="params"></div>
+          <h3>Worked out from the rig</h3>
+          <div id="derived" class="derived"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="tooltip" class="tooltip hidden"></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

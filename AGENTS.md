@@ -18,6 +18,8 @@ npm run generate-structure-textures    # Create the starter structure textures i
 npm run generate-flag-images           # Create the starter flag images in public/assets/flags/ (american-flag.png; --force overwrites)
 npm run map-editor                     # Standalone Map Editor (default http://127.0.0.1:3002), incl. Structures mode
 npm run garage-studio                  # Launch standalone Advanced Garage Studio (default http://127.0.0.1:3004)
+npm run rig-lab                        # Rig Lab prototype (default http://127.0.0.1:3005): side/top rig views, parts catalogue, rig overrides, real-physics scenario playback (read-only, no rule changes)
+node tools/rig-lab/smoke.mjs           # Every Rig Lab scenario headless for reference builds; measured damage/flight/wear agree with the shared models
 node tools/test-blue-square-balance.mjs # Headless physics/AI/build balance simulation across Blue Square maps
 node tools/test-part-plugins.mjs       # Verify part auto-discovery, hook stacking, and template parity
 npm run test:physics                   # Sim-state hash + compat refusal + one stepWorld, single damage path + terrain deadband, flight/landing invariants, Proving Ground geometry/codec/reward refusal, power/torque, soft caps, build legality, part specialization, garage readout (top speed within 2% / launch within 5% of measured), leaderboard physics_version, parts

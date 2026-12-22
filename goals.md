@@ -1,8 +1,19 @@
+Reconnect penalty should only be on disconnects shorter than 60 seconds
+
+Not enough integrity damage over rough ground and moguls
+Not enough drop damage is probably why
+Cars are dominant on road, and just as good offroad, except for handling
+Trucks have non-speed benefits, which don't matter because they don't take damage and there are no cars nearby to hit
+Boulder hitting is good, though
+Trucks should drift less and boost more
+Trucks should be much better at climbing hills but aren't
+
 # Bugs
 - Login tab behavior
 - Bots need to be much much harder with rubber banding
 
 # Features
+- Build decisions into the spline. Bake the geometery samples into the track data (average of many lines parallel to the center)
 - Finish Master Map
 - Finish all Green Circles
     - Velocity flats dirt trail
