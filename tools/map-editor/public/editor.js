@@ -138,6 +138,7 @@ const state = {
   heightRadius: 36,
   heightStrength: 0.35,
   heightHardness: 0.50,
+  heightPeakWidth: 0, // Raise/Lower: fraction of the radius at full strength
   heightNoiseScale: 18,
   noiseStrokeSeed: 0,
   plateauStrokeHeight: null, // sampled under cursor on mouse-down for Plateau strokes
@@ -688,14 +689,27 @@ function render2D() {
       ctx2D.save();
       ctx2D.strokeStyle = 'rgba(255, 255, 255, 0.9)';
       ctx2D.lineWidth = 1.4 * invZ;
+      const peak = state.mode === 'height' && ['raise', 'lower'].includes(state.heightTool)
+        ? radius * state.heightPeakWidth
+        : 0;
       if (state.brushShape === 'square') {
         ctx2D.translate(state.pointerWorld.x, state.pointerWorld.y);
         ctx2D.rotate((state.brushAngleDeg * Math.PI) / 180);
         ctx2D.strokeRect(-radius, -radius, radius * 2, radius * 2);
+        if (peak > 1) {
+          ctx2D.setLineDash([4 * invZ, 3 * invZ]);
+          ctx2D.strokeRect(-peak, -peak, peak * 2, peak * 2);
+        }
       } else {
         ctx2D.beginPath();
         ctx2D.arc(state.pointerWorld.x, state.pointerWorld.y, radius, 0, Math.PI * 2);
         ctx2D.stroke();
+        if (peak > 1) {
+          ctx2D.setLineDash([4 * invZ, 3 * invZ]);
+          ctx2D.beginPath();
+          ctx2D.arc(state.pointerWorld.x, state.pointerWorld.y, peak, 0, Math.PI * 2);
+          ctx2D.stroke();
+        }
       }
       ctx2D.restore();
     }
@@ -761,6 +775,7 @@ function applyBrushAt(wx, wy, shiftKey) {
       radius: state.heightRadius,
       strength: state.heightStrength,
       hardness: state.heightHardness,
+      peakWidth: state.heightPeakWidth,
       noiseScale: state.heightNoiseScale,
       noiseSeed: state.noiseStrokeSeed,
       mode: tool,
@@ -2796,6 +2811,7 @@ function bindUI() {
       $('height-grad-opts').classList.toggle('hidden', !isGrad);
       $('grad-width-row').classList.toggle('hidden', state.heightTool !== 'linear');
       $('height-hardness-row').classList.toggle('hidden', !isPlateau);
+      $('height-peak-width-row').classList.toggle('hidden', !['raise', 'lower'].includes(state.heightTool));
       $('height-noise-scale-row').classList.toggle('hidden', state.heightTool !== 'noise');
       $('height-target-row')?.classList.toggle('hidden', isPlateau || isGrad);
       $('height-plateau-hint')?.classList.toggle('hidden', !isPlateau);
@@ -2812,6 +2828,10 @@ function bindUI() {
   $('height-hardness').addEventListener('input', (e) => {
     state.heightHardness = Number(e.target.value) / 100;
     $('val-height-hardness').textContent = e.target.value;
+  });
+  $('height-peak-width').addEventListener('input', (e) => {
+    state.heightPeakWidth = Number(e.target.value) / 100;
+    $('val-height-peak-width').textContent = e.target.value;
   });
   $('height-noise-scale').addEventListener('input', (e) => {
     state.heightNoiseScale = Number(e.target.value);

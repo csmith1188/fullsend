@@ -13,6 +13,10 @@ https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
 - Login tab behavior
 - Bots need to be much much harder with rubber banding
 
+# Parts
+- bump steer
+- required, non-slot parts (radiator, custom exhaust sounds)
+
 # Features
 - Finish Master Map
 - Finish all Green Circles

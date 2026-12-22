@@ -127,6 +127,10 @@ $('legend').innerHTML = [
   ['#f5c542', 'hovered part in the catalogue'],
   ['#38bdf8', 'airflow (denser = more drag)'],
   ['#fb7185', 'brakes (size = brake factor, glow = braking)'],
+  ['#f43f5e', 'playback: bump stop (gauge by each wheel = compression vs bottom-out), hits'],
+  ['#e2c9a0', 'playback: landing dust (red = over the safe landing speed)'],
+  ['#fbbf24', 'playback: g-meter, wheel load rings, CG shift'],
+  ['#22d3ee', 'playback: slip angle (heading vs travel)'],
 ]
   .map(([c, t]) => `<span><i style="background:${c}"></i>${esc(t)}</span>`)
   .join('');

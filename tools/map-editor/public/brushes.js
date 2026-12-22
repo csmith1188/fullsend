@@ -1485,6 +1485,8 @@ export function paintHeightDab(state, cx, cy, opts) {
     }
   } else {
     const deltaScale = (mode === 'lower' ? -1 : 1) * strength * (maxH * 0.032);
+    // Raise/Lower only: fraction of the radius that gets the full delta (0 = cone, higher = flat top).
+    const peakWidth = mode === 'flatten' ? 0 : clamp(Number(opts.peakWidth) || 0, 0, 0.95);
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
       const row = y * w;
@@ -1495,7 +1497,7 @@ export function paintHeightDab(state, cx, cy, opts) {
         const pixIdx = row + x;
         if (!passesHeightWallMask(surfData, pixIdx, wallMask)) continue;
 
-        const t = 1 - distNorm;
+        const t = distNorm <= peakWidth ? 1 : (1 - distNorm) / (1 - peakWidth);
         const falloff = t * t * (3 - 2 * t);
         const cur = heightFloat[pixIdx];
         if (mode === 'flatten') {
