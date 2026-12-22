@@ -382,8 +382,11 @@ export function createLightPostTool(deps) {
         const img = entry.image;
         const iw = img.naturalWidth || img.width;
         const ih = img.naturalHeight || img.height;
+        // A tipped panel's real top edge leans toward the heading, which from above puts the lit
+        // (bottom) edge of the image behind and mirrored. Draw it from the bottom edge instead so
+        // the lit side points along the heading, unmirrored.
         ctx.save();
-        ctx.transform((tr.x - tl.x) / iw, (tr.y - tl.y) / iw, (bl.x - tl.x) / ih, (bl.y - tl.y) / ih, tl.x, tl.y);
+        ctx.transform((br.x - bl.x) / iw, (br.y - bl.y) / iw, (tl.x - bl.x) / ih, (tl.y - bl.y) / ih, bl.x, bl.y);
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(img, 0, 0);
         ctx.restore();

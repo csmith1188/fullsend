@@ -26,9 +26,40 @@ const rand = (seed) => {
 // Damage that arrives as a single hit (popup) rather than per-tick wear (summed in the wear line).
 const IMPULSE_CAUSES = new Set(['landing', 'bottomOut', 'scrape', 'wall', 'boulder', 'flank', 'vehicle', 'scenery']);
 
-/** Body pitch for a scenario frame (radians, nose up > 0): flight-path angle in the air, ground slope otherwise. */
-export function framePitch(f, halfLength = 4.75) {
-  return f.air ? Math.atan2(f.vz, Math.max(1, f.speed)) * 0.7 : Math.atan2(f.gF - f.gR, 2 * halfLength);
+// Display-only body pitch (the sim has no pitch state). Leaving the ground the body starts at the
+// ground's angle and swings toward the flight path; touching down it rocks back through level.
+const AIR_SWING_TAU = 0.22; // s, takeoff angle -> flight path
+const TAKEOFF_LOOKBACK = 4; // ticks: the ground angle just before release (a ledge edge reads near-vertical)
+const MAX_TAKEOFF_PITCH = 0.35; // rad
+const SETTLE_TIME = 0.7; // s
+const SETTLE_HZ = 2.4;
+const SETTLE_TAU = 0.16; // s
+const groundPitch = (f, L) => clamp(Math.atan2(f.gF - f.gR, 2 * L), -0.6, 0.6);
+const pathPitch = (f) => Math.atan2(f.vz, Math.max(1, f.speed)) * 0.7;
+
+function airPitchAt(frames, i, L) {
+  const f = frames[i];
+  let r = i;
+  while (r > 0 && frames[r - 1].air) r--;
+  const path = pathPitch(f);
+  if (r === 0) return path;
+  const take = frames[Math.max(0, r - TAKEOFF_LOOKBACK)];
+  const start = clamp(groundPitch(take, L), -MAX_TAKEOFF_PITCH, MAX_TAKEOFF_PITCH);
+  return path + (start - path) * Math.exp(-(f.t - frames[r - 1].t) / AIR_SWING_TAU);
+}
+
+/** Body pitch (radians, nose up > 0) at frames[i], from the frame history up to i. */
+export function bodyPitch(frames, i, L = 4.75) {
+  const f = frames?.[i];
+  if (!f) return 0;
+  if (f.air) return airPitchAt(frames, i, L);
+  const base = groundPitch(f, L);
+  let k = i - 1;
+  while (k >= 0 && !frames[k].air && f.t - frames[k].t < SETTLE_TIME) k--;
+  if (k < 0 || !frames[k].air) return base;
+  const age = f.t - frames[k + 1].t;
+  const delta = airPitchAt(frames, k, L) - groundPitch(frames[k + 1], L);
+  return base + delta * Math.exp(-age / SETTLE_TAU) * Math.cos(2 * Math.PI * SETTLE_HZ * age);
 }
 
 /**
@@ -506,6 +537,8 @@ export class RigView {
     let sR = 0;
     let airLift = 0;
     let bottomed = false;
+    const history = this.recent?.length ? this.recent : live ? [live] : null;
+    const livePitch = live ? bodyPitch(history, history.length - 1, m.P.FOOTPRINT_HALF_LENGTH) : 0;
     if (live) {
       if (live.air) {
         sF = sR = -tr * 0.35;
@@ -520,6 +553,11 @@ export class RigView {
         const chatter = clamp((live.rough || 0) * 5, 0, 4) * z;
         sF += chatter * Math.sin(live.t * 91);
         sR += chatter * Math.sin(live.t * 83 + 1.7);
+        // Landing settle (the rig's ground is drawn flat, so only the rock relative to the ground
+        // shows): nose-down compresses the front and extends the rear, then it rocks back.
+        const rock = (livePitch - groundPitch(live, m.P.FOOTPRINT_HALF_LENGTH)) * wb / 2;
+        sF = clamp(sF - rock, -tr * 0.35, tr * 0.8);
+        sR = clamp(sR + rock, -tr * 0.35, tr * 0.8);
       }
     } else if (this.animate) {
       // Sweep the full travel: full droop (-0.35) to the bump stop (+0.65).
@@ -598,7 +636,7 @@ export class RigView {
     // on the ground the suspension shear below is the only tilt.
     const cgX = cx + 10;
     const cgY = bodyAt(cgX) - bodyH * 0.38;
-    const airPitch = live?.air ? framePitch(live) : 0;
+    const airPitch = live?.air ? livePitch : 0;
     ctx.save();
     if (airPitch) {
       ctx.translate(cgX, cgY);

@@ -10,6 +10,7 @@ AI needs total overhual
 https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
 
 # Bugs
+- Fix/remove walls, then: Button to extrude walls up X amount, level with peak.
 - Login tab behavior
 - Bots need to be much much harder with rubber banding
 
@@ -144,3 +145,7 @@ Cedar Valley Garage will sponsor you for one year.
 If you haven't won a championship by then, I'm selling the place.
 Then I'm packing up and moving to the Keyes.
 Do us proud.
+
+# Sources
+https://freesound.org/people/GregorQuendel/sounds/481781/
+https://freesound.org/people/GregorQuendel/sounds/481781/

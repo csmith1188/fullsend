@@ -10,7 +10,7 @@
 
 import { SCENARIOS, SCENARIO_BY_ID } from './scenarios.mjs';
 import { runScenario, causeLabel, DT } from './sim-runner.mjs';
-import { fitCanvas, framePitch } from './rig-view.js';
+import { fitCanvas, bodyPitch } from './rig-view.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -459,16 +459,19 @@ export function initScenarioView({ els, state, mods, getColor, getRate, onFrame 
 
     if (run.ghost) {
       const g = frameAt(run.ghost, i);
-      if (g) drawCar(ctx, X(g.u), Y, g, k, { color: '#94a3b8', tag: run.ghost.label, ghost: true });
+      if (g) drawCar(ctx, X(g.u), Y, g, k, { color: '#94a3b8', tag: run.ghost.label, ghost: true }, pitchAt(run.ghost, i));
     }
-    for (const o of others) drawCar(ctx, X(o.f.u), Y, o.f, k, { color: o.color, tag: o.name.toLowerCase() });
-    drawCar(ctx, X(f.u), Y, f, k, null);
+    for (const o of others) drawCar(ctx, X(o.f.u), Y, o.f, k, { color: o.color, tag: o.name.toLowerCase() }, pitchAt(o.run, i));
+    drawCar(ctx, X(f.u), Y, f, k, null, pitchAt(run, i));
+  }
+
+  function pitchAt(r, i) {
+    return bodyPitch(r.frames, Math.min(i, r.frames.length - 1));
   }
 
   /** Side-view car. `as` = null for the installed build, else { color, tag, ghost }. */
-  function drawCar(ctx, x, Y, f, k, as) {
+  function drawCar(ctx, x, Y, f, k, as, pitch) {
     const L = 4.75;
-    const pitch = framePitch(f, L);
     const bodyLift = 1.4;
     const wr = 1.7 * k;
     const droop = f.air ? 0.6 * k : 0;
