@@ -17,13 +17,18 @@ https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
 # Parts
 - bump steer
 - required, non-slot parts (radiator, custom exhaust sounds)
+- LSD
+- Selectable locker
+- Non-slot parts (required but not performance), like radiator/exhaust
 
 # Features
+
 - Finish Master Map
 - Finish all Green Circles
-    - Velocity flats dirt trail
-    - Grand Endurance
-    - Switchback Gorge
+
+  - Velocity flats dirt trail
+  - Grand Endurance
+  - Switchback Gorge
 - Finish all Blue Squares
 - Finish all Black Diamonds
 
@@ -31,6 +36,7 @@ https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
 - Formbear
 - snow! (white grass, blue mud for ice)
+- moon cycles for lighting
 - Literal, Actual, Hell
 - Dialogoue graphics/windows and exposition cutscenes
 - Event gates / 3d Cutscene / camera maker suite

@@ -5,6 +5,7 @@ import { VEHICLES, SPRITE_SHEET } from './config.js';
 import { MAPS } from './track-data.js';
 import { decodeTrackHeight } from './height-codec.js';
 import { PARTS_LIST } from './parts-data.js';
+import { SKY_IMAGE_PATHS, setSkyImages } from './sky-layers.js';
 
 const ASSET_TOKEN_KEY = 'fullsend.assetTokens';
 
@@ -1439,7 +1440,7 @@ function countMapAssetFiles(mapDef) {
 
 export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
   const mapDef = initialMap || MAPS[0];
-  bootProgressTotal = PARTS_LIST.length + countMapAssetFiles(mapDef) + 7;
+  bootProgressTotal = PARTS_LIST.length + countMapAssetFiles(mapDef) + 7 + SKY_IMAGE_PATHS.length;
   bootProgressDone = 0;
   bootProgressCb = onProgress || null;
   if (bootProgressCb) {
@@ -1471,6 +1472,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     markRadioImg,
     mapBundle,
     iconEntries,
+    skyImages,
   ] = await Promise.all([
     loadImage('assets/car-sprites.png'),
     loadImage('assets/suv-sprites.png'),
@@ -1489,7 +1491,9 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     loadImage('assets/gfx/mark_cropped.png').catch(() => null),
     loadMapBundle(initialMap),
     Promise.all(partIconPromises),
+    Promise.all(SKY_IMAGE_PATHS.map((src) => loadImage(src).catch(() => null))),
   ]);
+  setSkyImages(skyImages);
 
   const radioPortraits = {
     pit_girl: pitGirlRadioImg,

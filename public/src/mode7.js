@@ -1,5 +1,5 @@
 // Heightmap-enabled Mode 7 / Voxel-Space 2D Canvas renderer:
-// - Parallax fantasy canyon + stadium skybox
+// - Three-layer parallax skybox (assets/sky/, see sky-layers.js)
 // - Front-to-back column heightmap projection using assets/track-map.png + assets/track-height.png
 // - Depth-sorted 16-angle SUV billboards with grounded shadows & airborne elevation separation
 
@@ -26,6 +26,7 @@ import {
   LAMP_GAIN,
   LIGHT_POST_VISUAL_RADIUS,
 } from './light-post-render.js';
+import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, getSkyLayers, skyTopColor, skyLayerScroll } from './sky-layers.js';
 
 const STRUCT_Z_NEAR = 4.0;
 /** Lamps lighting the ground at once (the software terrain loop runs per pixel). */
@@ -66,153 +67,6 @@ function normalizeAngle(a) {
   return ((a % tau) + tau) % tau;
 }
 
-export function buildHorizonStrip(w, h, weatherId = 'clear') {
-  const isRain = weatherId === 'rain';
-  const isNight = weatherId === 'night';
-  const isHell = weatherId === 'hell';
-  const isDark = isNight || isHell;
-  const isStorm = isRain || isHell;
-
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d');
-
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  if (isHell) {
-    grad.addColorStop(0.0, '#010103');
-    grad.addColorStop(0.40, '#020306');
-    grad.addColorStop(0.72, '#04050a');
-    grad.addColorStop(1.0, '#05060c');
-  } else if (isNight) {
-    grad.addColorStop(0.0, '#020308');
-    grad.addColorStop(0.38, '#040712');
-    grad.addColorStop(0.70, '#080c1c');
-    grad.addColorStop(1.0, '#0b1022');
-  } else if (isRain) {
-    grad.addColorStop(0.0, '#0a101b');
-    grad.addColorStop(0.38, '#172334');
-    grad.addColorStop(0.70, '#2f3e52');
-    grad.addColorStop(1.0, '#445468');
-  } else {
-    grad.addColorStop(0.0, '#10204d');
-    grad.addColorStop(0.38, '#2b5ca6');
-    grad.addColorStop(0.68, '#87b7de');
-    grad.addColorStop(1.0, '#d8e6f2');
-  }
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-
-  if (weatherId === 'clear') {
-    // Arcade sun
-    ctx.fillStyle = 'rgba(255, 242, 196, 0.85)';
-    ctx.beginPath();
-    ctx.arc(w * 0.22, h * 0.24, 14, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255, 232, 160, 0.25)';
-    ctx.beginPath();
-    ctx.arc(w * 0.22, h * 0.24, 24, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (isNight) {
-    // Starfield + crisp crescent/full moon
-    for (let i = 0; i < 65; i++) {
-      const sx = (i * 137 + 19) % w;
-      const sy = 4 + (i * 29) % Math.max(12, HORIZON_Y - 26);
-      const alpha = (i % 3 === 0) ? 0.85 : 0.45;
-      ctx.fillStyle = `rgba(220, 236, 255, ${alpha})`;
-      ctx.fillRect(sx, sy, (i % 7 === 0) ? 2 : 1, 1);
-    }
-    ctx.fillStyle = 'rgba(232, 242, 255, 0.88)';
-    ctx.beginPath();
-    ctx.arc(w * 0.24, h * 0.24, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(160, 200, 255, 0.16)';
-    ctx.beginPath();
-    ctx.arc(w * 0.24, h * 0.24, 20, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // High-altitude clouds (or heavy storm cloud deck in rain / hell)
-  ctx.fillStyle = isHell
-    ? 'rgba(14, 16, 26, 0.80)'
-    : isNight
-      ? 'rgba(32, 48, 84, 0.35)'
-      : isRain
-        ? 'rgba(28, 38, 54, 0.62)'
-        : 'rgba(240, 248, 255, 0.32)';
-  const cloudCount = isStorm ? 24 : 14;
-  for (let i = 0; i < cloudCount; i++) {
-    const cx = (i * 73 + 25) % w;
-    const cy = (isStorm ? 6 : 14) + (i * 19) % (isStorm ? 42 : 34);
-    const cw = (isStorm ? 54 : 36) + (i * 17) % 48;
-    ctx.fillRect(cx, cy, cw, isStorm ? 8 : 5);
-    ctx.fillRect(cx + 8, cy - 3, cw - 16, isStorm ? 6 : 4);
-  }
-
-  const baseLine = HORIZON_Y + 12;
-
-  // Far red-rock mesas & alpine peaks (seamless wrap)
-  ctx.fillStyle = isHell ? '#040508' : isNight ? '#070a14' : isRain ? '#1e2838' : '#4c5e82';
-  ctx.beginPath();
-  ctx.moveTo(0, h);
-  for (let x = 0; x <= w; x += 6) {
-    const a = (x / w) * Math.PI * 2;
-    const ridge =
-      Math.sin(a * 3) * 14 +
-      Math.sin(a * 7 + 1.2) * 8 +
-      Math.cos(a * 13) * 4;
-    ctx.lineTo(x, baseLine - 22 - Math.max(0, ridge + 10));
-  }
-  ctx.lineTo(w, h);
-  ctx.closePath();
-  ctx.fill();
-
-  // Closer warm canyon buttes
-  ctx.fillStyle = isHell ? '#030306' : isNight ? '#090912' : isRain ? '#26242c' : '#6f4e45';
-  ctx.beginPath();
-  ctx.moveTo(0, h);
-  for (let x = 0; x <= w; x += 8) {
-    const a = (x / w) * Math.PI * 2;
-    const plateau = Math.sin(a * 4 + 0.5) > 0.25 ? 16 : 6;
-    const bumpy = Math.sin(a * 11) * 4;
-    ctx.lineTo(x, baseLine - 6 - plateau - bumpy);
-  }
-  ctx.lineTo(w, h);
-  ctx.closePath();
-  ctx.fill();
-
-  // Distant futuristic stadium towers
-  for (let i = 0; i < 9; i++) {
-    const tx = 440 + i * 48;
-    const th = 14 + (i % 3) * 8;
-    ctx.fillStyle = isHell ? '#030406' : isNight ? '#050810' : isRain ? '#101622' : '#25334d';
-    ctx.fillRect(tx, baseLine - th, 10, th + 32);
-    ctx.fillStyle = isHell ? '#992222' : isDark ? '#328da6' : isRain ? '#56b4dc' : '#35e8ff';
-    ctx.fillRect(tx + 2, baseLine - th + 2, 6, 2);
-    ctx.fillRect(tx + 2, baseLine - th + 6, 6, 2);
-  }
-
-  // Horizon haze blend band
-  const haze = ctx.createLinearGradient(0, baseLine - 18, 0, h);
-  if (isHell) {
-    haze.addColorStop(0, 'rgba(3, 4, 8, 0)');
-    haze.addColorStop(1, 'rgba(3, 4, 8, 0.98)');
-  } else if (isNight) {
-    haze.addColorStop(0, 'rgba(6, 9, 18, 0)');
-    haze.addColorStop(1, 'rgba(6, 9, 18, 0.96)');
-  } else if (isRain) {
-    haze.addColorStop(0, 'rgba(64, 78, 96, 0)');
-    haze.addColorStop(1, 'rgba(64, 78, 96, 0.94)');
-  } else {
-    haze.addColorStop(0, 'rgba(188, 208, 232, 0)');
-    haze.addColorStop(1, 'rgba(188, 208, 232, 0.85)');
-  }
-  ctx.fillStyle = haze;
-  ctx.fillRect(0, baseLine - 18, w, h - (baseLine - 18));
-
-  return c;
-}
-
 export class Mode7Renderer {
   constructor(canvas, assets, hudCanvas = null) {
     this.isWebGL = false;
@@ -243,16 +97,6 @@ export class Mode7Renderer {
     this._spriteCtx = this._spriteCanvas.getContext('2d');
     this._spriteCtx.imageSmoothingEnabled = false;
     this._spotEval = { warm: 0, white: 0, total: 0 };
-
-    // Pre-render seamless 960x140 fantasy canyon + cyber-stadium horizon strips per weather
-    this.skyStripW = 960;
-    this.skyStripH = HORIZON_Y + 44;
-    this.skyStrips = {
-      clear: buildHorizonStrip(this.skyStripW, this.skyStripH, 'clear'),
-      rain: buildHorizonStrip(this.skyStripW, this.skyStripH, 'rain'),
-      night: buildHorizonStrip(this.skyStripW, this.skyStripH, 'night'),
-      hell: buildHorizonStrip(this.skyStripW, this.skyStripH, 'hell'),
-    };
   }
 
   setMapAssets(assets) {
@@ -297,35 +141,39 @@ export class Mode7Renderer {
       : (options && Number.isFinite(options.daylight) ? clamp(options.daylight, 0, 1) : 1);
     const daySkyId = weatherMode.id || 'clear';
     const nightSkyId = nightSkyWeatherId(weatherMode);
-    const daySkyStrip = this.skyStrips[daySkyId] || this.skyStrips.clear;
-    const nightSkyStrip = this.skyStrips[nightSkyId] || this.skyStrips.night;
-    const yawNorm = normalizeAngle(camera.angle) / (Math.PI * 2);
-    const scrollX = Math.floor(yawNorm * this.skyStripW) % this.skyStripW;
-    const skyDrawH = Math.ceil(this.skyStripH * yScale);
+    const skyDrawH = Math.ceil(SKY_STRIP_H * yScale);
     const skyTopY = horizonY - baseHorizonY;
-    if (skyTopY > 0) {
+    const sky = getSkyLayers();
+    if (sky) {
+      const daySky = sky[daySkyId] || sky.clear;
+      const nightSky = sky[nightSkyId] || sky.night;
+      // Crossfade day ↔ night per layer with the same daylight factor as terrain lighting.
+      const nightAlpha = daySkyId === nightSkyId ? 0 : 1 - daylight;
+      if (skyTopY > 0) {
+        const top = skyTopColor(daySky, nightSky, nightAlpha);
+        ctx.fillStyle = `rgb(${top[0]},${top[1]},${top[2]})`;
+        ctx.fillRect(0, 0, vpW, skyTopY);
+      }
+      const drawSkyLayer = (strip, scrollX) => {
+        const firstChunk = Math.min(vpW, SKY_STRIP_W - scrollX);
+        ctx.drawImage(strip, scrollX, 0, firstChunk, SKY_STRIP_H, 0, skyTopY, firstChunk, skyDrawH);
+        if (firstChunk < vpW) {
+          const rem = vpW - firstChunk;
+          ctx.drawImage(strip, 0, 0, rem, SKY_STRIP_H, firstChunk, skyTopY, rem, skyDrawH);
+        }
+      };
+      for (const layer of SKY_LAYERS) {
+        const scrollX = skyLayerScroll(camera.angle, layer.parallax);
+        if (nightAlpha < 0.999) drawSkyLayer(daySky[layer.id], scrollX);
+        if (nightAlpha > 0.001) {
+          ctx.globalAlpha = nightAlpha;
+          drawSkyLayer(nightSky[layer.id], scrollX);
+          ctx.globalAlpha = 1;
+        }
+      }
+    } else if (skyTopY > 0) {
       ctx.fillStyle = weatherMode.skyTopFill;
       ctx.fillRect(0, 0, vpW, skyTopY);
-    }
-    const drawSkyStrip = (strip) => {
-      const firstChunk = Math.min(vpW, this.skyStripW - scrollX);
-      ctx.drawImage(strip, scrollX, 0, firstChunk, this.skyStripH, 0, skyTopY, firstChunk, skyDrawH);
-      if (firstChunk < vpW) {
-        const rem = vpW - firstChunk;
-        ctx.drawImage(strip, 0, 0, rem, this.skyStripH, firstChunk, skyTopY, rem, skyDrawH);
-      }
-    };
-    // Crossfade day ↔ night sky strips with the same daylight factor as terrain lighting.
-    if (daylight >= 0.999 || daySkyId === nightSkyId) {
-      drawSkyStrip(daySkyStrip);
-    } else if (daylight <= 0.001) {
-      drawSkyStrip(nightSkyStrip);
-    } else {
-      drawSkyStrip(daySkyStrip);
-      ctx.save();
-      ctx.globalAlpha = 1.0 - daylight;
-      drawSkyStrip(nightSkyStrip);
-      ctx.restore();
     }
 
     // 2. Heightmap-displaced Mode 7 terrain projection (+ self-levelling flat water planes + headlights)

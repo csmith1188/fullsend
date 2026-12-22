@@ -1,5 +1,5 @@
 // WebGL 2 Heightmap Mode 7 Renderer
-// - Parallax skybox quad (weather-aware horizon strips)
+// - Three-layer parallax skybox quads (assets/sky/, see sky-layers.js)
 // - Static camera-frustum heightfield triangle mesh with hardware Z-buffer
 //   (water pools with animated ripples/foam, weather ambient, dynamic headlights/LED lightbars, fog)
 // - Hardware depth-tested batched billboards (scenery, boulders, 16-angle SUVs, shadows, particles)
@@ -9,7 +9,7 @@
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
 import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
-import { Mode7Renderer, buildHorizonStrip } from './mode7.js';
+import { Mode7Renderer } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { trailerWorldPose } from './physics.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
@@ -28,6 +28,7 @@ import {
   LAMP_GAIN,
   LIGHT_POST_VISUAL_RADIUS,
 } from './light-post-render.js';
+import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, getSkyLayers, skyTopColor, skyLayerScroll } from './sky-layers.js';
 import { viewRollTransform } from './screen-project.js';
 
 const Z_NEAR = 4.0;
@@ -1018,22 +1019,40 @@ export class WebGLMode7Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    // Pre-render and upload seamless 960x136 sky strips per weather
-    this.skyStripW = 960;
-    this.skyStripH = HORIZON_Y + 44;
-    this.skyStripTextures = {};
-    for (const id of ['clear', 'rain', 'night', 'hell']) {
-      const stripCanvas = buildHorizonStrip(this.skyStripW, this.skyStripH, id);
-      const tex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, stripCanvas);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      this.skyStripTextures[id] = tex;
+    this._skyLayersSource = null;
+    this.skyTextures = null;
+  }
+
+  /** Upload the parallax sky layers once they are loaded: { weatherId: { layerId: texture } }. */
+  _getSkyTextures() {
+    const sky = getSkyLayers();
+    if (sky === this._skyLayersSource) return this.skyTextures;
+    const gl = this.gl;
+    if (this.skyTextures) {
+      for (const variant of Object.values(this.skyTextures)) {
+        for (const tex of Object.values(variant)) gl.deleteTexture(tex);
+      }
     }
+    this._skyLayersSource = sky;
+    this.skyTextures = null;
+    if (!sky) return null;
+    this.skyTextures = {};
+    for (const [weatherId, variant] of Object.entries(sky)) {
+      const textures = {};
+      for (const layer of SKY_LAYERS) {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, variant[layer.id]);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        textures[layer.id] = tex;
+      }
+      this.skyTextures[weatherId] = textures;
+    }
+    return this.skyTextures;
   }
 
   _getSpriteTexture(source) {
@@ -1444,8 +1463,22 @@ export class WebGLMode7Renderer {
     this.quadBoundTex = null;
 
     const skyTopY = horizonY - baseHorizonY;
+    const daylight = Number.isFinite(weatherMode.daylight)
+      ? clamp(weatherMode.daylight, 0, 1)
+      : (options && Number.isFinite(options.daylight) ? clamp(options.daylight, 0, 1) : 1);
+    const daySkyId = weatherMode.id || 'clear';
+    const nightSkyId = nightSkyWeatherId(weatherMode);
+    const sky = getSkyLayers();
+    const skyTextures = this._getSkyTextures();
+    // Crossfade day ↔ night per layer with the same daylight factor as terrain lighting.
+    const nightAlpha = daySkyId === nightSkyId ? 0 : 1 - daylight;
+    const daySkyKey = sky && sky[daySkyId] ? daySkyId : 'clear';
+    const nightSkyKey = sky && sky[nightSkyId] ? nightSkyId : 'night';
+
     if (skyTopY > 0) {
-      const topRgb = parseCssColor(weatherMode.skyTopFill);
+      const topRgb = sky
+        ? skyTopColor(sky[daySkyKey], sky[nightSkyKey], nightAlpha).map((c) => c / 255)
+        : parseCssColor(weatherMode.skyTopFill);
       const y1Ndc = 1.0 - (skyTopY / vpH) * 2.0;
       this._pushQuad(
         this.whiteTex,
@@ -1456,44 +1489,30 @@ export class WebGLMode7Renderer {
       );
     }
 
-    const daylight = Number.isFinite(weatherMode.daylight)
-      ? clamp(weatherMode.daylight, 0, 1)
-      : (options && Number.isFinite(options.daylight) ? clamp(options.daylight, 0, 1) : 1);
-    const daySkyId = weatherMode.id || 'clear';
-    const nightSkyId = nightSkyWeatherId(weatherMode);
-    const daySkyTex = this.skyStripTextures[daySkyId] || this.skyStripTextures.clear;
-    const nightSkyTex = this.skyStripTextures[nightSkyId] || this.skyStripTextures.night;
-    const yawNorm = normalizeAngle(camera.angle) / (Math.PI * 2);
-    const skyDrawH = Math.ceil(this.skyStripH * yScale);
-    const u0 = yawNorm;
-    const u1 = yawNorm + vpW / this.skyStripW;
-    const sy0Ndc = 1.0 - (skyTopY / vpH) * 2.0;
-    const sy1Ndc = 1.0 - ((skyTopY + skyDrawH) / vpH) * 2.0;
-    const pushSky = (tex, alpha) => {
-      this._pushQuad(
-        tex,
-        -1.0, sy0Ndc, 1.0, sy1Ndc, 0.999,
-        u0, 0.0, u1, 1.0,
-        1.0, 1.0, 1.0, alpha,
-        1.0, 0.0, 0.0, 0.0
-      );
-    };
-    // Crossfade day ↔ night sky strips with the same daylight factor as terrain lighting.
-    if (daylight >= 0.999 || daySkyId === nightSkyId) {
-      pushSky(daySkyTex, 1.0);
-      this._flushQuads();
-    } else if (daylight <= 0.001) {
-      pushSky(nightSkyTex, 1.0);
-      this._flushQuads();
-    } else {
-      pushSky(daySkyTex, 1.0);
-      this._flushQuads();
+    if (skyTextures) {
+      const skyDrawH = Math.ceil(SKY_STRIP_H * yScale);
+      const sy0Ndc = 1.0 - (skyTopY / vpH) * 2.0;
+      const sy1Ndc = 1.0 - ((skyTopY + skyDrawH) / vpH) * 2.0;
+      const pushSky = (tex, u0, alpha) => {
+        this._pushQuad(
+          tex,
+          -1.0, sy0Ndc, 1.0, sy1Ndc, 0.999,
+          u0, 0.0, u0 + vpW / SKY_STRIP_W, 1.0,
+          1.0, 1.0, 1.0, alpha,
+          1.0, 0.0, 0.0, 0.0
+        );
+      };
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      pushSky(nightSkyTex, 1.0 - daylight);
+      for (const layer of SKY_LAYERS) {
+        const u0 = skyLayerScroll(camera.angle, layer.parallax) / SKY_STRIP_W;
+        if (nightAlpha < 0.999) pushSky(skyTextures[daySkyKey][layer.id], u0, 1.0);
+        if (nightAlpha > 0.001) pushSky(skyTextures[nightSkyKey][layer.id], u0, nightAlpha);
+      }
       this._flushQuads();
       gl.disable(gl.BLEND);
     }
+    this._flushQuads();
 
     // -----------------------------------------------------------------------
     // 2. GPU Heightfield Mode 7 Terrain (writes hardware depth buffer)
