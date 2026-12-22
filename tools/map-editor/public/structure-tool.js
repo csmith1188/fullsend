@@ -500,6 +500,7 @@ export function createStructureTool(deps) {
     }
     const v = def[key];
     if (key === 'angle') return String(Math.round(v));
+    if (key === 'foundationHeight' && v === 0) return 'None';
     return String(Math.round(v * 10) / 10);
   }
 
@@ -568,6 +569,7 @@ export function createStructureTool(deps) {
     }
     ensureTextureOption(def.wallTexture);
     ensureTextureOption(def.roofTexture);
+    ensureTextureOption(def.foundationTexture);
     for (const w of Object.values(def.walls)) ensureTextureOption(w.texture);
     document.querySelectorAll('[data-sprop]').forEach((el) => {
       const v = panelValue(def, el.dataset.sprop);
@@ -587,8 +589,10 @@ export function createStructureTool(deps) {
         const rt = buildStructure(sel, sampleTerrain);
         info.innerHTML =
           `Ground under footprint: ${rt.groundMinZ.toFixed(1)} – ${rt.groundMaxZ.toFixed(1)}<br/>` +
-          `Base (lowest ground): ${rt.baseZ.toFixed(1)} &bull; Eaves: ${rt.eaveZ.toFixed(1)} &bull; Peak: ${rt.ridgeZ.toFixed(1)}` +
-          (rt.eaveZ > rt.baseZ + rt.height + 0.01
+          `Base (lowest ground): ${rt.baseZ.toFixed(1)}` +
+          (rt.foundationHeight > 0 ? ` &bull; Floor: ${rt.floorZ.toFixed(1)}` : '') +
+          ` &bull; Eaves: ${rt.eaveZ.toFixed(1)} &bull; Peak: ${rt.ridgeZ.toFixed(1)}` +
+          (rt.eaveZ > rt.floorZ + rt.height + 0.01
             ? '<br/><span style="color:#ffb347">Eaves raised to clear the highest ground point.</span>'
             : '');
       } else {
@@ -604,7 +608,7 @@ export function createStructureTool(deps) {
     const sel = selectedDef();
     const target = sel || tool.defaults;
     let v = rawValue;
-    if (key === 'wallTexture' || key === 'roofTexture') {
+    if (key === 'wallTexture' || key === 'roofTexture' || key === 'foundationTexture') {
       target[key] = v;
     } else if (key.startsWith('wall:') || key.startsWith('fit:')) {
       // Always build a fresh walls object so defaults and placed structures never share it

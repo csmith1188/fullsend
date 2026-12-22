@@ -1,14 +1,68 @@
-// Rig views: the build drawn from its spec. Side view (body as an x-ray shell) and a top view with
-// the body off. Every size, colour and motion comes from a spec value, so a part swap or an
-// override shows up immediately:
+// Rig views: the build drawn from its spec. Side view (chassis body art with the parts overlaid, its
+// wheel wells riding with the wheels) and a top view with the body off. Every size, colour and
+// motion comes from a spec value, so a part swap or an override shows up immediately:
 //   ride height = Lift      spring bracket = suspension travel     spring colour = harshness
 //   tyre diameter = tyre part   contact patch width = grip on the chosen surface (x downforce load)
 //   engine size / glow = power and torque     shaft flow speed = torque    discs = brake factors
-//   down arrows = downforce   streamlines / wake = drag area   plates = impact / wear armour
-// During scenario playback the live frame drives compression, droop, braking glow and boost.
+//   down arrows = downforce   streamlines / wake = drag area (scaled across the buildable CdA range)
+//   plates = impact / wear armour
+// During scenario playback the live frame drives compression, droop, braking glow and boost, and the
+// recent frames drive event feedback: bump stops, belly scrapes, landings vs the safe speed, hits and
+// wear (integrity bar, damage popups), drift smoke, rough-ground chatter, and in the top view the
+// measured g (g-meter, per-wheel load, CG shift) and slip angle. Effects are pure functions of the
+// frame history, so scrubbing and slow motion replay them exactly.
+
+import { MECH_FIELDS } from '/shared/sim/mech-profile.js';
+import { causeLabel } from './sim-runner.mjs';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const lerp = (a, b, t) => a + (b - a) * t;
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+/** Deterministic 0..1 noise, so effects replay identically when scrubbing. */
+const rand = (seed) => {
+  const s = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return s - Math.floor(s);
+};
+// Damage that arrives as a single hit (popup) rather than per-tick wear (summed in the wear line).
+const IMPULSE_CAUSES = new Set(['landing', 'bottomOut', 'scrape', 'wall', 'boulder', 'flank', 'vehicle', 'scenery']);
+
+/** Body pitch for a scenario frame (radians, nose up > 0): flight-path angle in the air, ground slope otherwise. */
+export function framePitch(f, halfLength = 4.75) {
+  return f.air ? Math.atan2(f.vz, Math.max(1, f.speed)) * 0.7 : Math.atan2(f.gF - f.gR, 2 * halfLength);
+}
+
+/**
+ * Lowest and highest CdA any build can reach: the slipperiest chassis at its best quality with every
+ * drag-cutting part (benefits scale with quality) vs the draggiest chassis with every drag-adding part.
+ */
+let cdaRangeCache = null;
+function buildableCdaRange(parts) {
+  if (cdaRangeCache) return cdaRangeCache;
+  const def = MECH_FIELDS.cda;
+  const posMax = Math.max(...parts.QUALITY_LIST.map((q) => q.posMult ?? 1));
+  let chassisLo = Infinity;
+  let chassisHi = -Infinity;
+  for (const c of parts.CHASSIS_LIST) {
+    for (const q of parts.QUALITY_LIST) {
+      const v = parts.chassisPhysical(c.id, q.id).cda;
+      chassisLo = Math.min(chassisLo, v);
+      chassisHi = Math.max(chassisHi, v);
+    }
+  }
+  let partsLo = def.neutral;
+  let partsHi = def.neutral;
+  for (const p of Object.values(parts.PARTS_CATALOG)) {
+    const v = p.mech?.cda;
+    if (v == null) continue;
+    if (v < def.neutral) partsLo *= def.neutral + (v - def.neutral) * posMax;
+    else partsHi *= v;
+  }
+  cdaRangeCache = {
+    lo: chassisLo * clamp(partsLo, def.min, def.max),
+    hi: chassisHi * clamp(partsHi, def.min, def.max),
+  };
+  return cdaRangeCache;
+}
 
 const COL = {
   ground: '#1f2a44',
@@ -25,16 +79,153 @@ const COL = {
 const SURFACE_COL = { PAVEMENT: '#5c6b85', DIRT: '#b7792f', MUD: '#6b4a2b' };
 
 const WHEELBASE = { car: 300, suv: 250, cherokee: 300, truck: 350, minivan: 320 };
-const BODY_H = { car: 60, suv: 80, cherokee: 82, truck: 86, minivan: 90 };
 
-// Body silhouettes as fractions of (length, height), rear at x = 0, body bottom at y = 0.
-const SHAPES = {
-  car: { body: [[0, 0], [1, 0], [1, -0.42], [0.8, -0.52], [0.63, -1], [0.3, -1], [0.16, -0.58], [0, -0.5]], glass: [[0.2, -0.58], [0.32, -0.92], [0.6, -0.92], [0.74, -0.56]] },
-  suv: { body: [[0, 0], [1, 0], [1, -0.5], [0.83, -0.57], [0.71, -1], [0.04, -1], [0, -0.92]], glass: [[0.08, -0.62], [0.08, -0.92], [0.68, -0.92], [0.78, -0.6]] },
-  cherokee: { body: [[0, 0], [1, 0], [1, -0.5], [0.82, -0.56], [0.7, -1], [0.03, -1], [0, -0.93]], glass: [[0.06, -0.62], [0.06, -0.92], [0.67, -0.92], [0.77, -0.6]] },
-  truck: { body: [[0, 0], [1, 0], [1, -0.5], [0.83, -0.55], [0.73, -1], [0.47, -1], [0.45, -0.55], [0, -0.55]], glass: [[0.5, -0.6], [0.5, -0.92], [0.7, -0.92], [0.79, -0.6]] },
-  minivan: { body: [[0, 0], [1, 0], [1, -0.45], [0.86, -0.6], [0.72, -1], [0.02, -0.98], [0, -0.9]], glass: [[0.05, -0.62], [0.05, -0.9], [0.7, -0.92], [0.8, -0.62]] },
+// Side-view body art, nose to the right. Geometry is in a 1024-wide frame (larger PNGs are scaled to
+// it): hub centres (x) and hubY, sill = body bottom between the wheels, roof, body extent x,
+// arch = wheel-well half extents around each hub (that part of the art rides with the wheel),
+// glass = greenhouse rear-bottom, rear-top, front-top, front-bottom (roll cage), bumper = top/bottom,
+// and anchors for the option overlays and the engine (bottom centre).
+const ART_UNITS = 1024;
+const BODY_ART = {
+  car: {
+    src: 'fullsend-car-chassis.png', hubs: [258, 788], hubY: 382, sill: 408, roof: 155, x: [29, 999], arch: [70, 84],
+    glass: [[298, 248], [388, 182], [528, 180], [648, 246]], bumper: [322, 402],
+    snorkel: [690, 250], lightbar: [455, 160], wing: [78, 236], engine: [790, 300],
+  },
+  compact: {
+    src: 'fullsend-compact-chassis.png', hubs: [322, 703], hubY: 397, sill: 402, roof: 76, x: [189, 835], arch: [68, 96],
+    glass: [[252, 230], [256, 96], [552, 96], [598, 225]], bumper: [318, 362],
+    snorkel: [610, 215], lightbar: [400, 80], wing: [262, 92], engine: [705, 296],
+  },
+  suv: {
+    src: 'fullsend-suv-chassis.png', hubs: [241, 823], hubY: 384, sill: 380, roof: 70, x: [33, 988], arch: [72, 98],
+    glass: [[112, 205], [128, 108], [592, 108], [682, 200]], bumper: [305, 352],
+    snorkel: [700, 205], lightbar: [330, 72], wing: [118, 92], engine: [820, 285],
+  },
+  truck: {
+    src: 'fullsend-truck-chassis.png', hubs: [248, 806], hubY: 383, sill: 376, roof: 86, x: [20, 1003], arch: [78, 104],
+    glass: [[462, 205], [464, 102], [598, 102], [686, 196]], bumper: [305, 348],
+    snorkel: [700, 200], lightbar: [525, 90], wing: [64, 188], engine: [810, 280],
+  },
 };
+const ART_FOR_BODY = { car: 'car', suv: 'compact', cherokee: 'suv', truck: 'truck', minivan: 'suv' };
+const WELL_SHADOW = '#140f0d';
+// Logical px kept clear above the roof (labels, downforce arrows); bodies that would not fit shrink.
+const SIDE_TOP_ROOM = 90;
+
+const artImages = {};
+function artImage(key) {
+  let img = artImages[key];
+  if (!img) {
+    img = new Image();
+    img.src = new URL(BODY_ART[key].src, import.meta.url).href;
+    artImages[key] = img;
+  }
+  return img.complete && img.naturalWidth ? img : null;
+}
+
+function hexRgb(hex) {
+  const n = parseInt(String(hex).replace('#', ''), 16) || 0;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// The art's paint is a low-saturation blue-grey; recolour just that (glass, lights, trim, soft top and
+// suspension are warmer or more saturated), keeping its shading. The paint mask is spread over
+// neighbouring dull pixels (never weakened) so dithered paint does not speckle.
+function paintLivery(d, w, h, [tr, tg, tb], radius) {
+  const n = w * h;
+  const mask = new Float32Array(n);
+  const lum = new Float32Array(n);
+  const dull = new Uint8Array(n);
+  for (let p = 0; p < n; p++) {
+    const i = p * 4;
+    if (!d[i + 3]) continue;
+    const r = d[i] / 255;
+    const g = d[i + 1] / 255;
+    const b = d[i + 2] / 255;
+    const mx = Math.max(r, g, b);
+    const mn = Math.min(r, g, b);
+    const l = (mx + mn) / 2;
+    lum[p] = l;
+    const chroma = mx - mn; // paint <= ~0.1, glass >= ~0.16 at any brightness
+    if (l < 0.06) continue;
+    dull[p] = chroma < 0.16 ? 1 : 0;
+    if (!chroma || chroma >= 0.13) continue;
+    const hue = 60 * (mx === r ? (g - b) / chroma + (g < b ? 6 : 0) : mx === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4);
+    if (hue < 200 || hue >= 254) continue; // shaded glass is bluer-purple (255+)
+    mask[p] = (chroma < 0.1 ? 1 : (0.13 - chroma) / 0.03) * (l < 0.1 ? (l - 0.06) / 0.04 : 1) * (hue > 246 ? (254 - hue) / 8 : 1);
+  }
+  const boxBlur = (src, stride, count, len) => {
+    const out = new Float32Array(n);
+    for (let line = 0; line < count; line++) {
+      const base = stride === 1 ? line * len : line;
+      let sum = 0;
+      for (let j = -radius; j <= radius; j++) sum += src[base + clamp(j, 0, len - 1) * stride];
+      for (let j = 0; j < len; j++) {
+        out[base + j * stride] = sum / (2 * radius + 1);
+        sum += src[base + Math.min(j + radius + 1, len - 1) * stride] - src[base + Math.max(j - radius, 0) * stride];
+      }
+    }
+    return out;
+  };
+  const spread = boxBlur(boxBlur(mask, 1, h, w), w, w, h);
+  for (let p = 0; p < n; p++) {
+    const wt = dull[p] ? Math.max(mask[p], Math.min(1, spread[p] * 1.6)) : mask[p];
+    if (!wt) continue;
+    const i = p * 4;
+    const k = lum[p] / 0.4;
+    d[i] += (Math.min(255, tr * k) - d[i]) * wt;
+    d[i + 1] += (Math.min(255, tg * k) - d[i + 1]) * wt;
+    d[i + 2] += (Math.min(255, tb * k) - d[i + 2]) * wt;
+  }
+}
+
+/** The art in the livery colour, split into the body (wells cut out) and one layer per wheel well. */
+function buildArtLayers(img, art, color) {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  const k = w / ART_UNITS;
+  const canvas = (cw, ch) => Object.assign(document.createElement('canvas'), { width: cw, height: ch });
+  const base = canvas(w, h);
+  const bctx = base.getContext('2d', { willReadFrequently: true });
+  bctx.drawImage(img, 0, 0);
+  const px = bctx.getImageData(0, 0, w, h);
+  paintLivery(px.data, w, h, hexRgb(color), Math.max(1, Math.round(k)));
+  bctx.putImageData(px, 0, 0);
+
+  const [rx, ry] = art.arch;
+  const body = canvas(w, h);
+  const c = body.getContext('2d');
+  c.drawImage(base, 0, 0);
+  c.globalCompositeOperation = 'destination-out';
+  c.beginPath();
+  for (const hx of art.hubs) {
+    c.moveTo((hx + rx) * k, art.hubY * k);
+    c.ellipse(hx * k, art.hubY * k, rx * k, ry * k, 0, 0, Math.PI * 2);
+  }
+  c.fill();
+
+  const wells = art.hubs.map((hx) => {
+    const ux = hx - rx;
+    const uy = art.hubY - ry;
+    const cw = Math.ceil(2 * rx * k);
+    const ch = Math.ceil(2 * ry * k);
+    const well = canvas(cw, ch);
+    const wc = well.getContext('2d');
+    wc.beginPath();
+    wc.ellipse(rx * k, ry * k, rx * k, ry * k, 0, 0, Math.PI * 2);
+    wc.clip();
+    wc.drawImage(base, -ux * k, -uy * k);
+    const shadow = canvas(cw, ch);
+    const sc = shadow.getContext('2d');
+    sc.drawImage(well, 0, 0);
+    sc.globalCompositeOperation = 'source-in';
+    sc.fillStyle = WELL_SHADOW;
+    sc.fillRect(0, 0, cw, ch);
+    return { well, shadow, x: ux, y: uy, w: cw / k, h: ch / k };
+  });
+  return { body, wells, k };
+}
 
 // What to outline when a part from a slot (or a specific option) is hovered in the catalogue.
 const SLOT_ELEMENTS = {
@@ -53,12 +244,6 @@ function tyreSize(build) {
   const id = build?.parts?.tires?.partId || '';
   const m = /(\d{2})/.exec(id);
   return m ? Number(m[1]) : null;
-}
-
-function poly(ctx, pts) {
-  ctx.beginPath();
-  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-  ctx.closePath();
 }
 
 function spring(ctx, x, yTop, yBot, width, coils) {
@@ -138,12 +323,15 @@ export class RigView {
     this.mods = mods;
     this.data = null;
     this.live = null;
+    this.recent = null;
     this.surface = 'PAVEMENT';
     this.animate = true;
     this.hl = new Set();
-    this.t0 = performance.now();
+    this.timeScale = 1;
+    this.simT = 0; // animation clock, advanced at timeScale so slow motion slows every effect
+    this.lastNow = null;
     this.wheelAngle = 0;
-    this.lastT = 0;
+    this.artLayers = new Map(); // art key -> { color, layers } for the current livery only
     const loop = (now) => {
       this.draw(now);
       requestAnimationFrame(loop);
@@ -152,14 +340,100 @@ export class RigView {
   }
 
   setData(derived) { this.data = derived; }
-  setLive(frame) { this.live = frame; }
+  /** `recent` = the scenario frames up to and including `frame` (about 1.5 s), for event effects. */
+  setLive(frame, recent = null) {
+    this.live = frame;
+    this.recent = frame && recent?.length ? recent : null;
+  }
   setSurface(s) { this.surface = s; }
   setAnimate(on) { this.animate = on; }
+  setTimeScale(s) { this.timeScale = s; }
+  layersFor(key, color) {
+    const img = artImage(key);
+    if (!img) return null;
+    const cached = this.artLayers.get(key);
+    if (cached?.color === color) return cached.layers;
+    const layers = buildArtLayers(img, BODY_ART[key], color);
+    this.artLayers.set(key, { color, layers });
+    return layers;
+  }
+
   setHighlight(slot, partId) {
     this.hl = new Set();
     if (!slot) return;
     for (const e of SLOT_ELEMENTS[slot] || []) this.hl.add(e);
     if (slot === 'options' && partId) for (const e of OPTION_ELEMENTS[partId] || ['frame']) this.hl.add(e);
+  }
+
+  /**
+   * Event feedback from the recent scenario frames. Everything is keyed to scenario time (age =
+   * current frame time - event time), so pausing freezes it, scrubbing replays it and slow motion
+   * slows it. Null without a live frame.
+   */
+  feedback(m) {
+    const f = this.live;
+    const recent = this.recent;
+    if (!f || !recent) return null;
+    const n = recent.length;
+    const G = m.P.GRAVITY;
+    const out = {
+      gLong: 0, gLat: 0, gTrail: [], slip: 0,
+      bumps: [], scrapes: [], impacts: [], landings: [], smoke: [], wear: {}, lastHitAge: Infinity,
+      comp: { F: f.air ? 0 : f.compF / m.capacity, R: f.air ? 0 : f.compR / m.capacity, peakF: 0, peakR: 0 },
+    };
+    for (let j = n - 1; j >= 0 && f.t - recent[j].t < 0.5; j--) {
+      if (recent[j].air) continue;
+      out.comp.peakF = Math.max(out.comp.peakF, recent[j].compF / m.capacity);
+      out.comp.peakR = Math.max(out.comp.peakR, recent[j].compR / m.capacity);
+    }
+    const gAt = (a, b) => {
+      const dt = b.t - a.t;
+      if (dt <= 0 || a.air || b.air) return null;
+      return {
+        long: clamp((b.fwd - a.fwd) / dt / G, -2.5, 2.5),
+        lat: clamp((b.speed * wrapAngle(b.heading - a.heading)) / dt / G, -2.5, 2.5),
+      };
+    };
+    const SPAN = 6;
+    if (n > SPAN) {
+      const g = gAt(recent[n - 1 - SPAN], f);
+      if (g) {
+        out.gLong = g.long;
+        out.gLat = g.lat;
+      }
+      for (let j = n - 1; j >= SPAN && f.t - recent[j].t < 1; j -= 3) {
+        const gj = gAt(recent[j - SPAN], recent[j]);
+        if (gj) out.gTrail.push({ ...gj, age: f.t - recent[j].t });
+      }
+    }
+    if (f.speed > 8 && !f.air) out.slip = wrapAngle(f.velDir - f.heading);
+
+    for (let j = 0; j < n; j++) {
+      const fr = recent[j];
+      const prev = recent[j - 1];
+      const age = f.t - fr.t;
+      for (const axle of ['F', 'R']) {
+        const key = axle === 'F' ? 'compF' : 'compR';
+        const on = !fr.air && fr[key] >= m.capacity;
+        const was = prev && !prev.air && prev[key] >= m.capacity;
+        if (on && !was && age < 0.7) out.bumps.push({ axle, age, over: fr[key] / m.capacity });
+      }
+      // Rough ground makes many tiny hops; only real flights or firm touchdowns get a readout.
+      const land = fr.landing;
+      if (land && age < 1.8 && (land.airTime >= 0.1 || land.impact >= 0.5 * m.safeLanding)) out.landings.push({ ...land, age });
+      if (fr.drift && j % 3 === 0 && age < 1) out.smoke.push({ age, seed: Math.round(fr.t * 60) });
+      for (const h of fr.hits || []) {
+        if (h.amount <= 0) continue;
+        out.lastHitAge = Math.min(out.lastHitAge, age);
+        if (h.cause === 'scrape' && age < 0.5) out.scrapes.push({ age, seed: Math.round(fr.t * 60) });
+        if (IMPULSE_CAUSES.has(h.cause)) {
+          if (age < 1.8) out.impacts.push({ cause: h.cause, amount: h.amount, age });
+        } else if (age < 1) {
+          out.wear[h.cause] = (out.wear[h.cause] || 0) + h.amount;
+        }
+      }
+    }
+    return out;
   }
 
   /** Everything both views need, worked out once per frame from the spec. */
@@ -193,11 +467,13 @@ export class RigView {
   }
 
   draw(now) {
-    const t = (now - this.t0) / 1000;
-    const dt = Math.min(0.05, t - this.lastT);
-    this.lastT = t;
+    const dt = this.lastNow == null ? 0 : Math.min(0.05, (now - this.lastNow) / 1000) * this.timeScale;
+    this.lastNow = now;
+    this.simT += dt;
+    const t = this.simT;
     if (!this.data) return;
     const m = this.model();
+    m.fx = this.feedback(m);
     const spin = this.live ? this.live.speed : 40;
     this.wheelAngle += (spin / 30) * dt;
     this.drawSide(m, t);
@@ -211,12 +487,19 @@ export class RigView {
     const live = this.live;
     const groundY = H - 40;
     const cx = W / 2 - 10;
-    const wb = WHEELBASE[m.body] || 300;
-    const R = m.size ? 30 + (m.size - 28) * 1.6 : 30;
+    // Body art scale: the chassis wheelbase sets it, shrunk (with tyres, ride and travel) to fit the height.
+    const art = BODY_ART[ART_FOR_BODY[m.body] || 'suv'];
+    const artWb = art.hubs[1] - art.hubs[0];
+    const u0 = (WHEELBASE[m.body] || 300) / artWb;
+    const z = clamp((groundY - SIDE_TOP_ROOM) / (34.8 + (art.hubY - art.roof) * u0), 0.45, 1);
+    const u = u0 * z; // px per art unit
+    const wb = artWb * u;
+    const R = (m.size ? 30 + (m.size - 28) * 1.6 : 30) * z;
     const xF = cx + wb / 2;
     const xR = cx - wb / 2;
-    const rideH = -6 + m.lift * 34; // body bottom above the hub
-    const tr = clamp(14 + m.lift * 14 + m.travel * 0.9, 4, 64); // travel range (px)
+    const artRide = (art.hubY - art.sill) * u;
+    const rideH = artRide + m.lift * 34 * z; // body bottom above the hub; the art is drawn at Lift 0
+    const tr = clamp(14 + m.lift * 14 + m.travel * 0.9, 4, 64) * z; // travel range (px)
 
     // Suspension state: s > 0 compresses (body sinks), air droops the wheels.
     let sF = 0;
@@ -233,6 +516,10 @@ export class RigView {
         bottomed = cF >= 1 || cR >= 1;
         sF = clamp(cF, 0, 1.05) * tr * 0.65;
         sR = clamp(cR, 0, 1.05) * tr * 0.65;
+        // Rough ground: chatter on scenario time, so it freezes when paused.
+        const chatter = clamp((live.rough || 0) * 5, 0, 4) * z;
+        sF += chatter * Math.sin(live.t * 91);
+        sR += chatter * Math.sin(live.t * 83 + 1.7);
       }
     } else if (this.animate) {
       // Sweep the full travel: full droop (-0.35) to the bump stop (+0.65).
@@ -247,6 +534,14 @@ export class RigView {
     ctx.globalAlpha = 0.55;
     ctx.fillRect(0, groundY, W, 6);
     ctx.globalAlpha = 1;
+    if (live) {
+      // Ground marks at the car's own scale scroll with its position: speed you can see.
+      const pxPerWu = wb / (2 * m.P.FOOTPRINT_HALF_LENGTH);
+      const gap = 48;
+      const off = ((live.u * pxPerWu) % gap + gap) % gap;
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      for (let x = -off; x < W; x += gap) ctx.fillRect(x, groundY + 1, 14, 3);
+    }
     label(ctx, `${m.surf.toLowerCase()}${live ? ' (live)' : ''}`, 12, groundY + 16, { color: COL.muted });
 
     const bodyF = groundY - R - rideH + sF - airLift;
@@ -257,88 +552,118 @@ export class RigView {
     const hFy = wheelHubY(bodyF);
     const hRy = wheelHubY(bodyR);
 
-    // Drag streamlines (count / weight by CdA) and wake.
+    // Drag streamlines and wake, scaled across the buildable CdA range (0 = slipperiest build,
+    // 1 = draggiest; overrides beyond it keep going a little). Low drag: few thin, fast lines that hug
+    // the body and a short calm wake. High drag: many heavy, slow lines that bulge off the nose and
+    // roof and a long churning wake.
     const cda = m.spec.cda ?? 1;
-    const bodyH = BODY_H[m.body] || 80;
-    const flow = (t * 120) % 24; // one dash period, so the wrap is seamless
+    const cdaRange = buildableCdaRange(this.mods.parts);
+    const dragN = clamp((cda - cdaRange.lo) / Math.max(0.01, cdaRange.hi - cdaRange.lo), -0.15, 1.3);
+    const dragC = clamp(dragN, 0, 1);
+    const bodyH = (art.sill - art.roof) * u;
+    const flow = (t * lerp(170, 70, dragC)) % 24; // one dash period, so the wrap is seamless
     ctx.save();
     ctx.strokeStyle = m.over.cda ? COL.over : '#7dd3fc';
-    ctx.globalAlpha = clamp(0.25 + cda * 0.3, 0.2, 0.8);
-    ctx.lineWidth = 1 + cda;
+    ctx.globalAlpha = clamp(0.32 + dragN * 0.55, 0.25, 0.95);
+    ctx.lineWidth = clamp(1 + dragN * 2.6, 0.8, 4.4);
     ctx.setLineDash([14, 10]);
     // Paths run nose to tail; a negative offset moves the dashes along them, so the air streams rearward.
     ctx.lineDashOffset = -flow;
     const front = xF + R + 50;
-    for (let i = 0; i < 3; i++) {
-      const y0 = bodyF - bodyH * (0.3 + i * 0.3) - 8;
+    const lines = 2 + Math.round(dragC * 4);
+    const bulge = 8 + Math.max(0, dragN) * 46; // how far the flow is pushed off the body
+    for (let i = 0; i < lines; i++) {
+      const f = lines > 1 ? i / (lines - 1) : 0.5;
+      const y0 = bodyF - bodyH * (0.2 + f * 0.8) - 8;
       ctx.beginPath();
       ctx.moveTo(W - 10, y0);
-      ctx.bezierCurveTo(front + 40, y0, front, y0 - 30 - i * 6, cx, bodyAt(cx) - bodyH - 12 - i * 10);
-      ctx.lineTo(xR - R - 40, bodyR - bodyH * 0.8 - i * 8);
+      ctx.bezierCurveTo(front + 40, y0, front, y0 - bulge * (0.6 + f * 0.6), cx, bodyAt(cx) - bodyH - 6 - bulge * (0.3 + f * 0.5));
+      ctx.lineTo(xR - R - 40, bodyR - bodyH * (0.85 - dragC * 0.25) - f * bulge * 0.4);
       ctx.stroke();
     }
     ctx.setLineDash([]);
-    const wakeN = Math.round(2 + cda * 4);
+    const wakeN = 1 + Math.round(dragC * 7);
+    const churn = 2 + Math.max(0, dragN) * 14;
     for (let i = 0; i < wakeN; i++) {
-      const wx = xR - R - 50 - i * 14;
-      const wy = bodyR - bodyH * 0.5 + Math.sin(t * 6 + i) * 8 * cda;
+      const wx = xR - R - 46 - i * (10 + dragC * 8);
+      const wy = bodyR - bodyH * 0.5 + Math.sin(t * (4 + dragC * 6) + i) * churn;
       ctx.beginPath();
-      ctx.arc(wx, wy, 4 + i * 1.5 * cda, 0, Math.PI * 1.5);
+      ctx.arc(wx, wy, 3 + i * (0.6 + dragC * 2), 0, Math.PI * 1.5);
       ctx.stroke();
     }
     ctx.restore();
-    label(ctx, `drag CdA ${cda.toFixed(2)}`, W - 12, 18, { align: 'right', color: m.over.cda ? COL.over : '#7dd3fc' });
+    label(ctx, `drag CdA ${cda.toFixed(2)} (builds ${cdaRange.lo.toFixed(2)}–${cdaRange.hi.toFixed(2)})`, W - 12, 18, { align: 'right', color: m.over.cda ? COL.over : '#7dd3fc' });
 
-    // Body shell (x-ray: translucent so the engine and springs show through).
-    const shape = SHAPES[m.body] || SHAPES.cherokee;
-    const ohR = 46;
-    const ohF = 56;
-    const x0 = xR - R - ohR;
-    const Lb = xF + R + ohF - x0;
-    const toXY = ([fx, fy]) => {
-      const x = x0 + fx * Lb;
-      return [x, bodyAt(x) + fy * bodyH];
-    };
-    const bodyPts = shape.body.map(toXY);
+    // In the air the whole vehicle (art, overlays, wheels) takes the scenario's pitch about the CG;
+    // on the ground the suspension shear below is the only tilt.
+    const cgX = cx + 10;
+    const cgY = bodyAt(cgX) - bodyH * 0.38;
+    const airPitch = live?.air ? framePitch(live) : 0;
     ctx.save();
-    poly(ctx, bodyPts);
-    ctx.fillStyle = m.color;
-    ctx.globalAlpha = 0.28;
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = m.color;
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-    poly(ctx, shape.glass.map(toXY));
-    ctx.fillStyle = 'rgba(160, 210, 255, 0.18)';
-    ctx.fill();
-    ctx.restore();
+    if (airPitch) {
+      ctx.translate(cgX, cgY);
+      ctx.rotate(-airPitch);
+      ctx.translate(-cgX, -cgY);
+    }
+
+    // Body art, sheared with the body pitch; each wheel well rides with its hub.
+    const toXY = ([ax, ay]) => {
+      const x = xR + (ax - art.hubs[0]) * u;
+      return [x, bodyAt(x) + (ay - art.sill) * u];
+    };
+    const x0 = toXY([art.x[0], 0])[0];
+    const Lb = (art.x[1] - art.x[0]) * u;
+    const layers = this.layersFor(ART_FOR_BODY[m.body] || 'suv', m.color);
+    if (layers) {
+      const artHubY = (bodyY) => bodyY + artRide;
+      const wellDy = [(hRy - artHubY(bodyR)) / u, (hFy - artHubY(bodyF)) / u];
+      const [rx, ry] = art.arch;
+      ctx.save();
+      ctx.translate(xR, bodyR);
+      ctx.transform(1, (bodyF - bodyR) / wb, 0, 1, 0, 0);
+      ctx.scale(u, u);
+      ctx.translate(-art.hubs[0], -art.sill);
+      ctx.imageSmoothingQuality = 'high';
+      layers.wells.forEach((wl, i) => {
+        const hx = art.hubs[i];
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(hx, art.hubY, rx, ry, 0, 0, Math.PI * 2);
+        ctx.rect(hx - rx * 0.35, art.hubY, rx * 0.7, ART_UNITS);
+        ctx.clip();
+        ctx.drawImage(wl.shadow, wl.x, wl.y, wl.w, wl.h);
+        ctx.drawImage(wl.well, wl.x, wl.y + wellDy[i], wl.w, wl.h);
+        ctx.restore();
+      });
+      ctx.drawImage(layers.body, 0, 0, layers.body.width / layers.k, layers.body.height / layers.k);
+      ctx.restore();
+    }
 
     // Roll cage, snorkel, light bar.
     if (m.installed.has('opt_roll_cage')) {
       ctx.save();
       ctx.strokeStyle = COL.steel;
       ctx.lineWidth = 3;
-      const g = shape.glass.map(toXY);
+      const g = art.glass.map(toXY);
       ctx.beginPath();
-      ctx.moveTo(g[0][0], g[0][1] + 20);
+      ctx.moveTo(g[0][0], g[0][1] + 12);
       ctx.lineTo(g[1][0], g[1][1] + 4);
       ctx.lineTo(g[2][0], g[2][1] + 4);
-      ctx.lineTo(g[3][0], g[3][1] + 20);
+      ctx.lineTo(g[3][0], g[3][1] + 12);
       ctx.moveTo(g[1][0], g[1][1] + 4);
-      ctx.lineTo(g[3][0], g[3][1] + 20);
+      ctx.lineTo(g[3][0], g[3][1] + 12);
       ctx.stroke();
-      if (this.hl.has('cage')) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(g[0][0] - 4, g[1][1], g[3][0] - g[0][0] + 8, g[0][1] - g[1][1] + 22); });
+      if (this.hl.has('cage')) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(g[0][0] - 4, g[1][1], g[3][0] - g[0][0] + 8, g[0][1] - g[1][1] + 14); });
       ctx.restore();
     }
     if (m.installed.has('opt_snorkel')) {
-      const [sx, sy] = toXY([0.8, -0.55]);
+      const [sx, sy] = toXY(art.snorkel);
       ctx.fillStyle = '#222';
       ctx.fillRect(sx - 3, sy - bodyH * 0.55, 7, bodyH * 0.55);
       if (this.hl.has('snorkel')) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(sx - 5, sy - bodyH * 0.55 - 2, 11, bodyH * 0.55 + 4); });
     }
     if (m.installed.has('opt_light_bar')) {
-      const [lx, ly] = toXY([0.45, -1]);
+      const [lx, ly] = toXY(art.lightbar);
       ctx.fillStyle = '#fff6a8';
       ctx.fillRect(lx - 40, ly - 7, 80, 5);
       if (this.hl.has('lightbar')) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(lx - 42, ly - 9, 84, 9); });
@@ -348,8 +673,9 @@ export class RigView {
     if (!m.missing.has('engine')) {
       const ew = 34 + 30 * clamp(m.powerN, 0.4, 2.2);
       const eh = 20 + 16 * clamp(m.torqueN, 0.4, 2.2);
-      const ex = xF - 10 - ew / 2;
-      const ey = bodyAt(ex) - eh - 6;
+      const [ebx, eby] = toXY(art.engine);
+      const ex = ebx - ew / 2;
+      const ey = eby - eh;
       const rpm = live ? clamp(live.rpm, 0, 1.2) : 0.5;
       const pulse = 0.65 + 0.35 * Math.sin(t * (6 + rpm * 30));
       const glow = ctx.createRadialGradient(ex + ew / 2, ey + eh / 2, 4, ex + ew / 2, ey + eh / 2, ew);
@@ -381,7 +707,7 @@ export class RigView {
     if (live?.boost) {
       const fx = x0 - 4;
       const fy = bodyR - 10;
-      const len = 30 + Math.random() * 25;
+      const len = 30 + 25 * (0.5 + 0.5 * Math.sin(t * 53) * Math.sin(t * 37 + 1)); // flicker on the sim clock
       const g = ctx.createLinearGradient(fx, fy, fx - len, fy);
       g.addColorStop(0, 'rgba(120,200,255,0.95)');
       g.addColorStop(1, 'rgba(255,80,20,0)');
@@ -397,7 +723,7 @@ export class RigView {
     // Wing + downforce arrows.
     const df = m.P.mechOf(m.spec, 'downforce');
     if (m.installed.has('opt_spoiler')) {
-      const [wx, wy] = toXY([0.06, -1]);
+      const [wx, wy] = toXY(art.wing);
       ctx.fillStyle = '#333c4d';
       ctx.fillRect(wx - 6, wy - 22, 50, 6);
       ctx.fillRect(wx + 8, wy - 16, 4, 16);
@@ -426,19 +752,20 @@ export class RigView {
     const imp = clamp(m.spec.impactArmor ?? 0, 0, 0.7);
     const plateW = 3 + imp * 22;
     ctx.fillStyle = m.over.impactArmor ? COL.over : COL.steel;
-    const bumperF = [x0 + Lb, bodyF - 34];
-    const bumperR = [x0, bodyR - 34];
-    ctx.fillRect(bumperF[0], bumperF[1], plateW, 30);
-    ctx.fillRect(bumperR[0] - plateW, bumperR[1], plateW, 30);
-    if (this.hl.has('plates')) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(bumperF[0] - 2, bumperF[1] - 2, plateW + 4, 34); ctx.rect(bumperR[0] - plateW - 2, bumperR[1] - 2, plateW + 4, 34); });
+    const bumperF = toXY([art.x[1], art.bumper[0]]);
+    const bumperR = toXY([art.x[0], art.bumper[0]]);
+    const bumperH = (art.bumper[1] - art.bumper[0]) * u;
+    ctx.fillRect(bumperF[0], bumperF[1], plateW, bumperH);
+    ctx.fillRect(bumperR[0] - plateW, bumperR[1], plateW, bumperH);
+    if (this.hl.has('plates')) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(bumperF[0] - 2, bumperF[1] - 2, plateW + 4, bumperH + 4); ctx.rect(bumperR[0] - plateW - 2, bumperR[1] - 2, plateW + 4, bumperH + 4); });
     if (m.installed.has('opt_stinger')) {
       ctx.strokeStyle = COL.steel;
       ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.moveTo(bumperF[0] + plateW, bumperF[1] + 26);
+      ctx.moveTo(bumperF[0] + plateW, bumperF[1] + bumperH - 4);
       ctx.lineTo(bumperF[0] + plateW + 26, bumperF[1] - 18);
       ctx.stroke();
-      if (this.hl.has('stinger')) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(bumperF[0] + plateW - 2, bumperF[1] - 22, 32, 52); });
+      if (this.hl.has('stinger')) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(bumperF[0] + plateW - 2, bumperF[1] - 22, 32, bumperH + 22); });
     }
     const wear = clamp(m.spec.wearArmor ?? 0, 0, 0.7);
     const skid = m.P.mechOf(m.spec, 'skid');
@@ -458,22 +785,16 @@ export class RigView {
     const drawCorner = (key, x, hubY, bodyY) => {
       const springKey = key === 'F' ? 'springF' : 'springR';
       const missingSusp = m.missing.has(key === 'F' ? 'frontSuspension' : 'rearSuspension');
+      // Over the art's own coil-over: mounted at the top of the arch, stretched to the live hub.
       ctx.save();
       ctx.strokeStyle = missingSusp ? COL.bad : bottomed ? COL.bad : springCol;
+      ctx.globalAlpha = missingSusp || bottomed ? 1 : 0.75;
       ctx.lineWidth = 3;
       if (missingSusp) ctx.setLineDash([5, 5]);
-      const mountY = bodyY - 10;
-      spring(ctx, x - R * 0.55, mountY, hubY - 4, 7, 5);
+      const mountY = bodyY + (art.hubY - art.arch[1] + 8 - art.sill) * u;
+      spring(ctx, x, mountY, hubY - 4, 7, 5);
       ctx.restore();
-      ctx.save();
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(x - R * 0.55, hubY);
-      ctx.lineTo(x, hubY);
-      ctx.stroke();
-      ctx.restore();
-      if (this.hl.has(springKey)) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(x - R * 0.55 - 11, mountY - 3, 22, hubY - mountY + 4); });
+      if (this.hl.has(springKey)) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(x - 11, mountY - 3, 22, hubY - mountY + 4); });
       // Travel bracket beside the spring: full range, static point, live position.
       // The bracket rides with the body: bump stop above, full droop below the hub's rest point.
       const bx = x - R * 0.55 - 20;
@@ -562,10 +883,12 @@ export class RigView {
     };
     drawWheel('R', xR, hRy);
     drawWheel('F', xF, hFy);
+    ctx.restore();
+    if (airPitch) {
+      label(ctx, `pitch ${airPitch > 0 ? '+' : ''}${(airPitch * 180 / Math.PI).toFixed(0)}°`, cgX, cgY - bodyH * 0.62 - 26, { align: 'center', color: '#7dd3fc', bold: true, bg: 'rgba(0,0,0,0.45)' });
+    }
 
-    // Mass at the centre of gravity.
-    const cgX = cx + 10;
-    const cgY = bodyAt(cgX) - bodyH * 0.38;
+    // Mass at the centre of gravity (gravity stays vertical).
     const mass = m.spec.mass ?? 1;
     ctx.save();
     ctx.strokeStyle = m.over.mass ? COL.over : '#e2e8f0';
@@ -585,8 +908,10 @@ export class RigView {
     ctx.restore();
     label(ctx, `${Math.round(mass * 4600).toLocaleString()} lb`, cgX + 12, cgY + 12, { color: m.over.mass ? COL.over : COL.text, bold: true });
 
+    if (m.fx) this.drawSideEffects(ctx, m, { groundY, xF, xR, bodyF, bodyR, bodyAt, bodyH, R, x0, Lb, cx, art, u });
+
     // Ride height dimension and callouts.
-    const dimX = xR - R - ohR - 40;
+    const dimX = x0 - 40;
     const bottomY = bodyR;
     ctx.save();
     ctx.strokeStyle = m.over.lift ? COL.over : COL.hl;
@@ -610,6 +935,319 @@ export class RigView {
     if (bottomed) label(ctx, 'BOTTOM OUT', cx, 22, { align: 'center', color: COL.bad, bold: true, size: 18 });
     else if (live?.air) label(ctx, 'AIRBORNE · wheels at full droop', cx, 22, { align: 'center', color: '#7dd3fc', bold: true, size: 16 });
     else if (live?.drift) label(ctx, 'DRIFT', cx, 22, { align: 'center', color: '#fbbf24', bold: true, size: 16 });
+  }
+
+  /** Side-view event effects from `m.fx` (all ages in scenario seconds). */
+  drawSideEffects(ctx, m, g) {
+    const fx = m.fx;
+    const live = this.live;
+    const { groundY, xF, xR, bodyF, bodyR, bodyAt, bodyH, R, x0, Lb, cx, art, u } = g;
+    const roofY = Math.min(bodyF, bodyR) - bodyH;
+    ctx.save();
+
+    // Bump stop: a burst at the spring's top mount and an expanding ring, per axle.
+    for (const b of fx.bumps) {
+      const x = b.axle === 'F' ? xF : xR;
+      const bodyY = b.axle === 'F' ? bodyF : bodyR;
+      const my = bodyY + (art.hubY - art.arch[1] + 8 - art.sill) * u;
+      const k = b.age / 0.7;
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = COL.bad;
+      ctx.lineWidth = 3 * (1 - k) + 1;
+      ctx.beginPath();
+      ctx.arc(x, my, 8 + k * 46, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#ffd1d1';
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const r = 6 + k * 26;
+        ctx.fillRect(x + Math.cos(a) * r - 1.5, my + Math.sin(a) * r - 1.5, 3, 3);
+      }
+      if (b.age < 0.45) label(ctx, `BUMP STOP ${Math.round(b.over * 100)}%`, x, groundY + 14, { align: 'center', color: COL.bad, bold: true, bg: 'rgba(0,0,0,0.7)' });
+    }
+
+    // Belly scrape: sparks sprayed back from the belly.
+    for (const s of fx.scrapes) {
+      const k = s.age / 0.5;
+      for (let i = 0; i < 6; i++) {
+        const r1 = rand(s.seed * 7 + i);
+        const r2 = rand(s.seed * 13 + i * 3);
+        const sx = lerp(xR + R, xF - R, r1);
+        const sy = bodyAt(sx) + 3;
+        const vx = -(80 + r2 * 160);
+        const vy = -(20 + r1 * 60);
+        const px = sx + vx * s.age;
+        const py = sy + vy * s.age + 300 * s.age * s.age;
+        ctx.globalAlpha = 1 - k;
+        ctx.strokeStyle = r2 > 0.5 ? '#fde68a' : '#fb923c';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px - vx * 0.03, py - (vy + 600 * s.age) * 0.03);
+        ctx.stroke();
+      }
+    }
+
+    // Drift smoke off the rear tyre.
+    for (const s of fx.smoke) {
+      const k = s.age;
+      const r = 6 + k * 26;
+      ctx.globalAlpha = 0.4 * (1 - k);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.arc(xR - R * 0.3 - k * (60 + rand(s.seed) * 40), groundY - 6 - k * (14 + rand(s.seed + 1) * 18), r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Landing: dust at both contact patches, and the impact vs the safe landing speed.
+    for (const l of fx.landings) {
+      const k = l.age / 1.8;
+      const hard = l.impact > m.safeLanding;
+      ctx.globalAlpha = Math.max(0, 1 - l.age / 0.8) * 0.8;
+      ctx.strokeStyle = hard ? COL.bad : '#e2c9a0';
+      ctx.lineWidth = 2;
+      for (const x of [xR, xF]) {
+        ctx.beginPath();
+        ctx.ellipse(x, groundY, R * 0.6 + l.age * 110, 4 + l.age * 10, 0, Math.PI, 0);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = Math.min(1, (1 - k) * 2);
+      label(ctx, `LANDED ${l.impact.toFixed(0)} wu/s · safe ${m.safeLanding.toFixed(0)} · ${l.airTime.toFixed(2)} s air`, cx, Math.max(14, roofY - 14 - l.age * 8), {
+        align: 'center', bold: true, color: hard ? COL.bad : COL.ok, bg: 'rgba(0,0,0,0.6)',
+      });
+    }
+
+    // Wall / boulder / flank hits: a burst at the front bumper.
+    for (const h of fx.impacts) {
+      if (!['wall', 'boulder', 'flank', 'vehicle', 'scenery'].includes(h.cause) || h.age > 0.6) continue;
+      const k = h.age / 0.6;
+      const bx = x0 + Lb;
+      const by = bodyF - bodyH * 0.35;
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 7; i++) {
+        const a = -Math.PI / 2 + (i / 6 - 0.5) * Math.PI * 0.9;
+        ctx.beginPath();
+        ctx.moveTo(bx + Math.cos(a) * (6 + k * 10), by + Math.sin(a) * (6 + k * 10));
+        ctx.lineTo(bx + Math.cos(a) * (16 + k * 34), by + Math.sin(a) * (16 + k * 34));
+        ctx.stroke();
+      }
+    }
+
+    // Damage popups, merged per cause when hits come in a burst.
+    const popups = [];
+    for (const h of [...fx.impacts].sort((a, b) => b.age - a.age)) {
+      const same = popups.find((p) => p.cause === h.cause && Math.abs(p.age - h.age) < 0.3);
+      if (same) same.amount += h.amount;
+      else popups.push({ ...h });
+    }
+    popups.sort((a, b) => a.age - b.age).slice(0, 4).forEach((p, i) => {
+      ctx.globalAlpha = clamp((1.8 - p.age) / 0.6, 0, 1);
+      label(ctx, `−${p.amount < 0.1 ? p.amount.toFixed(3) : p.amount.toFixed(2)} ${causeLabel(p.cause).toLowerCase()}`, cx + 90, Math.max(14, roofY - 36 - i * 18 - p.age * 14), {
+        bold: true, color: '#fca5a5', bg: 'rgba(60,0,0,0.6)',
+      });
+    });
+    ctx.restore();
+
+    // Compression gauge per axle, as a share of the bump stop (top line = bottom-out), with a 0.5 s peak tick.
+    for (const axle of ['F', 'R']) {
+      const x = axle === 'F' ? xF + R + 8 : xR - R - 14;
+      const h = R * 1.6;
+      const y1 = groundY - 4;
+      const now = fx.comp[axle];
+      const peak = fx.comp[`peak${axle}`];
+      const scale = h / 1.25;
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(x - 1, y1 - h - 1, 8, h + 2);
+      ctx.fillStyle = now >= 1 ? COL.bad : now > 0.7 ? '#facc15' : COL.ok;
+      ctx.fillRect(x, y1 - Math.min(h, now * scale), 6, Math.min(h, now * scale));
+      ctx.fillStyle = COL.bad;
+      ctx.fillRect(x - 3, y1 - scale - 1, 12, 2);
+      if (peak > 0.02) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x - 1, y1 - Math.min(h, peak * scale), 8, 2);
+      }
+      label(ctx, `${Math.round(now * 100)}%`, x + 3, y1 - h - 10, { align: 'center', size: 11, color: now >= 1 ? COL.bad : COL.muted });
+    }
+
+    // Integrity bar (flashes on a hit) and the wear running right now.
+    const integ = clamp(live.integ ?? 100, 0, 100);
+    const bx = 12;
+    const by = 32;
+    const flash = fx.lastHitAge < 0.25;
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(bx, by, 130, 7);
+    ctx.fillStyle = flash ? '#ffffff' : integ > 60 ? COL.ok : integ > 30 ? '#facc15' : COL.bad;
+    ctx.fillRect(bx, by, 130 * integ / 100, 7);
+    label(ctx, `integrity ${integ.toFixed(1)}`, bx + 138, by + 4, { color: flash ? '#fca5a5' : COL.muted, size: 12 });
+    const wear = Object.entries(fx.wear).filter(([, v]) => v > 0.0005).sort((a, b) => b[1] - a[1]);
+    if (wear.length) {
+      label(ctx, `wearing: ${wear.slice(0, 3).map(([c, v]) => `${causeLabel(c).toLowerCase()} −${v.toFixed(3)}/s`).join(' · ')}`, bx, by + 18, { color: '#fca5a5', size: 12 });
+    }
+  }
+
+  /**
+   * Top-view effects from `m.fx`: per-wheel load from the measured g (a display estimate, not a
+   * physics quantity), CG shift, a g-meter with its trail, slip angle, bump stops, landings, smoke.
+   */
+  drawTopEffects(ctx, m, g) {
+    const fx = m.fx;
+    const live = this.live;
+    const { W, H, cx, cy, xF, xR, yL, yRt, R, tyreW } = g;
+    const wheels = [
+      { x: xF, y: yL, axle: 'F', left: true }, { x: xF, y: yRt, axle: 'F', left: false },
+      { x: xR, y: yL, axle: 'R', left: true }, { x: xR, y: yRt, axle: 'R', left: false },
+    ];
+    ctx.save();
+
+    // Drift smoke trails off the rear tyres (the car faces +x, so behind is -x).
+    for (const s of fx.smoke) {
+      const k = s.age;
+      ctx.globalAlpha = 0.35 * (1 - k);
+      ctx.fillStyle = '#cbd5e1';
+      for (const y of [yL, yRt]) {
+        ctx.beginPath();
+        ctx.arc(xR - R - k * (90 + rand(s.seed) * 50), y + (rand(s.seed + (y === yL ? 3 : 5)) - 0.5) * 30 * k, 6 + k * 22, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Load per wheel: front/rear from longitudinal g, left/right from lateral g.
+    if (!live.air) {
+      const front = clamp(0.5 - fx.gLong * 0.18, 0.1, 0.9);
+      const leftShare = clamp(0.5 + fx.gLat * 0.2, 0.1, 0.9);
+      for (const w of wheels) {
+        const load = 4 * (w.axle === 'F' ? front : 1 - front) * (w.left ? leftShare : 1 - leftShare);
+        const heavy = clamp((load - 1) / 0.6, 0, 1);
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = `rgb(${Math.round(lerp(74, 244, heavy))}, ${Math.round(lerp(222, 63, heavy))}, ${Math.round(lerp(128, 94, heavy))})`;
+        ctx.lineWidth = 1 + load * 2.5;
+        ctx.beginPath();
+        ctx.ellipse(w.x, w.y, R * 0.95 + 4, tyreW / 2 + 4 + load * 5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      label(ctx, `load F ${Math.round(front * 100)}% · L ${Math.round(leftShare * 100)}%`, xR - R - 40, yL - 30, { color: COL.muted, size: 12 });
+    } else {
+      ctx.globalAlpha = 1;
+      label(ctx, 'AIRBORNE · no tyre load', xR - R - 40, yL - 30, { color: '#38bdf8', size: 12, bold: true });
+    }
+
+    // CG shifts toward the loaded corner.
+    const cgX = cx - fx.gLong * 30;
+    const cgY = cy - fx.gLat * 30;
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cgX, cgY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(cgX, cgY, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(cgX - 5, cgY - 1, 10, 2);
+    ctx.fillRect(cgX - 1, cgY - 5, 2, 10);
+
+    // Slip: heading vs where the car is really going.
+    if (Math.abs(fx.slip) > (3 * Math.PI) / 180) {
+      const L = 80;
+      const sx = xF + R + 40;
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.beginPath();
+      ctx.moveTo(sx, cy);
+      ctx.lineTo(sx + L, cy);
+      ctx.stroke();
+      const ex = sx + Math.cos(fx.slip) * L;
+      const ey = cy + Math.sin(fx.slip) * L;
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(sx, cy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      const a = fx.slip;
+      ctx.fillStyle = '#22d3ee';
+      ctx.beginPath();
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(ex - Math.cos(a - 0.4) * 10, ey - Math.sin(a - 0.4) * 10);
+      ctx.lineTo(ex - Math.cos(a + 0.4) * 10, ey - Math.sin(a + 0.4) * 10);
+      ctx.fill();
+      label(ctx, `slip ${Math.abs(fx.slip * 180 / Math.PI).toFixed(0)}°`, ex + 6, ey + (fx.slip > 0 ? 14 : -10), { color: '#22d3ee', bold: true, size: 12 });
+    }
+
+    // Bump stop: the axle flashes red.
+    for (const b of fx.bumps) {
+      const x = b.axle === 'F' ? xF : xR;
+      const k = b.age / 0.7;
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = COL.bad;
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(x, yL);
+      ctx.lineTo(x, yRt);
+      ctx.stroke();
+      if (b.age < 0.45) label(ctx, 'BUMP STOP', x, cy - 4 - k * 16, { align: 'center', color: COL.bad, bold: true, bg: 'rgba(0,0,0,0.6)' });
+    }
+
+    // Landing: rings out from every tyre.
+    for (const l of fx.landings) {
+      if (l.age > 0.8) continue;
+      const k = l.age / 0.8;
+      ctx.globalAlpha = 0.8 * (1 - k);
+      ctx.strokeStyle = l.impact > m.safeLanding ? COL.bad : '#e2c9a0';
+      ctx.lineWidth = 2;
+      for (const w of wheels) {
+        ctx.beginPath();
+        ctx.ellipse(w.x, w.y, R + k * 50, tyreW + k * 30, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // G-meter in the car's frame: right = speeding up, down = turning right.
+    const gx = W - 52;
+    const gy = H - 70;
+    const gr = 34;
+    const scale = gr / 1.5;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = 1;
+    for (const r of [1 / 1.5, 1]) {
+      ctx.beginPath();
+      ctx.arc(gx, gy, gr * r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(gx - gr, gy);
+    ctx.lineTo(gx + gr, gy);
+    ctx.moveTo(gx, gy - gr);
+    ctx.lineTo(gx, gy + gr);
+    ctx.stroke();
+    for (const p of fx.gTrail) {
+      ctx.globalAlpha = 0.6 * (1 - p.age);
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(gx + clamp(p.long, -1.5, 1.5) * scale, gy + clamp(p.lat, -1.5, 1.5) * scale, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = live.air ? '#38bdf8' : '#fbbf24';
+    ctx.beginPath();
+    ctx.arc(gx + clamp(fx.gLong, -1.5, 1.5) * scale, gy + clamp(fx.gLat, -1.5, 1.5) * scale, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    label(ctx, live.air ? 'g · airborne' : `${Math.hypot(fx.gLong, fx.gLat).toFixed(2)} g`, gx, gy - gr - 10, { align: 'center', size: 12, color: '#fbbf24' });
   }
 
   // -----------------------------------------------------------------------------------------
@@ -827,6 +1465,8 @@ export class RigView {
     wheel(xR, yRt, 0, false);
     wheel(xF, yL, steerA, true);
     wheel(xF, yRt, steerA, true);
+
+    if (m.fx) this.drawTopEffects(ctx, m, { W, H, cx, cy, xF, xR, yL, yRt, R, tyreW });
 
     // Steering lock arc.
     const lock = (m.lockDeg * Math.PI) / 180;

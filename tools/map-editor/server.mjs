@@ -5,10 +5,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
-import { patchGameMapInTrackData } from './track-data-writer.mjs';
+import { PNG } from 'pngjs';
+import { patchGameMapInTrackData, patchRouteBakesInTrackData } from './track-data-writer.mjs';
+import { Track } from '../../public/src/track.js';
+import { decodeTrackHeight } from '../../public/src/height-codec.js';
+import { bakeTrackRoutes } from '../../public/src/route-bake.js';
 import { normalizeStructureDef, isValidStructureTextureName } from '../../public/src/structures.js';
 import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
 import { normalizeFlagPoleDef, isValidFlagImageName } from '../../public/src/flag-poles.js';
+import { normalizeLightPostDef, isValidLightImageName } from '../../public/src/light-posts.js';
+import { normalizeSoundEmitterDef, isValidSoundFileName } from '../../public/src/sound-emitters.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const PUBLIC_SRC_DIR = path.join(ROOT, 'public', 'src');
@@ -19,6 +25,9 @@ const EDITOR_PUBLIC_DIR = path.join(import.meta.dirname, 'public');
 const TRACK_DATA_PATH = path.join(PUBLIC_SRC_DIR, 'track-data.js');
 const STRUCTURE_TEX_DIR = path.join(GAME_ASSETS_DIR, 'structures');
 const FLAG_IMAGE_DIR = path.join(GAME_ASSETS_DIR, 'flags');
+const LIGHT_IMAGE_DIR = path.join(GAME_ASSETS_DIR, 'lights');
+const SOUND_DIR = path.join(GAME_ASSETS_DIR, 'sounds');
+const MAX_SOUND_BYTES = 10 * 1024 * 1024;
 
 const PORT = Number(process.env.MAP_EDITOR_PORT) || 3002;
 const HOST = process.env.MAP_EDITOR_HOST || '127.0.0.1';
@@ -26,6 +35,8 @@ const HOST = process.env.MAP_EDITOR_HOST || '127.0.0.1';
 fs.mkdirSync(CUSTOM_MAPS_DIR, { recursive: true });
 fs.mkdirSync(STRUCTURE_TEX_DIR, { recursive: true });
 fs.mkdirSync(FLAG_IMAGE_DIR, { recursive: true });
+fs.mkdirSync(LIGHT_IMAGE_DIR, { recursive: true });
+fs.mkdirSync(SOUND_DIR, { recursive: true });
 
 const MAP_ID_RE = /^[a-z0-9][a-z0-9-_]{0,63}$/;
 
@@ -127,6 +138,9 @@ function serializeStructures(list) {
     const n = normalizeStructureDef(s);
     const r1 = (v) => Math.round(v * 10) / 10;
     const walls = Object.keys(n.walls).length ? { walls: n.walls } : {};
+    const foundation = n.foundationHeight > 0
+      ? { foundationHeight: r1(n.foundationHeight), foundationTexture: n.foundationTexture }
+      : {};
     return {
       x: r1(n.x),
       y: r1(n.y),
@@ -140,6 +154,7 @@ function serializeStructures(list) {
       roofTexture: n.roofTexture,
       ...walls,
       texScale: r1(n.texScale),
+      ...foundation,
     };
   });
 }
@@ -152,6 +167,54 @@ function serializeDummyCars(list) {
 function serializeFlagPoles(list) {
   if (!Array.isArray(list)) return [];
   return list.map((d) => normalizeFlagPoleDef(d));
+}
+
+function serializeLightPosts(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((d) => normalizeLightPostDef(d));
+}
+
+function serializeSoundEmitters(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((d) => normalizeSoundEmitterDef(d));
+}
+
+// Route danger 0..1 (the AI's risk slider for a spline), two decimals.
+function serializeDanger(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(Math.max(0, Math.min(1, n)) * 100) / 100 : 0;
+}
+
+/**
+ * Bake the AI route costs of a saved map from its PNG files on disk (see public/src/route-bake.js).
+ * Returns one bake per branch, or null when the surface/height layers are missing.
+ */
+function bakeRoutesFromFiles(mapDef, pngPaths) {
+  if (!Array.isArray(mapDef.branches) || mapDef.branches.length === 0) return [];
+  const readPng = (p) => (p && fs.existsSync(p) ? PNG.sync.read(fs.readFileSync(p)) : null);
+  const surfacePng = readPng(pngPaths.surface);
+  const heightPng = readPng(pngPaths.height);
+  if (!surfacePng || !heightPng) return null;
+  const sceneryPng = readPng(pngPaths.scenery);
+  const track = new Track(
+    { width: surfacePng.width, height: surfacePng.height, data: surfacePng.data },
+    decodeTrackHeight(heightPng, mapDef),
+    mapDef,
+    null,
+    sceneryPng ? { width: sceneryPng.width, height: sceneryPng.height, data: sceneryPng.data } : null,
+  );
+  return bakeTrackRoutes(track);
+}
+
+function stripBakes(mapDef) {
+  if (!Array.isArray(mapDef.branches)) return mapDef;
+  return {
+    ...mapDef,
+    branches: mapDef.branches.map((b) => {
+      const { bake, ...rest } = b || {};
+      return rest;
+    }),
+  };
 }
 
 function serializeEditableMapDef(mapDef) {
@@ -167,6 +230,7 @@ function serializeEditableMapDef(mapDef) {
     maxHeight: mapDef.maxHeight || 44,
     trackHalfWidth: mapDef.trackHalfWidth || 46,
     wallOffset: mapDef.wallOffset || 76,
+    ...(serializeDanger(mapDef.mainDanger) > 0 ? { mainDanger: serializeDanger(mapDef.mainDanger) } : {}),
     ...gradeProps(mapDef),
     controlPoints: Array.isArray(mapDef.controlPoints)
       ? mapDef.controlPoints.map(serializePoint)
@@ -184,6 +248,7 @@ function serializeEditableMapDef(mapDef) {
             rocky: terrainMix >= 0.75 || Boolean(b.rocky),
             windingLow: Boolean(b.windingLow),
             crestHeight: b.crestHeight || 0,
+            ...(serializeDanger(b.danger) > 0 ? { danger: serializeDanger(b.danger) } : {}),
             ...gradeProps(b),
             points: Array.isArray(b.points) ? b.points.map(serializePoint) : [],
           };
@@ -206,6 +271,8 @@ function serializeEditableMapDef(mapDef) {
     structures: serializeStructures(mapDef.structures),
     dummyCars: serializeDummyCars(mapDef.dummyCars),
     flagPoles: serializeFlagPoles(mapDef.flagPoles),
+    lightPosts: serializeLightPosts(mapDef.lightPosts),
+    soundEmitters: serializeSoundEmitters(mapDef.soundEmitters),
   };
 }
 
@@ -387,7 +454,7 @@ app.post('/api/maps/game/:id', async (req, res) => {
     }
 
     // Patch track-data.js (validates ESM syntax before writing)
-    const patchResult = patchGameMapInTrackData(id, mapDef);
+    const patchResult = patchGameMapInTrackData(id, stripBakes(mapDef));
 
     // Write PNG layers
     const writtenFiles = ['public/src/track-data.js'];
@@ -398,12 +465,33 @@ app.post('/api/maps/game/:id', async (req, res) => {
       writtenFiles.push(`public/${relPaths[key]}`);
     }
 
+    // Bake the AI route costs from what was just written, so the stored bake matches the game's Track.
+    let routesBaked = 0;
+    let routeBakeError = null;
+    try {
+      const saved = ((await loadFreshTrackData()).MAPS || []).find((m) => m.id === id);
+      const bakes = saved ? bakeRoutesFromFiles(saved, {
+        surface: assetRelToFsPath(relPaths.surface),
+        height: assetRelToFsPath(relPaths.height),
+        scenery: assetRelToFsPath(relPaths.scenery),
+      }) : null;
+      if (bakes === null) routeBakeError = 'surface/height layers missing';
+      else if (bakes.length > 0) {
+        patchRouteBakesInTrackData(id, { bakes });
+        routesBaked = bakes.length;
+      }
+    } catch (bakeErr) {
+      routeBakeError = bakeErr.message;
+    }
+
     res.json({
       ok: true,
       source: 'game',
       id,
       writtenFiles,
       parTimeSynced: patchResult.parTimeSynced,
+      routesBaked,
+      routeBakeError,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -453,11 +541,31 @@ app.post('/api/maps/custom/:id', (req, res) => {
       writtenFiles.push(`custom-maps/${id}/${fileName}`);
     }
 
+    let routesBaked = 0;
+    let routeBakeError = null;
+    try {
+      const bakes = bakeRoutesFromFiles(serialized, {
+        surface: path.join(dir, `${id}-surface.png`),
+        height: path.join(dir, `${id}-height.png`),
+        scenery: path.join(dir, `${id}-scenery.png`),
+      });
+      if (bakes === null) routeBakeError = 'surface/height layers missing';
+      else if (bakes.length > 0) {
+        bakes.forEach((bake, i) => { serialized.branches[i].bake = bake; });
+        fs.writeFileSync(jsonPath, `${JSON.stringify(serialized, null, 2)}\n`, 'utf8');
+        routesBaked = bakes.length;
+      }
+    } catch (bakeErr) {
+      routeBakeError = bakeErr.message;
+    }
+
     res.json({
       ok: true,
       source: 'custom',
       id,
       writtenFiles,
+      routesBaked,
+      routeBakeError,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -542,6 +650,98 @@ app.post('/api/flag-images', (req, res) => {
     }
     fs.writeFileSync(target, buf);
     res.json({ ok: true, fileName, path: `public/assets/flags/${fileName}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Lamp head image library (public/assets/lights/), shared by all maps
+app.get('/api/light-images', (req, res) => {
+  try {
+    const files = fs.readdirSync(LIGHT_IMAGE_DIR, { withFileTypes: true })
+      .filter((e) => e.isFile() && isValidLightImageName(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ files, folder: 'public/assets/lights' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upload a lamp head image (browser re-encodes to PNG). Body: { name, data: dataURL/base64 PNG, overwrite }
+app.post('/api/light-images', (req, res) => {
+  try {
+    const { name, data, overwrite } = req.body || {};
+    const base = String(name || '')
+      .replace(/\.[A-Za-z0-9]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+    const fileName = `${base}.png`;
+    if (!base || !isValidLightImageName(fileName)) {
+      return res.status(400).json({ error: 'Invalid image name' });
+    }
+    const buf = decodeBase64Png(data);
+    if (!buf) return res.status(400).json({ error: 'Missing PNG data' });
+    const target = path.join(LIGHT_IMAGE_DIR, fileName);
+    if (fs.existsSync(target) && !overwrite) {
+      return res.status(409).json({ error: `Lamp image '${fileName}' already exists`, fileName });
+    }
+    fs.writeFileSync(target, buf);
+    res.json({ ok: true, fileName, path: `public/assets/lights/${fileName}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Sound emitter library (public/assets/sounds/), shared by all maps
+app.get('/api/sounds', (req, res) => {
+  try {
+    const files = fs.readdirSync(SOUND_DIR, { withFileTypes: true })
+      .filter((e) => e.isFile() && isValidSoundFileName(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ files, folder: 'public/assets/sounds' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+function soundFormatOf(buf) {
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') return 'wav';
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === 'OggS') return 'ogg';
+  if (buf.length >= 3 && (buf.toString('ascii', 0, 3) === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0))) return 'mp3';
+  return null;
+}
+
+// Upload a sound file as-is (WAV / MP3 / OGG). Body: { name, data: dataURL/base64, overwrite }
+app.post('/api/sounds', (req, res) => {
+  try {
+    const { name, data, overwrite } = req.body || {};
+    const base = String(name || '')
+      .replace(/\.[A-Za-z0-9]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+    if (typeof data !== 'string' || !data.length) return res.status(400).json({ error: 'Missing sound data' });
+    const buf = Buffer.from(data.replace(/^data:[^,]*,/, ''), 'base64');
+    if (buf.length > MAX_SOUND_BYTES) return res.status(400).json({ error: 'Sound files are limited to 10 MB' });
+    const ext = soundFormatOf(buf);
+    if (!ext) return res.status(400).json({ error: 'Not a WAV, MP3 or OGG file' });
+    const fileName = `${base}.${ext}`;
+    if (!base || !isValidSoundFileName(fileName)) {
+      return res.status(400).json({ error: 'Invalid sound name' });
+    }
+    const target = path.join(SOUND_DIR, fileName);
+    if (fs.existsSync(target) && !overwrite) {
+      return res.status(409).json({ error: `Sound '${fileName}' already exists`, fileName });
+    }
+    fs.writeFileSync(target, buf);
+    res.json({ ok: true, fileName, path: `public/assets/sounds/${fileName}` });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

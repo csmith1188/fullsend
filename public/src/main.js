@@ -107,6 +107,7 @@ import {
   CAREER_START,
   CAREER_DEADLINE,
   getForecastForDate,
+  CAREER_AWAY_HEARTBEAT_MS,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
 import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
@@ -3609,17 +3610,41 @@ let midnightReturnInFlight = false;
 
 /**
  * Refresh / disconnect penalty. The server keeps `career.awayFromGarage` while the player is
- * out in Cedar Valley; a page that reloads with it still set pays 2 career hours
- * (applyReconnectPenaltyOnState). Drive-out sets it; landing in the hub by any path clears it.
+ * out in Cedar Valley; a page that reloads with it still set within a minute of the last
+ * heartbeat pays 2 career hours (applyReconnectPenaltyOnState). Drive-out sets it; landing in
+ * the hub by any path clears it.
  */
 let careerAwayWanted = false;
 let careerAwayServer = false;
 let careerAwayInFlight = false;
 let careerAwayRetryAt = 0;
+let careerAwayHeartbeatTimer = null;
 
 function setCareerAwayFromGarage(away) {
   careerAwayWanted = Boolean(away);
   flushCareerAwayFlag();
+  // A timer, not the frame loop, so a hidden tab keeps reporting in.
+  if (careerAwayWanted && !careerAwayHeartbeatTimer) {
+    careerAwayHeartbeatTimer = setInterval(sendCareerAwayHeartbeat, CAREER_AWAY_HEARTBEAT_MS);
+  }
+}
+
+/** While out, re-confirm "still away" so the server can tell a quick refresh from a long absence. */
+function sendCareerAwayHeartbeat() {
+  if (!careerAwayWanted) {
+    clearInterval(careerAwayHeartbeatTimer);
+    careerAwayHeartbeatTimer = null;
+    return;
+  }
+  // Shares the in-flight latch so a late heartbeat can never land after the hub's "back home".
+  if (!isLoggedIn || careerAwayInFlight || !careerAwayServer) return;
+  careerAwayInFlight = true;
+  playerStore.setAwayFromGarage(true)
+    .catch((err) => console.error('Career away heartbeat failed', err))
+    .finally(() => {
+      careerAwayInFlight = false;
+      flushCareerAwayFlag();
+    });
 }
 
 function flushCareerAwayFlag() {
@@ -3652,10 +3677,22 @@ function syncCareerAwayFlag() {
   playerStore.pendingReconnectPenalty = null;
   // A penalty that ran past midnight is reported by the Morning Report instead.
   if (penalty.advancedDay) return;
+  const clock = formatCareerClock(playerStore.getCareer());
+  if (penalty.kind === 'race') {
+    const eventName = penalty.raceMode === 'TOURNAMENT' ? 'tournament' : 'contest';
+    openConfirmModal({
+      badge: 'LOST CONNECTION',
+      title: 'RACE OVER',
+      desc: `You lost connection during the ${eventName}. It ran on without you, and the day's racing is done. It is now ${clock}.`,
+      confirmLabel: 'OK',
+      onConfirm: () => {},
+    });
+    return;
+  }
   openConfirmModal({
     badge: 'LOST CONNECTION',
     title: `+${penalty.hours} HOURS`,
-    desc: `You left Cedar Valley mid-outing (page refresh or disconnect). Getting back to Cedar Valley Garage cost ${penalty.hours} hours. It is now ${formatCareerClock(playerStore.getCareer())}.`,
+    desc: `You left Cedar Valley mid-outing (page refresh or disconnect). Getting back to Cedar Valley Garage cost ${penalty.hours} hours. It is now ${clock}.`,
     confirmLabel: 'OK',
     onConfirm: () => {},
   });
@@ -12563,6 +12600,7 @@ function loop(now) {
       structures: gameState.track ? gameState.track.structures : null,
       dummyCars: gameState.track ? gameState.track.dummyCars : null,
       flagPoles: gameState.track ? gameState.track.flagPoles : null,
+      lightPosts: gameState.track ? gameState.track.lightPosts : null,
       waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
       isRain: gameState.isRain,
       weather: gameState.weather,

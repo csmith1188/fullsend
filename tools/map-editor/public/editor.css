@@ -222,6 +222,10 @@ input[type="range"] {
   gap: 5px;
 }
 
+.submode-grid.prop-kind-grid {
+  grid-template-columns: 1fr 1fr;
+}
+
 .mode-btn, .sub-btn {
   background: #101726;
   color: var(--text);

@@ -995,6 +995,18 @@ export function computeBuildStats(build, options = null) {
   // Cargo in the vehicle bed and/or attached trailer bed counts toward curb weight.
   totalWeight += cargoWeightLbs;
 
+  // Rig quality 0..1 (LOW 0, STANDARD 0.5, HIGH 1): chassis and installed required parts.
+  // AI drivers in lower-quality rigs accept less route danger (ai.js).
+  let qualitySum = QUALITY_RANK[normalizeQualityId(build.chassisQuality)];
+  let qualityCount = 1;
+  for (const slot of REQUIRED_SLOTS) {
+    const inst = parts[slot.key];
+    if (!inst || !PARTS_CATALOG[inst.partId]) continue;
+    qualitySum += QUALITY_RANK[normalizeQualityId(inst.quality)];
+    qualityCount += 1;
+  }
+  const rigQuality = qualitySum / (2 * qualityCount);
+
   // Compile active (intact) part hooks & declarative capabilities
   const compiledHooks = compilePartHooksFromBuild(build, PARTS_CATALOG, { includeCosmetic: true });
   const capabilities = compiledHooks.capabilities || {};
@@ -1121,6 +1133,7 @@ export function computeBuildStats(build, options = null) {
     missingRequired,
     isRaceReady: missingRequired.length === 0,
     isMinivan,
+    rigQuality,
     _compiledHooks: compiledHooks,
   };
 

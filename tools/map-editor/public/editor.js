@@ -37,6 +37,9 @@ import { Viewport3D } from './viewport-3d.js';
 import { createStructureTool } from './structure-tool.js';
 import { createDummyCarTool } from './dummy-car-tool.js';
 import { createFlagPoleTool } from './flag-pole-tool.js';
+import { createLightPostTool } from './light-post-tool.js';
+import { createSoundEmitterTool } from './sound-emitter-tool.js';
+import { createPropsTool } from './props-tool.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -164,6 +167,8 @@ const state = {
     structures: { visible: true, opacity: 0.9 },
     dummyCars: { visible: true, opacity: 1 },
     flagPoles: { visible: true, opacity: 1 },
+    lightPosts: { visible: true, opacity: 1 },
+    soundEmitters: { visible: true, opacity: 1 },
     grid: { visible: false, opacity: 0.35 },
   },
 
@@ -253,6 +258,38 @@ const flagPoleTool = createFlagPoleTool({
     viewport3D.updateFlagPoles(state.mapDef);
     updateStatusSource();
   },
+});
+
+let lastLightPost3DSync = 0;
+const lightPostTool = createLightPostTool({
+  state,
+  captureSnapshot,
+  pushUndo,
+  render2D,
+  showToast,
+  onLightPostsChanged: (throttled) => {
+    const now = performance.now();
+    if (throttled && now - lastLightPost3DSync < 50) return;
+    lastLightPost3DSync = now;
+    viewport3D.updateLightPosts(state.mapDef);
+    updateStatusSource();
+  },
+});
+
+const soundEmitterTool = createSoundEmitterTool({
+  state,
+  captureSnapshot,
+  pushUndo,
+  render2D,
+  showToast,
+  onSoundEmittersChanged: () => updateStatusSource(),
+});
+
+const propsTool = createPropsTool({
+  state,
+  render2D,
+  tools: { flagpole: flagPoleTool, lightpost: lightPostTool, dummycar: dummyCarTool, soundemitter: soundEmitterTool },
+  showLayer: (key) => setLayerVis(key, true),
 });
 
 // ---------------------------------------------------------------------------
@@ -579,11 +616,8 @@ function render2D() {
   // 6b. Structures (footprints, roof texture preview, peak line, handles)
   structureTool.drawOverlay(ctx2D, state.mode === 'structure');
 
-  // 6c. Dummy cars (parked vehicles)
-  dummyCarTool.drawOverlay(ctx2D, state.mode === 'dummycar');
-
-  // 6d. Flag poles
-  flagPoleTool.drawOverlay(ctx2D, state.mode === 'flagpole');
+  // 6c. Props: dummy cars, flag poles, light posts (light pools, posts, lamp heads)
+  propsTool.drawOverlay(ctx2D, state.mode === 'props');
 
   // 6d. Road grading preview: cut (red) / fill (blue) tint
   const gradeOv = state.gradeSession && state.gradeSession.overlay;
@@ -761,7 +795,7 @@ function getAffectedLayersForCurrentMode() {
   if (state.mode === 'height') return ['height'];
   if (state.mode === 'mud') return ['mud'];
   if (state.mode === 'scenery') return ['scenery'];
-  if (state.mode === 'spline' || state.mode === 'structure' || state.mode === 'dummycar' || state.mode === 'flagpole') return ['mapDef'];
+  if (state.mode === 'spline' || state.mode === 'structure' || state.mode === 'props') return ['mapDef'];
   return [];
 }
 
@@ -810,16 +844,9 @@ canvas2D.addEventListener('mousedown', (e) => {
     return;
   }
 
-  // Dummy Cars mode (place / select / move / turn / right-click delete)
-  if (state.mode === 'dummycar') {
-    dummyCarTool.onPointerDown(w.x, w.y, e);
-    render2D();
-    return;
-  }
-
-  // Flag Poles mode (place / select / move / turn / right-click delete)
-  if (state.mode === 'flagpole') {
-    flagPoleTool.onPointerDown(w.x, w.y, e);
+  // Props mode: flag poles, light posts, dummy cars (place / select / move / turn / right-click delete)
+  if (state.mode === 'props') {
+    propsTool.onPointerDown(w.x, w.y, e);
     render2D();
     return;
   }
@@ -938,10 +965,7 @@ window.addEventListener('mousemove', (e) => {
   if (state.mode === 'structure' && structureTool.onPointerMove(w.x, w.y, e)) {
     return;
   }
-  if (state.mode === 'dummycar' && dummyCarTool.onPointerMove(w.x, w.y, e)) {
-    return;
-  }
-  if (state.mode === 'flagpole' && flagPoleTool.onPointerMove(w.x, w.y, e)) {
+  if (state.mode === 'props' && propsTool.onPointerMove(w.x, w.y, e)) {
     return;
   }
 
@@ -981,7 +1005,7 @@ window.addEventListener('mouseup', () => {
     return;
   }
 
-  if (structureTool.onPointerUp() || dummyCarTool.onPointerUp() || flagPoleTool.onPointerUp()) {
+  if (structureTool.onPointerUp() || propsTool.onPointerUp()) {
     render2D();
     return;
   }
@@ -1064,13 +1088,8 @@ canvas2D.addEventListener('wheel', (e) => {
       render2D();
       return;
     }
-    if (state.mode === 'dummycar') {
-      dummyCarTool.onWheel(e);
-      render2D();
-      return;
-    }
-    if (state.mode === 'flagpole') {
-      flagPoleTool.onWheel(e);
+    if (state.mode === 'props') {
+      propsTool.onWheel(e);
       render2D();
       return;
     }
@@ -1140,19 +1159,10 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (
-    state.mode === 'dummycar' &&
+    state.mode === 'props' &&
     state.mapDef &&
     document.activeElement !== $('canvas-3d') &&
-    dummyCarTool.onKeyDown(e)
-  ) {
-    e.preventDefault();
-    return;
-  }
-  if (
-    state.mode === 'flagpole' &&
-    state.mapDef &&
-    document.activeElement !== $('canvas-3d') &&
-    flagPoleTool.onKeyDown(e)
+    propsTool.onKeyDown(e)
   ) {
     e.preventDefault();
     return;
@@ -1361,6 +1371,8 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
     structures: [],
     dummyCars: [],
     flagPoles: [],
+    lightPosts: [],
+    soundEmitters: [],
   };
   state.fileTargets = {
     trackData: `custom-maps/${id}/track-data.json`,
@@ -1458,7 +1470,12 @@ async function saveCustomMap(targetId) {
   populateInspector();
   updateStatusSource();
   await refreshMapList(`custom:${id}`);
-  showToast(`Saved to custom-maps/${id}/ (${data.writtenFiles.length} files)`, 3000);
+  showToast(`Saved to custom-maps/${id}/ (${data.writtenFiles.length} files)${routeBakeNote(data)}`, 3400);
+}
+
+function routeBakeNote(data) {
+  if (data.routeBakeError) return ` — AI route bake failed: ${data.routeBakeError}`;
+  return data.routesBaked ? `, baked ${data.routesBaked} AI route(s)` : '';
 }
 
 async function overwriteGameMap() {
@@ -1470,7 +1487,7 @@ async function overwriteGameMap() {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      mapDef: state.mapDef,
+      mapDef: { ...state.mapDef, mainDanger: Number(state.mapDef.mainDanger) || 0 },
       layers: collectLayerPngPayloads(),
     }),
   });
@@ -1482,7 +1499,7 @@ async function overwriteGameMap() {
   state.dirty = false;
   updateStatusSource();
   await refreshMapList(`game:${id}`);
-  showToast(`Overwrote game map '${id}' + patched track-data.js`, 3200);
+  showToast(`Overwrote game map '${id}' + patched track-data.js${routeBakeNote(data)}`, 3600);
 }
 
 // ---------------------------------------------------------------------------
@@ -1512,8 +1529,7 @@ function populateInspector() {
   renderPitsInspector();
   syncSplineTargetControls();
   structureTool.onMapDefReplaced();
-  dummyCarTool.onMapDefReplaced();
-  flagPoleTool.onMapDefReplaced();
+  propsTool.onMapDefReplaced();
 }
 
 function getActiveSplineTarget() {
@@ -1678,6 +1694,9 @@ function syncSplineTargetControls() {
     woSlider.value = String(wo);
     $('val-spline-walloffset').textContent = String(wo);
   }
+  const dangerPct = Math.round(clamp(Number(target.kind === 'branch' ? target.branch.danger : m.mainDanger) || 0, 0, 1) * 100);
+  $('spline-danger').value = String(dangerPct);
+  $('val-spline-danger').textContent = `${dangerPct}%`;
   const mainActions = $('spline-main-actions');
   const branchActions = $('spline-branch-actions');
   if (mainActions) mainActions.classList.toggle('hidden', target.kind !== 'main');
@@ -2347,6 +2366,7 @@ function renderBranchesInspector() {
     const wo = br.wallOffset ?? 44;
     const mix = getBranchTerrainMix(br);
     const rockyPct = Math.round(mix * 100);
+    const dangerPct = Math.round(clamp(Number(br.danger) || 0, 0, 1) * 100);
     const card = document.createElement('div');
     card.className = 'item-card';
     card.dataset.branchCard = String(idx);
@@ -2361,6 +2381,10 @@ function renderBranchesInspector() {
       <div class="field-row" data-tooltip="Pavement-to-Rocky terrain mix (0% = 100% Pavement, 50% = 50/50 like Main Spline, 100% = 100% Rocky). Drives AI build path picking and stamped surface texture.">
         <label>Terrain Mix <span data-br-mix-label="${idx}">${formatTerrainMixLabel(mix)}</span></label>
         <input type="range" min="0" max="100" value="${rockyPct}" data-br-idx="${idx}" data-br-mix="1" />
+      </div>
+      <div class="field-row" data-tooltip="AI route danger (0% = safe). Low-quality rigs, weaker drivers and damaged cars avoid dangerous routes; the best rigs and drivers ignore it.">
+        <label>Danger <span data-br-danger-label="${idx}">${dangerPct}%</span></label>
+        <input type="range" min="0" max="100" value="${dangerPct}" data-br-idx="${idx}" data-br-danger="1" />
       </div>
       <div class="field-row" data-tooltip="Peak hill elevation (world units) added at the branch midpoint as a smooth arch during asset generation.">
         <label>Crest H</label>
@@ -2490,6 +2514,31 @@ function renderBranchesInspector() {
       state.splineTarget = `branch:${idx}`;
       syncSplineTargetControls();
       render2D();
+    });
+    slider.addEventListener('change', () => {
+      if (beforeSnap) {
+        pushUndo(beforeSnap);
+        beforeSnap = null;
+      }
+    });
+  });
+
+  list.querySelectorAll('[data-br-danger]').forEach((slider) => {
+    let beforeSnap = null;
+    slider.addEventListener('pointerdown', () => {
+      beforeSnap = captureSnapshot(['mapDef']);
+    });
+    slider.addEventListener('input', () => {
+      if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+      const idx = Number(slider.dataset.brIdx);
+      const br = state.mapDef.branches[idx];
+      if (!br) return;
+      const pct = clamp(Math.round(Number(slider.value) || 0), 0, 100);
+      br.danger = pct / 100;
+      const lbl = list.querySelector(`[data-br-danger-label="${idx}"]`);
+      if (lbl) lbl.textContent = `${pct}%`;
+      state.splineTarget = `branch:${idx}`;
+      syncSplineTargetControls();
     });
     slider.addEventListener('change', () => {
       if (beforeSnap) {
@@ -2673,14 +2722,10 @@ function setMode(mode) {
     setLayerVis('spline', true);
   } else if (mode === 'structure' && !state.layers.structures.visible) {
     setLayerVis('structures', true);
-  } else if (mode === 'dummycar' && !state.layers.dummyCars.visible) {
-    setLayerVis('dummyCars', true);
-  } else if (mode === 'flagpole' && !state.layers.flagPoles.visible) {
-    setLayerVis('flagPoles', true);
   }
   if (mode === 'structure') structureTool.syncPanel();
-  if (mode === 'dummycar') dummyCarTool.syncPanel();
-  if (mode === 'flagpole') flagPoleTool.syncPanel();
+  if (mode === 'props') propsTool.onEnter();
+  else soundEmitterTool.stopPreview();
   if (mode === 'spline') scheduleGradePreview();
   render2D();
 }
@@ -3057,6 +3102,37 @@ function bindUI() {
   bindSplineSizingSlider('spline-halfwidth', 'val-spline-halfwidth', 'trackHalfWidth', 'halfWidth', 'meta-halfwidth', [12, 120], [12, 80]);
   bindSplineSizingSlider('spline-walloffset', 'val-spline-walloffset', 'wallOffset', 'wallOffset', 'meta-walloffset', [20, 180], [18, 120]);
 
+  // Route danger (AI risk) of the active spline: mainDanger on the map, danger on a branch.
+  {
+    let beforeSnap = null;
+    const slider = $('spline-danger');
+    slider.addEventListener('pointerdown', () => {
+      if (state.mapDef) beforeSnap = captureSnapshot(['mapDef']);
+    });
+    slider.addEventListener('input', (e) => {
+      if (!state.mapDef) return;
+      if (!beforeSnap) beforeSnap = captureSnapshot(['mapDef']);
+      const pct = clamp(Math.round(Number(e.target.value) || 0), 0, 100);
+      const target = getActiveSplineTarget();
+      if (target.kind === 'branch') {
+        target.branch.danger = pct / 100;
+        const brSlider = $('branches-list').querySelector(`[data-br-idx="${target.idx}"][data-br-danger="1"]`);
+        if (brSlider) brSlider.value = String(pct);
+        const brLabel = $('branches-list').querySelector(`[data-br-danger-label="${target.idx}"]`);
+        if (brLabel) brLabel.textContent = `${pct}%`;
+      } else {
+        state.mapDef.mainDanger = pct / 100;
+      }
+      $('val-spline-danger').textContent = `${pct}%`;
+    });
+    slider.addEventListener('change', () => {
+      if (beforeSnap) {
+        pushUndo(beforeSnap);
+        beforeSnap = null;
+      }
+    });
+  }
+
   // Road grading controls: stored per spline in `grade`, unchecked features keep their values.
   const editActiveGrade = (mutate) => {
     const target = getActiveSplineTarget();
@@ -3260,6 +3336,7 @@ function bindUI() {
       rocky: true,
       windingLow: false,
       crestHeight: 5,
+      danger: 0,
       points: [
         { x: Math.round(c - 120), y: Math.round(c - 60) },
         { x: Math.round(c), y: Math.round(c) },
@@ -3370,8 +3447,17 @@ async function boot() {
   structureTool.bindPanel();
   dummyCarTool.bindPanel();
   flagPoleTool.bindPanel();
+  lightPostTool.bindPanel();
+  soundEmitterTool.bindPanel();
+  propsTool.bindPanel();
   resize2DCanvas();
-  await Promise.all([refreshMapList(), structureTool.loadTextureList(), flagPoleTool.loadImageList()]);
+  await Promise.all([
+    refreshMapList(),
+    structureTool.loadTextureList(),
+    flagPoleTool.loadImageList(),
+    lightPostTool.loadImageList(),
+    soundEmitterTool.loadSoundList(),
+  ]);
   const firstVal = $('map-select').value;
   if (firstVal && firstVal.includes(':')) {
     const [source, id] = firstVal.split(':');

@@ -27,6 +27,7 @@ import {
   spawnTrackBoulders,
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
+import { prepareRouteBakes, routeBakeDigest } from './route-bake.js';
 import { stepWorld } from './sim/world-step.js';
 import { getSimCompatHash } from './sim/compat.js';
 export { stepWorld, quantizeRacerState, quantizeWorld } from './sim/world-step.js';
@@ -431,7 +432,9 @@ export function computeTrackBufferDigest(track) {
   }
 
   const hex = (h) => h.toString(16).padStart(8, '0');
-  const combined = [hSurf, hHeight, hMud, hScenery, hWater, hStruct].map(hex).join(':');
+  // AI route choice: baked route key (spline geometry, buffers, benchmark builds) and danger values.
+  const routeHash = Array.isArray(track.branches) && track.mapDef ? routeBakeDigest(track) : '00000000';
+  const combined = [...[hSurf, hHeight, hMud, hScenery, hWater, hStruct].map(hex), routeHash].join(':');
   return {
     mapId: track.mapDef ? track.mapDef.id : null,
     isRain: Boolean(track.isRain),
@@ -444,6 +447,7 @@ export function computeTrackBufferDigest(track) {
     sceneryHash: hScenery.toString(16).padStart(8, '0'),
     waterHash: hex(hWater),
     structureHash: hex(hStruct),
+    routeHash,
     combined,
   };
 }
@@ -601,6 +605,8 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
   if (!mapDef) {
     return { ok: false, code: 'UNKNOWN_MAP', error: `Unknown mapId: ${descriptor.mapId}` };
   }
+  // Load (or bake) the AI route costs before the first tick, never mid-race.
+  prepareRouteBakes(track);
 
   // Defensive: races never carry vehicle/trailer cargo or an installed trailer.
   const p1Detached = detachRaceExtras(descriptor.p1Build, null);

@@ -45,8 +45,7 @@
           <button class="mode-btn" data-mode="scenery">Scenery</button>
           <button class="mode-btn" data-mode="spline">Splines</button>
           <button class="mode-btn" data-mode="structure">Structures</button>
-          <button class="mode-btn" data-mode="dummycar">Dummy Cars</button>
-          <button class="mode-btn" data-mode="flagpole">Flag Poles</button>
+          <button class="mode-btn" data-mode="props" title="Flag poles, light posts and dummy cars">Props</button>
           <button class="mode-btn" data-mode="camera">3D Cam Pos</button>
         </div>
         <div class="divider"></div>
@@ -228,6 +227,10 @@
         <div class="field-row">
           <label>Default Wall Offset <span id="val-spline-walloffset">76</span>px</label>
           <input id="spline-walloffset" type="range" min="20" max="180" value="76" />
+        </div>
+        <div class="field-row" data-tooltip="AI route danger for the active spline (main road between branches, or this branch). Low-quality rigs, weaker drivers and damaged cars avoid dangerous routes; the best rigs and drivers ignore it. Saved with the map; route costs are baked on save.">
+          <label>Route Danger <span id="val-spline-danger">0%</span></label>
+          <input id="spline-danger" type="range" min="0" max="100" value="0" />
         </div>
         <div class="divider"></div>
         <div class="field-row">
@@ -422,6 +425,19 @@
           </div>
         </div>
         <div class="field-row">
+          <label>Foundation Height <span data-sval="foundationHeight">None</span></label>
+          <input type="range" min="0" max="40" step="1" data-sprop="foundationHeight" />
+        </div>
+        <div class="field-row">
+          <label>Foundation Texture</label>
+          <div class="tex-pick-row">
+            <span class="tex-thumb" data-tex-thumb="foundationTexture"></span>
+            <select data-sprop="foundationTexture" class="tex-select"></select>
+            <button class="btn btn-sm" data-upload-slot="foundationTexture" title="Upload a texture image file">Upload…</button>
+          </div>
+        </div>
+        <p class="hint">The foundation is a tiled block under the walls, raised from the lowest ground point. The walls (and any Fit image) start on top of it.</p>
+        <div class="field-row">
           <label>Texture Scale <span data-sval="texScale">24</span> units / tile</label>
           <input type="range" min="4" max="128" step="1" data-sprop="texScale" />
         </div>
@@ -435,13 +451,119 @@
         <p class="hint">Textures live in public/assets/structures/. Each structure sits on the lowest ground point under its footprint.</p>
       </section>
 
-      <!-- Dummy Cars (parked vehicles with simple collision) -->
-      <section class="panel tool-section hidden" data-for-mode="dummycar">
-        <div class="panel-title">Dummy Cars</div>
-        <div class="submode-grid" id="dcar-tool-buttons">
-          <button class="sub-btn active" data-dtool="select">Select / Move</button>
-          <button class="sub-btn" data-dtool="place">Place New</button>
+      <!-- Props: flag poles, light posts, dummy cars and sound emitters -->
+      <section class="panel tool-section hidden" data-for-mode="props">
+        <div class="panel-title">Props</div>
+        <div class="submode-grid prop-kind-grid" id="prop-kind-buttons">
+          <button class="sub-btn active" data-prop-kind="flagpole">Flag Poles</button>
+          <button class="sub-btn" data-prop-kind="lightpost">Light Posts</button>
+          <button class="sub-btn" data-prop-kind="dummycar">Dummy Cars</button>
+          <button class="sub-btn" data-prop-kind="soundemitter">Sound Emitters</button>
         </div>
+        <div class="submode-grid" id="prop-tool-buttons" style="margin-top:5px">
+          <button class="sub-btn active" data-ptool="select">Select / Move</button>
+          <button class="sub-btn" data-ptool="place">Place New</button>
+        </div>
+        <p class="hint">Click any prop on the map to edit it. Place New adds the kind picked above.</p>
+        <div class="divider"></div>
+
+      <!-- Flag Poles (pole collider + flag waving in the wind) -->
+      <div data-prop-panel="flagpole">
+        <p class="hint">
+          The flag flies along the heading (always 15&deg; steps). Drag pole or flag: move (Shift = 8px grid) &bull;
+          Round handle (flag end) / Ctrl+Wheel / R, Shift+R: turn &bull; Arrows: nudge &bull;
+          Ctrl+D: duplicate &bull; Del or Right-click: delete
+        </p>
+        <div class="field-row">
+          <label id="fpole-props-label">New Flag Pole Settings</label>
+        </div>
+        <canvas id="fpole-preview" width="200" height="96" style="display:block;margin:0 auto 6px;background:rgba(120,160,210,0.18);border-radius:4px"></canvas>
+        <div class="field-row">
+          <label>Flag Image</label>
+          <div style="display:flex;gap:5px">
+            <select id="fpole-image" style="flex:1;min-width:0"></select>
+            <button id="btn-fpole-upload" class="btn btn-sm" title="Upload an image file to public/assets/flags/">Upload&hellip;</button>
+          </div>
+          <input id="fpole-image-file" type="file" accept="image/*" class="hidden" />
+        </div>
+        <div class="field-row">
+          <label>Pole Height (world units)</label>
+          <input id="fpole-height" type="number" min="6" max="160" step="1" value="32" />
+        </div>
+        <div class="field-row">
+          <label>Heading <span id="fpole-angle-val">0</span>&deg;</label>
+          <input type="range" min="0" max="345" step="15" id="fpole-angle" />
+        </div>
+        <div id="fpole-info" class="hint"></div>
+        <div id="fpole-selected-actions" class="btn-row hidden" style="margin-top:6px">
+          <button id="btn-fpole-duplicate" class="btn btn-sm">Duplicate</button>
+          <button id="btn-fpole-deselect" class="btn btn-sm">Deselect</button>
+          <button id="btn-fpole-delete" class="btn btn-sm btn-danger">Delete</button>
+        </div>
+        <p class="hint">Images live in public/assets/flags/. The pole blocks racers (thin collider the height of the pole); the flag is decoration. A dummy car is 8 units tall.</p>
+      </div>
+
+      <!-- Light Posts (post collider + lamp lighting the ground like headlights) -->
+      <div data-prop-panel="lightpost" class="hidden">
+        <p class="hint">
+          Drag post: move (Shift = 8px grid) &bull; Square handle (behind the post) / Ctrl+Wheel / R, Shift+R: turn (15&deg; steps) &bull;
+          Orange handle: aim the lamp (rotation + pitch) &bull; Arrows: nudge &bull; Ctrl+D: duplicate &bull; Del or Right-click: delete
+        </p>
+        <div class="field-row">
+          <label id="lpost-props-label">New Light Post Settings</label>
+        </div>
+        <canvas id="lpost-preview" width="200" height="96" style="display:block;margin:0 auto 6px;background:rgba(20,26,40,0.55);border-radius:4px"></canvas>
+        <div class="field-row">
+          <label>Lamp Image (a panel on top of the post, facing its rotation)</label>
+          <div style="display:flex;gap:5px">
+            <select id="lpost-image" style="flex:1;min-width:0"></select>
+            <button id="btn-lpost-upload" class="btn btn-sm" title="Upload an image file to public/assets/lights/">Upload&hellip;</button>
+          </div>
+          <input id="lpost-image-file" type="file" accept="image/*" class="hidden" />
+        </div>
+        <div class="field-row">
+          <label>Post Height (world units)</label>
+          <input id="lpost-height" type="number" min="6" max="160" step="1" value="36" />
+        </div>
+        <div class="field-row">
+          <label>Post Rotation <span id="lpost-angle-val">0</span>&deg;</label>
+          <input type="range" min="0" max="345" step="15" id="lpost-angle" />
+        </div>
+        <div class="field-row">
+          <label>Post Pitch (tips the lamp image down) <span id="lpost-image-pitch-val">0</span>&deg;</label>
+          <input type="range" min="0" max="90" step="1" id="lpost-image-pitch" />
+        </div>
+        <div class="divider"></div>
+        <div class="field-row">
+          <label>Light Rotation (from post) <span id="lpost-light-angle-val">0</span>&deg;</label>
+          <input type="range" min="-180" max="180" step="1" id="lpost-light-angle" />
+        </div>
+        <div class="field-row">
+          <label>Light Pitch (below horizon) <span id="lpost-light-pitch-val">70</span>&deg;</label>
+          <input type="range" min="0" max="90" step="1" id="lpost-light-pitch" />
+        </div>
+        <div class="field-row">
+          <label>Light Area (beam half-angle) <span id="lpost-light-area-val">40</span>&deg;</label>
+          <input type="range" min="5" max="80" step="1" id="lpost-light-area" />
+        </div>
+        <div class="field-row">
+          <label>Light Strength <span id="lpost-light-strength-val">1.00</span></label>
+          <input type="range" min="0" max="3" step="0.05" id="lpost-light-strength" />
+        </div>
+        <div class="field-row">
+          <label><input type="checkbox" id="lpost-night-only" checked /> Only on at night</label>
+        </div>
+        <div id="lpost-info" class="hint"></div>
+        <div id="lpost-selected-actions" class="btn-row hidden" style="margin-top:6px">
+          <button id="btn-lpost-duplicate" class="btn btn-sm">Duplicate</button>
+          <button id="btn-lpost-deselect" class="btn btn-sm">Deselect</button>
+          <button id="btn-lpost-delete" class="btn btn-sm btn-danger">Delete</button>
+        </div>
+        <p class="hint">Images live in public/assets/lights/. The post blocks racers (thin collider); the lamp lights the ground, structures and sprites the same way headlights do. Switch the 3D view to Night to preview. A dummy car is 8 units tall.</p>
+      </div>
+
+      <!-- Dummy Cars (parked vehicles with simple collision) -->
+      <div data-prop-panel="dummycar" class="hidden">
         <label class="check-row">
           <input id="dcar-snap" type="checkbox" checked />
           Snap heading to 15&deg; (hold Alt to bypass)
@@ -477,48 +599,44 @@
           <button id="btn-dcar-delete" class="btn btn-sm btn-danger">Delete</button>
         </div>
         <p class="hint">Collision is a car-length capsule (two circles along the heading). Racers that fly higher than the roof pass over.</p>
-      </section>
+      </div>
 
-      <!-- Flag Poles (pole collider + flag waving in the wind) -->
-      <section class="panel tool-section hidden" data-for-mode="flagpole">
-        <div class="panel-title">Flag Poles</div>
-        <div class="submode-grid" id="fpole-tool-buttons">
-          <button class="sub-btn active" data-ftool="select">Select / Move</button>
-          <button class="sub-btn" data-ftool="place">Place New</button>
-        </div>
+      <!-- Sound Emitters (looping ambient sounds, audio only) -->
+      <div data-prop-panel="soundemitter" class="hidden">
         <p class="hint">
-          The flag flies along the heading (always 15&deg; steps). Drag pole or flag: move (Shift = 8px grid) &bull;
-          Round handle (flag end) / Ctrl+Wheel / R, Shift+R: turn &bull; Arrows: nudge &bull;
-          Ctrl+D: duplicate &bull; Del or Right-click: delete
+          Drag speaker: move (Shift = 8px grid) &bull; Square handle on the circle / Ctrl+Wheel: distance &bull;
+          Arrows: nudge &bull; Ctrl+D: duplicate &bull; Del or Right-click: delete
         </p>
-        <div class="divider"></div>
         <div class="field-row">
-          <label id="fpole-props-label">New Flag Pole Settings</label>
+          <label id="semit-props-label">New Sound Emitter Settings</label>
         </div>
-        <canvas id="fpole-preview" width="200" height="96" style="display:block;margin:0 auto 6px;background:rgba(120,160,210,0.18);border-radius:4px"></canvas>
         <div class="field-row">
-          <label>Flag Image</label>
+          <label>Sound File</label>
           <div style="display:flex;gap:5px">
-            <select id="fpole-image" style="flex:1;min-width:0"></select>
-            <button id="btn-fpole-upload" class="btn btn-sm" title="Upload an image file to public/assets/flags/">Upload&hellip;</button>
+            <select id="semit-sound" style="flex:1;min-width:0"></select>
+            <button id="btn-semit-upload" class="btn btn-sm" title="Upload a WAV, MP3 or OGG file to public/assets/sounds/">Upload&hellip;</button>
           </div>
-          <input id="fpole-image-file" type="file" accept="image/*" class="hidden" />
+          <input id="semit-sound-file" type="file" accept=".wav,.mp3,.ogg,audio/wav,audio/mpeg,audio/ogg" class="hidden" />
         </div>
         <div class="field-row">
-          <label>Pole Height (world units)</label>
-          <input id="fpole-height" type="number" min="6" max="160" step="1" value="32" />
+          <label>Distance <span id="semit-distance-val">160</span> (world units)</label>
+          <input type="range" min="20" max="800" step="5" id="semit-distance" />
         </div>
         <div class="field-row">
-          <label>Heading <span id="fpole-angle-val">0</span>&deg;</label>
-          <input type="range" min="0" max="345" step="15" id="fpole-angle" />
+          <label>Volume <span id="semit-volume-val">80</span>%</label>
+          <input type="range" min="0" max="100" step="1" id="semit-volume" />
         </div>
-        <div id="fpole-info" class="hint"></div>
-        <div id="fpole-selected-actions" class="btn-row hidden" style="margin-top:6px">
-          <button id="btn-fpole-duplicate" class="btn btn-sm">Duplicate</button>
-          <button id="btn-fpole-deselect" class="btn btn-sm">Deselect</button>
-          <button id="btn-fpole-delete" class="btn btn-sm btn-danger">Delete</button>
+        <div class="btn-row" style="margin-bottom:6px">
+          <button id="btn-semit-preview" class="btn btn-sm">&#9654; Preview</button>
         </div>
-        <p class="hint">Images live in public/assets/flags/. The pole blocks racers (thin collider the height of the pole); the flag is decoration. A dummy car is 8 units tall.</p>
+        <div id="semit-info" class="hint"></div>
+        <div id="semit-selected-actions" class="btn-row hidden" style="margin-top:6px">
+          <button id="btn-semit-duplicate" class="btn btn-sm">Duplicate</button>
+          <button id="btn-semit-deselect" class="btn btn-sm">Deselect</button>
+          <button id="btn-semit-delete" class="btn btn-sm btn-danger">Delete</button>
+        </div>
+        <p class="hint">Sounds live in public/assets/sounds/ and loop forever. In game the sound plays at full volume near the speaker (the filled disc) and fades to silence at the dashed circle. It is audio only: racers drive straight through.</p>
+      </div>
       </section>
 
       <!-- 3D Camera Teleport Mode -->
@@ -567,6 +685,14 @@
           <div class="layer-row">
             <label><input type="checkbox" data-layer-vis="flagPoles" checked /> Flag Poles</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="flagPoles" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="lightPosts" checked /> Light Posts</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="lightPosts" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="soundEmitters" checked /> Sound Emitters</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="soundEmitters" />
           </div>
           <div class="layer-row">
             <label><input type="checkbox" data-layer-vis="grid" /> 64px Grid</label>

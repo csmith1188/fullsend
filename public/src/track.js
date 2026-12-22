@@ -17,9 +17,15 @@ import {
 } from './structures.js';
 import { buildDummyCars } from './dummy-cars.js';
 import { buildFlagPoles } from './flag-poles.js';
+import { buildLightPosts } from './light-posts.js';
 import { minLaunchSpeedToClear } from './sim/jump-predictor.js';
 
 const STRUCTURE_GRID_CELL = 32;
+
+function clampDanger(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+}
 
 export class Track {
   constructor(trackSurface, trackHeight, mapDef = MAPS[0], trackMud = null, trackScenery = null) {
@@ -77,6 +83,9 @@ export class Track {
         wallOffset: defWallOff,
         rocky: terrainMix >= 0.75 || Boolean(bDef.rocky),
         crestHeight: bDef.crestHeight || 0,
+        // Manual risk (map editor slider, 0..1); the baked route costs are read from def.bake
+        // through route-bake.js getRouteBake, which checks them against this track.
+        danger: clampDanger(bDef.danger),
         pts,
         length,
         entryT: entry.t,
@@ -92,6 +101,8 @@ export class Track {
         mainSegLength,
       };
     });
+
+    this.mainDanger = clampDanger(mapDef.mainDanger);
 
     const padSpots = mapDef.boostPads || [];
     this.boostPads = padSpots.map((spot) => {
@@ -128,6 +139,10 @@ export class Track {
     // Flag poles: thin colliders on the ground incl. roofs; the flag is cosmetic.
     this.flagPoles = [];
     this.setFlagPoles(mapDef.flagPoles || []);
+
+    // Light posts: thin colliders like flag poles; the lamp and its light are cosmetic.
+    this.lightPosts = [];
+    this.setLightPosts(mapDef.lightPosts || []);
   }
 
   /**
@@ -141,6 +156,19 @@ export class Track {
       for (const c of pole.collision) this.collidableScenery.push(c);
     }
     return this.flagPoles;
+  }
+
+  /**
+   * (Re)build light posts. Each post's collision circle lives in collidableScenery
+   * (type LIGHT_POST), so physics and AI treat it like other static obstacles.
+   */
+  setLightPosts(defs) {
+    this.collidableScenery = this.collidableScenery.filter((s) => !s.lightPost);
+    this.lightPosts = buildLightPosts(defs, (x, y) => this.getHeightAt(x, y));
+    for (const post of this.lightPosts) {
+      for (const c of post.collision) this.collidableScenery.push(c);
+    }
+    return this.lightPosts;
   }
 
   /**

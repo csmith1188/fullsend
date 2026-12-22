@@ -89,7 +89,7 @@ Any edit to a rule module changes `SIM_COMPAT_HASH` (`public/src/sim/compat.js`)
 
 When you change physics on purpose:
 
-1. Bump `PHYSICS_REVISION` in `sim/compat.js` so the hash's readable part says what changed.
+1. Bump `PHYSICS_REVISION` in `sim/constants.js` so the hash's readable part says what changed, then run `npm run bake-routes`: the AI's baked route costs are keyed on it.
 2. Run `npm run test:physics` and the physics-lab tools above; report before/after.
 3. If lap times moved, re-measure `MAP_PAR_TIMES` and update **both** copies (`routes/api.js`, `server/leaderboard-service.mjs`). `tools/test-leaderboard-version.mjs` fails if they differ.
 4. Ask the owner whether `SIM_PROTOCOL_VERSION` should move. It is also the leaderboard `physics_version`, so moving it archives every current board.

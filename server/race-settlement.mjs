@@ -46,7 +46,7 @@ import {
   ensureCareer,
 } from './player-service.mjs';
 import { recordLedger, CONTEST_START_HOUR, TOURNAMENT_FIRST_RACE_HOUR, RACE_END_HOUR, logCareerEvent, formatOrdinal } from '../public/src/career-calendar.js';
-import { contestMapIndex, bumpCareerStat, recordContestWin, recordTournamentWin, isRainyDay } from '../public/src/career-calendar.js';
+import { contestMapIndex, bumpCareerStat, recordContestWin, recordTournamentWin, isRainyDay, dayIndex } from '../public/src/career-calendar.js';
 import { DNF_REASONS } from '../public/src/config.js';
 
 function cupDisplayName(cupId) {
@@ -671,6 +671,7 @@ export async function startTournamentSession(db, {
       p2BuildId: p2Build ? p2Build.id : null,
       standings,
       startedAt: Date.now(),
+      careerDay: dayIndex(ensureCareer(state)),
       extras: descriptor.extras || null,
       racePool,
       startIntegrityByBuild: poiIntegrity,
@@ -865,6 +866,7 @@ export async function startContestSession(db, {
       p2BuildId: p2Build ? p2Build.id : null,
       extras: descriptor.extras || null,
       startedAt: Date.now(),
+      careerDay: dayIndex(ensureCareer(state)),
     };
 
     let savedPlayer = state;

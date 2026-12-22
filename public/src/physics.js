@@ -3044,6 +3044,8 @@ export function resolveSceneryCollisions(racer, track, particles = null) {
         ? [dummyColorToHex(s.dummyCar.color), '#bfe4ff', '#2a2a30', dummyColorToHex(s.dummyCar.color)]
         : s.flagPole
           ? ['#d8dce2', '#9aa2ac', '#f0c850', '#6e7680']
+          : s.lightPost
+          ? ['#5a6068', '#3a3f46', '#ffe7a8', '#8a9099']
           : isTree
           ? ['#6b4428', '#3e6e2e', '#62993e', '#472c18']
           : ['#9c9186', '#c2b6a8', '#6e645b', '#d6b084'];

@@ -19,6 +19,10 @@ export const DAY_END_HOUR = 24; // Midnight rolls the calendar; clock continues 
 export const NOON_HOUR = 12;
 /** Refreshing or losing the connection while out of the garage costs this many career hours. */
 export const RECONNECT_PENALTY_HOURS = 2;
+/** Only a page that comes back within this many real seconds of last being seen pays the penalty. */
+export const RECONNECT_PENALTY_WINDOW_SEC = 60;
+/** While away, the client re-confirms it is still out this often (real milliseconds). */
+export const CAREER_AWAY_HEARTBEAT_MS = 10000;
 /** Open-world pace: 1 real second advances this many career minutes. */
 export const GAME_MINUTES_PER_REAL_SECOND = 2;
 export const RAINFOREST_SHIP_DAYS = 2;
@@ -506,8 +510,8 @@ export function sanitizeCareer(raw) {
       ? raw.dayLog.map(sanitizeDayEvent).filter(Boolean).slice(-DAY_LOG_CAP)
       : [],
     morningReport: sanitizeMorningReport(raw.morningReport),
-    // Set while the player is out in Cedar Valley; a new page session that finds it set
-    // pays RECONNECT_PENALTY_HOURS (server/player-service.mjs applyReconnectPenaltyOnState).
+    // Set while the player is out in Cedar Valley; a new page session that finds it set within
+    // RECONNECT_PENALTY_WINDOW_SEC pays RECONNECT_PENALTY_HOURS (applyReconnectPenaltyOnState).
     awayFromGarage: Boolean(raw.awayFromGarage),
     crateSync: sanitizeCrateSync(raw.crateSync),
     stats: sanitizeCareerStats(raw.stats),

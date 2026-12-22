@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
 import { writeCupTrophies } from './generate-cup-trophies.mjs';
 import {
@@ -2536,3 +2537,15 @@ if (minivanOnly) {
 }
 
 writeCupTrophies();
+
+// New map PNGs change what the AI's baked route costs were measured on: rebake those maps.
+if (!spritesOnly && !minivanOnly && !trailersOnly) {
+  const regenerated = MAPS
+    .filter((m) => (!filterCup || (m.cup || 'green-circle') === filterCup) && (!filterMap || m.id === filterMap))
+    .filter((m) => (m.branches || []).length > 0)
+    .map((m) => m.id);
+  if (regenerated.length > 0) {
+    const res = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'route-bake', 'bake-maps.mjs'), ...regenerated, '--quiet'], { stdio: 'inherit' });
+    if (res.status !== 0) console.error('Route bake failed: run npm run bake-routes');
+  }
+}

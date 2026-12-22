@@ -1,0 +1,205 @@
+{
+  "stadium-bleachers": {
+    "label": "Stadium Bleachers",
+    "width": 240,
+    "depth": 84,
+    "height": 20,
+    "peakHeight": 40,
+    "ridgePos": 1,
+    "wallTexture": "bleachers-back.png",
+    "roofTexture": "bleachers-crowd.png",
+    "texScale": 40,
+    "walls": {
+      "front": {
+        "texture": "bleachers-front.png",
+        "fit": true
+      },
+      "back": {
+        "texture": "bleachers-back.png",
+        "fit": true
+      },
+      "left": {
+        "texture": "bleachers-left.png",
+        "fit": true
+      },
+      "right": {
+        "texture": "bleachers-right.png",
+        "fit": true
+      }
+    }
+  },
+  "home-ranch": {
+    "label": "Cream Siding Ranch Home",
+    "width": 112,
+    "depth": 72,
+    "height": 36,
+    "peakHeight": 18,
+    "ridgePos": 0.5,
+    "wallTexture": "home-ranch-end.png",
+    "roofTexture": "shingles.png",
+    "texScale": 24,
+    "walls": {
+      "front": {
+        "texture": "home-ranch-front.png",
+        "fit": true
+      },
+      "back": {
+        "texture": "home-ranch-back.png",
+        "fit": true
+      },
+      "left": {
+        "texture": "home-ranch-end.png",
+        "fit": true
+      },
+      "right": {
+        "texture": "home-ranch-end.png",
+        "fit": true
+      }
+    }
+  },
+  "home-brick": {
+    "label": "Two-Story Brick Home",
+    "width": 108,
+    "depth": 78,
+    "height": 60,
+    "peakHeight": 18,
+    "ridgePos": 0.5,
+    "wallTexture": "home-brick-end.png",
+    "roofTexture": "shingles.png",
+    "texScale": 24,
+    "walls": {
+      "front": {
+        "texture": "home-brick-front.png",
+        "fit": true
+      },
+      "back": {
+        "texture": "home-brick-back.png",
+        "fit": true
+      },
+      "left": {
+        "texture": "home-brick-end.png",
+        "fit": true
+      },
+      "right": {
+        "texture": "home-brick-end.png",
+        "fit": true
+      }
+    }
+  },
+  "trailer-tan": {
+    "label": "Tan Mobile Home",
+    "width": 136,
+    "depth": 44,
+    "height": 34,
+    "peakHeight": 7,
+    "ridgePos": 0.5,
+    "wallTexture": "trailer-tan-end.png",
+    "roofTexture": "corrugated-metal.png",
+    "texScale": 24,
+    "walls": {
+      "front": {
+        "texture": "trailer-tan-front.png",
+        "fit": true
+      },
+      "back": {
+        "texture": "trailer-tan-back.png",
+        "fit": true
+      },
+      "left": {
+        "texture": "trailer-tan-end.png",
+        "fit": true
+      },
+      "right": {
+        "texture": "trailer-tan-end.png",
+        "fit": true
+      }
+    }
+  },
+  "trailer-blue": {
+    "label": "Blue Mobile Home",
+    "width": 136,
+    "depth": 44,
+    "height": 34,
+    "peakHeight": 7,
+    "ridgePos": 0.5,
+    "wallTexture": "trailer-blue-end.png",
+    "roofTexture": "shingles.png",
+    "texScale": 24,
+    "walls": {
+      "front": {
+        "texture": "trailer-blue-front.png",
+        "fit": true
+      },
+      "back": {
+        "texture": "trailer-blue-back.png",
+        "fit": true
+      },
+      "left": {
+        "texture": "trailer-blue-end.png",
+        "fit": true
+      },
+      "right": {
+        "texture": "trailer-blue-end.png",
+        "fit": true
+      }
+    }
+  },
+  "autoparts-store": {
+    "label": "Auto Parts Store",
+    "width": 150,
+    "depth": 80,
+    "height": 45,
+    "peakHeight": 0,
+    "ridgePos": 0.5,
+    "wallTexture": "autoparts-end.png",
+    "roofTexture": "tar-roof.png",
+    "texScale": 24,
+    "walls": {
+      "front": {
+        "texture": "autoparts-front.png",
+        "fit": true
+      },
+      "back": {
+        "texture": "autoparts-back.png",
+        "fit": true
+      },
+      "left": {
+        "texture": "autoparts-end.png",
+        "fit": true
+      },
+      "right": {
+        "texture": "autoparts-end.png",
+        "fit": true
+      }
+    }
+  },
+  "offroad-park-office": {
+    "label": "Off-Road Park Office",
+    "width": 104,
+    "depth": 64,
+    "height": 38,
+    "peakHeight": 14,
+    "ridgePos": 0.5,
+    "wallTexture": "offroad-office-end.png",
+    "roofTexture": "cvg-roof.png",
+    "texScale": 24,
+    "walls": {
+      "front": {
+        "texture": "offroad-office-front.png",
+        "fit": true
+      },
+      "back": {
+        "texture": "offroad-office-back.png",
+        "fit": true
+      },
+      "left": {
+        "texture": "offroad-office-end.png",
+        "fit": true
+      },
+      "right": {
+        "texture": "offroad-office-end.png",
+        "fit": true
+      }
+    }
+  }
+}

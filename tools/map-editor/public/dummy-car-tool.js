@@ -435,9 +435,6 @@ export function createDummyCarTool(deps) {
         ? `${look.name} at (${Math.round(props.x)}, ${Math.round(props.y)}) • ${n} dummy car${n === 1 ? '' : 's'} on this map`
         : `${n} dummy car${n === 1 ? '' : 's'} on this map. Choose "Place New" and click the map.`;
     }
-    document.querySelectorAll('#dcar-tool-buttons [data-dtool]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.dtool === tool.mode);
-    });
     drawPreview();
   }
 
@@ -493,12 +490,6 @@ export function createDummyCarTool(deps) {
       col.addEventListener('input', () => applyProp((d) => { d.color = col.value; }, true));
       col.addEventListener('change', () => applyProp((d) => { d.color = col.value; }));
     }
-    document.querySelectorAll('#dcar-tool-buttons [data-dtool]').forEach((b) => {
-      b.addEventListener('click', () => {
-        tool.mode = b.dataset.dtool;
-        syncPanel();
-      });
-    });
     const snap = $('dcar-snap');
     if (snap) {
       snap.addEventListener('change', () => {
@@ -535,6 +526,11 @@ export function createDummyCarTool(deps) {
     bindPanel,
     syncPanel,
     onMapDefReplaced,
+    hitTest,
+    deselect: () => setSelected(-1),
+    setToolMode(mode) {
+      tool.mode = mode;
+    },
     get selected() {
       return tool.selected;
     },

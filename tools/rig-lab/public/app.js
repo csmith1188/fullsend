@@ -95,6 +95,26 @@ function setSurface(s) {
 for (const b of surfSeg.querySelectorAll('button')) b.addEventListener('click', () => setSurface(b.dataset.s));
 setSurface('PAVEMENT');
 
+// Sim speed: a log2 slider (0.05x to 4x) shared by scenario playback and the rig views' animation.
+const simRate = $('scen-rate');
+const SIM_RATE_MARKS = [0.1, 0.25, 0.5, 1, 2, 4];
+let simRateValue = 1;
+function syncSimRate() {
+  let r = 2 ** Number(simRate.value);
+  const mark = SIM_RATE_MARKS.find((v) => Math.abs(Math.log2(v / r)) < 0.08);
+  if (mark) r = mark;
+  simRateValue = r;
+  $('scen-rate-label').textContent = `${r < 0.1 ? r.toFixed(2) : r < 1 ? Number(r.toFixed(2)) : Number(r.toFixed(1))}x`;
+  simRate.closest('label').classList.toggle('slow', r < 1);
+  rigView.setTimeScale(r);
+}
+simRate.addEventListener('input', syncSimRate);
+simRate.addEventListener('dblclick', () => {
+  simRate.value = '0';
+  syncSimRate();
+});
+syncSimRate();
+
 const animate = $('animate-travel');
 animate.addEventListener('change', () => rigView.setAnimate(animate.checked));
 rigView.setAnimate(animate.checked);
@@ -144,7 +164,6 @@ initScenarioView({
     time: $('scen-time'),
     play: $('scen-play'),
     restart: $('scen-restart'),
-    rate: $('scen-rate'),
     body: $('scen-body'),
     view: $('scen-view'),
     strip: $('scen-strip'),
@@ -156,7 +175,8 @@ initScenarioView({
   state,
   mods,
   getColor: () => parts.LIVERY_COLORS[parts.getBuildColorIdx(state.build)]?.hex || '#2da5ff',
-  onFrame: (f) => rigView.setLive(liveToggle.checked ? f : null),
+  getRate: () => simRateValue,
+  onFrame: (f, recent) => rigView.setLive(liveToggle.checked ? f : null, recent),
 });
 
 // --- every change ------------------------------------------------------------------------------

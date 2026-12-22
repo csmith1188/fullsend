@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { normalizeStructureDef } from '../../public/src/structures.js';
 import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
 import { normalizeFlagPoleDef } from '../../public/src/flag-poles.js';
+import { normalizeLightPostDef } from '../../public/src/light-posts.js';
+import { normalizeSoundEmitterDef } from '../../public/src/sound-emitters.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TRACK_DATA_PATH = path.join(ROOT, 'public', 'src', 'track-data.js');
@@ -98,7 +100,7 @@ function findMapObjectRange(src, mapId) {
       const objEnd = findMatchingDelimiter(src, i, '{', '}');
       if (objEnd < 0 || objEnd > arrayEnd) break;
       const objText = src.slice(i, objEnd + 1);
-      const idMatch = objText.match(/\bid\s*:\s*['"]([^'"]+)['"]/);
+      const idMatch = objText.match(/(?:\bid|["']id["'])\s*:\s*['"]([^'"]+)['"]/);
       if (idMatch && idMatch[1] === mapId) {
         return { start: i, end: objEnd };
       }
@@ -287,6 +289,41 @@ function formatStamped(st) {
   return `{ cutDepth: ${roundNum(cut, 1)}, smooth: ${Boolean(st.smooth)}, smoothStrength: ${roundNum(strength, 2)} }`;
 }
 
+function formatDanger(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? roundNum(Math.max(0, Math.min(1, n)), 2) : 0;
+}
+
+const formatRow = (row) => `[${row.map((v) => String(Number.isFinite(Number(v)) ? Number(v) : 0)).join(', ')}]`;
+
+function formatBuildRows(builds, inner) {
+  const keys = Object.keys(builds || {});
+  const lines = keys.map((k) => `${inner}  ${k}: [${(builds[k] || []).map(formatRow).join(', ')}],`);
+  return `{\n${lines.join('\n')}\n${inner}}`;
+}
+
+/**
+ * Baked AI route costs (public/src/route-bake.js) as a JS literal: one segment row per line,
+ * one line of rows per benchmark build.
+ */
+export function formatRouteBake(bake, indent = '      ') {
+  if (!bake || typeof bake !== 'object') return null;
+  const inner = `${indent}  `;
+  const rows = (list) => `[\n${(list || []).map((r) => `${inner}  ${formatRow(r)},`).join('\n')}\n${inner}]`;
+  const flat = (obj) => `{ ${Object.entries(obj || {}).map(([k, v]) => `${k}: ${Number(v) || 0}`).join(', ')} }`;
+  const lines = [
+    `${inner}v: ${Number(bake.v) || 0},`,
+    `${inner}key: ${formatString(bake.key)},`,
+    `${inner}segs: ${rows(bake.segs)},`,
+    `${inner}main: ${rows(bake.main)},`,
+    `${inner}builds: ${formatBuildRows(bake.builds, inner)},`,
+    `${inner}mainBuilds: ${formatBuildRows(bake.mainBuilds, inner)},`,
+    `${inner}diff: ${flat(bake.diff)},`,
+    `${inner}mainDiff: ${flat(bake.mainDiff)},`,
+  ];
+  return `{\n${lines.join('\n')}\n${indent}}`;
+}
+
 function formatBranches(branches, indent = '    ') {
   if (!Array.isArray(branches) || branches.length === 0) return '[]';
   const items = branches.map((b) => {
@@ -308,10 +345,13 @@ function formatBranches(branches, indent = '    ') {
     if (gradeSrc) props.push(`${inner}grade: ${gradeSrc},`);
     const stampedSrc = formatStamped(b.stamped);
     if (stampedSrc) props.push(`${inner}stamped: ${stampedSrc},`);
+    if (formatDanger(b.danger) > 0) props.push(`${inner}danger: ${formatDanger(b.danger)},`);
     const ptsLines = (b.points || []).map(
       (p) => `${inner}  ${formatPointObj(p)},`
     );
     props.push(`${inner}points: [\n${ptsLines.join('\n')}\n${inner}],`);
+    const bakeSrc = formatRouteBake(b.bake, inner);
+    if (bakeSrc) props.push(`${inner}bake: ${bakeSrc},`);
     return `${indent}  {\n${props.join('\n')}\n${indent}  },`;
   });
   return `[\n${items.join('\n')}\n${indent}]`;
@@ -358,6 +398,10 @@ function formatStructures(structures, indent = '    ') {
     });
     if (wallEntries.length) fields.push(`walls: { ${wallEntries.join(', ')} }`);
     fields.push(`texScale: ${roundNum(n.texScale, 1)}`);
+    if (n.foundationHeight > 0) {
+      fields.push(`foundationHeight: ${roundNum(n.foundationHeight, 1)}`);
+      fields.push(`foundationTexture: ${formatString(n.foundationTexture)}`);
+    }
     return `${indent}  { ${fields.join(', ')} },`;
   });
   return `[\n${lines.join('\n')}\n${indent}]`;
@@ -389,6 +433,44 @@ function formatFlagPoles(poles, indent = '    ') {
       `angle: ${roundNum(n.angle, 1)}`,
       `height: ${roundNum(n.height, 1)}`,
       `image: ${formatString(n.image)}`,
+    ];
+    return `${indent}  { ${fields.join(', ')} },`;
+  });
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+function formatLightPosts(posts, indent = '    ') {
+  if (!Array.isArray(posts) || posts.length === 0) return '[]';
+  const lines = posts.map((p) => {
+    const n = normalizeLightPostDef(p);
+    const fields = [
+      `x: ${roundNum(n.x, 1)}`,
+      `y: ${roundNum(n.y, 1)}`,
+      `angle: ${roundNum(n.angle, 1)}`,
+      `imagePitch: ${roundNum(n.imagePitch, 1)}`,
+      `height: ${roundNum(n.height, 1)}`,
+      `image: ${formatString(n.image)}`,
+      `lightAngle: ${roundNum(n.lightAngle, 1)}`,
+      `lightPitch: ${roundNum(n.lightPitch, 1)}`,
+      `lightArea: ${roundNum(n.lightArea, 1)}`,
+      `lightStrength: ${roundNum(n.lightStrength, 2)}`,
+      `nightOnly: ${n.nightOnly ? 'true' : 'false'}`,
+    ];
+    return `${indent}  { ${fields.join(', ')} },`;
+  });
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+function formatSoundEmitters(emitters, indent = '    ') {
+  if (!Array.isArray(emitters) || emitters.length === 0) return '[]';
+  const lines = emitters.map((e) => {
+    const n = normalizeSoundEmitterDef(e);
+    const fields = [
+      `x: ${roundNum(n.x, 1)}`,
+      `y: ${roundNum(n.y, 1)}`,
+      `distance: ${roundNum(n.distance, 0)}`,
+      `volume: ${roundNum(n.volume, 2)}`,
+      `sound: ${formatString(n.sound)}`,
     ];
     return `${indent}  { ${fields.join(', ')} },`;
   });
@@ -438,12 +520,18 @@ export function patchGameMapInTrackData(mapId, updates) {
     const stampedSrc = formatStamped(updates.stamped);
     if (stampedSrc) formattedEntries.push(['stamped', stampedSrc]);
   }
+  if (updates.mainDanger !== undefined
+    && (formatDanger(updates.mainDanger) > 0 || parseTopLevelProps(objSrc).has('mainDanger'))) {
+    formattedEntries.push(['mainDanger', String(formatDanger(updates.mainDanger))]);
+  }
   if (Array.isArray(updates.controlPoints)) formattedEntries.push(['controlPoints', formatControlPoints(updates.controlPoints)]);
   if (Array.isArray(updates.branches)) formattedEntries.push(['branches', formatBranches(updates.branches)]);
   if (Array.isArray(updates.pitStrips)) formattedEntries.push(['pitStrips', formatPitStrips(updates.pitStrips)]);
   if (Array.isArray(updates.structures)) formattedEntries.push(['structures', formatStructures(updates.structures)]);
   if (Array.isArray(updates.dummyCars)) formattedEntries.push(['dummyCars', formatDummyCars(updates.dummyCars)]);
   if (Array.isArray(updates.flagPoles)) formattedEntries.push(['flagPoles', formatFlagPoles(updates.flagPoles)]);
+  if (Array.isArray(updates.lightPosts)) formattedEntries.push(['lightPosts', formatLightPosts(updates.lightPosts)]);
+  if (Array.isArray(updates.soundEmitters)) formattedEntries.push(['soundEmitters', formatSoundEmitters(updates.soundEmitters)]);
 
   // Apply replacements one at a time (re-parsing offsets each step keeps positions exact)
   for (const [key, formattedVal] of formattedEntries) {
@@ -470,6 +558,75 @@ export function patchGameMapInTrackData(mapId, updates) {
   }
 
   return { trackDataPath: TRACK_DATA_PATH, parTimeSynced };
+}
+
+/** Set (or insert) one top-level property of a JS object literal string. */
+function setObjectProp(objSrc, key, formattedVal, propIndent) {
+  const props = parseTopLevelProps(objSrc);
+  if (props.has(key)) {
+    const { valStart, valEnd } = props.get(key);
+    return objSrc.slice(0, valStart) + formattedVal + objSrc.slice(valEnd);
+  }
+  const insertPos = objSrc.lastIndexOf('}');
+  const before = objSrc.slice(0, insertPos).trimEnd();
+  const closeIndent = propIndent.slice(0, Math.max(0, propIndent.length - 2));
+  const needsComma = !before.endsWith(',') && !before.endsWith('{');
+  return `${before}${needsComma ? ',' : ''}\n${propIndent}${key}: ${formattedVal},\n${closeIndent}}`;
+}
+
+/**
+ * Write baked route costs (and optionally danger values) into a map's branches in
+ * public/src/track-data.js without reformatting anything else in the branch objects.
+ * `bakes[i]` / `dangers[i]` go to branch i (undefined leaves it alone); `mainDanger` sets the map's.
+ */
+export function patchRouteBakesInTrackData(mapId, { bakes = [], dangers = [], mainDanger } = {}) {
+  const src = fs.readFileSync(TRACK_DATA_PATH, 'utf8');
+  const range = findMapObjectRange(src, mapId);
+  if (!range) throw new Error(`Map '${mapId}' not found in public/src/track-data.js`);
+  let objSrc = src.slice(range.start, range.end + 1);
+
+  const props = parseTopLevelProps(objSrc);
+  if (props.has('branches')) {
+    const { valStart, valEnd } = props.get('branches');
+    let arr = objSrc.slice(valStart, valEnd);
+    const out = [];
+    let i = 1;
+    let last = 0;
+    let idx = 0;
+    while (i < arr.length) {
+      if (arr[i] === '/' && arr[i + 1] === '/') {
+        while (i < arr.length && arr[i] !== '\n') i++;
+        continue;
+      }
+      if (arr[i] === '{') {
+        const end = findMatchingDelimiter(arr, i, '{', '}');
+        if (end < 0) throw new Error(`Unbalanced branch object in map '${mapId}'`);
+        let bSrc = arr.slice(i, end + 1);
+        const lineStart = arr.lastIndexOf('\n', i) + 1;
+        const objIndent = arr.slice(lineStart, i).match(/^\s*/)[0];
+        const propIndent = `${objIndent}  `;
+        if (dangers[idx] !== undefined) bSrc = setObjectProp(bSrc, 'danger', String(formatDanger(dangers[idx])), propIndent);
+        if (bakes[idx]) bSrc = setObjectProp(bSrc, 'bake', formatRouteBake(bakes[idx], propIndent), propIndent);
+        out.push(arr.slice(last, i), bSrc);
+        last = end + 1;
+        i = end + 1;
+        idx++;
+        continue;
+      }
+      i++;
+    }
+    out.push(arr.slice(last));
+    arr = out.join('');
+    objSrc = objSrc.slice(0, valStart) + arr + objSrc.slice(valEnd);
+  }
+  if (mainDanger !== undefined) objSrc = setObjectProp(objSrc, 'mainDanger', String(formatDanger(mainDanger)), '    ');
+
+  let updatedSrc = src.slice(0, range.start) + objSrc + src.slice(range.end + 1);
+  if (src.includes('\r\n')) updatedSrc = updatedSrc.replace(/\r?\n/g, '\r\n');
+  if (updatedSrc === src) return { trackDataPath: TRACK_DATA_PATH, changed: false };
+  validateEsmSyntax(updatedSrc);
+  fs.writeFileSync(TRACK_DATA_PATH, updatedSrc, 'utf8');
+  return { trackDataPath: TRACK_DATA_PATH, changed: true };
 }
 
 /**

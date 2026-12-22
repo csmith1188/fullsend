@@ -32,13 +32,15 @@ import * as TrackModule from '../track.js';
 import * as Structures from '../structures.js';
 import * as DummyCars from '../dummy-cars.js';
 import * as FlagPoles from '../flag-poles.js';
+import * as LightPosts from '../light-posts.js';
 import * as HeightCodec from '../height-codec.js';
 import * as RaceExtras from '../race-extras.js';
 import * as RaceExtrapolator from '../race-extrapolator.js';
+import * as RouteBake from '../route-bake.js';
 import { getAllTemplates } from '../vehicle-templates.js';
+import { PHYSICS_REVISION } from './constants.js';
 
-/** Bump by hand for a behaviour change the automatic hash cannot see (e.g. a private helper). */
-export const PHYSICS_REVISION = 'v5.13';
+export { PHYSICS_REVISION };
 
 // Exports that are runtime counters or caches, not rules.
 const MUTABLE_EXPORTS = new Set(['physicsGuard', 'hookGuard']);
@@ -63,10 +65,12 @@ const RULE_MODULES = [
   ['parts-data', PartsData],
   ['part-hooks', PartHooks],
   ['ai', Ai],
+  ['route-bake', RouteBake],
   ['track', TrackModule],
   ['structures', Structures],
   ['dummy-cars', DummyCars],
   ['flag-poles', FlagPoles],
+  ['light-posts', LightPosts],
   ['height-codec', HeightCodec],
   ['race-extras', RaceExtras],
   ['race-extrapolator', RaceExtrapolator],

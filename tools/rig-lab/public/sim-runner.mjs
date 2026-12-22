@@ -154,6 +154,8 @@ export function runScenario(mods, scenario, { build, overrides = null, entryMph 
       const raw = neutralInput(inputFor(racer, t, state, ctx));
       const input = withManualShifts(racer, raw);
       particles.length = 0;
+      const damageMark = events.damage.length;
+      const landingMark = events.landings.length;
       mods.worldStep.stepWorld(world, () => input, { particles, countLaps: false });
       if (hasOverrides && racer.spec !== currentSpec) {
         // A part broke and the racer rebuilt its spec from the parts: put the overrides back.
@@ -209,6 +211,9 @@ export function runScenario(mods, scenario, { build, overrides = null, entryMph 
         rough: racer.airborne ? 0 : fp.roughness,
         exploded: racer.exploded,
         boulders: boulders.map((b) => ({ u: b.x - STRIP_X0, v: b.y - STRIP_Y0, z: b.z, r: b.radius, h: b.height, hit: b.hit })),
+        // This tick's damage (cause + amount) and landing, for the rig views' event effects.
+        hits: events.damage.length > damageMark ? events.damage.slice(damageMark).map(({ cause, amount }) => ({ cause, amount })) : null,
+        landing: events.landings[landingMark] ? { impact: events.landings[landingMark].impact, airTime: events.landings[landingMark].airTime } : null,
       });
       if (racer.exploded && endTimer == null) endTimer = 0.6;
       if (endTimer == null && scenario.until && scenario.until(racer, t + DT, state, ctx, frames)) endTimer = scenario.tail ?? 0.4;

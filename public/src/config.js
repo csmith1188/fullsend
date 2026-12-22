@@ -525,6 +525,7 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
     tiresBroken: Boolean(buildStats.tiresBroken),
     suspensionBroken: Boolean(buildStats.suspensionBroken),
     noPowerOutput: Boolean(buildStats.noPowerOutput),
+    rigQuality: buildStats.rigQuality ?? 0.5,
     offroadGrip: baseSpec.offroadGrip * Math.max(0.72, (1 + dHandling * 0.10) * handlingWeightMult),
     ...mechScalars,
   };

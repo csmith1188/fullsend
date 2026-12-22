@@ -726,7 +726,8 @@ router.post('/career/away', async (req, res) => {
 });
 
 // Once per page session: a save still marked away from the garage was refreshed or
-// disconnected mid-outing and pays the reconnect penalty.
+// disconnected mid-outing and pays the reconnect penalty if it was seen under a minute ago;
+// a contest or tournament left mid-race runs the clock to the race end instead.
 router.post('/career/resume', async (req, res) => {
   try {
     const userId = req.session.userId;

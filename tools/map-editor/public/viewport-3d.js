@@ -13,10 +13,12 @@ import {
 } from '/shared/assets.js';
 import { setStructureTextureBaseUrl } from '/shared/structure-textures.js';
 import { setFlagImageBaseUrl } from '/shared/flag-render.js';
+import { setLightImageBaseUrl } from '/shared/light-post-render.js';
 
 // The editor serves public/assets/ at /game-assets/
 setStructureTextureBaseUrl('/game-assets/structures/');
 setFlagImageBaseUrl('/game-assets/flags/');
+setLightImageBaseUrl('/game-assets/lights/');
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -257,9 +259,10 @@ export class Viewport3D {
   updateStructures(mapDef) {
     if (this.track && typeof this.track.setStructures === 'function') {
       this.track.setStructures((mapDef && mapDef.structures) || []);
-      // Dummy cars and flag poles can sit on roofs, so re-seat them too
+      // Dummy cars, flag poles and light posts can sit on roofs, so re-seat them too
       this.updateDummyCars(mapDef);
       this.updateFlagPoles(mapDef);
+      this.updateLightPosts(mapDef);
     }
   }
 
@@ -274,6 +277,13 @@ export class Viewport3D {
   updateFlagPoles(mapDef) {
     if (this.track && typeof this.track.setFlagPoles === 'function') {
       this.track.setFlagPoles((mapDef && mapDef.flagPoles) || []);
+    }
+  }
+
+  /** Rebuild light posts (re-seat + collision) after an edit. */
+  updateLightPosts(mapDef) {
+    if (this.track && typeof this.track.setLightPosts === 'function') {
+      this.track.setLightPosts((mapDef && mapDef.lightPosts) || []);
     }
   }
 
@@ -394,6 +404,7 @@ export class Viewport3D {
           structures: this.track ? this.track.structures : null,
           dummyCars: this.track ? this.track.dummyCars : null,
           flagPoles: this.track ? this.track.flagPoles : null,
+          lightPosts: this.track ? this.track.lightPosts : null,
           time: now * 0.001,
           waterLevelMap: this.track ? this.track.waterLevelMap : null,
         });

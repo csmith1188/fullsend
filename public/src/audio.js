@@ -5,6 +5,7 @@
 import { SURFACE_TYPES } from './track-data.js';
 import { RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC } from './config.js';
 import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
+import { normalizeSoundEmitterDef, soundEmitterGain } from './sound-emitters.js';
 
 const STORAGE_MUTE_KEY = 'fullsend_muted_v1';
 const STORAGE_VOLUMES_KEY = 'fullsend_volumes_v1';
@@ -18,6 +19,10 @@ const DEFAULT_VOLUMES = Object.freeze({
 });
 const MAX_NEARBY_VOICES = 3;
 const MAX_HEAR_DIST = 195;
+// Map sound emitters (sound-emitters.js): the loudest few play at once.
+const MAX_EMITTER_VOICES = 6;
+const EMITTER_BASE_GAIN = 0.55;
+const SOUND_EMITTER_URL = 'assets/sounds/';
 // WebKit audio lifecycle regressions: bugs.webkit.org/show_bug.cgi?id=291892,
 // 295518, 263627, and 273511.
 const AUDIO_OPERATION_TIMEOUT_MS = 1800;
@@ -728,6 +733,11 @@ export class RetroAudioEngine {
     this.p1Surface = null;
     this.p2Surface = null;
     this.nearbyVoices = [];
+    this.emitterBuffers = new Map(); // sound file -> AudioBuffer, or null if it failed to load
+    this.emitterLoads = new Set();
+    this.emitterVoices = new Map(); // emitter index -> { src, gain, panner, buffer }
+    this.emitterDefsSource = null;
+    this.emitterDefs = [];
 
     this.muted = false;
     this.settingsPersistence = null;
@@ -1028,6 +1038,7 @@ export class RetroAudioEngine {
     this.p1Surface = null;
     this.p2Surface = null;
     this.nearbyVoices = [];
+    this.emitterVoices = new Map();
     this.bgmSource = null;
     this.bgmLoadPromise = null;
     this.radioSource = null;
@@ -2444,6 +2455,120 @@ export class RetroAudioEngine {
     for (const v of this.nearbyVoices) {
       v.silence(now, timeConst);
     }
+    this.stopSoundEmitters(timeConst);
+  }
+
+  // -------------------------------------------------------------------------
+  // Map Sound Emitters (looping ambient sounds placed in the map editor)
+  // -------------------------------------------------------------------------
+  _loadEmitterSound(name) {
+    if (this.emitterBuffers.has(name) || this.emitterLoads.has(name)) return;
+    if (!this.ctx || typeof fetch !== 'function') return;
+    const ctx = this.ctx;
+    this.emitterLoads.add(name);
+    fetch(SOUND_EMITTER_URL + encodeURIComponent(name))
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((arr) => (arr ? ctx.decodeAudioData(arr) : null))
+      .then((buf) => this.emitterBuffers.set(name, buf || null))
+      .catch(() => this.emitterBuffers.set(name, null))
+      .finally(() => this.emitterLoads.delete(name));
+  }
+
+  _emittersFor(gameState) {
+    const defs = gameState.track && gameState.track.mapDef ? gameState.track.mapDef.soundEmitters : null;
+    if (defs !== this.emitterDefsSource) {
+      this.emitterDefsSource = defs;
+      this.emitterDefs = Array.isArray(defs) ? defs.map(normalizeSoundEmitterDef) : [];
+      this.stopSoundEmitters(0.05);
+    }
+    return this.emitterDefs;
+  }
+
+  _stopEmitterVoice(voice, now, timeConst = 0.08) {
+    voice.gain.gain.setTargetAtTime(0, now, timeConst);
+    try {
+      voice.src.stop(now + timeConst * 6);
+    } catch {
+      // Ignore an already-stopped source
+    }
+  }
+
+  stopSoundEmitters(timeConst = 0.08) {
+    if (this.emitterVoices.size === 0) return;
+    const now = this.ctx ? this.ctx.currentTime : 0;
+    for (const voice of this.emitterVoices.values()) this._stopEmitterVoice(voice, now, timeConst);
+    this.emitterVoices.clear();
+  }
+
+  /** `listeners`: [{ x, y, angle }] (camera yaw), one per local player. */
+  _updateSoundEmitters(gameState, listeners, now) {
+    const emitters = this._emittersFor(gameState);
+    if (emitters.length === 0 || listeners.length === 0) {
+      this.stopSoundEmitters();
+      return;
+    }
+
+    const heard = [];
+    for (let i = 0; i < emitters.length; i++) {
+      const e = emitters[i];
+      let best = null;
+      for (const l of listeners) {
+        const dx = e.x - l.x;
+        const dy = e.y - l.y;
+        const dist = Math.hypot(dx, dy);
+        const gain = soundEmitterGain(e, dist);
+        if (gain > 0.001 && (!best || gain > best.gain)) best = { gain, dx, dy, dist, angle: l.angle };
+      }
+      if (best) heard.push({ key: i, emitter: e, ...best });
+    }
+    heard.sort((a, b) => b.gain - a.gain);
+    if (heard.length > MAX_EMITTER_VOICES) heard.length = MAX_EMITTER_VOICES;
+
+    const playing = new Set();
+    for (const h of heard) {
+      this._loadEmitterSound(h.emitter.sound);
+      const buffer = this.emitterBuffers.get(h.emitter.sound);
+      if (!buffer) continue;
+      let voice = this.emitterVoices.get(h.key);
+      if (voice && voice.buffer !== buffer) {
+        this._stopEmitterVoice(voice, now);
+        voice = null;
+      }
+      if (!voice) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0;
+        src.connect(gain);
+        let panner = null;
+        if (typeof this.ctx.createStereoPanner === 'function') {
+          panner = this.ctx.createStereoPanner();
+          gain.connect(panner);
+          panner.connect(this.sfxBus || this.masterGain);
+        } else {
+          gain.connect(this.sfxBus || this.masterGain);
+        }
+        // Random start point so several emitters playing the same file do not phase
+        src.start(now, Math.random() * buffer.duration);
+        voice = { src, gain, panner, buffer };
+        this.emitterVoices.set(h.key, voice);
+      }
+      playing.add(h.key);
+
+      // Same stereo convention as nearby car engines
+      const rx = -Math.sin(h.angle);
+      const ry = Math.cos(h.angle);
+      const pan = clamp(((h.dx * rx + h.dy * ry) / Math.max(16, h.dist)) * 0.85, -0.85, 0.85);
+      voice.gain.gain.setTargetAtTime(h.gain * EMITTER_BASE_GAIN, now, 0.08);
+      if (voice.panner) voice.panner.pan.setTargetAtTime(pan, now, 0.05);
+    }
+
+    for (const [key, voice] of this.emitterVoices) {
+      if (playing.has(key)) continue;
+      this._stopEmitterVoice(voice, now);
+      this.emitterVoices.delete(key);
+    }
   }
 
   updateRaceAudio(gameState, p1Throttle = 0, p2Throttle = 0, dt = 1 / 60) {
@@ -2791,6 +2916,12 @@ export class RetroAudioEngine {
         distMuffle,
       }, now);
     }
+
+    // --- Map Sound Emitters ---
+    const listeners = [];
+    if (p1) listeners.push({ x: p1.x, y: p1.y, angle: gameState.camera ? gameState.camera.angle : p1.heading });
+    if (p2) listeners.push({ x: p2.x, y: p2.y, angle: gameState.camera2 ? gameState.camera2.angle : p2.heading });
+    this._updateSoundEmitters(gameState, listeners, now);
 
     this._syncRadioSubtitles(gameState);
   }

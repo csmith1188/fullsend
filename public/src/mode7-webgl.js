@@ -15,11 +15,26 @@ import { trailerWorldPose } from './physics.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTextureVersion } from './structure-textures.js';
 import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
+import {
+  getLightImage,
+  lampHeadSize,
+  lampHeadAspect,
+  lampPanelGeometry,
+  lampPanelFacing,
+  lightPostNightLevel,
+  lightPostGain,
+  collectLightPostSpots,
+  poolLightAt,
+  LAMP_GAIN,
+  LIGHT_POST_VISUAL_RADIUS,
+} from './light-post-render.js';
 import { viewRollTransform } from './screen-project.js';
 
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
-const MAX_SPOTLIGHTS = 8;
+// Shader slots: car headlights first (up to MAX_CAR_SPOTLIGHTS), then the nearest lamps.
+const MAX_SPOTLIGHTS = 16;
+const MAX_CAR_SPOTLIGHTS = 8;
 const STRUCT_LAMP_SETBACK = 4.0; // beam origin sits this far ahead of the car center
 const LAMP_HEIGHT = 2.2; // above the car's elevation
 
@@ -141,13 +156,25 @@ void main() {
 `;
 
 // Headlight uniforms + light blending shared by the terrain and structure shaders
-// (include after the uAmbient declaration).
+// (include after the uAmbient declaration). A spot is a car beam (cone from the car) or a
+// light post pool (ellipse on the ground, see light-post-render.js).
 const HEADLIGHT_GLSL = `
 uniform int uSpotCount;
-uniform float uHeadlightGain;
-uniform vec4 uSpotOriginDir[${MAX_SPOTLIGHTS}]; // ox, oy, dx, dy
-uniform vec4 uSpotParams[${MAX_SPOTLIGHTS}];    // maxDistSq, invMaxDistSq, cosHalfSq, invCosSpan
-uniform vec2 uSpotFlags[${MAX_SPOTLIGHTS}];     // gainMult, isLed (0 or 1)
+uniform vec4 uSpotOriginDir[${MAX_SPOTLIGHTS}]; // beam: ox, oy, dx, dy; pool: centre x, y, aim dx, dy
+uniform vec4 uSpotParams[${MAX_SPOTLIGHTS}];    // beam: maxDistSq, invMaxDistSq, cosHalfSq, invCosSpan; pool: boundRSq, invA2, invB2, 0
+uniform vec4 uSpotFlags[${MAX_SPOTLIGHTS}];     // gain, isLed (0 or 1), isPool (0 or 1), 0
+
+// Keep in sync with poolLightAt() in light-post-render.js (gain not applied).
+float poolLight(vec2 p, vec4 od, vec4 pr) {
+  vec2 v = p - od.xy;
+  if (dot(v, v) > pr.x) return 0.0;
+  float along = dot(v, od.zw);
+  float side = v.y * od.z - v.x * od.w;
+  float e = along * along * pr.y + side * side * pr.z;
+  if (e >= 1.0) return 0.0;
+  float f = 1.0 - e;
+  return f * (0.28 + 0.72 * f);
+}
 
 vec3 headlightAdd(vec3 baseCol, float warmLight, float whiteLight) {
   float totalLight = warmLight + whiteLight;
@@ -295,17 +322,23 @@ void main() {
       if (s >= uSpotCount) break;
       vec4 od = uSpotOriginDir[s];
       vec4 pr = uSpotParams[s];
-      vec2 fl = uSpotFlags[s];
-      vec2 v = hitWorld - od.xy;
-      float distSq = dot(v, v);
-      if (distSq > pr.x || distSq < 0.25) continue;
-      float d = dot(v, od.zw);
-      if (d <= 0.0) continue;
-      float dSq = d * d;
-      if (dSq <= distSq * pr.z) continue;
-      float cosRatio = (dSq / distSq - pr.z) * pr.w;
-      float distFalloff = 1.0 - distSq * pr.y;
-      float contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * uHeadlightGain * fl.x;
+      vec4 fl = uSpotFlags[s];
+      float contrib;
+      if (fl.z > 0.5) {
+        contrib = poolLight(hitWorld, od, pr) * fl.x;
+        if (contrib <= 0.0) continue;
+      } else {
+        vec2 v = hitWorld - od.xy;
+        float distSq = dot(v, v);
+        if (distSq > pr.x || distSq < 0.25) continue;
+        float d = dot(v, od.zw);
+        if (d <= 0.0) continue;
+        float dSq = d * d;
+        if (dSq <= distSq * pr.z) continue;
+        float cosRatio = (dSq / distSq - pr.z) * pr.w;
+        float distFalloff = 1.0 - distSq * pr.y;
+        contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * fl.x;
+      }
       if (fl.y > 0.5) whiteLight += contrib;
       else warmLight += contrib;
     }
@@ -430,7 +463,7 @@ uniform float uAmbient;
 uniform vec3 uFogColor;
 uniform vec3 uLightDir;
 ${HEADLIGHT_GLSL}
-uniform float uSpotZ[${MAX_SPOTLIGHTS}]; // lamp elevation
+uniform vec3 uSpotLamp[${MAX_SPOTLIGHTS}]; // lamp position (car centre for beams)
 
 out vec4 fragColor;
 
@@ -453,23 +486,30 @@ void main() {
     if (s >= uSpotCount) break;
     vec4 od = uSpotOriginDir[s];
     vec4 pr = uSpotParams[s];
-    // Measure from the car center: the lamp itself can poke through a wall on contact
-    vec2 v = vWorld.xy - (od.xy - od.zw * ${STRUCT_LAMP_SETBACK.toFixed(1)});
-    float distSq = dot(v, v);
-    if (distSq > pr.x || distSq < 0.25) continue;
-    float d = dot(v, od.zw);
-    if (d <= 0.0 || d * d <= distSq * pr.z) continue;
-    vec3 toLamp = vec3(-v, uSpotZ[s] - vWorld.z);
+    vec4 fl = uSpotFlags[s];
+    vec3 toLamp = uSpotLamp[s] - vWorld;
     float planeDist = dot(n, toLamp);
     if (planeDist <= 0.0) continue; // lamp is behind this wall / under this roof
     float facing = mix(min(1.0, 1.5 * planeDist / length(toLamp)), 1.0, max(n.z, 0.0))
                  * min(1.0, planeDist / 1.5);
-    float rise = 1.0 - 0.9 * smoothstep(0.12, 0.75, -toLamp.z / sqrt(distSq));
-    float cosRatio = (d * d / distSq - pr.z) * pr.w;
-    float distFalloff = 1.0 - distSq * pr.y;
-    float contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio)
-                  * uHeadlightGain * uSpotFlags[s].x * facing * rise;
-    if (uSpotFlags[s].y > 0.5) whiteLight += contrib;
+    float contrib;
+    if (fl.z > 0.5) {
+      // Keep in sync with poolStructureLightAt() in light-post-render.js
+      contrib = poolLight(vWorld.xy, od, pr) * fl.x * facing;
+      if (contrib <= 0.0) continue;
+    } else {
+      // Measure from the car center: the lamp itself can poke through a wall on contact
+      vec2 v = -toLamp.xy;
+      float distSq = dot(v, v);
+      if (distSq > pr.x || distSq < 0.25) continue;
+      float d = dot(v, od.zw);
+      if (d <= 0.0 || d * d <= distSq * pr.z) continue;
+      float rise = 1.0 - 0.9 * smoothstep(0.12, 0.75, -toLamp.z / sqrt(distSq));
+      float cosRatio = (d * d / distSq - pr.z) * pr.w;
+      float distFalloff = 1.0 - distSq * pr.y;
+      contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * fl.x * facing * rise;
+    }
+    if (fl.y > 0.5) whiteLight += contrib;
     else warmLight += contrib;
   }
   col = min(col + headlightAdd(tex.rgb, warmLight, whiteLight), vec3(1.0));
@@ -572,8 +612,8 @@ export class WebGLMode7Renderer {
     this._spotEval = { warm: 0, white: 0, total: 0 };
     this._spotOriginDir = new Float32Array(MAX_SPOTLIGHTS * 4);
     this._spotParams = new Float32Array(MAX_SPOTLIGHTS * 4);
-    this._spotFlags = new Float32Array(MAX_SPOTLIGHTS * 2);
-    this._spotZ = new Float32Array(MAX_SPOTLIGHTS);
+    this._spotFlags = new Float32Array(MAX_SPOTLIGHTS * 4);
+    this._spotLamp = new Float32Array(MAX_SPOTLIGHTS * 3);
 
     this._drawList = [];
     this._drawPool = [];
@@ -637,11 +677,10 @@ export class WebGLMode7Renderer {
       uFogColor: gl.getUniformLocation(sp, 'uFogColor'),
       uLightDir: gl.getUniformLocation(sp, 'uLightDir'),
       uSpotCount: gl.getUniformLocation(sp, 'uSpotCount'),
-      uHeadlightGain: gl.getUniformLocation(sp, 'uHeadlightGain'),
       uSpotOriginDir: gl.getUniformLocation(sp, 'uSpotOriginDir[0]'),
       uSpotParams: gl.getUniformLocation(sp, 'uSpotParams[0]'),
       uSpotFlags: gl.getUniformLocation(sp, 'uSpotFlags[0]'),
-      uSpotZ: gl.getUniformLocation(sp, 'uSpotZ[0]'),
+      uSpotLamp: gl.getUniformLocation(sp, 'uSpotLamp[0]'),
     };
 
     this.structVao = gl.createVertexArray();
@@ -723,7 +762,7 @@ export class WebGLMode7Renderer {
     return tex;
   }
 
-  _renderStructures(structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB, spotCount = 0, headlightGain = 0) {
+  _renderStructures(structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB, spotCount = 0) {
     if (!structures || structures.length === 0) return;
     this._syncStructureGeometry(structures);
     if (!this._structBatches.length) return;
@@ -747,12 +786,11 @@ export class WebGLMode7Renderer {
     gl.uniform3f(this.sLoc.uLightDir, STRUCTURE_LIGHT[0], STRUCTURE_LIGHT[1], STRUCTURE_LIGHT[2]);
     // Spotlight arrays were filled by the terrain pass for this viewport
     gl.uniform1i(this.sLoc.uSpotCount, spotCount);
-    gl.uniform1f(this.sLoc.uHeadlightGain, headlightGain);
     if (spotCount > 0) {
       gl.uniform4fv(this.sLoc.uSpotOriginDir, this._spotOriginDir);
       gl.uniform4fv(this.sLoc.uSpotParams, this._spotParams);
-      gl.uniform2fv(this.sLoc.uSpotFlags, this._spotFlags);
-      gl.uniform1fv(this.sLoc.uSpotZ, this._spotZ);
+      gl.uniform4fv(this.sLoc.uSpotFlags, this._spotFlags);
+      gl.uniform3fv(this.sLoc.uSpotLamp, this._spotLamp);
     }
     gl.uniform1i(this.sLoc.uTex, 0);
     gl.activeTexture(gl.TEXTURE0);
@@ -793,7 +831,6 @@ export class WebGLMode7Renderer {
       uColorTex: gl.getUniformLocation(tp, 'uColorTex'),
       uHeightWaterTex: gl.getUniformLocation(tp, 'uHeightWaterTex'),
       uSpotCount: gl.getUniformLocation(tp, 'uSpotCount'),
-      uHeadlightGain: gl.getUniformLocation(tp, 'uHeadlightGain'),
       uSpotOriginDir: gl.getUniformLocation(tp, 'uSpotOriginDir[0]'),
       uSpotParams: gl.getUniformLocation(tp, 'uSpotParams[0]'),
       uSpotFlags: gl.getUniformLocation(tp, 'uSpotFlags[0]'),
@@ -1130,20 +1167,28 @@ export class WebGLMode7Renderer {
       boulder: null,
       racer: null,
       flagPole: null,
+      lightPost: null,
     };
     this._drawPool.push(obj);
     this._drawPoolIdx++;
     return obj;
   }
 
-  _collectSpotlights(camera, racers, weatherMode) {
+  _collectSpotlights(camera, racers, weatherMode, lightPosts) {
+    const spotlights = this._collectCarSpotlights(camera, racers, weatherMode);
+    const lamps = collectLightPostSpots(lightPosts, camera, weatherMode, MAX_SPOTLIGHTS - spotlights.length);
+    for (let i = 0; i < lamps.length; i++) spotlights.push(lamps[i]);
+    return spotlights;
+  }
+
+  _collectCarSpotlights(camera, racers, weatherMode) {
     const spotlights = [];
     const headlightGain = weatherMode && weatherMode.headlights ? (weatherMode.headlightGain || 0.75) : 0;
     if (headlightGain <= 0 || !racers || racers.length === 0) return spotlights;
 
     const camX = camera.x;
     const camY = camera.y;
-    for (let i = 0; i < racers.length && spotlights.length < MAX_SPOTLIGHTS; i++) {
+    for (let i = 0; i < racers.length && spotlights.length < MAX_CAR_SPOTLIGHTS; i++) {
       const r = racers[i];
       if (!r || r.exploded || r.disconnected || r.headlightsOn === false) continue;
       const rdx = r.x - camX;
@@ -1186,19 +1231,25 @@ export class WebGLMode7Renderer {
         invMaxDistSq: isLed ? LIGHTBAR_INV_MAX_DIST_SQ : SPOT_INV_MAX_DIST_SQ,
         cosHalfSq: isLed ? LIGHTBAR_COS_HALF_SQ : SPOT_COS_HALF_SQ,
         invCosSpan: isLed ? LIGHTBAR_INV_COS_SPAN : SPOT_INV_COS_SPAN,
-        gainMult: isLed ? 1.2 : 1.0,
+        gain: headlightGain * (isLed ? 1.2 : 1.0),
         isLed,
       });
     }
     return spotlights;
   }
 
-  _evalSpotlightAt(wx, wy, spotlights, headlightGain) {
+  _evalSpotlightAt(wx, wy, spotlights) {
     let warm = 0;
     let white = 0;
     for (let s = 0; s < spotlights.length; s++) {
       const sp = spotlights[s];
       if (wx < sp.minX || wx > sp.maxX || wy < sp.minY || wy > sp.maxY) continue;
+      if (sp.isPool) {
+        const c = poolLightAt(sp, wx, wy);
+        if (sp.isLed) white += c;
+        else warm += c;
+        continue;
+      }
       const vx = wx - sp.ox;
       const vy = wy - sp.oy;
       const distSq = vx * vx + vy * vy;
@@ -1209,7 +1260,7 @@ export class WebGLMode7Renderer {
       if (dotSq <= distSq * sp.cosHalfSq) continue;
       const cosRatio = (dotSq / distSq - sp.cosHalfSq) * sp.invCosSpan;
       const distFalloff = 1 - distSq * sp.invMaxDistSq;
-      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * headlightGain * sp.gainMult;
+      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * sp.gain;
       if (sp.isLed) white += contrib;
       else warm += contrib;
     }
@@ -1447,7 +1498,8 @@ export class WebGLMode7Renderer {
     // -----------------------------------------------------------------------
     // 2. GPU Heightfield Mode 7 Terrain (writes hardware depth buffer)
     // -----------------------------------------------------------------------
-    const spotlights = this._collectSpotlights(camera, racers, weatherMode);
+    const lightPosts = (options && options.lightPosts) || null;
+    const spotlights = this._collectSpotlights(camera, racers, weatherMode, lightPosts);
     const timeSec = (options && options.time) || 0;
     const fx = Math.cos(camera.angle);
     const fy = Math.sin(camera.angle);
@@ -1483,29 +1535,39 @@ export class WebGLMode7Renderer {
     gl.uniform3f(this.tLoc.uFogColor, fogR, fogG, fogB);
 
     const spotCount = spotlights.length;
-    const headlightGain = weatherMode.headlights ? (weatherMode.headlightGain || 0.75) : 0;
     gl.uniform1i(this.tLoc.uSpotCount, spotCount);
-    gl.uniform1f(this.tLoc.uHeadlightGain, headlightGain);
     if (spotCount > 0) {
       for (let s = 0; s < spotCount; s++) {
         const sp = spotlights[s];
         const o4 = s * 4;
-        const o2 = s * 2;
+        const o3 = s * 3;
         this._spotOriginDir[o4] = sp.ox;
         this._spotOriginDir[o4 + 1] = sp.oy;
         this._spotOriginDir[o4 + 2] = sp.dx;
         this._spotOriginDir[o4 + 3] = sp.dy;
         this._spotParams[o4] = sp.maxDistSq;
-        this._spotParams[o4 + 1] = sp.invMaxDistSq;
-        this._spotParams[o4 + 2] = sp.cosHalfSq;
-        this._spotParams[o4 + 3] = sp.invCosSpan;
-        this._spotZ[s] = sp.oz;
-        this._spotFlags[o2] = sp.gainMult;
-        this._spotFlags[o2 + 1] = sp.isLed ? 1.0 : 0.0;
+        if (sp.isPool) {
+          this._spotParams[o4 + 1] = sp.invA2;
+          this._spotParams[o4 + 2] = sp.invB2;
+          this._spotParams[o4 + 3] = 0;
+          this._spotLamp[o3] = sp.lampX;
+          this._spotLamp[o3 + 1] = sp.lampY;
+        } else {
+          this._spotParams[o4 + 1] = sp.invMaxDistSq;
+          this._spotParams[o4 + 2] = sp.cosHalfSq;
+          this._spotParams[o4 + 3] = sp.invCosSpan;
+          this._spotLamp[o3] = sp.ox - sp.dx * STRUCT_LAMP_SETBACK;
+          this._spotLamp[o3 + 1] = sp.oy - sp.dy * STRUCT_LAMP_SETBACK;
+        }
+        this._spotLamp[o3 + 2] = sp.oz;
+        this._spotFlags[o4] = sp.gain;
+        this._spotFlags[o4 + 1] = sp.isLed ? 1.0 : 0.0;
+        this._spotFlags[o4 + 2] = sp.isPool ? 1.0 : 0.0;
+        this._spotFlags[o4 + 3] = 0.0;
       }
       gl.uniform4fv(this.tLoc.uSpotOriginDir, this._spotOriginDir);
       gl.uniform4fv(this.tLoc.uSpotParams, this._spotParams);
-      gl.uniform2fv(this.tLoc.uSpotFlags, this._spotFlags);
+      gl.uniform4fv(this.tLoc.uSpotFlags, this._spotFlags);
     }
 
     gl.bindVertexArray(this.terrainVao);
@@ -1513,7 +1575,7 @@ export class WebGLMode7Renderer {
 
     // 2b. Textured 3D map structures (depth-tested against terrain, occlude billboards)
     if (options && options.structures && options.structures.length) {
-      this._renderStructures(options.structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB, spotCount, headlightGain);
+      this._renderStructures(options.structures, camera, vpW, vpH, focalX, focalY, horizonY, weatherMode, fogR, fogG, fogB, spotCount);
     }
 
     // -----------------------------------------------------------------------
@@ -1527,6 +1589,7 @@ export class WebGLMode7Renderer {
     const billboardRacers = dummyCars && dummyCars.length ? racers.concat(dummyCars) : racers;
     // Flag poles join the billboard depth sort; their cloth animates with the frame time
     this._frameFlagPoles = (options && options.flagPoles) || null;
+    this._frameLightPosts = lightPosts;
     this._frameTime = timeSec;
     this._renderBillboards(
       camera,
@@ -1594,10 +1657,10 @@ export class WebGLMode7Renderer {
   ) {
     const gl = this.gl;
     const ambient = weatherMode.ambient;
-    const headlightGain = weatherMode.headlights ? (weatherMode.headlightGain || 0.75) : 0;
     const spotCount = spotlights.length;
     const fogStart = MODE7.fogStart;
     const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const lampNight = lightPostNightLevel(weatherMode);
 
     const camX = camera.x;
     const camY = camera.y;
@@ -1762,6 +1825,30 @@ export class WebGLMode7Renderer {
       }
     }
 
+    // Collect light posts (post + lamp head drawn as one item, sorted at the base)
+    const lightPosts = this._frameLightPosts;
+    if (lightPosts && lightPosts.length > 0) {
+      for (let i = 0; i < lightPosts.length; i++) {
+        const post = lightPosts[i];
+        const dx = post.x - camX;
+        const dy = post.y - camY;
+        const z = dx * fx + dy * fy;
+        if (z < 6 || z > 460) continue;
+        const lat = dx * rx + dy * ry;
+        const sx = vpW * 0.5 + (lat * focalX) / (z * fovScale);
+        const reach = ((post.height + lampHeadSize(post)) * focalX) / (z * fovScale);
+        if (sx + reach < -20 || sx - reach > vpW + 20) continue;
+
+        const it = this._allocDrawItem();
+        it.kind = 'lightpost';
+        it.z = z;
+        it.sx = sx;
+        it.groundSy = horizonY + ((camZ - post.groundZ) * focalY) / z;
+        it.lightPost = post;
+        drawList.push(it);
+      }
+    }
+
     // Collect 3D particles
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
@@ -1861,7 +1948,7 @@ export class WebGLMode7Renderer {
         );
 
         const bFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
-        const bSpot = spotCount > 0 ? this._evalSpotlightAt(b.x, b.y, spotlights, headlightGain) : null;
+        const bSpot = spotCount > 0 ? this._evalSpotlightAt(b.x, b.y, spotlights) : null;
         const bWarm = bSpot ? bSpot.warm : 0;
         const bWhite = bSpot ? bSpot.white : 0;
         const bTotal = bSpot ? bSpot.total : 0;
@@ -1887,7 +1974,7 @@ export class WebGLMode7Renderer {
         const pole = item.flagPole;
         const z = item.z;
         const pFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
-        const pSpot = spotCount > 0 ? this._evalSpotlightAt(pole.x, pole.y, spotlights, headlightGain) : null;
+        const pSpot = spotCount > 0 ? this._evalSpotlightAt(pole.x, pole.y, spotlights) : null;
         const pWarm = pSpot ? pSpot.warm : 0;
         const pWhite = pSpot ? pSpot.white : 0;
         const pTotal = pSpot ? pSpot.total : 0;
@@ -1966,6 +2053,79 @@ export class WebGLMode7Renderer {
             );
           }
         }
+      } else if (item.kind === 'lightpost') {
+        const post = item.lightPost;
+        const z = item.z;
+        const lFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
+        const lSpot = spotCount > 0 ? this._evalSpotlightAt(post.x, post.y, spotlights) : null;
+        const lWarm = lSpot ? lSpot.warm : 0;
+        const lWhite = lSpot ? lSpot.white : 0;
+        const lTotal = lSpot ? lSpot.total : 0;
+        const lShade = Math.min(1.0, ambient + (1 - ambient) * (lTotal > 1.0 ? 1.0 : lTotal));
+
+        const topSy = horizonY + ((camZ - post.topZ) * focalY) / z;
+        const pxBase = focalX / (z * fovScale);
+        const halfW = Math.max(0.5, LIGHT_POST_VISUAL_RADIUS * pxBase);
+        const shR = Math.max(1, 2.4 * pxBase);
+        this._pushQuad(
+          this.shadowTex,
+          toNdcX(item.sx - shR), toNdcY(item.groundSy - shR * 0.35),
+          toNdcX(item.sx + shR), toNdcY(item.groundSy + shR * 0.35),
+          depthFromZ(Math.max(4.01, z - (3.0 + z * 0.03))),
+          0, 0, 1, 1,
+          8 / 255, 10 / 255, 16 / 255, 0.38,
+          1.0, 0.0, 0.0, 0.0
+        );
+        // Two-tone post (lit left, shaded right)
+        const postZ = depthFromZ(Math.max(4.01, z - 0.3));
+        this._pushQuad(
+          this.whiteTex,
+          toNdcX(item.sx - halfW), toNdcY(topSy), toNdcX(item.sx), toNdcY(item.groundSy),
+          postZ, 0, 0, 1, 1,
+          0.5, 0.53, 0.58, 1.0,
+          lShade, lWarm, lWhite, lFog
+        );
+        this._pushQuad(
+          this.whiteTex,
+          toNdcX(item.sx), toNdcY(topSy), toNdcX(item.sx + halfW), toNdcY(item.groundSy),
+          postZ, 0, 0, 1, 1,
+          0.3, 0.32, 0.36, 1.0,
+          lShade, lWarm, lWhite, lFog
+        );
+
+        // Lamp image: a flat panel facing the post heading, tipped down by its pitch. The front
+        // is full bright while the lamp is on; the back is the dark housing.
+        const entry = getLightImage(post.image);
+        const hasImg = entry && entry.loaded && entry.image;
+        const panel = (this._lampPanel = lampPanelGeometry(post, lampHeadAspect(entry), this._lampPanel));
+        const pp = this._lampPanelProj || (this._lampPanelProj = [{}, {}, {}, {}]);
+        let panelOk = true;
+        for (let k = 0; k < 4; k++) {
+          const c = panel.corners[k];
+          const pdx = c.x - camX;
+          const pdy = c.y - camY;
+          const pz = pdx * fx + pdy * fy;
+          if (pz <= 4.5) {
+            panelOk = false;
+            break;
+          }
+          pp[k].x = toNdcX(vpW * 0.5 + ((pdx * rx + pdy * ry) * focalX) / (pz * fovScale));
+          pp[k].y = toNdcY(horizonY + ((camZ - c.z) * focalY) / pz);
+        }
+        if (!panelOk) continue;
+        const front = lampPanelFacing(panel, camX, camY, camZ);
+        const glow = front ? Math.min(1, lightPostGain(post, lampNight) / LAMP_GAIN) : 0;
+        const headShade = Math.max(lShade, glow);
+        const tint = front ? 1.0 : 0.4;
+        const pcz = (panel.cx - camX) * fx + (panel.cy - camY) * fy;
+        this._pushQuadPts(
+          hasImg ? this._getFlagTexture(entry.image) : this.whiteTex,
+          pp[0].x, pp[0].y, pp[2].x, pp[2].y, pp[1].x, pp[1].y, pp[3].x, pp[3].y,
+          depthFromZ(Math.max(4.01, pcz - 0.5)),
+          0, 0, 1, 1,
+          tint, (hasImg ? 1.0 : 0.86) * tint, (hasImg ? 1.0 : 0.55) * tint, 1.0,
+          headShade, glow > 0 ? 0 : lWarm, glow > 0 ? 0 : lWhite, lFog
+        );
       } else if (item.kind === 'scenery') {
         const s = item.scenery;
         const sheet = item.sheet;
@@ -2003,7 +2163,7 @@ export class WebGLMode7Renderer {
         }
 
         const sFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
-        const sSpot = spotCount > 0 ? this._evalSpotlightAt(s.x, s.y, spotlights, headlightGain) : null;
+        const sSpot = spotCount > 0 ? this._evalSpotlightAt(s.x, s.y, spotlights) : null;
         const sWarm = sSpot ? sSpot.warm : 0;
         const sWhite = sSpot ? sSpot.white : 0;
         const sTotal = sSpot ? sSpot.total : 0;
@@ -2098,7 +2258,7 @@ export class WebGLMode7Renderer {
           const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
           const spotX = isTrailer && item.worldX != null ? item.worldX : r.x;
           const spotY = isTrailer && item.worldY != null ? item.worldY : r.y;
-          const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotlights, headlightGain) : null;
+          const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotlights) : null;
           const rWarm = rSpot ? rSpot.warm : 0;
           const rWhite = rSpot ? rSpot.white : 0;
           const rTotal = rSpot ? rSpot.total : 0;

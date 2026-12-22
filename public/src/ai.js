@@ -1,8 +1,10 @@
 // Stat-aware AI rallycross drivers:
-// 1. Route planning: at track forks (rocky dirt shortcuts & smooth asphalt bypasses),
-//    evaluates both the branch and the main route using each car's actual build stats
-//    (Lift, Torque, Power, Handling, Armor, Weight) and current Integrity to pick the
-//    best route for its build.
+// 1. Route planning: at track forks (rocky dirt shortcuts & smooth asphalt bypasses), compares
+//    the branch with the main span it bypasses from their baked route costs (route-bake.js: per
+//    segment seconds, damage and stalls of four benchmark builds, measured offline on five lines
+//    across the road). The racer's chassis benchmark is scaled to its own build; integrity
+//    (wear price, routes that would break the car), route danger against the rig's and driver's
+//    risk tolerance, live boulders, pits, boost and drift are priced live.
 // 2. Lane optimization: evaluates candidate lateral lanes ahead using track-surface.png
 //    and track-height.png to avoid unclimbable hills, rapid-incline damage, rocks,
 //    grass, and walls while hugging optimal corners and pit strips.
@@ -43,8 +45,20 @@ import {
 } from './physics.js';
 
 import { sustainedSpeed, maxClimbGrade, cruisePull, longitudinalBudget } from './sim/route-model.js';
+import {
+  aiCornerSpeed,
+  damageBudget,
+  SHARP_CORNER,
+  CREST_SLOPE_SPAN,
+  CREST_CONTACT_PROBES,
+  SEG,
+  BUILD,
+  getRouteBake,
+  routeArchetypeFor,
+  routeArchetypeSpec,
+  routeVulnerability,
+} from './route-bake.js';
 
-const AI_FOOTPRINT = {};
 // Same radius resolveBoulderCollisions uses for a racer.
 const AI_RACER_RADIUS = 4.75;
 // Route pricing of boulder fields. Measured with this AI (80 races, 5 builds x 8 boulder maps x 2 seeds,
@@ -56,11 +70,6 @@ const AI_RACER_RADIUS = 4.75;
 const WEAR_SEC_PER_POINT = 0.04;
 const BOULDER_ENCOUNTER_CLEARANCE = 6;
 const BOULDER_HIT_RATE = 0.36;
-// Route evaluation stations: one per ROUTE_STATION_SPACING wu (22..ROUTE_STATIONS_MAX), and the
-// turning at each station measured over the same CORNER_WINDOW wu whatever the spacing.
-const ROUTE_STATION_SPACING = 24;
-const ROUTE_STATIONS_MAX = 120;
-const CORNER_WINDOW = 48;
 // A bot already on a branch goes back to the main road only when that saves this share of the
 // rest of the branch.
 const BRANCH_LEAVE_FRACTION = 0.06;
@@ -69,20 +78,6 @@ const GROOVE_STEP = 2;
 const GROOVE_SEARCH = 30;
 // Lane whose way from the car crosses a face this car cannot climb: priced like scenery in the way.
 const LANE_FACE_COST = 290;
-// A path is exposed where the ground just past both edges (EXPOSURE_REACH wu out) lies more than
-// EXPOSURE_DROP wu below it: a ridge.
-const EXPOSURE_REACH = 10;
-const EXPOSURE_DROP = 8;
-// An exposed path narrower than this half width (wu) leaves the bot no margin for its line: its
-// lanes span +-0.62 of the half width and the car is ~5 wu across its centre. No build holds such a
-// crown at racing speed (side slope pulls every car off it), so the route evaluator treats it as
-// impassable.
-const EXPOSED_MIN_HALF_WIDTH = 16;
-
-/** Integrity a bot will risk on one obstacle or crest: a little while healthy, less as it wears. */
-function damageBudget(integrity) {
-  return Math.max(1.0, (integrity - 30) * 0.08);
-}
 
 /**
  * Fastest speed to pass a boulder on the bot's line: its expected hit (measured hit rate x the
@@ -118,30 +113,10 @@ const FACE_CAUTION_MIN_SPEED = 40;
 // wu/s: lift this far before coasting would only just reach a crest's safe speed (one 0.1 s check of slack).
 const CREST_LIFT_MARGIN = 4;
 const CREST_LANE_BLEND = 60;                    // wu over which the walk moves from the car's lane to the chosen one
-const CREST_SLOPE_SPAN = 18;                    // wu: 3 planner steps
-const CREST_CONTACT_PROBES = [3.5, 7, 10.5, 14]; // wu past the lip
-const SHARP_CORNER = 0.34;                      // heading change over the look window the bot brakes for
-const CREST_STEP = 6;                           // wu between lips the planner and the route evaluator test
 const AIM_PULL_IN = [0.6, 0.35, 0.18];
 const MAIN_LANE_FRACS = [-0.70, -0.48, -0.26, 0, 0.26, 0.48, 0.70];
 const BRANCH_LANE_FRACS = [-0.62, -0.32, 0, 0.32, 0.62];
-const MAIN_SPLINE_TERRAIN_MIX = 0.50;
-const DIRT_TRACK_MIX_MIN = 0.40;
-const DIRT_TRACK_MIX_MAX = 0.60;
 const LANE_LEEWAY_COST_MARGIN = 11.0;
-
-/**
- * Classify a spline/branch's terrain type from its average spline-point terrainMix in [0, 1]:
- *   < 0.40        -> 'PAVEMENT'   (pavement-dominant)
- *   0.40 .. 0.60  -> 'DIRT_TRACK' (40/60 to 60/40 split: dirt-track gap)
- *   > 0.60        -> 'DIRT'       (dirt / rocky offroad-dominant)
- */
-export function classifySplineTerrain(avgMix) {
-  const mix = clamp(avgMix, 0, 1);
-  if (mix >= DIRT_TRACK_MIX_MIN && mix <= DIRT_TRACK_MIX_MAX) return 'DIRT_TRACK';
-  if (mix < DIRT_TRACK_MIX_MIN) return 'PAVEMENT';
-  return 'DIRT';
-}
 
 function wrapAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -323,418 +298,263 @@ function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Route choice: branch vs main, from the baked route costs (route-bake.js).
+// ---------------------------------------------------------------------------
+
+// Seconds charged per unit of danger above the driver's risk tolerance, per second of route.
+const DANGER_TIME_PER_UNIT = 1.0;
+// A climb this build cannot make is charged the racer step's stall seconds (per 24 wu of road)
+// over this share of the segment: the steep part of a ~48 wu segment.
+const CLIMB_STALL_SHARE = 0.5;
+const STALL_REF_SPACING = 24;
+// How far a racer's baked time and damage may be scaled from its chassis benchmark.
+const ROUTE_SPEED_RATIO_MIN = 0.5;
+const ROUTE_SPEED_RATIO_MAX = 3;
+const ROUTE_DAMAGE_RATIO_MIN = 0.25;
+const ROUTE_DAMAGE_RATIO_MAX = 4;
+// A clean AI run averages below its equilibrium speed (traffic, lines, throttle feathering).
+const ROUTE_RUN_FRACTION = 0.88;
+// Slow stretch (wu) around a boulder the bot passes at its pass speed.
+const BOULDER_SLOW_RUN = 24;
+// Integrity margin below which a route counts as breaking the car.
+const ROUTE_BREAK_MARGIN = 18;
+// Baked surface columns and the surface each one is driven as.
+const ROUTE_SURFACES = [
+  [SEG.pav, SURFACE_TYPES.PAVEMENT],
+  [SEG.trk, SURFACE_TYPES.DIRT_TRACK],
+  [SEG.dirt, SURFACE_TYPES.DIRT],
+  [SEG.rock, SURFACE_TYPES.ROCKS],
+  [SEG.other, SURFACE_TYPES.OFFROAD],
+];
+
+// A baked route scaled to one racer spec: per-segment seconds, damage and stall. Keyed by spec
+// identity (a broken part gives the racer a new spec object), so stale rows are never read.
+const scaledRouteCache = new WeakMap();
+
+function scaledRouteRows(spec, bake, branchIdx, side) {
+  let bySpec = scaledRouteCache.get(spec);
+  if (!bySpec) {
+    bySpec = new Map();
+    scaledRouteCache.set(spec, bySpec);
+  }
+  const cacheKey = `${bake.key}|${branchIdx}|${side}`;
+  const hit = bySpec.get(cacheKey);
+  if (hit) return hit;
+
+  const archetype = routeArchetypeFor(spec);
+  const arch = routeArchetypeSpec(archetype);
+  const segs = side === 'branch' ? bake.segs : bake.main;
+  const rows = (side === 'branch' ? bake.builds : bake.mainBuilds)[archetype];
+  const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
+  const archLift = clamp(arch.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
+  const dmgRatio = clamp(routeVulnerability(spec) / Math.max(1e-6, routeVulnerability(arch)),
+    ROUTE_DAMAGE_RATIO_MIN, ROUTE_DAMAGE_RATIO_MAX);
+
+  const out = segs.map((sg, k) => {
+    const r = rows[k];
+    const rough = sg[SEG.rough];
+    // Time: the benchmark's seconds, scaled by how much faster or slower this build holds speed on
+    // each surface of the segment (route-model equilibrium at the segment's roughness).
+    let ratio = 0;
+    let wsum = 0;
+    let dom = SURFACE_TYPES.PAVEMENT;
+    let domFrac = -1;
+    for (const [col, surf] of ROUTE_SURFACES) {
+      const f = sg[col];
+      if (!(f > 0)) continue;
+      const vR = Math.max(18, sustainedSpeed(spec, surf, 0, { liftFactor: lift, roughness: rough }));
+      const vA = Math.max(18, sustainedSpeed(arch, surf, 0, { liftFactor: archLift, roughness: rough }));
+      ratio += f * (vA / vR);
+      wsum += f;
+      if (f > domFrac) {
+        domFrac = f;
+        dom = surf;
+      }
+    }
+    const speedRatio = clamp(wsum > 0 ? ratio / wsum : 1, ROUTE_SPEED_RATIO_MIN, ROUTE_SPEED_RATIO_MAX);
+    // Stall: a climb steeper than this build can make under power, and the benchmark's own stalls
+    // (faces, climbs) unless this build both climbs and clears better than the benchmark.
+    const climbR = maxClimbGrade(spec, dom);
+    const climbA = maxClimbGrade(arch, dom);
+    const gUp = sg[SEG.gUp];
+    const climbStall = gUp > climbR
+      ? (1.1 + (gUp - climbR) * 5.8) * (sg[SEG.len] / STALL_REF_SPACING) * CLIMB_STALL_SHARE
+      : 0;
+    const carry = climbR <= climbA + 1e-3 || lift <= archLift + 1e-3 ? r[BUILD.stall] : 0;
+    return {
+      len: sg[SEG.len],
+      t: r[BUILD.t] * speedRatio,
+      dmg: r[BUILD.dmg] * dmgRatio,
+      stall: Math.max(carry, climbStall) + sg[SEG.ridge],
+      turn: sg[SEG.turn],
+      pav: sg[SEG.pav],
+      trk: sg[SEG.trk],
+      off: sg[SEG.dirt] + sg[SEG.rock] + sg[SEG.other],
+    };
+  });
+  const scaled = { archetype, rows: out };
+  bySpec.set(cacheKey, scaled);
+  return scaled;
+}
+
+/**
+ * How much route danger (0..1) this driver accepts: better rigs and better drivers accept more,
+ * a damaged car less. The best rigs with top drivers ignore all but the worst danger.
+ */
+export function routeRiskTolerance(racer) {
+  const rig = clamp(racer.spec && Number.isFinite(racer.spec.rigQuality) ? racer.spec.rigQuality : 0.5, 0, 1);
+  const skill = racer.ai && Number.isFinite(racer.ai.skill) ? racer.ai.skill : 1;
+  const base = clamp(0.15 + 0.45 * rig + 0.30 * clamp((skill - 0.95) / 0.15, 0, 1), 0, 1);
+  const integrity = Number.isFinite(racer.integrity) ? racer.integrity : 100;
+  return base * (0.55 + 0.45 * clamp((integrity - 30) / 70, 0, 1));
+}
+
 function isTInSpan(t, startT, spanT) {
   let d = t - startT;
   if (d < 0) d += 1;
   return d >= 0 && d <= spanT;
 }
 
-// ---------------------------------------------------------------------------
-// Route evaluation: branch vs main. A best-path search over lines across the road.
-// ---------------------------------------------------------------------------
-
-// Lines across the road the evaluator considers at each station (fractions of the outer offset).
-const ROUTE_PROBE_FRACS = [-1, -0.5, 0, 0.5, 1];
-// Outer line: 70% of the local half width, at most this far out (wu).
-const ROUTE_PROBE_REACH = 32;
-// A clean AI run averages below its equilibrium speed (traffic, lines, throttle feathering).
-const ROUTE_RUN_FRACTION = 0.88;
-// A step between lines that the racer step's face rule would stop (a mound flank, a ledge): the
-// car stops and has to find another way. Seconds, counted as stall.
-const ROUTE_FACE_STALL = 4;
-
-// Static route data (geometry and what this build does on it), per track, spec and route.
-// Keyed by object identity: a broken part gives the racer a new spec object, a new weather a new
-// track, so stale data is never read. Pure function of its keys, so replays are unaffected.
-const routeStaticsCache = new WeakMap();
-
-function routeStatics(racer, track, branch, side) {
-  const spec = racer.spec;
-  let bySpec = routeStaticsCache.get(track);
-  if (!bySpec) { bySpec = new WeakMap(); routeStaticsCache.set(track, bySpec); }
-  let byKey = bySpec.get(spec);
-  if (!byKey) { byKey = new Map(); bySpec.set(spec, byKey); }
-  const key = `${track.branches.indexOf(branch)}|${side}`;
-  let st = byKey.get(key);
-  if (!st) { st = buildRouteStatics(spec, track, branch, side === 'branch'); byKey.set(key, st); }
-  return st;
-}
-
-function buildRouteStatics(spec, track, branch, isBranch) {
-  const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
-  const isRain = Boolean(track.isRain);
-  const total = Math.max(1, track.totalLength);
-  const len = Math.max(1, isBranch ? branch.length : branch.mainSegLength);
-  const n = clamp(Math.ceil(len / ROUTE_STATION_SPACING) + 1, 22, ROUTE_STATIONS_MAX);
-  const segDist = len / (n - 1);
-  const tAt = (f) => branch.entryT + branch.mainSpanT * f;
-  const at = (f) => (isBranch ? track.sampleBranchAtU(branch, clamp(f, 0, 1)) : track.sampleAtT(tAt(f)));
-  // Corner sharpness as the driving code measures it (14 wu ahead to its far look point at this
-  // build's cruising speed), and the turning over CORNER_WINDOW for corner scrub.
-  const vCruise = Math.max(40, (spec.topSpeed || 120) * ROUTE_RUN_FRACTION);
-  const brFar = 2.1 * (30 + clamp(vCruise * 0.24, 0, 34));
-  const lenScale = 3000 / Math.max(1800, track.totalLength || 3000);
-  const mainFar = (0.025 + clamp(vCruise / 5400, 0, 0.025)) * lenScale * 1.85 * total;
-  const mainNear = 0.012 * lenScale * total;
-  const hw = CORNER_WINDOW / 2;
-  const climb = faceClimbSlope(lift);
-  const defaultHalfW = isBranch ? (branch.halfWidth || 12) : (track.mapDef.trackHalfWidth || 44);
-  const stations = [];
-  for (let i = 0; i < n; i++) {
-    const f = i / (n - 1);
-    const pt = at(f);
-    let turn;
-    let sharp;
-    if (isBranch) {
-      const a = at(f - hw / len);
-      const b = at(f + hw / len);
-      turn = Math.abs(wrapAngle(b.heading - a.heading));
-      const na = at(f + 14 / len);
-      const fu = f + brFar / len;
-      const fb = fu >= 0.98 ? track.sampleAtT(branch.exitT + 0.028) : at(fu);
-      sharp = Math.abs(wrapAngle(fb.heading - na.heading));
-    } else {
-      const t = tAt(f);
-      const a = track.sampleAtT(t - hw / total);
-      const b = track.sampleAtT(t + hw / total);
-      turn = Math.abs(wrapAngle(b.heading - a.heading));
-      const na = track.sampleAtT(t + mainNear / total);
-      const fb = track.sampleAtT(t + mainFar / total);
-      sharp = Math.abs(wrapAngle(fb.heading - na.heading));
-    }
-    const halfW = Number.isFinite(pt.halfWidth) ? pt.halfWidth : defaultHalfW;
-    const reach = Math.min(halfW * 0.7, ROUTE_PROBE_REACH);
-    const prevProbes = i > 0 ? stations[i - 1].probes : null;
-    const probes = ROUTE_PROBE_FRACS.map((fr, p) => {
-      const lat = fr * reach;
-      const x = pt.x + pt.nx * lat;
-      const y = pt.y + pt.ny * lat;
-      const surf = track.getSurfaceAt(x, y);
-      if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) return { lat, x, y, valid: false };
-      // The racer step's own footprint: grade and cross slope on the support surface.
-      const fp = sampleFootprint(track, x, y, pt.tx, pt.ty, pt.nx, pt.ny, AI_FOOTPRINT);
-      const grade = clamp(fp.supportGrade, -0.85, 0.85);
-      const prevGrade = prevProbes && prevProbes[p].valid ? prevProbes[p].grade : grade;
-      const pitchChange = Math.max(0, Math.abs(grade - prevGrade) - 0.04);
-      const roughness = terrainRoughness(Math.abs(fp.cross), Math.abs(grade), pitchChange);
-      // Speed this build can hold here, and whether it can keep moving at all.
-      const vHold = sustainedSpeed(spec, surf, grade, { liftFactor: lift, roughness });
-      const stall = vHold > 0 ? 0 : 1.1 + Math.max(0, grade - maxClimbGrade(spec, surf)) * 5.8;
-      return {
-        lat, x, y, valid: true, surf, fp, grade, roughness, h: track.getHeightAt(x, y),
-        vLine: vHold > 0 ? vHold * ROUTE_RUN_FRACTION : 18,
-        stall,
-        effHnd: effectiveHandlingFor(spec, handlingSurfaceKind(surf, { isRain }), lift),
-        tx: pt.tx, ty: pt.ty,
-        drops: null,
-        safeByBudget: null,
-      };
-    });
-    // Which line-to-line steps from the previous station the racer step lets the car make.
-    let pass = null;
-    if (prevProbes) {
-      pass = prevProbes.map((q) => probes.map((p) => q.valid && p.valid
-        && !sweepFace(track, q.x, q.y, p.x, p.y, q.h, climb, FLANK_PROBE)));
-    }
-    stations.push({
-      pt, turn, sharp, halfW, probes, pass,
-      exposed: pathExposedAt(track, pt.x, pt.y, pt.nx, pt.ny, halfW),
-    });
+/** Points along a route from fraction u0 on (branch samples, or the main spline it bypasses). */
+function routePathPoints(track, branch, side, u0) {
+  if (side === 'branch') {
+    const pts = branch.pts || [];
+    const i0 = Math.max(0, Math.floor(u0 * (pts.length - 1)));
+    return pts.slice(i0).map((p) => ({ x: p.x, y: p.y, halfWidth: Number.isFinite(p.halfWidth) ? p.halfWidth : branch.halfWidth }));
   }
-  return { n, segDist, stations };
+  const sp = track.spline || [];
+  const n = sp.length;
+  if (n < 2) return [];
+  const span = ((branch.exitIdx - branch.entryIdx) % n + n) % n;
+  const defHalfW = track.mapDef.trackHalfWidth || 44;
+  const out = [];
+  for (let k = Math.floor(u0 * span); k <= span; k++) {
+    const p = sp[(branch.entryIdx + k) % n];
+    out.push({ x: p.x, y: p.y, halfWidth: Number.isFinite(p.halfWidth) ? p.halfWidth : defHalfW });
+  }
+  return out;
 }
 
 /**
- * Crest test for one line at one station: the crest planner's own rule (approach slope over
- * CREST_SLOPE_SPAN, contact over CREST_CONTACT_PROBES) at every CREST_STEP wu of the segment
- * behind it. Returns the landing damage at speed v (the worst lip), 0 when the car stays down.
+ * Live boulders on a route, priced as an expectation: each is met with the chance that the bot's
+ * path crosses its encounter band, passed at its pass speed and hit at the measured rate.
  */
-function probeDropCost(track, probe, segDist, spec, lift, impactMitigation, v) {
-  if (!probe.drops) {
-    const subs = Math.max(1, Math.round(segDist / CREST_STEP));
-    probe.drops = [];
-    for (let j = 0; j < subs; j++) {
-      const x0 = probe.x - probe.tx * j * CREST_STEP;
-      const y0 = probe.y - probe.ty * j * CREST_STEP;
-      probe.drops.push({ x0, y0 });
+function routeBoulderCost(spec, integrity, path, boulders, vRoute) {
+  if (!boulders || boulders.length === 0 || path.length < 2) return { dmg: 0, time: 0 };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let maxHalfW = 0;
+  for (const p of path) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    maxHalfW = Math.max(maxHalfW, p.halfWidth || 0);
+  }
+  const pad = maxHalfW + 12;
+  let dmg = 0;
+  let time = 0;
+  for (const b of boulders) {
+    if (!b || b.hit || b.despawned) continue;
+    if (b.x < minX - pad || b.x > maxX + pad || b.y < minY - pad || b.y > maxY + pad) continue;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1];
+      const c = path[i];
+      const dx = c.x - a.x;
+      const dy = c.y - a.y;
+      const len2 = Math.max(1e-6, dx * dx + dy * dy);
+      // Each boulder belongs to the one segment it lies alongside (projection inside [0, 1)).
+      const u = ((b.x - a.x) * dx + (b.y - a.y) * dy) / len2;
+      if (u < 0 || u >= 1) continue;
+      const halfW = c.halfWidth || a.halfWidth || 44;
+      if (Math.hypot(b.x - (a.x + dx * u), b.y - (a.y + dy * u)) > halfW) continue;
+      const band = 2 * (AI_RACER_RADIUS + b.radius + BOULDER_ENCOUNTER_CLEARANCE);
+      const pMeet = Math.min(1, band / Math.max(band, 2 * halfW));
+      const vPass = Math.min(vRoute, boulderPassSpeed(spec, b, integrity));
+      dmg += pMeet * BOULDER_HIT_RATE * boulderImpactDamage(spec, b.weightFactor ?? 1, vPass * 0.7);
+      time += pMeet * Math.max(0, BOULDER_SLOW_RUN / vPass - BOULDER_SLOW_RUN / Math.max(18, vRoute));
+      break;
     }
   }
-  const travel = mechOf(spec, 'travel');
-  const driveline = drivelineFromSpec(spec);
-  const cda = driveline.cda ?? spec.cda ?? 1;
-  const mass = clamp(driveline.mass ?? spec.mass ?? 1, MASS_MIN, MASS_MAX);
-  // Grounded, the body is held by gravity plus this build's downforce at that speed.
-  const gContact = contactGravity(spec, v);
-  let worst = 0;
-  for (const d of probe.drops) {
-    const groundAt = (dd) => track.getHeightAt(d.x0 + probe.tx * dd, d.y0 + probe.ty * dd);
-    const h0 = groundAt(0);
-    const approach = clamp((h0 - groundAt(-CREST_SLOPE_SPAN)) / CREST_SLOPE_SPAN, -1, 1);
-    let leaves = false;
-    for (const dd of CREST_CONTACT_PROBES) {
-      const t = dd / Math.max(1, v);
-      if (groundAt(dd) < h0 + v * approach * t - 0.5 * gContact * t * t - CONTACT_DROOP) { leaves = true; break; }
-    }
-    if (!leaves) continue;
-    const flight = predictFlight({ z0: h0, vz0: v * approach, vh0: v, groundAt, cda, mass, maxT: 3, contactAccel: gContact });
-    if (!flight.released) continue;
-    worst = Math.max(worst, landingDamage(flight.impact, lift, impactMitigation, travel));
-  }
-  return worst;
-}
-
-/** Highest speed (20..vTop) at which every lip of this line costs no more than `budget`. */
-function probeSafeSpeed(track, probe, segDist, spec, lift, impactMitigation, budget) {
-  if (!probe.safeByBudget) probe.safeByBudget = new Map();
-  const key = Math.round(budget * 2) / 2;
-  let v = probe.safeByBudget.get(key);
-  if (v !== undefined) return v;
-  const vTop = Math.max(20, probe.vLine);
-  const cost = (s) => probeDropCost(track, probe, segDist, spec, lift, impactMitigation, s);
-  if (cost(vTop) <= key) v = Infinity;
-  else if (cost(20) > key) v = 20;
-  else {
-    let lo = 20;
-    let hi = vTop;
-    for (let k = 0; k < 8; k++) {
-      const m = (lo + hi) / 2;
-      if (cost(m) <= key) lo = m;
-      else hi = m;
-    }
-    v = lo;
-  }
-  probe.safeByBudget.set(key, v);
-  return v;
+  return { dmg, time };
 }
 
 /**
- * Estimate the effective cost of a route (seconds, with integrity, wreck risk and pits priced in)
- * from station i0 on, for this build and its current integrity. The car may take any line across
- * the road at each station; moving sideways costs distance and turning, and a step the face rule
- * would stop costs ROUTE_FACE_STALL. Speed on each step is the least of what the build holds there
- * (route-model), the corner scrub, the driving code's corner speed for the corner ahead, and the
- * speed at which the bot lifts off for a crest. A narrow exposed ridge (EXPOSED_MIN_HALF_WIDTH) counts
- * as a stall: no build holds its crown at racing speed.
- *
- * Uses the average of spline-point `terrainMix` to classify terrain for boost and drift:
- *   - avgMix < 0.40 -> PAVEMENT; 0.40..0.60 -> DIRT_TRACK; > 0.60 -> DIRT.
+ * Cost of a route (seconds, with integrity, wreck risk, danger and pits priced in) from fraction
+ * u0 on, for this racer now. Baked per-segment seconds, damage and stalls of the racer's chassis
+ * benchmark are scaled to its build (scaledRouteRows); live here are the racer's integrity (wear
+ * price, whether the route would break the car), its risk tolerance against the route's danger,
+ * live boulders, pit healing, and boost and drift time on what is left of the route.
  */
-function evaluateRoutePath(st, i0, racer, track, routeMeta = {}) {
+function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) {
   const spec = racer.spec;
+  const { archetype, rows } = scaledRouteRows(spec, bake, branchIdx, side);
   const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const weightFactor = clamp(spec.weightFactor ?? 1.0, 0.65, 1.85);
   const driveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
+  const wearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
+  const integrity = Number.isFinite(racer.integrity) ? racer.integrity : 100;
 
-  const avgTerrainMix = clamp(routeMeta.avgTerrainMix ?? MAIN_SPLINE_TERRAIN_MIX, 0, 1);
-  const terrainClass = classifySplineTerrain(avgTerrainMix);
+  let len = 0;
+  for (const r of rows) len += r.len;
+  const s0 = u0 * len;
+  let acc = 0;
+  let totalTime = meta.entryPenaltySec || 0;
+  let routeDmg = 0;
+  let stallRisk = 0;
+  let straightTime = 0;
+  let driftCornerTime = 0;
+  let restLen = 0;
+  let pav = 0;
+  let trk = 0;
+  let off = 0;
+  for (const r of rows) {
+    const a = acc;
+    acc += r.len;
+    if (acc <= s0) continue;
+    const f = a >= s0 ? 1 : (acc - s0) / Math.max(1e-6, r.len);
+    const t = r.t * f;
+    totalTime += t;
+    routeDmg += r.dmg * f;
+    stallRisk += r.stall * f;
+    if (r.turn < 0.16 && r.stall <= 0) straightTime += t;
+    else if (r.turn >= 0.20) driftCornerTime += t;
+    restLen += r.len * f;
+    pav += r.pav * r.len * f;
+    trk += r.trk * r.len * f;
+    off += r.off * r.len * f;
+  }
+  const norm = Math.max(1e-6, pav + trk + off);
+  const offShare = off / norm;
+  const terrainClass = offShare >= 0.5 ? 'DIRT' : ((trk + off) / norm >= 0.4 ? 'DIRT_TRACK' : 'PAVEMENT');
   const isPavement = terrainClass === 'PAVEMENT';
   const isDirtTrack = terrainClass === 'DIRT_TRACK';
   const isDirtOffroad = terrainClass === 'DIRT';
 
-  // Mitigation exactly as the racer step applies it.
-  const liftMitigation = 1.0 - clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
-  const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
-  const wearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
-  const skid = mechOf(spec, 'skid');
-  const damping = mechOf(spec, 'damping');
-  const baseCruiseSpeed = Math.max(40, (spec.topSpeed || 120) * ROUTE_RUN_FRACTION);
-  const isRain = Boolean(track.isRain);
-  const narrowScale = Number.isFinite(routeMeta.narrowHalfWidth) ? clamp(routeMeta.narrowHalfWidth / 38, 0.68, 0.95) : 1.0;
-  const narrowHalfW = Number.isFinite(routeMeta.narrowHalfWidth) ? routeMeta.narrowHalfWidth : null;
-  const dropBudget = damageBudget(racer.integrity);
+  const vRoute = restLen / Math.max(0.2, totalTime);
+  const boulder = meta.boulders && meta.boulders.length > 0
+    ? routeBoulderCost(spec, integrity, routePathPoints(track, branch, side, u0), meta.boulders, vRoute)
+    : { dmg: 0, time: 0 };
+  totalTime += boulder.time;
 
-  const S = st.stations;
-  const n = st.n;
-  const segDist = st.segDist;
-  const P = ROUTE_PROBE_FRACS.length;
-  const entryPenaltySec = routeMeta.entryPenaltySec || 0;
-  const routePitStrips = routeMeta.pitStrips || [];
-  const routeBoostPads = routeMeta.boostPads || [];
-  const missingInt = clamp(100 - racer.integrity, 0, 100);
+  // Pit strip healing available along this route (from pre-scanned Track metadata).
+  const missingInt = clamp(100 - integrity, 0, 100);
   const routePitNeed = Math.pow(missingInt / 100, 1.25);
-
-  // Best path to each line at each station.
-  let score = S[i0].probes.map((p) => (p.valid ? 0 : Infinity));
-  const choice = [];
-  const steps = [];
-  for (let i = i0 + 1; i < n; i++) {
-    const stn = S[i];
-    const prev = S[i - 1];
-    const next = new Array(P).fill(Infinity);
-    const ch = new Array(P).fill(-1);
-    const info = new Array(P).fill(null);
-    for (let p = 0; p < P; p++) {
-      const probe = stn.probes[p];
-      if (!probe.valid) continue;
-      const cornerHnd = clamp(probe.effHnd, 0.35, 1.55) * narrowScale;
-      const capSharp = stn.sharp > SHARP_CORNER
-        ? Math.max(18, aiCornerSpeed(spec, probe.surf, liftFactor, isRain, stn.sharp, narrowHalfW))
-        : Infinity;
-      const safe = probeSafeSpeed(track, probe, segDist, spec, liftFactor, impactMitigation, dropBudget);
-      // Landing cost of this line's lips at the speed the car arrives with (once per line: the
-      // sideways step from the previous line changes that speed very little).
-      const dropD = safe === Infinity ? 0 : probeDropCost(track, probe, segDist, spec, liftFactor, impactMitigation,
-        Math.max(18, Math.min(probe.vLine / (1 + stn.turn * (0.55 / cornerHnd)), capSharp, safe)));
-      for (let q = 0; q < P; q++) {
-        if (score[q] === Infinity) continue;
-        const dLat = probe.lat - prev.probes[q].lat;
-        const segLen = Math.hypot(segDist, dLat);
-        const latTurn = Math.atan2(Math.abs(dLat), segDist);
-        const cornerFactor = 1 / (1 + (stn.turn + latTurn) * (0.55 / cornerHnd));
-        const v = Math.max(18, Math.min(probe.vLine * cornerFactor, capSharp, safe));
-        const t = segLen / v;
-        const blocked = !stn.pass[q][p];
-        const stall = probe.stall + (blocked ? ROUTE_FACE_STALL : 0)
-          + (stn.exposed && stn.halfW < EXPOSED_MIN_HALF_WIDTH ? ROUTE_FACE_STALL : 0);
-        // Damage per the shared model: geometry on every surface, abrasion by material.
-        const geo = geometryDamageRates(probe.fp, v, liftFactor);
-        const wearRate = geo.rough * damping
-          + geo.bottomOut * (1 - skid * 0.5) * impactMitigation
-          + geo.scrape * (1 - skid) * (1 - wearArmor)
-          + abrasionRate(materialFor(probe.surf).abrasion, v) * liftMitigation;
-        const liftD = wearRate * t;
-        const s = score[q] + t + (liftD + dropD) * 0.16 + stall;
-        if (s < next[p]) {
-          next[p] = s;
-          ch[p] = q;
-          info[p] = { t, liftD, dropD, stall, v, turn: stn.turn + latTurn };
-        }
-      }
-    }
-    choice[i] = ch;
-    steps[i] = info;
-    score = next;
-  }
-
-  // Walk the best path back.
-  let end = -1;
-  for (let p = 0; p < P; p++) if (score[p] < Infinity && (end < 0 || score[p] < score[end])) end = p;
-  if (end < 0) {
-    return {
-      cost: Infinity, time: Infinity, wear: 0, liftDamage: 0, inclineDropDamage: 0, boulderDamage: 0,
-      stallRisk: Infinity, wearPenaltySec: 0, heal: 0, boostTimeSaved: 0, driftTimeSaved: 0, terrainClass,
-    };
-  }
-  const path = new Array(n).fill(null);
-  for (let i = n - 1, p = end; i > i0; i--) {
-    path[i] = steps[i][p];
-    path[i].probe = S[i].probes[p];
-    p = choice[i][p];
-  }
-
-  // Boulders lying on this route (live positions), priced with the racer step's own impact rule.
-  let routeBoulders = null;
-  if (routeMeta.boulders && routeMeta.boulders.length > 0) {
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (let i = i0; i < n; i++) {
-      const pt = S[i].pt;
-      minX = Math.min(minX, pt.x); maxX = Math.max(maxX, pt.x);
-      minY = Math.min(minY, pt.y); maxY = Math.max(maxY, pt.y);
-    }
-    const pad = (S[i0].halfW || 44) + 12;
-    routeBoulders = routeMeta.boulders.filter((b) => b && !b.hit && !b.despawned
-      && b.x >= minX - pad && b.x <= maxX + pad && b.y >= minY - pad && b.y <= maxY + pad);
-    if (routeBoulders.length === 0) routeBoulders = null;
-  }
-
-  // Speeds the car can string together along this path: from the speed it carries now, no faster
-  // than it can accelerate between stations (route-model drive and resistance, gravity included)
-  // and slow enough to brake for the next station (estimateBrakingDecel plus gravity). The search
-  // above gives each station its own best speed; a twisty, crested road never lets the car reach
-  // most of them.
-  {
-    const vMin = 18;
-    const vSeq = new Array(n).fill(0);
-    const segLen = new Array(n).fill(0);
-    vSeq[i0] = Math.max(vMin, racer.speed || 0);
-    for (let i = i0 + 1; i < n; i++) {
-      const step = path[i];
-      const probe = step.probe;
-      segLen[i] = step.t * step.v;
-      const vPrev = vSeq[i - 1];
-      const b = longitudinalBudget(spec, probe.surf, probe.grade, vPrev, { liftFactor, roughness: probe.roughness });
-      const a = (b.drive - b.resist) / b.mass;
-      vSeq[i] = Math.min(step.v, Math.sqrt(Math.max(vMin * vMin, vPrev * vPrev + 2 * a * segLen[i])));
-    }
-    for (let i = n - 2; i > i0; i--) {
-      const probe = path[i].probe;
-      const aB = Math.max(20, estimateBrakingDecel(spec, vSeq[i], { surface: probe.surf, slope: probe.grade }));
-      vSeq[i] = Math.min(vSeq[i], Math.sqrt(vSeq[i + 1] * vSeq[i + 1] + 2 * aB * segLen[i + 1]));
-    }
-    for (let i = i0 + 1; i < n; i++) {
-      const step = path[i];
-      step.v = Math.max(vMin, vSeq[i]);
-      step.t = segLen[i] / Math.max(vMin, (vSeq[i - 1] + vSeq[i]) / 2);
-    }
-  }
-
-  let totalTime = entryPenaltySec;
-  let totalLiftDmg = 0;
-  let totalInclineDropDmg = 0;
-  let totalBoulderDmg = 0;
-  let stallRisk = 0;
-  let straightTime = 0;
-  let driftCornerTime = 0;
-  for (let i = i0 + 1; i < n; i++) {
-    const step = path[i];
-    let segTime = step.t;
-    // Boulders in the road corridor of this segment. A bot cannot pick a clean line through a
-    // field, so price it as an expectation: each boulder is met with the chance that the bot's
-    // path crosses its encounter band, is passed at caution speed, and is hit at the measured rate.
-    if (routeBoulders) {
-      const pt = S[i].pt;
-      const prevPt = S[i - 1].pt;
-      const dx = pt.x - prevPt.x;
-      const dy = pt.y - prevPt.y;
-      const len2 = Math.max(1e-6, dx * dx + dy * dy);
-      const localHalfW = S[i].halfW;
-      let encounters = 0;
-      let hitDmg = 0;
-      let slowTime = 0;
-      for (const b of routeBoulders) {
-        // Each boulder belongs to the one segment it lies alongside (projection inside [0, 1)).
-        const u = ((b.x - prevPt.x) * dx + (b.y - prevPt.y) * dy) / len2;
-        if (u < 0 || u >= 1) continue;
-        if (Math.hypot(b.x - (prevPt.x + dx * u), b.y - (prevPt.y + dy * u)) > localHalfW) continue;
-        const band = 2 * (AI_RACER_RADIUS + b.radius + BOULDER_ENCOUNTER_CLEARANCE);
-        const pMeet = Math.min(1, band / Math.max(band, 2 * localHalfW));
-        const vPass = Math.min(step.v, boulderPassSpeed(spec, b, racer.integrity));
-        encounters += pMeet;
-        hitDmg += pMeet * BOULDER_HIT_RATE * boulderImpactDamage(spec, b.weightFactor ?? 1, vPass * 0.7);
-        slowTime += pMeet * Math.max(0, segDist / vPass - segTime);
-      }
-      if (encounters > 0) {
-        segTime += Math.min(slowTime, Math.max(0, segDist / BOULDER_CAUTION_SPEED - segTime));
-        totalBoulderDmg += hitDmg;
-      }
-    }
-    totalTime += segTime;
-    totalLiftDmg += step.liftD;
-    totalInclineDropDmg += step.dropD;
-    stallRisk += step.stall;
-    if (step.turn < 0.16 && step.stall <= 0) straightTime += segTime;
-    else if (step.turn >= 0.20) driftCornerTime += segTime;
-  }
-
-  // Pit strip healing available along this route (from pre-scanned Track metadata)
   let totalPitLength = 0;
-  for (let i = 0; i < routePitStrips.length; i++) {
-    totalPitLength += Math.max(0, routePitStrips[i].length || 0);
-  }
-  const pitCruiseSpeed = Math.max(40, baseCruiseSpeed * 0.90);
-  const pitTime = totalPitLength / pitCruiseSpeed;
+  for (const pit of meta.pitStrips || []) totalPitLength += Math.max(0, pit.length || 0);
+  const baseCruiseSpeed = Math.max(40, (spec.topSpeed || 120) * ROUTE_RUN_FRACTION);
+  const pitTime = totalPitLength / Math.max(40, baseCruiseSpeed * 0.90);
   const rawHeal = totalPitLength > 0 ? 42 * pitTime : 0;
   const effectiveHeal = Math.min(missingInt, rawHeal);
 
-  const totalWear = totalLiftDmg + totalInclineDropDmg + totalBoulderDmg;
+  const totalWear = routeDmg + boulder.dmg;
   // Pits on the route also repair what the route itself costs (up to full integrity), so two routes
   // that both reach a pit still differ by the damage each takes. Negative = the route ends healthier.
   const healApplied = Math.min(rawHeal, missingInt + totalWear);
   const netWear = totalWear - healApplied;
-  const integrityMargin = racer.integrity - totalWear + effectiveHeal;
+  const integrityMargin = integrity - totalWear + effectiveHeal;
+  const breaks = integrityMargin < ROUTE_BREAK_MARGIN;
 
-  // Estimate boosting & drifting time savings gated by usable integrity budget
+  // Boost and drift time, gated by the integrity the route leaves to spend.
   const aiLiftArmor = clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
   const boostIntFloor = isDirtOffroad
     ? Math.round(74 - aiLiftArmor * 30)
@@ -744,142 +564,119 @@ function evaluateRoutePath(st, i0, racer, track, routeMeta = {}) {
   const maxBoostSec = usableBoostBudget / boostWearPerSec;
   const canOffroadBoost = !isDirtOffroad || aiLiftArmor >= 0.35;
   const straightBoostSec = canOffroadBoost ? Math.min(straightTime, maxBoostSec) : 0;
-  const boostTimeSaved = straightBoostSec * 0.22 + routeBoostPads.length * 0.35;
+  const boostTimeSaved = straightBoostSec * 0.22 + (meta.boostPads || []).length * 0.35;
 
   let driftTimeSaved = 0;
-  const canDrift =
-    driveMode !== 'FWD' &&
-    !spec.rearBrakesBroken &&
-    handlingFactor >= 0.50 &&
-    driftCornerTime > 0;
+  const canDrift = driveMode !== 'FWD' && !spec.rearBrakesBroken && handlingFactor >= 0.50 && driftCornerTime > 0;
   if (canDrift) {
     const driftWearRate = computeDriftWearRate(weightFactor, baseCruiseSpeed * 0.85, wearArmor);
     const driftIntFloor = clamp(Math.round(24 + (1 - aiLiftArmor) * 26 + driftWearRate * 0.35), 28, 72);
     const usableDriftBudget = Math.max(0, integrityMargin - driftIntFloor);
     const maxDriftSec = driftWearRate > 0.5 ? usableDriftBudget / driftWearRate : driftCornerTime;
     const viableDriftSec = Math.min(driftCornerTime, maxDriftSec);
-    // Drifting cuts cornering loss most effectively on pavement and dirt-track gaps
+    // Drifting cuts cornering loss most effectively on pavement and dirt-track gaps.
     const surfaceDriftGain = isPavement ? 0.14 : (isDirtTrack ? 0.16 : 0.09);
-    const handlingDriftScale = clamp(handlingFactor, 0.65, 1.35);
-    driftTimeSaved = viableDriftSec * surfaceDriftGain * handlingDriftScale;
+    driftTimeSaved = viableDriftSec * surfaceDriftGain * clamp(handlingFactor, 0.65, 1.35);
   }
 
   const effectiveTime = Math.max(0.2, totalTime - boostTimeSaved - driftTimeSaved);
 
-  // Convert expected integrity wear (lift + incline/drop), pit healing & wreck risk into seconds.
-  // No build or class preference: the time and damage above already differ by build.
-  let wearPenaltySec = 0;
-  if (integrityMargin < 18) {
-    // Route risks wrecking this vehicle -> massive avoidance penalty
-    wearPenaltySec = 30 + (18 - integrityMargin) * 1.4;
+  // Integrity is priced at what boost buys with it; a route that would break the car is all but
+  // ruled out.
+  let wearPenaltySec;
+  if (breaks) {
+    wearPenaltySec = 30 + (ROUTE_BREAK_MARGIN - integrityMargin) * 1.4;
   } else {
-    const lowIntegrityMult = racer.integrity < 55 ? 1.85 : (racer.integrity < 75 ? 1.25 : 1.0);
+    const lowIntegrityMult = integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0);
     wearPenaltySec = netWear * WEAR_SEC_PER_POINT * lowIntegrityMult;
   }
   const pitRouteBonusSec = effectiveHeal * routePitNeed * 0.14;
 
+  // Danger the driver does not accept costs time in proportion to how long it is exposed to it.
+  const danger = clamp(meta.danger || 0, 0, 1);
+  const riskPenaltySec = Math.max(0, danger - routeRiskTolerance(racer)) * DANGER_TIME_PER_UNIT * effectiveTime;
+
   return {
-    cost: effectiveTime + wearPenaltySec - pitRouteBonusSec + stallRisk,
+    cost: effectiveTime + wearPenaltySec - pitRouteBonusSec + stallRisk + riskPenaltySec,
     time: effectiveTime,
     wear: netWear,
-    liftDamage: totalLiftDmg,
-    inclineDropDamage: totalInclineDropDmg,
-    boulderDamage: totalBoulderDmg,
+    routeDamage: routeDmg,
+    boulderDamage: boulder.dmg,
     stallRisk,
     wearPenaltySec,
     heal: effectiveHeal,
     boostTimeSaved,
     driftTimeSaved,
     terrainClass,
+    offShare,
+    breaks,
+    danger,
+    riskPenaltySec,
+    archetype,
   };
 }
 
 /**
- * Decide whether this AI build should take `branch` or stay on the main track.
- * Uses the average of spline-point `terrainMix` (NOT pixel surface sampling) with 0.40..0.60
- * classified as a DIRT_TRACK gap, combined with pit strips, lift damage, incline/drop damage,
- * boost/drift availability, and shortest effective traversal time.
+ * Decide whether this AI build should take `branch` or stay on the main track, from what is left
+ * of each from `fromU` on (a bot already on the branch compares the rest of it with the matching
+ * rest of the main road; the main span is mapped in proportion). Costs come from the branch's
+ * baked route costs (route-bake.js) scaled to this build, with integrity, danger, boulders, pits,
+ * boost and drift priced live.
  */
 export function evaluateBranchDesirability(racer, track, branch, boulders = null, fromU = 0) {
-  // From fromU on (a bot already on the branch compares what is left of it with the matching
-  // rest of the main road; the main span is mapped in proportion).
   const u0 = clamp(fromU || 0, 0, 0.95);
-  const stB = routeStatics(racer, track, branch, 'branch');
-  const stM = routeStatics(racer, track, branch, 'main');
-  const i0B = Math.min(stB.n - 2, Math.ceil(u0 * (stB.n - 1) - 1e-9));
-  const i0M = Math.min(stM.n - 2, Math.ceil(u0 * (stM.n - 1) - 1e-9));
-
-  const fallbackBranchMix = Number.isFinite(Number(branch.terrainMix))
-    ? clamp(Number(branch.terrainMix), 0, 1)
-    : (branch.rocky ? 0.9 : (branch.surface === 'PAVEMENT' ? 0.0 : 0.65));
-  const mainHasCustomMix = (track.mapDef.controlPoints || []).some(
-    (pt) => pt && pt.terrainMix !== undefined && pt.terrainMix !== null && Number.isFinite(Number(pt.terrainMix))
-  );
-
-  let branchMixSum = 0;
-  let mainMixSum = 0;
-  for (let i = i0B; i < stB.n; i++) {
-    const bp = stB.stations[i].pt;
-    branchMixSum += (bp && Number.isFinite(bp.terrainMix)) ? bp.terrainMix : fallbackBranchMix;
+  const branchIdx = track.branches.indexOf(branch);
+  const bake = branchIdx >= 0 ? getRouteBake(track, branchIdx) : null;
+  if (!bake) {
+    return { take: false, deltaSec: 0, branchCost: Infinity, mainCost: 0, branchTime: Infinity };
   }
-  for (let i = i0M; i < stM.n; i++) {
-    const mp = stM.stations[i].pt;
-    if (mainHasCustomMix && mp && Number.isFinite(mp.terrainMix)) {
-      mainMixSum += mp.terrainMix;
-    } else if (mp && typeof mp.isDirt === 'boolean') {
-      mainMixSum += mp.isDirt ? 0.85 : 0.0;
-    } else {
-      mainMixSum += MAIN_SPLINE_TERRAIN_MIX;
-    }
-  }
-  const branchMix = clamp(branchMixSum / (stB.n - i0B), 0, 1);
-  const mainMix = clamp(mainMixSum / (stM.n - i0M), 0, 1);
 
   const handlingFactor = clamp(racer.spec.handlingFactor ?? 1.0, 0.55, 1.5);
-  const entryTurnPenalty = u0 > 0 ? 0 : Math.abs(branch.entryAngleDiff) * 0.42 / handlingFactor;
-
-  // Gather cached pit strips & boost pads along the main-track span corresponding to this branch
+  const entryTurnPenalty = u0 > 0 ? 0 : Math.abs(branch.entryAngleDiff || 0) * 0.42 / handlingFactor;
+  const spanStart = branch.entryT + branch.mainSpanT * u0;
+  const spanLen = branch.mainSpanT * (1 - u0);
+  // Pit strips and boost pads on the main-track span this branch bypasses.
   const mainPitStrips = (track.pitStrips || []).filter((pit) => {
     const midT = pit.tEnd >= pit.tStart
       ? (pit.tStart + pit.tEnd) * 0.5
       : ((pit.tStart + pit.tEnd + 1) * 0.5) % 1;
-    return isTInSpan(midT, branch.entryT + branch.mainSpanT * u0, branch.mainSpanT * (1 - u0));
+    return isTInSpan(midT, spanStart, spanLen);
   });
-  const mainBoostPads = (track.boostPads || []).filter((pad) =>
-    isTInSpan(pad.t, branch.entryT + branch.mainSpanT * u0, branch.mainSpanT * (1 - u0))
-  );
+  const mainBoostPads = (track.boostPads || []).filter((pad) => isTInSpan(pad.t, spanStart, spanLen));
 
-  const branchEval = evaluateRoutePath(stB, i0B, racer, track, {
+  const branchEval = scoreBakedRoute(racer, track, branch, branchIdx, bake, 'branch', u0, {
     entryPenaltySec: entryTurnPenalty,
-    avgTerrainMix: branchMix,
     pitStrips: branch.pitStrips || [],
     boostPads: branch.boostPads || [],
     boulders,
-    narrowHalfWidth: branch.halfWidth,
+    danger: branch.danger,
   });
-  const mainEval = evaluateRoutePath(stM, i0M, racer, track, {
+  const mainEval = scoreBakedRoute(racer, track, branch, branchIdx, bake, 'main', u0, {
     entryPenaltySec: 0,
-    avgTerrainMix: mainMix,
     pitStrips: mainPitStrips,
     boostPads: mainBoostPads,
     boulders,
+    danger: track.mainDanger,
   });
 
   const branchCost = branchEval.cost;
   const mainCost = mainEval.cost;
-  const deltaSec = mainCost - branchCost;
   // A bot does not commit to an optional route it cannot climb under power when the main road
   // has no such climb: stalling on a narrow branch rolls it back off the road, which seconds of
-  // stall time do not price.
+  // stall time do not price. Nor does it take a route that would break the car when the other
+  // would not, whatever the time.
   const branchStallsOnly = branchEval.stallRisk > 0 && !(mainEval.stallRisk > 0);
+  let take = branchCost < mainCost && !branchStallsOnly;
+  if (branchEval.breaks && !mainEval.breaks) take = false;
+  else if (mainEval.breaks && !branchEval.breaks && !branchStallsOnly) take = true;
   return {
-    take: branchCost < mainCost && !branchStallsOnly,
-    deltaSec,
+    take,
+    deltaSec: mainCost - branchCost,
     branchCost,
     mainCost,
     branchTime: branchEval.time,
-    branchMix,
-    mainMix,
+    branchMix: branchEval.offShare,
+    mainMix: mainEval.offShare,
     branchTerrainClass: branchEval.terrainClass,
     mainTerrainClass: mainEval.terrainClass,
     // Component breakdown for tools (balance-sim map view, physics-lab).
@@ -890,7 +687,19 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
 
 function routeDetail(e) {
   const r = (v) => Math.round((v || 0) * 100) / 100;
-  return { time: r(e.time), wear: r(e.wear), liftDamage: r(e.liftDamage), dropDamage: r(e.inclineDropDamage), boulderDamage: r(e.boulderDamage), heal: r(e.heal), stall: r(e.stallRisk), wearPenalty: r(e.wearPenaltySec) };
+  return {
+    time: r(e.time),
+    wear: r(e.wear),
+    routeDamage: r(e.routeDamage),
+    boulderDamage: r(e.boulderDamage),
+    heal: r(e.heal),
+    stall: r(e.stallRisk),
+    wearPenalty: r(e.wearPenaltySec),
+    danger: r(e.danger),
+    riskPenalty: r(e.riskPenaltySec),
+    breaks: Boolean(e.breaks),
+    archetype: e.archetype,
+  };
 }
 
 /**
@@ -948,32 +757,6 @@ function pointToSegmentDistSq(px, py, ax, ay, bx, by) {
  *  - handlingFactor: corner apex preference & grass slip penalty
  *  - obstacle avoidance: permanent scenery (trees, static boulders) & active spawned rocks
  */
-/**
- * The driving code's corner speed: what a bot slows to for a corner of `sharpness` (heading change
- * over its look window) on this surface and path width. Used by the driving code and the route
- * evaluator alike, so routes are priced at the speed the bot really takes their corners.
- */
-function aiCornerSpeed(spec, surface, liftFactor, isRain, sharpness, branchHalfW, skill = 1) {
-  const effHnd = effectiveHandlingFor(spec, handlingSurfaceKind(surface, { isRain }), liftFactor);
-  const paved = surface === SURFACE_TYPES.PAVEMENT || surface === SURFACE_TYPES.START_FINISH
-    || surface === SURFACE_TYPES.BOOST || surface === SURFACE_TYPES.PIT_STRIP;
-  const lowFloor = (isRain && paved) || surface === SURFACE_TYPES.DIRT_TRACK;
-  const widthScale = branchHalfW !== null && branchHalfW !== undefined ? clamp(branchHalfW / 38, 0.68, 0.95) : 1.0;
-  const hairpinScale = sharpness > 0.95 ? 0.60 : (sharpness > 0.68 ? 0.76 : 1.0);
-  return 138 * clamp(effHnd, lowFloor ? 0.62 : 0.82, 1.42) * widthScale * hairpinScale * clamp(skill, 0.95, 1.08);
-}
-
-/**
- * True where the path at (x, y) runs along a ridge: the ground past both edges falls away (see
- * EXPOSURE_DROP). A drop on one side only (a roadside ledge) leaves the car the uphill side.
- */
-function pathExposedAt(track, x, y, nx, ny, halfWidth) {
-  const h = track.getHeightAt(x, y);
-  const r = halfWidth + EXPOSURE_REACH;
-  return h - track.getHeightAt(x + nx * r, y + ny * r) > EXPOSURE_DROP
-    && h - track.getHeightAt(x - nx * r, y - ny * r) > EXPOSURE_DROP;
-}
-
 /**
  * Centre of the Dirt Track groove across the road at path sample `sp`, searched outward from
  * `fromLat` (so the bot follows the groove it is in, not another one), within `maxLane` of the

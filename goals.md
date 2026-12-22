@@ -1,5 +1,3 @@
-Reconnect penalty should only be on disconnects shorter than 60 seconds
-
 Not enough integrity damage over rough ground and moguls
 Not enough drop damage is probably why
 Cars are dominant on road, and just as good offroad, except for handling
@@ -8,12 +6,14 @@ Boulder hitting is good, though
 Trucks should drift less and boost more
 Trucks should be much better at climbing hills but aren't
 
+AI needs total overhual
+https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
+
 # Bugs
 - Login tab behavior
 - Bots need to be much much harder with rubber banding
 
 # Features
-- Build decisions into the spline. Bake the geometery samples into the track data (average of many lines parallel to the center)
 - Finish Master Map
 - Finish all Green Circles
     - Velocity flats dirt trail

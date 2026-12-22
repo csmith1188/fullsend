@@ -19,10 +19,13 @@
 //     roofTexture,     // image file in public/assets/structures/ (falls back to wallTexture)
 //     walls,           // optional per-wall overrides { front|back|left|right: { texture, fit } }
 //     texScale,        // world units covered by one texture tile
+//     foundationHeight,  // block under the walls, measured up from the base (0 = none)
+//     foundationTexture, // image file in public/assets/structures/ (always tiled)
 //   }
 //
 // The base of every structure is the LOWEST terrain point under its footprint, so the
-// walls always reach into the ground: there is never a gap to see or drive underneath.
+// foundation (or the walls, without one) always reaches into the ground: there is never a
+// gap to see or drive underneath.
 
 export const STRUCTURE_ANGLE_SNAP_DEG = 15;
 
@@ -37,6 +40,8 @@ export const STRUCTURE_DEFAULTS = Object.freeze({
   wallTexture: 'brick.png',
   roofTexture: 'shingles.png',
   texScale: 24,
+  foundationHeight: 0,
+  foundationTexture: 'concrete.png',
 });
 
 export const STRUCTURE_LIMITS = Object.freeze({
@@ -46,6 +51,7 @@ export const STRUCTURE_LIMITS = Object.freeze({
   peakHeight: [0, 160],
   ridgePos: [0, 1],
   texScale: [2, 256],
+  foundationHeight: [0, 80],
 });
 
 // Collision tuning shared by physics + AI
@@ -81,7 +87,7 @@ export function snapStructureAngle(deg, step = STRUCTURE_ANGLE_SNAP_DEG) {
  *   left / right = the +width / -width ends, as seen standing outside facing the front wall.
  */
 export const STRUCTURE_SIDES = Object.freeze(['front', 'back', 'left', 'right']);
-export const STRUCTURE_MESH_SLOTS = Object.freeze(['front', 'back', 'left', 'right', 'roof']);
+export const STRUCTURE_MESH_SLOTS = Object.freeze(['front', 'back', 'left', 'right', 'roof', 'foundation']);
 
 /**
  * Per-wall overrides: { front: { texture?: 'file.png', fit?: true }, ... }.
@@ -121,6 +127,126 @@ export const STRUCTURE_PRESETS = Object.freeze({
       right: Object.freeze({ texture: 'cvg-side-windows.png' }),
     }),
   }),
+  // Single-slope seating: the low front faces the track, the roof is the crowd
+  'stadium-bleachers': Object.freeze({
+    label: 'Stadium Bleachers',
+    width: 240,
+    depth: 84,
+    height: 20,
+    peakHeight: 40,
+    ridgePos: 1,
+    wallTexture: 'bleachers-back.png',
+    roofTexture: 'bleachers-crowd.png',
+    texScale: 40,
+    walls: Object.freeze({
+      front: Object.freeze({ texture: 'bleachers-front.png', fit: true }),
+      back: Object.freeze({ texture: 'bleachers-back.png', fit: true }),
+      left: Object.freeze({ texture: 'bleachers-left.png', fit: true }),
+      right: Object.freeze({ texture: 'bleachers-right.png', fit: true }),
+    }),
+  }),
+  'home-ranch': Object.freeze({
+    label: 'Cream Siding Ranch Home',
+    width: 112,
+    depth: 72,
+    height: 36,
+    peakHeight: 18,
+    ridgePos: 0.5,
+    wallTexture: 'home-ranch-end.png',
+    roofTexture: 'shingles.png',
+    texScale: 24,
+    walls: Object.freeze({
+      front: Object.freeze({ texture: 'home-ranch-front.png', fit: true }),
+      back: Object.freeze({ texture: 'home-ranch-back.png', fit: true }),
+      left: Object.freeze({ texture: 'home-ranch-end.png', fit: true }),
+      right: Object.freeze({ texture: 'home-ranch-end.png', fit: true }),
+    }),
+  }),
+  'home-brick': Object.freeze({
+    label: 'Two-Story Brick Home',
+    width: 108,
+    depth: 78,
+    height: 60,
+    peakHeight: 18,
+    ridgePos: 0.5,
+    wallTexture: 'home-brick-end.png',
+    roofTexture: 'shingles.png',
+    texScale: 24,
+    walls: Object.freeze({
+      front: Object.freeze({ texture: 'home-brick-front.png', fit: true }),
+      back: Object.freeze({ texture: 'home-brick-back.png', fit: true }),
+      left: Object.freeze({ texture: 'home-brick-end.png', fit: true }),
+      right: Object.freeze({ texture: 'home-brick-end.png', fit: true }),
+    }),
+  }),
+  'trailer-tan': Object.freeze({
+    label: 'Tan Mobile Home',
+    width: 136,
+    depth: 44,
+    height: 34,
+    peakHeight: 7,
+    ridgePos: 0.5,
+    wallTexture: 'trailer-tan-end.png',
+    roofTexture: 'corrugated-metal.png',
+    texScale: 24,
+    walls: Object.freeze({
+      front: Object.freeze({ texture: 'trailer-tan-front.png', fit: true }),
+      back: Object.freeze({ texture: 'trailer-tan-back.png', fit: true }),
+      left: Object.freeze({ texture: 'trailer-tan-end.png', fit: true }),
+      right: Object.freeze({ texture: 'trailer-tan-end.png', fit: true }),
+    }),
+  }),
+  'trailer-blue': Object.freeze({
+    label: 'Blue Mobile Home',
+    width: 136,
+    depth: 44,
+    height: 34,
+    peakHeight: 7,
+    ridgePos: 0.5,
+    wallTexture: 'trailer-blue-end.png',
+    roofTexture: 'shingles.png',
+    texScale: 24,
+    walls: Object.freeze({
+      front: Object.freeze({ texture: 'trailer-blue-front.png', fit: true }),
+      back: Object.freeze({ texture: 'trailer-blue-back.png', fit: true }),
+      left: Object.freeze({ texture: 'trailer-blue-end.png', fit: true }),
+      right: Object.freeze({ texture: 'trailer-blue-end.png', fit: true }),
+    }),
+  }),
+  'autoparts-store': Object.freeze({
+    label: 'Auto Parts Store',
+    width: 150,
+    depth: 80,
+    height: 45,
+    peakHeight: 0,
+    ridgePos: 0.5,
+    wallTexture: 'autoparts-end.png',
+    roofTexture: 'tar-roof.png',
+    texScale: 24,
+    walls: Object.freeze({
+      front: Object.freeze({ texture: 'autoparts-front.png', fit: true }),
+      back: Object.freeze({ texture: 'autoparts-back.png', fit: true }),
+      left: Object.freeze({ texture: 'autoparts-end.png', fit: true }),
+      right: Object.freeze({ texture: 'autoparts-end.png', fit: true }),
+    }),
+  }),
+  'offroad-park-office': Object.freeze({
+    label: 'Off-Road Park Office',
+    width: 104,
+    depth: 64,
+    height: 38,
+    peakHeight: 14,
+    ridgePos: 0.5,
+    wallTexture: 'offroad-office-end.png',
+    roofTexture: 'cvg-roof.png',
+    texScale: 24,
+    walls: Object.freeze({
+      front: Object.freeze({ texture: 'offroad-office-front.png', fit: true }),
+      back: Object.freeze({ texture: 'offroad-office-back.png', fit: true }),
+      left: Object.freeze({ texture: 'offroad-office-end.png', fit: true }),
+      right: Object.freeze({ texture: 'offroad-office-end.png', fit: true }),
+    }),
+  }),
 });
 
 /** Clean + clamp a structure definition (used by editor, save serializers and Track). */
@@ -154,6 +280,14 @@ export function normalizeStructureDef(def = {}) {
     roofTexture,
     walls: normalizeStructureWalls(def.walls),
     texScale: clamp(finiteOr(def.texScale, D.texScale), L.texScale[0], L.texScale[1]),
+    foundationHeight: clamp(
+      finiteOr(def.foundationHeight, D.foundationHeight),
+      L.foundationHeight[0],
+      L.foundationHeight[1]
+    ),
+    foundationTexture: isValidStructureTextureName(def.foundationTexture)
+      ? def.foundationTexture
+      : D.foundationTexture,
   };
 }
 
@@ -239,8 +373,9 @@ export function measureStructureGround(def, sampleTerrain, step = 2) {
 
 /**
  * Build a runtime structure: normalized def + frame + ground-seated elevations + AABB.
- * baseZ  = lowest ground point under the footprint (walls extend down to it)
- * eaveZ  = baseZ + height, but never below the highest ground point (so terrain can't poke through)
+ * baseZ  = lowest ground point under the footprint (the foundation, or the walls, extend down to it)
+ * floorZ = baseZ + foundationHeight (top of the foundation, where the walls start)
+ * eaveZ  = floorZ + height, but never below the highest ground point (so terrain can't poke through)
  * ridgeZ = eaveZ + peakHeight
  */
 export function buildStructure(def, sampleTerrain, index = 0) {
@@ -248,7 +383,8 @@ export function buildStructure(def, sampleTerrain, index = 0) {
   const frame = structureFrame(s);
   const ground = sampleTerrain ? measureStructureGround(s, sampleTerrain) : { minZ: 0, maxZ: 0 };
   const baseZ = ground.minZ - 0.35;
-  const eaveZ = Math.max(baseZ + s.height, ground.maxZ + 1.0);
+  const floorZ = baseZ + s.foundationHeight;
+  const eaveZ = Math.max(floorZ + s.height, ground.maxZ + 1.0);
   const ridgeZ = eaveZ + s.peakHeight;
   const corners = structureCorners(s);
   let minX = Infinity;
@@ -266,6 +402,7 @@ export function buildStructure(def, sampleTerrain, index = 0) {
     index,
     ...frame,
     baseZ,
+    floorZ,
     groundMinZ: ground.minZ,
     groundMaxZ: ground.maxZ,
     eaveZ,
@@ -378,14 +515,15 @@ function pushFan(out, verts, n) {
 
 /**
  * Triangle soup for one runtime structure, split by texture slot
- * (front, back, left, right, roof — see STRUCTURE_SIDES).
- * Walls run from baseZ (lowest ground point) up to the roof profile; the left/right ends are
- * gables (pentagons) because the peak line runs parallel to the width sides.
+ * (front, back, left, right, roof, foundation — see STRUCTURE_MESH_SLOTS).
+ * The foundation is a tiled block from baseZ (lowest ground point) up to floorZ; the walls run
+ * from floorZ up to the roof profile. The left/right ends are gables (pentagons) because the
+ * peak line runs parallel to the width sides.
  * Tiled walls use world-scaled UVs anchored at the base; `fit` walls map one image across the
- * whole wall (u 0..1 left->right as seen from outside, v 0 at the wall's highest point, 1 at the base).
+ * whole wall (u 0..1 left->right as seen from outside, v 0 at the wall's highest point, 1 at the floor).
  */
 export function buildStructureMesh(s) {
-  const out = { front: [], back: [], left: [], right: [], roof: [] };
+  const out = { front: [], back: [], left: [], right: [], roof: [], foundation: [] };
   const scale = s.texScale || STRUCTURE_DEFAULTS.texScale;
   const inv = 1 / scale;
   const { hc, r } = ridgeAcross(s); // across = local v, hc = half depth
@@ -393,8 +531,36 @@ export function buildStructureMesh(s) {
   const topAt = (v) => s.eaveZ + s.peakHeight * roofProfile(v, hc, r);
   const world = (u, v) => structureToWorld(s, u, v);
   const outward = (lu, lv) => [s.ax * lu + s.bx * lv, s.ay * lu + s.by * lv, 0];
-  const base = s.baseZ;
+  const ground = s.baseZ;
+  const base = Number.isFinite(s.floorZ) ? s.floorZ : ground;
   const walls = s.walls || {};
+
+  if (base > ground + 1e-4) {
+    const corners = [
+      { u: hw, v: -hc, n: outward(0, -1) },
+      { u: -hw, v: -hc, n: outward(-1, 0) },
+      { u: -hw, v: hc, n: outward(0, 1) },
+      { u: hw, v: hc, n: outward(1, 0) },
+    ];
+    let along = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = corners[i];
+      const b = corners[(i + 1) % 4];
+      const len = Math.hypot(b.u - a.u, b.v - a.v);
+      const wa = world(a.u, a.v);
+      const wb = world(b.u, b.v);
+      const u0 = along * inv;
+      const u1 = (along + len) * inv;
+      const vTop = -(base - ground) * inv;
+      pushFan(out.foundation, [
+        [wa.x, wa.y, ground, u0, 0],
+        [wb.x, wb.y, ground, u1, 0],
+        [wb.x, wb.y, base, u1, vTop],
+        [wa.x, wa.y, base, u0, vTop],
+      ], a.n);
+      along += len;
+    }
+  }
 
   // Depth-profile breakpoints from front (-hc) to back (+hc), dedupe a ridge on an edge
   const profile = [-hc];
@@ -475,9 +641,10 @@ export function buildStructureMesh(s) {
   return out;
 }
 
-/** Resolved texture file for a mesh slot ('front' | 'back' | 'left' | 'right' | 'roof'). */
+/** Resolved texture file for a mesh slot ('front' | 'back' | 'left' | 'right' | 'roof' | 'foundation'). */
 export function structureTextureFor(s, slot) {
   if (slot === 'roof') return s.roofTexture || s.wallTexture || STRUCTURE_DEFAULTS.roofTexture;
+  if (slot === 'foundation') return s.foundationTexture || STRUCTURE_DEFAULTS.foundationTexture;
   const w = s.walls && s.walls[slot];
   return (w && w.texture) || s.wallTexture || STRUCTURE_DEFAULTS.wallTexture;
 }

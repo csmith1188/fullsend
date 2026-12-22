@@ -448,9 +448,6 @@ export function createFlagPoleTool(deps) {
         ? `${props.image} at (${Math.round(props.x)}, ${Math.round(props.y)}), flag ${flagLengthForHeight(props.height).toFixed(1)} long • ${count}`
         : `${count}. Choose "Place New" and click the map.`;
     }
-    document.querySelectorAll('#fpole-tool-buttons [data-ftool]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.ftool === tool.mode);
-    });
     drawPreview(performance.now() / 1000);
   }
 
@@ -536,7 +533,7 @@ export function createFlagPoleTool(deps) {
 
   // Animate the preview and redraw the 2D view when images finish loading
   function tick() {
-    if (state.mode === 'flagpole') {
+    if (state.mode === 'props') {
       drawPreview(performance.now() / 1000);
       const v = getFlagImageVersion();
       if (v !== tool.lastImageVersion) {
@@ -567,12 +564,6 @@ export function createFlagPoleTool(deps) {
       ang.addEventListener('input', () => applyProp((d) => { d.angle = Number(ang.value) || 0; }, true));
       ang.addEventListener('change', () => applyProp((d) => { d.angle = Number(ang.value) || 0; }));
     }
-    document.querySelectorAll('#fpole-tool-buttons [data-ftool]').forEach((b) => {
-      b.addEventListener('click', () => {
-        tool.mode = b.dataset.ftool;
-        syncPanel();
-      });
-    });
     $('btn-fpole-duplicate')?.addEventListener('click', duplicateSelected);
     $('btn-fpole-deselect')?.addEventListener('click', () => setSelected(-1));
     $('btn-fpole-delete')?.addEventListener('click', () => deletePole(tool.selected));
@@ -622,6 +613,11 @@ export function createFlagPoleTool(deps) {
     loadImageList,
     syncPanel,
     onMapDefReplaced,
+    hitTest,
+    deselect: () => setSelected(-1),
+    setToolMode(mode) {
+      tool.mode = mode;
+    },
     get selected() {
       return tool.selected;
     },

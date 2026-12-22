@@ -22,9 +22,9 @@ Accounts, money, inventories, part IDs, prices, quality, ownership, ranks and sa
 | Item | Value now | Where | Purpose |
 |---|---|---|---|
 | `SIM_PROTOCOL_VERSION` | 5 (was 4) | `public/src/race-sim.js` | Race protocol and leaderboard `physics_version` |
-| `PHYSICS_REVISION` | `v5.10` | `public/src/sim/compat.js` | Readable part of the compat hash; bump on any rule change |
-| `SIM_COMPAT_HASH` | `v5-v5.10-<hex>` | `sim/compat.js` | Hash of every rule module's source and data, the parts catalog and AI templates |
-| `trackDigest` | per race | race descriptor | Heights, surface, mud, scenery, structures, water of the map raced |
+| `PHYSICS_REVISION` | `v5.15` | `public/src/sim/constants.js` (re-exported by `sim/compat.js`) | Readable part of the compat hash and of the AI route bake key; bump on any rule change, then `npm run bake-routes` |
+| `SIM_COMPAT_HASH` | `v5-v5.15-<hex>` | `sim/compat.js` | Hash of every rule module's source and data, the parts catalog and AI templates |
+| `trackDigest` | per race | race descriptor | Heights, surface, mud, scenery, structures, water of the map raced, plus the AI route bake key and route danger values (`routeBakeDigest`) |
 | `PROVING_GROUND_VERSION` | 1 | `public/src/dev/proving-ground.js` | Dev map geometry (never in rewards) |
 | `physics_version` column | 5 for new rows; 4 for old rows | `leaderboard_entries` | Boards show only the current version; old rows are kept |
 

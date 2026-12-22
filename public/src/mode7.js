@@ -12,8 +12,24 @@ import { trailerWorldPose } from './physics.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTexturePixels } from './structure-textures.js';
 import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
+import {
+  getLightImage,
+  lampHeadSize,
+  lampHeadAspect,
+  lampPanelGeometry,
+  lampPanelFacing,
+  lightPostNightLevel,
+  lightPostGain,
+  collectLightPostSpots,
+  poolLightAt,
+  poolStructureLightAt,
+  LAMP_GAIN,
+  LIGHT_POST_VISUAL_RADIUS,
+} from './light-post-render.js';
 
 const STRUCT_Z_NEAR = 4.0;
+/** Lamps lighting the ground at once (the software terrain loop runs per pixel). */
+const MAX_LAMP_SPOTLIGHTS = 8;
 const STRUCT_LIGHT = (() => {
   const l = [-0.5, -0.35, 0.8];
   const len = Math.hypot(l[0], l[1], l[2]);
@@ -315,7 +331,8 @@ export class Mode7Renderer {
     // 2. Heightmap-displaced Mode 7 terrain projection (+ self-levelling flat water planes + headlights)
     const waterLevelMap = options && options.waterLevelMap ? options.waterLevelMap : null;
     const timeSec = (options && options.time) || 0;
-    const spotlights = this._collectSpotlights(camera, racers, weatherMode);
+    const lightPosts = (options && options.lightPosts) || null;
+    const spotlights = this._collectSpotlights(camera, racers, weatherMode, lightPosts);
     this._renderHeightTerrain(camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, waterLevelMap, timeSec, spotlights);
     if (options && options.structures && options.structures.length) {
       this._renderStructuresSoftware(options.structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights);
@@ -332,6 +349,7 @@ export class Mode7Renderer {
     const billboardRacers = dummyCars && dummyCars.length ? racers.concat(dummyCars) : racers;
     // Flag poles join the billboard depth sort; their cloth animates with the frame time
     this._frameFlagPoles = (options && options.flagPoles) || null;
+    this._frameLightPosts = lightPosts;
     this._frameTime = timeSec;
     this._renderBillboards(ctx, camera, horizonY, billboardRacers, particles, vpW, vpH, focalX, focalY, yScale, boulders, scenery, weatherMode, spotlights);
 
@@ -372,7 +390,14 @@ export class Mode7Renderer {
     ctx.restore();
   }
 
-  _collectSpotlights(camera, racers, weatherMode) {
+  _collectSpotlights(camera, racers, weatherMode, lightPosts) {
+    const spotlights = this._collectCarSpotlights(camera, racers, weatherMode);
+    const lamps = collectLightPostSpots(lightPosts, camera, weatherMode, MAX_LAMP_SPOTLIGHTS);
+    for (let i = 0; i < lamps.length; i++) spotlights.push(lamps[i]);
+    return spotlights;
+  }
+
+  _collectCarSpotlights(camera, racers, weatherMode) {
     const spotlights = [];
     const headlightGain = weatherMode && weatherMode.headlights ? (weatherMode.headlightGain || 0.75) : 0;
     if (headlightGain <= 0 || !racers || racers.length === 0) return spotlights;
@@ -422,19 +447,25 @@ export class Mode7Renderer {
         invMaxDistSq: isLed ? LIGHTBAR_INV_MAX_DIST_SQ : SPOT_INV_MAX_DIST_SQ,
         cosHalfSq: isLed ? LIGHTBAR_COS_HALF_SQ : SPOT_COS_HALF_SQ,
         invCosSpan: isLed ? LIGHTBAR_INV_COS_SPAN : SPOT_INV_COS_SPAN,
-        gainMult: Number.isFinite(beam && beam.gainMult) ? beam.gainMult : (isLed ? 1.2 : 1.0),
+        gain: headlightGain * (Number.isFinite(beam && beam.gainMult) ? beam.gainMult : (isLed ? 1.2 : 1.0)),
         isLed,
       });
     }
     return spotlights;
   }
 
-  _evalSpotlightAt(wx, wy, spotlights, headlightGain) {
+  _evalSpotlightAt(wx, wy, spotlights) {
     let warm = 0;
     let white = 0;
     for (let s = 0; s < spotlights.length; s++) {
       const sp = spotlights[s];
       if (wx < sp.minX || wx > sp.maxX || wy < sp.minY || wy > sp.maxY) continue;
+      if (sp.isPool) {
+        const c = poolLightAt(sp, wx, wy);
+        if (sp.isLed) white += c;
+        else warm += c;
+        continue;
+      }
       const vx = wx - sp.ox;
       const vy = wy - sp.oy;
       const distSq = vx * vx + vy * vy;
@@ -445,7 +476,7 @@ export class Mode7Renderer {
       if (dotSq <= distSq * sp.cosHalfSq) continue;
       const cosRatio = (dotSq / distSq - sp.cosHalfSq) * sp.invCosSpan;
       const distFalloff = 1 - distSq * sp.invMaxDistSq;
-      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * headlightGain * sp.gainMult;
+      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * sp.gain;
       if (sp.isLed) white += contrib;
       else warm += contrib;
     }
@@ -467,11 +498,17 @@ export class Mode7Renderer {
    * Headlight contribution on a structure surface point with outward normal n: the terrain beam
    * cone plus surface facing and vertical beam spread. Keep in sync with STRUCTURE_FS in mode7-webgl.js.
    */
-  _evalStructureLight(wx, wy, wz, nx, ny, nz, spotlights, headlightGain) {
+  _evalStructureLight(wx, wy, wz, nx, ny, nz, spotlights) {
     let warm = 0;
     let white = 0;
     for (let s = 0; s < spotlights.length; s++) {
       const sp = spotlights[s];
+      if (sp.isPool) {
+        const c = poolStructureLightAt(sp, wx, wy, wz, nx, ny, nz);
+        if (sp.isLed) white += c;
+        else warm += c;
+        continue;
+      }
       // Measure from the car center: the lamp itself can poke through a wall on contact
       const vx = wx - (sp.ox - sp.dx * STRUCT_LAMP_SETBACK);
       const vy = wy - (sp.oy - sp.dy * STRUCT_LAMP_SETBACK);
@@ -489,7 +526,7 @@ export class Mode7Renderer {
       const rise = 1 - 0.9 * t * t * (3 - 2 * t);
       const cosRatio = ((dot * dot) / distSq - sp.cosHalfSq) * sp.invCosSpan;
       const distFalloff = 1 - distSq * sp.invMaxDistSq;
-      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * headlightGain * sp.gainMult * facing * rise;
+      const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * sp.gain * facing * rise;
       if (sp.isLed) white += contrib;
       else warm += contrib;
     }
@@ -612,7 +649,6 @@ export class Mode7Renderer {
     const isRain = wm.isRain;
     const ambient = wm.ambient;
     const invAmbientRem = 1 - ambient;
-    const headlightGain = wm.headlights ? (wm.headlightGain || 0.75) : 0;
 
     const map = this.assets.trackMap;
     const mapData = map.data;
@@ -729,17 +765,23 @@ export class Mode7Renderer {
             for (let s = 0; s < spotCount; s++) {
               const sp = spotList[s];
               if (wx < sp.minX || wx > sp.maxX || wy < sp.minY || wy > sp.maxY) continue;
-              const vx = wx - sp.ox;
-              const vy = wy - sp.oy;
-              const distSq = vx * vx + vy * vy;
-              if (distSq > sp.maxDistSq || distSq < 0.25) continue;
-              const dot = vx * sp.dx + vy * sp.dy;
-              if (dot <= 0) continue;
-              const dotSq = dot * dot;
-              if (dotSq <= distSq * sp.cosHalfSq) continue;
-              const cosRatio = (dotSq / distSq - sp.cosHalfSq) * sp.invCosSpan;
-              const distFalloff = 1 - distSq * sp.invMaxDistSq;
-              const contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * headlightGain * sp.gainMult;
+              let contrib;
+              if (sp.isPool) {
+                contrib = poolLightAt(sp, wx, wy);
+                if (contrib <= 0) continue;
+              } else {
+                const vx = wx - sp.ox;
+                const vy = wy - sp.oy;
+                const distSq = vx * vx + vy * vy;
+                if (distSq > sp.maxDistSq || distSq < 0.25) continue;
+                const dot = vx * sp.dx + vy * sp.dy;
+                if (dot <= 0) continue;
+                const dotSq = dot * dot;
+                if (dotSq <= distSq * sp.cosHalfSq) continue;
+                const cosRatio = (dotSq / distSq - sp.cosHalfSq) * sp.invCosSpan;
+                const distFalloff = 1 - distSq * sp.invMaxDistSq;
+                contrib = distFalloff * distFalloff * (0.28 + 0.72 * cosRatio) * sp.gain;
+              }
               if (sp.isLed) whiteLight += contrib;
               else warmLight += contrib;
             }
@@ -830,7 +872,6 @@ export class Mode7Renderer {
 
     const wm = weatherMode || getWeatherMode('clear');
     const ambient = wm.ambient;
-    const headlightGain = wm.headlights ? (wm.headlightGain || 0.75) : 0;
     const spotCount = spotlights ? spotlights.length : 0;
     const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
     const fogStart = MODE7.fogStart;
@@ -957,7 +998,7 @@ export class Mode7Renderer {
                 camX + fx * z + rx * lat,
                 camY + fy * z + ry * lat,
                 camZ - ((cy - horizonY) / focalY) * z,
-                nx, ny, nz, spotlights, headlightGain
+                nx, ny, nz, spotlights
               );
               if (light.total > 0) {
                 const lift = (1 - ambient) * Math.min(1, light.total);
@@ -991,7 +1032,6 @@ export class Mode7Renderer {
   _renderBillboards(ctx, camera, horizonY, racers, particles, vpW = SCREEN_W, vpH = SCREEN_H, focalX = camera.focalLength, focalY = camera.focalLength, yScale = 1.0, boulders = null, scenery = null, weatherMode = null, spotlights = null) {
     const wm = weatherMode || getWeatherMode('clear');
     const ambient = wm.ambient;
-    const headlightGain = wm.headlights ? (wm.headlightGain || 0.75) : 0;
     const spotList = spotlights || [];
     const spotCount = spotList.length;
     const fogStart = MODE7.fogStart;
@@ -1172,6 +1212,28 @@ export class Mode7Renderer {
       }
     }
 
+    // Collect light posts (post + lamp head drawn as one item, sorted at the base)
+    const lightPosts = this._frameLightPosts;
+    if (lightPosts && lightPosts.length > 0) {
+      for (const post of lightPosts) {
+        const dx = post.x - camX;
+        const dy = post.y - camY;
+        const z = dx * fx + dy * fy;
+        if (z < 6 || z > 460) continue;
+        const lat = dx * rx + dy * ry;
+        const sx = vpW * 0.5 + (lat * focalX) / (z * fovScale);
+        const reach = ((post.height + lampHeadSize(post)) * focalX) / (z * fovScale);
+        if (sx + reach < -20 || sx - reach > vpW + 20) continue;
+        drawList.push({
+          kind: 'lightpost',
+          z,
+          sx,
+          groundSy: horizonY + ((camZ - post.groundZ) * focalY) / z,
+          lightPost: post,
+        });
+      }
+    }
+
     // Collect 3D dust / spark / boost particles
     for (const p of particles) {
       if (p.kind === 'speedline') continue;
@@ -1224,7 +1286,7 @@ export class Mode7Renderer {
         const pole = item.flagPole;
         const z = item.z;
         const pFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
-        const pSpot = spotCount > 0 ? this._evalSpotlightAt(pole.x, pole.y, spotList, headlightGain) : null;
+        const pSpot = spotCount > 0 ? this._evalSpotlightAt(pole.x, pole.y, spotList) : null;
         const pTotal = pSpot ? pSpot.total : 0;
         const pShade = Math.min(1.0, ambient + (1 - ambient) * (pTotal > 1.0 ? 1.0 : pTotal));
         const pxPerUnit = focalX / (z * fovScale);
@@ -1298,6 +1360,72 @@ export class Mode7Renderer {
             prev = cur;
           }
         }
+      } else if (item.kind === 'lightpost') {
+        const post = item.lightPost;
+        const z = item.z;
+        const lFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
+        const lSpot = spotCount > 0 ? this._evalSpotlightAt(post.x, post.y, spotList) : null;
+        const lTotal = lSpot ? lSpot.total : 0;
+        const lShade = Math.min(1.0, ambient + (1 - ambient) * (lTotal > 1.0 ? 1.0 : lTotal));
+        const topSy = Math.round(horizonY + ((camZ - post.topZ) * focalY) / z);
+        const baseSy = Math.round(item.groundSy);
+        const halfW = Math.max(0.5, (LIGHT_POST_VISUAL_RADIUS * focalX) / (z * fovScale));
+        // Two-tone post, hidden where terrain is nearer
+        const px0 = Math.round(item.sx - halfW);
+        const px1 = Math.max(px0, Math.round(item.sx + halfW) - 1);
+        const lightCol = shadeCss(128, 135, 148, lShade, lFog);
+        const darkCol = shadeCss(77, 82, 92, lShade, lFog);
+        for (let c = px0; c <= px1; c++) {
+          let lo = visibleBottom(c, z - 1.5);
+          if (lo >= baseSy - 2) lo = baseSy + 1;
+          const bottom = Math.min(baseSy, lo);
+          if (bottom <= topSy) continue;
+          ctx.fillStyle = c <= item.sx - 0.5 || px0 === px1 ? lightCol : darkCol;
+          ctx.fillRect(c, topSy, 1, bottom - topSy);
+        }
+
+        // Lamp image: a flat panel facing the post heading, tipped down by its pitch (drawn as
+        // the parallelogram through its projected top-left, top-right and bottom-left corners)
+        const entry = getLightImage(post.image);
+        const panel = (this._lampPanel = lampPanelGeometry(post, lampHeadAspect(entry), this._lampPanel));
+        const pp = this._lampPanelProj || (this._lampPanelProj = [{}, {}, {}, {}]);
+        let panelOk = true;
+        for (let k = 0; k < 4; k++) {
+          const c = panel.corners[k];
+          const pdx = c.x - camX;
+          const pdy = c.y - camY;
+          const pz = pdx * fx + pdy * fy;
+          if (pz <= 4.5) {
+            panelOk = false;
+            break;
+          }
+          pp[k].x = vpW * 0.5 + ((pdx * rx + pdy * ry) * focalX) / (pz * fovScale);
+          pp[k].y = horizonY + ((camZ - c.z) * focalY) / pz;
+        }
+        if (!panelOk) continue;
+        const pcz = (panel.cx - camX) * fx + (panel.cy - camY) * fy;
+        const midX = (pp[0].x + pp[3].x) * 0.5;
+        const midY = (pp[0].y + pp[3].y) * 0.5;
+        if (visibleBottom(Math.round(midX), pcz - 1.5) <= midY) continue;
+        const front = lampPanelFacing(panel, camX, camY, camZ);
+        const glow = front ? Math.min(1, lightPostGain(post, lightPostNightLevel(wm)) / LAMP_GAIN) : 0;
+        const headShade = Math.max(lShade, glow) * (front ? 1 : 0.4);
+        const img = entry && entry.loaded && entry.image ? entry.image : null;
+        const iw = img ? img.naturalWidth || img.width : 1;
+        const ih = img ? img.naturalHeight || img.height : 1;
+        ctx.save();
+        ctx.transform(
+          (pp[1].x - pp[0].x) / iw, (pp[1].y - pp[0].y) / iw,
+          (pp[2].x - pp[0].x) / ih, (pp[2].y - pp[0].y) / ih,
+          pp[0].x, pp[0].y
+        );
+        if (img) {
+          this._drawShadedSprite(ctx, img, 0, 0, iw, ih, 0, 0, iw, ih, headShade, 0, 0, lFog, fogR, fogG, fogB);
+        } else {
+          ctx.fillStyle = shadeCss(255, 219, 140, headShade, lFog);
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        ctx.restore();
       } else if (item.kind === 'particle') {
         const px = Math.round(item.sx);
         const py = Math.round(item.sy);
@@ -1399,7 +1527,7 @@ export class Mode7Renderer {
 
         const srcX = (b.variant % bSheet.frames) * bSheet.frameW;
         const bFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
-        const bSpot = spotCount > 0 ? this._evalSpotlightAt(b.x, b.y, spotList, headlightGain) : null;
+        const bSpot = spotCount > 0 ? this._evalSpotlightAt(b.x, b.y, spotList) : null;
         const bWarm = bSpot ? bSpot.warm : 0;
         const bWhite = bSpot ? bSpot.white : 0;
         const bTotal = bSpot ? bSpot.total : 0;
@@ -1526,7 +1654,7 @@ export class Mode7Renderer {
         // Sprites outside the track are shaded strictly with the map; sprites inside the track
         // are lit a uniform shade if they fall within a vehicle's headlight cone.
         const sSpot = (s.inTrackZone && spotCount > 0)
-          ? this._evalSpotlightAt(s.x, s.y, spotList, headlightGain)
+          ? this._evalSpotlightAt(s.x, s.y, spotList)
           : null;
         const sWarm = sSpot ? sSpot.warm : 0;
         const sWhite = sSpot ? sSpot.white : 0;
@@ -1672,7 +1800,7 @@ export class Mode7Renderer {
           const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
           const spotX = item.isTrailer && item.worldX != null ? item.worldX : r.x;
           const spotY = item.isTrailer && item.worldY != null ? item.worldY : r.y;
-          const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotList, headlightGain) : null;
+          const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotList) : null;
           const rWarm = rSpot ? rSpot.warm : 0;
           const rWhite = rSpot ? rSpot.white : 0;
           const rTotal = rSpot ? rSpot.total : 0;

@@ -10,7 +10,7 @@
 
 import { SCENARIOS, SCENARIO_BY_ID } from './scenarios.mjs';
 import { runScenario, causeLabel, DT } from './sim-runner.mjs';
-import { fitCanvas } from './rig-view.js';
+import { fitCanvas, framePitch } from './rig-view.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -65,8 +65,8 @@ function mergeRows(lists) {
   return sections;
 }
 
-export function initScenarioView({ els, state, mods, getColor, onFrame }) {
-  const { select, knobs, blurb, scrub, time, play, restart, rate, body, view, strip, chart, readout, compareSelect, compareKeys } = els;
+export function initScenarioView({ els, state, mods, getColor, getRate, onFrame }) {
+  const { select, knobs, blurb, scrub, time, play, restart, body, view, strip, chart, readout, compareSelect, compareKeys } = els;
   let scenario = SCENARIOS[0];
   const settings = {};
   let run = null; // installed parts
@@ -309,7 +309,7 @@ export function initScenarioView({ els, state, mods, getColor, onFrame }) {
           holdEnd = 0;
         }
       } else {
-        idx = Math.min(scale.ticks - 1, idx + (dt / DT) * Number(rate.value));
+        idx = Math.min(scale.ticks - 1, idx + (dt / DT) * getRate());
       }
     }
     const i = Math.floor(idx);
@@ -321,7 +321,7 @@ export function initScenarioView({ els, state, mods, getColor, onFrame }) {
     drawView(f, others, i);
     drawStrip(f, others, i);
     drawChart(i);
-    onFrame(f);
+    onFrame(f, run.frames.slice(Math.max(0, i - 90), i + 1));
   }
 
   // --- main view ---------------------------------------------------------------------------
@@ -468,7 +468,7 @@ export function initScenarioView({ els, state, mods, getColor, onFrame }) {
   /** Side-view car. `as` = null for the installed build, else { color, tag, ghost }. */
   function drawCar(ctx, x, Y, f, k, as) {
     const L = 4.75;
-    const pitch = f.air ? Math.atan2(f.vz, Math.max(1, f.speed)) * 0.7 : Math.atan2(f.gF - f.gR, 2 * L);
+    const pitch = framePitch(f, L);
     const bodyLift = 1.4;
     const wr = 1.7 * k;
     const droop = f.air ? 0.6 * k : 0;
@@ -500,7 +500,7 @@ export function initScenarioView({ els, state, mods, getColor, onFrame }) {
       ctx.fillStyle = '#7dd3fc';
       ctx.beginPath();
       ctx.moveTo(-L * k, -(bodyLift + 1.6) * k - wr * 0.8);
-      ctx.lineTo(-L * k - 26 - Math.random() * 12, -(bodyLift + 1.2) * k - wr * 0.8);
+      ctx.lineTo(-L * k - 26 - 6 * (1 + Math.sin((f.t ?? 0) * 53)), -(bodyLift + 1.2) * k - wr * 0.8);
       ctx.lineTo(-L * k, -(bodyLift + 0.6) * k - wr * 0.8);
       ctx.fill();
     }

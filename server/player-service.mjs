@@ -71,6 +71,9 @@ import {
   CAREER_START,
   CAREER_DEADLINE,
   RECONNECT_PENALTY_HOURS,
+  RECONNECT_PENALTY_WINDOW_SEC,
+  RACE_END_HOUR,
+  dayIndex,
 } from '../public/src/career-calendar.js';
 import { getShopProfile } from '../public/src/world-pois.js';
 import {
@@ -2507,15 +2510,25 @@ export async function jumpCareerClock(db, userId, hour, minute = 0) {
 }
 
 /**
- * Mark the player as out of (true) or back in (false) Cedar Valley Garage. The client sets it
- * when it drives out and clears it when it lands back in the hub, so a page that reloads while
- * it is still set was refreshed or lost its connection mid-outing.
+ * Real time (ms) each away player was last heard from: the drive-out and every heartbeat.
+ * Kept in memory only, so a heartbeat costs no save; after a server restart nobody has an
+ * entry and the next page session is treated as a long absence.
  */
-export async function setCareerAway(db, userId, away) {
+const careerAwaySeenAt = new Map();
+
+/**
+ * Mark the player as out of (true) or back in (false) Cedar Valley Garage. The client sets it
+ * when it drives out, repeats it as a heartbeat while out, and clears it when it lands back in
+ * the hub, so a page that reloads while it is still set was refreshed or lost its connection
+ * mid-outing.
+ */
+export async function setCareerAway(db, userId, away, { now = Date.now() } = {}) {
+  const next = Boolean(away);
+  if (next) careerAwaySeenAt.set(String(userId), now);
+  else careerAwaySeenAt.delete(String(userId));
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     const career = ensureCareer(state);
-    const next = Boolean(away);
     if (career.awayFromGarage === next) return { ok: true, away: next };
     career.awayFromGarage = next;
     await savePlayerStateRaw(db, userId, state);
@@ -2524,27 +2537,78 @@ export async function setCareerAway(db, userId, away) {
 }
 
 /**
- * Refresh / disconnect penalty. A new page session that finds `awayFromGarage` still set
- * clears it and advances the clock RECONNECT_PENALTY_HOURS. Reaching midnight ends the day
- * there (next morning 8:00 AM, the same sleep-in as any late night) and the leftover hours
- * are dropped. A clock already past midnight (a garage check that ran over) just settles
- * the night. Soft-locked careers only clear the flag.
+ * Today's contest or tournament session that never settled (the page left mid-race), or null.
+ * Sessions are stamped with the career day they started on; older or unstamped ones are ignored.
  */
-export function applyReconnectPenaltyOnState(state, { userId = null } = {}) {
+export async function findUnsettledCareerRace(db, userId, career) {
+  let rows;
+  try {
+    rows = await db.all(
+      `SELECT mode, race_id, round, meta_json FROM race_sessions
+       WHERE user_id = ? AND mode IN ('CONTEST', 'TOURNAMENT') AND status IN ('STARTED', 'FINISHING')
+       ORDER BY created_at DESC LIMIT 8`,
+      [userId]
+    );
+  } catch {
+    return null;
+  }
+  const today = dayIndex(career);
+  for (const row of rows || []) {
+    let meta = null;
+    try { meta = JSON.parse(row.meta_json || '{}'); } catch { meta = null; }
+    if (meta && Number(meta.careerDay) === today) {
+      return { mode: row.mode, raceId: row.race_id, round: Number(row.round) || 0 };
+    }
+  }
+  return null;
+}
+
+/**
+ * Refresh / disconnect penalty, applied once per new page session.
+ *
+ * A contest or tournament left mid-race (`race`, from findUnsettledCareerRace) runs out without
+ * the player: the clock goes to RACE_END_HOUR, the same as quitting it, instead of the penalty.
+ *
+ * Otherwise a save still marked `awayFromGarage` clears the flag, and only a page that comes back
+ * within RECONNECT_PENALTY_WINDOW_SEC of last being seen (`awayGapMs`; null = unknown, treated as
+ * long) advances the clock RECONNECT_PENALTY_HOURS. Reaching midnight ends the day there (next
+ * morning 8:00 AM, the same sleep-in as any late night) and the leftover hours are dropped.
+ * A clock already past midnight (a garage check that ran over) just settles the night.
+ * Soft-locked careers only clear the flag.
+ */
+export function applyReconnectPenaltyOnState(state, { userId = null, awayGapMs = null, race = null } = {}) {
   const career = ensureCareer(state);
-  const none = { applied: false, advancedDay: false, minutes: 0, notices: [], faceSpace: null };
-  if (!career.awayFromGarage) return none;
+  const none = { applied: false, advancedDay: false, minutes: 0, notices: [], faceSpace: null, kind: null };
+  const wasAway = career.awayFromGarage;
   career.awayFromGarage = false;
   if (career.softLocked) return none;
 
   let result;
   let minutes = 0;
-  if (isOvernightHour(career.hour)) {
-    result = settleOvernightDayOnState(state, { userId });
+  let kind;
+  if (race) {
+    kind = 'race';
+    if (isOvernightHour(career.hour)) {
+      result = settleOvernightDayOnState(state, { userId });
+    } else {
+      const before = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
+      result = advanceCareerClockToOnState(state, RACE_END_HOUR, 0, { userId });
+      if (!result) return none;
+      const after = state.career;
+      minutes = (Number(after.hour) || 0) * 60 + (Number(after.minute) || 0) - before;
+    }
   } else {
-    const now = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
-    minutes = Math.min(RECONNECT_PENALTY_HOURS * 60, Math.max(0, DAY_END_HOUR * 60 - now));
-    result = advanceCareerMinutesOnState(state, minutes, { userId });
+    if (!wasAway) return none;
+    const quick = awayGapMs != null && awayGapMs >= 0 && awayGapMs < RECONNECT_PENALTY_WINDOW_SEC * 1000;
+    if (!quick) return none;
+    kind = 'refresh';
+    if (isOvernightHour(career.hour)) {
+      result = settleOvernightDayOnState(state, { userId });
+    } else {
+      const now = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
+      minutes = Math.min(RECONNECT_PENALTY_HOURS * 60, Math.max(0, DAY_END_HOUR * 60 - now));
+      result = advanceCareerMinutesOnState(state, minutes, { userId });
+    }
   }
 
   if (result.advancedDay) {
@@ -2552,7 +2616,9 @@ export function applyReconnectPenaltyOnState(state, { userId = null } = {}) {
     const ev = {
       kind: 'disconnect',
       title: 'LOST CONNECTION',
-      text: `You left Cedar Valley mid-outing (refresh or disconnect). Getting back to the garage cost ${RECONNECT_PENALTY_HOURS} hours and ran past midnight.`,
+      text: kind === 'race'
+        ? 'You lost connection mid-race. The event ran on without you, and getting back to the garage ran past midnight.'
+        : `You left Cedar Valley mid-outing (refresh or disconnect). Getting back to the garage cost ${RECONNECT_PENALTY_HOURS} hours and ran past midnight.`,
     };
     if (today.morningReport && Array.isArray(today.morningReport.events)) {
       today.morningReport.events.unshift(ev);
@@ -2568,20 +2634,36 @@ export function applyReconnectPenaltyOnState(state, { userId = null } = {}) {
     minutes,
     notices: result.notices || [],
     faceSpace: result.faceSpace || null,
+    kind,
   };
 }
 
 /** Called once per page session (boot / login). Applies the refresh / disconnect penalty. */
-export async function resumeCareerSession(db, userId) {
+export async function resumeCareerSession(db, userId, { now = Date.now() } = {}) {
+  const key = String(userId);
+  const seenAt = careerAwaySeenAt.get(key);
+  careerAwaySeenAt.delete(key);
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    if (!ensureCareer(state).awayFromGarage) return { ok: true, penalty: null, player: state };
-    const res = applyReconnectPenaltyOnState(state, { userId });
+    const career = ensureCareer(state);
+    const race = await findUnsettledCareerRace(db, userId, career);
+    if (!career.awayFromGarage && !race) return { ok: true, penalty: null, player: state };
+    const res = applyReconnectPenaltyOnState(state, {
+      userId,
+      awayGapMs: seenAt != null ? now - seenAt : null,
+      race,
+    });
     const player = await savePlayerStateRaw(db, userId, state);
     return {
       ok: true,
       penalty: res.applied
-        ? { hours: RECONNECT_PENALTY_HOURS, minutes: res.minutes, advancedDay: res.advancedDay }
+        ? {
+          kind: res.kind,
+          raceMode: race ? race.mode : null,
+          hours: res.kind === 'race' ? Math.round(res.minutes / 60) : RECONNECT_PENALTY_HOURS,
+          minutes: res.minutes,
+          advancedDay: res.advancedDay,
+        }
         : null,
       player,
     };
