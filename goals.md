@@ -22,6 +22,7 @@ https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
 - Non-slot parts (required but not performance), like radiator/exhaust
 
 # Features
+- Rear-view/side mirrors
 
 - Finish Master Map
 - Finish all Green Circles
