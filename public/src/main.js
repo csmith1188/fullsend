@@ -3325,10 +3325,9 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
     gameState.isRain = false;
     gameState.raceTime = 0;
     if (resume) {
-      // Back from a Time Trial: parked on that track's POI, with the integrity it had there.
+      // Back from a Time Trial: parked on that track's POI. createWorldSimulation restores the
+      // integrity it had there from resume.p1 / resume.p2.
       worldPoiLatch = resume.poiId || null;
-      if (Number.isFinite(resume.p1 && resume.p1.integrity)) gameState.player.integrity = resume.p1.integrity;
-      if (gameState.player2 && Number.isFinite(resume.p2 && resume.p2.integrity)) gameState.player2.integrity = resume.p2.integrity;
       gameState.worldStopPoi = null;
       gameState.worldStopEvent = null;
       gameState.worldStopP2HomeId = null;

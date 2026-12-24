@@ -191,6 +191,9 @@ export class Track {
    * the wall, an invisible kill line a car meets when it scrapes or bounces off the wall. Real
    * out-of-bounds areas are wide bands and are left alone. Runs once, in place, before anything
    * else reads the surface, so every consumer (physics, AI, online server, track digest) agrees.
+   * Repairs go into the Track's own copy, never the caller's buffer: the browser shares one
+   * decoded bundle across every Track of a map (dry and rain, raced again), and the repair is
+   * not idempotent, so writing into the shared pixels made the next Track differ from the server's.
    * Returns the number of pixels repaired.
    */
   _repairWallSeams() {
@@ -238,14 +241,18 @@ export class Track {
         if (oob <= SEAM_MAX_OOB && wall > 0 && free >= 0) fixes.push(y * w + x, free);
       }
     }
+    if (fixes.length === 0) return 0;
+    const own = new Uint8Array(d.length);
+    own.set(d);
     for (let k = 0; k < fixes.length; k += 2) {
       const to = fixes[k] * 4;
       const from = fixes[k + 1] * 4;
-      d[to] = d[from];
-      d[to + 1] = d[from + 1];
-      d[to + 2] = d[from + 2];
-      d[to + 3] = d[from + 3];
+      own[to] = d[from];
+      own[to + 1] = d[from + 1];
+      own[to + 2] = d[from + 2];
+      own[to + 3] = d[from + 3];
     }
+    this.surfaceData = own;
     return fixes.length / 2;
   }
 

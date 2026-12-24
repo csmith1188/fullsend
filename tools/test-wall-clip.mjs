@@ -7,6 +7,7 @@
 // out-of-bounds seams on the road side of a wall) are repaired when a Track loads.
 
 import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
 import { loadSim, labBuilds, makeStrip } from './physics-lab/lib.mjs';
 
 const sim = await loadSim();
@@ -17,9 +18,13 @@ const builds = labBuilds(sim);
 const NEUTRAL = { throttle: 0, brake: 0, steer: 0, boost: false, drift: false, handbrake: false, shiftUp: false, shiftDown: false };
 let passed = 0;
 const check = (name, fn) => {
-  fn();
-  passed += 1;
-  console.log(`  ok  ${name}`);
+  const done = () => {
+    passed += 1;
+    console.log(`  ok  ${name}`);
+  };
+  const r = fn();
+  if (r && typeof r.then === 'function') return r.then(done);
+  return done();
 };
 
 // Open pavement for x < 100, a 9-unit wall 7.5 tall, out of bounds beyond.
@@ -121,6 +126,32 @@ check('loaded tracks carry no thin out-of-bounds seam between a wall and open gr
     }
   }
   assert.equal(seams, 0, `${seams} seam pixels left on canyon-rally`);
+});
+
+await check('seam repair leaves the shared decoded buffer alone: every Track of a map gets the same surface', async () => {
+  // The browser keeps one decoded bundle per map and builds a new Track from it for each race
+  // (dry, rain, raced again). Repairs must not leak into that buffer, or the next Track differs.
+  const { PNG } = await import('pngjs');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { Track } = await import(pathToFileURL(path.join(sim.root, 'public/src/track.js')).href);
+  const mapDef = sim.trackData.MAPS.find((m) => m.id === 'canyon-rally');
+  const read = (rel) => PNG.sync.read(fs.readFileSync(path.join(sim.root, 'public', rel)));
+  const surf = read(mapDef.assets.surface);
+  const hpng = read(mapDef.assets.height);
+  const values = new Float32Array(hpng.width * hpng.height);
+  const shared = { width: surf.width, height: surf.height, data: surf.data };
+  const before = Buffer.from(surf.data);
+  const reference = sim.loader.loadServerTrack('canyon-rally', false);
+  for (let i = 0; i < values.length; i++) values[i] = reference.heightValues[i];
+  const heights = { values, width: hpng.width, height: hpng.height };
+  const a = new Track(shared, heights, mapDef);
+  const b = new Track(shared, heights, mapDef);
+  assert.ok(a.wallSeamsRepaired > 0, 'canyon-rally is known to ship seam pixels');
+  assert.ok(Buffer.from(surf.data).equals(before), 'the caller\'s surface buffer was modified');
+  assert.equal(b.wallSeamsRepaired, a.wallSeamsRepaired, 'a second Track from the same buffer repaired a different count');
+  assert.ok(Buffer.from(a.surfaceData).equals(Buffer.from(b.surfaceData)), 'two Tracks from one buffer disagree');
+  assert.ok(Buffer.from(a.surfaceData).equals(Buffer.from(reference.surfaceData)), 'differs from the server track');
 });
 
 console.log(`\nWall clip: all ${passed} checks passed.`);
