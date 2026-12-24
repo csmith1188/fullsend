@@ -15,7 +15,9 @@ import {
 import { stepWorld } from '/shared/sim/world-step.js';
 import { simCompatHash } from '/shared/race-sim.js';
 import { initAIProfile, computeAIInput } from '/shared/ai.js';
+import { setAIDecisionObserver, setAITraceTick } from '/shared/ai/trace.js';
 import { buildReadout } from '/shared/build-readout.js';
+import { DecisionRecorder } from './decision-trace.js';
 
 export const FIXED_DT = 1 / 60;
 const TRAIL_SAMPLE_INTERVAL = 2; // Sample every 2 physics ticks (30 Hz)
@@ -107,6 +109,18 @@ export class BalanceSimEngine {
 
     // Array of { entry, stats, spec, racer, telemetry, trail }
     this.simCars = [];
+
+    // NPC decision trace (read-only observer of the shared AI; off unless the panel turns it on).
+    this.trace = new DecisionRecorder();
+  }
+
+  setTraceEnabled(enabled) {
+    this.trace.enabled = Boolean(enabled);
+  }
+
+  setSeed(seed) {
+    const n = Math.floor(Number(seed));
+    this.seed = Number.isFinite(n) && n > 0 ? n : 1337;
   }
 
   async loadMap(source, mapId) {
@@ -195,6 +209,7 @@ export class BalanceSimEngine {
     this.tickCount = 0;
     this.particles = [];
     this.state = 'idle';
+    this.trace.reset();
 
     const grid = this.collisionsEnabled
       ? this.track.getStartGrid(Math.max(1, carEntries.length))
@@ -348,6 +363,14 @@ export class BalanceSimEngine {
       if (cause === DAMAGE_CAUSES.WALL || cause === DAMAGE_CAUSES.FLANK) t.wallHits++;
       if (cause === DAMAGE_CAUSES.BOULDER) t.boulderHits++;
     });
+    if (this.trace.enabled) {
+      const raceTime = this.raceTime;
+      setAITraceTick(this.tickCount);
+      setAIDecisionObserver((racer, kind, data) => {
+        const sc = bySim.get(racer);
+        if (sc) this.trace.record(sc.carId, kind, data, this.tickCount, raceTime);
+      });
+    }
     try {
       if (this.collisionsEnabled) {
         stepWorld(
@@ -367,6 +390,7 @@ export class BalanceSimEngine {
       }
     } finally {
       setDamageObserver(null);
+      setAIDecisionObserver(null);
     }
 
     for (const step of stepped) {

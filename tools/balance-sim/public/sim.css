@@ -859,3 +859,119 @@ select:focus, input:focus {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   z-index: 100;
 }
+
+/* NPC Decisions panel (recorded live decisions of the selected bot) */
+.npc-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.npc-sub-title {
+  margin: 9px 0 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.npc-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.npc-history-head select {
+  font-size: 11px;
+  background: var(--panel-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.npc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.npc-table th,
+.npc-table td {
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+.npc-table th:first-child,
+.npc-table td:first-child {
+  text-align: left;
+}
+.npc-table th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.npc-table tr.npc-chosen td {
+  color: var(--good);
+  font-weight: 700;
+}
+.npc-route {
+  margin-bottom: 6px;
+  padding: 4px 6px;
+  border-left: 3px solid var(--border);
+  background: var(--panel-alt);
+  font-size: 11px;
+}
+.npc-route.npc-take {
+  border-left-color: var(--good);
+}
+.npc-history {
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #0f1522;
+  font-size: 10.5px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.npc-ev {
+  padding: 2px 5px;
+  border-bottom: 1px solid #1b2436;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.npc-ev:hover {
+  background: var(--panel-alt);
+}
+.npc-ev.selected {
+  background: #23345a;
+  color: #fff;
+}
+.npc-ev-t {
+  color: var(--muted);
+}
+.npc-ev-k {
+  display: inline-block;
+  min-width: 52px;
+  font-weight: 700;
+}
+.npc-ev-route .npc-ev-k { color: var(--accent); }
+.npc-ev-line .npc-ev-k { color: var(--good); }
+.npc-ev-controls .npc-ev-k { color: #7dd3fc; }
+.npc-ev-override .npc-ev-k { color: var(--danger); }
+.npc-detail {
+  max-height: 240px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 6px;
+  background: #0f1522;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  white-space: pre-wrap;
+}
+.status-pill.npc-intent-boost { color: #7dd3fc; border-color: #2c6a8c; }
+.status-pill.npc-intent-brake { color: #fca5a5; border-color: #8c2c34; }
+.status-pill.npc-intent-recover { color: #fdba74; border-color: #8c5a2c; }
+.status-pill.npc-intent-pit { color: var(--good); border-color: #2c8c5f; }

@@ -27,6 +27,7 @@ import {
   spawnTrackBoulders,
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
+import { aiTraceActive, emitAIDecision } from './ai/trace.js';
 import { prepareRouteBakes, routeBakeDigest } from './route-bake.js';
 import { stepWorld } from './sim/world-step.js';
 import { getSimCompatHash } from './sim/compat.js';
@@ -842,6 +843,9 @@ export function stepRaceSimulation(
       && !r.worldInTown
       && r.speed >= WORLD_SPEED_CAP_MPH * SPEED_SCALE
     ) {
+      if (aiTraceActive() && (input.throttle !== 0 || input.boost)) {
+        emitAIDecision(r, 'override', { reason: 'world speed cap', changed: { throttle: [input.throttle, 0], boost: [input.boost, false] } });
+      }
       input = { ...input, throttle: 0, boost: false };
     }
     return input;

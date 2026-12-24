@@ -157,11 +157,15 @@ function buildHeightOverlayCanvas(heightObj) {
 }
 
 export class MapView {
-  constructor(canvas, { onSelectCar, onHover } = {}) {
+  constructor(canvas, { onSelectCar, onHover, traceFor } = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.onSelectCar = onSelectCar || (() => {});
     this.onHover = onHover || (() => {});
+    // Recorded NPC decisions of a car (BalanceSimEngine.trace), for the Decisions overlay.
+    this.traceFor = traceFor || (() => null);
+    this.focusEvent = null;
+    this._corridorCache = null;
 
     this.mapBundle = null;
     this.track = null;
@@ -173,6 +177,8 @@ export class MapView {
       surface: false,
       height: false,
       splines: false,
+      corridor: false,
+      decisions: false,
     };
     this.trailMode = 'speed'; // 'speed' | 'integrity'
 
@@ -205,12 +211,22 @@ export class MapView {
     this.weather = weather;
     this.surfaceCanvas = mapBundle ? buildSurfaceOverlayCanvas(mapBundle.surfaceData) : null;
     this.heightCanvas = mapBundle ? buildHeightOverlayCanvas(mapBundle.heightObj) : null;
+    this._corridorCache = null;
+    this.focusEvent = null;
     this.fitToView();
+  }
+
+  /** History event picked in the NPC Decisions panel (drawn instead of the latest one). */
+  setFocusEvent(ev) {
+    this.focusEvent = ev || null;
   }
 
   setWeather(weather, track) {
     this.weather = weather;
-    if (track) this.track = track;
+    if (track) {
+      this.track = track;
+      this._corridorCache = null;
+    }
   }
 
   setOverlay(key, enabled) {
@@ -418,6 +434,9 @@ export class MapView {
     if (this.overlays.splines && this.track) {
       this._drawSplines(ctx, splineCar);
     }
+    if (this.overlays.corridor && this.track) {
+      this._drawCorridor(ctx);
+    }
 
     // Subtle border around the map
     ctx.strokeStyle = 'rgba(255,255,255,0.18)';
@@ -449,6 +468,11 @@ export class MapView {
     if (selectedCar) {
       const selIdx = this._lastSimCars.indexOf(selectedCar);
       this._drawCarMarker(ctx, selectedCar, selIdx + 1, true);
+    }
+
+    // 3. Recorded decisions of the selected NPC (line candidates, aim, look-ahead)
+    if (this.overlays.decisions && selectedCar) {
+      this._drawDecisions(ctx, selectedCar);
     }
 
     ctx.restore();
@@ -585,6 +609,111 @@ export class MapView {
     ctx.fillText('Undesirable', barX, barY + barH + 2);
     ctx.textAlign = 'right';
     ctx.fillText('Desirable', barX + barW, barY + barH + 2);
+    ctx.restore();
+  }
+
+  /** Legal corridor edges: road half-width (dashed) and wall offset (solid), main road and branches. */
+  _drawCorridor(ctx) {
+    if (!this._corridorCache) {
+      const md = this.track.mapDef || {};
+      const edges = (pts, closed, defHalfW, defWallOff) => {
+        const sides = { hl: [], hr: [], wl: [], wr: [] };
+        for (const p of pts) {
+          const hw = Number.isFinite(p.halfWidth) ? p.halfWidth : defHalfW;
+          const wo = Number.isFinite(p.wallOffset) ? p.wallOffset : defWallOff;
+          sides.hl.push([p.x - p.nx * hw, p.y - p.ny * hw]);
+          sides.hr.push([p.x + p.nx * hw, p.y + p.ny * hw]);
+          sides.wl.push([p.x - p.nx * wo, p.y - p.ny * wo]);
+          sides.wr.push([p.x + p.nx * wo, p.y + p.ny * wo]);
+        }
+        return { ...sides, closed };
+      };
+      this._corridorCache = [
+        edges(this.track.spline || [], true, md.trackHalfWidth || 44, md.wallOffset || 76),
+        ...(this.track.branches || []).map((b) => edges(b.pts || [], false, b.halfWidth || 26, b.wallOffset || 44)),
+      ];
+    }
+    const invZ = 1 / this.zoom;
+    const stroke = (pts, closed) => {
+      if (pts.length < 2) return;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      if (closed) ctx.closePath();
+      ctx.stroke();
+    };
+    ctx.save();
+    for (const c of this._corridorCache) {
+      ctx.setLineDash([4 * invZ, 4 * invZ]);
+      ctx.strokeStyle = 'rgba(103, 232, 249, 0.75)';
+      ctx.lineWidth = 1.2 * invZ;
+      stroke(c.hl, c.closed);
+      stroke(c.hr, c.closed);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.85)';
+      ctx.lineWidth = 1.6 * invZ;
+      stroke(c.wl, c.closed);
+      stroke(c.wr, c.closed);
+    }
+    ctx.restore();
+  }
+
+  /** The selected NPC's recorded line candidates (chosen green, rejected grey), aim and look-ahead. */
+  _drawDecisions(ctx, sc) {
+    const rec = this.traceFor(sc.carId);
+    if (!rec) return;
+    const invZ = 1 / this.zoom;
+    const focus = this.focusEvent;
+    const lineEv = focus && focus.kind === 'line' ? focus : rec.latest.line;
+    const ctlEv = focus && focus.kind === 'controls' ? focus : rec.latest.controls;
+    ctx.save();
+    if (lineEv && lineEv.data && Array.isArray(lineEv.data.candidates)) {
+      const d = lineEv.data;
+      const o = d.origin || { x: sc.racer.x, y: sc.racer.y };
+      const order = d.candidates.map((c, i) => i).sort((a, b) => (a === d.chosenIdx ? 1 : b === d.chosenIdx ? -1 : 0));
+      for (const i of order) {
+        const c = d.candidates[i];
+        if (!c.pts || c.pts.length === 0) continue;
+        const chosen = i === d.chosenIdx;
+        ctx.beginPath();
+        ctx.moveTo(o.x, o.y);
+        for (const [x, y] of c.pts) ctx.lineTo(x, y);
+        ctx.strokeStyle = chosen ? 'rgba(74, 222, 128, 0.95)' : (c.label === 'groove' ? 'rgba(232, 121, 249, 0.8)' : 'rgba(148, 163, 184, 0.55)');
+        ctx.lineWidth = (chosen ? 2.6 : 1.1) * invZ;
+        ctx.stroke();
+        for (const [x, y] of c.pts) {
+          ctx.beginPath();
+          ctx.arc(x, y, (chosen ? 2.2 : 1.4) * invZ, 0, Math.PI * 2);
+          ctx.fillStyle = ctx.strokeStyle;
+          ctx.fill();
+        }
+      }
+    }
+    if (ctlEv && ctlEv.data) {
+      const d = ctlEv.data;
+      const o = d.origin || { x: sc.racer.x, y: sc.racer.y };
+      if (d.target) {
+        ctx.beginPath();
+        ctx.arc(d.target.x, d.target.y, 3 * invZ, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+        ctx.lineWidth = 1.2 * invZ;
+        ctx.stroke();
+      }
+      if (d.aim) {
+        ctx.beginPath();
+        ctx.moveTo(o.x, o.y);
+        ctx.lineTo(d.aim.x, d.aim.y);
+        ctx.strokeStyle = d.brake > 0 ? 'rgba(248, 113, 113, 0.95)' : (d.boost ? 'rgba(56, 189, 248, 0.95)' : 'rgba(250, 204, 21, 0.95)');
+        ctx.lineWidth = 1.6 * invZ;
+        ctx.setLineDash([3 * invZ, 2 * invZ]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(d.aim.x, d.aim.y, 3.2 * invZ, 0, Math.PI * 2);
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.fill();
+      }
+    }
     ctx.restore();
   }
 

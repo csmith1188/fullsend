@@ -23,6 +23,10 @@
         <span>Laps</span>
         <input id="laps-input" type="number" min="1" max="20" value="3" />
       </label>
+      <label class="inline-field" title="Race seed (boulders, AI randomness): same seed + same cars = same race">
+        <span>Seed</span>
+        <input id="seed-input" type="number" min="1" step="1" value="1337" />
+      </label>
     </div>
 
     <div class="topbar-group">
@@ -50,7 +54,10 @@
       <button id="btn-collisions" class="btn btn-toggle" title="Toggle Standard Starting Grid &amp; Vehicle Collisions">Grid + Collisions</button>
       <button id="btn-ov-surface" class="btn btn-toggle" title="Toggle Surface Code Overlay">Surface</button>
       <button id="btn-ov-height" class="btn btn-toggle" title="Toggle Heightmap Overlay">Height</button>
-      <button id="btn-ov-splines" class="btn btn-toggle" title="Toggle Spline & Branch Overlay">Splines</button>
+      <button id="btn-ov-splines" class="btn btn-toggle" title="Toggle Spline & Branch Overlay (static route estimates)">Splines</button>
+      <button id="btn-ov-corridor" class="btn btn-toggle" title="Legal corridor: road half-width (dashed) and wall offset (solid) of the main road and every branch">Corridor</button>
+      <button id="btn-npc-trace" class="btn btn-toggle" title="Record NPC decisions from the shared AI (read-only trace; same race with it on or off)">NPC Trace</button>
+      <button id="btn-ov-decisions" class="btn btn-toggle" title="Selected NPC's recorded decisions: line candidates (chosen green, rejected grey), aim and look-ahead points">Decisions</button>
       <button id="btn-fit-view" class="btn">Fit</button>
     </div>
   </header>
@@ -207,6 +214,35 @@
             <span class="tel-lbl">Lap Splits</span>
             <div id="tel-laps" class="lap-chips">—</div>
           </div>
+        </section>
+
+        <!-- NPC Decisions (recorded live from the shared AI when NPC Trace is on) -->
+        <section class="panel" id="npc-panel">
+          <div class="panel-head-row">
+            <div class="panel-title">NPC Decisions</div>
+            <span id="npc-intent" class="status-pill">TRACE OFF</span>
+          </div>
+          <div id="npc-summary" class="npc-summary muted-note">Turn on NPC Trace, then start or step the race.</div>
+          <div class="npc-sub-title">Line candidates <span class="muted-note">(this tick)</span></div>
+          <div id="npc-lines" class="npc-lines"></div>
+          <div class="npc-sub-title">Route decisions <span class="muted-note">(recorded, not recomputed)</span></div>
+          <div id="npc-routes" class="npc-routes"></div>
+          <div class="npc-sub-title npc-history-head">
+            <span>History <span class="muted-note">(changed decisions)</span></span>
+            <span class="bulk-q-row">
+              <select id="npc-filter" title="Filter history by decision type">
+                <option value="all">All</option>
+                <option value="route">Route</option>
+                <option value="line">Line</option>
+                <option value="controls">Intent / controls</option>
+                <option value="override">Overrides</option>
+              </select>
+              <button id="btn-npc-export-json" class="btn btn-xs" title="Download the decision trace (tagged with seed, map, builds, config)">JSON</button>
+              <button id="btn-npc-export-csv" class="btn btn-xs" title="Download the decision trace as CSV">CSV</button>
+            </span>
+          </div>
+          <div id="npc-history" class="npc-history"></div>
+          <pre id="npc-event-detail" class="npc-detail hidden"></pre>
         </section>
 
         <!-- Computed Build Stats -->

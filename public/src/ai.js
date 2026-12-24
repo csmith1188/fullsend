@@ -58,6 +58,7 @@ import {
   routeArchetypeSpec,
   routeVulnerability,
 } from './route-bake.js';
+import { aiTraceActive, emitAIDecision } from './ai/trace.js';
 
 // Same radius resolveBoulderCollisions uses for a racer.
 const AI_RACER_RADIUS = 4.75;
@@ -667,10 +668,23 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
   // would not, whatever the time.
   const branchStallsOnly = branchEval.stallRisk > 0 && !(mainEval.stallRisk > 0);
   let take = branchCost < mainCost && !branchStallsOnly;
-  if (branchEval.breaks && !mainEval.breaks) take = false;
-  else if (mainEval.breaks && !branchEval.breaks && !branchStallsOnly) take = true;
+  // Why: the cheaper route, unless a hard rule overrides it (listed for tools as vetoes).
+  const vetoes = [];
+  let reason = branchCost < mainCost ? 'branch cheaper' : 'main cheaper';
+  if (branchStallsOnly && branchCost < mainCost) vetoes.push('branch-stalls');
+  if (branchEval.breaks && !mainEval.breaks) {
+    take = false;
+    vetoes.push('branch-breaks-car');
+    reason = 'branch would break the car';
+  } else if (mainEval.breaks && !branchEval.breaks && !branchStallsOnly) {
+    take = true;
+    vetoes.push('main-breaks-car');
+    reason = 'main would break the car';
+  }
   return {
     take,
+    vetoes,
+    reason,
     deltaSec: mainCost - branchCost,
     branchCost,
     mainCost,
@@ -699,7 +713,31 @@ function routeDetail(e) {
     riskPenalty: r(e.riskPenaltySec),
     breaks: Boolean(e.breaks),
     archetype: e.archetype,
+    boostTimeSaved: r(e.boostTimeSaved),
+    driftTimeSaved: r(e.driftTimeSaved),
+    terrainClass: e.terrainClass,
+    offShare: r(e.offShare),
   };
+}
+
+/** Route decision for the trace (tools only): what was compared and what it led to. */
+function traceRoute(racer, branchIdx, phase, info, committed, fromU = 0) {
+  emitAIDecision(racer, 'route', {
+    branchIdx,
+    phase,
+    fromU: Math.round(fromU * 1000) / 1000,
+    take: Boolean(info.take),
+    committed: Boolean(committed),
+    refreshed: info.refreshed !== false,
+    deltaSec: info.deltaSec,
+    branchCost: info.branchCost,
+    mainCost: info.mainCost,
+    branch: info.branchDetail || null,
+    main: info.mainDetail || null,
+    vetoes: info.vetoes || [],
+    reason: info.reason || '',
+    integrity: racer.integrity,
+  });
 }
 
 /**
@@ -1326,6 +1364,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         // Leave the branch when main is clearly better, or remaining branch risk is bad while main is nearby
         // Crossing back to the main road mid-branch is its own risk: leave only for a clear gain.
         const preferMain = !info.take && info.deltaSec < -Math.max(0.55, BRANCH_LEAVE_FRACTION * info.branchTime);
+        const tracedBranchIdx = ai.activeBranchIdx;
         if (preferMain || (!info.take && (ai.stuckTimer > 0.7 || ai.branchStuckTimer > 1.1))) {
           const mainNear = track.findClosestSpline(racer.x, racer.y, racer.splineIdx);
           const mainHalfW = (mainNear.point && Number.isFinite(mainNear.point.halfWidth))
@@ -1342,6 +1381,12 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
             ai.blockedLane = null;
             ai.blockedLaneTimer = 0;
           }
+        }
+        if (aiTraceActive()) {
+          traceRoute(racer, tracedBranchIdx, 'branch-recheck', {
+            ...info,
+            reason: ai.activeBranchIdx < 0 ? `left branch for main (${preferMain ? 'main clearly better' : 'stuck'})` : (info.take ? 'stay on branch' : 'main better but not by the leave margin, or not reachable'),
+          }, ai.activeBranchIdx < 0, bc.u);
         }
       }
     }
@@ -1365,6 +1410,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       if (bc.u < 0.06 || bc.u > 0.88) continue;
 
       const info = resolveBranchDecision(ai, racer, track, br, i, forceRouteRecheck || ai.stuckTimer > 0.5, boulders);
+      if (info.refreshed && aiTraceActive()) traceRoute(racer, i, 'main-join', info, false, bc.u);
       if (!info.take) continue;
       // Mid-span joins require a fresh re-eval with a clear benefit (or stuck recovery)
       if (!info.refreshed && ai.stuckTimer <= 0.6) continue;
@@ -1377,6 +1423,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       }
     }
     if (bestSwitch) {
+      if (aiTraceActive()) traceRoute(racer, bestSwitch.idx, 'main-join', { take: true, deltaSec: bestSwitch.score, reason: 'joined branch mid-span' }, true, bestSwitch.bc.u);
       ai.activeBranchIdx = bestSwitch.idx;
       ai.branchHintIdx = bestSwitch.bc.index;
       ai.approachingBranchIdx = -1;
@@ -1393,11 +1440,13 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       // Decision window: approaching within 0.085 ahead down to 0.025 past entry
       if (dT > -0.025 && dT < 0.085) {
         const info = resolveBranchDecision(ai, racer, track, br, i, forceRouteRecheck, boulders);
+        if (info.refreshed && aiTraceActive()) traceRoute(racer, i, 'fork', info, false, 0);
         if (info.take) {
           const distToEntry = Math.hypot(racer.x - br.entryPoint.x, racer.y - br.entryPoint.y);
           const entryHalfW = (br.entryPoint && Number.isFinite(br.entryPoint.halfWidth)) ? br.entryPoint.halfWidth : br.halfWidth;
           // Switch onto branch guidance once near the fork mouth
           if (dT <= 0.022 || distToEntry < entryHalfW * 1.9) {
+            if (aiTraceActive()) traceRoute(racer, i, 'fork', { ...info, reason: 'entered branch at the fork mouth' }, true, 0);
             ai.activeBranchIdx = i;
             ai.branchHintIdx = 0;
             ai.approachingBranchIdx = -1;
@@ -1428,6 +1477,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let approachEntrySharpness = 0;
   let activeBranchHalfW = null;
   let activeBranchPath = null;
+  // Trace only (tools): every candidate lane scored this tick and how the winner was picked.
+  const tracing = aiTraceActive();
+  const traceCands = tracing ? [] : null;
+  let traceLine = null;
 
   if (ai.activeBranchIdx >= 0) {
     const br = branches[ai.activeBranchIdx];
@@ -1479,6 +1532,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const branchLanes = BRANCH_LANE_FRACS.map((f) => clamp(f * localBrHalfW, -maxBrLane, maxBrLane));
     const blockedLaneWeight = ai.blockedLaneTimer > 0 ? clamp(ai.blockedLaneTimer / 2.0, 0.25, 1.0) : 0;
     let bestCost = Infinity;
+    let bestIdx = -1;
     for (let i = 0; i < branchLanes.length; i++) {
       const lane = branchLanes[i];
       const c = scoreCandidateLane(
@@ -1500,11 +1554,14 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         ai.blockedLane,
         blockedLaneWeight
       );
+      if (tracing) traceCands.push({ lane, cost: c });
       if (c < bestCost) {
         bestCost = c;
         bestLane = lane;
+        bestIdx = i;
       }
     }
+    let heldLane = false;
     // Road-corridor leeway on branches: hold current road lane if safely on road & near-optimal
     if (Math.abs(ai.currentLane) <= localBrHalfW * 0.78 && ai.blockedLaneTimer <= 0) {
       const curCost = scoreCandidateLane(
@@ -1526,9 +1583,19 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         ai.blockedLane,
         blockedLaneWeight
       );
+      if (tracing) traceCands.push({ lane: ai.currentLane, cost: curCost, label: 'current' });
       if (curCost < 110 && curCost <= bestCost + LANE_LEEWAY_COST_MARGIN * 0.85) {
         bestLane = ai.currentLane;
+        heldLane = true;
       }
+    }
+    if (tracing) {
+      traceLine = {
+        guide: 'branch', branchIdx: ai.activeBranchIdx, sampleLookFn, held: heldLane,
+        chosenIdx: heldLane ? traceCands.length - 1 : bestIdx,
+        grooveOffered: false, grooveReason: 'branches offer fixed lanes only',
+        approachBiasLane: null, pitBiasLane: null,
+      };
     }
   } else {
     // Standard main-spline lookahead (normalized by track.totalLength so 1.5x Blue Square maps
@@ -1576,6 +1643,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     if (!racer.startedRace) {
       // Hold assigned staggered grid lane off the line to prevent start-grid collisions
       bestLane = ai.preferredLane;
+      if (tracing) {
+        traceCands.push({ lane: bestLane, cost: 0, label: 'grid' });
+        traceLine = { guide: 'main', branchIdx: -1, sampleLookFn, held: true, chosenIdx: 0, grooveOffered: false, grooveReason: 'holding grid lane before the start', approachBiasLane: null, pitBiasLane: null };
+      }
     } else {
       const pitBiasLane = targetPit ? targetPit.lateral : null;
       const pitBiasWeight = targetPit ? pitNeed * (inTargetPit ? 2.5 : 1.65) : 0;
@@ -1588,7 +1659,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       // The groove of a dirt section, followed from where the car is: one more candidate, priced
       // by the same rules (the meander crosses the fixed lanes, which climb its mound shoulders).
       let grooveTarget = null;
+      let grooveReason = 'not on Dirt Track or Dirt now';
       if (racer.surface === SURFACE_TYPES.DIRT_TRACK || racer.surface === SURFACE_TYPES.DIRT) {
+        grooveReason = 'no groove found at all three look points';
         const sp0 = sampleLookFn(0);
         let from = (racer.x - sp0.x) * sp0.nx + (racer.y - sp0.y) * sp0.ny;
         const at = [];
@@ -1603,10 +1676,14 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
           if (gT !== null) {
             grooveTarget = gT;
             candidateLanes.push({ at, target: gT });
+            grooveReason = '';
+          } else {
+            grooveReason = 'no groove at the aim point';
           }
         }
       }
       let bestCost = Infinity;
+      let bestIdx = -1;
       for (let i = 0; i < candidateLanes.length; i++) {
         const lane = candidateLanes[i];
         const c = scoreCandidateLane(
@@ -1628,11 +1705,18 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
           ai.blockedLane,
           blockedLaneWeight
         );
+        if (tracing) {
+          traceCands.push(typeof lane === 'number'
+            ? { lane, cost: c, label: targetPit && i === mainCandidateLanes.length ? 'pit' : null }
+            : { lane: lane.target, at: lane.at, cost: c, label: 'groove' });
+        }
         if (c < bestCost) {
           bestCost = c;
           bestLane = typeof lane === 'number' ? lane : lane.target;
+          bestIdx = i;
         }
       }
+      let heldLane = false;
       // Road-corridor leeway: bots don't need to micro-snap to one exact line every frame;
       // hold current lane if it stays cleanly on the road and within the leeway cost margin.
       const leewayMargin = (approachBiasLane !== null || (targetPit && pitNeed > 0.20) || mustAvoidPitForJump)
@@ -1658,11 +1742,45 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
           ai.blockedLane,
           blockedLaneWeight
         );
+        if (tracing) traceCands.push({ lane: ai.currentLane, cost: curCost, label: 'current' });
         if (curCost < 110 && curCost <= bestCost + leewayMargin) {
           bestLane = ai.currentLane;
+          heldLane = true;
         }
       }
+      if (tracing) {
+        traceLine = {
+          guide: 'main', branchIdx: -1, sampleLookFn, held: heldLane,
+          chosenIdx: heldLane ? traceCands.length - 1 : bestIdx,
+          grooveOffered: grooveTarget !== null, grooveReason,
+          approachBiasLane, pitBiasLane,
+        };
+      }
     }
+  }
+  if (tracing && traceLine) {
+    const look = traceLine.sampleLookFn;
+    emitAIDecision(racer, 'line', {
+      guide: traceLine.guide,
+      branchIdx: traceLine.branchIdx,
+      held: traceLine.held,
+      chosenIdx: traceLine.chosenIdx,
+      currentLane: ai.currentLane,
+      grooveOffered: traceLine.grooveOffered,
+      grooveReason: traceLine.grooveReason,
+      approachBiasLane: traceLine.approachBiasLane,
+      pitBiasLane: traceLine.pitBiasLane,
+      blockedLane: ai.blockedLaneTimer > 0 ? ai.blockedLane : null,
+      origin: { x: racer.x, y: racer.y },
+      candidates: traceCands.map((c) => {
+        const at = c.at || [c.lane, c.lane, c.lane];
+        const pts = at.map((l, k) => {
+          const sp = look(k);
+          return [Math.round((sp.x + sp.nx * l) * 10) / 10, Math.round((sp.y + sp.ny * l) * 10) / 10];
+        });
+        return { label: c.label || `lane ${Math.round(c.lane)}`, lane: c.lane, at, cost: c.cost, pts };
+      }),
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1850,6 +1968,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
 
   let tx = targetSample.x + targetSample.nx * ai.currentLane;
   let ty = targetSample.y + targetSample.ny * ai.currentLane;
+  const traceTarget = tracing ? { x: tx, y: ty } : null;
   // Don't steer across ground the racer step would stop us at: the same face rule (sweepFace,
   // faceClimbSlope), along the line to the aim point. Pull the aim point in along the path until
   // that line is clear, so the car follows the corner instead of cutting into the bank.
@@ -2137,6 +2256,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
 
   const canBoostNow = !racer.airborne && racer.surface !== SURFACE_TYPES.PIT_STRIP && !racer.finished && !liftingOff && !boulderCaution && !faceCaution;
   let boost = false;
+  let boostReason = '';
   if (canBoostNow) {
     if (
       approachingJump &&
@@ -2147,8 +2267,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       racer.integrity > LOW_INTEGRITY_ACTION_FLOOR + 2
     ) {
       boost = true;
+      boostReason = 'jump';
     } else if (ai.stuckTimer > 0.45 && racer.integrity > 28 && Math.abs(headingErr) < 0.35) {
       boost = true;
+      boostReason = 'unstick';
     } else if (
       aheadSlope > 0.14 &&
       push < 0.95 &&
@@ -2157,6 +2279,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       (!aiOffroad || aiLiftFactor >= 0.30)
     ) {
       boost = true;
+      boostReason = 'climb';
     } else if (
       wantsDrift &&
       driveMode !== 'FWD' &&
@@ -2171,6 +2294,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       (!aiOffroad || aiLiftArmor >= 0.35)
     ) {
       boost = true;
+      boostReason = 'drift';
       throttle = 1.0;
       if (racer.integrity < driftBoostIntFloor + 10) {
         const wearCool = clamp(combinedDriftBoostWear / 24, 0.65, 2.2);
@@ -2186,6 +2310,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       (!aiOffroad || aiLiftArmor >= 0.35)
     ) {
       boost = true;
+      boostReason = 'straight';
       if (racer.integrity < boostIntFloor + 8) {
         ai.boostCooldown = (aiLiftArmor > 0.60 && !aiOffroad)
           ? (0.9 + nextAiRand(ai) * 0.9)
@@ -2243,6 +2368,42 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       racer.surface === SURFACE_TYPES.GRASS ||
       (racer.prevFwdSlope || 0) > 0.10;
     toggle4wd = looseOrSteep !== Boolean(racer.fourWdEngaged);
+  }
+
+  if (tracing) {
+    let intent = 'race';
+    if (racer.finished) intent = 'finished';
+    else if (!racer.startedRace) intent = 'grid';
+    else if (ai.reverseRunupTimer > 0) intent = 'runup';
+    else if (reverse || (ai.escapeTimer > 0 && ai.recoverySteer)) intent = 'recover';
+    else if (boost) intent = 'boost';
+    else if (brake > 0) intent = 'brake';
+    else if (liftingOff) intent = 'lift';
+    else if (targetPit) intent = 'pit';
+    emitAIDecision(racer, 'controls', {
+      throttle, brake, reverse, steer: finalSteer, drift: !reverse && wantsDrift, boost, toggle4wd,
+      intent,
+      boostReason: boost ? boostReason : '',
+      context: racer.worldTraffic ? (worldTrafficLocked ? 'world traffic (lane-locked)' : 'world traffic (in town)') : 'race',
+      route: ai.activeBranchIdx >= 0 ? `branch #${ai.activeBranchIdx + 1}` : (ai.goAroundSplineIdx >= 0 ? 'go-around' : 'main'),
+      speed: racer.speed,
+      cornerSafeSpeed,
+      integrity: racer.integrity,
+      skill: ai.skill,
+      pace,
+      trailingPlayer,
+      floors: { boost: boostIntFloor, driftBoost: driftBoostIntFloor, drift: driftIntFloor },
+      origin: { x: racer.x, y: racer.y },
+      target: traceTarget,
+      aim: { x: tx, y: ty },
+      flags: {
+        sharpCorner, boulderCaution, faceCaution, liftingOff,
+        approachingJump: Boolean(approachingJump), needsJumpBoost, inTargetPit, pitAhead, inTraffic,
+        wallAhead, obstacleAhead, stalling: isStalling, hillStalled,
+        recovery: ai.recoveryTimer > 0, escape: ai.escapeTimer > 0, goAround: ai.goAroundSplineIdx >= 0,
+        finalLapSprint: onFinalLapSprint,
+      },
+    });
   }
 
   return {
