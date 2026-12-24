@@ -37,6 +37,8 @@ import * as HeightCodec from '../height-codec.js';
 import * as RaceExtras from '../race-extras.js';
 import * as RaceExtrapolator from '../race-extrapolator.js';
 import * as RouteBake from '../route-bake.js';
+import * as AiCorridor from '../ai/corridor.js';
+import * as AiLinePlanner from '../ai/line-planner.js';
 import { getAllTemplates } from '../vehicle-templates.js';
 import { PHYSICS_REVISION } from './constants.js';
 
@@ -66,6 +68,8 @@ const RULE_MODULES = [
   ['part-hooks', PartHooks],
   ['ai', Ai],
   ['route-bake', RouteBake],
+  ['ai-corridor', AiCorridor],
+  ['ai-line-planner', AiLinePlanner],
   ['track', TrackModule],
   ['structures', Structures],
   ['dummy-cars', DummyCars],

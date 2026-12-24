@@ -44,7 +44,7 @@ import {
   boulderImpactDamage,
 } from './physics.js';
 
-import { sustainedSpeed, maxClimbGrade, cruisePull, longitudinalBudget } from './sim/route-model.js';
+import { sustainedSpeed, maxClimbGrade, cruisePull, longitudinalBudget, cornerSpeedForCurvature, fullLockYawRate } from './sim/route-model.js';
 import {
   aiCornerSpeed,
   damageBudget,
@@ -59,6 +59,8 @@ import {
   routeVulnerability,
 } from './route-bake.js';
 import { aiTraceActive, emitAIDecision } from './ai/trace.js';
+import { guidePosition, guideCorridor } from './ai/corridor.js';
+import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, PLAN_STEP } from './ai/line-planner.js';
 
 // Same radius resolveBoulderCollisions uses for a racer.
 const AI_RACER_RADIUS = 4.75;
@@ -113,11 +115,33 @@ const ESCAPE_MAX_REPEATS = 5;
 const FACE_CAUTION_MIN_SPEED = 40;
 // wu/s: lift this far before coasting would only just reach a crest's safe speed (one 0.1 s check of slack).
 const CREST_LIFT_MARGIN = 4;
+const CREST_LAND_OVER = 6;                      // wu/s a crest flight may land above the line's allowed speed there
+const CREST_LINE_MISS = 20;                     // wu a crest flight may land off the line it would have driven (no steering in the air)
 const CREST_LANE_BLEND = 60;                    // wu over which the walk moves from the car's lane to the chosen one
 const AIM_PULL_IN = [0.6, 0.35, 0.18];
 const MAIN_LANE_FRACS = [-0.70, -0.48, -0.26, 0, 0.26, 0.48, 0.70];
 const BRANCH_LANE_FRACS = [-0.62, -0.32, 0, 0.32, 0.62];
 const LANE_LEEWAY_COST_MARGIN = 11.0;
+// Racing line (ai/line-planner.js): replan this often (staggered by slot), or at once when the car
+// is this far off its line, changes guide, or nears the end of the plan.
+const PLAN_REPLAN_SEC = 0.1;
+const PLAN_OFFLINE_ERR = 12;
+// Pure pursuit on the planned line: look-ahead wu at rest and per wu/s.
+const PLAN_LOOK_BASE = 22;
+const PLAN_LOOK_GAIN = 0.26;
+const PLAN_LOOK_MAX = 95;
+/** Widest the plan may bow away from the pursuit chord (wu) before the lookahead is shortened. */
+const PLAN_CHORD_TOL = 2.5;
+const PLAN_CHORD_SHRINKS = 4;
+// wu/s over the line's envelope before the bot brakes (below it, it feathers the throttle).
+const PLAN_BRAKE_OVER = 3;
+const PLAN_FEATHER_BAND = 6;
+// Share of the full-lock curvature the steering may ask for before the bot slows, and the speed it
+// never slows below for that (steering needs speed to turn the car).
+const PLAN_TURN_USE = 0.9;
+const PLAN_TURN_FLOOR = 30;
+/** Seconds the pursuit turn must stay too fast before the bot brakes for it (it lifts at once). */
+const PLAN_TURN_BRAKE_SEC = 0.12;
 
 function wrapAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -195,6 +219,20 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     runupResetTimer: 0,
     prevFwdSpeed: 0,
     fwdAccelAvg: 0,
+    // Planned racing line (ai/line-planner.js): where it starts, its points and speed envelope.
+    replanTimer: (slotIndex % 6) / 60,
+    turnOverTimer: 0,
+    planGuide: -1,
+    planEnter: -1,
+    planDir: 1,
+    planS0: 0,
+    planOx: 0,
+    planOy: 0,
+    planCost: 0,
+    planLat: [],
+    planX: [],
+    planY: [],
+    planV: [],
     rngState: seed != null ? (((seed >>> 0) ^ Math.imul(slotIndex + 1, 0x9e3779b1)) >>> 0) : null,
   };
 }
@@ -209,7 +247,7 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
  * what lifting off now would reach the lip at. Returns null when nothing ahead launches the car
  * into a damaging landing; otherwise { safeSpeed, dist, vThrottle, vCoast }.
  */
-function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null) {
+function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null, linePointAt = null, lineAllowedAt = null) {
   const spec = racer.spec;
   const total = track.totalLength;
   if (!(total > 0)) return null;
@@ -232,11 +270,12 @@ function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null
   // walk follows the car over the crest it is about to take, not the target lane's.
   const sp0 = sampleAhead(0);
   const laneNow = (racer.x - sp0.x) * sp0.nx + (racer.y - sp0.y) * sp0.ny;
-  const pointAt = (d) => {
+  // On a planned line the walk follows the line itself.
+  const pointAt = linePointAt || ((d) => {
     const sp = sampleAhead(d);
     const l = laneNow + (lane - laneNow) * Math.min(1, d / CREST_LANE_BLEND);
     return { x: sp.x + sp.nx * l, y: sp.y + sp.ny * l, tx: sp.tx, ty: sp.ty };
-  };
+  });
   const flat = longitudinalBudget(spec, racer.surface, 0, speed);
   const mass = Math.max(0.2, flat.mass);
   const cda = drivelineFromSpec(spec).cda ?? spec.cda ?? 1;
@@ -283,7 +322,18 @@ function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null
       };
       const flight = predictFlight({ z0: hLip, vz0: v * approach, vh0: v, groundAt, cda, mass, maxT: 3, contactAccel: gContact });
       if (!flight.released) return 0;
-      return offTrack(flight) ? Infinity : landingDamage(flight.impact, lift, impactMit, travel);
+      if (offTrack(flight)) return Infinity;
+      // No steering in the air: a flight that comes down far from where the line has gone by then
+      // (the line turns while the car flies straight) leaves it pointed off the road. Never
+      // affordable either.
+      const onLine = pointAt(d + flight.distance);
+      const missX = lip.x + lip.tx * flight.distance - onLine.x;
+      const missY = lip.y + lip.ty * flight.distance - onLine.y;
+      if (missX * missX + missY * missY > CREST_LINE_MISS * CREST_LINE_MISS) return Infinity;
+      // No brakes in the air either: coming down faster than the line allows where it lands
+      // (its corner caps braked back to that point) overshoots the corner after the crest.
+      if (lineAllowedAt && v > lineAllowedAt(d + flight.distance, v) + CREST_LAND_OVER) return Infinity;
+      return landingDamage(flight.impact, lift, impactMit, travel);
     };
     if (landingCost(vT) <= budget) continue;
     let lo = 20;
@@ -1039,7 +1089,7 @@ function scoreCandidateLane(
   const mx = spMid.x + spMid.nx * laneMid;
   const my = spMid.y + spMid.ny * laneMid;
   for (const other of allRacers) {
-    if (other === racer || other.exploded) continue;
+    if (other === racer || (other.id != null && other.id === racer.id) || other.exploded) continue;
     const dNear = Math.hypot(other.x - nx0, other.y - ny0);
     if (dNear < 16) {
       cost += (16 - dNear) * 3.4;
@@ -1127,6 +1177,186 @@ function scoreCandidateLane(
   }
 
   return cost;
+}
+
+/** Seconds per point of integrity the line planner charges (x1.25 below 75, x1.85 below 55). */
+/**
+ * Integrity below which the bot will not drift (drift wear, scaled by lift armour and the wear
+ * rate at this speed).
+ */
+function aiDriftIntegrityFloor(racer) {
+  const spec = racer.spec;
+  const liftArmor = clamp(spec.liftArmor ?? (clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX) * 0.78), 0, 0.92);
+  const wearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
+  const rate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, wearArmor);
+  return clamp(Math.round(24 + (1 - liftArmor) * 26 + rate * 0.35), 28, 72);
+}
+
+function lineWearPrice(integrity) {
+  return WEAR_SEC_PER_POINT * (integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0));
+}
+
+/** The stored plan as the planner's shape. */
+function storedPlan(ai) {
+  return { x: ai.planX, y: ai.planY, v: ai.planV, lat: ai.planLat };
+}
+
+/** Point and direction `d` wu ahead of the car along its planned line (straight on past the end). */
+/**
+ * How far the plan (at 1/3 and 2/3 of `look`) strays from the arc pure pursuit will drive: the
+ * circle leaving the car along the plan's direction through the aim. A plan of constant curvature lies on
+ * that arc (no error); a plan that bends back within the lookahead does not.
+ */
+function planChordSag(plan, racer, loc, look, aim) {
+  const cx = aim.x - racer.x;
+  const cy = aim.y - racer.y;
+  const len = Math.hypot(cx, cy);
+  if (len < 1) return 0;
+  const ux = cx / len;
+  const uy = cy / len;
+  // Signed sine of the plan's own direction at the car against the chord (not the car's heading,
+  // which a slide turns away from where the car is going): the arc bulges to that side.
+  const p0 = pointAlongPlan(plan, racer.x, racer.y, loc, 0);
+  const p1 = pointAlongPlan(plan, racer.x, racer.y, loc, 6);
+  const tl = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  if (tl < 1e-6) return 0;
+  const sinA = ((p1.x - p0.x) * uy - (p1.y - p0.y) * ux) / tl;
+  const kappa = (2 * sinA) / len;
+  let err = 0;
+  for (let i = 1; i <= 2; i++) {
+    const p = pointAlongPlan(plan, racer.x, racer.y, loc, (look * i) / 3);
+    const rx = p.x - racer.x;
+    const ry = p.y - racer.y;
+    const along = clamp(rx * ux + ry * uy, 0, len);
+    const off = rx * uy - ry * ux;           // plan point's signed offset from the chord
+    const arc = 0.5 * kappa * along * (len - along);   // the arc's offset at the same distance
+    const d = Math.abs(off - arc);
+    if (d > err) err = d;
+  }
+  return err;
+}
+
+/** The planned line's allowed speed `d` wu ahead of the car, for a car arriving at `v`. */
+function planAllowedAt(plan, racer, loc, d, v, surface, handlingFactor) {
+  const p = pointAlongPlan(plan, racer.x, racer.y, loc, d);
+  const K = plan.x.length;
+  const toIdx = Math.hypot(plan.x[p.idx] - p.x, plan.y[p.idx] - p.y);
+  return allowedSpeedNow(racer.spec, { speed: v }, plan, Math.min(p.idx, K - 1), toIdx, { surface, handlingFactor });
+}
+
+function planPointAt(plan, racer, loc, d) {
+  const p = pointAlongPlan(plan, racer.x, racer.y, loc, d);
+  const q = pointAlongPlan(plan, racer.x, racer.y, loc, d + 4);
+  let tx = q.x - p.x;
+  let ty = q.y - p.y;
+  let l = Math.hypot(tx, ty);
+  if (l < 1e-6) {
+    const K = plan.x.length;
+    tx = K > 1 ? plan.x[K - 1] - plan.x[K - 2] : Math.cos(racer.heading);
+    ty = K > 1 ? plan.y[K - 1] - plan.y[K - 2] : Math.sin(racer.heading);
+    l = Math.hypot(tx, ty) || 1;
+  }
+  tx /= l;
+  ty /= l;
+  // Past the plan's last point, carry on straight along its last direction.
+  const total = loc.toNext + plan.x.slice(loc.next + 1).reduce((acc, _, i) => acc
+    + Math.hypot(plan.x[loc.next + 1 + i] - plan.x[loc.next + i], plan.y[loc.next + 1 + i] - plan.y[loc.next + i]), 0);
+  if (d > total) {
+    const K = plan.x.length;
+    const extra = d - total;
+    return { x: plan.x[K - 1] + tx * extra, y: plan.y[K - 1] + ty * extra, tx, ty };
+  }
+  return { x: p.x, y: p.y, tx, ty };
+}
+
+/**
+ * Keep the bot's racing line current: replan on the slot's cadence, or at once when the guide
+ * changes (a branch taken, left or being entered), the car is off its line or near the plan's end.
+ * Returns { plan, loc, carLat, replanned } or null when no line could be planned.
+ */
+function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
+  const spec = racer.spec;
+  let guide = ai.activeBranchIdx >= 0 ? ai.activeBranchIdx : -1;
+  if (guide < 0 && ai.planGuide >= 0 && track.branches[ai.planGuide]) {
+    // The route logic hands back to the main road near a branch's end (u >= 0.93); the plan keeps
+    // to the branch until its very end, where its chain carries on onto the main road. (A merge at
+    // a sharp angle would otherwise be planned from a main-road frame the car is not yet in.)
+    const c = guideCorridor(track, ai.planGuide);
+    const onIt = guidePosition(track, ai.planGuide, racer.x, racer.y, {});
+    if (onIt.s < c.len - 4 && Math.abs(onIt.lat) < c.stationAtS(onIt.s).latMax + 12) guide = ai.planGuide;
+  }
+  const dir = guide < 0 && racer.worldReverse ? -1 : 1;
+  let enter = guide < 0 && dir > 0 && ctx.approachBranch ? ai.approachingBranchIdx : -1;
+  if (guide >= 0) {
+    // Committed to a branch but not on it yet: plan along the main road into it. (Planning from
+    // the branch's own start would put the first stages far ahead of the car.)
+    const p0 = track.branches[guide].pts[0];
+    const ahead = (racer.x - p0.x) * Math.cos(p0.heading) + (racer.y - p0.y) * Math.sin(p0.heading);
+    if (ahead < 0) {
+      enter = guide;
+      guide = -1;
+    }
+  }
+  const pos = guidePosition(track, guide, racer.x, racer.y, { trackT: racer.trackT, branchHintIdx: ai.branchHintIdx });
+  let have = ai.planLat.length > 0;
+  let loc = have ? locateOnPlan(storedPlan(ai), { x: ai.planOx, y: ai.planOy }, racer.x, racer.y) : null;
+  ai.replanTimer -= ctx.dt;
+  const stale = !have || ai.planGuide !== guide || ai.planEnter !== enter || ai.planDir !== dir
+    || loc.err > PLAN_OFFLINE_ERR || loc.next >= ai.planLat.length - 3;
+  let replanned = false;
+  let fresh = null;
+  if (!racer.airborne && (stale || ai.replanTimer <= 0)) {
+    const handlingFactor = spec.handlingFactor ?? 1.0;
+    const aBrake = Math.max(20, 0.9 * estimateBrakingDecel(spec, racer.speed, { surface: racer.surface, handlingFactor }));
+    const mainLen = guideCorridor(track, -1).len;
+    const jp = guide < 0 ? ctx.approachingJump : null;
+    const pit = guide < 0 && ctx.targetPit ? ctx.targetPit : null;
+    fresh = planLine(racer, track, {
+      chain: { guide, s0: pos.s, dir, enter },
+      horizon: (1.3 * racer.speed * racer.speed) / (2 * aBrake) + 90,
+      wearSec: lineWearPrice(racer.integrity),
+      racers: allRacers,
+      boulders,
+      isRain: Boolean(track.isRain),
+      prev: have && ai.planGuide === guide
+        ? { chain: { guide: ai.planGuide, s0: ai.planS0, dir: ai.planDir, enter: ai.planEnter }, step: PLAN_STEP, lat: ai.planLat }
+        : null,
+      pit: pit ? { s0: pit.tStart * mainLen, s1: pit.tEnd * mainLen, lat: pit.lateral, weight: ctx.pitNeed * (ctx.inTargetPit ? 0.02 : 0.013) } : null,
+      pitAvoidSec: ctx.pitAvoidPenalty > 0 ? ctx.pitAvoidPenalty / 100 : 0,
+      blocked: ai.blockedLaneTimer > 0 && ai.blockedLane !== null
+        ? { lat: ai.blockedLane, weight: clamp(ai.blockedLaneTimer / 2.0, 0.25, 1.0) }
+        : null,
+      air: jp
+        ? (w) => w.guide < 0 && forwardDeltaT(jp.lipT, w.s / mainLen) > 0 && forwardDeltaT(w.s / mainLen, jp.landT) > 0
+        : null,
+      withAlternatives: ctx.tracing,
+    });
+    if (fresh) {
+      ai.planGuide = guide;
+      ai.planEnter = enter;
+      ai.planDir = dir;
+      ai.planS0 = pos.s;
+      ai.planOx = racer.x;
+      ai.planOy = racer.y;
+      ai.planCost = fresh.cost;
+      ai.planLat = fresh.lat.slice();
+      ai.planX = fresh.x.slice();
+      ai.planY = fresh.y.slice();
+      ai.planV = fresh.v.map((v) => (Number.isFinite(v) ? Math.min(v, 999) : 999));
+      ai.replanTimer = PLAN_REPLAN_SEC;
+      have = true;
+      replanned = true;
+      loc = locateOnPlan(storedPlan(ai), { x: ai.planOx, y: ai.planOy }, racer.x, racer.y);
+    } else if (stale) {
+      ai.planLat = [];
+      ai.planX = [];
+      ai.planY = [];
+      ai.planV = [];
+      have = false;
+    }
+  }
+  if (!have) return null;
+  return { plan: storedPlan(ai), loc, carLat: pos.lat, replanned, fresh };
 }
 
 export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOverride = null, boulders = null) {
@@ -1465,8 +1695,47 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   }
 
   // -------------------------------------------------------------------------
-  // 2. Lookahead Sampling & Candidate Lane Selection (Branch OR Main Track)
+  // 2. Racing line (ai/line-planner.js) on the main road or the branch, inside the legal corridor.
+  //    Before the start, outside town for world traffic, and on a go-around the bot keeps the
+  //    lane logic below; it is also the fallback when no line can be planned.
   // -------------------------------------------------------------------------
+  const tracing = aiTraceActive();
+  const usePlanner = Boolean(racer.startedRace) && !worldTrafficLocked && ai.goAroundSplineIdx < 0;
+  const planInfo = usePlanner
+    ? updatePlan(racer, ai, track, allRacers, boulders, {
+      dt, approachBranch, approachingJump, targetPit, inTargetPit, pitNeed, pitAvoidPenalty, tracing,
+    })
+    : null;
+  const planActive = Boolean(planInfo);
+  if (tracing && planInfo && planInfo.replanned) {
+    const fresh = planInfo.fresh;
+    const alts = fresh.alts || [];
+    emitAIDecision(racer, 'line', {
+      guide: ai.planGuide < 0 ? 'main' : 'branch',
+      branchIdx: ai.planGuide,
+      entering: ai.planEnter,
+      planner: true,
+      held: false,
+      chosenIdx: alts.findIndex((a) => a.chosen),
+      currentLane: planInfo.carLat,
+      grooveOffered: alts.some((a) => a.tag === 'groove'),
+      grooveReason: alts.some((a) => a.tag === 'groove') ? '' : 'no Dirt Track band in the corridor ahead',
+      approachBiasLane: null,
+      pitBiasLane: targetPit ? targetPit.lateral : null,
+      blockedLane: ai.blockedLaneTimer > 0 ? ai.blockedLane : null,
+      origin: { x: racer.x, y: racer.y },
+      planCost: fresh.cost,
+      envelope: fresh.x.map((x, k) => ({ x: Math.round(x * 10) / 10, y: Math.round(fresh.y[k] * 10) / 10, v: Math.round(Math.min(999, fresh.v[k])), vf: Math.round(fresh.vf[k]), surf: fresh.surf[k] })),
+      candidates: alts.map((a) => ({
+        label: a.tag ? `${a.tag} ${Math.round(a.lat)}` : `lat ${Math.round(a.lat)}`,
+        lane: a.lat,
+        at: a.at,
+        cost: Math.round(a.cost * 1000) / 1000,
+        pts: a.pts.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10]),
+      })),
+    });
+  }
+
   let targetSample;
   // Nearer aim point on the same guide path (frac of the lookahead), for when the straight line to
   // targetSample would meet a face this car cannot climb (cutting the inside of a banked corner).
@@ -1478,7 +1747,6 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let activeBranchHalfW = null;
   let activeBranchPath = null;
   // Trace only (tools): every candidate lane scored this tick and how the winner was picked.
-  const tracing = aiTraceActive();
   const traceCands = tracing ? [] : null;
   let traceLine = null;
 
@@ -1516,86 +1784,88 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     cornerSharpness = Math.abs(signedCorner);
     turnDir = Math.sign(signedCorner);
 
-    const lookUs = [
-      clamp(bc.u + 16 / Math.max(120, br.length), 0, 1),
-      clamp(bc.u + 34 / Math.max(120, br.length), 0, 1),
-      clamp(bc.u + 56 / Math.max(120, br.length), 0, 1),
-    ];
-    const midU = clamp(bc.u + 28 / Math.max(120, br.length), 0, 1);
-    // Same points for every candidate lane: sample once per tick.
-    const lookCache = [];
-    let midCache = null;
-    const sampleLookFn = (idx) => (lookCache[idx] ??= track.sampleBranchAtU(br, lookUs[idx]));
-    const midPointFn = () => (midCache ??= track.sampleBranchAtU(br, midU));
+    if (!planActive) {
+      const lookUs = [
+        clamp(bc.u + 16 / Math.max(120, br.length), 0, 1),
+        clamp(bc.u + 34 / Math.max(120, br.length), 0, 1),
+        clamp(bc.u + 56 / Math.max(120, br.length), 0, 1),
+      ];
+      const midU = clamp(bc.u + 28 / Math.max(120, br.length), 0, 1);
+      // Same points for every candidate lane: sample once per tick.
+      const lookCache = [];
+      let midCache = null;
+      const sampleLookFn = (idx) => (lookCache[idx] ??= track.sampleBranchAtU(br, lookUs[idx]));
+      const midPointFn = () => (midCache ??= track.sampleBranchAtU(br, midU));
 
-    const maxBrLane = Math.max(6, localBrWallOff - 6);
-    const branchLanes = BRANCH_LANE_FRACS.map((f) => clamp(f * localBrHalfW, -maxBrLane, maxBrLane));
-    const blockedLaneWeight = ai.blockedLaneTimer > 0 ? clamp(ai.blockedLaneTimer / 2.0, 0.25, 1.0) : 0;
-    let bestCost = Infinity;
-    let bestIdx = -1;
-    for (let i = 0; i < branchLanes.length; i++) {
-      const lane = branchLanes[i];
-      const c = scoreCandidateLane(
-        lane,
-        racer,
-        track,
-        allRacers,
-        turnDir,
-        cornerSharpness,
-        sampleLookFn,
-        midPointFn,
-        null,
-        0,
-        null,
-        0,
-        null,
-        0,
-        boulders,
-        ai.blockedLane,
-        blockedLaneWeight
-      );
-      if (tracing) traceCands.push({ lane, cost: c });
-      if (c < bestCost) {
-        bestCost = c;
-        bestLane = lane;
-        bestIdx = i;
+      const maxBrLane = Math.max(6, localBrWallOff - 6);
+      const branchLanes = BRANCH_LANE_FRACS.map((f) => clamp(f * localBrHalfW, -maxBrLane, maxBrLane));
+      const blockedLaneWeight = ai.blockedLaneTimer > 0 ? clamp(ai.blockedLaneTimer / 2.0, 0.25, 1.0) : 0;
+      let bestCost = Infinity;
+      let bestIdx = -1;
+      for (let i = 0; i < branchLanes.length; i++) {
+        const lane = branchLanes[i];
+        const c = scoreCandidateLane(
+          lane,
+          racer,
+          track,
+          allRacers,
+          turnDir,
+          cornerSharpness,
+          sampleLookFn,
+          midPointFn,
+          null,
+          0,
+          null,
+          0,
+          null,
+          0,
+          boulders,
+          ai.blockedLane,
+          blockedLaneWeight
+        );
+        if (tracing) traceCands.push({ lane, cost: c });
+        if (c < bestCost) {
+          bestCost = c;
+          bestLane = lane;
+          bestIdx = i;
+        }
       }
-    }
-    let heldLane = false;
-    // Road-corridor leeway on branches: hold current road lane if safely on road & near-optimal
-    if (Math.abs(ai.currentLane) <= localBrHalfW * 0.78 && ai.blockedLaneTimer <= 0) {
-      const curCost = scoreCandidateLane(
-        ai.currentLane,
-        racer,
-        track,
-        allRacers,
-        turnDir,
-        cornerSharpness,
-        sampleLookFn,
-        midPointFn,
-        null,
-        0,
-        null,
-        0,
-        null,
-        0,
-        boulders,
-        ai.blockedLane,
-        blockedLaneWeight
-      );
-      if (tracing) traceCands.push({ lane: ai.currentLane, cost: curCost, label: 'current' });
-      if (curCost < 110 && curCost <= bestCost + LANE_LEEWAY_COST_MARGIN * 0.85) {
-        bestLane = ai.currentLane;
-        heldLane = true;
+      let heldLane = false;
+      // Road-corridor leeway on branches: hold current road lane if safely on road & near-optimal
+      if (Math.abs(ai.currentLane) <= localBrHalfW * 0.78 && ai.blockedLaneTimer <= 0) {
+        const curCost = scoreCandidateLane(
+          ai.currentLane,
+          racer,
+          track,
+          allRacers,
+          turnDir,
+          cornerSharpness,
+          sampleLookFn,
+          midPointFn,
+          null,
+          0,
+          null,
+          0,
+          null,
+          0,
+          boulders,
+          ai.blockedLane,
+          blockedLaneWeight
+        );
+        if (tracing) traceCands.push({ lane: ai.currentLane, cost: curCost, label: 'current' });
+        if (curCost < 110 && curCost <= bestCost + LANE_LEEWAY_COST_MARGIN * 0.85) {
+          bestLane = ai.currentLane;
+          heldLane = true;
+        }
       }
-    }
-    if (tracing) {
-      traceLine = {
-        guide: 'branch', branchIdx: ai.activeBranchIdx, sampleLookFn, held: heldLane,
-        chosenIdx: heldLane ? traceCands.length - 1 : bestIdx,
-        grooveOffered: false, grooveReason: 'branches offer fixed lanes only',
-        approachBiasLane: null, pitBiasLane: null,
-      };
+      if (tracing) {
+        traceLine = {
+          guide: 'branch', branchIdx: ai.activeBranchIdx, sampleLookFn, held: heldLane,
+          chosenIdx: heldLane ? traceCands.length - 1 : bestIdx,
+          grooveOffered: false, grooveReason: 'branches offer fixed lanes only',
+          approachBiasLane: null, pitBiasLane: null,
+        };
+      }
     }
   } else {
     // Standard main-spline lookahead (normalized by track.totalLength so 1.5x Blue Square maps
@@ -1647,7 +1917,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         traceCands.push({ lane: bestLane, cost: 0, label: 'grid' });
         traceLine = { guide: 'main', branchIdx: -1, sampleLookFn, held: true, chosenIdx: 0, grooveOffered: false, grooveReason: 'holding grid lane before the start', approachBiasLane: null, pitBiasLane: null };
       }
-    } else {
+    } else if (!planActive) {
       const pitBiasLane = targetPit ? targetPit.lateral : null;
       const pitBiasWeight = targetPit ? pitNeed * (inTargetPit ? 2.5 : 1.65) : 0;
       const blockedLaneWeight = ai.blockedLaneTimer > 0 ? clamp(ai.blockedLaneTimer / 2.0, 0.25, 1.0) : 0;
@@ -1964,16 +2234,49 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   }
   // Outside town, traffic stays locked to its road-side lane (no free pathfinding).
   if (worldTrafficLocked && Number.isFinite(racer.worldLane)) bestLane = racer.worldLane;
-  ai.currentLane += (bestLane - ai.currentLane) * Math.min(1, laneRate * dt);
-
-  let tx = targetSample.x + targetSample.nx * ai.currentLane;
-  let ty = targetSample.y + targetSample.ny * ai.currentLane;
+  let tx;
+  let ty;
+  let planLook = 0;
+  if (planActive) {
+    // Pure pursuit on the planned line; the lane is where the car really is across its guide.
+    ai.currentLane = planInfo.carLat;
+    planLook = clamp(PLAN_LOOK_BASE + racer.speed * PLAN_LOOK_GAIN, PLAN_LOOK_BASE, PLAN_LOOK_MAX);
+    let aim = pointAlongPlan(planInfo.plan, racer.x, racer.y, planInfo.loc, planLook);
+    // Pure pursuit cuts the inside of a bend by the chord's sagitta: shorten the lookahead until
+    // the plan between the car and the aim stays within PLAN_CHORD_TOL of the straight line to it,
+    // so a narrow groove that snakes is followed instead of cut across.
+    for (let n = 0; n < PLAN_CHORD_SHRINKS && planLook > PLAN_LOOK_BASE; n++) {
+      if (planChordSag(planInfo.plan, racer, planInfo.loc, planLook, aim) <= PLAN_CHORD_TOL) break;
+      planLook = Math.max(PLAN_LOOK_BASE, planLook * 0.72);
+      aim = pointAlongPlan(planInfo.plan, racer.x, racer.y, planInfo.loc, planLook);
+    }
+    tx = aim.x;
+    ty = aim.y;
+  } else {
+    ai.currentLane += (bestLane - ai.currentLane) * Math.min(1, laneRate * dt);
+    tx = targetSample.x + targetSample.nx * ai.currentLane;
+    ty = targetSample.y + targetSample.ny * ai.currentLane;
+  }
   const traceTarget = tracing ? { x: tx, y: ty } : null;
   // Don't steer across ground the racer step would stop us at: the same face rule (sweepFace,
   // faceClimbSlope), along the line to the aim point. Pull the aim point in along the path until
   // that line is clear, so the car follows the corner instead of cutting into the bank.
   // Only a clear line to drivable ground replaces the aim; otherwise the aim stays where it was.
-  if (aimAt && !racer.airborne) {
+  if (planActive && !racer.airborne) {
+    // The same pull-in along the planned line.
+    const climb = faceClimbSlope(aiLiftFactor);
+    if (sweepFace(track, racer.x, racer.y, tx, ty, racer.z, climb, FLANK_PROBE)) {
+      for (const frac of AIM_PULL_IN) {
+        const p = pointAlongPlan(planInfo.plan, racer.x, racer.y, planInfo.loc, planLook * frac);
+        const surf = track.getSurfaceAt(p.x, p.y);
+        if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS || surf === SURFACE_TYPES.WATER) continue;
+        if (sweepFace(track, racer.x, racer.y, p.x, p.y, racer.z, climb, FLANK_PROBE)) continue;
+        tx = p.x;
+        ty = p.y;
+        break;
+      }
+    }
+  } else if (aimAt && !racer.airborne) {
     const climb = faceClimbSlope(aiLiftFactor);
     if (sweepFace(track, racer.x, racer.y, tx, ty, racer.z, climb, FLANK_PROBE)) {
       for (const frac of AIM_PULL_IN) {
@@ -1992,7 +2295,19 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const desiredHeading = Math.atan2(ty - racer.y, tx - racer.x);
   const headingErr = wrapAngle(desiredHeading - racer.heading);
 
-  const steer = clamp(headingErr * 2.85, -1, 1);
+  let steer = clamp(headingErr * 2.85, -1, 1);
+  if (planActive && !racer.airborne && racer.speed > 20) {
+    // Pure pursuit: the curvature that reaches the aim point, steered with the racer step's own
+    // full-lock yaw rate (route-model), so the car turns as much as the line needs at any speed.
+    const aimDist = Math.max(10, Math.hypot(tx - racer.x, ty - racer.y));
+    const kappaCmd = (2 * Math.sin(clamp(headingErr, -Math.PI / 2, Math.PI / 2))) / aimDist;
+    const fwdSpeed = racer.vx * Math.cos(racer.heading) + racer.vy * Math.sin(racer.heading);
+    const yawMax = fullLockYawRate(spec, racer.surface, racer.speed, { isRain: Boolean(track.isRain), fwdSpeed });
+    if (yawMax > 1e-3) {
+      const ff = clamp((kappaCmd * racer.speed) / yawMax, -1, 1);
+      if (Math.abs(ff) > Math.abs(steer)) steer = ff;
+    }
+  }
 
   // Speed modulation based on corner sharpness, narrow branch width, sharp branch entry, AND surface-effective Handling
   const aiSurf = racer.surface;
@@ -2017,51 +2332,98 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let throttle = clamp(pace, 0.88, 1.0);
   let brake = 0;
 
-  if (sharpCorner && racer.speed > cornerSafeSpeed * 1.07) {
-    // True braking zone for high-speed entry into tight corners (physics ignores brake if throttle > 0)
-    const excess = clamp((racer.speed - cornerSafeSpeed) / 48, 0, 1);
-    throttle = 0;
-    brake = 0.34 + excess * 0.64;
-  } else if (sharpCorner && racer.speed > cornerSafeSpeed) {
-    // Feather throttle slightly while carving/drifting through the apex
-    const excess = clamp((racer.speed - cornerSafeSpeed) / Math.max(18, cornerSafeSpeed * 0.14), 0, 1);
-    throttle = clamp(0.88 - excess * 0.50, 0.36, 0.88);
-    brake = 0;
-  } else if (Math.abs(headingErr) > 0.72 && racer.speed > cornerSafeSpeed * 0.85) {
-    throttle = 0;
-    brake = 0.55;
-  }
-
-  // Braking point from the shared force model (physics v5 brakes are half strength): scan ahead as far
-  // as this car needs to slow down, and brake once the next sharp corner is inside that distance.
-  if (ai.activeBranchIdx < 0 && !racer.airborne && racer.speed > 45 && track.totalLength > 0) {
-    // Flat-ground braking for this build (brake parts, tyre grip, downforce at this speed, engine
-    // braking); gravity along the road to each corner is added per corner below.
-    const aFlat = estimateBrakingDecel(spec, racer.speed, { surface: aiSurf, handlingFactor });
-    const aBrake = Math.max(20, aFlat);
-    const reach = Math.min(720, (racer.speed * racer.speed) / (2 * aBrake) + 160);
-    const scanDir = racer.worldReverse ? -1 : 1;
-    let brakePointExcess = 0;
-    for (let d = 20; d <= reach; d += 30) {
-      const a = track.sampleAtT(guideT + (d / track.totalLength) * scanDir);
-      const b = track.sampleAtT(guideT + ((d + 140) / track.totalLength) * scanDir);
-      const s = Math.abs(wrapAngle(b.heading - a.heading));
-      if (s <= SHARP_CORNER) continue;
-      const vc = aiCornerSpeed(spec, aiSurf, aiLiftFactor, Boolean(track && track.isRain), s, null, ai.skill) * 1.07;
-      // Downhill into the corner the car needs longer to slow down; uphill it stops sooner.
-      const grade = (track.getHeightAt(a.x, a.y) - racer.z) / Math.max(1, d);
-      const aCorner = Math.max(20, aFlat + GRAVITY * slopeSin(clamp(grade, -1, 1)));
-      const vAllowed = Math.sqrt(vc * vc + 2 * aCorner * Math.max(0, d - 10));
-      if (racer.speed > vAllowed) brakePointExcess = Math.max(brakePointExcess, racer.speed - vAllowed);
-    }
-    if (brakePointExcess > 0) {
+  let vAllowed = Infinity;
+  let planDrift = false;
+  if (planActive) {
+    // The planned line's speed envelope: corner caps braked back along the line (shared braking
+    // and yaw models), on the main road and branches alike.
+    vAllowed = allowedSpeedNow(spec, racer, planInfo.plan, planInfo.loc.next, planInfo.loc.toNext, {
+      surface: aiSurf, slope: clamp(aheadSlope, -1, 1), handlingFactor,
+    });
+    // The turn pure pursuit asks for right now (heading error over the aim distance) must be one
+    // the car can make at this speed: the line's envelope does not know how the car is pointing.
+    const aimDist = Math.max(10, Math.hypot(tx - racer.x, ty - racer.y));
+    const kappaNow = (2 * Math.sin(Math.min(Math.abs(headingErr), Math.PI / 2))) / aimDist;
+    const vTurn = Math.max(PLAN_TURN_FLOOR, cornerSpeedForCurvature(spec, aiSurf, kappaNow / PLAN_TURN_USE, { isRain: Boolean(track.isRain) }));
+    // Arriving too fast for that turn on grip: a drift's turn-in helps the nose round. (Speeds
+    // are still planned on grip: a held drift's yaw falls away as the slide eats forward speed.)
+    planDrift = racer.speed > vTurn + PLAN_BRAKE_OVER && Math.abs(headingErr) > 0.18 && racer.speed > 50;
+    const over = racer.speed - vAllowed;
+    if (over > PLAN_BRAKE_OVER) {
+      // The envelope is braked at PLAN_BRAKE_USE of the car's braking: brake that hard.
       throttle = 0;
-      brake = Math.max(brake, clamp(0.5 + brakePointExcess / 30, 0.5, 1));
+      brake = clamp(0.8 + over / 25, 0.8, 1);
+    } else if (over > PLAN_BRAKE_OVER - PLAN_FEATHER_BAND) {
+      const f = (over - (PLAN_BRAKE_OVER - PLAN_FEATHER_BAND)) / PLAN_FEATHER_BAND;
+      throttle = Math.min(throttle, clamp(0.88 - f * 0.5, 0.38, 0.88));
+    }
+    // Too fast for the turn the car is asking for right now: lift at once, brake as for the
+    // envelope once it has lasted PLAN_TURN_BRAKE_SEC. (The heading error jumps for a moment
+    // whenever the plan moves, e.g. lining up for a fork; braking hard on every jump costs the
+    // run-up a ramp or a climb needs, while a real hairpin keeps asking.)
+    const turnOver = racer.speed - vTurn;
+    if (turnOver > PLAN_BRAKE_OVER) {
+      ai.turnOverTimer += dt;
+      throttle = 0;
+      if (ai.turnOverTimer >= PLAN_TURN_BRAKE_SEC) brake = Math.max(brake, clamp(0.8 + turnOver / 25, 0.8, 1));
+    } else {
+      ai.turnOverTimer = 0;
+    }
+    vAllowed = Math.min(vAllowed, vTurn);
+    if (Math.abs(headingErr) > 0.72 && racer.speed > vAllowed * 0.85) {
+      throttle = 0;
+      brake = Math.max(brake, 0.55);
+    }
+  } else {
+    if (sharpCorner && racer.speed > cornerSafeSpeed * 1.07) {
+      // True braking zone for high-speed entry into tight corners (physics ignores brake if throttle > 0)
+      const excess = clamp((racer.speed - cornerSafeSpeed) / 48, 0, 1);
+      throttle = 0;
+      brake = 0.34 + excess * 0.64;
+    } else if (sharpCorner && racer.speed > cornerSafeSpeed) {
+      // Feather throttle slightly while carving/drifting through the apex
+      const excess = clamp((racer.speed - cornerSafeSpeed) / Math.max(18, cornerSafeSpeed * 0.14), 0, 1);
+      throttle = clamp(0.88 - excess * 0.50, 0.36, 0.88);
+      brake = 0;
+    } else if (Math.abs(headingErr) > 0.72 && racer.speed > cornerSafeSpeed * 0.85) {
+      throttle = 0;
+      brake = 0.55;
+    }
+
+    // Braking point from the shared force model (physics v5 brakes are half strength): scan ahead as far
+    // as this car needs to slow down, and brake once the next sharp corner is inside that distance.
+    if (ai.activeBranchIdx < 0 && !racer.airborne && racer.speed > 45 && track.totalLength > 0) {
+      // Flat-ground braking for this build (brake parts, tyre grip, downforce at this speed, engine
+      // braking); gravity along the road to each corner is added per corner below.
+      const aFlat = estimateBrakingDecel(spec, racer.speed, { surface: aiSurf, handlingFactor });
+      const aBrake = Math.max(20, aFlat);
+      const reach = Math.min(720, (racer.speed * racer.speed) / (2 * aBrake) + 160);
+      const scanDir = racer.worldReverse ? -1 : 1;
+      let brakePointExcess = 0;
+      for (let d = 20; d <= reach; d += 30) {
+        const a = track.sampleAtT(guideT + (d / track.totalLength) * scanDir);
+        const b = track.sampleAtT(guideT + ((d + 140) / track.totalLength) * scanDir);
+        const s = Math.abs(wrapAngle(b.heading - a.heading));
+        if (s <= SHARP_CORNER) continue;
+        const vc = aiCornerSpeed(spec, aiSurf, aiLiftFactor, Boolean(track && track.isRain), s, null, ai.skill) * 1.07;
+        // Downhill into the corner the car needs longer to slow down; uphill it stops sooner.
+        const grade = (track.getHeightAt(a.x, a.y) - racer.z) / Math.max(1, d);
+        const aCorner = Math.max(20, aFlat + GRAVITY * slopeSin(clamp(grade, -1, 1)));
+        const vAllowed = Math.sqrt(vc * vc + 2 * aCorner * Math.max(0, d - 10));
+        if (racer.speed > vAllowed) brakePointExcess = Math.max(brakePointExcess, racer.speed - vAllowed);
+      }
+      if (brakePointExcess > 0) {
+        throttle = 0;
+        brake = Math.max(brake, clamp(0.5 + brakePointExcess / 30, 0.5, 1));
+      }
     }
   }
 
   // If facing a steep climb, approaching a jump, or recovering from rollback, stay on full throttle!
-  if (aheadSlope > 0.08 || ai.stuckTimer > 0.2 || (approachingJump && Math.abs(headingErr) < 0.38)) {
+  // On a planned line the envelope already includes the grade: the climb override only applies
+  // while the car is within it.
+  if ((aheadSlope > 0.08 || ai.stuckTimer > 0.2 || (approachingJump && Math.abs(headingErr) < 0.38))
+      && (!planActive || racer.speed <= vAllowed || ai.stuckTimer > 0.2)) {
     throttle = 1.0;
     brake = 0;
   }
@@ -2140,7 +2502,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     ai.crestCheckTimer = 0.1;
     // Accept a small hit while healthy; tread carefully when integrity is low.
     const budget = damageBudget(racer.integrity);
-    const crest = crestLiftOffSpeed(racer, track, guideT, ai.currentLane, budget, activeBranchPath);
+    const crest = crestLiftOffSpeed(racer, track, guideT, ai.currentLane, budget, activeBranchPath,
+      planActive ? (d) => planPointAt(planInfo.plan, racer, planInfo.loc, d) : null,
+      planActive ? (d, v) => planAllowedAt(planInfo.plan, racer, planInfo.loc, d, v, aiSurf, handlingFactor) : null);
     ai.crestSafeSpeed = crest ? crest.safeSpeed : 0;
     ai.crestDist = crest ? crest.dist : 0;
     ai.crestCoastSpeed = crest ? crest.vCoast : 0;
@@ -2190,27 +2554,25 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const driveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
 
   const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, aiWearArmor);
-  const driftIntFloor = clamp(
-    Math.round(24 + (1 - aiLiftArmor) * 26 + driftWearRate * 0.35),
-    28,
-    72
-  );
+  const driftIntFloor = aiDriftIntegrityFloor(racer);
   const canSafelyDrift = !racer.finished && racer.integrity > driftIntFloor;
   const allowAiDrift = driveMode !== 'FWD' || Math.abs(headingErr) > 0.42;
   const rearBrakesBroken = Boolean(spec.rearBrakesBroken);
+  // On a planned line the bot drifts when it is too fast for the turn it is asking for on grip
+  // (planDrift); otherwise on the old sharp-corner rule.
   const wantsDrift =
     !racer.airborne &&
     !rearBrakesBroken &&
     allowAiDrift &&
     canSafelyDrift &&
-    sharpCorner &&
-    Math.abs(headingErr) > 0.18 &&
-    racer.speed > 78 &&
-    handlingFactor >= 0.50;
+    handlingFactor >= 0.50 &&
+    (planActive
+      ? planDrift
+      : sharpCorner && Math.abs(headingErr) > 0.18 && racer.speed > 78);
 
   let inTraffic = false;
   for (const other of allRacers) {
-    if (other === racer || other.exploded) continue;
+    if (other === racer || (other.id != null && other.id === racer.id) || other.exploded) continue;
     if (Math.hypot(other.x - racer.x, other.y - racer.y) < 22) {
       inTraffic = true;
       break;
@@ -2272,6 +2634,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       boost = true;
       boostReason = 'unstick';
     } else if (
+      brake <= 0 &&
       aheadSlope > 0.14 &&
       push < 0.95 &&
       Math.abs(headingErr) < 0.30 &&
@@ -2302,6 +2665,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         ai.driftBoostCooldown = (0.55 + nextAiRand(ai) * 0.65) * wearCool * aggroCool;
       }
     } else if (
+      brake <= 0 &&
       ai.boostCooldown <= 0 &&
       !sharpCorner &&
       !(inTargetPit && pitNeed > 0.30) &&
@@ -2388,6 +2752,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       route: ai.activeBranchIdx >= 0 ? `branch #${ai.activeBranchIdx + 1}` : (ai.goAroundSplineIdx >= 0 ? 'go-around' : 'main'),
       speed: racer.speed,
       cornerSafeSpeed,
+      vAllowed: Number.isFinite(vAllowed) ? vAllowed : null,
+      planner: planActive,
       integrity: racer.integrity,
       skill: ai.skill,
       pace,

@@ -13,7 +13,7 @@ import {
   stepRaceSimulation, simCompatHash, checkSimCompat, reissueRaceDescriptor, encodeRaceInputFrame,
 } from '../public/src/race-sim.js';
 import {
-  AI_STATE_EXACT, AI_STATE_FLOATS, AI_STATE_MAPS, BOULDER_STATE_EXACT, BOULDER_STATE_FLOATS,
+  AI_STATE_EXACT, AI_STATE_FLOATS, AI_STATE_MAPS, AI_STATE_ARRAYS, BOULDER_STATE_EXACT, BOULDER_STATE_FLOATS,
   RACER_CONFIG, RACER_COSMETIC, RACER_STATE_EXACT, RACER_STATE_FLOATS, specScalars,
 } from '../public/src/sim/state-fields.js';
 import { applySnapshotToRacer } from '../public/src/online-client.js';
@@ -75,7 +75,7 @@ const towing = (() => {
 
 test('every key on a live racer, AI profile and boulder is declared', () => {
   const known = new Set([...RACER_STATE_FLOATS, ...RACER_STATE_EXACT, ...RACER_COSMETIC, ...RACER_CONFIG]);
-  const knownAi = new Set([...AI_STATE_FLOATS, ...AI_STATE_EXACT, ...AI_STATE_MAPS]);
+  const knownAi = new Set([...AI_STATE_FLOATS, ...AI_STATE_EXACT, ...AI_STATE_MAPS, ...AI_STATE_ARRAYS]);
   for (const r of [...field.state.racers, ...towing.racers]) {
     assert.deepEqual(Object.keys(r).filter((k) => !known.has(k)), [], 'undeclared racer fields');
     if (r.ai) assert.deepEqual(Object.keys(r.ai).filter((k) => !knownAi.has(k)), [], 'undeclared AI fields');

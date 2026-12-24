@@ -12,7 +12,8 @@ import {
 } from './driveline.js';
 import { materialFor, terrainDragCoeff, computeWaterSpeedScale } from './materials.js';
 import { mechGripFor, mechOf } from './mech-profile.js';
-import { offroadPaceMult } from '../physics.js';
+import { offroadPaceMult, effectiveHandlingFor, handlingSurfaceKind } from '../physics.js';
+import { yawSpeedRamp } from './tire-model.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -178,4 +179,97 @@ export function cruisePull(spec) {
     pullMemo.set(spec, v);
   }
   return v;
+}
+
+const PAVED_SURFACES = new Set([
+  SURFACE_TYPES.PAVEMENT, SURFACE_TYPES.START_FINISH, SURFACE_TYPES.BOOST, SURFACE_TYPES.PIT_STRIP,
+]);
+
+/**
+ * Yaw rate (rad/s) at full steering lock and speed v on a surface: the racer step's turnRate with
+ * steer 1, no drift and no trail-braking, for the axles the AI drives there (routeDriveMode).
+ * `throttle` adds the FWD power understeer. Part hooks on handling are not modelled.
+ */
+export function fullLockYawRate(spec, surface, v, { isRain = false, throttle = true, fwdSpeed = null } = {}) {
+  const lift = clamp(spec?.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
+  const effH = effectiveHandlingFor(spec, handlingSurfaceKind(surface, { isRain }), lift);
+  const drive = routeDriveMode(spec, surface);
+  const paved = PAVED_SURFACES.has(surface);
+  const speed = Math.abs(v);
+  const highSpeedNorm = clamp(speed / 211, 0, 1.30);
+  const excessSpeed = Math.max(0, highSpeedNorm - 0.18);
+  let speedPenaltyRate = 1.65 / Math.pow(clamp(effH, 0.45, 1.65), 1.15);
+  if (drive === 'FWD' && throttle) speedPenaltyRate *= 1.24;
+  else if (drive === '4WD' && paved) speedPenaltyRate *= 1.26;
+  const speedTurnMult = clamp(1 / (1 + excessSpeed * speedPenaltyRate), 0.28, 1.0);
+  const grassUndersteer = (surface === SURFACE_TYPES.GRASS && highSpeedNorm > 0.35)
+    ? clamp(1.0 - (highSpeedNorm - 0.35) * (drive === 'FWD' ? 0.29 : 0.58), 0.48, 1.0)
+    : 1.0;
+  const driveTurnMult = drive === 'RWD' ? 1.04 : (drive === '4WD' && paved) ? 0.90 : 1.0;
+  const steerMult = (SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD).steerMult ?? 1.0;
+  const handlingTurnScale = effH / Math.max(0.4, spec?.handlingFactor ?? 1.0);
+  // The racer step ramps steering in on the forward speed (a slide has less), understeer on the total.
+  const speedRatio = yawSpeedRamp((fwdSpeed ?? speed) / mechOf(spec, 'yawRamp'));
+  return (spec?.handling ?? 0) * handlingTurnScale * driveTurnMult * speedTurnMult * grassUndersteer * speedRatio * steerMult;
+}
+
+const cornerMemo = new WeakMap();
+// log(1e-5) * 50 = -576 (the smallest curvature that is not a straight) up to the cap.
+const CORNER_BUCKET_OFFSET = 600;
+const CORNER_BUCKET_MAX = 150;
+const CORNER_BUCKETS = CORNER_BUCKET_OFFSET + CORNER_BUCKET_MAX + 1;
+// Surface name -> small integer for numeric memo keys (the order never changes a result).
+const SURFACE_INDEX = new Map(Object.values(SURFACE_TYPES).map((v, i) => [v, i]));
+
+/**
+ * Highest speed at which full lock still bends the path to curvature `kappa` (1/wu) on this
+ * surface: fullLockYawRate(v) / v >= kappa. In a steady turn the slip angle settles and the path
+ * follows the heading, so this is the corner limit the racer step allows. Infinity for a straight.
+ */
+export function cornerSpeedForCurvature(spec, surface, kappa, opts = {}) {
+  const k = Math.abs(kappa);
+  if (!(k > 1e-5)) return Infinity;
+  // Curvature buckets of ~2%: the memo stays small and the answer is the same for every caller.
+  // (A typed array per spec, surface and option set, indexed by bucket: this runs on every edge
+  // of the AI's line search.) Buckets past e^3 (a turn tighter than 0.05 wu radius) share one.
+  const bucket = Math.min(CORNER_BUCKET_MAX, Math.round(Math.log(k) * 50));
+  let si = SURFACE_INDEX.get(surface);
+  if (si === undefined) { si = SURFACE_INDEX.size; SURFACE_INDEX.set(surface, si); }
+  const isRain = Boolean(opts.isRain);
+  const throttle = opts.throttle !== false;
+  const variant = (si * 2 + (isRain ? 1 : 0)) * 2 + (throttle ? 1 : 0);
+  let tables = cornerMemo.get(spec);
+  if (!tables) { tables = []; cornerMemo.set(spec, tables); }
+  let table = tables[variant];
+  if (!table) { table = new Float64Array(CORNER_BUCKETS).fill(NaN); tables[variant] = table; }
+  const hit = table[bucket + CORNER_BUCKET_OFFSET];
+  if (hit === hit) return hit;
+  const kq = Math.exp(bucket / 50);
+  const yawOpts = { isRain, throttle };
+  const turns = (v) => fullLockYawRate(spec, surface, v, yawOpts) >= kq * v;
+  const vMax = 2.5 * (spec?.topSpeed || RATED_REF_SPEED);
+  let result;
+  if (turns(vMax)) {
+    result = Infinity;
+  } else {
+    // Below the yaw ramp the rate grows with speed; find the first speed that turns, then the last.
+    let lo = 1;
+    let found = false;
+    for (let v = 4; v <= vMax; v += 4) {
+      if (turns(v)) { lo = v; found = true; break; }
+    }
+    if (!found) {
+      result = CRAWL_SPEED;
+    } else {
+      let hi = vMax;
+      for (let i = 0; i < 24; i++) {
+        const m = (lo + hi) / 2;
+        if (turns(m)) lo = m;
+        else hi = m;
+      }
+      result = lo;
+    }
+  }
+  table[bucket + CORNER_BUCKET_OFFSET] = result;
+  return result;
 }

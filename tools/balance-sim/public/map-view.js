@@ -658,7 +658,10 @@ export class MapView {
     ctx.restore();
   }
 
-  /** The selected NPC's recorded line candidates (chosen green, rejected grey), aim and look-ahead. */
+  /**
+   * The selected NPC's recorded line candidates (chosen green, rejected grey, groove magenta), the
+   * planner's speed envelope on the chosen line, aim and look-ahead.
+   */
   _drawDecisions(ctx, sc) {
     const rec = this.traceFor(sc.carId);
     if (!rec) return;
@@ -678,12 +681,36 @@ export class MapView {
         ctx.beginPath();
         ctx.moveTo(o.x, o.y);
         for (const [x, y] of c.pts) ctx.lineTo(x, y);
-        ctx.strokeStyle = chosen ? 'rgba(74, 222, 128, 0.95)' : (c.label === 'groove' ? 'rgba(232, 121, 249, 0.8)' : 'rgba(148, 163, 184, 0.55)');
+        const groove = typeof c.label === 'string' && c.label.startsWith('groove');
+        ctx.strokeStyle = chosen ? 'rgba(74, 222, 128, 0.95)' : (groove ? 'rgba(232, 121, 249, 0.8)' : 'rgba(148, 163, 184, 0.55)');
         ctx.lineWidth = (chosen ? 2.6 : 1.1) * invZ;
         ctx.stroke();
         for (const [x, y] of c.pts) {
           ctx.beginPath();
           ctx.arc(x, y, (chosen ? 2.2 : 1.4) * invZ, 0, Math.PI * 2);
+          ctx.fillStyle = ctx.strokeStyle;
+          ctx.fill();
+        }
+      }
+    }
+    // The planner's speed envelope along the chosen line: each point coloured by the speed the car
+    // plans to carry there (min of the braking cap and what it can accelerate to), slow red to fast blue.
+    if (lineEv && lineEv.data && Array.isArray(lineEv.data.envelope) && lineEv.data.envelope.length > 0) {
+      const env = lineEv.data.envelope;
+      const speeds = env.map((p) => Math.min(p.v, p.vf));
+      const vMax = Math.max(1, ...speeds.filter((v) => Number.isFinite(v)));
+      for (let i = 0; i < env.length; i++) {
+        const f = Math.max(0, Math.min(1, speeds[i] / vMax));
+        const hue = Math.round(f * 220);
+        ctx.beginPath();
+        ctx.arc(env[i].x, env[i].y, 3.4 * invZ, 0, Math.PI * 2);
+        ctx.strokeStyle = `hsla(${hue}, 90%, 60%, 0.95)`;
+        ctx.lineWidth = 1.4 * invZ;
+        ctx.stroke();
+        if (env[i].vf < env[i].v - 1) {
+          // Accelerating there (the cap is above what the car can reach yet).
+          ctx.beginPath();
+          ctx.arc(env[i].x, env[i].y, 1.2 * invZ, 0, Math.PI * 2);
           ctx.fillStyle = ctx.strokeStyle;
           ctx.fill();
         }

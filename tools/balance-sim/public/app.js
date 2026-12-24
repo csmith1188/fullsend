@@ -964,7 +964,14 @@ function renderNpcPanel(sc) {
       const chosen = i === d.chosenIdx;
       return `<tr class="${chosen ? 'npc-chosen' : ''}"><td>${esc(c.label)}</td><td>${fmt(c.cost, 1)}</td><td>${(c.at || []).map((v) => fmt(v, 0)).join(' / ')}</td></tr>`;
     }).join('');
-    npcLines.innerHTML = `<div class="muted-note">${esc(d.guide)}${d.branchIdx >= 0 ? ` #${d.branchIdx + 1}` : ''} • tick ${line.tick} • ${d.held ? `held current lane ${fmt(d.currentLane, 1)} (within leeway)` : 'picked best'}`
+    let planNote = '';
+    if (d.planner && Array.isArray(d.envelope) && d.envelope.length > 0) {
+      const sp = d.envelope.map((p) => Math.min(p.v, p.vf));
+      let kMin = 0;
+      for (let k = 1; k < sp.length; k++) if (sp[k] < sp[kMin]) kMin = k;
+      planNote = ` • planner line, cost ${fmt(d.planCost, 2)} s • slowest ${fmt(sp[kMin] * SPEED_TO_MPH, 0)} mph at point ${kMin + 1}/${sp.length} (${esc(d.envelope[kMin].surf || '')})`;
+    }
+    npcLines.innerHTML = `<div class="muted-note">${esc(d.guide)}${d.branchIdx >= 0 ? ` #${d.branchIdx + 1}` : ''} • tick ${line.tick} • ${d.planner ? 'replanned' : (d.held ? `held current lane ${fmt(d.currentLane, 1)} (within leeway)` : 'picked best')}${planNote}`
       + `${d.grooveOffered ? '' : ` • no groove candidate (${esc(d.grooveReason || '')})`}${d.approachBiasLane != null ? ` • branch approach ${fmt(d.approachBiasLane, 0)}` : ''}${d.pitBiasLane != null ? ` • pit ${fmt(d.pitBiasLane, 0)}` : ''}</div>`
       + `<table class="npc-table"><tr><th>lane</th><th>cost</th><th>offsets (near/mid/far)</th></tr>${rows}</table>`;
   } else {

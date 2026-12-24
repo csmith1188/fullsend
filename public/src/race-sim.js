@@ -40,6 +40,7 @@ import {
   AI_STATE_FLOATS,
   AI_STATE_EXACT,
   AI_STATE_MAPS,
+  AI_STATE_ARRAYS,
   BOULDER_STATE_FLOATS,
   BOULDER_STATE_EXACT,
   specScalars,
@@ -943,6 +944,7 @@ export function snapshotSimulationState(simState) {
             ...pickFields(r.ai, AI_STATE_FLOATS),
             ...pickFields(r.ai, AI_STATE_EXACT),
             ...Object.fromEntries(AI_STATE_MAPS.map((k) => [k, { ...(r.ai[k] || {}) }])),
+            ...Object.fromEntries(AI_STATE_ARRAYS.map((k) => [k, Array.isArray(r.ai[k]) ? [...r.ai[k]] : []])),
           }
         : null,
     })),
@@ -971,6 +973,7 @@ export function hashSimulationState(simState) {
       for (let f = 0; f < AI_STATE_FLOATS.length; f++) h = hashFloat(h, r.ai[AI_STATE_FLOATS[f]]);
       for (let f = 0; f < AI_STATE_EXACT.length; f++) h = hashExact(h, r.ai[AI_STATE_EXACT[f]]);
       for (let f = 0; f < AI_STATE_MAPS.length; f++) h = hashPlainValue(h, r.ai[AI_STATE_MAPS[f]] || {});
+      for (let f = 0; f < AI_STATE_ARRAYS.length; f++) h = hashPlainValue(h, r.ai[AI_STATE_ARRAYS[f]] || []);
     }
   }
   const boulders = simState.boulders || [];
