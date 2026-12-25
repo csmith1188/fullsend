@@ -2,7 +2,7 @@
 // Clear uses the day art; night uses one of eight moon-phase sky strips.
 // Rain uses fullsend-weather-rain.png as the celestial layer; rainy nights tint that
 // same strip by moon phase. Storm uses fullsend-weather-storm.png the same way.
-// Snow uses fullsend-weather-snow.png with snow-covered trees; a snow storm darkens that strip.
+// Snow uses fullsend-weather-snow.png with fullsend-snow-trees.png; a snow storm darkens that strip.
 // Hell uses dedicated sky/mountains/foreground strips.
 // On a dry Clear/Night sky, fullsend-aurora-overlay.png draws in front of the celestial layer.
 // Shared by the WebGL renderer and the 2D canvas fallback renderer.
@@ -34,6 +34,7 @@ export const MOON_PHASE_SKY_PATHS = [
 export const RAIN_SKY_PATH = 'assets/sky/fullsend-weather-rain.png';
 export const STORM_SKY_PATH = 'assets/sky/fullsend-weather-storm.png';
 export const SNOW_SKY_PATH = 'assets/sky/fullsend-weather-snow.png';
+export const SNOW_TREES_PATH = 'assets/sky/fullsend-snow-trees.png';
 
 /** Hell parallax strips: celestial sky, mountains, then foreground (drawn in the trees slot). */
 export const HELL_SKY_PATHS = [
@@ -56,6 +57,7 @@ export const SKY_IMAGE_PATHS = [
   AURORA_SKY_PATH,
   STORM_SKY_PATH,
   SNOW_SKY_PATH,
+  SNOW_TREES_PATH,
 ];
 
 const BASE_SKY_IMAGE_COUNT = SKY_LAYERS.length * 2;
@@ -148,22 +150,6 @@ function toCanvas(img) {
 
 function cloneCanvas(src) {
   return toCanvas(src);
-}
-
-/** Mix opaque tree pixels toward snow white so the horizon matches a snow-covered course. */
-function snowCoverCanvas(src, amount) {
-  const canvas = cloneCanvas(src);
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] < 8) continue;
-    d[i] = Math.round(d[i] + (246 - d[i]) * amount);
-    d[i + 1] = Math.round(d[i + 1] + (250 - d[i + 1]) * amount);
-    d[i + 2] = Math.round(d[i + 2] + (255 - d[i + 2]) * amount);
-  }
-  ctx.putImageData(img, 0, 0);
-  return canvas;
 }
 
 function rowColor(data, w, y) {
@@ -343,8 +329,10 @@ export function setSkyImages(imageList) {
   const auroraImg = imageList[hellStart + 3];
   const stormSkyImg = imageList[hellStart + 4];
   const snowSkyImg = imageList[hellStart + 5];
+  const snowTreesImg = imageList[hellStart + 6];
   const nightMountains = images.night.mountains;
   const nightTrees = images.night.trees;
+  const snowTrees = toCanvas(snowTreesImg);
   const nightPhases = phaseImages.map((img) => buildNightPhase(img, nightMountains, nightTrees));
   const rain = buildVariant(images, STORM_GRADES.rain.base, STORM_GRADES.rain);
   rain.sky = toCanvas(rainSkyImg);
@@ -360,18 +348,18 @@ export function setSkyImages(imageList) {
   );
   const snow = buildVariant(images, 'day');
   snow.sky = toCanvas(snowSkyImg);
-  snow.trees = snowCoverCanvas(snow.trees, 0.78);
+  snow.trees = snowTrees;
   snow.topColor = topRowColor(snow.sky);
   const snowStorm = buildVariant(images, 'day');
   snowStorm.sky = toCanvas(snowSkyImg);
   gradeCanvas(snowStorm.sky, SNOW_STORM_GRADE);
-  snowStorm.trees = snowCoverCanvas(snowStorm.trees, 0.86);
+  snowStorm.trees = cloneCanvas(snowTrees);
   snowStorm.topColor = topRowColor(snowStorm.sky);
   const snowNightPhases = MOON_PHASE_SKY_PATHS.map((_, phase) =>
-    buildRainNightPhase(snowSkyImg, nightMountains, nightTrees, phase)
+    buildRainNightPhase(snowSkyImg, nightMountains, snowTrees, phase)
   );
   const snowStormNightPhases = MOON_PHASE_SKY_PATHS.map((_, phase) =>
-    buildRainNightPhase(snowStorm.sky, nightMountains, nightTrees, phase, SNOW_STORM_NIGHT_HORIZON_GRADE)
+    buildRainNightPhase(snowStorm.sky, nightMountains, snowTrees, phase, SNOW_STORM_NIGHT_HORIZON_GRADE)
   );
   const hellSky = toCanvas(hellSkyImg);
   const hell = {

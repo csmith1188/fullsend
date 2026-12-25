@@ -1,7 +1,7 @@
 // Live 3D In-Game Mode 7 Fly-Through Viewport for Full Send Map Editor.
 // Reuses public/src/mode7-webgl.js (with 2D Mode7Renderer fallback) and public/src/track.js.
 
-import { SCREEN_W, SCREEN_H, MODE7 } from '/shared/config.js';
+import { SCREEN_W, SCREEN_H, MODE7, weatherUsesMudLayer } from '/shared/config.js';
 import { buildTrackSpline } from '/shared/track-data.js';
 import { Track } from '/shared/track.js';
 import { WebGLMode7Renderer } from '/shared/mode7-webgl.js';
@@ -217,6 +217,7 @@ export class Viewport3D {
     const { width: w, height: h, mapDef } = editorState;
     const maxHeight = mapDef.maxHeight || 44;
     const isRain = this.weather === 'rain' || this.weather === 'storm';
+    const mudOn = weatherUsesMudLayer(this.weather);
 
     // Composite mud onto visual map when previewing rain or storm weather
     let colorCanvas = editorState.mapCanvas;
@@ -235,7 +236,8 @@ export class Viewport3D {
     const tinted = tintTrackMapForWeather(
       { width: w, height: h, data: colorData },
       { width: w, height: h, data: editorState.surfaceImageData.data },
-      this.weather
+      this.weather,
+      mudOn ? { width: w, height: h, data: editorState.mudImageData.data } : null
     );
     if (tinted !== colorData && tinted.data !== colorData) {
       colorData = tinted.data;
@@ -252,7 +254,7 @@ export class Viewport3D {
     // Rebuild Track (scenery + waterLevelMap) when requested (on load or scenery/height stroke end)
     if (opts.rebuildScenery !== false || !this.track) {
       const trackSurface = { width: w, height: h, data: editorState.surfaceImageData.data };
-      const trackMud = isRain ? { width: w, height: h, data: editorState.mudImageData.data } : null;
+      const trackMud = mudOn ? { width: w, height: h, data: editorState.mudImageData.data } : null;
       const trackScenery = { width: w, height: h, data: editorState.sceneryImageData.data };
       try {
         this.track = new Track(trackSurface, trackHeightObj, mapDef, trackMud, trackScenery);

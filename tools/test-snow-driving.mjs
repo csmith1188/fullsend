@@ -64,6 +64,12 @@ assert.ok(tintedSnow.data[24] > 200 && tintedSnow.data[25] > 200 && tintedSnow.d
 assert.deepEqual([...tintedSnow.data.slice(28, 31)], offroad, 'snow offroad stays offroad');
 assert.ok(tintedSnow.data[32] > 200 && tintedSnow.data[33] > 200 && tintedSnow.data[34] > 200, 'snow out-of-bounds grass is nearly white');
 
+const mudOverlay = { width: snowPixels.length, height: 1, data: new Uint8ClampedArray(snowPixels.length * 4) };
+mudOverlay.data[1 * 4 + 3] = 255;
+const tintedOverlay = tintTrackMapForWeather(snowMap, snowSurf, 'snow', mudOverlay);
+assert.ok(tintedOverlay.data[4] > 230 && tintedOverlay.data[5] > 230 && tintedOverlay.data[6] > 230, 'snow mud overlay on pavement is snow');
+assert.deepEqual([...tintedSnow.data.slice(4, 7)], pave, 'snow pavement without the overlay stays pavement');
+
 const tintedStorm = tintTrackMapForWeather(snowMap, snowSurf, 'snowstorm');
 assert.ok(tintedStorm.data[4] > 230 && tintedStorm.data[5] > 230 && tintedStorm.data[6] > 230, 'snow storm pavement is bright snow');
 assert.deepEqual([...tintedStorm.data.slice(8, 11)], wall, 'snow storm walls stay walls');
@@ -73,6 +79,29 @@ assert.ok(tintedStorm.data[28] > 230 && tintedStorm.data[29] > 230, 'snow storm 
 
 const track = loadServerTrack('canyon-rally', false, 'snow');
 assert.equal(track.iceActive, true);
+assert.equal(track.isRain, false, 'snow is not wet pavement');
+assert.ok(track.mudData, 'snow loads the mud overlay');
+const rainTrack = loadServerTrack('canyon-rally', true, 'rain');
+assert.equal(rainTrack.isRain, true);
+assert.ok(rainTrack.mudData, 'rain still loads the mud overlay');
+const dryTrack = loadServerTrack('canyon-rally', false, 'clear');
+assert.equal(dryTrack.mudData, null, 'clear weather leaves the mud overlay off');
+
+let overlayX = -1;
+let overlayY = -1;
+for (let y = 0; y < track.height && overlayX < 0; y += 2) {
+  for (let x = 0; x < track.width && overlayX < 0; x += 2) {
+    const idx = (y * track.width + x) * 4;
+    if (track.mudData[idx + 3] <= 128) continue;
+    if (dryTrack.getSurfaceAt(x + 0.5, y + 0.5) === SURFACE_TYPES.PAVEMENT) {
+      overlayX = x + 0.5;
+      overlayY = y + 0.5;
+    }
+  }
+}
+assert.ok(overlayX >= 0, 'canyon-rally snow overlay covers some pavement');
+assert.equal(track.getSurfaceAt(overlayX, overlayY), SURFACE_TYPES.MUD);
+assert.equal(dryTrack.getSurfaceAt(overlayX, overlayY), SURFACE_TYPES.PAVEMENT);
 
 let iceX = -1;
 let iceY = -1;
@@ -85,7 +114,9 @@ for (let y = 0; y < track.height && (iceX < 0 || paveX < 0); y += 2) {
       iceX = x + 0.5;
       iceY = y + 0.5;
     }
-    if (paveX < 0 && surf === SURFACE_TYPES.PAVEMENT) {
+    const idx = (y * track.width + x) * 4;
+    const onOverlay = track.mudData && track.mudData[idx + 3] > 128;
+    if (paveX < 0 && surf === SURFACE_TYPES.PAVEMENT && !onOverlay) {
       paveX = x + 0.5;
       paveY = y + 0.5;
     }

@@ -328,7 +328,7 @@ function normalizeLeaderboardWeather(_weather, _isWet = false) {
   return 'clear';
 }
 
-/** Career race weather from today's forecast. Rain and storms load mud; snow and Hell do not. */
+/** Career race weather from today's forecast. Rain, storms, snow, and snow storms load the mud overlay. */
 function careerRaceWeather(career) {
   const weather = forecastWeatherId(career);
   return { isRain: weather === 'rain' || weather === 'storm', weather };

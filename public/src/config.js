@@ -179,6 +179,11 @@ export function getWeatherMode(weatherId, isRain = false) {
   return isRain ? WEATHER_MODES.rain : WEATHER_MODES.clear;
 }
 
+/** Rain, storms, snow, and snow storms activate each map's mud overlay. Snow draws that overlay as snow. */
+export function weatherUsesMudLayer(weatherId) {
+  return weatherId === 'rain' || weatherId === 'storm' || weatherId === 'snow' || weatherId === 'snowstorm';
+}
+
 function lerpChannel(a, b, t) {
   return Math.round(a + (b - a) * t);
 }

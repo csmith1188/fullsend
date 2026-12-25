@@ -1003,12 +1003,14 @@ export class Track {
     return wl > terrainH ? wl - terrainH : 0;
   }
 
-  /** Race weather for ice and snow-storm driving. Mud still comes from the rain overlay. */
+  /** Race weather for ice, snow-storm driving, and wet pavement. Snow keeps the mud overlay but is not rain. */
   setWeather(weatherId) {
     const id = String(weatherId || 'clear');
     this.weather = id;
     this.iceActive = id === 'snow' || id === 'snowstorm';
     this.snowStorm = id === 'snowstorm';
+    if (this.iceActive || !this.mudData) this.isRain = false;
+    else if (id === 'rain' || id === 'storm') this.isRain = true;
   }
 
   /**

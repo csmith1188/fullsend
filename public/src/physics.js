@@ -1814,7 +1814,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
     // Tire smoke / drift skid plumes when sliding hard sideways!
     if (Math.abs(latSpeed) > 34.5 && racer.speed > 62.5 && Math.random() < 0.65) {
-      const smokeCol = isMud ? '#6e4a26' : (isOffroadSurface ? '#d9a46c' : (isWetPavement ? '#b8d8f0' : '#d8e0ea'));
+      const snowMud = Boolean(track && track.iceActive) && isMud;
+      const smokeCol = snowMud ? '#e8f2fa' : (isMud ? '#6e4a26' : (isOffroadSurface ? '#d9a46c' : (isWetPavement ? '#b8d8f0' : '#d8e0ea')));
       spawnParticle(
         particles,
         racer.x - nfx * 5 + (Math.random() - 0.5) * 6,

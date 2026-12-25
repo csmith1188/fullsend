@@ -5,6 +5,7 @@ import { PNG } from 'pngjs';
 import { MAPS } from '../public/src/track-data.js';
 import { decodeTrackHeight } from '../public/src/height-codec.js';
 import { Track } from '../public/src/track.js';
+import { weatherUsesMudLayer } from '../public/src/config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,7 +29,7 @@ export function loadServerTrack(mapDefOrId, isRain = false, weather = null) {
   if (!mapDef) throw new Error(`Unknown map: ${mapDefOrId}`);
 
   const mode = weather || (isRain ? 'rain' : 'clear');
-  const rainFlag = mode === 'rain' || mode === 'storm' || (!weather && Boolean(isRain));
+  const rainFlag = weatherUsesMudLayer(mode) || (!weather && Boolean(isRain));
   const cacheKey = `${mapDef.id}:${mode}`;
   if (trackCache.has(cacheKey)) {
     return trackCache.get(cacheKey);

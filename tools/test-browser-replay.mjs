@@ -171,6 +171,7 @@ async function startTestHttpServer(db) {
             isRain ? bundle.trackMud : null,
             bundle.trackScenery
           );
+          track.setWeather(isRain ? 'rain' : 'clear');
           return computeTrackBufferDigest(track);
         },
 
@@ -178,13 +179,15 @@ async function startTestHttpServer(db) {
           const { maxTicks = 60 * 300, forceWreck = false, forfeitAtTick = null } = options;
           const mapDef = MAPS.find((m) => m.id === descriptor.mapId);
           const bundle = await loadMapBundle(mapDef);
+          const snowMud = descriptor.weather === 'snow' || descriptor.weather === 'snowstorm';
           const track = new Track(
             bundle.trackSurface,
             bundle.trackHeight,
             mapDef,
-            descriptor.isRain ? bundle.trackMud : null,
+            descriptor.isRain || snowMud ? bundle.trackMud : null,
             bundle.trackScenery
           );
+          track.setWeather(descriptor.weather || (descriptor.isRain ? 'rain' : 'clear'));
           const trackDigest = computeTrackBufferDigest(track);
           const sim = createRaceSimulation(descriptor, track);
           if (!sim.ok) throw new Error(sim.error);

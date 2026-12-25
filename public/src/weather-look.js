@@ -1,5 +1,5 @@
 // Render-only weather recolor for the track color map. Not a rule module.
-// Snow covers grass, out-of-bounds grass, and mud. A snow storm paints every non-wall pixel as bright snow.
+// Snow covers grass, out-of-bounds grass, mud, and the spawned mud overlay. A snow storm paints every non-wall pixel as bright snow.
 // Hell tints the ground red.
 
 import { SURFACE_TYPES } from './track-data.js';
@@ -34,7 +34,7 @@ const snowSheetCache = new WeakMap();
  * Copy of trackMap with weather recolor. Returns the original map when weather does not recolor.
  * trackSurface is the surface PNG pixel buffer ({ width, height, data }).
  */
-export function tintTrackMapForWeather(trackMap, trackSurface, weatherId) {
+export function tintTrackMapForWeather(trackMap, trackSurface, weatherId, trackMud = null) {
   if (!trackMap || !trackMap.data) return trackMap;
   if (weatherId !== 'snow' && weatherId !== 'snowstorm' && weatherId !== 'hell') return trackMap;
   const width = trackMap.width;
@@ -45,6 +45,8 @@ export function tintTrackMapForWeather(trackMap, trackSurface, weatherId) {
   const surfaceData = trackSurface && trackSurface.data ? trackSurface.data : null;
   const sw = trackSurface ? trackSurface.width : width;
   const sh = trackSurface ? trackSurface.height : height;
+  const mudData = trackMud && trackMud.data ? trackMud.data : null;
+  const mudW = trackMud ? trackMud.width : 0;
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -66,9 +68,10 @@ export function tintTrackMapForWeather(trackMap, trackSurface, weatherId) {
       }
       const grassy = surf === SURFACE_TYPES.GRASS
         || (surf === SURFACE_TYPES.OUT_OF_BOUNDS && src[i + 1] > src[i] && src[i + 1] > src[i + 2]);
-      const muddy = surf === SURFACE_TYPES.MUD;
+      const overlay = Boolean(mudData && x < mudW && y < trackMud.height && mudData[i + 3] > 128);
+      const muddy = surf === SURFACE_TYPES.MUD || overlay;
       if (!grassy && !muddy) continue;
-      const t = grassy ? 0.94 : 0.82;
+      const t = grassy || overlay ? 0.94 : 0.82;
       data[i] = mix(src[i], 252, t);
       data[i + 1] = mix(src[i + 1], 254, t);
       data[i + 2] = mix(src[i + 2], 255, t);

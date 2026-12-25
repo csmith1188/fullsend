@@ -3,7 +3,7 @@
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, blendDaylight, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, WRONG_WAY_DELAY_SEC } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, weatherUsesMudLayer, blendDaylight, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, WRONG_WAY_DELAY_SEC } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
@@ -6222,6 +6222,7 @@ async function applyLiveWeather(weatherId) {
   const weatherMode = getWeatherMode(weatherId);
   const id = weatherMode.id;
   const rainFlag = id === 'rain' || id === 'storm';
+  const mudFlag = weatherUsesMudLayer(id);
   if (
     (gameState.weather || 'clear') === id
     && Boolean(gameState.isRain) === rainFlag
@@ -6231,10 +6232,9 @@ async function applyLiveWeather(weatherId) {
   }
   const bundle = await loadMapBundle(gameState.currentMap);
   const baseMap = rainFlag && bundle.trackMapRain ? bundle.trackMapRain : bundle.trackMap;
-  gameState.assets.trackMap = tintTrackMapForWeather(baseMap, bundle.trackSurface, id);
-  gameState.assets.trackMud = rainFlag ? bundle.trackMud : null;
-  gameState.track.mudData = rainFlag && bundle.trackMud ? bundle.trackMud.data : null;
-  gameState.track.isRain = rainFlag;
+  gameState.assets.trackMap = tintTrackMapForWeather(baseMap, bundle.trackSurface, id, mudFlag ? bundle.trackMud : null);
+  gameState.assets.trackMud = mudFlag ? bundle.trackMud : null;
+  gameState.track.mudData = mudFlag && bundle.trackMud ? bundle.trackMud.data : null;
   gameState.track.setWeather(id);
   gameState.isRain = rainFlag;
   gameState.weather = id;
@@ -6252,6 +6252,7 @@ async function syncLiveCareerWeather({ overridePractice = false } = {}) {
 async function ensureMapLoaded(mapDef, isRain = false, weather = null) {
   const weatherId = weather || (isRain ? 'rain' : 'clear');
   const rainFlag = weatherId === 'rain' || weatherId === 'storm' || (!weather && Boolean(isRain));
+  const mudFlag = weatherUsesMudLayer(weatherId) || (!weather && Boolean(isRain));
   if (
     gameState.currentMap &&
     gameState.currentMap.id === mapDef.id &&
@@ -6269,9 +6270,9 @@ async function ensureMapLoaded(mapDef, isRain = false, weather = null) {
   gameState.isRain = rainFlag;
   gameState.weather = weatherId;
   const baseMap = rainFlag && bundle.trackMapRain ? bundle.trackMapRain : bundle.trackMap;
-  gameState.assets.trackMap = tintTrackMapForWeather(baseMap, bundle.trackSurface, weatherId);
+  gameState.assets.trackMap = tintTrackMapForWeather(baseMap, bundle.trackSurface, weatherId, mudFlag ? bundle.trackMud : null);
   gameState.assets.trackSurface = bundle.trackSurface;
-  gameState.assets.trackMud = rainFlag ? bundle.trackMud : null;
+  gameState.assets.trackMud = mudFlag ? bundle.trackMud : null;
   gameState.assets.trackScenery = bundle.trackScenery;
   gameState.assets.trackHeight = bundle.trackHeight;
   gameState.assets.minimapCanvas = bundle.previewCanvas || bundle.minimapCanvas;
@@ -6280,7 +6281,7 @@ async function ensureMapLoaded(mapDef, isRain = false, weather = null) {
     bundle.trackSurface,
     bundle.trackHeight,
     mapDef,
-    rainFlag ? bundle.trackMud : null,
+    mudFlag ? bundle.trackMud : null,
     bundle.trackScenery
   );
   gameState.track.setWeather(weatherId);
