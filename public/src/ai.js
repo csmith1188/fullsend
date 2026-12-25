@@ -61,7 +61,7 @@ import {
 } from './route-bake.js';
 import { aiTraceActive, emitAIDecision } from './ai/trace.js';
 import { guidePosition, guideCorridor } from './ai/corridor.js';
-import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, groundDamageRate, PLAN_STEP } from './ai/line-planner.js';
+import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, groundDamageRate, walkChain, PLAN_STEP } from './ai/line-planner.js';
 
 // Same radius resolveBoulderCollisions uses for a racer.
 const AI_RACER_RADIUS = 4.75;
@@ -120,6 +120,10 @@ const ESCAPE_MAX_REPEATS = 5;
 const FACE_CAUTION_MIN_SPEED = 40;
 // wu/s: lift this far before coasting would only just reach a crest's safe speed (one 0.1 s check of slack).
 const CREST_LIFT_MARGIN = 4;
+// wu/s under a crest's safe speed the speed the car would coast to it must stay for it to boost
+// toward it: a boosting truck gains this much in a few tenths, faster than the lift-off can take
+// it back off before the lip.
+const CREST_BOOST_MARGIN = 20;
 const CREST_LAND_OVER = 6;                      // wu/s a crest flight may land above the line's allowed speed there
 const CREST_LINE_MISS = 20;                     // wu a crest flight may land off the line it would have driven (no steering in the air)
 const CREST_LANE_BLEND = 60;                    // wu over which the walk moves from the car's lane to the chosen one
@@ -142,12 +146,18 @@ const PLAN_BOOST_COOLDOWN_OK = 0.3;
 // per s of boost, boostGainOn) worth the wear.
 const BOOST_START_SEC = 0.5;
 const BOOST_KEEP_SEC = 0.15;
+/**
+ * Seconds a planned-line straight or climb burst rides on past the last tick its checks all
+ * passed: the runway, turn-room and heading checks flicker as the line is replanned, and a burst
+ * cut by each flicker came in spurts of a tenth of a second that never built the boosted speed.
+ * Time in the air does not count (boost does nothing there; the burst picks up on landing). Hard
+ * reasons end it at once: a brake, over the envelope, a turn it is too fast for, a crest, face,
+ * boulder or pit, or the integrity floor.
+ */
+const BOOST_HOLD_SEC = 0.45;
 const BOOST_ENVELOPE_GAP = 4;
 const BOOST_PLAN_HEADING = 0.6;
 const BOOST_MIN_GAIN = 0.03;
-// Extra gain a second of boost must save when the boost above the floor is all but spent (grows
-// with the square of the share already spent).
-const BOOST_SCARCE_GAIN = 0.3;
 const PLAN_OFFLINE_ERR = 12;
 // Pure pursuit on the planned line: look-ahead wu at rest and per wu/s.
 const PLAN_LOOK_BASE = 22;
@@ -169,6 +179,21 @@ const PLAN_TURN_USE = 0.9;
 const PLAN_TURN_FLOOR = 30;
 /** Seconds the pursuit turn must stay too fast before the bot brakes for it (it lifts at once). */
 const PLAN_TURN_BRAKE_SEC = 0.12;
+/**
+ * Heading error (rad) the turn cap leaves to be taken out at the car's own pace: the line's bends
+ * are already in its envelope, and a few degrees off the aim only means rejoining the line a
+ * little later. (Asked of a slow-steering lifted truck at speed, a 6 degree error over the
+ * look-ahead was already more than full lock, so it lifted and braked on every wobble.)
+ */
+const PLAN_TURN_ERR_FREE = 0.12;
+/**
+ * Seconds the car must stay over the plan's envelope before it brakes for it (it lifts at once),
+ * unless it is more than PLAN_ENV_BRAKE_NOW wu/s over. One replan: a corner on the line is in the
+ * next plan too, while a dip that only one plan shows (the line it picked from near-equal ones)
+ * is gone by then, and braking for it cost the boost run and the speed.
+ */
+const PLAN_ENV_BRAKE_SEC = 0.1;
+const PLAN_ENV_BRAKE_NOW = 25;
 
 function wrapAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -249,6 +274,12 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     // Planned racing line (ai/line-planner.js): where it starts, its points and speed envelope.
     replanTimer: (slotIndex % 6) / 60,
     turnOverTimer: 0,
+    // Seconds over the plan's envelope (a brake is confirmed by the next replan) and seconds a
+    // planned-line boost burst still rides through a check that fails for a moment.
+    envOverTimer: 0,
+    boostHold: 0,
+    // Least boost gain worth spending on (boostGainBar), from the road ahead to the next pit.
+    boostGainBar: 0,
     planGuide: -1,
     planEnter: -1,
     planDir: 1,
@@ -439,6 +470,65 @@ export function boostGainOn(spec, surface, liftFactor, roughness = 0) {
  */
 export function boostIntegrityFloor(liftArmor, groundWearRate = 0) {
   return Math.round(62 - liftArmor * 28 + clamp((groundWearRate || 0) * BOOST_FLOOR_WEAR_SEC, 0, BOOST_FLOOR_WEAR_MAX));
+}
+
+/**
+ * Boost budget along the road: the least gain (boostGainOn) worth a second of boost from here to
+ * where the integrity comes back (the next pit strip ahead, else the finish), so the integrity the
+ * bot holds above its boost floor goes on the ground where boost pays this build most. A lifted
+ * truck spends it on dirt and rock (and pavement only with a budget to spare); a street car,
+ * which gains most on pavement, there. The road's own surface at each BOOST_BAR_STEP, at the
+ * boosted speed held there, less pit strips and bends the car must slow for; a stretch longer than
+ * a lap is one lap scaled. Ground the budget only half covers is left out. Recomputed with the
+ * route recheck.
+ */
+const BOOST_BAR_STEP = 16;
+const boostGroundMemo = new WeakMap();
+function boostGround(spec, surf, lift) {
+  let m = boostGroundMemo.get(spec);
+  if (!m) { m = new Map(); boostGroundMemo.set(spec, m); }
+  let g = m.get(surf);
+  if (!g) {
+    const vB = sustainedSpeed(spec, surf, 0, { liftFactor: lift, powerMult: BOOST_POWER_MULT });
+    g = { gain: boostGainOn(spec, surf, lift, 0), vB };
+    m.set(surf, g);
+  }
+  return g;
+}
+
+function boostGainBar(racer, ai, track, spec, lift, floor, guideT, totalLaps) {
+  const lapLen = guideCorridor(track, -1).len;
+  let dist = clamp(totalLaps - Math.max(0, racer.totalProgress || 0), 0, totalLaps) * lapLen;
+  for (const pit of track.pitStrips || []) {
+    const dp = forwardDeltaT(guideT, pit.tStart) * lapLen;
+    if (dp > BOOST_BAR_STEP && dp < dist) dist = dp;
+  }
+  const walk = Math.min(dist, lapLen);
+  if (walk < BOOST_BAR_STEP) return BOOST_MIN_GAIN;
+  const scale = dist / walk;
+  const drain = Math.max(1, MANUAL_BOOST_WEAR_RATE * (1 - clamp(spec.wearArmor ?? 0, 0, 0.70)));
+  let left = Math.max(0, racer.integrity - floor) / drain;
+  const chain = { guide: ai.planGuide, s0: ai.planS0, dir: ai.planDir, enter: ai.planEnter };
+  const isRain = Boolean(track.isRain);
+  const byGain = new Map();
+  for (let d = BOOST_BAR_STEP / 2; d < walk; d += BOOST_BAR_STEP) {
+    const st = walkChain(track, chain, d).st;
+    if (!st.valid) continue;
+    const surf = st.surf[st.reach];
+    if (surf === SURFACE_TYPES.PIT_STRIP || surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) continue;
+    const g = boostGround(spec, surf, lift);
+    if (!(g.gain > BOOST_MIN_GAIN) || !(g.vB > 0)) continue;
+    if (cornerSpeedForCurvature(spec, surf, Math.abs(st.kappa), { isRain }) < g.vB * 0.8) continue;
+    const key = Math.round(g.gain * 100);
+    byGain.set(key, (byGain.get(key) || 0) + (BOOST_BAR_STEP / g.vB) * scale);
+  }
+  const keys = [...byGain.keys()].sort((a, b) => b - a);
+  for (const k of keys) {
+    const t = byGain.get(k);
+    if (t <= left) { left -= t; continue; }
+    return left >= t * 0.5 ? (k - 0.5) / 100 : (k + 0.5) / 100;
+  }
+  return BOOST_MIN_GAIN;
 }
 
 // A baked route scaled to one racer spec: per-segment seconds, damage and stall. Keyed by spec
@@ -1876,7 +1966,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       blockedLane: ai.blockedLaneTimer > 0 ? ai.blockedLane : null,
       origin: { x: racer.x, y: racer.y },
       planCost: fresh.cost,
-      envelope: fresh.x.map((x, k) => ({ x: Math.round(x * 10) / 10, y: Math.round(fresh.y[k] * 10) / 10, v: Math.round(Math.min(999, fresh.v[k])), vf: Math.round(fresh.vf[k]), surf: fresh.surf[k] })),
+      envelope: fresh.x.map((x, k) => ({ x: Math.round(x * 10) / 10, y: Math.round(fresh.y[k] * 10) / 10, v: Math.round(Math.min(999, fresh.v[k])), vf: Math.round(fresh.vf[k]), cap: Math.round(Math.min(999, fresh.cap[k])), lat: Math.round(fresh.lat[k]), surf: fresh.surf[k] })),
       candidates: alts.map((a) => ({
         label: a.tag ? `${a.tag} ${Math.round(a.lat)}` : `lat ${Math.round(a.lat)}`,
         lane: a.lat,
@@ -2504,18 +2594,23 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // The turn pure pursuit asks for right now (heading error over the aim distance) must be one
     // the car can make at this speed: the line's envelope does not know how the car is pointing.
     const aimDist = Math.max(10, Math.hypot(tx - racer.x, ty - racer.y));
-    const kappaNow = (2 * Math.sin(Math.min(Math.abs(headingErr), Math.PI / 2))) / aimDist;
+    const kappaNow = (2 * Math.sin(clamp(Math.abs(headingErr) - PLAN_TURN_ERR_FREE, 0, Math.PI / 2))) / aimDist;
     // Never under the speed the car turns its tightest at: slower only turns it slower.
     const vTurn = Math.max(PLAN_TURN_FLOOR, minRadiusSpeed(spec, aiSurf, { isRain: Boolean(track.isRain) }),
       cornerSpeedForCurvature(spec, aiSurf, kappaNow / PLAN_TURN_USE, { isRain: Boolean(track.isRain) }));
     const over = racer.speed - vAllowed;
     if (over > PLAN_BRAKE_OVER) {
-      // The envelope is braked at PLAN_BRAKE_USE of the car's braking: brake that hard.
+      // The envelope is braked at PLAN_BRAKE_USE of the car's braking: brake that hard once the
+      // next replan has confirmed it (or at once when far over).
+      ai.envOverTimer += dt;
       throttle = 0;
-      brake = clamp(0.8 + over / 25, 0.8, 1);
+      if (ai.envOverTimer >= PLAN_ENV_BRAKE_SEC || over > PLAN_ENV_BRAKE_NOW) brake = clamp(0.8 + over / 25, 0.8, 1);
     } else if (over > PLAN_BRAKE_OVER - PLAN_FEATHER_BAND) {
+      ai.envOverTimer = 0;
       const f = (over - (PLAN_BRAKE_OVER - PLAN_FEATHER_BAND)) / PLAN_FEATHER_BAND;
       throttle = Math.min(throttle, clamp(0.88 - f * 0.5, 0.38, 0.88));
+    } else {
+      ai.envOverTimer = 0;
     }
     // Too fast for the turn the car is asking for right now: lift at once, brake as for the
     // envelope once it has lasted PLAN_TURN_BRAKE_SEC. (The heading error jumps for a moment
@@ -2545,6 +2640,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       brake = Math.max(brake, 0.55);
     }
   } else {
+    ai.envOverTimer = 0;
     if (sharpCorner && racer.speed > cornerSafeSpeed * 1.07) {
       // True braking zone for high-speed entry into tight corners (physics ignores brake if throttle > 0)
       const excess = clamp((racer.speed - cornerSafeSpeed) / 48, 0, 1);
@@ -2767,11 +2863,13 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // the car gain speed for BOOST_START_SEC (BOOST_KEEP_SEC to carry on a burst already running, so
   // it is not cut by a wobble of the aim), on ground where boost adds speed for this build.
   const boostGainHere = boostGainOn(spec, racer.surface, aiLiftFactor, 0);
-  // The less boost is left above the floor, the more a second of it must save to be spent here:
-  // with a full tank anywhere it pays; near the floor only where it pays most for this build (a
-  // lifted truck's dirt and rock, not pavement). Never on the way into a pit it is about to use.
-  const boostBudgetFrac = clamp((racer.integrity - boostIntFloor) / Math.max(1, 100 - boostIntFloor), 0, 1);
-  const boostGainNeed = BOOST_MIN_GAIN + BOOST_SCARCE_GAIN * (1 - boostBudgetFrac) * (1 - boostBudgetFrac);
+  // Boost goes on the ground where it pays this build most, as far as the integrity above the floor
+  // reaches to the next pit (boostGainBar): a lifted truck's dirt and rock before pavement. Any
+  // ground on the way into a pit it is about to use.
+  if (planActive && (forceRouteRecheck || !(ai.boostGainBar > 0))) {
+    ai.boostGainBar = boostGainBar(racer, ai, track, spec, aiLiftFactor, boostIntFloor, guideT, totalLaps);
+  }
+  const boostGainNeed = Math.max(BOOST_MIN_GAIN, ai.boostGainBar || 0);
   let boostRunway = 0;
   if (planActive && !racer.airborne) {
     const need = racer.manualBoosting ? BOOST_KEEP_SEC : BOOST_START_SEC;
@@ -2801,7 +2899,18 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     88
   );
 
-  const canBoostNow = !racer.airborne && racer.surface !== SURFACE_TYPES.PIT_STRIP && !racer.finished && !liftingOff && !boulderCaution && !faceCaution;
+  const crestRoom = !(ai.crestSafeSpeed > 0) || ai.crestCoastSpeed < ai.crestSafeSpeed - CREST_BOOST_MARGIN;
+  const canBoostNow = !racer.airborne && racer.surface !== SURFACE_TYPES.PIT_STRIP && !racer.finished && !liftingOff && crestRoom && !boulderCaution && !faceCaution;
+  // A burst held over a flicker (BOOST_HOLD_SEC): paused in the air, ended at once by any hard reason.
+  if (!racer.airborne) ai.boostHold = Math.max(0, ai.boostHold - dt);
+  const holdBurst = planActive && ai.boostHold > 0 && canBoostNow &&
+    brake <= 0 &&
+    racer.speed < vEnvelope - 2 &&
+    ai.turnOverTimer < PLAN_TURN_BRAKE_SEC &&
+    Math.abs(headingErr) < BOOST_PLAN_HEADING &&
+    racer.integrity > boostIntFloor &&
+    !(inTargetPit && pitNeed > 0.30);
+  if (!racer.airborne && !holdBurst) ai.boostHold = 0;
   // On a planned line, boost only with room under the turn pursuit is asking for: boosting while
   // lifting for a turn runs the car wide of it (off the line, into whatever is outside the corner).
   const turnRoom = !planActive || racer.speed < vTurnCap - BOOST_ENVELOPE_GAP;
@@ -2832,6 +2941,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     ) {
       boost = true;
       boostReason = 'climb';
+      if (planActive) ai.boostHold = BOOST_HOLD_SEC;
     } else if (
       wantsDrift &&
       driveMode !== 'FWD' &&
@@ -2868,9 +2978,13 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       // fallback keeps its cooldown.
       boost = true;
       boostReason = 'straight';
+      if (planActive) ai.boostHold = BOOST_HOLD_SEC;
       if (!planActive && racer.integrity < boostIntFloor + 8) {
         ai.boostCooldown = 0.9 + nextAiRand(ai) * 0.9;
       }
+    } else if (holdBurst) {
+      boost = true;
+      boostReason = 'held';
     }
   }
 
@@ -2940,7 +3054,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       intent,
       boostReason: boost ? boostReason : '',
       // Why a straight boost was not taken (tools only): the first condition that failed.
-      boostBlock: boost ? '' : (!canBoostNow ? (racer.surface === SURFACE_TYPES.PIT_STRIP ? 'pit strip' : liftingOff ? 'crest' : boulderCaution ? 'boulder' : faceCaution ? 'face' : 'cannot')
+      boostBlock: boost ? '' : (!canBoostNow ? (racer.surface === SURFACE_TYPES.PIT_STRIP ? 'pit strip' : (liftingOff || !crestRoom) ? 'crest' : boulderCaution ? 'boulder' : faceCaution ? 'face' : 'cannot')
         : brake > 0 ? 'braking' : !turnRoom ? 'turn' : (!planActive && ai.boostCooldown > 0) ? 'cooldown' : (inTargetPit && pitNeed > 0.30) ? 'pit line'
           : racer.integrity <= boostIntFloor ? 'floor'
             : planActive ? (boostRunway <= 0 ? 'runway' : Math.abs(headingErr) >= BOOST_PLAN_HEADING ? 'heading' : 'saving for better ground') : 'lane rule'),

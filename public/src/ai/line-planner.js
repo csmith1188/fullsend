@@ -55,10 +55,15 @@ export const PLAN_EDGE_SEC_PER_WU = 0.012;
 export const PLAN_FIXED_POINTS = 5;
 /** Share of the full-lock curvature a line is planned on: the driver's margin. */
 export const PLAN_CORNER_USE = 0.85;
-/** Window (wu) each side of a point over which the envelope measures curvature: per wu/s, min, max. */
-export const PLAN_KAPPA_WINDOW_GAIN = 0.3;
+/**
+ * Window (wu) each side of a point over which the envelope measures curvature: at rest, per wu/s,
+ * min, max. The pursuit look-ahead ai.js steers by (PLAN_LOOK_*): pursuit drives a line smoothed
+ * over its look-ahead, so a wiggle shorter than that is no corner the car has to slow for.
+ */
+export const PLAN_KAPPA_WINDOW_BASE = 22;
+export const PLAN_KAPPA_WINDOW_GAIN = 0.26;
 export const PLAN_KAPPA_WINDOW_MIN = 24;
-export const PLAN_KAPPA_WINDOW_MAX = 64;
+export const PLAN_KAPPA_WINDOW_MAX = 95;
 /** Share of the braking estimate the envelope relies on. */
 export const PLAN_BRAKE_USE = 0.9;
 /** wu/s: slowest speed any edge is priced at. */
@@ -120,7 +125,7 @@ const BOULDER_HIT_RATE = 0.36;
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
-/** Distance (wu) of plan stage k (1-based) from the plan's start. */
+/** Distance (wu) of plan stage k (1-based) from the plan's start, before anchoring (stageDistances). */
 export function stageDistance(k) {
   if (k <= PLAN_NEAR_STAGES) return k * PLAN_STEP;
   const near = PLAN_NEAR_STAGES * PLAN_STEP;
@@ -133,6 +138,27 @@ export function stagesFor(horizon) {
   let k = 3;
   while (stageDistance(k) < horizon) k++;
   return k;
+}
+
+/**
+ * Distances (wu from the plan's start) of the stages that plan `horizon` wu ahead, spaced as
+ * stageDistance but anchored to the road: each stage sits on a multiple of its spacing in the arc
+ * length `anchor` + d (the chain's own arc length times its direction). Successive plans then
+ * share their stations instead of sampling a bend at points that slide with the car (which moved
+ * the corner caps, and so the speed envelope, by tens of wu/s from one replan to the next).
+ * `maxCount` stops early (a previous plan's first stages).
+ */
+export function stageDistances(horizon, anchor = 0, maxCount = Infinity) {
+  const ds = [];
+  const onGrid = (step, from) => Math.ceil((anchor + from) / step - 1e-9) * step - anchor;
+  const done = () => ds.length >= maxCount || (ds.length >= 3 && ds[ds.length - 1] >= horizon);
+  let d = onGrid(PLAN_STEP, PLAN_STEP / 2);
+  for (let k = 0; k < PLAN_NEAR_STAGES && !done(); k++, d += PLAN_STEP) ds.push(d);
+  if (!done()) d = onGrid(24, ds[ds.length - 1] + 12);
+  for (let k = 0; k < PLAN_MID_STAGES && !done(); k++, d += 24) ds.push(d);
+  if (!done()) d = onGrid(32, ds[ds.length - 1] + 16);
+  for (; !done(); d += 32) ds.push(d);
+  return ds;
 }
 
 function distSqToSegment(px, py, ax, ay, bx, by) {
@@ -346,21 +372,22 @@ export function planLine(racer, track, opts) {
   const wearSec = opts.wearSec ?? 0.04;
   const isRain = Boolean(opts.isRain);
   const handlingFactor = spec.handlingFactor ?? 1;
-  const K = stagesFor(clamp(opts.horizon ?? PLAN_MIN_HORIZON, PLAN_MIN_HORIZON, PLAN_MAX_HORIZON));
+  const ds = stageDistances(clamp(opts.horizon ?? PLAN_MIN_HORIZON, PLAN_MIN_HORIZON, PLAN_MAX_HORIZON), (chain.s0 || 0) * dir);
+  const K = ds.length;
   const speed0 = Math.max(0, racer.speed || 0);
   const boostDist = Math.max(0, opts.boostDist || 0);
 
   // Stations of every stage.
   const stages = [];
   for (let k = 1; k <= K; k++) {
-    const d = stageDistance(k);
+    const d = ds[k - 1];
     const w = walkChain(track, chain, d);
     if (!w.st.valid) return null;
     w.d = d;
     w.air = opts.air ? opts.air(w) : false;
     // Corridor stations between this stage and the one before: a segment must stay inside each
     // one's legal range too, or a pillar or wall shorter than a stage slips between stations.
-    const dPrev = k > 1 ? stageDistance(k - 1) : 0;
+    const dPrev = k > 1 ? ds[k - 2] : 0;
     w.mids = [];
     // Only a station narrower than both ends can cut a segment between candidates that are
     // PLAN_EDGE_CLEARANCE inside the ends on a gentle bend...
@@ -453,7 +480,7 @@ export function planLine(racer, track, opts) {
   }
 
   // Live obstacles near the plan.
-  const reach2 = (stageDistance(K) + 40) ** 2;
+  const reach2 = (ds[K - 1] + 40) ** 2;
   const nearRacers = [];
   // Cars parked on the road (finished, or all but stopped) still collide: solid like scenery.
   const parked = [];
@@ -574,6 +601,9 @@ export function planLine(racer, track, opts) {
   };
   let prevLayer = [start];
   const layers = [];
+  // A car outside the legal range (landed or knocked off its line) must still get a line back
+  // onto it: its first edge is not held to the range it starts outside of.
+  const carInside = stages[0].mids.length === 0 || segmentInCorridor(x0, y0, 0, 0, stages[0].mids);
   const cornerOpts = { isRain };
   const dmgK = groundDamageFactors(spec, lift);
   for (let k = 0; k < K; k++) {
@@ -615,7 +645,7 @@ export function planLine(racer, track, opts) {
         let c = a.cost + t + b.hazard;
         if (c >= b.cost) continue;
         if (!sg.air) {
-          if ((k === 0 || sg.midsNarrow) && !segmentInCorridor(ab.x, ab.y, dx, dy, sg.mids)) continue;
+          if ((k === 0 ? carInside : sg.midsNarrow) && !segmentInCorridor(ab.x, ab.y, dx, dy, sg.mids)) continue;
           c += damageRateWith(dmgK, bb.fp, bb.surf, v, lift) * t * wearSec;
           if (b.vHold <= 0) c += PLAN_STALL_SEC;  // a stall: the car cannot hold a crawl there
           if (c >= b.cost) continue;
@@ -642,7 +672,14 @@ export function planLine(racer, track, opts) {
   // The line goes on past the horizon on the ground it ends on: a tail of PLAN_TAIL at that
   // ground's speed keeps the last stage from ending on slow ground that only looks cheap because
   // nothing after it is priced.
-  const tail = (n) => n.cost + PLAN_TAIL / n.vHoldRun;
+  // A line that ends heading across the road still owes the turn that lines it up with the road
+  // before the legal edge it is heading for (endTurnSpeed): priced on the tail, and capped at the
+  // envelope's last point. A chord that only looks straight because it is cut off at the horizon
+  // is then no cheaper than the line that turns in time, so the plan does not flip between them
+  // (and move its speed envelope) from one replan to the next.
+  const lastSt = stages[K - 1];
+  const endSpeed = (n) => (lastSt.air ? Infinity : endTurnSpeed(spec, n, lastSt.st, cornerOpts));
+  const tail = (n) => n.cost + PLAN_TAIL / Math.max(PLAN_V_FLOOR, Math.min(n.vHoldRun, endSpeed(n)));
   for (let j = 0; j < last.length; j++) if (last[j].cost < Infinity && (end < 0 || tail(last[j]) < tail(last[end]))) end = j;
   if (end < 0) return null;
   const backtrack = (j) => {
@@ -669,7 +706,9 @@ export function planLine(racer, track, opts) {
     grade[k] = stages[k].air ? 0 : n.base.grade;
     vHold[k] = n.vHold;
   }
-  const env = speedEnvelope(spec, racer, xs, ys, surf, grade, stages.map((s) => s.air), { isRain, handlingFactor, lift, heading0, boostDist });
+  const env = speedEnvelope(spec, racer, xs, ys, surf, grade, stages.map((s) => s.air), {
+    isRain, handlingFactor, lift, heading0, boostDist, roadKappa: stages.map((s) => s.st.kappa || 0), vEnd: endSpeed(layers[K - 1][end]),
+  });
 
   const alts = [];
   if (opts.withAlternatives) {
@@ -689,6 +728,7 @@ export function planLine(racer, track, opts) {
   return {
     chain: { ...chain },
     step: PLAN_STEP,
+    ds,
     lat, x: xs, y: ys, surf, v: env.v, vf: env.vf, cap: env.cap,
     cost: tail(last[end]),
     alts,
@@ -707,8 +747,9 @@ function inSpan(s, s0, s1, len) {
 function makePrevLookup(track, prev, chain) {
   if (!prev || !prev.lat || !prev.lat.length || !prev.chain) return () => null;
   const pts = [];
+  const pds = stageDistances(Infinity, (prev.chain.s0 || 0) * (prev.chain.dir || 1), prev.lat.length);
   for (let k = 0; k < prev.lat.length; k++) {
-    const w = walkChain(track, prev.chain, stageDistance(k + 1));
+    const w = walkChain(track, prev.chain, pds[k]);
     pts.push({ guide: w.guide, s: w.s, lat: prev.lat[k], len: w.corridor.len });
   }
   return (sg) => {
@@ -781,12 +822,28 @@ function segmentObstacleCost(ax, ay, bx, by, z, scenery, boulders, spec, v, wear
 }
 
 /**
+ * Fastest a line may end at when it still has to turn to run along the road: its last edge
+ * crosses the road at an angle, so before the legal edge it is heading for (less
+ * PLAN_EDGE_CLEARANCE) it must turn through that angle, on a radius of room / (1 - cos angle).
+ * Infinity for a line already along the road.
+ */
+export function endTurnSpeed(spec, n, st, cornerOpts) {
+  const latRate = Math.cos(n.head) * st.nx + Math.sin(n.head) * st.ny;
+  const sinT = Math.min(1, Math.abs(latRate));
+  if (sinT < 0.02) return Infinity;
+  const cosT = Math.sqrt(1 - sinT * sinT);
+  const room = latRate > 0 ? st.latMax - PLAN_EDGE_CLEARANCE - n.lat : n.lat - (st.latMin + PLAN_EDGE_CLEARANCE);
+  const r = Math.max(4, room) / Math.max(1e-6, 1 - cosT);
+  return Math.max(minRadiusSpeed(spec, n.base.surf, cornerOpts), cornerSpeedForCurvature(spec, n.base.surf, 1 / r / PLAN_CORNER_USE, cornerOpts));
+}
+
+/**
  * Speed envelope along a line: corner caps (3-point curvature on the car's yaw limit), braked
  * backwards from the horizon (estimateBrakingDecel with the node's surface and grade) and driven
  * forwards from the car's speed (longitudinalBudget). `v` is the most the car may carry at each
  * point, `vf` what it is expected to reach.
  */
-export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = false, handlingFactor = 1, lift = 0.5, heading0 = 0, boostDist = 0 } = {}) {
+export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = false, handlingFactor = 1, lift = 0.5, heading0 = 0, boostDist = 0, roadKappa = null, vEnd = Infinity } = {}) {
   const K = xs.length;
   const len = new Array(K);
   const head = new Array(K);
@@ -806,31 +863,43 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
   cum[0] = 0;
   for (let k = 1; k <= K; k++) cum[k] = cum[k - 1] + len[k - 1];
   const cap = new Array(K);
+  const w = clamp(PLAN_KAPPA_WINDOW_BASE + (racer.speed || 0) * PLAN_KAPPA_WINDOW_GAIN, PLAN_KAPPA_WINDOW_MIN, PLAN_KAPPA_WINDOW_MAX);
   for (let k = 0; k < K; k++) {
     if (air[k]) { cap[k] = Infinity; continue; }
-    let i = k + 1;
-    const w = clamp((racer.speed || 0) * PLAN_KAPPA_WINDOW_GAIN, PLAN_KAPPA_WINDOW_MIN, PLAN_KAPPA_WINDOW_MAX);
+    const i = k + 1;
+    // Points within a window of the car: the line's bend there is the car's merge onto it, which
+    // pursuit spreads over its look-ahead (the turn cap in ai.js prices it). The first point a
+    // window out measures the bend of the line beyond the car, and the braking pass carries its
+    // cap back over the distance to it. (A cap measured out there and set on the points before it
+    // took that braking distance away, and moved with the car from one replan to the next.)
+    if (cum[i] < w && i < K) { cap[k] = Infinity; continue; }
     let a = i - 1;
-    while (a > 0 && cum[i] - cum[a] < w) a--;
-    // A window that reaches back to the car measures the car's merge onto the line, which pursuit
-    // spreads over its look-ahead (the turn cap in ai.js prices it): measure the line's own bend
-    // from the first point at least a window ahead of the car instead.
-    if (a === 0 && cum[i] < w) {
-      let j = i;
-      while (j < K && cum[j] < w) j++;
-      a = 1;
-      i = Math.max(i, Math.min(K, j));
-      if (i <= a) i = Math.min(K, a + 1);
-    }
+    while (a > 1 && cum[i] - cum[a] < w) a--;
     let b = Math.min(K, i + 1);
     while (b < K && cum[b] - cum[i] < w) b++;
-    if (b === i || i === a) { cap[k] = k > 0 ? cap[k - 1] : Infinity; continue; }
-    const hIn = Math.atan2(ptsY[i] - ptsY[a], ptsX[i] - ptsX[a]);
-    const hOut = Math.atan2(ptsY[b] - ptsY[i], ptsX[b] - ptsX[i]);
-    const span = Math.max(4, ((cum[i] - cum[a]) + (cum[b] - cum[i])) / 2);
-    const kappa = Math.abs(wrapAngle(hOut - hIn)) / span;
-    cap[k] = Math.max(PLAN_V_FLOOR, minRadiusSpeed(spec, surf[k], { isRain }), cornerSpeedForCurvature(spec, surf[k], kappa / PLAN_CORNER_USE, { isRain }));
+    let kappa;
+    if (b === i || i === a || a === 0) {
+      kappa = roadKappa ? Math.abs(roadKappa[k]) : NaN;
+    } else {
+      const hIn = Math.atan2(ptsY[i] - ptsY[a], ptsX[i] - ptsX[a]);
+      const hOut = Math.atan2(ptsY[b] - ptsY[i], ptsX[b] - ptsX[i]);
+      const outLen = cum[b] - cum[i];
+      // Where the plan ends inside the window the line's last chord is only where the planner
+      // happened to stop (it prices nothing past the horizon): measure over the full window and
+      // make up the missing share with the road's own bend there, so the far end of the envelope
+      // does not move with every replan.
+      const span = Math.max(4, ((cum[i] - cum[a]) + Math.max(outLen, w)) / 2);
+      kappa = Math.abs(wrapAngle(hOut - hIn)) / span;
+      if (outLen < w && roadKappa) {
+        const f = outLen / w;
+        kappa = kappa * f + Math.abs(roadKappa[k]) * (1 - f);
+      }
+    }
+    cap[k] = Number.isFinite(kappa)
+      ? Math.max(PLAN_V_FLOOR, minRadiusSpeed(spec, surf[k], { isRain }), cornerSpeedForCurvature(spec, surf[k], kappa / PLAN_CORNER_USE, { isRain }))
+      : (k > 0 ? cap[k - 1] : Infinity);
   }
+  if (Number.isFinite(vEnd) && !air[K - 1]) cap[K - 1] = Math.min(cap[K - 1], Math.max(PLAN_V_FLOOR, vEnd));
   const v = new Array(K);
   v[K - 1] = cap[K - 1];
   for (let k = K - 2; k >= 0; k--) {

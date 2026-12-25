@@ -25,7 +25,7 @@ import { stepWorld } from '../public/src/sim/world-step.js';
 import { setDamageObserver } from '../public/src/sim/damage-model.js';
 import { fullLockYawRate, routeDriveMode } from '../public/src/sim/route-model.js';
 import { guidePosition } from '../public/src/ai/corridor.js';
-import { planLine, walkChain, stageDistance } from '../public/src/ai/line-planner.js';
+import { planLine, walkChain } from '../public/src/ai/line-planner.js';
 import { makeFixtureTrack, grooveLat, moundHeight } from './ai-lab/fixtures.mjs';
 import { loadSim, labBuilds, makeStrip, spawnOnStrip, stepOnStrip, withManualShifts } from './physics-lab/lib.mjs';
 
@@ -210,7 +210,7 @@ check('on a branch the planner lines up on the branch groove', () => {
     let onBranch = 0;
     let inGroove = 0;
     for (let k = 1; k < plan.lat.length; k++) {
-      if (walkChain(track, plan.chain, stageDistance(k + 1)).guide !== 0) continue;
+      if (walkChain(track, plan.chain, plan.ds[k]).guide !== 0) continue;
       onBranch += 1;
       if (plan.surf[k] === S.DIRT_TRACK) inGroove += 1;
     }
