@@ -548,7 +548,7 @@ function createProceduralPartIcon(partId) {
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(20.5, 29.5, 9, 13);
-  } else if (partId === 'steering_pitman') {
+  } else if (partId === 'steering_pitman' || partId === 'steering_linkage') {
     // Heavy cast steering gearbox
     ctx.fillStyle = '#556782';
     ctx.fillRect(10, 14, 22, 20);
@@ -953,10 +953,10 @@ function createProceduralPartIcon(partId) {
   } else if (partId.startsWith('drivetrain_')) {
     // Top-down 16-bit drivetrain schematic (4 wheels, axles, driveshaft, center diff/transfer case)
     const isFwd = partId === 'drivetrain_fwd';
-    const isRwd = partId === 'drivetrain_rwd';
+    const isRwd = partId === 'drivetrain_rwd' || partId === 'drivetrain_2wd';
     const isAwd = partId === 'drivetrain_awd';
-    const is4wd = partId === 'drivetrain_4wd_tcase';
-    const isSelect = partId === 'drivetrain_4wd_select';
+    const is4wd = partId === 'drivetrain_4wd_tcase' || partId === 'drivetrain_4wd';
+    const isSelect = partId === 'drivetrain_4wd_select' || partId === 'drivetrain_s4h' || partId === 'drivetrain_s4l';
 
     const frontDriven = isFwd || isAwd || is4wd || isSelect;
     const rearDriven = isRwd || isAwd || is4wd || isSelect;

@@ -4,13 +4,13 @@ export default {
   "category": "options",
   "required": false,
   "name": "Panel Armor",
-  "baseCost": 520,
-  "weight": 260,
-  "complexity": 1,
+  "baseCost": 740,
+  "weight": 180,
+  "complexity": 2,
   "effects": {
-    "handling": -1,
-    "wearArmor": 2,
-    "impactArmor": 2
-  },
-  "intrinsic": true
-};
+    "defenseFront": 3,
+    "defenseRear": 3,
+    "defenseSide": 3,
+    "impactArmor": 3
+  }
+}

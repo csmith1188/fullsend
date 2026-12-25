@@ -128,6 +128,8 @@ app.get('/parts-manifest.json', async (req, res) => {
 app.get('/api/maps', async (req, res) => {
   try {
     const mod = await loadFreshTrackData();
+    const hasDirtTrack = (m) => (m.branches || []).some((b) => b.surface === 'DIRT_TRACK' || ((b.terrainMix ?? 1) >= 0.4 && (b.terrainMix ?? 1) <= 0.6))
+      || (m.controlPoints || []).some((p) => (p.terrainMix ?? 1) >= 0.4 && (p.terrainMix ?? 1) <= 0.6);
     const gameMaps = (mod.MAPS || []).map((m) => ({
       id: m.id,
       name: m.name,
@@ -136,6 +138,7 @@ app.get('/api/maps', async (req, res) => {
       size: m.size || 1024,
       laps: m.laps || 3,
       parTime: m.parTime || 68,
+      hasDirtTrack: hasDirtTrack(m),
     }));
     const customMaps = listCustomMaps();
     const cups = (mod.CUPS || []).map((c) => ({

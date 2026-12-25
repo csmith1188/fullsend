@@ -251,6 +251,19 @@ async function loadMapList() {
     byCup.get(m.cup).push(m);
   }
 
+  const dirtMaps = gameMaps.filter((m) => m.hasDirtTrack);
+  if (dirtMaps.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = 'Dirt Track maps';
+    for (const m of dirtMaps) {
+      const opt = document.createElement('option');
+      opt.value = `game:${m.id}`;
+      opt.textContent = `${m.name} (${m.laps}L • par ${m.parTime}s)`;
+      grp.appendChild(opt);
+    }
+    mapSelect.appendChild(grp);
+  }
+
   for (const [cupId, list] of byCup.entries()) {
     const grp = document.createElement('optgroup');
     grp.label = cupNameMap.get(cupId) || cupId;
@@ -697,6 +710,7 @@ function renderInspectorStats() {
     ...readoutRows(readout),
     ['Drive / Trans', `${formatDrivetrainLabel(stats.drivetrainMode)} / ${stats.transmissionMode} ${stats.maxGears}G`],
     ['Handling', statCell('handling')],
+    ['Traction', statCell('traction')],
     ['Lift', statCell('lift')],
     ['Power', statCell('power')],
     ['Torque', statCell('torque')],

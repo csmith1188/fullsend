@@ -4,14 +4,10 @@ export default {
   "category": "options",
   "required": false,
   "name": "Turbocharger",
-  "baseCost": 980,
-  "weight": 65,
+  "baseCost": 920,
+  "weight": 45,
   "complexity": 3,
   "effects": {
-    "power": 3
-  },
-  "mech": {
-    "torqueLow": 0.94,
-    "torqueHigh": 1.06
+    "power": 4
   }
-};
+}

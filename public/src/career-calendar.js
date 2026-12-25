@@ -136,6 +136,7 @@ export function makeDefaultCareer() {
     tournamentWins: [],
     weatherForecast: [],
     weatherForecastVersion: WEATHER_FORECAST_VERSION,
+    physicsReturnEpoch: 1,
   };
 }
 
@@ -610,6 +611,7 @@ export function sanitizeCareer(raw) {
       : [],
     // Legacy saves have no version (0), so the server rerolls their forecast on load.
     weatherForecastVersion: Math.max(0, Math.floor(Number(raw.weatherForecastVersion) || 0)),
+    physicsReturnEpoch: Math.max(0, Math.floor(Number(raw.physicsReturnEpoch) || 0)),
   };
   // Carry unsaved ledger rows through re-sanitizing (ensureCareer). The server strips
   // this field before writing career_json, so it is never persisted.

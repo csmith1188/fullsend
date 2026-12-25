@@ -4,10 +4,10 @@ export default {
   "category": "options",
   "required": false,
   "name": "Cold Air Intake",
-  "baseCost": 340,
-  "weight": 25,
-  "complexity": 0,
+  "baseCost": 380,
+  "weight": 12,
+  "complexity": 1,
   "effects": {
-    "power": 1
+    "power": 2
   }
-};
+}

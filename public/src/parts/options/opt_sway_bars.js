@@ -3,16 +3,13 @@ export default {
   "slot": "options",
   "category": "options",
   "required": false,
-  "name": "Sway Bars",
+  "name": "Sway Bar",
   "baseCost": 340,
-  "weight": 55,
+  "weight": 35,
   "complexity": 1,
   "effects": {
-    "handling": 2,
-    "lift": -2
+    "handling": 3,
+    "traction": -2
   },
-  "intrinsic": true,
-  "mech": {
-    "travel": -4
-  }
-};
+  "intrinsic": true
+}

@@ -1,0 +1,567 @@
+﻿# Full Send — Game Mechanics
+
+Full Send is an SNES Mode 7-inspired arcade rallycross racer combined with a parts-driven off-road vehicle builder, dual marketplaces, and QuizBank-backed mechanic skill checks.
+
+---
+
+## 1. Core Loop & Game Modes
+
+Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-quality 4-Door SUV equipped with the cheapest Low-quality parts in all 11 required slots) and can own up to **5 builds** at a time (subject to garage space). To enter any race, the active build must have all **11 required part slots** filled with intact (non-broken) parts.
+
+### Career Calendar
+- Career starts **June 1** (year ambiguous) at **6:00 AM** inside **Cedar Valley Garage** and soft-locks after advancing past **July 31 of the next year** unless the player has already won a **Black Diamond High** tournament (story win → infinite play). Soft-lock can only be cleared via **Settings → Reset Career**.
+- Outside menus, **1 real second = 2 in-game minutes**, and the career clock updates every in-game minute. Time stops in the top-left **1024×1024** of Cedar Valley, inside a point-of-interest circle, and while a menu is open. Answering a garage, job, or interview question still advances the clock by **1 hour**. A multi-question garage action that starts before midnight keeps going after midnight (each answer still costs 1 hour) until it succeeds or fails; then the day ends and the player is returned to **Cedar Valley Garage**. Days otherwise end at **midnight**: the calendar rolls and the player is returned to the **Cedar Valley Garage** menu (damage kept). If a day is ended at or after midnight, the next morning starts at **8:00 AM**; other day-ends still start at **6:00 AM**.
+- **Cedar Valley** is the career world (the master map). It uses the same physics and Mode 7 rendering as races, but has **no laps, timers, or positions**. Players keep **handbrake, boost, and integrity damage** with no **40 mph** cap. Race voicelines do not fire. The Select/Tab overlay is a **center-filled map** showing only local players (no bot list). World stops are **24-unit** radius circles; transfer into a stop only when moving under **1 mph**, which nullifies speed and opens that stop’s menu directly (garage hub, job, shop, dock, or track event picker—no enter/leave gate). Arriving at **Cedar Valley Garage** fully restores Integrity to **100**. The garage hub is the **Office Hub** picture under a title bar (TEACHER for teachers · CEDAR VALLEY GARAGE · date/clock · SETTINGS). Its items are areas of the picture, outlined in red with a caption when selected: **Trophies** door, **Calendar**, **Laptop**, **Receipts** (Ledger), **Garage** door, and the **rug** (LEAVE). D-pad / arrow keys move to the item in that direction on screen; up from the top row reaches the title bar. From **6:00 PM** on, the hub's **LEAVE** button becomes a red **END DAY / LEAVE** that ends the day (next morning at **6:00 AM**) instead of opening the vehicle list. Back / Escape / B on the hub's main menu always picks LEAVE (or END DAY / LEAVE). Leaving the garage hub places the player on the garage POI (latched so it does not reopen until they drive out of its **24-unit** circle). After leaving any stop menu, the player cannot re-enter that POI until they leave its **24-unit** circle. The top-left **1024×1024** town fence freezes the career clock and changes traffic / tow rules:
+  - **Inside the fence:** traffic uses full AI (pathfinding, branches, boost/handbrake, integrity). A traffic DNF **respawns at its origin**. If the player loses a required part, pause shows a **blue TOW HOME** that free-repairs parts broken while inside the fence, returns to **Cedar Valley Garage**, and does **not** end the day. Parts broken **outside** the fence stay broken after that tow.
+  - **Outside the fence:** traffic stays on the **main route** in its road-side lane (±**20**), caps at **40 mph**, and does not take damage, boost, handbrake, or pathfind. Pause **TOW HOME** is **red**: it **ends the day** (next morning at **6:00 AM**) and returns the player to Cedar Valley Garage with damage kept. A total wreck (including OOB) opens pause and offers the same red/blue **TOW HOME** by fence location — returning to the garage is always a manual pause choice, never automatic.
+  - Pause **VIEW CAR** is inspect-only for the current vehicle (and cargo via Dock). It does not return you to the garage hub — drive to the garage POI or use **TOW HOME** when stranded.
+- Chassis cargo is **Car 1, Compact 2, SUV 3, Truck 4**. Small / medium / large trailers add **4 / 8 / 12** and only one trailer can be installed. Trailer weight scales with quality: **LOW ×1.2, STANDARD ×1.0, HIGH ×0.75** of catalog weight (small 420 / medium 680 / large 920 lbs at STANDARD). A vehicle with a trailer installed cannot be loaded into a trailer, crate, or the Pit Girl Tow, and a trailer cannot be hitched to a vehicle that is loaded as cargo. In the Dock, an installed trailer is listed as **"<Vehicle>'s Trailer"**. A chassis costs **8** cargo and fits only in a medium or large trailer, or in a crate that holds one bare chassis and nothing else. Parts (and hauled chassis) loaded in a vehicle's bed or its attached trailer count toward that vehicle's **total weight** / overweight budget in the world and garage; for races they are temporarily parked (see Cargo Mass below).
+- **Pit Girl Tow**: The Dock always has an extra truck slot, **PIT GIRL TOW**, with **8** cargo (one chassis or up to 8 parts). It is not attached to any vehicle, so it adds no weight. Between **4:00 PM and 8:00 PM** it is locked: its contents are shown, but nothing can be loaded or unloaded. Everything in it travels to every tournament.
+- **Crated (Formbar crates)**: The last Dock entry, **CRATED**, has no limit. Opening the Dock reads the player's **Formbar inventory** and lists each crated chassis there. One Formbar item exists for every chassis × livery color (**36 items**). Only a **bare** chassis (no parts attached) that is not listed, not loaded as cargo, not the car being driven, and not the last vehicle in the garage can be crated. A crated chassis leaves the garage, so it uses **no garage space** and does not count toward the vehicle limit. Unloading a crate needs **8** free garage space and a free vehicle slot, and the chassis always comes out as **STANDARD** quality (quality is not stored in the crate). Load/unload changes only the save; **leaving the Dock** syncs with Formbar (adds crates you loaded, removes crates you unloaded). If the sync fails, it is retried the next time the Dock opens. If a crate was traded away on Formbar while you unloaded it, the unloaded chassis is taken back.
+- **Race pool (what you brought)**: At a track POI, eligible vehicles are the car you drove there plus any chassis in that car's bed or attached trailer. At **tournaments**, the pool also includes the Pit Girl Tow. Backup cars between rounds come only from this pool (for example, if your first car wrecks, you can pick a car loaded on its trailer). Spare parts for tournament swaps come from the same containers (driven car's bed, its trailer, and the Pit Girl Tow). Cars and parts left in the garage cannot be used. Outside a race pool, vehicle selection never offers a car that is loaded as cargo (in a trailer, crate, or the Pit Girl Tow); unload it first.
+- **Trailer hitch / jackknife**: The hitch sits at the tow vehicle's **rear bumper** (`5.2` units behind center). Trailer bed lengths (hitch → axle) are **3 / 4 / 5** for small / medium / large, so the trailer rides close behind with a small gap. Forward motion pulls the trailer. In reverse, the tow vehicle **auto-steers toward the trailer**, and stick input aims the trailer the **opposite** way (`trailerAngle += −steer`), clamped to **±90°**. At a full jackknife, reverse velocity is constrained along the trailer axis (fold cannot go past 90°); unfold by steering the other way or driving forward. Chase cam pulls back mildly (~`6–8` units) while towing.
+- **Contests** (Sun–Fri) can be entered at a cup's track stop at or before **6:00 PM** and start at **7:00 PM**. **Tournaments** (Saturday) must be started at or before **12:00 PM**. Round 1 starts at **1:00 PM** and each later round starts one hour later. The clock jumps to the start time as soon as the event is started. Winning, finishing, quitting, forfeiting, or disconnecting from either one immediately advances the clock to **9:00 PM** (never backward, never past midnight) and returns to Cedar Valley Garage without skipping the day.
+- Daylight eases between night and day over **two hours**. On June 1 that is **4:00–6:00** and **7:00–9:00**. Both windows shift one minute later each day until December 1, then one minute earlier each day. Time trials use the current clock. Contests use 7:00 PM light. Tournament rounds use their start hour.
+- Contest maps are chosen by **weekday index** into the cup’s map list (Sun=0 … Fri=5), not randomly.
+- **Morning Report**: When a new day begins, the first visit to the **Cedar Valley Garage** hub shows one modal per event (NEXT / START DAY). Notable events are logged during the day and reported the next morning: tows (blue or red), contest results (won with payout / finished Nth / quit), and final tournament results or quitting a tournament. Overnight items follow: **stayed up late** (day ended at/after midnight → 8:00 AM start), FaceSpace sales, overnight deliveries, and the sponsor soft-lock. Then today's schedule: Rainforest deliveries arriving at **12:00 PM** today and **tournament day** (Saturday). The report is saved on the server, so it survives a reload until acknowledged. If the day rolls during a world outing (tow after midnight), the tow is added to that morning's report.
+- Soft-lock blocks contests/tournaments, garage, jobs, FaceSpace/Rainforest purchases, and day advance. Practice, Time Trial (≤6 PM; broken parts restored on finish/quit), and Online (≤6 PM) remain. No quiz-gated actions remain available while soft-locked.
+
+### Modes
+- **Build Submenu**: Accessed from the Title Screen (`BUILD`), containing **Garage**, **FaceSpace Marketplace**, **Rainforest.com**, **Practice**, and **Job**.
+- **Practice**: Endless solo (or 2P) free-run on the default track (*Canyon Rallycross*) with no lap limit—just a **Best Lap** counter. Players can enter Practice **without required parts** (missing or already-broken parts apply their mechanical failure effects, with random break effects rerolled at start). No cash payout, no leaderboard submission, and any parts broken during Practice are automatically restored on exit, restart, or disconnect. Costs no career time.
+- **Job**: Players start the game with a job. Endless QuizBank mastery quiz shift paying **$25 per correct answer** by default (`$0` on wrong answers; shift continues until leaving). Each answer costs **1 career hour**. In-class mastery-path answers are graded by QuizBank and advance `task_mastery` the same way garage skill checks do. Missed answers are saved, so leaving and reopening the Job menu does not reset the streak. Missing **3 questions in a row** gets the player **fired**; while fired, the Job card becomes **Find New Job**, requiring **5 correct answers in a row** (unpaid) to get hired again. A hidden correct streak also persists between Job sessions: every **20 correct answers in a row** (teacher-adjustable) awards a **raise** that adds **+$5** per correct answer (also teacher-adjustable). Raise levels persist across Job sessions while employed; getting **fired** resets raises to base pay. A wrong answer resets only the hidden streak. Jobs close after **6:00 PM** and while soft-locked.
+- **Time Trial**: Solo 3-lap run against a shared top-6 leaderboard (seeded with 5 rival times). From Cedar Valley, Time Trial is opened at a **track POI** and only lists that stop’s cup maps (no cup switching). No cash payout; available until **6:00 PM** (including soft-lock, with temporary break restore). Guest title-screen Time Trial still allows cup tabs.
+- **Contest**: Single winner-takes-all 8-racer grid (7 AI rivals in 1P, 6 in 2P) on the cup map for **today’s weekday** from the selected Cup (**Green Circle**, **Blue Square**, or **Black Diamond**) using the selected **Low**, **Std**, or **High** tournament class rules for AI bots (and cup lap counts). At a track stop, choosing **Contest** or **Tournament** opens a class picker showing each class's entry fee and 1st-place prize. Available **Sunday–Friday** at/before 6:00 PM. AI bots automatically balance across all 4 chassis classes around the players' chosen builds (targeting 2 of each chassis). Requires a small upfront entry fee; players must finish in **1st place** to win the cash prize (2nd–8th and DNF pay `$0`). Ending the contest advances the career day.
+- **Championship Tournament**: Multi-round 8-racer cup (7 AI rivals in 1P, 6 in 2P; 6 rounds × **7 laps** in **Green Circle Cup**, 6 rounds × 3 laps in **Blue Square Cup**, 6 rounds × 3 laps in **Black Diamond Cup**). Held on **Saturdays** at/before 6:00 PM. Each cup offers **Low**, **Std**, and **High** classes where all AI bots run all Low, all Std, or all High quality parts respectively, balanced across all 4 chassis classes around the starting player build(s). Offline, any race-ready player build may enter any class; entry fee is paid upfront and payouts are awarded only at the end of the tournament. Finishing or quitting the tournament advances the career day. From round 2 onward, the closest AI still racing who sits ahead of you in championship points is tagged with a multiplayer-style **RIVAL** nameplate (none if nobody qualifies).
+- **Cup Trophies**: Finishing **1st overall** in a tournament (offline or online) clears that class for the cup. Wins are stored on the career save. A **Black Diamond High** clear before the deadline is the story championship win. The Tournament screen places a **bronze** (Low), **silver** (Std), or **gold** (High) cup on each cup card for the highest class cleared.
+- **Online Multiplayer**: Split into **Online Tournament** (cup & Low/Std/High class selectable, separate matchmaking lobbies per `cup + class`, authoritative multi-round server room) and **Online Contest** (single race on a random Blue Square track). Clicking either opens a **Global** / **Local** modal. Online play has **no entry fees or cash payouts**. Online tournaments enforce the selected class cap on players: your chassis and every installed part must be at or below the selected class quality.
+- **Local 2-Player Split-Screen**:
+  - **Joining**: Player 2 presses **Start** on a controller Player 1 isn't using. If Player 1 is on a controller, the second controller joins. If Player 1 is on keyboard, Player 1 must **hold Escape** while Player 2 presses Start on any controller; that controller then belongs to Player 2. Joining is blocked while touch controls are active, during a race session (Practice, Time Trial, Tournament, Contest, Online) and between tournament rounds. Touch controls never turn on during split screen.
+  - **Menus**: Only Player 1 controls menus. Either player can pause a race, and only the player who paused can drive that pause menu. Player 2 drives their own vehicle pick. During Player 2's turn, Player 1's controller, keyboard and mouse are ignored for that menu.
+  - **Removing Player 2**: The pause menu gains **REMOVE PLAYER 2**. In a Tournament or Contest this ends it for both players after a confirm (no refund). In Practice / Time Trial the run restarts solo. In Cedar Valley, Player 2's car leaves in place.
+  - **Vehicles**: Every vehicle choice is made twice: Player 1 picks, then Player 2 picks a **different** eligible car. When leaving the garage, Player 2 picks a different race-ready car (Mom's minivan if none is left). If Player 2 joins while out in Cedar Valley, they get a car the next time Player 1 leaves the garage.
+  - **POIs**: Only Player 1 can open a POI. If Player 2's car is parked inside the same POI circle when Player 1 arrives, Player 2's car and its cargo/trailer join the race pool.
+  - **Winning and records**: A tournament or contest is won if **either** player wins. Player 2 is not a separate player for anything else; Player 2's leaderboard times are saved as Player 1's (same name, no P1/P2 tag).
+  - **Unchanged**: DNF/wrecking in split screen does not break parts, and the in-race Select/Tab info overlay is disabled during split-screen races. Player 2 gets a distinct livery color if both cars share one.
+- **Business hours**: Ace's Hardware, Mark's Precision Parts, Heavy Metal Machine Shops and Dusty's Dirtpile are open **6:00 AM–8:00 PM**. Outside those hours their stops show a **CLOSED** sign and nothing can be bought, repaired or traded. Rainforest.com and FaceSpace are online and never close. The Job still closes after **6:00 PM**.
+- **Shops**: Rainforest ships Low and Standard parts in two days and no longer sells High. Bare chassis are **Standard** quality only and are sold only on Rainforest.com. Mark's Precision Parts sells High immediately, including High mechanic tools. Ace's Hardware sells Low and Standard immediately, including mechanic tools, at **1.25×** Rainforest price. Heavy Metal Machine Shops repairs any broken part, installed or loose. The price is the number of skill-check questions that repair needs, times the player's job reward per correct answer (class base plus raises). Loose parts use the repair count; installed parts use the repair-in-place count. Both include the class complexity multiplier, but mechanic tools give no discount. A confirmation modal shows the price before the player pays. Dusty's Dirtpile trades three loose parts for one random part one quality above the lowest part loaded; three High parts award a bare chassis. The hub laptop opens FaceSpace, Rainforest, and Play Online.
+
+---
+
+## 2. Controls
+
+| Action | Keyboard (P1) | Gamepad (P1 / P2) |
+| --- | --- | --- |
+| Throttle | `W` / `Up` | `A` (Btn 0) |
+| Brake / Reverse | `S` / `Down` | `B` (Btn 1) |
+| Steer | `A` / `D` or `Left` / `Right` | Left Stick / D-Pad |
+| Drift | `Left Shift` / `Right Shift` | `RB` (Btn 5) |
+| Turbo Boost | `Space` | `X` (Btn 2) |
+| Clutch | `C` | `LB` (Btn 4) — hold to disengage power / coast |
+| Toggle 4WD (Selectable 4WD) | `F` | `Y` (Btn 3 / SNES `X`) — switch 2WD ↔ 4WD mid-race |
+| Shift Up (Manual) | `E` / `]` | D-Pad Up / R-Stick Up |
+| Shift Down (Manual) | `Q` / `[` | D-Pad Down / R-Stick Down |
+| Pause / Resume | `Esc` / `P` | `Start` (Btn 9) |
+| Race Standings & Full Map (Hold during race) | `Tab` | `Select` / `Menu` (Btn 8) |
+
+**Menu BACK buttons are selectable.** Every menu and modal BACK button is part of its selection list. On full screens, BACK is in the top-left: press Up past the top of the content to select it, and Down or Right to return. In modals, BACK is under the list: press Down past the last entry to select it, and Up to return. `Enter` / `A` presses the selected BACK. `Esc` / `B` still go back from anywhere.
+
+### Mobile Touch & Tilt (in-race)
+
+Enabled on touch-capable devices during single-player / online races (disabled for local 2P split-screen). Inputs merge into the same normalized race-input vector as keyboard/gamepad (no separate physics path).
+
+| Action | Touch (always on) | Tilt (additive when **TILT** is on) |
+| --- | --- | --- |
+| Throttle | Hold right half of screen | — |
+| Steer | Drag left/right from touch origin (deadzone 8 px, full at 80 px) | Roll ±15° (deadzone ±1.5°, curve 1.5, 60 ms smooth; tilt-right steers right) |
+| Boost | Drag up (≥35 px) | Pitch forward ≥7.5° (after ±2.5° pitch deadzone) |
+| Brake | Drag down (≥35 px); overrides throttle | Pitch backward ≥7.5°; overrides throttle |
+| Handbrake (Drift) | Large left **HB** button above gear arrows (hold) | Same |
+| Horn / Lights | Tap center of screen (no button graphic) | Same |
+| Drive Select (Selectable 4WD) | **2WD/4WD** beside HB when equipped | Same |
+| Shift (Manual) | Vertical swipe on gear indicator (one shift per gesture) | Same |
+| Pause | Tap player car (not a drag) | Same |
+| Enable / disable tilt sensors | Top-left **TILT** toggle | — |
+
+Calibration uses a live preview under **Controls → Mobile**: a chase-cam vehicle responds to right-side touch drag and tilt; the floating drive diagram appears while touching. **CENTER** recenters tilt neutral, **TILT** enables sensors, and side/pitch sensitivity sliders plus invert toggles (default **off**) tune response. Touch/tilt settings (sensitivity, invert, calibration, layout, tilt on/off) persist in SQLite `user_settings.settings_json` via `PATCH /api/player/settings` when logged in, with `localStorage` (`fullsend_mobile_controls_v4`) as the guest/cache copy. Default tilt sensitivity is **2.0×** steer / **0.5×** pitch. If motion sensors are unavailable or permission is denied, touch controls keep working.
+
+**iOS note:** Safari only grants motion access over **HTTPS** and only when `DeviceOrientationEvent.requestPermission()` runs inside the same tap that enables tilt (the in-race **TILT** button or **Calibrate**). Deferred/game-loop calls are rejected. With ngrok, tap through the “Visit Site” interstitial first, then enable tilt.
+
+---
+
+## 3. Driving Physics & Handling
+
+The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale by `2.34375×` relative to the MPH readout (`234.375` world units/s = `100 MPH`).
+
+### Steering, Inertia & Carving
+- Heading rotates first, then existing world velocity is projected onto the new forward/lateral basis so inertia naturally creates slip, understeer, and oversteer.
+- **Effective Handling** blends chassis/part Handling with Lift depending on the surface:
+  - **Pavement / Boost / Pit (Dry)**: 100% Handling bonus, 0% Lift bonus.
+  - **Wet Pavement (Rain)**: Reduced lateral grip (`0.68×`), slightly degraded braking (`0.86×`), and weight-scaled effective handling (`0.84 × (1 / weightFactor)^0.45`, clamped `0.62×–0.96×`), so light, high-handling cars retain crisp wet-asphalt cornering while heavy, low-handling builds understeer, slide wider, and need earlier braking.
+  - **Dirt Track (Smooth Dirt)**: `50%` of normal Handling (`baseHandlingFactor × 0.5`) + `100%` Lift bonus, and zero Lift Damage.
+  - **Dirt / Rocks / Offroad**: 50% Handling bonus + 75% Lift bonus.
+  - **Mud**: 0% Handling bonus + 100% Lift bonus.
+  - **Grass**: Slick low-friction surface with strong high-speed understeer and braking penalties.
+- Higher effective handling **carves** more velocity with the nose and redirects scrubbed lateral slip back into forward speed rather than losing it to friction.
+- Turn radius is **tight at low speed** and **widens progressively with speed** (`1 / (1 + excessSpeed × speedPenalty)` above ~18% top speed). **Effective Handling** directly counteracts this speed-widening penalty, while even high-handling builds must brake and/or drift around corners at high speed.
+- **Trail-Braking & Oversteer Correction**: Regular braking at speed (`> 25` world units/s) adds a mild turn-in assist (`up to 1.10×`) while straight that fades out as sideways slip builds; when sliding (`|latSpeed| > 10`), regular braking strongly boosts lateral grip, realigns the nose toward the travel vector, and redirects scrubbed lateral slip into forward momentum (while easing forward brake drag) so catching oversteer preserves speed — stronger and cleaner with better **Front Brakes**.
+- Returning steering to center triggers **caster self-centering**, boosting lateral grip to settle slides cleanly.
+
+### Drifting (Rear Brakes) & Drivetrains
+- Holding **Drift / Rear Brake** (`Shift` / `RB`) increases turn-in rate (up to `1.75×` on RWD, with greatly reduced speed-widening), drops lateral grip, applies a light rear-brake speed scrub, and kicks the tail outward at speed (`> 59.5` world units/s).
+- Better **Rear Brakes** (Disc & higher quality) produce a crisper tail-kick, stronger drift turn-in, lower yaw instability (easier to hold a clean drift angle), and better drift-exit momentum retention.
+- While drifting sideways, yaw instability continuously tries to swing the rear out, requiring active counter-steering.
+- Releasing Drift from a real slide grants a brief **0.45s drift-exit window** with extra lateral-to-forward momentum retention.
+- **Drivetrain Behavior**:
+  - **FWD (`Front-Wheel Drive`)**: Throttle understeer when accelerating through corners, light rear-brake handbrake tail-kick (`0.45×` kick, low instability, reduced drift wear, and no power-slide drift-exit boost), and high stability on Grass/Mud.
+  - **RWD (`Rear-Wheel Drive`)**: Sharpest turn-in and full drift tail kick-out/exit retention, with a modest loose-surface acceleration penalty on Dirt, Rocks, Grass, and Mud.
+  - **AWD (`Full-Time AWD`)**: Strong all-surface traction (`+8%` loose-surface accel, reduced dirt roughness) and controlled rally slides without pavement bind.
+  - **4WD (`4WD Transfer Case`)**: Maximum off-road traction (`+16%` off-road/mud accel, `0.78×` dirt roughness, `+0.08` climb-slope bonus), trading off pavement bind (wider turning radius on asphalt) and weak drift angles.
+  - **Selectable 4WD (`2/4WD`)**: Press `F` (keyboard) or `Y` (gamepad) mid-race to switch between **2WD** (RWD handling & drifting on asphalt) and **4WD** (full transfer-case off-road & climb traction).
+- **Drift Wear & Low-Integrity Cutoff**: Drift is disabled while Integrity `<= 8` (just like Manual Boost). Grounded drifting above `25` world units/s deals continuous Integrity wear (ramping to full rate at `110` world units/s) that scales steeply with vehicle weight (`9.0 × (weightFactor / 0.72)^2.6` Integrity/s, `0.45×` on FWD) and is mitigated by **Wear Armor** (up to `70%`). Light cars pay low drift wear (`9/s` before Wear Armor), while heavy builds pay steeply (`~72/s` on a max-weight unarmored truck) unless they invest in Wear Armor.
+
+### Braking & Reverse
+- Braking always takes priority over throttle (pressing **B** / `S` / `Down` brakes even if gas is still held; holding both brakes smoothly to a stop without reversing).
+- Regular braking is **progressive and softer** (with a low-speed taper to prevent sudden stops), scaled primarily by **Front Brakes** (Low Drum `0.75×` → Std Drum `0.85×` → High Drum / Low Disc `0.95×` → Std Disc `1.08×` → High Disc `1.25×`), **vehicle weight**, modest **effective handling** (`0.75 + effHandling × 0.25`), and surface grip.
+- Regular braking stabilizes the chassis and **corrects oversteer** (boosted lateral grip, yaw realignment toward travel direction, and suppressed high-speed oversteer kick).
+- High-speed braking on **Grass** is heavily degraded.
+- **High-Torque Reverse Gear**: Dedicated short reverse ratio (`2.35×`, stronger than 1st gear) in the same wheel-torque formula, with a `26 MPH` speed cap. On **Automatic** transmissions, releasing throttle and holding Brake (**B** / `S` / `Down`) at low/zero speed engages Reverse (holding both throttle and brake slows to a stop without reversing). On **Manual** transmissions, **B** / `S` / `Down` only brakes — downshift from **1** into **R** (at low/zero speed) and press throttle to reverse.
+
+### Transmission & Tachometer
+Vehicles use a **Manual (5-speed + R)**, **Automatic (4-speed + R)**, or **Overdrive Automatic (5-speed + R)** transmission determined by the installed transmission part.
+
+| Gear | Top Speed Cap (% of Top Speed) | Torque Ratio | Role |
+| --- | --- | --- | --- |
+| **1** | 28% | `1.85×` | Punchy launch & steep hill crawling |
+| **2** | 50% | `1.48×` | Low-speed acceleration & tight hairpins |
+| **3** | 75% | `1.15×` | Mid-range cornering ceiling |
+| **4** | 102% | `0.90×` | Full rated top speed on standard straights (top gear on 4-speed Auto) |
+| **5 (OD)** | 138% | `0.65×` | Tall low-torque overdrive for long straights, downhills, or boost (Manual & Overdrive Auto only) |
+
+- **Lugging**: Shifting into 3rd–5th gear below its powerband RPM reduces acceleration down to a floor of `40%`, raised up to `65%` by positive flat torque (`clamp(0.40 + max(0, torqueFlat) × 0.25, 0.40, 0.65)`).
+- **Speed-Dependent Wheel Torque**: Both Power and Torque benefit from gearing, with Torque dominating low-speed launch/climbing and Power dominating high-speed acceleration. Across `speedProgress = clamp(forwardSpeed / 192.1875, 0, 1)`, `powerInfluence` blends `0.35 → 1.00` and `torqueInfluence` blends `1.50 → 0.65`: `wheelTorque = gearRatio × max(0.25, 1 + (enginePower − 1) × powerInfluence + torqueFlat × torqueInfluence)`, where `enginePower = max(0.45, 1 + powerDelta × 0.55)` and `torqueFlat = torqueDelta × 0.40`. Acceleration is `max(0, wheelTorque × surfaceGrip − resistance) / weight × (159.375 × 0.42) / (1.85 − 0.22)`, times lugging and the upper-RPM taper. Resistance sums mass-scaled rolling (`0.22`), uphill grade (`slope × 1.85`), and dirt roughness above `0.12` (`× 0.35`), plus mass-independent aerodynamic drag (`0.08 × (forwardSpeed / 192.1875)²`). A neutral 4,600 lb car in 1st still launches at `159.375 × 0.42` world units/s².
+- **Rated top speed & Overdrive**: Rated top speed (garage MPH, 4th-gear asphalt baseline) is driven by Power and light weight scaling: `baseTop × max(0.55, 1 + powerDelta × 0.40) × weight^(−0.10) × (1 − overweight × 0.28)`. Torque does not directly change rated top speed, instead determining how effectively the vehicle accelerates and overcomes resistance to reach it. On pavement (`surfSpeedMult >= 1.0`), 5th-gear overdrive opens up to the `138%` gearing ceiling so high-Power builds can pull well past rated top speed on long straights while heavy or torque-starved builds remain resistance-limited; on slower off-road surfaces (`surfSpeedMult < 1.0`), `surfaceTopSpd` limits top speed without trapping lower gears.
+- **Rev-Limiter Engine Braking**: Exceeding the current gear's speed cap applies soft engine braking.
+- **Auto Shifting**: Upshifts near redline (`91%` RPM, `95%` into 5th only on flat/downhill grades) and downshifts when RPM drops or when climbing steep grades.
+- **Manual Shifting**: Gives direct control over gear selection (a flashing `SHIFT!` alert appears near redline on the HUD). Pinning RPM at redline (`>= 95%` under throttle or `>= 97%` over-rev, up to `4.8`/s) or bogging/lugging the engine under throttle in gears 2–5 below its powerband (`28% / 36% / 48% / 60%` RPM, up to `3.6`/s) deals continuous **Wear** Integrity damage (mitigated by **Wear Armor**).
+
+### Elevation, Slopes & Airborne Physics
+- Tracks use a bilinearly interpolated heightmap (`track-height.png`) to compute forward slope, step slope, and lateral banking.
+- **Uphill / Downhill Gravity**: Uphill grade is resistance inside the torque budget, so 1st gear climbs and 5th bogs. Zero throttle still rolls backward down the hill. A throttle that comes up short rolls back only by the missing torque, so the gearbox can downshift. Downhill grades add acceleration. 1st gear crawls when wheel torque is close to the grade and the face is still climbable. A car with too little torque does not get that crawl.
+- **Unclimbable Hills / Steep Ledges**: Hitting a forward step steeper than `maxClimbSlope` (wheel torque / weight + Lift clearance) stalls forward progress and deals **Impact Damage**. Terrain-step damage scales with low-lift vulnerability (`1.35 - lift × 0.75`) and is mitigated by Impact Armor. It does **not** use the barrier-wall weight multiplier.
+- **Groove Berms**: Driving sideways into a flank steeper than `maxClimbSlope` (lateral speed `> 36`) scrapes the undercarriage: same low-lift impact (capped lower than a head-on step), plus a bleed of lateral and forward speed. A lifted rig whose clearance already clears the flank drives over it. Sitting in the trough with little lateral speed does not count.
+- **Banked Corners**: On pavement, lateral slope pulls every vehicle toward the inside apex. On dirt, rocks, and off-track, that pull is scaled by `clamp((1.15 - lift) / weight, 0.35, 1.40)`, so light low-lift cars are sucked into the groove and heavy lifted rigs can drive straight over the mounds.
+- **Jumps & Air Control**: Crests and drop-offs launch the vehicle airborne above `155` on pavement and above `140` off-road. Pavement vertical launch is capped at `15`; off-road crests are capped at `18`. Airborne cars experience minimal air drag, no surface slowdown, and reduced steering (`0.24×`). Holding **Brake** slightly flattens descent (`0.86×` gravity); holding **Throttle** settles quicker (`1.08×` gravity).
+- **Slope-Matched Landings**: On touchdown after `0.18s` of air, fall speed is `max(0, -vz)`. A downslope cancels that fall. Uphill grades steeper than `0.22`, and lateral speed into a side slope, add to the impact. Builds below `0.62` lift take integrity damage: `impact × low-lift vulnerability × Impact Armor mitigation` (capped at `12`, ignored below `18` impact). Higher-lift landings scrub a little speed and do not take that hit. Mild crests and tiny hops do no damage.
+
+---
+
+## 4. Surfaces & Track Hazards
+
+| Surface | Speed Mult | Accel Mult | Lateral Grip | Drag | Special Behavior |
+| --- | --- | --- | --- | --- | --- |
+| **Asphalt / Start-Finish** | `1.00×` | `1.00×` | `7.4` | `0.55` | Full Handling bonus; zero wear. |
+| **Canyon Dirt** | `0.42×–0.96×` (groove vs mound) | `0.76×` (Lift-scaled) | `5.2` | `1.15` plus roughness | Smooth groove stays near `0.94×`. Rough mounds fall back to the lift curve and lose more speed unless wheel torque per weight is high. |
+| **Dirt Track** | `0.95×` | `0.92×` | `4.8` | `0.70` | Smooth, darker packed dirt. Cars keep **50%** of their normal Handling plus **full Lift** handling bonus; zero Lift Damage. |
+| **Rocky Trail** | `0.38×–1.12×` (Lift-scaled) | `0.60×` (Lift-scaled) | `4.4` | `1.75` | **2×** Dirt Lift Damage; heavy slowdown for low-lift builds. |
+| **Rough Off-Track** | `0.40×–1.10×` (Lift-scaled) | `0.62×` (Lift-scaled) | `2.1` | `1.70` | **2×** Dirt Lift Damage; rough rumble & slowdown. |
+| **Grass (Slip)** | `0.93×` | `0.90×` | `0.85` | `0.72` | Minimal speed loss, zero Lift Damage, but very slippery (`0.58×` steer, poor high-speed braking). |
+| **Mud** | `0.78×` | `0.74×` | `1.45` | `1.35` | Slick surface, zero Lift Damage, uses **100% Lift** for handling. |
+| **Water** | `0.22×–0.78×` (depth-scaled) | `0.33×–0.74×` (depth-scaled) | `1.45` | `1.35×`–`4.32×` | Runtime surface override over water pools. Behaves as Mud, but cuts speed proportionally to how deep the car is submerged. Driving half the car's height underwater without an intact **Snorkel** causes an instant DNF (`ATTEMPTED FISHING MINIGAME`), treated as a normal wreck. |
+| **Boost Pad** | `1.38×` | `1.40×` | `6.5` | `0.35` | Triggers a free `0.85s` speed boost (`0.6s` cooldown) when grounded. |
+| **Pit Strip (+)** | `0.98×` | `0.98×` | `7.0` | `0.55` | Restores Integrity at **+42/s** while grounded; manual boost disabled here. |
+| **Barrier Wall** | `0.45×` | `0.50×` | `4.0` | `2.50` | Car-height physical wall (`7.5` units tall). Bounces car back toward road center and deals weight- and speed-scaled **Impact Damage** (`6 × weightFactor^1.35 × speedMult`, `0.35s` cooldown; heavier cars take more damage). Can be jumped over if airborne above wall top. |
+| **Out of Bounds** | `0.00×` | `0.00×` | `4.0` | `3.00` | Instant vehicle explosion on ground contact/landing. |
+
+### Weather & Mud Zones
+- **Daily career weather**: a day after a dry day has a **1 in 5 (20%)** chance to be a **rain day**; a day after a rain day has a **30%** chance, so wet spells can run several days in a row (about 22% of days rain overall). The server rolls the forecast **7 days ahead** (today + the next 7 days); a rolled day never changes. The Office **Calendar** shows a sun or rain-cloud icon on every forecast day, and a rain day adds a **RAIN TODAY** line to that morning's Morning Report.
+- **Contests, Tournaments, and Time Trials** run in that day's weather: on a rain day every one of them (every Tournament round included) runs wet. Time Trial leaderboards stay a single shared board per map regardless of weather. **Online** races always run **Clear**.
+- Lighting (day/dusk/night ambient, headlights, skybox) follows the **career clock** — Contests at **7:00 PM**, Tournament rounds at their start hour, Time Trials at the current clock.
+- **Practice** can still pick Clear / Rain / Night / Hell for local free-runs (no leaderboard).
+- When rain weather is active (Practice, or a career rain day), each map activates its dedicated **mud overlay layer** (`*-mud.png`), combining intentional map-specific mud traps (apex puddles, split-lane strips, shortcut bogs, and basin crossings) with organic scattered mud puddles while preserving walls, Start/Finish, Pit Strips, and Boost Pads.
+- Rain races feature an overcast skybox, falling rain streaks, darkened wet terrain with visible mud zones on both the track and minimap, slick **Wet Asphalt** handling (favoring light, high-handling cars over heavy, low-handling builds on paved sections to balance heavy/lifted builds' advantage in **Mud**), and full **Mud** physics, AI routing, and squelch audio.
+
+### Off-Road Lift Damage
+On **Dirt**, **Rocks**, and **Rough Off-Track**, Integrity wear is decoupled from surface speed and scales with:
+- Speed (`speed^1.85`, so slowing down significantly reduces damage),
+- Terrain pitch angle, sudden pitch changes, and cross-slope,
+- Surface multiplier (`1×` Dirt, `2×` Rocks / Off-Track),
+- Reduced by **Lift Armor**.
+
+On **Dirt**, wear follows slope roughness (`|lateral slope|`, pitch change, and a smaller share of steady pitch). A clean groove run barely wears the car. Rippled mound flanks bottom out low-lift builds. Rocks and off-track shoulders keep a higher baseline.
+
+### Dirt Groove vs Mounds
+Winding dirt sections are a depressed rut with rippled mounds on either side. Both are still the Dirt surface; physics tells them apart from the heightmap.
+
+- **In the groove** (low roughness): packed-dirt speed near `0.94×`, light camber that centers a low-lift car, and very little lift wear.
+- **On the mounds** (high roughness): speed blends back toward the old lift curve (`0.58×` at no lift up to `1.18×` at full lift), then drops further by up to about `24%` when roughness exceeds wheel torque per weight. The same roughness is also mass-scaled resistance subtracted from wheel torque. Drag rises with the speed ratio. A car in 4th/5th bogs. A high-torque truck holds more speed.
+- Roughness does not create a new surface, and track images are unchanged.
+
+---
+
+## 5. Integrity, Turbo Boost, Armor & Wrecking
+
+### Integrity & Pit Strips
+- Every racer starts with **100 Integrity**, except as below.
+- **Track POI integrity**: Arriving at a Cedar Valley track POI records each player car's current Integrity. Every **Contest** race and every **Tournament** round started there begins at that recorded value, for the car that was driven in. Other cars from the race pool (cargo, trailer, Pit Girl Tow) start at 100. Leaving the POI puts the world car back at the recorded value. **Time Trials always start at 100.**
+- **Cedar Valley Garage** resets all vehicle Integrity to **100**, however you arrive there: driving into the garage POI, either TOW HOME, or returning to the hub after a race.
+- **Pit Strips** are the **only** way to restore Integrity during a race (`+42/s` while grounded).
+
+### Turbo Boost
+- **Manual Boost**: Available while grounded, off Pit Strips, and with Integrity `> 8`. Consumes **25.5 Integrity/s** (reduced by **Wear Armor**, up to `70%`) while adding full-authority engine power (`3.0×`, or `1.65×` while **Drifting**) through the drivetrain—scaling wheel torque, acceleration, hill-climb push, and dirt resistance naturally with gearing, mass, and surface traction up to a boosted gear speed cap (`min(1.42, gearCap × 1.25)`, or `min(1.24, gearCap × 1.12)` while drifting). Boost never adds speed mid-air.
+- **Boost Pads**: Grant `0.85s` of free grounded power boost with zero Integrity cost.
+
+### Armor Types
+Builds have three independent damage-mitigation stats:
+1. **Lift Armor** (up to **92%**): Reduces Dirt/Rocks/Off-Track Lift Damage. Derived directly from the **Lift** stat (`liftNorm × 0.78`).
+2. **Impact Armor** (up to **70%**): Reduces Barrier Wall hits, unclimbable hill and berm impacts, slope-matched landing damage, dynamic boulder impacts, and car-to-car collision damage. Comes from the Full-Size Truck chassis, Leaf Springs, Heavy Straight Axles, Hydraulic Assist Steering, 40" Crawler Tires, and armor options (**Stinger Bumper**, **Rock Sliders**, **Panel Armor**, **Roll Cage**) (`~3.9%` per point, capping at `18` raw points).
+   - *Design Note (Weight Tradeoff)*: Heavy Impact Armor parts intentionally trade wall-impact resilience for combat and obstacle-clearing mass. Because immovable **Barrier Walls** scale damage up with vehicle weight (`weightFactor^1.35`), stacking heavy armor increases wall-hit self-damage and braking distance; however, that same added weight benefits movable collisions—heavier armored rigs take **less** damage from and deal **more** damage to other cars, and absorb/punt movable **Rock Boulders** the same way (via boulder-to-car weight ratio and mass-weighted impulse).
+3. **Wear Armor** (up to **70%**): Reduces continuous **Overweight** wear damage, weight-scaled **Drift Wear**, and **Manual Boost** Integrity drain. Comes from Drum Brakes, Leaf/Spring/Bypass Suspension, Straight/Heavy Axles, Pitman/Hydro Steering, Heavy Diesel, 36"/40" Tires, and offroad/armor options (`+14%` per point).
+
+### Car-to-Car Collisions
+- Racers collide horizontally within `9.5` world units (skipped if vertical separation `> 10` units, allowing jumps over other cars).
+- Collisions apply a **mass-weighted elastic impulse** (heavier vehicles budge less while lighter vehicles are pushed harder) and deal `6–27` base Integrity damage (scaled linearly up to ~50 MPH closing speed), multiplied by **opponent-to-self weight ratio** (`0.40×–2.25×`, so heavier cars take less damage and lighter cars take more) and mitigated by **Impact Armor** (`0.22s` cooldown).
+
+### Rock Boulders
+- At race/map spawn, boulders of varying random size (`0.55×–1.55×`) spawn across all **Rocks** (`SURFACE_TYPES.ROCKS`) terrain (deterministic for seeded Time Trials & Tournaments).
+- Each boulder's weight scales with its size (`0.77–5.11` weight factor): light boulders are punted away with noticeable recoil/damage, while massive boulders hit like a solid wall.
+- Integrity damage scales with impact speed, **boulder-to-car weight ratio** (`0.35×–2.65×`, capped at `42`), and **Impact Armor** (`0.22s` cooldown). Airborne vehicles can jump cleanly over boulders.
+- Once hit, a boulder immediately stops colliding with all vehicles, slides to a stop (no rolling physics), and despawns **1.0 second** after coming to rest.
+
+### Map Scenery Layer
+- Every map has a color-coded **scenery layer** PNG (`assets/track-scenery.png` or `assets/maps/<id>-scenery.png`) where each filled circle encodes a sprite's world `(x, y)` center and collision/footprint radius, and filled blue regions encode water pools:
+  - **Static Boulders** (`[255, 140, 0]` orange): Uses the same 16-bit boulder graphics as dynamic boulders, but permanent and immovable.
+  - **Trees** (`[20, 160, 40]` forest green): 4-variant 16-bit evergreen/canyon pine sprites, permanent and immovable.
+  - **Grass Tufts** (`[180, 255, 60]` lime green): 4-variant 16-bit grass/scrub tuft sprites, decorative only (no collision).
+  - **Water Pools** (`[30, 144, 255]` dodger blue): Flat horizontal water planes placed outside the driveable area (`OUT_OF_BOUNDS`) with no collision. Each pool **self-levels** by dropping its flat plane elevation to the minimum terrain height along its rim edges so all edges sit cleanly under the terrain surface.
+- All maps populate biome-appropriate scenery outside the track area (`OUT_OF_BOUNDS`). Collision is **never** calculated for scenery outside the track zone, grass tufts, or water pools; only static boulders and trees placed inside the track zone enter `track.collidableScenery`.
+
+### Map Structures
+- Maps may list **structures** in `mapDef.structures` (edited with the Map Editor's **Structures** mode). Each is a 4-sided building with a rectangular footprint (four right angles): `x, y` center, `width`, `depth`, `angle` (degrees; the editor snaps to **15°**), wall `height`, roof `peakHeight` (`0` = flat), `ridgePos` (`0–1` peak line position across the depth, shown in the editor as a **Peak Center Offset** slider from `−100%` to `+100%`; at either end the wall on that side extends up to the peak, giving a shed roof). The peak line always runs parallel to the width sides; rotate the structure to turn it (legacy `ridgeAxis: 'depth'` entries are converted to the equivalent rotated form), `wallTexture` / `roofTexture` (image files in `public/assets/structures/`) and `texScale` (world units per texture tile).
+- **Per-wall textures**: optional `walls: { front, back, left, right }`, each `{ texture?, fit? }`. A wall without its own `texture` uses `wallTexture`. **Front** is the rotation-handle side (the editor labels the walls F/B/L/R); left and right are as seen standing outside facing the front. `fit: true` stretches one copy of the image across the whole wall (left→right, from the wall's highest point down to the base), for signs and facades, instead of tiling it every `texScale` units. Gable/shed tops are cropped from the stretched image.
+- **Presets**: the editor's Preset menu applies a saved look. **Cedar Valley Garage** is a 72×48 building with 27-unit walls and a 12-unit centered gable. It uses barn-red board-and-batten siding (`cvg-siding.png`), a fitted front facade with the "CEDAR VALLEY GARAGE" sign, two roll-up bay doors and an office door (`cvg-front.png`, 256×96), windowed gable ends (`cvg-side-windows.png`) and a forest-green standing-seam metal roof (`cvg-roof.png`). `npm run generate-structure-textures` creates all of these.
+- **Ground seating**: the base sits at the **lowest terrain point** under the footprint (`baseZ = minGround − 0.35`), so walls always reach into the ground and nothing can be seen or driven underneath. Eaves sit at `baseZ + height`, raised if needed to clear the highest ground point under the footprint; the peak line sits at `eaves + peakHeight`.
+- **Headlights**: vehicle headlights and LED light bars light up walls and roofs with the same beam cone, range and color as the ground. Only surfaces facing the lamp are lit, and the light fades with height above it.
+- **Collision**: structures are solid. A car whose center enters the footprint (grown by `3.5` units) while below the roof line minus `0.5` is pushed back out of the side it crossed. The into-wall velocity is reflected at `0.35` restitution, the sliding velocity keeps `82%`, and impacts faster than `22` units/s deal the same weight- and speed-scaled **Impact Damage** as Barrier Walls (`6 × weightFactor^1.35 × speedMult`, using the into-wall speed, `0.35s` cooldown, mitigated by Impact Armor). A car that is airborne above the roof lands on it and can drive across it (`track.getHeightAt` includes roofs). Hit boulders bounce off structures too.
+- **AI**: bots treat structure footprints as wall-severity obstacles in lane planning and count them as obstacles when stalled against them.
+
+### Dummy Cars
+- Maps may list parked **dummy cars** in `mapDef.dummyCars` (Map Editor **Dummy Cars** mode): `{ x, y, angle, vehicle, color? }`. `angle` is the heading in degrees (`0` = facing +x; the editor snaps to **15°**). `vehicle` is any `VEHICLES` id or `mom_minivan` and picks the body sprite and paint. The optional `color` (`[r, g, b]`) repaints it. Dummy cars never move or drive.
+- They draw with the chosen vehicle's 16-angle sprite and sit on the highest ground under them (roofs included).
+- **Collision**: a car-length capsule made of two circles (radius `4.25`, `±3` units along the heading). They are static obstacles in the same system as trees and static boulders: the racer is pushed out, inward velocity is reflected and damped, and Impact Damage applies with Impact Armor mitigation. Hits spray paint and glass chips. Racers airborne more than `1.5` units above the `8`-unit roof clear them. AI bots steer around them, and the online server builds the same collision from the map.
+
+### Progressive Part Breakage & Wrecking
+- Touching **Out of Bounds** or submerging half the vehicle's height in **Water** without an intact **Snorkel** (`ATTEMPTED FISHING MINIGAME`) explodes the vehicle immediately (treated as a normal wreck: DNF, 0 Tournament points) and breaks **1–3 random intact parts** (at least 1 required part if any remain). In Cedar Valley these breaks are never free-repaired by the blue tow.
+- Dropping below **0 Integrity** (non-OOB) does **not** immediately wreck the vehicle. Instead, **1 random intact installed part** (required or optional) breaks, an on-screen HUD alert announces the broken part and its effect, and the vehicle regains **+25 Integrity** (for a required part) or **+10 Integrity** (for an optional part). This repeats until no intact parts remain, at which point the vehicle officially wrecks (`WRECKED!` / `BREAK DOWN!`).
+- **Broken Part Stat Rule**: Every broken part loses all positive (`+`) stat benefits and special features (e.g., Light Bar / La Cucaracha Horn / Snorkel), keeps all negative (`-`) stat penalties, and keeps its full weight.
+- **Per-Slot Mechanical Failures**:
+  - **Engine**: No power/torque output, `0.0K RPM`, and engine audio is silenced.
+  - **Transmission**: Automatics lose all power/torque output; Manuals lose **1 random gear (1–5)** and automatically skip over the lost gear when shifting.
+  - **Steering**: Steering locks at the exact steering input position when it broke (randomized at start in Practice).
+  - **Front / Rear Axle**: Negates all **Wear Armor** (`0%`). Additionally changes driven-axle behavior:
+    - *Front Axle*: `FWD` loses all power/torque; `AWD`/`4WD`/`2/4WD` becomes `RWD` (`2WD`).
+    - *Rear Axle*: `RWD` loses all power/torque; `AWD`/`4WD`/`2/4WD` becomes `FWD`.
+    - *Both Axles*: All drivetrains lose power/torque.
+  - **Drivetrain**: No power/torque output.
+  - **Front Brakes**: No braking deceleration or brake oversteer recovery.
+  - **Rear Brakes**: No drifting.
+  - **Tires**: Randomly pulls/drags the car toward the left or right side while moving.
+  - **Front or Rear Suspension**: Breaking either suspension negates all **Lift** and **Lift Armor** (`0%`).
+- **AI Auto-Forfeit**: AI rivals automatically forfeit **3 seconds** after losing power/torque output or steering.
+- **Persistence & Forfeit**: Parts broken during Time Trial, Contest, Tournament, or Online races remain broken on your career save even if you **Forfeit** or finish the race. Broken parts stay attached to the build until removed or repaired in the Garage (and in Tournaments you can switch to another eligible backup rig between rounds).
+- **Tournament Spare-Part Swap**: After each non-final round of a 1P tournament started from a track POI (whether you finished or wrecked), every broken part on your race car is swapped for an intact spare of the same slot from the race pool, if one fits (it must pass the part's requirements and not duplicate another installed part). Highest quality wins, then highest Rainforest price. The broken part takes the spare's place in that cargo container, so cargo use does not change. This happens **before** Pit Girl Repair.
+- **Tournament Pit Girl Repair**: Between Tournament rounds (offline or online), whether you **finish, DNF, or forfeit**: first every broken part is swapped for an intact spare of the same slot from your race inventory (POI tournaments), then Pit Girl fixes **1** remaining broken part (a required part first, otherwise an optional one). Only then is the vehicle checked for next-round legality; if it is legal you can continue.
+
+---
+
+## 6. Vehicle Builds, Parts & Quality System
+
+### Quality Tiers
+Every chassis and part has a quality tier that scales both its positive and negative stat effects, price, and breakage risk during failed mechanic checks:
+
+| Quality | Positive Effects (`+`) | Negative Effects (`-`) | Cost Mult | Break Chance on Failed Check |
+| --- | --- | --- | --- | --- |
+| **LOW** | `0.70×` | `1.35×` | `0.60×` | `50%` |
+| **STANDARD** | `1.00×` | `1.00×` | `1.00×` | `35%` |
+| **HIGH** | `1.35×` | `0.65×` | `1.70×` | `20%` |
+
+### Chassis Catalog
+
+| Chassis | Examples | Base Cost | Base Weight | Max Weight | Raw Effects |
+| --- | --- | --- | --- | --- | --- |
+| **Cars** | Impreza / Miata / Civic | `$1,600` | `1,650 lbs` | `3,600 lbs` | `+2 HND, +2 PWR, -2 LIFT` |
+| **2-Door Compact** | Wrangler / FJ | `$1,800` | `2,200 lbs` | `4,550 lbs` | `+1 HND, -1 LIFT` |
+| **4-Door SUV** | Cherokee / 4Runner / Explorer | `$2,000` | `2,800 lbs` | `5,900 lbs` | Neutral |
+| **Full-Size Truck** | Tacoma / Ram 1500 / F-150 | `$2,200` | `3,500 lbs` | `7,900 lbs` | `-1 HND, -1 PWR, +1 LIFT, +1 TRQ, +1 IMP ARM` |
+
+### Part Slots & Catalog
+A build has **11 Required Slots** (1 part each) and **1 Unlimited Options Slot** (stack multiple optional upgrades within your chassis weight budget):
+
+- **Front Suspension**: *Front Leaf Springs* (`+2 LIFT, -2 HND, +1 WEAR ARM, +1 IMP ARM`, 165 lbs, C0), *Front Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Front Coilovers* (`+2 HND, -1 LIFT`, 115 lbs, C2), *Front Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, 155 lbs, C3)
+- **Rear Suspension**: *Rear Leaf Springs* (`+2 LIFT, -1 HND, +1 WEAR ARM, +1 IMP ARM`, 165 lbs, C0), *Rear Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Rear Coilovers* (`+2 HND, -1 LIFT`, 115 lbs, C2), *Rear Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, 155 lbs, C3)
+- **Front / Rear Axles**: *Independent Axle* (`+2 HND, -1 LIFT`, 110/120 lbs, C1), *Straight Axle* (`+1 LIFT, +1 WEAR ARM`, 250/270 lbs, C1), *Heavy Straight Axle* (`-1 HND, +1 LIFT, +2 WEAR ARM, +1 IMP ARM`, 440/460 lbs, C2)
+- **Front / Rear Brakes**: *Drum Brakes* (`-1 HND, +1 WEAR ARM`, 60/55 lbs, C0), *Disc Brakes* (`+1 HND`, 42/38 lbs, C1)
+- **Steering**: *Rack and Pinion* (`+2 HND, -1 LIFT`, 40 lbs, C2), *Pitman Arm* (`+1 LIFT, +1 WEAR ARM`, 75 lbs, C1), *Hydraulic Assist Steering* (`+1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, 110 lbs, C3)
+- **Engine**: *Inline-4 Engine* (`+1 HND, +2 PWR, +1 TRQ`, 310 lbs, C1), *V6 Engine* (`+3 PWR, +3 TRQ`, 490 lbs, C2), *Performance V8 Engine* (`-1 HND, +5 PWR, +3 TRQ`, 660 lbs, C3), *Heavy Diesel Engine* (`-2 HND, +2 PWR, +6 TRQ, +1 WEAR ARM`, 860 lbs, C3)
+- **Tires**: *28" Street Tires* (`+2 HND, -1 LIFT, -1 TRQ`, 160 lbs, C0), *32" All-Terrain Tires* (`+1 LIFT`, 260 lbs, C1), *36" Mud-Terrain Tires* (`-2 HND, +2 LIFT, +2 TRQ, +1 WEAR ARM`, 400 lbs, C2), *40" Crawler Tires* (`-3 HND, +3 LIFT, +3 TRQ, +1 WEAR ARM, +1 IMP ARM`, 560 lbs, C3)
+- **Transmission** (Manual = 5-speed + R, 160 lbs, C1; Auto = 4-speed + R, 240 lbs, C2; Overdrive Auto = 5-speed + R, 240 lbs, C2, higher cost):
+  - *High-Gear* (`+3 PWR, -3 TRQ`)
+  - *Med-Gear* (Neutral)
+  - *Low-Gear* (`-3 PWR, +3 TRQ`)
+- **Drivetrain**:
+  - *Front-Wheel Drive* (`-1 HND, +1 PWR, +1 WEAR ARM`, 85 lbs, C0, `FWD`)
+  - *Rear-Wheel Drive* (`+2 HND, +1 PWR`, 140 lbs, C1, `RWD`)
+  - *Full-Time AWD* (`+1 HND, +2 TRQ`, 210 lbs, C2, `AWD`)
+  - *4WD Transfer Case* (`-2 HND, +1 LIFT, -1 PWR, +3 TRQ, +1 WEAR ARM, +1 IMP ARM`, 270 lbs, C2, `4WD`)
+  - *Selectable 4WD* (`+1 LIFT, +2 TRQ, +1 WEAR ARM, +1 IMP ARM`, 300 lbs, C3, `2/4WD` mid-race toggle)
+- **Options (Unlimited)**:
+  - *Sway Bars* (`+2 HND, -2 LIFT`, 55 lbs, C1)
+  - *Long Arms* (`-1 HND, +2 LIFT, +1 WEAR ARM`, 145 lbs, C2)
+  - *Diff Lockers* (`-2 HND, +3 TRQ`, 115 lbs, C2)
+  - *Slip Yoke Eliminator* (`+1 HND, +1 LIFT, +1 WEAR ARM`, 75 lbs, C3)
+  - *Stinger Bumper* (`-1 HND, +1 WEAR ARM, +2 IMP ARM`, 210 lbs, C1)
+  - *Rock Sliders* (`-1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, 190 lbs, C1)
+  - *Panel Armor* (`-1 HND, +2 WEAR ARM, +2 IMP ARM`, 260 lbs, C1)
+  - *Turbocharger* (`+3 PWR`, 65 lbs, C3)
+  - *Supercharger* (`+1 PWR, +3 TRQ`, 115 lbs, C3)
+  - *Cold Air Intake* (`+1 PWR`, 25 lbs, C0)
+  - *Roll Cage* (`+1 HND, +1 WEAR ARM, +2 IMP ARM`, 180 lbs, C2)
+  - *Skid Plate* (`+1 LIFT, +2 WEAR ARM`, 130 lbs, C1)
+  - *Light Bar* (`WIDE LED BEAM`, 25 lbs, C1)
+  - *La Cucaracha Horn* (`LA CUCARACHA HORN`, 15 lbs, C0)
+  - *Snorkel* (`DEEP WATER INTAKE` — prevents underwater DNF when submerged ≥ half vehicle height, 20 lbs, C1)
+
+### Weight & Stat Scaling
+- Raw stat totals are converted into normalized `0..1` physics factors (`Handling`, `Lift`, `Power`, `Torque`) via `STAT_NORM_CONFIG`, and displayed **1.0★–5.0★** ratings map directly from those same physics norms (`1.0★` = physics floor, `5.0★` = physics cap): `Handling` (`-12.5` to `+17.2`), `Lift` (`-5.8` to `+15.0`), `Power` (`-7.3` to `+13.8`), and `Torque` (`-8.3` to `+15.5`).
+- Physics weight is calibrated around **4,600 lbs** (`weightFactor = clamp(totalWeight / 4600, 0.65, 1.60)`). Wheel torque is divided by that weight, and rolling, grade, and dirt resistance scale up with it, so lighter builds accelerate faster (reflected in the Garage `LAUNCH` MPH/s readout). Rated top speed scales lightly with weight (`weight^(−0.10)`) and is driven by Engine Power (`1 + powerDelta × 0.40`), while Torque governs low-speed pull, hill climbing, and reaching top speed under resistance. Lighter builds also turn and brake faster and take less **barrier-wall** impact damage, while heavier builds carry more coasting inertia, take **less** damage (and deal **more**) in car-to-car collisions and movable **Rock Boulder** hits, and take **more** damage when slamming into immovable walls. Dirt berms, unclimbable terrain steps, and hard landings do **not** scale their impact damage with weight; they scale with low Lift. A heavy rig still needs real torque to accelerate and to hold speed on rough dirt.
+- **Cargo Mass**: Outside of races, `totalWeight` includes chassis + installed parts **plus** every part in the vehicle bed and every part/chassis in an attached trailer (a hauled chassis adds its own installed weight and any cargo still loaded on it). When a race/tournament/contest starts, vehicle cargo, any installed trailer option, and that trailer's cargo are parked for the session (`EXTRA_PARTS` / race extras stash) and the race build runs without them; they are available again after the race or tournament ends.
+- **Overweight Penalty**: If `totalWeight > maxWeight`, effective mass for the torque budget becomes `weight × (1 + overweight × 0.5)` and rated top speed is cut by `overweight × 0.28`. Handling and braking are also reduced, and the vehicle takes continuous **Overweight Wear Damage** to Integrity while moving above **1 MPH** (mitigated by Wear Armor; no wear while sitting still).
+
+---
+
+## 7. Garage & Mechanic Skill Checks
+
+The Garage features a radial part wheel around a spinning 16-angle turntable preview of the build (accessible in **View-Only** mode while paused or mid-tournament).
+
+### Garage Bays & Space
+- Garages are measured in **Bays**; players start with **1 Bay**.
+- **1 Bay** holds **12 parts** of space.
+- Each **chassis / build** uses **8 parts** of space, and each loose part in inventory (including parts listed on FaceSpace) uses **1 part** of space.
+- Players cannot buy new parts or vehicles, or remove parts from a build into inventory (including **Break Down Build**), unless they have enough free garage space—with one anti-deadlock exception: if the garage is full with **only cars** (`0` loose parts in inventory), players may go **over the garage limit by 1** when removing a single part.
+- Players can own at most **5 vehicles** at a time, regardless of how much garage space is available.
+- For single-part (required) slots, an installed part must be removed before a new part can be installed in that slot.
+- A vehicle cannot have two copies of the same part catalog id installed at once, even at different qualities (Options still allow many different parts).
+- Broken parts stay attached to the vehicle and offer two options: **Remove** (into inventory, requiring free garage space, for standard repair) or **Repair In-Place** (without removing, requiring the same number of questions as removing and installing: **2 to 8** in a row).
+- Additional **Garage Bay** upgrades can be purchased under the **Tools** tab on **Rainforest.com** starting at **$4,000** and increasing by **+$4,000** each level (`$4,000` / `$8,000` / `$12,000` / `$16,000`, up to **5 bays** max / `60` part spaces).
+- **Mechanic Tools** (Ratchet Set, Mig Welder, Jack Set) are inventory-only items bought from Rainforest **Tools** (Low/Std), Ace's Hardware (Low/Std at **1.25×**), and Mark's Precision Parts (High). Rainforest prices are quality-priced (`baseCost` `$270` → Low **`$300`** / Std **`$500`** / High **`$850`**). They occupy **1** garage space each, show as display-only icons in free space below the Garage **BAYS** card (not selectable/inspectable), cannot be installed on a vehicle, and can be listed on FaceSpace like normal parts.
+
+### Skill Check Rules
+- **Installing**, **Removing**, or **Repairing** a part triggers a **Mechanic Skill Check** backed by QuizBank mastery questions. When the player is in a Formbar class (and the class is not using a teacher quiz override URL), each answered question is graded by QuizBank and advances that student's `task_mastery`. Teacher override URLs and out-of-class `DEFAULT_URL_PICK` questions are graded locally and do not write mastery. Each answer costs **1 career hour**. If midnight falls in the middle of a check, remaining questions still run (clock continues 12:00 AM, 1:00 AM, …); when the action succeeds or fails the day ends and the player is returned to Cedar Valley Garage with the next morning at **8:00 AM**.
+- **Required Correct Streak** depends on part complexity (`C0`–`C3`):
+  - Install / Remove: `complexity + 1` questions (**1 to 4** in a row).
+  - Repair Broken Part (in inventory): `complexity + 2` questions (**2 to 5** in a row).
+  - Repair In-Place (attached to vehicle): `2 × (complexity + 1)` questions (**2 to 8** in a row, equal to Remove + Install without the separate Repair check), no garage space required. Upon completing the skill check, Repair In-Place rolls a flat **30% Break Chance** regardless of part quality; if it breaks, the part stays broken and installed.
+- **Mechanic Tool Discounts** (no stacking; floor **1** question; applied before class complexity multiplier):
+  - **Ratchet Set**: Remove actions cost **1** fewer question.
+  - **Mig Welder**: Repair (inventory) and Repair In-Place actions cost **1** fewer question.
+  - **Jack Set**: Install actions cost **1** fewer question.
+  - If multiple copies of the same tool type are owned, only the **highest quality** copy is used (still only **-1**).
+  - FaceSpace-listed tools do not apply until the listing is cancelled.
+  - When a matching tool is used (including when the streak was already 1 and cannot drop further), it rolls a tool **Break Chance** by quality (**Low** `10%` / **Std** `5%` / **High** `1%`). On break the tool is **deleted** from inventory (not repairable).
+  - **Break Down Build** is unaffected by mechanic tools.
+- **On Failure**:
+  - The action is aborted.
+  - For Install/Remove, the part rolls its quality's **Break Chance** (`50%` Low / `35%` Standard / `20%` High). If it breaks during Install, it is marked **Broken** in inventory; if it breaks during Remove, it is marked **Broken** and stays attached to the vehicle until removed to inventory for repair.
+  - Failed Repairs leave the part broken (it is not destroyed).
+- **Teacher Mode**: Accounts flagged as teachers automatically skip all skill checks.
+- **Break Down Build**: Strips **all** installed parts off the active build back to inventory in one action, requiring a **5-question** mechanic skill check. On failure, the breakdown is aborted and **1 random intact installed part** on the rig rolls its quality's Break Chance.
+
+---
+
+## 8. Economy & Marketplaces
+
+### FaceSpace (Used Market)
+- **Buying Used Rigs**: Offers 6 rotating used builds. Half are complete drivable rigs (`62%` of raw value); half are cheaper project rigs missing 1–3 required parts (`46%` of raw value), with a 45% chance to include 1–2 bonus optional parts. Listings refresh when the **career day changes**.
+- **Selling Parts & Bare Chassis**: Spare parts (`65%` of value if intact, `30%` if broken) and bare chassis with no parts attached (`42%` of value, must keep at least 1 build) can be queued for sale. When the day changes, each queued item has a **50% chance to sell** for cash.
+
+### Rainforest.com (New Retail)
+- Sells individual parts in **Low** and **Standard**, and bare chassis in **Standard** only, in **Cobalt** only (other colors only come from Formbar crates; builds cannot be repainted), at a steep **`1.85×`** retail markup. Parts and chassis are charged immediately and **ship in 2 days**, arriving at **12:00 PM** on the delivery day (queued in career `pendingShipments`). Ace's and Mark's do not sell chassis.
+- **Tools Tab**: Sells **Garage Bay** upgrades (`+12` part spaces per bay), starting at **$4,000** and increasing by **+$4,000** per level (`$4,000` / `$8,000` / `$12,000` / `$16,000`) for immediate delivery, plus inventory **mechanic tools** (Ratchet Set / Mig Welder / Jack Set) in Low and Standard quality at the normal Rainforest `1.85×` markup (`baseCost` `$270` → Low **`$300`** / Std **`$500`**). High tools are **`$850`** at Mark's.
+
+### Race Cash Payouts & Job Income
+- **Job (Build Submenu)**: Players start with a job. Endless QuizBank shift earning **`$25`** per correct answer by default (`$0` on incorrect answers). In-class mastery-path answers update QuizBank `task_mastery`. Missed-answer streaks persist when leaving and reopening the Job menu. Missing **3 questions in a row** fires the player; getting hired again (**Find New Job**) requires **5 correct answers in a row** with no cash payout. A hidden correct streak (default **20** in a row, teacher-adjustable) awards a raise (**+$5** per correct by default, also teacher-adjustable). Raise levels persist between sessions while employed; getting fired resets raises. Wrong answers reset the hidden streak only.
+- **Time Trial & Practice**: **`$0`** (no cash payout).
+- **Online Play (Online Tournament & Online Contest)**: **`$0`** entry fee and **`$0`** payout.
+- **Contests (Single Random-Map Race, Winner Takes All)**: Entry fee is paid upfront; **1st place** wins the prize (`$0` for 2nd–6th or DNF). Entry (`$50` base) and prize (`$150` base) scale by cup (`1×`/`2×`/`4×`) and class (entry: **Low** `0.60×`, **Std** `1.00×`, **High** `1.70×`; prize: **Low** `1.00×`, **Std** `1.62×`, **High** `2.04×`):
+  - **Green Circle Cup**: **Low** `$30` entry / `$150` prize — **Std** `$50` entry / `$245` prize — **High** `$85` entry / `$305` prize.
+  - **Blue Square Cup**: **Low** `$60` entry / `$300` prize — **Std** `$100` entry / `$485` prize — **High** `$170` entry / `$610` prize.
+  - **Black Diamond Cup**: **Low** `$120` entry / `$600` prize — **Std** `$200` entry / `$970` prize — **High** `$340` entry / `$1,225` prize.
+- **Offline Tournaments**: Entry fee is paid when starting; no per-round cash is awarded. Payouts are awarded only upon finishing the tournament, scaled by competition class (entry: **Low** `0.60×`, **Std** `1.00×`, **High** `1.70×`; payouts: **Low** `1.00×`, **Std** `1.62×`, **High** `2.04×`; 4th–6th finishers always receive half the entry fee back):
+  - **Green Circle Cup**:
+    - **Low Class**: `$150` entry — **1st:** `$1,500`, **2nd:** `$900`, **3rd:** `$500` (`$75` refund for 4th–6th).
+    - **Std Class**: `$250` entry — **1st:** `$2,430`, **2nd:** `$1,460`, **3rd:** `$810` (`$125` refund for 4th–6th).
+    - **High Class**: `$425` entry — **1st:** `$3,060`, **2nd:** `$1,835`, **3rd:** `$1,020` (`$213` refund for 4th–6th).
+  - **Blue Square Cup**:
+    - **Low Class**: `$300` entry — **1st:** `$3,000`, **2nd:** `$1,800`, **3rd:** `$1,000` (`$150` refund for 4th–6th).
+    - **Std Class**: `$500` entry — **1st:** `$4,860`, **2nd:** `$2,915`, **3rd:** `$1,620` (`$250` refund for 4th–6th).
+    - **High Class**: `$850` entry — **1st:** `$6,120`, **2nd:** `$3,670`, **3rd:** `$2,040` (`$425` refund for 4th–6th).
+  - **Black Diamond Cup**:
+    - **Low Class**: `$600` entry — **1st:** `$6,000`, **2nd:** `$3,600`, **3rd:** `$2,000` (`$300` refund for 4th–6th).
+    - **Std Class**: `$1,000` entry — **1st:** `$9,720`, **2nd:** `$5,830`, **3rd:** `$3,240` (`$500` refund for 4th–6th).
+    - **High Class**: `$1,700` entry — **1st:** `$12,240`, **2nd:** `$7,345`, **3rd:** `$4,080` (`$850` refund for 4th–6th).
+
+### Ledger (Hub → Receipts)
+Every cash movement is stored server-side as an itemized row in the SQLite `ledger_entries` table (no cap). The row is written in the same save as the money change. Amounts are signed: **+** is money in, **−** is money out.
+
+| Category | Source |
+|---|---|
+| **WINNINGS** | Tournament payouts (including 4th–6th half-entry returns) and contest prizes |
+| **SALES** | FaceSpace sales, one row per sold part or chassis |
+| **PURCHASES** | Rainforest/shop parts, chassis and tools, and FaceSpace rigs |
+| **ENTRY FEES** | Tournament and contest entry fees (−) and cancel refunds (+) |
+| **REPAIRS** | Shop repairs |
+| **JOB PAY** | Job answers. Same-day pay merges into one line with an `xN` answer count |
+| **ADJUST** | Dev-console and teacher money changes |
+
+- **Layout:**
+  - Category chips run across the top. `ALL` turns every category on, or off if they are all on already.
+  - The left third shows **Net Total**, **Gross In**, **Out** and a per-category breakdown for the selected categories. These are all-time totals.
+  - The right two-thirds lists the newest 500 matching line items.
+- **Controls:**
+  - Left/right moves between chips, and A toggles one.
+  - Moving **right past the last chip** (or pressing down) enters the list.
+  - In the list, up/down scrolls. Up at the top, or left, returns to the chips.
+  - B backs out.
+- Resetting the career clears the ledger. Migration 018 backfills existing saves from the old 80-receipt `career_json` ledger.
+
+### Calendar (Hub → Calendar)
+A wall calendar opens on the current month's photo (`public/assets/ui/calendar/<month>-year-<n>.png`, one per career month). After 1 second it scrolls down to the month grid. Down, A or a click skips the wait.
+- It opens on the current career month. You can view any month from **June (Year 1)** to **July (Year 2)**, the championship deadline.
+- **Sun–Fri** cells list that day's 7 PM contest map for each cup, color-coded Green Circle, Blue Square and Black Diamond. The weekday picks the map index (Sun = map 1 … Fri = map 6).
+- **Saturday** cells are stamped **TOURNAMENT** (enter by noon).
+- Today has a red outline. Past days are faded and crossed out.
+- A past day shows a **blue ribbon** if you won a contest that day, or a **gold trophy** if you won a tournament. Tournament wins from before dates were recorded (`career.tournamentWins`) have no trophy.
+- A **tree icon** beside the weather icon marks a day when a Rainforest.com delivery is due (noon). It clears once the order is delivered.
+- Weekdays carry over between months (June 1, Year 1 is a Sunday). In a month that needs six weeks, days 30 and 31 share a split cell with the day one week earlier (e.g. 24/31).
+- **Controls:** Left/right, a sideways swipe or the on-screen arrows change the month, on the photo or the dates. From the dates, Up selects BACK and Up again slides up to the photo (or swipe down / wheel up). Down, A, a tap, swipe up or wheel down returns to the dates. B, Escape or BACK returns to the hub.
+
+### Trophy Room (Hub → Trophies door)
+A full-screen menu with three parts (data from `GET /api/trophy-room`):
+- **Cup trophies:** one column per cup: Green Circle, Blue Square, Black Diamond and All Star (yellow star). The All Star Cup has no tournament yet, so it always shows as not won. You earn a cup's trophy by winning its tournament. The highest class you have won sets the metal: Low = **bronze**, Std = **silver**, High = **gold**. Until then it shows a faded **NOT WON YET**. Under each trophy is your tournament win count per class (LOW / STD / HIGH).
+- **Stats:** contests entered and won, tournaments entered and won, and **#1 Time Trial records** (leaderboards, any map and weather, where your time is the fastest).
+- **Contest wins:** every contest win, newest first, with the game date, cup, track, class and prize. The list scrolls (up/down, mouse wheel). B, Escape or BACK returns to the hub.
+- The server records the counts in `career.stats` and the win history in `career.contestWins` (newest 500 kept). An entry counts when the race starts, and a failed-start refund takes it back. A contest counts as won when P1 or P2 finishes 1st. A tournament counts as won when P1 or P2 is 1st in the final standings. For saves made before stats were tracked, tournament wins are seeded from cup clears, and entries are never shown below wins.
+
+---
+
+## 9. Cups, Tracks & Race Rules
+
+### Cups & Track Roster
+- **Green Circle Cup** (`1.0×` cash — `$2,430` Std 1st, 6 rounds, **7 laps/round** in Tournaments / 3 laps in Time Trial): Classic rallycross circuits with balanced terrain.
+- **Blue Square Cup** (`2.0×` cash — `$4,860` Std 1st, 6 rounds): 1.5× larger pro circuits featuring steep hills (`maxHeight` up to `72`), banked turns, rapid asphalt chicanes, and winding low dirt channels.
+- **Black Diamond Cup** (`4.0×` cash — `$9,720` Std 1st, 6 rounds): 2× scale extreme circuits (`2048px`, endurance `3072px`, `maxHeight` up to `96`) with towering summits, heavy boulder fields, deep winding dirt channels, and long technical layouts designed for fully built high-quality endgame vehicles.
+
+| Cup | Track | Size | Laps (TT / Tourn) | Par Time | Profile |
+| --- | --- | --- | --- | --- | --- |
+| Green Circle | **Canyon Rallycross** | `1024px` | 3 / 7 | `68s` | Balanced 50/50 asphalt & canyon dirt/rocks |
+| Green Circle | **Apex Shortcuts** | `1024px` | 3 / 7 | `65s` | Mostly asphalt with 2 rocky dirt shortcuts |
+| Green Circle | **Baja Bypass** | `1024px` | 3 / 7 | `62s` | Mostly rough dirt with 2 fast asphalt bypasses |
+| Green Circle | **Switchback Gorge** | `1024px` | 3 / 7 | `84s` | Relentless hairpins, balanced dirt & asphalt |
+| Green Circle | **Velocity Flats** | `1024px` | 3 / 7 | `64s` | Long top-speed straights, balanced surfaces |
+| Green Circle | **Grand Endurance** | `1536px` | 3 / 7 | `112s` | Large endurance circuit with 3 pit strips |
+| Blue Square | **Razor Shortcuts** | `1536px` | 3 / 3 | `102s` | 1.5× asphalt straights, chicanes & steep dirt shortcuts |
+| Blue Square | **Diablo Bypass** | `1536px` | 3 / 3 | `98s` | 1.5× steep winding dirt & technical asphalt bypasses |
+| Blue Square | **Serpent Gorge** | `1536px` | 3 / 3 | `132s` | 1.5× extreme switchbacks & steep gorge climbs |
+| Blue Square | **Velocity Ridge** | `1536px` | 3 / 3 | `100s` | 1.5× high-speed straights, chicanes & steep dirt ridges |
+| Blue Square | **Hourglass Pass** | `1536px` | 3 / 3 | `112s` | 1.5× hourglass crossing: narrow center dirt pass jumped by an asphalt pit-strip ramp |
+| Blue Square | **Titan Endurance** | `2304px` | 3 / 3 | `175s` | Colossal marathon with towering climbs & 3 pit strips |
+| Black Diamond | **Obsidian Basin** | `2048px` | 3 / 3 | `152s` | 2× balanced multi-quadrant canyon weave, towering climbs & rocks |
+| Black Diamond | **Dagger Cut** | `2048px` | 3 / 3 | `86s` | 2× sprawling asphalt loop with 3 steep, boulder-choked dirt shortcuts |
+| Black Diamond | **Cinder Bypass** | `2048px` | 3 / 3 | `88s` | 2× brutal volcanic dirt spine with 3 sweeping outer asphalt bypasses |
+| Black Diamond | **Fang Switchbacks** | `2048px` | 3 / 3 | `202s` | 2× relentless 14-hairpin drift labyrinth across asphalt & dirt |
+| Black Diamond | **Mach Canyon** | `2048px` | 3 / 3 | `146s` | 2× stacked 5th-gear asphalt drag corridors & steep dirt ridge return |
+| Black Diamond | **Abyss Marathon** | `3072px` | 3 / 3 | `262s` | Colossal 2× endurance marathon, 50/50 surfaces & 4 pit strips |
+
+### Laps, Sectors & Scoring
+- **Pre-race banter**: **Contest** and **Tournament** races (offline and online) hold on the grid for **3 seconds** before the 3-2-1 countdown. After the first second, a random character (Pit Girl, Gravel, Dusty, Mark or Ace) says a line over the radio. Every Tournament round gets one. Time Trials and Practice go straight to the countdown.
+- **Lead callout**: When a player starts a new lap in **1st**, Pit Girl waits for the next car to start that lap, then says **"You are about X seconds ahead"** (X is the gap rounded to a whole second, 1–10). A second line follows: 2+ seconds **"Hold them off!"**, 5+ **"You have some time."**, 8+ **"Bring it home!"** (also said on its own when the gap is over 10). The time update cuts off other radio lines and cannot be cut off itself. Losing 1st place first cancels it.
+- **Anti-Cheat Sectors**: Each lap requires passing three sequential track progress checkpoints (`t >= 0.22`, `t >= 0.48`, `t >= 0.74`) before crossing the start/finish line.
+- **Wrong Way**: Driving opposite the spline tangent at speed (`> 39` units/s) for **2 seconds** straight flashes a `WRONG WAY!` warning and plays a wrong-way voiceline. Shorter moments, such as turning on a bypass, do not trigger it.
+- **Tournament Points**: `1st: 10`, `2nd: 7`, `3rd: 5`, `4th: 3`, `5th: 2`, `6th: 1`, `Wrecked (DNF): 0`.
+- **Leaderboards & Top-5 Server Replays**: Persistent per-map top-5 boards stored in SQLite and seeded with 5 AI rival benchmarks (`0.94×` to `1.24×` par time). Every clean finish from a server-authorized race (Time Trial, Contest, Tournament round, or Public Online) posts to that track’s single shared board. The top 5 real (non-rival) server runs per track are saved as replay JSON files on server disk (`data/replays/`), with older runs pruned as faster runs displace them.
+- **Human Finish Window & AI Fast-Forward**: In multi-racer server-authorized races, once the first human cleanly finishes, remaining humans have **60 seconds** to finish before receiving a **no-part-break DNF**. Once all humans are done or DNF, any player may click **Next** to run an instant headless server simulation for the official AI standings/points/payout while clients continue displaying the AI racing live.
+
+---
+
+## 10. AI Drivers
+
+Tournaments feature 5 distinct AI rivals (*Canyon Runner*, *Dune Hawk*, *Ridge Crawler*, *Moab Viper*, *Apex Nomad*), each running a real weight-legal vehicle build across all 10 required slots + options whose chassis and every installed part match the selected competition class (**Low**, **Std**, or **High** quality). AI driving skill also scales by cup (**Green Circle** `1.00×`, **Blue Square** `1.05×`, **Black Diamond** `1.10×`).
+
+- **Build-Aware Route Planning**: At track forks (rocky dirt shortcuts or smooth asphalt bypasses), each AI simulates traversal time, expected Integrity wear, and stall risk using its own build stats and current Integrity to choose the optimal route (e.g., low-lift street builds avoid rocky shortcuts; lifted crawlers cut through them).
+- **Lookahead Lane & Overtake Optimization**: Evaluates candidate lateral lanes ahead using both the surface map and heightmap to avoid walls, grass, rocks, and unclimbable slopes, actively target Boost Pads, hug corner apexes/banking, cleanly pass nearby rivals, and proactively line up for available Pit Strips with priority scaling continuously by missing Integrity (including favoring main-track routes over shortcuts when low on Integrity).
+- **High-Pace Cornering, Drift-Boosting & Smart Boosting**: AI carries higher entry speeds into corners using drift carving and true braking zones, and aggressively uses turbo boost on straights, approaching Pit Strips, trailing the player, and during final-lap sprints while keeping a safety buffer in close traffic and on rough offroad terrain. Non-FWD bots also utilize simultaneous **drift-boosting** (`1.65×` power / `1.10×` corner cap) when off the brake, aligned around the curve, and clear of walls—budgeting combined manual-boost + weight-scaled drift wear (mitigated by Wear Armor), preserving integrity for upcoming jumps and straightaway boosts, and scaling aggressiveness across cup difficulty and bot skill tiers. Bots never boost mid-air or while on Pit Strips, and leaders stay on pace (only lightly easing if more than `0.55` laps ahead).
+- **General Ramp & Jump Awareness**: `Track` automatically detects ramps, wall-crossing jumps, and intersecting underpasses from surface and heightmap geometry. Bots boost while heading toward jumps, steer off Pit Strips during jump approaches so boost is not blocked, and detect missed jumps to recover and go around again (following intersecting underpasses or backing up for a run-up).
+
+---
+
+## 11. Modular Vehicle Parts Plugin Architecture & Garage Studio
+
+Full Send's vehicle parts are implemented as self-contained, auto-discovered ES modules under `public/src/parts/<category>/<part_id>.js`. Adding a new part requires only dropping a module file into the matching category folder (or creating it in Garage Studio) — no registry edits, switch statements, or core engine changes are needed.
+
+### Directory Layout & Auto-Discovery
+- **Categories**: `suspension/`, `axles/`, `brakes/`, `steering/`, `engines/`, `tires/`, `transmissions/`, `drivetrains/`, `options/`.
+- **Node.js Discovery** (`public/src/parts-registry.js`): Walks `public/src/parts/**/*.js` directly on disk, verifies real paths remain inside the trusted `parts/` root, sorts lexicographically, and imports each module.
+- **Browser Discovery**: Express serves `GET /parts-manifest.json` (`app.js`, `tools/balance-sim/server.mjs`, `tools/garage-studio/server.mjs`); the client validates each relative path against `/^parts\/[a-z0-9_-]+\/[a-z0-9_]+\.js$/` and dynamically imports all modules in parallel.
+- **Startup Validation**: Every module is validated for unique `id` (matching filename stem), valid `slot`, non-negative `baseCost`/`weight`, integer `complexity` (`0..3`), finite `effects`, and valid hook domain/name declarations.
+
+### Part Module Interface (`PartDefinition`)
+Ordinary stat-based parts only need metadata and `effects`:
+- `id` (string, required): Unique identifier matching filename (`<id>.js`) and persisted player saves.
+- `slot` (string, required): Slot key (`frontSuspension`, `rearSuspension`, `frontAxle`, `rearAxle`, `frontBrakes`, `rearBrakes`, `steering`, `engine`, `tires`, `transmission`, `drivetrain`, `options`, or inventory-only `tool`).
+- `category` (string, required): Category subdirectory name (`tools` for mechanic tools).
+- `required` (boolean, required): `true` for required slots, `false` for `options` / `tool`.
+- `name` (string, required): Display name.
+- `baseCost` (number, required): Base retail benchmark before quality & Rainforest multipliers.
+- `weight` (number, required): Weight in lbs.
+- `complexity` (integer `0..3`, required): Skill check complexity tier.
+- `effects` (object, optional): `{ handling, lift, power, torque, wearArmor, impactArmor }` (forbidden on `tool` parts).
+- `meta` (object, optional): Slot metadata such as `{ transmissionMode, maxGears }`, `{ drivetrainMode }`, or tool `{ toolAction: 'remove'|'repair'|'install' }`.
+- `featureLabels` (string[], optional): Extra UI summary badges shown in Garage & Marketplaces.
+- `capabilities` (object, optional): Declarative flags synced in online snapshots and queryable via `hasRacerCapability()` / `getRacerCapability()` (e.g. `deepWaterIntake`, `ledLightBar`, `customHorn`).
+- `requirements` (object, optional): `{ chassisIds?, minQuality?, incompatiblePartIds? }` checked by `checkPartRequirements()`.
+- `hooks` (object, optional): Separated strictly into `hooks.sim` (authoritative deterministic) and `hooks.cosmetic` (client-only visual/audio).
+
+### Plugin Hook System (`public/src/part-hooks.js`)
+Hooks are compiled once per racer at race init and recompiled only if a part breaks mid-race (`handleIntegrityDepleted()`), ensuring broken parts automatically detach all hooks and capabilities with near-zero 60 Hz overhead.
+
+**Authoritative Simulation Hooks (`hooks.sim`)** — Must be deterministic and isomorphic (never touch DOM, Web Audio, or `Math.random()`):
+- `onComputeBuildStats(ctx, stats)` — Adjusts computed build stats in `computeBuildStats()` (e.g. disc/drum brake factors).
+- `onBuildSpec(ctx, spec)` — Modifies derived vehicle spec in `applyBuildToSpec()`.
+- `onRaceInit(ctx, racer)` — Initializes deterministic per-racer plugin state on `racer.partState`.
+- `onPhysicsStep(ctx, racer)` — Runs at `phase: 'pre'` and `phase: 'post'` of each 60 Hz tick.
+- `onPowerAndTorque(ctx, value)` — Modifies `{ enginePower, torqueFlat, gearWheel, climbWheel }`.
+- `onAccelAndTopSpeed(ctx, value)` — Modifies `{ accel, maxSpd, activeGearCap }`.
+- `onTractionAndHandling(ctx, value)` — Modifies `{ effHandlingFactor, effLateralGrip, frontBrakeFactor, rearBrakeFactor }`.
+- `onSuspensionAndTerrain(ctx, value)` — Modifies `{ phase: 'surface', surfSpeedMult, surfAccelMult, surfDrag }` and `{ phase: 'waterSubmersion', submergedDepth, carHeight, fatalSubmersion }`.
+- `onFuelConsumption(ctx, value)` — Modifies `{ boostDrainRate, fuelBurnRate }` on `phase: 'boost'` or `phase: 'cruise'`.
+- `onDamageAndDurability(ctx, value)` — Modifies incoming `{ amount, reason }` on `phase: 'integrityDamage'` or `{ restoreIntegrity }` on `phase: 'partBreak'`.
+- `onRaceComplete(ctx, result)` — Runs when a racer finishes or wrecks.
+
+**Client-Only Cosmetic Hooks (`hooks.cosmetic`)** — Never executed on the authoritative server and must not mutate physics state:
+- `onVisualEffect(ctx, visual)` — Customizes client rendering (e.g. `kind: 'headlightBeam'` for LED Light Bar).
+- `onAudioEffect(ctx, audioEvent)` — Customizes client audio (e.g. `kind: 'horn'` for La Cucaracha Horn).
+
+### Execution Order, Priorities & Stacking Rules
+Each hook may be a plain function (default `{ priority: 0, mode: 'modify' }`) or `{ priority, mode, handler }`:
+- **Deterministic Sort**: `priority` ascending (`-100..100`) → `SLOT_PRIORITY_ORDER` → ASCII `partId`.
+- **Stacking Modes**:
+  - `override`: Evaluated first in **descending** priority order; the highest-priority override returning a defined (`!== undefined`) value replaces the result and short-circuits.
+  - `add`: Adds numeric delta(s) (scalar or matching object keys) to the running value.
+  - `multiply`: Multiplies numeric factor(s) onto the running value.
+  - `modify`: Receives `(ctx, currentValue, baseValue)` and returns the transformed value.
+
+### Standalone Advanced Garage Studio (`npm run garage-studio`)
+Runs a local workbench (`http://127.0.0.1:3004`, `tools/garage-studio/`) with two tabs:
+- **Vehicle Templates**: Loads, edits, clones, and saves shared templates in `public/data/vehicle-templates.json` (consumed by the main game's `AI_BUILD_TEMPLATES`, teacher test builds, `tools/balance-sim`, and headless balance tests) with live star bars, weight budget gauge, MPH/launch readouts, gearbox torque bars, and active hook badges.
+- **Part Browser & Editor**: Browses all auto-discovered part modules, edits metadata/stats/pricing with live economy previews, creates new part modules, and atomically writes updates back to `public/src/parts/<category>/<id>.js` while preserving custom `hooks` blocks verbatim.
+

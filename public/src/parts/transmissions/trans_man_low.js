@@ -3,16 +3,17 @@ export default {
   "slot": "transmission",
   "category": "transmissions",
   "required": true,
-  "name": "Manual Low-Gear Trans",
-  "baseCost": 480,
+  "name": "Manual Low-Gear",
+  "baseCost": 490,
   "weight": 160,
   "complexity": 1,
-  "effects": {},
-  "mech": {
-    "finalDrive": 1.12
+  "effects": {
+    "torque": 6,
+    "power": -4
   },
+  "intrinsic": true,
   "meta": {
     "transmissionMode": "MANUAL",
     "maxGears": 5
   }
-};
+}

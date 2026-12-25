@@ -3,18 +3,17 @@ export default {
   "slot": "transmission",
   "category": "transmissions",
   "required": true,
-  "name": "Overdrive High-Gear Trans",
-  "baseCost": 1380,
-  "weight": 240,
+  "name": "Overdrive Auto High-Gear",
+  "baseCost": 1120,
+  "weight": 250,
   "complexity": 2,
-  "effects": {},
-  "mech": {
-    "finalDrive": 0.9,
-    "topGear": 0.88,
-    "parasitic": 0.02
+  "effects": {
+    "torque": -2,
+    "power": 5
   },
+  "intrinsic": true,
   "meta": {
     "transmissionMode": "AUTO",
     "maxGears": 5
   }
-};
+}

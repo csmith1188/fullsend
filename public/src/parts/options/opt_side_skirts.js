@@ -3,19 +3,16 @@ export default {
   "slot": "options",
   "category": "options",
   "required": false,
-  "name": "Body Kit Side Skirts",
-  "baseCost": 520,
-  "weight": 45,
+  "name": "Side Skirts",
+  "baseCost": 420,
+  "weight": 22,
   "complexity": 1,
   "effects": {
+    "handling": 2,
     "lift": -1
   },
   "intrinsic": true,
   "featureLabels": [
-    "GROUND EFFECT"
-  ],
-  "mech": {
-    "downforce": 0.12,
-    "cda": 0.98
-  }
-};
+    "DOWNFORCE AT SPEED"
+  ]
+}

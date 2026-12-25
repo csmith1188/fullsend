@@ -4,15 +4,10 @@ export default {
   "category": "steering",
   "required": true,
   "name": "Rack and Pinion",
-  "baseCost": 500,
+  "baseCost": 520,
   "weight": 40,
   "complexity": 2,
   "effects": {
-    "handling": 2,
-    "lift": -1
-  },
-  "intrinsic": true,
-  "mech": {
-    "yawRamp": 0.9
+    "handling": 3
   }
-};
+}

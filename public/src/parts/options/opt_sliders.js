@@ -4,17 +4,11 @@ export default {
   "category": "options",
   "required": false,
   "name": "Rock Sliders",
-  "baseCost": 440,
-  "weight": 190,
+  "baseCost": 520,
+  "weight": 90,
   "complexity": 1,
   "effects": {
-    "handling": -1,
-    "lift": 1,
-    "wearArmor": 1,
+    "defenseSide": 4,
     "impactArmor": 1
-  },
-  "intrinsic": true,
-  "mech": {
-    "skid": 0.15
   }
-};
+}

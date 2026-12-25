@@ -4,12 +4,13 @@ export default {
   "category": "options",
   "required": false,
   "name": "Roll Cage",
-  "baseCost": 680,
-  "weight": 180,
+  "baseCost": 860,
+  "weight": 160,
   "complexity": 2,
   "effects": {
-    "handling": 1,
-    "wearArmor": 1,
-    "impactArmor": 2
+    "defenseFront": 2,
+    "defenseRear": 2,
+    "defenseSide": 2,
+    "impactArmor": 3
   }
-};
+}

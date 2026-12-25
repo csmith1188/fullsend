@@ -7,7 +7,7 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 const EFFECT_LABELS = {
-  handling: 'Handling', lift: 'Lift', power: 'Power', torque: 'Torque', wearArmor: 'Wear armour', impactArmor: 'Impact armour',
+  handling: 'Handling', traction: 'Traction', lift: 'Lift', power: 'Power', torque: 'Torque', wearArmor: 'Wear armour', impactArmor: 'Impact armour',
 };
 
 function iconUrl(def) {

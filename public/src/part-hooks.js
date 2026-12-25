@@ -29,18 +29,16 @@ export const STACKING_MODE_SET = new Set(STACKING_MODES);
 
 // Deterministic slot tie-break order (matches REQUIRED_SLOTS then OPTIONAL_SLOTS)
 export const SLOT_PRIORITY_ORDER = Object.freeze({
-  frontSuspension: 0,
-  rearSuspension: 1,
-  frontAxle: 2,
-  rearAxle: 3,
-  frontBrakes: 4,
-  rearBrakes: 5,
-  steering: 6,
-  engine: 7,
-  tires: 8,
-  transmission: 9,
-  drivetrain: 10,
-  options: 11,
+  suspension: 0,
+  axle: 1,
+  frontBrakes: 2,
+  rearBrakes: 3,
+  steering: 4,
+  engine: 5,
+  tires: 6,
+  transmission: 7,
+  drivetrain: 8,
+  options: 9,
 });
 
 function asciiCompare(a, b) {

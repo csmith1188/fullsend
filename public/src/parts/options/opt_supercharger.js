@@ -4,15 +4,11 @@ export default {
   "category": "options",
   "required": false,
   "name": "Supercharger",
-  "baseCost": 1060,
-  "weight": 115,
+  "baseCost": 980,
+  "weight": 55,
   "complexity": 3,
   "effects": {
-    "power": 1,
-    "torque": 3
-  },
-  "mech": {
-    "torqueLow": 1.05,
-    "parasitic": 0.03
+    "power": 3,
+    "torque": 2
   }
-};
+}

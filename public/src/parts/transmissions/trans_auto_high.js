@@ -3,16 +3,17 @@ export default {
   "slot": "transmission",
   "category": "transmissions",
   "required": true,
-  "name": "Auto High-Gear Trans",
-  "baseCost": 920,
+  "name": "Auto High-Gear",
+  "baseCost": 960,
   "weight": 240,
   "complexity": 2,
-  "effects": {},
-  "mech": {
-    "finalDrive": 0.9
+  "effects": {
+    "torque": -2,
+    "power": 5
   },
+  "intrinsic": true,
   "meta": {
     "transmissionMode": "AUTO",
     "maxGears": 4
   }
-};
+}

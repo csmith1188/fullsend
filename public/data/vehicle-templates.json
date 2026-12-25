@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "templates": [
     {
       "id": "ai_crimson",
@@ -10,19 +10,17 @@
       "quality": "STANDARD",
       "colorIdx": 0,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_spring_shocks",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_bypass_std",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_hydro",
-        "engine": "engine_v8",
-        "tires": "tires_36",
+        "engine": "engine_v8_ht",
+        "tires": "tires_36_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_4wd_tcase"
+        "drivetrain": "drivetrain_4wd"
       },
-      "options": ["opt_roll_cage", "opt_skid_plate", "opt_sliders", "opt_supercharger"]
+      "options": ["opt_roll_cage", "opt_skid_plate", "opt_sliders"]
     },
     {
       "id": "ai_gold",
@@ -33,19 +31,17 @@
       "quality": "STANDARD",
       "colorIdx": 1,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_bypass",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_bypass_high",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_hydro",
-        "engine": "engine_v8",
-        "tires": "tires_36",
+        "engine": "engine_v6_perf",
+        "tires": "tires_36_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_4wd_select"
+        "drivetrain": "drivetrain_s4h"
       },
-      "options": ["opt_long_arms", "opt_sye", "opt_turbo", "opt_skid_plate"]
+      "options": ["opt_long_arms", "opt_sye", "opt_skid_plate"]
     },
     {
       "id": "ai_emerald",
@@ -56,17 +52,15 @@
       "quality": "STANDARD",
       "colorIdx": 1,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_leaf",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_leaf_high",
+        "axle": "axle_reinforced",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_drum",
         "steering": "steering_hydro",
-        "engine": "engine_diesel",
-        "tires": "tires_36",
-        "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_4wd_tcase"
+        "engine": "engine_diesel_ht",
+        "tires": "tires_36_crawler",
+        "transmission": "trans_auto_low",
+        "drivetrain": "drivetrain_4wd"
       },
       "options": ["opt_lockers", "opt_skid_plate"]
     },
@@ -79,19 +73,17 @@
       "quality": "STANDARD",
       "colorIdx": 3,
       "required": {
-        "frontSuspension": "front_coilovers",
-        "rearSuspension": "rear_coilovers",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_independent",
+        "suspension": "susp_coils_low",
+        "axle": "axle_independent",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_rack",
-        "engine": "engine_medium",
-        "tires": "tires_28",
-        "transmission": "trans_auto_high",
-        "drivetrain": "drivetrain_rwd"
+        "engine": "engine_i4_hp",
+        "tires": "tires_28_street",
+        "transmission": "trans_man_high",
+        "drivetrain": "drivetrain_2wd"
       },
-      "options": ["opt_turbo", "opt_sway_bars", "opt_intake"]
+      "options": ["opt_spoiler", "opt_side_skirts", "opt_intake"]
     },
     {
       "id": "ai_violet",
@@ -102,19 +94,17 @@
       "quality": "STANDARD",
       "colorIdx": 2,
       "required": {
-        "frontSuspension": "front_spring_shocks",
-        "rearSuspension": "rear_spring_shocks",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_coils_std",
+        "axle": "axle_independent",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_rack",
-        "engine": "engine_medium",
-        "tires": "tires_32",
+        "engine": "engine_v6_hp",
+        "tires": "tires_32_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_awd"
+        "drivetrain": "drivetrain_s4h"
       },
-      "options": ["opt_sye", "opt_supercharger", "opt_skid_plate", "opt_intake"]
+      "options": ["opt_intake", "opt_sway_bars"]
     },
     {
       "id": "ai_teal",
@@ -125,42 +115,38 @@
       "quality": "STANDARD",
       "colorIdx": 0,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_leaf",
-        "frontAxle": "front_axle_heavy",
-        "rearAxle": "rear_axle_heavy",
+        "suspension": "susp_leaf_high",
+        "axle": "axle_reinforced",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_hydro",
-        "engine": "engine_diesel",
-        "tires": "tires_40",
-        "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_4wd_select"
+        "engine": "engine_diesel_ht",
+        "tires": "tires_40_crawler",
+        "transmission": "trans_auto_low",
+        "drivetrain": "drivetrain_s4l"
       },
-      "options": ["opt_lockers", "opt_skid_plate", "opt_stinger", "opt_turbo"]
+      "options": ["opt_lockers", "opt_skid_plate", "opt_stinger"]
     },
     {
       "id": "ai_magenta",
       "group": "ai",
       "name": "TARMAC BLITZ",
-      "desc": "AWD Turbo Rally Car AI",
+      "desc": "Street Turbo Car AI",
       "chassisId": "cars",
       "quality": "STANDARD",
       "colorIdx": 3,
       "required": {
-        "frontSuspension": "front_coilovers",
-        "rearSuspension": "rear_coilovers",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_independent",
-        "frontBrakes": "front_brakes_disc",
+        "suspension": "susp_coils_std",
+        "axle": "axle_independent",
+        "frontBrakes": "front_brakes_perf",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_rack",
-        "engine": "engine_medium",
-        "tires": "tires_32",
-        "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_awd"
+        "engine": "engine_v6_hp",
+        "tires": "tires_28_street",
+        "transmission": "trans_auto_high",
+        "drivetrain": "drivetrain_2wd"
       },
-      "options": ["opt_turbo", "opt_intake", "opt_sye"]
+      "options": ["opt_turbo", "opt_intake", "opt_spoiler"]
     },
     {
       "id": "ai_silver",
@@ -171,19 +157,17 @@
       "quality": "STANDARD",
       "colorIdx": 2,
       "required": {
-        "frontSuspension": "front_spring_shocks",
-        "rearSuspension": "rear_spring_shocks",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_coils_std",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
-        "steering": "steering_pitman",
-        "engine": "engine_medium",
-        "tires": "tires_32",
+        "steering": "steering_linkage",
+        "engine": "engine_v6_ht",
+        "tires": "tires_32_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_4wd_select"
+        "drivetrain": "drivetrain_s4h"
       },
-      "options": ["opt_turbo", "opt_intake"]
+      "options": ["opt_intake", "opt_skid_plate"]
     },
     {
       "id": "premade_cars_low",
@@ -194,15 +178,13 @@
       "quality": "LOW",
       "colorIdx": 3,
       "required": {
-        "frontSuspension": "front_spring_shocks",
-        "rearSuspension": "rear_spring_shocks",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_independent",
+        "suspension": "susp_coils_low",
+        "axle": "axle_independent",
         "frontBrakes": "front_brakes_drum",
         "rearBrakes": "rear_brakes_drum",
         "steering": "steering_rack",
-        "engine": "engine_light",
-        "tires": "tires_28",
+        "engine": "engine_i4_hp",
+        "tires": "tires_28_street",
         "transmission": "trans_auto_med",
         "drivetrain": "drivetrain_fwd"
       },
@@ -217,19 +199,17 @@
       "quality": "STANDARD",
       "colorIdx": 3,
       "required": {
-        "frontSuspension": "front_coilovers",
-        "rearSuspension": "rear_coilovers",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_independent",
+        "suspension": "susp_coils_std",
+        "axle": "axle_independent",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_rack",
-        "engine": "engine_medium",
-        "tires": "tires_28",
-        "transmission": "trans_auto_high",
-        "drivetrain": "drivetrain_rwd"
+        "engine": "engine_v6_hp",
+        "tires": "tires_28_street",
+        "transmission": "trans_man_high",
+        "drivetrain": "drivetrain_2wd"
       },
-      "options": ["opt_sway_bars", "opt_turbo", "opt_intake"]
+      "options": ["opt_spoiler", "opt_intake"]
     },
     {
       "id": "premade_cars_high",
@@ -240,322 +220,290 @@
       "quality": "HIGH",
       "colorIdx": 3,
       "required": {
-        "frontSuspension": "front_coilovers",
-        "rearSuspension": "rear_coilovers",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_independent",
-        "frontBrakes": "front_brakes_disc",
-        "rearBrakes": "rear_brakes_disc",
+        "suspension": "susp_bypass_low",
+        "axle": "axle_independent",
+        "frontBrakes": "front_brakes_perf",
+        "rearBrakes": "rear_brakes_perf",
         "steering": "steering_rack",
-        "engine": "engine_medium",
-        "tires": "tires_32",
-        "transmission": "trans_od_high",
-        "drivetrain": "drivetrain_awd"
+        "engine": "engine_v6_perf",
+        "tires": "tires_28_rally",
+        "transmission": "trans_man_high",
+        "drivetrain": "drivetrain_2wd"
       },
-      "options": ["opt_turbo", "opt_intake", "opt_sye"]
+      "options": ["opt_spoiler", "opt_side_skirts", "opt_turbo"]
     },
     {
       "id": "premade_compact_2dr_low",
       "group": "premade",
       "name": "Compact (LOW)",
-      "desc": "Premade Low-Tier 2-Door Compact",
+      "desc": "Premade Low-Tier Compact",
       "chassisId": "compact_2dr",
       "quality": "LOW",
       "colorIdx": 2,
       "required": {
-        "frontSuspension": "front_leaf",
-        "rearSuspension": "rear_leaf",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_coils_low",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_drum",
         "rearBrakes": "rear_brakes_drum",
-        "steering": "steering_pitman",
-        "engine": "engine_light",
-        "tires": "tires_32",
+        "steering": "steering_linkage",
+        "engine": "engine_i4_ht",
+        "tires": "tires_32_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_rwd"
+        "drivetrain": "drivetrain_s4h"
       },
-      "options": ["opt_skid_plate"]
+      "options": []
     },
     {
       "id": "premade_compact_2dr_standard",
       "group": "premade",
       "name": "Compact (STD)",
-      "desc": "Premade Standard-Tier 2-Door Compact",
+      "desc": "Premade Standard-Tier Compact",
       "chassisId": "compact_2dr",
       "quality": "STANDARD",
       "colorIdx": 2,
       "required": {
-        "frontSuspension": "front_spring_shocks",
-        "rearSuspension": "rear_spring_shocks",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_coils_std",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_rack",
-        "engine": "engine_medium",
-        "tires": "tires_32",
+        "engine": "engine_v6_ht",
+        "tires": "tires_32_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_awd"
+        "drivetrain": "drivetrain_s4h"
       },
-      "options": ["opt_sye", "opt_skid_plate", "opt_supercharger"]
+      "options": ["opt_intake"]
     },
     {
       "id": "premade_compact_2dr_high",
       "group": "premade",
       "name": "Compact (HIGH)",
-      "desc": "Premade High-Tier 2-Door Compact",
+      "desc": "Premade High-Tier Compact",
       "chassisId": "compact_2dr",
       "quality": "HIGH",
       "colorIdx": 2,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_bypass",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_straight",
-        "frontBrakes": "front_brakes_disc",
+        "suspension": "susp_bypass_std",
+        "axle": "axle_straight",
+        "frontBrakes": "front_brakes_perf",
         "rearBrakes": "rear_brakes_disc",
-        "steering": "steering_rack",
-        "engine": "engine_v8",
-        "tires": "tires_32",
+        "steering": "steering_hydro",
+        "engine": "engine_v6_perf",
+        "tires": "tires_32_rally",
         "transmission": "trans_od_med",
-        "drivetrain": "drivetrain_awd"
+        "drivetrain": "drivetrain_s4h"
       },
-      "options": ["opt_turbo", "opt_sye", "opt_intake"]
+      "options": ["opt_intake", "opt_skid_plate"]
     },
     {
       "id": "premade_suv_4dr_low",
       "group": "premade",
       "name": "SUV (LOW)",
-      "desc": "Premade Low-Tier 4-Door SUV",
+      "desc": "Premade Low-Tier SUV",
       "chassisId": "suv_4dr",
       "quality": "LOW",
       "colorIdx": 1,
       "required": {
-        "frontSuspension": "front_leaf",
-        "rearSuspension": "rear_leaf",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_leaf_low",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_drum",
         "rearBrakes": "rear_brakes_drum",
-        "steering": "steering_pitman",
-        "engine": "engine_medium",
-        "tires": "tires_32",
+        "steering": "steering_linkage",
+        "engine": "engine_i4_ht",
+        "tires": "tires_32_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_awd"
+        "drivetrain": "drivetrain_4wd"
       },
-      "options": ["opt_skid_plate"]
+      "options": []
     },
     {
       "id": "premade_suv_4dr_standard",
       "group": "premade",
       "name": "SUV (STD)",
-      "desc": "Premade Standard-Tier 4-Door SUV",
+      "desc": "Premade Standard-Tier SUV",
       "chassisId": "suv_4dr",
       "quality": "STANDARD",
       "colorIdx": 1,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_spring_shocks",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_coils_std",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
-        "steering": "steering_pitman",
-        "engine": "engine_v8",
-        "tires": "tires_36",
+        "steering": "steering_hydro",
+        "engine": "engine_v6_ht",
+        "tires": "tires_36_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_4wd_select"
+        "drivetrain": "drivetrain_4wd"
       },
-      "options": ["opt_long_arms", "opt_skid_plate", "opt_turbo", "opt_sye"]
+      "options": ["opt_skid_plate"]
     },
     {
       "id": "premade_suv_4dr_high",
       "group": "premade",
       "name": "SUV (HIGH)",
-      "desc": "Premade High-Tier 4-Door SUV",
+      "desc": "Premade High-Tier SUV",
       "chassisId": "suv_4dr",
       "quality": "HIGH",
       "colorIdx": 1,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_bypass",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
-        "frontBrakes": "front_brakes_disc",
+        "suspension": "susp_bypass_high",
+        "axle": "axle_reinforced",
+        "frontBrakes": "front_brakes_perf",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_hydro",
-        "engine": "engine_v8",
-        "tires": "tires_36",
-        "transmission": "trans_od_med",
-        "drivetrain": "drivetrain_4wd_select"
+        "engine": "engine_v8_ht",
+        "tires": "tires_36_rally",
+        "transmission": "trans_auto_med",
+        "drivetrain": "drivetrain_s4h"
       },
-      "options": ["opt_long_arms", "opt_sye", "opt_turbo", "opt_supercharger", "opt_intake"]
+      "options": ["opt_skid_plate", "opt_sliders"]
     },
     {
       "id": "premade_truck_low",
       "group": "premade",
       "name": "Truck (LOW)",
-      "desc": "Premade Low-Tier Full-Size Truck",
+      "desc": "Premade Low-Tier Truck",
       "chassisId": "truck",
       "quality": "LOW",
       "colorIdx": 0,
       "required": {
-        "frontSuspension": "front_leaf",
-        "rearSuspension": "rear_leaf",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_leaf_std",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_drum",
         "rearBrakes": "rear_brakes_drum",
-        "steering": "steering_pitman",
-        "engine": "engine_medium",
-        "tires": "tires_36",
+        "steering": "steering_linkage",
+        "engine": "engine_diesel_ht",
+        "tires": "tires_36_crawler",
         "transmission": "trans_auto_low",
-        "drivetrain": "drivetrain_4wd_tcase"
+        "drivetrain": "drivetrain_4wd"
       },
-      "options": ["opt_skid_plate", "opt_sliders"]
+      "options": []
     },
     {
       "id": "premade_truck_standard",
       "group": "premade",
       "name": "Truck (STD)",
-      "desc": "Premade Standard-Tier Full-Size Truck",
+      "desc": "Premade Standard-Tier Truck",
       "chassisId": "truck",
       "quality": "STANDARD",
       "colorIdx": 0,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_leaf",
-        "frontAxle": "front_axle_heavy",
-        "rearAxle": "rear_axle_heavy",
+        "suspension": "susp_leaf_high",
+        "axle": "axle_reinforced",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_hydro",
-        "engine": "engine_v8",
-        "tires": "tires_36",
-        "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_4wd_tcase"
+        "engine": "engine_diesel_ht",
+        "tires": "tires_40_crawler",
+        "transmission": "trans_auto_low",
+        "drivetrain": "drivetrain_4wd"
       },
-      "options": ["opt_roll_cage", "opt_skid_plate", "opt_sliders", "opt_supercharger"]
+      "options": ["opt_skid_plate"]
     },
     {
       "id": "premade_truck_high",
       "group": "premade",
       "name": "Truck (HIGH)",
-      "desc": "Premade High-Tier Full-Size Truck",
+      "desc": "Premade High-Tier Truck",
       "chassisId": "truck",
       "quality": "HIGH",
       "colorIdx": 0,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_bypass",
-        "frontAxle": "front_axle_heavy",
-        "rearAxle": "rear_axle_heavy",
-        "frontBrakes": "front_brakes_disc",
+        "suspension": "susp_bypass_high",
+        "axle": "axle_reinforced",
+        "frontBrakes": "front_brakes_perf",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_hydro",
-        "engine": "engine_diesel",
-        "tires": "tires_40",
-        "transmission": "trans_od_med",
-        "drivetrain": "drivetrain_4wd_select"
+        "engine": "engine_diesel_perf",
+        "tires": "tires_40_crawler",
+        "transmission": "trans_auto_low",
+        "drivetrain": "drivetrain_s4l"
       },
-      "options": ["opt_lockers", "opt_skid_plate", "opt_stinger", "opt_roll_cage", "opt_turbo", "opt_supercharger", "opt_sye"]
+      "options": ["opt_lockers", "opt_skid_plate", "opt_roll_cage"]
     },
     {
       "id": "benchmark_street_car",
       "group": "benchmark",
       "name": "STREET CAR",
-      "label": "1. STREET CAR",
-      "desc": "Fast, high-handling street car (low lift, tight weight budget)",
+      "desc": "Benchmark street car",
       "chassisId": "cars",
       "quality": "STANDARD",
       "colorIdx": 3,
       "required": {
-        "frontSuspension": "front_coilovers",
-        "rearSuspension": "rear_coilovers",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_independent",
+        "suspension": "susp_coils_std",
+        "axle": "axle_independent",
         "frontBrakes": "front_brakes_disc",
         "rearBrakes": "rear_brakes_disc",
         "steering": "steering_rack",
-        "engine": "engine_light",
-        "tires": "tires_28",
-        "transmission": "trans_auto_high",
-        "drivetrain": "drivetrain_rwd"
+        "engine": "engine_i4_hp",
+        "tires": "tires_28_street",
+        "transmission": "trans_man_high",
+        "drivetrain": "drivetrain_2wd"
       },
-      "options": ["opt_sway_bars", "opt_turbo", "opt_intake"]
+      "options": ["opt_spoiler"]
     },
     {
       "id": "benchmark_rally_compact",
       "group": "benchmark",
       "name": "RALLY COMPACT",
-      "label": "2. RALLY COMPACT",
-      "desc": "Fast agile rally 2-door (light offroad)",
+      "desc": "Benchmark rally compact",
       "chassisId": "compact_2dr",
       "quality": "STANDARD",
       "colorIdx": 2,
       "required": {
-        "frontSuspension": "front_spring_shocks",
-        "rearSuspension": "rear_spring_shocks",
-        "frontAxle": "front_axle_independent",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_coils_std",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_disc",
-        "rearBrakes": "rear_brakes_drum",
-        "steering": "steering_rack",
-        "engine": "engine_medium",
-        "tires": "tires_32",
+        "rearBrakes": "rear_brakes_disc",
+        "steering": "steering_hydro",
+        "engine": "engine_v6_ht",
+        "tires": "tires_32_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_awd"
+        "drivetrain": "drivetrain_s4h"
       },
-      "options": ["opt_sye", "opt_skid_plate", "opt_supercharger"]
+      "options": ["opt_intake"]
     },
     {
       "id": "benchmark_trail_suv",
       "group": "benchmark",
       "name": "TRAIL SUV",
-      "label": "3. TRAIL SUV",
-      "desc": "High-power V8 4-door all-terrain SUV",
+      "desc": "Benchmark trail SUV",
       "chassisId": "suv_4dr",
       "quality": "STANDARD",
-      "colorIdx": 5,
+      "colorIdx": 1,
       "required": {
-        "frontSuspension": "front_bypass",
-        "rearSuspension": "rear_spring_shocks",
-        "frontAxle": "front_axle_straight",
-        "rearAxle": "rear_axle_straight",
+        "suspension": "susp_bypass_std",
+        "axle": "axle_straight",
         "frontBrakes": "front_brakes_disc",
-        "rearBrakes": "rear_brakes_drum",
-        "steering": "steering_pitman",
-        "engine": "engine_v8",
-        "tires": "tires_32",
+        "rearBrakes": "rear_brakes_disc",
+        "steering": "steering_hydro",
+        "engine": "engine_v6_perf",
+        "tires": "tires_36_rally",
         "transmission": "trans_auto_med",
-        "drivetrain": "drivetrain_4wd_select"
+        "drivetrain": "drivetrain_4wd"
       },
-      "options": ["opt_long_arms", "opt_roll_cage", "opt_sliders"]
+      "options": ["opt_skid_plate"]
     },
     {
       "id": "benchmark_lifted_truck",
       "group": "benchmark",
       "name": "LIFTED TRUCK",
-      "label": "4. LIFTED TRUCK",
-      "desc": "Heavy-torque armored diesel crawler truck",
+      "desc": "Benchmark lifted truck",
       "chassisId": "truck",
       "quality": "STANDARD",
       "colorIdx": 0,
       "required": {
-        "frontSuspension": "front_leaf",
-        "rearSuspension": "rear_leaf",
-        "frontAxle": "front_axle_heavy",
-        "rearAxle": "rear_axle_heavy",
-        "frontBrakes": "front_brakes_drum",
-        "rearBrakes": "rear_brakes_drum",
+        "suspension": "susp_leaf_high",
+        "axle": "axle_reinforced",
+        "frontBrakes": "front_brakes_disc",
+        "rearBrakes": "rear_brakes_disc",
         "steering": "steering_hydro",
-        "engine": "engine_diesel",
-        "tires": "tires_40",
+        "engine": "engine_diesel_ht",
+        "tires": "tires_40_crawler",
         "transmission": "trans_auto_low",
-        "drivetrain": "drivetrain_4wd_tcase"
+        "drivetrain": "drivetrain_4wd"
       },
-      "options": ["opt_lockers", "opt_sliders", "opt_stinger", "opt_armor", "opt_supercharger"]
+      "options": ["opt_skid_plate", "opt_lockers"]
     }
   ]
 }

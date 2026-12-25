@@ -5,19 +5,17 @@ export default {
   required: true,
   name: 'Front Drum Brakes',
   baseCost: 220,
-  weight: 60,
+  weight: 58,
   complexity: 0,
-  effects: {
-    handling: -1,
-    wearArmor: 1,
-  },
+  effects: {"handling":-1},
   hooks: {
     sim: {
       onComputeBuildStats: {
         priority: 0,
         mode: 'modify',
         handler(ctx, stats) {
-          const factor = ctx.quality === 'HIGH' ? 0.95 : (ctx.quality === 'LOW' ? 0.75 : 0.85);
+          const q = ctx.quality === 'HIGH' ? 1 : (ctx.quality === 'LOW' ? 0.50 : 0.75);
+          const factor = 0.70 + (0.85 - 0.70) * q;
           return { ...stats, frontBrakeFactor: factor };
         },
       },

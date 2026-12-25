@@ -3,10 +3,14 @@
 
 import { computeBuildStats, normalizeQualityId, optionSlotCount, runSimHook } from './parts-data.js';
 import { buildAiTemplatesMap } from './vehicle-templates.js';
-import { enginePowerFromDelta, torqueFlatFromDelta, massFromWeight, drivelineSpec, gearTable, gearedTopSpeed, tractionLimit } from './sim/driveline.js';
-import { neutralMechProfile, mechSpecScalars, mechGripFor } from './sim/mech-profile.js';
-import { MATERIALS } from './sim/materials.js';
-import { TORQUE_FLAT_SCALE, OVERWEIGHT_LIFT_LOSS, BASE_GEAR_RATIOS, C_ROLL_PAVEMENT } from './sim/constants.js';
+import {
+  enginePowerFromDelta,
+  torqueFlatFromDelta,
+  ratedTopSpeed,
+  launchAccel,
+  FIRST_GEAR_RATIO,
+  TORQUE_FLAT_SCALE,
+} from './physics.js';
 
 export const SCREEN_W = 480;
 export const SCREEN_H = 270;
@@ -32,10 +36,15 @@ export const TOURNAMENT_POINTS = [12, 9, 7, 5, 4, 3, 2, 1];
 export const RAIN_CHANCE = 0;
 
 // 5-speed transmission. torqueMult converts engine power into wheel torque.
-// 1st (1.85) matches FIRST_GEAR_RATIO in sim/constants.js; 4th (0.90) holds the rated speed.
+// 1st (1.85) and 4th (0.90) match FIRST_GEAR_RATIO and RATED_GEAR_RATIO in physics.js.
 // 5th is a short overdrive.
-// Defined in sim/constants.js; a build's own table (gearing parts) comes from gearTable(spec).
-export const GEAR_RATIOS = BASE_GEAR_RATIOS;
+export const GEAR_RATIOS = [
+  { gear: 1, maxSpeedFrac: 0.28, torqueMult: 1.85 },
+  { gear: 2, maxSpeedFrac: 0.50, torqueMult: 1.48 },
+  { gear: 3, maxSpeedFrac: 0.75, torqueMult: 1.15 },
+  { gear: 4, maxSpeedFrac: 1.02, torqueMult: 0.90 },
+  { gear: 5, maxSpeedFrac: 1.38, torqueMult: 0.65 },
+];
 export const SPEED_SCALE = 2.34375; // 2.34375x faster world movement (+25% over 1.875x) while keeping MPH readout identical
 export const SPEED_TO_MPH = 1 / SPEED_SCALE; // Maxed Speed SUV (234.375 world units/s) = 100 MPH
 
@@ -511,25 +520,12 @@ export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale =
   const enginePower = Math.max(0.45, powerFactor);
   const torqueFlat = (torqueFactor - 1) * TORQUE_FLAT_SCALE;
   const weightFactor = baseSpec.weightFactor ?? 1.0;
-  // Rated speed scales roughly with P^0.4, so difficulty's speed scale becomes a power scale.
-  const drive = drivelineSpec({
-    dPower: dSpeed,
-    dTorque: torqueFactor - 1,
-    mass: weightFactor,
-    cda: baseSpec.cda ?? 1,
-    powerScale: Math.pow(Math.max(0.5, difficultyScale), 2.5),
-  });
 
   return {
     ...baseSpec,
     baseAccel: baseSpec.accel * (1 + diffDelta * 1.3),
-    topSpeed: drive.ratedSpeed,
-    accel: drive.launchAccel,
-    P: drive.P,
-    T: drive.T,
-    Thigh: drive.Thigh,
-    mass: drive.mass,
-    cda: drive.cda,
+    topSpeed: ratedTopSpeed(baseSpec.topSpeed, dSpeed, weightFactor, 0) * Math.max(0.5, difficultyScale),
+    accel: launchAccel(enginePower, torqueFlat, weightFactor, 0, FIRST_GEAR_RATIO) * (1 + diffDelta * 1.3),
     dPower: dSpeed,
     torqueFactor,
     powerFactor,
@@ -553,135 +549,102 @@ export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale =
 /**
  * Apply computed Chassis + Parts + Quality stats from computeBuildStats(build)
  * onto the player's base vehicle spec.
+ * Acceleration, top speed, and handling are derived from Weight, Torque, and Power.
  *
- * Physics v5: mass is the real build weight (1.0 = 4,600 lb); Power sets wheel power P, Torque
- * sets low-rpm wheel torque T, and the rated top speed is the flat-pavement equilibrium of P
- * against rolling and aero resistance. Overweight builds sag (less lift) and lose handling;
- * the extra weight is already in the mass.
- *
- * `lab` scales P, T or mass before the speed is solved. Physics-lab sweeps only.
+ * Phase 4: driving numbers come from the installed parts. Missing or broken
+ * required parts disable the matching systems again.
  */
-/**
- * Soft floor: v unchanged above `knee`; below it an exponential approach to `floor` with slope 1
- * at the knee, so a worse stat is always a little worse and never reaches the floor.
- */
-function softFloor(v, floor, knee) {
-  if (v >= knee) return v;
-  const a = knee - floor;
-  return knee - a * (1 - Math.exp(-(knee - v) / a));
-}
-
 export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
-  const dPower = (buildStats.powerNorm - 0.5) * 2;       // [-0.9 .. +1.0]
-  const dTorque = (buildStats.torqueNorm - 0.5) * 2;
-  const dHandling = (buildStats.handlingNorm - 0.5) * 2;
-  const lift = buildStats.liftNorm;
+  const stats = buildStats || {};
+  const dPower = (stats.powerNorm - 0.5) * 2;
+  const dTorque = (stats.torqueNorm - 0.5) * 2;
+  const dHandling = (stats.handlingNorm - 0.5) * 2;
+  const dTraction = ((stats.tractionNorm ?? 0.5) - 0.5) * 2;
+  const lift = stats.liftNorm;
 
-  const mass = massFromWeight(buildStats.totalWeight || 4600) * (lab?.massScale ?? 1);
-  const weightFactor = mass;
-  const isOverweight = Boolean(buildStats.isOverweight) && buildStats.totalWeight > buildStats.maxWeight;
-  const overweight = isOverweight ? Math.min(0.55, Math.max(0, buildStats.overweightRatio || 0)) : 0;
-  // Chassis physical properties (parts-data.js CHASSIS_PHYSICAL): drag area, yaw inertia, axle ratio.
-  const physical = buildStats.chassisPhysical || null;
-  // Part mechanical profile (sim/mech-profile.js): torque curve, gearing, grip, travel, aero.
-  const mech = buildStats.mech || neutralMechProfile();
-  const cda = (physical?.cda ?? baseSpec.cda ?? 1) * mech.cda * (lab?.cdaScale ?? 1);
-  const yawResponse = 1 / (physical?.yawInertia ?? 1);
-  const maxGears = buildStats.maxGears ?? (buildStats.transmissionMode === 'MANUAL' ? 5 : 4);
-  const mechScalars = mechSpecScalars(mech);
-  const firstGearRatio = gearTable({ ...mechScalars, maxGears })[0].torqueMult;
-  const delivered = 1 - mech.parasitic;
-  const drive = drivelineSpec({
-    dPower,
-    dTorque,
-    mass,
-    cda,
-    powerScale: (lab?.powerScale ?? 1) * mech.powerScale * delivered,
-    torqueScale: (lab?.torqueScale ?? 1) * (physical?.axleRatio ?? 1) * delivered,
-    torqueLowScale: mech.torqueLow,
-    torqueHighScale: mech.torqueHigh,
-    cRoll: C_ROLL_PAVEMENT * mech.rollResist,
-    firstGearRatio,
-    tuning: lab?.tuning ?? null,
-  });
+  // Calibrated around 4,600 lbs so baseline controls stay identical to c89c504.
+  const weightFactor = Math.max(0.65, Math.min(1.60, (stats.totalWeight || 4600) / 4600));
+  const overweight = 0;
 
   const enginePower = enginePowerFromDelta(dPower);
   const torqueFlat = torqueFlatFromDelta(dTorque);
   const powerFactor = enginePower;
   const torqueFactor = Math.max(0.45, 1 + dTorque * 0.55);
 
-  const handlingWeightMult = Math.pow(1 / weightFactor, 0.16) * (1 - overweight * 0.28);
-  const weightWearMult = 1 + overweight * 1.8;
+  const handlingWeightMult = Math.pow(1 / weightFactor, 0.16);
+  const weightWearMult = 1;
 
   let spec = {
     ...baseSpec,
     baseAccel: baseSpec.accel,
-    body: buildStats.body,
-    topSpeed: drive.ratedSpeed,
-    accel: drive.launchAccel,
-    P: drive.P,
-    T: drive.T,
-    Thigh: drive.Thigh,
-    mass: drive.mass,
-    cda: drive.cda,
+    body: stats.body || baseSpec.body,
+    topSpeed: ratedTopSpeed(baseSpec.topSpeed, dPower, weightFactor, overweight),
+    accel: launchAccel(enginePower, torqueFlat, weightFactor, overweight, FIRST_GEAR_RATIO),
     dPower,
     torqueFactor,
     powerFactor,
     enginePower,
     torqueFlat,
-    // Soft floors (were hard floors at 0.80 / 0.78): the worst builds keep about the old value
-    // and every handling point still counts.
-    handling: baseSpec.handling * softFloor((1 + dHandling * 0.24) * handlingWeightMult, 0.76, 0.92) * yawResponse,
-    handlingFactor: softFloor((1 + dHandling * 0.34) * handlingWeightMult, 0.74, 0.90) * yawResponse,
-    yawResponse,
-    liftFactor: lift * (1 - OVERWEIGHT_LIFT_LOSS * overweight),
+    handling: baseSpec.handling * Math.max(0.80, (1 + dHandling * 0.24) * handlingWeightMult),
+    handlingFactor: Math.max(0.78, (1 + dHandling * 0.34) * handlingWeightMult),
+    liftFactor: lift,
+    tractionNorm: stats.tractionNorm ?? 0.5,
+    tractionFactor: Math.max(0.78, (1 + dTraction * 0.34) * handlingWeightMult),
+    attack: stats.attack ?? 0,
+    defenseFront: stats.defenseFront ?? (stats.impactArmor || 0),
+    defenseRear: stats.defenseRear ?? (stats.impactArmor || 0),
+    defenseSide: stats.defenseSide ?? (stats.impactArmor || 0),
     weightFactor,
     weightWearMult,
     overweightRatio: overweight,
-    liftArmor: buildStats.liftArmor ?? Math.min(0.92, lift * 0.78),
-    impactArmor: buildStats.impactArmor || 0,
-    wearArmor: buildStats.wearArmor || 0,
-    transmissionMode: buildStats.transmissionMode || 'AUTO',
-    maxGears,
-    drivetrainMode: buildStats.drivetrainMode || 'AWD',
-    baseDrivetrainMode: buildStats.baseDrivetrainMode || buildStats.drivetrainMode || 'AWD',
-    frontBrakeFactor: buildStats.frontBrakeFactor ?? 1.0,
-    rearBrakeFactor: buildStats.rearBrakeFactor ?? 1.0,
-    capabilities: { ...(buildStats.capabilities || {}) },
-    _compiledHooks: buildStats._compiledHooks || null,
-    hasLightBar: Boolean(buildStats.hasLightBar),
-    hasCucarachaHorn: Boolean(buildStats.hasCucarachaHorn),
-    hasSnorkel: Boolean(buildStats.hasSnorkel),
-    engineBroken: Boolean(buildStats.engineBroken),
-    transmissionBroken: Boolean(buildStats.transmissionBroken),
-    transmissionMissing: Boolean(buildStats.transmissionMissing),
-    steeringBroken: Boolean(buildStats.steeringBroken),
-    frontAxleBroken: Boolean(buildStats.frontAxleBroken),
-    rearAxleBroken: Boolean(buildStats.rearAxleBroken),
-    drivetrainBroken: Boolean(buildStats.drivetrainBroken),
-    frontBrakesBroken: Boolean(buildStats.frontBrakesBroken),
-    rearBrakesBroken: Boolean(buildStats.rearBrakesBroken),
-    tiresBroken: Boolean(buildStats.tiresBroken),
-    suspensionBroken: Boolean(buildStats.suspensionBroken),
-    noPowerOutput: Boolean(buildStats.noPowerOutput),
-    rigQuality: buildStats.rigQuality ?? 0.5,
+    liftArmor: stats.liftArmor ?? Math.min(0.92, lift * 0.78),
+    impactArmor: stats.impactArmor || 0,
+    wearArmor: stats.wearArmor || 0,
+    transmissionMode: stats.transmissionMode || 'AUTO',
+    maxGears: stats.maxGears ?? (stats.transmissionMode === 'MANUAL' ? 5 : 4),
+    drivetrainMode: stats.drivetrainMode || '4WD',
+    baseDrivetrainMode: stats.baseDrivetrainMode || stats.drivetrainMode || '4WD',
+    mudGrip: Boolean(stats.mudGrip),
+    hasAbs: Boolean(stats.hasAbs),
+    selectableLockers: Boolean(stats.selectableLockers),
+    frontBrakeFactor: stats.frontBrakeFactor ?? 1.0,
+    rearBrakeFactor: stats.rearBrakeFactor ?? 1.0,
+    capabilities: { ...(buildStats.capabilities || stats.capabilities || {}) },
+    _compiledHooks: buildStats._compiledHooks || stats._compiledHooks || null,
+    hasLightBar: Boolean(buildStats.hasLightBar || stats.hasLightBar),
+    hasCucarachaHorn: Boolean(buildStats.hasCucarachaHorn || stats.hasCucarachaHorn),
+    hasSnorkel: Boolean(buildStats.hasSnorkel || stats.hasSnorkel),
+    engineBroken: Boolean(stats.engineBroken),
+    transmissionBroken: Boolean(stats.transmissionBroken),
+    transmissionMissing: Boolean(stats.transmissionMissing),
+    steeringBroken: Boolean(stats.steeringBroken),
+    axleBroken: Boolean(stats.axleBroken),
+    frontAxleBroken: Boolean(stats.axleBroken || stats.frontAxleBroken),
+    rearAxleBroken: Boolean(stats.axleBroken || stats.rearAxleBroken),
+    drivetrainBroken: Boolean(stats.drivetrainBroken),
+    frontBrakesBroken: Boolean(stats.frontBrakesBroken),
+    rearBrakesBroken: Boolean(stats.rearBrakesBroken),
+    tiresBroken: Boolean(stats.tiresBroken),
+    suspensionBroken: Boolean(stats.suspensionBroken),
+    noPowerOutput: Boolean(stats.noPowerOutput),
     offroadGrip: baseSpec.offroadGrip * Math.max(0.72, (1 + dHandling * 0.10) * handlingWeightMult),
-    ...mechScalars,
+    downforce: stats.downforce ?? 0,
   };
 
-  if (buildStats._compiledHooks && buildStats._compiledHooks.sim && buildStats._compiledHooks.sim.onBuildSpec) {
-    spec = runSimHook(buildStats._compiledHooks, 'onBuildSpec', { buildStats, baseSpec }, spec);
+  if (lab && typeof lab === 'object') {
+    if (Number.isFinite(lab.powerScale) && lab.powerScale > 0) spec.enginePower *= lab.powerScale;
+    if (Number.isFinite(lab.torqueScale) && lab.torqueScale !== 0) spec.torqueFlat *= lab.torqueScale;
+    if (Number.isFinite(lab.massScale) && lab.massScale > 0) spec.weightFactor *= lab.massScale;
+    spec.topSpeed = ratedTopSpeed(baseSpec.topSpeed, (spec.enginePower - 1) * 2, spec.weightFactor, 0);
+    spec.accel = launchAccel(spec.enginePower, spec.torqueFlat, spec.weightFactor, 0, FIRST_GEAR_RATIO);
+    spec.powerFactor = spec.enginePower;
   }
-  // Highest speed the gearbox can actually hold on flat pavement (short gearing can rev out first).
-  spec.gearedTopSpeed = gearedTopSpeed(spec);
-  // Garage launch figure: 1st-gear pull, but no more than the driven tyres can put down on dry
-  // pavement (a light, powerful two-wheel-drive car spins its tyres off the line).
-  if (Number.isFinite(spec.accel) && Number.isFinite(spec.mass)) {
-    const launchMode = spec.drivetrainMode === 'SELECT_4WD' ? 'RWD' : (spec.drivetrainMode || 'AWD');
-    const grip = MATERIALS.PAVEMENT.grip * mechGripFor(spec, 'PAVEMENT');
-    const roll = C_ROLL_PAVEMENT * (spec.mechRollResist ?? 1) * spec.mass;
-    spec.accel = Math.min(spec.accel, Math.max(0, tractionLimit(spec.mass, grip, launchMode) - roll) / spec.mass);
-  }
+
+  spec.P = spec.enginePower;
+  spec.T = spec.torqueFlat;
+  spec.mass = spec.weightFactor;
+  spec.cda = Number.isFinite(lab?.cdaScale) ? lab.cdaScale : 1;
+  spec.gearedTopSpeed = spec.topSpeed;
   return spec;
 }
 
@@ -849,10 +812,10 @@ export const SURFACE_PHYSICS = {
   DIRT_TRACK: {
     label: 'DIRT TRACK',
     color: '#d4823a',
-    speedMult: 0.95,     // Smooth packed dirt: fast, 50% normal handling + full lift handling bonus, no lift damage
-    accelMult: 0.92,
-    lateralGrip: 6.1,
-    drag: 0.70,
+    speedMult: 0.71,     // Same resistance class as dirt; pace is rewritten by dirtResistance in physics.js
+    accelMult: 0.76,
+    lateralGrip: 4.8,
+    drag: 1.15,
     rumble: 0.15,
     wearRate: 0.0,
     dust: true,
@@ -917,7 +880,7 @@ export const SURFACE_PHYSICS = {
     dust: false,
   },
   OFFROAD: {
-    label: 'ROUGH OFF-TRACK',
+    label: 'ROUGH',
     color: '#ff7d54',
     speedMult: 0.58,     // Heavy slowdown off-track, especially with low Lift
     accelMult: 0.62,

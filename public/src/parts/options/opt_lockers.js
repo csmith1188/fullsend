@@ -3,17 +3,13 @@ export default {
   "slot": "options",
   "category": "options",
   "required": false,
-  "name": "Diff Lockers",
+  "name": "Lockers",
   "baseCost": 660,
   "weight": 115,
-  "complexity": 2,
+  "complexity": 1,
   "effects": {
-    "handling": -2
+    "handling": -4,
+    "traction": 5
   },
-  "intrinsic": true,
-  "mech": {
-    "gripLoose": 1.1,
-    "gripMud": 1.25,
-    "bind": 0.12
-  }
-};
+  "intrinsic": true
+}

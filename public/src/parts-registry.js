@@ -8,13 +8,13 @@ import {
   COSMETIC_HOOK_SET,
   normalizeHookDescriptor,
 } from './part-hooks.js';
-import { validateMechBlock } from './sim/mech-profile.js';
+function validateMechBlock() {
+  return { ok: true, value: null, errors: [] };
+}
 
 export const VALID_PART_SLOTS = Object.freeze([
-  'frontSuspension',
-  'rearSuspension',
-  'frontAxle',
-  'rearAxle',
+  'suspension',
+  'axle',
   'frontBrakes',
   'rearBrakes',
   'steering',
@@ -45,10 +45,8 @@ export const PART_CATEGORIES = Object.freeze([
 ]);
 
 export const SLOT_TO_CATEGORY = Object.freeze({
-  frontSuspension: 'suspension',
-  rearSuspension: 'suspension',
-  frontAxle: 'axles',
-  rearAxle: 'axles',
+  suspension: 'suspension',
+  axle: 'axles',
   frontBrakes: 'brakes',
   rearBrakes: 'brakes',
   steering: 'steering',
@@ -62,11 +60,16 @@ export const SLOT_TO_CATEGORY = Object.freeze({
 
 export const EFFECT_KEYS = Object.freeze([
   'handling',
+  'traction',
   'lift',
   'power',
   'torque',
   'wearArmor',
   'impactArmor',
+  'attack',
+  'defenseFront',
+  'defenseRear',
+  'defenseSide',
 ]);
 
 export const EFFECT_KEY_SET = new Set(EFFECT_KEYS);

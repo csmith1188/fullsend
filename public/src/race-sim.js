@@ -44,8 +44,8 @@ import {
   specScalars,
 } from './sim/state-fields.js';
 
-// 5: physics v5 force model (real mass, P/T/CdA, no speed caps). v4 replays and sessions are rejected.
-export const SIM_PROTOCOL_VERSION = 5;
+// 6: physics-return restore of c89c504 handling. v5 races and sessions are rejected.
+export const SIM_PROTOCOL_VERSION = 6;
 export { EXTRA_PARTS, detachRaceExtras, reattachRaceExtras, buildRaceExtrasStash } from './race-extras.js';
 export const FIXED_DT = 1 / 60;
 

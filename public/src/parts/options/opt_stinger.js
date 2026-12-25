@@ -4,13 +4,11 @@ export default {
   "category": "options",
   "required": false,
   "name": "Stinger Bumper",
-  "baseCost": 440,
-  "weight": 210,
-  "complexity": 1,
+  "baseCost": 680,
+  "weight": 85,
+  "complexity": 2,
   "effects": {
-    "handling": -1,
-    "wearArmor": 1,
-    "impactArmor": 2
-  },
-  "intrinsic": true
-};
+    "defenseFront": 3,
+    "attack": 3
+  }
+}

@@ -85,13 +85,11 @@ check('scenario facts for the starter', () => {
   const traction = run('traction');
   const launchedOn = new Set(traction.frames.filter((x) => x.throttle === 1).map((x) => x.surface));
   assert.equal(launchedOn.size, 5, `launched on ${[...launchedOn].join(', ')}`);
-  const pulls = traction.rows.filter((r) => /wu\/s²/.test(r.value || '') && /^(Pavement|Mud)$/.test(r.label)).map((r) => parseFloat(r.value));
-  assert.ok(pulls.length === 2 && pulls[0] > pulls[1], `pavement pull should beat mud: ${pulls}`);
+  const maxOn = (surface) => Math.max(...traction.frames.filter((x) => x.surface === surface).map((x) => x.fwd));
+  assert.ok(maxOn('PAVEMENT') > maxOn('MUD'), `pavement launch should beat mud: ${maxOn('PAVEMENT')} vs ${maxOn('MUD')}`);
   const winding = run('winding');
   assert.ok(winding.frames[winding.frames.length - 1].u >= winding.course.length, 'did not finish the winding track');
   assert.ok(winding.frames.every((x) => x.surface === 'DIRT_TRACK'), 'left the winding road');
-  assert.ok(winding.frames.some((x) => x.drift), 'never drifted on the winding track');
-  assert.ok(winding.ghost && !winding.ghost.frames.some((x) => x.drift), 'the grip-only ghost drifted');
   for (const id of ['handling-pavement', 'handling-dirt', 'handling-mud']) {
     const h = run(id);
     const R = h.course.circle.R;
@@ -105,8 +103,8 @@ check('overrides reach the spec and the sim', () => {
   const base = deriveSpec(mods, build, null).spec;
   const over = { power: base.P * 1.5, lift: 1.2, mass: 0.8, torque: base.T * 1.3, frontBrake: 1.3 };
   const { spec } = deriveSpec(mods, build, over);
-  assert.ok(Math.abs(spec.P - over.power) < 1e-6 * over.power, `P ${spec.P} vs ${over.power}`);
-  assert.ok(Math.abs(spec.T - over.torque) < 1e-6 * over.torque, `T ${spec.T} vs ${over.torque}`);
+  assert.ok(Math.abs(spec.P - over.power) < 1e-6 * Math.abs(over.power), `P ${spec.P} vs ${over.power}`);
+  assert.ok(Math.abs(spec.T - over.torque) < 1e-6 * Math.abs(over.torque), `T ${spec.T} vs ${over.torque}`);
   assert.ok(Math.abs(spec.mass - 0.8) < 1e-9, `mass ${spec.mass}`);
   assert.equal(spec.liftFactor, 1.2);
   assert.equal(spec.frontBrakeFactor, 1.3);

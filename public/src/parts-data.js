@@ -2,8 +2,6 @@
 // and Build Stat Calculator for Full Send.
 
 import { loadPartsRegistry } from './parts-registry.js';
-import { STAT_SOFT_CEILING, STAT_SOFT_FLOOR, STAT_SOFT_KNEE } from './sim/constants.js';
-import { combineMech, formatMechTokens } from './sim/mech-profile.js';
 import {
   compilePartHooksFromBuild,
   runSimHook,
@@ -25,9 +23,11 @@ export const QUALITIES = {
     id: 'LOW',
     label: 'LOW',
     color: '#ff8a65',
-    posMult: 0.70,   // Weakens positive (+) effects
-    negMult: 1.35,   // Worsens negative (-) effects
+    posMult: 0.50,   // 50% of catalog benefits
+    negMult: 1.0,    // Drawbacks stay at the catalog value
+    weightMult: 1.15,
     costMult: 0.60,
+    complexityAdd: 0,
     breakChance: 0.50,
     repairInPlaceBreakChance: 0.20,
   },
@@ -35,9 +35,11 @@ export const QUALITIES = {
     id: 'STANDARD',
     label: 'STD',
     color: '#9ecbff',
-    posMult: 1.0,
+    posMult: 0.75,   // 75% of catalog benefits
     negMult: 1.0,
+    weightMult: 1.0,
     costMult: 1.0,
+    complexityAdd: 0,
     breakChance: 0.35,
     repairInPlaceBreakChance: 0.15,
   },
@@ -45,9 +47,11 @@ export const QUALITIES = {
     id: 'HIGH',
     label: 'HIGH',
     color: '#ffe047',
-    posMult: 1.35,   // Amplifies positive (+) effects
-    negMult: 0.65,   // Softens negative (-) effects
+    posMult: 1.0,    // Full catalog benefit
+    negMult: 1.0,
+    weightMult: 0.85,
     costMult: 1.70,
+    complexityAdd: 1,
     breakChance: 0.20,
     repairInPlaceBreakChance: 0.10,
   },
@@ -79,10 +83,20 @@ export const TRAILER_WEIGHT_MULT = {
  * quality today; every other part uses its catalog weight.
  */
 export function getPartWeight(def, qualityId = 'STANDARD') {
+  const delta = Number(def && def.meta && def.meta.weightDelta) || 0;
   const base = Math.max(0, Number(def && def.weight) || 0);
-  if (!def || !def.capabilities || !def.capabilities.trailer) return base;
-  const mult = TRAILER_WEIGHT_MULT[normalizeQualityId(qualityId)] ?? 1;
-  return Math.round(base * mult);
+  if (def && def.capabilities && def.capabilities.trailer) {
+    const trailerMult = TRAILER_WEIGHT_MULT[normalizeQualityId(qualityId)] ?? 1;
+    return Math.round(base * trailerMult);
+  }
+  const q = QUALITIES[normalizeQualityId(qualityId)] || QUALITIES.STANDARD;
+  return Math.round(base * (q.weightMult ?? 1) + delta);
+}
+
+export function getPartComplexity(def, qualityId = 'STANDARD') {
+  const base = Math.max(0, Number(def && def.complexity) || 0);
+  const q = QUALITIES[normalizeQualityId(qualityId)] || QUALITIES.STANDARD;
+  return Math.min(3, base + (q.complexityAdd || 0));
 }
 
 export function normalizeQualityId(qualityId) {
@@ -189,7 +203,7 @@ export const CHASSIS_CATALOG = {
     maxWeight: 7900,
     cargoSpace: 4,
     // Body-on-frame (impact armor); tall, bluff, slow to turn, short axle ratio
-    effects: { impactArmor: 1 },
+    effects: {},
   },
 };
 
@@ -286,8 +300,8 @@ export const RAINFOREST_TOOLS = [
 
 export const RAINFOREST_CATEGORIES = [
   { id: 'ALL', label: 'ALL', kind: 'all' },
-  { id: 'suspension', label: 'SUSPENSION', kind: 'slot', slots: ['frontSuspension', 'rearSuspension'] },
-  { id: 'axles', label: 'AXLES', kind: 'slot', slots: ['frontAxle', 'rearAxle'] },
+  { id: 'suspension', label: 'SUSPENSION', kind: 'slot', slots: ['suspension'] },
+  { id: 'axles', label: 'AXLES', kind: 'slot', slots: ['axle'] },
   { id: 'brakes', label: 'BRAKES', kind: 'slot', slots: ['frontBrakes', 'rearBrakes'] },
   { id: 'steering', label: 'STEERING', kind: 'slot', slots: ['steering'] },
   { id: 'engine', label: 'ENGINE', kind: 'slot', slots: ['engine'] },
@@ -376,10 +390,8 @@ export function expandShopCatalog(categoryId, profile = null) {
 // Required & Optional Slot Definitions
 // ---------------------------------------------------------------------------
 export const REQUIRED_SLOTS = [
-  { key: 'frontSuspension', label: 'FRONT SUSP.' },
-  { key: 'rearSuspension', label: 'REAR SUSP.' },
-  { key: 'frontAxle', label: 'FRONT AXLE' },
-  { key: 'rearAxle', label: 'REAR AXLE' },
+  { key: 'suspension', label: 'SUSPENSION' },
+  { key: 'axle', label: 'AXLE' },
   { key: 'frontBrakes', label: 'FRONT BRAKES' },
   { key: 'rearBrakes', label: 'REAR BRAKES' },
   { key: 'steering', label: 'STEERING' },
@@ -421,9 +433,9 @@ export const CHASSIS_OPTION_SLOTS = Object.freeze({
   truck: Object.freeze({ LOW: 4, STANDARD: 6, HIGH: 8 }),
 });
 
-export function optionSlotCount(chassisId, qualityId = 'STANDARD') {
-  const row = CHASSIS_OPTION_SLOTS[chassisId] || CHASSIS_OPTION_SLOTS.suv_4dr;
-  return row[normalizeQualityId(qualityId)];
+export function optionSlotCount(_chassisId, _qualityId = 'STANDARD') {
+  // Phase 4: chassis no longer cap option slots. Weight is the install budget.
+  return 99;
 }
 
 export function buildOptionSlotCount(build) {
@@ -555,20 +567,33 @@ export function checkPartInstall(partDef, build, qualityId = 'STANDARD') {
     return { ok: false, code: 'DUPLICATE', reason: `This vehicle already has ${partDef.name} installed (any quality).` };
   }
   if (isMultiSlot(partDef.slot)) {
-    const slots = buildOptionSlotCount(build);
-    if (installed.length >= slots) {
-      return {
-        ok: false,
-        code: 'OPTIONS_FULL',
-        reason: `Option slots full (${installed.length}/${slots}). Remove an option or use a higher quality chassis.`,
-      };
-    }
+    // Options are limited by chassis weight, not a slot count.
   }
   if (caps.trailer && installed.some((p) => PARTS_CATALOG[p.partId]?.capabilities?.trailer)) {
     return { ok: false, code: 'TRAILER', reason: 'Only one trailer can be installed.' };
   }
   const req = checkPartRequirements(partDef, build, qualityId);
-  return req.ok ? req : { ...req, code: 'REQUIREMENTS' };
+  if (!req.ok) return { ...req, code: 'REQUIREMENTS' };
+
+  const preview = {
+    ...build,
+    parts: { ...(build.parts || {}) },
+  };
+  const inst = { partId: partDef.id, quality: normalizeQualityId(qualityId), broken: false };
+  if (isMultiSlot(partDef.slot)) {
+    preview.parts[partDef.slot] = [...getInstalledPartsForSlot(build, partDef.slot), inst];
+  } else {
+    preview.parts[partDef.slot] = inst;
+  }
+  const stats = computeBuildStats(preview);
+  if (stats.totalWeight > stats.maxWeight) {
+    return {
+      ok: false,
+      code: 'OVERWEIGHT',
+      reason: `This part would put the vehicle over its ${stats.maxWeight} lb capacity.`,
+    };
+  }
+  return { ok: true };
 }
 
 /** True when a part declares the drawback on `stat` intrinsic (`intrinsic: true` or a list of stats). */
@@ -588,7 +613,8 @@ export function getAdjustedEffects(rawEffects, qualityId = 'STANDARD', intrinsic
   const out = {};
   for (const [stat, val] of Object.entries(rawEffects || {})) {
     if (!val) continue;
-    const scaled = val > 0 ? val * q.posMult : (isIntrinsicDrawback(intrinsic, stat) ? val : val * q.negMult);
+    // Benefits scale 50/75/100. Drawbacks stay at the catalog value.
+    const scaled = val > 0 ? val * q.posMult : val;
     out[stat] = Number(scaled.toFixed(2));
   }
   return out;
@@ -602,11 +628,16 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
   const adj = getAdjustedEffects(rawEffects, qualityId, partId && PARTS_CATALOG[partId] ? PARTS_CATALOG[partId].intrinsic : null);
   const labels = {
     handling: 'HND',
+    traction: 'TRAC',
     lift: 'LIFT',
     power: 'PWR',
     torque: 'TRQ',
     wearArmor: 'WEAR ARM',
     impactArmor: 'IMP ARM',
+    attack: 'ATK',
+    defenseFront: 'DEF F',
+    defenseRear: 'DEF R',
+    defenseSide: 'DEF S',
   };
   const tokens = [];
   const def = partId ? PARTS_CATALOG[partId] : null;
@@ -618,11 +649,6 @@ export function formatEffectsSummary(rawEffects, qualityId = 'STANDARD', weight 
   for (const [k, v] of Object.entries(adj)) {
     const sign = v > 0 ? '+' : '';
     tokens.push(`${sign}${v.toFixed(1)} ${labels[k] || k.toUpperCase()}`);
-  }
-  // What the part does mechanically (gearing, grip per surface, travel...), at this quality.
-  if (def && def.mech) {
-    const posMult = (QUALITIES[normalizeQualityId(qualityId)] || QUALITIES.STANDARD).posMult ?? 1;
-    tokens.push(...formatMechTokens(def.mech, posMult, 3));
   }
   // Callers pass the catalog weight; show the quality-adjusted value (trailers).
   const shownWeight = def && Number.isFinite(weight) ? getPartWeight(def, qualityId) : weight;
@@ -808,17 +834,18 @@ export function normToStars(norm) {
   return clamp(Math.round((1 + clamp(norm, 0, 1) * 4) * 2) / 2, 1, 5);
 }
 
-const STAR_STAT_KEYS = ['handling', 'lift', 'power', 'torque'];
+const STAR_STAT_KEYS = ['handling', 'traction', 'lift', 'power', 'torque'];
 
 /**
  * Single source of truth mapping raw build stat totals to normalized 0..1 physics
  * factors and 1.0★–5.0★ display ratings (so 1.0★ = physics floor and 5.0★ = physics cap).
  */
 export const STAT_NORM_CONFIG = {
-  handling: { base: 0.45, slope: 0.032, minNorm: 0.05, maxNorm: 1.0 },
-  lift:     { base: 0.28, slope: 0.048, minNorm: 0.00, maxNorm: 1.0 },
-  power:    { base: 0.38, slope: 0.045, minNorm: 0.05, maxNorm: 1.0 },
-  torque:   { base: 0.38, slope: 0.040, minNorm: 0.05, maxNorm: 1.0 },
+  handling: { base: 0.42, slope: 0.028, minNorm: 0.05, maxNorm: 1.0 },
+  traction: { base: 0.38, slope: 0.030, minNorm: 0.05, maxNorm: 1.0 },
+  lift:     { base: 0.18, slope: 0.055, minNorm: 0.00, maxNorm: 1.0 },
+  power:    { base: 0.32, slope: 0.038, minNorm: 0.05, maxNorm: 1.0 },
+  torque:   { base: 0.30, slope: 0.036, minNorm: 0.05, maxNorm: 1.0 },
 };
 
 /**
@@ -838,48 +865,20 @@ export const STAT_BOUNDS = Object.fromEntries(
   })
 );
 
-const NORM_QUANTUM = 1e6; // effective norms are rounded so every platform derives identical specs
-
-/**
- * Raw stat points -> effective norm (physics v5 soft caps). Linear, exactly as before, through
- * the middle (1 - 2 * STAT_SOFT_KNEE) of the legacy [minNorm, maxNorm] range; beyond each knee an
- * exponential approach to STAT_SOFT_CEILING / STAT_SOFT_FLOOR with slope 1 at the knee. Strictly
- * increasing, continuous in value and slope, and never reaches either bound. `offset` is added to
- * the linear norm first (chassis clearance for Lift).
- */
-export function softStatNorm(statKey, rawVal, offset = 0) {
+function normalizeStat(statKey, rawVal) {
   const cfg = STAT_NORM_CONFIG[statKey];
   if (!cfg) return 0.5;
-  const lin = cfg.base + rawVal * cfg.slope + offset;
-  const span = cfg.maxNorm - cfg.minNorm;
-  const kneeHi = cfg.maxNorm - STAT_SOFT_KNEE * span;
-  const kneeLo = cfg.minNorm + STAT_SOFT_KNEE * span;
-  let n = lin;
-  if (lin > kneeHi) {
-    const a = STAT_SOFT_CEILING - kneeHi;
-    n = kneeHi + a * (1 - Math.exp(-(lin - kneeHi) / a));
-  } else if (lin < kneeLo) {
-    const a = kneeLo - STAT_SOFT_FLOOR;
-    n = kneeLo - a * (1 - Math.exp(-(kneeLo - lin) / a));
-  }
-  return Math.round(n * NORM_QUANTUM) / NORM_QUANTUM;
+  const n = cfg.base + rawVal * cfg.slope;
+  return n < cfg.minNorm ? cfg.minNorm : n > cfg.maxNorm ? cfg.maxNorm : n;
 }
 
-/** Raw total, linear norm, effective norm, and the effective gain of one more / one less point. */
-export function statDetail(statKey, rawVal, offset = 0) {
-  const cfg = STAT_NORM_CONFIG[statKey];
-  const effective = softStatNorm(statKey, rawVal, offset);
-  return {
-    raw: rawVal,
-    linear: cfg ? cfg.base + rawVal * cfg.slope + offset : 0.5,
-    effective,
-    marginal: softStatNorm(statKey, rawVal + 1, offset) - effective,
-    marginalDown: effective - softStatNorm(statKey, rawVal - 1, offset),
-  };
+export function softStatNorm(statKey, rawVal) {
+  return normalizeStat(statKey, rawVal);
 }
 
-function normalizeStat(statKey, rawVal, offset = 0) {
-  return softStatNorm(statKey, rawVal, offset);
+export function statDetail(statKey, rawVal) {
+  const effective = normalizeStat(statKey, rawVal);
+  return { raw: rawVal, linear: effective, effective, marginal: 0, marginalDown: 0 };
 }
 
 export function computeBrakeFactor(partId, qualityId = 'STANDARD') {
@@ -898,15 +897,30 @@ export function computeBrakeFactor(partId, qualityId = 'STANDARD') {
  * Compute full effective vehicle stats, decoupled 1-5 star ratings, weight totals,
  * and race readiness from a build's Chassis + installed Required & Optional parts.
  */
+function aeroDownforceFromOptions(build) {
+  let downforce = 0;
+  for (const inst of getInstalledPartsForSlot(build, 'options')) {
+    if (!inst || inst.broken) continue;
+    if (inst.partId === 'opt_spoiler') downforce += 0.22;
+    if (inst.partId === 'opt_side_skirts') downforce += 0.12;
+  }
+  return downforce;
+}
+
 export function computeBuildStats(build, options = null) {
   const chassisDef = CHASSIS_CATALOG[build.chassisId] || CHASSIS_CATALOG.suv_4dr;
   const totals = {
     handling: 0,
+    traction: 0,
     lift: 0,
     power: 0,
     torque: 0,
     wearArmor: 0,
     impactArmor: 0,
+    attack: 0,
+    defenseFront: 0,
+    defenseRear: 0,
+    defenseSide: 0,
   };
 
   const addEffects = (raw, quality, negativesOnly = false, intrinsic = null) => {
@@ -917,27 +931,24 @@ export function computeBuildStats(build, options = null) {
     }
   };
 
-  // 1. Chassis contribution
-  addEffects(chassisDef.effects, build.chassisQuality || 'STANDARD');
+  // 1. Chassis contribution. Chassis quality is kept on the save but has no stat effect.
+  addEffects(chassisDef.effects, 'STANDARD');
   let totalWeight = chassisDef.baseWeight || 2800;
-  const maxWeight = chassisDef.maxWeight || 5000;
+  let maxWeight = chassisDef.maxWeight || 5000;
+  let mudGrip = false;
+  let hasAbs = false;
+  let sye = false;
+  let selectableLockers = false;
   const cargoWeightLbs = Math.max(0, Number(options && options.cargoWeightLbs) || 0);
 
   // 2. Installed parts contribution & missing/broken required check
   const parts = build.parts || {};
-  // Mechanical profile contributions (sim/mech-profile.js), combined order-independently below.
-  const mechContribs = [];
-  const addMech = (def, inst, broken) => {
-    if (!def.mech) return;
-    const q = QUALITIES[inst.quality] || QUALITIES.STANDARD;
-    mechContribs.push({ id: def.id, mech: def.mech, posMult: q.posMult, broken });
-  };
   const missingRequired = [];
   const brokenSlots = {};
   let transmissionMode = 'AUTO';
   let maxGears = 4;
   let transmissionMissing = false;
-  let baseDrivetrainMode = 'AWD';
+  let baseDrivetrainMode = '4WD';
 
   for (const slot of REQUIRED_SLOTS) {
     const inst = parts[slot.key];
@@ -951,25 +962,30 @@ export function computeBuildStats(build, options = null) {
       missingRequired.push(slot.label);
       brokenSlots[slot.key] = true;
       addEffects(def.effects, inst.quality, true, def.intrinsic);
-      addMech(def, inst, true);
       totalWeight += getPartWeight(def, inst.quality);
-      if (slot.key === 'transmission' && def.transmissionMode) {
-        transmissionMode = def.transmissionMode;
-        maxGears = def.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
+      if (slot.key === 'transmission' && ((def.meta && def.meta.transmissionMode) || def.transmissionMode)) {
+        transmissionMode = (def.meta && def.meta.transmissionMode) || def.transmissionMode;
+        maxGears = (def.meta && def.meta.maxGears) || def.maxGears || (transmissionMode === 'MANUAL' ? 5 : 4);
       }
-      if (slot.key === 'drivetrain' && def.drivetrainMode) {
-        baseDrivetrainMode = def.drivetrainMode;
+      if (slot.key === 'drivetrain' && ((def.meta && def.meta.drivetrainMode) || def.drivetrainMode)) {
+        baseDrivetrainMode = (def.meta && def.meta.drivetrainMode) || def.drivetrainMode;
       }
     } else {
       brokenSlots[slot.key] = false;
       addEffects(def.effects, inst.quality, false, def.intrinsic);
-      addMech(def, inst, false);
       totalWeight += getPartWeight(def, inst.quality);
-      if (slot.key === 'transmission' && def.transmissionMode) {
+      if (def.meta && Number.isFinite(def.meta.weightCapacity)) maxWeight += def.meta.weightCapacity;
+      if (slot.key === 'tires' && def.meta && def.meta.compound === 'mud') mudGrip = true;
+      if (slot.key === 'transmission' && def.meta && def.meta.transmissionMode) {
+        transmissionMode = def.meta.transmissionMode;
+        maxGears = def.meta.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
+      } else if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
         maxGears = def.maxGears ?? (transmissionMode === 'MANUAL' ? 5 : 4);
       }
-      if (slot.key === 'drivetrain' && def.drivetrainMode) {
+      if (slot.key === 'drivetrain' && def.meta && def.meta.drivetrainMode) {
+        baseDrivetrainMode = def.meta.drivetrainMode;
+      } else if (slot.key === 'drivetrain' && def.drivetrainMode) {
         baseDrivetrainMode = def.drivetrainMode;
       }
     }
@@ -984,10 +1000,12 @@ export function computeBuildStats(build, options = null) {
       if (inst.broken) {
         // Broken optional parts lose benefits & special features, keep negatives & weight.
         addEffects(def.effects, inst.quality, true, def.intrinsic);
-        addMech(def, inst, true);
       } else {
         addEffects(def.effects, inst.quality, false, def.intrinsic);
-        addMech(def, inst, false);
+        if (def.meta && Number.isFinite(def.meta.weightCapacity)) maxWeight += def.meta.weightCapacity;
+        if (inst.partId === 'opt_abs') hasAbs = true;
+        if (def.meta && def.meta.sye) sye = true;
+        if (def.capabilities && def.capabilities.selectableLockers) selectableLockers = true;
       }
     }
   }
@@ -1018,31 +1036,18 @@ export function computeBuildStats(build, options = null) {
   const engineBroken = Boolean(brokenSlots.engine);
   const transmissionBroken = Boolean(brokenSlots.transmission);
   const steeringBroken = Boolean(brokenSlots.steering);
-  const frontAxleBroken = Boolean(brokenSlots.frontAxle);
-  const rearAxleBroken = Boolean(brokenSlots.rearAxle);
+  const axleBroken = Boolean(brokenSlots.axle);
   const drivetrainBroken = Boolean(brokenSlots.drivetrain);
   const frontBrakesBroken = Boolean(brokenSlots.frontBrakes);
   const rearBrakesBroken = Boolean(brokenSlots.rearBrakes);
   const tiresBroken = Boolean(brokenSlots.tires);
-  const suspensionBroken = Boolean(brokenSlots.frontSuspension || brokenSlots.rearSuspension);
+  const suspensionBroken = Boolean(brokenSlots.suspension);
 
-  // Axle breakage changes driven-axle behavior and negates all wear armor
+  // A broken axle kills drive and wear armor.
   let drivetrainMode = baseDrivetrainMode;
-  let axleNoPower = false;
-  if (frontAxleBroken && rearAxleBroken) {
-    axleNoPower = true;
-  } else if (frontAxleBroken) {
-    if (baseDrivetrainMode === 'FWD') {
-      axleNoPower = true;
-    } else if (baseDrivetrainMode === 'AWD' || baseDrivetrainMode === '4WD' || baseDrivetrainMode === 'SELECT_4WD') {
-      drivetrainMode = 'RWD';
-    }
-  } else if (rearAxleBroken) {
-    if (baseDrivetrainMode === 'RWD') {
-      axleNoPower = true;
-    } else if (baseDrivetrainMode === 'AWD' || baseDrivetrainMode === '4WD' || baseDrivetrainMode === 'SELECT_4WD') {
-      drivetrainMode = 'FWD';
-    }
+  const axleNoPower = axleBroken;
+  if (sye && !suspensionBroken) {
+    totals.wearArmor += Math.max(0, totals.lift) * 0.35;
   }
 
   const transNoPower = transmissionBroken && (transmissionMissing || transmissionMode !== 'MANUAL');
@@ -1054,14 +1059,16 @@ export function computeBuildStats(build, options = null) {
 
   // Raw point totals -> effective norms through the soft caps (0 < norm < 1.15). Chassis ride
   // height adds to Lift before the cap; the chassis' other physical properties act in the spec.
-  const physical = chassisPhysical(chassisDef.id, build.chassisQuality || 'STANDARD');
+  const physical = chassisPhysical(chassisDef.id, 'STANDARD');
   const handlingNorm = normalizeStat('handling', totals.handling);
-  const liftNorm = suspensionBroken ? 0 : normalizeStat('lift', totals.lift, physical.clearance);
+  const tractionNorm = normalizeStat('traction', totals.traction);
+  const liftNorm = suspensionBroken ? 0 : normalizeStat('lift', totals.lift);
   const powerNorm = normalizeStat('power', totals.power);
   const torqueNorm = normalizeStat('torque', totals.torque);
   const statDetails = {
     handling: statDetail('handling', totals.handling),
-    lift: suspensionBroken ? { ...statDetail('lift', totals.lift, physical.clearance), effective: 0, marginal: 0, marginalDown: 0 } : statDetail('lift', totals.lift, physical.clearance),
+    traction: statDetail('traction', totals.traction),
+    lift: suspensionBroken ? { ...statDetail('lift', totals.lift), effective: 0, marginal: 0, marginalDown: 0 } : statDetail('lift', totals.lift),
     power: statDetail('power', totals.power),
     torque: statDetail('torque', totals.torque),
   };
@@ -1070,6 +1077,7 @@ export function computeBuildStats(build, options = null) {
   const stars = {
     lift: normToStars(liftNorm),
     handling: normToStars(handlingNorm),
+    traction: normToStars(tractionNorm),
     torque: normToStars(torqueNorm),
     power: normToStars(powerNorm),
   };
@@ -1080,7 +1088,7 @@ export function computeBuildStats(build, options = null) {
   //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain (negated if either axle broken)
   const liftArmor = suspensionBroken ? 0 : clamp(liftNorm * 0.78, 0, 0.92);
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
-  const wearArmor = (frontAxleBroken || rearAxleBroken) ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
+  const wearArmor = axleBroken ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
 
   // Mom's loaner minivan: keep dedicated silhouette; parts come from the build.
   const isMinivan = Boolean(build && build.isMinivan);
@@ -1090,12 +1098,12 @@ export function computeBuildStats(build, options = null) {
     body: isMinivan ? 'minivan' : chassisDef.body,
     totals,
     handlingNorm,
+    tractionNorm,
     liftNorm,
     powerNorm,
     torqueNorm,
     statDetails,
     chassisPhysical: physical,
-    mech: combineMech(mechContribs),
     stars,
     totalWeight,
     cargoWeight: cargoWeightLbs,
@@ -1107,12 +1115,19 @@ export function computeBuildStats(build, options = null) {
     impactArmor,
     wearArmor,
     damageResistance: wearArmor,
+    attack: clamp(totals.attack * 0.08, 0, 0.70),
+    defenseFront: clamp(totals.defenseFront * 0.08, 0, 0.70),
+    defenseRear: clamp(totals.defenseRear * 0.08, 0, 0.70),
+    defenseSide: clamp(totals.defenseSide * 0.08, 0, 0.70),
     transmissionMode,
     maxGears,
     drivetrainMode,
     baseDrivetrainMode,
     frontBrakeFactor: 1.0,
     rearBrakeFactor: 1.0,
+    mudGrip,
+    hasAbs,
+    selectableLockers,
     capabilities,
     hasLightBar,
     hasCucarachaHorn,
@@ -1122,8 +1137,9 @@ export function computeBuildStats(build, options = null) {
     transmissionBroken,
     transmissionMissing,
     steeringBroken,
-    frontAxleBroken,
-    rearAxleBroken,
+    axleBroken,
+    frontAxleBroken: axleBroken,
+    rearAxleBroken: axleBroken,
     drivetrainBroken,
     frontBrakesBroken,
     rearBrakesBroken,
@@ -1135,6 +1151,7 @@ export function computeBuildStats(build, options = null) {
     isMinivan,
     rigQuality,
     _compiledHooks: compiledHooks,
+    downforce: aeroDownforceFromOptions(build),
   };
 
   // Run authoritative onComputeBuildStats hooks (e.g., disc/drum brake factors, custom stat modifiers)
@@ -1145,13 +1162,82 @@ export function computeBuildStats(build, options = null) {
   // Enforce broken-brake zeroing after part hooks
   if (frontBrakesBroken) result.frontBrakeFactor = 0;
   if (rearBrakesBroken) result.rearBrakeFactor = 0;
+  if (hasAbs) {
+    if (!frontBrakesBroken) result.frontBrakeFactor *= 1.12;
+    if (!rearBrakesBroken) result.rearBrakeFactor *= 1.12;
+  }
 
   return result;
 }
 
 export function formatDrivetrainLabel(mode) {
   if (mode === 'SELECT_4WD') return '2/4WD';
-  return mode || 'AWD';
+  if (mode === 'SELECT_4LOW') return '4H/4L';
+  if (mode === 'RWD') return '2WD';
+  return mode || '4WD';
+}
+
+/** Old Phase 1-3 part ids -> Phase 4 catalog ids. */
+export const LEGACY_PART_ID_MAP = Object.freeze({
+  engine_light: 'engine_i4_hp',
+  engine_medium: 'engine_v6_perf',
+  engine_v8: 'engine_v8_perf',
+  engine_diesel: 'engine_diesel_ht',
+  tires_28: 'tires_28_rally',
+  tires_32: 'tires_32_rally',
+  tires_36: 'tires_36_rally',
+  tires_40: 'tires_40_crawler',
+  front_leaf: 'susp_leaf_std',
+  rear_leaf: 'susp_leaf_std',
+  front_spring_shocks: 'susp_coils_low',
+  rear_spring_shocks: 'susp_coils_low',
+  front_coilovers: 'susp_coils_std',
+  rear_coilovers: 'susp_coils_std',
+  front_bypass: 'susp_bypass_std',
+  rear_bypass: 'susp_bypass_std',
+  front_axle_independent: 'axle_independent',
+  rear_axle_independent: 'axle_independent',
+  front_axle_straight: 'axle_straight',
+  rear_axle_straight: 'axle_straight',
+  front_axle_heavy: 'axle_reinforced',
+  rear_axle_heavy: 'axle_reinforced',
+  steering_pitman: 'steering_linkage',
+  drivetrain_rwd: 'drivetrain_2wd',
+  drivetrain_awd: 'drivetrain_4wd',
+  drivetrain_4wd_tcase: 'drivetrain_4wd',
+  drivetrain_4wd_select: 'drivetrain_s4h',
+});
+
+export function remapLegacyPartId(partId) {
+  return LEGACY_PART_ID_MAP[partId] || partId;
+}
+
+/**
+ * Collapse old front/rear suspension and axle slots onto the single Phase 4 slots
+ * and remap retired part ids. Extra leftover parts are returned for inventory.
+ */
+export function migrateLegacyBuildParts(parts = {}) {
+  const next = { ...parts };
+  const extras = [];
+  const collapse = (keepKey, aKey, bKey) => {
+    const a = next[aKey];
+    const b = next[bKey];
+    delete next[aKey];
+    delete next[bKey];
+    const pick = a || b;
+    if (pick) next[keepKey] = { ...pick, partId: remapLegacyPartId(pick.partId) };
+    if (a && b) extras.push({ ...b, partId: remapLegacyPartId(b.partId) });
+  };
+  if (next.frontSuspension || next.rearSuspension) collapse('suspension', 'frontSuspension', 'rearSuspension');
+  if (next.frontAxle || next.rearAxle) collapse('axle', 'frontAxle', 'rearAxle');
+  for (const [key, val] of Object.entries(next)) {
+    if (Array.isArray(val)) {
+      next[key] = val.map((inst) => (inst ? { ...inst, partId: remapLegacyPartId(inst.partId) } : inst));
+    } else if (val && val.partId) {
+      next[key] = { ...val, partId: remapLegacyPartId(val.partId) };
+    }
+  }
+  return { parts: next, extras };
 }
 
 /**

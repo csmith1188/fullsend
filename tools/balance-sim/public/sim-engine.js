@@ -670,6 +670,7 @@ export class BalanceSimEngine {
             ? Object.fromEntries(Object.entries(s.statDetails).map(([k, d]) => [k, { raw: r2(d.raw), effective: r2(d.effective), marginal: r2(d.marginal) }]))
             : null,
           mechProfile: Object.fromEntries((sc.readout?.mech || []).map((m) => [m.field, r2(m.value)])),
+          traction: r2(s.tractionNorm),
           chassisPhysical: s.chassisPhysical || null,
           requiredParts,
           optionalParts,
@@ -677,17 +678,17 @@ export class BalanceSimEngine {
         // What the build physically is (physics v5), from the same functions the racer step uses.
         physics: sc.readout ? {
           massRel: r2(sc.readout.mass),
-          powerP: Math.round(sc.readout.power),
-          torqueT: r1(sc.readout.torque),
+          powerP: r2(sc.readout.power),
+          torqueT: r2(sc.readout.torque),
           cda: r2(sc.readout.cda),
           downforce: r2(sc.readout.downforce),
-          downforceGripAtTopPct: r1(sc.readout.downforceLoadAtTop * 100),
+          downforceGripAtTopPct: r1((sc.readout.downforceLoadAtTop || 0) * 100),
           launchAccel: r1(sc.readout.launchAccel),
-          grip: Object.fromEntries(Object.entries(sc.readout.grip).map(([k, v]) => [k, r2(v)])),
-          maxClimbGradePct: Object.fromEntries(Object.entries(sc.readout.climb).map(([k, v]) => [k, r1(v * 100)])),
-          sustainedMph: Object.fromEntries(Object.entries(sc.readout.sustainedMph).map(([k, v]) => [k, r1(v)])),
-          brakeDecel: { at60Mph: r1(sc.readout.brakeDecel.at60Mph), atTop: r1(sc.readout.brakeDecel.atTop) },
-          crestHoldMph: Object.fromEntries(Object.entries(sc.readout.crestHoldMph).map(([k, v]) => [`r${k}`, Number.isFinite(v) ? r1(v) : null])),
+          grip: Object.fromEntries(Object.entries(sc.readout.grip || {}).map(([k, v]) => [k, r2(v)])),
+          maxClimbGradePct: Object.fromEntries(Object.entries(sc.readout.climb || {}).map(([k, v]) => [k, r1(v * 100)])),
+          sustainedMph: Object.fromEntries(Object.entries(sc.readout.sustainedMph || {}).map(([k, v]) => [k, r1(v)])),
+          brakeDecel: { at60Mph: r1(sc.readout.brakeDecel?.at60Mph), atTop: r1(sc.readout.brakeDecel?.atTop) },
+          crestHoldMph: Object.fromEntries(Object.entries(sc.readout.crestHoldMph || {}).map(([k, v]) => [`r${k}`, Number.isFinite(v) ? r1(v) : null])),
           landingSafeSpeed: r1(sc.readout.landingSafeSpeed),
         } : null,
       };

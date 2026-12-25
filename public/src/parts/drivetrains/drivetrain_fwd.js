@@ -4,16 +4,15 @@ export default {
   "category": "drivetrains",
   "required": true,
   "name": "Front-Wheel Drive",
-  "baseCost": 300,
-  "weight": 85,
-  "complexity": 0,
+  "baseCost": 420,
+  "weight": 130,
+  "complexity": 1,
   "effects": {
-    "handling": -1,
-    "power": 1,
-    "wearArmor": 1
+    "handling": 1,
+    "torque": 1
   },
   "intrinsic": true,
   "meta": {
     "drivetrainMode": "FWD"
   }
-};
+}

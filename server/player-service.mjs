@@ -39,8 +39,12 @@ import {
   applyMechanicToolDiscount,
   getToolBreakChance,
   isToolPart,
+  remapLegacyPartId,
+  migrateLegacyBuildParts,
 } from '../public/src/parts-data.js';
 import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
+
+const PHYSICS_RETURN_EPOCH = 1;
 import { getTemplatesByGroup } from '../public/src/vehicle-templates.js';
 import {
   makeDefaultCareer,
@@ -103,18 +107,17 @@ export const STARTING_CASH = 2500;
 export const MAX_BUILDS = 5;
 
 const STOCK_DRIVETRAIN = {
-  frontAxle: 'front_axle_straight',
-  rearAxle: 'rear_axle_straight',
+  axle: 'axle_straight',
   frontBrakes: 'front_brakes_drum',
   rearBrakes: 'rear_brakes_drum',
-  steering: 'steering_pitman',
+  steering: 'steering_linkage',
 };
 
 const STOCK_DRIVETRAIN_PART_BY_CHASSIS = {
-  cars: 'drivetrain_rwd',
-  compact_2dr: 'drivetrain_awd',
-  suv_4dr: 'drivetrain_awd',
-  truck: 'drivetrain_4wd_tcase',
+  cars: 'drivetrain_2wd',
+  compact_2dr: 'drivetrain_s4h',
+  suv_4dr: 'drivetrain_4wd',
+  truck: 'drivetrain_4wd',
 };
 
 const STOCK_CAR_NAMES_BY_CHASSIS = {
@@ -265,7 +268,7 @@ function ensureStockDrivetrainSlot(build) {
 
 export function sanitizePartInstance(raw, expectedSlot = null) {
   if (!raw || typeof raw !== 'object') return null;
-  const def = PARTS_CATALOG[raw.partId];
+  const def = PARTS_CATALOG[remapLegacyPartId(raw.partId)];
   if (!def) return null;
   if (expectedSlot && def.slot !== expectedSlot) return null;
   // Tools are inventory-only and never install into vehicle slots.
@@ -311,6 +314,8 @@ export function sanitizeBuild(raw) {
   const srcParts = raw.parts && typeof raw.parts === 'object' ? { ...raw.parts } : {};
   const temp = { parts: srcParts };
   migrateLegacyOptions(temp);
+  const migrated = migrateLegacyBuildParts(temp.parts);
+  temp.parts = migrated.parts;
 
   for (const slot of ALL_SLOTS) {
     const val = temp.parts[slot.key];
@@ -343,6 +348,7 @@ export function sanitizeBuild(raw) {
     ensureStockDrivetrainSlot(build);
     build.drivetrainSlotMigrated = true;
   }
+  if (migrated.extras.length > 0) build._migratedExtras = migrated.extras;
   return build;
 }
 
@@ -733,14 +739,28 @@ async function loadPlayerStateRaw(db, userId) {
     builds = makeDefaultPlayerSave().builds;
   }
 
-  const inventory = Array.isArray(rawInventory)
-    ? rawInventory.map((p) => sanitizePartInstance(p)).filter(Boolean)
-    : [];
+  const migratedExtras = [];
+  for (const build of builds) {
+    if (Array.isArray(build._migratedExtras)) {
+      migratedExtras.push(...build._migratedExtras);
+      delete build._migratedExtras;
+    }
+  }
+
+  const inventory = [
+    ...(Array.isArray(rawInventory) ? rawInventory : []),
+    ...migratedExtras,
+  ].map((p) => sanitizePartInstance(p)).filter(Boolean);
 
   const cupClears = sanitizeCupClears(rawClears);
   const career = sanitizeCareer(rawCareer);
   // Older saves (and day rollovers since the last save) get their forecast rolled here.
   ensureWeatherForecast(career);
+  if (Number(career.physicsReturnEpoch) !== PHYSICS_RETURN_EPOCH) {
+    const starter = makeDefaultPlayerSave();
+    starter.career.physicsReturnEpoch = PHYSICS_RETURN_EPOCH;
+    return await savePlayerStateRaw(db, userId, starter);
+  }
   // Existing Black Diamond High clears count as story win if not soft-locked yet
   if (!career.softLocked && !career.storyWon) {
     const bdHigh = cupClears?.['black-diamond']?.HIGH;
@@ -1324,7 +1344,7 @@ function quoteShopPart(def, qualityId, shopId) {
 
 export async function buyRainforestPart(db, userId, { partId, qualityId, shopId = 'rainforest' }) {
   return withUserLock(userId, async () => {
-    const def = PARTS_CATALOG[partId];
+    const def = PARTS_CATALOG[remapLegacyPartId(partId)];
     const quote = quoteShopPart(def, qualityId, shopId);
     if (!quote.ok) return quote;
 
@@ -1731,7 +1751,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     if (!pInst || !pInst.broken || pInst.listedForSale) {
       return { ok: false, status: 400, error: 'Broken inventory part not found.' };
     }
-    const def = PARTS_CATALOG[pInst.partId];
+    const def = PARTS_CATALOG[remapLegacyPartId(pInst.partId)];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
     if (isToolPart(def)) {
       return { ok: false, status: 400, error: 'Mechanic tools cannot be repaired.' };
@@ -1800,7 +1820,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     if (!pInst || pInst.broken || pInst.listedForSale) {
       return { ok: false, status: 400, error: 'Intact inventory part not found.' };
     }
-    const def = PARTS_CATALOG[pInst.partId];
+    const def = PARTS_CATALOG[remapLegacyPartId(pInst.partId)];
     if (!def || def.slot !== slotKey) {
       return { ok: false, status: 400, error: 'Part does not fit this slot.' };
     }
@@ -1839,7 +1859,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     const installed = getInstalledPartsForSlot(build, slotKey);
     const inst = partUid ? installed.find((p) => p.uid === partUid) : installed[0];
     if (!inst) return { ok: false, status: 400, error: 'Installed part not found.' };
-    const def = PARTS_CATALOG[inst.partId];
+    const def = PARTS_CATALOG[remapLegacyPartId(inst.partId)];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
     const requiredStreak = getRequiredQuestions(def.complexity, false, false);
     return attachMechanicToolDiscount(state, {
@@ -1860,7 +1880,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     const installed = getInstalledPartsForSlot(build, slotKey);
     const inst = partUid ? installed.find((p) => p.uid === partUid) : installed[0];
     if (!inst || !inst.broken) return { ok: false, status: 400, error: 'Broken installed part not found.' };
-    const def = PARTS_CATALOG[inst.partId];
+    const def = PARTS_CATALOG[remapLegacyPartId(inst.partId)];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
     const requiredStreak = getRequiredQuestions(def.complexity, true, true);
     return attachMechanicToolDiscount(state, {
@@ -3063,7 +3083,7 @@ export async function getShopRepairQuotes(db, userId, rates) {
   const state = await loadPlayerStateRaw(db, userId);
   const quotes = {};
   const add = (inst, inPlace) => {
-    const def = inst && inst.broken ? PARTS_CATALOG[inst.partId] : null;
+    const def = inst && inst.broken ? PARTS_CATALOG[remapLegacyPartId(inst.partId)] : null;
     if (def) quotes[inst.uid] = quoteShopRepairOnState(state, def, inPlace, rates);
   };
   for (const inst of state.inventory || []) {
@@ -3091,7 +3111,7 @@ export async function repairAtShop(db, userId, { partUid, buildId = null, expect
     }
     if (!inst) return { ok: false, status: 404, error: 'Part not found.' };
     if (!inst.broken) return { ok: false, status: 400, error: 'That part is not broken.' };
-    const def = PARTS_CATALOG[inst.partId];
+    const def = PARTS_CATALOG[remapLegacyPartId(inst.partId)];
     if (!def) return { ok: false, status: 400, error: 'Unknown part.' };
     const { price } = quoteShopRepairOnState(state, def, Boolean(buildId), rates);
     // Never charge a different amount than the confirmation modal showed.

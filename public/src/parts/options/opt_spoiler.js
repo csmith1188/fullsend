@@ -7,12 +7,10 @@ export default {
   "baseCost": 640,
   "weight": 30,
   "complexity": 1,
-  "effects": {},
+  "effects": {
+    "handling": 2
+  },
   "featureLabels": [
     "DOWNFORCE AT SPEED"
-  ],
-  "mech": {
-    "downforce": 0.22,
-    "cda": 1.05
-  }
-};
+  ]
+}

@@ -4,12 +4,16 @@ export default {
   "category": "options",
   "required": false,
   "name": "Slip Yoke Eliminator",
-  "baseCost": 840,
-  "weight": 75,
-  "complexity": 3,
+  "baseCost": 580,
+  "weight": 25,
+  "complexity": 2,
   "effects": {
-    "handling": 1,
-    "lift": 1,
-    "wearArmor": 1
-  }
-};
+    "wearArmor": 2
+  },
+  "meta": {
+    "sye": true
+  },
+  "featureLabels": [
+    "LIFT-SCALED DURABILITY"
+  ]
+}

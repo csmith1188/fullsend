@@ -4,16 +4,12 @@ export default {
   "category": "options",
   "required": false,
   "name": "Long Arms",
-  "baseCost": 540,
-  "weight": 145,
+  "baseCost": 740,
+  "weight": 80,
   "complexity": 2,
   "effects": {
-    "handling": -1,
-    "lift": 2,
-    "wearArmor": 1
+    "handling": -2,
+    "traction": 3
   },
-  "intrinsic": true,
-  "mech": {
-    "travel": 5
-  }
-};
+  "intrinsic": true
+}

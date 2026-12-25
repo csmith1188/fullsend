@@ -14,7 +14,7 @@ export const RACER_STATE_FLOATS = [
   'lastSteerInput', 'stuckSteer', 'autoReverseTimer', 'waterSubmersion', 'fuel', 'cargoWeightLbs',
   'finishTime', 'lapStartTime', 'bestLapTime', 'lastLapTime',
   'trailerLength', 'trailerX', 'trailerY', 'trailerGroundZ', 'trailerHeading', 'trailerAngle',
-  'trailerSteerInput', 'trailerVehicleYawDelta',
+  'trailerSteerInput', 'trailerVehicleYawDelta', 'surfacePace',
 ];
 
 /** Discrete gameplay state. Compared and hashed exactly. */
