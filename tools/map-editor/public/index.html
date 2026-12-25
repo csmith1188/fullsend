@@ -192,7 +192,7 @@
           <label>Brush Size <span id="val-mud-radius">22</span>px</label>
           <input id="mud-radius" type="range" min="3" max="140" value="22" />
         </div>
-        <p class="hint">Mud pixels trigger wet mud physics in Rain/Hell weather.</p>
+        <p class="hint">Mud pixels trigger wet mud physics in Rain or Storm weather.</p>
       </section>
 
       <!-- Scenery Layer Controls -->
@@ -299,6 +299,11 @@
           <input id="chk-stamp-walls" type="checkbox" checked />
           Add walls
         </label>
+        <div class="field-row" data-tooltip="Wall rise in Max Height 44 units. The stored value stays the same when Max Height changes; stamped walls scale with the map height ratio. Example: 10 at Max Height 44 is 10 units; at Max Height 88 new stamps make 20-unit walls.">
+          <label>Wall Height <span id="val-spline-wallheight">7.5 (7.5 u)</span></label>
+          <input id="spline-wallheight" type="number" min="0" max="40" step="0.5" value="7.5" />
+        </div>
+        <button id="btn-remove-walls" class="btn btn-sm btn-full" data-tooltip="Flatten the ground under this spline's WALL pixels and blend those heights with the surrounding non-wall area. Wall paint stays. Other splines and non-wall ground are unchanged.">Remove Walls</button>
         <label class="check-row">
           <input id="chk-stamp-center" type="checkbox" checked />
           Center dashes / trail tracks
@@ -719,6 +724,9 @@
             <select id="vp3d-weather" title="Preview Weather">
               <option value="clear">Clear</option>
               <option value="rain">Rain (Mud)</option>
+              <option value="storm">Storm (Mud)</option>
+              <option value="snow">Snow</option>
+              <option value="snowstorm">Snow Storm</option>
               <option value="night">Night</option>
               <option value="hell">Hell</option>
             </select>

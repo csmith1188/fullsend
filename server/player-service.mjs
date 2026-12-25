@@ -1029,7 +1029,7 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
 
   // Morning Report: yesterday's log + overnight notices + today's schedule.
   // Stale "today" items from an unacked earlier report are dropped.
-  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay', 'rainToday']);
+  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay', 'rainToday', 'stormToday', 'snowToday', 'snowStormToday']);
   const carried = unackedEvents.filter((e) => e && !STALE_TODAY_KINDS.has(e.kind));
   // Re-read: helpers above call ensureCareer(), which replaces state.career.
   const today = ensureCareer(state);
@@ -2776,15 +2776,41 @@ export async function applyTeacherDevCommand(db, userId, command, args = []) {
         break;
       }
       case 'weather': {
+        const want = String(argv[0] || '').trim().toLowerCase();
+        const labelOf = (e) => (e.hell ? 'HELL' : (e.snow && e.storm ? 'SNOW STORM' : (e.snow ? 'SNOW' : (e.storm ? 'STORM' : (e.rain ? 'RAIN' : 'DRY')))));
+        const refreshMorning = () => {
+          const report = career.morningReport;
+          if (!report || !Array.isArray(report.events)) return;
+          report.events = report.events.filter((e) => e && e.kind !== 'rainToday' && e.kind !== 'stormToday' && e.kind !== 'snowToday' && e.kind !== 'snowStormToday');
+          if (!report.events.length) career.morningReport = null;
+        };
+        if (want) {
+          if (want !== 'storm' && want !== 'rain' && want !== 'snow' && want !== 'snowstorm' && want !== 'hell' && want !== 'clear' && want !== 'dry') {
+            return fail('Usage: weather | weather storm | weather rain | weather snow | weather snowstorm | weather hell | weather clear');
+          }
+          ensureWeatherForecast(career);
+          const today = career.weatherForecast[0];
+          const hell = want === 'hell';
+          const snow = want === 'snow' || want === 'snowstorm';
+          const storm = want === 'storm' || want === 'snowstorm';
+          career.weatherForecast[0] = {
+            month: today.month,
+            day: today.day,
+            yearOffset: today.yearOffset,
+            rain: !hell && (storm || want === 'rain' || snow),
+            storm: !hell && storm,
+            snow: !hell && snow,
+            hell,
+          };
+          refreshMorning();
+          message = `Today set to ${labelOf(career.weatherForecast[0])}.`;
+          break;
+        }
         career.weatherForecast = [];
         ensureWeatherForecast(career);
-        // An unread Morning Report must not keep announcing rain that was rerolled away.
-        const report = career.morningReport;
-        if (report && Array.isArray(report.events) && !isRainyDay(career)) {
-          report.events = report.events.filter((e) => e && e.kind !== 'rainToday');
-          if (!report.events.length) career.morningReport = null;
-        }
-        const days = career.weatherForecast.map((e) => `${e.month}/${e.day} ${e.rain ? 'RAIN' : 'DRY'}`);
+        // An unread Morning Report must not keep announcing weather that was rerolled away.
+        refreshMorning();
+        const days = career.weatherForecast.map((e) => `${e.month}/${e.day} ${labelOf(e)}`);
         message = `Weather rerolled (today first):\n${days.slice(0, 4).join('  ·  ')}\n${days.slice(4).join('  ·  ')}`;
         break;
       }

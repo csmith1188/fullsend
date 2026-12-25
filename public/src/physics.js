@@ -4,6 +4,7 @@
 
 import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, SPEED_TO_MPH, applyBuildToSpec, getVehicleHeight } from './config.js';
 import { SURFACE_TYPES, SCENERY_TYPES } from './track-data.js';
+import { driveSurfaceFor } from './track.js';
 import { STRUCTURE_RACER_MARGIN, structurePushOut } from './structures.js';
 import { dummyColorToHex } from './dummy-cars.js';
 import {
@@ -103,6 +104,7 @@ export function wetPavementHandlingMult(weightFactor = 1.0) {
  * 'dirt' (dirt, offroad, rocks), 'wetPaved' (paved in rain) or 'paved' (everything else).
  */
 export function handlingSurfaceKind(surface, { isRain = false, inWater = false } = {}) {
+  if (surface === SURFACE_TYPES.ICE) return 'mud';
   if (surface === SURFACE_TYPES.MUD || (surface === SURFACE_TYPES.WATER && inWater)) return 'mud';
   if (surface === SURFACE_TYPES.DIRT_TRACK) return 'dirtTrack';
   if (surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.OFFROAD || surface === SURFACE_TYPES.ROCKS) return 'dirt';
@@ -967,9 +969,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const spec = racer.spec;
   const simHooks = racer._partHooks && racer._partHooks.sim;
   const surface = track.getSurfaceAt(racer.x, racer.y);
+  const driveSurface = driveSurfaceFor(track, surface);
   racer.surface = surface;
-  const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
-  const prevGroundZ = track.getHeightAt(racer.x, racer.y);
+  const surfCfg = SURFACE_PHYSICS[driveSurface] || SURFACE_PHYSICS.OFFROAD;
+  const prevGroundZ = track.getDriveHeightAt ? track.getDriveHeightAt(racer.x, racer.y) : track.getHeightAt(racer.x, racer.y);
   // Flying = airborne, or on the ballistic arc above the ground before the suspension droop runs out.
   // A body on its arc has no normal force: no drive, brakes, grade force, grip or steering.
   const groundQuantum = heightQuantum(track);
@@ -1162,22 +1165,24 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   let rearBrakeFactor = clamp(spec.rearBrakeFactor ?? 1.0, 0.65, 1.35);
   const carHeight = getVehicleHeight(spec);
   const waterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
-  const submergedDepth = waterLevel >= 0 ? Math.max(0, waterLevel - racer.z) : 0;
+  const onIce = driveSurface === SURFACE_TYPES.ICE;
+  const submergedDepth = (!onIce && waterLevel >= 0) ? Math.max(0, waterLevel - racer.z) : 0;
   const submersionRatio = carHeight > 0 ? submergedDepth / carHeight : 0;
   racer.waterSubmersion = clamp(submersionRatio, 0, 1.5);
-  const isWater = surface === SURFACE_TYPES.WATER && submergedDepth > 0;
-  const isMud = surface === SURFACE_TYPES.MUD || isWater;
-  const isGrass = surface === SURFACE_TYPES.GRASS;
+  const isWater = driveSurface === SURFACE_TYPES.WATER && submergedDepth > 0;
+  const isMud = driveSurface === SURFACE_TYPES.MUD || isWater;
+  const isIce = onIce;
+  const isGrass = driveSurface === SURFACE_TYPES.GRASS;
   const isPavedSurface =
-    surface === SURFACE_TYPES.PAVEMENT ||
-    surface === SURFACE_TYPES.START_FINISH ||
-    surface === SURFACE_TYPES.BOOST ||
-    surface === SURFACE_TYPES.PIT_STRIP;
+    driveSurface === SURFACE_TYPES.PAVEMENT ||
+    driveSurface === SURFACE_TYPES.START_FINISH ||
+    driveSurface === SURFACE_TYPES.BOOST ||
+    driveSurface === SURFACE_TYPES.PIT_STRIP;
   const isWetPavement = Boolean(track && track.isRain) && isPavedSurface;
 
   let effHandlingFactor = effectiveHandlingFor(
     spec,
-    handlingSurfaceKind(surface, { isRain: Boolean(track && track.isRain), inWater: isWater }),
+    handlingSurfaceKind(driveSurface, { isRain: Boolean(track && track.isRain), inWater: isWater }),
     liftFactor
   );
   let effLateralGrip = isWetPavement ? surfCfg.lateralGrip * WET_PAVEMENT_GRIP_MULT : surfCfg.lateralGrip;
@@ -1455,9 +1460,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       if (ptRes && Number.isFinite(ptRes.gearWheel)) engineForce = Math.max(0, ptRes.gearWheel);
     }
     const isOffroadSurface =
-      surface === SURFACE_TYPES.DIRT ||
-      surface === SURFACE_TYPES.ROCKS ||
-      surface === SURFACE_TYPES.OFFROAD;
+      driveSurface === SURFACE_TYPES.DIRT ||
+      driveSurface === SURFACE_TYPES.ROCKS ||
+      driveSurface === SURFACE_TYPES.OFFROAD;
 
     // Sample terrain slope early so dirt/rock lift damage can use pitch angle & rate!
     // One footprint sample (wheelbase x track) feeds grade, camber and terrain damage.
@@ -1469,13 +1474,15 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const pitchChange = Math.max(0, Math.abs(clampedSlope - racer.prevFwdSlope) - 0.04);
     const rawRoughness = terrainRoughness(Math.abs(latSlope), pitchAngle, pitchChange);
     const driveRoughScale = activeDrive === '4WD' ? 0.78 : (activeDrive === 'AWD' ? 0.90 : 1.0);
-    const roughness = surface === SURFACE_TYPES.DIRT ? rawRoughness * driveRoughScale : rawRoughness;
+    const roughness = driveSurface === SURFACE_TYPES.DIRT ? rawRoughness * driveRoughScale : rawRoughness;
 
     // Material: rolling resistance and peak grip. Legacy surface pace (lift curves, water depth,
     // mound roughness) becomes terrain drag that a neutral car balances at that pace.
-    const material = materialFor(surface);
+    // Snow-storm mud and ice change driving numbers; abrasion stays on the original surface.
+    const material = materialFor(driveSurface);
+    const abrasionMaterial = materialFor(surface);
     // Tyres, lockers and drivetrain set grip per material group (mech gripPaved / gripLoose / gripMud).
-    let peakGrip = material.grip * mechGripFor(spec, surface);
+    let peakGrip = material.grip * mechGripFor(spec, driveSurface);
     // Downforce adds normal load with the square of speed, so grip grows at speed.
     const downforceLoad = mechOf(spec, 'downforce') * (fwdSpeed / RATED_REF_SPEED) ** 2 / mass;
     peakGrip *= 1 + downforceLoad;
@@ -1494,11 +1501,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
     // Drivetrain on loose surfaces: traction comes from the driven-axle share in tractionLimit();
     // these drivetrain multipliers act only on brake strength.
-    if (isOffroadSurface || isMud) {
+    if (isOffroadSurface || isMud || isIce) {
       if (activeDrive === '4WD') brakeSurfMult *= 1.16;
       else if (activeDrive === 'AWD') brakeSurfMult *= 1.08;
       else if (activeDrive === 'FWD') brakeSurfMult *= 0.93;
-      else if (activeDrive === 'RWD') brakeSurfMult *= (surface === SURFACE_TYPES.DIRT ? 0.93 : 0.88);
+      else if (activeDrive === 'RWD') brakeSurfMult *= (driveSurface === SURFACE_TYPES.DIRT ? 0.93 : 0.88);
     } else if (isGrass) {
       if (activeDrive === 'AWD' || activeDrive === '4WD') brakeSurfMult *= 1.08;
       else if (activeDrive === 'FWD') brakeSurfMult *= 0.95;
@@ -1510,7 +1517,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     if (isOffroadSurface) {
       const dLift = liftFactor - 0.5;
       // Groove floor is packed and fast. Mound flanks keep the lift curve.
-      surfSpeedMult = offroadPaceMult(surface, liftFactor, roughness);
+      surfSpeedMult = offroadPaceMult(driveSurface, liftFactor, roughness);
       brakeSurfMult = clamp(brakeSurfMult * (1.0 + dLift * 0.85), 0.58, 1.48);
     }
 
@@ -1531,7 +1538,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         if (dmg > 0) racer.rumble = Math.max(racer.rumble, Math.min(4.2, 2.2 + geo.bottomOut * 0.04));
       }
       if (geo.scrape > 0) applyIntegrityDamage(geo.scrape * wearMitigation * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.SCRAPE);
-      const abrasion = abrasionRate(material.abrasion, racer.speed) * liftMitigation;
+      const abrasion = abrasionRate(abrasionMaterial.abrasion, racer.speed) * liftMitigation;
       if (abrasion > 0) applyIntegrityDamage(abrasion * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.ABRASION);
     }
 
@@ -1854,28 +1861,30 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     racer.rpm += (targetRpm - racer.rpm) * Math.min(1, 14 * dt);
   }
 
-  // Manual transmission engine wear: maxing RPM at redline or bogging/lugging under throttle
+  // Manual transmission engine wear: redline or bogging/lugging only while the accelerator is down
   if (isManualTrans && racer.startedRace && !racer.finished && !engineBroken && !noPowerOutput) {
     const throttleIn = input.throttle ?? 0;
     const brakeIn = input.brake ?? 0;
     let engineWearRate = 0;
 
-    // 1) Redline / over-rev wear: pinning RPM at/above 95% with throttle, or over-revving >= 97%
-    if ((racer.rpm >= 0.95 && throttleIn > 0.1) || racer.rpm >= 0.97) {
-      const redlineSeverity = clamp((racer.rpm - 0.94) / 0.06, 0, 1);
-      engineWearRate += MANUAL_REDLINE_WEAR_RATE * redlineSeverity;
-    }
+    if (throttleIn > 0.1) {
+      // 1) Redline wear: pinning RPM at/above 95% with the accelerator down
+      if (racer.rpm >= 0.95) {
+        const redlineSeverity = clamp((racer.rpm - 0.94) / 0.06, 0, 1);
+        engineWearRate += MANUAL_REDLINE_WEAR_RATE * redlineSeverity;
+      }
 
-    // 2) Bogging / lugging wear: pressing throttle in gears 2-5 below the gear's powerband RPM while grounded
-    if (!racer.airborne && !racer.inReverse && racer.gear >= 2 && throttleIn > 0.1 && brakeIn <= 0) {
-      const bogRpm =
-        racer.gear >= 5 ? 0.60 :
-        racer.gear === 4 ? 0.48 :
-        racer.gear === 3 ? 0.36 :
-        0.28;
-      if (racer.rpm < bogRpm) {
-        const bogSeverity = clamp((bogRpm - racer.rpm) / Math.max(0.12, bogRpm - 0.12), 0, 1);
-        engineWearRate += MANUAL_BOG_WEAR_RATE * bogSeverity * throttleIn;
+      // 2) Bogging / lugging wear: gears 2-5 below the gear's powerband RPM while grounded
+      if (!racer.airborne && !racer.inReverse && racer.gear >= 2 && brakeIn <= 0) {
+        const bogRpm =
+          racer.gear >= 5 ? 0.60 :
+          racer.gear === 4 ? 0.48 :
+          racer.gear === 3 ? 0.36 :
+          0.28;
+        if (racer.rpm < bogRpm) {
+          const bogSeverity = clamp((bogRpm - racer.rpm) / Math.max(0.12, bogRpm - 0.12), 0, 1);
+          engineWearRate += MANUAL_BOG_WEAR_RATE * bogSeverity * throttleIn;
+        }
       }
     }
 
@@ -2252,7 +2261,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // Treated identically to a normal wreck.
   if (!racer.finished && !racer.exploded) {
     const postWaterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
-    const postSubmergedDepth = postWaterLevel >= 0 ? Math.max(0, postWaterLevel - racer.z) : 0;
+    const postOnIce = Boolean(track.iceActive) && track.getSurfaceAt(racer.x, racer.y) === SURFACE_TYPES.WATER;
+    const postSubmergedDepth = (!postOnIce && postWaterLevel >= 0) ? Math.max(0, postWaterLevel - racer.z) : 0;
     const postSubmersion = carHeight > 0 ? postSubmergedDepth / carHeight : 0;
     racer.waterSubmersion = clamp(postSubmersion, 0, 1.5);
     let fatalSubmersion = postSubmergedDepth >= carHeight * 0.5;
@@ -2569,7 +2579,9 @@ export function syncTrailerPose(racer, track, dt = 0, steer = 0) {
   racer.trailerX = hx - Math.cos(racer.trailerHeading) * bed;
   racer.trailerY = hy - Math.sin(racer.trailerHeading) * bed;
   if (track && typeof track.getHeightAt === 'function') {
-    racer.trailerGroundZ = track.getHeightAt(racer.trailerX, racer.trailerY);
+    racer.trailerGroundZ = track.getDriveHeightAt
+      ? track.getDriveHeightAt(racer.trailerX, racer.trailerY)
+      : track.getHeightAt(racer.trailerX, racer.trailerY);
   } else if (!Number.isFinite(racer.trailerGroundZ)) {
     racer.trailerGroundZ = Number.isFinite(racer.groundZ) ? racer.groundZ : 0;
   }

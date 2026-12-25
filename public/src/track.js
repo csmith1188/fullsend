@@ -36,6 +36,7 @@ export class Track {
     this.wallSeamsRepaired = this._repairWallSeams();
     this.mudData = trackMud ? trackMud.data : null;
     this.isRain = Boolean(this.mudData);
+    this.setWeather('clear');
     this.heightValues = trackHeight ? trackHeight.values : null;
     this.heightW = trackHeight ? trackHeight.width : this.width;
     this.heightH = trackHeight ? trackHeight.height : this.height;
@@ -1002,6 +1003,24 @@ export class Track {
     return wl > terrainH ? wl - terrainH : 0;
   }
 
+  /** Race weather for ice and snow-storm driving. Mud still comes from the rain overlay. */
+  setWeather(weatherId) {
+    const id = String(weatherId || 'clear');
+    this.weather = id;
+    this.iceActive = id === 'snow' || id === 'snowstorm';
+    this.snowStorm = id === 'snowstorm';
+  }
+
+  /**
+   * Height the car rides on. Ice raises a water pool to its plane; everything else is getHeightAt.
+   */
+  getDriveHeightAt(x, y) {
+    const ground = this.getHeightAt(x, y);
+    if (!this.iceActive) return ground;
+    const wl = this.getWaterLevelAt ? this.getWaterLevelAt(x, y) : -1;
+    return wl > ground ? wl : ground;
+  }
+
   /**
    * Look up the surface type at world coordinates (x, y) from assets/track-surface.png.
    */
@@ -1305,4 +1324,29 @@ export class Track {
   getSize() {
     return this.width;
   }
+}
+
+/**
+ * Surface the car actually drives on. getSurfaceAt stays the original surface:
+ * snow and snow storms turn water into ice, and a snow storm turns every other
+ * drivable surface into mud. Walls and out-of-bounds stay themselves.
+ */
+export function driveSurfaceFor(track, surface) {
+  if (!track || !surface) return surface;
+  if (track.iceActive && surface === SURFACE_TYPES.WATER) return SURFACE_TYPES.ICE;
+  if (!track.snowStorm) return surface;
+  if (
+    surface === SURFACE_TYPES.WALL
+    || surface === SURFACE_TYPES.OUT_OF_BOUNDS
+    || surface === SURFACE_TYPES.WATER
+    || surface === SURFACE_TYPES.ICE
+  ) {
+    return surface;
+  }
+  return SURFACE_TYPES.MUD;
+}
+
+export function driveSurfaceAt(track, x, y) {
+  if (!track || typeof track.getSurfaceAt !== 'function') return SURFACE_TYPES.OFFROAD;
+  return driveSurfaceFor(track, track.getSurfaceAt(x, y));
 }

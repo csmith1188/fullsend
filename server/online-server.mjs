@@ -2220,7 +2220,7 @@ export function attachOnlineServer({
             if (row.status !== 'SETTLED' && !privateRooms.has(roomKeyForCompat)) {
               // An update landed after this session was made (e.g. between tournament rounds).
               // Re-issue the round under the current rules and race it from the start.
-              const sessionMismatch = checkSimCompat({ descriptor, track: loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain)) });
+              const sessionMismatch = checkSimCompat({ descriptor, track: loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain), descriptor.weather) });
               if (sessionMismatch) {
                 const previous = descriptor.compat || `v${descriptor.version ?? '?'}`;
                 try {

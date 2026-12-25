@@ -21,14 +21,15 @@ function decodePngFile(relAssetPath) {
 /**
  * Load and cache a server-side Track instance (surface + heightmap + optional rain mud PNGs) for a mapDef.
  */
-export function loadServerTrack(mapDefOrId, isRain = false) {
+export function loadServerTrack(mapDefOrId, isRain = false, weather = null) {
   const mapDef = typeof mapDefOrId === 'string'
     ? MAPS.find((m) => m.id === mapDefOrId)
     : mapDefOrId;
   if (!mapDef) throw new Error(`Unknown map: ${mapDefOrId}`);
 
-  const rainFlag = Boolean(isRain);
-  const cacheKey = `${mapDef.id}:${rainFlag ? 'rain' : 'dry'}`;
+  const mode = weather || (isRain ? 'rain' : 'clear');
+  const rainFlag = mode === 'rain' || mode === 'storm' || (!weather && Boolean(isRain));
+  const cacheKey = `${mapDef.id}:${mode}`;
   if (trackCache.has(cacheKey)) {
     return trackCache.get(cacheKey);
   }
@@ -71,6 +72,7 @@ export function loadServerTrack(mapDefOrId, isRain = false) {
   const trackHeight = decodeTrackHeight(heightPng, mapDef);
 
   const track = new Track(trackSurface, trackHeight, mapDef, trackMud, trackScenery);
+  track.setWeather(mode);
   trackCache.set(cacheKey, track);
   return track;
 }

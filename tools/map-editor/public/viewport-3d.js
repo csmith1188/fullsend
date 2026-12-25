@@ -14,6 +14,9 @@ import {
 import { setStructureTextureBaseUrl } from '/shared/structure-textures.js';
 import { setFlagImageBaseUrl } from '/shared/flag-render.js';
 import { setLightImageBaseUrl } from '/shared/light-post-render.js';
+import { SKY_IMAGE_PATHS, setSkyImages } from '/shared/sky-layers.js';
+import { createStormFx, stepStormFx } from '/shared/storm-fx.js';
+import { tintTrackMapForWeather } from '/shared/weather-look.js';
 
 // The editor serves public/assets/ at /game-assets/
 setStructureTextureBaseUrl('/game-assets/structures/');
@@ -70,6 +73,7 @@ export class Viewport3D {
     this.assets.suvSheets = new Map();
     this.onCarSheetsLoaded = null;
     this._loadCarSheets();
+    this._loadSkyImages();
 
     this.renderer = null;
     this.backendLabel = 'WebGL 2';
@@ -196,7 +200,7 @@ export class Viewport3D {
   setWeather(weatherId) {
     this.weather = weatherId || 'clear';
     if (this.editorState) {
-      this.syncFromEditorState(this.editorState, { rebuildScenery: false });
+      this.syncFromEditorState(this.editorState, { rebuildScenery: true });
     }
   }
 
@@ -212,9 +216,9 @@ export class Viewport3D {
     if (!editorState) return;
     const { width: w, height: h, mapDef } = editorState;
     const maxHeight = mapDef.maxHeight || 44;
-    const isRain = this.weather === 'rain' || this.weather === 'hell';
+    const isRain = this.weather === 'rain' || this.weather === 'storm';
 
-    // Composite mud onto visual map when previewing rain/hell weather
+    // Composite mud onto visual map when previewing rain or storm weather
     let colorCanvas = editorState.mapCanvas;
     let colorData = editorState.mapImageData.data;
     if (isRain) {
@@ -227,6 +231,15 @@ export class Viewport3D {
       this.rainMapCtx.drawImage(editorState.mudCanvas, 0, 0);
       colorCanvas = this.rainMapCanvas;
       colorData = this.rainMapCtx.getImageData(0, 0, w, h).data;
+    }
+    const tinted = tintTrackMapForWeather(
+      { width: w, height: h, data: colorData },
+      { width: w, height: h, data: editorState.surfaceImageData.data },
+      this.weather
+    );
+    if (tinted !== colorData && tinted.data !== colorData) {
+      colorData = tinted.data;
+      colorCanvas = null;
     }
 
     // Wrap in fresh objects so Mode7WebGLRenderer detects reference change and re-uploads textures
@@ -243,9 +256,12 @@ export class Viewport3D {
       const trackScenery = { width: w, height: h, data: editorState.sceneryImageData.data };
       try {
         this.track = new Track(trackSurface, trackHeightObj, mapDef, trackMud, trackScenery);
+        this.track.setWeather(this.weather);
       } catch {
         this.track = null;
       }
+    } else if (this.track) {
+      this.track.setWeather(this.weather);
     }
 
     if (this.renderer && typeof this.renderer.setMapAssets === 'function') {
@@ -308,6 +324,19 @@ export class Viewport3D {
       img.onerror = done;
       img.src = `/game-assets/${body}-sprites.png`;
     }
+  }
+
+  _loadSkyImages() {
+    const load = (src) =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
+    Promise.all(
+      SKY_IMAGE_PATHS.map((path) => load(`/game-assets/${path.replace(/^assets\//, '')}`))
+    ).then((images) => setSkyImages(images));
   }
 
   snapToStartGrid(mapDef) {
@@ -396,10 +425,14 @@ export class Viewport3D {
 
       if (this.active && this.renderer && this.assets.trackMap && this.assets.trackHeight) {
         this._stepCamera(dt);
-        const isRain = this.weather === 'rain' || this.weather === 'hell';
+        const isRain = this.weather === 'rain' || this.weather === 'storm';
+        const lightningFlash = this.weather === 'storm'
+          ? stepStormFx(this._stormFx || (this._stormFx = createStormFx()), now * 0.001, true)
+          : stepStormFx(this._stormFx || (this._stormFx = createStormFx()), now * 0.001, false);
         this.renderer.render(this.camera, [], [], null, {
           weather: this.weather,
           isRain,
+          lightningFlash,
           scenery: this.track ? this.track.scenery : null,
           structures: this.track ? this.track.structures : null,
           dummyCars: this.track ? this.track.dummyCars : null,

@@ -9,6 +9,11 @@
 import { GRAVITY, LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, LIFT_FACTOR_MAX } from './constants.js';
 import { heightEncodingOf, maxHeightOf, HEIGHT_ENCODINGS } from '../height-codec.js';
 
+/** Ground the car rides on. Ice sits on the water plane; otherwise this is the terrain height. */
+function contactHeight(track,  x, y) {
+  return typeof track.getDriveHeightAt === 'function' ? track.getDriveHeightAt(x, y) : track.getHeightAt(x, y);
+}
+
 export const FOOTPRINT_HALF_LENGTH = 4.75;
 export const FOOTPRINT_HALF_WIDTH = 2.5;
 // Ground steeper than this between neighbouring samples is a ledge, wall or drop, not something a
@@ -76,7 +81,7 @@ export function sampleFootprint(track, x, y, fx, fy, rx, ry, out = {}) {
   let k = 0;
   for (let i = -1; i <= 1; i++) {
     for (let j = -1; j <= 1; j++) {
-      h[k++] = track.getHeightAt(x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
+      h[k++] = contactHeight(track, x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
     }
   }
   const rowR = (h[0] + h[1] + h[2]) / 3; // rear
@@ -150,7 +155,7 @@ export function supportHeightAt(track, x, y, fx, fy) {
   let k = 0;
   for (let i = -1; i <= 1; i++) {
     for (let j = -1; j <= 1; j++) {
-      h[k++] = track.getHeightAt(x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
+      h[k++] = contactHeight(track, x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
     }
   }
   return supportOf(h, supportCap(heightQuantum(track)));
@@ -268,14 +273,14 @@ export function sweepFace(track, x0, y0, x1, y1, z, climbSlope, step = FACE_STEP
     const s = ds * i;
     const x = x0 + ux * s;
     const y = y0 + uy * s;
-    const h = track.getHeightAt(x, y);
+    const h = contactHeight(track, x, y);
     // Reference FLANK_PROBE behind along the path (the body itself near the start).
     const back = s - FLANK_PROBE;
-    const ref = back <= 0 ? z : track.getHeightAt(x0 + ux * back, y0 + uy * back);
+    const ref = back <= 0 ? z : contactHeight(track, x0 + ux * back, y0 + uy * back);
     if ((h - ref - q) / FLANK_PROBE > climbSlope) {
       const reach = Math.max(0, Math.min(dist, ds * (i - 1) - FACE_LEAD));
-      const gx = track.getHeightAt(x + 1.5, y) - track.getHeightAt(x - 1.5, y);
-      const gy = track.getHeightAt(x, y + 1.5) - track.getHeightAt(x, y - 1.5);
+      const gx = contactHeight(track, x + 1.5, y) - contactHeight(track, x - 1.5, y);
+      const gy = contactHeight(track, x, y + 1.5) - contactHeight(track, x, y - 1.5);
       const g = Math.hypot(gx, gy);
       return { x: x0 + ux * reach, y: y0 + uy * reach, nx: g > 1e-9 ? -gx / g : -ux, ny: g > 1e-9 ? -gy / g : -uy };
     }
@@ -287,10 +292,10 @@ export function flankContact(track, x, y, z, dx, dy, climbSlope) {
   const q = heightQuantum(track);
   const px = x + dx * FLANK_PROBE;
   const py = y + dy * FLANK_PROBE;
-  const step = (track.getHeightAt(px, py) - z - q) / FLANK_PROBE;
+  const step = (contactHeight(track, px, py) - z - q) / FLANK_PROBE;
   if (!(step > climbSlope)) return null;
-  const gx = track.getHeightAt(px + 1.5, py) - track.getHeightAt(px - 1.5, py);
-  const gy = track.getHeightAt(px, py + 1.5) - track.getHeightAt(px, py - 1.5);
+  const gx = contactHeight(track, px + 1.5, py) - contactHeight(track, px - 1.5, py);
+  const gy = contactHeight(track, px, py + 1.5) - contactHeight(track, px, py - 1.5);
   const g = Math.hypot(gx, gy);
   if (g < 1e-9) return { nx: -dx, ny: -dy, step };
   return { nx: -gx / g, ny: -gy / g, step };

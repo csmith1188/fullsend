@@ -31,10 +31,12 @@ export const LEDGER_RECEIPT_CAP = 80;
 export const WEATHER_RAIN_CHANCE = 0.2;
 /** A day after a rain day rolls rain with this chance, so wet spells can run several days. */
 export const WEATHER_RAIN_FOLLOW_CHANCE = 0.3;
+/** A rolled rain or snow day becomes a storm with this chance. */
+export const WEATHER_STORM_CHANCE = 0.3;
 /** Forecast covers today plus this many days ahead. */
 export const WEATHER_FORECAST_DAYS = 7;
 /** Bump to discard and reroll every save's forecast on its next server load. */
-export const WEATHER_FORECAST_VERSION = 2;
+export const WEATHER_FORECAST_VERSION = 4;
 
 export const WEEKDAY_NAMES = Object.freeze([
   'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT',
@@ -145,7 +147,38 @@ function sanitizeForecastEntry(raw) {
   const month = Math.max(1, Math.min(12, Math.round(Number(raw.month) || 1)));
   const yearOffset = Math.max(0, Math.floor(Number(raw.yearOffset) || 0));
   const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.day) || 1)));
-  return { month, day, yearOffset, rain: Boolean(raw.rain) };
+  const hell = Boolean(raw.hell);
+  if (hell) return { month, day, yearOffset, rain: false, storm: false, snow: false, hell: true };
+  const storm = Boolean(raw.storm);
+  const snow = Boolean(raw.snow);
+  return { month, day, yearOffset, rain: Boolean(raw.rain) || storm || snow, storm, snow };
+}
+
+/** Storms can roll in every month. April–November stay rain; December–March turn wet days into snow. */
+export function stormSeasonActive(dateLike) {
+  const month = Math.round(Number(dateLike && dateLike.month) || 0);
+  return month >= 1 && month <= 12;
+}
+
+/** December through March, a wet day is snow instead of rain. */
+export function snowSeasonActive(dateLike) {
+  const month = Math.round(Number(dateLike && dateLike.month) || 0);
+  return month === 12 || (month >= 1 && month <= 3);
+}
+
+function rollForecastDay(date, prevWet, rng) {
+  const chance = prevWet ? WEATHER_RAIN_FOLLOW_CHANCE : WEATHER_RAIN_CHANCE;
+  const wet = rng() < chance;
+  const storm = wet && stormSeasonActive(date) && rng() < WEATHER_STORM_CHANCE;
+  const snow = wet && snowSeasonActive(date);
+  return {
+    month: date.month,
+    day: date.day,
+    yearOffset: date.yearOffset,
+    rain: wet || storm,
+    storm,
+    snow,
+  };
 }
 
 /**
@@ -180,9 +213,8 @@ export function ensureWeatherForecast(career, rng = Math.random) {
     if (!entry) {
       const date = addDays(career, i);
       // Rolled in date order, so out[i - 1] is always the day before (today has no prior roll).
-      const prevRain = i > 0 && out[i - 1].rain;
-      const chance = prevRain ? WEATHER_RAIN_FOLLOW_CHANCE : WEATHER_RAIN_CHANCE;
-      entry = { month: date.month, day: date.day, yearOffset: date.yearOffset, rain: rng() < chance };
+      const prevWet = i > 0 && Boolean(out[i - 1].rain || out[i - 1].storm);
+      entry = rollForecastDay(date, prevWet, rng);
       changed = true;
     }
     out.push(entry);
@@ -197,10 +229,44 @@ export function getForecastForDate(career, dateLike) {
   return list.find((e) => e && compareDates(e, dateLike) === 0) || null;
 }
 
-/** True when the given date (default: the career's today) is forecast to rain. */
+/** True when the given date is forecast to rain or storm. Snow days are wet, but they are not rain. */
 export function isRainyDay(career, dateLike = career) {
   const entry = getForecastForDate(career, dateLike);
-  return Boolean(entry && entry.rain);
+  return Boolean(entry && (entry.rain || entry.storm) && !entry.snow);
+}
+
+/** True when the given date is forecast as a rain storm. Snow storms are separate. */
+export function isStormDay(career, dateLike = career) {
+  const entry = getForecastForDate(career, dateLike);
+  return Boolean(entry && entry.storm && !entry.snow);
+}
+
+/** True when the given date is forecast as snow or a snow storm. */
+export function isSnowDay(career, dateLike = career) {
+  const entry = getForecastForDate(career, dateLike);
+  return Boolean(entry && entry.snow);
+}
+
+/** True when the given date is forecast as a snow storm. */
+export function isSnowStormDay(career, dateLike = career) {
+  const entry = getForecastForDate(career, dateLike);
+  return Boolean(entry && entry.snow && entry.storm);
+}
+
+/** True when the given date is forecast as Hell. Hell is a teacher-set environment, never a career roll. */
+export function isHellDay(career, dateLike = career) {
+  const entry = getForecastForDate(career, dateLike);
+  return Boolean(entry && entry.hell);
+}
+
+/** Career race weather id: hell, snowstorm, snow, storm, rain, or clear. */
+export function forecastWeatherId(career, dateLike = career) {
+  if (isHellDay(career, dateLike)) return 'hell';
+  if (isSnowStormDay(career, dateLike)) return 'snowstorm';
+  if (isSnowDay(career, dateLike)) return 'snow';
+  if (isStormDay(career, dateLike)) return 'storm';
+  if (isRainyDay(career, dateLike)) return 'rain';
+  return 'clear';
 }
 
 // ---------------------------------------------------------------------------
@@ -387,7 +453,25 @@ export function buildMorningEvents(career, { yesterday = [], sleptIn = false, no
       text: `${arrivingToday.length} Rainforest item${arrivingToday.length === 1 ? ' is' : 's are'} scheduled to arrive at ${formatHour(NOON_HOUR)} today.`,
     });
   }
-  if (isRainyDay(career)) {
+  if (isSnowStormDay(career)) {
+    events.push({
+      kind: 'snowStormToday',
+      title: 'SNOW STORM TODAY',
+      text: 'A snow storm is rolling through all day. Contests, tournaments and time trials will run in the blizzard, with heavy snow.',
+    });
+  } else if (isSnowDay(career)) {
+    events.push({
+      kind: 'snowToday',
+      title: 'SNOW TODAY',
+      text: 'Snow is falling all day. Contests, tournaments and time trials will run in the snow.',
+    });
+  } else if (isStormDay(career)) {
+    events.push({
+      kind: 'stormToday',
+      title: 'STORM TODAY',
+      text: 'A storm is rolling through all day. Contests, tournaments and time trials will run wet, with heavy rain and lightning.',
+    });
+  } else if (isRainyDay(career)) {
     events.push({
       kind: 'rainToday',
       title: 'RAIN TODAY',
@@ -827,6 +911,73 @@ export function seasonalMinuteShift(dateLike) {
   const prevJune = dayIndex({ month: 6, day: 1, yearOffset: y - 1 });
   const prevSpan = Math.max(1, prevDec - prevJune);
   return Math.max(0, prevSpan - (today - prevDec));
+}
+
+/** Game moon cycle length. June 1 Year 1 is a full moon; the next full moon is 30 days later. */
+export const MOON_CYCLE_DAYS = 30;
+export const MOON_PHASE_COUNT = 8;
+/** Filename order of the night sky strips: full → waning → new → waxing. */
+export const MOON_PHASE_NAMES = Object.freeze([
+  'full',
+  'waning-gibbous',
+  'third-quarter',
+  'waning-crescent',
+  'new',
+  'waxing-crescent',
+  'first-quarter',
+  'waxing-gibbous',
+]);
+
+function wrapMoonAge(age) {
+  const cycle = MOON_CYCLE_DAYS;
+  return ((age % cycle) + cycle) % cycle;
+}
+
+/**
+ * Days since the last full moon. June 1 Year 1 midnight is age 0.
+ * Includes the career clock when hour/minute are present so a long night can creep.
+ */
+export function moonAgeDays(dateLike) {
+  const idx = dayIndex(dateLike || CAREER_START);
+  const hasClock = dateLike && (dateLike.hour != null || dateLike.minute != null);
+  const frac = hasClock ? clockMinutes(dateLike) / (24 * 60) : 0;
+  return wrapMoonAge(idx + frac);
+}
+
+/** 0 = full … 4 = new … 7 = waxing gibbous. Each phase lasts 3.75 days, centered on its named day. */
+export function moonPhaseIndex(dateLike) {
+  const shifted = wrapMoonAge(moonAgeDays(dateLike) + MOON_CYCLE_DAYS / (MOON_PHASE_COUNT * 2));
+  return Math.floor(shifted / (MOON_CYCLE_DAYS / MOON_PHASE_COUNT)) % MOON_PHASE_COUNT;
+}
+
+export function moonPhaseName(dateLike) {
+  return MOON_PHASE_NAMES[moonPhaseIndex(dateLike)];
+}
+
+/** 1 = full moon, 0 = new moon. Continuous cosine; sky art still snaps to eight phases. */
+export function moonIllumination(dateLike) {
+  const age = moonAgeDays(dateLike);
+  return 0.5 * (1 + Math.cos((2 * Math.PI * age) / MOON_CYCLE_DAYS));
+}
+
+/** Northern lights season: October through February. */
+export function auroraSeasonActive(career) {
+  const month = Math.round(Number(career && career.month) || 0);
+  return month >= 10 || (month >= 1 && month <= 2);
+}
+
+/**
+ * Northern-lights opacity for the clear sky. 0 outside October–February.
+ * In season: 0 at 9:00 AM, linear fade to 1 at 10:00 PM, then full until 9:00 AM.
+ */
+export function auroraOpacity(career) {
+  if (!auroraSeasonActive(career)) return 0;
+  const m = clockMinutes(career);
+  const fadeStart = 9 * 60;
+  const fadeEnd = 22 * 60;
+  if (m <= fadeStart) return m === fadeStart ? 0 : 1;
+  if (m >= fadeEnd) return 1;
+  return (m - fadeStart) / (fadeEnd - fadeStart);
 }
 
 /** 0 = full night, 1 = full day. Dawn and dusk each last two hours. */

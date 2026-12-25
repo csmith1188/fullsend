@@ -3,12 +3,13 @@
 // - Front-to-back column heightmap projection using assets/track-map.png + assets/track-height.png
 // - Depth-sorted 16-angle SUV billboards with grounded shadows & airborne elevation separation
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId, applyLightningFlash } from './config.js';
 import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { viewRollTransform } from './screen-project.js';
 import { trailerWorldPose } from './physics.js';
+import { snowCoverSheet } from './weather-look.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTexturePixels } from './structure-textures.js';
 import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
@@ -26,7 +27,7 @@ import {
   LAMP_GAIN,
   LIGHT_POST_VISUAL_RADIUS,
 } from './light-post-render.js';
-import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, getSkyLayers, skyTopColor, skyLayerScroll } from './sky-layers.js';
+import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, AURORA_PARALLAX, getSkyLayers, skyLayersForWeather, skyAllowsAurora, skyTopColor, skyLayerScroll } from './sky-layers.js';
 
 const STRUCT_Z_NEAR = 4.0;
 /** Lamps lighting the ground at once (the software terrain loop runs per pixel). */
@@ -111,11 +112,17 @@ export class Mode7Renderer {
 
   render(camera, racers, particles, viewport = null, options = null) {
     const ctx = this.ctx;
-    const weatherMode = blendDaylight(
-      getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
-      options ? options.daylight : null
+    const weatherMode = applyLightningFlash(
+      blendDaylight(
+        getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
+        options ? options.daylight : null,
+        options && options.moonIllumination
+      ),
+      options && options.lightningFlash
     );
     const isRain = weatherMode.isRain;
+    const isSnow = Boolean(weatherMode.isSnow || weatherMode.id === 'snow' || weatherMode.id === 'snowstorm');
+    const isStorm = Boolean(weatherMode.isStorm || weatherMode.id === 'storm' || weatherMode.id === 'snowstorm');
     const vpX = viewport ? viewport.x : 0;
     const vpY = viewport ? viewport.y : 0;
     const vpW = viewport ? viewport.w : SCREEN_W;
@@ -145,8 +152,9 @@ export class Mode7Renderer {
     const skyTopY = horizonY - baseHorizonY;
     const sky = getSkyLayers();
     if (sky) {
-      const daySky = sky[daySkyId] || sky.clear;
-      const nightSky = sky[nightSkyId] || sky.night;
+      const moonPhase = options && options.moonPhase;
+      const daySky = skyLayersForWeather(sky, daySkyId, moonPhase) || sky.clear;
+      const nightSky = skyLayersForWeather(sky, nightSkyId, moonPhase) || sky.night;
       // Crossfade day ↔ night per layer with the same daylight factor as terrain lighting.
       const nightAlpha = daySkyId === nightSkyId ? 0 : 1 - daylight;
       if (skyTopY > 0) {
@@ -162,12 +170,20 @@ export class Mode7Renderer {
           ctx.drawImage(strip, 0, 0, rem, SKY_STRIP_H, firstChunk, skyTopY, rem, skyDrawH);
         }
       };
+      const auroraAlpha = skyAllowsAurora(daySkyId)
+        ? Math.max(0, Math.min(1, Number(options && options.auroraOpacity) || 0))
+        : 0;
       for (const layer of SKY_LAYERS) {
         const scrollX = skyLayerScroll(camera.angle, layer.parallax);
         if (nightAlpha < 0.999) drawSkyLayer(daySky[layer.id], scrollX);
         if (nightAlpha > 0.001) {
           ctx.globalAlpha = nightAlpha;
           drawSkyLayer(nightSky[layer.id], scrollX);
+          ctx.globalAlpha = 1;
+        }
+        if (layer.id === 'sky' && auroraAlpha > 0.001 && sky.aurora) {
+          ctx.globalAlpha = auroraAlpha;
+          drawSkyLayer(sky.aurora, skyLayerScroll(camera.angle, AURORA_PARALLAX));
           ctx.globalAlpha = 1;
         }
       }
@@ -206,7 +222,13 @@ export class Mode7Renderer {
 
     // 5. Falling rain streaks overlay when rain weather is active
     if (isRain) {
-      this._renderRainOverlay(ctx, vpW, vpH, camera.angle, options.time || 0, weatherMode.id === 'hell');
+      this._renderRainOverlay(ctx, vpW, vpH, camera.angle, options.time || 0, isStorm);
+    } else if (isSnow) {
+      this._renderSnowOverlay(ctx, vpW, vpH, camera.angle, options.time || 0, weatherMode.id === 'snowstorm');
+    }
+    if (weatherMode.lightningFlash > 0.001) {
+      ctx.fillStyle = `rgba(236, 244, 255, ${0.18 + weatherMode.lightningFlash * 0.42})`;
+      ctx.fillRect(0, 0, vpW, vpH);
     }
 
     ctx.restore();
@@ -466,23 +488,47 @@ export class Mode7Renderer {
     ctx.restore();
   }
 
-  _renderRainOverlay(ctx, vpW, vpH, camAngle, timeSec, isHell = false) {
-    const dropCount = vpH < SCREEN_H * 0.75 ? 48 : 84;
-    const driftX = (camAngle * 55) % vpW;
+  _renderSnowOverlay(ctx, vpW, vpH, camAngle, timeSec, storm = false) {
+    const flakeCount = storm
+      ? (vpH < SCREEN_H * 0.75 ? 110 : 190)
+      : (vpH < SCREEN_H * 0.75 ? 56 : 96);
+    const driftX = (camAngle * (storm ? 46 : 28)) % vpW;
     ctx.save();
-    ctx.lineWidth = 1;
+    for (let i = 0; i < flakeCount; i++) {
+      const seed = (i * 2654435761) >>> 0;
+      const layer = (seed & 3) === 0 ? 1 : 0;
+      const speed = storm ? (layer ? 150 : 95) : (layer ? 78 : 48);
+      const sway = Math.sin(timeSec * (storm ? 2.4 : 1.4) + i) * (layer ? 7 : 4);
+      const baseX = ((seed >>> 4) % vpW) + driftX + sway;
+      const baseY = ((seed >>> 14) % vpH) + timeSec * speed;
+      const x = ((baseX % vpW) + vpW) % vpW;
+      const y = ((baseY % (vpH + 8)) + (vpH + 8)) % (vpH + 8) - 4;
+      const size = storm ? (layer ? 2.4 : 1.6) : (layer ? 1.8 : 1.2);
+      ctx.fillStyle = layer ? 'rgba(244, 250, 255, 0.86)' : 'rgba(220, 234, 246, 0.55)';
+      ctx.fillRect(x, y, size, size);
+    }
+    ctx.restore();
+  }
+
+  _renderRainOverlay(ctx, vpW, vpH, camAngle, timeSec, storm = false) {
+    const dropCount = storm
+      ? (vpH < SCREEN_H * 0.75 ? 92 : 156)
+      : (vpH < SCREEN_H * 0.75 ? 48 : 84);
+    const driftX = (camAngle * (storm ? 78 : 55)) % vpW;
+    ctx.save();
+    ctx.lineWidth = storm ? 1.6 : 1;
     for (let i = 0; i < dropCount; i++) {
       const seed = (i * 2654435761) >>> 0;
       const layer = (seed & 3) === 0 ? 1 : 0; // foreground vs background streaks
-      const speed = layer ? 420 : 290;
-      const len = layer ? 11 : 7;
-      const slant = layer ? -3.2 : -2.2;
+      const speed = storm ? (layer ? 560 : 390) : (layer ? 420 : 290);
+      const len = storm ? (layer ? 16 : 11) : (layer ? 11 : 7);
+      const slant = storm ? (layer ? -4.4 : -3.1) : (layer ? -3.2 : -2.2);
       const baseX = ((seed >>> 4) % vpW) + driftX;
       const baseY = ((seed >>> 14) % vpH) + timeSec * speed;
       const x = ((baseX % vpW) + vpW) % vpW;
       const y = ((baseY % (vpH + 16)) + (vpH + 16)) % (vpH + 16) - 8;
-      ctx.strokeStyle = isHell
-        ? (layer ? 'rgba(150, 175, 210, 0.34)' : 'rgba(110, 136, 170, 0.20)')
+      ctx.strokeStyle = storm
+        ? (layer ? 'rgba(214, 230, 255, 0.58)' : 'rgba(176, 206, 240, 0.36)')
         : (layer ? 'rgba(205, 228, 255, 0.42)' : 'rgba(175, 208, 242, 0.25)');
       ctx.beginPath();
       ctx.moveTo(x, y);
@@ -495,6 +541,8 @@ export class Mode7Renderer {
   _renderHeightTerrain(camera, horizonY, vpW = SCREEN_W, vpH = SCREEN_H, focalX = camera.focalLength, focalY = camera.focalLength, weatherMode = null, waterLevelMap = null, timeSec = 0, spotlights = null) {
     const wm = weatherMode || getWeatherMode('clear');
     const isRain = wm.isRain;
+    const isIce = wm.id === 'snow' || wm.id === 'snowstorm';
+    const isHell = wm.id === 'hell';
     const ambient = wm.ambient;
     const invAmbientRem = 1 - ambient;
 
@@ -576,10 +624,18 @@ export class Mode7Renderer {
           if (isWater) {
             // Flat self-levelling water surface: depth-tinted 16-bit cerulean with subtle animated shimmer
             const depthT = waterDepth > 2.4 ? 1.0 : waterDepth / 2.4;
-            const ripple = Math.sin(ix * 0.24 + iy * 0.16 + wavePhase) * 0.5
+            const ripple = isIce ? 0 : Math.sin(ix * 0.24 + iy * 0.16 + wavePhase) * 0.5
               + Math.cos(ix * 0.14 - iy * 0.28 - wavePhase * 0.8) * 0.5;
             const glint = ripple > 0.62 ? (ripple - 0.62) * 58 : 0;
-            if (isRain) {
+            if (isIce) {
+              baseR = 214 + (1 - depthT) * 18;
+              baseG = 228 + (1 - depthT) * 14;
+              baseB = 236 + (1 - depthT) * 10;
+            } else if (isHell) {
+              baseR = 148 + (1 - depthT) * 40 + ripple * 8;
+              baseG = 22 + (1 - depthT) * 10 + ripple * 4;
+              baseB = 18 + (1 - depthT) * 8 + ripple * 3;
+            } else if (isRain) {
               baseR = 34 + (1 - depthT) * 26 + ripple * 8 + glint * 0.5;
               baseG = 62 + (1 - depthT) * 34 + ripple * 10 + glint * 0.6;
               baseB = 92 + (1 - depthT) * 32 + ripple * 12 + glint * 0.7;
@@ -900,9 +956,10 @@ export class Mode7Renderer {
 
     // Collect scenery sprites (static boulders, trees, grass tufts)
     if (scenery && scenery.length > 0) {
-      const bSheet = this.assets.boulderSheet;
-      const tSheet = this.assets.treeSheet;
-      const gSheet = this.assets.grassTuftSheet;
+      const snowId = weatherMode && weatherMode.id;
+      const bSheet = snowCoverSheet(this.assets.boulderSheet, snowId);
+      const tSheet = snowCoverSheet(this.assets.treeSheet, snowId);
+      const gSheet = snowCoverSheet(this.assets.grassTuftSheet, snowId);
       for (let i = 0; i < scenery.length; i++) {
         const s = scenery[i];
         const dx = s.x - camX;
@@ -1287,7 +1344,7 @@ export class Mode7Renderer {
         ctx.globalAlpha = 1;
       } else if (item.kind === 'boulder') {
         const b = item.boulder;
-        const bSheet = this.assets.boulderSheet;
+        const bSheet = snowCoverSheet(this.assets.boulderSheet, wm.id);
         const dw = bSheet.frameW * item.scale * b.size;
         const dh = bSheet.frameH * item.scale * b.size;
 

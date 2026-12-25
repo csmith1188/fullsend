@@ -79,6 +79,9 @@ export const MATERIALS = {
   // tyres and driven axles, not by a static bog term.
   MUD: { c0: 14, grip: 0.45, abrasion: 0 },
   WATER: { c0: 18, grip: 0.45, abrasion: 0 },
+  // Ice is slick to steer, but rolling resistance stays low so speed holds, and grip is
+  // high enough that a stopped car can crawl off.
+  ICE: { c0: 6, grip: 0.38, abrasion: 0 },
   ROCKS: { c0: 18, grip: 0.70, abrasion: 1.0 },
   OFFROAD: { c0: 18, grip: 0.70, abrasion: 0.7 },
 };

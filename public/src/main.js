@@ -3,10 +3,11 @@
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, WRONG_WAY_DELAY_SEC } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, blendDaylight, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, WRONG_WAY_DELAY_SEC } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
+import { tintTrackMapForWeather } from './weather-look.js';
 import { createMode7Renderer } from './mode7-webgl.js';
 import {
   createRacer,
@@ -77,8 +78,16 @@ import { GarageController, LIVERY_COLORS } from './garage.js';
 import { LeaderboardStore, normalizeLeaderboardWeather } from './leaderboards.js';
 import { GamepadManager, GamepadControlsMapper, makeEmptyPadState } from './gamepad.js';
 import { RetroAudioEngine } from './audio.js';
+import { createStormFx, stepStormFx } from './storm-fx.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { DevConsole } from './dev-console.js';
+import {
+  debugBotLivery,
+  listDebugBotTemplates,
+  pickRandomStandardTemplate,
+  resolveDebugBotTemplate,
+  spawnDebugBot,
+} from './dev-bots.js';
 import { ViewportManager } from './viewport.js';
 import { OnlineClient } from './online-client.js';
 import { authClient, openFormbarLogin } from './auth-client.js';
@@ -93,6 +102,10 @@ import {
   canStartTournament,
   contestMapIndex,
   daylightFactor,
+  moonPhaseIndex,
+  moonIllumination,
+  auroraOpacity,
+  forecastWeatherId,
   CONTEST_START_HOUR,
   TOURNAMENT_FIRST_RACE_HOUR,
   BUSINESS_OPEN_HOUR,
@@ -382,12 +395,17 @@ const devConsole = new DevConsole({
   },
   onLocal: (cmd, args) => {
     if (cmd === 'proving' || cmd === 'pgreset' || cmd === 'pgoverlay') return runProvingCommand(cmd, args);
+    if (cmd === 'bot' || cmd === 'addbot') return runBotCommand(args);
     if (cmd !== 'timescale') return null;
     if (!args.length) return `Timescale: ${devWorldTimeScale} min/sec (default ${GAME_MINUTES_PER_REAL_SECOND})`;
     const n = Number(args[0]);
     if (!Number.isFinite(n) || n < 0 || n > 600) return 'Usage: TIMESCALE 0-600';
     devWorldTimeScale = n;
     return `Timescale set to ${n} min/sec${n === 0 ? ' (clock paused)' : ''}`;
+  },
+  onApplied: async (cmd) => {
+    if (cmd !== 'weather' && cmd !== 'date' && cmd !== 'day') return;
+    await syncLiveCareerWeather({ overridePractice: cmd === 'weather' });
   },
 });
 
@@ -492,6 +510,76 @@ function runProvingCommand(cmd, args) {
     }
   }).catch((err) => devConsole.log(`Proving Ground failed: ${err && err.message ? err.message : err}`, 'err'));
   return query ? `Loading Proving Ground: ${query}...` : 'Loading Proving Ground...';
+}
+
+function formatBotTemplateList() {
+  const groups = { ai: [], premade: [], benchmark: [] };
+  for (const tpl of listDebugBotTemplates()) {
+    const g = groups[tpl.group] || (groups[tpl.group] = []);
+    g.push(`${tpl.id} (${tpl.quality || 'STANDARD'})`);
+  }
+  return Object.entries(groups)
+    .filter(([, ids]) => ids.length)
+    .map(([g, ids]) => `${g}:\n  ${ids.join('\n  ')}`)
+    .join('\n');
+}
+
+/** Console command BOT [LIST|template]. Returns the line to log. */
+function runBotCommand(args) {
+  if (!canUseDevConsole()) return 'Teacher only.';
+  const query = args.join(' ').trim();
+  if (!query || query.toUpperCase() === 'LIST' || query === '?') {
+    if (query) return formatBotTemplateList();
+  }
+  if (gameState.sessionMode === 'ONLINE') return 'Bots cannot be added to an online race.';
+  const driving = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN' || gameState.mode === 'PAUSED';
+  if (!driving || !gameState.track || !Array.isArray(gameState.racers) || !gameState.player) {
+    return 'Drive first (Practice, Cedar Valley, or a local race), then BOT.';
+  }
+
+  let template = null;
+  try {
+    template = query ? resolveDebugBotTemplate(query) : pickRandomStandardTemplate();
+  } catch (err) {
+    return err && err.message ? err.message : String(err);
+  }
+  if (!template) return `Unknown template ${query}. BOT LIST shows them all.`;
+
+  const startedRace = gameState.sessionMode === 'WORLD'
+    || gameState.mode === 'RACING'
+    || gameState.mode === 'PAUSED'
+    || Boolean(gameState.player.startedRace);
+  let slot = null;
+  if (gameState.mode === 'COUNTDOWN' && typeof gameState.track.getStartGrid === 'function') {
+    const grid = gameState.track.getStartGrid(gameState.racers.length + 1);
+    slot = grid[grid.length - 1] || null;
+  }
+  const cup = gameState.currentMap && gameState.currentMap.cup ? getCupById(gameState.currentMap.cup) : null;
+  try {
+    const racer = spawnDebugBot({
+      track: gameState.track,
+      racers: gameState.racers,
+      player: gameState.player,
+      template,
+      seed: (gameState.simState && gameState.simState.seed) || 1,
+      startedRace,
+      difficulty: (cup && cup.aiDifficulty) || 1,
+      slot,
+    });
+    gameState.racers.push(racer);
+    if (gameState.simState && Array.isArray(gameState.simState.racers) && gameState.simState.racers !== gameState.racers) {
+      gameState.simState.racers.push(racer);
+    }
+    if (gameState.simState) {
+      gameState.simState.includeAI = true;
+      gameState.simState.sorted = [...gameState.racers];
+    }
+    const livery = debugBotLivery(racer);
+    if (livery) applyCustomLivery(gameState.assets, livery.vehicleId, livery.color, livery.body);
+    return `Added ${racer.id} ${template.name || template.id} [${template.id}]`;
+  } catch (err) {
+    return err && err.message ? err.message : String(err);
+  }
 }
 let worldPoiLatch = null;
 let masterMapDef = null;
@@ -3081,7 +3169,8 @@ function buildCalendarPage(month, yearOffset) {
       isPast: cmp < 0,
       events,
       // Only days already rolled (today .. 7 days out) show an icon.
-      weather: forecast ? (forecast.rain ? 'rain' : 'clear') : null,
+      weather: forecast ? forecastWeatherId({ weatherForecast: [forecast] }, forecast) : null,
+      moonPhase: moonPhaseIndex(date),
       delivery: cmp >= 0 && deliveryDays.has(day),
       wonContest: cmp < 0 && contestWinDays.has(day),
       wonTournament: cmp < 0 && tournamentWinDays.has(day),
@@ -3277,7 +3366,8 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
   beginRaceLoading('ENTERING CEDAR VALLEY', 0.2);
   try {
     const mapDef = await ensureMasterMap();
-    await ensureMapLoaded(mapDef, false);
+    const worldWeather = getWeatherMode(forecastWeatherId(playerStore.getCareer() || {}));
+    await ensureMapLoaded(mapDef, worldWeather.isRain, worldWeather.id);
     const cargoState = playerCargoState();
     const infoStats = computeBuildStatsWithCargo(build, cargoState);
     const colorIdx = getBuildColorIdx(build);
@@ -3321,8 +3411,8 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
     gameState.particles = [];
     gameState.sessionMode = 'WORLD';
     gameState.totalLaps = Infinity;
-    gameState.weather = 'clear';
-    gameState.isRain = false;
+    gameState.weather = worldWeather.id;
+    gameState.isRain = Boolean(worldWeather.isRain);
     gameState.raceTime = 0;
     if (resume) {
       // Back from a Time Trial: parked on that track's POI, with the integrity it had there.
@@ -3417,6 +3507,30 @@ function confirmRedTow(onConfirm, lead = '') {
     confirmLabel: 'TOW HOME',
     confirmVariant: 'danger',
     onConfirm,
+  });
+}
+
+/** Pause TOW HOME on the master map: always offered, always confirmed. */
+function confirmWorldPauseTowHome() {
+  const inTown = worldPlayerInTownFence();
+  const stranded = worldDriveNeedsTow();
+  let desc;
+  if (inTown) {
+    desc = stranded
+      ? "Your car can't be driven. Parts broken in town are repaired, and the day does not end."
+      : 'Parts broken in town are repaired, and the day does not end.';
+  } else {
+    desc = stranded
+      ? "Your car can't be driven. The tow ends the day and all damage stays."
+      : 'The tow ends the day and all damage stays.';
+  }
+  openConfirmModal({
+    badge: 'TOW HOME?',
+    title: 'TOW TO CEDAR VALLEY GARAGE?',
+    desc,
+    confirmLabel: 'TOW HOME',
+    confirmVariant: inTown ? 'primary' : 'danger',
+    onConfirm: () => executeWorldTowHome(),
   });
 }
 
@@ -5482,15 +5596,12 @@ function getPauseItems() {
     });
   } else if (sm === 'WORLD') {
     items.push({ label: 'SETTINGS', run: () => uiActions.openSettings() });
-    if (worldDriveNeedsTow()) {
-      items.push({
-        label: 'TOW HOME',
-        variant: worldPlayerInTownFence() ? 'info' : 'danger',
-        run: () => uiActions.towHome(),
-      });
-    } else {
-      items.push({ label: 'VIEW CAR', run: () => uiActions.openGarageFromPause() });
-    }
+    items.push({ label: 'VIEW CAR', run: () => uiActions.openGarageFromPause() });
+    items.push({
+      label: 'TOW HOME',
+      variant: worldPlayerInTownFence() ? 'info' : 'danger',
+      run: () => uiActions.towHome(),
+    });
   } else {
     // Only paid races (Contest / Tournament) can be forfeited; Practice restarts.
     if (sm === 'TOURNAMENT' || sm === 'CONTEST') {
@@ -6094,21 +6205,71 @@ function resolveTournamentRivalId(localPlayerId) {
   return null;
 }
 
-async function ensureMapLoaded(mapDef, isRain = false) {
-  const rainFlag = Boolean(isRain);
+function careerDriveWeatherId() {
+  return forecastWeatherId(playerStore.getCareer() || {});
+}
+
+function liveWeatherCanChange() {
+  if (!gameState.currentMap || !gameState.track || !gameState.assets) return false;
+  if (gameState.sessionMode === 'ONLINE') return false;
+  const mode = gameState.mode;
+  return mode === 'RACING' || mode === 'COUNTDOWN' || mode === 'PAUSED' || mode === 'FINISHED';
+}
+
+/** Recolor and re-drive the map already loaded, without rebuilding the session. */
+async function applyLiveWeather(weatherId) {
+  if (!gameState.currentMap || !gameState.assets || !gameState.track) return;
+  const weatherMode = getWeatherMode(weatherId);
+  const id = weatherMode.id;
+  const rainFlag = id === 'rain' || id === 'storm';
+  if (
+    (gameState.weather || 'clear') === id
+    && Boolean(gameState.isRain) === rainFlag
+    && (gameState.track.weather || 'clear') === id
+  ) {
+    return;
+  }
+  const bundle = await loadMapBundle(gameState.currentMap);
+  const baseMap = rainFlag && bundle.trackMapRain ? bundle.trackMapRain : bundle.trackMap;
+  gameState.assets.trackMap = tintTrackMapForWeather(baseMap, bundle.trackSurface, id);
+  gameState.assets.trackMud = rainFlag ? bundle.trackMud : null;
+  gameState.track.mudData = rainFlag && bundle.trackMud ? bundle.trackMud.data : null;
+  gameState.track.isRain = rainFlag;
+  gameState.track.setWeather(id);
+  gameState.isRain = rainFlag;
+  gameState.weather = id;
+  if (gameState.renderer) {
+    gameState.renderer.setMapAssets(gameState.assets, gameState.track.waterLevelMap);
+  }
+}
+
+async function syncLiveCareerWeather({ overridePractice = false } = {}) {
+  if (!liveWeatherCanChange()) return;
+  if (gameState.sessionMode === 'PRACTICE' && !overridePractice) return;
+  await applyLiveWeather(careerDriveWeatherId());
+}
+
+async function ensureMapLoaded(mapDef, isRain = false, weather = null) {
+  const weatherId = weather || (isRain ? 'rain' : 'clear');
+  const rainFlag = weatherId === 'rain' || weatherId === 'storm' || (!weather && Boolean(isRain));
   if (
     gameState.currentMap &&
     gameState.currentMap.id === mapDef.id &&
     Boolean(gameState.currentMap.isCustom) === Boolean(mapDef.isCustom) &&
     gameState.track &&
-    Boolean(gameState.isRain) === rainFlag
+    Boolean(gameState.isRain) === rainFlag &&
+    (gameState.track.weather || 'clear') === weatherId
   ) {
+    gameState.track.setWeather(weatherId);
+    gameState.weather = weatherId;
     return;
   }
   const bundle = await loadMapBundle(mapDef);
   gameState.currentMap = mapDef;
   gameState.isRain = rainFlag;
-  gameState.assets.trackMap = rainFlag && bundle.trackMapRain ? bundle.trackMapRain : bundle.trackMap;
+  gameState.weather = weatherId;
+  const baseMap = rainFlag && bundle.trackMapRain ? bundle.trackMapRain : bundle.trackMap;
+  gameState.assets.trackMap = tintTrackMapForWeather(baseMap, bundle.trackSurface, weatherId);
   gameState.assets.trackSurface = bundle.trackSurface;
   gameState.assets.trackMud = rainFlag ? bundle.trackMud : null;
   gameState.assets.trackScenery = bundle.trackScenery;
@@ -6122,6 +6283,7 @@ async function ensureMapLoaded(mapDef, isRain = false) {
     rainFlag ? bundle.trackMud : null,
     bundle.trackScenery
   );
+  gameState.track.setWeather(weatherId);
   if (gameState.renderer) {
     gameState.renderer.setMapAssets(gameState.assets, gameState.track.waterLevelMap);
   } else {
@@ -6534,7 +6696,7 @@ async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed =
     : getWeatherMode(null, effectiveIsRain != null ? Boolean(effectiveIsRain) : false);
   gameState.weather = weatherMode.id;
   try {
-    await ensureMapLoaded(mapDef, weatherMode.isRain);
+    await ensureMapLoaded(mapDef, weatherMode.isRain, weatherMode.id);
   } catch (err) {
     cancelRaceLoading();
     throw err;
@@ -9251,8 +9413,7 @@ const uiActions = {
     requestQuitSession(() => openMainMenu(), 'CEDAR VALLEY GARAGE');
   },
   towHome: () => {
-    audio.playMenuSelect();
-    executeWorldTowHome();
+    confirmWorldPauseTowHome();
   },
   closeLedger: () => {
     audio.playMenuBack();
@@ -11323,9 +11484,37 @@ window.addEventListener('blur', () => {
   }
 });
 
+function careerUsesClockLighting() {
+  const mode = gameState.sessionMode;
+  return mode === 'WORLD' || mode === 'TIME_TRIAL' || mode === 'CONTEST' || mode === 'TOURNAMENT';
+}
+
+function currentMoonLighting() {
+  const career = playerStore.getCareer();
+  return {
+    moonPhase: moonPhaseIndex(career),
+    moonIllumination: moonIllumination(career),
+    auroraOpacity: auroraOpacity(career),
+  };
+}
+
+const stormFx = createStormFx();
+
+function currentLightningFlash(nowSec) {
+  const storming = gameState.weather === 'storm'
+    && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING' || gameState.mode === 'FINISHED');
+  return stepStormFx(stormFx, nowSec, storming, (peak) => audio.playThunder(peak));
+}
+
 function triggerLightOrHorn(racer) {
   if (!racer || racer.exploded) return;
-  const wm = getWeatherMode(gameState.weather, gameState.isRain);
+  const career = playerStore.getCareer();
+  const daylight = careerUsesClockLighting() ? daylightFactor(career) : null;
+  const wm = blendDaylight(
+    getWeatherMode(gameState.weather, gameState.isRain),
+    daylight,
+    moonIllumination(career)
+  );
   if (!wm.headlights) {
     triggerHorn(racer);
   } else {
@@ -12604,9 +12793,11 @@ function loop(now) {
       waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
       isRain: gameState.isRain,
       weather: gameState.weather,
-      daylight: (gameState.sessionMode === 'WORLD' || gameState.sessionMode === 'TIME_TRIAL' || gameState.sessionMode === 'CONTEST' || gameState.sessionMode === 'TOURNAMENT')
+      daylight: careerUsesClockLighting()
         ? daylightFactor(playerStore.getCareer())
         : null,
+      ...currentMoonLighting(),
+      lightningFlash: currentLightningFlash(now * 0.001),
       time: now * 0.001,
       rivalRacerId: p1RivalId,
     };

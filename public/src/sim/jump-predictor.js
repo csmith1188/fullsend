@@ -17,6 +17,10 @@ import { GRAVITY, LIFT_FACTOR_MAX, RATED_REF_SPEED, MASS_MIN, MASS_MAX } from '.
 import { aeroForce, stepLongitudinal } from './driveline.js';
 import { mechOf } from './mech-profile.js';
 
+function contactHeight(track,  x, y) {
+  return typeof track.getDriveHeightAt === 'function' ? track.getDriveHeightAt(x, y) : track.getHeightAt(x, y);
+}
+
 export const CONTACT_DROOP = 1.0;               // wu of droop before the wheels leave the ground
 export const CONTACT_UP_ACCEL = 3 * GRAVITY;    // most upward acceleration the suspension gives the body
 export const CONTACT_SMOOTH_PER_LEVEL = 20;     // wu of ground-speed filtering per height level (8-bit maps)
@@ -82,8 +86,8 @@ export function landingScrub(impact, liftFactor, travel = 0) {
 /** Ground gradient (dh/dx, dh/dy) at a point by central differences. */
 export function groundGradient(track, x, y, out = {}) {
   const p = NORMAL_PROBE;
-  out.hx = (track.getHeightAt(x + p, y) - track.getHeightAt(x - p, y)) / (2 * p);
-  out.hy = (track.getHeightAt(x, y + p) - track.getHeightAt(x, y - p)) / (2 * p);
+  out.hx = (contactHeight(track, x + p, y) - contactHeight(track, x - p, y)) / (2 * p);
+  out.hy = (contactHeight(track, x, y + p) - contactHeight(track, x, y - p)) / (2 * p);
   return out;
 }
 
@@ -127,12 +131,12 @@ export function sweepTouchdown(track, x0, y0, z0, x1, y1, z1) {
     const x = x0 + (x1 - x0) * f;
     const y = y0 + (y1 - y0) * f;
     const z = z0 + (z1 - z0) * f;
-    if (z <= track.getHeightAt(x, y)) {
+    if (z <= contactHeight(track, x, y)) {
       let hi = f;
       for (let k = 0; k < 8; k++) {
         const m = (lo + hi) * 0.5;
         const zm = z0 + (z1 - z0) * m;
-        if (zm <= track.getHeightAt(x0 + (x1 - x0) * m, y0 + (y1 - y0) * m)) hi = m;
+        if (zm <= contactHeight(track, x0 + (x1 - x0) * m, y0 + (y1 - y0) * m)) hi = m;
         else lo = m;
       }
       return { f: hi, x: x0 + (x1 - x0) * hi, y: y0 + (y1 - y0) * hi, z: z0 + (z1 - z0) * hi };

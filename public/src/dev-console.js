@@ -11,12 +11,14 @@ export const DEV_CONSOLE_HELP = [
   'DATE 7/4 [YEAR]      set the calendar date (year 1 = first career year)',
   'DAY [N] | DAY -N     end N days with normal processing, or go back N days',
   'MONEY 5000 | +500    set or adjust cash',
-  'WEATHER              reroll the forecast for today and the next 7 days',
+  'WEATHER [STORM|RAIN|SNOW|SNOWSTORM|HELL|CLEAR]  reroll the forecast, or set today now',
   'UNLOCK               clear the career soft-lock',
   'TIMESCALE N          open-world minutes per real second (0 pauses; this session)',
   'PROVING [SECTOR]     physics test map as Practice; PROVING LIST for sectors',
   'PGRESET              back to the start of the current Proving Ground sector',
   'PGOVERLAY            toggle the physics readout (Proving Ground only)',
+  'BOT [TEMPLATE]       add a bot; omit TEMPLATE for a random STANDARD racer',
+  'BOT LIST             list vehicle template ids',
   'CLEAR | CLOSE        clear log / close console (also ` or ESC)',
 ];
 
@@ -25,8 +27,9 @@ export class DevConsole {
    * @param {object} opts
    * @param {(player: object) => void} opts.onPlayer  apply returned server save
    * @param {(cmd: string, args: string[]) => (string|null)} [opts.onLocal]  local command hook; return a message or null if unhandled
+   * @param {(cmd: string, args: string[], data: object) => (void|Promise<void>)} [opts.onApplied]  after a successful server command
    */
-  constructor({ onPlayer, onLocal } = {}) {
+  constructor({ onPlayer, onLocal, onApplied } = {}) {
     this.isOpen = false;
     this.input = '';
     this.lines = [{ text: 'FULL SEND DEV CONSOLE  -  type HELP', kind: 'info' }];
@@ -35,6 +38,7 @@ export class DevConsole {
     this.busy = false;
     this.onPlayer = onPlayer || (() => {});
     this.onLocal = onLocal || (() => null);
+    this.onApplied = onApplied || (() => {});
   }
 
   open() { this.isOpen = true; this.historyIdx = -1; }
@@ -110,6 +114,7 @@ export class DevConsole {
         return;
       }
       if (data.player) this.onPlayer(data.player);
+      await this.onApplied(cmd, args, data);
       if (data.message) this.log(data.message, 'ok');
     } catch (err) {
       this.log(`Network error: ${err && err.message ? err.message : err}`, 'err');

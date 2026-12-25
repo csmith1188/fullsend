@@ -1,6 +1,7 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
-import { SCREEN_W, SCREEN_H, TOTAL_LAPS, RACE_GRID_SIZE, SURFACE_PHYSICS, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, RACE_COUNTDOWN_SEC } from './config.js';
+import { SCREEN_W, SCREEN_H, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, RACE_COUNTDOWN_SEC } from './config.js';
+import { getRacerSpriteSheet } from './assets.js';
 import { resolveMobileLayout } from './mobile-input.js';
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} HudRect */
@@ -94,7 +95,7 @@ function getHudWeatherDisplay(state) {
       badge: 'HELL',
       compactBadge: 'HELL',
       color: '#ff6666',
-      countdown: 'HELL MODE — STORM & DARKNESS',
+      countdown: 'HELL',
     };
   }
   if (wm.id === 'night') {
@@ -103,6 +104,14 @@ function getHudWeatherDisplay(state) {
       compactBadge: 'NIGHT',
       color: '#9bb8ff',
       countdown: 'NIGHT RUN — HEADLIGHTS ON',
+    };
+  }
+  if (wm.id === 'storm') {
+    return {
+      badge: 'STORM',
+      compactBadge: 'STORM',
+      color: '#c9d7ff',
+      countdown: 'STORM! HEAVY RAIN & MUD',
     };
   }
   if (wm.id === 'rain') {
@@ -350,26 +359,13 @@ export function renderHUD(ctx, state, assets) {
     ctx.fillText(`${rdLabel}${formatTime(raceTime)}`, 14, 34);
   }
 
-  // --- Top-center: Surface / Airborne indicator ---
-  const surfCfg = SURFACE_PHYSICS[player.surface] || SURFACE_PHYSICS.OFFROAD;
-  const altAboveGround = Math.max(0, player.z - player.groundZ);
-  drawPanel(ctx, SCREEN_W * 0.5 - 60, 6, 120, 20);
-  ctx.font = 'bold 10px "Courier New", monospace';
-  ctx.textAlign = 'center';
-  if (player.airborne) {
-    ctx.fillStyle = '#ffe047';
-    ctx.fillText(`AIRBORNE ${Math.max(1, Math.round(altAboveGround))}M`, SCREEN_W * 0.5, 11);
-  } else {
-    const isWetAsphalt = Boolean(state.isRain) && (player.surface === 'PAVEMENT' || player.surface === 'START_FINISH');
-    ctx.fillStyle = isWetAsphalt ? '#8ee4ff' : surfCfg.color;
-    ctx.fillText(isWetAsphalt ? 'WET ASPHALT' : surfCfg.label, SCREEN_W * 0.5, 11);
-  }
-  ctx.textAlign = 'left';
+  // --- Rearview mirror, centered between the lap/time card and integrity bar ---
+  drawRearviewMirror(ctx, player, racers, assets, rearviewMirrorRect(sessionMode, false), false, state.track);
 
-  // --- DNF announcements directly below terrain box ---
+  // --- DNF announcements directly below rearview ---
   const activeDnfs = Array.isArray(state.dnfAnnouncements) ? Math.min(2, state.dnfAnnouncements.length) : 0;
   renderDnfAnnouncements(ctx, state.dnfAnnouncements, {
-    startY: 29,
+    startY: 45,
     boxH: 15,
     gap: 2,
     minW: 120,
@@ -380,11 +376,11 @@ export function renderHUD(ctx, state, assets) {
   });
 
   // --- Lap completion banner ("X LAPS REMAINING" / "FINAL LAP") ---
-  drawLapBanner(ctx, player, totalLaps, raceTime, mode, 32 + activeDnfs * 17, false);
+  drawLapBanner(ctx, player, totalLaps, raceTime, mode, 48 + activeDnfs * 17, false);
 
   // --- Part Break Alerts (single-part breakage notification) ---
   renderPartBreakAlerts(ctx, state.partBreakAlerts, {
-    startY: 54 + activeDnfs * 17,
+    startY: 70 + activeDnfs * 17,
     boxH: 24,
     gap: 3,
     maxW: 256,
@@ -624,39 +620,39 @@ export function renderHUD(ctx, state, assets) {
     ctx.textAlign = 'center';
     ctx.font = 'bold 22px "Courier New", monospace';
     ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
-    ctx.fillText(dnfBanner, SCREEN_W * 0.5 + 1, 66);
+    ctx.fillText(dnfBanner, SCREEN_W * 0.5 + 1, 78);
     ctx.fillStyle = '#ff3b3b';
-    ctx.fillText(dnfBanner, SCREEN_W * 0.5, 65);
+    ctx.fillText(dnfBanner, SCREEN_W * 0.5, 77);
     ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#ffd24d';
-    ctx.fillText('DNF', SCREEN_W * 0.5, 90);
+    ctx.fillText('DNF', SCREEN_W * 0.5, 102);
     if (sessionMode === 'ONLINE' && state.onlineFinishGraceTimer != null) {
       const graceSec = Math.max(0, Math.ceil(state.onlineFinishGraceTimer));
       ctx.font = 'bold 10px "Courier New", monospace';
       ctx.fillStyle = '#dce8ff';
-      ctx.fillText(`RACE ENDING IN ${graceSec}S`, SCREEN_W * 0.5, 108);
+      ctx.fillText(`RACE ENDING IN ${graceSec}S`, SCREEN_W * 0.5, 120);
     }
     ctx.textAlign = 'left';
   } else if (mode === 'RACING' && sessionMode === 'ONLINE' && state.onlineAuthFinished) {
     ctx.textAlign = 'center';
     ctx.font = 'bold 22px "Courier New", monospace';
     ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5 + 1, 59);
+    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5 + 1, 71);
     ctx.fillStyle = '#ffe047';
-    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5, 58);
+    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5, 70);
     ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = '#dce8ff';
     const subTxt = state.onlineFinishGraceTimer != null
       ? `RACE ENDING IN ${Math.max(0, Math.ceil(state.onlineFinishGraceTimer))}S`
       : 'WAITING FOR RACERS...';
-    ctx.fillText(subTxt, SCREEN_W * 0.5, 84);
+    ctx.fillText(subTxt, SCREEN_W * 0.5, 96);
     ctx.textAlign = 'left';
   } else if (mode === 'RACING' && player.wrongWayAlert && sessionMode !== 'WORLD') {
     if (Math.floor(raceTime * 6) % 2 === 0) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 18px "Courier New", monospace';
       ctx.fillStyle = '#ff3b3b';
-      ctx.fillText('WRONG WAY!', SCREEN_W * 0.5, 52);
+      ctx.fillText('WRONG WAY!', SCREEN_W * 0.5, 68);
       ctx.textAlign = 'left';
     }
   }
@@ -675,7 +671,7 @@ export function renderHUD(ctx, state, assets) {
     ctx.font = 'bold 10px "Courier New", monospace';
     const boxW = Math.ceil(ctx.measureText(label).width) + 16;
     const bx = Math.round(SCREEN_W * 0.5 - boxW * 0.5);
-    const by = player.wrongWayAlert ? 74 : 46;
+    const by = player.wrongWayAlert ? 82 : 62;
     ctx.fillStyle = urgent ? 'rgba(80, 12, 16, 0.85)' : 'rgba(8, 14, 26, 0.82)';
     ctx.fillRect(bx, by, boxW, 15);
     ctx.strokeStyle = urgent ? '#ff4d4d' : '#ffe047';
@@ -701,6 +697,254 @@ function drawPanel(ctx, x, y, w, h) {
   ctx.strokeStyle = 'rgba(72, 180, 255, 0.55)';
   ctx.lineWidth = 1;
   ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+}
+
+const REARVIEW_MIN_DIST = 12;
+const REARVIEW_MAX_DIST = 110;
+const REARVIEW_HALF_FOV = (40 * Math.PI) / 180;
+const REARVIEW_CONE = Math.tan(REARVIEW_HALF_FOV);
+const REARVIEW_TAU = Math.PI * 2;
+/** @type {{ racer: object, rearDist: number, lat: number, frame: number }[]} */
+const rearviewHits = [];
+let rearviewGroundCanvas = null;
+let rearviewGroundCtx = null;
+let rearviewGroundImage = null;
+let rearviewGroundW = 0;
+let rearviewGroundH = 0;
+
+function ensureRearviewGroundBuf(w, h) {
+  if (!rearviewGroundCanvas) {
+    rearviewGroundCanvas = document.createElement('canvas');
+    rearviewGroundCtx = rearviewGroundCanvas.getContext('2d');
+  }
+  if (rearviewGroundW !== w || rearviewGroundH !== h) {
+    rearviewGroundCanvas.width = w;
+    rearviewGroundCanvas.height = h;
+    rearviewGroundImage = rearviewGroundCtx.createImageData(w, h);
+    rearviewGroundW = w;
+    rearviewGroundH = h;
+  }
+  return rearviewGroundImage;
+}
+
+function sampleRearviewGroundRgb(map, track, wx, wy, out) {
+  const mapW = map.width;
+  const mapH = map.height;
+  let ix = wx | 0;
+  let iy = wy | 0;
+  if (ix < 0 || iy < 0 || ix >= mapW || iy >= mapH) {
+    out[0] = 42;
+    out[1] = 24;
+    out[2] = 24;
+    return;
+  }
+  const waterVals = track && track.waterLevelMap;
+  if (waterVals && waterVals.length === mapW * mapH && waterVals[iy * mapW + ix] >= 0) {
+    out[0] = 28;
+    out[1] = 92;
+    out[2] = 148;
+    return;
+  }
+  const src = (iy * mapW + ix) * 4;
+  out[0] = map.data[src];
+  out[1] = map.data[src + 1];
+  out[2] = map.data[src + 2];
+}
+
+function drawRearviewGround(ctx, viewer, track, assets, innerX, horizonY, innerW, groundH, backX, backY, rightX, rightY) {
+  const map = assets && assets.trackMap;
+  if (!map || !map.data || innerW < 1 || groundH < 1) return false;
+
+  const img = ensureRearviewGroundBuf(innerW, groundH);
+  const px = img.data;
+  const rgb = [0, 0, 0];
+  const zNear = REARVIEW_MIN_DIST;
+  const zFar = REARVIEW_MAX_DIST;
+  const zSpan = zFar - zNear;
+
+  for (let py = 0; py < groundH; py++) {
+    const t = (py + 0.5) / groundH;
+    const z = (zFar * zNear) / (zNear + zSpan * t);
+    for (let pxCol = 0; pxCol < innerW; pxCol++) {
+      const nx = ((pxCol + 0.5) / innerW) * 2 - 1;
+      const lat = nx * z * REARVIEW_CONE;
+      sampleRearviewGroundRgb(
+        map,
+        track,
+        viewer.x + backX * z + rightX * lat,
+        viewer.y + backY * z + rightY * lat,
+        rgb
+      );
+      const di = (py * innerW + pxCol) * 4;
+      px[di] = (rgb[0] * 0.84) | 0;
+      px[di + 1] = (rgb[1] * 0.84) | 0;
+      px[di + 2] = (rgb[2] * 0.84) | 0;
+      px[di + 3] = 255;
+    }
+  }
+
+  rearviewGroundCtx.putImageData(img, 0, 0);
+  ctx.drawImage(rearviewGroundCanvas, innerX, horizonY);
+  return true;
+}
+
+function normalizeAngle(a) {
+  return ((a % REARVIEW_TAU) + REARVIEW_TAU) % REARVIEW_TAU;
+}
+
+function racerHudColor(racer) {
+  const c = racer && racer.color;
+  if (Array.isArray(c) && c.length >= 3) return `rgb(${c[0]},${c[1]},${c[2]})`;
+  if (typeof c === 'string' && c) return c;
+  return '#dce8ff';
+}
+
+/** Center the mirror in the gap between the left status card and the integrity bar. */
+function rearviewMirrorRect(sessionMode, compact) {
+  const w = compact ? 120 : 140;
+  const leftRight = compact
+    ? (sessionMode === 'WORLD' ? 8 : 142)
+    : (sessionMode === 'WORLD' ? 176 : 142);
+  const integrityLeft = compact ? SCREEN_W - 176 : SCREEN_W - 134;
+  return {
+    x: Math.round((leftRight + integrityLeft - w) * 0.5),
+    y: compact ? 4 : 6,
+    w,
+    h: compact ? 28 : 36,
+  };
+}
+
+/**
+ * Cheap top-center rearview: coarse map-color ground plus sprite blits, no world pass.
+ * Driver-left maps to screen-left so left/right stay readable while driving.
+ */
+function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, track = null) {
+  if (!viewer || !rect) return;
+
+  const x = rect.x;
+  const y = rect.y;
+  const w = rect.w;
+  const h = rect.h;
+  const inset = 1;
+  const innerX = x + inset;
+  const innerY = y + inset;
+  const innerW = w - inset * 2;
+  const innerH = h - inset * 2;
+  const horizonY = innerY + Math.round(innerH * 0.38);
+
+  ctx.fillStyle = 'rgba(6, 10, 18, 0.88)';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = 'rgba(28, 40, 58, 0.95)';
+  ctx.fillRect(innerX, innerY, innerW, Math.max(1, horizonY - innerY));
+  const heading = viewer.heading || 0;
+  const fx = Math.cos(heading);
+  const fy = Math.sin(heading);
+  const backX = -fx;
+  const backY = -fy;
+  const rightX = -fy;
+  const rightY = fx;
+  const viewerZ = viewer.z || 0;
+  const groundH = innerY + innerH - horizonY;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(innerX, innerY, innerW, innerH);
+  ctx.clip();
+  const paintedGround = drawRearviewGround(
+    ctx,
+    viewer,
+    track,
+    assets,
+    innerX,
+    horizonY,
+    innerW,
+    groundH,
+    backX,
+    backY,
+    rightX,
+    rightY
+  );
+  if (!paintedGround) {
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.96)';
+    ctx.fillRect(innerX, horizonY, innerW, groundH);
+  }
+  ctx.restore();
+
+  ctx.fillStyle = 'rgba(90, 120, 150, 0.55)';
+  ctx.fillRect(innerX, horizonY, innerW, 1);
+
+  rearviewHits.length = 0;
+  if (Array.isArray(racers)) {
+    for (let i = 0; i < racers.length; i++) {
+      const other = racers[i];
+      if (!other || other === viewer || other.exploded) continue;
+      const dx = other.x - viewer.x;
+      const dy = other.y - viewer.y;
+      const rearDist = dx * backX + dy * backY;
+      if (rearDist < REARVIEW_MIN_DIST || rearDist > REARVIEW_MAX_DIST) continue;
+      const lat = dx * rightX + dy * rightY;
+      if (Math.abs(lat) > rearDist * REARVIEW_CONE) continue;
+
+      const camToRacer = Math.atan2(other.y - viewer.y, other.x - viewer.x);
+      const displayHeading = (other.heading || 0) + (other.visualYaw || 0);
+      const rel = normalizeAngle(camToRacer - displayHeading);
+      const frame = Math.round((rel / REARVIEW_TAU) * SPRITE_SHEET.frames) % SPRITE_SHEET.frames;
+      rearviewHits.push({ racer: other, rearDist, lat, frame });
+    }
+  }
+
+  rearviewHits.sort((a, b) => b.rearDist - a.rearDist);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(innerX, innerY, innerW, innerH);
+  ctx.clip();
+  ctx.imageSmoothingEnabled = false;
+
+  const minSpriteH = compact ? 8 : 10;
+  const maxSpriteH = Math.max(minSpriteH, innerH - 2);
+  const focal = innerH * (compact ? 17 : 19);
+  const latScale = (innerW * 0.5) / REARVIEW_CONE;
+
+  for (let i = 0; i < rearviewHits.length; i++) {
+    const hit = rearviewHits[i];
+    const spriteH = Math.max(minSpriteH, Math.min(maxSpriteH, focal / hit.rearDist));
+    const spriteW = spriteH * (SPRITE_SHEET.frameW / SPRITE_SHEET.frameH);
+    const sx = innerX + innerW * 0.5 + (hit.lat / hit.rearDist) * latScale;
+    const t = (hit.rearDist - REARVIEW_MIN_DIST) / (REARVIEW_MAX_DIST - REARVIEW_MIN_DIST);
+    const zOff = ((hit.racer.z || 0) - viewerZ) * (10 / hit.rearDist);
+    const feetY = innerY + innerH - 1 - t * innerH * 0.42 - zOff;
+    const drawX = sx - spriteW * 0.5;
+    const drawY = feetY - spriteH;
+    const sheet = getRacerSpriteSheet(assets, hit.racer);
+    if (sheet && sheet.width) {
+      ctx.drawImage(
+        sheet,
+        hit.frame * SPRITE_SHEET.frameW,
+        0,
+        SPRITE_SHEET.frameW,
+        SPRITE_SHEET.frameH,
+        drawX,
+        drawY,
+        spriteW,
+        spriteH
+      );
+    } else {
+      const bw = Math.max(3, Math.round(spriteW * 0.55));
+      const bh = Math.max(2, Math.round(spriteH * 0.45));
+      ctx.fillStyle = racerHudColor(hit.racer);
+      ctx.fillRect(Math.round(sx - bw * 0.5), Math.round(feetY - bh), bw, bh);
+    }
+  }
+
+  ctx.restore();
+
+  ctx.strokeStyle = 'rgba(72, 180, 255, 0.7)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  // Tiny mirror tick so the panel reads as a rearview, not a second map.
+  ctx.fillStyle = 'rgba(180, 210, 240, 0.55)';
+  ctx.fillRect(x + Math.round(w * 0.5) - 3, y + h - 2, 6, 1);
 }
 
 function fitHudText(ctx, text, maxWidth) {
@@ -934,26 +1178,13 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
     ctx.fillText(`${rdLabel}${formatTime(racer.finished ? racer.finishTime : raceTime)}`, 10, 21);
   }
 
-  // --- Top-center: Surface / Airborne indicator ---
-  const surfCfg = SURFACE_PHYSICS[racer.surface] || SURFACE_PHYSICS.OFFROAD;
-  const altAboveGround = Math.max(0, racer.z - racer.groundZ);
-  drawPanel(ctx, SCREEN_W * 0.5 - 52, 4, 104, 16);
-  ctx.font = 'bold 8px "Courier New", monospace';
-  ctx.textAlign = 'center';
-  if (racer.airborne) {
-    ctx.fillStyle = '#ffe047';
-    ctx.fillText(`AIRBORNE ${Math.max(1, Math.round(altAboveGround))}M`, SCREEN_W * 0.5, 8);
-  } else {
-    const isWetAsphalt = Boolean(state.isRain) && (racer.surface === 'PAVEMENT' || racer.surface === 'START_FINISH');
-    ctx.fillStyle = isWetAsphalt ? '#8ee4ff' : surfCfg.color;
-    ctx.fillText(isWetAsphalt ? 'WET ASPHALT' : surfCfg.label, SCREEN_W * 0.5, 8);
-  }
-  ctx.textAlign = 'left';
+  // --- Rearview mirror, centered between the lap/time card and integrity bar ---
+  drawRearviewMirror(ctx, racer, racers, assets, rearviewMirrorRect(sessionMode, true), true, state.track);
 
-  // --- DNF announcement directly below terrain box ---
+  // --- DNF announcement directly below rearview ---
   const activeSplitDnfs = Array.isArray(state.dnfAnnouncements) ? Math.min(1, state.dnfAnnouncements.length) : 0;
   renderDnfAnnouncements(ctx, state.dnfAnnouncements, {
-    startY: 22,
+    startY: 34,
     boxH: 13,
     gap: 2,
     minW: 104,
@@ -964,12 +1195,12 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
   });
 
   // --- Lap completion banner ("X LAPS REMAINING" / "FINAL LAP") ---
-  drawLapBanner(ctx, racer, totalLaps, raceTime, mode, 24 + activeSplitDnfs * 15, true);
+  drawLapBanner(ctx, racer, totalLaps, raceTime, mode, 36 + activeSplitDnfs * 15, true);
 
   // --- Per-player Part Break Alerts ---
   const splitBreakAlerts = playerNum === 1 ? state.partBreakAlerts : state.p2PartBreakAlerts;
   renderPartBreakAlerts(ctx, splitBreakAlerts, {
-    startY: 41 + activeSplitDnfs * 15,
+    startY: 53 + activeSplitDnfs * 15,
     boxH: 20,
     gap: 2,
     maxW: 224,
@@ -1187,7 +1418,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
       ctx.textAlign = 'center';
       ctx.font = 'bold 14px "Courier New", monospace';
       ctx.fillStyle = '#ff3b3b';
-      ctx.fillText('WRONG WAY!', SCREEN_W * 0.5, 36);
+      ctx.fillText('WRONG WAY!', SCREEN_W * 0.5, 48);
       ctx.textAlign = 'left';
     }
   }

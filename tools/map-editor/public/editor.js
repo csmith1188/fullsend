@@ -24,6 +24,10 @@ import {
   gradeSplineHeights,
   verifyGradeCommit,
   getSplineGeometry,
+  removeSplineWallHeights,
+  ratioWallHeight,
+  wallHeightWorld,
+  WALL_HEIGHT_MAX,
   GRADE_SPS,
   sampleVisualTextureRGB,
   createChunkDirtyGrid,
@@ -1380,6 +1384,7 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
     maxHeight,
     trackHalfWidth: 46,
     wallOffset: 76,
+    wallHeight: 7.5,
     controlPoints,
     branches: [],
     pitStrips: [],
@@ -1539,6 +1544,7 @@ function populateInspector() {
   $('height-maxheight').value = maxH;
   $('val-height-ratio').textContent = `${(maxH / 255).toFixed(3)} u/lvl`;
   $('meta-size').value = m.size ?? 1024;
+  syncWallHeightControls();
 
   renderBranchesInspector();
   renderPitsInspector();
@@ -1606,7 +1612,7 @@ function getSelectedSplinePoint() {
       defHalfW: br.halfWidth ?? 26,
       defWallOff: br.wallOffset ?? 44,
       defTerrainMix: getBranchTerrainMix(br),
-      hwRange: [12, 80],
+      hwRange: [1, 80],
       woRange: [18, 120],
       label: `Branch #${sel.branchIdx + 1} Pt #${sel.index}`,
     };
@@ -1689,7 +1695,7 @@ function syncSplineTargetControls() {
   if (target.kind === 'branch') {
     const hw = target.branch.halfWidth ?? 26;
     const wo = target.branch.wallOffset ?? 44;
-    hwSlider.min = '12';
+    hwSlider.min = '1';
     hwSlider.max = '80';
     hwSlider.value = String(hw);
     $('val-spline-halfwidth').textContent = String(hw);
@@ -1720,7 +1726,19 @@ function syncSplineTargetControls() {
   if (joinBtn) joinBtn.disabled = branches.length < 2;
   syncGradeControls();
   syncSelectedPointControls();
+  syncWallHeightControls();
   scheduleGradePreview();
+}
+
+function syncWallHeightControls() {
+  const m = state.mapDef;
+  const input = $('spline-wallheight');
+  const label = $('val-spline-wallheight');
+  if (!m || !input || !label) return;
+  const ratio = ratioWallHeight(m);
+  input.value = String(ratio);
+  const world = wallHeightWorld(m);
+  label.textContent = `${ratio} (${world.toFixed(1)} u)`;
 }
 
 // ---------------------------------------------------------------------------
@@ -2408,8 +2426,8 @@ function renderBranchesInspector() {
       <div class="field-2col">
         <div class="field-row" data-tooltip="Default half-width of the branch road in pixels from its centerline (individual points can override).">
           <label>Half-W</label>
-          <input type="number" min="12" max="80" value="${hw}" data-br-idx="${idx}" data-br-key="halfWidth" />
-          <input type="range" min="12" max="80" value="${hw}" data-br-idx="${idx}" data-br-slider="halfWidth" />
+          <input type="number" min="1" max="80" value="${hw}" data-br-idx="${idx}" data-br-key="halfWidth" />
+          <input type="range" min="1" max="80" value="${hw}" data-br-idx="${idx}" data-br-slider="halfWidth" />
         </div>
         <div class="field-row" data-tooltip="Default distance in pixels from the branch centerline to its outer boundary walls (individual points can override).">
           <label>Wall Off</label>
@@ -2468,7 +2486,7 @@ function renderBranchesInspector() {
       if (el.type === 'checkbox') br[key] = el.checked;
       else if (el.type === 'number') {
         let v = Number(el.value);
-        if (key === 'halfWidth') v = clamp(Math.round(v || 26), 12, 80);
+        if (key === 'halfWidth') v = clamp(Math.round(Number.isFinite(v) ? v : 26), 1, 80);
         if (key === 'wallOffset') v = clamp(Math.round(v || 44), 18, 120);
         br[key] = v;
         el.value = String(v);
@@ -3010,6 +3028,36 @@ function bindUI() {
   $('chk-grade-preview')?.addEventListener('change', () => scheduleGradePreview());
   $('chk-stamp-grade')?.addEventListener('change', () => scheduleGradePreview());
   $('chk-stamp-walls')?.addEventListener('change', () => scheduleGradePreview());
+  $('spline-wallheight')?.addEventListener('change', (e) => {
+    if (!state.mapDef) return;
+    const v = clamp(Number(e.target.value), 0, WALL_HEIGHT_MAX);
+    const next = Number.isFinite(v) ? Math.round(v * 10) / 10 : ratioWallHeight(state.mapDef);
+    if (Math.abs(next - ratioWallHeight(state.mapDef)) < 1e-6) {
+      syncWallHeightControls();
+      return;
+    }
+    const before = captureSnapshot(['mapDef']);
+    state.mapDef.wallHeight = next;
+    syncWallHeightControls();
+    pushUndo(before);
+    scheduleGradePreview();
+  });
+  $('btn-remove-walls')?.addEventListener('click', () => {
+    if (!state.mapDef) return;
+    cancelGradeSession();
+    const target = state.splineTarget || 'main';
+    const before = captureSnapshot(['height']);
+    const res = removeSplineWallHeights(state, target);
+    if (!res || !res.count) {
+      showToast(`No walls to flatten on ${splineLabel(target)}`, 2000);
+      return;
+    }
+    flushHeightRect(res.rect);
+    pushUndo(before);
+    sync3D(true);
+    render2D();
+    showToast(`Flattened ${res.count} wall pixels on ${splineLabel(target)}`, 2200);
+  });
 
   const applyMaxHeightChange = (rawVal) => {
     if (!state.mapDef) return;
@@ -3019,6 +3067,7 @@ function bindUI() {
     if (Math.abs(newMaxH - oldMaxH) < 1e-4) {
       $('meta-maxheight').value = newMaxH;
       $('height-maxheight').value = newMaxH;
+      syncWallHeightControls();
       return;
     }
 
@@ -3038,6 +3087,7 @@ function bindUI() {
     $('meta-maxheight').value = newMaxH;
     $('height-maxheight').value = newMaxH;
     $('val-height-ratio').textContent = `${(newMaxH / 255).toFixed(3)} u/lvl`;
+    syncWallHeightControls();
 
     pushUndo(before);
     sync3D(true);
@@ -3119,7 +3169,7 @@ function bindUI() {
       }
     });
   };
-  bindSplineSizingSlider('spline-halfwidth', 'val-spline-halfwidth', 'trackHalfWidth', 'halfWidth', 'meta-halfwidth', [12, 120], [12, 80]);
+  bindSplineSizingSlider('spline-halfwidth', 'val-spline-halfwidth', 'trackHalfWidth', 'halfWidth', 'meta-halfwidth', [12, 120], [1, 80]);
   bindSplineSizingSlider('spline-walloffset', 'val-spline-walloffset', 'wallOffset', 'wallOffset', 'meta-walloffset', [20, 180], [18, 120]);
 
   // Route danger (AI risk) of the active spline: mainDanger on the map, danger on a branch.

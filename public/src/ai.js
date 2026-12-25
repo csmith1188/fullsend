@@ -11,6 +11,7 @@
 
 import { getVehicleHeight } from './config.js';
 import { SURFACE_TYPES } from './track-data.js';
+import { driveSurfaceFor } from './track.js';
 import { hasRacerCapability } from './part-hooks.js';
 import {
   terrainRoughness,
@@ -236,7 +237,7 @@ function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null
     const l = laneNow + (lane - laneNow) * Math.min(1, d / CREST_LANE_BLEND);
     return { x: sp.x + sp.nx * l, y: sp.y + sp.ny * l, tx: sp.tx, ty: sp.ty };
   };
-  const flat = longitudinalBudget(spec, racer.surface, 0, speed);
+  const flat = longitudinalBudget(spec, driveSurfaceFor(track, racer.surface), 0, speed);
   const mass = Math.max(0.2, flat.mass);
   const cda = drivelineFromSpec(spec).cda ?? spec.cda ?? 1;
   const aThrottleFlat = (flat.drive - flat.resist) / mass;
@@ -886,14 +887,18 @@ function scoreCandidateLane(
     }
     prevLook = { sx: sp.x, sy: sp.y, wx, wy };
     corridorPts.push({ x: wx, y: wy });
-    const surf = track.getSurfaceAt(wx, wy);
+    const rawSurf = track.getSurfaceAt(wx, wy);
+    const surf = driveSurfaceFor(track, rawSurf);
 
     // 1. Hard boundary & off-track avoidance
-    if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) {
+    if (rawSurf === SURFACE_TYPES.WALL || rawSurf === SURFACE_TYPES.OUT_OF_BOUNDS) {
       cost += 500;
       continue;
     }
-    if (surf === SURFACE_TYPES.GRASS) {
+    if (surf === SURFACE_TYPES.ICE) {
+      // Ice is drivable, but grip is far below mud.
+      cost += 78;
+    } else if (surf === SURFACE_TYPES.GRASS) {
       // Grass wrecks handling & braking at speed
       cost += 45 / clamp(handlingFactor, 0.6, 1.5);
     } else if (surf === SURFACE_TYPES.MUD) {
@@ -920,9 +925,10 @@ function scoreCandidateLane(
       // Rocks double dirt lift damage & slowdown
       const wearRisk = liftMitigation * lowIntegrityMult;
       cost += (22 / clamp(push, 0.6, 1.6)) + wearRisk * 36;
-    } else if (surf === SURFACE_TYPES.BOOST) {
+    }
+    if (rawSurf === SURFACE_TYPES.BOOST) {
       cost -= 42;
-    } else if (surf === SURFACE_TYPES.PIT_STRIP) {
+    } else if (rawSurf === SURFACE_TYPES.PIT_STRIP) {
       if (pitAvoidPenalty > 0) {
         // Bots know they cannot boost while on a pit strip — stay off it when boosting (e.g. jump approach)
         cost += pitAvoidPenalty;
@@ -1735,7 +1741,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const aheadSlope = aheadFp.supportGrade;
   const aheadStepSlope = aheadSlope;
   const aiLiftFactor = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
-  const maxClimbNow = maxClimbGrade(spec, racer.surface);
+    const maxClimbNow = maxClimbGrade(spec, driveSurfaceFor(track, racer.surface));
   const hillStalled = !racer.airborne && aheadStepSlope > maxClimbNow * 0.85 && fwdSpeed < 22;
 
   if (fwdSpeed < 25 && !racer.finished) {
@@ -1862,7 +1868,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         const px = s.x + s.nx * ai.currentLane;
         const py = s.y + s.ny * ai.currentLane;
         const surf = track.getSurfaceAt(px, py);
-        if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS || surf === SURFACE_TYPES.WATER) continue;
+        if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) continue;
+        if (surf === SURFACE_TYPES.WATER && !track.iceActive) continue;
         if (sweepFace(track, racer.x, racer.y, px, py, racer.z, climb, FLANK_PROBE)) continue;
         tx = px;
         ty = py;
@@ -1876,7 +1883,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const steer = clamp(headingErr * 2.85, -1, 1);
 
   // Speed modulation based on corner sharpness, narrow branch width, sharp branch entry, AND surface-effective Handling
-  const aiSurf = racer.surface;
+  const aiSurf = driveSurfaceFor(track, racer.surface);
   const aiOffroad = aiSurf === SURFACE_TYPES.DIRT || aiSurf === SURFACE_TYPES.ROCKS || aiSurf === SURFACE_TYPES.OFFROAD;
   const effectiveSharpness = Math.max(cornerSharpness, approachEntrySharpness * 0.9);
   const sharpCorner = effectiveSharpness > SHARP_CORNER;
@@ -2235,12 +2242,13 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let toggle4wd = false;
   if (driveMode === 'SELECT_4WD' && !racer.finished) {
     const looseOrSteep =
-      racer.surface === SURFACE_TYPES.DIRT ||
-      racer.surface === SURFACE_TYPES.ROCKS ||
-      racer.surface === SURFACE_TYPES.MUD ||
-      racer.surface === SURFACE_TYPES.WATER ||
-      racer.surface === SURFACE_TYPES.OFFROAD ||
-      racer.surface === SURFACE_TYPES.GRASS ||
+      driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.DIRT ||
+      driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.ROCKS ||
+      driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.MUD ||
+      driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.WATER ||
+      driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.ICE ||
+      driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.OFFROAD ||
+      driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.GRASS ||
       (racer.prevFwdSlope || 0) > 0.10;
     toggle4wd = looseOrSteep !== Boolean(racer.fourWdEngaged);
   }

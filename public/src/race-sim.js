@@ -605,6 +605,9 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
   if (!mapDef) {
     return { ok: false, code: 'UNKNOWN_MAP', error: `Unknown mapId: ${descriptor.mapId}` };
   }
+  if (typeof track.setWeather === 'function') {
+    track.setWeather(descriptor.weather || (descriptor.isRain ? 'rain' : 'clear'));
+  }
   // Load (or bake) the AI route costs before the first tick, never mid-race.
   prepareRouteBakes(track);
 
