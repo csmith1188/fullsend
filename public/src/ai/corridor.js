@@ -28,6 +28,10 @@ export const CORRIDOR_GUIDE_RADIUS = 2;
 export const CORRIDOR_GUIDE_SWEEPS = 300;
 /** Narrowest surface band (wu) a station reports. */
 export const CORRIDOR_MIN_BAND = 4;
+/** Main road covered by a fork's or merge's junction corridor (wu). */
+export const JUNCTION_LEAD = 64;
+/** Branch covered by a junction corridor (wu; at most a third of the branch). */
+export const JUNCTION_TAIL = 64;
 
 const PAVED = new Set([SURFACE_TYPES.PAVEMENT, SURFACE_TYPES.START_FINISH, SURFACE_TYPES.BOOST, SURFACE_TYPES.PIT_STRIP]);
 
@@ -168,6 +172,19 @@ function relaxedGuide(sampler, closed, n, ds) {
       qy[i] = P[i].y + dy;
     }
     if (!moved) break;
+  }
+  return { P, qx, qy };
+}
+
+/** The road's own polyline as a guide (a junction's curve is already smooth). */
+function plainGuide(sampler, n, ds) {
+  const P = new Array(n);
+  const qx = new Float64Array(n);
+  const qy = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    P[i] = sampler.at(i * ds);
+    qx[i] = P[i].x;
+    qy[i] = P[i].y;
   }
   return { P, qx, qy };
 }
@@ -313,13 +330,93 @@ export function guideCorridor(track, guide) {
   const hit = byGuide.get(guide);
   if (hit) return hit;
   const branch = guide >= 0 ? (track.branches || [])[guide] : null;
-  const closed = !branch;
-  const poly = branch ? branchPolyline(branch) : mainPolyline(track);
+  const corridor = makeCorridor(track, guide, branch ? branchPolyline(branch) : mainPolyline(track), !branch, branch);
+  byGuide.set(guide, corridor);
+  return corridor;
+}
+
+/**
+ * Corridor across a fork (kind 'entry') or a merge ('exit') of branch `branchIdx`. Its guide is a
+ * cubic curve from the main road JUNCTION_LEAD wu before the fork (at the lateral where the branch
+ * leaves it, along the main road's heading) to the branch JUNCTION_TAIL wu in (along the branch's
+ * heading); a merge mirrors it. The stations then turn with the line a driver takes across the
+ * fork's inside instead of folding at the branch's first point, and both ends meet their roads
+ * without a kink. The legal range still comes from the cells (walls, OOB, cliffs); on the
+ * main-road end it reaches the main road's own edges. Guide id: -2 - 2i (entry), -3 - 2i (exit).
+ * Extra fields: mainLen and tail (main-road and branch arc length covered); arc length along the
+ * junction is spread evenly over the two (span = mainLen + tail).
+ */
+export function junctionCorridor(track, branchIdx, kind) {
+  const guide = kind === 'entry' ? -2 - 2 * branchIdx : -3 - 2 * branchIdx;
+  let byGuide = corridors.get(track);
+  if (!byGuide) { byGuide = new Map(); corridors.set(track, byGuide); }
+  const hit = byGuide.get(guide);
+  if (hit) return hit;
+  const branch = track.branches[branchIdx];
+  const main = guideCorridor(track, -1);
+  const brSampler = makePolylineSampler(branchPolyline(branch), false);
+  const tail = Math.min(JUNCTION_TAIL, brSampler.len / 3);
+  const mainLen = JUNCTION_LEAD;
+  // Main road end: on the main guide at the branch end's lateral, heading along the main road.
+  const mainEnd = (sJoin, sAt, brPt) => {
+    const j = main.sampler.at(sJoin);
+    const lat = (brPt.x - j.x) * j.nx + (brPt.y - j.y) * j.ny;
+    const m = main.sampler.at(sAt);
+    const shift = Math.hypot(m.x - (m.ox ?? m.x), m.y - (m.oy ?? m.y));
+    return { x: m.x + m.nx * lat, y: m.y + m.ny * lat, tx: m.tx, ty: m.ty, halfWidth: m.halfWidth, wallOffset: m.wallOffset + Math.abs(lat) + shift };
+  };
+  const brEnd = (sb) => {
+    const b = brSampler.at(sb);
+    return { x: b.x, y: b.y, tx: b.tx, ty: b.ty, halfWidth: b.halfWidth, wallOffset: b.wallOffset };
+  };
+  let A;
+  let B;
+  if (kind === 'entry') {
+    const sEntry = branch.entryT * main.len;
+    A = mainEnd(sEntry, sEntry - mainLen, brSampler.at(0));
+    B = brEnd(tail);
+  } else {
+    const sExit = branch.exitT * main.len;
+    A = brEnd(brSampler.len - tail);
+    B = mainEnd(sExit, sExit + mainLen, brSampler.at(brSampler.len));
+  }
+  const k = Math.hypot(B.x - A.x, B.y - A.y) / 3;
+  const c1x = A.x + A.tx * k;
+  const c1y = A.y + A.ty * k;
+  const c2x = B.x - B.tx * k;
+  const c2y = B.y - B.ty * k;
+  const steps = Math.max(8, Math.ceil((mainLen + tail) / (CORRIDOR_DS / 2)));
+  const poly = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    const w0 = u * u * u;
+    const w1 = 3 * u * u * t;
+    const w2 = 3 * u * t * t;
+    const w3 = t * t * t;
+    poly.push({
+      x: w0 * A.x + w1 * c1x + w2 * c2x + w3 * B.x,
+      y: w0 * A.y + w1 * c1y + w2 * c2y + w3 * B.y,
+      halfWidth: A.halfWidth + (B.halfWidth - A.halfWidth) * t,
+      wallOffset: A.wallOffset + (B.wallOffset - A.wallOffset) * t,
+    });
+  }
+  const corridor = makeCorridor(track, guide, poly, false, branch, false);
+  corridor.junction = kind;
+  corridor.branchIdx = branchIdx;
+  corridor.mainLen = mainLen;
+  corridor.tail = tail;
+  corridor.span = mainLen + tail;
+  byGuide.set(guide, corridor);
+  return corridor;
+}
+
+function makeCorridor(track, guide, poly, closed, branch, relax = true) {
   const road = makePolylineSampler(poly, closed);
   const len = Math.max(1, road.len);
   const n = closed ? Math.max(3, Math.round(len / CORRIDOR_DS)) : Math.max(2, Math.ceil(len / CORRIDOR_DS) + 1);
   const ds = closed ? len / n : len / (n - 1);
-  const sampler = makeGuideSampler(relaxedGuide(road, closed, n, ds), closed, n, ds, len);
+  const sampler = makeGuideSampler(relax ? relaxedGuide(road, closed, n, ds) : plainGuide(road, n, ds), closed, n, ds, len);
   const cache = new Array(n);
   const station = (iIn) => {
     const i = closed ? ((iIn % n) + n) % n : clamp(iIn, 0, n - 1);
@@ -338,7 +435,6 @@ export function guideCorridor(track, guide) {
     indexAt: (s) => (closed ? Math.round(s / ds) : clamp(Math.round(s / ds), 0, n - 1)),
     stationAtS: (s) => station(closed ? Math.round(s / ds) : clamp(Math.round(s / ds), 0, n - 1)),
   };
-  byGuide.set(guide, corridor);
   return corridor;
 }
 

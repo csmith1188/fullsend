@@ -5,7 +5,7 @@
 
 import { SURFACE_PHYSICS } from '../config.js';
 import { SURFACE_TYPES } from '../track-data.js';
-import { GRAVITY, LIFT_FACTOR_MAX, RATED_REF_SPEED, MASS_MIN, MASS_MAX } from './constants.js';
+import { GRAVITY, LIFT_FACTOR_MAX, RATED_REF_SPEED, MASS_MIN, MASS_MAX, LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN } from './constants.js';
 import {
   drivelineFromSpec, drivelineSpec, gearTable, gearRpm, engineDriveForce, tractionLimit,
   slopeSin, slopeCos, aeroForce,
@@ -49,7 +49,8 @@ function massOf(spec, driveline) {
 /**
  * Drive force the car can put down and the resistance it meets at speed v on a grade
  * (rise/run, + uphill), in the racer step's units (mass * wu/s^2). Drive is the best gear's
- * engine force capped by traction of the driven axles.
+ * engine force capped by traction of the driven axles. `opts.powerMult` scales engine power and
+ * torque as the racer step does while boosting (BOOST_POWER_MULT); traction does not change.
  */
 export function longitudinalBudget(spec, surface, slope, v, opts = {}) {
   const driveline = drivelineFromSpec(spec);
@@ -66,9 +67,10 @@ export function longitudinalBudget(spec, surface, slope, v, opts = {}) {
   peak *= 1 + mechOf(spec, 'downforce') * (v / RATED_REF_SPEED) ** 2 / mass;
   const traction = tractionLimit(mass, peak, routeDriveMode(spec, surface), cos);
   let engine = 0;
+  const powerMult = opts.powerMult ?? 1;
   for (let i = 0; i < top; i++) {
     const g = gears[i];
-    const f = engineDriveForce(driveline, g.torqueMult, gearRpm(v, rated, g.maxSpeedFrac), v, { gear: g.gear });
+    const f = engineDriveForce(driveline, g.torqueMult, gearRpm(v, rated, g.maxSpeedFrac), v, { gear: g.gear, powerMult });
     if (f > engine) engine = f;
   }
   const pace = opts.pace ?? surfacePace(spec, surface, opts);
@@ -83,11 +85,12 @@ const sustainedMemo = new WeakMap();
 /**
  * Highest speed the car can hold on this surface and grade (drive >= resistance), or 0 if it
  * cannot keep moving at a crawl (it stalls or slides back). Downhill it can exceed rated speed.
+ * With `opts.powerMult` (BOOST_POWER_MULT) it is the speed the car holds while boosting.
  */
 export function sustainedSpeed(spec, surface, slope = 0, opts = {}) {
   const s = Math.round(clamp(slope, -1.5, 1.5) * 200) / 200;
   const pace = opts.pace ?? surfacePace(spec, surface, opts);
-  const key = `${surface}|${s}|${Math.round(pace * 1000)}|${Math.round((opts.submersion ?? 0) * 100)}`;
+  const key = `${surface}|${s}|${Math.round(pace * 1000)}|${Math.round((opts.submersion ?? 0) * 100)}|${opts.powerMult ?? 1}`;
   let memo = sustainedMemo.get(spec);
   if (!memo) { memo = new Map(); sustainedMemo.set(spec, memo); }
   const hit = memo.get(key);
@@ -152,6 +155,35 @@ export function maxClimbGrade(spec, surface, opts = {}) {
   }
   memo.set(key, result);
   return result;
+}
+
+/** Share of the speed a build holds on the flat that it brings to a steep pitch. */
+export const PITCH_ENTRY_SHARE = 0.6;
+/** Step (wu) the carry over a pitch is integrated at, and the speed (wu/s) that counts as stalled. */
+const PITCH_STEP = 4;
+const PITCH_STALL_SPEED = 8;
+
+/**
+ * Whether the build keeps moving over `len` wu of a `grade` (it may be steeper than maxClimbGrade)
+ * when it arrives at PITCH_ENTRY_SHARE of the speed it holds on the flat on this surface: drive
+ * and resistance of the racer step integrated along the pitch. A short steep pitch is carried on
+ * momentum; a long one is not.
+ */
+export function carriesOverPitch(spec, surface, grade, len, opts = {}) {
+  if (sustainedSpeed(spec, surface, grade, opts) > 0) return true;
+  // A pitch as steep as the face the car can climb (faceClimbSlope in terrain-contact.js) stops
+  // it at any speed: momentum carries nothing over it.
+  if (grade >= LEDGE_BASE_SLOPE + ((opts.liftFactor ?? 0.5) - 0.5) * LEDGE_LIFT_GAIN) return false;
+  const vFlat = sustainedSpeed(spec, surface, 0, opts);
+  let v2 = (vFlat * PITCH_ENTRY_SHARE) ** 2;
+  const steps = Math.max(1, Math.ceil(len / PITCH_STEP));
+  const ds = len / steps;
+  for (let i = 0; i < steps; i++) {
+    const b = longitudinalBudget(spec, surface, grade, Math.sqrt(Math.max(0, v2)), opts);
+    v2 += (2 * (b.drive - b.resist) / b.mass) * ds;
+    if (v2 <= PITCH_STALL_SPEED * PITCH_STALL_SPEED) return false;
+  }
+  return true;
 }
 
 const NEUTRAL_SPEC = (() => {
@@ -220,6 +252,30 @@ const CORNER_BUCKET_MAX = 150;
 const CORNER_BUCKETS = CORNER_BUCKET_OFFSET + CORNER_BUCKET_MAX + 1;
 // Surface name -> small integer for numeric memo keys (the order never changes a result).
 const SURFACE_INDEX = new Map(Object.values(SURFACE_TYPES).map((v, i) => [v, i]));
+
+const minRadiusMemo = new WeakMap();
+
+/**
+ * The highest speed at which the car still turns its tightest (full-lock radius within 2% of the
+ * smallest it has). Below it the steering, not grip, sets the radius: slowing further only turns
+ * the car slower, so no corner cap needs to go under it (a turn tighter than that radius is run
+ * wide at any speed). Memoised per spec, surface and rain.
+ */
+export function minRadiusSpeed(spec, surface, opts = {}) {
+  const isRain = Boolean(opts.isRain);
+  let bySpec = minRadiusMemo.get(spec);
+  if (!bySpec) { bySpec = new Map(); minRadiusMemo.set(spec, bySpec); }
+  const key = `${surface}|${isRain ? 1 : 0}`;
+  const hit = bySpec.get(key);
+  if (hit !== undefined) return hit;
+  const yawOpts = { isRain, throttle: true };
+  const radius = (v) => v / Math.max(1e-6, fullLockYawRate(spec, surface, v, yawOpts));
+  const rMin = radius(4);
+  let v = 4;
+  while (v < 200 && radius(v + 1) <= rMin * 1.02) v += 1;
+  bySpec.set(key, v);
+  return v;
+}
 
 /**
  * Highest speed at which full lock still bends the path to curvature `kappa` (1/wu) on this

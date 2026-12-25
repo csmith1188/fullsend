@@ -42,7 +42,7 @@ import {
   drivelineFromSpec,
   estimateBrakingDecel,
 } from './physics.js';
-import { sustainedSpeed, maxClimbGrade, longitudinalBudget } from './sim/route-model.js';
+import { sustainedSpeed, maxClimbGrade, longitudinalBudget, carriesOverPitch } from './sim/route-model.js';
 import { PHYSICS_REVISION } from './sim/constants.js';
 
 /** Bump when the bake's sampling or output changes: every stored bake goes stale. */
@@ -121,7 +121,8 @@ const PITCH_SPAN = 24;
 // A move to the next line over is spread over this run (wu): extra distance and turning.
 const LANE_CHANGE_RUN = 48;
 // A path is exposed where the ground EXPOSURE_REACH wu past both edges lies more than EXPOSURE_DROP
-// below it: a ridge. Narrower than EXPOSED_MIN_HALF_WIDTH, no build holds its crown at racing speed.
+// below it and one side falls out of bounds or into a wall: a ridge. Narrower than
+// EXPOSED_MIN_HALF_WIDTH, no build holds its crown at racing speed.
 const EXPOSURE_REACH = 10;
 const EXPOSURE_DROP = 8;
 const EXPOSED_MIN_HALF_WIDTH = 16;
@@ -276,8 +277,18 @@ function makeSampler(poly) {
 function pathExposedAt(track, x, y, nx, ny, halfWidth) {
   const h = track.getHeightAt(x, y);
   const r = halfWidth + EXPOSURE_REACH;
-  return h - track.getHeightAt(x + nx * r, y + ny * r) > EXPOSURE_DROP
-    && h - track.getHeightAt(x - nx * r, y - ny * r) > EXPOSURE_DROP;
+  const ax = x + nx * r;
+  const ay = y + ny * r;
+  const bx = x - nx * r;
+  const by = y - ny * r;
+  if (!(h - track.getHeightAt(ax, ay) > EXPOSURE_DROP && h - track.getHeightAt(bx, by) > EXPOSURE_DROP)) return false;
+  // A car that slips off a crown onto ground it can drive on lands and carries on (the landing is
+  // priced by the damage model); only a drop out of bounds or into a wall ends the run.
+  const fatal = (sx, sy) => {
+    const s = track.getSurfaceAt(sx, sy);
+    return s === SURFACE_TYPES.OUT_OF_BOUNDS || s === SURFACE_TYPES.WALL;
+  };
+  return fatal(ax, ay) || fatal(bx, by);
 }
 
 /** Build-independent stations of one route (branch or the main span it bypasses). */
@@ -386,7 +397,10 @@ function evaluateBuild(track, route, spec, branch) {
       const vLine = vHold > 0 ? vHold * ROUTE_RUN_FRACTION : V_MIN;
       return {
         vLine,
-        stall: vHold > 0 ? 0 : 1.1 + Math.max(0, pr.grade - maxClimbGrade(spec, pr.surf)) * 5.8,
+        // A pitch it cannot hold speed on is still carried on momentum when short (PITCH_SPAN).
+        stall: vHold > 0 || carriesOverPitch(spec, pr.surf, pr.grade, PITCH_SPAN, { liftFactor: lift, roughness: pr.roughT })
+          ? 0
+          : 1.1 + Math.max(0, pr.grade - maxClimbGrade(spec, pr.surf)) * 5.8,
         effHnd: effectiveHandlingFor(spec, handlingSurfaceKind(pr.surf, { isRain }), lift),
         capSharp: sharp > SHARP_CORNER ? Math.max(V_MIN, aiCornerSpeed(spec, pr.surf, lift, isRain, sharp, narrowHalfW)) : Infinity,
         dropRef: lip(pr, vLine),
