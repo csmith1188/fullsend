@@ -1,7 +1,7 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
-import { SCREEN_W, SCREEN_H, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, RACE_COUNTDOWN_SEC } from './config.js';
-import { getRacerSpriteSheet } from './assets.js';
+import { SCREEN_W, SCREEN_H, MODE7, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, RACE_COUNTDOWN_SEC } from './config.js';
+import { getRacerSpriteSheet, getHeadLightSheet, racerTailLightsOn } from './assets.js';
 import { resolveMobileLayout } from './mobile-input.js';
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} HudRect */
@@ -360,7 +360,7 @@ export function renderHUD(ctx, state, assets) {
   }
 
   // --- Rearview mirror, centered between the lap/time card and integrity bar ---
-  drawRearviewMirror(ctx, player, racers, assets, rearviewMirrorRect(sessionMode, false), false, state.track);
+  drawRearviewMirror(ctx, player, racers, assets, rearviewMirrorRect(sessionMode, false), false, state.track, viewLighting(state));
 
   // --- DNF announcements directly below rearview ---
   const activeDnfs = Array.isArray(state.dnfAnnouncements) ? Math.min(2, state.dnfAnnouncements.length) : 0;
@@ -700,10 +700,18 @@ function drawPanel(ctx, x, y, w, h) {
 }
 
 const REARVIEW_MIN_DIST = 12;
-const REARVIEW_MAX_DIST = 110;
+const REARVIEW_MAX_DIST = 260;
+/** Extra sideways reach (about half a car) so a car slides out of the mirror's edge instead of popping. */
+const REARVIEW_SIDE_MARGIN = 6;
+/** Past this distance cars shrink below the readable minimum size and climb toward the horizon. */
+const REARVIEW_NEAR_DIST = 110;
 const REARVIEW_HALF_FOV = (40 * Math.PI) / 180;
 const REARVIEW_CONE = Math.tan(REARVIEW_HALF_FOV);
 const REARVIEW_TAU = Math.PI * 2;
+/** Glass dims what it reflects a little. */
+const REARVIEW_GLASS = 0.84;
+/** Darkest the mirror gets, so unlit cars stay just readable on a moonless night. */
+const REARVIEW_MIN_AMBIENT = 0.12;
 /** @type {{ racer: object, rearDist: number, lat: number, frame: number }[]} */
 const rearviewHits = [];
 let rearviewGroundCanvas = null;
@@ -711,6 +719,56 @@ let rearviewGroundCtx = null;
 let rearviewGroundImage = null;
 let rearviewGroundW = 0;
 let rearviewGroundH = 0;
+
+let rearviewSpriteCanvas = null;
+let rearviewSpriteCtx = null;
+
+/** Weather, time of day and lightning as the main view draws them (set by main.js each frame). */
+function viewLighting(state) {
+  return state.viewLighting || getWeatherMode(state.weather, Boolean(state.isRain));
+}
+
+function rearviewAmbient(wm) {
+  return Math.max(REARVIEW_MIN_AMBIENT, wm.ambient);
+}
+
+/** Haze share at a distance, on the main view's fog curve. */
+function rearviewFog(z) {
+  return Math.max(0, Math.min(0.88, (z - MODE7.fogStart) / (MODE7.fogEnd - MODE7.fogStart)));
+}
+
+function rearviewWaterRgb(wm) {
+  if (wm.isSnow) return [222, 234, 240];
+  if (wm.id === 'hell') return [160, 26, 21];
+  if (wm.isRain) return [44, 76, 104];
+  return [28, 92, 148];
+}
+
+/** One sprite frame darkened to the ambient light and hazed, on a reused scratch canvas. */
+function shadeRearviewSprite(sheet, frame, ambient, fog, fogColor) {
+  const fw = SPRITE_SHEET.frameW;
+  const fh = SPRITE_SHEET.frameH;
+  if (!rearviewSpriteCanvas) {
+    rearviewSpriteCanvas = document.createElement('canvas');
+    rearviewSpriteCanvas.width = fw;
+    rearviewSpriteCanvas.height = fh;
+    rearviewSpriteCtx = rearviewSpriteCanvas.getContext('2d');
+  }
+  const c = rearviewSpriteCtx;
+  c.globalCompositeOperation = 'source-over';
+  c.clearRect(0, 0, fw, fh);
+  c.drawImage(sheet, frame * fw, 0, fw, fh, 0, 0, fw, fh);
+  c.globalCompositeOperation = 'source-atop';
+  if (ambient < 1) {
+    c.fillStyle = `rgba(0, 0, 0, ${(1 - ambient).toFixed(3)})`;
+    c.fillRect(0, 0, fw, fh);
+  }
+  if (fog > 0.01) {
+    c.fillStyle = `rgba(${fogColor[0]}, ${fogColor[1]}, ${fogColor[2]}, ${fog.toFixed(3)})`;
+    c.fillRect(0, 0, fw, fh);
+  }
+  return rearviewSpriteCanvas;
+}
 
 function ensureRearviewGroundBuf(w, h) {
   if (!rearviewGroundCanvas) {
@@ -727,7 +785,7 @@ function ensureRearviewGroundBuf(w, h) {
   return rearviewGroundImage;
 }
 
-function sampleRearviewGroundRgb(map, track, wx, wy, out) {
+function sampleRearviewGroundRgb(map, track, wx, wy, waterRgb, out) {
   const mapW = map.width;
   const mapH = map.height;
   let ix = wx | 0;
@@ -740,9 +798,9 @@ function sampleRearviewGroundRgb(map, track, wx, wy, out) {
   }
   const waterVals = track && track.waterLevelMap;
   if (waterVals && waterVals.length === mapW * mapH && waterVals[iy * mapW + ix] >= 0) {
-    out[0] = 28;
-    out[1] = 92;
-    out[2] = 148;
+    out[0] = waterRgb[0];
+    out[1] = waterRgb[1];
+    out[2] = waterRgb[2];
     return;
   }
   const src = (iy * mapW + ix) * 4;
@@ -751,7 +809,7 @@ function sampleRearviewGroundRgb(map, track, wx, wy, out) {
   out[2] = map.data[src + 2];
 }
 
-function drawRearviewGround(ctx, viewer, track, assets, innerX, horizonY, innerW, groundH, backX, backY, rightX, rightY) {
+function drawRearviewGround(ctx, viewer, track, assets, innerX, horizonY, innerW, groundH, backX, backY, rightX, rightY, wm) {
   const map = assets && assets.trackMap;
   if (!map || !map.data || innerW < 1 || groundH < 1) return false;
 
@@ -761,10 +819,16 @@ function drawRearviewGround(ctx, viewer, track, assets, innerX, horizonY, innerW
   const zNear = REARVIEW_MIN_DIST;
   const zFar = REARVIEW_MAX_DIST;
   const zSpan = zFar - zNear;
+  const ambient = rearviewAmbient(wm);
+  const waterRgb = rearviewWaterRgb(wm);
+  const fogColor = wm.fogColor;
 
   for (let py = 0; py < groundH; py++) {
     const t = (py + 0.5) / groundH;
     const z = (zFar * zNear) / (zNear + zSpan * t);
+    const fog = rearviewFog(z);
+    const lit = ambient * (1 - fog) * REARVIEW_GLASS;
+    const haze = fog * REARVIEW_GLASS;
     for (let pxCol = 0; pxCol < innerW; pxCol++) {
       const nx = ((pxCol + 0.5) / innerW) * 2 - 1;
       const lat = nx * z * REARVIEW_CONE;
@@ -773,12 +837,13 @@ function drawRearviewGround(ctx, viewer, track, assets, innerX, horizonY, innerW
         track,
         viewer.x + backX * z + rightX * lat,
         viewer.y + backY * z + rightY * lat,
+        waterRgb,
         rgb
       );
       const di = (py * innerW + pxCol) * 4;
-      px[di] = (rgb[0] * 0.84) | 0;
-      px[di + 1] = (rgb[1] * 0.84) | 0;
-      px[di + 2] = (rgb[2] * 0.84) | 0;
+      px[di] = rgb[0] * lit + fogColor[0] * haze;
+      px[di + 1] = rgb[1] * lit + fogColor[1] * haze;
+      px[di + 2] = rgb[2] * lit + fogColor[2] * haze;
       px[di + 3] = 255;
     }
   }
@@ -818,7 +883,7 @@ function rearviewMirrorRect(sessionMode, compact) {
  * Cheap top-center rearview: coarse map-color ground plus sprite blits, no world pass.
  * Driver-left maps to screen-left so left/right stay readable while driving.
  */
-function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, track = null) {
+function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, track = null, wm = getWeatherMode('clear')) {
   if (!viewer || !rect) return;
 
   const x = rect.x;
@@ -834,8 +899,15 @@ function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, 
 
   ctx.fillStyle = 'rgba(6, 10, 18, 0.88)';
   ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = 'rgba(28, 40, 58, 0.95)';
-  ctx.fillRect(innerX, innerY, innerW, Math.max(1, horizonY - innerY));
+  const skyH = Math.max(1, horizonY - innerY);
+  ctx.fillStyle = wm.skyFill;
+  ctx.fillRect(innerX, innerY, innerW, skyH);
+  ctx.fillStyle = `rgba(0, 0, 0, ${1 - REARVIEW_GLASS})`;
+  ctx.fillRect(innerX, innerY, innerW, skyH);
+  if (wm.lightningFlash > 0.001) {
+    ctx.fillStyle = `rgba(236, 244, 255, ${(wm.lightningFlash * 0.6).toFixed(3)})`;
+    ctx.fillRect(innerX, innerY, innerW, skyH);
+  }
   const heading = viewer.heading || 0;
   const fx = Math.cos(heading);
   const fy = Math.sin(heading);
@@ -862,7 +934,8 @@ function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, 
     backX,
     backY,
     rightX,
-    rightY
+    rightY,
+    wm
   );
   if (!paintedGround) {
     ctx.fillStyle = 'rgba(10, 14, 22, 0.96)';
@@ -870,7 +943,7 @@ function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, 
   }
   ctx.restore();
 
-  ctx.fillStyle = 'rgba(90, 120, 150, 0.55)';
+  ctx.fillStyle = `rgba(${wm.fogColor[0]}, ${wm.fogColor[1]}, ${wm.fogColor[2]}, 0.55)`;
   ctx.fillRect(innerX, horizonY, innerW, 1);
 
   rearviewHits.length = 0;
@@ -880,14 +953,18 @@ function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, 
       if (!other || other === viewer || other.exploded) continue;
       const dx = other.x - viewer.x;
       const dy = other.y - viewer.y;
-      const rearDist = dx * backX + dy * backY;
-      if (rearDist < REARVIEW_MIN_DIST || rearDist > REARVIEW_MAX_DIST) continue;
+      const behind = dx * backX + dy * backY;
+      if (behind <= 0 || behind > REARVIEW_MAX_DIST) continue;
+      // A car on the bumper stays in the mirror, drawn as if at the nearest distance.
+      const rearDist = Math.max(REARVIEW_MIN_DIST, behind);
       const lat = dx * rightX + dy * rightY;
-      if (Math.abs(lat) > rearDist * REARVIEW_CONE) continue;
+      if (Math.abs(lat) > rearDist * REARVIEW_CONE + REARVIEW_SIDE_MARGIN) continue;
 
-      const camToRacer = Math.atan2(other.y - viewer.y, other.x - viewer.x);
+      // Bearing to where the car is drawn (its distance may be clamped above).
+      const camToRacer = Math.atan2(backY * rearDist + rightY * lat, backX * rearDist + rightX * lat);
       const displayHeading = (other.heading || 0) + (other.visualYaw || 0);
-      const rel = normalizeAngle(camToRacer - displayHeading);
+      // The mirror flips left and right, so the car's yaw is negated: the opposite frame is its mirror image.
+      const rel = normalizeAngle(displayHeading - camToRacer);
       const frame = Math.round((rel / REARVIEW_TAU) * SPRITE_SHEET.frames) % SPRITE_SHEET.frames;
       rearviewHits.push({ racer: other, rearDist, lat, frame });
     }
@@ -902,33 +979,37 @@ function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, 
   ctx.imageSmoothingEnabled = false;
 
   const minSpriteH = compact ? 8 : 10;
+  const farSpriteH = compact ? 5 : 6;
   const maxSpriteH = Math.max(minSpriteH, innerH - 2);
   const focal = innerH * (compact ? 17 : 19);
   const latScale = (innerW * 0.5) / REARVIEW_CONE;
 
   for (let i = 0; i < rearviewHits.length; i++) {
     const hit = rearviewHits[i];
-    const spriteH = Math.max(minSpriteH, Math.min(maxSpriteH, focal / hit.rearDist));
+    const near = Math.min(1, (hit.rearDist - REARVIEW_MIN_DIST) / (REARVIEW_NEAR_DIST - REARVIEW_MIN_DIST));
+    const far = Math.max(0, (hit.rearDist - REARVIEW_NEAR_DIST) / (REARVIEW_MAX_DIST - REARVIEW_NEAR_DIST));
+    const minH = minSpriteH + (farSpriteH - minSpriteH) * far;
+    const spriteH = Math.max(minH, Math.min(maxSpriteH, focal / hit.rearDist));
     const spriteW = spriteH * (SPRITE_SHEET.frameW / SPRITE_SHEET.frameH);
     const sx = innerX + innerW * 0.5 + (hit.lat / hit.rearDist) * latScale;
-    const t = (hit.rearDist - REARVIEW_MIN_DIST) / (REARVIEW_MAX_DIST - REARVIEW_MIN_DIST);
     const zOff = ((hit.racer.z || 0) - viewerZ) * (10 / hit.rearDist);
-    const feetY = innerY + innerH - 1 - t * innerH * 0.42 - zOff;
+    const feetY = innerY + innerH - 1 - (near * 0.42 + far * 0.16) * innerH - zOff;
     const drawX = sx - spriteW * 0.5;
     const drawY = feetY - spriteH;
     const sheet = getRacerSpriteSheet(assets, hit.racer);
     if (sheet && sheet.width) {
-      ctx.drawImage(
-        sheet,
-        hit.frame * SPRITE_SHEET.frameW,
-        0,
-        SPRITE_SHEET.frameW,
-        SPRITE_SHEET.frameH,
-        drawX,
-        drawY,
-        spriteW,
-        spriteH
-      );
+      const fw = SPRITE_SHEET.frameW;
+      const fh = SPRITE_SHEET.frameH;
+      const fog = rearviewFog(hit.rearDist);
+      const shaded = shadeRearviewSprite(sheet, hit.frame, rearviewAmbient(wm), fog, wm.fogColor);
+      ctx.drawImage(shaded, 0, 0, fw, fh, drawX, drawY, spriteW, spriteH);
+      // Headlights follow the same on/off rule as tail lights; unshaded, so they glow in the dark
+      const lamps = racerTailLightsOn(hit.racer, wm) ? getHeadLightSheet(sheet) : null;
+      if (lamps) {
+        ctx.globalAlpha = 1 - fog * 0.5;
+        ctx.drawImage(lamps, hit.frame * fw, 0, fw, fh, drawX, drawY, spriteW, spriteH);
+        ctx.globalAlpha = 1;
+      }
     } else {
       const bw = Math.max(3, Math.round(spriteW * 0.55));
       const bh = Math.max(2, Math.round(spriteH * 0.45));
@@ -1179,7 +1260,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
   }
 
   // --- Rearview mirror, centered between the lap/time card and integrity bar ---
-  drawRearviewMirror(ctx, racer, racers, assets, rearviewMirrorRect(sessionMode, true), true, state.track);
+  drawRearviewMirror(ctx, racer, racers, assets, rearviewMirrorRect(sessionMode, true), true, state.track, viewLighting(state));
 
   // --- DNF announcement directly below rearview ---
   const activeSplitDnfs = Array.isArray(state.dnfAnnouncements) ? Math.min(1, state.dnfAnnouncements.length) : 0;

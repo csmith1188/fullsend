@@ -143,6 +143,7 @@ function imageToPixelData(img) {
 
 const tintedSheetBase = new WeakMap(); // tinted sheet -> untinted base image
 const tailLightSheets = new WeakMap(); // untinted base image -> tail light overlay sheet
+const headLightSheets = new WeakMap(); // untinted base image -> headlight overlay sheet
 
 /**
  * Recolor the primary blue body paint pixels of the base SUV sprite sheet
@@ -179,11 +180,27 @@ export function createTintedSpriteSheet(baseImg, targetRGB) {
   return c;
 }
 
-const TAIL_LAMP_RGB = [255, 58, 44];
-const TAIL_HALO_RGB = [255, 26, 20];
-const TAIL_HALO_RADIUS = 4; // sprite pixels
-const TAIL_HALO_ALPHA = 0.5;
-const TAIL_REAR_FRAMES = 6; // frames either side of the dead-astern view that can show the rear lamps
+const TAIL_LAMPS = {
+  cache: tailLightSheets,
+  lampRgb: [255, 58, 44],
+  haloRgb: [255, 26, 20],
+  haloRadius: 4, // sprite pixels
+  haloAlpha: 0.5,
+  centerFrame: 0, // dead-astern view
+  frameReach: 6, // frames either side of centerFrame that can show these lamps
+  isLamp: (r, g, b) => r >= 110 && r >= g * 2.4 && r >= b * 2.2,
+};
+const HEAD_LAMPS = {
+  cache: headLightSheets,
+  lampRgb: [255, 250, 226],
+  haloRgb: [255, 238, 176],
+  haloRadius: 7, // wide, so the glow survives the rearview mirror's tiny sprites
+  haloAlpha: 0.75,
+  centerFrame: 8, // head-on view
+  frameReach: 5,
+  // The generator's cream headlight color under any of its face shades
+  isLamp: (r, g, b) => r >= 100 && g >= r * 0.94 && g <= r && b >= r * 0.72 && b <= r * 0.87,
+};
 
 /** True when a racer's tail lights are lit: the same rule as its headlight beam. */
 export function racerTailLightsOn(racer, weatherMode) {
@@ -199,9 +216,19 @@ export function racerTailLightsOn(racer, weatherMode) {
  * on the untinted base sheet, so red paint never glows. Built on first use, once per base sheet.
  */
 export function getTailLightSheet(sheet) {
+  return getLampSheet(sheet, TAIL_LAMPS);
+}
+
+/** Same as getTailLightSheet, for the headlights on the front of a vehicle. */
+export function getHeadLightSheet(sheet) {
+  return getLampSheet(sheet, HEAD_LAMPS);
+}
+
+function getLampSheet(sheet, lamps) {
   if (!sheet || !sheet.width) return null;
+  const { lampRgb, haloRgb, haloRadius, haloAlpha } = lamps;
   const base = tintedSheetBase.get(sheet) || sheet;
-  const cached = tailLightSheets.get(base);
+  const cached = lamps.cache.get(base);
   if (cached) return cached;
 
   const { width, height, data: src } = imageToPixelData(base);
@@ -214,38 +241,38 @@ export function getTailLightSheet(sheet) {
   const { frames, frameW } = SPRITE_SHEET;
 
   for (let f = 0; f < frames; f++) {
-    if (Math.min(f, frames - f) > TAIL_REAR_FRAMES) continue;
+    const off = Math.abs(f - lamps.centerFrame);
+    if (Math.min(off, frames - off) > lamps.frameReach) continue;
     const x0 = f * frameW;
     const x1 = x0 + frameW;
     for (let y = 0; y < height; y++) {
       for (let x = x0; x < x1; x++) {
         const i = (y * width + x) * 4;
-        const r = src[i];
-        if (src[i + 3] < 128 || r < 110 || r < src[i + 1] * 2.4 || r < src[i + 2] * 2.2) continue;
+        if (src[i + 3] < 128 || !lamps.isLamp(src[i], src[i + 1], src[i + 2])) continue;
         // Halo stays inside this frame so it cannot bleed into the next view angle
-        for (let hy = Math.max(0, y - TAIL_HALO_RADIUS); hy <= Math.min(height - 1, y + TAIL_HALO_RADIUS); hy++) {
-          for (let hx = Math.max(x0, x - TAIL_HALO_RADIUS); hx <= Math.min(x1 - 1, x + TAIL_HALO_RADIUS); hx++) {
-            const fall = 1 - Math.hypot(hx - x, hy - y) / (TAIL_HALO_RADIUS + 1);
+        for (let hy = Math.max(0, y - haloRadius); hy <= Math.min(height - 1, y + haloRadius); hy++) {
+          for (let hx = Math.max(x0, x - haloRadius); hx <= Math.min(x1 - 1, x + haloRadius); hx++) {
+            const fall = 1 - Math.hypot(hx - x, hy - y) / (haloRadius + 1);
             if (fall <= 0) continue;
-            const alpha = Math.round(255 * TAIL_HALO_ALPHA * fall * fall);
+            const alpha = Math.round(255 * haloAlpha * fall * fall);
             const h = (hy * width + hx) * 4;
             if (alpha <= d[h + 3]) continue;
-            d[h] = TAIL_HALO_RGB[0];
-            d[h + 1] = TAIL_HALO_RGB[1];
-            d[h + 2] = TAIL_HALO_RGB[2];
+            d[h] = haloRgb[0];
+            d[h + 1] = haloRgb[1];
+            d[h + 2] = haloRgb[2];
             d[h + 3] = alpha;
           }
         }
-        d[i] = TAIL_LAMP_RGB[0];
-        d[i + 1] = TAIL_LAMP_RGB[1];
-        d[i + 2] = TAIL_LAMP_RGB[2];
+        d[i] = lampRgb[0];
+        d[i + 1] = lampRgb[1];
+        d[i + 2] = lampRgb[2];
         d[i + 3] = 255;
       }
     }
   }
 
   ctx.putImageData(out, 0, 0);
-  tailLightSheets.set(base, c);
+  lamps.cache.set(base, c);
   return c;
 }
 

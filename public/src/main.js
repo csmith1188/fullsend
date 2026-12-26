@@ -3,7 +3,7 @@
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, weatherUsesMudLayer, blendDaylight, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, WRONG_WAY_DELAY_SEC } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, weatherUsesMudLayer, blendDaylight, applyLightningFlash, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, WRONG_WAY_DELAY_SEC } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
@@ -12806,6 +12806,15 @@ function loop(now) {
       time: now * 0.001,
       rivalRacerId: p1RivalId,
     };
+    // Same lighting as the main view, for the HUD's rearview mirror
+    gameState.viewLighting = applyLightningFlash(
+      blendDaylight(
+        getWeatherMode(renderOpts.weather, Boolean(renderOpts.isRain)),
+        renderOpts.daylight,
+        renderOpts.moonIllumination
+      ),
+      renderOpts.lightningFlash
+    );
     gameState.renderer.clearHud();
     if (gameState.player2Active && gameState.player2) {
       const halfH = Math.floor(SCREEN_H / 2);
