@@ -55,15 +55,10 @@ export const PLAN_EDGE_SEC_PER_WU = 0.012;
 export const PLAN_FIXED_POINTS = 5;
 /** Share of the full-lock curvature a line is planned on: the driver's margin. */
 export const PLAN_CORNER_USE = 0.85;
-/**
- * Window (wu) each side of a point over which the envelope measures curvature: at rest, per wu/s,
- * min, max. The pursuit look-ahead ai.js steers by (PLAN_LOOK_*): pursuit drives a line smoothed
- * over its look-ahead, so a wiggle shorter than that is no corner the car has to slow for.
- */
-export const PLAN_KAPPA_WINDOW_BASE = 22;
-export const PLAN_KAPPA_WINDOW_GAIN = 0.26;
+/** Window (wu) each side of a point over which the envelope measures curvature: per wu/s, min, max. */
+export const PLAN_KAPPA_WINDOW_GAIN = 0.3;
 export const PLAN_KAPPA_WINDOW_MIN = 24;
-export const PLAN_KAPPA_WINDOW_MAX = 95;
+export const PLAN_KAPPA_WINDOW_MAX = 64;
 /** Share of the braking estimate the envelope relies on. */
 export const PLAN_BRAKE_USE = 0.9;
 /** wu/s: slowest speed any edge is priced at. */
@@ -125,7 +120,7 @@ const BOULDER_HIT_RATE = 0.36;
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
-/** Distance (wu) of plan stage k (1-based) from the plan's start, before anchoring (stageDistances). */
+/** Distance (wu) of plan stage k (1-based) from the plan's start. */
 export function stageDistance(k) {
   if (k <= PLAN_NEAR_STAGES) return k * PLAN_STEP;
   const near = PLAN_NEAR_STAGES * PLAN_STEP;
@@ -140,24 +135,10 @@ export function stagesFor(horizon) {
   return k;
 }
 
-/**
- * Distances (wu from the plan's start) of the stages that plan `horizon` wu ahead, spaced as
- * stageDistance but anchored to the road: each stage sits on a multiple of its spacing in the arc
- * length `anchor` + d (the chain's own arc length times its direction). Successive plans then
- * share their stations instead of sampling a bend at points that slide with the car (which moved
- * the corner caps, and so the speed envelope, by tens of wu/s from one replan to the next).
- * `maxCount` stops early (a previous plan's first stages).
- */
-export function stageDistances(horizon, anchor = 0, maxCount = Infinity) {
+/** Distances (wu from the plan's start) of the stages that plan `horizon` wu ahead (at most `maxCount`). */
+export function stageDistances(horizon, maxCount = Infinity) {
   const ds = [];
-  const onGrid = (step, from) => Math.ceil((anchor + from) / step - 1e-9) * step - anchor;
-  const done = () => ds.length >= maxCount || (ds.length >= 3 && ds[ds.length - 1] >= horizon);
-  let d = onGrid(PLAN_STEP, PLAN_STEP / 2);
-  for (let k = 0; k < PLAN_NEAR_STAGES && !done(); k++, d += PLAN_STEP) ds.push(d);
-  if (!done()) d = onGrid(24, ds[ds.length - 1] + 12);
-  for (let k = 0; k < PLAN_MID_STAGES && !done(); k++, d += 24) ds.push(d);
-  if (!done()) d = onGrid(32, ds[ds.length - 1] + 16);
-  for (; !done(); d += 32) ds.push(d);
+  for (let k = 1; ds.length < maxCount && (ds.length < 3 || ds[ds.length - 1] < horizon); k++) ds.push(stageDistance(k));
   return ds;
 }
 
@@ -372,7 +353,7 @@ export function planLine(racer, track, opts) {
   const wearSec = opts.wearSec ?? 0.04;
   const isRain = Boolean(opts.isRain);
   const handlingFactor = spec.handlingFactor ?? 1;
-  const ds = stageDistances(clamp(opts.horizon ?? PLAN_MIN_HORIZON, PLAN_MIN_HORIZON, PLAN_MAX_HORIZON), (chain.s0 || 0) * dir);
+  const ds = stageDistances(clamp(opts.horizon ?? PLAN_MIN_HORIZON, PLAN_MIN_HORIZON, PLAN_MAX_HORIZON));
   const K = ds.length;
   const speed0 = Math.max(0, racer.speed || 0);
   const boostDist = Math.max(0, opts.boostDist || 0);
@@ -747,7 +728,7 @@ function inSpan(s, s0, s1, len) {
 function makePrevLookup(track, prev, chain) {
   if (!prev || !prev.lat || !prev.lat.length || !prev.chain) return () => null;
   const pts = [];
-  const pds = stageDistances(Infinity, (prev.chain.s0 || 0) * (prev.chain.dir || 1), prev.lat.length);
+  const pds = stageDistances(Infinity, prev.lat.length);
   for (let k = 0; k < prev.lat.length; k++) {
     const w = walkChain(track, prev.chain, pds[k]);
     pts.push({ guide: w.guide, s: w.s, lat: prev.lat[k], len: w.corridor.len });
@@ -863,22 +844,26 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
   cum[0] = 0;
   for (let k = 1; k <= K; k++) cum[k] = cum[k - 1] + len[k - 1];
   const cap = new Array(K);
-  const w = clamp(PLAN_KAPPA_WINDOW_BASE + (racer.speed || 0) * PLAN_KAPPA_WINDOW_GAIN, PLAN_KAPPA_WINDOW_MIN, PLAN_KAPPA_WINDOW_MAX);
+  const w = clamp((racer.speed || 0) * PLAN_KAPPA_WINDOW_GAIN, PLAN_KAPPA_WINDOW_MIN, PLAN_KAPPA_WINDOW_MAX);
   for (let k = 0; k < K; k++) {
     if (air[k]) { cap[k] = Infinity; continue; }
-    const i = k + 1;
-    // Points within a window of the car: the line's bend there is the car's merge onto it, which
-    // pursuit spreads over its look-ahead (the turn cap in ai.js prices it). The first point a
-    // window out measures the bend of the line beyond the car, and the braking pass carries its
-    // cap back over the distance to it. (A cap measured out there and set on the points before it
-    // took that braking distance away, and moved with the car from one replan to the next.)
-    if (cum[i] < w && i < K) { cap[k] = Infinity; continue; }
+    let i = k + 1;
     let a = i - 1;
-    while (a > 1 && cum[i] - cum[a] < w) a--;
+    while (a > 0 && cum[i] - cum[a] < w) a--;
+    // A window that reaches back to the car measures the car's merge onto the line, which pursuit
+    // spreads over its look-ahead (the turn cap in ai.js prices it): measure the line's own bend
+    // from the first point at least a window ahead of the car instead.
+    if (a === 0 && cum[i] < w) {
+      let j = i;
+      while (j < K && cum[j] < w) j++;
+      a = 1;
+      i = Math.max(i, Math.min(K, j));
+      if (i <= a) i = Math.min(K, a + 1);
+    }
     let b = Math.min(K, i + 1);
     while (b < K && cum[b] - cum[i] < w) b++;
     let kappa;
-    if (b === i || i === a || a === 0) {
+    if (b === i || i === a) {
       kappa = roadKappa ? Math.abs(roadKappa[k]) : NaN;
     } else {
       const hIn = Math.atan2(ptsY[i] - ptsY[a], ptsX[i] - ptsX[a]);

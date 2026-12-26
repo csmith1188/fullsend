@@ -117,6 +117,13 @@ const ESCAPE_FORWARD_SEC = 0.55;
 const ESCAPE_REVERSE_STEP = 0.3;   // s more reverse per repeated recovery at one spot
 const ESCAPE_FORWARD_STEP = 0.2;
 const ESCAPE_MAX_REPEATS = 5;
+// Run-ups at one climb before the bot stops backing down it: past this it is a slope it cannot take
+// from here (a bank it stalled into, a ditch), and it turns out of it with the three-point escape
+// it uses at walls. (Backing down it again and again, pinned against whatever is behind, never ended.)
+const RUNUP_MAX_ATTEMPTS = 4;
+// wu/s the bot backs down a climb at for a run-up: faster, down the very slope it stalled on, it
+// rolls far past any run-up it needs (65 wu/s backwards, 120 wu off the road onto the grass).
+const RUNUP_REVERSE_MAX = 30;
 const FACE_CAUTION_MIN_SPEED = 40;
 // wu/s: lift this far before coasting would only just reach a crest's safe speed (one 0.1 s check of slack).
 const CREST_LIFT_MARGIN = 4;
@@ -186,6 +193,10 @@ const PLAN_TURN_BRAKE_SEC = 0.12;
  * look-ahead was already more than full lock, so it lifted and braked on every wobble.)
  */
 const PLAN_TURN_ERR_FREE = 0.12;
+// The allowance comes in over this speed range (wu/s): slow, in a tight turn, every degree of
+// heading is the turn itself, and the car slows for all of it.
+const PLAN_TURN_FREE_V0 = 60;
+const PLAN_TURN_FREE_V1 = 120;
 /**
  * Seconds the car must stay over the plan's envelope before it brakes for it (it lifts at once),
  * unless it is more than PLAN_ENV_BRAKE_NOW wu/s over. One replan: a corner on the line is in the
@@ -2418,7 +2429,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       // time and take a run-up. Momentum, not a physics exception, gets the car over.
       ai.runupAttempts = (ai.runupAttempts || 0) + 1;
       ai.runupResetTimer = 0;
-      if (ai.runupAttempts >= 2) {
+      if (ai.runupAttempts >= 2 && ai.runupAttempts <= RUNUP_MAX_ATTEMPTS) {
         ai.recoveryTimer = 0;
         ai.reverseRunupTimer = clamp(0.8 + ai.runupAttempts * 0.45, 1.4, 3.2);
       }
@@ -2430,6 +2441,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const rightClear = track.getSurfaceAt(racer.x + rx * 14, racer.y + ry * 14) !== SURFACE_TYPES.WALL;
     if (leftClear && !rightClear) ai.recoverySteer = -0.85;
     else if (rightClear && !leftClear) ai.recoverySteer = 0.85;
+    // Repeating an escape at the same spot with no wall forcing a side: keep turning the way the
+    // last attempt did. Re-choosing from the aim (which moves as the car shuffles) flips the turn
+    // each attempt and the attempts cancel out, so a car boxed in by faces never comes round.
+    else if (ai.escapeAttempts > 0 && ai.recoverySteer) ai.recoverySteer = Math.sign(ai.recoverySteer) * 0.85;
     // Pinned on a boulder, tree or structure: swing the nose away from it.
     else if (obstacleAhead) ai.recoverySteer = obstacleLat > 0 ? -0.85 : 0.85;
     else {
@@ -2444,7 +2459,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // (a three-point turn), or the next forward push steers straight back into it.
     // Each repeat at the same spot backs off and turns for longer: steering needs speed to turn
     // the car (no pivot at rest), so a short shuffle against a wall never comes round.
-    if ((obstacleAhead || wallAhead) && !hillStalled) {
+    if (((obstacleAhead || wallAhead) && !hillStalled) || (hillStalled && ai.runupAttempts > RUNUP_MAX_ATTEMPTS)) {
       ai.escapeAttempts = Math.min(ESCAPE_MAX_REPEATS, (ai.escapeAttempts || 0) + 1);
       ai.recoveryTimer += ESCAPE_REVERSE_STEP * (ai.escapeAttempts - 1);
       ai.escapeTimer = ai.recoveryTimer + ESCAPE_FORWARD_SEC + ESCAPE_FORWARD_STEP * (ai.escapeAttempts - 1);
@@ -2594,7 +2609,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // The turn pure pursuit asks for right now (heading error over the aim distance) must be one
     // the car can make at this speed: the line's envelope does not know how the car is pointing.
     const aimDist = Math.max(10, Math.hypot(tx - racer.x, ty - racer.y));
-    const kappaNow = (2 * Math.sin(clamp(Math.abs(headingErr) - PLAN_TURN_ERR_FREE, 0, Math.PI / 2))) / aimDist;
+    const kappaNow = (2 * Math.sin(clamp(Math.abs(headingErr) - PLAN_TURN_ERR_FREE * clamp((racer.speed - PLAN_TURN_FREE_V0) / (PLAN_TURN_FREE_V1 - PLAN_TURN_FREE_V0), 0, 1), 0, Math.PI / 2))) / aimDist;
     // Never under the speed the car turns its tightest at: slower only turns it slower.
     const vTurn = Math.max(PLAN_TURN_FLOOR, minRadiusSpeed(spec, aiSurf, { isRain: Boolean(track.isRain) }),
       cornerSpeedForCurvature(spec, aiSurf, kappaNow / PLAN_TURN_USE, { isRain: Boolean(track.isRain) }));
@@ -2993,9 +3008,12 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let finalSteer = steer;
   if (!racer.finished && !racer.airborne) {
     if (ai.reverseRunupTimer > 0) {
-      throttle = 0;
-      brake = 1.0;
-      reverse = true;
+      // Held Brake is reverse drive once rolling backwards (the racer step's auto reverse): backing
+      // faster than a run-up needs, let go of it and drive forward against the roll instead.
+      const overRev = -fwdSpeed > RUNUP_REVERSE_MAX;
+      throttle = overRev ? 0.6 : 0;
+      brake = overRev ? 0 : 1.0;
+      reverse = !overRev;
       boost = false;
       finalSteer = -clamp(headingErr * 1.5, -0.6, 0.6);
     } else if (ai.recoveryTimer > 0) {
