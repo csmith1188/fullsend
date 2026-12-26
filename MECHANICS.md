@@ -326,7 +326,8 @@ Builds have three independent damage-mitigation stats:
   - **Rear Brakes**: No drifting.
   - **Tires**: Randomly pulls/drags the car toward the left or right side while moving.
   - **Front or Rear Suspension**: Breaking either suspension negates all **Lift** and **Lift Armor** (`0%`).
-- **AI Auto-Forfeit**: AI rivals automatically forfeit **3 seconds** after losing power/torque output or steering.
+- **DEAD Vehicle**: A vehicle with no power/torque output or with broken **Steering** counts as **DEAD**. The HUD drive box shows `DEAD` and the Pit Girl calls the run over. A car with broken steering still has engine power.
+- **AI Auto-Forfeit**: AI rivals automatically forfeit **3 seconds** after their vehicle is DEAD.
 - **Persistence & Forfeit**: Parts broken during Time Trial, Contest, Tournament, or Online races remain broken on your career save even if you **Forfeit** or finish the race. Broken parts stay attached to the build until removed or repaired in the Garage (and in Tournaments you can switch to another eligible backup rig between rounds).
 - **Tournament Spare-Part Swap**: After each non-final round of a 1P tournament started from a track POI (whether you finished or wrecked), every broken part on your race car is swapped for an intact spare of the same slot from the race pool, if one fits (it must pass the part's requirements and not duplicate another installed part). Highest quality wins, then highest Rainforest price. The broken part takes the spare's place in that cargo container, so cargo use does not change. This happens **before** Pit Girl Repair.
 - **Leaving a race (pause menu)**: Only **Contest** and **Tournament** races offer **FORFEIT** (Practice offers **RESTART**). No pause menu goes straight to the main menu:

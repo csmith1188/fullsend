@@ -2,7 +2,7 @@
 // Handles pavement vs. dirt/rock grip, L/R lean-drift, boost pads,
 // shield/turbo energy, wall bounces, car-to-car collisions, and lap progress.
 
-import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, SPEED_TO_MPH, applyBuildToSpec, getVehicleHeight } from './config.js';
+import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, SPEED_TO_MPH, applyBuildToSpec, getVehicleHeight, isVehicleDead } from './config.js';
 import { SURFACE_TYPES, SCENERY_TYPES } from './track-data.js';
 import { driveSurfaceFor } from './track.js';
 import { STRUCTURE_RACER_MARGIN, structurePushOut } from './structures.js';
@@ -820,7 +820,7 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   const chosen = intact[pickIdx];
   const def = PARTS_CATALOG[chosen.inst.partId];
   const prevDrive = racer.spec ? racer.spec.drivetrainMode : racer.drivetrainMode;
-  const wasNoPower = Boolean(racer.spec && racer.spec.noPowerOutput);
+  const wasDead = isVehicleDead(racer.spec);
 
   chosen.inst.broken = true;
   if (chosen.inst.uid && !racer.brokenPartUids.includes(chosen.inst.uid)) {
@@ -908,7 +908,7 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
     detail,
     isOptional: chosen.isOptional,
     restoreIntegrity,
-    causedDead: Boolean(newSpec.noPowerOutput && !wasNoPower),
+    causedDead: isVehicleDead(newSpec) && !wasDead,
   });
 
   // Tactile feedback: brief rumble + metallic debris/smoke burst
@@ -995,7 +995,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // AI will always forfeit 3 seconds after losing power/torque output or steering
   if (!racer.isPlayer && !racer.finished && !racer.exploded) {
-    if (noPowerOutput || steeringBroken) {
+    if (isVehicleDead(spec)) {
       racer.aiForfeitTimer = (racer.aiForfeitTimer || 0) + dt;
       if (racer.aiForfeitTimer >= 3.0) {
         forfeitAiRacer(racer);

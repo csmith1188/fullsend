@@ -135,7 +135,7 @@ export const RADIO_LINES = [
   { name: 'fix-that-later', text: "I'm gonna have to fix that later." },
   { name: 'doesnt-sound-good', text: "That doesn't sound good." },
 
-  // Part break results in DEAD (no power/torque output)
+  // Part break results in DEAD (no power/torque output, or locked steering)
   { name: 'done-today', text: "Looks like we're done today" },
   { name: 'not-gonna-go', text: "She's not gonna go any further" },
   { name: 'send-a-tow', text: "We'll send in a tow for you." },

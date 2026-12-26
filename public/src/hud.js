@@ -1,6 +1,6 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
-import { SCREEN_W, SCREEN_H, MODE7, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, RACE_COUNTDOWN_SEC } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, isVehicleDead, RACE_COUNTDOWN_SEC } from './config.js';
 import { getRacerSpriteSheet, getHeadLightSheet, racerTailLightsOn } from './assets.js';
 import { resolveMobileLayout } from './mobile-input.js';
 
@@ -454,14 +454,14 @@ export function renderHUD(ctx, state, assets) {
   const driveMode = player.drivetrainMode || (player.spec && player.spec.drivetrainMode) || 'AWD';
   const isSelect4wd = driveMode === 'SELECT_4WD';
   const engaged = Boolean(player.fourWdEngaged);
-  const noPower = Boolean(player.spec && player.spec.noPowerOutput);
-  const activeDriveLabel = noPower ? 'DEAD' : (isSelect4wd ? (engaged ? '4WD' : '2WD') : driveMode);
+  const vehicleDead = isVehicleDead(player.spec);
+  const activeDriveLabel = vehicleDead ? 'DEAD' : (isSelect4wd ? (engaged ? '4WD' : '2WD') : driveMode);
   const driveBoxX = 13;
   const driveBoxY = SCREEN_H - 32;
   const driveBoxW = 42;
   const driveBoxH = 21;
 
-  if (isSelect4wd && !noPower) {
+  if (isSelect4wd && !vehicleDead) {
     ctx.fillStyle = engaged ? 'rgba(12, 52, 78, 0.92)' : 'rgba(12, 20, 36, 0.85)';
     ctx.fillRect(driveBoxX, driveBoxY, driveBoxW, driveBoxH);
     ctx.strokeStyle = engaged ? '#52ffff' : 'rgba(92, 165, 224, 0.72)';
@@ -475,9 +475,9 @@ export function renderHUD(ctx, state, assets) {
     ctx.fillStyle = '#ffe047';
     ctx.fillText('[F/Y]', driveBoxX + driveBoxW * 0.5, driveBoxY + 12);
   } else {
-    ctx.fillStyle = noPower ? 'rgba(58, 12, 18, 0.90)' : 'rgba(12, 20, 36, 0.78)';
+    ctx.fillStyle = vehicleDead ? 'rgba(58, 12, 18, 0.90)' : 'rgba(12, 20, 36, 0.78)';
     ctx.fillRect(driveBoxX, driveBoxY, driveBoxW, driveBoxH);
-    ctx.strokeStyle = noPower
+    ctx.strokeStyle = vehicleDead
       ? 'rgba(255, 77, 77, 0.90)'
       : activeDriveLabel === '4WD'
         ? 'rgba(82, 255, 255, 0.65)'
@@ -486,7 +486,7 @@ export function renderHUD(ctx, state, assets) {
     ctx.strokeRect(driveBoxX + 0.5, driveBoxY + 0.5, driveBoxW - 1, driveBoxH - 1);
 
     ctx.font = 'bold 12px "Courier New", monospace';
-    ctx.fillStyle = noPower
+    ctx.fillStyle = vehicleDead
       ? '#ff4d4d'
       : (activeDriveLabel === '4WD' ? '#52ffff' : (activeDriveLabel === 'AWD' ? '#38e878' : '#b7d4ff'));
     ctx.fillText(activeDriveLabel, driveBoxX + driveBoxW * 0.5, driveBoxY + 5);

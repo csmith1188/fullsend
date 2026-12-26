@@ -491,6 +491,11 @@ export const DEFAULT_TUNE = {
   speed: 0.5,  // 0 = max Torque,   1 = max Speed
 };
 
+/** DEAD vehicle: a broken part left it with no power output, or with locked steering. */
+export function isVehicleDead(spec) {
+  return Boolean(spec && (spec.noPowerOutput || spec.steeringBroken));
+}
+
 /**
  * Apply the two Garage sliders onto a base vehicle spec:
  *   - lift  in [0, 1]: Handling (0) <---> Lift (1)
