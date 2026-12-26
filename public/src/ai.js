@@ -43,6 +43,8 @@ import {
   drivelineFromSpec,
   slopeSin,
   boulderImpactDamage,
+  vehicleImpactDamage,
+  vehicleImpactDeltaV,
 } from './physics.js';
 
 import { sustainedSpeed, maxClimbGrade, cruisePull, longitudinalBudget, cornerSpeedForCurvature, fullLockYawRate, minRadiusSpeed } from './sim/route-model.js';
@@ -62,6 +64,8 @@ import {
 import { aiTraceActive, emitAIDecision } from './ai/trace.js';
 import { boostDrainRate, boostGainOn, refillDistance, expectedWearAhead, boostFloor, spendGainBar, routeBoostCredit, lapBoostBar, BOOST_MIN_GAIN } from './ai/boost-policy.js';
 import { guidePosition, guideCorridor } from './ai/corridor.js';
+import { applyDriverProfile, profileSeedKey, prof } from './ai/driver-profile.js';
+import { resolveBehaviorContext, isRival } from './ai/behavior-context.js';
 import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, walkChain, PLAN_STEP } from './ai/line-planner.js';
 
 // Same radius resolveBoulderCollisions uses for a racer.
@@ -302,7 +306,15 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     planY: [],
     planV: [],
     rngState: seed != null ? (((seed >>> 0) ^ Math.imul(slotIndex + 1, 0x9e3779b1)) >>> 0) : null,
+    // Driver profile (ai/driver-profile.js): class personality with a small seeded individuality.
+    profileSeed: profileSeedKey(seed, slotIndex),
+    // Ram intent: the rival it is going for ('' = none), seconds left on that commitment, and
+    // seconds before it may go for each rival again (by racer id).
+    ramTarget: '',
+    ramTimer: 0,
+    ramCooldowns: {},
   };
+  if (racer.spec) applyDriverProfile(racer.ai, racer.spec, racer.ai.profileSeed);
 }
 
 /**
@@ -462,7 +474,7 @@ export { boostGainOn };
 function liveBoostFloor(racer, track, spec, guideT, totalLaps) {
   const lapLen = guideCorridor(track, -1).len;
   const dist = refillDistance(racer, track, guideT, totalLaps);
-  return boostFloor(spec, expectedWearAhead(track, spec, guideT * lapLen, dist));
+  return boostFloor(spec, expectedWearAhead(track, spec, guideT * lapLen, dist), prof(racer.ai, 'profReserve'));
 }
 
 /**
@@ -582,7 +594,7 @@ export function routeRiskTolerance(racer) {
   const roughCap = clamp((liftArmor - RISK_ROUGH_ARMOR_MIN) / (RISK_ROUGH_ARMOR_FULL - RISK_ROUGH_ARMOR_MIN), 0, 1);
   base += (1 - base) * roughCap * RISK_ROUGH_SHARE;
   const integrity = Number.isFinite(racer.integrity) ? racer.integrity : 100;
-  return base * (0.55 + 0.45 * clamp((integrity - 30) / 70, 0, 1));
+  return clamp(base * (0.55 + 0.45 * clamp((integrity - 30) / 70, 0, 1)) * prof(racer.ai, 'profRisk'), 0, 1);
 }
 
 function isTInSpan(t, startT, spanT) {
@@ -732,7 +744,7 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
   // once past it (meta.boostFloor: reserve + the wear after the merge to the next pit or the
   // finish, liveBoostFloor), spent best gain first over the route's boostable runs as the live
   // policy spends it (routeBoostCredit), then what is left on drift.
-  const boostIntFloor = Number.isFinite(meta.boostFloor) ? meta.boostFloor : boostFloor(spec, 0);
+  const boostIntFloor = Number.isFinite(meta.boostFloor) ? meta.boostFloor : boostFloor(spec, 0, prof(racer.ai, 'profReserve'));
   const usableBudget = Math.max(0, integrityMargin - boostIntFloor);
   const boostWearPerSec = boostDrainRate(spec);
   const credit = routeBoostCredit(straightRuns, usableBudget / boostWearPerSec);
@@ -760,7 +772,7 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
     wearPenaltySec = 30 + (ROUTE_BREAK_MARGIN - integrityMargin) * 1.4;
   } else {
     const lowIntegrityMult = integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0);
-    wearPenaltySec = netWear * WEAR_SEC_PER_POINT * lowIntegrityMult;
+    wearPenaltySec = netWear * WEAR_SEC_PER_POINT * lowIntegrityMult * prof(racer.ai, 'profWear');
   }
   const pitRouteBonusSec = effectiveHeal * routePitNeed * 0.14;
 
@@ -848,6 +860,7 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
   // low rigs) leans to the one whose line runs on more of it, by at most grooveTieSec.
   const grooveTie = (Number.isFinite(opts.grooveTieSec) ? opts.grooveTieSec : ROUTE_GROOVE_TIE_SEC)
     * clamp(grooveNeedFor(clamp(racer.spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX)), 0, 1)
+    * prof(racer.ai, 'profGroove')
     * (branchEval.grooveShare - mainEval.grooveShare);
   const branchCost = branchEval.cost - grooveTie;
   const mainCost = mainEval.cost;
@@ -1333,8 +1346,9 @@ function aiDriftIntegrityFloor(racer) {
   return clamp(Math.round(24 + (1 - liftArmor) * 26 + rate * 0.35), 28, 72);
 }
 
-function lineWearPrice(integrity) {
-  return WEAR_SEC_PER_POINT * (integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0));
+/** Seconds one integrity point is worth to this driver now (wear exchange × profile × condition). */
+function lineWearPrice(integrity, ai = null) {
+  return WEAR_SEC_PER_POINT * prof(ai, 'profWear') * (integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0));
 }
 
 /** The stored plan as the planner's shape. */
@@ -1440,6 +1454,176 @@ function planBoostRunway(planInfo, racer, aBoost, tMax) {
 
 
 
+// ---------------------------------------------------------------------------
+// Traffic and contact: ram, defend, yield, escape (driver profile + behaviour context).
+// ---------------------------------------------------------------------------
+
+/** wu ahead (and to the side) within which a rival can be gone for. */
+const RAM_RANGE = 48;
+const RAM_SIDE = 30;
+/** Least closing speed (wu/s) toward a rival for a ram to be reachable. */
+const RAM_MIN_CLOSE = 4;
+/**
+ * Seconds a car loses per wu/s of sideways shove off its line (and per wu/s of forward speed it
+ * loses itself). Starting value: to be measured with the ai-lab field matrix (Phase 6).
+ */
+const RAM_SEC_PER_DV = 0.012;
+/** Least expected net gain (s) to commit to a ram, and the most the planner is pulled by one. */
+const RAM_MIN_NET = 0.1;
+const RAM_MAX_PULL = 0.6;
+/** Seconds a ram commitment lasts, and before the same rival may be gone for again. */
+const RAM_COMMIT_SEC = 1.6;
+const RAM_COOLDOWN_SEC = 10;
+/** Seconds after a ram ends during which that rival is given extra room (× the car-in-the-way price). */
+const RAM_BACKOFF_SEC = 2;
+const RAM_BACKOFF_SCALE = 3;
+/** Centre distance (wu) within which a backed-off rival still closing ahead makes the car lift. */
+const RAM_BACKOFF_DIST = 18;
+/** Centre distance (wu) that counts as contact (resolveRacerCollisions' 9.5 plus a margin). */
+const RAM_CONTACT_DIST = 10.5;
+/** wu behind within which a closing car is watched (yield, defend, escape). */
+const REAR_WATCH = 40;
+/** Least closing speed (wu/s) of a car behind for yield / defend / escape. */
+const REAR_CLOSE_MIN = 4;
+/** Seconds per near stage for staying in line with a car closing behind (yield, escape × profile). */
+const PLAN_CAR_SEC_ESCAPE = 0.3;
+/** Most a leader is paid (s per near stage) to hold the line of a rival closing behind. */
+const DEFEND_SEC = 0.15;
+/** Classes whose contact a car runs from (escape): rigs that can afford to ram. */
+const RAMMER_CLASSES = new Set(['suv', 'truck']);
+
+/** Whether this car may go for contact right now (its own safety: not near a crest, fork, pit...). */
+function ramSafe(racer, ai) {
+  if (racer.airborne || racer.finished || !racer.startedRace) return false;
+  if (racer.surface === SURFACE_TYPES.WATER || racer.surface === SURFACE_TYPES.PIT_STRIP) return false;
+  if (ai.crestSafeSpeed > 0 && ai.crestDist < 90) return false;
+  if (ai.escapeTimer > 0 || ai.recoveryTimer > 0 || ai.reverseRunupTimer > 0 || ai.stuckTimer > 0.5) return false;
+  if (ai.goAroundSplineIdx >= 0 || ai.approachingBranchIdx >= 0) return false;
+  return true;
+}
+
+/**
+ * Expected value (s) of hitting `other` now: the rival's integrity loss at the wear exchange plus
+ * the sideways shove off its line, against this car's own integrity loss and lost forward speed.
+ * Contact damage and shove are the racer step's own (vehicleImpactDamage / vehicleImpactDeltaV).
+ */
+function ramValue(racer, ai, other, closing, nx, ny) {
+  const spec = racer.spec;
+  const oh = other.heading || 0;
+  const lateralShare = Math.abs(nx * Math.sin(oh) - ny * Math.cos(oh));
+  const forwardShare = Math.abs(nx * Math.cos(racer.heading || 0) + ny * Math.sin(racer.heading || 0));
+  const appetite = prof(ai, 'profRam');
+  const benefit = appetite * (vehicleImpactDamage(other.spec, spec, closing) * WEAR_SEC_PER_POINT
+    + RAM_SEC_PER_DV * vehicleImpactDeltaV(other.spec, spec, closing) * lateralShare);
+  const ownDmg = vehicleImpactDamage(spec, other.spec, closing);
+  const cost = ownDmg * lineWearPrice(racer.integrity, ai)
+    + RAM_SEC_PER_DV * vehicleImpactDeltaV(spec, other.spec, closing) * forwardShare;
+  return { net: benefit - cost, benefit, cost, ownDmg };
+}
+
+/**
+ * This tick's traffic intents for the line planner (Map racer -> intent, see planLine `traffic`)
+ * and whether a rammer is closing behind (escape). Updates the ram commitment and cooldowns.
+ */
+function updateTrafficIntents(racer, ai, allRacers, rules, dt, boostFloorNow) {
+  const traffic = new Map();
+  const cds = ai.ramCooldowns || (ai.ramCooldowns = {});
+  for (const id of Object.keys(cds)) {
+    cds[id] -= dt;
+    if (!(cds[id] > 0)) delete cds[id];
+  }
+  ai.ramTimer = Math.max(0, (ai.ramTimer || 0) - dt);
+  const h = racer.heading || 0;
+  const fx = Math.cos(h);
+  const fy = Math.sin(h);
+  const canRam = rules.ram && prof(ai, 'profRam') > 0 && ramSafe(racer, ai);
+  let ramPick = null;
+  let rammerBehind = false;
+  let backoffLift = false;
+  const events = aiTraceActive() ? [] : null;
+  const endRam = (why) => {
+    if (ai.ramTarget) {
+      cds[ai.ramTarget] = RAM_COOLDOWN_SEC;
+      if (events) events.push({ target: ai.ramTarget, mode: 'ram end', why });
+    }
+    ai.ramTarget = '';
+    ai.ramTimer = 0;
+  };
+  for (const o of allRacers || []) {
+    if (!o || o === racer || (o.id != null && o.id === racer.id) || o.exploded || !o.spec) continue;
+    if (Math.abs((o.z || 0) - (racer.z || 0)) > 10) continue;
+    const dx = o.x - racer.x;
+    const dy = o.y - racer.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1e-3 || dist > Math.max(RAM_RANGE, REAR_WATCH) + 10) continue;
+    const nx = dx / dist;
+    const ny = dy / dist;
+    const ahead = dx * fx + dy * fy;
+    const side = -dx * fy + dy * fx;
+    // Closing speed along the line between the two cars (positive: getting closer).
+    const closing = ((racer.vx || 0) - (o.vx || 0)) * nx + ((racer.vy || 0) - (o.vy || 0)) * ny;
+    const rival = rules.ram && isRival(racer, o) && Math.abs((o.totalProgress || 0) - (racer.totalProgress || 0)) < 0.5;
+    if (ai.ramTarget && o.id === ai.ramTarget) {
+      if (dist < RAM_CONTACT_DIST) { endRam('contact'); continue; }
+      if (!canRam || !rival || ai.ramTimer <= 0 || ahead < -8 || closing < 0) { endRam(!canRam ? 'unsafe' : ai.ramTimer <= 0 ? 'timeout' : 'lost'); continue; }
+      const v = ramValue(racer, ai, o, Math.max(closing, RAM_MIN_CLOSE), nx, ny);
+      if (racer.integrity - v.ownDmg <= boostFloorNow) { endRam('integrity'); continue; }
+      traffic.set(o, { mode: 'ram', pull: clamp(v.net, 0, RAM_MAX_PULL) });
+      continue;
+    }
+    if (ahead < -2) {
+      // Behind: a car closing on this one.
+      if (-ahead > REAR_WATCH || Math.abs(side) > RAM_SIDE || closing < REAR_CLOSE_MIN) continue;
+      const rammer = RAMMER_CLASSES.has(routeArchetypeFor(o.spec)) && !o.worldTraffic;
+      if (rammer && rules.escape && prof(ai, 'profEscape') > 0) {
+        rammerBehind = true;
+        traffic.set(o, { mode: 'lane', sec: PLAN_CAR_SEC_ESCAPE * prof(ai, 'profEscape') });
+      } else if (rules.defend && prof(ai, 'profRam') > 0 && isRival(racer, o)) {
+        traffic.set(o, { mode: 'lane', sec: -DEFEND_SEC * Math.min(1, prof(ai, 'profRam')) });
+      } else if (prof(ai, 'profYield') > 0) {
+        traffic.set(o, { mode: 'lane', sec: PLAN_CAR_SEC_ESCAPE * prof(ai, 'profYield') });
+      }
+      continue;
+    }
+    // Just hit (or gave up on): back off instead of grinding into it again.
+    if (cds[o.id] > RAM_COOLDOWN_SEC - RAM_BACKOFF_SEC) {
+      traffic.set(o, { mode: 'avoid', scale: RAM_BACKOFF_SCALE });
+      if (ahead > 0 && dist < RAM_BACKOFF_DIST && closing > 0) backoffLift = true;
+      continue;
+    }
+    // Ahead or alongside: a ram candidate.
+    if (!canRam || !rival || ai.ramTarget || cds[o.id] > 0) continue;
+    if (ahead > RAM_RANGE || Math.abs(side) > RAM_SIDE || closing < RAM_MIN_CLOSE) continue;
+    if (dist / closing > RAM_COMMIT_SEC) continue;
+    const v = ramValue(racer, ai, o, closing, nx, ny);
+    if (v.net < RAM_MIN_NET || racer.integrity - v.ownDmg <= boostFloorNow) {
+      if (events && v.net > 0) events.push({ target: o.id, mode: 'ram veto', net: v.net, why: v.net < RAM_MIN_NET ? 'not worth it' : 'integrity' });
+      continue;
+    }
+    if (!ramPick || v.net > ramPick.v.net) ramPick = { o, v };
+  }
+  if (ramPick) {
+    ai.ramTarget = String(ramPick.o.id);
+    ai.ramTimer = RAM_COMMIT_SEC;
+    ai.replanTimer = 0;
+    traffic.set(ramPick.o, { mode: 'ram', pull: clamp(ramPick.v.net, 0, RAM_MAX_PULL) });
+    if (events) events.push({ target: ai.ramTarget, mode: 'ram', net: ramPick.v.net, benefit: ramPick.v.benefit, cost: ramPick.v.cost });
+  } else if (ai.ramTarget && ![...traffic.values()].some((t) => t.mode === 'ram')) {
+    // The target left the field of view (or exploded).
+    endRam('lost');
+  }
+  if (events && (events.length || traffic.size)) {
+    emitAIDecision(racer, 'traffic', {
+      context: rules.context,
+      events,
+      intents: [...traffic.entries()].map(([o, t]) => ({ id: o.id, ...t })),
+      cooldowns: { ...cds },
+      rammerBehind,
+    });
+  }
+  return { traffic, rammerBehind, backoffLift };
+}
+
 function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
   const spec = racer.spec;
   let guide = ai.activeBranchIdx >= 0 ? ai.activeBranchIdx : -1;
@@ -1493,8 +1677,10 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
       startTurnSpan: clamp(PLAN_LOOK_BASE + racer.speed * PLAN_LOOK_GAIN, PLAN_LOOK_BASE, PLAN_LOOK_MAX),
       chain: { guide, s0: pos.s, dir, enter },
       horizon: (1.3 * racer.speed * racer.speed) / (2 * aBrake) + 90,
-      wearSec: lineWearPrice(racer.integrity),
+      wearSec: lineWearPrice(racer.integrity, ai),
       racers: allRacers,
+      traffic: ctx.traffic,
+      passGap: prof(ai, 'profPassGap'),
       boulders,
       isRain: Boolean(track.isRain),
       prev: have && ai.planGuide === guide
@@ -1542,6 +1728,12 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   if (!racer.ai) initAIProfile(racer, racer.index);
   const ai = racer.ai;
   const spec = racer.spec;
+  // A profile made before the spec existed (or before profiles existed) is filled in now.
+  if (!Number.isFinite(ai.profWear) && spec) applyDriverProfile(ai, spec, ai.profileSeed ?? profileSeedKey(null, racer.index || 0));
+  if (!ai.ramCooldowns) ai.ramCooldowns = {};
+  if (ai.ramTarget == null) ai.ramTarget = '';
+  if (!Number.isFinite(ai.ramTimer)) ai.ramTimer = 0;
+  const behavior = resolveBehaviorContext(racer);
   const push = cruisePull(spec);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const branches = track.branches || [];
@@ -1890,9 +2082,13 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // -------------------------------------------------------------------------
   const tracing = aiTraceActive();
   const usePlanner = Boolean(racer.startedRace) && !worldTrafficLocked && ai.goAroundSplineIdx < 0;
+  const trafficInfo = usePlanner
+    ? updateTrafficIntents(racer, ai, allRacers, behavior, dt, boostFloor(spec, 0, prof(ai, 'profReserve')))
+    : null;
   const planInfo = usePlanner
     ? updatePlan(racer, ai, track, allRacers, boulders, {
       dt, approachBranch, approachingJump, targetPit, inTargetPit, pitNeed, pitAvoidPenalty, tracing, guideT, totalLaps,
+      traffic: trafficInfo ? trafficInfo.traffic : null,
     })
     : null;
   const planActive = Boolean(planInfo);
@@ -2520,7 +2716,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // and ramp up aggression when trailing the player.
   let pace = ai.skill;
   let trailingPlayer = false;
-  if (player && !player.finished && !racer.finished) {
+  if (behavior.pacing && player && !player.finished && !racer.finished) {
     const gap = racer.totalProgress - player.totalProgress;
     if (gap > 0.55) pace *= 0.97;
     else if (gap < -0.10) {
@@ -2582,7 +2778,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // falls away as the slide eats forward speed.)
     if (ai.turnOverTimer >= PLAN_TURN_BRAKE_SEC && Math.abs(headingErr) > 0.18 && racer.speed > 50) {
       const driftCost = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, clamp(spec.wearArmor ?? 0, 0, 0.70))
-        * lineWearPrice(racer.integrity);
+        * lineWearPrice(racer.integrity, ai);
       planDrift = 1 - vTurn / racer.speed > driftCost;
     }
     vAllowed = Math.min(vAllowed, vTurn);
@@ -2768,7 +2964,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   ai.driftBoostCooldown = Math.max(0, (ai.driftBoostCooldown ?? 0) - dt);
   const aiLiftArmor = clamp(spec.liftArmor ?? (aiLiftFactor * 0.78), 0, 0.92);
   const aiWearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
-  const driftBoostAggro = clamp(ai.driftBoostAggression ?? 0.5, 0.22, 1.0);
+  const driftBoostAggro = clamp((ai.driftBoostAggression ?? 0.5) * prof(ai, 'profDrift'), 0.22, 1.0);
   const driveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
 
   const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, aiWearArmor);
@@ -2813,7 +3009,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   if (planActive && (forceRouteRecheck || !(ai.boostGainBar > 0))) {
     ai.boostGainBar = boostGainBar(racer, ai, track, spec, aiLiftFactor, boostIntFloor, guideT, totalLaps);
   }
-  const boostGainNeed = Math.max(BOOST_MIN_GAIN, ai.boostGainBar || 0);
+  // Running from a rammer closing behind (escape): spend boost on any ground it pays on, not only
+  // where the budget would (the integrity floor is unchanged).
+  const escapeShare = trafficInfo && trafficInfo.rammerBehind ? clamp(prof(ai, 'profEscape'), 0, 1) : 0;
+  const boostGainNeed = BOOST_MIN_GAIN + (1 - escapeShare) * Math.max(0, (ai.boostGainBar || 0) - BOOST_MIN_GAIN);
   let boostRunway = 0;
   if (planActive && !racer.airborne) {
     const need = racer.manualBoosting ? BOOST_KEEP_SEC : BOOST_START_SEC;
@@ -2974,6 +3173,11 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     throttle = 0.5;
     boost = false;
   }
+  // Backing off a rival it just hit that is still close ahead: no throttle, no boost.
+  if (trafficInfo && trafficInfo.backoffLift && !racer.finished) {
+    throttle = 0;
+    boost = false;
+  }
 
   // AI with Selectable 4WD engages 4WD on loose/offroad surfaces or steep climbs,
   // and disengages to 2WD (RWD) on flat/downhill pavement for sharper cornering & drifting.
@@ -3013,6 +3217,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       boostGainNeed,
       boostRunway,
       context: racer.worldTraffic ? (worldTrafficLocked ? 'world traffic (lane-locked)' : 'world traffic (in town)') : 'race',
+      profile: { wear: ai.profWear, risk: ai.profRisk, reserve: ai.profReserve, groove: ai.profGroove, drift: ai.profDrift, passGap: ai.profPassGap, ram: ai.profRam, escape: ai.profEscape, yield: ai.profYield },
+      ramTarget: ai.ramTarget || null,
+      escaping: escapeShare > 0,
       route: ai.activeBranchIdx >= 0 ? `branch #${ai.activeBranchIdx + 1}` : (ai.goAroundSplineIdx >= 0 ? 'go-around' : 'main'),
       speed: racer.speed,
       cornerSafeSpeed,

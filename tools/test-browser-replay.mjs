@@ -263,9 +263,10 @@ async function startTestHttpServer(db) {
               applyForfeitToSim(sim);
               break;
             }
-            // A stopped car with no power or broken steering quits, as the game's AI does after 3 s
-            // (either player: a P2 whose engine broke would otherwise sit until maxTicks).
-            const deadCar = (r) => r && !r.finished && r.spec && (r.spec.noPowerOutput || r.spec.steeringBroken) && r.speed < 1;
+            // A car with no power (once stopped) or broken steering quits, as the game's AI does after
+            // 3 s (either player: a P2 whose engine broke would otherwise sit until maxTicks, and a car
+            // with broken steering can crawl in circles forever).
+            const deadCar = (r) => r && !r.finished && r.spec && ((r.spec.noPowerOutput && r.speed < 1) || r.spec.steeringBroken);
             if ((deadCar(sim.p1) || (sim.player2Active && deadCar(sim.p2))) && sim.tick > 180) {
               forfeited = true;
               applyForfeitToSim(sim);

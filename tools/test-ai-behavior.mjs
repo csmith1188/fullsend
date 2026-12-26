@@ -10,6 +10,11 @@
 // fixture courses (tools/ai-lab/fixtures.mjs): a snaking groove is followed, also across gaps and on
 // a branch; a wide bend is cut at the apex; a pillar and a raised block are driven round; and the
 // yaw model the planner and steering use agrees with the racer step.
+//
+// Phase 4: driver profiles (public/src/ai/driver-profile.js) are deterministic, ranked by class and
+// spread at most ±6%; the shared contact model gives the racer step's old numbers; a truck goes for
+// a slower street car (one hit, then backs off), never for world traffic, never below its integrity
+// floor or on a pit strip; a street car never rams and boosts away from a truck closing behind.
 
 import assert from 'node:assert/strict';
 import { loadServerTrack } from '../server/track-loader.mjs';
@@ -20,14 +25,17 @@ import { getTemplateById, instantiateTemplateBuild } from '../public/src/vehicle
 import { SURFACE_TYPES as S } from '../public/src/track-data.js';
 import { applyBuildToSpec, VEHICLES } from '../public/src/config.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
-import { createRacer, restingHeightAt } from '../public/src/physics.js';
+import { createRacer, restingHeightAt, vehicleImpactDamage, vehicleImpactDeltaV } from '../public/src/physics.js';
+import { makeDriverProfile, profileSeedKey, CLASS_PROFILES, PROFILE_FIELDS, PROFILE_SPREAD } from '../public/src/ai/driver-profile.js';
+import { boostFloor } from '../public/src/ai/boost-policy.js';
+import { guideCorridor } from '../public/src/ai/corridor.js';
 import { stepWorld } from '../public/src/sim/world-step.js';
-import { setDamageObserver } from '../public/src/sim/damage-model.js';
+import { setDamageObserver, DAMAGE_CAUSES } from '../public/src/sim/damage-model.js';
 import { fullLockYawRate, routeDriveMode } from '../public/src/sim/route-model.js';
 import { guidePosition } from '../public/src/ai/corridor.js';
 import { planLine, walkChain } from '../public/src/ai/line-planner.js';
 import { makeFixtureTrack, grooveLat, moundHeight } from './ai-lab/fixtures.mjs';
-import { loadSim, labBuilds, makeStrip, spawnOnStrip, stepOnStrip, withManualShifts } from './physics-lab/lib.mjs';
+import { loadSim, labBuilds, makeStrip, spawnOnStrip, stepOnStrip, withManualShifts, neutralInput } from './physics-lab/lib.mjs';
 
 const DT = 1 / 60;
 let passed = 0;
@@ -265,6 +273,136 @@ check('the yaw model the planner steers with matches the racer step within 2%', 
       }
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// Phase 4: driver profiles, traffic and contact.
+// ---------------------------------------------------------------------------
+
+check('driver profiles are deterministic, ranked by class and spread at most ±6%', () => {
+  const ARCH = { benchmark_street_car: 'street', benchmark_rally_compact: 'rally', benchmark_trail_suv: 'suv', benchmark_lifted_truck: 'truck' };
+  for (const id of BENCH) {
+    const { spec } = benchBuild(id);
+    const base = CLASS_PROFILES[ARCH[id]];
+    assert.deepEqual(makeDriverProfile(spec, 1234), makeDriverProfile(spec, 1234), `${id}: same seed, same profile`);
+    let differs = false;
+    for (let slot = 0; slot < 16; slot++) {
+      const p = makeDriverProfile(spec, profileSeedKey(slot < 8 ? 77 : null, slot));
+      for (const [field, key] of PROFILE_FIELDS) {
+        if (field === 'reserve') {
+          assert.ok(Math.abs(p[key] - base[field]) <= PROFILE_SPREAD * 4 + 1e-9, `${id} ${field}`);
+        } else if (base[field] === 0) {
+          assert.equal(p[key], 0, `${id}: a ${field} of 0 stays 0`);
+        } else {
+          assert.ok(Math.abs(p[key] / base[field] - 1) <= PROFILE_SPREAD + 1e-9, `${id} ${field} ${p[key]} within ±6% of ${base[field]}`);
+        }
+      }
+      if (p.profWear !== makeDriverProfile(spec, profileSeedKey(77, 0)).profWear) differs = true;
+    }
+    assert.ok(differs, `${id}: bots of one class differ`);
+  }
+  assert.ok(CLASS_PROFILES.truck.ram > CLASS_PROFILES.suv.ram && CLASS_PROFILES.suv.ram > 0, 'trucks ram more than SUVs');
+  assert.ok(CLASS_PROFILES.street.ram === 0 && CLASS_PROFILES.rally.ram === 0, 'cars and compacts never ram');
+});
+
+check('the shared contact model gives the racer step\'s numbers', () => {
+  const w = (s) => Math.min(1.85, Math.max(0.65, s.weightFactor ?? 1));
+  for (const a of BENCH) {
+    for (const b of BENCH) {
+      const A = benchBuild(a).spec;
+      const B = benchBuild(b).spec;
+      for (const v of [0.5, 12, 40, 160]) {
+        const dmg = Math.min(27, Math.max(6, 5.65 + v * 0.182)) * Math.min(2.25, Math.max(0.4, w(B) / w(A))) * (1 - Math.min(0.7, Math.max(0, A.impactArmor ?? 0)));
+        assert.equal(vehicleImpactDamage(A, B, v), dmg, `damage ${a} <- ${b} at ${v}`);
+        assert.equal(vehicleImpactDeltaV(A, B, v), (v * 0.65 + 14) * (2 * (w(B) / (w(A) + w(B)))), `shove ${a} <- ${b} at ${v}`);
+      }
+    }
+  }
+});
+
+/**
+ * A car (`rammer`, AI) behind a slower one (`target`) on a wide paved loop. The target coasts on a
+ * fixed throttle unless `targetAi`. Returns the trace's ram decisions and the target's contact hits.
+ */
+function trafficScenario({ rammer = 'benchmark_lifted_truck', target = 'benchmark_street_car', gap = 34, side = 10, vR = 90, vT = 55, targetAi = false, setup = null, sec = 5, pit = null } = {}) {
+  const inPit = (s) => pit && (pit[0] < pit[1] ? s > pit[0] && s < pit[1] : s > pit[0] || s < pit[1]);
+  const { track } = makeFixtureTrack({ id: pit ? 'fx-traffic-pit' : 'fx-traffic', halfWidth: 60, wallOffset: 74, paint: ({ s }) => ({ surf: inPit(s) ? S.PIT_STRIP : S.PAVEMENT, h: 20 }) });
+  const g = track.getStartGrid(1)[0];
+  const place = (id, fwd, lat, v, slot) => {
+    const { build, spec } = benchBuild(id);
+    const h = g.heading;
+    const p = { x: g.x + Math.cos(h) * fwd - Math.sin(h) * lat, y: g.y + Math.sin(h) * fwd + Math.cos(h) * lat, heading: h };
+    const r = createRacer(spec, p, false, slot, restingHeightAt(track, p.x, p.y, h), spec.transmissionMode, { build, seed: 1 });
+    r.id = `C${slot}`;
+    r.startedRace = true;
+    r.speed = v;
+    r.vx = Math.cos(h) * v;
+    r.vy = Math.sin(h) * v;
+    initAIProfile(r, slot, 1.0, 1);
+    return r;
+  };
+  const R = place(rammer, 0, 0, vR, 0);
+  const Tg = place(target, gap, side, vT, 1);
+  if (setup) setup(R, Tg, track);
+  const world = { racers: [R, Tg], track, boulders: [], totalLaps: 1, raceTime: 0 };
+  const out = { commits: [], ends: [], hits: [], escaping: 0, escBoost: 0, firstEscape: null, track, start: g };
+  let tick = 0;
+  setAIDecisionObserver((racer, kind, d) => {
+    if (kind === 'traffic') {
+      for (const e of d.events) {
+        if (e.mode === 'ram') out.commits.push({ who: racer.id, ...e });
+        else if (e.mode === 'ram end') out.ends.push({ who: racer.id, ...e });
+      }
+    }
+    if (kind === 'controls' && racer === Tg && d.escaping) {
+      if (out.firstEscape === null) out.firstEscape = { tick, closing: Math.hypot(R.vx, R.vy) - Math.hypot(Tg.vx, Tg.vy) };
+      out.escaping += 1;
+      if (d.boost) out.escBoost += 1;
+    }
+  });
+  setDamageObserver((who, cause, amount) => { if (who === Tg && cause === DAMAGE_CAUSES.VEHICLE) out.hits.push(amount); });
+  try {
+    for (let t = 0; t < 60 * sec; t++) {
+      world.raceTime = t * DT;
+      tick = t;
+      stepWorld(world, (rr) => ((rr === Tg && !targetAi) ? neutralInput({ throttle: 0.45 }) : withManualShifts(rr, computeAIInput(rr, track, world.racers, null, DT, 1, []))));
+    }
+  } finally {
+    setAIDecisionObserver(null);
+    setDamageObserver(null);
+  }
+  return out;
+}
+
+check('a truck goes for a slower street car, hits it once and backs off', () => {
+  const run = trafficScenario();
+  assert.equal(run.commits.length, 1, `one ram commitment (cooldown after): ${JSON.stringify(run.commits)}`);
+  assert.equal(run.commits[0].who, 'C0');
+  assert.ok(run.ends.some((e) => e.why === 'contact'), `the ram made contact: ${JSON.stringify(run.ends)}`);
+  assert.equal(run.hits.length, 1, `one hit, no grinding: ${run.hits.map((h) => h.toFixed(1))}`);
+});
+
+check('no ram on world traffic, below the integrity floor or on a pit strip; a street car never rams', () => {
+  const world = trafficScenario({ setup: (R, Tg) => { Tg.worldTraffic = true; } });
+  assert.equal(world.commits.length, 0, 'world traffic is never a target');
+  const low = trafficScenario({ setup: (R) => { R.integrity = boostFloor(R.spec, 0, R.ai.profReserve) + 0.5; } });
+  assert.equal(low.commits.length, 0, `not at its integrity floor: ${JSON.stringify(low.commits)} ends ${JSON.stringify(low.ends)}`);
+  // Target out of reach at first, so the truck is on the pit strip when it closes in.
+  const len = guideCorridor(world.track, -1).len;
+  const s0 = guidePosition(world.track, -1, world.start.x, world.start.y, {}).s;
+  const pit = trafficScenario({ gap: 90, vT: 40, vR: 90, sec: 3, pit: [(s0 - 20 + len) % len, (s0 + 260) % len] });
+  assert.equal(pit.commits.length, 0, 'not on a pit strip');
+  assert.equal(pit.hits.length, 0, 'and no contact');
+  const street = trafficScenario({ rammer: 'benchmark_street_car' });
+  assert.equal(street.commits.length, 0, 'a street car never rams');
+});
+
+check('a street car boosts away from a truck closing behind', () => {
+  const run = trafficScenario({ targetAi: true, vT: 60, vR: 110, gap: 30, side: 0 });
+  assert.ok(run.escaping > 20, `the street car saw the truck coming (${run.escaping} ticks)`);
+  // It reacts while the truck is still gaining on it, not once it has already pulled away.
+  assert.ok(run.firstEscape.tick < 30 && run.firstEscape.closing > 0, `escape starts while the truck closes: ${JSON.stringify(run.firstEscape)}`);
+  assert.ok(run.escBoost > run.escaping * 0.5, `and boosted away (${run.escBoost} of ${run.escaping} ticks)`);
 });
 
 console.log(`\nai behaviour: ${passed} checks passed`);

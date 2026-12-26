@@ -88,10 +88,11 @@ export function expectedWearAhead(track, spec, s0, dist) {
 }
 
 /** Integrity this build keeps in hand when boosting, given the wear still ahead of it. */
-export function boostFloor(spec, wearAhead) {
+export function boostFloor(spec, wearAhead, reserveAdd = 0) {
   const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const liftArmor = clamp(spec.liftArmor ?? (lift * 0.78), 0, 0.92);
-  const reserve = BOOST_RESERVE_BASE - BOOST_RESERVE_ARMOR * liftArmor;
+  // reserveAdd: the driver profile's own reserve (ai/driver-profile.js), points.
+  const reserve = BOOST_RESERVE_BASE - BOOST_RESERVE_ARMOR * liftArmor + (reserveAdd || 0);
   return clamp(Math.round(reserve + Math.max(0, wearAhead || 0)), LOW_INTEGRITY_ACTION_FLOOR + 4, 90);
 }
 

@@ -40,6 +40,8 @@ import * as RouteBake from '../route-bake.js';
 import * as AiCorridor from '../ai/corridor.js';
 import * as AiLinePlanner from '../ai/line-planner.js';
 import * as AiBoostPolicy from '../ai/boost-policy.js';
+import * as AiDriverProfile from '../ai/driver-profile.js';
+import * as AiBehaviorContext from '../ai/behavior-context.js';
 import { getAllTemplates } from '../vehicle-templates.js';
 import { PHYSICS_REVISION } from './constants.js';
 
@@ -72,6 +74,8 @@ const RULE_MODULES = [
   ['ai-corridor', AiCorridor],
   ['ai-line-planner', AiLinePlanner],
   ['ai-boost-policy', AiBoostPolicy],
+  ['ai-driver-profile', AiDriverProfile],
+  ['ai-behavior-context', AiBehaviorContext],
   ['track', TrackModule],
   ['structures', Structures],
   ['dummy-cars', DummyCars],

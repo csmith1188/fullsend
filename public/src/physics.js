@@ -2595,6 +2595,29 @@ export function trailerWorldPose(racer) {
   return { x, y, heading, groundZ, angle };
 }
 
+/** Collision weight of a car (heavier cars budge less and take less damage). */
+function collisionWeight(spec) {
+  return clamp(spec?.weightFactor ?? 1.0, 0.65, 1.85);
+}
+
+/**
+ * Integrity a car-to-car hit at `closingSpeed` (wu/s along the contact normal) costs the car with
+ * `selfSpec`: 6..27 across ~1..50 MPH, times the other-to-self weight ratio and Impact Armor.
+ * The one formula resolveRacerCollisions applies and the AI predicts a contact with.
+ */
+export function vehicleImpactDamage(selfSpec, otherSpec, closingSpeed) {
+  const baseDamage = clamp(5.65 + Math.max(0, closingSpeed) * 0.182, 6, 27);
+  const impactMit = 1.0 - clamp(selfSpec?.impactArmor ?? 0, 0, 0.70);
+  return baseDamage * clamp(collisionWeight(otherSpec) / collisionWeight(selfSpec), 0.40, 2.25) * impactMit;
+}
+
+/** Speed change (wu/s, along the normal) a car-to-car hit at `closingSpeed` gives the car with `selfSpec`. */
+export function vehicleImpactDeltaV(selfSpec, otherSpec, closingSpeed) {
+  const wSelf = collisionWeight(selfSpec);
+  const wOther = collisionWeight(otherSpec);
+  return (Math.max(0, closingSpeed) * 0.65 + 14) * (2 * (wOther / (wSelf + wOther)));
+}
+
 export function resolveRacerCollisions(racers, particles, collisionEvents = null) {
   // Matches the projected visual SUV footprint (~9.5 world units wide)
   const minDist = 9.5;
@@ -2614,8 +2637,8 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
         const d = Math.sqrt(d2);
         const nx = dx / d;
         const ny = dy / d;
-        const wA = clamp(a.spec.weightFactor ?? 1.0, 0.65, 1.85);
-        const wB = clamp(b.spec.weightFactor ?? 1.0, 0.65, 1.85);
+        const wA = collisionWeight(a.spec);
+        const wB = collisionWeight(b.spec);
         const totalW = wA + wB;
         const shareA = wB / totalW;
         const shareB = wA / totalW;
@@ -2632,35 +2655,26 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
         const relNorm = rvx * nx + rvy * ny;
         if (relNorm < 0) {
           const impactSpeed = -relNorm;
-          const impulse = impactSpeed * 0.65 + 14;
-          const impulseA = impulse * (2 * shareA);
-          const impulseB = impulse * (2 * shareB);
+          const impulseA = vehicleImpactDeltaV(a.spec, b.spec, impactSpeed);
+          const impulseB = vehicleImpactDeltaV(b.spec, a.spec, impactSpeed);
           a.vx -= nx * impulseA;
           a.vy -= ny * impulseA;
           b.vx += nx * impulseB;
           b.vy += ny * impulseB;
 
-          // Car-to-car collision integrity damage (scales linearly from 6..27 across ~1..50 MPH closing speed,
-          // multiplied by opponent-to-self weight ratio and Impact Armor mitigation)
-          // Heavier vehicles take less damage; lighter vehicles take more damage.
-          const baseDamage = clamp(5.65 + impactSpeed * 0.182, 6, 27);
-
+          // Car-to-car collision integrity damage (vehicleImpactDamage): heavier vehicles take less.
           let dmgA = 0;
           let dmgB = 0;
 
           if (!a.worldNoDamage && !a.worldDrive && a.collisionDamageCooldown <= 0 && !a.finished) {
-            const impactMitA = 1.0 - clamp(a.spec.impactArmor ?? 0, 0, 0.70);
-            dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
-            dmgA = resolveDamage(a, dmgA, DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
+            dmgA = resolveDamage(a, vehicleImpactDamage(a.spec, b.spec, impactSpeed), DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
             a.collisionDamageCooldown = 0.22;
             a.rumble = Math.max(a.rumble, Math.min(4.2, 1.8 + dmgA * 0.16));
             if (a.integrity < 0) handleIntegrityDepleted(a, particles, DNF_REASONS.IMPACT);
           }
 
           if (!b.worldNoDamage && !b.worldDrive && b.collisionDamageCooldown <= 0 && !b.finished) {
-            const impactMitB = 1.0 - clamp(b.spec.impactArmor ?? 0, 0, 0.70);
-            dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
-            dmgB = resolveDamage(b, dmgB, DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
+            dmgB = resolveDamage(b, vehicleImpactDamage(b.spec, a.spec, impactSpeed), DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
             b.collisionDamageCooldown = 0.22;
             b.rumble = Math.max(b.rumble, Math.min(4.2, 1.8 + dmgB * 0.16));
             if (b.integrity < 0) handleIntegrityDepleted(b, particles, DNF_REASONS.IMPACT);

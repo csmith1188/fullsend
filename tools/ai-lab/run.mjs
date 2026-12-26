@@ -16,7 +16,8 @@
 // against the time and damage the section really took, surface occupancy, how much of the time a
 // Dirt Track groove was available in the legal corridor and the car was on it, frames outside every
 // legal corridor (not distance from the centreline), boost time and wear, damage by cause, stall
-// recoveries, pit healing, the result, the AI's tick cost and a motion digest (same seed and code =
+// recoveries, pit healing, in field mode ram commitments, rams that reached their target and contact
+// damage dealt and taken, the result, the AI's tick cost and a motion digest (same seed and code =
 // same digest; a behaviour-neutral change must keep it).
 
 import fs from 'node:fs';
@@ -167,6 +168,12 @@ function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain }) {
     bestProgress: -Infinity,
     bestTick: 0,
     stranded: false,
+    // Traffic (field mode): ram commitments, the ones that reached contact with their target, and
+    // contact damage this car dealt to others.
+    ramCommits: 0,
+    ramContacts: 0,
+    contactDealt: 0,
+    prevRamTarget: '',
   }));
   const byRacer = new Map(racers.map((r, i) => [r, i]));
   const digest = new MotionDigest();
@@ -207,7 +214,23 @@ function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain }) {
         return input;
       };
       if (field) {
-        worldStep.stepWorld({ racers, track, boulders: sharedBoulders, raceTime, totalLaps }, inputFor, { dt: DT, particles: [] });
+        const contacts = [];
+        worldStep.stepWorld({ racers, track, boulders: sharedBoulders, raceTime, totalLaps }, inputFor, { dt: DT, particles: [], collisionEvents: contacts });
+        for (const ev of contacts) {
+          const ia = byRacer.get(ev.a);
+          const ib = byRacer.get(ev.b);
+          if (ia !== undefined) stat[ia].contactDealt += ev.dmgB || 0;
+          if (ib !== undefined) stat[ib].contactDealt += ev.dmgA || 0;
+          for (const [me, other] of [[ev.a, ev.b], [ev.b, ev.a]]) {
+            const im = byRacer.get(me);
+            if (im !== undefined && stat[im].prevRamTarget && String(other.id) === stat[im].prevRamTarget) stat[im].ramContacts += 1;
+          }
+        }
+        racers.forEach((r, i) => {
+          const tgt = (r.ai && r.ai.ramTarget) || '';
+          if (tgt && tgt !== stat[i].prevRamTarget) stat[i].ramCommits += 1;
+          stat[i].prevRamTarget = tgt;
+        });
       } else {
         racers.forEach((r, i) => {
           worldStep.stepWorld({ racers: [r], track, boulders: ownBoulders[i], raceTime, totalLaps }, inputFor, { dt: DT, particles: [], collide: false });
@@ -387,6 +410,9 @@ function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain }) {
       pitHeal: round(s.pitHeal, 1),
       stallRecoveries: s.stallRecoveries,
       runups: s.runups,
+      ramCommits: s.ramCommits,
+      ramContacts: s.ramContacts,
+      contactDealt: round(s.contactDealt, 1),
       aiUsPerCall: round((s.aiMs * 1000) / Math.max(1, s.aiCalls), 1),
       sections: s.sections,
       runDigest,
@@ -466,6 +492,10 @@ function summarize(rows) {
       boostSec: round(mean(rs.map((r) => r.boostSec)), 1),
       boostWhileBrakingFrames: rs.reduce((a, r) => a + r.boostWhileBrakingFrames, 0),
       stallRecoveries: round(mean(rs.map((r) => r.stallRecoveries)), 1),
+      ramCommits: round(mean(rs.map((r) => r.ramCommits || 0)), 1),
+      ramContacts: round(mean(rs.map((r) => r.ramContacts || 0)), 1),
+      contactDealt: round(mean(rs.map((r) => r.contactDealt || 0)), 1),
+      contactTaken: round(mean(rs.map((r) => (r.damageByCause && r.damageByCause.vehicle) || 0)), 1),
       integrityEnd: round(mean(rs.map((r) => r.integrityEnd)), 1),
       aiUsPerCall: round(mean(rs.map((r) => r.aiUsPerCall)), 1),
       damageByCause: dmgCauses,
@@ -485,6 +515,9 @@ function printSummary(summary, compareTo = null) {
       + `  boost ${s.boostSec}s  end int ${s.integrityEnd}  stalls ${s.stallRecoveries}  off-corridor ${s.offCorridorShare}  ai ${s.aiUsPerCall}us`
       + (s.boostWhileBrakingFrames ? `  BOOST+BRAKE frames ${s.boostWhileBrakingFrames}` : '')
       + (s.dnf.length ? `  DNF ${s.dnf.join(',')}` : ''));
+    if (s.ramCommits || s.contactDealt || s.contactTaken) {
+      console.log(`   traffic: ram commits ${s.ramCommits} (contact ${s.ramContacts})  contact damage dealt ${s.contactDealt} taken ${s.contactTaken}`);
+    }
     console.log(`   damage ${Object.entries(s.damageByCause).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     for (const [bi, b] of Object.entries(s.branches)) {
       const cb = c && c.branches ? c.branches[bi] : null;

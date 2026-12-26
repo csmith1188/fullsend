@@ -113,6 +113,12 @@ export const PLAN_CAR_SEC = 0.6;
 /** wu/s below which another car counts as parked: a solid obstacle, not traffic. */
 export const PLAN_PARKED_SPEED = 6;
 export const PLAN_CAR_GAP = 13;
+/** Height difference (wu) over which another car cannot touch this one (resolveRacerCollisions). */
+export const PLAN_CAR_DZ = 10;
+/** wu around a ram target's predicted position over which the pull fades to nothing. */
+export const PLAN_RAM_GAP = 16;
+/** Stages (from the car) a lane intent (defend, yield, evade) applies to. */
+export const PLAN_LANE_STAGES = 3;
 /** Same radius resolveBoulderCollisions uses for a racer. */
 const RACER_RADIUS = 4.75;
 /** Measured share of boulders passed within racer + boulder radius + 6 wu that a bot hits (ai.js). */
@@ -341,6 +347,16 @@ function chordLateral(st, ax, ay, bx, by) {
  *   horizon      wu to plan over
  *   wearSec      seconds per point of integrity
  *   racers       other cars (traffic), boulders (live boulders)
+ *   passGap      × PLAN_CAR_GAP: the room this driver leaves other cars (driver profile)
+ *   traffic      Map(racer -> intent) from the driver's traffic decisions (ai.js):
+ *                  { mode: 'ram', pull }  seconds credited at the target's predicted position,
+ *                                         fading over PLAN_RAM_GAP (the DP takes the hit only
+ *                                         when the detour costs less than the pull)
+ *                  { mode: 'avoid', scale } × the ordinary car-in-the-way price
+ *                  { mode: 'lane', sec }   seconds per near stage (PLAN_LANE_STAGES) for a node in
+ *                                         line with that car (fading over the gap): negative
+ *                                         holds that line (defend), positive leaves it (yield,
+ *                                         evade a rammer behind)
  *   prev         previous plan { chain, step, lat[] } for the commitment cost
  *   pit          { s0, s1, lat, weight } main-loop pit strip to pull toward (weight s/wu/stage)
  *   pitAvoidSec  seconds per stage on a pit strip (the car wants to boost)
@@ -487,6 +503,8 @@ export function planLine(racer, track, opts) {
       const dx = o.x - x0;
       const dy = o.y - y0;
       if (dx * dx + dy * dy >= reach2) continue;
+      // A car on another level (a bridge over this road, the road under it) cannot be touched.
+      if (Math.abs((o.z || 0) - (racer.z || 0)) > PLAN_CAR_DZ) continue;
       if (o.finished || !(Math.abs(o.speed || 0) > PLAN_PARKED_SPEED)) {
         parked.push({ x: o.x, y: o.y, radius: RACER_RADIUS, groundZ: o.z || 0, height: o.spec ? getVehicleHeight(o.spec) : 8 });
       } else {
@@ -525,6 +543,8 @@ export function planLine(racer, track, opts) {
   }
   const hasStructures = Boolean(track.structures && track.structures.length && track.getStructureCollision);
   const vRef = Math.max(40, speed0);
+  const traffic = opts.traffic || null;
+  const carGap = PLAN_CAR_GAP * (opts.passGap ?? 1);
 
   // Node prices (per stage, per candidate).
   for (let k = 0; k < K; k++) {
@@ -557,13 +577,26 @@ export function planLine(racer, track, opts) {
           const pl = prevLatAt(sg);
           if (pl !== null) hazard += Math.abs(c.lat - pl) * PLAN_COMMIT_SEC_PER_WU * (1 - k / PLAN_COMMIT_STAGES);
         }
-        // Traffic at the time the car gets there.
+        // Traffic at the time the car gets there, priced by this driver's intent toward each car.
         const tAt = sg.d / vRef;
         for (const o of nearRacers) {
+          const intent = traffic ? traffic.get(o) : null;
+          if (intent && intent.mode === 'lane') {
+            if (k >= PLAN_LANE_STAGES) continue;
+            const oLat = (o.x - sg.st.x) * sg.st.nx + (o.y - sg.st.y) * sg.st.ny;
+            const dl = Math.abs(c.lat - oLat);
+            if (dl < carGap) hazard += intent.sec * (1 - dl / carGap);
+            continue;
+          }
           const px = o.x + (o.vx || 0) * tAt;
           const py = o.y + (o.vy || 0) * tAt;
           const d = Math.hypot(px - b.x, py - b.y);
-          if (d < PLAN_CAR_GAP) hazard += PLAN_CAR_SEC * (1 - d / PLAN_CAR_GAP);
+          if (intent && intent.mode === 'ram') {
+            if (d < PLAN_RAM_GAP) hazard -= intent.pull * (1 - d / PLAN_RAM_GAP);
+            continue;
+          }
+          const scale = intent && intent.mode === 'avoid' ? intent.scale : 1;
+          if (d < carGap) hazard += PLAN_CAR_SEC * scale * (1 - d / carGap);
         }
       }
       let vHold = nd.vHold;

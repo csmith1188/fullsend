@@ -34,6 +34,8 @@ function cloneRacerForSim(r, slotIdx, seed) {
       ? {
           ...r.ai,
           branchDecisions: r.ai.branchDecisions ? { ...r.ai.branchDecisions } : {},
+          branchDecisionIntegrity: r.ai.branchDecisionIntegrity ? { ...r.ai.branchDecisionIntegrity } : {},
+          ramCooldowns: r.ai.ramCooldowns ? { ...r.ai.ramCooldowns } : {},
         }
       : null,
     extrapolated: false,

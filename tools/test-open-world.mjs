@@ -23,7 +23,13 @@ import {
   isPitGirlTowLocked,
   PIT_GIRL_TOW_KEY,
 } from '../public/src/cargo.js';
-import { listDriveableLeaveBuilds, listUnloadableLeaveBuilds, makeMinivanBuild } from '../public/src/world-drive.js';
+import { listDriveableLeaveBuilds, listUnloadableLeaveBuilds, makeMinivanBuild, createWorldSimulation } from '../public/src/world-drive.js';
+import { readFileSync } from 'node:fs';
+import { loadServerTrack } from '../server/track-loader.mjs';
+import { stepRaceSimulation, hashSimulationState } from '../public/src/race-sim.js';
+import { setAIDecisionObserver, setAITraceTick } from '../public/src/ai/trace.js';
+import { WORLD_SPEED_CAP_MPH } from '../public/src/world-pois.js';
+import { SPEED_SCALE } from '../public/src/config.js';
 import { computeBuildStats, PARTS_CATALOG } from '../public/src/parts-data.js';
 import {
   TRAILER_HITCH_OFFSET,
@@ -259,6 +265,65 @@ assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds traile
   assert.equal(listUnloadableLeaveBuilds(at(17), isReady).length, 0, 'car in the locked tow does not block');
   assert.equal(listUnloadableLeaveBuilds(at(12, { ...car, parts: {} }), isReady).length, 0, 'loaded bare chassis does not block');
   assert.equal(listUnloadableLeaveBuilds(at(12, { ...car, stowedIn: null }), isReady).length, 0, 'unloaded car is not cargo');
+}
+
+// Cedar Valley traffic (AI default context): the world bots drive, never go for anyone, hold their
+// lane and the speed cap outside town, and the decision trace does not change the simulation.
+{
+  const data = JSON.parse(readFileSync(new URL('../custom-maps/master/track-data.json', import.meta.url), 'utf8'));
+  const assets = Object.fromEntries(Object.entries(data.assets).map(([k, f]) => [k, `../custom-maps/master/${f}`]));
+  const track = loadServerTrack({ ...data, id: 'master', isCustom: true, assets }, false);
+  const TICKS = 60 * 30;
+  const drive = (observer) => {
+    const sim = createWorldSimulation({ track, p1Build: makeMinivanBuild(), seed: 4242 });
+    assert.ok(sim.ok, sim.error);
+    const hashes = [];
+    setAIDecisionObserver(observer);
+    try {
+      for (let t = 0; t < TICKS; t++) {
+        setAITraceTick(t);
+        stepRaceSimulation(sim, { p1Input: null, isRacing: true });
+        hashes.push(hashSimulationState(sim));
+        if (observer) observer.tick?.(sim);
+      }
+    } finally {
+      setAIDecisionObserver(null);
+    }
+    return { sim, hashes };
+  };
+  const seen = { traffic: 0, ramCommits: 0, ramTargets: 0, overCap: 0, lockedTicks: 0, moved: 0 };
+  const startPos = new Map();
+  const observer = (racer, kind, d) => {
+    if (!racer.worldTraffic) return;
+    if (kind === 'traffic') {
+      seen.traffic += 1;
+      seen.ramCommits += d.events.filter((e) => e.mode === 'ram').length;
+    }
+  };
+  observer.tick = (sim) => {
+    for (const r of sim.racers) {
+      if (!r.worldTraffic) continue;
+      if (!startPos.has(r)) startPos.set(r, { x: r.x, y: r.y });
+      if (r.ai.ramTarget) seen.ramTargets += 1;
+      if (!r.worldInTown) {
+        seen.lockedTicks += 1;
+        // The cap lifts the throttle at the cap, so a car may roll a little over it, never far.
+        if (r.speed > WORLD_SPEED_CAP_MPH * SPEED_SCALE * 1.15) seen.overCap += 1;
+      }
+    }
+  };
+  const traced = drive(observer);
+  for (const r of traced.sim.racers) {
+    if (r.worldTraffic && Math.hypot(r.x - startPos.get(r).x, r.y - startPos.get(r).y) > 100) seen.moved += 1;
+  }
+  assert.ok(seen.moved >= 4, `world traffic drives (${seen.moved} cars moved)`);
+  assert.equal(seen.ramCommits, 0, 'world traffic never goes for anyone');
+  assert.equal(seen.ramTargets, 0, 'and never holds a ram target');
+  assert.ok(seen.lockedTicks > 0, 'some traffic is outside town');
+  assert.equal(seen.overCap, 0, 'traffic outside town keeps to the speed cap');
+  const plain = drive(null);
+  const first = plain.hashes.findIndex((h, i) => h !== traced.hashes[i]);
+  assert.equal(first, -1, `traced and untraced Cedar Valley differ from tick ${first + 1}`);
 }
 
 console.log('open world checks passed');
