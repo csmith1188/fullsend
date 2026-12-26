@@ -1426,6 +1426,46 @@ export class RetroAudioEngine {
   // -------------------------------------------------------------------------
   // 16-Bit Menu Sounds
   // -------------------------------------------------------------------------
+  /** Low rumble plus a crack, used after a storm lightning flash. */
+  playThunder(intensity = 1) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const peak = Math.max(0.25, Math.min(1, Number(intensity) || 1));
+    const now = this.ctx.currentTime;
+    const dur = 0.85 + peak * 0.7;
+
+    const crack = this.ctx.createBufferSource();
+    crack.buffer = this.noiseBuffer;
+    const crackFilter = this.ctx.createBiquadFilter();
+    crackFilter.type = 'bandpass';
+    crackFilter.frequency.setValueAtTime(900 + peak * 700, now);
+    crackFilter.Q.value = 0.8;
+    const crackGain = this.ctx.createGain();
+    crackGain.gain.setValueAtTime(0.0001, now);
+    crackGain.gain.linearRampToValueAtTime(0.16 * peak, now + 0.012);
+    crackGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    crack.connect(crackFilter);
+    crackFilter.connect(crackGain);
+    crackGain.connect(this.sfxBus || this.masterGain);
+    crack.start(now, Math.random() * 0.4, 0.22);
+
+    const rumble = this.ctx.createBufferSource();
+    rumble.buffer = this.noiseBuffer;
+    const rumbleFilter = this.ctx.createBiquadFilter();
+    rumbleFilter.type = 'lowpass';
+    rumbleFilter.frequency.setValueAtTime(180, now);
+    rumbleFilter.frequency.exponentialRampToValueAtTime(70, now + dur);
+    const rumbleGain = this.ctx.createGain();
+    rumbleGain.gain.setValueAtTime(0.0001, now);
+    rumbleGain.gain.linearRampToValueAtTime(0.22 * peak, now + 0.06);
+    rumbleGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    rumble.connect(rumbleFilter);
+    rumbleFilter.connect(rumbleGain);
+    rumbleGain.connect(this.sfxBus || this.masterGain);
+    rumble.start(now, Math.random() * 0.3, dur + 0.02);
+
+    this._playTone({ freq: 62, endFreq: 38, duration: dur * 0.85, volume: 0.12 * peak, wave: 'square' });
+  }
+
   playMenuMove() {
     const nowMs = performance.now();
     if (nowMs - this.lastMoveSoundAt < 45) return;

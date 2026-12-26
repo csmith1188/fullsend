@@ -502,7 +502,7 @@ async function ensureMapRivalsSeeded(mapId, weather = 'clear') {
 
   const basePar = MAP_PAR_TIMES[mapId] || 68;
   const par = basePar * (WEATHER_PAR_MULT[w] || 1.0);
-  const wetFlag = w === 'rain' || w === 'hell' ? 1 : 0;
+  const wetFlag = w === 'rain' ? 1 : 0;
   const rivals = [
     { name: 'APEX GHOST', build: 'PRO SPEC', time: par * 0.94 },
     { name: 'RALLY ACE', build: 'BAJA PRO', time: par * 1.00 },

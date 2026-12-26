@@ -66,6 +66,11 @@ const allKinds = (state) => (state.career.morningReport?.events || []).map((e) =
   const state = makeDefaultPlayerSave();
   state.career.day = 6; // June 6 is Friday (June 1 = Sunday)
   state.career.hour = 20;
+  state.career.weatherForecastVersion = WEATHER_FORECAST_VERSION;
+  state.career.weatherForecast = [
+    { month: 6, day: 6, yearOffset: 0, rain: false, storm: false, snow: false },
+    { month: 6, day: 7, yearOffset: 0, rain: false, storm: false, snow: false },
+  ];
   state.career.pendingShipments = [{
     id: 'ship1', kind: 'part', payload: null, arriveMonth: 6, arriveDay: 7, arriveYearOffset: 0,
   }];
@@ -81,6 +86,12 @@ const allKinds = (state) => (state.career.morningReport?.events || []).map((e) =
   const state = makeDefaultPlayerSave();
   state.career.day = 6;
   state.career.hour = 20;
+  state.career.weatherForecastVersion = WEATHER_FORECAST_VERSION;
+  state.career.weatherForecast = [
+    { month: 6, day: 6, yearOffset: 0, rain: false, storm: false, snow: false },
+    { month: 6, day: 7, yearOffset: 0, rain: false, storm: false, snow: false },
+    { month: 6, day: 8, yearOffset: 0, rain: false, storm: false, snow: false },
+  ];
   logCareerEvent(state.career, { kind: 'contest', title: 'CONTEST WON', text: 'won' });
   advanceCareerDayOnState(state); // -> Sat
   assert.deepEqual(kinds(state), ['contest', 'tournamentDay']);
@@ -111,7 +122,7 @@ const allKinds = (state) => (state.career.morningReport?.events || []).map((e) =
   ];
   advanceCareerDayOnState(state); // -> June 2 (rain)
   assert.equal(state.career.weatherForecast.length, 8);
-  assert.deepEqual(state.career.weatherForecast[0], { month: 6, day: 2, yearOffset: 0, rain: true });
+  assert.deepEqual(state.career.weatherForecast[0], { month: 6, day: 2, yearOffset: 0, rain: true, storm: false, snow: false });
   assert.deepEqual(state.career.weatherForecast.at(-1).day, 9);
   assert.ok(allKinds(state).includes('rainToday'));
   advanceCareerDayOnState(state); // -> June 3 (dry), unacked rain item dropped as stale

@@ -6,12 +6,13 @@
 // - Single-draw rain streaks + 2D #hud-canvas overlay for crisp pixel HUD & online nameplates
 // - Automatic fallback to 2D Canvas Mode7Renderer when WebGL 2 is unavailable
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId, applyLightningFlash } from './config.js';
 import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { trailerWorldPose } from './physics.js';
+import { snowCoverSheet } from './weather-look.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTextureVersion } from './structure-textures.js';
 import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
@@ -28,7 +29,7 @@ import {
   LAMP_GAIN,
   LIGHT_POST_VISUAL_RADIUS,
 } from './light-post-render.js';
-import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, getSkyLayers, skyTopColor, skyLayerScroll } from './sky-layers.js';
+import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, AURORA_PARALLAX, getSkyLayers, skyLayersForWeather, skyAllowsAurora, skyTopColor, skyLayerScroll } from './sky-layers.js';
 import { viewRollTransform } from './screen-project.js';
 
 const Z_NEAR = 4.0;
@@ -59,7 +60,7 @@ const LIGHTBAR_INV_COS_SPAN = 1 / (1 - LIGHTBAR_COS_HALF_SQ);
 
 const BILLBOARD_STRIDE = 13; // x, y, z, u, v, r, g, b, a, shade, warm, white, fog
 const MAX_BATCH_QUADS = 1024;
-const MAX_RAIN_DROPS = 96;
+const MAX_RAIN_DROPS = 192;
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -209,6 +210,8 @@ uniform float uMaxHeight;
 uniform float uInvMaxH;
 uniform float uWavePhase;
 uniform float uIsRain;
+uniform float uIsIce;
+uniform float uIsHell;
 uniform float uAmbient;
 uniform float uFogStart;
 uniform float uFogRange;
@@ -288,10 +291,22 @@ void main() {
   if (isWater) {
     float waterDepth = waterH - terrainH;
     float depthT = min(1.0, waterDepth / 2.4);
-    float ripple = sin(hitIpos.x * 0.24 + hitIpos.y * 0.16 + uWavePhase) * 0.5
+    float ripple = uIsIce > 0.5 ? 0.0 : sin(hitIpos.x * 0.24 + hitIpos.y * 0.16 + uWavePhase) * 0.5
                  + cos(hitIpos.x * 0.14 - hitIpos.y * 0.28 - uWavePhase * 0.8) * 0.5;
     float glint = ripple > 0.62 ? (ripple - 0.62) * 58.0 : 0.0;
-    if (uIsRain > 0.5) {
+    if (uIsIce > 0.5) {
+      baseCol = vec3(
+        214.0 + (1.0 - depthT) * 18.0,
+        228.0 + (1.0 - depthT) * 14.0,
+        236.0 + (1.0 - depthT) * 10.0
+      ) / 255.0;
+    } else if (uIsHell > 0.5) {
+      baseCol = vec3(
+        148.0 + (1.0 - depthT) * 40.0 + ripple * 8.0,
+        22.0 + (1.0 - depthT) * 10.0 + ripple * 4.0,
+        18.0 + (1.0 - depthT) * 8.0 + ripple * 3.0
+      ) / 255.0;
+    } else if (uIsRain > 0.5) {
       baseCol = vec3(
         34.0 + (1.0 - depthT) * 26.0 + ripple * 8.0 + glint * 0.5,
         62.0 + (1.0 - depthT) * 34.0 + ripple * 10.0 + glint * 0.6,
@@ -825,6 +840,8 @@ export class WebGLMode7Renderer {
       uInvMaxH: gl.getUniformLocation(tp, 'uInvMaxH'),
       uWavePhase: gl.getUniformLocation(tp, 'uWavePhase'),
       uIsRain: gl.getUniformLocation(tp, 'uIsRain'),
+      uIsIce: gl.getUniformLocation(tp, 'uIsIce'),
+      uIsHell: gl.getUniformLocation(tp, 'uIsHell'),
       uAmbient: gl.getUniformLocation(tp, 'uAmbient'),
       uFogStart: gl.getUniformLocation(tp, 'uFogStart'),
       uFogRange: gl.getUniformLocation(tp, 'uFogRange'),
@@ -1023,36 +1040,93 @@ export class WebGLMode7Renderer {
     this.skyTextures = null;
   }
 
-  /** Upload the parallax sky layers once they are loaded: { weatherId: { layerId: texture } }. */
+  _deleteSkyTextureSet(variant) {
+    const gl = this.gl;
+    if (!variant) return;
+    if (typeof WebGLTexture !== 'undefined' && variant instanceof WebGLTexture) {
+      gl.deleteTexture(variant);
+      return;
+    }
+    if (Array.isArray(variant)) {
+      for (const item of variant) this._deleteSkyTextureSet(item);
+      return;
+    }
+    for (const tex of Object.values(variant)) gl.deleteTexture(tex);
+  }
+
+  _uploadSkyCanvas(canvas) {
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  _uploadSkyVariant(variant) {
+    const gl = this.gl;
+    const textures = {};
+    for (const layer of SKY_LAYERS) {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, variant[layer.id]);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      textures[layer.id] = tex;
+    }
+    return textures;
+  }
+
+  /** Upload the parallax sky layers once they are loaded: weather variants plus moon-phase arrays. */
   _getSkyTextures() {
     const sky = getSkyLayers();
     if (sky === this._skyLayersSource) return this.skyTextures;
     const gl = this.gl;
     if (this.skyTextures) {
-      for (const variant of Object.values(this.skyTextures)) {
-        for (const tex of Object.values(variant)) gl.deleteTexture(tex);
-      }
+      for (const variant of Object.values(this.skyTextures)) this._deleteSkyTextureSet(variant);
     }
     this._skyLayersSource = sky;
     this.skyTextures = null;
     if (!sky) return null;
     this.skyTextures = {};
     for (const [weatherId, variant] of Object.entries(sky)) {
-      const textures = {};
-      for (const layer of SKY_LAYERS) {
-        const tex = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, variant[layer.id]);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        textures[layer.id] = tex;
+      if (weatherId === 'aurora') continue;
+      if (Array.isArray(variant)) {
+        this.skyTextures[weatherId] = variant.map((phase) => this._uploadSkyVariant(phase));
+      } else if (variant && variant.sky) {
+        this.skyTextures[weatherId] = this._uploadSkyVariant(variant);
       }
-      this.skyTextures[weatherId] = textures;
     }
+    if (sky.aurora) this.skyTextures.aurora = this._uploadSkyCanvas(sky.aurora);
     return this.skyTextures;
+  }
+
+  _skyTextureVariant(skyTextures, weatherId, moonPhase) {
+    const phaseKey = weatherId === 'night'
+      ? 'nightPhases'
+      : weatherId === 'rainNight'
+        ? 'rainNightPhases'
+        : weatherId === 'stormNight'
+          ? 'stormNightPhases'
+          : weatherId === 'snowNight'
+            ? 'snowNightPhases'
+            : weatherId === 'snowStormNight'
+              ? 'snowStormNightPhases'
+              : null;
+    const entry = (phaseKey && skyTextures[phaseKey]) || skyTextures[weatherId];
+    if (Array.isArray(entry)) {
+      const n = entry.length;
+      const i = ((Math.round(Number(moonPhase) || 0) % n) + n) % n;
+      return entry[i] || entry[0];
+    }
+    return entry;
   }
 
   _getSpriteTexture(source) {
@@ -1405,11 +1479,17 @@ export class WebGLMode7Renderer {
       this.setMapAssets(this.assets, waterLevelMap);
     }
 
-    const weatherMode = blendDaylight(
-      getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
-      options ? options.daylight : null
+    const weatherMode = applyLightningFlash(
+      blendDaylight(
+        getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
+        options ? options.daylight : null,
+        options && options.moonIllumination
+      ),
+      options && options.lightningFlash
     );
     const isRain = weatherMode.isRain;
+    const isSnow = Boolean(weatherMode.isSnow || weatherMode.id === 'snow' || weatherMode.id === 'snowstorm');
+    const isStorm = Boolean(weatherMode.isStorm || weatherMode.id === 'storm' || weatherMode.id === 'snowstorm');
     const vpX = viewport ? viewport.x : 0;
     const vpY = viewport ? viewport.y : 0;
     const vpW = viewport ? viewport.w : SCREEN_W;
@@ -1472,12 +1552,15 @@ export class WebGLMode7Renderer {
     const skyTextures = this._getSkyTextures();
     // Crossfade day ↔ night per layer with the same daylight factor as terrain lighting.
     const nightAlpha = daySkyId === nightSkyId ? 0 : 1 - daylight;
+    const moonPhase = options && options.moonPhase;
+    const daySky = sky ? (skyLayersForWeather(sky, daySkyId, moonPhase) || sky.clear) : null;
+    const nightSky = sky ? (skyLayersForWeather(sky, nightSkyId, moonPhase) || sky.night) : null;
     const daySkyKey = sky && sky[daySkyId] ? daySkyId : 'clear';
     const nightSkyKey = sky && sky[nightSkyId] ? nightSkyId : 'night';
 
     if (skyTopY > 0) {
       const topRgb = sky
-        ? skyTopColor(sky[daySkyKey], sky[nightSkyKey], nightAlpha).map((c) => c / 255)
+        ? skyTopColor(daySky, nightSky, nightAlpha).map((c) => c / 255)
         : parseCssColor(weatherMode.skyTopFill);
       const y1Ndc = 1.0 - (skyTopY / vpH) * 2.0;
       this._pushQuad(
@@ -1504,10 +1587,18 @@ export class WebGLMode7Renderer {
       };
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      const dayTex = this._skyTextureVariant(skyTextures, daySkyKey, moonPhase);
+      const nightTex = this._skyTextureVariant(skyTextures, nightSkyKey, moonPhase);
+      const auroraAlpha = skyAllowsAurora(daySkyId)
+        ? Math.max(0, Math.min(1, Number(options && options.auroraOpacity) || 0))
+        : 0;
       for (const layer of SKY_LAYERS) {
         const u0 = skyLayerScroll(camera.angle, layer.parallax) / SKY_STRIP_W;
-        if (nightAlpha < 0.999) pushSky(skyTextures[daySkyKey][layer.id], u0, 1.0);
-        if (nightAlpha > 0.001) pushSky(skyTextures[nightSkyKey][layer.id], u0, nightAlpha);
+        if (nightAlpha < 0.999) pushSky(dayTex[layer.id], u0, 1.0);
+        if (nightAlpha > 0.001) pushSky(nightTex[layer.id], u0, nightAlpha);
+        if (layer.id === 'sky' && auroraAlpha > 0.001 && skyTextures.aurora) {
+          pushSky(skyTextures.aurora, skyLayerScroll(camera.angle, AURORA_PARALLAX) / SKY_STRIP_W, auroraAlpha);
+        }
       }
       this._flushQuads();
       gl.disable(gl.BLEND);
@@ -1548,6 +1639,8 @@ export class WebGLMode7Renderer {
     gl.uniform1f(this.tLoc.uInvMaxH, 0.22 / this.maxHeight);
     gl.uniform1f(this.tLoc.uWavePhase, timeSec * 2.6);
     gl.uniform1f(this.tLoc.uIsRain, isRain ? 1.0 : 0.0);
+    gl.uniform1f(this.tLoc.uIsIce, (weatherMode.id === 'snow' || weatherMode.id === 'snowstorm') ? 1.0 : 0.0);
+    gl.uniform1f(this.tLoc.uIsHell, weatherMode.id === 'hell' ? 1.0 : 0.0);
     gl.uniform1f(this.tLoc.uAmbient, weatherMode.ambient);
     gl.uniform1f(this.tLoc.uFogStart, MODE7.fogStart);
     gl.uniform1f(this.tLoc.uFogRange, MODE7.fogEnd - MODE7.fogStart);
@@ -1640,7 +1733,12 @@ export class WebGLMode7Renderer {
     // 5. Falling Rain Streaks Overlay
     // -----------------------------------------------------------------------
     if (isRain) {
-      this._renderRainOverlay(vpW, vpH, camera.angle, timeSec, weatherMode.id === 'hell');
+      this._renderRainOverlay(vpW, vpH, camera.angle, timeSec, isStorm);
+    } else if (isSnow) {
+      this._renderSnowOverlay(vpW, vpH, camera.angle, timeSec, weatherMode.id === 'snowstorm');
+    }
+    if (weatherMode.lightningFlash > 0.001) {
+      this._renderLightningFlash(vpW, vpH, weatherMode.lightningFlash);
     }
 
     // -----------------------------------------------------------------------
@@ -1696,9 +1794,10 @@ export class WebGLMode7Renderer {
 
     // Collect scenery sprites
     if (scenery && scenery.length > 0) {
-      const bSheet = this.assets.boulderSheet;
-      const tSheet = this.assets.treeSheet;
-      const gSheet = this.assets.grassTuftSheet;
+      const snowId = weatherMode && weatherMode.id;
+      const bSheet = snowCoverSheet(this.assets.boulderSheet, snowId);
+      const tSheet = snowCoverSheet(this.assets.treeSheet, snowId);
+      const gSheet = snowCoverSheet(this.assets.grassTuftSheet, snowId);
       for (let i = 0; i < scenery.length; i++) {
         const s = scenery[i];
         const dx = s.x - camX;
@@ -1935,7 +2034,7 @@ export class WebGLMode7Renderer {
         );
       } else if (item.kind === 'boulder') {
         const b = item.boulder;
-        const bSheet = this.assets.boulderSheet;
+        const bSheet = snowCoverSheet(this.assets.boulderSheet, weatherMode && weatherMode.id);
         const dw = bSheet.frameW * item.scale * b.size;
         const dh = bSheet.frameH * item.scale * b.size;
         const drawX = Math.round(item.sx - dw * 0.5);
@@ -2500,10 +2599,34 @@ export class WebGLMode7Renderer {
     this._flushQuads();
   }
 
-  _renderRainOverlay(vpW, vpH, camAngle, timeSec, isHell = false) {
+  _renderLightningFlash(vpW, vpH, flash) {
     const gl = this.gl;
-    const dropCount = vpH < SCREEN_H * 0.75 ? 48 : 84;
-    const driftX = (camAngle * 55) % vpW;
+    const a = 0.18 + Math.max(0, Math.min(1, flash)) * 0.42;
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.billboardProg);
+    gl.uniform1i(this.bLoc.uTex, 0);
+    this._pushQuad(
+      this.whiteTex,
+      -1.0, 1.0, 1.0, -1.0, 0.0,
+      0, 0, 1, 1,
+      0.925, 0.957, 1.0, a,
+      1.0, 0.0, 0.0, 0.0
+    );
+    this._flushQuads();
+  }
+
+  _renderRainOverlay(vpW, vpH, camAngle, timeSec, storm = false) {
+    const gl = this.gl;
+    const dropCount = Math.min(
+      MAX_RAIN_DROPS,
+      storm
+        ? (vpH < SCREEN_H * 0.75 ? 92 : 156)
+        : (vpH < SCREEN_H * 0.75 ? 48 : 84)
+    );
+    const driftX = (camAngle * (storm ? 78 : 55)) % vpW;
     const invW = 2.0 / vpW;
     const invH = 2.0 / vpH;
     const d = this.rainData;
@@ -2512,22 +2635,20 @@ export class WebGLMode7Renderer {
     for (let i = 0; i < dropCount; i++) {
       const seed = (i * 2654435761) >>> 0;
       const layer = (seed & 3) === 0 ? 1 : 0;
-      const speed = layer ? 420 : 290;
-      const len = layer ? 11 : 7;
-      const slant = layer ? -3.2 : -2.2;
+      const speed = storm ? (layer ? 560 : 390) : (layer ? 420 : 290);
+      const len = storm ? (layer ? 16 : 11) : (layer ? 11 : 7);
+      const slant = storm ? (layer ? -4.4 : -3.1) : (layer ? -3.2 : -2.2);
       const baseX = ((seed >>> 4) % vpW) + driftX;
       const baseY = ((seed >>> 14) % vpH) + timeSec * speed;
       const x = ((baseX % vpW) + vpW) % vpW;
       const y = ((baseY % (vpH + 16)) + (vpH + 16)) % (vpH + 16) - 8;
 
       let r, g, b, a;
-      if (isHell) {
-        if (layer) { r = 150 / 255; g = 175 / 255; b = 210 / 255; a = 0.34; }
-        else { r = 110 / 255; g = 136 / 255; b = 170 / 255; a = 0.20; }
-      } else {
-        if (layer) { r = 205 / 255; g = 228 / 255; b = 1.0; a = 0.42; }
-        else { r = 175 / 255; g = 208 / 255; b = 242 / 255; a = 0.25; }
-      }
+      if (storm) {
+        if (layer) { r = 214 / 255; g = 230 / 255; b = 1.0; a = 0.58; }
+        else { r = 176 / 255; g = 206 / 255; b = 240 / 255; a = 0.36; }
+      } else if (layer) { r = 205 / 255; g = 228 / 255; b = 1.0; a = 0.42; }
+      else { r = 175 / 255; g = 208 / 255; b = 242 / 255; a = 0.25; }
 
       const x0 = x * invW - 1.0;
       const y0 = 1.0 - y * invH;
@@ -2548,6 +2669,51 @@ export class WebGLMode7Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.rainVbo);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, d.subarray(0, dropCount * 12));
     gl.drawArrays(gl.LINES, 0, dropCount * 2);
+  }
+
+  _renderSnowOverlay(vpW, vpH, camAngle, timeSec, storm = false) {
+    const gl = this.gl;
+    const flakeCount = Math.min(
+      MAX_RAIN_DROPS,
+      storm
+        ? (vpH < SCREEN_H * 0.75 ? 110 : 190)
+        : (vpH < SCREEN_H * 0.75 ? 56 : 96)
+    );
+    const driftX = (camAngle * (storm ? 46 : 28)) % vpW;
+    const invW = 2.0 / vpW;
+    const invH = 2.0 / vpH;
+    const d = this.rainData;
+    let o = 0;
+    for (let i = 0; i < flakeCount; i++) {
+      const seed = (i * 2654435761) >>> 0;
+      const layer = (seed & 3) === 0 ? 1 : 0;
+      const speed = storm ? (layer ? 150 : 95) : (layer ? 78 : 48);
+      const sway = Math.sin(timeSec * (storm ? 2.4 : 1.4) + i) * (layer ? 7 : 4);
+      const baseX = ((seed >>> 4) % vpW) + driftX + sway;
+      const baseY = ((seed >>> 14) % vpH) + timeSec * speed;
+      const x = ((baseX % vpW) + vpW) % vpW;
+      const y = ((baseY % (vpH + 8)) + (vpH + 8)) % (vpH + 8) - 4;
+      const size = storm ? (layer ? 2.2 : 1.4) : (layer ? 1.6 : 1.1);
+      const r = layer ? 0.96 : 0.86;
+      const g = layer ? 0.98 : 0.92;
+      const b = 1.0;
+      const a = layer ? 0.86 : 0.55;
+      const x0 = x * invW - 1.0;
+      const y0 = 1.0 - y * invH;
+      const x1 = (x + size) * invW - 1.0;
+      const y1 = 1.0 - (y + size) * invH;
+      d[o++] = x0; d[o++] = y0; d[o++] = r; d[o++] = g; d[o++] = b; d[o++] = a;
+      d[o++] = x1; d[o++] = y1; d[o++] = r; d[o++] = g; d[o++] = b; d[o++] = a;
+    }
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.rainProg);
+    gl.bindVertexArray(this.rainVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.rainVbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, d.subarray(0, flakeCount * 12));
+    gl.drawArrays(gl.LINES, 0, flakeCount * 2);
   }
 }
 

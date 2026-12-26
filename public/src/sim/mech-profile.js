@@ -156,7 +156,7 @@ export function mechDiff(profile) {
 export const MECH_GRIP_GROUP = Object.freeze({
   PAVEMENT: 'gripPaved', START_FINISH: 'gripPaved', PIT_STRIP: 'gripPaved', BOOST: 'gripPaved',
   DIRT_TRACK: 'gripLoose', DIRT: 'gripLoose', ROCKS: 'gripLoose', OFFROAD: 'gripLoose', GRASS: 'gripLoose',
-  MUD: 'gripMud', WATER: 'gripMud',
+  MUD: 'gripMud', WATER: 'gripMud', ICE: 'gripMud',
 });
 
 /** Tyre grip multiplier for a surface from a spec (1 when the spec has no profile). */

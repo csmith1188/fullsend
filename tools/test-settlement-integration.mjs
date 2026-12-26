@@ -142,7 +142,7 @@ function manualHarnessInput(racer, raw) {
 }
 
 function simulateDescriptorToFinish(descriptor, { maxTicks = 60 * 240, forceBreakCount = 0, forfeitAtTick = null } = {}) {
-  const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
+  const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain), descriptor.weather);
   const sim = createRaceSimulation(descriptor, track);
   assert.equal(sim.ok, true, `createRaceSimulation failed: ${sim.error}`);
 

@@ -1,44 +1,40 @@
-Not enough integrity damage over rough ground and moguls
-Not enough drop damage is probably why
-Cars are dominant on road, and just as good offroad, except for handling
-Trucks have non-speed benefits, which don't matter because they don't take damage and there are no cars nearby to hit
-Boulder hitting is good, though
-Trucks should drift less and boost more
-Trucks should be much better at climbing hills but aren't
+# Test
+- Integrity Damage, lift armor
+- Part strength
+- AI choices, pathfinging, difficulty, combat
 
-AI needs total overhual
-https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
+- Wall remove/height
+- Moon phase/lighting
+- Rearview mirror
+- Northern Lights
+- Hell Sky
+- Storm w/ lightning
+- SNow/storm
+- weather spawning
+- Add bots
 
 # Bugs
-- Fix/remove walls, then: Button to extrude walls up X amount, level with peak.
 - Login tab behavior
-- Bots need to be much much harder with rubber banding
 
 # Parts
-- bump steer
-- required, non-slot parts (radiator, custom exhaust sounds)
 - LSD
 - Selectable locker
-- Non-slot parts (required but not performance), like radiator/exhaust
+- https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
-- Rear-view/side mirrors
+- Debug. enter "pratice"
 
 - Finish Master Map
 - Finish all Green Circles
-
   - Velocity flats dirt trail
   - Grand Endurance
   - Switchback Gorge
 - Finish all Blue Squares
 - Finish all Black Diamonds
-
 - Have to pick up builds from neighborhood (need to finish master map first)
+
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
 - Formbear
-- snow! (white grass, blue mud for ice)
-- moon cycles for lighting
-- Literal, Actual, Hell
 - Dialogoue graphics/windows and exposition cutscenes
 - Event gates / 3d Cutscene / camera maker suite
 - Other types of events:

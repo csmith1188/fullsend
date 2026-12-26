@@ -7,6 +7,7 @@ import {
   SCENERY_COLORS,
   SCENERY_TYPES,
   WALL_HEIGHT,
+  MAX_TERRAIN_HEIGHT,
   buildTrackSpline,
   buildBranchSpline,
   getBranchTerrainMix,
@@ -23,6 +24,23 @@ import {
 } from './road-grade.js';
 
 export { getPointBank, SPLINE_BANK_MAX } from './road-grade.js';
+
+/** Ratio wall height at Max Height 44 (same units as the spline Wall Height input). */
+export const DEFAULT_WALL_HEIGHT = WALL_HEIGHT;
+export const WALL_HEIGHT_REF_MAX = MAX_TERRAIN_HEIGHT;
+export const WALL_HEIGHT_MAX = 40;
+
+export function ratioWallHeight(mapDef) {
+  const n = Number(mapDef && mapDef.wallHeight);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_WALL_HEIGHT;
+  return Math.min(WALL_HEIGHT_MAX, n);
+}
+
+/** World-unit wall rise: stored ratio × (maxHeight / 44). */
+export function wallHeightWorld(mapDef) {
+  const maxH = Number(mapDef && mapDef.maxHeight) || WALL_HEIGHT_REF_MAX;
+  return ratioWallHeight(mapDef) * (maxH / WALL_HEIGHT_REF_MAX);
+}
 
 export const SURFACE_PALETTE = [
   { type: SURFACE_TYPES.PAVEMENT, label: 'Pavement', color: '#4040ff', rgb: SURFACE_COLORS.PAVEMENT },
@@ -2232,7 +2250,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
             const cyp = best.ay + best.vy * f;
             rimH = bilinear(src, w, h, cxp + nx * side * rimD, cyp + ny * side * rimD);
           }
-          gradedHeight(profile, arcLen, d, side, hw, wo, srcH, rimH, band > 0, WALL_HEIGHT, r);
+          gradedHeight(profile, arcLen, d, side, hw, wo, srcH, rimH, band > 0, wallHeightWorld(mapDef), r);
           if (r.region === REGION.NONE) continue;
 
           // Overlap with other splines.
@@ -2449,6 +2467,141 @@ function gradeRequestedCut(res) {
   return host ? normalizeGrade(host.grade).cutDepth : 0;
 }
 
+const WALL_REMOVE_PAD = 4;
+const WALL_REMOVE_ITERS = 256;
+const WALL_REMOVE_EPS = 0.01;
+const WALL_REMOVE_NEIGHBORS = [
+  [-1, 0], [1, 0], [0, -1], [0, 1],
+  [-1, -1], [1, -1], [-1, 1], [1, 1],
+];
+
+function splineSegsForTarget(mapDef, target, wallThick) {
+  const geo = getSplineGeometry(mapDef, target);
+  if (!geo || geo.pts.length < 2) return null;
+  return {
+    geo,
+    segs: buildSplineSegments(geo.pts, geo.closed, geo.defHalfW, geo.defWallOff, geo.defMix, wallThick),
+  };
+}
+
+function otherSplineSegLists(mapDef, target, wallThick) {
+  const lists = [];
+  const isBranch = typeof target === 'string' && target.startsWith('branch:');
+  const branchIdx = isBranch ? Number(target.slice(7)) : -1;
+  if (isBranch) {
+    const main = splineSegsForTarget(mapDef, 'main', wallThick);
+    if (main) lists.push(main.segs);
+  }
+  const branches = mapDef.branches || [];
+  for (let i = 0; i < branches.length; i++) {
+    if (isBranch && i === branchIdx) continue;
+    const other = splineSegsForTarget(mapDef, `branch:${i}`, wallThick);
+    if (other) lists.push(other.segs);
+  }
+  return lists;
+}
+
+/**
+ * Flatten WALL heights that belong to `target` (`main` | `branch:<idx>`).
+ * Non-wall heights stay fixed; wall pixels are filled by neighbor averaging so a ridge
+ * blends into the surrounding ground. Surface / visual paint is unchanged.
+ * Returns { rect, count }.
+ */
+export function removeSplineWallHeights(state, target = 'main') {
+  const { width: w, height: h, mapDef, heightFloat } = state;
+  const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
+  if (!mapDef || !heightFloat || !surfData) return { rect: null, count: 0 };
+
+  const wallThick = WALL_BAND + WALL_REMOVE_PAD;
+  const active = splineSegsForTarget(mapDef, target, wallThick);
+  if (!active) return { rect: null, count: 0 };
+  const others = otherSplineSegLists(mapDef, target, wallThick);
+
+  const mask = new Uint8Array(w * h);
+  let count = 0;
+  let x0 = w;
+  let y0 = h;
+  let x1 = -1;
+  let y1 = -1;
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const pix = row + x;
+      if (!isWallAtIndex(surfData, pix)) continue;
+      const hit = closestOnSegments(active.segs, x, y);
+      if (!hit) continue;
+      if (!(hit.dist > hit.wallOffset && hit.dist <= hit.wallOffset + wallThick)) continue;
+
+      let owned = true;
+      for (let i = 0; i < others.length; i++) {
+        const other = closestOnSegments(others[i], x, y);
+        if (!other) continue;
+        if (other.dist <= other.wallOffset) {
+          owned = false;
+          break;
+        }
+        const otherInBand = other.dist > other.wallOffset && other.dist <= other.wallOffset + wallThick;
+        if (otherInBand && other.dist + 1e-6 < hit.dist) {
+          owned = false;
+          break;
+        }
+      }
+      if (!owned) continue;
+
+      mask[pix] = 1;
+      count++;
+      if (x < x0) x0 = x;
+      if (y < y0) y0 = y;
+      if (x > x1) x1 = x;
+      if (y > y1) y1 = y;
+    }
+  }
+
+  if (!count) return { rect: null, count: 0 };
+
+  const maxH = Number(mapDef.maxHeight) || 44;
+  // Gauss-Seidel Laplace: non-wall heights stay put, wall pixels relax toward their neighbours.
+  const work = heightFloat.slice();
+  for (let iter = 0; iter < WALL_REMOVE_ITERS; iter++) {
+    let maxDelta = 0;
+    for (let y = y0; y <= y1; y++) {
+      const row = y * w;
+      for (let x = x0; x <= x1; x++) {
+        const pix = row + x;
+        if (!mask[pix]) continue;
+        let sum = 0;
+        let n = 0;
+        for (let k = 0; k < WALL_REMOVE_NEIGHBORS.length; k++) {
+          const nx = x + WALL_REMOVE_NEIGHBORS[k][0];
+          const ny = y + WALL_REMOVE_NEIGHBORS[k][1];
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          sum += work[ny * w + nx];
+          n++;
+        }
+        if (n <= 0) continue;
+        const hv = clamp(sum / n, 0, maxH);
+        const delta = Math.abs(hv - work[pix]);
+        if (delta > maxDelta) maxDelta = delta;
+        work[pix] = hv;
+      }
+    }
+    if (maxDelta < WALL_REMOVE_EPS) break;
+  }
+
+  for (let y = y0; y <= y1; y++) {
+    const row = y * w;
+    for (let x = x0; x <= x1; x++) {
+      const pix = row + x;
+      if (mask[pix]) heightFloat[pix] = work[pix];
+    }
+  }
+
+  const rect = { x0, y0, x1, y1 };
+  if (state.heightImageData) syncHeightFloatToImageData(state, x0, y0, x1, y1);
+  return { rect, count };
+}
+
 /**
  * Helper: stamp spline(s) + walls onto surface & visual map layers.
  * - target = 'all': stamps full canvas (main + all branches + OOB outside) for new starter maps.
@@ -2542,6 +2695,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
 
     const heightFloat = state.heightFloat;
     const maxH = Number(mapDef.maxHeight) || 44;
+    const wallRise = wallHeightWorld(mapDef);
     let touchedHeight = false;
 
     for (let y = y0; y <= y1; y++) {
@@ -2686,7 +2840,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
           const cx = clamp(Math.round(hit.cx), 0, w - 1);
           const cy = clamp(Math.round(hit.cy), 0, h - 1);
           const baseH = heightFloat[cy * w + cx];
-          heightFloat[row + x] = clamp(baseH + WALL_HEIGHT, 0, maxH);
+          heightFloat[row + x] = clamp(baseH + wallRise, 0, maxH);
           touchedHeight = true;
         }
       }
@@ -2718,6 +2872,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
   // Stamp outer walls, shoulders, roads, and start/finish line using smooth point-to-segment distance
   const heightFloatAll = state.heightFloat;
   const maxHAll = Number(mapDef.maxHeight) || 44;
+  const wallRiseAll = wallHeightWorld(mapDef);
   let touchedHeightAll = false;
   for (let y = 0; y < h; y++) {
     const row = y * w;
@@ -2786,7 +2941,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
         const cx = clamp(Math.round(wallSrc.cx), 0, w - 1);
         const cy = clamp(Math.round(wallSrc.cy), 0, h - 1);
         const baseH = heightFloatAll[cy * w + cx];
-        heightFloatAll[row + x] = clamp(baseH + WALL_HEIGHT, 0, maxHAll);
+        heightFloatAll[row + x] = clamp(baseH + wallRiseAll, 0, maxHAll);
         touchedHeightAll = true;
       }
     }

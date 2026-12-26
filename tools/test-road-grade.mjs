@@ -34,7 +34,7 @@ register(
 const from = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
 const brushes = await from('tools/map-editor/public/brushes.js');
 const RG = await from('tools/map-editor/public/road-grade.js');
-const { WALL_HEIGHT } = await from('public/src/track-data.js');
+const { WALL_HEIGHT, SURFACE_TYPES, SURFACE_COLORS } = await from('public/src/track-data.js');
 
 let failures = 0;
 let checks = 0;
@@ -978,6 +978,98 @@ section('Committed-height diagnostics: clipping and Re-level only');
   const r2 = brushes.gradeSplineHeights(s2, 'branch:0', { src: S, addWalls: false, override: { smooth: false, cutDepth: 0 } });
   const v2 = brushes.verifyGradeCommit(s2, r2, S);
   check(v2.requestedCut === 20 && v2.effectiveCut === 0 && v2.avgFloorExcavation === 0, `Re-level only: Cut 20 requested, 0 applied, floor lowered ${v2.avgFloorExcavation}`);
+}
+
+section('Wall height scales with Max Height');
+{
+  const riseAt = (maxHeight, wallHeight) => brushes.wallHeightWorld({ maxHeight, wallHeight });
+  check(near(riseAt(44, 10), 10), `wallHeight 10 at Max Height 44 is 10 u (${riseAt(44, 10)})`);
+  check(near(riseAt(88, 10), 20), `wallHeight 10 at Max Height 88 is 20 u (${riseAt(88, 10)})`);
+  check(near(brushes.wallHeightWorld({ maxHeight: 44 }), WALL_HEIGHT), 'missing wallHeight uses the 7.5 default');
+
+  const stampBand = (maxHeight, wallHeight) => {
+    const s = makeState(branchMap(ABC, { halfWidth: 20, wallOffset: 36, grade: { cutDepth: 4 } }, { maxHeight, wallHeight }), () => 20);
+    s.mapDef.maxHeight = maxHeight;
+    const src1 = s.heightFloat.slice();
+    brushes.gradeSplineHeights(s, 'branch:0', { src: src1, addWalls: true });
+    const band1 = at(s, 256, 256 + 40);
+    const src2 = s.heightFloat.slice();
+    brushes.gradeSplineHeights(s, 'branch:0', { src: src2, addWalls: true });
+    const band2 = at(s, 256, 256 + 40);
+    return { band1, band2, rise: brushes.wallHeightWorld(s.mapDef) };
+  };
+
+  const d44 = stampBand(44, 10);
+  check(near(d44.band1, 20 + 10, 1e-4) && near(d44.band2, d44.band1, 1e-4), `Max Height 44, wallHeight 10: WALL band = rim + 10 and does not stack (${d44.band1.toFixed(2)})`);
+  const d88 = stampBand(88, 10);
+  check(near(d88.band1, 20 + 20, 1e-4) && near(d88.band2, d88.band1, 1e-4), `Max Height 88, wallHeight 10: WALL band = rim + 20 and does not stack (${d88.band1.toFixed(2)})`);
+
+  const paint = makeState(branchMap(ABC, { halfWidth: 20, wallOffset: 36 }, { maxHeight: 88, wallHeight: 10 }), () => 20);
+  paint.mapImageData = { data: new Uint8ClampedArray(W * H * 4) };
+  brushes.stampSplineToTrackLayers(paint, SURFACE_TYPES.DIRT, 'branch:0', { addWalls: true });
+  check(near(at(paint, 256, 256 + 40), 20 + 20, 1e-3), `paint-only stamp uses scaled wall height (${at(paint, 256, 256 + 40).toFixed(2)})`);
+}
+
+section('Remove Walls flattens the active spline only');
+{
+  const other = [
+    { x: 56, y: 120 },
+    { x: 256, y: 120 },
+    { x: 456, y: 120 },
+  ];
+  const s = makeState({
+    maxHeight: 44,
+    trackHalfWidth: 4,
+    wallOffset: 8,
+    controlPoints: FAR_LOOP,
+    branches: [
+      { terrainMix: 0.5, halfWidth: 20, wallOffset: 36, points: ABC },
+      { terrainMix: 0.5, halfWidth: 16, wallOffset: 28, points: other },
+    ],
+  }, () => 18);
+  s.mapImageData = { data: new Uint8ClampedArray(W * H * 4) };
+  const grass = SURFACE_COLORS.GRASS;
+  const surf = s.surfaceImageData.data;
+  for (let i = 0; i < surf.length; i += 4) {
+    surf[i] = grass[0];
+    surf[i + 1] = grass[1];
+    surf[i + 2] = grass[2];
+    surf[i + 3] = 255;
+  }
+  brushes.stampSplineToTrackLayers(s, SURFACE_TYPES.DIRT, 'branch:0', { addWalls: true });
+  brushes.stampSplineToTrackLayers(s, SURFACE_TYPES.DIRT, 'branch:1', { addWalls: true });
+
+  const wallY = 256 + 40;
+  const roadH = at(s, 256, 256);
+  const shoulderH = at(s, 256, 256 + 28);
+  const wallH = at(s, 256, wallY);
+  const otherWallH = at(s, 256, 120 + 32);
+  const surfAt = (x, y) => {
+    const i = (y * W + x) * 4;
+    return brushes.classifySurfaceRGB(surf[i], surf[i + 1], surf[i + 2]);
+  };
+  check(wallH > roadH + 5, `branch 0 wall starts raised (${wallH.toFixed(2)} vs road ${roadH.toFixed(2)})`);
+  check(surfAt(256, wallY) === SURFACE_TYPES.WALL, 'branch 0 wall pixel is WALL paint');
+  check(surfAt(256, 120 + 32) === SURFACE_TYPES.WALL, 'branch 1 wall pixel is WALL paint');
+
+  const before = s.heightFloat.slice();
+  const res = brushes.removeSplineWallHeights(s, 'branch:0');
+  check(res.count > 0, `Remove Walls touched ${res.count} pixels`);
+  check(at(s, 256, 256) === roadH, 'road height unchanged');
+  check(at(s, 256, 256 + 28) === shoulderH, 'shoulder height unchanged');
+  check(at(s, 256, wallY) < wallH - 3, `wall ridge flattened (${wallH.toFixed(2)} -> ${at(s, 256, wallY).toFixed(2)})`);
+  check(Math.abs(at(s, 256, wallY) - 18) < 1.5, `flattened wall blends toward surrounding ground (${at(s, 256, wallY).toFixed(2)})`);
+  check(near(at(s, 256, 120 + 32), otherWallH, 1e-6), 'other spline wall height unchanged');
+  check(surfAt(256, wallY) === SURFACE_TYPES.WALL, 'WALL paint stays after Remove Walls');
+
+  let leaked = 0;
+  for (let i = 0; i < before.length; i++) {
+    if (s.heightFloat[i] === before[i]) continue;
+    const x = i % W;
+    const y = (i / W) | 0;
+    if (surfAt(x, y) !== SURFACE_TYPES.WALL) leaked++;
+  }
+  check(leaked === 0, `Remove Walls changed only WALL pixels (${leaked} non-wall writes)`);
 }
 
 function clampN(v, lo, hi) {

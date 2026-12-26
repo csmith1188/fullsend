@@ -513,6 +513,9 @@ export class CanvasMenuUI {
     if (key === 'night') {
       return { label: 'NIGHT', w: 66, bg: '#141436', border: '#7c8cff', color: '#c4cbff' };
     }
+    if (key === 'storm') {
+      return { label: 'STORM', w: 68, bg: '#14182c', border: '#9eb0e8', color: '#d5defc' };
+    }
     if (key === 'rain' || key === 'wet' || (!key && isWet)) {
       return { label: 'WET', w: 50, bg: '#0c233c', border: COL.cyan, color: '#7ee8ff' };
     }
@@ -4833,11 +4836,130 @@ export class CanvasMenuUI {
     }
   }
 
-  /** Small ink-style forecast icon centered at (cx, cy), about `s` px wide: sun or rain cloud. */
+  /** Moon disk for calendar phase 0–7 (full → waning → new → waxing), centered at (cx, cy). */
+  _drawCalendarMoonIcon(ctx, phase, cx, cy, s) {
+    const idx = ((Math.round(Number(phase) || 0) % 8) + 8) % 8;
+    const rad = s * 0.32;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fillStyle = idx === 4 ? '#2a3148' : '#d9dee8';
+    ctx.fill();
+    if (idx !== 0 && idx !== 4) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad - 0.4, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = '#2a3148';
+      const waxing = idx >= 5;
+      if (idx === 2 || idx === 6) {
+        // Quarters: darken the unlit half. Waxing lights the right limb.
+        if (waxing) ctx.fillRect(cx - rad, cy - rad, rad, rad * 2);
+        else ctx.fillRect(cx, cy - rad, rad, rad * 2);
+      } else {
+        const gibbous = idx === 1 || idx === 7;
+        const dir = waxing ? -1 : 1;
+        const shift = gibbous ? rad * 0.62 : -rad * 0.38;
+        ctx.beginPath();
+        ctx.ellipse(cx + dir * shift, cy, rad * (gibbous ? 0.72 : 0.92), rad, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.strokeStyle = '#3c4256';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Small ink-style forecast icon centered at (cx, cy), about `s` px wide: sun, rain cloud, storm, snow, or Hell. */
   _drawCalendarWeatherIcon(ctx, kind, cx, cy, s) {
     ctx.save();
     ctx.lineCap = 'round';
-    if (kind === 'rain') {
+    if (kind === 'hell') {
+      ctx.fillStyle = '#c41e1e';
+      ctx.strokeStyle = '#6b1010';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + s * 0.42);
+      ctx.quadraticCurveTo(cx - s * 0.42, cy + s * 0.08, cx - s * 0.16, cy - s * 0.22);
+      ctx.quadraticCurveTo(cx - s * 0.02, cy + s * 0.02, cx, cy - s * 0.46);
+      ctx.quadraticCurveTo(cx + s * 0.08, cy - s * 0.02, cx + s * 0.22, cy - s * 0.18);
+      ctx.quadraticCurveTo(cx + s * 0.44, cy + s * 0.1, cx, cy + s * 0.42);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffe14a';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + s * 0.28);
+      ctx.quadraticCurveTo(cx - s * 0.14, cy + s * 0.06, cx - s * 0.04, cy - s * 0.08);
+      ctx.quadraticCurveTo(cx + s * 0.02, cy + s * 0.06, cx + s * 0.12, cy - s * 0.02);
+      ctx.quadraticCurveTo(cx + s * 0.16, cy + s * 0.12, cx, cy + s * 0.28);
+      ctx.closePath();
+      ctx.fill();
+    } else if (kind === 'storm') {
+      const cy0 = cy - s * 0.16;
+      ctx.fillStyle = '#4d5568';
+      ctx.strokeStyle = '#2a3144';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx - s * 0.22, cy0 + s * 0.04, s * 0.2, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.arc(cx - s * 0.02, cy0 - s * 0.14, s * 0.26, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.arc(cx + s * 0.26, cy0 + s * 0.04, s * 0.19, Math.PI * 1.5, Math.PI * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffe14a';
+      ctx.strokeStyle = '#c9a000';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx + s * 0.02, cy0 + s * 0.22);
+      ctx.lineTo(cx - s * 0.16, cy0 + s * 0.52);
+      ctx.lineTo(cx - s * 0.02, cy0 + s * 0.52);
+      ctx.lineTo(cx - s * 0.12, cy0 + s * 0.86);
+      ctx.lineTo(cx + s * 0.2, cy0 + s * 0.42);
+      ctx.lineTo(cx + s * 0.04, cy0 + s * 0.42);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (kind === 'snowstorm') {
+      const cy0 = cy - s * 0.16;
+      ctx.fillStyle = '#d5deea';
+      ctx.strokeStyle = '#6d7c90';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx - s * 0.22, cy0 + s * 0.04, s * 0.2, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.arc(cx - s * 0.02, cy0 - s * 0.14, s * 0.26, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.arc(cx + s * 0.26, cy0 + s * 0.04, s * 0.19, Math.PI * 1.5, Math.PI * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#e8f4ff';
+      ctx.lineWidth = Math.max(1.2, s * 0.07);
+      for (const dx of [-0.22, 0.02, 0.24]) {
+        const x = cx + dx * s;
+        const y = cy0 + s * 0.36;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, y + s * 0.16);
+        ctx.moveTo(x - s * 0.07, y + s * 0.08);
+        ctx.lineTo(x + s * 0.07, y + s * 0.08);
+        ctx.stroke();
+      }
+    } else if (kind === 'snow') {
+      ctx.strokeStyle = '#d7ecff';
+      ctx.lineWidth = Math.max(1.4, s * 0.08);
+      const arm = s * 0.34;
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * arm, cy + Math.sin(a) * arm);
+        ctx.lineTo(cx - Math.cos(a) * arm, cy - Math.sin(a) * arm);
+        ctx.stroke();
+      }
+    } else if (kind === 'rain') {
       // Gray cloud with three blue drops below.
       const cy0 = cy - s * 0.12;
       ctx.fillStyle = '#7d8496';
@@ -4974,28 +5096,31 @@ export class CanvasMenuUI {
     ctx.fillStyle = INK;
     ctx.fillText(String(cell.day), r.x + 4, r.y + 3);
 
-    // Forecast icon (only days already rolled): beside the number, or under it when compact.
-    if (cell.weather) {
-      if (compact) {
-        this._drawCalendarWeatherIcon(ctx, cell.weather, r.x + 12, r.y + 27, 16);
-      } else {
-        const numW = Math.ceil(ctx.measureText(String(cell.day)).width);
-        this._drawCalendarWeatherIcon(ctx, cell.weather, r.x + 4 + numW + 15, r.y + 13, 20);
+    // Forecast icon (only days already rolled), then the moon phase, then a delivery tree.
+    const moonPhase = Number.isFinite(cell.moonPhase) ? cell.moonPhase : 0;
+    if (compact) {
+      let iconX = r.x + 12;
+      if (cell.weather) {
+        this._drawCalendarWeatherIcon(ctx, cell.weather, iconX, r.y + 27, 16);
+        iconX += 19;
       }
-    }
-
-    // Rainforest.com delivery due: tree beside the weather icon (or in its place if there is none).
-    if (cell.delivery) {
-      if (compact) {
-        this._drawCalendarTreeIcon(ctx, r.x + (cell.weather ? 31 : 12), r.y + 27, 16);
-      } else {
-        ctx.font = `900 ${numPx}px "Courier New", Consolas, monospace`;
-        const numW = Math.ceil(ctx.measureText(String(cell.day)).width);
-        this._drawCalendarTreeIcon(ctx, r.x + 4 + numW + (cell.weather ? 38 : 15), r.y + 13, 20);
+      this._drawCalendarMoonIcon(ctx, moonPhase, iconX, r.y + 27, 16);
+      iconX += 19;
+      if (cell.delivery) this._drawCalendarTreeIcon(ctx, iconX, r.y + 27, 16);
+    } else {
+      const numW = Math.ceil(ctx.measureText(String(cell.day)).width);
+      let iconX = r.x + 4 + numW + 15;
+      if (cell.weather) {
+        this._drawCalendarWeatherIcon(ctx, cell.weather, iconX, r.y + 13, 20);
+        iconX += 23;
       }
+      this._drawCalendarMoonIcon(ctx, moonPhase, iconX, r.y + 13, 20);
+      iconX += 23;
+      if (cell.delivery) this._drawCalendarTreeIcon(ctx, iconX, r.y + 13, 20);
     }
-    // Split cells keep their icons in a left column; widen it when both icons show.
-    const iconCol = cell.delivery && cell.weather ? 42 : 24;
+    // Split cells keep their icons in a left column; widen it as more icons show.
+    const iconCount = 1 + (cell.weather ? 1 : 0) + (cell.delivery ? 1 : 0);
+    const iconCol = iconCount >= 3 ? 60 : iconCount === 2 ? 42 : 24;
 
     const tourney = cell.events.length === 1 && cell.events[0].kind === 'tournament';
     if (tourney) {

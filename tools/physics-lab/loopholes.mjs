@@ -9,7 +9,8 @@
 // reverse   Reverse racing: driving the lap backwards never counts a lap.
 // boost     Boost over crests: boost in the air adds no speed and costs no Integrity.
 // gear      Gear-dump braking: dropping to 1st at speed never out-brakes the service brakes past
-//           the tyres' grip, never stops the car instantly, and wears the engine.
+//           the tyres' grip, never stops the car instantly. Off throttle it does not wear the engine;
+//           redline with the accelerator down still does.
 // broken    Broken-part exploits: breaking an installed part never leaves the car better on some
 //           measure and worse on none. Couplings (a stat that rises while others fall, e.g. shorter
 //           effective gearing when low-roll tyres break) are reported.
@@ -186,7 +187,22 @@ function probeGear() {
   const dump = run(true);
   const grip = (MATERIALS?.PAVEMENT?.grip ?? 1.15) * P.GRAVITY;
   record('gear dump to 1st + brakes from 150 wu/s (1 s)', dump.peak <= grip * 1.02 && dump.dv < 150, `speed lost ${r3(dump.dv)} vs brakes only ${r3(brake.dv)}; peak decel ${r3(dump.peak)} (grip limit ${r3(grip)}); in gear ${dump.gear}`);
-  record('gear dump wears the engine', dump.engine > 0, `engine wear ${r3(dump.engine)} (brakes only ${r3(brake.engine)})`);
+  record('gear dump off throttle does not wear the engine', dump.engine === 0 && brake.engine === 0, `engine wear ${r3(dump.engine)} (brakes only ${r3(brake.engine)})`);
+  const pin = spawnOnStrip(sim, builds.starter, flat, { speed: 80, gear: 1, transmission: 'MANUAL' });
+  damageLog = [];
+  for (let k = 0; k < 90; k++) stepOnStrip(sim, pin.racer, flat, { throttle: 1 }, k);
+  const pinWear = damageLog.filter((d) => d.cause === 'engine').reduce((s, d) => s + d.amount, 0);
+  record('redline with the accelerator down wears the engine', pinWear > 0, `engine wear ${r3(pinWear)} rpm ${r3(pin.racer.rpm)} gear ${pin.racer.gear}`);
+  const chugOff = spawnOnStrip(sim, builds.starter, flat, { speed: 18, gear: 5, transmission: 'MANUAL' });
+  damageLog = [];
+  for (let k = 0; k < 60; k++) stepOnStrip(sim, chugOff.racer, flat, { throttle: 0 }, k);
+  const chugOffWear = damageLog.filter((d) => d.cause === 'engine').reduce((s, d) => s + d.amount, 0);
+  record('chugging off throttle does not wear the engine', chugOffWear === 0, `engine wear ${r3(chugOffWear)} rpm ${r3(chugOff.racer.rpm)} gear ${chugOff.racer.gear}`);
+  const chugOn = spawnOnStrip(sim, builds.starter, flat, { speed: 18, gear: 5, transmission: 'MANUAL' });
+  damageLog = [];
+  for (let k = 0; k < 60; k++) stepOnStrip(sim, chugOn.racer, flat, { throttle: 1 }, k);
+  const chugOnWear = damageLog.filter((d) => d.cause === 'engine').reduce((s, d) => s + d.amount, 0);
+  record('chugging with the accelerator down wears the engine', chugOnWear > 0, `engine wear ${r3(chugOnWear)} rpm ${r3(chugOn.racer.rpm)} gear ${chugOn.racer.gear}`);
 }
 
 // ---------------------------------------------------------------------------------------------
