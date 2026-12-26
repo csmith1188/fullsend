@@ -34,7 +34,7 @@ import {
 } from '../physics.js';
 import { getVehicleHeight } from '../config.js';
 import { hasRacerCapability } from '../part-hooks.js';
-import { sustainedSpeed, longitudinalBudget, cornerSpeedForCurvature, minRadiusSpeed } from '../sim/route-model.js';
+import { sustainedSpeed, longitudinalBudget, cornerSpeedForCurvature, minRadiusSpeed, maxClimbGrade, carriesOverPitch } from '../sim/route-model.js';
 import { guideCorridor, junctionCorridor, wrapAngle, CORRIDOR_CELL, CORRIDOR_DS } from './corridor.js';
 
 /** wu between planning stages near the car (two corridor stations); farther stages are coarser. */
@@ -241,7 +241,10 @@ export function staticNode(track, st, latQ, dir) {
   return nd;
 }
 
-/** Build-dependent node values: speed held there (and boosted), stall, and the static node. */
+/**
+ * Build-dependent node values: speed held there, stall, and the static node. The boosted speed held
+ * there is `nodeBoost(nd)`, worked out on first use (most nodes never need it).
+ */
 export function specNode(track, spec, st, latQ, dir, lift, carHeight) {
   let bySt = specNodes.get(spec);
   if (!bySt) { bySt = new WeakMap(); specNodes.set(spec, bySt); }
@@ -252,20 +255,28 @@ export function specNode(track, spec, st, latQ, dir, lift, carHeight) {
   if (nd) return nd;
   const base = staticNode(track, st, latQ, dir);
   let vHold = 0;
-  let vBoost = 0;
   let deep = false;
+  let sub = 0;
   if (!base.blocked) {
-    const sub = carHeight > 0 ? clamp(base.water / carHeight, 0, 1) : 0;
+    sub = carHeight > 0 ? clamp(base.water / carHeight, 0, 1) : 0;
     deep = base.water >= carHeight * PLAN_WADE_SHARE;
     vHold = sustainedSpeed(spec, base.surf, base.grade, { liftFactor: lift, roughness: base.roughT, submersion: sub });
-    // Boost is disabled on a pit strip (the racer step), so it holds nothing extra there.
-    vBoost = base.surf === SURFACE_TYPES.PIT_STRIP
-      ? vHold
-      : sustainedSpeed(spec, base.surf, base.grade, { liftFactor: lift, roughness: base.roughT, submersion: sub, powerMult: BOOST_POWER_MULT });
   }
-  nd = { base, vHold, vBoost, deep };
+  nd = { base, vHold, vBoost: NaN, deep, spec, lift, sub };
   m.set(key, nd);
   return nd;
+}
+
+/** Boosted speed held on a node's ground (0 where it is blocked). */
+export function nodeBoost(nd) {
+  if (Number.isNaN(nd.vBoost)) {
+    const b = nd.base;
+    // Boost is disabled on a pit strip (the racer step), so it holds nothing extra there.
+    nd.vBoost = b.blocked ? 0 : b.surf === SURFACE_TYPES.PIT_STRIP
+      ? nd.vHold
+      : sustainedSpeed(nd.spec, b.surf, b.grade, { liftFactor: nd.lift, roughness: b.roughT, submersion: nd.sub, powerMult: BOOST_POWER_MULT });
+  }
+  return nd.vBoost;
 }
 
 
@@ -521,15 +532,7 @@ export function planLine(racer, track, opts) {
       if (sg.air) {
         valid = true;
       } else if (valid) {
-        if (nd.deep && !canWade) hazard += PLAN_DEEP_WATER_SEC;
-        if (b.surf === SURFACE_TYPES.BOOST) hazard -= PLAN_BOOST_PAD_SEC;
-        if (b.surf === SURFACE_TYPES.GRASS || b.surf === SURFACE_TYPES.MUD) hazard += PLAN_SLICK_SEC * clamp(vRef / 150, 0.3, 1.5);
-        if (b.camber > PLAN_CAMBER_FREE) {
-          const room = b.downhill < 0 ? c.lat - sg.st.latMin : sg.st.latMax - c.lat;
-          if (room < PLAN_CAMBER_REACH) {
-            hazard += (Math.min(b.camber, PLAN_CAMBER_MAX) - PLAN_CAMBER_FREE) * PLAN_CAMBER_SEC * (1 - Math.max(0, room) / PLAN_CAMBER_REACH);
-          }
-        }
+        hazard += groundHazard(track, sg.st, c.lat, nd, canWade, vRef, hasStructures);
         if (b.surf === SURFACE_TYPES.PIT_STRIP && opts.pitAvoidSec) hazard += opts.pitAvoidSec;
         if (opts.pit && sg.guide === -1 && inSpan(sg.s, opts.pit.s0, opts.pit.s1, sg.corridor.len)) {
           hazard += Math.abs(c.lat - opts.pit.lat) * opts.pit.weight;
@@ -549,10 +552,6 @@ export function planLine(racer, track, opts) {
           const pl = prevLatAt(sg);
           if (pl !== null) hazard += Math.abs(c.lat - pl) * PLAN_COMMIT_SEC_PER_WU * (1 - k / PLAN_COMMIT_STAGES);
         }
-        // A line close to the legal edge leaves no room for a slide.
-        const margin = Math.min(c.lat - sg.st.latMin, sg.st.latMax - c.lat) - PLAN_EDGE_CLEARANCE;
-        if (margin < PLAN_EDGE_SOFT) hazard += (PLAN_EDGE_SOFT - Math.max(0, margin)) * PLAN_EDGE_SEC_PER_WU;
-        if (hasStructures && track.getStructureCollision(b.x, b.y, b.z, RACER_RADIUS + 3)) hazard += PLAN_SCENERY_SEC;
         // Traffic at the time the car gets there.
         const tAt = sg.d / vRef;
         for (const o of nearRacers) {
@@ -562,10 +561,11 @@ export function planLine(racer, track, opts) {
           if (d < PLAN_CAR_GAP) hazard += PLAN_CAR_SEC * (1 - d / PLAN_CAR_GAP);
         }
       }
-      const vHold = sg.d <= boostDist ? nd.vBoost : nd.vHold;
+      const vHold = sg.d <= boostDist ? nodeBoost(nd) : nd.vHold;
       return {
         lat: c.lat, tag: c.tag, nd, base: b, valid, hazard, vHold,
         vHoldRun: vHold > 0 ? vHold * PLAN_RUN_FRACTION : PLAN_V_FLOOR,
+        stallSec: vHold <= 0 ? PLAN_STALL_SEC : 0, lip: 0, vSafe: Infinity,
         cost: Infinity, from: -1, head: 0, lenIn: PLAN_STEP, v: 0,
       };
     });
@@ -585,8 +585,7 @@ export function planLine(racer, track, opts) {
   // A car outside the legal range (landed or knocked off its line) must still get a line back
   // onto it: its first edge is not held to the range it starts outside of.
   const carInside = stages[0].mids.length === 0 || segmentInCorridor(x0, y0, 0, 0, stages[0].mids);
-  const cornerOpts = { isRain };
-  const dmgK = groundDamageFactors(spec, lift);
+  const E = edgeContext(track, spec, lift, climb, wearSec, isRain, speed0);
   for (let k = 0; k < K; k++) {
     const sg = stages[k];
     const prevSg = k > 0 ? stages[k - 1] : null;
@@ -597,49 +596,18 @@ export function planLine(racer, track, opts) {
     for (let j = 0; j < layer.length; j++) {
       const b = layer[j];
       if (!b.valid) continue;
-      const bb = b.base;
-      const bx = bb.x;
-      const by = bb.y;
       for (let i = 0; i < prevLayer.length; i++) {
         const a = prevLayer[i];
         if (!(a.cost + b.hazard < b.cost) || !a.valid) continue;
         if (sg.air && k > 0 && a.lat !== b.lat) continue;
-        const ab = a.base;
-        const dx = bx - ab.x;
-        const dy = by - ab.y;
-        const L = Math.sqrt(dx * dx + dy * dy);
-        if (L < 1) continue;
-        const head = Math.atan2(dy, dx);
-        // Turning at a, spread over half of each neighbouring edge.
-        const turn = Math.abs(wrapAngle(head - a.head));
         // From the car itself every way out is allowed (it may be sliding or turned round).
-        if (k > 0 && turn > 1.4) continue;
-        let v;
-        if (sg.air) {
-          v = Math.max(PLAN_V_FLOOR, a.v || speed0);
-        } else {
-          const kappa = turn / Math.max(4, (a.lenIn + L) / 2);
-          const vCorner = cornerSpeedForCurvature(spec, ab.surf, kappa / PLAN_CORNER_USE, cornerOpts);
-          v = Math.max(PLAN_V_FLOOR, b.vHoldRun < vCorner ? b.vHoldRun : vCorner);
-        }
-        const t = L / v;
-        let c = a.cost + t + b.hazard;
-        if (c >= b.cost) continue;
-        if (!sg.air) {
-          if ((k === 0 ? carInside : sg.midsNarrow) && !segmentInCorridor(ab.x, ab.y, dx, dy, sg.mids)) continue;
-          c += damageRateWith(dmgK, bb.fp, bb.surf, v, lift) * t * wearSec;
-          if (b.vHold <= 0) c += PLAN_STALL_SEC;  // a stall: the car cannot hold a crawl there
-          if (c >= b.cost) continue;
-          if (hasObstacles) c += segmentObstacleCost(ab.x, ab.y, bx, by, bb.z, sg.scenery, sg.boulders, spec, v, wearSec);
-          if (c >= b.cost) continue;
-          if (steep && sweepFace(track, ab.x, ab.y, bx, by, ab.z, climb, FLANK_PROBE)) c += PLAN_FACE_SEC;
-        }
+        const c = edgeCost(E, sg, a, b, k > 0, k === 0 ? carInside : sg.midsNarrow, steep, hasObstacles);
         if (c < b.cost) {
           b.cost = c;
           b.from = i;
-          b.head = head;
-          b.lenIn = L;
-          b.v = v;
+          b.head = E.head;
+          b.lenIn = E.L;
+          b.v = E.v;
         }
       }
     }
@@ -659,7 +627,7 @@ export function planLine(racer, track, opts) {
   // is then no cheaper than the line that turns in time, so the plan does not flip between them
   // (and move its speed envelope) from one replan to the next.
   const lastSt = stages[K - 1];
-  const endSpeed = (n) => (lastSt.air ? Infinity : endTurnSpeed(spec, n, lastSt.st, cornerOpts));
+  const endSpeed = (n) => (lastSt.air ? Infinity : endTurnSpeed(spec, n, lastSt.st, E.cornerOpts));
   const tail = (n) => n.cost + PLAN_TAIL / Math.max(PLAN_V_FLOOR, Math.min(n.vHoldRun, endSpeed(n)));
   for (let j = 0; j < last.length; j++) if (last[j].cost < Infinity && (end < 0 || tail(last[j]) < tail(last[end]))) end = j;
   if (end < 0) return null;
@@ -714,6 +682,305 @@ export function planLine(racer, track, opts) {
     cost: tail(last[end]),
     alts,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Shared pricing: ground hazards of a node and the cost of an edge, for the live planner and the
+// whole-route search alike (the route search has no car, traffic, pit or previous plan).
+// ---------------------------------------------------------------------------
+
+/** Seconds of static trouble on a node's ground: deep water, slick ground, camber, edge, structures. */
+function groundHazard(track, st, lat, nd, canWade, vRef, hasStructures) {
+  const b = nd.base;
+  let hazard = 0;
+  if (nd.deep && !canWade) hazard += PLAN_DEEP_WATER_SEC;
+  if (b.surf === SURFACE_TYPES.BOOST) hazard -= PLAN_BOOST_PAD_SEC;
+  if (b.surf === SURFACE_TYPES.GRASS || b.surf === SURFACE_TYPES.MUD) hazard += PLAN_SLICK_SEC * clamp(vRef / 150, 0.3, 1.5);
+  if (b.camber > PLAN_CAMBER_FREE) {
+    const room = b.downhill < 0 ? lat - st.latMin : st.latMax - lat;
+    if (room < PLAN_CAMBER_REACH) {
+      hazard += (Math.min(b.camber, PLAN_CAMBER_MAX) - PLAN_CAMBER_FREE) * PLAN_CAMBER_SEC * (1 - Math.max(0, room) / PLAN_CAMBER_REACH);
+    }
+  }
+  // A line close to the legal edge leaves no room for a slide.
+  const margin = Math.min(lat - st.latMin, st.latMax - lat) - PLAN_EDGE_CLEARANCE;
+  if (margin < PLAN_EDGE_SOFT) hazard += (PLAN_EDGE_SOFT - Math.max(0, margin)) * PLAN_EDGE_SEC_PER_WU;
+  if (hasStructures && track.getStructureCollision(b.x, b.y, b.z, RACER_RADIUS + 3)) hazard += PLAN_SCENERY_SEC;
+  return hazard;
+}
+
+function edgeContext(track, spec, lift, climb, wearSec, isRain, speed0) {
+  return {
+    track, spec, lift, climb, wearSec, speed0,
+    cornerOpts: { isRain },
+    dmgK: groundDamageFactors(spec, lift),
+    // Outputs of the last edgeCost call.
+    head: 0, L: 0, v: 0, t: 0, dmg: 0, stall: 0, turn: 0,
+  };
+}
+
+/**
+ * Cost (seconds, from a's cost) of the edge a -> b of a stage, or Infinity when it is not allowed
+ * or cannot beat b's best. Time at the speed the car holds on b's ground and can corner at
+ * (turning at a spread over half of each neighbouring edge, capped at b's crest-safe speed), ground
+ * damage at that speed x the wear price, stalls, a crest's landing (once per crest: the rise of
+ * the landing cost along the line), scenery and boulders, and faces. Leaves head, L, v, t and the
+ * damage (integrity) and stall seconds of the edge on E.
+ */
+function edgeCost(E, sg, a, b, limitTurn, checkMids, steep, hasObstacles) {
+  const ab = a.base;
+  const bb = b.base;
+  const dx = bb.x - ab.x;
+  const dy = bb.y - ab.y;
+  const L = Math.sqrt(dx * dx + dy * dy);
+  if (L < 1) return Infinity;
+  const head = Math.atan2(dy, dx);
+  const turn = Math.abs(wrapAngle(head - a.head));
+  if (limitTurn && turn > 1.4) return Infinity;
+  let v;
+  if (sg.air) {
+    v = Math.max(PLAN_V_FLOOR, a.v || E.speed0);
+  } else {
+    const kappa = turn / Math.max(4, (a.lenIn + L) / 2);
+    const vCorner = cornerSpeedForCurvature(E.spec, ab.surf, kappa / PLAN_CORNER_USE, E.cornerOpts);
+    let vb = b.vHoldRun < vCorner ? b.vHoldRun : vCorner;
+    if (b.vSafe < vb) vb = b.vSafe;
+    v = Math.max(PLAN_V_FLOOR, vb);
+  }
+  const t = L / v;
+  let c = a.cost + t + b.hazard;
+  if (c >= b.cost) return Infinity;
+  let dmg = 0;
+  let stall = 0;
+  if (!sg.air) {
+    if (checkMids && !segmentInCorridor(ab.x, ab.y, dx, dy, sg.mids)) return Infinity;
+    dmg = damageRateWith(E.dmgK, bb.fp, bb.surf, v, E.lift) * t;
+    c += dmg * E.wearSec;
+    // A stall: the car cannot hold a crawl there.
+    c += b.stallSec;
+    stall = b.stallSec;
+    if (b.lip > a.lip) {
+      dmg += b.lip - a.lip;
+      c += (b.lip - a.lip) * E.wearSec;
+    }
+    if (c >= b.cost) return Infinity;
+    if (hasObstacles) {
+      const o = segmentObstacleCost(ab.x, ab.y, bb.x, bb.y, bb.z, sg.scenery, sg.boulders, E.spec, v, E.wearSec);
+      c += o;
+      stall += o;
+    }
+    if (c >= b.cost) return Infinity;
+    if (steep && sweepFace(E.track, ab.x, ab.y, bb.x, bb.y, ab.z, E.climb, FLANK_PROBE)) {
+      c += PLAN_FACE_SEC;
+      stall += PLAN_FACE_SEC;
+    }
+  }
+  E.head = head;
+  E.L = L;
+  E.v = v;
+  E.t = t;
+  E.dmg = dmg;
+  E.stall = stall;
+  E.turn = turn;
+  return c;
+}
+
+// ---------------------------------------------------------------------------
+// Whole-route line (route bake and per-build route costs).
+// ---------------------------------------------------------------------------
+
+/** wu between stages of a whole-route line. */
+export const ROUTE_STEP = 32;
+/** Candidates per stage of a whole-route line. */
+export const ROUTE_MAX_CANDS = 9;
+/** Chords between the stages this many either side of a stage give its chord candidates. */
+export const ROUTE_CHORD_REACH = 4;
+/** A pitch the car cannot hold speed on is still carried on momentum over this length (wu). */
+export const ROUTE_PITCH_SPAN = 24;
+/** Stall seconds are counted per this many wu of road (as the route model's stall rule has them). */
+export const ROUTE_STALL_REF = 24;
+/** Seconds per unit of grade over what the build climbs, per ROUTE_STALL_REF wu of stall. */
+export const ROUTE_STALL_PER_GRADE = 5.8;
+
+/**
+ * The line a build drives along a whole route, `length` wu of plan chain from `chain` (see
+ * walkChain), with no car, traffic, pit or previous plan: the planner's stations, candidates
+ * (band centres, chords across bends, fixed points), node values and edge prices. A pitch the
+ * build cannot hold speed on stalls it unless it is carried on momentum (carriesOverPitch).
+ * `opts`: wearSec (seconds per point of integrity), isRain, lip(node, st, vRun) -> { lip, safe }
+ * (a crest's landing damage at the speed the car holds there and the fastest it may take the crest).
+ * Returns null when a station on the way has no legal range, else per stage k = 1..K (index k - 1):
+ * d (wu along the chain), L (line length), t (seconds at the speeds the car strings together),
+ * v, dmg (integrity), stall (seconds), surf, rough, grade, lat, x, y, turn (heading change into the
+ * edge, rad), vBoost (boosted speed held on the stage's ground), lip (landing damage there).
+ */
+export function planRouteLine(track, spec, chain, length, opts = {}) {
+  const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
+  const carHeight = getVehicleHeight(spec);
+  const canWade = Boolean(spec.hasSnorkel);
+  const climb = faceClimbSlope(lift);
+  const wearSec = opts.wearSec ?? 0.04;
+  const isRain = Boolean(opts.isRain);
+  const K = Math.max(1, Math.ceil(length / ROUTE_STEP));
+  const step = length / K;
+  const hasStructures = Boolean(track.structures && track.structures.length && track.getStructureCollision);
+  const scenery = track.collidableScenery || [];
+
+  // Stations.
+  const stages = [];
+  for (let k = 0; k <= K; k++) {
+    const d = k * step;
+    const w = walkChain(track, chain, d);
+    if (!w.st.valid) return null;
+    w.d = d;
+    w.air = false;
+    w.mids = [];
+    w.midsNarrow = false;
+    if (k > 0) {
+      const prevSt = stages[k - 1].st;
+      const endLo = Math.min(prevSt.latMin, w.st.latMin);
+      const endHi = Math.max(prevSt.latMax, w.st.latMax);
+      w.midsNarrow = stages[k - 1].corridor === w.corridor ? Math.abs(wrapAngle(w.st.heading - prevSt.heading)) > PLAN_MID_TURN : true;
+      const dPrev = stages[k - 1].d;
+      for (let dm = dPrev + CORRIDOR_DS; dm < d - 1; dm += CORRIDOR_DS) {
+        const st = walkChain(track, chain, dm).st;
+        w.mids.push({ st, f: (dm - dPrev) / (d - dPrev) });
+        if (!st.valid || st.latMin > endLo || st.latMax < endHi) w.midsNarrow = true;
+      }
+    }
+    const st = w.st;
+    let lo = st.latMin + PLAN_EDGE_CLEARANCE;
+    let hi = st.latMax - PLAN_EDGE_CLEARANCE;
+    if (hi < lo) { const m = (st.latMin + st.latMax) / 2; lo = m; hi = m; }
+    w.lo = lo;
+    w.hi = hi;
+    w.ends = [lo, clamp(0, lo, hi), hi].map((lat) => ({ x: st.x + st.nx * lat, y: st.y + st.ny * lat }));
+    const r = Math.max(Math.abs(st.latMin), Math.abs(st.latMax)) + ROUTE_STEP + 12;
+    w.scenery = scenery.filter((o) => {
+      const dx = o.x - st.x;
+      const dy = o.y - st.y;
+      const rr = r + (o.radius || 0);
+      return dx * dx + dy * dy < rr * rr;
+    });
+    w.boulders = [];
+    stages.push(w);
+  }
+
+  // Candidates and node values.
+  for (let k = 0; k <= K; k++) {
+    const sg = stages[k];
+    const st = sg.st;
+    const cands = [];
+    for (const b of st.bands) pushCand(cands, clamp(b.mid, sg.lo, sg.hi), b.kind);
+    const ka = Math.max(0, k - ROUTE_CHORD_REACH);
+    const kb = Math.min(K, k + ROUTE_CHORD_REACH);
+    if (ka < k && kb > k) {
+      for (const pa of stages[ka].ends) {
+        for (const pb of stages[kb].ends) {
+          const l = chordLateral(st, pa.x, pa.y, pb.x, pb.y);
+          if (l !== null && l >= sg.lo && l <= sg.hi) pushCand(cands, l, 'chord');
+        }
+      }
+    }
+    for (let i = 0; i < PLAN_FIXED_POINTS; i++) {
+      const f = PLAN_FIXED_POINTS === 1 ? 0.5 : i / (PLAN_FIXED_POINTS - 1);
+      pushCand(cands, sg.lo + (sg.hi - sg.lo) * f, null);
+    }
+    sg.nodes = cands.slice(0, ROUTE_MAX_CANDS).map((c) => {
+      const nd = specNode(track, spec, st, c.lat, 1, lift, carHeight);
+      const b = nd.base;
+      const valid = !b.blocked;
+      const vHold = nd.vHold;
+      const vHoldRun = vHold > 0 ? vHold * PLAN_RUN_FRACTION : PLAN_V_FLOOR;
+      let stallSec = 0;
+      if (valid && !(vHold > 0) && !carriesOverPitch(spec, b.surf, b.grade, ROUTE_PITCH_SPAN, { liftFactor: lift, roughness: b.roughT })) {
+        stallSec = (PLAN_STALL_SEC + Math.max(0, b.grade - maxClimbGrade(spec, b.surf)) * ROUTE_STALL_PER_GRADE) * (step / ROUTE_STALL_REF);
+      }
+      const crest = valid && opts.lip ? opts.lip(b, st, vHoldRun) : null;
+      return {
+        lat: c.lat, tag: c.tag, nd, base: b, valid,
+        hazard: valid ? groundHazard(track, st, c.lat, nd, canWade, Math.max(40, vHoldRun), hasStructures) : 0,
+        vHold, vHoldRun, stallSec,
+        lip: crest ? crest.lip : 0,
+        vSafe: crest && crest.safe < Infinity ? crest.safe : Infinity,
+        cost: Infinity, from: -1, head: st.heading, lenIn: step, v: vHoldRun,
+        dmgIn: 0, stallIn: 0, turnIn: 0,
+      };
+    });
+  }
+
+  // Dynamic programme.
+  const E = edgeContext(track, spec, lift, climb, wearSec, isRain, 0);
+  for (const n of stages[0].nodes) if (n.valid) n.cost = n.hazard;
+  for (let k = 1; k <= K; k++) {
+    const sg = stages[k];
+    const prev = stages[k - 1].nodes;
+    const steep = stageSteep(sg.st, stages[k - 1].st, climb);
+    const hasObstacles = sg.scenery.length > 0;
+    for (const b of sg.nodes) {
+      if (!b.valid) continue;
+      for (let i = 0; i < prev.length; i++) {
+        const a = prev[i];
+        if (!a.valid || !(a.cost + b.hazard < b.cost)) continue;
+        const c = edgeCost(E, sg, a, b, true, sg.midsNarrow, steep, hasObstacles);
+        if (c < b.cost) {
+          b.cost = c;
+          b.from = i;
+          b.head = E.head;
+          b.lenIn = E.L;
+          b.v = E.v;
+          b.dmgIn = E.dmg;
+          b.stallIn = E.stall;
+          b.turnIn = E.turn;
+        }
+      }
+    }
+  }
+  const last = stages[K].nodes;
+  let end = -1;
+  for (let j = 0; j < last.length; j++) if (last[j].cost < Infinity && (end < 0 || last[j].cost < last[end].cost)) end = j;
+  if (end < 0) return null;
+  const path = new Array(K + 1);
+  for (let k = K, j = end; k >= 0; k--) {
+    path[k] = stages[k].nodes[j];
+    j = path[k].from;
+  }
+
+  // Speeds the car strings together: no faster than it accelerates between stages (drive less
+  // resistance, gravity included), slow enough to brake for the next.
+  const vSeq = new Float64Array(K + 1);
+  vSeq[0] = path[1].v;
+  for (let k = 1; k <= K; k++) {
+    const n = path[k];
+    const bud = longitudinalBudget(spec, n.base.surf, n.base.grade, vSeq[k - 1], { liftFactor: lift, roughness: n.base.roughT });
+    const acc = (bud.drive - bud.resist) / bud.mass;
+    vSeq[k] = Math.min(n.v, Math.sqrt(Math.max(PLAN_V_FLOOR * PLAN_V_FLOOR, vSeq[k - 1] * vSeq[k - 1] + 2 * acc * n.lenIn)));
+  }
+  for (let k = K - 1; k > 0; k--) {
+    const n = path[k];
+    const aB = Math.max(20, estimateBrakingDecel(spec, vSeq[k], { surface: n.base.surf, slope: n.base.grade }));
+    vSeq[k] = Math.min(vSeq[k], Math.sqrt(vSeq[k + 1] * vSeq[k + 1] + 2 * aB * path[k + 1].lenIn));
+  }
+  const out = { K, step, d: [], L: [], t: [], v: [], dmg: [], stall: [], surf: [], rough: [], grade: [], lat: [], x: [], y: [], turn: [], vBoost: [], lip: [] };
+  for (let k = 1; k <= K; k++) {
+    const n = path[k];
+    out.d.push(stages[k].d);
+    out.L.push(n.lenIn);
+    out.t.push(n.lenIn / Math.max(PLAN_V_FLOOR, (vSeq[k - 1] + vSeq[k]) / 2));
+    out.v.push(vSeq[k]);
+    out.dmg.push(n.dmgIn);
+    out.stall.push(n.stallIn);
+    out.surf.push(n.base.surf);
+    out.rough.push(n.base.roughT);
+    out.grade.push(n.base.grade);
+    out.lat.push(n.lat);
+    out.x.push(n.base.x);
+    out.y.push(n.base.y);
+    out.turn.push(n.turnIn);
+    out.vBoost.push(nodeBoost(n.nd));
+    out.lip.push(n.lip);
+  }
+  return out;
 }
 
 function inSpan(s, s0, s1, len) {

@@ -27,6 +27,7 @@ import {
 } from '../public/src/physics.js';
 import { stepWorld } from '../public/src/sim/world-step.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
+import { prepareRouteBakes } from '../public/src/route-bake.js';
 import { normalizeRaceInput, checkSimCompat, reissueRaceDescriptor } from '../public/src/race-sim.js';
 import { stampTrackDigest } from './replay-verifier.mjs';
 import { PrivateRaceRoom } from './private-race-room.mjs';
@@ -206,6 +207,7 @@ class OnlineRaceRoom {
     this.tournamentStandings = new Map(); // racerId -> { id, displayName, buildName, isHuman, points }
 
     this._setupRacers(humanEntries);
+    this._warmRouteCosts();
     this._broadcastMatchStart();
 
     this.lastHrMs = performance.now();
@@ -352,6 +354,11 @@ class OnlineRaceRoom {
     }
   }
 
+  /** Each bot build's own route costs, searched before the start rather than at the first fork. */
+  _warmRouteCosts() {
+    prepareRouteBakes(this.track, this.racers.filter((r) => !r.isHuman).map((r) => r.spec));
+  }
+
   _resetRacersForNextRound() {
     const grid = this.track.getStartGrid(MAX_PLAYERS);
     const cupDef = getCupById(this.mapDef.cup);
@@ -446,6 +453,7 @@ class OnlineRaceRoom {
         });
       }
     }
+    this._warmRouteCosts();
   }
 
   _broadcastMatchStart() {

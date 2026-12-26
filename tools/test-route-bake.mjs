@@ -2,8 +2,12 @@
 //
 //   node tools/test-route-bake.mjs
 //
-// Every race map's stored bake is fresh and equals a fresh bake; every column stays in range; the
-// cost of what is left of a route never grows as the car gets further along it; risk tolerance
+// Every race map's stored bake is fresh and equals a fresh bake; every column stays in range (the
+// chosen line's own length, surface shares, runway and lateral included); a racer's own route rows
+// (routeRowsForSpec) are the bake's search for its build, so a benchmark build gets the stored rows;
+// a mid-span join is priced from the real join point on both sides and counts only the pits still
+// ahead; the groove tie-break is capped; the cost of what is left of a route never grows as the car
+// gets further along it; risk tolerance
 // moves the right way with rig quality, driver skill and integrity; and the dirt-track regression:
 // on Velocity Flats and Velocity Ridge, low and standard rigs take the dirt track instead of the
 // rough route beside it, which the best rigs may still take.
@@ -18,12 +22,15 @@ import {
   bakeTrackRoutes,
   staleRouteBakes,
   routeBakeDigest,
+  routeRowsForSpec,
+  routeArchetypeSpec,
   ROUTE_ARCHETYPES,
   SEG_COLS,
+  BUILD_COLS,
   SEG,
   BUILD,
 } from '../public/src/route-bake.js';
-import { evaluateBranchDesirability, initAIProfile, routeRiskTolerance } from '../public/src/ai.js';
+import { evaluateBranchDesirability, initAIProfile, routeRiskTolerance, ROUTE_GROOVE_TIE_SEC } from '../public/src/ai.js';
 
 let passed = 0;
 const check = (name, fn) => {
@@ -98,14 +105,82 @@ check('every column stays in range', () => {
         if (routeLen) inRange(len / routeLen, 0.9, 1.1, `${where} baked length vs runtime branch length`);
         for (const a of ROUTE_ARCHETYPES) {
           assert.equal(builds[a.id].length, segs.length, `${where} ${a.id} rows`);
+          let lineLen = 0;
           builds[a.id].forEach((r, k) => {
-            inRange(r[BUILD.t], 0, 60, `${where} ${a.id} seg ${k} t`);
-            inRange(r[BUILD.dmg], 0, 200, `${where} ${a.id} seg ${k} dmg`);
-            inRange(r[BUILD.stall], 0, 1000, `${where} ${a.id} seg ${k} stall`);
+            const at = `${where} ${a.id} seg ${k}`;
+            assert.equal(r.length, BUILD_COLS.length, `${at} width`);
+            inRange(r[BUILD.t], 0, 60, `${at} t`);
+            inRange(r[BUILD.dmg], 0, 200, `${at} dmg`);
+            inRange(r[BUILD.stall], 0, 1000, `${at} stall`);
+            inRange(r[BUILD.len], 0, 600, `${at} line length`);
+            lineLen += r[BUILD.len];
+            const mix = r[BUILD.pav] + r[BUILD.trk] + r[BUILD.dirt] + r[BUILD.rock] + r[BUILD.other];
+            if (r[BUILD.len] > 0) inRange(mix, 0.97, 1.03, `${at} line surface shares`);
+            inRange(r[BUILD.rough], 0, 10, `${at} line roughness`);
+            inRange(r[BUILD.gUp], 0, 0.85, `${at} line climb`);
+            inRange(r[BUILD.run], 0, r[BUILD.len] + 0.1, `${at} runway`);
+            // The line stays on the road: within the widest wall offset of the map.
+            inRange(Math.abs(r[BUILD.lat]), 0, 200, `${at} line lateral`);
           });
+          // A line is at least as long as the shortest chord and no more than a wide weave.
+          if (len > 0) inRange(lineLen / len, 0.6, 1.4, `${where} ${a.id} line length vs route length`);
           inRange(diff[a.id], 0, 1, `${where} ${a.id} difficulty`);
         }
       }
+    });
+  }
+});
+
+check('a racer\'s own route rows are the bake\'s search for its build', () => {
+  for (const id of ['velocity-flats', 'velocity-ridge', 'baja-bypass']) {
+    const track = tracks.get(id);
+    track.branches.forEach((br, i) => {
+      for (const a of ROUTE_ARCHETYPES) {
+        // A fresh spec object of the same benchmark: the same rows as the stored bake.
+        const spec = benchSpec(a.template, 'STANDARD');
+        const own = routeArchetypeSpec(a.id);
+        assert.deepEqual(routeRowsForSpec(track, i, 'branch', own), br.def.bake.builds[a.id], `${id} #${i} ${a.id} branch`);
+        assert.deepEqual(routeRowsForSpec(track, i, 'main', own), br.def.bake.mainBuilds[a.id], `${id} #${i} ${a.id} main`);
+        assert.equal(routeRowsForSpec(track, i, 'branch', spec).length, br.def.bake.segs.length, `${id} #${i} ${a.id} rows line up with the bake's segments`);
+      }
+    });
+  }
+});
+
+check('a mid-span join is priced from the join point, with only the pits ahead', () => {
+  const track = tracks.get('velocity-flats');
+  const br = track.branches[0];
+  const r = bot('benchmark_rally_compact', 'STANDARD');
+  const atFork = evaluateBranchDesirability(r, track, br, null, 0);
+  const joined = evaluateBranchDesirability(r, track, br, null, 0.5, { mainFromU: 0.5 });
+  const lateMain = evaluateBranchDesirability(r, track, br, null, 0.5, { mainFromU: 0.8 });
+  assert.ok(joined.branchDetail.time < atFork.branchDetail.time, 'half the branch costs less than all of it');
+  assert.ok(lateMain.mainDetail.time < joined.mainDetail.time, 'the main side is measured from where the car really is');
+  const crossing = evaluateBranchDesirability(r, track, br, null, 0.5, { mainFromU: 0.5, joinSec: 2 });
+  assert.ok(Math.abs(crossing.branchCost - joined.branchCost - 2) < 1e-6, 'the crossing is charged to the branch');
+  // A pit strip already passed heals nothing.
+  const keep = br.pitStrips;
+  br.pitStrips = [{ uStart: 0.1, uEnd: 0.2, lateral: 0, halfWid: 9, length: 120 }];
+  try {
+    const hurt = bot('benchmark_rally_compact', 'STANDARD', { integrity: 50 });
+    const before = evaluateBranchDesirability(hurt, track, br, null, 0.05);
+    const after = evaluateBranchDesirability(hurt, track, br, null, 0.5, { mainFromU: 0.5 });
+    assert.ok(before.branchDetail.heal > 0, 'a pit ahead heals');
+    assert.equal(after.branchDetail.heal, 0, 'a pit behind does not');
+  } finally {
+    br.pitStrips = keep;
+  }
+});
+
+check('the groove tie-break is capped and leans the way the groove is', () => {
+  for (const [id, track] of tracks) {
+    track.branches.forEach((br) => {
+      const e = evaluateBranchDesirability(bot('benchmark_street_car', 'LOW'), track, br, null, 0);
+      assert.ok(Math.abs(e.grooveTieSec) <= ROUTE_GROOVE_TIE_SEC + 1e-9, `${id}: tie-break ${e.grooveTieSec}`);
+      const lean = e.branchDetail.grooveShare - e.mainDetail.grooveShare;
+      assert.ok(e.grooveTieSec * lean >= 0, `${id}: tie-break leans away from the groove`);
+      const off = evaluateBranchDesirability(bot('benchmark_street_car', 'LOW'), track, br, null, 0, { grooveTieSec: 0 });
+      assert.ok(Math.abs((off.mainCost - off.branchCost) - (e.mainCost - e.branchCost) + e.grooveTieSec) < 1e-6, `${id}: tie-break is the only difference`);
     });
   }
 });

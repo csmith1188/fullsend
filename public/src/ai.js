@@ -45,7 +45,7 @@ import {
   boulderImpactDamage,
 } from './physics.js';
 
-import { sustainedSpeed, maxClimbGrade, cruisePull, longitudinalBudget, cornerSpeedForCurvature, fullLockYawRate, carriesOverPitch, minRadiusSpeed } from './sim/route-model.js';
+import { sustainedSpeed, maxClimbGrade, cruisePull, longitudinalBudget, cornerSpeedForCurvature, fullLockYawRate, minRadiusSpeed } from './sim/route-model.js';
 import {
   aiCornerSpeed,
   damageBudget,
@@ -56,8 +56,7 @@ import {
   BUILD,
   getRouteBake,
   routeArchetypeFor,
-  routeArchetypeSpec,
-  routeVulnerability,
+  routeRowsForSpec,
 } from './route-bake.js';
 import { aiTraceActive, emitAIDecision } from './ai/trace.js';
 import { guidePosition, guideCorridor } from './ai/corridor.js';
@@ -434,31 +433,25 @@ const RISK_ROUGH_SHARE = 0.85;
 // Boost floor reserve: seconds of the ground's own wear rate, and the most it adds (integrity).
 const BOOST_FLOOR_WEAR_SEC = 20;
 const BOOST_FLOOR_WEAR_MAX = 14;
-// A climb this build cannot make is charged the racer step's stall seconds (per 24 wu of road)
-// over this share of the segment: the steep part of a ~48 wu segment.
-const CLIMB_STALL_SHARE = 0.5;
+// Most a route's packed-dirt line is worth (seconds) to a driver who needs the groove, as a
+// tie-break between routes that cost about the same (a personality input later).
+export const ROUTE_GROOVE_TIE_SEC = 0.3;
 // Stall seconds an optional route may carry before it is refused outright when the main road has
 // none (below it the stall is only priced): a brief bog on a pitch is not a rollback off the road.
 const BRANCH_STALL_VETO_SEC = 1.0;
-const STALL_REF_SPACING = 24;
-// How far a racer's baked time and damage may be scaled from its chassis benchmark.
-const ROUTE_SPEED_RATIO_MIN = 0.5;
-const ROUTE_SPEED_RATIO_MAX = 3;
-const ROUTE_DAMAGE_RATIO_MIN = 0.25;
-const ROUTE_DAMAGE_RATIO_MAX = 4;
 // A clean AI run averages below its equilibrium speed (traffic, lines, throttle feathering).
 const ROUTE_RUN_FRACTION = 0.88;
 // Slow stretch (wu) around a boulder the bot passes at its pass speed.
 const BOULDER_SLOW_RUN = 24;
 // Integrity margin below which a route counts as breaking the car.
 const ROUTE_BREAK_MARGIN = 18;
-// Baked surface columns and the surface each one is driven as.
+// Chosen-line surface columns of a route row and the surface each one is driven as.
 const ROUTE_SURFACES = [
-  [SEG.pav, SURFACE_TYPES.PAVEMENT],
-  [SEG.trk, SURFACE_TYPES.DIRT_TRACK],
-  [SEG.dirt, SURFACE_TYPES.DIRT],
-  [SEG.rock, SURFACE_TYPES.ROCKS],
-  [SEG.other, SURFACE_TYPES.OFFROAD],
+  [BUILD.pav, SURFACE_TYPES.PAVEMENT],
+  [BUILD.trk, SURFACE_TYPES.DIRT_TRACK],
+  [BUILD.dirt, SURFACE_TYPES.DIRT],
+  [BUILD.rock, SURFACE_TYPES.ROCKS],
+  [BUILD.other, SURFACE_TYPES.OFFROAD],
 ];
 
 /**
@@ -542,84 +535,55 @@ function boostGainBar(racer, ai, track, spec, lift, floor, guideT, totalLaps) {
   return BOOST_MIN_GAIN;
 }
 
-// A baked route scaled to one racer spec: per-segment seconds, damage and stall. Keyed by spec
-// identity (a broken part gives the racer a new spec object), so stale rows are never read.
-const scaledRouteCache = new WeakMap();
+// A route's rows for one racer spec: per-segment seconds, damage and stall on the line this build
+// drives (route-bake.js routeRowsForSpec: the bake's own search, run for this build), with what
+// boost gains on that line's ground. Keyed by spec identity (a broken part gives the racer a new
+// spec object), so stale rows are never read.
+const routeRowsCache = new WeakMap();
 
-function scaledRouteRows(spec, bake, branchIdx, side) {
-  let bySpec = scaledRouteCache.get(spec);
+function routeRowsFor(spec, track, bake, branchIdx, side) {
+  let bySpec = routeRowsCache.get(spec);
   if (!bySpec) {
     bySpec = new Map();
-    scaledRouteCache.set(spec, bySpec);
+    routeRowsCache.set(spec, bySpec);
   }
   const cacheKey = `${bake.key}|${branchIdx}|${side}`;
   const hit = bySpec.get(cacheKey);
   if (hit) return hit;
 
-  const archetype = routeArchetypeFor(spec);
-  const arch = routeArchetypeSpec(archetype);
   const segs = side === 'branch' ? bake.segs : bake.main;
-  const rows = (side === 'branch' ? bake.builds : bake.mainBuilds)[archetype];
+  const rows = routeRowsForSpec(track, branchIdx, side, spec);
   const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
-  const archLift = clamp(arch.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
-  const dmgRatio = clamp(routeVulnerability(spec) / Math.max(1e-6, routeVulnerability(arch)),
-    ROUTE_DAMAGE_RATIO_MIN, ROUTE_DAMAGE_RATIO_MAX);
-
   const out = segs.map((sg, k) => {
     const r = rows[k];
-    const rough = sg[SEG.rough];
-    // Time: the benchmark's seconds, scaled by how much faster or slower this build holds speed on
-    // each surface of the segment (route-model equilibrium at the segment's roughness).
-    let ratio = 0;
-    let wsum = 0;
-    let dom = SURFACE_TYPES.PAVEMENT;
-    let domFrac = -1;
-    for (const [col, surf] of ROUTE_SURFACES) {
-      const f = sg[col];
-      if (!(f > 0)) continue;
-      const vR = Math.max(18, sustainedSpeed(spec, surf, 0, { liftFactor: lift, roughness: rough }));
-      const vA = Math.max(18, sustainedSpeed(arch, surf, 0, { liftFactor: archLift, roughness: rough }));
-      ratio += f * (vA / vR);
-      wsum += f;
-      if (f > domFrac) {
-        domFrac = f;
-        dom = surf;
-      }
-    }
-    const speedRatio = clamp(wsum > 0 ? ratio / wsum : 1, ROUTE_SPEED_RATIO_MIN, ROUTE_SPEED_RATIO_MAX);
-    // Seconds a second of boost saves here: how much faster this build holds speed boosted.
+    // Seconds a second of boost saves here: how much faster this build holds speed boosted on the
+    // ground its line crosses.
     let boostGain = 0;
+    let wsum = 0;
     for (const [col, surf] of ROUTE_SURFACES) {
-      const f = sg[col];
-      if (f > 0) boostGain += f * boostGainOn(spec, surf, lift, rough);
+      const f = r[col];
+      if (!(f > 0)) continue;
+      boostGain += f * boostGainOn(spec, surf, lift, r[BUILD.rough]);
+      wsum += f;
     }
-    boostGain = wsum > 0 ? boostGain / wsum : 0;
-    // Stall: a climb steeper than this build can make under power, and the benchmark's own stalls
-    // (faces, climbs) unless this build both climbs and clears better than the benchmark.
-    const climbR = maxClimbGrade(spec, dom);
-    const climbA = maxClimbGrade(arch, dom);
-    const gUp = sg[SEG.gUp];
-    // A pitch steeper than the build climbs from a crawl is still carried with the speed it brings
-    // to it when that lasts the pitch (route-model carriesOverPitch).
-    const climbStall = gUp > climbR && !carriesOverPitch(spec, dom, gUp, sg[SEG.len] * CLIMB_STALL_SHARE, { liftFactor: lift, roughness: rough })
-      ? (1.1 + (gUp - climbR) * 5.8) * (sg[SEG.len] / STALL_REF_SPACING) * CLIMB_STALL_SHARE
-      : 0;
-    const carry = climbR <= climbA + 1e-3 || lift <= archLift + 1e-3 ? r[BUILD.stall] : 0;
     return {
       len: sg[SEG.len],
-      t: r[BUILD.t] * speedRatio,
-      dmg: r[BUILD.dmg] * dmgRatio,
-      stall: Math.max(carry, climbStall) + sg[SEG.ridge],
-      boostGain,
+      t: r[BUILD.t],
+      dmg: r[BUILD.dmg],
+      // A narrow exposed crown (the ridge column) stalls whatever line is driven on it.
+      stall: r[BUILD.stall] + sg[SEG.ridge],
+      boostGain: wsum > 0 ? boostGain / wsum : 0,
+      // Share of the segment's line where the build can hold its boosted speed.
+      runShare: r[BUILD.len] > 0 ? clamp(r[BUILD.run] / r[BUILD.len], 0, 1) : 0,
       turn: sg[SEG.turn],
-      pav: sg[SEG.pav],
-      trk: sg[SEG.trk],
-      off: sg[SEG.dirt] + sg[SEG.rock] + sg[SEG.other],
+      pav: r[BUILD.pav],
+      trk: r[BUILD.trk],
+      off: r[BUILD.dirt] + r[BUILD.rock] + r[BUILD.other],
     };
   });
-  const scaled = { archetype, rows: out };
-  bySpec.set(cacheKey, scaled);
-  return scaled;
+  const result = { archetype: routeArchetypeFor(spec), rows: out };
+  bySpec.set(cacheKey, result);
+  return result;
 }
 
 /**
@@ -709,14 +673,14 @@ function routeBoulderCost(spec, integrity, path, boulders, vRoute) {
 
 /**
  * Cost of a route (seconds, with integrity, wreck risk, danger and pits priced in) from fraction
- * u0 on, for this racer now. Baked per-segment seconds, damage and stalls of the racer's chassis
- * benchmark are scaled to its build (scaledRouteRows); live here are the racer's integrity (wear
+ * u0 on, for this racer now. Per-segment seconds, damage and stalls on the line this build drives
+ * come from the route search (routeRowsFor); live here are the racer's integrity (wear
  * price, whether the route would break the car), its risk tolerance against the route's danger,
  * live boulders, pit healing, and boost and drift time on what is left of the route.
  */
 function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) {
   const spec = racer.spec;
-  const { archetype, rows } = scaledRouteRows(spec, bake, branchIdx, side);
+  const { archetype, rows } = routeRowsFor(spec, track, bake, branchIdx, side);
   const liftFactor = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const weightFactor = clamp(spec.weightFactor ?? 1.0, 0.65, 1.85);
@@ -731,7 +695,6 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
   let totalTime = meta.entryPenaltySec || 0;
   let routeDmg = 0;
   let stallRisk = 0;
-  let straightTime = 0;
   const straightRuns = [];
   let driftCornerTime = 0;
   let restLen = 0;
@@ -747,11 +710,8 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
     totalTime += t;
     routeDmg += r.dmg * f;
     stallRisk += r.stall * f;
-    if (r.turn < 0.16 && r.stall <= 0) {
-      straightTime += t;
-      straightRuns.push(t, r.boostGain);
-    }
-    else if (r.turn >= 0.20) driftCornerTime += t;
+    if (r.runShare > 0) straightRuns.push(t * r.runShare, r.boostGain);
+    if (r.turn >= 0.20) driftCornerTime += t;
     restLen += r.len * f;
     pav += r.pav * r.len * f;
     trk += r.trk * r.len * f;
@@ -851,6 +811,7 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
     driftTimeSaved,
     terrainClass,
     offShare,
+    grooveShare: trk / norm,
     breaks,
     danger,
     riskPenaltySec,
@@ -865,8 +826,10 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
  * baked route costs (route-bake.js) scaled to this build, with integrity, danger, boulders, pits,
  * boost and drift priced live.
  */
-export function evaluateBranchDesirability(racer, track, branch, boulders = null, fromU = 0) {
+export function evaluateBranchDesirability(racer, track, branch, boulders = null, fromU = 0, opts = {}) {
   const u0 = clamp(fromU || 0, 0, 0.95);
+  // The matching point of the main span (a car joining mid-span is further along one than the other).
+  const mainU0 = clamp(Number.isFinite(opts.mainFromU) ? opts.mainFromU : u0, 0, 0.95);
   const branchIdx = track.branches.indexOf(branch);
   const bake = branchIdx >= 0 ? getRouteBake(track, branchIdx) : null;
   if (!bake) {
@@ -874,9 +837,9 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
   }
 
   const handlingFactor = clamp(racer.spec.handlingFactor ?? 1.0, 0.55, 1.5);
-  const entryTurnPenalty = u0 > 0 ? 0 : Math.abs(branch.entryAngleDiff || 0) * 0.42 / handlingFactor;
-  const spanStart = branch.entryT + branch.mainSpanT * u0;
-  const spanLen = branch.mainSpanT * (1 - u0);
+  const entryTurnPenalty = (u0 > 0 ? 0 : Math.abs(branch.entryAngleDiff || 0) * 0.42 / handlingFactor) + (opts.joinSec || 0);
+  const spanStart = branch.entryT + branch.mainSpanT * mainU0;
+  const spanLen = branch.mainSpanT * (1 - mainU0);
   // Pit strips and boost pads on the main-track span this branch bypasses.
   const mainPitStrips = (track.pitStrips || []).filter((pit) => {
     const midT = pit.tEnd >= pit.tStart
@@ -886,14 +849,15 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
   });
   const mainBoostPads = (track.boostPads || []).filter((pad) => isTInSpan(pad.t, spanStart, spanLen));
 
+  // Only the pit strips and pads still ahead count.
   const branchEval = scoreBakedRoute(racer, track, branch, branchIdx, bake, 'branch', u0, {
     entryPenaltySec: entryTurnPenalty,
-    pitStrips: branch.pitStrips || [],
-    boostPads: branch.boostPads || [],
+    pitStrips: (branch.pitStrips || []).filter((pit) => (pit.uEnd ?? 1) >= u0),
+    boostPads: (branch.boostPads || []).filter((pad) => (pad.u ?? 1) >= u0),
     boulders,
     danger: branch.danger,
   });
-  const mainEval = scoreBakedRoute(racer, track, branch, branchIdx, bake, 'main', u0, {
+  const mainEval = scoreBakedRoute(racer, track, branch, branchIdx, bake, 'main', mainU0, {
     entryPenaltySec: 0,
     pitStrips: mainPitStrips,
     boostPads: mainBoostPads,
@@ -901,7 +865,12 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
     danger: track.mainDanger,
   });
 
-  const branchCost = branchEval.cost;
+  // Groove tie-break: between near-equal routes a driver who needs the packed dirt (grooveNeedFor,
+  // low rigs) leans to the one whose line runs on more of it, by at most grooveTieSec.
+  const grooveTie = (Number.isFinite(opts.grooveTieSec) ? opts.grooveTieSec : ROUTE_GROOVE_TIE_SEC)
+    * clamp(grooveNeedFor(clamp(racer.spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX)), 0, 1)
+    * (branchEval.grooveShare - mainEval.grooveShare);
+  const branchCost = branchEval.cost - grooveTie;
   const mainCost = mainEval.cost;
   // A bot does not commit to an optional route it cannot climb under power when the main road
   // has no such climb: stalling on a narrow branch rolls it back off the road, which seconds of
@@ -934,6 +903,7 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
     mainMix: mainEval.offShare,
     branchTerrainClass: branchEval.terrainClass,
     mainTerrainClass: mainEval.terrainClass,
+    grooveTieSec: grooveTie,
     // Component breakdown for tools (balance-sim map view, physics-lab).
     branchDetail: routeDetail(branchEval),
     mainDetail: routeDetail(mainEval),
@@ -958,6 +928,7 @@ function routeDetail(e) {
     driftTimeSaved: r(e.driftTimeSaved),
     terrainClass: e.terrainClass,
     offShare: r(e.offShare),
+    grooveShare: r(e.grooveShare),
   };
 }
 
@@ -1890,11 +1861,16 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       // Don't leap onto a branch that is already nearly finished from this join point
       if (bc.u < 0.06 || bc.u > 0.88) continue;
 
-      const info = resolveBranchDecision(ai, racer, track, br, i, forceRouteRecheck || ai.stuckTimer > 0.5, boulders);
-      if (info.refreshed && aiTraceActive()) traceRoute(racer, i, 'main-join', info, false, bc.u);
+      if (!forceRouteRecheck && ai.stuckTimer <= 0.5) continue;
+      // A face between here and the branch: no way across.
+      if (bc.point && sweepFace(track, racer.x, racer.y, bc.point.x, bc.point.y, racer.z, faceClimbSlope(clamp(racer.spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX)), FLANK_PROBE)) continue;
+      // What is left of the branch from the join point against what is left of the main span from
+      // here, plus the crossing: half the distance across, at the pace the car carries.
+      const joinSec = 0.5 * bc.dist / Math.max(30, racer.speed || 0);
+      const info = evaluateBranchDesirability(racer, track, br, boulders, bc.u, { mainFromU: dFromEntry / Math.max(1e-6, br.mainSpanT), joinSec });
+      if (aiTraceActive()) traceRoute(racer, i, 'main-join', info, false, bc.u);
       if (!info.take) continue;
-      // Mid-span joins require a fresh re-eval with a clear benefit (or stuck recovery)
-      if (!info.refreshed && ai.stuckTimer <= 0.6) continue;
+      // Mid-span joins require a clear benefit (or stuck recovery).
       const clearBenefit = info.deltaSec > 0.45 || ai.stuckTimer > 0.6;
       if (!clearBenefit) continue;
 

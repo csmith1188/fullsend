@@ -81,15 +81,52 @@ export function longitudinalBudget(spec, surface, slope, v, opts = {}) {
 }
 
 const sustainedMemo = new WeakMap();
+const sustainedGrid = new WeakMap();
+// Grade (rise/run) and surface pace steps of the solved speeds; speeds between are interpolated.
+const SUSTAINED_SLOPE_STEP = 1 / 40;
+const SUSTAINED_PACE_STEP = 1 / 50;
 
 /**
  * Highest speed the car can hold on this surface and grade (drive >= resistance), or 0 if it
  * cannot keep moving at a crawl (it stalls or slides back). Downhill it can exceed rated speed.
  * With `opts.powerMult` (BOOST_POWER_MULT) it is the speed the car holds while boosting.
+ * Solved every SUSTAINED_SLOPE_STEP of grade and SUSTAINED_PACE_STEP of surface pace (rough dirt)
+ * and interpolated between; next to a grade it cannot hold, solved at the grade and pace themselves
+ * (to 1/200 and 1/1000), so a stall is never interpolated away.
  */
 export function sustainedSpeed(spec, surface, slope = 0, opts = {}) {
-  const s = Math.round(clamp(slope, -1.5, 1.5) * 200) / 200;
   const pace = opts.pace ?? surfacePace(spec, surface, opts);
+  const sc = clamp(slope, -1.5, 1.5);
+  const f = sc / SUSTAINED_SLOPE_STEP;
+  const i0 = Math.floor(f);
+  const w = f - i0;
+  const g = pace / SUSTAINED_PACE_STEP;
+  const j0 = Math.floor(g);
+  const u = g - j0;
+  // Grid points of this surface / submersion / power variant, by number (no key string per point).
+  let memo = sustainedGrid.get(spec);
+  if (!memo) { memo = new Map(); sustainedGrid.set(spec, memo); }
+  const vk = `${surface}|${Math.round((opts.submersion ?? 0) * 100)}|${opts.powerMult ?? 1}`;
+  let grid = memo.get(vk);
+  if (!grid) { grid = new Map(); memo.set(vk, grid); }
+  const at = (i, j) => {
+    const key = i * 4096 + j;
+    let v = grid.get(key);
+    if (v === undefined) {
+      v = sustainedAt(spec, surface, i * SUSTAINED_SLOPE_STEP, j * SUSTAINED_PACE_STEP, opts);
+      grid.set(key, v);
+    }
+    return v;
+  };
+  const a = at(i0, j0);
+  const b = w < 1e-9 ? a : at(i0 + 1, j0);
+  const c = u < 1e-9 ? a : at(i0, j0 + 1);
+  const d = w < 1e-9 ? c : (u < 1e-9 ? b : at(i0 + 1, j0 + 1));
+  if (a > 0 && b > 0 && c > 0 && d > 0) return (a + (b - a) * w) * (1 - u) + (c + (d - c) * w) * u;
+  return sustainedAt(spec, surface, Math.round(sc * 200) / 200, Math.round(pace * 1000) / 1000, opts);
+}
+
+function sustainedAt(spec, surface, s, pace, opts) {
   const key = `${surface}|${s}|${Math.round(pace * 1000)}|${Math.round((opts.submersion ?? 0) * 100)}|${opts.powerMult ?? 1}`;
   let memo = sustainedMemo.get(spec);
   if (!memo) { memo = new Map(); sustainedMemo.set(spec, memo); }
@@ -113,7 +150,7 @@ export function sustainedSpeed(spec, surface, slope = 0, opts = {}) {
     if (hi == null) {
       result = vMax;
     } else {
-      for (let k = 0; k < 18; k++) {
+      for (let k = 0; k < 12; k++) {
         const m = (lo + hi) / 2;
         if (net(m) >= 0) lo = m;
         else hi = m;
@@ -329,3 +366,4 @@ export function cornerSpeedForCurvature(spec, surface, kappa, opts = {}) {
   table[bucket + CORNER_BUCKET_OFFSET] = result;
   return result;
 }
+

@@ -747,6 +747,8 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
   }
 
   const boulders = spawnTrackBoulders(track, seed);
+  // Each AI build's own route costs, searched now rather than at the first fork.
+  prepareRouteBakes(track, racers.filter((r) => !r.isHuman).map((r) => r.spec));
 
   return {
     ok: true,

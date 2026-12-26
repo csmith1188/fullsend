@@ -5,7 +5,7 @@
  * Bump by hand for a behaviour change the automatic hash cannot see (e.g. a private helper).
  * Part of SIM_COMPAT_HASH (sim/compat.js) and of every baked route key (route-bake.js).
  */
-export const PHYSICS_REVISION = 'v5.19';
+export const PHYSICS_REVISION = 'v5.20';
 
 /** 1st gear ratio. Launch accel for a neutral 4,600 lb car is calibrated to this. */
 export const FIRST_GEAR_RATIO = 1.85;
