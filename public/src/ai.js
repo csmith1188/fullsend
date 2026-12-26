@@ -66,6 +66,8 @@ import { boostDrainRate, boostGainOn, refillDistance, expectedWearAhead, boostFl
 import { guidePosition, guideCorridor } from './ai/corridor.js';
 import { applyDriverProfile, profileSeedKey, prof } from './ai/driver-profile.js';
 import { resolveBehaviorContext, isRival } from './ai/behavior-context.js';
+import { skillMargins, stepLapse, LAPSE_CHECK_SEC } from './ai/skill.js';
+import { updatePressure, pressureReserve, pressureWear, pressureRisk } from './ai/race-pressure.js';
 import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, walkChain, PLAN_STEP } from './ai/line-planner.js';
 
 // Same radius resolveBoulderCollisions uses for a racer.
@@ -142,9 +144,9 @@ const AIM_PULL_IN = [0.6, 0.35, 0.18];
 const MAIN_LANE_FRACS = [-0.70, -0.48, -0.26, 0, 0.26, 0.48, 0.70];
 const BRANCH_LANE_FRACS = [-0.62, -0.32, 0, 0.32, 0.62];
 const LANE_LEEWAY_COST_MARGIN = 11.0;
-// Racing line (ai/line-planner.js): replan this often (staggered by slot), or at once when the car
-// is this far off its line, changes guide, or nears the end of the plan.
-const PLAN_REPLAN_SEC = 0.1;
+// Racing line (ai/line-planner.js): replanned every skillMargins(ai).replanSec (ai/skill.js;
+// staggered by slot), or at once when the car is this far off its line, changes guide, or nears
+// the end of the plan.
 // The line is planned on boosted speeds over the boost the bot has in hand above its floor (at most
 // PLAN_BOOST_MAX_SEC of it, at no less than PLAN_BOOST_REF_SPEED wu/s), unless boost is held off
 // for longer than PLAN_BOOST_COOLDOWN_OK s.
@@ -313,6 +315,12 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     ramTarget: '',
     ramTimer: 0,
     ramCooldowns: {},
+    // Race pressure (ai/race-pressure.js) and the skill lapse clock (ai/skill.js).
+    pressChase: 0,
+    pressDefend: 0,
+    lapseCheck: LAPSE_CHECK_SEC * (1 + (slotIndex % 8) / 8),
+    lapseLeft: 0,
+    lapseCount: 0,
   };
   if (racer.spec) applyDriverProfile(racer.ai, racer.spec, racer.ai.profileSeed);
 }
@@ -474,7 +482,7 @@ export { boostGainOn };
 function liveBoostFloor(racer, track, spec, guideT, totalLaps) {
   const lapLen = guideCorridor(track, -1).len;
   const dist = refillDistance(racer, track, guideT, totalLaps);
-  return boostFloor(spec, expectedWearAhead(track, spec, guideT * lapLen, dist), prof(racer.ai, 'profReserve'));
+  return boostFloor(spec, expectedWearAhead(track, spec, guideT * lapLen, dist), prof(racer.ai, 'profReserve') + pressureReserve(racer.ai));
 }
 
 /**
@@ -594,7 +602,7 @@ export function routeRiskTolerance(racer) {
   const roughCap = clamp((liftArmor - RISK_ROUGH_ARMOR_MIN) / (RISK_ROUGH_ARMOR_FULL - RISK_ROUGH_ARMOR_MIN), 0, 1);
   base += (1 - base) * roughCap * RISK_ROUGH_SHARE;
   const integrity = Number.isFinite(racer.integrity) ? racer.integrity : 100;
-  return clamp(base * (0.55 + 0.45 * clamp((integrity - 30) / 70, 0, 1)) * prof(racer.ai, 'profRisk'), 0, 1);
+  return clamp(base * (0.55 + 0.45 * clamp((integrity - 30) / 70, 0, 1)) * prof(racer.ai, 'profRisk') * pressureRisk(racer.ai), 0, 1);
 }
 
 function isTInSpan(t, startT, spanT) {
@@ -1348,7 +1356,7 @@ function aiDriftIntegrityFloor(racer) {
 
 /** Seconds one integrity point is worth to this driver now (wear exchange × profile × condition). */
 function lineWearPrice(integrity, ai = null) {
-  return WEAR_SEC_PER_POINT * prof(ai, 'profWear') * (integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0));
+  return WEAR_SEC_PER_POINT * prof(ai, 'profWear') * pressureWear(ai) * (integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0));
 }
 
 /** The stored plan as the planner's shape. */
@@ -1396,7 +1404,7 @@ function planAllowedAt(plan, racer, loc, d, v, surface, handlingFactor) {
   const p = pointAlongPlan(plan, racer.x, racer.y, loc, d);
   const K = plan.x.length;
   const toIdx = Math.hypot(plan.x[p.idx] - p.x, plan.y[p.idx] - p.y);
-  return allowedSpeedNow(racer.spec, { speed: v }, plan, Math.min(p.idx, K - 1), toIdx, { surface, handlingFactor });
+  return allowedSpeedNow(racer.spec, { speed: v }, plan, Math.min(p.idx, K - 1), toIdx, { surface, handlingFactor, brakeUse: skillMargins(racer.ai).brakeUse });
 }
 
 function planPointAt(plan, racer, loc, d) {
@@ -1661,6 +1669,7 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
     const handlingFactor = spec.handlingFactor ?? 1.0;
     const aBrake = Math.max(20, 0.9 * estimateBrakingDecel(spec, racer.speed, { surface: racer.surface, handlingFactor }));
     const mainLen = guideCorridor(track, -1).len;
+    const margins = skillMargins(ai);
     const jp = guide < 0 ? ctx.approachingJump : null;
     const pit = guide < 0 && ctx.targetPit ? ctx.targetPit : null;
     // Boost the bot expects to spend from here (integrity above its floor), unless it is lining up
@@ -1676,7 +1685,9 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
       boostGainMin: Math.max(BOOST_MIN_GAIN, ai.boostGainBar || 0),
       startTurnSpan: clamp(PLAN_LOOK_BASE + racer.speed * PLAN_LOOK_GAIN, PLAN_LOOK_BASE, PLAN_LOOK_MAX),
       chain: { guide, s0: pos.s, dir, enter },
-      horizon: (1.3 * racer.speed * racer.speed) / (2 * aBrake) + 90,
+      horizon: (margins.horizonMul * racer.speed * racer.speed) / (2 * aBrake) + 90,
+      cornerUse: margins.cornerUse,
+      brakeUse: margins.brakeUse,
       wearSec: lineWearPrice(racer.integrity, ai),
       racers: allRacers,
       traffic: ctx.traffic,
@@ -1708,7 +1719,7 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
       ai.planX = fresh.x.slice();
       ai.planY = fresh.y.slice();
       ai.planV = fresh.v.map((v) => (Number.isFinite(v) ? Math.min(v, 999) : 999));
-      ai.replanTimer = PLAN_REPLAN_SEC;
+      ai.replanTimer = margins.replanSec;
       have = true;
       replanned = true;
       loc = locateOnPlan(storedPlan(ai), { x: ai.planOx, y: ai.planOy }, racer.x, racer.y);
@@ -1733,7 +1744,16 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   if (!ai.ramCooldowns) ai.ramCooldowns = {};
   if (ai.ramTarget == null) ai.ramTarget = '';
   if (!Number.isFinite(ai.ramTimer)) ai.ramTimer = 0;
+  if (!Number.isFinite(ai.lapseCheck)) {
+    ai.pressChase = 0;
+    ai.pressDefend = 0;
+    ai.lapseCheck = LAPSE_CHECK_SEC;
+    ai.lapseLeft = 0;
+    ai.lapseCount = 0;
+  }
   const behavior = resolveBehaviorContext(racer);
+  // Race pressure from the time gaps to every rival (off for world traffic).
+  updatePressure(ai, racer, allRacers, guideCorridor(track, -1).len, dt, behavior);
   const push = cruisePull(spec);
   const handlingFactor = spec.handlingFactor ?? 1.0;
   const branches = track.branches || [];
@@ -2712,20 +2732,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const sharpCorner = effectiveSharpness > SHARP_CORNER;
   const cornerSafeSpeed = aiCornerSpeed(spec, aiSurf, aiLiftFactor, Boolean(track && track.isRain), effectiveSharpness, activeBranchHalfW, ai.skill);
 
-  // Competitive pacing: keep leaders pushing hard, only lightly ease if >0.55 laps ahead,
-  // and ramp up aggression when trailing the player.
-  let pace = ai.skill;
-  let trailingPlayer = false;
-  if (behavior.pacing && player && !player.finished && !racer.finished) {
-    const gap = racer.totalProgress - player.totalProgress;
-    if (gap > 0.55) pace *= 0.97;
-    else if (gap < -0.10) {
-      pace = Math.max(pace, 1.0);
-      trailingPlayer = true;
-    }
-  }
-
-  let throttle = clamp(pace, 0.88, 1.0);
+  // Full throttle: skill sets margins and lapses (ai/skill.js), race pressure the integrity spend
+  // (ai/race-pressure.js); nothing trims a bot for where the player is.
+  let throttle = 1.0;
   let brake = 0;
 
   let vAllowed = Infinity;
@@ -2736,7 +2745,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // The planned line's speed envelope: corner caps braked back along the line (shared braking
     // and yaw models), on the main road and branches alike.
     vAllowed = allowedSpeedNow(spec, racer, planInfo.plan, planInfo.loc.next, planInfo.loc.toNext, {
-      surface: aiSurf, slope: clamp(aheadSlope, -1, 1), handlingFactor,
+      surface: aiSurf, slope: clamp(aheadSlope, -1, 1), handlingFactor, brakeUse: skillMargins(ai).brakeUse,
     });
     vEnvelope = vAllowed;
     // The turn pure pursuit asks for right now (heading error over the aim distance) must be one
@@ -2957,7 +2966,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   //  - Heavy lifted builds save integrity offroad and spend it boosting on pavement straights!
   //  - Low-lift builds preserve enough integrity to survive rough dirt/rock sections without wrecking!
   //  - Keeps extra integrity buffer when in close traffic so pack bumps don't cause wrecks!
-  //  - Burns extra integrity when approaching a Pit Strip, trailing the player, or sprinting to the finish!
+  //  - Burns extra integrity when approaching a Pit Strip, chasing a rival close ahead (race pressure), or sprinting to the finish!
   //  - Drift-boosts through corners when off the brake and clear of walls, budgeting combined
   //    boost + drift wear (scaled by Wear Armor, vehicle weight, and cup difficulty/skill).
   ai.boostCooldown -= dt;
@@ -2998,7 +3007,6 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // so it falls toward a pit and on the last lap by itself. More in traffic (contact).
   let boostIntFloor = liveBoostFloor(racer, track, spec, guideT, totalLaps);
   if (inTraffic) boostIntFloor += 12;
-  if (trailingPlayer) boostIntFloor = Math.max(LOW_INTEGRITY_ACTION_FLOOR + 4, boostIntFloor - 6);
   // On a planned line boost goes where it pays: a runway along the plan on which the envelope lets
   // the car gain speed for BOOST_START_SEC (BOOST_KEEP_SEC to carry on a burst already running, so
   // it is not cut by a wobble of the aim), on ground where boost adds speed for this build.
@@ -3178,6 +3186,16 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     throttle = 0;
     boost = false;
   }
+  // A skill lapse (ai/skill.js): a short lift, only where a lift costs nothing but time (grounded,
+  // racing at speed on the level or downhill, not braking, boosting, lifting for a crest,
+  // recovering or in a pit).
+  if (racer.startedRace && !racer.finished) {
+    const lapseSafe = !racer.airborne && !reverse && !boost && brake === 0 && !liftingOff
+      && racer.speed > 40 && aheadSlope < 0.04 && racer.surface !== SURFACE_TYPES.PIT_STRIP
+      && !(ai.escapeTimer > 0) && !(ai.recoveryTimer > 0) && !(ai.reverseRunupTimer > 0);
+    const cap = stepLapse(ai, dt, lapseSafe);
+    if (lapseSafe && cap < 1) throttle = Math.min(throttle, cap);
+  }
 
   // AI with Selectable 4WD engages 4WD on loose/offroad surfaces or steep climbs,
   // and disengages to 2WD (RWD) on flat/downhill pavement for sharper cornering & drifting.
@@ -3229,8 +3247,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       planner: planActive,
       integrity: racer.integrity,
       skill: ai.skill,
-      pace,
-      trailingPlayer,
+      pressure: { chase: ai.pressChase, defend: ai.pressDefend },
+      lapse: ai.lapseLeft > 0,
       floors: { boost: boostIntFloor, driftBoost: driftBoostIntFloor, drift: driftIntFloor },
       origin: { x: racer.x, y: racer.y },
       target: traceTarget,

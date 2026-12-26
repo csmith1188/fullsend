@@ -1,7 +1,7 @@
 // Behaviour contexts: what a bot is doing, and so which of its competitive behaviours are allowed
 // (isomorphic rule module, in the compat hash).
 //
-//   race     a race session: full racing (ramming, defending, escaping, pacing against the player)
+//   race     a race session: full racing (ramming, defending, escaping, race pressure)
 //   default  Cedar Valley world traffic (racer.worldTraffic): drives the road and avoids other cars,
 //            never competes. Outside town it stays lane-locked under the world speed cap (race-sim.js).
 //
@@ -13,8 +13,8 @@
 
 export const BEHAVIOR_CONTEXTS = Object.freeze({ RACE: 'race', DEFAULT: 'default' });
 
-const RACE_RULES = Object.freeze({ context: 'race', ram: true, defend: true, escape: true, pacing: true });
-const DEFAULT_RULES = Object.freeze({ context: 'default', ram: false, defend: false, escape: false, pacing: false });
+const RACE_RULES = Object.freeze({ context: 'race', ram: true, defend: true, escape: true, pressure: true });
+const DEFAULT_RULES = Object.freeze({ context: 'default', ram: false, defend: false, escape: false, pressure: false });
 
 /** The behaviour rules for this racer right now. */
 export function resolveBehaviorContext(racer) {

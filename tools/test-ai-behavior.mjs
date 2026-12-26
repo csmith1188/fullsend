@@ -33,7 +33,9 @@ import { stepWorld } from '../public/src/sim/world-step.js';
 import { setDamageObserver, DAMAGE_CAUSES } from '../public/src/sim/damage-model.js';
 import { fullLockYawRate, routeDriveMode } from '../public/src/sim/route-model.js';
 import { guidePosition } from '../public/src/ai/corridor.js';
-import { planLine, walkChain } from '../public/src/ai/line-planner.js';
+import { planLine, walkChain, PLAN_CORNER_USE, PLAN_BRAKE_USE } from '../public/src/ai/line-planner.js';
+import { skillMargins, lapseChance, stepLapse, LAPSE_THROTTLE } from '../public/src/ai/skill.js';
+import { rawPressure, updatePressure, pressureReserve, pressureWear, pressureRisk, PRESSURE_WINDOW_SEC, PRESSURE_REF_SPEED } from '../public/src/ai/race-pressure.js';
 import { makeFixtureTrack, grooveLat, moundHeight } from './ai-lab/fixtures.mjs';
 import { loadSim, labBuilds, makeStrip, spawnOnStrip, stepOnStrip, withManualShifts, neutralInput } from './physics-lab/lib.mjs';
 
@@ -403,6 +405,80 @@ check('a street car boosts away from a truck closing behind', () => {
   // It reacts while the truck is still gaining on it, not once it has already pulled away.
   assert.ok(run.firstEscape.tick < 30 && run.firstEscape.closing > 0, `escape starts while the truck closes: ${JSON.stringify(run.firstEscape)}`);
   assert.ok(run.escBoost > run.escaping * 0.5, `and boosted away (${run.escBoost} of ${run.escaping} ticks)`);
+});
+
+check('skill sets driving margins and lapses, never the car; skill 1.0 is the planner reference', () => {
+  const ref = skillMargins({ skill: 1.0 });
+  assert.equal(ref.cornerUse, PLAN_CORNER_USE);
+  assert.equal(ref.brakeUse, PLAN_BRAKE_USE);
+  const lo = skillMargins({ skill: 0.95 });
+  const hi = skillMargins({ skill: 1.07 });
+  assert.ok(lo.cornerUse < ref.cornerUse && ref.cornerUse < hi.cornerUse, 'corner margin rises with skill');
+  assert.ok(lo.brakeUse < ref.brakeUse && ref.brakeUse < hi.brakeUse, 'brake margin rises with skill');
+  assert.ok(lo.replanSec > hi.replanSec && lo.horizonMul < hi.horizonMul, 'sharper drivers replan sooner and look further');
+  assert.ok(hi.cornerUse <= 1 && hi.brakeUse <= 1, 'never past the limits of the car');
+  assert.ok(lapseChance({ skill: 0.95 }) > lapseChance({ skill: 1.0 }) && lapseChance({ skill: 1.0 }) > lapseChance({ skill: 1.07 }));
+  assert.equal(lapseChance({ skill: 1.1 }), 0, 'a top driver never lapses');
+  // Lapses: seeded per bot, never started where unsafe, never more than a lift.
+  const mk = () => ({ skill: 0.95, profileSeed: 12345, lapseCheck: 2, lapseLeft: 0, lapseCount: 0 });
+  const a = mk();
+  const b = mk();
+  let lapseTicks = 0;
+  for (let t = 0; t < 60 * 600; t++) {
+    const ca = stepLapse(a, DT, true);
+    assert.equal(ca, stepLapse(b, DT, true), 'same seed, same lapses');
+    assert.ok(ca === 1 || ca === LAPSE_THROTTLE);
+    if (ca < 1) lapseTicks++;
+  }
+  assert.ok(lapseTicks > 0 && lapseTicks < 60 * 600 * 0.02, `lapses are rare (${lapseTicks} ticks in 10 min)`);
+  const u = mk();
+  for (let t = 0; t < 60 * 600; t++) assert.equal(stepLapse(u, DT, false), 1, 'no lapse starts where a lift is not safe');
+});
+
+check('race pressure comes from time gaps to every rival, bots included, never world traffic', () => {
+  const lapLen = 3000;
+  const v = PRESSURE_REF_SPEED;
+  const me = { id: 'me', startedRace: true, totalProgress: 1.5, speed: v, integrity: 100 };
+  const at = (sec, extra = {}) => ({ id: `o${sec}`, startedRace: true, totalProgress: 1.5 + (sec * v) / lapLen, speed: v, ...extra });
+  const p1 = rawPressure(me, [me, at(1)], lapLen);
+  assert.ok(Math.abs(p1.chase - (1 - 1 / PRESSURE_WINDOW_SEC)) < 1e-9 && p1.defend === 0, JSON.stringify(p1));
+  const p2 = rawPressure(me, [me, at(-2)], lapLen);
+  assert.ok(Math.abs(p2.defend - (1 - 2 / PRESSURE_WINDOW_SEC)) < 1e-9 && p2.chase === 0, JSON.stringify(p2));
+  assert.deepEqual(rawPressure(me, [me, at(5)], lapLen), { chase: 0, defend: 0 }, 'out of the window');
+  assert.ok(rawPressure(me, [me, at(0.1)], lapLen).chase < rawPressure(me, [me, at(0.6)], lapLen).chase, 'no push once alongside (contact range)');
+  assert.equal(rawPressure({ ...me, integrity: 30 }, [me, at(1)], lapLen).chase, 0, 'a damaged car does not push');
+  for (const extra of [{ worldTraffic: true }, { finished: true }, { exploded: true }, { startedRace: false }]) {
+    assert.deepEqual(rawPressure(me, [me, at(0.5, extra)], lapLen), { chase: 0, defend: 0 }, JSON.stringify(extra));
+  }
+  // Smoothed, and off in the default context.
+  const ai = { pressChase: 0, pressDefend: 0 };
+  updatePressure(ai, me, [me, at(0.5)], lapLen, DT, { pressure: true });
+  assert.ok(ai.pressChase > 0 && ai.pressChase < 0.05, 'smoothed');
+  for (let t = 0; t < 600; t++) updatePressure(ai, me, [me, at(0.5)], lapLen, DT, { pressure: true });
+  assert.ok(ai.pressChase > 0.8);
+  assert.ok(pressureReserve(ai) < 0 && pressureWear(ai) < 1 && pressureRisk(ai) > 1, 'a chaser spends integrity sooner');
+  for (let t = 0; t < 1200; t++) updatePressure(ai, me, [me, at(0.5)], lapLen, DT, { pressure: false });
+  assert.ok(ai.pressChase < 1e-3, 'no pressure for world traffic');
+  const def = { pressChase: 0, pressDefend: 1 };
+  assert.ok(pressureReserve(def) > 0 && pressureWear(def) === 1, 'a leader under pressure keeps a little more in hand');
+});
+
+check('a bot chasing another bot lowers its boost floor; the one ahead feels the pressure too', () => {
+  // Two AI compacts (no ram appetite) one behind the other; read their state after 3 s.
+  const sample = (worldTarget) => {
+    const cars = [];
+    trafficScenario({
+      rammer: 'benchmark_rally_compact', target: 'benchmark_rally_compact', targetAi: true, gap: 60, side: 0, vR: 60, vT: 60, sec: 3,
+      setup: (R, Tg) => { if (worldTarget) Tg.worldTraffic = true; cars.push(R, Tg); },
+    });
+    return cars;
+  };
+  const [R, Tg] = sample(false);
+  assert.ok(R.ai.pressChase > 0.25, `the chaser feels it (${R.ai.pressChase.toFixed(2)})`);
+  assert.ok(pressureReserve(R.ai) < 0, 'and boosts down to a lower floor');
+  assert.ok(Tg.ai.pressDefend > 0.4, `so does the bot ahead (${Tg.ai.pressDefend.toFixed(2)})`);
+  const [Rw] = sample(true);
+  assert.ok(Rw.ai.pressChase < 1e-6, 'world traffic ahead is no pressure');
 });
 
 console.log(`\nai behaviour: ${passed} checks passed`);

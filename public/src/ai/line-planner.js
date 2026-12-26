@@ -371,6 +371,9 @@ function chordLateral(st, ax, ay, bx, by) {
  *                planned at the unboosted speed (default 0: all ground within boostDist)
  *   startTurnSpan wu over which the car turns onto its first edge (its pursuit look-ahead)
  *   isRain       wet pavement handling
+ *   cornerUse    share of the yaw limit corners are planned at (default PLAN_CORNER_USE; the
+ *                driver's skill margin, ai/skill.js)
+ *   brakeUse     share of the braking the envelope is braked back at (default PLAN_BRAKE_USE)
  * Returns { chain, step, lat[], x[], y[], v[], vf[], cap[], surf[], cost, alts } or null.
  */
 export function planLine(racer, track, opts) {
@@ -384,6 +387,8 @@ export function planLine(racer, track, opts) {
   const wearSec = opts.wearSec ?? 0.04;
   const isRain = Boolean(opts.isRain);
   const handlingFactor = spec.handlingFactor ?? 1;
+  const cornerUse = opts.cornerUse ?? PLAN_CORNER_USE;
+  const brakeUse = opts.brakeUse ?? PLAN_BRAKE_USE;
   const ds = stageDistances(clamp(opts.horizon ?? PLAN_MIN_HORIZON, PLAN_MIN_HORIZON, PLAN_MAX_HORIZON));
   const K = ds.length;
   const speed0 = Math.max(0, racer.speed || 0);
@@ -629,7 +634,7 @@ export function planLine(racer, track, opts) {
   // A car outside the legal range (landed or knocked off its line) must still get a line back
   // onto it: its first edge is not held to the range it starts outside of.
   const carInside = stages[0].mids.length === 0 || segmentInCorridor(x0, y0, 0, 0, stages[0].mids);
-  const E = edgeContext(track, spec, lift, climb, wearSec, isRain, speed0);
+  const E = edgeContext(track, spec, lift, climb, wearSec, isRain, speed0, cornerUse);
   for (let k = 0; k < K; k++) {
     const sg = stages[k];
     const prevSg = k > 0 ? stages[k - 1] : null;
@@ -671,7 +676,7 @@ export function planLine(racer, track, opts) {
   // is then no cheaper than the line that turns in time, so the plan does not flip between them
   // (and move its speed envelope) from one replan to the next.
   const lastSt = stages[K - 1];
-  const endSpeed = (n) => (lastSt.air ? Infinity : endTurnSpeed(spec, n, lastSt.st, E.cornerOpts));
+  const endSpeed = (n) => (lastSt.air ? Infinity : endTurnSpeed(spec, n, lastSt.st, E.cornerOpts, cornerUse));
   const tail = (n) => n.cost + PLAN_TAIL / Math.max(PLAN_V_FLOOR, Math.min(n.vHoldRun, endSpeed(n)));
   for (let j = 0; j < last.length; j++) if (last[j].cost < Infinity && (end < 0 || tail(last[j]) < tail(last[end]))) end = j;
   if (end < 0) return null;
@@ -703,6 +708,7 @@ export function planLine(racer, track, opts) {
   }
   const env = speedEnvelope(spec, racer, xs, ys, surf, grade, stages.map((s) => s.air), {
     isRain, handlingFactor, lift, heading0, boostDist, boostOn, roadKappa: stages.map((s) => s.st.kappa || 0), vEnd: endSpeed(layers[K - 1][end]),
+    cornerUse, brakeUse,
   });
 
   const alts = [];
@@ -755,9 +761,9 @@ function groundHazard(track, st, lat, nd, canWade, vRef, hasStructures) {
   return hazard;
 }
 
-function edgeContext(track, spec, lift, climb, wearSec, isRain, speed0) {
+function edgeContext(track, spec, lift, climb, wearSec, isRain, speed0, cornerUse = PLAN_CORNER_USE) {
   return {
-    track, spec, lift, climb, wearSec, speed0,
+    track, spec, lift, climb, wearSec, speed0, cornerUse,
     cornerOpts: { isRain },
     dmgK: groundDamageFactors(spec, lift),
     // Outputs of the last edgeCost call.
@@ -788,7 +794,7 @@ function edgeCost(E, sg, a, b, limitTurn, checkMids, steep, hasObstacles) {
     v = Math.max(PLAN_V_FLOOR, a.v || E.speed0);
   } else {
     const kappa = turn / Math.max(4, (a.lenIn + L) / 2);
-    const vCorner = cornerSpeedForCurvature(E.spec, ab.surf, kappa / PLAN_CORNER_USE, E.cornerOpts);
+    const vCorner = cornerSpeedForCurvature(E.spec, ab.surf, kappa / E.cornerUse, E.cornerOpts);
     let vb = b.vHoldRun < vCorner ? b.vHoldRun : vCorner;
     if (b.vSafe < vb) vb = b.vSafe;
     v = Math.max(PLAN_V_FLOOR, vb);
@@ -1123,14 +1129,14 @@ function segmentObstacleCost(ax, ay, bx, by, z, scenery, boulders, spec, v, wear
  * PLAN_EDGE_CLEARANCE) it must turn through that angle, on a radius of room / (1 - cos angle).
  * Infinity for a line already along the road.
  */
-export function endTurnSpeed(spec, n, st, cornerOpts) {
+export function endTurnSpeed(spec, n, st, cornerOpts, cornerUse = PLAN_CORNER_USE) {
   const latRate = Math.cos(n.head) * st.nx + Math.sin(n.head) * st.ny;
   const sinT = Math.min(1, Math.abs(latRate));
   if (sinT < 0.02) return Infinity;
   const cosT = Math.sqrt(1 - sinT * sinT);
   const room = latRate > 0 ? st.latMax - PLAN_EDGE_CLEARANCE - n.lat : n.lat - (st.latMin + PLAN_EDGE_CLEARANCE);
   const r = Math.max(4, room) / Math.max(1e-6, 1 - cosT);
-  return Math.max(minRadiusSpeed(spec, n.base.surf, cornerOpts), cornerSpeedForCurvature(spec, n.base.surf, 1 / r / PLAN_CORNER_USE, cornerOpts));
+  return Math.max(minRadiusSpeed(spec, n.base.surf, cornerOpts), cornerSpeedForCurvature(spec, n.base.surf, 1 / r / cornerUse, cornerOpts));
 }
 
 /**
@@ -1139,7 +1145,7 @@ export function endTurnSpeed(spec, n, st, cornerOpts) {
  * forwards from the car's speed (longitudinalBudget). `v` is the most the car may carry at each
  * point, `vf` what it is expected to reach.
  */
-export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = false, handlingFactor = 1, lift = 0.5, heading0 = 0, boostDist = 0, boostOn = null, roadKappa = null, vEnd = Infinity } = {}) {
+export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = false, handlingFactor = 1, lift = 0.5, heading0 = 0, boostDist = 0, boostOn = null, roadKappa = null, vEnd = Infinity, cornerUse = PLAN_CORNER_USE, brakeUse = PLAN_BRAKE_USE } = {}) {
   const K = xs.length;
   const len = new Array(K);
   const head = new Array(K);
@@ -1196,7 +1202,7 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
       }
     }
     cap[k] = Number.isFinite(kappa)
-      ? Math.max(PLAN_V_FLOOR, minRadiusSpeed(spec, surf[k], { isRain }), cornerSpeedForCurvature(spec, surf[k], kappa / PLAN_CORNER_USE, { isRain }))
+      ? Math.max(PLAN_V_FLOOR, minRadiusSpeed(spec, surf[k], { isRain }), cornerSpeedForCurvature(spec, surf[k], kappa / cornerUse, { isRain }))
       : (k > 0 ? cap[k - 1] : Infinity);
   }
   if (Number.isFinite(vEnd) && !air[K - 1]) cap[K - 1] = Math.min(cap[K - 1], Math.max(PLAN_V_FLOOR, vEnd));
@@ -1204,7 +1210,7 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
   v[K - 1] = cap[K - 1];
   for (let k = K - 2; k >= 0; k--) {
     const vn = Number.isFinite(v[k + 1]) ? v[k + 1] : 400;
-    const aB = air[k + 1] ? 0 : Math.max(10, PLAN_BRAKE_USE * estimateBrakingDecel(spec, vn, { surface: surf[k], slope: grade[k], handlingFactor }));
+    const aB = air[k + 1] ? 0 : Math.max(10, brakeUse * estimateBrakingDecel(spec, vn, { surface: surf[k], slope: grade[k], handlingFactor }));
     v[k] = Math.min(cap[k], Math.sqrt(vn * vn + 2 * aB * len[k + 1]));
   }
   const vf = new Array(K);
@@ -1227,11 +1233,11 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
  * Most the car may carry right now to keep to a plan's envelope: the braking distance to every
  * point ahead of it on the line (the envelope is already braked back point to point).
  */
-export function allowedSpeedNow(spec, racer, plan, fromIdx, distToFirst, { surface, slope = 0, handlingFactor = 1 } = {}) {
+export function allowedSpeedNow(spec, racer, plan, fromIdx, distToFirst, { surface, slope = 0, handlingFactor = 1, brakeUse = PLAN_BRAKE_USE } = {}) {
   if (!plan || fromIdx >= plan.v.length) return Infinity;
   const vNext = plan.v[fromIdx];
   if (!Number.isFinite(vNext)) return Infinity;
-  const aB = Math.max(10, PLAN_BRAKE_USE * estimateBrakingDecel(spec, Math.max(vNext, racer.speed || 0), { surface, slope, handlingFactor }));
+  const aB = Math.max(10, brakeUse * estimateBrakingDecel(spec, Math.max(vNext, racer.speed || 0), { surface, slope, handlingFactor }));
   return Math.sqrt(vNext * vNext + 2 * aB * Math.max(0, distToFirst));
 }
 

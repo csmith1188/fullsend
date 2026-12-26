@@ -42,6 +42,8 @@ import * as AiLinePlanner from '../ai/line-planner.js';
 import * as AiBoostPolicy from '../ai/boost-policy.js';
 import * as AiDriverProfile from '../ai/driver-profile.js';
 import * as AiBehaviorContext from '../ai/behavior-context.js';
+import * as AiSkill from '../ai/skill.js';
+import * as AiRacePressure from '../ai/race-pressure.js';
 import { getAllTemplates } from '../vehicle-templates.js';
 import { PHYSICS_REVISION } from './constants.js';
 
@@ -76,6 +78,8 @@ const RULE_MODULES = [
   ['ai-boost-policy', AiBoostPolicy],
   ['ai-driver-profile', AiDriverProfile],
   ['ai-behavior-context', AiBehaviorContext],
+  ['ai-skill', AiSkill],
+  ['ai-race-pressure', AiRacePressure],
   ['track', TrackModule],
   ['structures', Structures],
   ['dummy-cars', DummyCars],

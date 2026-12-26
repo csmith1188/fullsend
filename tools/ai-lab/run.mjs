@@ -7,6 +7,7 @@
 //            --mode solo|field (solo: every build alone; field: all builds on one grid, collisions on)
 //            --copies N (field mode: each build N times, for matched-bot fields)
 //            --difficulty 1.0  --laps N  --rain  --out file.json  --src <checkout>  --quiet
+//            --tiers  (field mode: bots on the race skill tiers, rotated by seed, instead of all on slot 2)
 //            --baseline  (write tools/ai-lab/baselines/<commit>-<mode>[-<tag>].json)  --tag name
 //            --compare <file.json>  (print this run's summary next to a stored one)
 //
@@ -104,7 +105,7 @@ function grooveAcross(track, SURFACE_TYPES, pt, wallOff, carLat) {
   return nearest;
 }
 
-function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain }) {
+function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, tiers = false }) {
   const { config, parts, trackData, physics, ai, worldStep, damage, loader } = lab;
   const { SURFACE_TYPES } = trackData;
   const names = surfaceNames(SURFACE_TYPES);
@@ -128,8 +129,9 @@ function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain }) {
     racer.playerNum = 0;
     racer.surface = track.getSurfaceAt(slot.x, slot.y);
     // Every bot on the neutral skill tier (slot 2) so grid order never biases a comparison; the
-    // grid lane is still its own.
-    ai.initAIProfile(racer, 2, difficulty, seed + idx);
+    // grid lane is still its own. --tiers: the race skill tiers, rotated by seed so no build keeps
+    // the same tier.
+    ai.initAIProfile(racer, (field && tiers) ? ((idx + seed) % 7) + 1 : 2, difficulty, seed + idx);
     racer.ai.preferredLane = field ? (slot.lane || 0) : 0;
     racer.ai.currentLane = racer.ai.preferredLane;
     return racer;
@@ -543,6 +545,7 @@ async function main() {
   const difficulty = Number(args.difficulty) || 1.0;
   const laps = Number(args.laps) || 0;
   const isRain = Boolean(args.rain);
+  const tiers = Boolean(args.tiers);
 
   const entries = buildTokens.flatMap((tok) => Array.from({ length: copies }, () => parseBuildSpec(lab, tok)));
   const rows = [];
@@ -550,7 +553,7 @@ async function main() {
   for (const mapId of mapIds) {
     for (const seed of seeds) {
       if (mode === 'field') {
-        rows.push(...runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain }));
+        rows.push(...runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, tiers }));
       } else {
         for (const entry of entries) rows.push(...runOne(lab, { mapId, entries: [entry], seed, mode, difficulty, laps, isRain }));
       }
@@ -563,7 +566,7 @@ async function main() {
     commit: gitCommit(root),
     dirty: gitDirty(root),
     date: new Date().toISOString(),
-    config: { maps: mapIds, builds: buildTokens, seeds, mode, copies, difficulty, laps: laps || 'map', isRain },
+    config: { maps: mapIds, builds: buildTokens, seeds, mode, copies, difficulty, laps: laps || 'map', isRain, tiers },
     summary,
     rows,
   };
