@@ -3,7 +3,7 @@
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, weatherUsesMudLayer, blendDaylight, applyLightningFlash, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, WRONG_WAY_DELAY_SEC } from './config.js';
+import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, weatherUsesMudLayer, blendDaylight, applyLightningFlash, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, isVehicleDead, WRONG_WAY_DELAY_SEC } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
@@ -126,7 +126,7 @@ import {
   CAREER_AWAY_HEARTBEAT_MS,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
-import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH } from './world-pois.js';
+import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH, WORLD_POIS } from './world-pois.js';
 import {
   tradeUpPreview,
   listContainers,
@@ -3468,27 +3468,24 @@ function getWorldDriveLiveBuild() {
   return (gameState.player && gameState.player.liveBuild) || worldDriveBuild || null;
 }
 
+/** TOW HOME is only for a DEAD car (wrecked, no power output or broken steering); see isVehicleDead. */
 function worldDriveNeedsTow() {
   const p = gameState.player;
   const p2 = gameState.player2Active ? gameState.player2 : null;
   // Total wreck / OOB leaves the car undrivable — pause must offer TOW HOME.
   if ((p && p.exploded) || (p2 && p2.exploded)) return true;
-  if (!worldDriveBuild || worldDriveBuild.isMinivan) return false;
-  const live = getWorldDriveLiveBuild();
-  const stats = computeBuildStats(live || worldDriveBuild);
-  return Boolean(stats && stats.missingRequired && stats.missingRequired.length > 0);
+  return buildIsDead(getWorldDriveLiveBuild(), p);
 }
 
-/** True when a build cannot be driven: a required part is broken or missing. */
-function buildCannotDrive(build) {
-  if (!build || build.isMinivan) return false;
-  const stats = computeBuildStats(build);
-  return Boolean(stats && stats.missingRequired && stats.missingRequired.length > 0);
+/** True when a build is DEAD. `racer` (when it is on track) knows which end of broken axles failed. */
+function buildIsDead(build, racer = null) {
+  if (!build) return false;
+  return isVehicleDead(computeBuildStats(build, { axleBrokenEnd: racer ? racer.axleBrokenEnd : 0 }));
 }
 
 /**
- * True when leaving the current Time Trial would put the player back on the master map in a
- * car that cannot drive, so LEAVE has to be TOW HOME.
+ * True when leaving the current Time Trial would put the player back at the track stop with a
+ * DEAD car, so LEAVE has to be TOW HOME.
  */
 function timeTrialReturnNeedsTow() {
   if (!worldTimeTrialReturn || !worldTimeTrialReturn.p1 || !worldDriveBuild || worldDriveBuild.isMinivan) return false;
@@ -3497,9 +3494,9 @@ function timeTrialReturnNeedsTow() {
     if (playerStore.getCareer()?.softLocked) return false;
     // Breaks from this run may not have reached the save yet.
     const live = gameState.player && gameState.player.liveBuild;
-    if (live && live.id === worldDriveBuild.id && buildCannotDrive(live)) return true;
+    if (live && live.id === worldDriveBuild.id && buildIsDead(live, gameState.player)) return true;
   }
-  return buildCannotDrive(getWorldDriveStoreBuild());
+  return buildIsDead(getWorldDriveStoreBuild());
 }
 
 /** Red tow from a menu: say what it costs before the day ends. */
@@ -3514,20 +3511,12 @@ function confirmRedTow(onConfirm, lead = '') {
   });
 }
 
-/** Pause TOW HOME on the master map: always offered, always confirmed. */
+/** Pause TOW HOME on the master map: only offered for a DEAD car, always confirmed. */
 function confirmWorldPauseTowHome() {
   const inTown = worldPlayerInTownFence();
-  const stranded = worldDriveNeedsTow();
-  let desc;
-  if (inTown) {
-    desc = stranded
-      ? "Your car can't be driven. Parts broken in town are repaired, and the day does not end."
-      : 'Parts broken in town are repaired, and the day does not end.';
-  } else {
-    desc = stranded
-      ? "Your car can't be driven. The tow ends the day and all damage stays."
-      : 'The tow ends the day and all damage stays.';
-  }
+  const desc = inTown
+    ? "Your car can't be driven. Parts broken in town are repaired, and the day does not end."
+    : "Your car can't be driven. The tow ends the day and all damage stays.";
   openConfirmModal({
     badge: 'TOW HOME?',
     title: 'TOW TO CEDAR VALLEY GARAGE?',
@@ -3538,7 +3527,7 @@ function confirmWorldPauseTowHome() {
   });
 }
 
-/** Leave a Cedar Valley stop for the open road, or by tow when the car cannot drive. */
+/** Leave a Cedar Valley stop for the open road, or by tow when the car is DEAD. */
 function leaveWorldStopOrTow() {
   if (!worldDriveNeedsTow()) leaveWorldStop();
   else if (worldPlayerInTownFence()) executeWorldTowHome();
@@ -5601,11 +5590,13 @@ function getPauseItems() {
   } else if (sm === 'WORLD') {
     items.push({ label: 'SETTINGS', run: () => uiActions.openSettings() });
     items.push({ label: 'VIEW CAR', run: () => uiActions.openGarageFromPause() });
-    items.push({
-      label: 'TOW HOME',
-      variant: worldPlayerInTownFence() ? 'info' : 'danger',
-      run: () => uiActions.towHome(),
-    });
+    if (worldDriveNeedsTow()) {
+      items.push({
+        label: 'TOW HOME',
+        variant: worldPlayerInTownFence() ? 'info' : 'danger',
+        run: () => uiActions.towHome(),
+      });
+    }
   } else {
     // Only paid races (Contest / Tournament) can be forfeited; Practice restarts.
     if (sm === 'TOURNAMENT' || sm === 'CONTEST') {
@@ -5773,15 +5764,18 @@ function captureWorldReturn() {
 }
 
 /**
- * Leave a Time Trial (finished, DNF or abandoned) back to the spot in Cedar Valley where the
- * car was parked. Never back to the Cedar Valley Garage, never back into the ended race.
- * Without a saved spot (title-screen / guest Time Trial) it goes to the menu.
- * `tow`: the parked car cannot drive, so tow it home instead (re-checked once the run settled).
+ * Leave a Time Trial (finished, DNF or abandoned) back to the Time Trial menu. Started from a
+ * track stop, the Cedar Valley cars are put back where they were parked first, so BACK from the
+ * menu reaches that stop. Never back to the Cedar Valley Garage, never back into the ended race.
+ * `tow`: the parked car is DEAD, so tow it home instead (re-checked once the run settled).
  */
-async function leaveTimeTrialToWorld({ tow = false } = {}) {
+async function leaveTimeTrialToMenu({ tow = false } = {}) {
   const ret = worldTimeTrialReturn;
   if (!ret || !ret.p1 || !worldDriveBuild) {
     openMainMenu();
+    // The run is over: BACK from the menu must not look for its results.
+    gameState.sessionMode = 'TOURNAMENT';
+    openTimeTrialMenu();
     return;
   }
   const sess = activeRaceSession;
@@ -5823,13 +5817,21 @@ async function leaveTimeTrialToWorld({ tow = false } = {}) {
     return;
   }
   const ok = await startWorldDrive(getWorldDriveStoreBuild(), null, undefined, { resume: ret });
-  if (!ok) openMainMenu();
+  if (!ok) {
+    openMainMenu();
+    return;
+  }
+  const poi = WORLD_POIS.find((w) => w.id === ret.poiId);
+  if (!poi) return;
+  // Parked at the track stop again: same state as driving in, with the Time Trial menu open.
+  await openWorldStop(poi);
+  if (gameState.mode === 'WORLD_STOP' && gameState.worldStopPoi === poi) openTimeTrialMenu();
 }
 
 /** LEAVE / TOW HOME / BACK on the Time Trial results screen. */
 function leaveFinishedTimeTrial() {
-  if (timeTrialReturnNeedsTow()) confirmRedTow(() => leaveTimeTrialToWorld({ tow: true }));
-  else leaveTimeTrialToWorld();
+  if (timeTrialReturnNeedsTow()) confirmRedTow(() => leaveTimeTrialToMenu({ tow: true }));
+  else leaveTimeTrialToMenu();
 }
 
 /** RETRY after a DNF: same car if it still runs, else pick another from the race inventory. */
@@ -5880,7 +5882,7 @@ async function leaveTimeTrialRun({ tow = false } = {}) {
       }
     }
   }
-  await leaveTimeTrialToWorld({ tow });
+  await leaveTimeTrialToMenu({ tow });
 }
 
 /** Pause → LEAVE for Time Trial and Practice. */
@@ -5892,11 +5894,10 @@ function requestLeaveRace() {
       confirmRedTow(() => leaveTimeTrialRun({ tow: true }), 'This run ends as a DNF. ');
       return;
     }
-    const toWorld = Boolean(worldTimeTrialReturn && worldDriveBuild);
     openConfirmModal({
       badge: 'LEAVE TIME TRIAL?',
       title: `LEAVE ${mapName}?`,
-      desc: `This run ends as a DNF with no time. Parts broken during it stay broken. You go back to ${toWorld ? 'Cedar Valley, where you parked' : 'the menu'}.`,
+      desc: `This run ends as a DNF with no time. Parts broken during it stay broken. You go back to the Time Trial menu.`,
       confirmLabel: 'LEAVE',
       confirmVariant: 'danger',
       onConfirm: () => { leaveTimeTrialRun(); },
@@ -8187,8 +8188,8 @@ async function showFinishScreen(sortedRacers) {
         });
       });
 
-      // The run is over: leave the course for the spot where the car was parked, or by tow if that
-      // car cannot drive. A DNF can also go again while a race-ready car is left in the race inventory.
+      // The run is over: leave the course for the Time Trial menu, or by tow if the parked car is
+      // DEAD. A DNF can also go again while a race-ready car is left in the race inventory.
       const leaveButton = {
         label: timeTrialReturnNeedsTow() ? 'TOW HOME' : 'LEAVE',
         variant: 'danger',
