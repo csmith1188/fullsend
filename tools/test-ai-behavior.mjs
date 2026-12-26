@@ -27,7 +27,7 @@ import { applyBuildToSpec, VEHICLES } from '../public/src/config.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { createRacer, restingHeightAt, vehicleImpactDamage, vehicleImpactDeltaV } from '../public/src/physics.js';
 import { makeDriverProfile, profileSeedKey, CLASS_PROFILES, PROFILE_FIELDS, PROFILE_SPREAD } from '../public/src/ai/driver-profile.js';
-import { boostFloor } from '../public/src/ai/boost-policy.js';
+import { boostFloor, boostGainFloor, boostGainOn } from '../public/src/ai/boost-policy.js';
 import { guideCorridor } from '../public/src/ai/corridor.js';
 import { stepWorld } from '../public/src/sim/world-step.js';
 import { setDamageObserver, DAMAGE_CAUSES } from '../public/src/sim/damage-model.js';
@@ -479,6 +479,24 @@ check('a bot chasing another bot lowers its boost floor; the one ahead feels the
   assert.ok(Tg.ai.pressDefend > 0.4, `so does the bot ahead (${Tg.ai.pressDefend.toFixed(2)})`);
   const [Rw] = sample(true);
   assert.ok(Rw.ai.pressChase < 1e-6, 'world traffic ahead is no pressure');
+});
+
+check('boost goes only where it buys more than the integrity is worth (light cars keep theirs on pavement)', () => {
+  const floors = BENCH.map((id) => boostGainFloor(benchBuild(id).spec));
+  for (let i = 1; i < floors.length; i++) assert.ok(floors[i] < floors[i - 1], `armoured, slower-wearing rigs boost on less gain: ${floors.map((f) => f.toFixed(3))}`);
+  const { track } = makeFixtureTrack({ id: 'fx-boost-pave', halfWidth: 60, wallOffset: 74, paint: () => ({ surf: S.PAVEMENT, h: 20 }) });
+  const boostWear = {};
+  for (const id of BENCH) {
+    const run = driveFixture(track, id, null, 25);
+    boostWear[id] = run.damage.boost || 0;
+  }
+  for (const id of BENCH) {
+    const { spec } = benchBuild(id);
+    const pays = boostGainOn(spec, S.PAVEMENT, spec.liftFactor, 0) > boostGainFloor(spec);
+    if (pays) assert.ok(boostWear[id] > 5, `${id} boosts on pavement, where it pays (${boostWear[id].toFixed(1)})`);
+    else assert.ok(boostWear[id] < 1, `${id} keeps its integrity on pavement, where boost does not pay for it (${boostWear[id].toFixed(1)})`);
+  }
+  assert.ok(boostWear.benchmark_street_car < 1 && boostWear.benchmark_lifted_truck > 5, JSON.stringify(boostWear));
 });
 
 console.log(`\nai behaviour: ${passed} checks passed`);

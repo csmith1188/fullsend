@@ -62,7 +62,7 @@ import {
   routeRowsForSpec,
 } from './route-bake.js';
 import { aiTraceActive, emitAIDecision } from './ai/trace.js';
-import { boostDrainRate, boostGainOn, refillDistance, expectedWearAhead, boostFloor, spendGainBar, routeBoostCredit, lapBoostBar, BOOST_MIN_GAIN } from './ai/boost-policy.js';
+import { boostDrainRate, boostGainOn, refillDistance, expectedWearAhead, boostFloor, spendGainBar, routeBoostCredit, lapBoostBar, boostGainFloor, BOOST_MIN_GAIN } from './ai/boost-policy.js';
 import { guidePosition, guideCorridor } from './ai/corridor.js';
 import { applyDriverProfile, profileSeedKey, prof } from './ai/driver-profile.js';
 import { resolveBehaviorContext, isRival } from './ai/behavior-context.js';
@@ -72,15 +72,19 @@ import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, walkChain, PLA
 
 // Same radius resolveBoulderCollisions uses for a racer.
 const AI_RACER_RADIUS = 4.75;
-// Route pricing of boulder fields. Measured with this AI (80 races, 5 builds x 8 boulder maps x 2 seeds,
-// 607 passes): of the boulders a bot passed within racer radius + boulder radius + 6 wu, it hit 36%.
-// The rate does not depend on road width (every boulder sits on 40-60 wu half-width road).
+// Route pricing of boulder fields. Re-measured Phase 6 with the corridor AI (72 races, 4 benchmark
+// builds x 9 boulder maps x 2 seeds, 386 passes): of the boulders a bot passed within racer radius +
+// boulder radius + 6 wu, it hit 19% (street 20%, compact 20%, SUV 12%, truck 22%; was 36% with the
+// lane AI). The rate does not depend on road width (every boulder sits on 40-60 wu half-width road).
 // Seconds a route is charged per point of expected Integrity loss (x1.25 below 75, x1.85 below 55).
 // Integrity a route does not cost is spent on boost, so a point is worth what boost buys with it:
-// 0.037 s per point measured (30 races, 6 maps x 5 builds, boost on vs off).
+// 0.037 s per point measured (30 races, 6 maps x 5 builds, boost on vs off). Re-measured Phase 6
+// (45 races, 6 maps x 4 benchmark builds x 2 seeds, after the boost exchange floor): pooled 0.032,
+// median 0.027, but 0.003 for the rally compact, 0.020 SUV, 0.078 truck (street car: almost no
+// ground boost left). Kept at 0.04: the spread between classes is the finding, not the mean.
 const WEAR_SEC_PER_POINT = 0.04;
 const BOULDER_ENCOUNTER_CLEARANCE = 6;
-const BOULDER_HIT_RATE = 0.36;
+const BOULDER_HIT_RATE = 0.19;
 // A bot already on a branch goes back to the main road only when that saves this share of the
 // rest of the branch.
 const BRANCH_LEAVE_FRACTION = 0.06;
@@ -755,7 +759,7 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
   const boostIntFloor = Number.isFinite(meta.boostFloor) ? meta.boostFloor : boostFloor(spec, 0, prof(racer.ai, 'profReserve'));
   const usableBudget = Math.max(0, integrityMargin - boostIntFloor);
   const boostWearPerSec = boostDrainRate(spec);
-  const credit = routeBoostCredit(straightRuns, usableBudget / boostWearPerSec);
+  const credit = routeBoostCredit(straightRuns, usableBudget / boostWearPerSec, boostGainFloor(spec));
   const straightBoostSec = credit.sec;
   const boostTimeSaved = credit.saved + (meta.boostPads || []).length * 0.35;
 
@@ -1472,10 +1476,14 @@ const RAM_SIDE = 30;
 /** Least closing speed (wu/s) toward a rival for a ram to be reachable. */
 const RAM_MIN_CLOSE = 4;
 /**
- * Seconds a car loses per wu/s of sideways shove off its line (and per wu/s of forward speed it
- * loses itself). Starting value: to be measured with the ai-lab field matrix (Phase 6).
+ * Seconds a car loses per wu/s of sideways shove off its line, and per wu/s of forward speed it
+ * loses. Measured Phase 6 (106 shoves of 30 wu/s, 6 maps x 4 benchmark builds x 2 seeds x 3 race
+ * times, time to a point 600 wu on against the same run unshoved): sideways 0.0024 (median
+ * 0.0022), forward 0.0067 (median 0.0050). A shove off the line is mostly steered back; lost
+ * speed has to be driven back.
  */
-const RAM_SEC_PER_DV = 0.012;
+const RAM_SEC_PER_DV_SIDE = 0.0024;
+const RAM_SEC_PER_DV_FWD = 0.006;
 /** Least expected net gain (s) to commit to a ram, and the most the planner is pulled by one. */
 const RAM_MIN_NET = 0.1;
 const RAM_MAX_PULL = 0.6;
@@ -1522,10 +1530,10 @@ function ramValue(racer, ai, other, closing, nx, ny) {
   const forwardShare = Math.abs(nx * Math.cos(racer.heading || 0) + ny * Math.sin(racer.heading || 0));
   const appetite = prof(ai, 'profRam');
   const benefit = appetite * (vehicleImpactDamage(other.spec, spec, closing) * WEAR_SEC_PER_POINT
-    + RAM_SEC_PER_DV * vehicleImpactDeltaV(other.spec, spec, closing) * lateralShare);
+    + RAM_SEC_PER_DV_SIDE * vehicleImpactDeltaV(other.spec, spec, closing) * lateralShare);
   const ownDmg = vehicleImpactDamage(spec, other.spec, closing);
   const cost = ownDmg * lineWearPrice(racer.integrity, ai)
-    + RAM_SEC_PER_DV * vehicleImpactDeltaV(spec, other.spec, closing) * forwardShare;
+    + RAM_SEC_PER_DV_FWD * vehicleImpactDeltaV(spec, other.spec, closing) * forwardShare;
   return { net: benefit - cost, benefit, cost, ownDmg };
 }
 
@@ -1968,11 +1976,21 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       const localBrWallOff = (bc.point && Number.isFinite(bc.point.wallOffset)) ? bc.point.wallOffset : br.wallOffset;
       // Exit branch once we reach the merge back onto the main track (or if knocked far off). A
       // car committed at the fork but not yet at the branch's first point is on its way in, not off.
+      // Knocked off counts only with the main road near (isAlternateTrackNearby): where the branch
+      // runs far from it (a wall, a switchback leg between), dropping the branch would aim the car
+      // at whatever main-road leg is nearest, through the wall. The plan leads it back to the branch.
       const p0 = br.pts[0];
       const beforeStart = bc.u <= 0.02 && p0
         && (racer.x - p0.x) * Math.cos(p0.heading) + (racer.y - p0.y) * Math.sin(p0.heading) < 0
         && Math.hypot(racer.x - p0.x, racer.y - p0.y) < BRANCH_ENTRY_REACH;
-      if (bc.u >= 0.93 || (bc.dist > localBrWallOff + 22 && !beforeStart)) {
+      let knockedOff = bc.dist > localBrWallOff + 22 && !beforeStart;
+      if (knockedOff) {
+        const mainNear = track.findClosestSpline(racer.x, racer.y, racer.splineIdx);
+        const mainHalfW = (mainNear.point && Number.isFinite(mainNear.point.halfWidth)) ? mainNear.point.halfWidth : (track.mapDef.trackHalfWidth || 46);
+        const mainWallOff = (mainNear.point && Number.isFinite(mainNear.point.wallOffset)) ? mainNear.point.wallOffset : (track.mapDef.wallOffset || 76);
+        knockedOff = isAlternateTrackNearby(mainNear.dist, mainHalfW, mainWallOff);
+      }
+      if (bc.u >= 0.93 || knockedOff) {
         ai.activeBranchIdx = -1;
         ai.branchHintIdx = -1;
       } else if (
@@ -2947,16 +2965,13 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
   }
 
-  // Check if a Pit Strip is coming up soon on the main track (allows dumping boost right before healing!)
+  // The pit strip this bot is lining up for is coming up soon (allows dumping boost right before
+  // healing). Only the pit it means to use (targetPit, set once it is missing integrity): integrity
+  // spent before a pit it will drive past is not given back.
   let pitAhead = false;
-  if (ai.activeBranchIdx < 0 && track.pitStrips && track.pitStrips.length > 0) {
-    for (const pit of track.pitStrips) {
-      const dPit = forwardDeltaT(guideT, pit.tStart);
-      if (dPit > 0.005 && dPit < 0.11) {
-        pitAhead = true;
-        break;
-      }
-    }
+  if (ai.activeBranchIdx < 0 && targetPit && !inTargetPit) {
+    const dPit = forwardDeltaT(guideT, targetPit.tStart);
+    pitAhead = dPit > 0.005 && dPit < 0.11;
   }
 
   // Smart aggressive turbo boost & drift-boosting:
@@ -3015,7 +3030,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // reaches to the next pit (boostGainBar): a lifted truck's dirt and rock before pavement. Any
   // ground on the way into a pit it is about to use.
   if (planActive && (forceRouteRecheck || !(ai.boostGainBar > 0))) {
-    ai.boostGainBar = boostGainBar(racer, ai, track, spec, aiLiftFactor, boostIntFloor, guideT, totalLaps);
+    // Never under the least gain this build's integrity is worth spending on (boostGainFloor).
+    ai.boostGainBar = Math.max(boostGainFloor(spec), boostGainBar(racer, ai, track, spec, aiLiftFactor, boostIntFloor, guideT, totalLaps));
   }
   // Running from a rammer closing behind (escape): spend boost on any ground it pays on, not only
   // where the budget would (the integrity floor is unchanged).
@@ -3126,7 +3142,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       racer.integrity > boostIntFloor &&
       (planActive
         ? boostRunway > 0 && Math.abs(headingErr) < BOOST_PLAN_HEADING && (boostGainHere > boostGainNeed || pitAhead)
-        : ai.boostCooldown <= 0 && boostGainHere > BOOST_MIN_GAIN && !sharpCorner && Math.abs(headingErr) < 0.24
+        : ai.boostCooldown <= 0 && boostGainHere > boostGainFloor(spec) && !sharpCorner && Math.abs(headingErr) < 0.24
           && (!aiOffroad || aiLiftArmor >= 0.35))
     ) {
       // On a planned line the floor alone ends a burst (no cooldown pulses near it); the lane

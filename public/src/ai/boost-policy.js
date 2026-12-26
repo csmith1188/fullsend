@@ -38,6 +38,20 @@ export const WEAR_LINE_SHARE = 0.85;
 export const WEAR_PER_KWU = 1.23;
 // Least boost gain worth spending on at all.
 export const BOOST_MIN_GAIN = 0.03;
+/**
+ * Least seconds a point of integrity must buy as boost to be worth spending: the share of time a
+ * second of boost saves on that ground (gain / (1 + gain), at held speed: the best case) over the
+ * build's boost wear per second. Below it the point is worth more kept, for lines and survival. A
+ * light car with no Wear Armor burns integrity several times faster than an armoured rig for the
+ * same gain. Measured Phase 6 (48 races, 6 maps x 4 benchmark builds, boost on vs off): a point
+ * of boost bought the street car about nothing (slower with boost: it boosts down to its floor
+ * and drives the rest of the race in the low-integrity price band), the rally compact 0.009 s,
+ * the SUV 0.023 s and the truck 0.065 s; at held speed they could buy at most 0.007-0.008,
+ * 0.010-0.015, 0.015-0.024 and 0.016-0.031 on pavement-dirt. Chosen over 0 and 0.009 on the
+ * ai-lab solo run (18 maps x 4 builds x 2 seeds): fewest lost finishes (street cars strand without
+ * it); the cost is a rally compact about 3 s slower on long paved maps (no pavement boost).
+ */
+export const BOOST_MIN_EXCHANGE = 0.012;
 
 /** Integrity per second a held boost costs this build (MANUAL_BOOST_WEAR_RATE less Wear Armor). */
 export function boostDrainRate(spec) {
@@ -87,6 +101,17 @@ export function expectedWearAhead(track, spec, s0, dist) {
   return WEAR_LINE_SHARE * lapWearAhead(profile, s0, dist) + WEAR_PER_KWU * (dist / 1000);
 }
 
+/** Seconds a point of integrity buys as boost on ground with this gain, at held speed. */
+export function boostExchange(spec, gain) {
+  return gain > 0 ? (gain / (1 + gain)) / boostDrainRate(spec) : 0;
+}
+
+/** Least gain on which a second of boost is worth this build's integrity (BOOST_MIN_EXCHANGE). */
+export function boostGainFloor(spec) {
+  const x = BOOST_MIN_EXCHANGE * boostDrainRate(spec);
+  return x >= 1 ? Infinity : Math.max(BOOST_MIN_GAIN, x / (1 - x));
+}
+
 /** Integrity this build keeps in hand when boosting, given the wear still ahead of it. */
 export function boostFloor(spec, wearAhead, reserveAdd = 0) {
   const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
@@ -116,9 +141,9 @@ export function spendGainBar(byGain, budgetSec) {
  * Boost a budget of `budgetSec` seconds buys on a route's runs ([seconds, gain, seconds, gain, ...]),
  * spent best gain first as the live policy does: { sec, saved } (seconds boosted, seconds saved).
  */
-export function routeBoostCredit(runs, budgetSec) {
+export function routeBoostCredit(runs, budgetSec, minGain = BOOST_MIN_GAIN) {
   const order = [];
-  for (let i = 0; i + 1 < runs.length; i += 2) if (runs[i] > 0 && runs[i + 1] > BOOST_MIN_GAIN) order.push(i);
+  for (let i = 0; i + 1 < runs.length; i += 2) if (runs[i] > 0 && runs[i + 1] > minGain) order.push(i);
   order.sort((a, b) => runs[b + 1] - runs[a + 1] || a - b);
   let left = Math.max(0, budgetSec);
   let sec = 0;
