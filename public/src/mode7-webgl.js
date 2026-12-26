@@ -8,6 +8,7 @@
 
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId, applyLightningFlash } from './config.js';
 import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
+import { posedSpriteCorners, SEAM_V } from './vehicle-fx.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { Mode7Renderer } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
@@ -1703,6 +1704,7 @@ export class WebGLMode7Renderer {
     this._frameFlagPoles = (options && options.flagPoles) || null;
     this._frameLightPosts = lightPosts;
     this._frameTime = timeSec;
+    this._frameVehicleFx = (options && options.vehicleFx) || null;
     this._renderBillboards(
       camera,
       horizonY,
@@ -1874,6 +1876,7 @@ export class WebGLMode7Renderer {
 
       const it = this._allocDrawItem();
       it.kind = 'racer';
+      it.viewYaw = rel;
       it.z = z;
       it.sx = sx;
       it.groundSy = horizonY + ((camZ - r.groundZ) * focalY) / z;
@@ -1990,7 +1993,8 @@ export class WebGLMode7Renderer {
       drawList.push(it);
     }
 
-    if (drawList.length === 0) return;
+    const vehicleFx = this._frameVehicleFx;
+    if (drawList.length === 0 && !(vehicleFx && vehicleFx.markCount)) return;
 
     // Painter's algorithm: farthest first for proper alpha blending
     drawList.sort((a, b) => b.z - a.z);
@@ -2011,6 +2015,26 @@ export class WebGLMode7Renderer {
     const invH = 2.0 / vpH;
     const toNdcX = (x) => x * invW - 1.0;
     const toNdcY = (y) => 1.0 - y * invH;
+
+    // Tyre marks lie on the ground, under every billboard and shadow
+    if (vehicleFx) {
+      vehicleFx.forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, (q) => {
+        const fog = q.z > fogStart ? Math.min(0.88, (q.z - fogStart) / fogRange) : 0;
+        const spot = spotCount > 0 ? this._evalSpotlightAt(q.wx, q.wy, spotlights) : null;
+        const shade = Math.min(1, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0));
+        this._pushQuadPts(
+          this.whiteTex,
+          toNdcX(q.ax), toNdcY(q.ay),
+          toNdcX(q.bx), toNdcY(q.by),
+          toNdcX(q.cx), toNdcY(q.cy),
+          toNdcX(q.dx), toNdcY(q.dy),
+          depthFromZ(Math.max(4.01, q.z - (3.0 + q.z * 0.03))),
+          0, 0, 1, 1,
+          q.rgb[0] / 255, q.rgb[1] / 255, q.rgb[2] / 255, q.alpha,
+          shade, 0, 0, fog
+        );
+      });
+    }
 
     // Collect online nameplates to draw on #hud-canvas after WebGL flush
     let nameplates = null;
@@ -2385,32 +2409,44 @@ export class WebGLMode7Renderer {
 
           const u0 = item.frame / SPRITE_SHEET.frames;
           const u1 = (item.frame + 1) / SPRITE_SHEET.frames;
-          this._pushQuad(
-            this._getSpriteTexture(sheet),
-            toNdcX(drawX),
-            toNdcY(drawY),
-            toNdcX(drawX + drawW),
-            toNdcY(drawY + drawH),
-            ndcZ,
-            u0, 0, u1, 1,
-            1.0, 1.0, 1.0, 1.0,
-            rShade, rWarm, rWhite, rFog
-          );
+          // Body roll and suspension travel; null = level at ride height, the plain rectangle
+          const pose = !isTrailer && vehicleFx ? vehicleFx.poseFor(r, item.viewYaw) : null;
+          const corners = pose ? posedSpriteCorners(pose, drawX + drawW * 0.5, drawY, drawW, drawH) : null;
+          const pushCar = (tex, alpha, shade, warm, white, fog) => {
+            if (!corners) {
+              this._pushQuad(
+                tex,
+                toNdcX(drawX),
+                toNdcY(drawY),
+                toNdcX(drawX + drawW),
+                toNdcY(drawY + drawH),
+                ndcZ,
+                u0, 0, u1, 1,
+                1.0, 1.0, 1.0, alpha,
+                shade, warm, white, fog
+              );
+              return;
+            }
+            const { lower: l, body: b } = corners;
+            this._pushQuadPts(
+              tex,
+              toNdcX(l[0]), toNdcY(l[1]), toNdcX(l[2]), toNdcY(l[3]),
+              toNdcX(l[4]), toNdcY(l[5]), toNdcX(l[6]), toNdcY(l[7]),
+              ndcZ, u0, SEAM_V, u1, 1, 1.0, 1.0, 1.0, alpha, shade, warm, white, fog
+            );
+            this._pushQuadPts(
+              tex,
+              toNdcX(b[0]), toNdcY(b[1]), toNdcX(b[2]), toNdcY(b[3]),
+              toNdcX(b[4]), toNdcY(b[5]), toNdcX(b[6]), toNdcY(b[7]),
+              ndcZ, u0, 0, u1, SEAM_V, 1.0, 1.0, 1.0, alpha, shade, warm, white, fog
+            );
+          };
+          pushCar(this._getSpriteTexture(sheet), 1.0, rShade, rWarm, rWhite, rFog);
 
           // Tail lights: unshaded, and they carry further through fog than the bodywork
           const tailSheet = racerTailLightsOn(r, weatherMode) ? getTailLightSheet(sheet) : null;
           if (tailSheet) {
-            this._pushQuad(
-              this._getSpriteTexture(tailSheet),
-              toNdcX(drawX),
-              toNdcY(drawY),
-              toNdcX(drawX + drawW),
-              toNdcY(drawY + drawH),
-              ndcZ,
-              u0, 0, u1, 1,
-              1.0, 1.0, 1.0, 1.0 - rFog * 0.5,
-              1.0, 0.0, 0.0, 0.0
-            );
+            pushCar(this._getSpriteTexture(tailSheet), 1.0 - rFog * 0.5, 1.0, 0.0, 0.0, 0.0);
           }
         }
 

@@ -79,6 +79,7 @@ import { LeaderboardStore, normalizeLeaderboardWeather } from './leaderboards.js
 import { GamepadManager, GamepadControlsMapper, makeEmptyPadState } from './gamepad.js';
 import { RetroAudioEngine } from './audio.js';
 import { createStormFx, stepStormFx } from './storm-fx.js';
+import { VehicleFx } from './vehicle-fx.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { DevConsole } from './dev-console.js';
 import {
@@ -1056,6 +1057,8 @@ let rumbleEnabled = true;
 // fixed follow distance, only the boost pull-back + zoom.
 const CAMERA_EFFECTS_STORAGE_KEY = 'fullsend.cameraEffects';
 let cameraEffectsEnabled = loadCameraEffectsFromStorage();
+// Render-only body roll, suspension squash and tyre marks for every car.
+const vehicleFx = new VehicleFx();
 let mobileControlSettings = loadMobileSettingsFromStorage();
 mobileInput.setSettings(mobileControlSettings);
 mobileInput.applyTiltEnabledPreference(mobileControlSettings.tiltEnabled);
@@ -12783,7 +12786,9 @@ function loop(now) {
     const p2RivalId = (gameState.player2Active && gameState.player2)
       ? resolveTournamentRivalId(gameState.player2.id)
       : null;
+    vehicleFx.update(gameState.racers, gameState.track, frameDt);
     const renderOpts = {
+      vehicleFx,
       boulders: gameState.boulders,
       scenery: gameState.track ? gameState.track.scenery : null,
       structures: gameState.track ? gameState.track.structures : null,

@@ -110,6 +110,12 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 - **Trail-Braking & Oversteer Correction**: Regular braking at speed (`> 25` world units/s) adds a mild turn-in assist (`up to 1.10×`) while straight that fades out as sideways slip builds; when sliding (`|latSpeed| > 10`), regular braking strongly boosts lateral grip, realigns the nose toward the travel vector, and redirects scrubbed lateral slip into forward momentum (while easing forward brake drag) so catching oversteer preserves speed — stronger and cleaner with better **Front Brakes**.
 - Returning steering to center triggers **caster self-centering**, boosting lateral grip to settle slides cleanly.
 
+### Body Roll, Suspension & Tyre Marks (visual only)
+- Cars **lean out of the turn** on their springs with cornering force. The lean falls with **Effective Handling** on the current surface: a poor-handling car leans further (settling at up to about 14°); a good one stays flatter. The springs are loosely damped, so the body **overshoots and rocks back**: a quick left-right flick throws it well past its settled lean (up to about 19°), and poor handling keeps rocking longer.
+- The sprite **flattens** when the suspension compresses (landings, dips; up to 24%) and **stretches** when the wheels hang (crests, jumps; up to 12%). At normal ride height it is its default size.
+- **Tyre marks** are left when sliding sideways, sooner while drifting: rear tyres first, all four in a full slide. Black on pavement, brown on dirt and grass, pale on ice; none in water or in the air. They fade out after about 28 seconds.
+- None of this changes grip, speed or damage.
+
 ### Drifting (Rear Brakes) & Drivetrains
 - **Handbrake hold**: below `3` world units/s, holding **Drift** locks the rear wheels (up to the rear tyres' grip), so a car parks on a hill; the 10% and 25% test pads hold every reference build.
 - Holding **Drift / Rear Brake** (`Shift` / `RB`) increases turn-in rate (up to `1.75×` on RWD, with greatly reduced speed-widening), drops lateral grip, applies a light rear-brake speed scrub, and kicks the tail outward at speed (`> 59.5` world units/s).

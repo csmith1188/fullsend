@@ -5,6 +5,7 @@
 
 import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId, applyLightningFlash } from './config.js';
 import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
+import { posedSpriteCorners, SEAM_V } from './vehicle-fx.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { viewRollTransform } from './screen-project.js';
@@ -200,6 +201,10 @@ export class Mode7Renderer {
     this._renderHeightTerrain(camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, waterLevelMap, timeSec, spotlights);
     if (options && options.structures && options.structures.length) {
       this._renderStructuresSoftware(options.structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights);
+    }
+    this._frameVehicleFx = (options && options.vehicleFx) || null;
+    if (this._frameVehicleFx) {
+      this._renderTireMarks(this._frameVehicleFx, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights);
     }
     this.terrainCtx.putImageData(this.terrainImage, 0, 0, 0, 0, vpW, vpH);
     ctx.drawImage(this.terrainCanvas, 0, 0, vpW, vpH, 0, 0, vpW, vpH);
@@ -408,9 +413,10 @@ export class Mode7Renderer {
     return out;
   }
 
-  _drawShadedSprite(ctx, img, srcX, srcY, srcW, srcH, drawX, drawY, drawW, drawH, shade, warmLight, whiteLight, fog, fogR, fogG, fogB) {
+  _drawShadedSprite(ctx, img, srcX, srcY, srcW, srcH, drawX, drawY, drawW, drawH, shade, warmLight, whiteLight, fog, fogR, fogG, fogB, corners = null) {
     if (shade >= 0.995 && warmLight <= 0.005 && whiteLight <= 0.005 && fog <= 0.005) {
-      ctx.drawImage(img, srcX, srcY, srcW, srcH, drawX, drawY, drawW, drawH);
+      if (corners) this._drawPosedSprite(ctx, img, srcX, corners);
+      else ctx.drawImage(img, srcX, srcY, srcW, srcH, drawX, drawY, drawW, drawH);
       return;
     }
     if (this._spriteCanvas.width < srcW || this._spriteCanvas.height < srcH) {
@@ -441,7 +447,82 @@ export class Mode7Renderer {
       sCtx.fillRect(0, 0, srcW, srcH);
     }
     sCtx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(this._spriteCanvas, 0, 0, srcW, srcH, drawX, drawY, drawW, drawH);
+    if (corners) this._drawPosedSprite(ctx, this._spriteCanvas, 0, corners);
+    else ctx.drawImage(this._spriteCanvas, 0, 0, srcW, srcH, drawX, drawY, drawW, drawH);
+  }
+
+  /** Blend tyre marks into the terrain pixels, hidden where nearer ground or walls cover them. */
+  _renderTireMarks(vehicleFx, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights) {
+    const out = this.terrainPixels;
+    const depthBuf = this.depthBuffer;
+    const ambient = weatherMode.ambient;
+    const fogCol = weatherMode.fogColor || MODE7.fogColor;
+    const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const px = [0, 0, 0, 0];
+    const py = [0, 0, 0, 0];
+    vehicleFx.forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, (q) => {
+      const fog = q.z > MODE7.fogStart ? Math.min(0.88, (q.z - MODE7.fogStart) / fogRange) : 0;
+      const spot = spotlights && spotlights.length ? this._evalSpotlightAt(q.wx, q.wy, spotlights) : null;
+      const lit = Math.min(1, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0)) * (1 - fog);
+      const r = q.rgb[0] * lit + fogCol[0] * fog;
+      const g = q.rgb[1] * lit + fogCol[1] * fog;
+      const b = q.rgb[2] * lit + fogCol[2] * fog;
+      const compareZ = q.z - (3.0 + q.z * 0.03);
+      px[0] = q.ax; py[0] = q.ay; px[1] = q.bx; py[1] = q.by;
+      px[2] = q.dx; py[2] = q.dy; px[3] = q.cx; py[3] = q.cy;
+      const y0 = Math.max(0, Math.ceil(Math.min(q.ay, q.by, q.cy, q.dy) - 0.5));
+      const y1 = Math.min(vpH - 1, Math.ceil(Math.max(q.ay, q.by, q.cy, q.dy) - 0.5) - 1);
+      for (let y = y0; y <= y1; y++) {
+        // Span of the quad at this pixel row's centre
+        const yc = y + 0.5;
+        let xa = Infinity;
+        let xb = -Infinity;
+        for (let i = 0; i < 4; i++) {
+          const j = (i + 1) & 3;
+          if ((py[i] <= yc) === (py[j] <= yc)) continue;
+          const x = px[i] + ((yc - py[i]) / (py[j] - py[i])) * (px[j] - px[i]);
+          if (x < xa) xa = x;
+          if (x > xb) xb = x;
+        }
+        const x0 = Math.max(0, Math.ceil(xa - 0.5));
+        const x1 = Math.min(vpW - 1, Math.ceil(xb - 0.5) - 1);
+        for (let x = x0; x <= x1; x++) {
+          const d = (y * SCREEN_W + x) * 4;
+          if (out[d + 3] === 0 || depthBuf[x * SCREEN_H + y] < compareZ) continue;
+          out[d] += (r - out[d]) * q.alpha;
+          out[d + 1] += (g - out[d + 1]) * q.alpha;
+          out[d + 2] += (b - out[d + 2]) * q.alpha;
+        }
+      }
+    });
+  }
+
+  /** Draw a leaning / squashed car frame (canvas source at srcX) from its posed corners. */
+  _drawPosedSprite(ctx, img, srcX, corners) {
+    const w = SPRITE_SHEET.frameW;
+    const seamRow = Math.round(SPRITE_SHEET.frameH * SEAM_V);
+    const { lower: l, body: b } = corners;
+    // Wheels: column slices from the tilted seam down to the level ground line. They start one row
+    // above the seam, under the body drawn next, so no ground shows through the join.
+    const slices = 16;
+    const srcW = w / slices;
+    const dstW = (l[6] - l[2]) / slices;
+    for (let i = 0; i < slices; i++) {
+      const top = l[1] + ((l[5] - l[1]) * (i + 0.5)) / slices;
+      const rowH = (l[3] - top) / (SPRITE_SHEET.frameH - seamRow);
+      ctx.drawImage(
+        img, srcX + i * srcW, seamRow - 1, srcW, SPRITE_SHEET.frameH - seamRow + 1,
+        l[2] + i * dstW, top - rowH, dstW + 0.5, l[3] - top + rowH
+      );
+    }
+    ctx.save();
+    ctx.transform(
+      (b[4] - b[0]) / w, (b[5] - b[1]) / w,
+      (b[2] - b[0]) / seamRow, (b[3] - b[1]) / seamRow,
+      b[0], b[1]
+    );
+    ctx.drawImage(img, srcX, 0, w, seamRow, 0, 0, w, seamRow);
+    ctx.restore();
   }
 
   _renderSpeedLines(ctx, camera, horizonY, particles, vpW, vpH, yScale) {
@@ -1050,6 +1131,7 @@ export class Mode7Renderer {
 
       drawList.push({
         kind: 'racer',
+        viewYaw: rel,
         z,
         sx,
         groundSy,
@@ -1711,6 +1793,10 @@ export class Mode7Renderer {
           const rTotal = rSpot ? rSpot.total : 0;
           const rReveal = rTotal > 1.0 ? 1.0 : rTotal;
           const rShade = Math.min(1.0, ambient + (1 - ambient) * rReveal);
+          // Body roll and suspension travel; null = level at ride height, the plain rectangle
+          const fx = this._frameVehicleFx;
+          const pose = !item.isTrailer && fx ? fx.poseFor(r, item.viewYaw) : null;
+          const corners = pose ? posedSpriteCorners(pose, drawX + drawW * 0.5, drawY, drawW, drawH) : null;
           this._drawShadedSprite(
             ctx,
             sheet,
@@ -1728,14 +1814,16 @@ export class Mode7Renderer {
             rFog,
             fogR,
             fogG,
-            fogB
+            fogB,
+            corners
           );
 
           // Tail lights: unshaded, and they carry further through fog than the bodywork
           const tailSheet = racerTailLightsOn(r, wm) ? getTailLightSheet(sheet) : null;
           if (tailSheet) {
             ctx.globalAlpha = 1 - rFog * 0.5;
-            ctx.drawImage(tailSheet, srcX, 0, SPRITE_SHEET.frameW, SPRITE_SHEET.frameH, drawX, drawY, drawW, drawH);
+            if (corners) this._drawPosedSprite(ctx, tailSheet, srcX, corners);
+            else ctx.drawImage(tailSheet, srcX, 0, SPRITE_SHEET.frameW, SPRITE_SHEET.frameH, drawX, drawY, drawW, drawH);
             ctx.globalAlpha = 1;
           }
         }
