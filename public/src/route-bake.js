@@ -383,7 +383,7 @@ const RUN_BOOST_SHARE = 0.8;
  * Build rows (BUILD_COLS) of one side of a branch for `spec`, over `nSeg` equal segments: the
  * line planRouteLine finds for this build, its seconds, damage and stalls, and what it drives on.
  */
-function routeLineRows(track, branchIdx, isBranch, spec, nSeg) {
+function routeLip(track, spec) {
   const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
   const travel = mechOf(spec, 'travel');
@@ -409,8 +409,12 @@ function routeLineRows(track, branchIdx, isBranch, spec, nSeg) {
     }
     return { lip: at(lo), safe: lo };
   };
+  return lip;
+}
+
+function routeLineRows(track, branchIdx, isBranch, spec, nSeg) {
   const { chain, length } = routeChain(track, branchIdx, isBranch);
-  const line = planRouteLine(track, spec, chain, length, { wearSec: SEARCH_DAMAGE_SEC, lip });
+  const line = planRouteLine(track, spec, chain, length, { wearSec: SEARCH_DAMAGE_SEC, lip: routeLip(track, spec) });
   const segLen = length / nSeg;
   const acc = Array.from({ length: nSeg }, () => ({ t: 0, dmg: 0, stall: 0, len: 0, pav: 0, trk: 0, dirt: 0, rock: 0, other: 0, rough: 0, gUp: 0, run: 0, lat: 0 }));
   if (!line) {
@@ -604,6 +608,68 @@ export function routeRowsForSpec(track, branchIdx, side, spec) {
   return rows;
 }
 
+/**
+ * The line this build drives round the main loop, from the same search as the route rows (ground,
+ * faces, crests at the speed it holds, priced at SEARCH_DAMAGE_SEC): { len, step, cum, gain, tB }
+ * with cum[k] the damage over the first k stages (k * step wu), gain[k] what a second of boost
+ * saves on stage k (boosted / unboosted held speed less one, both capped by the line's own corner
+ * there; 0 on a pit strip, a stall or a crest) and tB[k] the seconds it spends boosting there.
+ * Null when no line gets round. Cached per spec object, like the rows.
+ */
+const lapWearCache = new WeakMap();
+export function lapWearProfile(track, spec) {
+  let byTrack = lapWearCache.get(spec);
+  if (!byTrack) { byTrack = new WeakMap(); lapWearCache.set(spec, byTrack); }
+  if (byTrack.has(track)) return byTrack.get(track);
+  const len = guideCorridor(track, -1).len;
+  let out = null;
+  if (len > 0) {
+    const line = planRouteLine(track, spec, { guide: -1, s0: 0, dir: 1, enter: -1 }, len, { wearSec: SEARCH_DAMAGE_SEC, lip: routeLip(track, spec) });
+    if (line) {
+      const cum = new Float64Array(line.K + 1);
+      const gain = new Float32Array(line.K);
+      const tB = new Float32Array(line.K);
+      for (let k = 0; k < line.K; k++) {
+        cum[k + 1] = cum[k] + Math.max(0, line.dmg[k]);
+        const surf = line.surf[k];
+        const L = line.L[k];
+        const cap = cornerSpeedForCurvature(spec, surf, line.turn[k] / Math.max(4, L) / PLAN_CORNER_USE, { isRain: Boolean(track.isRain) });
+        const vH = Math.min(line.vHold[k], cap);
+        const vB = Math.min(line.vBoost[k], cap);
+        if (!(line.stall[k] > 0) && !(line.lip[k] > 0) && surf !== SURFACE_TYPES.PIT_STRIP && vH > 0 && vB > 0) {
+          gain[k] = Math.max(0, vB / vH - 1);
+          tB[k] = L / vB;
+        }
+      }
+      out = { len, step: line.step, cum, gain, tB };
+    }
+  }
+  byTrack.set(track, out);
+  return out;
+}
+
+/**
+ * Integrity the main-loop line takes over `dist` wu from arc length `s0` (lapWearProfile),
+ * whole laps included; 0 without a profile.
+ */
+export function lapWearAhead(profile, s0, dist) {
+  if (!profile || !(dist > 0)) return 0;
+  const { len, step, cum } = profile;
+  const K = cum.length - 1;
+  const lap = cum[K];
+  const at = (s) => {
+    const sw = ((s % len) + len) % len;
+    const f = sw / step;
+    const k = Math.min(K - 1, Math.floor(f));
+    return cum[k] + (cum[k + 1] - cum[k]) * (f - k);
+  };
+  const laps = Math.floor(dist / len);
+  const rest = dist - laps * len;
+  let d = at(s0 + rest) - at(s0);
+  if (d < 0) d += lap;
+  return laps * lap + d;
+}
+
 /** Bake one branch and the main span it bypasses. */
 export function bakeBranchRoutes(track, branch, key = routeBakeKey(track)) {
   const br = bakeSide(track, branch, true);
@@ -763,6 +829,7 @@ export function prepareRouteBakes(track, specs = []) {
       routeRowsForSpec(track, i, 'main', spec);
     }
   }
+  if (track && track.spline && track.spline.length > 1) for (const spec of specs) if (spec) lapWearProfile(track, spec);
   return n;
 }
 

@@ -158,7 +158,11 @@ check('a street car follows a snaking packed-dirt groove through rough offroad',
   const run = grooveShare(grooveTrack(), 'benchmark_street_car');
   assert.ok(run.finished, 'lap finished');
   assert.equal(run.outside, 0, 'never on a wall or out of bounds');
-  assert.ok(run.share >= 0.9, `groove share ${run.share.toFixed(2)} >= 0.9`);
+  // Driving straight across scores ~0.28 (|14 sin| < 6 for 28% of the wave). Phase 3's chronological
+  // boost budget spends nearly everything on this one-lap course (the flag is close), so the car
+  // boosts through the last waves and runs ~1 wu outside the 12 wu band in the section's final bend
+  // (0.80; 0.9 before, without that boost, and 0.2 s slower).
+  assert.ok(run.share >= 0.75, `groove share ${run.share.toFixed(2)} >= 0.75`);
 });
 
 check('the groove line holds across gaps in the groove', () => {

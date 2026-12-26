@@ -349,6 +349,10 @@ function chordLateral(st, ax, ay, bx, by) {
  *   boostDist    wu ahead over which the car expects to boost: speeds held there are boosted
  *                ones (a lifted truck holds nearly the same boosted pace on dirt, rock and a
  *                groove, so its straight line wins), and the envelope accelerates boosted
+ *   boostGainMin least boost gain (boosted / unboosted held speed, less one) at which ground within
+ *                boostDist counts as boosted: the live policy spends boost only where it pays at
+ *                least its budget's bar (boost-policy.js spendGainBar), so ground under it is
+ *                planned at the unboosted speed (default 0: all ground within boostDist)
  *   startTurnSpan wu over which the car turns onto its first edge (its pursuit look-ahead)
  *   isRain       wet pavement handling
  * Returns { chain, step, lat[], x[], y[], v[], vf[], cap[], surf[], cost, alts } or null.
@@ -368,6 +372,7 @@ export function planLine(racer, track, opts) {
   const K = ds.length;
   const speed0 = Math.max(0, racer.speed || 0);
   const boostDist = Math.max(0, opts.boostDist || 0);
+  const boostGainMin = Math.max(0, opts.boostGainMin || 0);
 
   // Stations of every stage.
   const stages = [];
@@ -561,9 +566,15 @@ export function planLine(racer, track, opts) {
           if (d < PLAN_CAR_GAP) hazard += PLAN_CAR_SEC * (1 - d / PLAN_CAR_GAP);
         }
       }
-      const vHold = sg.d <= boostDist ? nodeBoost(nd) : nd.vHold;
+      let vHold = nd.vHold;
+      let boosted = false;
+      if (sg.d <= boostDist) {
+        const vB = nodeBoost(nd);
+        // Boosted where boost pays at least the bar (or is all that climbs it).
+        if (vB > 0 && (nd.vHold <= 0 || vB / nd.vHold - 1 >= boostGainMin)) { vHold = vB; boosted = true; }
+      }
       return {
-        lat: c.lat, tag: c.tag, nd, base: b, valid, hazard, vHold,
+        lat: c.lat, tag: c.tag, nd, base: b, valid, hazard, vHold, boosted,
         vHoldRun: vHold > 0 ? vHold * PLAN_RUN_FRACTION : PLAN_V_FLOOR,
         stallSec: vHold <= 0 ? PLAN_STALL_SEC : 0, lip: 0, vSafe: Infinity,
         cost: Infinity, from: -1, head: 0, lenIn: PLAN_STEP, v: 0,
@@ -646,8 +657,10 @@ export function planLine(racer, track, opts) {
   const surf = new Array(K);
   const grade = new Array(K);
   const vHold = new Array(K);
+  const boostOn = new Array(K);
   for (let k = 0; k < K; k++) {
     const n = layers[k][best[k]];
+    boostOn[k] = n.boosted === true;
     lat[k] = n.lat;
     xs[k] = n.base.x;
     ys[k] = n.base.y;
@@ -656,7 +669,7 @@ export function planLine(racer, track, opts) {
     vHold[k] = n.vHold;
   }
   const env = speedEnvelope(spec, racer, xs, ys, surf, grade, stages.map((s) => s.air), {
-    isRain, handlingFactor, lift, heading0, boostDist, roadKappa: stages.map((s) => s.st.kappa || 0), vEnd: endSpeed(layers[K - 1][end]),
+    isRain, handlingFactor, lift, heading0, boostDist, boostOn, roadKappa: stages.map((s) => s.st.kappa || 0), vEnd: endSpeed(layers[K - 1][end]),
   });
 
   const alts = [];
@@ -811,7 +824,8 @@ export const ROUTE_STALL_PER_GRADE = 5.8;
  * (a crest's landing damage at the speed the car holds there and the fastest it may take the crest).
  * Returns null when a station on the way has no legal range, else per stage k = 1..K (index k - 1):
  * d (wu along the chain), L (line length), t (seconds at the speeds the car strings together),
- * v, dmg (integrity), stall (seconds), surf, rough, grade, lat, x, y, turn (heading change into the
+ * v, dmg (integrity), stall (seconds), surf, rough, grade, lat, x, y, vHold / vBoost (speeds held on
+ * the stage's ground unboosted / boosted), turn (heading change into the
  * edge, rad), vBoost (boosted speed held on the stage's ground), lip (landing damage there).
  */
 export function planRouteLine(track, spec, chain, length, opts = {}) {
@@ -961,7 +975,7 @@ export function planRouteLine(track, spec, chain, length, opts = {}) {
     const aB = Math.max(20, estimateBrakingDecel(spec, vSeq[k], { surface: n.base.surf, slope: n.base.grade }));
     vSeq[k] = Math.min(vSeq[k], Math.sqrt(vSeq[k + 1] * vSeq[k + 1] + 2 * aB * path[k + 1].lenIn));
   }
-  const out = { K, step, d: [], L: [], t: [], v: [], dmg: [], stall: [], surf: [], rough: [], grade: [], lat: [], x: [], y: [], turn: [], vBoost: [], lip: [] };
+  const out = { K, step, d: [], L: [], t: [], v: [], dmg: [], stall: [], surf: [], rough: [], grade: [], lat: [], x: [], y: [], turn: [], vHold: [], vBoost: [], lip: [] };
   for (let k = 1; k <= K; k++) {
     const n = path[k];
     out.d.push(stages[k].d);
@@ -977,6 +991,7 @@ export function planRouteLine(track, spec, chain, length, opts = {}) {
     out.x.push(n.base.x);
     out.y.push(n.base.y);
     out.turn.push(n.turnIn);
+    out.vHold.push(n.nd.vHold);
     out.vBoost.push(nodeBoost(n.nd));
     out.lip.push(n.lip);
   }
@@ -1091,7 +1106,7 @@ export function endTurnSpeed(spec, n, st, cornerOpts) {
  * forwards from the car's speed (longitudinalBudget). `v` is the most the car may carry at each
  * point, `vf` what it is expected to reach.
  */
-export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = false, handlingFactor = 1, lift = 0.5, heading0 = 0, boostDist = 0, roadKappa = null, vEnd = Infinity } = {}) {
+export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = false, handlingFactor = 1, lift = 0.5, heading0 = 0, boostDist = 0, boostOn = null, roadKappa = null, vEnd = Infinity } = {}) {
   const K = xs.length;
   const len = new Array(K);
   const head = new Array(K);
@@ -1164,7 +1179,7 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
   for (let k = 0; k < K; k++) {
     let next = vPrev;
     if (!air[k]) {
-      const boosted = cum[k + 1] <= boostDist && surf[k] !== SURFACE_TYPES.PIT_STRIP;
+      const boosted = cum[k + 1] <= boostDist && surf[k] !== SURFACE_TYPES.PIT_STRIP && (!boostOn || boostOn[k]);
       const bud = longitudinalBudget(spec, surf[k], grade[k], vPrev, { liftFactor: lift, powerMult: boosted ? BOOST_POWER_MULT : 1 });
       const a = (bud.drive - bud.resist) / bud.mass;
       next = Math.sqrt(Math.max(PLAN_V_FLOOR * PLAN_V_FLOOR, vPrev * vPrev + 2 * a * len[k]));

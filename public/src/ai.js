@@ -55,12 +55,14 @@ import {
   SEG,
   BUILD,
   getRouteBake,
+  lapWearProfile,
   routeArchetypeFor,
   routeRowsForSpec,
 } from './route-bake.js';
 import { aiTraceActive, emitAIDecision } from './ai/trace.js';
+import { boostDrainRate, boostGainOn, refillDistance, expectedWearAhead, boostFloor, spendGainBar, routeBoostCredit, lapBoostBar, BOOST_MIN_GAIN } from './ai/boost-policy.js';
 import { guidePosition, guideCorridor } from './ai/corridor.js';
-import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, groundDamageRate, walkChain, PLAN_STEP } from './ai/line-planner.js';
+import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, walkChain, PLAN_STEP } from './ai/line-planner.js';
 
 // Same radius resolveBoulderCollisions uses for a racer.
 const AI_RACER_RADIUS = 4.75;
@@ -110,7 +112,6 @@ function boulderPassSpeed(spec, boulder, integrity) {
 const BOULDER_CAUTION_SPEED = 45;
 const LANE_FOOTPRINT = {};
 const AHEAD_FOOTPRINT = {};
-const WEAR_FOOTPRINT = {};
 
 const ESCAPE_FORWARD_SEC = 0.55;
 const ESCAPE_REVERSE_STEP = 0.3;   // s more reverse per repeated recovery at one spot
@@ -163,7 +164,6 @@ const BOOST_KEEP_SEC = 0.15;
 const BOOST_HOLD_SEC = 0.45;
 const BOOST_ENVELOPE_GAP = 4;
 const BOOST_PLAN_HEADING = 0.6;
-const BOOST_MIN_GAIN = 0.03;
 const PLAN_OFFLINE_ERR = 12;
 // Pure pursuit on the planned line: look-ahead wu at rest and per wu/s.
 const PLAN_LOOK_BASE = 22;
@@ -430,9 +430,6 @@ const DANGER_EXCESS_CURVE = 2.0;
 const RISK_ROUGH_ARMOR_MIN = 0.45;
 const RISK_ROUGH_ARMOR_FULL = 0.65;
 const RISK_ROUGH_SHARE = 0.85;
-// Boost floor reserve: seconds of the ground's own wear rate, and the most it adds (integrity).
-const BOOST_FLOOR_WEAR_SEC = 20;
-const BOOST_FLOOR_WEAR_MAX = 14;
 // Most a route's packed-dirt line is worth (seconds) to a driver who needs the groove, as a
 // tie-break between routes that cost about the same (a personality input later).
 export const ROUTE_GROOVE_TIE_SEC = 0.3;
@@ -454,26 +451,18 @@ const ROUTE_SURFACES = [
   [BUILD.other, SURFACE_TYPES.OFFROAD],
 ];
 
-/**
- * Seconds one second of boost saves on a surface (and roughness): boosted over unboosted speed the
- * build holds there, less one (route-model with the racer step's BOOST_POWER_MULT). Traction caps
- * it: a street car spinning on rock gains nothing, a lifted truck gains most on dirt and rock.
- */
-export function boostGainOn(spec, surface, liftFactor, roughness = 0) {
-  const v0 = sustainedSpeed(spec, surface, 0, { liftFactor, roughness });
-  if (!(v0 > 0)) return 0;
-  const vB = sustainedSpeed(spec, surface, 0, { liftFactor, roughness, powerMult: BOOST_POWER_MULT });
-  return Math.max(0, vB / v0 - 1);
-}
+export { boostGainOn };
 
 /**
- * Integrity the bot keeps in hand when boosting: a base that falls with Lift Armor, plus
- * BOOST_FLOOR_WEAR_SEC of the wear the ground it is on costs (integrity/s) for what that ground
- * still has to take out of the car, up to BOOST_FLOOR_WEAR_MAX. Shared by route scoring and the
- * live boost decision, so a route is credited only with boost the bot will really spend.
+ * Integrity the bot keeps in hand when boosting from main-loop fraction `guideT` (boost-policy.js):
+ * a reserve for one hard knock plus the wear the road will take out of this build before the next
+ * pit strip or the finish. Shared by the live boost decision, the planner's boost distance and
+ * route scoring, so a route is credited only with boost the bot will really spend.
  */
-export function boostIntegrityFloor(liftArmor, groundWearRate = 0) {
-  return Math.round(62 - liftArmor * 28 + clamp((groundWearRate || 0) * BOOST_FLOOR_WEAR_SEC, 0, BOOST_FLOOR_WEAR_MAX));
+function liveBoostFloor(racer, track, spec, guideT, totalLaps) {
+  const lapLen = guideCorridor(track, -1).len;
+  const dist = refillDistance(racer, track, guideT, totalLaps);
+  return boostFloor(spec, expectedWearAhead(track, spec, guideT * lapLen, dist));
 }
 
 /**
@@ -502,16 +491,14 @@ function boostGround(spec, surf, lift) {
 
 function boostGainBar(racer, ai, track, spec, lift, floor, guideT, totalLaps) {
   const lapLen = guideCorridor(track, -1).len;
-  let dist = clamp(totalLaps - Math.max(0, racer.totalProgress || 0), 0, totalLaps) * lapLen;
-  for (const pit of track.pitStrips || []) {
-    const dp = forwardDeltaT(guideT, pit.tStart) * lapLen;
-    if (dp > BOOST_BAR_STEP && dp < dist) dist = dp;
-  }
+  const dist = refillDistance(racer, track, guideT, totalLaps, BOOST_BAR_STEP);
   const walk = Math.min(dist, lapLen);
   if (walk < BOOST_BAR_STEP) return BOOST_MIN_GAIN;
+  const left = Math.max(0, racer.integrity - floor) / boostDrainRate(spec);
+  // On the line this build drives round the loop (corner caps included), where there is one.
+  const fromLap = lapBoostBar(lapWearProfile(track, spec), guideT * lapLen, dist, left);
+  if (fromLap !== null) return fromLap;
   const scale = dist / walk;
-  const drain = Math.max(1, MANUAL_BOOST_WEAR_RATE * (1 - clamp(spec.wearArmor ?? 0, 0, 0.70)));
-  let left = Math.max(0, racer.integrity - floor) / drain;
   const chain = { guide: ai.planGuide, s0: ai.planS0, dir: ai.planDir, enter: ai.planEnter };
   const isRain = Boolean(track.isRain);
   const byGain = new Map();
@@ -526,13 +513,7 @@ function boostGainBar(racer, ai, track, spec, lift, floor, guideT, totalLaps) {
     const key = Math.round(g.gain * 100);
     byGain.set(key, (byGain.get(key) || 0) + (BOOST_BAR_STEP / g.vB) * scale);
   }
-  const keys = [...byGain.keys()].sort((a, b) => b - a);
-  for (const k of keys) {
-    const t = byGain.get(k);
-    if (t <= left) { left -= t; continue; }
-    return left >= t * 0.5 ? (k - 0.5) / 100 : (k + 0.5) / 100;
-  }
-  return BOOST_MIN_GAIN;
+  return spendGainBar(byGain, left);
 }
 
 // A route's rows for one racer spec: per-segment seconds, damage and stall on the line this build
@@ -747,30 +728,22 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
   const integrityMargin = integrity - totalWear + effectiveHeal;
   const breaks = integrityMargin < ROUTE_BREAK_MARGIN;
 
-  // Boost and drift time, gated by the integrity the route leaves to spend: the floor the bot
-  // keeps (boostIntegrityFloor, with the route's own ground wear rate), spent on its straights in
-  // the order it meets them, each worth what boost gains on that ground for this build.
-  const aiLiftArmor = clamp(spec.liftArmor ?? (liftFactor * 0.78), 0, 0.92);
-  const boostIntFloor = boostIntegrityFloor(aiLiftArmor, routeDmg / Math.max(0.2, totalTime));
-  const usableBoostBudget = Math.max(0, integrityMargin - boostIntFloor);
-  const boostWearPerSec = Math.max(4, MANUAL_BOOST_WEAR_RATE * (1.0 - wearArmor));
-  let boostLeft = usableBoostBudget / boostWearPerSec;
-  let straightBoostSec = 0;
-  let straightBoostGain = 0;
-  for (let i = 0; i < straightRuns.length && boostLeft > 0; i += 2) {
-    const t = Math.min(straightRuns[i], boostLeft);
-    boostLeft -= t;
-    straightBoostSec += t;
-    straightBoostGain += t * straightRuns[i + 1];
-  }
-  const boostTimeSaved = straightBoostGain + (meta.boostPads || []).length * 0.35;
+  // Boost and drift share one budget: the integrity the route leaves above the floor the bot keeps
+  // once past it (meta.boostFloor: reserve + the wear after the merge to the next pit or the
+  // finish, liveBoostFloor), spent best gain first over the route's boostable runs as the live
+  // policy spends it (routeBoostCredit), then what is left on drift.
+  const boostIntFloor = Number.isFinite(meta.boostFloor) ? meta.boostFloor : boostFloor(spec, 0);
+  const usableBudget = Math.max(0, integrityMargin - boostIntFloor);
+  const boostWearPerSec = boostDrainRate(spec);
+  const credit = routeBoostCredit(straightRuns, usableBudget / boostWearPerSec);
+  const straightBoostSec = credit.sec;
+  const boostTimeSaved = credit.saved + (meta.boostPads || []).length * 0.35;
 
   let driftTimeSaved = 0;
   const canDrift = driveMode !== 'FWD' && !spec.rearBrakesBroken && handlingFactor >= 0.50 && driftCornerTime > 0;
   if (canDrift) {
     const driftWearRate = computeDriftWearRate(weightFactor, baseCruiseSpeed * 0.85, wearArmor);
-    const driftIntFloor = clamp(Math.round(24 + (1 - aiLiftArmor) * 26 + driftWearRate * 0.35), 28, 72);
-    const usableDriftBudget = Math.max(0, integrityMargin - driftIntFloor);
+    const usableDriftBudget = Math.max(0, usableBudget - straightBoostSec * boostWearPerSec);
     const maxDriftSec = driftWearRate > 0.5 ? usableDriftBudget / driftWearRate : driftCornerTime;
     const viableDriftSec = Math.min(driftCornerTime, maxDriftSec);
     // Drifting cuts cornering loss most effectively on pavement and dirt-track gaps.
@@ -849,8 +822,13 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
   });
   const mainBoostPads = (track.boostPads || []).filter((pad) => isTInSpan(pad.t, spanStart, spanLen));
 
+  // The floor both routes keep once past the merge: the wear from there to the next pit or finish.
+  const mergeT = (branch.entryT + branch.mainSpanT) % 1;
+  const routeFloor = liveBoostFloor(racer, track, racer.spec, mergeT,
+    Number.isFinite(opts.totalLaps) && opts.totalLaps > 0 ? opts.totalLaps : ((track.mapDef && track.mapDef.laps) || 3));
   // Only the pit strips and pads still ahead count.
   const branchEval = scoreBakedRoute(racer, track, branch, branchIdx, bake, 'branch', u0, {
+    boostFloor: routeFloor,
     entryPenaltySec: entryTurnPenalty,
     pitStrips: (branch.pitStrips || []).filter((pit) => (pit.uEnd ?? 1) >= u0),
     boostPads: (branch.boostPads || []).filter((pad) => (pad.u ?? 1) >= u0),
@@ -858,6 +836,7 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
     danger: branch.danger,
   });
   const mainEval = scoreBakedRoute(racer, track, branch, branchIdx, bake, 'main', mainU0, {
+    boostFloor: routeFloor,
     entryPenaltySec: 0,
     pitStrips: mainPitStrips,
     boostPads: mainBoostPads,
@@ -956,13 +935,13 @@ function traceRoute(racer, branchIdx, phase, info, committed, fromU = 0) {
  * Decide (or refresh) whether to take a branch. Locked decisions reopen when integrity
  * shifts enough that remaining pit need / wear risk has meaningfully changed.
  */
-function resolveBranchDecision(ai, racer, track, branch, branchIdx, forceRecheck = false, boulders = null) {
+function resolveBranchDecision(ai, racer, track, branch, branchIdx, forceRecheck = false, boulders = null, totalLaps = null) {
   const decisionKey = `${racer.lap}:${branchIdx}`;
   const prevInt = ai.branchDecisionIntegrity[decisionKey];
   const integrityShift = prevInt == null ? Infinity : Math.abs(racer.integrity - prevInt);
   const needsRefresh = forceRecheck || !(decisionKey in ai.branchDecisions) || integrityShift >= 8;
   if (needsRefresh) {
-    const info = evaluateBranchDesirability(racer, track, branch, boulders);
+    const info = evaluateBranchDesirability(racer, track, branch, boulders, 0, { totalLaps });
     ai.branchDecisions[decisionKey] = info.take;
     ai.branchDecisionIntegrity[decisionKey] = racer.integrity;
     return { ...info, refreshed: true };
@@ -1459,24 +1438,7 @@ function planBoostRunway(planInfo, racer, aBoost, tMax) {
   return tMax;
 }
 
-/**
- * Integrity per second the ground under the car takes out of it at its speed (the shared damage
- * model on the racer step's footprint): the reserve the boost floor keeps for it.
- */
-function liveGroundWearRate(racer, track, spec) {
-  const fx = Math.cos(racer.heading);
-  const fy = Math.sin(racer.heading);
-  const fp = sampleFootprint(track, racer.x, racer.y, fx, fy, -fy, fx, WEAR_FOOTPRINT);
-  const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
-  return groundDamageRate(spec, fp, racer.surface, Math.max(40, racer.speed || 0), lift);
-}
 
-/** Boost floor for this car on the ground it is on (boostIntegrityFloor). */
-function liveBoostFloor(racer, track, spec, wearRate) {
-  const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
-  const liftArmor = clamp(spec.liftArmor ?? (lift * 0.78), 0, 0.92);
-  return boostIntegrityFloor(liftArmor, wearRate);
-}
 
 function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
   const spec = racer.spec;
@@ -1521,13 +1483,13 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
     // for a pit or is held off boost: the line is planned on the speeds it will really hold.
     let boostDist = 0;
     if (!pit && !racer.finished && ai.boostCooldown <= PLAN_BOOST_COOLDOWN_OK) {
-      const floor = liveBoostFloor(racer, track, spec, ctx.groundWear);
-      const wearPerSec = Math.max(4, MANUAL_BOOST_WEAR_RATE * (1 - clamp(spec.wearArmor ?? 0, 0, 0.70)));
-      const sec = clamp((racer.integrity - floor) / wearPerSec, 0, PLAN_BOOST_MAX_SEC);
+      const floor = liveBoostFloor(racer, track, spec, ctx.guideT, ctx.totalLaps);
+      const sec = clamp((racer.integrity - floor) / boostDrainRate(spec), 0, PLAN_BOOST_MAX_SEC);
       boostDist = sec * Math.max(racer.speed, PLAN_BOOST_REF_SPEED);
     }
     fresh = planLine(racer, track, {
       boostDist,
+      boostGainMin: Math.max(BOOST_MIN_GAIN, ai.boostGainBar || 0),
       startTurnSpan: clamp(PLAN_LOOK_BASE + racer.speed * PLAN_LOOK_GAIN, PLAN_LOOK_BASE, PLAN_LOOK_MAX),
       chain: { guide, s0: pos.s, dir, enter },
       horizon: (1.3 * racer.speed * racer.speed) / (2 * aBrake) + 90,
@@ -1808,7 +1770,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         bc.u < 0.90 &&
         (forceRouteRecheck || ai.stuckTimer > 0.55 || ai.branchStuckTimer > 0.9)
       ) {
-        const info = evaluateBranchDesirability(racer, track, br, boulders, bc.u);
+        const info = evaluateBranchDesirability(racer, track, br, boulders, bc.u, { totalLaps });
         const decisionKey = `${racer.lap}:${ai.activeBranchIdx}`;
         ai.branchDecisions[decisionKey] = info.take;
         ai.branchDecisionIntegrity[decisionKey] = racer.integrity;
@@ -1867,7 +1829,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       // What is left of the branch from the join point against what is left of the main span from
       // here, plus the crossing: half the distance across, at the pace the car carries.
       const joinSec = 0.5 * bc.dist / Math.max(30, racer.speed || 0);
-      const info = evaluateBranchDesirability(racer, track, br, boulders, bc.u, { mainFromU: dFromEntry / Math.max(1e-6, br.mainSpanT), joinSec });
+      const info = evaluateBranchDesirability(racer, track, br, boulders, bc.u, { mainFromU: dFromEntry / Math.max(1e-6, br.mainSpanT), joinSec, totalLaps });
       if (aiTraceActive()) traceRoute(racer, i, 'main-join', info, false, bc.u);
       if (!info.take) continue;
       // Mid-span joins require a clear benefit (or stuck recovery).
@@ -1896,7 +1858,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       const dT = forwardDeltaT(racer.trackT, br.entryT);
       // Decision window: approaching within 0.085 ahead down to 0.025 past entry
       if (dT > -0.025 && dT < 0.085) {
-        const info = resolveBranchDecision(ai, racer, track, br, i, forceRouteRecheck, boulders);
+        const info = resolveBranchDecision(ai, racer, track, br, i, forceRouteRecheck, boulders, totalLaps);
         if (info.refreshed && aiTraceActive()) traceRoute(racer, i, 'fork', info, false, 0);
         if (info.take) {
           const distToEntry = Math.hypot(racer.x - br.entryPoint.x, racer.y - br.entryPoint.y);
@@ -1928,10 +1890,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // -------------------------------------------------------------------------
   const tracing = aiTraceActive();
   const usePlanner = Boolean(racer.startedRace) && !worldTrafficLocked && ai.goAroundSplineIdx < 0;
-  const groundWear = racer.startedRace && !racer.airborne ? liveGroundWearRate(racer, track, spec) : 0;
   const planInfo = usePlanner
     ? updatePlan(racer, ai, track, allRacers, boulders, {
-      dt, approachBranch, approachingJump, targetPit, inTargetPit, pitNeed, pitAvoidPenalty, tracing, groundWear,
+      dt, approachBranch, approachingJump, targetPit, inTargetPit, pitNeed, pitAvoidPenalty, tracing, guideT, totalLaps,
     })
     : null;
   const planActive = Boolean(planInfo);
@@ -2836,20 +2797,12 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
   }
 
-  // Integrity kept in hand when boosting: falls with Lift Armor, plus a reserve for what the ground
-  // under the car is taking out of it (boostIntegrityFloor: ~62 for a street car, ~43 for a lifted
-  // truck, on any ground that does not wear it). Lower before a pit and on the final-lap sprint.
-  const wearReserve = clamp(groundWear * BOOST_FLOOR_WEAR_SEC, 0, BOOST_FLOOR_WEAR_MAX);
-  let boostIntFloor = boostIntegrityFloor(aiLiftArmor, groundWear);
-
+  // Integrity kept in hand when boosting (liveBoostFloor, boost-policy.js): a reserve for one hard
+  // knock plus the wear the road still takes out of this build before the next pit or the finish,
+  // so it falls toward a pit and on the last lap by itself. More in traffic (contact).
+  let boostIntFloor = liveBoostFloor(racer, track, spec, guideT, totalLaps);
   if (inTraffic) boostIntFloor += 12;
-  if (trailingPlayer) boostIntFloor = Math.max(32, boostIntFloor - 6);
-  if (pitAhead && !inTraffic) {
-    boostIntFloor = Math.min(boostIntFloor, Math.round(46 - aiLiftArmor * 16 + wearReserve));
-  }
-  if (onFinalLapSprint) {
-    boostIntFloor = Math.min(boostIntFloor, Math.round(34 - aiLiftArmor * 14 + wearReserve));
-  }
+  if (trailingPlayer) boostIntFloor = Math.max(LOW_INTEGRITY_ACTION_FLOOR + 4, boostIntFloor - 6);
   // On a planned line boost goes where it pays: a runway along the plan on which the envelope lets
   // the car gain speed for BOOST_START_SEC (BOOST_KEEP_SEC to carry on a burst already running, so
   // it is not cut by a wobble of the aim), on ground where boost adds speed for this build.
@@ -2908,7 +2861,11 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let boost = false;
   let boostReason = '';
   if (canBoostNow) {
+    // A jump's run-up boost keeps under the plan's envelope like any other: the envelope already
+    // carries the landing's own limit, and boosting past it only means braking on the ramp.
     if (
+      brake <= 0 &&
+      (!planActive || racer.speed < vEnvelope - BOOST_ENVELOPE_GAP) &&
       approachingJump &&
       needsJumpBoost &&
       readyToBoostForJump &&
@@ -2918,7 +2875,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     ) {
       boost = true;
       boostReason = 'jump';
-    } else if (ai.stuckTimer > 0.45 && racer.integrity > 28 && Math.abs(headingErr) < 0.35) {
+    } else if (brake <= 0 && ai.stuckTimer > 0.45 && racer.integrity > 28 && Math.abs(headingErr) < 0.35) {
       boost = true;
       boostReason = 'unstick';
     } else if (
