@@ -3,6 +3,7 @@
 // and optional surface / height / spline tuning overlays.
 
 import { SURFACE_TYPES } from '/shared/track-data.js';
+import { weatherMapCanvas } from './sim-engine.js';
 import { evaluateBranchDesirability } from '/shared/ai.js';
 
 function desirabilityToColor(score, alpha = 0.92) {
@@ -399,9 +400,7 @@ export class MapView {
       return;
     }
 
-    const baseImg = this.weather === 'rain'
-      ? (this.mapBundle.rainPreviewCanvas || this.mapBundle.rainCanvas)
-      : (this.mapBundle.previewImg || this.mapBundle.mapImg);
+    const baseImg = weatherMapCanvas(this.mapBundle, this.weather, { preview: true });
     const mapSize = baseImg.width;
 
     ctx.save();

@@ -1,7 +1,8 @@
 // Fixed-timestep 60 Hz multi-car simulation engine for the Balance Simulator.
 // Uses the exact shared Track, Parts, Config, Physics, and AI modules from /shared/.
 
-import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '/shared/config.js';
+import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH, weatherUsesMudLayer } from '/shared/config.js';
+import { tintTrackMapForWeather } from '/shared/weather-look.js';
 import { MAX_TERRAIN_HEIGHT, SURFACE_TYPES, getCupById } from '/shared/track-data.js';
 import { Track } from '/shared/track.js';
 import { decodeTrackHeight } from '/shared/height-codec.js';
@@ -91,11 +92,44 @@ function buildRainMapCanvas(baseImg, mudPixelData) {
   return c;
 }
 
+/**
+ * Weathers that change how cars drive (Night and Hell only change the look, so they drive as Clear):
+ * rain and storm wet the pavement and load the mud overlay; snow loads the overlay and freezes water
+ * into ice; a snow storm also turns every drivable surface into mud (Track.setWeather, driveSurfaceFor).
+ */
+export const SIM_WEATHERS = ['clear', 'rain', 'storm', 'snow', 'snowstorm'];
+
+/**
+ * The map image for a weather, as the game paints it: the rain-darkened map with mud zones for rain
+ * and storms, the game's snow recolor (weather-look.js) for snow and snow storms. Built once per
+ * weather and kept on the bundle. `preview` prefers the high-res preview where the weather has one.
+ */
+export function weatherMapCanvas(bundle, weather, { preview = false } = {}) {
+  if (!bundle) return null;
+  if (weather === 'rain' || weather === 'storm') {
+    return preview ? (bundle.rainPreviewCanvas || bundle.rainCanvas) : bundle.rainCanvas;
+  }
+  if (weather === 'snow' || weather === 'snowstorm') {
+    bundle.snowCanvases = bundle.snowCanvases || {};
+    if (!bundle.snowCanvases[weather]) {
+      const base = imageToPixelData(bundle.mapImg);
+      const tinted = tintTrackMapForWeather(base, bundle.surfaceData, weather, bundle.mudData);
+      const c = document.createElement('canvas');
+      c.width = tinted.width;
+      c.height = tinted.height;
+      c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(tinted.data), tinted.width, tinted.height), 0, 0);
+      bundle.snowCanvases[weather] = c;
+    }
+    return bundle.snowCanvases[weather];
+  }
+  return preview ? (bundle.previewImg || bundle.mapImg) : bundle.mapImg;
+}
+
 export class BalanceSimEngine {
   constructor() {
     this.mapBundle = null; // { source, mapDef, mapImg, rainCanvas, surfaceData, heightObj, mudData, sceneryData }
     this.track = null;
-    this.weather = 'clear'; // 'clear' | 'rain'
+    this.weather = 'clear'; // one of SIM_WEATHERS
     this.bouldersEnabled = true;
     this.collisionsEnabled = false;
     this.sharedBoulders = [];
@@ -173,7 +207,7 @@ export class BalanceSimEngine {
   }
 
   setWeather(weather) {
-    this.weather = weather === 'rain' ? 'rain' : 'clear';
+    this.weather = SIM_WEATHERS.includes(weather) ? weather : 'clear';
     if (this.mapBundle) {
       this.rebuildTrack();
     }
@@ -195,8 +229,10 @@ export class BalanceSimEngine {
   rebuildTrack() {
     if (!this.mapBundle) return;
     const { surfaceData, heightObj, mapDef, mudData, sceneryData } = this.mapBundle;
-    const activeMud = this.weather === 'rain' ? mudData : null;
+    const activeMud = weatherUsesMudLayer(this.weather) ? mudData : null;
     this.track = new Track(surfaceData, heightObj, mapDef, activeMud, sceneryData);
+    // Wet pavement, ice on water and snow-storm mud, exactly as a race in this weather sets them.
+    this.track.setWeather(this.weather);
   }
 
   /**
