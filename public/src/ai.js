@@ -46,6 +46,7 @@ import {
   boulderImpactDamage,
   vehicleImpactDamage,
   vehicleImpactDeltaV,
+  contactHeight,
 } from './physics.js';
 
 import { sustainedSpeed, maxClimbGrade, cruisePull, longitudinalBudget, cornerSpeedForCurvature, fullLockYawRate, minRadiusSpeed } from './sim/route-model.js';
@@ -64,7 +65,7 @@ import {
 } from './route-bake.js';
 import { aiTraceActive, emitAIDecision } from './ai/trace.js';
 import { boostDrainRate, boostGainOn, refillDistance, expectedWearAhead, boostFloor, spendGainBar, routeBoostCredit, lapBoostBar, boostGainFloor, BOOST_MIN_GAIN } from './ai/boost-policy.js';
-import { guidePosition, guideCorridor } from './ai/corridor.js';
+import { guidePosition, guideCorridor, groundKey } from './ai/corridor.js';
 import { applyDriverProfile, profileSeedKey, prof } from './ai/driver-profile.js';
 import { resolveBehaviorContext, isRival } from './ai/behavior-context.js';
 import { skillMargins, stepLapse, LAPSE_CHECK_SEC } from './ai/skill.js';
@@ -377,13 +378,13 @@ function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null
   let vT2 = speed * speed;
   let vC2 = speed * speed;
   let prev = pointAt(0);
-  let prevH = track.getHeightAt(prev.x, prev.y);
+  let prevH = contactHeight(track, prev.x, prev.y);
   // Heights behind the lip: the body's vertical speed follows a filtered ground slope (the racer
   // step's ground-speed filter), so the launch slope is taken over CREST_SLOPE_SPAN, not one step.
   const back = [prevH, prevH, prevH];
   for (let d = STEP; d <= reach; d += STEP) {
     const lip = pointAt(d);
-    const hLip = track.getHeightAt(lip.x, lip.y);
+    const hLip = contactHeight(track, lip.x, lip.y);
     const stepSlope = clamp((hLip - prevH) / STEP, -1, 1);
     const approach = clamp((hLip - back[0]) / CREST_SLOPE_SPAN, -1, 1);
     back.shift();
@@ -395,7 +396,7 @@ function crestLiftOffSpeed(racer, track, guideT, lane, budget, branchPath = null
     vC2 = Math.max(0, vC2 + 2 * (aCoastFlat + aGrade) * STEP);
     const vT = Math.sqrt(vT2);
     const vC = Math.sqrt(vC2);
-    const groundAt = (dd) => track.getHeightAt(lip.x + lip.tx * dd, lip.y + lip.ty * dd);
+    const groundAt = (dd) => contactHeight(track, lip.x + lip.tx * dd, lip.y + lip.ty * dd);
     const landingCost = (v) => {
       // Stays in contact if the ground keeps within the droop of the arc for the next few metres.
       // A grounded body is pulled down by gravity plus this build's downforce at that speed (the
@@ -530,8 +531,10 @@ function boostGainBar(racer, ai, track, spec, lift, floor, guideT, totalLaps) {
   for (let d = BOOST_BAR_STEP / 2; d < walk; d += BOOST_BAR_STEP) {
     const st = walkChain(track, chain, d).st;
     if (!st.valid) continue;
+    // Painted surface for pits and walls, driven surface (this weather's) for what boost gains.
+    const raw = st.raw[st.reach];
+    if (raw === SURFACE_TYPES.PIT_STRIP || raw === SURFACE_TYPES.WALL || raw === SURFACE_TYPES.OUT_OF_BOUNDS) continue;
     const surf = st.surf[st.reach];
-    if (surf === SURFACE_TYPES.PIT_STRIP || surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) continue;
     const g = boostGround(spec, surf, lift);
     if (!(g.gain > BOOST_MIN_GAIN) || !(g.vB > 0)) continue;
     if (cornerSpeedForCurvature(spec, surf, Math.abs(st.kappa), { isRain }) < g.vB * 0.8) continue;
@@ -553,7 +556,7 @@ function routeRowsFor(spec, track, bake, branchIdx, side) {
     bySpec = new Map();
     routeRowsCache.set(spec, bySpec);
   }
-  const cacheKey = `${bake.key}|${branchIdx}|${side}`;
+  const cacheKey = `${bake.key}|${groundKey(track)}|${branchIdx}|${side}`;
   const hit = bySpec.get(cacheKey);
   if (hit) return hit;
 
@@ -1018,7 +1021,7 @@ function pointToSegmentDistSq(px, py, ax, ay, bx, by) {
  * centreline. Returns null when there is no groove within GROOVE_SEARCH wu.
  */
 function grooveLateralAt(track, sp, fromLat, maxLane) {
-  const isGroove = (l) => track.getSurfaceAt(sp.x + sp.nx * l, sp.y + sp.ny * l) === SURFACE_TYPES.DIRT_TRACK;
+  const isGroove = (l) => driveSurfaceFor(track, track.getSurfaceAt(sp.x + sp.nx * l, sp.y + sp.ny * l)) === SURFACE_TYPES.DIRT_TRACK;
   let hit = null;
   for (let k = 0; k * GROOVE_STEP <= GROOVE_SEARCH && hit === null; k++) {
     for (const sgn of k === 0 ? [1] : [1, -1]) {
@@ -1198,7 +1201,7 @@ function scoreCandidateLane(
     const safeClimbLimit = maxClimbSlope * 0.80;
     const laneFp = sampleFootprint(track, wx, wy, ftx, fty, fnx, fny, LANE_FOOTPRINT);
     const fwdSlope = laneFp.supportGrade;
-    const hHere = track.getHeightAt(wx, wy);
+    const hHere = contactHeight(track, wx, wy);
     const worstSlope = fwdSlope;
 
     if (worstSlope > safeClimbLimit) {
@@ -1229,7 +1232,7 @@ function scoreCandidateLane(
       const weakPush = clamp(0.9 / Math.max(0.45, push), 0.5, 2.2);
       cost += roughness * grooveNeed * weakPush * 40;
 
-      const sideHeight = track.getHeightAt(wx + fnx * 3.0, wy + fny * 3.0);
+      const sideHeight = contactHeight(track, wx + fnx * 3.0, wy + fny * 3.0);
       const latStep = Math.abs(sideHeight - hHere) / 3.0;
       if (latStep > maxClimbSlope) {
         const excess = latStep - maxClimbSlope;
@@ -1515,9 +1518,10 @@ const DEFEND_SEC = 0.15;
 const RAMMER_CLASSES = new Set(['suv', 'truck']);
 
 /** Whether this car may go for contact right now (its own safety: not near a crest, fork, pit...). */
-function ramSafe(racer, ai) {
+function ramSafe(racer, ai, track) {
   if (racer.airborne || racer.finished || !racer.startedRace) return false;
-  if (racer.surface === SURFACE_TYPES.WATER || racer.surface === SURFACE_TYPES.PIT_STRIP) return false;
+  // In water (not on ice: driveSurfaceFor) or on a pit strip (painted).
+  if (driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.WATER || racer.surface === SURFACE_TYPES.PIT_STRIP) return false;
   if (ai.crestSafeSpeed > 0 && ai.crestDist < 90) return false;
   if (ai.escapeTimer > 0 || ai.recoveryTimer > 0 || ai.reverseRunupTimer > 0 || ai.stuckTimer > 0.5) return false;
   if (ai.goAroundSplineIdx >= 0 || ai.approachingBranchIdx >= 0) return false;
@@ -1547,7 +1551,7 @@ function ramValue(racer, ai, other, closing, nx, ny) {
  * This tick's traffic intents for the line planner (Map racer -> intent, see planLine `traffic`)
  * and whether a rammer is closing behind (escape). Updates the ram commitment and cooldowns.
  */
-function updateTrafficIntents(racer, ai, allRacers, rules, dt, boostFloorNow) {
+function updateTrafficIntents(racer, ai, allRacers, rules, dt, boostFloorNow, track) {
   const traffic = new Map();
   const cds = ai.ramCooldowns || (ai.ramCooldowns = {});
   for (const id of Object.keys(cds)) {
@@ -1558,7 +1562,7 @@ function updateTrafficIntents(racer, ai, allRacers, rules, dt, boostFloorNow) {
   const h = racer.heading || 0;
   const fx = Math.cos(h);
   const fy = Math.sin(h);
-  const canRam = rules.ram && prof(ai, 'profRam') > 0 && ramSafe(racer, ai);
+  const canRam = rules.ram && prof(ai, 'profRam') > 0 && ramSafe(racer, ai, track);
   let ramPick = null;
   let rammerBehind = false;
   let backoffLift = false;
@@ -1681,7 +1685,7 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
   let fresh = null;
   if (!racer.airborne && (stale || ai.replanTimer <= 0)) {
     const handlingFactor = spec.handlingFactor ?? 1.0;
-    const aBrake = Math.max(20, 0.9 * estimateBrakingDecel(spec, racer.speed, { surface: racer.surface, handlingFactor }));
+    const aBrake = Math.max(20, 0.9 * estimateBrakingDecel(spec, racer.speed, { surface: driveSurfaceFor(track, racer.surface), handlingFactor }));
     const mainLen = guideCorridor(track, -1).len;
     const margins = skillMargins(ai);
     const jp = guide < 0 ? ctx.approachingJump : null;
@@ -1849,7 +1853,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     if (!triggeredMissedJump && ai.activeBranchIdx < 0 && track.findClosestSplineAtElevation && racer.splineIdx >= 0) {
       const curSplinePt = track.spline[racer.splineIdx];
       if (curSplinePt) {
-        const expectedZ = track.getHeightAt(curSplinePt.x, curSplinePt.y);
+        const expectedZ = contactHeight(track, curSplinePt.x, curSplinePt.y);
         if ((justLanded || racer.z < expectedZ - 5.0) && racer.z < expectedZ - 4.2) {
           const altPass = track.findClosestSplineAtElevation(racer.x, racer.y, racer.z, racer.splineIdx, 0.06, 72, 5.0);
           if (altPass) {
@@ -2127,7 +2131,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const tracing = aiTraceActive();
   const usePlanner = Boolean(racer.startedRace) && !worldTrafficLocked && ai.goAroundSplineIdx < 0;
   const trafficInfo = usePlanner
-    ? updateTrafficIntents(racer, ai, allRacers, behavior, dt, boostFloor(spec, 0, prof(ai, 'profReserve')))
+    ? updateTrafficIntents(racer, ai, allRacers, behavior, dt, boostFloor(spec, 0, prof(ai, 'profReserve')), track)
     : null;
   const planInfo = usePlanner
     ? updatePlan(racer, ai, track, allRacers, boulders, {
@@ -2359,7 +2363,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       // by the same rules (the meander crosses the fixed lanes, which climb its mound shoulders).
       let grooveTarget = null;
       let grooveReason = 'not on Dirt Track or Dirt now';
-      if (racer.surface === SURFACE_TYPES.DIRT_TRACK || racer.surface === SURFACE_TYPES.DIRT) {
+      const grooveSurf = driveSurfaceFor(track, racer.surface);
+      if (grooveSurf === SURFACE_TYPES.DIRT_TRACK || grooveSurf === SURFACE_TYPES.DIRT) {
         grooveReason = 'no groove found at all three look points';
         const sp0 = sampleLookFn(0);
         let from = (racer.x - sp0.x) * sp0.nx + (racer.y - sp0.y) * sp0.ny;
@@ -2677,7 +2682,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // A car that turns slowly at this speed (a truck on pavement) aims further ahead, in proportion
     // to its tightest turn: it rejoins its line over a distance it can turn in, instead of being
     // asked for a turn it cannot make and lifting for it.
-    const yawNow = fullLockYawRate(spec, racer.surface, racer.speed, { isRain: Boolean(track.isRain) });
+    const yawNow = fullLockYawRate(spec, driveSurfaceFor(track, racer.surface), racer.speed, { isRain: Boolean(track.isRain) });
     const rTurn = yawNow > 1e-3 ? racer.speed / yawNow : 0;
     planLook = clamp(Math.max(planLook, PLAN_LOOK_TURN_SHARE * rTurn), PLAN_LOOK_BASE, PLAN_LOOK_MAX);
     const lookFloor = clamp(PLAN_LOOK_TURN_FLOOR * rTurn, PLAN_LOOK_BASE, planLook);
@@ -2709,7 +2714,8 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       for (const frac of AIM_PULL_IN) {
         const p = pointAlongPlan(planInfo.plan, racer.x, racer.y, planInfo.loc, planLook * frac);
         const surf = track.getSurfaceAt(p.x, p.y);
-        if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS || surf === SURFACE_TYPES.WATER) continue;
+        if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) continue;
+        if (surf === SURFACE_TYPES.WATER && !track.iceActive) continue;
         if (sweepFace(track, racer.x, racer.y, p.x, p.y, racer.z, climb, FLANK_PROBE)) continue;
         tx = p.x;
         ty = p.y;
@@ -2743,7 +2749,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     const aimDist = Math.max(10, Math.hypot(tx - racer.x, ty - racer.y));
     const kappaCmd = (2 * Math.sin(clamp(headingErr, -Math.PI / 2, Math.PI / 2))) / aimDist;
     const fwdSpeed = racer.vx * Math.cos(racer.heading) + racer.vy * Math.sin(racer.heading);
-    const yawMax = fullLockYawRate(spec, racer.surface, racer.speed, { isRain: Boolean(track.isRain), fwdSpeed });
+    const yawMax = fullLockYawRate(spec, driveSurfaceFor(track, racer.surface), racer.speed, { isRain: Boolean(track.isRain), fwdSpeed });
     if (yawMax > 1e-3) {
       const ff = clamp((kappaCmd * racer.speed) / yawMax, -1, 1);
       if (Math.abs(ff) > Math.abs(steer)) steer = ff;
@@ -2855,7 +2861,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         if (s <= SHARP_CORNER) continue;
         const vc = aiCornerSpeed(spec, aiSurf, aiLiftFactor, Boolean(track && track.isRain), s, null, ai.skill) * 1.07;
         // Downhill into the corner the car needs longer to slow down; uphill it stops sooner.
-        const grade = (track.getHeightAt(a.x, a.y) - racer.z) / Math.max(1, d);
+        const grade = (contactHeight(track, a.x, a.y) - racer.z) / Math.max(1, d);
         const aCorner = Math.max(20, aFlat + GRAVITY * slopeSin(clamp(grade, -1, 1)));
         const vAllowed = Math.sqrt(vc * vc + 2 * aCorner * Math.max(0, d - 10));
         if (racer.speed > vAllowed) brakePointExcess = Math.max(brakePointExcess, racer.speed - vAllowed);
@@ -3032,7 +3038,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // On a planned line boost goes where it pays: a runway along the plan on which the envelope lets
   // the car gain speed for BOOST_START_SEC (BOOST_KEEP_SEC to carry on a burst already running, so
   // it is not cut by a wobble of the aim), on ground where boost adds speed for this build.
-  const boostGainHere = boostGainOn(spec, racer.surface, aiLiftFactor, 0);
+  const boostGainHere = boostGainOn(spec, aiSurf, aiLiftFactor, 0);
   // Boost goes on the ground where it pays this build most, as far as the integrity above the floor
   // reaches to the next pit (boostGainBar): a lifted truck's dirt and rock before pavement. Any
   // ground on the way into a pit it is about to use.

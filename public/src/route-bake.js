@@ -21,6 +21,8 @@
 // Isomorphic: no window, document or Node APIs.
 
 import { MAPS, SURFACE_TYPES } from './track-data.js';
+import { driveSurfaceFor } from './track.js';
+import { contactHeight } from './sim/terrain-contact.js';
 import { VEHICLES, applyBuildToSpec } from './config.js';
 import { computeBuildStats } from './parts-data.js';
 import { getTemplateById, instantiateTemplateBuild } from './vehicle-templates.js';
@@ -45,7 +47,7 @@ import {
 import { sustainedSpeed, cornerSpeedForCurvature } from './sim/route-model.js';
 import { PHYSICS_REVISION } from './sim/constants.js';
 import { planRouteLine, PLAN_CORNER_USE } from './ai/line-planner.js';
-import { guideCorridor } from './ai/corridor.js';
+import { guideCorridor, groundKey } from './ai/corridor.js';
 
 /** Bump when the bake's sampling or output changes: every stored bake goes stale. */
 export const BAKE_VERSION = 2;
@@ -284,13 +286,13 @@ function makeSampler(poly) {
 }
 
 function pathExposedAt(track, x, y, nx, ny, halfWidth) {
-  const h = track.getHeightAt(x, y);
+  const h = contactHeight(track, x, y);
   const r = halfWidth + EXPOSURE_REACH;
   const ax = x + nx * r;
   const ay = y + ny * r;
   const bx = x - nx * r;
   const by = y - ny * r;
-  if (!(h - track.getHeightAt(ax, ay) > EXPOSURE_DROP && h - track.getHeightAt(bx, by) > EXPOSURE_DROP)) return false;
+  if (!(h - contactHeight(track, ax, ay) > EXPOSURE_DROP && h - contactHeight(track, bx, by) > EXPOSURE_DROP)) return false;
   // A car that slips off a crown onto ground it can drive on lands and carries on (the landing is
   // priced by the damage model); only a drop out of bounds or into a wall ends the run.
   const fatal = (sx, sy) => {
@@ -323,9 +325,10 @@ function sampleRoute(track, branch, isBranch) {
       const lat = fr * reach;
       const x = pt.x + pt.nx * lat;
       const y = pt.y + pt.ny * lat;
-      const surf = track.getSurfaceAt(x, y);
-      const h = track.getHeightAt(x, y);
-      if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) return { lat, x, y, h, surf, valid: false };
+      const raw = track.getSurfaceAt(x, y);
+      const surf = driveSurfaceFor(track, raw);
+      const h = contactHeight(track, x, y);
+      if (raw === SURFACE_TYPES.WALL || raw === SURFACE_TYPES.OUT_OF_BOUNDS) return { lat, x, y, h, surf, valid: false };
       // The racer step's own footprint: grade and cross slope on the support surface.
       sampleFootprint(track, x, y, pt.tx, pt.ty, pt.nx, pt.ny, fp);
       const grade = clamp(fp.supportGrade, -0.85, 0.85);
@@ -353,7 +356,7 @@ function sampleRoute(track, branch, isBranch) {
 /** Landing damage of the lip at `probe` at speed v (0 when the car stays down). */
 function lipDropCost(track, probe, spec, lift, impactMitigation, travel, cda, mass, v) {
   const gContact = contactGravity(spec, v);
-  const groundAt = (dd) => track.getHeightAt(probe.x + probe.tx * dd, probe.y + probe.ty * dd);
+  const groundAt = (dd) => contactHeight(track, probe.x + probe.tx * dd, probe.y + probe.ty * dd);
   const h0 = groundAt(0);
   const approach = clamp((h0 - groundAt(-CREST_SLOPE_SPAN)) / CREST_SLOPE_SPAN, -1, 1);
   let leaves = false;
@@ -599,7 +602,8 @@ export function routeRowsForSpec(track, branchIdx, side, spec) {
   let m = byTrack.get(track);
   if (!m) { m = new Map(); byTrack.set(track, m); }
   const isBranch = side === 'branch';
-  const key = branchIdx * 2 + (isBranch ? 1 : 0);
+  // The ground key keeps rows made in one weather from being read in another (a Track is reused).
+  const key = `${groundKey(track)}|${branchIdx * 2 + (isBranch ? 1 : 0)}`;
   let rows = m.get(key);
   if (!rows) {
     rows = routeLineRows(track, branchIdx, isBranch, spec, routeSegCount(track, branchIdx, isBranch));
@@ -620,7 +624,10 @@ const lapWearCache = new WeakMap();
 export function lapWearProfile(track, spec) {
   let byTrack = lapWearCache.get(spec);
   if (!byTrack) { byTrack = new WeakMap(); lapWearCache.set(spec, byTrack); }
-  if (byTrack.has(track)) return byTrack.get(track);
+  let byGround = byTrack.get(track);
+  if (!byGround) { byGround = new Map(); byTrack.set(track, byGround); }
+  const g = groundKey(track);
+  if (byGround.has(g)) return byGround.get(g);
   const len = guideCorridor(track, -1).len;
   let out = null;
   if (len > 0) {
@@ -636,7 +643,7 @@ export function lapWearProfile(track, spec) {
         const cap = cornerSpeedForCurvature(spec, surf, line.turn[k] / Math.max(4, L) / PLAN_CORNER_USE, { isRain: Boolean(track.isRain) });
         const vH = Math.min(line.vHold[k], cap);
         const vB = Math.min(line.vBoost[k], cap);
-        if (!(line.stall[k] > 0) && !(line.lip[k] > 0) && surf !== SURFACE_TYPES.PIT_STRIP && vH > 0 && vB > 0) {
+        if (!(line.stall[k] > 0) && !(line.lip[k] > 0) && line.raw[k] !== SURFACE_TYPES.PIT_STRIP && vH > 0 && vB > 0) {
           gain[k] = Math.max(0, vB / vH - 1);
           tB[k] = L / vB;
         }
@@ -644,7 +651,7 @@ export function lapWearProfile(track, spec) {
       out = { len, step: line.step, cum, gain, tB };
     }
   }
-  byTrack.set(track, out);
+  byGround.set(g, out);
   return out;
 }
 

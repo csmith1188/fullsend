@@ -10,7 +10,7 @@ import { GRAVITY, LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, LIFT_FACTOR_MAX } from './c
 import { heightEncodingOf, maxHeightOf, HEIGHT_ENCODINGS } from '../height-codec.js';
 
 /** Ground the car rides on. Ice sits on the water plane; otherwise this is the terrain height. */
-function contactHeight(track,  x, y) {
+export function contactHeight(track, x, y) {
   return typeof track.getDriveHeightAt === 'function' ? track.getDriveHeightAt(x, y) : track.getHeightAt(x, y);
 }
 

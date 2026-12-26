@@ -9,6 +9,8 @@
 // Isomorphic: no window, document or Node APIs.
 
 import { SURFACE_TYPES } from '../track-data.js';
+import { driveSurfaceFor } from '../track.js';
+import { contactHeight } from '../sim/terrain-contact.js';
 
 /** wu between stations along the guide. */
 export const CORRIDOR_DS = 8;
@@ -255,16 +257,21 @@ export function buildStation(track, sampler, closed, s) {
   const shift = Math.hypot(p.x - ox, p.y - oy);
   const reach = Math.max(1, Math.ceil((wall + shift) / CORRIDOR_CELL));
   const count = reach * 2 + 1;
+  // raw: the painted surface (walls, out of bounds, pits, pads); surf: the surface the car drives
+  // in this weather (driveSurfaceFor: ice on frozen water, mud in a snowstorm); h: the ground it
+  // rides on (a frozen pool's surface, not its bed).
+  const raw = new Array(count);
   const surf = new Array(count);
   const h = new Float32Array(count);
   for (let k = 0; k < count; k++) {
     const lat = (k - reach) * CORRIDOR_CELL;
     const x = p.x + p.nx * lat;
     const y = p.y + p.ny * lat;
-    surf[k] = track.getSurfaceAt(x, y);
-    h[k] = track.getHeightAt(x, y);
+    raw[k] = track.getSurfaceAt(x, y);
+    surf[k] = driveSurfaceFor(track, raw[k]);
+    h[k] = contactHeight(track, x, y);
   }
-  const blocked = (k) => surf[k] === SURFACE_TYPES.WALL || surf[k] === SURFACE_TYPES.OUT_OF_BOUNDS;
+  const blocked = (k) => raw[k] === SURFACE_TYPES.WALL || raw[k] === SURFACE_TYPES.OUT_OF_BOUNDS;
   // The legal range grows out from the drivable cell nearest the centre line.
   let c0 = -1;
   for (let d = 0; d <= reach && c0 < 0; d++) {
@@ -314,19 +321,36 @@ export function buildStation(track, sampler, closed, s) {
   return {
     s: p.s, x: p.x, y: p.y, tx: p.tx, ty: p.ty, nx: p.nx, ny: p.ny, heading: p.heading,
     halfWidth: p.halfWidth, wallOffset: p.wallOffset,
-    valid, latMin, latMax, kappa, bands, reach, surf, h, z: h[reach],
+    valid, latMin, latMax, kappa, bands, reach, raw, surf, h, z: h[reach],
   };
 }
 
 const corridors = new WeakMap();
 
 /**
+ * Which ground the weather gives a track: frozen water (snow) and a snowstorm's mud change the
+ * surfaces and heights corridors and plans are built on, so their caches are kept per ground.
+ */
+export function groundKey(track) {
+  return (track && track.iceActive ? 1 : 0) + (track && track.snowStorm ? 2 : 0);
+}
+
+/** The guide -> corridor cache for the track's current ground. */
+function corridorCache(track) {
+  let byGround = corridors.get(track);
+  if (!byGround) { byGround = new Map(); corridors.set(track, byGround); }
+  const g = groundKey(track);
+  let byGuide = byGround.get(g);
+  if (!byGuide) { byGuide = new Map(); byGround.set(g, byGuide); }
+  return byGuide;
+}
+
+/**
  * Corridor of a guide road: `guide` -1 is the main loop, i >= 0 is branch i. Returns
  * { guide, closed, len, n, ds, station(i), stationAtS(s) } with stations built on first use.
  */
 export function guideCorridor(track, guide) {
-  let byGuide = corridors.get(track);
-  if (!byGuide) { byGuide = new Map(); corridors.set(track, byGuide); }
+  const byGuide = corridorCache(track);
   const hit = byGuide.get(guide);
   if (hit) return hit;
   const branch = guide >= 0 ? (track.branches || [])[guide] : null;
@@ -348,8 +372,7 @@ export function guideCorridor(track, guide) {
  */
 export function junctionCorridor(track, branchIdx, kind) {
   const guide = kind === 'entry' ? -2 - 2 * branchIdx : -3 - 2 * branchIdx;
-  let byGuide = corridors.get(track);
-  if (!byGuide) { byGuide = new Map(); corridors.set(track, byGuide); }
+  const byGuide = corridorCache(track);
   const hit = byGuide.get(guide);
   if (hit) return hit;
   const branch = track.branches[branchIdx];

@@ -126,7 +126,9 @@ export class Track {
       this._extractScenery(trackScenery);
     }
     this._scanRouteStrips();
-    this.jumps = this._detectJumps();
+    // Jumps per ground: open water (a pool is a gap) and frozen (setWeather swaps to the ice list).
+    this._jumpsByGround = { open: this._detectJumps(false) };
+    this.jumps = this._jumpsByGround.open;
 
     // Structures are seated on the raw terrain after jumps/scenery/water are derived from it.
     this.structures = [];
@@ -548,7 +550,7 @@ export class Track {
    * Works generally for overpass ramps, wall jumps, chasm gaps, and cliff drop-offs without
    * hardcoding map IDs. Also identifies intersecting underpass spline passes for go-around recovery.
    */
-  _detectJumps() {
+  _detectJumps(frozen = false) {
     const pts = this.spline;
     const n = pts.length;
     if (!n || !this.heightValues) return [];
@@ -557,7 +559,10 @@ export class Track {
     const surf = new Array(n);
     const cumDist = new Float32Array(n + 1);
     for (let i = 0; i < n; i++) {
-      h[i] = this.getHeightAt(pts[i].x, pts[i].y);
+      // Raw terrain (structures are seated after this), at a frozen pool's surface when frozen.
+      const ground = this.getTerrainHeightAt(pts[i].x, pts[i].y);
+      const wl = frozen ? this.getWaterLevelAt(pts[i].x, pts[i].y) : -1;
+      h[i] = wl > ground ? wl : ground;
       surf[i] = this.getSurfaceAt(pts[i].x, pts[i].y);
       const next = pts[(i + 1) % n];
       cumDist[i + 1] = cumDist[i] + Math.hypot(next.x - pts[i].x, next.y - pts[i].y);
@@ -1018,6 +1023,12 @@ export class Track {
     this.snowStorm = id === 'snowstorm';
     if (this.iceActive || !this.mudData) this.isRain = false;
     else if (id === 'rain' || id === 'storm') this.isRain = true;
+    // Frozen pools are road, not gaps: the AI's jump list follows the ground (built on first use).
+    if (this._jumpsByGround) {
+      const g = this.iceActive ? 'ice' : 'open';
+      if (!this._jumpsByGround[g]) this._jumpsByGround[g] = this._detectJumps(this.iceActive);
+      this.jumps = this._jumpsByGround[g];
+    }
   }
 
   /**

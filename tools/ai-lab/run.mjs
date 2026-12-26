@@ -7,6 +7,7 @@
 //            --mode solo|field (solo: every build alone; field: all builds on one grid, collisions on)
 //            --copies N (field mode: each build N times, for matched-bot fields)
 //            --difficulty 1.0  --laps N  --rain  --out file.json  --src <checkout>  --quiet
+//            --weather clear|rain|storm|snow|snowstorm  (race weather; snow freezes water, a snowstorm turns ground to mud)
 //            --tiers  (field mode: bots on the race skill tiers, rotated by seed, instead of all on slot 2)
 //            --baseline  (write tools/ai-lab/baselines/<commit>-<mode>[-<tag>].json)  --tag name
 //            --compare <file.json>  (print this run's summary next to a stored one)
@@ -105,11 +106,13 @@ function grooveAcross(track, SURFACE_TYPES, pt, wallOff, carLat) {
   return nearest;
 }
 
-function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, tiers = false }) {
+function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, weather = null, tiers = false }) {
   const { config, parts, trackData, physics, ai, worldStep, damage, loader } = lab;
   const { SURFACE_TYPES } = trackData;
   const names = surfaceNames(SURFACE_TYPES);
-  const track = loader.loadServerTrack(mapId, isRain);
+  const track = loader.loadServerTrack(mapId, isRain, weather);
+  // Older checkouts (--src) have no weather: their loader ignores it and their Track has no setWeather.
+  if (weather && typeof track.setWeather === 'function') track.setWeather(weather);
   const mapDef = track.mapDef;
   const totalLaps = laps || mapDef.laps || 3;
   const field = mode === 'field';
@@ -544,7 +547,8 @@ async function main() {
   const copies = Math.max(1, Number(args.copies) || 1);
   const difficulty = Number(args.difficulty) || 1.0;
   const laps = Number(args.laps) || 0;
-  const isRain = Boolean(args.rain);
+  const weather = args.weather ? String(args.weather) : (args.rain ? 'rain' : 'clear');
+  const isRain = Boolean(args.rain) || weather === 'rain' || weather === 'storm';
   const tiers = Boolean(args.tiers);
 
   const entries = buildTokens.flatMap((tok) => Array.from({ length: copies }, () => parseBuildSpec(lab, tok)));
@@ -553,9 +557,9 @@ async function main() {
   for (const mapId of mapIds) {
     for (const seed of seeds) {
       if (mode === 'field') {
-        rows.push(...runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, tiers }));
+        rows.push(...runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, weather, tiers }));
       } else {
-        for (const entry of entries) rows.push(...runOne(lab, { mapId, entries: [entry], seed, mode, difficulty, laps, isRain }));
+        for (const entry of entries) rows.push(...runOne(lab, { mapId, entries: [entry], seed, mode, difficulty, laps, isRain, weather }));
       }
       if (!args.quiet) process.stdout.write(`  ${mapId} seed ${seed} done (${((Date.now() - t0) / 1000).toFixed(0)} s)\n`);
     }
@@ -566,7 +570,7 @@ async function main() {
     commit: gitCommit(root),
     dirty: gitDirty(root),
     date: new Date().toISOString(),
-    config: { maps: mapIds, builds: buildTokens, seeds, mode, copies, difficulty, laps: laps || 'map', isRain, tiers },
+    config: { maps: mapIds, builds: buildTokens, seeds, mode, copies, difficulty, laps: laps || 'map', isRain, weather, tiers },
     summary,
     rows,
   };
@@ -577,7 +581,7 @@ async function main() {
   if (args.baseline) {
     const dir = path.join(HERE, 'baselines');
     fs.mkdirSync(dir, { recursive: true });
-    out = path.join(dir, `${report.commit}-${mode}${isRain ? '-rain' : ''}${args.tag ? `-${args.tag}` : ''}.json`);
+    out = path.join(dir, `${report.commit}-${mode}${weather !== 'clear' ? `-${weather}` : ''}${args.tag ? `-${args.tag}` : ''}.json`);
   }
   if (out) {
     fs.writeFileSync(out, `${JSON.stringify(report)}\n`);

@@ -33,7 +33,7 @@ import { stepWorld } from '../public/src/sim/world-step.js';
 import { setDamageObserver, DAMAGE_CAUSES } from '../public/src/sim/damage-model.js';
 import { fullLockYawRate, routeDriveMode } from '../public/src/sim/route-model.js';
 import { guidePosition } from '../public/src/ai/corridor.js';
-import { planLine, walkChain, PLAN_CORNER_USE, PLAN_BRAKE_USE } from '../public/src/ai/line-planner.js';
+import { planLine, walkChain, staticNode, specNode, nodeBoost, PLAN_CORNER_USE, PLAN_BRAKE_USE } from '../public/src/ai/line-planner.js';
 import { skillMargins, lapseChance, stepLapse, LAPSE_THROTTLE } from '../public/src/ai/skill.js';
 import { rawPressure, updatePressure, pressureReserve, pressureWear, pressureRisk, PRESSURE_WINDOW_SEC, PRESSURE_REF_SPEED } from '../public/src/ai/race-pressure.js';
 import { makeFixtureTrack, grooveLat, moundHeight } from './ai-lab/fixtures.mjs';
@@ -48,10 +48,10 @@ const check = (name, fn) => {
 };
 
 /** A tournament race with AI opponents and the AI also driving P1 through the human input path. */
-function raceHashes({ mapId, seed, ticks, observer = null }) {
-  const track = loadServerTrack(mapId, false);
+function raceHashes({ mapId, seed, ticks, observer = null, weather = 'clear' }) {
+  const track = loadServerTrack(mapId, weather === 'rain' || weather === 'storm', weather);
   const build = instantiateTemplateBuild(getTemplateById('benchmark_street_car'));
-  const descriptor = buildRaceDescriptor({ mode: 'TOURNAMENT', mapId, includeAI: true, seed, p1Build: build });
+  const descriptor = buildRaceDescriptor({ mode: 'TOURNAMENT', mapId, includeAI: true, seed, p1Build: build, weather });
   const state = createRaceSimulation(descriptor, track);
   assert.ok(state.ok, state.error);
   initAIProfile(state.p1, 0, 1.0, seed);
@@ -497,6 +497,109 @@ check('boost goes only where it buys more than the integrity is worth (light car
     else assert.ok(boostWear[id] < 1, `${id} keeps its integrity on pavement, where boost does not pay for it (${boostWear[id].toFixed(1)})`);
   }
   assert.ok(boostWear.benchmark_street_car < 1 && boostWear.benchmark_lifted_truck > 5, JSON.stringify(boostWear));
+});
+
+// ---------------------------------------------------------------------------
+// Weather: the AI plans on the ground the racer step drives (driveSurfaceFor, getDriveHeightAt).
+// ---------------------------------------------------------------------------
+
+// A pool across the whole top straight (banks sloping to 10 wu deep, as a flood-filled pool sits
+// in a basin), and a pit strip along the bottom straight's edge.
+const POND_X0 = 450;
+const POND_X1 = 550;
+const POND = (px, py) => py < 450 && px > POND_X0 + 12 && px < POND_X1 - 12;
+const pondFloor = (px) => 20 - 10 * clamp01(Math.min(px - POND_X0, POND_X1 - px) / 12);
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const PIT = (px, py, lat) => py > 640 && px > 420 && px < 600 && lat > 18;
+function pondTrack() {
+  const { track } = makeFixtureTrack({
+    id: 'fx-pond',
+    paint: ({ px, py, lat }) => {
+      if (py < 450 && px > POND_X0 && px < POND_X1) return { surf: S.PAVEMENT, h: pondFloor(px) };
+      if (PIT(px, py, lat)) return { surf: S.PIT_STRIP, h: 20 };
+      return { surf: S.PAVEMENT, h: 20 };
+    },
+  });
+  // Fixtures have no scenery layer, so the pool's level is set the way Track's flood fill leaves it
+  // (getSurfaceAt reads WATER wherever the level is over the ground).
+  track.waterLevelMap = new Float32Array(track.width * track.height).fill(-1);
+  for (let y = 0; y < track.height; y++) {
+    for (let x = 0; x < track.width; x++) {
+      if (y < 450 && x > POND_X0 && x < POND_X1 && track.getHeightAt(x + 0.5, y + 0.5) < 19.99) track.waterLevelMap[y * track.width + x] = 20;
+    }
+  }
+  return track;
+}
+function stationWhere(corridor, test) {
+  for (let i = 0; i < corridor.n; i++) {
+    const st = corridor.station(i);
+    if (st.valid && test(st)) return st;
+  }
+  return null;
+}
+
+check('snow freezes water: corridors and plans drive the ice at its surface, and a bot crosses it dry', () => {
+  const track = pondTrack();
+  track.setWeather('clear');
+  const wet = guideCorridor(track, -1);
+  const stW = stationWhere(wet, (st) => POND(st.x, st.y));
+  assert.ok(stW, 'a station on the pool');
+  const ndW = staticNode(track, stW, 0, 1);
+  assert.equal(ndW.surf, S.WATER);
+  assert.ok(ndW.water > 9, `open water is deep (${ndW.water})`);
+  track.setWeather('snow');
+  const ice = guideCorridor(track, -1);
+  assert.notEqual(ice, wet, 'corridors are kept per weather (a Track is reused across races)');
+  const stI = stationWhere(ice, (st) => POND(st.x, st.y));
+  const ndI = staticNode(track, stI, 0, 1);
+  assert.equal(ndI.raw, S.WATER);
+  assert.equal(ndI.surf, S.ICE);
+  assert.equal(ndI.water, 0, 'ice is not water to wade');
+  assert.ok(Math.abs(ndI.z - 20) < 0.01 && Math.abs(stI.z - 20) < 0.01, `the plan rides the ice surface (${ndI.z}, ${stI.z})`);
+  const { spec } = benchBuild('benchmark_street_car');
+  assert.ok(!specNode(track, spec, stI, 0, 1, spec.liftFactor, 6.9).deep, 'no deep-water hazard on ice');
+  let crossed = 0;
+  let sunk = 0;
+  const run = driveFixture(track, 'benchmark_street_car', (r) => {
+    if (!POND(r.x, r.y) || r.airborne) return;
+    crossed += 1;
+    if (r.z < 19.5) sunk += 1;
+  }, 40);
+  assert.ok(run.finished, `finished the lap in snow (${run.time.toFixed(1)} s)`);
+  assert.ok(crossed > 0 && sunk === 0, `drove over the ice, never into the pool (${crossed} ticks, ${sunk} low)`);
+  track.setWeather('clear');
+  assert.equal(guideCorridor(track, -1), wet, 'back in clear weather the clear corridor is used again');
+});
+
+check('a snowstorm plans on mud everywhere, but a pit strip stays a pit', () => {
+  const track = pondTrack();
+  track.setWeather('snowstorm');
+  const c = guideCorridor(track, -1);
+  const stP = stationWhere(c, (st) => !POND(st.x, st.y) && st.y < 360);
+  const nd = staticNode(track, stP, 0, 1);
+  assert.equal(nd.raw, S.PAVEMENT);
+  assert.equal(nd.surf, S.MUD);
+  assert.equal(stP.bands.length, 0, 'no pavement or groove band to follow in a snowstorm');
+  const { spec } = benchBuild('benchmark_rally_compact');
+  const stPit = stationWhere(c, (st) => PIT(st.x + st.nx * 30, st.y + st.ny * 30, 30) || PIT(st.x - st.nx * 30, st.y - st.ny * 30, 30));
+  assert.ok(stPit, 'a station beside the pit strip');
+  const side = PIT(stPit.x + stPit.nx * 30, stPit.y + stPit.ny * 30, 30) ? 30 : -30;
+  const pitNd = specNode(track, spec, stPit, side, 1, spec.liftFactor, 6);
+  assert.equal(pitNd.base.raw, S.PIT_STRIP);
+  assert.equal(pitNd.base.surf, S.MUD);
+  assert.equal(nodeBoost(pitNd), pitNd.vHold, 'boost is still off on a snowed-over pit strip');
+  const mudNd = specNode(track, spec, stP, 0, 1, spec.liftFactor, 6);
+  track.setWeather('clear');
+  const paveNd = specNode(track, spec, stationWhere(guideCorridor(track, -1), (st) => !POND(st.x, st.y) && st.y < 360), 0, 1, spec.liftFactor, 6);
+  assert.ok(mudNd.vHold < paveNd.vHold * 0.9, `held speed is the mud's (${mudNd.vHold.toFixed(0)} vs ${paveNd.vHold.toFixed(0)} on clear pavement)`);
+});
+
+check('the decision trace stays read-only in a snowstorm', () => {
+  const ticks = 60 * 20;
+  const plain = raceHashes({ mapId: 'velocity-flats', seed: 5, ticks, weather: 'snowstorm' });
+  const traced = raceHashes({ mapId: 'velocity-flats', seed: 5, ticks, weather: 'snowstorm', observer: () => {} });
+  const first = plain.findIndex((h, i) => h !== traced[i]);
+  assert.equal(first, -1, `hash differs from tick ${first + 1}`);
 });
 
 console.log(`\nai behaviour: ${passed} checks passed`);
