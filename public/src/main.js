@@ -11,6 +11,8 @@ import { tintTrackMapForWeather } from './weather-look.js';
 import { createMode7Renderer } from './mode7-webgl.js';
 import {
   createRacer,
+  clearRepairedEnds,
+  computeBrokenPartLabels,
   restingHeightAt,
   spawnTrackBoulders,
   updateParticles,
@@ -3637,14 +3639,16 @@ function refreshWorldDriveCargoWeight(racer = gameState.player) {
   if (!build) return;
   const cargoWeightLbs = cargoWeightForBuild(playerCargoState(), build);
   racer.cargoWeightLbs = cargoWeightLbs;
-  const newStats = computeBuildStats(build, { cargoWeightLbs });
+  const newStats = computeBuildStats(build, { cargoWeightLbs, axleBrokenEnd: racer.axleBrokenEnd });
   racer.spec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
 }
 
 function recomputeWorldPlayerFromLiveBuild(racer) {
   if (!racer || !racer.liveBuild) return;
+  clearRepairedEnds(racer);
   const newStats = computeBuildStats(racer.liveBuild, {
     cargoWeightLbs: racer.cargoWeightLbs || cargoWeightForBuild(playerCargoState(), racer.liveBuild),
+    axleBrokenEnd: racer.axleBrokenEnd,
   });
   const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
   racer.spec = newSpec;
@@ -3654,9 +3658,7 @@ function recomputeWorldPlayerFromLiveBuild(racer) {
   racer.hasLightBar = Boolean(newSpec.hasLightBar);
   racer.hasCucarachaHorn = Boolean(newSpec.hasCucarachaHorn);
   racer.hasSnorkel = Boolean(newSpec.hasSnorkel);
-  racer.brokenPartLabels = Array.isArray(newStats.missingRequired)
-    ? newStats.missingRequired.map((s) => String(s).toUpperCase())
-    : [];
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer);
   if (Array.isArray(racer.brokenPartUids)) {
     racer.brokenPartUids = racer.brokenPartUids.filter((uid) => {
       const parts = racer.liveBuild.parts || {};

@@ -1,20 +1,20 @@
 export default {
-  "id": "front_leaf",
-  "slot": "frontSuspension",
+  "id": "suspension_leaf",
+  "slot": "suspension",
   "category": "suspension",
   "required": true,
-  "name": "Front Leaf Springs",
-  "baseCost": 260,
-  "weight": 165,
+  "name": "Leaf Springs",
+  "baseCost": 520,
+  "weight": 330,
   "complexity": 0,
   "effects": {
-    "handling": -2,
-    "lift": 2,
-    "wearArmor": 1,
-    "impactArmor": 1
+    "handling": -3,
+    "lift": 4,
+    "wearArmor": 2,
+    "impactArmor": 2
   },
   "intrinsic": true,
   "mech": {
-    "damping": 1.1
+    "damping": 1.21
   }
 };

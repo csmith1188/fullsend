@@ -6,7 +6,7 @@ Full Send is an SNES Mode 7-inspired arcade rallycross racer combined with a par
 
 ## 1. Core Loop & Game Modes
 
-Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-quality 4-Door SUV equipped with the cheapest Low-quality parts in all 11 required slots) and can own up to **5 builds** at a time (subject to garage space). To enter any race, the active build must have all **11 required part slots** filled with intact (non-broken) parts.
+Players start with **$2,500**, **1 Garage Bay**, and a **Ford Explorer** (Low-quality 4-Door SUV equipped with the cheapest Low-quality parts in all 9 required slots) and can own up to **5 builds** at a time (subject to garage space). To enter any race, the active build must have all **9 required part slots** filled with intact (non-broken) parts.
 
 ### Career Calendar
 - Career starts **June 1** (year ambiguous) at **6:00 AM** inside **Cedar Valley Garage** and soft-locks after advancing past **July 31 of the next year** unless the player has already won a **Black Diamond High** tournament (story win → infinite play). Soft-lock can only be cleared via **Settings → Reset Career**.
@@ -312,20 +312,21 @@ Builds have three independent damage-mitigation stats:
 ### Progressive Part Breakage & Wrecking
 - Touching **Out of Bounds** or submerging half the vehicle's height in **Water** without an intact **Snorkel** (`ATTEMPTED FISHING MINIGAME`) explodes the vehicle immediately (treated as a normal wreck: DNF, 0 Tournament points) and breaks **1–3 random intact parts** (at least 1 required part if any remain). In Cedar Valley these breaks are never free-repaired by the blue tow.
 - Dropping below **0 Integrity** (non-OOB) does **not** immediately wreck the vehicle. Instead, **1 random intact installed part** (required or optional) breaks, an on-screen HUD alert announces the broken part and its effect, and the vehicle regains **+25 Integrity** (for a required part) or **+10 Integrity** (for an optional part). This repeats until no intact parts remain, at which point the vehicle officially wrecks (`WRECKED!` / `BREAK DOWN!`).
-- **Broken Part Stat Rule**: Every broken part loses all positive (`+`) stat benefits and special features (e.g., Light Bar / La Cucaracha Horn / Snorkel), keeps all negative (`-`) stat penalties, and keeps its full weight.
+- **Broken Part Stat Rule**: Every broken part loses all positive (`+`) stat benefits and special features (e.g., Light Bar / La Cucaracha Horn / Snorkel), keeps all negative (`-`) stat penalties, and keeps its full weight. Exception: **Suspension** and **Axles** break at one end only, so they keep **half** of their positive benefits.
 - **Per-Slot Mechanical Failures**:
   - **Engine**: No power/torque output, `0.0K RPM`, and engine audio is silenced.
   - **Transmission**: Automatics lose all power/torque output; Manuals lose **1 random gear (1–5)** and automatically skip over the lost gear when shifting.
   - **Steering**: Steering locks at the exact steering input position when it broke (randomized at start in Practice).
-  - **Front / Rear Axle**: Negates all **Wear Armor** (`0%`). Additionally changes driven-axle behavior:
-    - *Front Axle*: `FWD` loses all power/torque; `AWD`/`4WD`/`2/4WD` becomes `RWD` (`2WD`).
-    - *Rear Axle*: `RWD` loses all power/torque; `AWD`/`4WD`/`2/4WD` becomes `FWD`.
-    - *Both Axles*: All drivetrains lose power/torque.
+  - **Axles**: The **front or rear** axle breaks at random (50/50). Either negates all **Wear Armor** (`0%`), and changes driven-axle behavior:
+    - *Front*: `FWD` loses all power/torque; `AWD`/`4WD`/`2/4WD` becomes `RWD` (`2WD`).
+    - *Rear*: `RWD` loses all power/torque; `AWD`/`4WD`/`2/4WD` becomes `FWD`.
+    - *Axles missing* (Practice): All drivetrains lose power/torque.
   - **Drivetrain**: No power/torque output.
   - **Front Brakes**: No braking deceleration or brake oversteer recovery.
   - **Rear Brakes**: No drifting.
   - **Tires**: Randomly pulls/drags the car toward the left or right side while moving.
-  - **Front or Rear Suspension**: Breaking either suspension negates all **Lift** and **Lift Armor** (`0%`).
+  - **Suspension**: The **front or rear** breaks at random (50/50). Either negates all **Lift** and **Lift Armor** (`0%`).
+  - Suspension and axles are one part each, so they break **once**: the other end cannot break later. The HUD shows which end broke.
 - **DEAD Vehicle**: A vehicle with no power/torque output or with broken **Steering** counts as **DEAD**. The HUD drive box shows `DEAD` and the Pit Girl calls the run over. A car with broken steering still has engine power.
 - **AI Auto-Forfeit**: AI rivals automatically forfeit **3 seconds** after their vehicle is DEAD.
 - **Persistence & Forfeit**: Parts broken during Time Trial, Contest, Tournament, or Online races remain broken on your career save even if you **Forfeit** or finish the race. Broken parts stay attached to the build until removed or repaired in the Garage (and in Tournaments you can switch to another eligible backup rig between rounds).
@@ -365,7 +366,7 @@ The Negative Effects column applies only to drawbacks that are not intrinsic.
 **Chassis identity is physical (physics v5)**, not stat bonuses: **drag area** sets the rated top speed for a given power; **yaw inertia** divides steering response and slip recovery (not braking); **ride height** adds to the suspension's Lift before the soft cap; the **axle ratio** multiplies wheel torque (launch, hills) without changing top speed. A car is slippery and short-geared, a truck bluff and tall-geared with a frame that takes hits. The values are calibrated so a mid-range Standard build drives as it did with the old bonuses (`+2 HND +2 PWR -2 LIFT` car, `+1 HND -1 LIFT` compact, `-1 HND -1 PWR +1 LIFT +1 TRQ` truck). A chassis's **advantages** (CdA or yaw below 1, extra ride height, axle above 1) scale with chassis quality like any benefit; its **disadvantages** are intrinsic.
 
 ### Part Slots & Catalog
-A build has **11 Required Slots** (1 part each) and a set of **Option Slots** (1 optional part each, within your chassis weight budget). Chassis type and **chassis quality** set how many:
+A build has **9 Required Slots** (1 part each) and a set of **Option Slots** (1 optional part each, within your chassis weight budget). Chassis type and **chassis quality** set how many:
 
 | Chassis | LOW | STANDARD | HIGH |
 | --- | --- | --- | --- |
@@ -379,9 +380,9 @@ Every part in Options uses a slot, including trailers and broken parts. A vehicl
 
 Each entry lists stat effects, then the part's mechanical profile in brackets where it has one (see **Mechanical Profiles** below).
 
-- **Front Suspension**: *Front Leaf Springs* (`+2 LIFT, -2 HND, +1 WEAR ARM, +1 IMP ARM`, [harsh ×1.10], 165 lbs, C0), *Front Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Front Coilovers* (`+2 HND, -1 LIFT`, [travel −3, harsh ×1.05], 115 lbs, C2), *Front Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, [travel +5, harsh ×0.85], 155 lbs, C3)
-- **Rear Suspension**: *Rear Leaf Springs* (`+2 LIFT, -1 HND, +1 WEAR ARM, +1 IMP ARM`, [harsh ×1.10], 165 lbs, C0), *Rear Spring & Shocks* (`+2 LIFT, +1 WEAR ARM`, 145 lbs, C1), *Rear Coilovers* (`+2 HND, -1 LIFT`, [travel −3, harsh ×1.05], 115 lbs, C2), *Rear Bypass Shocks* (`+1 HND, +3 LIFT, +1 WEAR ARM`, [travel +5, harsh ×0.85], 155 lbs, C3)
-- **Front / Rear Axles**: *Independent Axle* (`+2 HND, -1 LIFT`, 110/120 lbs, C1), *Straight Axle* (`+1 LIFT, +1 WEAR ARM`, 250/270 lbs, C1), *Heavy Straight Axle* (`-1 HND, +1 LIFT, +2 WEAR ARM, +1 IMP ARM`, 440/460 lbs, C2)
+- **Suspension** (one part for the whole car): *Leaf Springs* (`+4 LIFT, -3 HND, +2 WEAR ARM, +2 IMP ARM`, [harsh ×1.21], 330 lbs, C0), *Spring & Shocks* (`+4 LIFT, +2 WEAR ARM`, 290 lbs, C1), *Coilovers* (`+4 HND, -2 LIFT`, [travel −6, harsh ×1.10], 230 lbs, C2), *Bypass Shocks* (`+2 HND, +6 LIFT, +2 WEAR ARM`, [travel +10, harsh ×0.72], 310 lbs, C3)
+- **Axles** (one part for both axles): *Independent Axles* (`+4 HND, -2 LIFT`, 230 lbs, C1), *Straight Axles* (`+2 LIFT, +2 WEAR ARM`, 520 lbs, C1), *Heavy Straight Axles* (`-2 HND, +2 LIFT, +4 WEAR ARM, +2 IMP ARM`, 900 lbs, C2)
+- **Older saves**: separate front and rear suspension and axles became these combined parts. The front one stayed installed and the rear one went to the inventory, even past the garage limit.
 - **Front / Rear Brakes**: *Drum Brakes* (`-1 HND, +1 WEAR ARM`, 60/55 lbs, C0), *Disc Brakes* (`+1 HND`, 42/38 lbs, C1)
 - **Steering**: *Rack and Pinion* (`+2 HND, -1 LIFT`, [full steering at ×0.9 speed], 40 lbs, C2), *Pitman Arm* (`+1 LIFT, +1 WEAR ARM`, [×1.1], 75 lbs, C1), *Hydraulic Assist Steering* (`+1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [×0.8], 110 lbs, C3)
 - **Engine**: *Inline-4 Engine* (`+1 HND, +2 PWR, +1 TRQ`, [high-rpm pull ×1.06, engine braking ×0.85], 310 lbs, C1), *V6 Engine* (`+3 PWR, +3 TRQ`, 490 lbs, C2), *Performance V8 Engine* (`-1 HND, +6 PWR, +3 TRQ`, [high-rpm pull ×1.08, engine braking ×1.1], 660 lbs, C3), *Heavy Diesel Engine* (`-2 HND, +6 PWR, +7 TRQ, +1 WEAR ARM`, [low-rpm pull ×1.12, high-rpm pull ×0.88, engine braking ×1.6], 860 lbs, C3). The V8 is the top-end engine; the diesel pulls hardest low down and holds descents, but is heavier and runs out of breath sooner.
@@ -440,7 +441,7 @@ A part may carry a `mech` block alongside its stat effects. Stats are the broad 
 | `downforce` | 0 | 0–0.5 | + | Extra load at rated speed, in g (grows with speed²), while on the ground |
 | `yawRamp` | 1 | 0.6–1.5 | × | Speed at which steering reaches full authority |
 
-- **Quality**: the beneficial part of a deviation scales with the quality's positive multiplier; drawbacks (and tradeoff fields such as gearing and engine braking) never scale. A **broken** part keeps its drawbacks and loses its benefits, like stat effects.
+- **Quality**: the beneficial part of a deviation scales with the quality's positive multiplier; drawbacks (and tradeoff fields such as gearing and engine braking) never scale. A **broken** part keeps its drawbacks and loses its benefits, like stat effects (suspension and axles, broken at one end, keep half: half of an added value, the square root of a multiplier).
 - **Stacking** is order-independent (parts are combined in part-id order) and the total is clamped to each field's range.
 - **Gearing**: a build's gear table is the base 5-speed table scaled by `finalDrive` (all gears), `lowRange` (1st) and `topGear` (the box's highest gear). The Garage-relevant **geared top speed** (`spec.gearedTopSpeed`) is the highest flat-pavement speed any gear can hold; it equals the rated speed unless short gearing revs out first.
 - **Garage readout**: `TOP SPEED` (garage spec card, build summaries and the race build picker) is the geared top speed, and `LAUNCH` is first-gear pull capped by what the driven tyres can put down on dry pavement (a light, powerful rear-drive car spins its tyres off the line). `tools/test-garage-readout.mjs` drives every reference build on flat pavement and requires the shown top speed within 2% and the launch within 5% of what the car really does (today both agree to within 0.4%).
@@ -649,7 +650,7 @@ Full Send's vehicle parts are implemented as self-contained, auto-discovered ES 
 ### Part Module Interface (`PartDefinition`)
 Ordinary stat-based parts only need metadata and `effects`:
 - `id` (string, required): Unique identifier matching filename (`<id>.js`) and persisted player saves.
-- `slot` (string, required): Slot key (`frontSuspension`, `rearSuspension`, `frontAxle`, `rearAxle`, `frontBrakes`, `rearBrakes`, `steering`, `engine`, `tires`, `transmission`, `drivetrain`, `options`, or inventory-only `tool`).
+- `slot` (string, required): Slot key (`suspension`, `axles`, `frontBrakes`, `rearBrakes`, `steering`, `engine`, `tires`, `transmission`, `drivetrain`, `options`, or inventory-only `tool`).
 - `category` (string, required): Category subdirectory name (`tools` for mechanic tools).
 - `required` (boolean, required): `true` for required slots, `false` for `options` / `tool`.
 - `name` (string, required): Display name.

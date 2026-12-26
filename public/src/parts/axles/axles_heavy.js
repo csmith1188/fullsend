@@ -1,17 +1,17 @@
 export default {
-  "id": "front_axle_heavy",
-  "slot": "frontAxle",
+  "id": "axles_heavy",
+  "slot": "axles",
   "category": "axles",
   "required": true,
-  "name": "Front Heavy Straight Axle",
-  "baseCost": 780,
-  "weight": 440,
+  "name": "Heavy Straight Axles",
+  "baseCost": 1580,
+  "weight": 900,
   "complexity": 2,
   "effects": {
-    "handling": -1,
-    "lift": 1,
-    "wearArmor": 2,
-    "impactArmor": 1
+    "handling": -2,
+    "lift": 2,
+    "wearArmor": 4,
+    "impactArmor": 2
   },
   "intrinsic": true
 };

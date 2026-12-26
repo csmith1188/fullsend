@@ -1,3 +1,15 @@
+- tow home during time trials
+- traction stat? how different is plan specs from current code?
+- tournament tests
+- cars will always finish first, unless they die. this is the balancing tradeoff
+- therefore, more dirt/intregity/climb resistance
+- then more tests in race lab
+
+- downscale upscale
+- add parts in from return (tires, yse, cage effects)
+
+- fence tow home messages
+
 # Test
 - Integrity Damage, lift armor
 - Part strength

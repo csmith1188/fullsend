@@ -661,6 +661,7 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
     transmissionBroken: Boolean(buildStats.transmissionBroken),
     transmissionMissing: Boolean(buildStats.transmissionMissing),
     steeringBroken: Boolean(buildStats.steeringBroken),
+    axlesBroken: Boolean(buildStats.axlesBroken),
     frontAxleBroken: Boolean(buildStats.frontAxleBroken),
     rearAxleBroken: Boolean(buildStats.rearAxleBroken),
     drivetrainBroken: Boolean(buildStats.drivetrainBroken),

@@ -149,7 +149,7 @@ check('intrinsic drawbacks do not change with quality; benefits and plain drawba
       }
     }
   }
-  assert.ok(intrinsicSeen > 20, 'catalog declares intrinsic drawbacks');
+  assert.ok(intrinsicSeen > 15, 'catalog declares intrinsic drawbacks');
   const drum = parts.PARTS_CATALOG.front_brakes_drum;
   assert.ok(!parts.isIntrinsicDrawback(drum.intrinsic, 'handling'), 'drum brake handling stays quality-scaled');
 });

@@ -1,14 +1,14 @@
 export default {
-  "id": "front_spring_shocks",
-  "slot": "frontSuspension",
+  "id": "suspension_spring_shocks",
+  "slot": "suspension",
   "category": "suspension",
   "required": true,
-  "name": "Front Spring & Shocks",
-  "baseCost": 480,
-  "weight": 145,
+  "name": "Spring & Shocks",
+  "baseCost": 960,
+  "weight": 290,
   "complexity": 1,
   "effects": {
-    "lift": 2,
-    "wearArmor": 1
+    "lift": 4,
+    "wearArmor": 2
   }
 };

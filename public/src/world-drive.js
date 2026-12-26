@@ -209,6 +209,8 @@ export function respawnWorldTraffic(racer, track) {
   racer.rumble = 0;
   racer.controllerRumble = 0;
   if (Array.isArray(racer.brokenPartUids)) racer.brokenPartUids.length = 0;
+  racer.suspensionBrokenEnd = 0;
+  racer.axleBrokenEnd = 0;
   if (Array.isArray(racer.brokenEvents)) racer.brokenEvents.length = 0;
   if (racer.liveBuild && racer.liveBuild.parts) {
     for (const key of Object.keys(racer.liveBuild.parts)) {

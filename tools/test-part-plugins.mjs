@@ -74,8 +74,8 @@ const PHASE7_POWER_TORQUE_RESPEC = new Set([
 const POST_CSV_PARTS = new Set(['opt_spoiler', 'opt_side_skirts']);
 
 // 1. Parity with legacy parts.csv (+ inventory-only mechanic tools)
-test('All 67 parts auto-discovered; legacy parts.csv values still match', () => {
-  assert.equal(PARTS_LIST.length, 67, 'Expected 67 parts (60 vehicle + 3 tools + 3 trailers + 1 crate)');
+test('All 60 parts auto-discovered; legacy parts.csv values still match', () => {
+  assert.equal(PARTS_LIST.length, 60, 'Expected 60 parts (53 vehicle + 3 tools + 3 trailers + 1 crate)');
   const toolParts = PARTS_LIST.filter((p) => p.slot === 'tool');
   assert.equal(toolParts.length, 3, 'Expected 3 mechanic tools');
   for (const tool of toolParts) {
@@ -88,7 +88,7 @@ test('All 67 parts auto-discovered; legacy parts.csv values still match', () => 
     const lines = raw.split(/\r?\n/).filter((l) => l.trim());
     const headers = parseCsvLine(lines[0]).map((h) => h.trim());
     // CSV covers vehicle parts only; tools are module-only.
-    assert.equal(lines.length - 1, 58, 'Expected 58 legacy CSV vehicle parts');
+    assert.equal(lines.length - 1, 51, 'Expected 51 legacy CSV vehicle parts');
 
     for (let i = 1; i < lines.length; i++) {
       const cols = parseCsvLine(lines[i]);

@@ -225,10 +225,8 @@ function nextValidManualGear(curGear, dir, lostGear, maxGears = GEAR_RATIOS.leng
 }
 
 const BROKEN_SLOT_SHORT_LABELS = {
-  frontSuspension: 'FRONT SUSP.',
-  rearSuspension: 'REAR SUSP.',
-  frontAxle: 'FRONT AXLE',
-  rearAxle: 'REAR AXLE',
+  suspension: 'SUSP.',
+  axles: 'AXLES',
   frontBrakes: 'FRONT BRAKES',
   rearBrakes: 'REAR BRAKES',
   steering: 'STEERING',
@@ -238,7 +236,8 @@ const BROKEN_SLOT_SHORT_LABELS = {
   drivetrain: 'DRIVETRAIN',
 };
 
-function computeBrokenPartLabels(liveBuild, lostGear = null, tireDragSide = 0) {
+/** HUD labels for missing or broken parts; `state` is the racer (or its lostGear / side / end fields). */
+export function computeBrokenPartLabels(liveBuild, { lostGear = null, tireDragSide = 0, suspensionBrokenEnd = 0, axleBrokenEnd = 0 } = {}) {
   if (!liveBuild || !liveBuild.parts) return [];
   const labels = [];
   for (const slot of REQUIRED_SLOTS) {
@@ -250,6 +249,10 @@ function computeBrokenPartLabels(liveBuild, lostGear = null, tireDragSide = 0) {
         label = `TRANS (NO G${lostGear})`;
       } else if (slot.key === 'tires' && tireDragSide !== 0) {
         label = `TIRES (${tireDragSide < 0 ? 'LEFT' : 'RIGHT'})`;
+      } else if (slot.key === 'suspension' && suspensionBrokenEnd) {
+        label = `SUSP. (${suspensionBrokenEnd < 0 ? 'FRONT' : 'REAR'})`;
+      } else if (slot.key === 'axles' && axleBrokenEnd) {
+        label = `AXLES (${axleBrokenEnd < 0 ? 'FRONT' : 'REAR'})`;
       }
       labels.push(label);
     }
@@ -451,6 +454,17 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
   if (vehicleSpec.steeringBroken) {
     stuckSteer = Number(((rollRand() * 2) - 1).toFixed(3));
   }
+  // Broken suspension / axles fail at one end (-1 front, 1 rear). The axle end decides which wheels
+  // still drive, so the spec is worked out again once it is known.
+  let suspensionBrokenEnd = 0;
+  if (liveBuild?.parts?.suspension?.broken) suspensionBrokenEnd = rollRand() < 0.5 ? -1 : 1;
+  let axleBrokenEnd = 0;
+  let liveSpec = vehicleSpec;
+  if (liveBuild?.parts?.axles?.broken) {
+    axleBrokenEnd = rollRand() < 0.5 ? -1 : 1;
+    const cargoWeightLbs = Math.max(0, Number(options && options.cargoWeightLbs) || Number(vehicleSpec.cargoWeightLbs) || 0);
+    liveSpec = applyBuildToSpec(baseSpec, computeBuildStats(liveBuild, { cargoWeightLbs, axleBrokenEnd }));
+  }
 
   const startGear = lostGear === 1 ? 2 : 1;
   const startRpm = vehicleSpec.engineBroken ? 0 : 0.14;
@@ -470,7 +484,7 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     body: vehicleSpec.body || 'suv',
     color: vehicleSpec.color,
     liftNorm: vehicleSpec.liftFactor ?? 0,
-    spec: vehicleSpec,
+    spec: liveSpec,
     baseSpec,
     liveBuild,
     cargoWeightLbs: Math.max(0, Number(options && options.cargoWeightLbs) || Number(vehicleSpec.cargoWeightLbs) || 0),
@@ -483,12 +497,12 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     index,
     transmission: effTransMode,
     maxGears,
-    drivetrainMode: vehicleSpec.drivetrainMode || 'AWD',
+    drivetrainMode: liveSpec.drivetrainMode || 'AWD',
     hasLightBar: Boolean(mergedCapabilities.ledLightBar || vehicleSpec.hasLightBar),
     hasCucarachaHorn: Boolean(mergedCapabilities.customHorn === 'la_cucaracha' || vehicleSpec.hasCucarachaHorn),
     hasSnorkel: Boolean(mergedCapabilities.deepWaterIntake || vehicleSpec.hasSnorkel),
     waterSubmersion: 0,
-    fourWdEngaged: vehicleSpec.drivetrainMode === '4WD',
+    fourWdEngaged: liveSpec.drivetrainMode === '4WD',
     drivetrainCooldown: 0,
     gear: startGear,
     inReverse: false,
@@ -498,10 +512,12 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
 
     // Progressive single-part breakage state
     brokenPartUids: [],
-    brokenPartLabels: computeBrokenPartLabels(liveBuild, lostGear, tireDragSide),
+    brokenPartLabels: computeBrokenPartLabels(liveBuild, { lostGear, tireDragSide, suspensionBrokenEnd, axleBrokenEnd }),
     brokenEvents: [],
     lostGear,
     tireDragSide,
+    suspensionBrokenEnd,
+    axleBrokenEnd,
     stuckSteer,
     lastSteerInput: 0,
     aiForfeitTimer: 0,
@@ -672,7 +688,7 @@ function breakPartsOnInstantWreck(racer, reason) {
       reason,
     });
   }
-  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer.lostGear, racer.tireDragSide);
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer);
 }
 
 function explodeRacer(racer, particles, reason = DNF_REASONS.IMPACT) {
@@ -737,10 +753,18 @@ function forfeitAiRacer(racer) {
   racer.totalProgress = -100;
 }
 
+/** Forget which end was broken once the suspension or axles are whole again (repairs in the open world). */
+export function clearRepairedEnds(racer) {
+  const parts = (racer.liveBuild && racer.liveBuild.parts) || {};
+  if (!parts.suspension || !parts.suspension.broken) racer.suspensionBrokenEnd = 0;
+  if (!parts.axles || !parts.axles.broken) racer.axleBrokenEnd = 0;
+}
+
 /** Recompute live stats, hooks & mechanical failure flags from racer.liveBuild. Returns the new spec. */
 function refreshRacerSpecFromBuild(racer) {
   const newStats = computeBuildStats(racer.liveBuild, {
     cargoWeightLbs: racer.cargoWeightLbs || 0,
+    axleBrokenEnd: racer.axleBrokenEnd,
   });
   const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
   racer.spec = newSpec;
@@ -831,6 +855,16 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   const restoreIntegrity = chosen.isOptional ? 10 : 25;
   racer.integrity = restoreIntegrity;
 
+  // One end of the suspension or axles fails, picked like the tires' side. The part is then broken
+  // as a whole, so it leaves the intact list and cannot break again at the other end.
+  let brokenEnd = 0;
+  if (chosen.slotKey === 'suspension' || chosen.slotKey === 'axles') {
+    brokenEnd = rollRand() < 0.5 ? -1 : 1;
+    if (chosen.slotKey === 'suspension') racer.suspensionBrokenEnd = brokenEnd;
+    else racer.axleBrokenEnd = brokenEnd;
+  }
+  const endLabel = brokenEnd < 0 ? 'FRONT' : 'REAR';
+
   const newSpec = refreshRacerSpecFromBuild(racer);
   if (racer._partHooks && racer._partHooks.sim && racer._partHooks.sim.onDamageAndDurability) {
     const breakRes = runSimHook(
@@ -866,21 +900,13 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   } else if (chosen.slotKey === 'steering') {
     racer.stuckSteer = clamp(racer.lastSteerInput ?? 0, -1, 1);
     detail = 'STEERING LOCKED';
-  } else if (chosen.slotKey === 'frontAxle') {
+  } else if (chosen.slotKey === 'axles') {
     if (newSpec.noPowerOutput) {
-      detail = 'NO POWER • NO WEAR ARMOR';
+      detail = `${endLabel}: NO POWER • NO WEAR ARMOR`;
     } else if (prevDrive !== newSpec.drivetrainMode) {
-      detail = '2WD ONLY • NO WEAR ARMOR';
+      detail = `${endLabel}: ${brokenEnd < 0 ? '2WD' : 'FWD'} ONLY • NO WEAR ARMOR`;
     } else {
-      detail = 'NO WEAR ARMOR';
-    }
-  } else if (chosen.slotKey === 'rearAxle') {
-    if (newSpec.noPowerOutput) {
-      detail = 'NO POWER • NO WEAR ARMOR';
-    } else if (prevDrive !== newSpec.drivetrainMode) {
-      detail = 'FWD ONLY • NO WEAR ARMOR';
-    } else {
-      detail = 'NO WEAR ARMOR';
+      detail = `${endLabel}: NO WEAR ARMOR`;
     }
   } else if (chosen.slotKey === 'drivetrain') {
     detail = 'NO POWER OUTPUT';
@@ -892,13 +918,13 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
     const side = rollRand() < 0.5 ? -1 : 1;
     racer.tireDragSide = side;
     detail = side < 0 ? 'PULLING LEFT' : 'PULLING RIGHT';
-  } else if (chosen.slotKey === 'frontSuspension' || chosen.slotKey === 'rearSuspension') {
-    detail = 'NO LIFT / LIFT ARMOR';
+  } else if (chosen.slotKey === 'suspension') {
+    detail = `${endLabel}: NO LIFT / LIFT ARMOR`;
   } else if (chosen.isOptional) {
     detail = 'BENEFITS LOST (+10 INT)';
   }
 
-  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer.lostGear, racer.tireDragSide);
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer);
 
   racer.brokenEvents.push({
     uid: chosen.inst.uid || null,

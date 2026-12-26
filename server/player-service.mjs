@@ -99,12 +99,13 @@ import {
   canCrateBuild,
 } from '../public/src/crated.js';
 
+import { convertLegacySave } from './legacy-parts.mjs';
+
 export const STARTING_CASH = 2500;
 export const MAX_BUILDS = 5;
 
 const STOCK_DRIVETRAIN = {
-  frontAxle: 'front_axle_straight',
-  rearAxle: 'rear_axle_straight',
+  axles: 'axles_straight',
   frontBrakes: 'front_brakes_drum',
   rearBrakes: 'rear_brakes_drum',
   steering: 'steering_pitman',
@@ -724,6 +725,13 @@ async function loadPlayerStateRaw(db, userId) {
   } catch {
     rawCareer = {};
   }
+
+  // Separate front / rear suspension and axles become combined parts (sanitizeBuild would drop them).
+  ({ builds: rawBuilds, inventory: rawInventory, career: rawCareer } = convertLegacySave({
+    builds: rawBuilds,
+    inventory: rawInventory,
+    career: rawCareer,
+  }));
 
   let builds = Array.isArray(rawBuilds)
     ? rawBuilds.slice(0, MAX_BUILDS).map(sanitizeBuild).filter(Boolean)

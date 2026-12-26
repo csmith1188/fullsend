@@ -72,6 +72,9 @@ export function applySnapshotToRacer(r, s) {
   r.controllerRumble = s.controllerRumble || 0;
   // A part broke on the server: rebuild the local spec & hooks from the same build when we have
   // it, then take the server's values below so prediction never runs on a stale vehicle.
+  // The broken ends come first: the axle end decides the drive mode of the rebuilt spec.
+  if (s.suspensionBrokenEnd !== undefined) r.suspensionBrokenEnd = s.suspensionBrokenEnd;
+  if (s.axleBrokenEnd !== undefined) r.axleBrokenEnd = s.axleBrokenEnd;
   if (Array.isArray(s.brokenPartUids)) syncRacerBrokenParts(r, s.brokenPartUids);
   r.gear = s.gear;
   if (s.maxGears !== undefined) r.maxGears = s.maxGears;

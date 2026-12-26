@@ -28,6 +28,7 @@ import {
 import { stepWorld } from '../public/src/sim/world-step.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
 import { prepareRouteBakes } from '../public/src/route-bake.js';
+import { convertLegacyBuild } from './legacy-parts.mjs';
 import { normalizeRaceInput, checkSimCompat, reissueRaceDescriptor } from '../public/src/race-sim.js';
 import { stampTrackDigest } from './replay-verifier.mjs';
 import { PrivateRaceRoom } from './private-race-room.mjs';
@@ -131,6 +132,8 @@ function serializeRacerSnapshot(r) {
     drivetrainMode: r.drivetrainMode || (r.spec && r.spec.drivetrainMode) || 'AWD',
     lostGear: r.lostGear ?? null,
     tireDragSide: r.tireDragSide || 0,
+    suspensionBrokenEnd: r.suspensionBrokenEnd || 0,
+    axleBrokenEnd: r.axleBrokenEnd || 0,
     stuckSteer: r.stuckSteer ?? null,
     engineBroken: Boolean(r.spec && r.spec.engineBroken),
     noPowerOutput: Boolean(r.spec && r.spec.noPowerOutput),
@@ -2232,7 +2235,11 @@ export function attachOnlineServer({
               if (sessionMismatch) {
                 const previous = descriptor.compat || `v${descriptor.version ?? '?'}`;
                 try {
-                  descriptor = stampTrackDigest(reissueRaceDescriptor(descriptor));
+                  descriptor = stampTrackDigest(reissueRaceDescriptor({
+                    ...descriptor,
+                    p1Build: convertLegacyBuild(descriptor.p1Build).build,
+                    p2Build: convertLegacyBuild(descriptor.p2Build).build,
+                  }));
                 } catch (err) {
                   sendJson(ws, { type: 'private_join_error', code: 'VERSION_MISMATCH', error: 'This race was made by an earlier version of the game and cannot be resumed.' });
                   return;

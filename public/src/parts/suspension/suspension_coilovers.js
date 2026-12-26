@@ -1,19 +1,19 @@
 export default {
-  "id": "front_coilovers",
-  "slot": "frontSuspension",
+  "id": "suspension_coilovers",
+  "slot": "suspension",
   "category": "suspension",
   "required": true,
-  "name": "Front Coilovers",
-  "baseCost": 700,
-  "weight": 115,
+  "name": "Coilovers",
+  "baseCost": 1420,
+  "weight": 230,
   "complexity": 2,
   "effects": {
-    "handling": 2,
-    "lift": -1
+    "handling": 4,
+    "lift": -2
   },
   "intrinsic": true,
   "mech": {
-    "travel": -3,
-    "damping": 1.05
+    "travel": -6,
+    "damping": 1.1025
   }
 };

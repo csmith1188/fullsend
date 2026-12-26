@@ -1,18 +1,11 @@
 id,slot,required,name,transmissionMode,maxGears,drivetrainMode,baseCost,weight,complexity,handling,lift,power,torque,wearArmor,impactArmor
-front_leaf,frontSuspension,true,Front Leaf Springs,,,,260,165,0,-2,2,0,0,1,1
-front_spring_shocks,frontSuspension,true,Front Spring & Shocks,,,,480,145,1,0,2,0,0,1,0
-front_coilovers,frontSuspension,true,Front Coilovers,,,,700,115,2,2,-1,0,0,0,0
-front_bypass,frontSuspension,true,Front Bypass Shocks,,,,1080,155,3,1,3,0,0,1,0
-rear_leaf,rearSuspension,true,Rear Leaf Springs,,,,260,165,0,-1,2,0,0,1,1
-rear_spring_shocks,rearSuspension,true,Rear Spring & Shocks,,,,480,145,1,0,2,0,0,1,0
-rear_coilovers,rearSuspension,true,Rear Coilovers,,,,720,115,2,2,-1,0,0,0,0
-rear_bypass,rearSuspension,true,Rear Bypass Shocks,,,,1100,155,3,1,3,0,0,1,0
-front_axle_independent,frontAxle,true,Front Independent Axle,,,,620,110,1,2,-1,0,0,0,0
-front_axle_straight,frontAxle,true,Front Straight Axle,,,,440,250,1,0,1,0,0,1,0
-front_axle_heavy,frontAxle,true,Front Heavy Straight Axle,,,,780,440,2,-1,1,0,0,2,1
-rear_axle_independent,rearAxle,true,Rear Independent Axle,,,,640,120,1,2,-1,0,0,0,0
-rear_axle_straight,rearAxle,true,Rear Straight Axle,,,,460,270,1,0,1,0,0,1,0
-rear_axle_heavy,rearAxle,true,Rear Heavy Straight Axle,,,,800,460,2,-1,1,0,0,2,1
+suspension_leaf,suspension,true,Leaf Springs,,,,520,330,0,-3,4,0,0,2,2
+suspension_spring_shocks,suspension,true,Spring & Shocks,,,,960,290,1,0,4,0,0,2,0
+suspension_coilovers,suspension,true,Coilovers,,,,1420,230,2,4,-2,0,0,0,0
+suspension_bypass,suspension,true,Bypass Shocks,,,,2180,310,3,2,6,0,0,2,0
+axles_independent,axles,true,Independent Axles,,,,1260,230,1,4,-2,0,0,0,0
+axles_straight,axles,true,Straight Axles,,,,900,520,1,0,2,0,0,2,0
+axles_heavy,axles,true,Heavy Straight Axles,,,,1580,900,2,-2,2,0,0,4,2
 front_brakes_drum,frontBrakes,true,Front Drum Brakes,,,,220,60,0,-1,0,0,0,1,0
 front_brakes_disc,frontBrakes,true,Front Disc Brakes,,,,480,42,1,1,0,0,0,0,0
 rear_brakes_drum,rearBrakes,true,Rear Drum Brakes,,,,200,55,0,-1,0,0,0,1,0

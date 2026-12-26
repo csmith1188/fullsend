@@ -260,7 +260,7 @@ function buildArtLayers(img, art, color) {
 
 // What to outline when a part from a slot (or a specific option) is hovered in the catalogue.
 const SLOT_ELEMENTS = {
-  frontSuspension: ['springF'], rearSuspension: ['springR'], frontAxle: ['hubF', 'axleF'], rearAxle: ['hubR', 'axleR'],
+  suspension: ['springF', 'springR'], axles: ['hubF', 'axleF', 'hubR', 'axleR'],
   frontBrakes: ['brakeF'], rearBrakes: ['brakeR'], steering: ['steer'], engine: ['engine'], tires: ['tires'],
   transmission: ['trans'], drivetrain: ['shafts'],
 };
@@ -822,7 +822,7 @@ export class RigView {
     const springCol = damp < 0.95 ? '#60a5fa' : damp > 1.05 ? '#f87171' : '#cbd5e1';
     const drawCorner = (key, x, hubY, bodyY) => {
       const springKey = key === 'F' ? 'springF' : 'springR';
-      const missingSusp = m.missing.has(key === 'F' ? 'frontSuspension' : 'rearSuspension');
+      const missingSusp = m.missing.has('suspension');
       // Over the art's own coil-over: mounted at the top of the arch, stretched to the live hub.
       ctx.save();
       ctx.strokeStyle = missingSusp ? COL.bad : bottomed ? COL.bad : springCol;
@@ -860,7 +860,7 @@ export class RigView {
     const drawWheel = (key, x, hubY) => {
       const isFront = key === 'F';
       const missingTyre = m.missing.has('tires');
-      const missingAxle = m.missing.has(isFront ? 'frontAxle' : 'rearAxle');
+      const missingAxle = m.missing.has('axles');
       // Contact patch: width = effective grip, colour by how much grip.
       if (!live?.air && !missingTyre) {
         const pw = clamp(R * 1.5 * m.grip, 6, R * 2.4);
@@ -1360,8 +1360,8 @@ export class RigView {
     const locked = m.installed.has('opt_lockers');
 
     // Axles (beam vs independent halves).
-    const axle = (x, key, slot) => {
-      const partId = m.build.parts?.[slot]?.partId || '';
+    const axle = (x, key) => {
+      const partId = m.build.parts?.axles?.partId || '';
       if (!partId) {
         ctx.save();
         ctx.strokeStyle = COL.bad;
@@ -1396,8 +1396,8 @@ export class RigView {
       if (this.hl.has(key)) glowOutline(ctx, () => { ctx.beginPath(); ctx.rect(x - 9, yL + 6, 18, track - 12); });
       label(ctx, independent ? 'IFS' : heavy ? 'heavy beam' : 'solid beam', x, yRt + 30, { align: 'center', color: COL.muted, size: 12 });
     };
-    axle(xF, 'axleF', 'frontAxle');
-    axle(xR, 'axleR', 'rearAxle');
+    axle(xF, 'axleF');
+    axle(xR, 'axleR');
 
     // Shafts from the gearbox to the driven axles.
     const tcX = tx - 30;
@@ -1491,7 +1491,7 @@ export class RigView {
       // Coil-over at the corner, size by travel.
       const coil = 6 + clamp(m.travel + 12, 0, 32) * 0.35 + m.lift * 4;
       ctx.save();
-      ctx.strokeStyle = (isFront ? m.missing.has('frontSuspension') : m.missing.has('rearSuspension')) ? COL.bad : '#cbd5e1';
+      ctx.strokeStyle = m.missing.has('suspension') ? COL.bad : '#cbd5e1';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(x + (isFront ? -R - 6 : R + 6), y + (y < cy ? tyreW : -tyreW), coil, 0, Math.PI * 2);

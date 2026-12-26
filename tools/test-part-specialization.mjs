@@ -158,7 +158,7 @@ function baseFor(part) {
 // drawbacks the part must show.
 const SLOT_REFERENCE = {
   engine: 'engine_medium', transmission: 'trans_auto_med', drivetrain: 'drivetrain_rwd', tires: 'tires_32',
-  frontSuspension: 'front_spring_shocks', rearSuspension: 'rear_spring_shocks', steering: 'steering_pitman',
+  suspension: 'suspension_spring_shocks', steering: 'steering_pitman',
 };
 // Gearbox variants are compared with the medium box of their own kind.
 const REFERENCE_OVERRIDE = {
@@ -183,12 +183,9 @@ const INTENT = {
   tires_28: [['gripPaved', +1], ['gripMud', -1]],
   tires_36: [['gripMud', +1], ['gripPaved', -1]],
   tires_40: [['gripMud', +1], ['gripPaved', -1]],
-  front_coilovers: [['handling', +1], ['landing', -1]],
-  rear_coilovers: [['handling', +1], ['landing', -1]],
-  front_bypass: [['landing', +1], ['lightness', -1]],
-  rear_bypass: [['landing', +1], ['lightness', -1]],
-  front_leaf: [['impactArmor', +1], ['smooth', -1]],
-  rear_leaf: [['impactArmor', +1], ['smooth', -1]],
+  suspension_coilovers: [['handling', +1], ['landing', -1]],
+  suspension_bypass: [['landing', +1], ['lightness', -1]],
+  suspension_leaf: [['impactArmor', +1], ['smooth', -1]],
   steering_rack: [['steer', +1], ['lift', -1]],
   steering_hydro: [['steer', +1], ['lightness', -1]],
   opt_turbo: [['rated', +1], ['lightness', -1]],

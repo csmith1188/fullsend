@@ -1,14 +1,14 @@
 export default {
-  "id": "front_axle_straight",
-  "slot": "frontAxle",
+  "id": "axles_straight",
+  "slot": "axles",
   "category": "axles",
   "required": true,
-  "name": "Front Straight Axle",
-  "baseCost": 440,
-  "weight": 250,
+  "name": "Straight Axles",
+  "baseCost": 900,
+  "weight": 520,
   "complexity": 1,
   "effects": {
-    "lift": 1,
-    "wearArmor": 1
+    "lift": 2,
+    "wearArmor": 2
   }
 };

@@ -11,10 +11,8 @@ import {
 import { validateMechBlock } from './sim/mech-profile.js';
 
 export const VALID_PART_SLOTS = Object.freeze([
-  'frontSuspension',
-  'rearSuspension',
-  'frontAxle',
-  'rearAxle',
+  'suspension',
+  'axles',
   'frontBrakes',
   'rearBrakes',
   'steering',
@@ -45,10 +43,8 @@ export const PART_CATEGORIES = Object.freeze([
 ]);
 
 export const SLOT_TO_CATEGORY = Object.freeze({
-  frontSuspension: 'suspension',
-  rearSuspension: 'suspension',
-  frontAxle: 'axles',
-  rearAxle: 'axles',
+  suspension: 'suspension',
+  axles: 'axles',
   frontBrakes: 'brakes',
   rearBrakes: 'brakes',
   steering: 'steering',

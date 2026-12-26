@@ -65,6 +65,8 @@ export function serializeRacerSnapshot(r, { idOverride = null, disconnected = fa
     drivetrainMode: r.drivetrainMode || (r.spec && r.spec.drivetrainMode) || 'AWD',
     lostGear: r.lostGear ?? null,
     tireDragSide: r.tireDragSide || 0,
+    suspensionBrokenEnd: r.suspensionBrokenEnd || 0,
+    axleBrokenEnd: r.axleBrokenEnd || 0,
     stuckSteer: r.stuckSteer ?? null,
     engineBroken: Boolean(r.spec && r.spec.engineBroken),
     noPowerOutput: Boolean(r.spec && r.spec.noPowerOutput),

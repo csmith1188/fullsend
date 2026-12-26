@@ -1,19 +1,19 @@
 export default {
-  "id": "front_bypass",
-  "slot": "frontSuspension",
+  "id": "suspension_bypass",
+  "slot": "suspension",
   "category": "suspension",
   "required": true,
-  "name": "Front Bypass Shocks",
-  "baseCost": 1080,
-  "weight": 155,
+  "name": "Bypass Shocks",
+  "baseCost": 2180,
+  "weight": 310,
   "complexity": 3,
   "effects": {
-    "handling": 1,
-    "lift": 3,
-    "wearArmor": 1
+    "handling": 2,
+    "lift": 6,
+    "wearArmor": 2
   },
   "mech": {
-    "travel": 5,
-    "damping": 0.85
+    "travel": 10,
+    "damping": 0.7225
   }
 };

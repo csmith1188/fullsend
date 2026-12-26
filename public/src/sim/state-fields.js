@@ -20,7 +20,7 @@ export const RACER_STATE_FLOATS = [
 /** Discrete gameplay state. Compared and hashed exactly. */
 export const RACER_STATE_EXACT = [
   'lap', 'sectorPassed', 'splineIdx', 'gear', 'maxGears', 'inReverse', 'lostGear',
-  'tireDragSide', 'transmission', 'drivetrainMode', 'fourWdEngaged', 'hasSnorkel',
+  'tireDragSide', 'suspensionBrokenEnd', 'axleBrokenEnd', 'transmission', 'drivetrainMode', 'fourWdEngaged', 'hasSnorkel',
   'airborne', 'recharging', 'manualBoosting', 'wasDrifting', 'surface',
   'startedRace', 'finished', 'exploded', 'dnfReason', 'wrongWay', 'rngState',
 ];

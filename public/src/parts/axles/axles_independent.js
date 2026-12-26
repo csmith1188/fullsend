@@ -1,15 +1,15 @@
 export default {
-  "id": "front_axle_independent",
-  "slot": "frontAxle",
+  "id": "axles_independent",
+  "slot": "axles",
   "category": "axles",
   "required": true,
-  "name": "Front Independent Axle",
-  "baseCost": 620,
-  "weight": 110,
+  "name": "Independent Axles",
+  "baseCost": 1260,
+  "weight": 230,
   "complexity": 1,
   "effects": {
-    "handling": 2,
-    "lift": -1
+    "handling": 4,
+    "lift": -2
   },
   "intrinsic": true
 };

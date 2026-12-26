@@ -106,19 +106,17 @@ const COL = {
 };
 
 // Radial Garage Slot Ordering (clockwise starting at 12 o'clock)
-// 11 Required slots + 1 multi-part Options category = 12 radial nodes
+// 9 Required slots + 1 multi-part Options category = 10 radial nodes
 export const GARAGE_RADIAL_SLOTS = [
   { key: 'engine', short: 'ENGINE', required: true },
   { key: 'steering', short: 'STEER', required: true },
-  { key: 'frontAxle', short: 'FRT AXLE', required: true },
   { key: 'frontBrakes', short: 'FRT BRK', required: true },
-  { key: 'frontSuspension', short: 'FRT SUSP', required: true },
+  { key: 'suspension', short: 'SUSP', required: true },
   { key: 'tires', short: 'TIRES', required: true },
   { key: 'transmission', short: 'TRANS', required: true },
   { key: 'drivetrain', short: 'DRIVE', required: true },
-  { key: 'rearSuspension', short: 'REAR SUSP', required: true },
+  { key: 'axles', short: 'AXLES', required: true },
   { key: 'rearBrakes', short: 'REAR BRK', required: true },
-  { key: 'rearAxle', short: 'REAR AXLE', required: true },
   { key: 'options', short: 'OPTIONS', required: false, multi: true },
 ];
 

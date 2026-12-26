@@ -383,7 +383,7 @@ export async function loadMapBundle(mapDef) {
 
 /**
  * Draw crisp 16-bit style procedural icons for parts that do not yet have a standalone PNG
- * (e.g. front/rear axles, steering rack/pitman, spring & shocks).
+ * (e.g. axles, steering rack/pitman, spring & shocks).
  */
 function createProceduralPartIcon(partId) {
   const c = document.createElement('canvas');
@@ -409,8 +409,7 @@ function createProceduralPartIcon(partId) {
     ctx.fillText(text, 11.5, 11);
   };
 
-  if (partId.includes('_axle_independent')) {
-    const isFront = partId.startsWith('front_');
+  if (partId.includes('axles_independent')) {
     // Upper & lower A-arms
     ctx.strokeStyle = '#6f89b0';
     ctx.lineWidth = 3;
@@ -453,9 +452,7 @@ function createProceduralPartIcon(partId) {
     ctx.arc(32, 33, 4, 0, Math.PI * 2);
     ctx.fill();
 
-    drawBadge(isFront ? 'F' : 'R', '#52e5ff');
-  } else if (partId.includes('_axle_straight')) {
-    const isFront = partId.startsWith('front_');
+  } else if (partId.includes('axles_straight')) {
     // Solid steel axle tube
     ctx.fillStyle = '#566882';
     ctx.fillRect(7, 29, 50, 9);
@@ -487,9 +484,7 @@ function createProceduralPartIcon(partId) {
       ctx.fillRect(Math.round(32 + Math.cos(a) * 8) - 1, Math.round(33 + Math.sin(a) * 8) - 1, 2, 2);
     }
 
-    drawBadge(isFront ? 'F' : 'R', '#9ecbff');
-  } else if (partId.includes('_axle_heavy')) {
-    const isFront = partId.startsWith('front_');
+  } else if (partId.includes('axles_heavy')) {
     // Heavy steel top armor truss
     ctx.fillStyle = '#d98a2b';
     ctx.beginPath();
@@ -537,7 +532,6 @@ function createProceduralPartIcon(partId) {
     ctx.moveTo(23, 38); ctx.lineTo(41, 38);
     ctx.stroke();
 
-    drawBadge(isFront ? 'F' : 'R', '#ffd836');
   } else if (partId === 'steering_rack') {
     // Angled pinion steering column
     ctx.strokeStyle = '#b4c8e6';
@@ -619,7 +613,6 @@ function createProceduralPartIcon(partId) {
     ctx.arc(35, 48, 5, 0, Math.PI * 2);
     ctx.fill();
   } else if (partId.includes('_spring_shocks')) {
-    const isFront = partId.startsWith('front_');
     // Left coil spring
     ctx.strokeStyle = '#52e5ff';
     ctx.lineWidth = 4;
@@ -647,9 +640,7 @@ function createProceduralPartIcon(partId) {
     ctx.arc(44, 52, 4, 0, Math.PI * 2);
     ctx.fill();
 
-    drawBadge(isFront ? 'F' : 'R', '#ffd836');
   } else if (partId.includes('_bypass')) {
-    const isFront = partId.startsWith('front_');
     // Remote reservoir bypass shock
     ctx.fillStyle = '#52e5ff';
     ctx.fillRect(14, 14, 14, 28);
@@ -682,7 +673,6 @@ function createProceduralPartIcon(partId) {
     ctx.arc(21, 11, 4, 0, Math.PI * 2);
     ctx.arc(21, 55, 4, 0, Math.PI * 2);
     ctx.fill();
-    drawBadge(isFront ? 'F' : 'R', '#52e5ff');
   } else if (partId.includes('_brakes_drum')) {
     const isFront = partId.startsWith('front_');
     // Cast iron drum housing

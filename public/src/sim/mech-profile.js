@@ -10,7 +10,7 @@
 // Quality follows the rule for effects: the beneficial part of a deviation scales with the
 // quality's posMult; a drawback is physical and does not scale. Fields with no better direction
 // (gearing, engine braking) are tradeoffs and do not scale. A broken part keeps its drawbacks and
-// loses its benefits. After stacking, the total is clamped to the field's range.
+// loses its benefits; a part broken at one end of the car ('half') keeps half of them. After stacking, the total is clamped to the field's range.
 //
 // computeMechProfile() is deterministic for any install order (contributions are sorted by part id
 // before they are combined) and quantized to 1e-6 so the result hashes the same everywhere.
@@ -97,7 +97,9 @@ export function isMechBenefit(field, v) {
 
 /**
  * One part's contribution after quality and breakage. posMult scales the beneficial deviation;
- * drawbacks and tradeoff fields are unchanged; a broken part drops its benefits.
+ * drawbacks and tradeoff fields are unchanged; a broken part drops its benefits. broken 'half'
+ * (suspension or axles broken at one end) keeps what one of the two ends contributes: half of an
+ * additive benefit, the square root of a multiplying one.
  */
 export function adjustMechBlock(mech, posMult = 1, broken = false) {
   const out = {};
@@ -107,8 +109,10 @@ export function adjustMechBlock(mech, posMult = 1, broken = false) {
     if (!def) continue;
     const v = mech[field];
     if (isMechBenefit(field, v)) {
-      if (broken) continue;
-      out[field] = def.neutral + (v - def.neutral) * posMult;
+      if (broken && broken !== 'half') continue;
+      const full = def.neutral + (v - def.neutral) * posMult;
+      if (broken !== 'half') out[field] = full;
+      else out[field] = def.stack === 'multiply' ? Math.sqrt(full) : def.neutral + (full - def.neutral) / 2;
     } else {
       out[field] = v;
     }
@@ -127,7 +131,7 @@ export function combineMech(contributions) {
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.i - b.i));
   const out = neutralMechProfile();
   for (const c of list) {
-    const adj = adjustMechBlock(c.mech, c.posMult ?? 1, Boolean(c.broken));
+    const adj = adjustMechBlock(c.mech, c.posMult ?? 1, c.broken);
     for (const field of Object.keys(adj).sort()) {
       const def = MECH_FIELDS[field];
       const v = adj[field];
