@@ -3511,13 +3511,25 @@ function getWorldDriveLiveBuild() {
   return (gameState.player && gameState.player.liveBuild) || worldDriveBuild || null;
 }
 
-/** TOW HOME is only for a DEAD car (wrecked, no power output or broken steering); see isVehicleDead. */
+/** True when the car can't be driven (wrecked, no power output or broken steering; see isVehicleDead). */
 function worldDriveNeedsTow() {
   const p = gameState.player;
   const p2 = gameState.player2Active ? gameState.player2 : null;
   // Total wreck / OOB leaves the car undrivable — pause must offer TOW HOME.
   if ((p && p.exploded) || (p2 && p2.exploded)) return true;
   return buildIsDead(getWorldDriveLiveBuild(), p);
+}
+
+/**
+ * Pause offers TOW HOME for a DEAD car anywhere, and inside the town fence (where the tow is
+ * free) for any broken part. World stops still use worldDriveNeedsTow, so LEAVE stays LEAVE.
+ */
+function worldPauseOffersTow() {
+  if (worldDriveNeedsTow()) return true;
+  if (!worldPlayerInTownFence()) return false;
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+  return collectBrokenPartUidsFromBuild(getWorldDriveLiveBuild()).length > 0
+    || collectBrokenPartUidsFromBuild(p2 && p2.liveBuild).length > 0;
 }
 
 /** True when a build is DEAD. `racer` (when it is on track) knows which end of broken axles failed. */
@@ -3554,11 +3566,11 @@ function confirmRedTow(onConfirm, lead = '') {
   });
 }
 
-/** Pause TOW HOME on the master map: only offered for a DEAD car, always confirmed. */
+/** Pause TOW HOME on the master map (see worldPauseOffersTow): always confirmed. */
 function confirmWorldPauseTowHome() {
   const inTown = worldPlayerInTownFence();
   const desc = inTown
-    ? "Your car can't be driven. Parts broken in town are repaired, and the day does not end."
+    ? 'This tow is free and the day does not end. Parts broken in town are repaired. Parts broken outside town stay broken.'
     : "Your car can't be driven. The tow ends the day and all damage stays.";
   openConfirmModal({
     badge: 'TOW HOME?',
@@ -5633,7 +5645,7 @@ function getPauseItems() {
   } else if (sm === 'WORLD') {
     items.push({ label: 'SETTINGS', run: () => uiActions.openSettings() });
     items.push({ label: 'VIEW CAR', run: () => uiActions.openGarageFromPause() });
-    if (worldDriveNeedsTow()) {
+    if (worldPauseOffersTow()) {
       items.push({
         label: 'TOW HOME',
         variant: worldPlayerInTownFence() ? 'info' : 'danger',
