@@ -3,7 +3,8 @@
 // - Front-to-back column heightmap projection using assets/track-map.png + assets/track-height.png
 // - Depth-sorted 16-angle SUV billboards with grounded shadows & airborne elevation separation
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId, applyLightningFlash } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y } from './screen-mode.js';
+import { MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId, applyLightningFlash } from './config.js';
 import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
 import { posedSpriteCorners, SEAM_V } from './vehicle-fx.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
@@ -81,6 +82,19 @@ export class Mode7Renderer {
 
     // Offscreen full-screen terrain buffer (alpha = 0 where sky shows through)
     this.terrainCanvas = document.createElement('canvas');
+    this._allocScreenBuffers();
+
+    // Reusable offscreen scratch canvas for uniform per-sprite weather/headlight shading
+    this._spriteCanvas = document.createElement('canvas');
+    this._spriteCanvas.width = 128;
+    this._spriteCanvas.height = 128;
+    this._spriteCtx = this._spriteCanvas.getContext('2d');
+    this._spriteCtx.imageSmoothingEnabled = false;
+    this._spotEval = { warm: 0, white: 0, total: 0 };
+  }
+
+  /** Buffers sized to the drawn picture. */
+  _allocScreenBuffers() {
     this.terrainCanvas.width = SCREEN_W;
     this.terrainCanvas.height = SCREEN_H;
     this.terrainCtx = this.terrainCanvas.getContext('2d');
@@ -91,14 +105,12 @@ export class Mode7Renderer {
     // Used to occlude cars, shadows, and particles behind walls and hills.
     this.depthBuffer = new Float32Array(SCREEN_W * SCREEN_H);
     this._clipYs = new Int16Array(SCREEN_W);
+  }
 
-    // Reusable offscreen scratch canvas for uniform per-sprite weather/headlight shading
-    this._spriteCanvas = document.createElement('canvas');
-    this._spriteCanvas.width = 128;
-    this._spriteCanvas.height = 128;
-    this._spriteCtx = this._spriteCanvas.getContext('2d');
-    this._spriteCtx.imageSmoothingEnabled = false;
-    this._spotEval = { warm: 0, white: 0, total: 0 };
+  /** Follow a change of picture size (4:3 mode); resizing the canvas also reset its context. */
+  resize() {
+    this.ctx.imageSmoothingEnabled = false;
+    if (this.terrainCanvas.width !== SCREEN_W || this.terrainCanvas.height !== SCREEN_H) this._allocScreenBuffers();
   }
 
   setMapAssets(assets) {

@@ -3,7 +3,8 @@
 // Time Trial leaderboards, and 6-round Championship Tournament.
 // All menus & modals are rendered completely in Canvas via CanvasMenuUI.
 
-import { SCREEN_W, SCREEN_H, MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, weatherUsesMudLayer, blendDaylight, applyLightningFlash, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, isVehicleDead, WRONG_WAY_DELAY_SEC } from './config.js';
+import { SCREEN_W, SCREEN_H, is43, setScreenMode43 } from './screen-mode.js';
+import { MODE7, VEHICLES, TOTAL_LAPS, RACE_GRID_SIZE, TOURNAMENT_POINTS, WEATHER_MODES, WEATHER_LIST, getWeatherMode, weatherUsesMudLayer, blendDaylight, applyLightningFlash, SPEED_TO_MPH, DNF_REASONS, applyBuildToSpec, buildAiRacerSpec, selectBalancedAiVehicles, getAiVehiclesByIds, getDnfBannerText, getDnfShortLabel, getRaceStartTimer, isVehicleDead, WRONG_WAY_DELAY_SEC } from './config.js';
 import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee, getContestEntryFee, getContestPrize, getMapsByCup, getTournamentLaps, getTournamentPayout } from './track-data.js';
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
@@ -146,12 +147,18 @@ import {
   crateTotal,
 } from './crated.js';
 import { SceneFade } from './scene-fade.js';
+import { CanvasMenuUI43 } from './canvas-ui-43.js';
+import { MenuUIRouter } from './menu-ui-router.js';
+import { renderHUD43, renderSplitScreenHUD43 } from './hud-43.js';
+import { installPixelText, uninstallPixelText } from './pixel-text.js';
 
 // Shared TOURNAMENT_POINTS imported from ./config.js
 
 const canvas = document.getElementById('game-canvas');
 const hudCanvas = document.getElementById('hud-canvas');
 const uiCanvas = document.getElementById('ui-canvas');
+const uiCanvas43 = document.getElementById('ui-canvas-43');
+const viewportEl = document.getElementById('viewport');
 const sceneFade = new SceneFade(document.getElementById('fade-canvas'));
 
 function generateGuestName() {
@@ -1059,6 +1066,10 @@ let rumbleEnabled = true;
 // fixed follow distance, only the boost pull-back + zoom.
 const CAMERA_EFFECTS_STORAGE_KEY = 'fullsend.cameraEffects';
 let cameraEffectsEnabled = loadCameraEffectsFromStorage();
+// 4:3 mode (General settings): everything is drawn at 400x300. Kept on this device only, because it
+// follows the screen, not the account.
+const ASPECT_43_STORAGE_KEY = 'fullsend.aspect43';
+let aspect43Enabled = loadAspect43FromStorage();
 // Render-only body roll, suspension squash and tyre marks for every car.
 const vehicleFx = new VehicleFx();
 let mobileControlSettings = loadMobileSettingsFromStorage();
@@ -1080,6 +1091,28 @@ function loadCameraEffectsFromStorage() {
   } catch {
     return true;
   }
+}
+
+function loadAspect43FromStorage() {
+  try {
+    return localStorage.getItem(ASPECT_43_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Size the canvases, HUD text and menus for the current aspect setting. */
+function applyAspectMode() {
+  setScreenMode43(aspect43Enabled);
+  for (const c of [canvas, hudCanvas]) {
+    if (c.width !== SCREEN_W) c.width = SCREEN_W;
+    if (c.height !== SCREEN_H) c.height = SCREEN_H;
+  }
+  const hudCtx = hudCanvas.getContext('2d');
+  if (is43) installPixelText(hudCtx);
+  else uninstallPixelText(hudCtx);
+  menuUI.setMode43(is43);
+  if (gameState.renderer && gameState.renderer.resize) gameState.renderer.resize();
 }
 
 function persistDisplaySettings() {
@@ -1267,9 +1300,11 @@ function controlsOptionIds() {
   return ids;
 }
 
+const GENERAL_SETTINGS_IDS = ['settings-camera-effects-btn', 'settings-aspect43-btn', 'career-reset-btn'];
+
 function settingsContentCount() {
   if (settingsTab === 'controls') return controlsOptionIds().length;
-  if (settingsTab === 'general') return 2;
+  if (settingsTab === 'general') return GENERAL_SETTINGS_IDS.length;
   return 7;
 }
 
@@ -1291,7 +1326,7 @@ function settingsFocusId() {
   settingsContentIdx = Math.max(0, Math.min(n - 1, settingsContentIdx));
   if (settingsTab === 'controls') return controlsOptionIds()[settingsContentIdx];
   if (settingsTab === 'general') {
-    return ['settings-camera-effects-btn', 'career-reset-btn'][settingsContentIdx];
+    return GENERAL_SETTINGS_IDS[settingsContentIdx];
   }
   if (settingsContentIdx < 4) return `audio-row-${settingsContentIdx}`;
   if (settingsContentIdx === 4) return 'audio-mute-btn';
@@ -1412,6 +1447,7 @@ function activateSettingsFocus() {
   }
   if (settingsTab === 'general') {
     if (settingsContentIdx === 0) uiActions.toggleCameraEffects();
+    else if (settingsContentIdx === 1) uiActions.toggleAspect43();
     else uiActions.resetCareer();
     return;
   }
@@ -1654,7 +1690,7 @@ const garage = new GarageController(playerStore, {
   },
 });
 
-const menuUI = new CanvasMenuUI(uiCanvas, {
+const menuUICallbacks = {
   onAnyPointer: (e) => {
     audio.unlock();
     // Finger / pen on the menu canvas counts as the touch control scheme.
@@ -1676,19 +1712,25 @@ const menuUI = new CanvasMenuUI(uiCanvas, {
   onBuildNameCommit: (newName) => {
     garage.setActiveBuildName(newName);
   },
+};
+const menuUI = new MenuUIRouter({
+  standard: new CanvasMenuUI(uiCanvas, menuUICallbacks),
+  small: new CanvasMenuUI43(uiCanvas43, menuUICallbacks),
+  viewport: viewportEl,
 });
+applyAspectMode();
 
 const viewportManager = new ViewportManager({
   app: document.getElementById('app'),
-  viewport: document.getElementById('viewport'),
+  viewport: viewportEl,
   gameCanvas: canvas,
   hudCanvas,
-  uiCanvas,
+  getUICanvas: () => menuUI.filledCanvas,
   getMenuUI: () => menuUI,
   getRenderer: () => gameState.renderer,
 });
 
-mobileInput.bind(document.getElementById('viewport'));
+mobileInput.bind(viewportEl);
 mobileInput.setContextProvider(() => ({
   player: gameState.player,
   camera: gameState.camera,
@@ -1993,8 +2035,8 @@ function syncUICanvasVisibility() {
   const inRace = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN';
   const showRaceOverlay = inRace && isRaceStatusOverlayActive();
   const hideUI = inRace && !showRaceOverlay;
-  uiCanvas.classList.toggle('hidden', hideUI);
-  uiCanvas.style.pointerEvents = showRaceOverlay ? 'none' : '';
+  menuUI.setHidden(hideUI);
+  menuUI.setPointerEvents(showRaceOverlay ? 'none' : '');
 }
 
 // ---------------------------------------------------------------------------
@@ -9124,6 +9166,19 @@ const uiActions = {
     audio.playMenuSelect();
     persistDisplaySettings();
   },
+  toggleAspect43: () => {
+    aspect43Enabled = !aspect43Enabled;
+    audio.playMenuSelect();
+    try {
+      localStorage.setItem(ASPECT_43_STORAGE_KEY, aspect43Enabled ? '1' : '0');
+    } catch {
+      // ignore quota / private mode
+    }
+    applyAspectMode();
+    viewportManager.scheduleRecovery('aspect mode');
+    // A paused race is not redrawn by the loop, and resizing the canvases cleared it.
+    if (gameState.mode === 'PAUSED') drawRaceView(performance.now(), 0);
+  },
   openControls: () => {
     audio.playMenuSelect();
     openSettingsModal('controls');
@@ -12455,6 +12510,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     oneHandedControls,
     rumbleEnabled,
     cameraEffectsEnabled,
+    aspect43Enabled,
     mobileControls: mobileControlSettings,
     mobileTiltPreview: (settingsModal && settingsTab === 'controls' && lastInputDevice === 'touch')
       ? mobileInput.getTiltPreview(1 / 60)
@@ -12523,6 +12579,66 @@ function scheduleLoop() {
 window.addEventListener('blur', scheduleLoop);
 window.addEventListener('focus', scheduleLoop);
 document.addEventListener('visibilitychange', scheduleLoop);
+
+/** Draw the race (one or two views) and its HUD. */
+function drawRaceView(now, frameDt) {
+  const p1RivalId = resolveTournamentRivalId(gameState.player ? gameState.player.id : null);
+  const p2RivalId = (gameState.player2Active && gameState.player2)
+    ? resolveTournamentRivalId(gameState.player2.id)
+    : null;
+  vehicleFx.update(gameState.racers, gameState.track, frameDt);
+  const renderOpts = {
+    vehicleFx,
+    boulders: gameState.boulders,
+    scenery: gameState.track ? gameState.track.scenery : null,
+    structures: gameState.track ? gameState.track.structures : null,
+    dummyCars: gameState.track ? gameState.track.dummyCars : null,
+    flagPoles: gameState.track ? gameState.track.flagPoles : null,
+    lightPosts: gameState.track ? gameState.track.lightPosts : null,
+    waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
+    isRain: gameState.isRain,
+    weather: gameState.weather,
+    daylight: careerUsesClockLighting()
+      ? daylightFactor(playerStore.getCareer())
+      : null,
+    ...currentMoonLighting(),
+    lightningFlash: currentLightningFlash(now * 0.001),
+    time: now * 0.001,
+    rivalRacerId: p1RivalId,
+  };
+  // Same lighting as the main view, for the HUD's rearview mirror
+  gameState.viewLighting = applyLightningFlash(
+    blendDaylight(
+      getWeatherMode(renderOpts.weather, Boolean(renderOpts.isRain)),
+      renderOpts.daylight,
+      renderOpts.moonIllumination
+    ),
+    renderOpts.lightningFlash
+  );
+  gameState.renderer.clearHud();
+  if (gameState.player2Active && gameState.player2) {
+    const halfH = Math.floor(SCREEN_H / 2);
+    gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, {
+      x: 0,
+      y: 0,
+      w: SCREEN_W,
+      h: halfH,
+    }, renderOpts);
+    gameState.renderer.render(gameState.camera2, gameState.racers, gameState.particles, {
+      x: 0,
+      y: halfH,
+      w: SCREEN_W,
+      h: SCREEN_H - halfH,
+    }, { ...renderOpts, rivalRacerId: p2RivalId });
+    (is43 ? renderSplitScreenHUD43 : renderSplitScreenHUD)(gameState.renderer.hudCtx, gameState, gameState.assets);
+  } else {
+    gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, null, renderOpts);
+    (is43 ? renderHUD43 : renderHUD)(gameState.renderer.hudCtx, gameState, gameState.assets);
+    if (provingGround.overlay && isProvingGroundSession()) {
+      renderProvingOverlay(gameState.renderer.hudCtx, gameState.player, gameState.track, provingGround);
+    }
+  }
+}
 
 function loop(now) {
   if (!lastTime) lastTime = now;
@@ -12785,62 +12901,7 @@ function loop(now) {
       gameState.mode === 'RACING' ||
       gameState.mode === 'FINISHED')
   ) {
-    const p1RivalId = resolveTournamentRivalId(gameState.player ? gameState.player.id : null);
-    const p2RivalId = (gameState.player2Active && gameState.player2)
-      ? resolveTournamentRivalId(gameState.player2.id)
-      : null;
-    vehicleFx.update(gameState.racers, gameState.track, frameDt);
-    const renderOpts = {
-      vehicleFx,
-      boulders: gameState.boulders,
-      scenery: gameState.track ? gameState.track.scenery : null,
-      structures: gameState.track ? gameState.track.structures : null,
-      dummyCars: gameState.track ? gameState.track.dummyCars : null,
-      flagPoles: gameState.track ? gameState.track.flagPoles : null,
-      lightPosts: gameState.track ? gameState.track.lightPosts : null,
-      waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
-      isRain: gameState.isRain,
-      weather: gameState.weather,
-      daylight: careerUsesClockLighting()
-        ? daylightFactor(playerStore.getCareer())
-        : null,
-      ...currentMoonLighting(),
-      lightningFlash: currentLightningFlash(now * 0.001),
-      time: now * 0.001,
-      rivalRacerId: p1RivalId,
-    };
-    // Same lighting as the main view, for the HUD's rearview mirror
-    gameState.viewLighting = applyLightningFlash(
-      blendDaylight(
-        getWeatherMode(renderOpts.weather, Boolean(renderOpts.isRain)),
-        renderOpts.daylight,
-        renderOpts.moonIllumination
-      ),
-      renderOpts.lightningFlash
-    );
-    gameState.renderer.clearHud();
-    if (gameState.player2Active && gameState.player2) {
-      const halfH = Math.floor(SCREEN_H / 2);
-      gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, {
-        x: 0,
-        y: 0,
-        w: SCREEN_W,
-        h: halfH,
-      }, renderOpts);
-      gameState.renderer.render(gameState.camera2, gameState.racers, gameState.particles, {
-        x: 0,
-        y: halfH,
-        w: SCREEN_W,
-        h: SCREEN_H - halfH,
-      }, { ...renderOpts, rivalRacerId: p2RivalId });
-      renderSplitScreenHUD(gameState.renderer.hudCtx, gameState, gameState.assets);
-    } else {
-      gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, null, renderOpts);
-      renderHUD(gameState.renderer.hudCtx, gameState, gameState.assets);
-      if (provingGround.overlay && isProvingGroundSession()) {
-        renderProvingOverlay(gameState.renderer.hudCtx, gameState.player, gameState.track, provingGround);
-      }
-    }
+    drawRaceView(now, frameDt);
   } else if (gameState.renderer && gameState.mode !== 'PAUSED') {
     gameState.renderer.clearHud();
   }
@@ -12850,10 +12911,10 @@ function loop(now) {
   const showRaceOverlay = inRace && isRaceStatusOverlayActive();
   const devConsoleOverRace = inRace && devConsole.isOpen && !showRaceOverlay;
   if (inRace) {
-    uiCanvas.classList.toggle('hidden', !showRaceOverlay && !devConsoleOverRace);
-    uiCanvas.style.pointerEvents = (showRaceOverlay || devConsoleOverRace) ? 'none' : '';
+    menuUI.setHidden(!showRaceOverlay && !devConsoleOverRace);
+    menuUI.setPointerEvents((showRaceOverlay || devConsoleOverRace) ? 'none' : '');
   } else {
-    uiCanvas.style.pointerEvents = '';
+    menuUI.setPointerEvents('');
   }
 
   if (!inRace) {

@@ -86,7 +86,7 @@ const DIM = {
 };
 
 // Crisp 16-Bit SNES Palette (zero soft glow)
-const COL = {
+export const COL = {
   frameBg: '#13224d',
   frameInner: '#2d4c94',
   frameBorder: '#e6efff',
@@ -9328,7 +9328,7 @@ export class CanvasMenuUI {
     ctx.fillRect(0, 0, UI_W, UI_H);
 
     const fw = 740;
-    const fh = 340;
+    const fh = 420;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -9337,7 +9337,7 @@ export class CanvasMenuUI {
     const panelX = fx + 18;
     const panelY = fy + 70;
     const panelW = fw - 36;
-    const panelH = 250;
+    const panelH = 330;
     this._drawSubPanel(ctx, panelX, panelY, panelW, panelH, '#0c1633', '#2d4c94');
 
     ctx.font = FONT.BODY;
@@ -9367,11 +9367,29 @@ export class CanvasMenuUI {
     ctx.textBaseline = 'middle';
     ctx.fillText('Bank & look into turns, surge on throttle/brake', UI_W * 0.5, startY + btnH + 20);
 
+    const aspectY = startY + btnH + 42;
+    this._drawCheckbox(ctx, {
+      id: 'settings-aspect43-btn',
+      x: Math.round(UI_W * 0.5 - checkW * 0.5),
+      y: aspectY,
+      w: checkW,
+      h: btnH,
+      label: '4:3 MODE',
+      checked: Boolean(vm.aspect43Enabled),
+      focusId,
+      onClick: vm.actions.toggleAspect43,
+    });
+    ctx.font = FONT.SMALL;
+    ctx.fillStyle = COL.textDim;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Draw at 400x300 for 4:3 screens (this device)', UI_W * 0.5, aspectY + btnH + 20);
+
     const btnW = 200;
     this._drawButton(ctx, {
       id: 'career-reset-btn',
       x: Math.round(UI_W * 0.5 - btnW * 0.5),
-      y: startY + btnH + 52,
+      y: aspectY + btnH + 40,
       w: btnW,
       h: btnH,
       label: 'RESET CAREER',

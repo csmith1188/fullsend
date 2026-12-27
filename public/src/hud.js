@@ -1,6 +1,7 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
-import { SCREEN_W, SCREEN_H, MODE7, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, isVehicleDead, RACE_COUNTDOWN_SEC } from './config.js';
+import { SCREEN_W, SCREEN_H } from './screen-mode.js';
+import { MODE7, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, isVehicleDead, RACE_COUNTDOWN_SEC } from './config.js';
 import { getRacerSpriteSheet, getHeadLightSheet, racerTailLightsOn } from './assets.js';
 import { resolveMobileLayout } from './mobile-input.js';
 
@@ -88,7 +89,7 @@ export function renderMobileRaceControls(ctx, player, mobileUi = null) {
   }
 }
 
-function getHudWeatherDisplay(state) {
+export function getHudWeatherDisplay(state) {
   const wm = getWeatherMode(state.weather, Boolean(state.isRain));
   if (wm.id === 'hell') {
     return {
@@ -141,7 +142,7 @@ export function ordinal(n) {
   return `${n}TH`;
 }
 
-function getRadioPortraitImage(assets, charId) {
+export function getRadioPortraitImage(assets, charId) {
   if (!assets) return null;
   if (assets.radioPortraits) {
     return assets.radioPortraits[charId] || assets.radioPortraits.pit_girl || assets.pitGirlRadioImg || null;
@@ -149,7 +150,7 @@ function getRadioPortraitImage(assets, charId) {
   return assets.pitGirlRadioImg || null;
 }
 
-function drawRadioPortrait(ctx, img, progress, bottomY, targetW) {
+export function drawRadioPortrait(ctx, img, progress, bottomY, targetW) {
   if (!img || !Number.isFinite(progress) || progress <= 0.001) return;
   const imgW = img.naturalWidth || img.width;
   const imgH = img.naturalHeight || img.height;
@@ -169,7 +170,7 @@ function drawRadioPortrait(ctx, img, progress, bottomY, targetW) {
   ctx.restore();
 }
 
-function drawRadioSubtitle(ctx, subtitle, x, bottomY, minW, maxW, compact = false) {
+export function drawRadioSubtitle(ctx, subtitle, x, bottomY, minW, maxW, compact = false) {
   if (!subtitle || !subtitle.text || subtitle.alpha <= 0.01) return;
 
   const fontSize = compact ? 7 : 8;
@@ -225,7 +226,7 @@ function drawRadioSubtitle(ctx, subtitle, x, bottomY, minW, maxW, compact = fals
   ctx.restore();
 }
 
-function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact = false) {
+export function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact = false) {
   if (
     !racer ||
     mode !== 'RACING' ||
@@ -596,7 +597,20 @@ export function renderHUD(ctx, state, assets) {
     }
   }
 
-  // --- Center Alerts: Countdown / Wrong Way / Boost ---
+  drawCenterAlerts(ctx, state, hudWeather);
+
+  // --- Mobile touch / tilt chrome (single-player / online only) ---
+  if (state.mobileControls) {
+    renderMobileRaceControls(ctx, player, state.mobileControls);
+  }
+
+  ctx.restore();
+}
+
+/** Countdown, DNF, finished, wrong way and finish-countdown messages in the middle of the view. */
+export function drawCenterAlerts(ctx, state, hudWeather) {
+  const { player, raceTime, mode, countdownTimer } = state;
+  const sessionMode = state.sessionMode || 'TOURNAMENT';
   if (mode === 'COUNTDOWN') {
     const sec = Math.ceil(countdownTimer);
     // Blank during the pre-race banter hold, before the 3-2-1
@@ -682,16 +696,9 @@ export function renderHUD(ctx, state, assets) {
     ctx.fillText(label, SCREEN_W * 0.5, by + 3);
     ctx.textAlign = 'left';
   }
-
-  // --- Mobile touch / tilt chrome (single-player / online only) ---
-  if (state.mobileControls) {
-    renderMobileRaceControls(ctx, player, state.mobileControls);
-  }
-
-  ctx.restore();
 }
 
-function drawPanel(ctx, x, y, w, h) {
+export function drawPanel(ctx, x, y, w, h) {
   ctx.fillStyle = 'rgba(8, 14, 26, 0.72)';
   ctx.fillRect(x, y, w, h);
   ctx.strokeStyle = 'rgba(72, 180, 255, 0.55)';
@@ -724,7 +731,7 @@ let rearviewSpriteCanvas = null;
 let rearviewSpriteCtx = null;
 
 /** Weather, time of day and lightning as the main view draws them (set by main.js each frame). */
-function viewLighting(state) {
+export function viewLighting(state) {
   return state.viewLighting || getWeatherMode(state.weather, Boolean(state.isRain));
 }
 
@@ -883,7 +890,7 @@ function rearviewMirrorRect(sessionMode, compact) {
  * Cheap top-center rearview: coarse map-color ground plus sprite blits, no world pass.
  * Driver-left maps to screen-left so left/right stay readable while driving.
  */
-function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, track = null, wm = getWeatherMode('clear')) {
+export function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = false, track = null, wm = getWeatherMode('clear')) {
   if (!viewer || !rect) return;
 
   const x = rect.x;
@@ -1037,7 +1044,7 @@ function fitHudText(ctx, text, maxWidth) {
   return `${out}...`;
 }
 
-function renderDnfAnnouncements(ctx, announcements, opts) {
+export function renderDnfAnnouncements(ctx, announcements, opts) {
   if (!announcements || announcements.length === 0) return;
   const {
     startY,
@@ -1079,7 +1086,7 @@ function renderDnfAnnouncements(ctx, announcements, opts) {
   ctx.restore();
 }
 
-function renderPartBreakAlerts(ctx, alerts, opts) {
+export function renderPartBreakAlerts(ctx, alerts, opts) {
   if (!alerts || alerts.length === 0) return;
   const { startY, boxH, gap, maxW, maxVisible, compact } = opts;
   const visible = alerts.slice(0, maxVisible);
@@ -1127,7 +1134,7 @@ function renderPartBreakAlerts(ctx, alerts, opts) {
   ctx.restore();
 }
 
-function renderBrokenPartsList(ctx, racer, opts) {
+export function renderBrokenPartsList(ctx, racer, opts) {
   if (!racer) return;
   const labels = Array.isArray(racer.brokenPartLabels) ? racer.brokenPartLabels : [];
   if (labels.length === 0) return;
@@ -1170,6 +1177,91 @@ function renderBrokenPartsList(ctx, racer, opts) {
   }
 
   ctx.restore();
+}
+
+/** Live scoreboard once this player is done while the other still races, or the wrong-way warning. */
+export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
+  const { racers, raceTime, mode } = state;
+  const sessionMode = state.sessionMode || 'TOURNAMENT';
+  if (mode === 'RACING' && (racer.exploded || racer.finished)) {
+    const otherTag = playerNum === 1 ? 'P2' : 'P1';
+    const isDnf = Boolean(racer.exploded);
+    const panelW = 304;
+    const panelX = Math.round((SCREEN_W - panelW) * 0.5) - 24;
+    const panelY = 6;
+    const panelH = vpH - 12;
+
+    ctx.fillStyle = 'rgba(6, 12, 28, 0.92)';
+    ctx.fillRect(panelX, panelY, panelW, panelH);
+    ctx.strokeStyle = isDnf ? '#ff4d4d' : '#35d0ff';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(panelX + 0.5, panelY + 0.5, panelW - 1, panelH - 1);
+
+    const bannerTxt = isDnf
+      ? `${getDnfBannerText(racer.dnfReason)} (DNF) • WAITING FOR ${otherTag}`
+      : `FINISHED ${ordinal(racer.rank)} (${formatTime(racer.finishTime)}) • WAITING FOR ${otherTag}`;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 9px "Courier New", monospace';
+    ctx.fillStyle = isDnf ? '#ff6b6b' : '#ffe047';
+    ctx.fillText(bannerTxt, panelX + panelW * 0.5, panelY + 5);
+
+    const sortedLive = [...racers].sort((a, b) => {
+      if (a.exploded && !b.exploded) return 1;
+      if (!a.exploded && b.exploded) return -1;
+      const ra = a.rank || 99;
+      const rb = b.rank || 99;
+      if (ra !== rb) return ra - rb;
+      return (b.totalProgress || 0) - (a.totalProgress || 0);
+    });
+
+    const listY = panelY + 18;
+    const rowH = Math.min(16, Math.floor((panelH - 22) / Math.max(1, Math.min(RACE_GRID_SIZE, sortedLive.length))));
+    const totalLaps = state.totalLaps || TOTAL_LAPS;
+    sortedLive.slice(0, RACE_GRID_SIZE).forEach((rc, idx) => {
+      const ry = listY + idx * rowH;
+      const isP1Row = rc.playerNum === 1;
+      const isP2Row = rc.playerNum === 2;
+      if (isP1Row) {
+        ctx.fillStyle = 'rgba(53, 208, 255, 0.20)';
+        ctx.fillRect(panelX + 3, ry, panelW - 6, rowH - 1);
+      } else if (isP2Row) {
+        ctx.fillStyle = 'rgba(255, 136, 48, 0.22)';
+        ctx.fillRect(panelX + 3, ry, panelW - 6, rowH - 1);
+      }
+      ctx.font = 'bold 8px "Courier New", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = rc.exploded ? '#ff6b6b' : (rc.rank === 1 ? '#ffe047' : '#dce8ff');
+      const placeStr = rc.exploded ? 'DNF' : ordinal(rc.rank || (idx + 1));
+      ctx.fillText(placeStr, panelX + 7, ry + 3);
+
+      const label = String(rc.name || 'RACER').slice(0, 18);
+      ctx.fillStyle = isP1Row ? '#7de3ff' : (isP2Row ? '#ffb866' : (rc.exploded ? '#7a8ba3' : '#ffffff'));
+      ctx.fillText(label, panelX + 36, ry + 3);
+
+      ctx.textAlign = 'right';
+      if (rc.exploded) {
+        ctx.fillStyle = '#ff6b6b';
+        ctx.fillText(getDnfShortLabel(rc.dnfReason), panelX + panelW - 7, ry + 3);
+      } else if (rc.finished) {
+        ctx.fillStyle = '#52ff9b';
+        ctx.fillText(`FIN ${formatTime(rc.finishTime || 0)}`, panelX + panelW - 7, ry + 3);
+      } else {
+        const lapStr = Number.isFinite(totalLaps) ? `L${Math.min(rc.lap || 1, totalLaps)}/${totalLaps}` : `L${rc.lap || 1}`;
+        const hpPct = Math.max(0, Math.min(100, Math.round(rc.integrity || 0)));
+        ctx.fillStyle = '#dce8ff';
+        ctx.fillText(`${lapStr} ${hpPct}%`, panelX + panelW - 7, ry + 3);
+      }
+    });
+    ctx.textAlign = 'left';
+  } else if (mode === 'RACING' && racer.wrongWayAlert && sessionMode !== 'WORLD') {
+    if (Math.floor(raceTime * 6) % 2 === 0) {
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 14px "Courier New", monospace';
+      ctx.fillStyle = '#ff3b3b';
+      ctx.fillText('WRONG WAY!', SCREEN_W * 0.5, 48);
+      ctx.textAlign = 'left';
+    }
+  }
 }
 
 function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) {
@@ -1423,86 +1515,7 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
     drawRadioSubtitle(ctx, splitSub, 6, vpH - 50, 138, 210, true);
   }
 
-  // --- Per-viewport alerts / live scoreboard when this player is done while other human races ---
-  if (mode === 'RACING' && (racer.exploded || racer.finished)) {
-    const otherTag = playerNum === 1 ? 'P2' : 'P1';
-    const isDnf = Boolean(racer.exploded);
-    const panelW = 304;
-    const panelX = Math.round((SCREEN_W - panelW) * 0.5) - 24;
-    const panelY = 6;
-    const panelH = vpH - 12;
-
-    ctx.fillStyle = 'rgba(6, 12, 28, 0.92)';
-    ctx.fillRect(panelX, panelY, panelW, panelH);
-    ctx.strokeStyle = isDnf ? '#ff4d4d' : '#35d0ff';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(panelX + 0.5, panelY + 0.5, panelW - 1, panelH - 1);
-
-    const bannerTxt = isDnf
-      ? `${getDnfBannerText(racer.dnfReason)} (DNF) • WAITING FOR ${otherTag}`
-      : `FINISHED ${ordinal(racer.rank)} (${formatTime(racer.finishTime)}) • WAITING FOR ${otherTag}`;
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 9px "Courier New", monospace';
-    ctx.fillStyle = isDnf ? '#ff6b6b' : '#ffe047';
-    ctx.fillText(bannerTxt, panelX + panelW * 0.5, panelY + 5);
-
-    const sortedLive = [...racers].sort((a, b) => {
-      if (a.exploded && !b.exploded) return 1;
-      if (!a.exploded && b.exploded) return -1;
-      const ra = a.rank || 99;
-      const rb = b.rank || 99;
-      if (ra !== rb) return ra - rb;
-      return (b.totalProgress || 0) - (a.totalProgress || 0);
-    });
-
-    const listY = panelY + 18;
-    const rowH = Math.min(16, Math.floor((panelH - 22) / Math.max(1, Math.min(RACE_GRID_SIZE, sortedLive.length))));
-    const totalLaps = state.totalLaps || TOTAL_LAPS;
-    sortedLive.slice(0, RACE_GRID_SIZE).forEach((rc, idx) => {
-      const ry = listY + idx * rowH;
-      const isP1Row = rc.playerNum === 1;
-      const isP2Row = rc.playerNum === 2;
-      if (isP1Row) {
-        ctx.fillStyle = 'rgba(53, 208, 255, 0.20)';
-        ctx.fillRect(panelX + 3, ry, panelW - 6, rowH - 1);
-      } else if (isP2Row) {
-        ctx.fillStyle = 'rgba(255, 136, 48, 0.22)';
-        ctx.fillRect(panelX + 3, ry, panelW - 6, rowH - 1);
-      }
-      ctx.font = 'bold 8px "Courier New", monospace';
-      ctx.textAlign = 'left';
-      ctx.fillStyle = rc.exploded ? '#ff6b6b' : (rc.rank === 1 ? '#ffe047' : '#dce8ff');
-      const placeStr = rc.exploded ? 'DNF' : ordinal(rc.rank || (idx + 1));
-      ctx.fillText(placeStr, panelX + 7, ry + 3);
-
-      const label = String(rc.name || 'RACER').slice(0, 18);
-      ctx.fillStyle = isP1Row ? '#7de3ff' : (isP2Row ? '#ffb866' : (rc.exploded ? '#7a8ba3' : '#ffffff'));
-      ctx.fillText(label, panelX + 36, ry + 3);
-
-      ctx.textAlign = 'right';
-      if (rc.exploded) {
-        ctx.fillStyle = '#ff6b6b';
-        ctx.fillText(getDnfShortLabel(rc.dnfReason), panelX + panelW - 7, ry + 3);
-      } else if (rc.finished) {
-        ctx.fillStyle = '#52ff9b';
-        ctx.fillText(`FIN ${formatTime(rc.finishTime || 0)}`, panelX + panelW - 7, ry + 3);
-      } else {
-        const lapStr = Number.isFinite(totalLaps) ? `L${Math.min(rc.lap || 1, totalLaps)}/${totalLaps}` : `L${rc.lap || 1}`;
-        const hpPct = Math.max(0, Math.min(100, Math.round(rc.integrity || 0)));
-        ctx.fillStyle = '#dce8ff';
-        ctx.fillText(`${lapStr} ${hpPct}%`, panelX + panelW - 7, ry + 3);
-      }
-    });
-    ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && racer.wrongWayAlert && sessionMode !== 'WORLD') {
-    if (Math.floor(raceTime * 6) % 2 === 0) {
-      ctx.textAlign = 'center';
-      ctx.font = 'bold 14px "Courier New", monospace';
-      ctx.fillStyle = '#ff3b3b';
-      ctx.fillText('WRONG WAY!', SCREEN_W * 0.5, 48);
-      ctx.textAlign = 'left';
-    }
-  }
+  drawSplitViewAlerts(ctx, racer, playerNum, state, vpH);
 
   ctx.restore();
 }
@@ -1553,6 +1566,29 @@ export function renderProvingOverlay(ctx, r, track, pg) {
   ctx.fillStyle = '#d8f3ff';
   lines.forEach((line, i) => ctx.fillText(fitHudText(ctx, line, w - 8), x + 4, y + 4 + i * 9));
   ctx.restore();
+}
+
+/** Countdown across the split line. */
+export function drawSplitCountdown(ctx, state, splitWeather, halfH) {
+  if (state.mode === 'COUNTDOWN') {
+    const sec = Math.ceil(state.countdownTimer);
+    // Blank during the pre-race banter hold, before the 3-2-1
+    const label = sec > RACE_COUNTDOWN_SEC ? '' : (sec > 0 ? String(sec) : 'GO!');
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 42px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.fillText(label, SCREEN_W * 0.5 + 2, halfH - 20);
+    ctx.fillStyle = sec > 0 ? '#ffe047' : '#4dff91';
+    ctx.fillText(label, SCREEN_W * 0.5, halfH - 22);
+    if (splitWeather) {
+      ctx.font = 'bold 9px "Courier New", monospace';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+      ctx.fillText(splitWeather.countdown, SCREEN_W * 0.5 + 1, halfH + 25);
+      ctx.fillStyle = splitWeather.color;
+      ctx.fillText(splitWeather.countdown, SCREEN_W * 0.5, halfH + 24);
+    }
+    ctx.textAlign = 'left';
+  }
 }
 
 export function renderSplitScreenHUD(ctx, state, assets) {
@@ -1640,26 +1676,7 @@ export function renderSplitScreenHUD(ctx, state, assets) {
     }
   }
 
-  // Global centered Countdown across the split line
-  if (state.mode === 'COUNTDOWN') {
-    const sec = Math.ceil(state.countdownTimer);
-    // Blank during the pre-race banter hold, before the 3-2-1
-    const label = sec > RACE_COUNTDOWN_SEC ? '' : (sec > 0 ? String(sec) : 'GO!');
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 42px "Courier New", monospace';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-    ctx.fillText(label, SCREEN_W * 0.5 + 2, halfH - 20);
-    ctx.fillStyle = sec > 0 ? '#ffe047' : '#4dff91';
-    ctx.fillText(label, SCREEN_W * 0.5, halfH - 22);
-    if (splitWeather) {
-      ctx.font = 'bold 9px "Courier New", monospace';
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
-      ctx.fillText(splitWeather.countdown, SCREEN_W * 0.5 + 1, halfH + 25);
-      ctx.fillStyle = splitWeather.color;
-      ctx.fillText(splitWeather.countdown, SCREEN_W * 0.5, halfH + 24);
-    }
-    ctx.textAlign = 'left';
-  }
+  drawSplitCountdown(ctx, state, splitWeather, halfH);
 
   ctx.restore();
 }

@@ -6,7 +6,8 @@
 // - Single-draw rain streaks + 2D #hud-canvas overlay for crisp pixel HUD & online nameplates
 // - Automatic fallback to 2D Canvas Mode7Renderer when WebGL 2 is unavailable
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId, applyLightningFlash } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y } from './screen-mode.js';
+import { MODE7, SPRITE_SHEET, DNF_REASONS, getDnfShortLabel, getWeatherMode, blendDaylight, nightSkyWeatherId, applyLightningFlash } from './config.js';
 import { getRacerSpriteSheet, getTailLightSheet, racerTailLightsOn } from './assets.js';
 import { posedSpriteCorners, SEAM_V } from './vehicle-fx.js';
 import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';

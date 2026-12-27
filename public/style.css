@@ -49,7 +49,8 @@ html, body {
 
 #game-canvas,
 #hud-canvas,
-#ui-canvas {
+#ui-canvas,
+#ui-canvas-43 {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -70,8 +71,26 @@ html, body {
   z-index: 2;
 }
 
-#ui-canvas {
+#ui-canvas,
+#ui-canvas-43 {
   z-index: 3;
+}
+
+/* 4:3 mode: the 400x300 menus, sharp pixels (src/canvas-ui-43.js) */
+#ui-canvas-43 {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* 4:3 mode, menu without a 400x300 version: the 16:9 menu fits the width, bars above and below */
+#viewport.mode-43 #ui-canvas {
+  top: 12.5%;
+  height: 75%;
+  box-shadow: 0 0 0 100vmax #04070e;
+}
+
+#viewport.mode-43 #ui-canvas.see-through-bars {
+  box-shadow: none;
 }
 
 /* Black veil for scene changes (src/scene-fade.js) */
@@ -85,7 +104,8 @@ html, body {
   z-index: 4;
 }
 
-#ui-canvas.hidden {
+#ui-canvas.hidden,
+#ui-canvas-43.hidden {
   display: none;
   pointer-events: none;
 }
