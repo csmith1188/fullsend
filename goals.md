@@ -10,7 +10,6 @@
 # Bugs
 - Login tab behavior
 - Lagging when finishing a race
-- Unwanted Engine noises (wind noise on high rpm/speed, popping on turbo/super), dirt noises
 
 # Parts
 - add parts in from return (tires, yse, cage effects)
@@ -20,14 +19,21 @@
 
 # Features
 - Debug. enter "pratice"
-- Have to pick up builds from neighborhood (need to finish master map first)
 - Balance parts prices.
 
 - Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
 - Select car per race (last map opposite of hell race so it requires an all rounder)
-- Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
-- Formbear
+
+- Traffic and NPC schedules
+- Winning more contests raises noteriarity, increases traffic to track, earning more passive income.
+
 - Dialogoue graphics/windows and exposition cutscenes
+- Racers should also guide you into building
+	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
+
+- Hairpin turn upcoming voicelines?
+- Or maybe less voicelines?
+
 - Event gates / 3d Cutscene / camera maker suite
 - Other types of events:
     - Tow Challenge
@@ -38,10 +44,9 @@
     - One tournament a month. Qualifiers one week before tournament
     - Previous tournament wins bypass qualifiers
     - Sales
-- Winning more contests raises noteriarity, increases traffic to track, earning more passive income
 
-- Racers should also guide you into building
-	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
+- Have to pick up builds from neighborhood (need to finish master map first)
+- Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
 
 # Maps
 - Rectangular maps
@@ -52,19 +57,27 @@
     - Hourglass pass punch instead of jump
 - Finish all Black Diamonds
 - Hell
-- huge jump and cheers
+
+- Reuse
+    Razor shortcuts
+        - Large puddles S curve with snorkel shortcut. lake in center/one edge of map with bridge
+    Serpent Gorge ()
+        - Switchback mountain (initial d style) with steep shortcuts
+    Titan Endurance
+        - Rally forest
+
+Combine:
+    - Moguls. huge jump and cheers
+    - combat map. no straightways. tight turns
+    - a total slog over speed
+- Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
+
 - Higher cups, all dirt all road to force changing vehicles
 - Higher cups, more mistakes and OOB to disqualify cars
-- Stadium Lights. Stadium stands
-- Switchback mountain (initial d style) with steep shortcuts
-- Rally forest
-- Lake in center/one edge of map with bridge
-- Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
 - Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
-- Large puddles S curve with snorkel shortcut
-- combat map. no straightways. tight turns
 
 # Ideas
+- Formbear
 - Need more reasons to rush around town. Uber deliveries? NPC schedules?
 - Mark will lend you high end car so you know what you're getting into
 - Netscape dialup browser
