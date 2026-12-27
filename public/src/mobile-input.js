@@ -1,18 +1,28 @@
 // In-race mobile touch + tilt controls. Emits the same race-input fragment as
 // keyboard/gamepad so it can merge into readPlayerInput / readOnlineInput.
 
-import { SCREEN_W, SCREEN_H } from './config.js';
+import { SCREEN_W as LAYOUT_W, SCREEN_H as LAYOUT_H } from './config.js';
+import { SCREEN_W, SCREEN_H, is43 } from './screen-mode.js';
 import { clientToGame, pointInRect, projectRacerScreenRect } from './screen-project.js';
 
 export const MOBILE_STORAGE_KEY = 'fullsend_mobile_controls_v4';
 
-/** Default HUD hit zones in 480×270 game space. */
+/** Default HUD hit zones in 480×270 game space, the units saved layouts are always kept in. */
 export const MOBILE_LAYOUT_DEFAULTS = Object.freeze({
   tiltToggle: Object.freeze({ x: 8, y: 52, w: 54, h: 22 }),
   handbrake: Object.freeze({ x: 8, y: 144, w: 68, h: 38 }),
   driveSelect: Object.freeze({ x: 80, y: 144, w: 68, h: 38 }),
   horn: Object.freeze({ x: 192, y: 113, w: 96, h: 72 }),
   gear: Object.freeze({ x: 8, y: 188, w: 52, h: 72 }),
+});
+
+/** Default hit zones in 4:3 mode (400×300), clear of the 4:3 HUD (hud-43.js). */
+const MOBILE_LAYOUT_DEFAULTS_43 = Object.freeze({
+  tiltToggle: Object.freeze({ x: 6, y: 52, w: 54, h: 24 }),
+  handbrake: Object.freeze({ x: 6, y: 164, w: 64, h: 40 }),
+  driveSelect: Object.freeze({ x: 76, y: 164, w: 64, h: 40 }),
+  horn: Object.freeze({ x: 152, y: 128, w: 96, h: 76 }),
+  gear: Object.freeze({ x: 6, y: 210, w: 48, h: 84 }),
 });
 
 export const MOBILE_DEFAULTS = Object.freeze({
@@ -65,10 +75,10 @@ function sanitizeLayoutRect(raw, fallback) {
   const src = raw && typeof raw === 'object' ? raw : fallback;
   const minW = 24;
   const minH = 18;
-  let w = clamp(Math.round(Number(src.w) || fallback.w), minW, SCREEN_W);
-  let h = clamp(Math.round(Number(src.h) || fallback.h), minH, SCREEN_H);
-  let x = clamp(Math.round(Number(src.x) || 0), 0, SCREEN_W - w);
-  let y = clamp(Math.round(Number(src.y) || 0), 0, SCREEN_H - h);
+  let w = clamp(Math.round(Number(src.w) || fallback.w), minW, LAYOUT_W);
+  let h = clamp(Math.round(Number(src.h) || fallback.h), minH, LAYOUT_H);
+  let x = clamp(Math.round(Number(src.x) || 0), 0, LAYOUT_W - w);
+  let y = clamp(Math.round(Number(src.y) || 0), 0, LAYOUT_H - h);
   return { x, y, w, h };
 }
 
@@ -138,6 +148,18 @@ export function sanitizeMobileSettings(raw) {
   return out;
 }
 
+/** A saved zone in the picture's own pixels: the 4:3 default, or a moved zone scaled to 400×300. */
+function layoutRectOnScreen(key, rect) {
+  if (!is43) return cloneRect(rect);
+  const def = MOBILE_LAYOUT_DEFAULTS[key];
+  if (rect.x === def.x && rect.y === def.y && rect.w === def.w && rect.h === def.h) {
+    return cloneRect(MOBILE_LAYOUT_DEFAULTS_43[key]);
+  }
+  const kx = SCREEN_W / LAYOUT_W;
+  const ky = SCREEN_H / LAYOUT_H;
+  return { x: Math.round(rect.x * kx), y: Math.round(rect.y * ky), w: Math.round(rect.w * kx), h: Math.round(rect.h * ky) };
+}
+
 /** Resolve runtime HUD hit targets from optional layout overrides. */
 export function resolveMobileLayout(layout, player = null) {
   const base = sanitizeMobileSettings({ layout }).layout;
@@ -145,11 +167,11 @@ export function resolveMobileLayout(layout, player = null) {
   const driveMode = (player && (player.drivetrainMode || (player.spec && player.spec.drivetrainMode))) || 'AWD';
   const isSelect4wd = driveMode === 'SELECT_4WD';
   return {
-    tiltToggle: cloneRect(base.tiltToggle),
-    handbrake: cloneRect(base.handbrake),
-    driveSelect: isSelect4wd ? cloneRect(base.driveSelect) : null,
-    horn: cloneRect(base.horn),
-    gear: isManual ? cloneRect(base.gear) : null,
+    tiltToggle: layoutRectOnScreen('tiltToggle', base.tiltToggle),
+    handbrake: layoutRectOnScreen('handbrake', base.handbrake),
+    driveSelect: isSelect4wd ? layoutRectOnScreen('driveSelect', base.driveSelect) : null,
+    horn: layoutRectOnScreen('horn', base.horn),
+    gear: isManual ? layoutRectOnScreen('gear', base.gear) : null,
   };
 }
 

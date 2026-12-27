@@ -83,6 +83,11 @@ html, body {
 }
 
 /* 4:3 mode, menu without a 400x300 version: the 16:9 menu fits the width, bars above and below */
+/* No frame in 4:3 mode: the picture gets every pixel, so 800x600 is an exact 2x. */
+#viewport.mode-43 {
+  border: 0;
+}
+
 #viewport.mode-43 #ui-canvas {
   top: 12.5%;
   height: 75%;

@@ -139,7 +139,7 @@ export async function launchBrowser({ width = 1280, height = 720, webgl = true }
       if (await evalJs(`Boolean(${expression})`).catch(() => false)) return;
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error(`Timed out waiting for ${label}`);
+    throw new Error(`Timed out waiting for ${label}${errors.length ? `; page errors: ${errors.slice(0, 3)}` : ''}`);
   };
   /** Load the game and wait for the title gate. */
   const openGame = async (baseUrl) => {
@@ -162,9 +162,13 @@ export async function launchBrowser({ width = 1280, height = 720, webgl = true }
   };
   const close = async () => {
     try { ws.close(); } catch { /* ignore */ }
-    try { proc.kill(); } catch { /* ignore */ }
-    await new Promise((r) => setTimeout(r, 400));
-    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (proc.exitCode === null) {
+      const gone = new Promise((r) => { proc.once('exit', r); setTimeout(r, 3000); });
+      proc.kill();
+      await gone;
+    }
+    // Chrome's helpers let go of the profile a moment after the main process ends.
+    try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* ignore */ }
   };
   return { send, evalJs, setSize, waitFor, openGame, screenshot, click, key, close, errors };
 }

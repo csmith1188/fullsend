@@ -1109,6 +1109,7 @@ function applyAspectMode() {
     if (c.height !== SCREEN_H) c.height = SCREEN_H;
   }
   const hudCtx = hudCanvas.getContext('2d');
+  hudCtx.imageSmoothingEnabled = false; // resizing a canvas resets it
   if (is43) installPixelText(hudCtx);
   else uninstallPixelText(hudCtx);
   menuUI.setMode43(is43);

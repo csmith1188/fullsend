@@ -71,7 +71,6 @@ const CALENDAR_PHOTO_MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june',
   'july', 'august', 'september', 'october', 'november', 'december',
 ];
-const SWIPE_MIN_PX = 48; // logical px before a press counts as a swipe
 const WHEEL_SWIPE_COOLDOWN_MS = 350;
 
 // Consistent Element Dimensions
@@ -134,6 +133,7 @@ export function getRadialNodePos(idx) {
 
 export class CanvasMenuUI {
   constructor(canvas, callbacks = {}) {
+    this.swipeMinPx = 48; // logical px before a press counts as a swipe
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.callbacks = callbacks;
@@ -262,7 +262,7 @@ export class CanvasMenuUI {
       if (swipe && swipe.pointerId === e.pointerId) {
         const dx = pt.x - swipe.x;
         const dy = pt.y - swipe.y;
-        if (Math.max(Math.abs(dx), Math.abs(dy)) >= SWIPE_MIN_PX) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) >= this.swipeMinPx) {
           this._swipe = null;
           if (Math.abs(dx) > Math.abs(dy)) swipe.item.onSwipe(dx < 0 ? 'left' : 'right');
           else swipe.item.onSwipe(dy < 0 ? 'up' : 'down');

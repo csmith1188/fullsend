@@ -30,7 +30,7 @@ const SYMBOLS = {
   '√': '10207F0101', 'π': '047C047C44', '±': '44445F4444', '≤': '444A51', '≥': '514A44',
   '≈': '24122412', '≠': '14341C1614', '✓': '102010080402',
 };
-const ALIAS = { '‘': "'", '’': "'", '“': '"', '”': '"', '\u00a0': ' ', '‐': '-', '‑': '-', '\t': ' ', '█': '#' };
+const ALIAS = { '‘': "'", '’': "'", '“': '"', '”': '"', '\u00a0': ' ', '‐': '-', '‑': '-', '\t': ' ', '\u2800': ' ', '█': '#' };
 
 /** char -> { x, w }: its columns in the atlas. */
 const GLYPHS = new Map();
@@ -127,7 +127,9 @@ let nativeFill = null;
 
 function pixelMeasureText(text) {
   const f = parseFont(this.font);
-  const width = measure(this, String(text), f) * f.scale;
+  const str = String(text);
+  // The gap after the last character counts, so text drawn in pieces keeps its letter spacing.
+  const width = str ? (measure(this, str, f) + 1) * f.scale : 0;
   return { width, actualBoundingBoxAscent: CAP_H * f.scale, actualBoundingBoxDescent: f.scale };
 }
 

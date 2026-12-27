@@ -13,6 +13,7 @@
     "generate-structure-textures": "node tools/generate-structure-textures.mjs",
     "generate-flag-images": "node tools/generate-flag-images.mjs",
     "generate-light-images": "node tools/generate-light-images.mjs",
+    "generate-ui43-assets": "node tools/generate-ui43-assets.mjs",
     "generate-sounds": "node tools/generate-sounds.mjs",
     "map-editor": "node tools/map-editor/server.mjs",
     "balance-sim": "node tools/balance-sim/server.mjs",

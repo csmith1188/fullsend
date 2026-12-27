@@ -44,6 +44,25 @@ const ROWS = `Array.from({ length: 8 }, (_, i) => ({
 }))`;
 const PART = (id, extra = '') => `{ uid: 'u-${id}', partId: '${id}', quality: 'HIGH' ${extra} }`;
 
+const CALENDAR = `T.vm.hubActions.find((a) => a.key === 'calendar').onClick()`;
+const CONSOLE = `{ input: 'money 5000', busy: false, lines: [['cmd', '> help'], ['info', 'Commands: money, give, class, weather, proving list, and several more that make this line wrap over the edge of the screen'], ['ok', 'Money set to $5,000'], ['err', 'Unknown command: hlep']].map(([kind, text]) => ({ kind, text })) }`;
+const DOCK = `{
+  kind: 'cargo', title: 'DOCK', cols: 6, action: null, selectedKey: 'c1',
+  containers: [['TOOL SHED', '4/12'], ['HAULER TRAILER', '10/10 LOCKED'], ['BAY 2', '0/8'], ['CRATED', '3 CRATES']].map(([name, detail], i) => ({ key: 'c' + i, name, detail, inspect: [name, detail + ' CARGO', 'HOLDS LOOSE PARTS'] })),
+  items: Array.from({ length: 40 }, (_, i) => {
+    const partId = ['engine_v8', 'tires_40', 'opt_turbo', 'engine_light'][i % 4];
+    const base = { name: ['V8 ENGINE', '40 INCH MUD TIRES', 'TURBOCHARGER', 'LIGHT ENGINE'][i % 4], quality: ['LOW', 'STANDARD', 'HIGH'][i % 3], broken: i === 2, highlight: i < 8, locked: i === 5 };
+    const row = i === 9 ? { ...base, name: 'CUSTOM RIG 4', kind: 'crate', body: 'truck', colorIdx: 3, liveryHex: '#3a7bd5' } : { ...base, kind: 'part', partId };
+    return { ...row, inspect: [row.name, row.quality, 'IN THIS CONTAINER', '2 CARGO', 'SELECT TO UNLOAD'] };
+  }),
+}`;
+const STATUS = `{
+  sessionMode: 'CONTEST', contestTitle: 'CONTEST • BLUE SQUARE • STANDARD CLASS', mapName: 'Canyon Rallycross', raceTime: 83.4, totalLaps: 3, trackSize: 1024,
+  racers: Array.from({ length: 8 }, (_, i) => ({ rank: i + 1, name: i === 2 ? 'CUSTOM RIG (YOU)' : 'CANYON CRUSHER ' + i, rowClass: i === 2 ? 'player-row' : i === 4 ? 'player2-row' : i === 5 ? 'disconnected-row' : '',
+    body: ['suv', 'truck', 'car'][i % 3], color: [60 + i * 20, 200 - i * 20, 120], lap: 2, integrity: 100 - i * 13, finished: i === 0, finishTime: 81.2, exploded: i === 7, dnfReason: i === 7 ? 'WEAR' : null, disconnected: i === 5,
+    x: 512 + Math.cos(i) * 330, y: 512 + Math.sin(i) * 330, heading: i, isLocal: i === 2, isP2: i === 4, isHuman: i === 2 || i === 4, mapTag: i === 2 ? 'YOU' : i === 4 ? 'P2' : '' })),
+}`;
+
 /** name, run (page JS; F = game, T = helpers), focus ids that must exist, core = has a 4:3 layout. */
 export const SCENARIOS = [
   { name: 'boot-loading', run: `T.over = () => ({ mode: 'LOADING', boot: { phase: 'assets', loaded: 40, total: 100, label: 'CANYON RALLYCROSS' } })` },
@@ -130,6 +149,110 @@ export const SCENARIOS = [
       rows: ${ROWS}, showSecondary: true, onPrimary() {}, onSecondary() {}, primaryLabel: 'NEXT RACE' } })`,
     focus: ['finish-backup-0', 'finish-backup-2', 'finish-0', 'finish-2'],
   },
-  { name: 'calendar', run: mode('CALENDAR'), core: false, skipBaseline: true },
-  { name: 'build-menu', run: mode('BUILD_MENU'), core: false },
+  { name: 'build-menu', run: `${mode('BUILD_MENU')}; T.over = () => ({ career: { ...T.vm.career, softLocked: false }, careerBeforeEvening: true })`, focus: ['build-mode-0', 'build-mode-2', 'build-mode-4', 'build-back-btn'] },
+  { name: 'build-menu-locked', run: `${mode('BUILD_MENU')}; T.over = () => ({ career: { ...T.vm.career, softLocked: true }, legalRaceBuildCount: 0 })` },
+  { name: 'online-contest', run: `T.over = () => ({ mode: 'ONLINE_SINGLE_MENU', onlineScope: 'local' })`, focus: ['online-single-start-btn', 'online-single-back-btn'] },
+  {
+    name: 'online-join',
+    run: `T.over = () => ({ mode: 'ONLINE_TOURNAMENT_MENU', onlineTournTab: 'JOIN_ANY', getLegalBuildCountForClass: (id) => (id === 'LOW' ? 0 : 2), onlineOpenLobbies: [
+      ['blue-square', 'STANDARD', 3], ['black-diamond', 'LOW', 5], ['green-circle', 'HIGH', 7], ['blue-square', 'HIGH', 1], ['green-circle', 'STANDARD', 2],
+    ].map(([cupId, classId, playerCount]) => ({ cupId, classId, playerCount, maxPlayers: 8 })) })`,
+    focus: ['online-tourn-tab-0', 'online-tourn-tab-1', 'online-tourn-join-any-btn', 'online-tourn-back-btn'],
+  },
+  { name: 'online-join-empty', run: `T.over = () => ({ mode: 'ONLINE_TOURNAMENT_MENU', onlineTournTab: 'JOIN_ANY', onlineOpenLobbies: [] })`, focus: ['online-tourn-join-any-btn'] },
+  { name: 'online-create', run: `T.over = () => ({ mode: 'ONLINE_TOURNAMENT_MENU', onlineTournTab: 'CREATE_CUSTOM' })`, focus: ['online-tourn-tab-1', 'online-tourn-cup-0', 'online-tourn-class-2', 'online-tourn-start-btn'] },
+  { name: 'online-create-illegal', run: `T.over = () => ({ mode: 'ONLINE_TOURNAMENT_MENU', onlineTournTab: 'CREATE_CUSTOM', getLegalBuildsForClass: () => [] })` },
+  {
+    name: 'online-lobby',
+    run: `T.over = () => ({ mode: 'ONLINE_LOBBY', onlineRemainingSec: 8.4, onlineLobby: { status: 'LOOKING_FOR_MORE', message: 'LOOKING FOR MORE PLAYERS...', mode: 'tournament', cupId: 'blue-square', cupName: 'BLUE SQUARE', classId: 'STANDARD', playerCount: 3, maxPlayers: 8,
+      players: ['MR DRIVER', 'A VERY LONG USERNAME HERE', 'SAM'].map((username, i) => ({ username, buildName: 'CUSTOM RIG ' + i, chassisName: 'STREET CAR', body: ['suv', 'truck', 'car'][i], color: [200 - i * 60, 90, 60 + i * 70], liftNorm: i / 2 })) } })`,
+    focus: ['online-lobby-back-btn'],
+  },
+  { name: 'online-lobby-search', run: `T.over = () => ({ mode: 'ONLINE_LOBBY', onlineLobby: { status: 'SEARCHING_ANY', anyEligible: true, message: 'SEARCHING FOR AN OPEN TOURNAMENT LOBBY...', mode: 'tournament', players: [], maxPlayers: 8 } })` },
+  { name: 'online-lobby-error', run: `T.over = () => ({ mode: 'ONLINE_LOBBY', onlineLobby: { status: 'ERROR', mode: 'single', players: [], maxPlayers: 8, error: 'This page is running an older version of the game than the server. Reload the page to get the current rules, then join again.' } })` },
+  {
+    name: 'online-mode',
+    run: `T.over = () => ({ onlineModeModal: { title: 'PLAY ONLINE', options: ['GLOBAL TOURNAMENT', 'GLOBAL CONTEST', 'LOCAL TOURNAMENT', 'LOCAL CONTEST'].map((label, i) => ({ label, disabled: i === 1 })) } })`,
+    focus: ['online-mode-0', 'online-mode-3', 'online-mode-back-btn'],
+  },
+  {
+    name: 'custom-maps',
+    run: `T.over = () => ({ practiceCustomMapModal: { weatherLabel: 'RAIN STORM', maps: Array.from({ length: 9 }, (_, i) => ({ id: 'custom-map-' + i, name: 'Quarry Run ' + i, badge: 'Custom track', size: 1024 })) } })`,
+    focus: ['practice-custom-map-0', 'practice-custom-map-8', 'practice-custom-map-back-btn'],
+  },
+  { name: 'custom-maps-empty', run: `T.over = () => ({ practiceCustomMapModal: { weatherLabel: 'CLEAR', maps: [] } })`, focus: ['practice-custom-map-back-btn'] },
+  {
+    name: 'dock',
+    run: `T.over = () => ({ mode: 'DOCK', dock: ${DOCK} })`,
+    focus: ['inv-list-0', 'inv-list-3', 'inv-grid-0', 'inv-grid-7', 'inv-grid-39', 'dock-back'],
+  },
+  { name: 'dock-real', run: `T.vm.actions.openGarage(); await T.frames(); T.vm.actions.openDock()`, focus: ['dock-back', 'inv-list-0'] },
+  {
+    name: 'dock-trade',
+    run: `T.over = () => { const dock = ${DOCK}; return { mode: 'DOCK', backIsTow: true, dock: { ...dock, kind: 'trade', title: "DUSTY'S DIRTPILE", containers: dock.containers.slice(0, 3), items: dock.items.slice(0, 9), action: { label: 'TRADE UP', enabled: true, inspect: ['REWARD: HIGH ENGINE PART', 'THE THREE PARTS ARE SPENT'] } } }; }`,
+    focus: ['inv-act', 'inv-grid-8', 'inv-list-2'],
+  },
+  {
+    name: 'ledger',
+    run: `const { LEDGER_CATEGORIES: C } = await import('/src/career-calendar.js');
+      const text = (n) => (n < 0 ? '-$' : '+$') + Math.abs(n).toLocaleString();
+      T.over = () => ({ mode: 'LEDGER', ledgerView: { chips: [{ id: 'ALL', label: 'ALL', active: true }, ...C.map((c, i) => ({ ...c, active: i !== 3 }))],
+        totals: { net: 1234567, grossIn: 2345678, out: 1111111, perCategory: C.map((c, i) => ({ ...c, net: i % 2 ? -12345 * i : 456789, count: i * 7 + 1 })) },
+        rows: Array.from({ length: 40 }, (_, i) => { const c = C[i % C.length], amount = i % 2 ? -12450 : 25000; return { date: 'AUG 12 Y2 10:30PM', label: i % 3 ? 'V8 ENGINE (HIGH) FROM RAINFOREST.COM' : 'CONTEST WIN', categoryLabel: c.label, color: c.color, amount, amountText: text(amount) }; }), truncated: true, totalCount: 812 } })`,
+    focus: ['ledger-chip-0', 'ledger-chip-7', 'ledger-row-0', 'ledger-row-39', 'ledger-back-btn'],
+  },
+  { name: 'ledger-empty', run: `T.over = () => ({ mode: 'LEDGER', ledgerView: { chips: [], rows: [], error: 'Session expired. Please log in with Formbar.' } })`, focus: ['ledger-back-btn'] },
+  {
+    name: 'trophy-room',
+    run: `const { CUPS } = await import('/src/track-data.js');
+      const cls = [['LOW', '#9fb3c8'], ['STANDARD', '#52e5ff'], ['HIGH', '#ffd23f']];
+      T.over = () => ({ mode: 'TROPHY_ROOM', trophyRoomView: { cups: CUPS.map((cup, i) => ({ cup, won: i !== 2, metal: ['gold', 'silver', 'bronze', 'bronze'][i], classes: cls.map(([label, color], n) => ({ label, color, count: i === 2 ? 0 : 2 - n })) })),
+        stats: ['CONTEST WINS', 'TOURNAMENT WINS', 'PRIZE MONEY', 'RACES', 'BEST STREAK'].map((label, i) => ({ label, value: i * 123 })),
+        rows: Array.from({ length: 20 }, (_, i) => { const cup = CUPS[i % CUPS.length], c = cls[i % 3]; return { date: 'AUG ' + (i + 1), cup, cupName: cup.name, cupColor: cup.color, trackName: 'CANYON RALLYCROSS', classLabel: c[0], classColor: c[1], prizeText: '+$12,500' }; }) } })`,
+    focus: ['trophy-row-0', 'trophy-row-19', 'trophy-back-btn'],
+  },
+  { name: 'calendar', run: `${CALENDAR}; await new Promise((r) => setTimeout(r, 2700))`, focus: ['calendar-back', 'calendar-next'], skipBaseline: true },
+  { name: 'calendar-photo', run: `${CALENDAR}; await T.frames(); const v = T.vm.calendarView; T.over = () => ({ calendarView: { ...v, scrollT: 0 } }); await new Promise((r) => setTimeout(r, 1200))`, skipBaseline: true },
+  {
+    name: 'calendar-full',
+    run: `${CALENDAR}; await T.frames();
+      const cells = T.vm.calendarView.page.cells;
+      T.over = (vm) => ({ calendarView: { ...vm.calendarView, scrollT: 1, page: { ...vm.calendarView.page, firstWeekday: 6, cells: Array.from({ length: 31 }, (_, i) => ({ ...cells[(i + 6 - vm.calendarView.page.firstWeekday + 7) % 7 + 7], day: i + 1,
+        isPast: i < 11, isToday: i === 11, weather: ['clear', 'rain', 'storm', 'snow', 'snowstorm'][i % 5], moonPhase: i % 8, delivery: i === 13, wonContest: i === 3, wonTournament: i === 7 })) } } })`,
+    skipBaseline: true,
+  },
+  { name: 'race-status', run: `T.over = () => ({ mode: 'RACING', raceStatus: ${STATUS} })` },
+  {
+    name: 'race-status-tournament',
+    run: `T.over = () => { const rs = ${STATUS}; return { mode: 'RACING', raceStatus: { ...rs, isOnline: true, sessionMode: 'ONLINE', isTournament: true, locked: true, finishGraceTimer: 12.2, localStatus: { exploded: true, dnfReason: 'IMPACT', rank: 8 },
+      tournamentInfo: { cupName: 'BLUE SQUARE', round: 1, totalRounds: 5, standings: rs.racers.map((r, i) => ({ ...r, points: 40 - i * 5 })) } } }; }`,
+  },
+  { name: 'world-map', run: `T.over = () => { const rs = ${STATUS}; return { mode: 'RACING', raceStatus: { ...rs, sessionMode: 'WORLD' } }; }` },
+  {
+    name: 'settings-touch',
+    run: `T.vm.actions.openControls(); T.over = () => ({ lastInputDevice: 'touch' })`,
+    focus: ['mobile-calibrate-btn', 'mobile-tilt-toggle-btn', 'mobile-invert-steer-btn', 'mobile-invert-pitch-btn', 'mobile-reset-btn', 'settings-close-btn'],
+  },
+  {
+    name: 'settings-touch-drag',
+    run: `T.vm.actions.openControls(); T.over = () => ({ lastInputDevice: 'touch' }); await T.frames();
+      const ui = F.menuUI.active, it = ui.hitItems.find((h) => h.id === 'mobile-drive-surface');
+      const cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+      it.onDrag(cx, cy); it.onDrag(cx - it.w / 6, cy - it.h / 5)`,
+    skipBaseline: true,
+  },
+  {
+    name: 'dev-console',
+    run: `T.over = () => ({ devConsoleOnly: true, devConsole: ${CONSOLE} })`,
+  },
+  { name: 'dev-console-menu', run: `T.over = () => ({ devConsole: ${CONSOLE} })` },
+  {
+    name: 'quiz-long',
+    run: `T.over = () => ({ activeQuiz: { actionLabel: 'JOB', partName: 'SHIFT', scopeText: 'UNIT 9: OBJECTS', requiredStreak: 1, correctStreak: 0,
+      promptText: 'Read the class below, then pick the answer that describes what it does.\\n\\n\`\`\`js\\n' + Array.from({ length: 14 }, (_, i) => '  this.value' + i + ' = compute(' + i + ');').join('\\n') + '\\n\`\`\`',
+      choices: Array.from({ length: 4 }, (_, i) => 'Answer ' + i + ': ' + 'the constructor stores every computed value on the new object before any method can run. '.repeat(2)) } });
+      await T.frames(); F.menuUI.ensureItemVisible('quiz-choice-0')`,
+    focus: ['quiz-choice-3', 'quiz-choice-0', 'quiz-cancel-btn'],
+  },
+  { name: 'unknown-screen', run: `T.over = () => ({ mode: 'SCREEN_WITHOUT_A_4_3_LAYOUT' })`, core: false, skipBaseline: true },
 ];

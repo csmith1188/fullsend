@@ -285,7 +285,7 @@ export function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact 
 }
 
 export function renderHUD(ctx, state, assets) {
-  const { player, racers, raceTime, mode, countdownTimer } = state;
+  const { player, racers, raceTime, mode } = state;
   if (!player) return;
 
   ctx.save();
