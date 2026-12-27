@@ -892,6 +892,31 @@ function createProceduralPartIcon(partId) {
     ctx.strokeStyle = '#ffd836';
     ctx.lineWidth = 1.5;
     ctx.stroke();
+  } else if (partId === 'opt_exhaust') {
+    // Bent exhaust pipe into a muffler can, chrome tip and sound waves
+    ctx.strokeStyle = '#6f85a6';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(8, 18);
+    ctx.quadraticCurveTo(12, 34, 22, 36);
+    ctx.stroke();
+    ctx.fillStyle = '#3a4a64';
+    ctx.fillRect(20, 28, 20, 16);
+    ctx.strokeStyle = '#dce8ff';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(20.5, 28.5, 19, 15);
+    ctx.fillStyle = '#c8dcff';
+    ctx.fillRect(40, 32, 6, 8);
+    ctx.fillStyle = '#071330';
+    ctx.fillRect(44, 34, 2, 4);
+    ctx.strokeStyle = '#ffd836';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(46, 36, 6, -0.7, 0.7);
+    ctx.moveTo(46 + 11 * Math.cos(-0.7), 36 + 11 * Math.sin(-0.7));
+    ctx.arc(46, 36, 11, -0.7, 0.7);
+    ctx.stroke();
   } else if (partId === 'opt_roll_cage') {
     // Tubular steel roll cage frame
     ctx.strokeStyle = '#ffaa2b';

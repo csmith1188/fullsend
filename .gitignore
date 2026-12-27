@@ -5,3 +5,4 @@ db/sessions.db
 data/replays/
 *.log
 assets/dirtshark/Backup
+tools/engine-samples/

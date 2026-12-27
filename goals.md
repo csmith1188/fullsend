@@ -46,6 +46,7 @@
     - local police testing new cars (race while they try to pit you)
     - One tournament a month. Qualifiers one week before tournament
     - Previous tournament wins bypass qualifiers
+    - Sales
 - Winning more contests raises noteriarity, increases traffic to track, earning more passive income
 
 - Racers should also guide you into building
@@ -61,6 +62,14 @@
 - Large puddles S curve with snorkel shortcut
 
 # Ideas
+- Mark will lend you high end car so you know what you're getting into
+- Netscape dialup browser
+- Email for announcements, sales, and meme chains
+- "Always give 110%". loading bars go to 110% and 10% taxes
+- Different jobs have different interview streaks, less mistakes, more pay.
+- tools stack on repair in place
+- Grandma sends you cards with money at christmas
+- Park job minigame
 - Job is fixing specific broken parts on customer cars and being paid by the hour.
 - Jobs ask questions about that part slot.
 - Cup Qualifiers: X points in the league to qualify for the contest? Qualifier races give double points.
@@ -122,9 +131,14 @@ I'm not gonna lie. It's going to be hard.
 You're gonna struggle to keep your rig on the road.
 It's gonna break over and over. You'll be up past midnight fixing it again and again.
 You're gonna want to quit at first.
-Just don't do it. Keep going.
+Just don't do it. Keep going. We're counting on you.
 
 [This is not thematic exposition. I'm telling you -- the player -- that this game lets you make a lot of mistakes and punishes you for them. Your successes will turn into resouces to make the game easier, so keep playing.]
+
+First garage entry
+- No car in Cedar Valley has all of its original parts.
+- If you don't know how to drive manual, you'll have to get an automatic transmission online or at the store.
+- Or you can practice on our track out back and save some money.
 
 Gravel "Rocky" Rhodes
 Dustin "Dusty" Rhodes

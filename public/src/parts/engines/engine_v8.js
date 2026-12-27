@@ -7,6 +7,9 @@ export default {
   "baseCost": 1320,
   "weight": 660,
   "complexity": 3,
+  "capabilities": {
+    "engineSound": "v8"
+  },
   "effects": {
     "handling": -1,
     "power": 6,

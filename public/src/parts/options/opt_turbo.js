@@ -7,6 +7,9 @@ export default {
   "baseCost": 980,
   "weight": 65,
   "complexity": 3,
+  "capabilities": {
+    "turboSound": true
+  },
   "effects": {
     "power": 3
   },

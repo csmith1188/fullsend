@@ -310,6 +310,14 @@ Builds have three independent damage-mitigation stats:
 - Maps may list **sound emitters** in `mapDef.soundEmitters` (Map Editor **Props** mode → Sound Emitters): `{ x, y, distance, volume, sound }`. Each plays its `sound` on a loop: a WAV, MP3 or OGG file in `public/assets/sounds/` (default `crowd-cheer.wav`, a 12-second seamless loop of crowd shouts and applause; `pre-race.wav` is a heavier, lower crowd roar; both are made by `npm run generate-sounds`, and more can be uploaded from the editor). `volume` is `0`–`1` (default `0.8`). `distance` is `20`–`800` world units (default `160`). The sound is at full volume within `15%` of `distance` of the emitter, then fades as the square of the remaining distance to silence at `distance`.
 - Emitters play during the countdown and the race (and in the open world), panned left/right relative to the camera like nearby engines, on the SFX volume channel. In split-screen each emitter follows whichever player hears it loudest. The 6 loudest emitters play at once. They stop when paused, on menus, and when muted. Emitters are audio only: no collider, nothing in the simulation reads them, and they are not part of the compat hash or the track digest.
 
+### Engine Sound
+- Each engine has its own sound, made from its firing pattern: the **Inline-4** is a bright, buzzy, high-revving rasp; the **V6** an even, nasal howl; the **Performance V8** a deep cross-plane burble with a lumpy idle and pops when you lift off at high revs; the **Heavy Diesel** a low turbo inline-6 thump with injector clatter, a turbo whine that builds with revs and a blow-off hiss when you lift.
+- Options add to the engine's sound: a **Turbocharger** adds turbo spool and blow-off (the diesel already has them), a **Supercharger** adds a blower whine locked to the revs, a **Cold Air Intake** adds intake rasp under throttle.
+- Boost opens up the exhaust note. Below **60 Integrity** the engine runs rough and misfires more as integrity falls.
+- The **Classic Exhaust** option replaces all of this with the original shared engine voice, whatever the engine and options.
+- A broken part stops changing the sound (a broken turbo stops whining, a broken Classic Exhaust gives the engine its own sound back). A broken engine is silent.
+- Engine sound is audio only: nothing in the simulation reads it. Rival cars nearby play their own engine's sound too.
+
 ### Progressive Part Breakage & Wrecking
 - Touching **Out of Bounds** or submerging half the vehicle's height in **Water** without an intact **Snorkel** (`ATTEMPTED FISHING MINIGAME`) explodes the vehicle immediately (treated as a normal wreck: DNF, 0 Tournament points) and breaks **1–3 random intact parts** (at least 1 required part if any remain). In Cedar Valley these breaks are never free-repaired by the blue tow.
 - Dropping below **0 Integrity** (non-OOB) does **not** immediately wreck the vehicle. Instead, **1 random intact installed part** (required or optional) breaks, an on-screen HUD alert announces the broken part and its effect, and the vehicle regains **+25 Integrity** (for a required part) or **+10 Integrity** (for an optional part). This repeats until no intact parts remain, at which point the vehicle officially wrecks (`WRECKED!` / `BREAK DOWN!`).
@@ -417,6 +425,7 @@ Each entry lists stat effects, then the part's mechanical profile in brackets wh
   - *Body Kit Side Skirts* (`-1 LIFT`, [downforce 0.12, drag ×0.98], 45 lbs, C1, $520)
   - *Light Bar* (`WIDE LED BEAM`, 25 lbs, C1)
   - *La Cucaracha Horn* (`LA CUCARACHA HORN`, 15 lbs, C0)
+  - *Classic Exhaust* (`CLASSIC ENGINE SOUND` — replaces the engine's own sound with the original engine voice, 30 lbs, C1, $300; audio only)
   - *Snorkel* (`DEEP WATER INTAKE` — prevents underwater DNF when submerged ≥ half vehicle height, 20 lbs, C1)
 
 ### Mechanical Profiles (physics v5)

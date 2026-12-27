@@ -6,6 +6,10 @@ import { SURFACE_TYPES } from './track-data.js';
 import { RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC } from './config.js';
 import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
 import { normalizeSoundEmitterDef, soundEmitterGain } from './sound-emitters.js';
+import { resolveEngineSound, gameRpmToNorm, CLASSIC_MATCH_GAIN } from './engine-synth.js';
+
+const ENGINE_WORKLET_NAME = 'fullsend-engine';
+const ENGINE_WORKLET_URL = new URL('./engine-worklet.js', import.meta.url);
 
 const STORAGE_MUTE_KEY = 'fullsend_muted_v1';
 const STORAGE_VOLUMES_KEY = 'fullsend_volumes_v1';
@@ -439,6 +443,125 @@ class EngineVoice {
     }
     this.active = false;
   }
+}
+
+// Per-engine exhaust voice: an AudioWorkletNode running PulseEngineSynth (engine-synth.js,
+// engine-worklet.js). Same update()/silence() contract as EngineVoice.
+class PulseEngineVoice {
+  constructor(ctx, destination, seed = 1) {
+    this.ctx = ctx;
+    this.active = false;
+    this.profileKey = null;
+    this.node = new AudioWorkletNode(ctx, ENGINE_WORKLET_NAME, {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      processorOptions: { seed },
+    });
+    this.params = {};
+    for (const name of ['rpm', 'throttle', 'boost', 'damage', 'pitch', 'muffle']) {
+      this.params[name] = this.node.parameters.get(name);
+    }
+    this.gain = ctx.createGain();
+    this.gain.gain.value = 0;
+    this.node.connect(this.gain);
+    if (typeof ctx.createStereoPanner === 'function') {
+      this.panner = ctx.createStereoPanner();
+      this.gain.connect(this.panner);
+      this.panner.connect(destination);
+    } else {
+      this.panner = null;
+      this.gain.connect(destination);
+    }
+  }
+
+  setProfile(sound) {
+    if (!sound || sound.key === this.profileKey) return;
+    this.profileKey = sound.key;
+    this.node.port.postMessage({ type: 'profile', profile: sound.profile });
+  }
+
+  update({
+    rpm = 0.14,
+    isBoosting = false,
+    throttle = 0,
+    volume = 0,
+    pan = 0,
+    doppler = 1.0,
+    pitchMult = 1.0,
+    distMuffle = 1.0,
+    damage = 0,
+  }, now) {
+    const tc = 0.028;
+    const p = this.params;
+    p.rpm.setTargetAtTime(gameRpmToNorm(rpm), now, tc);
+    p.throttle.setTargetAtTime(clamp(throttle, 0, 1), now, tc);
+    p.boost.setValueAtTime(isBoosting ? 1 : 0, now);
+    p.damage.setTargetAtTime(clamp(damage, 0, 1), now, 0.2);
+    p.pitch.setTargetAtTime(clamp(pitchMult * doppler, 0.5, 2), now, tc);
+    p.muffle.setTargetAtTime(clamp(distMuffle, 0.1, 1), now, 0.032);
+    if (this.panner) this.panner.pan.setTargetAtTime(clamp(pan, -1, 1), now, 0.035);
+    this.gain.gain.setTargetAtTime(Math.max(0, volume) * CLASSIC_MATCH_GAIN, now, 0.04);
+    this.active = volume > 0.001;
+  }
+
+  silence(now, timeConst = 0.05) {
+    this.gain.gain.setTargetAtTime(0, now, timeConst);
+    this.active = false;
+  }
+}
+
+// One car's engine sound: the original EngineVoice, or a PulseEngineVoice once the worklet has
+// loaded, picked by resolveEngineSound from the car's part capabilities (opt_exhaust = original).
+class EngineVoiceSlot {
+  constructor(classic) {
+    this.classic = classic;
+    this.pulse = null;
+    this.sound = null;
+  }
+
+  attachPulse(pulse) {
+    this.pulse = pulse;
+    if (this.sound) pulse.setProfile(this.sound);
+  }
+
+  setSound(sound) {
+    this.sound = sound;
+    if (this.pulse && sound && sound.voice === 'pulse') this.pulse.setProfile(sound);
+  }
+
+  update(opts, now) {
+    const usePulse = Boolean(this.pulse && this.sound && this.sound.voice === 'pulse');
+    const live = usePulse ? this.pulse : this.classic;
+    const idle = usePulse ? this.classic : this.pulse;
+    if (idle && idle.active) idle.silence(now, 0.03);
+    live.update(opts, now);
+  }
+
+  silence(now, timeConst = 0.05) {
+    this.classic.silence(now, timeConst);
+    if (this.pulse) this.pulse.silence(now, timeConst);
+  }
+}
+
+// Mixed engine sound for a racer, cached per capabilities object (rebuilt when a part breaks).
+const engineSoundCache = new WeakMap();
+function engineSoundFor(racer) {
+  const caps = (racer && ((racer._partHooks && racer._partHooks.capabilities) || racer.capabilities)) || null;
+  if (!caps) return resolveEngineSound(null);
+  let sound = engineSoundCache.get(caps);
+  if (!sound) {
+    sound = resolveEngineSound(caps);
+    engineSoundCache.set(caps, sound);
+  }
+  return sound;
+}
+
+// Rough running below 60 integrity, misfiring hardest near 0.
+function engineDamageFor(racer) {
+  const integrity = Number(racer && racer.integrity);
+  if (!Number.isFinite(integrity)) return 0;
+  return clamp((60 - integrity) / 60, 0, 1);
 }
 
 class SurfaceVoice {
@@ -1079,17 +1202,34 @@ export class RetroAudioEngine {
     this.pulse25 = createPulseWave(this.ctx, 0.25, 28);
     this.pulse12 = createPulseWave(this.ctx, 0.125, 28);
     this.noiseBuffer = createNoiseBuffer(this.ctx, 2.0, 3);
-    this.p1Voice = new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' });
-    this.p2Voice = new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' });
+    this.p1Voice = new EngineVoiceSlot(new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' }));
+    this.p2Voice = new EngineVoiceSlot(new EngineVoice(this.ctx, this.engineBus, { isPlayer: true, waveform: 'sawtooth' }));
     this.p1Surface = new SurfaceVoice(this.ctx, this.sfxBus, this.noiseBuffer, this.pulse25);
     this.p2Surface = new SurfaceVoice(this.ctx, this.sfxBus, this.noiseBuffer, this.pulse25);
     this.nearbyVoices = [];
     for (let i = 0; i < MAX_NEARBY_VOICES; i++) {
-      this.nearbyVoices.push(new EngineVoice(this.ctx, this.engineBus, {
+      this.nearbyVoices.push(new EngineVoiceSlot(new EngineVoice(this.ctx, this.engineBus, {
         isPlayer: false,
         waveform: i % 2 === 0 ? 'square' : 'sawtooth',
-      }));
+      })));
     }
+    this._loadEngineWorklet();
+  }
+
+  // Per-engine voices need the AudioWorklet; until it loads (or where it is missing) every car
+  // keeps the original voice. Loaded once per AudioContext, since recovery can replace the context.
+  _loadEngineWorklet() {
+    const ctx = this.ctx;
+    if (!ctx || !ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') return;
+    ctx.audioWorklet.addModule(ENGINE_WORKLET_URL.href).then(() => {
+      if (ctx !== this.ctx || !this.engineBus) return;
+      const slots = [this.p1Voice, this.p2Voice, ...this.nearbyVoices];
+      slots.forEach((slot, i) => {
+        if (slot && !slot.pulse) slot.attachPulse(new PulseEngineVoice(ctx, this.engineBus, 7919 * (i + 1)));
+      });
+    }).catch((error) => {
+      console.warn('[Audio] Engine worklet unavailable, using the original engine voice:', error);
+    });
   }
 
   _loadVolumes() {
@@ -2745,8 +2885,10 @@ export class RetroAudioEngine {
         this.p1Voice.silence(now, 0.04);
       } else {
         const p1Vol = isCountdown ? (0.14 + (this.p1RevHold - 0.14) * 0.16) : (0.19 + clamp(this.p1RevHold, 0, 1) * 0.14);
+        this.p1Voice.setSound(engineSoundFor(p1));
         this.p1Voice.update({
           rpm: this.p1RevHold,
+          damage: isCountdown ? 0 : engineDamageFor(p1),
           gear: p1.gear || 1,
           isBoosting: p1Boosting,
           throttle: p1Throttle,
@@ -2827,8 +2969,10 @@ export class RetroAudioEngine {
         this.p2Voice.silence(now, 0.04);
       } else {
         const p2Vol = isCountdown ? (0.13 + (this.p2RevHold - 0.14) * 0.14) : (0.18 + clamp(this.p2RevHold, 0, 1) * 0.13);
+        this.p2Voice.setSound(engineSoundFor(p2));
         this.p2Voice.update({
           rpm: this.p2RevHold,
+          damage: isCountdown ? 0 : engineDamageFor(p2),
           gear: p2.gear || 1,
           isBoosting: p2Boosting,
           throttle: p2Throttle,
@@ -2944,8 +3088,10 @@ export class RetroAudioEngine {
         continue;
       }
 
+      voice.setSound(engineSoundFor(other));
       voice.update({
         rpm: isCountdown ? 0.16 : (other.rpm ?? 0.2),
+        damage: isCountdown ? 0 : engineDamageFor(other),
         gear: other.gear || 1,
         isBoosting: !isCountdown && (other.boostTimer > 0 || other.manualBoosting),
         throttle: isCountdown ? 0 : 0.8,
