@@ -28,6 +28,17 @@ function mix(a, b, t) {
   return Math.round(a + (b - a) * t);
 }
 
+/**
+ * Repeatable 0..1 value for drop/flake n. The bits are fully mixed: a plain multiply and modulo puts
+ * the drops on a lattice, which shows as strips of rain at some view sizes (worst at 4:3).
+ */
+export function scatter01(n) {
+  let h = Math.imul(n + 1, 0x9e3779b1);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
 const snowSheetCache = new WeakMap();
 
 /**

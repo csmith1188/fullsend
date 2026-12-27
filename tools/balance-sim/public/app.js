@@ -3,13 +3,13 @@
 import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '/shared/config.js';
 import {
   CHASSIS_CATALOG,
-  REQUIRED_SLOTS,
   QUALITY_LIST,
   getPartsForSlot,
   computeBuildStats,
   formatDrivetrainLabel,
   buildOptionSlotCount,
 } from '/shared/parts-data.js';
+import { DISPLAY_REQUIRED_SLOTS } from '/shared/part-order.js';
 import {
   MAX_SIM_CARS,
   DEFAULT_DRIVER_SKILL,
@@ -763,7 +763,7 @@ function buildQualitySelect(currentQuality, onChange) {
 
 function renderRequiredPartsEditor(entry) {
   requiredPartsList.innerHTML = '';
-  for (const slot of REQUIRED_SLOTS) {
+  for (const slot of DISPLAY_REQUIRED_SLOTS) {
     const inst = entry.build.parts[slot.key];
     const slotParts = getPartsForSlot(slot.key);
 
@@ -1264,7 +1264,7 @@ document.querySelectorAll('[data-bulk-q]').forEach((btn) => {
     if (!entry) return;
     const q = btn.dataset.bulkQ;
     entry.build.chassisQuality = q;
-    for (const slot of REQUIRED_SLOTS) {
+    for (const slot of DISPLAY_REQUIRED_SLOTS) {
       if (entry.build.parts[slot.key]) {
         entry.build.parts[slot.key].quality = q;
       }

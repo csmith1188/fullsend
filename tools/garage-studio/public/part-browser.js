@@ -1,12 +1,12 @@
 // Part Browser & Live Module File Editor for Garage Studio
 
 import {
-  ALL_SLOTS,
   QUALITIES,
   getRainforestPrice,
   getFaceSpaceSellPrice,
   getAdjustedEffects,
 } from '/shared/parts-data.js';
+import { DISPLAY_SLOTS } from '/shared/part-order.js';
 import {
   PART_CATEGORIES,
   SLOT_TO_CATEGORY,
@@ -193,7 +193,7 @@ export function initPartBrowser({ showToast, setStatus, onPartsChanged }) {
           <label class="field">
             <span>Slot</span>
             <select id="pe-slot">
-              ${ALL_SLOTS.map(
+              ${DISPLAY_SLOTS.map(
                 (s) => `<option value="${esc(s.key)}" ${s.key === part.slot ? 'selected' : ''}>${esc(s.key)} (${esc(s.label)})</option>`
               ).join('')}
             </select>

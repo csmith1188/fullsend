@@ -19,6 +19,7 @@ import {
   getTournamentLaps,
 } from '../public/src/track-data.js';
 import { computeBuildStats, getBuildColorIdx, checkBuildClassEligibility } from '../public/src/parts-data.js';
+import { sortSlotLabels } from '../public/src/part-order.js';
 import { detachRaceExtras } from '../public/src/race-extras.js';
 import {
   createRacer,
@@ -2080,7 +2081,7 @@ export function attachOnlineServer({
     if (!playerInfo.stats || !playerInfo.stats.isRaceReady) {
       sendJson(entry.ws, {
         type: 'queue_error',
-        error: `Build not race-ready! Missing: ${playerInfo.stats ? playerInfo.stats.missingRequired.join(', ') : 'parts'}. Visit Garage first.`,
+        error: `Build not race-ready! Missing: ${playerInfo.stats ? sortSlotLabels(playerInfo.stats.missingRequired).join(', ') : 'parts'}. Visit Garage first.`,
       });
       return;
     }

@@ -3,16 +3,14 @@
 - therefore, more dirt/intregity/climb resistance
 - then more tests in race lab
 
-
 # Test
 - Wall remove/height
 - Add bots
 
 # Bugs
 - Login tab behavior
-- 4:3 rain overlay strips
-- Selecting the bottom row in a shop menu causes it to flicker up and down.
-- Allow loaded cargo to be removed from garage ()
+- Lagging when finishing a race
+- Unwanted Engine noises (wind noise on high rpm/speed, popping on turbo/super), dirt noises
 
 # Parts
 - add parts in from return (tires, yse, cage effects)
@@ -22,15 +20,8 @@
 
 # Features
 - Debug. enter "pratice"
-- Finish Master Map
-- Finish all Green Circles
-  - Velocity flats dirt trail
-  - Grand Endurance
-  - Switchback Gorge
-- Finish all Blue Squares
-- Finish all Black Diamonds
-- Hell
 - Have to pick up builds from neighborhood (need to finish master map first)
+- Balance parts prices.
 
 - Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
 - Select car per race (last map opposite of hell race so it requires an all rounder)
@@ -53,15 +44,28 @@
 	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
 
 # Maps
+- Rectangular maps
+- Finish Master Map
+- Finish all Green Circles
+  - Velocity flats dirt trail
+- Finish all Blue Squares
+    - Hourglass pass punch instead of jump
+- Finish all Black Diamonds
+- Hell
+- huge jump and cheers
+- Higher cups, all dirt all road to force changing vehicles
+- Higher cups, more mistakes and OOB to disqualify cars
 - Stadium Lights. Stadium stands
 - Switchback mountain (initial d style) with steep shortcuts
 - Rally forest
 - Lake in center/one edge of map with bridge
-- Star cross
+- Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
 - Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
 - Large puddles S curve with snorkel shortcut
+- combat map. no straightways. tight turns
 
 # Ideas
+- Need more reasons to rush around town. Uber deliveries? NPC schedules?
 - Mark will lend you high end car so you know what you're getting into
 - Netscape dialup browser
 - Email for announcements, sales, and meme chains

@@ -6,6 +6,7 @@ import { SCREEN_W, SCREEN_H } from './screen-mode.js';
 import { TOTAL_LAPS, SPEED_TO_MPH, isVehicleDead } from './config.js';
 import {
   drawCenterAlerts,
+  drawCompactRankings,
   drawLapBanner,
   drawPanel,
   drawRadioPortrait,
@@ -27,6 +28,12 @@ import {
 const F1 = '700 8px "Courier New", monospace';
 const F2 = '700 16px "Courier New", monospace';
 const F3 = '700 24px "Courier New", monospace';
+
+/** The held Select / Tab race info in 400x300 (RACE_INFO_WIDE in hud.js explains it). */
+export const RACE_INFO_43 = Object.freeze({
+  list: Object.freeze({ x: 6, y: 47, w: 140 }),
+  map: Object.freeze({ x: 266, y: 166, size: 128 }),
+});
 
 function text(ctx, str, x, y, color, font = F1, align = 'left') {
   ctx.font = font;
@@ -123,11 +130,14 @@ function drawDash(ctx, r, x, y, raceTime, { compact = false, driveKey = '' } = {
   else if (!compact) text(ctx, 'RPM x1000', colX, noteY, '#8fabd3');
 }
 
-/** Minimap with the track name and weather above it. */
+/** Minimap with the track name and weather above it. Only the tags while the menus draw the big map. */
 function drawMinimap(ctx, state, assets, mx, my, size, weather, dotFor, compact) {
-  drawPanel(ctx, mx - 3, my - 3, size + 6, size + 6);
-  ctx.drawImage(assets.minimapCanvas, mx, my, size, size);
-  let top = my - 3;
+  const expanded = !compact && Boolean(state.raceInfoExpanded);
+  if (!expanded) {
+    drawPanel(ctx, mx - 3, my - 3, size + 6, size + 6);
+    ctx.drawImage(assets.minimapCanvas, mx, my, size, size);
+  }
+  let top = expanded ? RACE_INFO_43.map.y : my - 3;
   const name = state.track && state.track.mapDef ? state.track.mapDef.name : '';
   const right = mx + size + 3;
   const tag = (str, color) => {
@@ -139,6 +149,8 @@ function drawMinimap(ctx, state, assets, mx, my, size, weather, dotFor, compact)
   };
   if (name) tag(name, '#dce8ff');
   if (weather) tag(compact ? weather.compactBadge : weather.badge, weather.color);
+
+  if (expanded) return;
 
   const trackSize = state.track ? state.track.getSize() : 1024;
   for (const r of state.racers) {
@@ -217,6 +229,8 @@ export function renderHUD43(ctx, state, assets) {
   ctx.textBaseline = 'top';
   portrait(ctx, state, assets, 'p1', SCREEN_H, 150);
   drawStatusCard(ctx, state, player, sessionMode, totalLaps);
+  // On touch it sits between the tilt and handbrake buttons.
+  drawCompactRankings(ctx, state, 6, state.mobileControls ? 78 : 47, { w: 68, rowH: 10, font: F1, textY: 2 });
   drawRearviewMirror(ctx, player, racers, assets, { x: 138, y: 6, w: 138, h: 38 }, false, state.track, viewLighting(state));
 
   const dnfs = Array.isArray(state.dnfAnnouncements) ? Math.min(2, state.dnfAnnouncements.length) : 0;

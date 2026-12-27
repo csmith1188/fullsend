@@ -13,6 +13,11 @@
 // damage change it live. `capabilities.exhaustSound: 'classic'` (opt_exhaust) overrides all of it
 // with the original shared voice (EngineVoice in audio.js). Broken parts drop out because
 // capabilities are compiled from intact parts only.
+//
+// Boost is a layer of its own (BOOST_SOUND + each profile's `boost`): an rpm-locked whine that
+// pulses with the cylinders, a combustion roar that climbs with road speed, harder firing pulses,
+// a kick when it lights and a purge hiss with crackle when it stops. Road speed matters because
+// game rpm stops at redline while a boosted car keeps accelerating.
 
 // Game rpm (physics `racer.rpm`): 0.14 at idle, 1.0 at redline, a little over when over-revved.
 export const GAME_IDLE_RPM = 0.14;
@@ -28,6 +33,22 @@ export const PULSE_OUTPUT_RMS = 0.2;
 // The classic voice's own pre-gain RMS over the same drive is 0.4734: the game voice multiplies
 // pulse output by this so both voices sit at the same loudness under the same volume.
 export const CLASSIC_MATCH_GAIN = 0.4734 / PULSE_OUTPUT_RMS;
+
+// Boost layer mix. Levels are relative to the engine's own loudness (PULSE_OUTPUT_RMS / level), so
+// every engine's boost sits equally far above it. Per-engine character is the profile's `boost`:
+// order = whine cycles per crank revolution, roar = roar band centre (Hz) at a standstill.
+export const BOOST_SOUND = Object.freeze({
+  attack: 0.07, release: 0.2, // seconds
+  pulse: 0.35, // extra firing-pulse size
+  whine: 0.85, // whine level
+  whineSpeed: 0.35, // whine pitch gained from standstill to rated top speed
+  roar: 1.5, roarSpeed: 1.6, // roar level; band centre gained by rated top speed
+  kick: 1.3, kickTau: 0.12,
+  purge: 1.6, purgeTau: 0.16,
+  crackle: 0.3, // chance of a pop per firing event at the start of a purge
+});
+export const MAX_SPEED_NORM = 2;
+
 export const ENGINE_SOUND_PROFILES = Object.freeze({
   inline4: Object.freeze({
     label: 'Inline-4',
@@ -40,6 +61,7 @@ export const ENGINE_SOUND_PROFILES = Object.freeze({
     rasp: 0.10,
     cutBase: 2600, cutLoad: 3200,
     pops: 0, clatter: 0, turbo: 0, blower: 0,
+    boost: { order: 8, roar: 900 },
     level: 0.6145,
   }),
   v6: Object.freeze({
@@ -53,6 +75,7 @@ export const ENGINE_SOUND_PROFILES = Object.freeze({
     rasp: 0.05,
     cutBase: 1900, cutLoad: 2600,
     pops: 0, clatter: 0, turbo: 0, blower: 0,
+    boost: { order: 7.5, roar: 720 },
     level: 0.4638,
   }),
   v8: Object.freeze({
@@ -68,6 +91,7 @@ export const ENGINE_SOUND_PROFILES = Object.freeze({
     rasp: 0.03,
     cutBase: 1250, cutLoad: 2700,
     pops: 0.05, clatter: 0, turbo: 0, blower: 0,
+    boost: { order: 6, roar: 480 },
     level: 0.4043,
   }),
   diesel: Object.freeze({
@@ -80,6 +104,7 @@ export const ENGINE_SOUND_PROFILES = Object.freeze({
     rasp: 0,
     cutBase: 900, cutLoad: 1700,
     pops: 0, clatter: 0.55, turbo: 1, blower: 0,
+    boost: { order: 9, roar: 380 },
     level: 0.3642,
   }),
 });
@@ -144,6 +169,7 @@ class Biquad {
  * One engine voice. render(out, start, end, controls) adds nothing outside [start, end) and
  * holds controls constant over the block (k-rate), as the AudioWorklet does.
  * controls: rpm (normalized 0..1.1, see gameRpmToNorm), throttle 0..1, boost 0/1,
+ * speed (road speed / rated top speed, 0..MAX_SPEED_NORM; only the boost layer uses it),
  * damage 0..1, pitch (rate multiplier: Doppler, rival spread), muffle (cutoff multiplier, distance).
  */
 export class PulseEngineSynth {
@@ -156,6 +182,12 @@ export class PulseEngineSynth {
     this.clatBp = new Biquad().set('bp', 2800, 2.5, sampleRate);
     this.popBp = new Biquad().set('bp', 1700, 0.9, sampleRate);
     this.bovBp = new Biquad().set('bp', 4200, 0.8, sampleRate);
+    this.roarBp = new Biquad().set('bp', 900, 1.1, sampleRate);
+    this.purgeBp = new Biquad().set('bp', 5200, 0.7, sampleRate);
+    this.boostAttack = 1 - Math.exp(-1 / (BOOST_SOUND.attack * sampleRate));
+    this.boostRelease = 1 - Math.exp(-1 / (BOOST_SOUND.release * sampleRate));
+    this.kickDecay = Math.exp(-1 / (BOOST_SOUND.kickTau * sampleRate));
+    this.purgeDecay = Math.exp(-1 / (BOOST_SOUND.purgeTau * sampleRate));
     this.clatDecay = Math.exp(-1 / (0.004 * sampleRate));
     this.popDecay = Math.exp(-1 / (0.012 * sampleRate));
     this.bovDecay = Math.exp(-1 / (0.32 * sampleRate));
@@ -171,6 +203,7 @@ export class PulseEngineSynth {
     this.lobeY = 0; this.fY1 = [0, 0]; this.fY2 = [0, 0]; this.fX1 = [0, 0];
     this.clatEnv = 0; this.popEnv = 0; this.spool = 0; this.bov = 0; this.prevThrottle = 0;
     this.turboPh = 0; this.blowerPh = 0; this.load = 0; this.lpCount = 0;
+    this.boostEnv = 0; this.boostPh = 0; this.kick = 0; this.purge = 0; this.prevBoost = 0; this.fireEnv = 0;
   }
 
   rand() {
@@ -200,6 +233,7 @@ export class PulseEngineSynth {
     const r = c.rpm > 0 ? c.rpm : 0;
     const throttle = c.throttle || 0;
     const boost = c.boost ? 1 : 0;
+    const speed = Math.min(MAX_SPEED_NORM, Math.max(0, c.speed || 0));
     const damage = c.damage || 0;
     const pitch = c.pitch || 1;
     const muffle = c.muffle || 1;
@@ -215,22 +249,36 @@ export class PulseEngineSynth {
     const spoolTarget = p.turbo && !offThrottle ? Math.min(1.2, Math.pow(Math.min(r, 1), 1.4) * (0.6 + 0.4 * throttle) + boost * 0.2) : 0;
     if (p.turbo && this.prevThrottle > 0.05 && offThrottle && this.spool > 0.35) this.bov += this.spool;
     this.prevThrottle = throttle;
+    // Boost layer: whine locked to the crank, both parts climbing with road speed
+    const B = BOOST_SOUND;
+    const boostUnit = PULSE_OUTPUT_RMS / p.level; // the engine's own loudness before the output gain
+    const boostInc = (cycleHz * 2 * p.boost.order * (1 + B.whineSpeed * speed)) / sr;
+    const roarHz = p.boost.roar * (1 + B.roarSpeed * speed + 0.5 * r) * pitch;
+    const fireDecay = Math.exp(-cycleHz * n * 1.6 / sr);
+    if (boost && !this.prevBoost) this.kick = 1 - this.boostEnv;
+    if (!boost && this.prevBoost) this.purge = Math.max(this.purge, this.boostEnv);
+    this.prevBoost = boost;
+    if (boost || this.boostEnv > 1e-4) this.roarBp.set('bp', Math.min(7000, roarHz), 1.1, sr);
     const fc = this.fCoef;
     const f0 = fc[0], f1 = fc[1];
 
     for (let i = start; i < end; i++) {
       this.load += (loadTarget - this.load) * this.loadCoef;
       const load = this.load;
+      this.boostEnv += (boost - this.boostEnv) * (boost ? this.boostAttack : this.boostRelease);
+      const bEnv = this.boostEnv;
       this.cyclePhase += inc;
       let x = 0;
       while (this.cyclePhase >= this.nextEvent) {
         const ev = p.pattern[this.evIdx];
         if (this.evIdx === 0) this.cycleAmp = 1 + (this.rand() * 2 - 1) * idleLope;
         if (!(misfire > 0 && this.rand() < misfire)) {
-          x += ev.a * this.cycleAmp * (1 + (this.rand() * 2 - 1) * jitter) * (0.45 + 0.55 * load + 0.25 * r);
+          x += ev.a * this.cycleAmp * (1 + (this.rand() * 2 - 1) * jitter) * (0.45 + 0.55 * load + 0.25 * r) * (1 + B.pulse * bEnv);
+          this.fireEnv = ev.a;
         }
         if (p.clatter) this.clatEnv += p.clatter * (1 - 0.45 * r) * (0.7 + 0.3 * Math.min(1, load));
         if (p.pops && offThrottle && r > 0.3 && this.rand() < p.pops * r) this.popEnv += 0.9 + this.rand() * 0.8;
+        if (this.purge > 0.1 && this.rand() < B.crackle * this.purge) this.popEnv += 0.8 + this.rand() * 0.9;
         this.evIdx++;
         if (this.evIdx >= n) { this.evIdx = 0; this.cyclePhase -= 1; }
         this.nextEvent = this.evIdx / n + p.pattern[this.evIdx].dt;
@@ -253,7 +301,7 @@ export class PulseEngineSynth {
       const noise = this.rand() * 2 - 1;
       if (raspAmt) s += this.raspBp.run(noise) * raspAmt * Math.min(1.3, load) * (0.3 + r) * muffle;
       if (p.clatter) { s += this.clatBp.run(noise) * this.clatEnv * 1.4 * muffle; this.clatEnv *= this.clatDecay; }
-      if (p.pops) { s += this.popBp.run(noise) * this.popEnv * 1.6; this.popEnv *= this.popDecay; }
+      if (p.pops || this.popEnv > 1e-4) { s += this.popBp.run(noise) * this.popEnv * 1.6; this.popEnv *= this.popDecay; }
       if (p.turbo) {
         this.spool += (spoolTarget - this.spool) * (spoolTarget > this.spool ? this.boostUp : this.boostDown);
         this.turboPh += (1600 + this.spool * 4800) / sr;
@@ -268,6 +316,18 @@ export class PulseEngineSynth {
         const ph = 2 * Math.PI * this.blowerPh;
         s += (Math.sin(ph) + 0.3 * Math.sin(2 * ph)) * 0.035 * p.blower * (0.3 + 0.7 * Math.min(1, load)) * (0.3 + r) * muffle;
       }
+      if (bEnv > 1e-4) {
+        this.boostPh += boostInc;
+        if (this.boostPh >= 1) this.boostPh -= 1;
+        const ph = 2 * Math.PI * this.boostPh;
+        const throb = 0.55 + 0.45 * this.fireEnv; // each firing pushes the whine and the roar
+        const whine = (Math.sin(ph) + 0.45 * Math.sin(2 * ph) + 0.2 * Math.sin(3 * ph)) * B.whine * (0.55 + 0.45 * Math.min(1, r));
+        const roar = this.roarBp.run(noise) * B.roar * (0.7 + 0.3 * Math.min(1, speed) + B.kick * this.kick);
+        s += (whine + roar) * throb * bEnv * boostUnit * muffle;
+        this.kick *= this.kickDecay;
+      }
+      this.fireEnv *= fireDecay;
+      if (this.purge > 1e-4) { s += this.purgeBp.run(noise) * this.purge * B.purge * boostUnit * muffle; this.purge *= this.purgeDecay; }
       out[i] = Math.tanh(s * p.level);
     }
   }

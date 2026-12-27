@@ -6,18 +6,21 @@ import {
   LATE_NIGHT_MORNING_HOUR,
   DAY_START_HOUR,
   WEATHER_FORECAST_VERSION,
+  calendarHasDelivery,
+  calendarWeatherId,
 } from '../public/src/career-calendar.js';
 import {
   makeDefaultPlayerSave,
   advanceCareerDayOnState,
   advanceCareerMinutesOnState,
+  deliverDueShipmentsToState,
   recordTowOnState,
 } from '../server/player-service.mjs';
 
 // Daily rain is a random roll, so the general checks ignore it (covered separately below).
 const kinds = (state) => (state.career.morningReport?.events || [])
   .map((e) => e.kind)
-  .filter((k) => k !== 'rainToday');
+  .filter((k) => k !== 'rainToday' && k !== 'stormToday');
 const allKinds = (state) => (state.career.morningReport?.events || []).map((e) => e.kind);
 
 // Old saves without the new fields still load.
@@ -128,6 +131,36 @@ const allKinds = (state) => (state.career.morningReport?.events || []).map((e) =
   advanceCareerDayOnState(state); // -> June 3 (dry), unacked rain item dropped as stale
   assert.equal(state.career.weatherForecast[0].rain, false);
   assert.ok(!allKinds(state).includes('rainToday'));
+}
+
+// Calendar history: past weather and deliveries stay after the day rolls and a save round trip.
+{
+  const state = makeDefaultPlayerSave();
+  state.career.hour = 20;
+  state.career.weatherForecast = [
+    { month: 6, day: 1, yearOffset: 0, rain: true, storm: true },
+    { month: 6, day: 2, yearOffset: 0, rain: true },
+    { month: 6, day: 3, yearOffset: 0, rain: false },
+  ];
+  const part = makeDefaultPlayerSave().builds[0].parts.engine;
+  state.career.pendingShipments = [{
+    id: 'ship1', kind: 'part', payload: part, arriveMonth: 6, arriveDay: 2, arriveYearOffset: 0,
+  }];
+  const on = (day) => ({ month: 6, day, yearOffset: 0 });
+  assert.equal(calendarHasDelivery(state.career, on(2)), true);
+  advanceCareerDayOnState(state); // -> June 2
+  state.career.hour = 12;
+  assert.equal(deliverDueShipmentsToState(state).delivered.length, 1);
+  assert.equal(state.career.pendingShipments.length, 0);
+  assert.equal(calendarHasDelivery(state.career, on(2)), true); // still shown on the day itself
+  advanceCareerDayOnState(state); // -> June 3
+  const career = sanitizeCareer(JSON.parse(JSON.stringify(state.career)));
+  assert.equal(calendarWeatherId(career, on(1)), 'storm');
+  assert.equal(calendarWeatherId(career, on(2)), 'rain');
+  assert.equal(calendarWeatherId(career, on(3)), 'clear');
+  assert.equal(calendarWeatherId(career, on(20)), null);
+  assert.equal(calendarHasDelivery(career, on(2)), true);
+  assert.equal(calendarHasDelivery(career, on(1)), false);
 }
 
 console.log('morning report checks passed');

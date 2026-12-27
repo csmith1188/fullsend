@@ -11,7 +11,7 @@ import { MAX_TERRAIN_HEIGHT, SCENERY_TYPES } from './track-data.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { viewRollTransform } from './screen-project.js';
 import { trailerWorldPose } from './physics.js';
-import { snowCoverSheet } from './weather-look.js';
+import { scatter01, snowCoverSheet } from './weather-look.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTexturePixels } from './structure-textures.js';
 import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
@@ -586,16 +586,16 @@ export class Mode7Renderer {
       ? (vpH < SCREEN_H * 0.75 ? 110 : 190)
       : (vpH < SCREEN_H * 0.75 ? 56 : 96);
     const driftX = (camAngle * (storm ? 46 : 28)) % vpW;
+    const dropSpanY = vpH + 8;
     ctx.save();
     for (let i = 0; i < flakeCount; i++) {
-      const seed = (i * 2654435761) >>> 0;
-      const layer = (seed & 3) === 0 ? 1 : 0;
+      const layer = (i & 3) === 0 ? 1 : 0;
       const speed = storm ? (layer ? 150 : 95) : (layer ? 78 : 48);
       const sway = Math.sin(timeSec * (storm ? 2.4 : 1.4) + i) * (layer ? 7 : 4);
-      const baseX = ((seed >>> 4) % vpW) + driftX + sway;
-      const baseY = ((seed >>> 14) % vpH) + timeSec * speed;
+      const baseX = scatter01(i * 2) * vpW + driftX + sway;
+      const baseY = scatter01(i * 2 + 1) * dropSpanY + timeSec * speed;
       const x = ((baseX % vpW) + vpW) % vpW;
-      const y = ((baseY % (vpH + 8)) + (vpH + 8)) % (vpH + 8) - 4;
+      const y = (baseY % dropSpanY) - 4;
       const size = storm ? (layer ? 2.4 : 1.6) : (layer ? 1.8 : 1.2);
       ctx.fillStyle = layer ? 'rgba(244, 250, 255, 0.86)' : 'rgba(220, 234, 246, 0.55)';
       ctx.fillRect(x, y, size, size);
@@ -608,18 +608,18 @@ export class Mode7Renderer {
       ? (vpH < SCREEN_H * 0.75 ? 92 : 156)
       : (vpH < SCREEN_H * 0.75 ? 48 : 84);
     const driftX = (camAngle * (storm ? 78 : 55)) % vpW;
+    const dropSpanY = vpH + 16;
     ctx.save();
     ctx.lineWidth = storm ? 1.6 : 1;
     for (let i = 0; i < dropCount; i++) {
-      const seed = (i * 2654435761) >>> 0;
-      const layer = (seed & 3) === 0 ? 1 : 0; // foreground vs background streaks
+      const layer = (i & 3) === 0 ? 1 : 0; // foreground vs background streaks
       const speed = storm ? (layer ? 560 : 390) : (layer ? 420 : 290);
       const len = storm ? (layer ? 16 : 11) : (layer ? 11 : 7);
       const slant = storm ? (layer ? -4.4 : -3.1) : (layer ? -3.2 : -2.2);
-      const baseX = ((seed >>> 4) % vpW) + driftX;
-      const baseY = ((seed >>> 14) % vpH) + timeSec * speed;
+      const baseX = scatter01(i * 2) * vpW + driftX;
+      const baseY = scatter01(i * 2 + 1) * dropSpanY + timeSec * speed;
       const x = ((baseX % vpW) + vpW) % vpW;
-      const y = ((baseY % (vpH + 16)) + (vpH + 16)) % (vpH + 16) - 8;
+      const y = (baseY % dropSpanY) - 8;
       ctx.strokeStyle = storm
         ? (layer ? 'rgba(214, 230, 255, 0.58)' : 'rgba(176, 206, 240, 0.36)')
         : (layer ? 'rgba(205, 228, 255, 0.42)' : 'rgba(175, 208, 242, 0.25)');

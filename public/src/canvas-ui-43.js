@@ -9,6 +9,11 @@ import {
   CanvasMenuUI,
   COL,
   GARAGE_RADIAL_SLOTS,
+  expandedLapText,
+  expandedRaceLists,
+  expandedRowLook,
+  expandedRowNote,
+  shortRacerName,
 } from './canvas-ui.js';
 import { SCREEN_43_W as W, SCREEN_43_H as H } from './screen-mode.js';
 import { installPixelText } from './pixel-text.js';
@@ -45,15 +50,15 @@ import {
   getInstalledPartsForSlot,
   buildOptionSlotCount,
   checkPartInstall,
-  RAINFOREST_CATEGORIES,
-  expandShopCatalog,
   GARAGE_BAY_CAPACITY,
   CHASSIS_GARAGE_SPACE,
   PART_GARAGE_SPACE,
   MAX_GARAGE_BAYS,
 } from './parts-data.js';
+import { DISPLAY_REQUIRED_SLOTS, SHOP_CATEGORIES, listShopItems } from './part-order.js';
 import { LIVERY_COLORS } from './garage.js';
-import { formatTime, ordinal } from './hud.js';
+import { formatTime, hasRankings, ordinal } from './hud.js';
+import { RACE_INFO_43 } from './hud-43.js';
 import { parseQuizMarkdown } from './markdown.js';
 
 // Pixel font sizes: 8 px draws at 1x (7 px caps), 16 px at 2x, 24 px at 3x, 44 px at 5x; 900 is bold.
@@ -1602,7 +1607,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
         const options = getInstalledPartsForSlot(l.build, 'options');
         this._text(ctx, `${l.stats.isRaceReady ? 'COMPLETE' : `MISSING ${missing}`} • ${REQUIRED_SLOTS.length - missing}/${REQUIRED_SLOTS.length} REQ • ${options.length}/${buildOptionSlotCount(l.build)} OPT`,
           x + 5, y + 44, l.stats.isRaceReady ? COL.green : '#ff8c8c', { maxW: w - 10 });
-        const tiles = [...REQUIRED_SLOTS.map((s) => getInstalledPartsForSlot(l.build, s.key)[0] || null), ...options];
+        const tiles = [...DISPLAY_REQUIRED_SLOTS.map((s) => getInstalledPartsForSlot(l.build, s.key)[0] || null), ...options];
         const max = Math.floor((w - 6) / 18);
         tiles.slice(0, max).forEach((inst, ti) => {
           const px = x + 4 + ti * 18;
@@ -1669,7 +1674,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     });
     // Two rows of tabs, each wide enough for its label, spread over the full width.
     ctx.font = F1;
-    [RAINFOREST_CATEGORIES.slice(0, 6), RAINFOREST_CATEGORIES.slice(6)].forEach((row, r) => {
+    [SHOP_CATEGORIES.slice(0, 6), SHOP_CATEGORIES.slice(6)].forEach((row, r) => {
       const widths = row.map((c) => ctx.measureText(c.label).width);
       const pad = (W - 12 - 3 * (row.length - 1) - widths.reduce((a, b) => a + b, 0)) / row.length;
       let x = 6;
@@ -1683,7 +1688,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       });
     });
 
-    const items = expandShopCatalog(vm.rfCategory, vm.shopProfile);
+    const items = listShopItems(vm.rfCategory, vm.shopProfile);
     const mult = shop.priceMult || 1;
     const pending = Array.isArray(vm.pendingShipments) ? vm.pendingShipments : [];
     const infoY = 60;
@@ -2437,6 +2442,10 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       this._renderWorldMapOverlay(ctx, vm, rs);
       return;
     }
+    if (rs.expanded) {
+      this._renderExpandedRaceInfo(ctx, vm, rs);
+      return;
+    }
     this._drawFrame(ctx, 2, 2, W - 4, H - 4);
     const ti = rs.isTournament ? rs.tournamentInfo : null;
     const title = ti ? `${rs.isOnline ? 'ONLINE ' : ''}${ti.cupName} • RD ${ti.round + 1}/${ti.totalRounds}`
@@ -2504,6 +2513,63 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       panel(y + panelH + 3, 'TOURNAMENT', 'OVERALL PTS', standings, 20, (r, mid, gone, dim) => rightText(gone ? `${r.points} PTS • LEFT` : `${r.points} PTS`, mid, gone ? dim : r.rank === 1 ? COL.gold : TEXT_SOFT));
     }
     this._raceMap(ctx, vm, rs, racers, 217, y, W - 7 - 217, 4);
+  }
+
+  /** Select / Tab held while racing: the lists on the left and a bigger map in its corner. */
+  _renderExpandedRaceInfo(ctx, vm, rs) {
+    const { list, map } = RACE_INFO_43;
+    this._raceMap(ctx, vm, rs, rs.racers || [], map.x, map.y, map.size, 3);
+    if (!hasRankings(rs.sessionMode, rs.racers)) return;
+    const { racers, points, title, pointsTitle } = expandedRaceLists(rs);
+    const { x, y, w } = list;
+    const right = x + w - 4;
+    const rowH = points.length ? 10 : 13;
+    const section = (top, head, headRight, rows, drawRight) => {
+      const h = 12 + rows.length * rowH + 1;
+      this._drawFlat(ctx, x, top, w, h);
+      if (headRight) this._text(ctx, headRight, right, top + 3, TEXT_DIM, { align: 'right' });
+      this._text(ctx, head, x + 4, top + 3, COL.gold, { maxW: w - 8 - (headRight ? 24 : 0) });
+      rows.forEach((r, i) => {
+        const ry = top + 12 + i * rowH;
+        const mid = ry + (rowH - 1) / 2;
+        const { gone, own, place, placeColor, nameColor } = expandedRowLook(r);
+        if (own) {
+          ctx.fillStyle = 'rgba(53, 208, 255, 0.24)';
+          ctx.fillRect(x + 1, ry, w - 2, rowH);
+        }
+        this._text(ctx, place.replace(/\D+$/, '') || (gone ? '-' : 'X'), x + 4, mid, placeColor, { base: 'middle' });
+        ctx.fillStyle = `rgb(${(r.color || [180, 200, 230]).slice(0, 3).join(',')})`;
+        ctx.fillRect(x + 12, Math.round(mid - 2), 4, 5);
+        const used = drawRight(r, mid, gone);
+        this._text(ctx, shortRacerName(r.name), x + 19, mid, nameColor, { base: 'middle', maxW: right - used - 4 - (x + 19) });
+      });
+      return top + h;
+    };
+    const put = (str, mid, color) => {
+      this._text(ctx, str, right, mid, color, { align: 'right', base: 'middle' });
+      return ctx.measureText(str).width;
+    };
+    const next = section(y, title, '', racers, (r, mid, gone) => {
+      const note = expandedRowNote(r, gone);
+      if (note) return put(note.text, mid, note.color);
+      const hp = r.integrity / 100;
+      this._bar(ctx, right - 16, Math.round(mid - 2), 16, 5, hp, hp > 0.55 ? COL.green : hp > 0.28 ? COL.gold : COL.red);
+      const lap = expandedLapText(r, rs.totalLaps);
+      this._text(ctx, lap, right - 19, mid, TEXT_SOFT, { align: 'right', base: 'middle' });
+      return 19 + ctx.measureText(lap).width;
+    });
+    if (points.length) {
+      section(next + 2, pointsTitle, 'PTS', points, (r, mid, gone) => put(String(r.points), mid, gone ? TEXT_DIM : r.rank === 1 ? COL.gold : TEXT_SOFT));
+    }
+  }
+
+  /** See-through panel for info drawn over the live race. */
+  _drawFlat(ctx, x, y, w, h) {
+    ctx.fillStyle = 'rgba(8, 14, 26, 0.86)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = '#2d4c94';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
   }
 
   _renderDevConsole(ctx, dc) {

@@ -223,6 +223,12 @@ function fbmNoise2D(x, y, scale = 18, seed = 0) {
   return clamp(n1 * 0.68 + n2 * 0.32, -1, 1);
 }
 
+const PIT_STRIPE_LIGHT = [255, 138, 240];
+const PIT_STRIPE_DARK = [216, 78, 236];
+const PIT_EDGE_RGB = [255, 255, 255];
+const PIT_STRIPE_LEN = 4; // px along the strip per stripe
+const PIT_EDGE_WIDTH = 2; // px of white line inside each edge
+
 /**
  * Synthesize textured visual pixel RGB for a given surface type at world (x, y),
  * matching the visual aesthetic of tools/generate-assets.mjs.
@@ -303,11 +309,9 @@ export function sampleVisualTextureRGB(surfaceType, x, y) {
       break;
     }
     case SURFACE_TYPES.PIT_STRIP: {
-      // Purple and magenta horizontal stripes
-      const stripe = ((y >> 2) & 1) === 0;
-      r = stripe ? 245 : 142;
-      g = stripe ? 58 : 30;
-      b = stripe ? 218 : 178;
+      // Freehand painting has no direction, so its stripes follow the map rows. Stamped strips
+      // run theirs across the spline instead (stampPitStripToTrackLayers).
+      [r, g, b] = ((y >> 2) & 1) === 0 ? PIT_STRIPE_LIGHT : PIT_STRIPE_DARK;
       break;
     }
     case SURFACE_TYPES.START_FINISH: {
@@ -2607,6 +2611,7 @@ export function removeSplineWallHeights(state, target = 'main') {
  * - target = 'all': stamps full canvas (main + all branches + OOB outside) for new starter maps.
  * - target = 'main': stamps ONLY the main spline corridor onto existing layers.
  * - target = 'branch:<idx>': stamps ONLY that specific branch spline corridor onto existing layers.
+ * Single-spline dirt track stamps keep the ground beside the road instead of painting a shoulder.
  */
 export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVEMENT, target = 'all', options = {}) {
   const { width: w, height: h, mapDef } = state;
@@ -2768,6 +2773,18 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
           sType = shoulder.surfaceType;
           visRGB = shoulder.visualRGB;
 
+          // A dirt track has no shoulder of its own: the ground already there stays and the road
+          // edge fades into it. The painted shoulder phases in as the mix leaves the dirt track
+          // range. An old wall is still replaced, and out of bounds keeps its look but becomes
+          // drivable run-off.
+          const shoulderPaint = existingSurf === SURFACE_TYPES.WALL
+            ? 1
+            : clamp((Math.abs(hit.terrainMix - 0.5) - 0.25) / 0.1, 0, 1);
+          if (shoulderPaint < 1) {
+            visRGB = [0, 1, 2].map((c) => Math.round(mapData[idx + c] + (visRGB[c] - mapData[idx + c]) * shoulderPaint));
+            if (shoulderPaint < 0.5 && existingSurf !== SURFACE_TYPES.OUT_OF_BOUNDS) sType = existingSurf;
+          }
+
           // Optional edge stripes / dirt markers right outside the road edge (DIRT_TRACK stays solid)
           const roadSurfForEdge = hit.terrainMix < 0.25
             ? SURFACE_TYPES.PAVEMENT
@@ -2794,7 +2811,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
 
           // Blend off-track visual edges smoothly into existing grass/offroad at branch mouths & outer overlaps
           const onExistingOfftrack = existingSurf === SURFACE_TYPES.GRASS || existingSurf === SURFACE_TYPES.OFFROAD;
-          if (onExistingOfftrack && isBranch) {
+          if (onExistingOfftrack && isBranch && shoulderPaint > 0) {
             const endAlpha = clamp(Math.min(hit.param, 1 - hit.param) / 0.08, 0, 1);
             visAlpha = endAlpha;
             if (visAlpha < 0.5) {
@@ -2956,7 +2973,8 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
 
 /**
  * Stamp a single pit strip (by index in mapDef.pitStrips) onto the visual + surface layers.
- * Paints SURFACE_TYPES.PIT_STRIP on the surface layer and purple/magenta horizontal stripes on the visual layer.
+ * Paints SURFACE_TYPES.PIT_STRIP on the surface layer on the visual layer: magenta/purple
+ * stripes across the strip (perpendicular to its spline, so they turn with it) and white edge lines.
  */
 export function stampPitStripToTrackLayers(state, pitIdx) {
   const { width: w, height: h, mapDef } = state;
@@ -3026,8 +3044,17 @@ export function stampPitStripToTrackLayers(state, pitIdx) {
     }
   }
 
-  const segs = buildSplineSegments(pts, false, halfWid, halfWid, 0, 0);
+  const segs = buildSplineSegments(pts, false, halfWid, halfWid, 0, 0).filter((s) => s.invLen2 > 0);
   if (segs.length === 0) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+  const firstSeg = segs[0];
+  const lastSeg = segs[segs.length - 1];
+
+  // Distance along the strip, carried on straight past both ends so the rounded caps keep striping.
+  const stripArcAt = (hit, x, y) => {
+    const s = hit.arcLen <= firstSeg.arcA ? firstSeg : (hit.arcLen >= lastSeg.arcB ? lastSeg : null);
+    if (!s) return hit.arcLen;
+    return hit.arcLen + ((x - hit.cx) * s.vx + (y - hit.cy) * s.vy) * Math.sqrt(s.invLen2);
+  };
 
   let minX = w - 1;
   let minY = h - 1;
@@ -3061,7 +3088,12 @@ export function stampPitStripToTrackLayers(state, pitIdx) {
       surfData[idx + 2] = sRGB[2];
       surfData[idx + 3] = 255;
 
-      const [vr, vg, vb] = sampleVisualTextureRGB(SURFACE_TYPES.PIT_STRIP, x, y);
+      let rgb = PIT_EDGE_RGB;
+      if (hit.dist <= halfWid - PIT_EDGE_WIDTH) {
+        const stripe = Math.floor(stripArcAt(hit, x, y) / PIT_STRIPE_LEN);
+        rgb = (stripe & 1) === 0 ? PIT_STRIPE_LIGHT : PIT_STRIPE_DARK;
+      }
+      const [vr, vg, vb] = rgb;
       mapData[idx] = vr;
       mapData[idx + 1] = vg;
       mapData[idx + 2] = vb;

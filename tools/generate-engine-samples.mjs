@@ -47,6 +47,8 @@ function makeScript(rev, { boostFrom = Infinity } = {}) {
   const rpm = new Float32Array(N);
   const thr = new Float32Array(N);
   const bst = new Uint8Array(N);
+  const spd = new Float32Array(N); // road speed / rated top speed: rpm through the gear's speed range
+  const gearTop = [0, 0.3, 0.52, 0.76, 1];
   let r = 0;
   let gear = 1;
   let pulling = false;
@@ -69,20 +71,22 @@ function makeScript(rev, { boostFrom = Infinity } = {}) {
       if (r < 0) r = 0;
     }
     rpm[i] = r;
+    // a boosted car at redline in top gear keeps gaining speed, as in the game
+    if (t >= 3.6) spd[i] = r * gearTop[gear] * (t >= boostFrom && t < 8.4 ? 1 + 0.12 * (t - boostFrom) : 1);
     thr[i] = throttle;
     bst[i] = t >= boostFrom && t < 8.4 ? 1 : 0;
   }
-  return { rpm, thr, bst, N };
+  return { rpm, thr, bst, spd, N };
 }
 
 function renderPulse(profile, rev, { damage = 0, boostFrom } = {}) {
-  const { rpm, thr, bst, N } = makeScript(rev, { boostFrom });
+  const { rpm, thr, bst, spd, N } = makeScript(rev, { boostFrom });
   const out = new Float32Array(N);
   const synth = new PulseEngineSynth(SR, 12345);
   synth.setProfile(profile);
   for (let i = 0; i < N; i += BLOCK) {
     synth.render(out, i, Math.min(N, i + BLOCK), {
-      rpm: rpm[i], throttle: thr[i], boost: bst[i], damage, pitch: 1, muffle: 1,
+      rpm: rpm[i], throttle: thr[i], boost: bst[i], speed: spd[i], damage, pitch: 1, muffle: 1,
     });
   }
   return out;
@@ -171,7 +175,9 @@ const CLIPS = [
   { file: '4-diesel', label: 'Heavy Diesel (engine_diesel)', caps: { engineSound: 'diesel' } },
   { file: '5-inline4-turbo-intake', label: 'Inline-4 + Turbocharger + Cold Air Intake', caps: { engineSound: 'inline4', turboSound: true, intakeSound: true } },
   { file: '6-v8-supercharger', label: 'V8 + Supercharger', caps: { engineSound: 'v8', superchargerSound: true } },
-  { file: '7-v6-boost', label: 'V6, boost held from 6 s', caps: { engineSound: 'v6' }, boostFrom: 6 },
+  ...['inline4', 'v6', 'v8', 'diesel'].map((id) => (
+    { file: `7-boost-${id}`, label: `${ENGINE_SOUND_PROFILES[id].label}, boost held from 5 s to 8.4 s`, caps: { engineSound: id }, boostFrom: 5 }
+  )),
   { file: '8-v8-damaged', label: 'V8 at low integrity (misfires)', caps: { engineSound: 'v8' }, damage: 0.8 },
 ];
 

@@ -29,15 +29,16 @@ export const VALID_PART_SLOT_SET = new Set(VALID_PART_SLOTS);
 export const VALID_TOOL_ACTIONS = Object.freeze(['remove', 'repair', 'install']);
 export const VALID_TOOL_ACTION_SET = new Set(VALID_TOOL_ACTIONS);
 
+// In display order (part-order.js).
 export const PART_CATEGORIES = Object.freeze([
-  'suspension',
-  'axles',
-  'brakes',
-  'steering',
   'engines',
-  'tires',
   'transmissions',
   'drivetrains',
+  'axles',
+  'tires',
+  'steering',
+  'suspension',
+  'brakes',
   'options',
   'tools',
 ]);

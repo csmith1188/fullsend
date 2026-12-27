@@ -136,6 +136,8 @@ export function makeDefaultCareer() {
     tournamentWins: [],
     weatherForecast: [],
     weatherForecastVersion: WEATHER_FORECAST_VERSION,
+    weatherHistory: {},
+    deliveryHistory: [],
   };
 }
 
@@ -166,6 +168,55 @@ export function snowSeasonActive(dateLike) {
   return month === 12 || (month >= 1 && month <= 3);
 }
 
+// ---------------------------------------------------------------------------
+// Calendar history: what past days looked like. Keyed by dayIndex() to keep saves small.
+// ---------------------------------------------------------------------------
+/** Most days kept in weatherHistory / deliveryHistory (a career is 426 days). */
+export const CALENDAR_HISTORY_CAP = 500;
+const WEATHER_IDS = Object.freeze(['clear', 'rain', 'storm', 'snow', 'snowstorm', 'hell']);
+
+/** { [dayIndex]: weather id }, newest CALENDAR_HISTORY_CAP days. */
+function sanitizeWeatherHistory(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const rows = Object.entries(raw)
+    .map(([idx, id]) => [Number(idx), id])
+    .filter(([idx, id]) => Number.isInteger(idx) && idx >= 0 && WEATHER_IDS.includes(id))
+    .sort((a, b) => a[0] - b[0])
+    .slice(-CALENDAR_HISTORY_CAP);
+  return Object.fromEntries(rows);
+}
+
+/** Sorted unique day indexes, newest CALENDAR_HISTORY_CAP. */
+function sanitizeDeliveryHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((idx) => Number.isInteger(idx) && idx >= 0))]
+    .sort((a, b) => a - b)
+    .slice(-CALENDAR_HISTORY_CAP);
+}
+
+/** Remember a delivered shipment's due day, so its calendar icon stays after delivery. */
+export function recordDelivery(career, shipment) {
+  const idx = dayIndex({
+    month: shipment.arriveMonth, day: shipment.arriveDay, yearOffset: shipment.arriveYearOffset,
+  });
+  career.deliveryHistory = sanitizeDeliveryHistory([...(career.deliveryHistory || []), idx]);
+}
+
+/** Weather id the calendar shows for a date: history for past days, else the forecast; null if unknown. */
+export function calendarWeatherId(career, dateLike) {
+  if (compareDates(dateLike, career) < 0) return career.weatherHistory?.[dayIndex(dateLike)] || null;
+  return getForecastForDate(career, dateLike) ? forecastWeatherId(career, dateLike) : null;
+}
+
+/** True when a Rainforest.com delivery is due on the date, or was delivered for it. */
+export function calendarHasDelivery(career, dateLike) {
+  const pending = (career.pendingShipments || []).some((s) => compareDates(dateLike, {
+    month: s.arriveMonth, day: s.arriveDay, yearOffset: s.arriveYearOffset,
+  }) === 0);
+  return pending || (compareDates(dateLike, career) <= 0
+    && (career.deliveryHistory || []).includes(dayIndex(dateLike)));
+}
+
 function rollForecastDay(date, prevWet, rng) {
   const chance = prevWet ? WEATHER_RAIN_FOLLOW_CHANCE : WEATHER_RAIN_CHANCE;
   const wet = rng() < chance;
@@ -182,8 +233,8 @@ function rollForecastDay(date, prevWet, rng) {
 }
 
 /**
- * Keep career.weatherForecast covering today .. today + WEATHER_FORECAST_DAYS: drops past
- * days and rolls rain for any missing day: WEATHER_RAIN_FOLLOW_CHANCE after a rain day,
+ * Keep career.weatherForecast covering today .. today + WEATHER_FORECAST_DAYS: moves past
+ * days to career.weatherHistory (for the calendar) and rolls rain for any missing day: WEATHER_RAIN_FOLLOW_CHANCE after a rain day,
  * else WEATHER_RAIN_CHANCE. Already-rolled days never change. A save from an older
  * WEATHER_FORECAST_VERSION has its whole forecast rerolled. Call only on the server, so
  * the client cannot pick its weather. Returns true if the forecast changed.
@@ -193,6 +244,15 @@ export function ensureWeatherForecast(career, rng = Math.random) {
   const todayIdx = dayIndex(career);
   const byIdx = new Map();
   let changed = !Array.isArray(career.weatherForecast);
+  const past = {};
+  for (const raw of Array.isArray(career.weatherForecast) ? career.weatherForecast : []) {
+    const entry = sanitizeForecastEntry(raw);
+    const idx = entry ? dayIndex(entry) : -1;
+    if (idx >= 0 && idx < todayIdx) past[idx] = forecastWeatherId({ weatherForecast: [entry] }, entry);
+  }
+  if (Object.keys(past).length) {
+    career.weatherHistory = sanitizeWeatherHistory({ ...career.weatherHistory, ...past });
+  }
   if (career.weatherForecastVersion !== WEATHER_FORECAST_VERSION) {
     career.weatherForecast = [];
     career.weatherForecastVersion = WEATHER_FORECAST_VERSION;
@@ -610,6 +670,8 @@ export function sanitizeCareer(raw) {
       : [],
     // Legacy saves have no version (0), so the server rerolls their forecast on load.
     weatherForecastVersion: Math.max(0, Math.floor(Number(raw.weatherForecastVersion) || 0)),
+    weatherHistory: sanitizeWeatherHistory(raw.weatherHistory),
+    deliveryHistory: sanitizeDeliveryHistory(raw.deliveryHistory),
   };
   // Carry unsaved ledger rows through re-sanitizing (ensureCareer). The server strips
   // this field before writing career_json, so it is never persisted.

@@ -4,6 +4,8 @@
 //   click again   uninstall and put back the part it replaced
 //   right-click   remove with no replacement
 
+import { DISPLAY_SLOTS } from '/shared/part-order.js';
+
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 const EFFECT_LABELS = {
@@ -21,7 +23,7 @@ function initials(name) {
 
 export function initCatalogue({ root, tooltip, state, mods, toast, onHoverSlot }) {
   const { parts } = mods;
-  const slots = [...parts.REQUIRED_SLOTS, ...parts.OPTIONAL_SLOTS];
+  const slots = DISPLAY_SLOTS;
   const cardsById = new Map();
   const slotEls = new Map();
 

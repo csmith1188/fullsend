@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { loadPartsRegistry } from '../public/src/parts-registry.js';
 import { compilePartHooksFromBuild } from '../public/src/part-hooks.js';
 import {
+  BOOST_SOUND,
   ENGINE_SOUND_PROFILES,
   ENGINE_SOUND_LAYERS,
   PulseEngineSynth,
@@ -101,6 +102,49 @@ for (const sound of mixes) {
   const b = render(sound.profile, 9);
   ok(a.every((v, i) => v === b[i]), `${sound.key}: deterministic for a seed`);
 }
+
+// 5. Boost is a layer of its own: clearly louder than the engine alone, its pitch follows rpm, its
+// roar follows road speed at a fixed rpm (rpm stops at redline), and it dies away after release.
+const hold = (synth, c, sec) => {
+  const out = new Float32Array(Math.round(SR * sec));
+  for (let i = 0; i < out.length; i += 128) {
+    synth.render(out, i, Math.min(out.length, i + 128), { throttle: 1, boost: 0, speed: 0, damage: 0, pitch: 1, muffle: 1, ...c });
+  }
+  return out;
+};
+const steady = (profile, c) => {
+  const synth = new PulseEngineSynth(SR, 5);
+  synth.setProfile(profile);
+  hold(synth, c, 0.6);
+  return hold(synth, c, 0.5);
+};
+const rmsOf = (b) => Math.sqrt(b.reduce((q, v) => q + v * v, 0) / b.length);
+const toneAt = (b, hz) => {
+  let re = 0, im = 0;
+  b.forEach((v, i) => { const w = (2 * Math.PI * hz * i) / SR; re += v * Math.cos(w); im += v * Math.sin(w); });
+  return (2 * Math.hypot(re, im)) / b.length;
+};
+// share of energy in the sample-to-sample difference: rises as the sound gets brighter
+const brightness = (b) => { let d = 0; for (let i = 1; i < b.length; i++) d += (b[i] - b[i - 1]) ** 2; return Math.sqrt(d / b.length) / rmsOf(b); };
+for (const [id, p] of Object.entries(ENGINE_SOUND_PROFILES)) {
+  const gain = [0.3, 0.6, 1].map((rpm) => {
+    const on = steady(p, { rpm, speed: rpm, boost: 1 });
+    const off = steady(p, { rpm, speed: rpm });
+    const whineHz = ((p.idle + rpm * (p.redline - p.idle)) / 60) * p.boost.order * (1 + BOOST_SOUND.whineSpeed * rpm);
+    ok(toneAt(on, whineHz) > 3 * toneAt(off, whineHz), `${id}: boost whine sits at ${whineHz.toFixed(0)} Hz at rpm ${rpm}`);
+    return 20 * Math.log10(rmsOf(on) / rmsOf(off));
+  });
+  ok(Math.min(...gain) > 2 && Math.max(...gain) < 9, `${id}: boost adds 2-9 dB (got ${gain.map((g) => g.toFixed(1))})`);
+  console.log(`${id}: boost +${gain.map((g) => g.toFixed(1)).join(' / ')} dB at rpm 0.3 / 0.6 / 1`);
+  ok(brightness(steady(p, { rpm: 1, speed: 1.4, boost: 1 })) > 1.05 * brightness(steady(p, { rpm: 1, speed: 0.7, boost: 1 })),
+    `${id}: boost gets brighter with road speed at redline`);
+  const synth = new PulseEngineSynth(SR, 5);
+  synth.setProfile(p);
+  hold(synth, { rpm: 0.8, speed: 0.8, boost: 1 }, 0.5);
+  hold(synth, { rpm: 0.8, speed: 0.8 }, 2);
+  ok(synth.boostEnv < 1e-3 && synth.purge < 1e-3, `${id}: boost layer dies away after release`);
+}
+
 function ok_finite(v, key) {
   if (!Number.isFinite(v)) assert.fail(`${key}: non-finite sample`);
 }

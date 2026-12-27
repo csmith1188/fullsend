@@ -42,7 +42,7 @@ import {
   buildRaceExtrasStash,
   simCompatHash,
 } from './race-sim.js';
-import { renderHUD, renderSplitScreenHUD, renderProvingOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
+import { renderHUD, rankedRacers, renderSplitScreenHUD, renderProvingOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
 import {
   mobileInput,
   loadMobileSettingsFromStorage,
@@ -62,8 +62,6 @@ import {
   getBuildColorIdx,
   getRainforestPrice,
   getRainforestToolPrice,
-  RAINFOREST_CATEGORIES,
-  expandShopCatalog,
   getAllInstalledParts,
   getInstalledPartsForSlot,
   GARAGE_BAY_CAPACITY,
@@ -72,6 +70,7 @@ import {
   MAX_GARAGE_BAYS,
   listOwnedMechanicTools,
 } from './parts-data.js';
+import { SHOP_CATEGORIES, listShopItems, sortInstalledParts, sortSlotLabels } from './part-order.js';
 import { PlayerStore } from './player-store.js';
 import { MechanicQuizSession, JobQuizSession } from './quiz.js';
 import { MarketplaceManager } from './marketplace.js';
@@ -123,7 +122,8 @@ import {
   compareDates,
   CAREER_START,
   CAREER_DEADLINE,
-  getForecastForDate,
+  calendarWeatherId,
+  calendarHasDelivery,
   CAREER_AWAY_HEARTBEAT_MS,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
@@ -1780,6 +1780,7 @@ const onlineClient = new OnlineClient({
     if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
       const t = gameState.tournament;
       const cup = t.cup || getCupById(t.cupId);
+      const racerById = racerLookup(gameState.racers);
       const liveRows = (msg.liveStandings || []).map((r) => {
         const isP1Row = r.playerNum === 1 || r.id === 'P1';
         const isP2Row = r.playerNum === 2 || r.id === 'P2';
@@ -1791,8 +1792,7 @@ const onlineClient = new OnlineClient({
           left: `${ordinal(r.rank)}  ${r.name || r.id}${tag}`,
           right: rightTxt,
           rowClass: isP2Row ? 'player2-row' : (isP1Row ? 'player-row' : ''),
-          body: r.body || 'suv',
-          color: r.color || [180, 200, 230],
+          ...standingsRowLook(r, racerById.get(r.id)),
         };
       });
       const p1Row = (msg.liveStandings || []).find((r) => r.playerNum === 1 || r.id === 'P1');
@@ -2029,6 +2029,11 @@ function isRaceStatusOverlayActive() {
   return padSelectHeld || keys.has('Tab');
 }
 
+/** Held Select / Tab while still racing: the info grows from the HUD's corners, the track stays clear. */
+function isRaceInfoExpanded() {
+  return isRaceStatusOverlayActive() && !isOnlinePostFinishLocked() && gameState.sessionMode !== 'WORLD';
+}
+
 function syncUICanvasVisibility() {
   sceneFade.observe(gameState.mode);
   // Keep the outgoing picture as it is until the screen is black; the frame loop re-syncs then.
@@ -2059,7 +2064,7 @@ function formatBuildSummary(build) {
 
 function getActiveBuildWarning(stats) {
   if (!stats || !stats.isRaceReady) {
-    return `Cannot race! Missing or broken required part(s): ${stats ? stats.missingRequired.join(', ') : 'No build'}. Visit Garage or Rainforest.com!`;
+    return `Cannot race! Missing or broken required part(s): ${stats ? sortSlotLabels(stats.missingRequired).join(', ') : 'No build'}. Visit Garage or Rainforest.com!`;
   }
   if (stats.isOverweight) {
     return `Overweight (${stats.totalWeight.toLocaleString()} / ${stats.maxWeight.toLocaleString()} LBS): reduced speed, accel & handling, plus faster integrity loss!`;
@@ -3190,9 +3195,6 @@ function buildCalendarPage(month, yearOffset) {
     .map((d) => d.day));
   const contestWinDays = daysOfMonth(career.contestWins, (w) => w);
   const tournamentWinDays = daysOfMonth(career.tournamentWins, (w) => w);
-  const deliveryDays = daysOfMonth(career.pendingShipments, (s) => ({
-    month: s.arriveMonth, day: s.arriveDay, yearOffset: s.arriveYearOffset,
-  }));
   const cells = [];
   for (let day = 1; day <= days; day++) {
     const date = { month, day, yearOffset };
@@ -3209,17 +3211,16 @@ function buildCalendarPage(month, yearOffset) {
         if (map) events.push({ kind: 'contest', text: map.name, color: cup.color, cupId: cup.id });
       }
     }
-    const forecast = getForecastForDate(career, date);
     cells.push({
       day,
       weekday,
       isToday: cmp === 0,
       isPast: cmp < 0,
       events,
-      // Only days already rolled (today .. 7 days out) show an icon.
-      weather: forecast ? forecastWeatherId({ weatherForecast: [forecast] }, forecast) : null,
+      // Past days keep the weather they had; ahead, only days already rolled (7 days out) show an icon.
+      weather: calendarWeatherId(career, date),
       moonPhase: moonPhaseIndex(date),
-      delivery: cmp >= 0 && deliveryDays.has(day),
+      delivery: calendarHasDelivery(career, date),
       wonContest: cmp < 0 && contestWinDays.has(day),
       wonTournament: cmp < 0 && tournamentWinDays.has(day),
     });
@@ -4450,7 +4451,7 @@ function buildRepairInventory(state) {
   } else {
     const build = (state.builds || []).find((b) => b && `b:${b.id}` === selected.key);
     if (build) {
-      for (const inst of getAllInstalledParts(build)) {
+      for (const inst of sortInstalledParts(getAllInstalledParts(build))) {
         if (inst && inst.broken) pushRepair(inst, build);
       }
     }
@@ -5529,7 +5530,7 @@ function openRainforest(fromMode, shopId = 'rainforest') {
   if (fromMode === 'GARAGE' && garage.isViewOnly()) return;
   menuUI.commitBuildNameEdit();
   shopProfileId = shopId || 'rainforest';
-  const shopCats = RAINFOREST_CATEGORIES;
+  const shopCats = SHOP_CATEGORIES;
   if (!shopCats.some((c) => c.id === rfCategory)) rfCategory = shopCats[0].id;
   returnModeFromShop = fromMode;
   gameState.mode = 'RAINFOREST';
@@ -6115,8 +6116,7 @@ function showTournamentQuitResult(data, { onLeave = null } = {}) {
       left: `${ordinal(idx + 1)}  ${entry.name}${!p2On && entry.isPlayer ? ' (YOU)' : ''}`,
       right: `${entry.isPlayer ? 'QUIT | ' : ''}${entry.points} PTS`,
       rowClass: entry.playerNum === 2 ? 'player2-row' : (entry.isPlayer ? 'player-row' : ''),
-      body: entry.body || (rObj && rObj.body) || 'suv',
-      color: entry.color || (rObj && rObj.color) || [180, 200, 230],
+      ...standingsRowLook(entry, rObj),
     };
   });
 
@@ -6978,6 +6978,19 @@ function racerLookup(racers) {
     if (r.playerNum === 2) { alias(PLAYER2_VEHICLE_ID, r); alias('P2', r); }
   }
   return map;
+}
+
+/**
+ * Body and paint for an offline scoreboard row. The server's race descriptor carries no livery,
+ * so its rows give a human the default blue: the local racer's own look wins for P1 / P2.
+ */
+function standingsRowLook(entry, racer) {
+  const isHuman = Boolean(entry.isPlayer || entry.playerNum || entry.id === 'P1' || entry.id === 'P2');
+  const [first, second] = isHuman ? [racer, entry] : [entry, racer];
+  return {
+    body: (first && first.body) || (second && second.body) || 'suv',
+    color: (first && first.color) || (second && second.color) || [180, 200, 230],
+  };
 }
 
 function formatRaceResultRight(r) {
@@ -8430,8 +8443,7 @@ async function showFinishScreen(sortedRacers) {
           left: `${ordinal(idx + 1)}  ${entry.name}${tag}`,
           right: `${roundTag} | ${entry.points} PTS`,
           rowClass: entry.playerNum === 2 ? 'player2-row' : (entry.isPlayer ? 'player-row' : ''),
-          body: entry.body || (rObj && rObj.body) || 'suv',
-          color: entry.color || (rObj && rObj.color) || [180, 200, 230],
+          ...standingsRowLook(entry, rObj),
         });
       });
 
@@ -9896,7 +9908,7 @@ function getShopGridCount(mode) {
       playerStore.getInventory().length
     );
   }
-  return expandShopCatalog(rfCategory, getShopProfile(shopProfileId)).length;
+  return listShopItems(rfCategory, getShopProfile(shopProfileId)).length;
 }
 
 function getFinishBtnCount() {
@@ -10303,7 +10315,7 @@ function computeCurrentFocusId(showFocus) {
       menuNav.shopZone = 'CATS';
     }
     if (menuNav.shopZone === 'CATS') {
-      const catIdx = Math.max(0, RAINFOREST_CATEGORIES.findIndex((c) => c.id === rfCategory));
+      const catIdx = Math.max(0, SHOP_CATEGORIES.findIndex((c) => c.id === rfCategory));
       return `rf-cat-${catIdx}`;
     }
     const qIdx = Math.max(0, RF_QUALITY_ORDER.indexOf(rfQuality));
@@ -10866,7 +10878,7 @@ function runMenuPadActions(pads) {
         handleMenuBack();
       }
     } else if (menuNav.shopZone === 'CATS') {
-      const cats = RAINFOREST_CATEGORIES;
+      const cats = SHOP_CATEGORIES;
       const curIdx = Math.max(0, cats.findIndex((c) => c.id === rfCategory));
       const moved = stepRow(curIdx, cats.length, nav, true);
       if (moved.leave === 'next' || jp.a) {
@@ -12257,14 +12269,7 @@ function buildRaceStatusData() {
     bodyById.set(key, r.body || 'suv');
   }
 
-  const sortedRacers = [...gameState.racers].sort((a, b) => {
-    if (a.exploded && !b.exploded) return 1;
-    if (!a.exploded && b.exploded) return -1;
-    const ra = a.rank || 99;
-    const rb = b.rank || 99;
-    if (ra !== rb) return ra - rb;
-    return (b.totalProgress || 0) - (a.totalProgress || 0);
-  });
+  const sortedRacers = rankedRacers(gameState.racers);
 
   const racers = sortedRacers.map((r, idx) => {
     let displayName;
@@ -12390,6 +12395,7 @@ function buildRaceStatusData() {
   const isWorld = gameState.sessionMode === 'WORLD';
   return {
     locked,
+    expanded: isRaceInfoExpanded(),
     isOnline,
     sessionMode: gameState.sessionMode,
     contestTitle,
@@ -12642,6 +12648,7 @@ function drawRaceView(now, frameDt) {
     ),
     renderOpts.lightningFlash
   );
+  gameState.raceInfoExpanded = isRaceInfoExpanded();
   gameState.renderer.clearHud();
   if (gameState.player2Active && gameState.player2) {
     const halfH = Math.floor(SCREEN_H / 2);

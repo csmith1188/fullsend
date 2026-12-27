@@ -6,7 +6,7 @@ import { SURFACE_TYPES } from './track-data.js';
 import { RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC } from './config.js';
 import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
 import { normalizeSoundEmitterDef, soundEmitterGain } from './sound-emitters.js';
-import { resolveEngineSound, gameRpmToNorm, CLASSIC_MATCH_GAIN } from './engine-synth.js';
+import { resolveEngineSound, gameRpmToNorm, CLASSIC_MATCH_GAIN, MAX_SPEED_NORM } from './engine-synth.js';
 
 const ENGINE_WORKLET_NAME = 'fullsend-engine';
 const ENGINE_WORKLET_URL = new URL('./engine-worklet.js', import.meta.url);
@@ -459,7 +459,7 @@ class PulseEngineVoice {
       processorOptions: { seed },
     });
     this.params = {};
-    for (const name of ['rpm', 'throttle', 'boost', 'damage', 'pitch', 'muffle']) {
+    for (const name of ['rpm', 'throttle', 'boost', 'speed', 'damage', 'pitch', 'muffle']) {
       this.params[name] = this.node.parameters.get(name);
     }
     this.gain = ctx.createGain();
@@ -491,12 +491,14 @@ class PulseEngineVoice {
     pitchMult = 1.0,
     distMuffle = 1.0,
     damage = 0,
+    speed = 0,
   }, now) {
     const tc = 0.028;
     const p = this.params;
     p.rpm.setTargetAtTime(gameRpmToNorm(rpm), now, tc);
     p.throttle.setTargetAtTime(clamp(throttle, 0, 1), now, tc);
     p.boost.setValueAtTime(isBoosting ? 1 : 0, now);
+    p.speed.setTargetAtTime(clamp(speed, 0, MAX_SPEED_NORM), now, 0.05);
     p.damage.setTargetAtTime(clamp(damage, 0, 1), now, 0.2);
     p.pitch.setTargetAtTime(clamp(pitchMult * doppler, 0.5, 2), now, tc);
     p.muffle.setTargetAtTime(clamp(distMuffle, 0.1, 1), now, 0.032);
@@ -562,6 +564,13 @@ function engineDamageFor(racer) {
   const integrity = Number(racer && racer.integrity);
   if (!Number.isFinite(integrity)) return 0;
   return clamp((60 - integrity) / 60, 0, 1);
+}
+
+// Road speed over the build's rated top speed: past 1 under boost, where rpm sits at redline.
+function engineSpeedFor(racer) {
+  const top = Number(racer && racer.spec && racer.spec.topSpeed);
+  const v = Math.hypot(Number(racer && racer.vx) || 0, Number(racer && racer.vy) || 0);
+  return top > 0 ? v / top : 0;
 }
 
 class SurfaceVoice {
@@ -2889,6 +2898,7 @@ export class RetroAudioEngine {
         this.p1Voice.update({
           rpm: this.p1RevHold,
           damage: isCountdown ? 0 : engineDamageFor(p1),
+          speed: engineSpeedFor(p1),
           gear: p1.gear || 1,
           isBoosting: p1Boosting,
           throttle: p1Throttle,
@@ -2973,6 +2983,7 @@ export class RetroAudioEngine {
         this.p2Voice.update({
           rpm: this.p2RevHold,
           damage: isCountdown ? 0 : engineDamageFor(p2),
+          speed: engineSpeedFor(p2),
           gear: p2.gear || 1,
           isBoosting: p2Boosting,
           throttle: p2Throttle,
@@ -3092,6 +3103,7 @@ export class RetroAudioEngine {
       voice.update({
         rpm: isCountdown ? 0.16 : (other.rpm ?? 0.2),
         damage: isCountdown ? 0 : engineDamageFor(other),
+        speed: engineSpeedFor(other),
         gear: other.gear || 1,
         isBoosting: !isCountdown && (other.boostTimer > 0 || other.manualBoosting),
         throttle: isCountdown ? 0 : 0.8,

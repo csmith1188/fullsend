@@ -15,6 +15,7 @@ import {
   getInstalledPartsForSlot,
   buildOptionSlotCount,
 } from './parts-data.js';
+import { sortSlotLabels } from './part-order.js';
 import {
   GRAVITY,
   RATED_REF_SPEED,
@@ -159,7 +160,7 @@ export function buildLegalityProblems(build, classId = 'STANDARD') {
   const problems = [];
   if (!CHASSIS_CATALOG[build?.chassisId]) return [`unknown chassis ${build?.chassisId}`];
   const st = computeBuildStats(build);
-  if (!st.isRaceReady) problems.push(`not race-ready (missing ${st.missingRequired.join(', ')})`);
+  if (!st.isRaceReady) problems.push(`not race-ready (missing ${sortSlotLabels(st.missingRequired).join(', ')})`);
   if (st.isOverweight) problems.push(`overweight ${st.totalWeight} / ${st.maxWeight} lb`);
   const options = getInstalledPartsForSlot(build, 'options');
   const optionSlots = buildOptionSlotCount(build);

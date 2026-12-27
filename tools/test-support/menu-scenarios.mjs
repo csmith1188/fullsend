@@ -82,7 +82,7 @@ export const SCENARIOS = [
   { name: 'garage-stats', run: `T.vm.actions.openGarage()`, focus: ['garage-fleet-0', 'garage-back-btn', 'garage-dock-btn'] },
   {
     name: 'garage-inspector',
-    run: `T.vm.actions.openGarage(); await T.frames(); T.vm.actions.selectGarageSlot('engine');
+    run: `T.vm.actions.openGarage(); T.vm.actions.selectGarageSlot('tires'); await T.frames(); T.vm.actions.selectGarageSlot('engine');
       T.over = () => ({ getSlotInventory: () => [${PART('engine_v8')}, ${PART('engine_light', ', broken: true')}], garageNotice: 'Need 3 free garage space (1 free). Sell parts or buy a Bay!' })`,
     focus: ['garage-node-engine', 'garage-node-options', 'garage-node-rearBrakes', 'garage-breakdown-btn', 'garage-insp-remove-0', 'garage-insp-inv-0', 'garage-insp-inv-1'],
   },
@@ -218,7 +218,7 @@ export const SCENARIOS = [
     run: `${CALENDAR}; await T.frames();
       const cells = T.vm.calendarView.page.cells;
       T.over = (vm) => ({ calendarView: { ...vm.calendarView, scrollT: 1, page: { ...vm.calendarView.page, firstWeekday: 6, cells: Array.from({ length: 31 }, (_, i) => ({ ...cells[(i + 6 - vm.calendarView.page.firstWeekday + 7) % 7 + 7], day: i + 1,
-        isPast: i < 11, isToday: i === 11, weather: ['clear', 'rain', 'storm', 'snow', 'snowstorm'][i % 5], moonPhase: i % 8, delivery: i === 13, wonContest: i === 3, wonTournament: i === 7 })) } } })`,
+        isPast: i < 11, isToday: i === 11, weather: ['clear', 'rain', 'storm', 'snow', 'snowstorm'][i % 5], moonPhase: i % 8, delivery: i === 4 || i === 13, wonContest: i === 3, wonTournament: i === 7 })) } } })`,
     skipBaseline: true,
   },
   { name: 'race-status', run: `T.over = () => ({ mode: 'RACING', raceStatus: ${STATUS} })` },
@@ -226,6 +226,12 @@ export const SCENARIOS = [
     name: 'race-status-tournament',
     run: `T.over = () => { const rs = ${STATUS}; return { mode: 'RACING', raceStatus: { ...rs, isOnline: true, sessionMode: 'ONLINE', isTournament: true, locked: true, finishGraceTimer: 12.2, localStatus: { exploded: true, dnfReason: 'IMPACT', rank: 8 },
       tournamentInfo: { cupName: 'BLUE SQUARE', round: 1, totalRounds: 5, standings: rs.racers.map((r, i) => ({ ...r, points: 40 - i * 5 })) } } }; }`,
+  },
+  { name: 'race-expanded', run: `T.over = () => ({ mode: 'RACING', raceStatus: { ...${STATUS}, expanded: true } })` },
+  {
+    name: 'race-expanded-tournament',
+    run: `T.over = () => { const rs = ${STATUS}; return { mode: 'RACING', raceStatus: { ...rs, expanded: true, sessionMode: 'TOURNAMENT', isTournament: true,
+      tournamentInfo: { cupName: 'BLUE SQUARE', round: 1, totalRounds: 5, standings: rs.racers.map((r, i) => ({ ...r, exploded: false, points: 40 - i * 5 })) } } }; }`,
   },
   { name: 'world-map', run: `T.over = () => { const rs = ${STATUS}; return { mode: 'RACING', raceStatus: { ...rs, sessionMode: 'WORLD' } }; }` },
   {

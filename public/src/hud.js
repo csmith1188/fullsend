@@ -4,6 +4,7 @@ import { SCREEN_W, SCREEN_H } from './screen-mode.js';
 import { MODE7, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, isVehicleDead, RACE_COUNTDOWN_SEC } from './config.js';
 import { getRacerSpriteSheet, getHeadLightSheet, racerTailLightsOn } from './assets.js';
 import { resolveMobileLayout } from './mobile-input.js';
+import { sortSlotLabels } from './part-order.js';
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} HudRect */
 
@@ -284,6 +285,61 @@ export function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact 
   ctx.restore();
 }
 
+/** Cars in race order: running cars by place, wrecked cars last. */
+export function rankedRacers(racers) {
+  return [...racers].sort((a, b) => {
+    if (Boolean(a.exploded) !== Boolean(b.exploded)) return a.exploded ? 1 : -1;
+    return (a.rank || 99) - (b.rank || 99) || (b.totalProgress || 0) - (a.totalProgress || 0);
+  });
+}
+
+/** Sessions where places mean something: not Practice, Time Trial or the open world. */
+export function hasRankings(sessionMode, racers) {
+  return !['WORLD', 'PRACTICE', 'TIME_TRIAL'].includes(sessionMode) && Array.isArray(racers) && racers.length > 1;
+}
+
+/**
+ * Where the race info grows to while Select / Tab is held, in 480x270 HUD units: the standings
+ * under the status card and the map from the minimap's corner. The menus draw both (canvas-ui.js);
+ * the HUD leaves out its small versions and moves the map tags above the bigger map.
+ */
+export const RACE_INFO_WIDE = Object.freeze({
+  list: Object.freeze({ x: 8, y: 51, w: 134 }),
+  map: Object.freeze({ x: 328, y: 118, size: 147 }),
+});
+
+const RANKING_NAME_CHARS = 8;
+
+/** Small always-on race order: place, paint colour (as on the minimap) and a short name. */
+export function drawCompactRankings(ctx, state, x, y, { w, rowH, font, textY = 1 }) {
+  const { player, racers, sessionMode = 'TOURNAMENT' } = state;
+  if (state.raceInfoExpanded || !hasRankings(sessionMode, racers)) return;
+  const rows = rankedRacers(racers).slice(0, RACE_GRID_SIZE);
+  drawPanel(ctx, x, y, w, rows.length * rowH + 3);
+  ctx.save();
+  ctx.font = font;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  rows.forEach((r, i) => {
+    const ry = y + 2 + i * rowH;
+    const own = r === player;
+    const gone = Boolean(r.disconnected || r.dnfReason === 'quit');
+    if (own) {
+      ctx.fillStyle = 'rgba(53, 208, 255, 0.28)';
+      ctx.fillRect(x + 1, ry, w - 2, rowH);
+    }
+    const out = gone || r.exploded;
+    ctx.fillStyle = gone ? '#7a8ba3' : r.exploded ? '#ff6b6b' : i === 0 ? '#ffe047' : '#ffffff';
+    ctx.fillText(gone ? '-' : r.exploded ? 'X' : String(i + 1), x + 3, ry + textY);
+    ctx.fillStyle = own ? '#35e8ff' : racerHudColor(r);
+    ctx.fillRect(x + 11, ry + Math.floor((rowH - 5) / 2), 4, 5);
+    const name = own ? 'YOU' : String(r.displayName || r.name || r.buildName || 'RACER').toUpperCase();
+    ctx.fillStyle = out ? '#7a8ba3' : r.finished ? '#4dff91' : own ? '#52ffff' : '#dce8ff';
+    ctx.fillText(name.slice(0, RANKING_NAME_CHARS).trim(), x + 18, ry + textY);
+  });
+  ctx.restore();
+}
+
 export function renderHUD(ctx, state, assets) {
   const { player, racers, raceTime, mode } = state;
   if (!player) return;
@@ -359,6 +415,11 @@ export function renderHUD(ctx, state, assets) {
         : (state.tournament ? `RD ${state.tournament.round + 1}/${state.tournament.totalRounds} ` : '');
     ctx.fillText(`${rdLabel}${formatTime(raceTime)}`, 14, 34);
   }
+
+  // --- Left side under the card: race order (touch: between the tilt and handbrake buttons) ---
+  drawCompactRankings(ctx, state, 8, state.mobileControls ? 76 : 51, {
+    w: 60, rowH: state.mobileControls ? 8 : 9, font: 'bold 8px "Courier New", monospace',
+  });
 
   // --- Rearview mirror, centered between the lap/time card and integrity bar ---
   drawRearviewMirror(ctx, player, racers, assets, rearviewMirrorRect(sessionMode, false), false, state.track, viewLighting(state));
@@ -548,11 +609,14 @@ export function renderHUD(ctx, state, assets) {
   const mapSize = 76;
   const mx = SCREEN_W - mapSize - 8;
   const my = SCREEN_H - mapSize - 8;
-  drawPanel(ctx, mx - 3, my - 3, mapSize + 6, mapSize + 6);
-  ctx.drawImage(assets.minimapCanvas, mx, my, mapSize, mapSize);
+  const expanded = Boolean(state.raceInfoExpanded);
+  if (!expanded) {
+    drawPanel(ctx, mx - 3, my - 3, mapSize + 6, mapSize + 6);
+    ctx.drawImage(assets.minimapCanvas, mx, my, mapSize, mapSize);
+  }
 
   const mapName = state.track && state.track.mapDef ? state.track.mapDef.name : '';
-  let badgeTop = my - 3;
+  let badgeTop = expanded ? RACE_INFO_WIDE.map.y : my - 3;
   if (mapName) {
     ctx.font = 'bold 7px "Courier New", monospace';
     const labelW = Math.max(mapSize + 6, Math.ceil(ctx.measureText(mapName).width + 8));
@@ -582,7 +646,7 @@ export function renderHUD(ctx, state, assets) {
   // Draw racer dots on minimap (open world: local humans only)
   const trackSize = state.track ? state.track.getSize() : 1024;
   for (const r of racers) {
-    if (r.disconnected || r.dnfReason === 'quit') continue;
+    if (expanded || r.disconnected || r.dnfReason === 'quit') continue;
     if (sessionMode === 'WORLD' && !r.isHuman && !r.isPlayer) continue;
     const rx = mx + (r.x / trackSize) * mapSize;
     const ry = my + (r.y / trackSize) * mapSize;
@@ -1136,7 +1200,7 @@ export function renderPartBreakAlerts(ctx, alerts, opts) {
 
 export function renderBrokenPartsList(ctx, racer, opts) {
   if (!racer) return;
-  const labels = Array.isArray(racer.brokenPartLabels) ? racer.brokenPartLabels : [];
+  const labels = Array.isArray(racer.brokenPartLabels) ? sortSlotLabels(racer.brokenPartLabels) : [];
   if (labels.length === 0) return;
 
   const { x, y, w, maxRows = 8, compact = false } = opts;

@@ -175,6 +175,22 @@ async function input(url) {
     await b.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 400, y: 400, deltaX: 0, deltaY: 200 });
     await b.evalJs('__T.frames(6)');
     await is(`F.menuUI.small.scrollOffsets.rainforest === 50`, 'wheel scrolls by 400x300 distances');
+    // Focus on the bottom row of a shop: the list scrolls to its end and stays still.
+    for (const [name, prefix] of [['rainforest', 'rf-grid-'], ['faceplace-buy', 'fp-grid-']]) {
+      const ys = await b.evalJs(`(async () => {
+        const F = __FULL_SEND__, T = __T, ui = F.menuUI.small;
+        await T.reset(); ${SCENARIOS.find((s) => s.name === name).run}; await T.frames(4);
+        const id = ui.hitItems.filter((h) => h.id.startsWith('${prefix}')).at(-1).id;
+        T.focus = id;
+        const ys = [];
+        const follow = async () => { ui.ensureItemVisible(id); await T.frames(1); }; // every frame, as main.js does
+        for (let i = 0; i < 4; i++) await follow();
+        for (let i = 0; i < 6; i++) { await follow(); ys.push(ui.hitItems.find((h) => h.id === id).y); }
+        T.focus = null;
+        return ys;
+      })()`);
+      check(new Set(ys).size === 1, `${prefix} bottom row holds still when focused: y ${ys}`);
+    }
     await b.evalJs(`(async () => { await __T.reset(); __T.vm.actions.openGarage(); await __T.frames(4); })()`);
     await clickId('garage-node-tires');
     await is(`T.vm.selectedSlotKey === 'tires' && F.menuUI.small._garagePane === 'PARTS'`, 'clicking a slot opens its inspector');
@@ -233,6 +249,7 @@ async function drive(url) {
     await press('rawKeyDown', 'Tab', 'Tab');
     await sleep(300);
     check(await b.evalJs(`(() => { const F = __FULL_SEND__; return F.menuUI.active === F.menuUI.small && !F.menuUI.small.canvas.classList.contains('hidden'); })()`), 'the Tab overlay is drawn by the 4:3 menus');
+    check(await b.evalJs(`(() => { const F = __FULL_SEND__, d = F.menuUI.small.ctx.getImageData(150, 50, 110, 200).data; return F.state.raceInfoExpanded === true && d.every((v) => v === 0); })()`), 'the held map leaves the middle of the track clear');
     await shot('map');
     await press('keyUp', 'Tab', 'Tab');
     await press('keyUp', 'KeyW', 'w');
@@ -276,6 +293,11 @@ async function race(url, webgl) {
         g.renderer.clearHud();
         g.renderer.render({ ...cam, roll }, g.racers, [], null, opts);
         shots['race-roll' + roll] = join();
+      }
+      for (const weather of ['rain', 'storm', 'snow', 'snowstorm']) {
+        g.renderer.clearHud();
+        g.renderer.render(cam, g.racers, [], null, { ...opts, weather });
+        shots['weather-' + weather] = join();
       }
       g.renderer.clearHud();
       g.renderer.render(cam, g.racers, [], null, opts);

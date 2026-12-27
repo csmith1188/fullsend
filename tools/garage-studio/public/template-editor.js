@@ -3,7 +3,6 @@
 import {
   CHASSIS_LIST,
   CHASSIS_CATALOG,
-  REQUIRED_SLOTS,
   PARTS_CATALOG,
   getPartsForSlot,
   optionSlotCount,
@@ -14,6 +13,7 @@ import {
   getRainforestPrice,
   STAT_BOUNDS,
 } from '/shared/parts-data.js';
+import { DISPLAY_REQUIRED_SLOTS } from '/shared/part-order.js';
 import { VEHICLES, SPEED_TO_MPH, applyBuildToSpec } from '/shared/config.js';
 import { drivelineFromSpec, engineDriveForce, gearRpm, gearTable, gearedTopSpeed, GRAVITY } from '/shared/physics.js';
 import { instantiateTemplateBuild } from '/shared/vehicle-templates.js';
@@ -143,7 +143,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
 
     // Required 11 slots
     let slotsHtml = '';
-    for (const slot of REQUIRED_SLOTS) {
+    for (const slot of DISPLAY_REQUIRED_SLOTS) {
       const slotParts = getPartsForSlot(slot.key);
       const curId = (tpl.required && tpl.required[slot.key]) || '';
       const curPart = PARTS_CATALOG[curId];
@@ -517,7 +517,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
   document.getElementById('btn-tpl-new').addEventListener('click', () => {
     const id = `custom_build_${Date.now().toString(36)}`;
     const required = {};
-    for (const slot of REQUIRED_SLOTS) {
+    for (const slot of DISPLAY_REQUIRED_SLOTS) {
       const list = getPartsForSlot(slot.key);
       if (list[0]) required[slot.key] = list[0].id;
     }

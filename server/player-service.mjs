@@ -65,6 +65,7 @@ import {
   buildMorningEvents,
   MORNING_EVENT_CAP,
   ensureWeatherForecast,
+  recordDelivery,
   isRainyDay,
   addDays,
   compareDates,
@@ -837,6 +838,7 @@ export function deliverDueShipmentsToState(state) {
       if (inst) {
         state.inventory.push(inst);
         delivered.push({ kind: 'part', part: inst, shipmentId: ship.id });
+        recordDelivery(career, ship);
       }
     } else if (ship.kind === 'chassis' && ship.payload) {
       const build = sanitizeBuild(ship.payload);
@@ -844,6 +846,7 @@ export function deliverDueShipmentsToState(state) {
         state.builds.push(build);
         state.activeBuildIdx = state.builds.length - 1;
         delivered.push({ kind: 'chassis', build, shipmentId: ship.id });
+        recordDelivery(career, ship);
       } else if (build) {
         // No bay room — keep pending
         remaining.push(ship);

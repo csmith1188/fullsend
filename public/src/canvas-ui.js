@@ -44,16 +44,57 @@ import {
   getInstalledPartsForSlot,
   buildOptionSlotCount,
   checkPartInstall,
-  RAINFOREST_CATEGORIES,
-  expandShopCatalog,
   GARAGE_BAY_CAPACITY,
   CHASSIS_GARAGE_SPACE,
   PART_GARAGE_SPACE,
   MAX_GARAGE_BAYS,
 } from './parts-data.js';
+import { DISPLAY_REQUIRED_SLOTS, DISPLAY_SLOTS, SHOP_CATEGORIES, listShopItems } from './part-order.js';
 import { LIVERY_COLORS } from './garage.js';
-import { formatTime, ordinal } from './hud.js';
+import { RACE_INFO_WIDE, formatTime, hasRankings, ordinal } from './hud.js';
 import { parseQuizMarkdown } from './markdown.js';
+
+/** Lists and headings of the held Select / Tab race info. */
+export function expandedRaceLists(rs) {
+  const ti = rs.isTournament ? rs.tournamentInfo : null;
+  return {
+    racers: (rs.racers || []).slice(0, RACE_GRID_SIZE),
+    points: ti && ti.standings ? ti.standings.slice(0, RACE_GRID_SIZE) : [],
+    // The status card beside it already says CONTEST and the round.
+    title: (rs.sessionMode === 'CONTEST' && String(rs.contestTitle || '').replace(/^CONTEST • | CLASS$/g, '')) || 'RACE STANDINGS',
+    pointsTitle: ti ? ti.cupName : '',
+  };
+}
+
+/** Place text and colours of one row there. */
+export function expandedRowLook(r) {
+  const gone = Boolean(r.disconnected || r.rowClass === 'disconnected-row');
+  const own = !gone && r.rowClass === 'player-row';
+  return {
+    gone,
+    own,
+    place: gone ? '---' : r.exploded ? 'DNF' : ordinal(r.rank),
+    placeColor: gone ? '#7a8ba3' : r.exploded ? '#ff8080' : r.rank === 1 ? COL.gold : COL.text,
+    nameColor: gone ? '#7a8ba3' : own ? COL.cyan : r.rowClass === 'player2-row' ? '#ffb866' : r.exploded ? COL.textDim : COL.text,
+  };
+}
+
+/** Result shown in place of lap and integrity once a car is out or home; null while it races. */
+export function expandedRowNote(r, gone) {
+  if (gone) return { text: 'LEFT', color: '#7a8ba3' };
+  if (r.exploded) return { text: 'OUT', color: '#ff8080' };
+  if (r.finished) return { text: formatTime(r.finishTime || 0), color: COL.green };
+  return null;
+}
+
+export function expandedLapText(r, totalLaps) {
+  return Number.isFinite(totalLaps) ? `L${Math.min(r.lap, totalLaps)}/${totalLaps}` : `L${r.lap}`;
+}
+
+/** The own row is highlighted, so its (YOU) and the [BOT] tags only take room from the name. */
+export function shortRacerName(name) {
+  return String(name || 'RACER').replace(/ (\(YOU\)|\[BOT\])$/, '');
+}
 
 export const UI_W = 1280;
 export const UI_H = 720;
@@ -104,20 +145,22 @@ export const COL = {
   black: '#000000',
 };
 
-// Radial Garage Slot Ordering (clockwise starting at 12 o'clock)
+// Radial Garage Slot Ordering (clockwise starting at 12 o'clock), in the shared display order
 // 9 Required slots + 1 multi-part Options category = 10 radial nodes
-export const GARAGE_RADIAL_SLOTS = [
-  { key: 'engine', short: 'ENGINE', required: true },
-  { key: 'steering', short: 'STEER', required: true },
-  { key: 'frontBrakes', short: 'FRT BRK', required: true },
-  { key: 'suspension', short: 'SUSP', required: true },
-  { key: 'tires', short: 'TIRES', required: true },
-  { key: 'transmission', short: 'TRANS', required: true },
-  { key: 'drivetrain', short: 'DRIVE', required: true },
-  { key: 'axles', short: 'AXLES', required: true },
-  { key: 'rearBrakes', short: 'REAR BRK', required: true },
-  { key: 'options', short: 'OPTIONS', required: false, multi: true },
-];
+const RADIAL_SHORT_LABELS = {
+  transmission: 'TRANS',
+  drivetrain: 'DRIVE',
+  steering: 'STEER',
+  suspension: 'SUSP',
+  frontBrakes: 'FRT BRK',
+  rearBrakes: 'REAR BRK',
+};
+export const GARAGE_RADIAL_SLOTS = DISPLAY_SLOTS.map((s) => ({
+  key: s.key,
+  short: RADIAL_SHORT_LABELS[s.key] || s.label,
+  required: !s.multi,
+  multi: Boolean(s.multi),
+}));
 
 // Garage Center Arena Geometry (shared with gamepad radial navigation)
 export const GARAGE_CENTER = { cx: 594, cy: 422, rx: 204, ry: 184 };
@@ -424,7 +467,10 @@ export class CanvasMenuUI {
       // Near the top of the list: snap fully up so headers/padding above the first row aren't left clipped.
       this.scrollOffsets[it.scrollKey] = next <= pad * 3 ? 0 : next;
     } else if (bot > it.clip.y + it.clip.h - pad) {
-      this.scrollOffsets[it.scrollKey] = cur + (bot - (it.clip.y + it.clip.h - pad));
+      // Never past the end of the list: the next draw would clamp it back and the menu would flicker.
+      const zone = this.scrollZones.find((z) => z.key === it.scrollKey);
+      const next = cur + (bot - (it.clip.y + it.clip.h - pad));
+      this.scrollOffsets[it.scrollKey] = zone ? Math.min(zone.maxScroll, next) : next;
     }
   }
 
@@ -1811,7 +1857,9 @@ export class CanvasMenuUI {
     const isRaceStatus = Boolean(vm.raceStatus && (m === 'RACING' || m === 'COUNTDOWN'));
     const isRaceOverlay = m === 'PAUSED' || m === 'FINISHED' || isRaceStatus;
 
-    if (isRaceOverlay) {
+    if (isRaceStatus && vm.raceStatus.expanded) {
+      // Driving goes on: nothing over the track but the two panels.
+    } else if (isRaceOverlay) {
       ctx.fillStyle = isRaceStatus ? 'rgba(4, 8, 18, 0.78)' : 'rgba(4, 8, 18, 0.72)';
       ctx.fillRect(0, 0, UI_W, UI_H);
     } else {
@@ -6862,7 +6910,7 @@ export class CanvasMenuUI {
 
           // Part images row: all 10 required slots (quality border, or empty red box if missing) + installed options
           const partTiles = [];
-          REQUIRED_SLOTS.forEach((slot) => {
+          DISPLAY_REQUIRED_SLOTS.forEach((slot) => {
             const inst = getInstalledPartsForSlot(l.build, slot.key)[0] || null;
             partTiles.push({ inst, missing: !inst });
           });
@@ -7159,7 +7207,7 @@ export class CanvasMenuUI {
 
     // Subbar: Individual Slot & Category Tabs
     const subY = topY + DIM.TAB_H + 8;
-    const shopCats = RAINFOREST_CATEGORIES;
+    const shopCats = SHOP_CATEGORIES;
     const catCount = shopCats.length;
     const catGap = 4;
     const availW = fw - 16;
@@ -7183,7 +7231,7 @@ export class CanvasMenuUI {
     });
 
     // Build filtered catalog list (slot-sorted parts and tools)
-    const items = expandShopCatalog(vm.rfCategory, vm.shopProfile);
+    const items = listShopItems(vm.rfCategory, vm.shopProfile);
     const activeCatMeta = shopCats.find((c) => c.id === vm.rfCategory) || shopCats[0];
     const priceMult = vm.shopProfile && vm.shopProfile.priceMult ? vm.shopProfile.priceMult : 1;
 
@@ -7943,6 +7991,10 @@ export class CanvasMenuUI {
       this._renderWorldMapOverlay(ctx, vm, rs);
       return;
     }
+    if (rs.expanded) {
+      this._renderExpandedRaceInfo(ctx, vm, rs);
+      return;
+    }
 
     const M = 16;
     const mapFrameH = UI_H - M * 2;
@@ -8204,7 +8256,95 @@ export class CanvasMenuUI {
     const mapX = mapFrameX + mapPad;
     const mapY = mapFrameY + mapPad;
     const mapSize = mapFrameH - mapPad * 2;
+    this._drawRaceMap(ctx, vm, rs, mapX, mapY, mapSize);
+  }
 
+  /**
+   * Select / Tab held while racing: standings (and tournament points) under the HUD's status card
+   * and the map grown from the minimap's corner, with the middle of the track left clear.
+   */
+  _renderExpandedRaceInfo(ctx, vm, rs) {
+    const K = UI_W / 480; // HUD units to menu units
+    const { list, map } = RACE_INFO_WIDE;
+    const size = Math.round(map.size * K);
+    const mapX = Math.round(map.x * K);
+    const mapY = Math.round(map.y * K);
+    this._drawSubPanel(ctx, mapX, mapY, size, size, '#091129', '#3b5c8a');
+    this._drawRaceMap(ctx, vm, rs, mapX + 4, mapY + 4, size - 8, 0.7);
+
+    if (!hasRankings(rs.sessionMode, rs.racers)) return;
+    const { racers, points, title, pointsTitle } = expandedRaceLists(rs);
+    const x = Math.round(list.x * K);
+    const y = Math.round(list.y * K);
+    const w = Math.round(list.w * K);
+    const right = x + w - 8;
+    const headH = 24;
+    const rowH = points.length ? 21 : 26;
+    const section = (top, head, headRight, rows, drawRight) => {
+      const h = headH + rows.length * rowH + 4;
+      this._drawSubPanel(ctx, x, top, w, h, 'rgba(8, 14, 26, 0.86)', '#2d4c94');
+      ctx.font = FONT.SMALL;
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = COL.textDim;
+      ctx.textAlign = 'right';
+      ctx.fillText(headRight, right, top + 14);
+      ctx.fillStyle = COL.gold;
+      ctx.textAlign = 'left';
+      ctx.fillText(this._fitText(ctx, head, w - 24 - ctx.measureText(headRight).width), x + 8, top + 14);
+      rows.forEach((r, i) => {
+        const ry = top + headH + i * rowH;
+        const mid = ry + rowH * 0.5;
+        const { gone, own, place, placeColor, nameColor } = expandedRowLook(r);
+        if (own) {
+          ctx.fillStyle = 'rgba(53, 208, 255, 0.22)';
+          ctx.fillRect(x + 3, ry, w - 6, rowH - 1);
+        }
+        if (vm.garage) {
+          ctx.save();
+          if (gone) ctx.globalAlpha = 0.32;
+          vm.garage.drawVehiclePreviewByRgb(ctx, x + 40, ry, 28, rowH - 1, r.body || 'suv', r.color || [180, 200, 230], r.liftNorm || 0);
+          ctx.restore();
+        }
+        ctx.font = FONT.SMALL;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = placeColor;
+        ctx.fillText(place, x + 8, mid);
+        ctx.textAlign = 'right';
+        const used = drawRight(r, mid, gone);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = nameColor;
+        ctx.fillText(this._fitText(ctx, shortRacerName(r.name), right - used - 8 - (x + 72)), x + 72, mid);
+      });
+      return top + h;
+    };
+    const put = (str, mid, color) => {
+      ctx.fillStyle = color;
+      ctx.fillText(str, right, mid);
+      return ctx.measureText(str).width;
+    };
+    const next = section(y, title, '', racers, (r, mid, gone) => {
+      const note = expandedRowNote(r, gone);
+      if (note) return put(note.text, mid, note.color);
+      const barW = 36;
+      const hp = r.integrity / 100;
+      ctx.fillStyle = '#070e20';
+      ctx.fillRect(right - barW, Math.round(mid - 5), barW, 9);
+      ctx.fillStyle = hp > 0.55 ? COL.green : hp > 0.28 ? COL.gold : COL.red;
+      ctx.fillRect(right - barW + 1, Math.round(mid - 4), Math.round((barW - 2) * hp), 7);
+      const lap = expandedLapText(r, rs.totalLaps);
+      ctx.fillStyle = '#dce8ff';
+      ctx.fillText(lap, right - barW - 6, mid);
+      return barW + 6 + ctx.measureText(lap).width;
+    });
+    if (points.length) {
+      section(next + 4, pointsTitle, 'PTS', points, (r, mid, gone) => put(String(r.points), mid, gone ? '#7a8ba3' : r.rank === 1 ? COL.gold : '#dce8ff'));
+    }
+  }
+
+  /** Track picture with every racer's place, heading and tag; `k` scales the markers. */
+  _drawRaceMap(ctx, vm, rs, mapX, mapY, mapSize, k = 1) {
+    const racers = rs.racers || [];
     ctx.fillStyle = '#070d1c';
     ctx.fillRect(mapX, mapY, mapSize, mapSize);
 
@@ -8236,7 +8376,7 @@ export class CanvasMenuUI {
 
       if (r.exploded) {
         // Bold red X at wreck site
-        const s = 8;
+        const s = 8 * k;
         ctx.save();
         ctx.lineCap = 'round';
         ctx.strokeStyle = '#050914';
@@ -8258,11 +8398,11 @@ export class CanvasMenuUI {
         ctx.stroke();
         ctx.restore();
       } else {
-        const radius = r.isLocal ? 13 : (r.isP2 || r.isHuman ? 11 : 10);
+        const radius = (r.isLocal ? 13 : (r.isP2 || r.isHuman ? 11 : 10)) * k;
         const h = r.heading || 0;
 
         // Heading pointer triangle
-        const tipDist = radius + 8;
+        const tipDist = radius + 8 * k;
         const baseDist = radius - 2;
         const spread = 0.55;
         ctx.save();
@@ -8296,7 +8436,7 @@ export class CanvasMenuUI {
         }
 
         // Rank number inside marker
-        ctx.font = '900 13px "Courier New", Consolas, monospace';
+        ctx.font = `900 ${Math.round(13 * Math.sqrt(k))}px "Courier New", Consolas, monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.lineWidth = 3;
