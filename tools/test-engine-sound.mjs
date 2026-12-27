@@ -6,6 +6,7 @@ import { loadPartsRegistry } from '../public/src/parts-registry.js';
 import { compilePartHooksFromBuild } from '../public/src/part-hooks.js';
 import {
   BOOST_SOUND,
+  POP_SOUND,
   ENGINE_SOUND_PROFILES,
   ENGINE_SOUND_LAYERS,
   PulseEngineSynth,
@@ -143,6 +144,40 @@ for (const [id, p] of Object.entries(ENGINE_SOUND_PROFILES)) {
   hold(synth, { rpm: 0.8, speed: 0.8, boost: 1 }, 0.5);
   hold(synth, { rpm: 0.8, speed: 0.8 }, 2);
   ok(synth.boostEnv < 1e-3 && synth.purge < 1e-3, `${id}: boost layer dies away after release`);
+}
+
+// 6. Exhaust pops are separate low thumps, never a crackle: few after a boost, spaced apart, none
+// while still on the throttle, and V8 overrun pops keep the same gap.
+const popTimes = (profile, seed, { boostSec, throttle, sec }) => {
+  const synth = new PulseEngineSynth(SR, seed);
+  synth.setProfile(profile);
+  const out = new Float32Array(Math.round(SR * (boostSec + sec)));
+  const times = [];
+  let prev = 0;
+  for (let i = 0; i < out.length; i += 128) {
+    const t = i / SR;
+    const on = t < boostSec;
+    const rpm = on ? 1 : Math.max(0.35, 1 - (t - boostSec) * 0.3);
+    synth.render(out, i, Math.min(out.length, i + 128), {
+      rpm, throttle: on ? 1 : throttle, boost: on ? 1 : 0, speed: rpm, damage: 0, pitch: 1, muffle: 1,
+    });
+    if (synth.popEnv > prev) times.push(t - boostSec);
+    prev = synth.popEnv;
+  }
+  return times;
+};
+for (const [id, p] of Object.entries(ENGINE_SOUND_PROFILES)) {
+  const counts = [];
+  for (let seed = 1; seed <= 20; seed++) {
+    const lift = popTimes(p, seed, { boostSec: 0.6, throttle: 0, sec: 2 });
+    counts.push(lift.length);
+    for (let i = 1; i < lift.length; i++) assert.ok(lift[i] - lift[i - 1] > POP_SOUND.gapMin - 0.01, `${id}: pops ${lift[i] - lift[i - 1]} s apart`);
+    assert.equal(popTimes(p, seed, { boostSec: 0.6, throttle: 1, sec: 2 }).length, 0, `${id}: no pops on the throttle`);
+  }
+  const most = BOOST_SOUND.popsMax + (p.pops ? 4 : 0);
+  ok(Math.min(...counts) >= BOOST_SOUND.popsMin && Math.max(...counts) <= most, `${id}: ${BOOST_SOUND.popsMin}-${most} pops in 2 s after a boost (got ${counts})`);
+  ok(p.popHz * 4.5 < 600, `${id}: pops stay low`);
+  console.log(`${id}: ${Math.min(...counts)}-${Math.max(...counts)} pops in the 2 s after a boost`);
 }
 
 function ok_finite(v, key) {

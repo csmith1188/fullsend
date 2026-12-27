@@ -134,9 +134,9 @@ if (CALIBRATE) {
   const target = PULSE_OUTPUT_RMS;
   console.log(`classic voice RMS ${classic.toFixed(4)} (CLASSIC_MATCH_GAIN = ${classic.toFixed(4)} / PULSE_OUTPUT_RMS); pulse target RMS ${target}`);
   for (const [id, base] of Object.entries(ENGINE_SOUND_PROFILES)) {
-    // a tiny gain keeps tanh linear, so RMS / gain is the profile's linear level
+    // a tiny gain keeps tanh linear, so RMS / gain is the profile's linear level; pops off, as they are sized from `level`
     const probe = 1e-3;
-    const lin = rms(renderPulse({ ...base, level: probe }, DEMO_REV[id])) / probe;
+    const lin = rms(renderPulse({ ...base, pops: 0, level: probe }, DEMO_REV[id])) / probe;
     console.log(`${id.padEnd(8)} level: ${(target / lin).toFixed(4)}  (now ${base.level})`);
   }
   process.exit(0);

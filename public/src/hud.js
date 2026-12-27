@@ -2,7 +2,7 @@
 
 import { SCREEN_W, SCREEN_H } from './screen-mode.js';
 import { MODE7, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, isVehicleDead, RACE_COUNTDOWN_SEC } from './config.js';
-import { getRacerSpriteSheet, getHeadLightSheet, racerTailLightsOn } from './assets.js';
+import { getRacerSpriteSheet, getRadioPortraitSprite, getHeadLightSheet, racerTailLightsOn } from './assets.js';
 import { resolveMobileLayout } from './mobile-input.js';
 import { sortSlotLabels } from './part-order.js';
 
@@ -153,22 +153,12 @@ export function getRadioPortraitImage(assets, charId) {
 
 export function drawRadioPortrait(ctx, img, progress, bottomY, targetW) {
   if (!img || !Number.isFinite(progress) || progress <= 0.001) return;
-  const imgW = img.naturalWidth || img.width;
-  const imgH = img.naturalHeight || img.height;
-  if (!imgW || !imgH) return;
+  if (!img.naturalWidth || !img.naturalHeight) return;
 
   const t = Math.max(0, Math.min(1, progress));
   const eased = 1 - Math.pow(1 - t, 3);
-  const drawW = targetW;
-  const drawH = Math.round(drawW * (imgH / imgW));
-  const x = Math.round(-drawW + eased * drawW);
-  const y = bottomY - drawH;
-
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, x, y, drawW, drawH);
-  ctx.restore();
+  const sprite = getRadioPortraitSprite(img, targetW);
+  ctx.drawImage(sprite, Math.round((eased - 1) * targetW), bottomY - sprite.height);
 }
 
 export function drawRadioSubtitle(ctx, subtitle, x, bottomY, minW, maxW, compact = false) {

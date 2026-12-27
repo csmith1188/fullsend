@@ -1480,6 +1480,32 @@ function countMapAssetFiles(mapDef) {
   return count;
 }
 
+/** Widths the HUDs draw the radio portraits at: 16:9 race, 4:3 race, split screen. */
+const RADIO_PORTRAIT_WIDTHS = [161, 150, 95];
+const radioPortraitSprites = new WeakMap(); // source image -> Map(width -> canvas)
+
+/**
+ * The portrait scaled to `width`, made once. Drawing the full-size PNG straight to the HUD makes the
+ * browser decode it on its first appearance, which costs a whole frame in the middle of a race.
+ */
+export function getRadioPortraitSprite(img, width) {
+  let sizes = radioPortraitSprites.get(img);
+  if (!sizes) radioPortraitSprites.set(img, (sizes = new Map()));
+  let sprite = sizes.get(width);
+  if (!sprite) {
+    sprite = document.createElement('canvas');
+    sprite.width = width;
+    sprite.height = Math.max(1, Math.round(width * (img.naturalHeight / img.naturalWidth)));
+    const ctx = sprite.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, sprite.width, sprite.height);
+    ctx.getImageData(0, 0, 1, 1); // canvas drawing is deferred: this makes the decode happen now
+    sizes.set(width, sprite);
+  }
+  return sprite;
+}
+
 export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
   const mapDef = initialMap || MAPS[0];
   bootProgressTotal = PARTS_LIST.length + countMapAssetFiles(mapDef) + 7 + SKY_IMAGE_PATHS.length;
@@ -1544,6 +1570,9 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     gravel: gravelRadioImg,
     mark: markRadioImg,
   };
+  for (const img of Object.values(radioPortraits)) {
+    if (img) for (const width of RADIO_PORTRAIT_WIDTHS) getRadioPortraitSprite(img, width);
+  }
 
   const partIcons = new Map();
   for (const [id, img] of iconEntries) {
