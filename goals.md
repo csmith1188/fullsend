@@ -1,41 +1,27 @@
-- tow home during time trials
 - traction stat? how different is plan specs from current code?
-- tournament tests
 - cars will always finish first, unless they die. this is the balancing tradeoff
 - therefore, more dirt/intregity/climb resistance
 - then more tests in race lab
 
-- downscale upscale
-- add parts in from return (tires, yse, cage effects)
-
-- fence tow home messages
 
 # Test
-- Integrity Damage, lift armor
-- Part strength
-- AI choices, pathfinging, difficulty, combat
-
 - Wall remove/height
-- Moon phase/lighting
-- Rearview mirror
-- Northern Lights
-- Hell Sky
-- Storm w/ lightning
-- SNow/storm
-- weather spawning
 - Add bots
 
 # Bugs
 - Login tab behavior
+- 4:3 rain overlay strips
+- Selecting the bottom row in a shop menu causes it to flicker up and down.
+- Allow loaded cargo to be removed from garage ()
 
 # Parts
+- add parts in from return (tires, yse, cage effects)
 - LSD
 - Selectable locker
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
 - Debug. enter "pratice"
-
 - Finish Master Map
 - Finish all Green Circles
   - Velocity flats dirt trail
@@ -43,8 +29,11 @@
   - Switchback Gorge
 - Finish all Blue Squares
 - Finish all Black Diamonds
+- Hell
 - Have to pick up builds from neighborhood (need to finish master map first)
 
+- Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
+- Select car per race (last map opposite of hell race so it requires an all rounder)
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
 - Formbear
 - Dialogoue graphics/windows and exposition cutscenes
@@ -58,7 +47,6 @@
     - One tournament a month. Qualifiers one week before tournament
     - Previous tournament wins bypass qualifiers
 - Winning more contests raises noteriarity, increases traffic to track, earning more passive income
-    - Low tier parts very cheap. Standard and high very expensive. benefits very expensive.
 
 - Racers should also guide you into building
 	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
@@ -73,6 +61,9 @@
 - Large puddles S curve with snorkel shortcut
 
 # Ideas
+- Job is fixing specific broken parts on customer cars and being paid by the hour.
+- Jobs ask questions about that part slot.
+- Cup Qualifiers: X points in the league to qualify for the contest? Qualifier races give double points.
 - remove pit strips in time trials (analogous to only three mushrooms in mario kart. enhances important of getting there in one piece)
 - Custom master map preview with labels. or add label layer
 - rigs use gas (regular integrity drain on accelerating)

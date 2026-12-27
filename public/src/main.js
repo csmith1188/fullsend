@@ -6214,41 +6214,55 @@ function updateTournamentPlayerNames() {
   }
 }
 
-/** Closest tournament-ranked bot ahead of localPlayer who is still racing this round (after race 1). */
+/** A racer still on the course this race (not wrecked, gone or quit). */
+function isRivalCandidate(live) {
+  return Boolean(live) && !live.exploded && !live.disconnected && live.dnfReason !== DNF_REASONS.QUIT;
+}
+
+/** Live race leader, when it is someone other than localPlayer and still racing. */
+function resolveRaceLeaderRivalId(localPlayerId) {
+  let leader = null;
+  for (const r of gameState.racers) {
+    if (!isRivalCandidate(r)) continue;
+    if (!leader || (r.rank || 99) < (leader.rank || 99)) leader = r;
+  }
+  if (!leader || leader.id === localPlayerId || leader.finished) return null;
+  return leader.id;
+}
+
+/**
+ * The "RIVAL" racer for localPlayer: whoever holds the place it must take to be first.
+ * Tournaments: the overall points leader (or the next one still on the course whose
+ * points are at least localPlayer's); before any points exist, the live race leader.
+ * Contests and other races: the live race leader. None when localPlayer leads.
+ */
 function resolveTournamentRivalId(localPlayerId) {
   if (!localPlayerId || !Array.isArray(gameState.racers) || gameState.racers.length === 0) return null;
+  const sm = gameState.sessionMode;
+  if (sm === 'WORLD' || sm === 'PRACTICE' || sm === 'TIME_TRIAL') return null;
 
   let round = 0;
   let ranked = null;
-  if (gameState.sessionMode === 'TOURNAMENT' && gameState.tournament) {
-    const t = gameState.tournament;
-    round = t.round || 0;
-    if (round <= 0 || !t.standings) return null;
-    ranked = Array.from(t.standings.values()).sort((a, b) => (b.points || 0) - (a.points || 0));
-  } else if (gameState.sessionMode === 'ONLINE' && gameState.onlineTournament) {
-    const ot = gameState.onlineTournament;
-    round = ot.round || 0;
-    if (round <= 0 || !Array.isArray(ot.standings) || ot.standings.length === 0) return null;
-    ranked = [...ot.standings].sort((a, b) => (b.points || 0) - (a.points || 0));
-  } else {
-    return null;
+  if (sm === 'TOURNAMENT' && gameState.tournament && gameState.tournament.standings) {
+    round = gameState.tournament.round || 0;
+    ranked = Array.from(gameState.tournament.standings.values());
+  } else if (sm === 'ONLINE' && gameState.onlineTournament && Array.isArray(gameState.onlineTournament.standings)) {
+    round = gameState.onlineTournament.round || 0;
+    ranked = [...gameState.onlineTournament.standings];
   }
+  ranked = ranked ? ranked.filter((e) => e && e.id) : [];
+  ranked.sort((a, b) => (b.points || 0) - (a.points || 0));
 
-  const myIdx = ranked.findIndex((e) => e && e.id === localPlayerId);
-  if (myIdx <= 0) return null;
+  const noPointsYet = round <= 0 || ranked.length === 0 || (ranked[0].points || 0) <= 0;
+  if (noPointsYet) return resolveRaceLeaderRivalId(localPlayerId);
 
+  const me = ranked.find((e) => e.id === localPlayerId);
+  const myPoints = me ? (me.points || 0) : 0;
   const liveById = racerLookup(gameState.racers);
-  for (let i = myIdx - 1; i >= 0; i--) {
-    const entry = ranked[i];
-    if (!entry || !entry.id) continue;
-    const live = liveById.get(entry.id);
-    if (!live || live.finished || live.exploded || live.disconnected) continue;
-    if (live.dnfReason === DNF_REASONS.QUIT) continue;
-    const isBot = gameState.sessionMode === 'ONLINE'
-      ? !(entry.isHuman || live.isHuman)
-      : !(entry.isPlayer || live.isPlayer || live.playerNum === 1 || live.playerNum === 2);
-    if (!isBot) continue;
-    return entry.id;
+  for (const entry of ranked) {
+    if ((entry.points || 0) < myPoints) break;
+    if (entry.id === localPlayerId) continue;
+    if (isRivalCandidate(liveById.get(entry.id))) return entry.id;
   }
   return null;
 }

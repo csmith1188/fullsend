@@ -1844,7 +1844,7 @@ export class Mode7Renderer {
           ctx.restore();
         }
 
-        // Floating nameplate: online human opponents, or tournament Rival bot
+        // Floating nameplate: online human opponents, or the Rival (the racer holding first place)
         const isRival = this._rivalRacerId && r.id === this._rivalRacerId;
         const showOnlineName = r.isHuman && !r.isLocalPlayer && !r.disconnected
           && r.dnfReason !== DNF_REASONS.QUIT && r.displayName;
