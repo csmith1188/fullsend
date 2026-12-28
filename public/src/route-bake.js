@@ -772,7 +772,8 @@ export function routeBakeKey(track) {
   h.int(track.heightH || 0);
   const hv = track.heightValues;
   if (hv) for (let i = 0; i < hv.length; i++) h.int(Math.round(hv[i] * 1024));
-  const wl = track.waterLevelMap;
+  // Scenery pools only: the stored bake is the clear-weather one, so storm flood water never changes the key.
+  const wl = track.floodActive ? track.baseWaterLevelMap : track.waterLevelMap;
   if (wl) for (let i = 0; i < wl.length; i++) h.int(Math.round(wl[i] * 1024));
   const key = h.hex();
   keyCache.set(track, key);

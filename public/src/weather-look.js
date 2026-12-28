@@ -3,6 +3,7 @@
 // Hell tints the ground red.
 
 import { SURFACE_TYPES } from './track-data.js';
+import { isMudPixel } from './flood-water.js';
 
 function surfaceAtPixel(surfaceData, width, height, x, y) {
   if (!surfaceData || x < 0 || y < 0 || x >= width || y >= height) return SURFACE_TYPES.OUT_OF_BOUNDS;
@@ -79,7 +80,7 @@ export function tintTrackMapForWeather(trackMap, trackSurface, weatherId, trackM
       }
       const grassy = surf === SURFACE_TYPES.GRASS
         || (surf === SURFACE_TYPES.OUT_OF_BOUNDS && src[i + 1] > src[i] && src[i + 1] > src[i + 2]);
-      const overlay = Boolean(mudData && x < mudW && y < trackMud.height && mudData[i + 3] > 128);
+      const overlay = Boolean(mudData && x < mudW && y < trackMud.height && isMudPixel(mudData, i));
       const muddy = surf === SURFACE_TYPES.MUD || overlay;
       if (!grassy && !muddy) continue;
       const t = grassy || overlay ? 0.94 : 0.82;

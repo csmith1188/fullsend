@@ -11,6 +11,7 @@ import {
   paintSceneryDab,
   scatterOobScenery,
   renderActualSceneryOverlay,
+  renderActualFloodOverlay,
   renderFinalPreviewCanvas,
   paintHeightDab,
   applyLinearHeightGradient,
@@ -22,6 +23,7 @@ import {
   getPointBank,
   SPLINE_BANK_MAX,
   gradeSplineHeights,
+  dropUnpaintedWalls,
   verifyGradeCommit,
   getSplineGeometry,
   removeSplineWallHeights,
@@ -116,6 +118,11 @@ const state = {
   mudCanvas: null,
   mudCtx: null,
   mudImageData: null,
+  // Mud layer with flood water clipped to its real extent (shown outside Mud mode)
+  floodViewCanvas: null,
+  floodViewCtx: null,
+  floodViewUsed: false,
+  floodViewDirty: true,
 
   sceneryCanvas: null,
   sceneryCtx: null,
@@ -155,7 +162,7 @@ const state = {
   heightWallMask: 'all', // 'all' | 'lock_walls' | 'only_walls'
   heightVisMode: 'heatmap', // 'heatmap' | 'grayscale'
 
-  mudTool: 'paint', // 'paint' | 'erase'
+  mudTool: 'paint', // 'paint' | 'flood' | 'erase'
   mudRadius: 22,
 
   sceneryType: SCENERY_TYPES.STATIC_BOULDER,
@@ -332,6 +339,12 @@ function allocateBuffers(w, h) {
   state.mudCtx = md.ctx;
   state.mudImageData = md.ctx.createImageData(w, h);
 
+  const fv = createOffscreen(w, h);
+  state.floodViewCanvas = fv.canvas;
+  state.floodViewCtx = fv.ctx;
+  state.floodViewUsed = false;
+  state.floodViewDirty = true;
+
   const sc = createOffscreen(w, h);
   state.sceneryCanvas = sc.canvas;
   state.sceneryCtx = sc.ctx;
@@ -348,6 +361,7 @@ function allocateBuffers(w, h) {
 }
 
 function markDerivedLayersDirty(rect = null) {
+  state.floodViewDirty = true;
   markChunksDirtyForRect(state.heightHeatChunks, rect, state.width, state.height);
   markChunksDirtyForRect(state.actualSceneryChunks, rect, state.width, state.height);
 }
@@ -382,6 +396,7 @@ function flushDirtyRect(layerKeys, rect) {
   const rh = rect.y1 - rect.y0 + 1;
   if (rw <= 0 || rh <= 0) return;
 
+  if (layerKeys.some((k) => k === 'mud' || k === 'height' || k === 'scenery')) state.floodViewDirty = true;
   for (const key of layerKeys) {
     if (key === 'map') state.mapCtx.putImageData(state.mapImageData, 0, 0, x, y, rw, rh);
     else if (key === 'surface') state.surfaceCtx.putImageData(state.surfaceImageData, 0, 0, x, y, rw, rh);
@@ -411,6 +426,7 @@ function captureSnapshot(layersToSave) {
 }
 
 function restoreSnapshot(snap) {
+  state.floodViewDirty = true;
   const keys = Object.keys(snap.layers);
   for (const key of keys) {
     if (key === 'map') {
@@ -579,10 +595,17 @@ function render2D() {
     }
   }
 
-  // 4. Rain Mud Overlay
+  // 4. Mud Overlay (raw paint in Mud mode; flood water clipped to its real extent in all other modes)
   if (state.layers.mud.visible && state.layers.mud.opacity > 0) {
     ctx2D.globalAlpha = state.layers.mud.opacity;
-    ctx2D.drawImage(state.mudCanvas, 0, 0);
+    if (state.mode !== 'mud' && state.floodViewDirty && !state.painting) {
+      const view = renderActualFloodOverlay(state);
+      if (view) state.floodViewCtx.putImageData(view, 0, 0);
+      state.floodViewUsed = Boolean(view);
+      state.floodViewDirty = false;
+    }
+    const floodView = state.mode !== 'mud' && state.floodViewUsed;
+    ctx2D.drawImage(floodView ? state.floodViewCanvas : state.mudCanvas, 0, 0);
   }
 
   // 5. Scenery Layer (raw paint mask in Scenery mode; actual submerged water area in all other modes)
@@ -752,6 +775,7 @@ function applyBrushAt(wx, wy, shiftKey) {
     const rect = paintMudDab(state, wx, wy, {
       radius: state.mudRadius,
       erase: state.mudTool === 'erase' || shiftKey,
+      flood: state.mudTool === 'flood',
       wallMask: state.heightWallMask,
       shape: state.brushShape,
       angleDeg: state.brushAngleDeg,
@@ -1089,7 +1113,7 @@ window.addEventListener('mouseup', () => {
     state.plateauStrokeHeight = null;
     pushUndo(state.pendingSnapshot);
     state.pendingSnapshot = null;
-    sync3D(state.mode === 'scenery' || state.mode === 'height');
+    sync3D(state.mode === 'scenery' || state.mode === 'height' || state.mode === 'mud');
     render2D();
   }
 });
@@ -2002,7 +2026,7 @@ function commitSplineStamp() {
   const opts = stampOptions();
 
   if (!opts.gradeTerrain) {
-    // Paint only (and the old WALL ring height), exactly like before grading existed.
+    // Paint only (and the WALL ring height, from the ground it stands on).
     cancelGradeSession();
     const layers = opts.addWalls ? ['map', 'surface', 'height'] : ['map', 'surface'];
     const before = captureSnapshot(layers);
@@ -2042,10 +2066,11 @@ function commitSplineStamp() {
       mapDef: structuredClone(state.mapDef),
     },
   };
-  // Grading ran on the pre-paint surface (WALL ring exclusions); now paint, without the old
-  // centreline-based WALL heights.
+  // Grading ran on the pre-paint surface (WALL ring exclusions); now paint, without the paint
+  // stamp's own WALL heights.
   const paintRect = stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, { ...opts, skipWallHeights: true });
   flushDirtyRect(['map', 'surface'], paintRect);
+  dropUnpaintedWalls(state, res, ses.S);
   flushHeightRect(ses.dirty);
 
   const host = gradeHostFor(target);

@@ -21,7 +21,9 @@ import {
   bilinear,
   measureWallSlopes,
   WALL_BAND,
+  BAND_EDGE_EPS,
 } from './road-grade.js';
+import { FLOOD_WATER_COLOR, buildFloodLevelMap, isFloodPixel } from '/shared/flood-water.js';
 
 export { getPointBank, SPLINE_BANK_MAX } from './road-grade.js';
 
@@ -635,13 +637,14 @@ export function floodFillTexture(state, startX, startY, opts) {
 }
 
 /**
- * Paint or erase rain mud layer (`*-mud.png`).
- * Track.getSurfaceAt checks `mudData[idx + 3] > 128`.
+ * Paint or erase the mud layer (`*-mud.png`): mud, or flood water (`opts.flood`).
+ * A pixel is one or the other; Track.getSurfaceAt tells them apart with flood-water.js.
  */
 export function paintMudDab(state, cx, cy, opts) {
   const { width: w, height: h } = state;
   const radius = Math.max(1, opts.radius || 18);
   const erase = Boolean(opts.erase);
+  const flood = Boolean(opts.flood);
   const wallMask = opts.wallMask || 'all';
   const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
   const bm = makeBrushShapeMetrics(radius, opts.shape, opts.angleDeg);
@@ -668,6 +671,11 @@ export function paintMudDab(state, cx, cy, opts) {
         mudData[idx + 1] = 0;
         mudData[idx + 2] = 0;
         mudData[idx + 3] = 0;
+      } else if (flood) {
+        mudData[idx] = FLOOD_WATER_COLOR[0];
+        mudData[idx + 1] = FLOOD_WATER_COLOR[1];
+        mudData[idx + 2] = FLOOD_WATER_COLOR[2];
+        mudData[idx + 3] = 255;
       } else {
         const n = hash2(x, y);
         mudData[idx] = Math.round(92 + (n - 0.5) * 18);
@@ -984,6 +992,67 @@ export function updateWaterLevelMapInRect(waterLevelMap, sceneryData, heightFloa
   return affected;
 }
 
+function putWaterPixel(dst, idx4, depth) {
+  const dNorm = clamp(depth / 10, 0, 1);
+  dst[idx4] = Math.round(52 - dNorm * 34);
+  dst[idx4 + 1] = Math.round(168 - dNorm * 90);
+  dst[idx4 + 2] = Math.round(235 - dNorm * 55);
+  dst[idx4 + 3] = Math.round(185 + dNorm * 55);
+}
+
+function hasFloodPixels(mudData) {
+  for (let i = 0; i < mudData.length; i += 4) if (isFloodPixel(mudData, i)) return true;
+  return false;
+}
+
+let _mudViewCanvas = null;
+
+/** Mud layer with each flood pixel replaced by `floodPixel(dst, idx4)` (left clear by default). */
+function buildMudView(state, floodPixel = null) {
+  const src = state.mudImageData.data;
+  const out = new ImageData(new Uint8ClampedArray(src), state.width, state.height);
+  const dst = out.data;
+  for (let i = 0; i < src.length; i += 4) {
+    if (!isFloodPixel(src, i)) continue;
+    dst[i] = 0;
+    dst[i + 1] = 0;
+    dst[i + 2] = 0;
+    dst[i + 3] = 0;
+    if (floodPixel) floodPixel(dst, i);
+  }
+  return out;
+}
+
+/** Draw the mud layer's mud only, for ground colour maps. */
+export function drawMudWithoutFlood(ctx, state) {
+  if (!hasFloodPixels(state.mudImageData.data)) {
+    ctx.drawImage(state.mudCanvas, 0, 0);
+    return;
+  }
+  if (!_mudViewCanvas) _mudViewCanvas = document.createElement('canvas');
+  _mudViewCanvas.width = state.width;
+  _mudViewCanvas.height = state.height;
+  _mudViewCanvas.getContext('2d').putImageData(buildMudView(state), 0, 0);
+  ctx.drawImage(_mudViewCanvas, 0, 0);
+}
+
+/**
+ * Mud layer as a storm shows it: flood paint clipped to the area really under water.
+ * Returns null when no flood water is painted (the mud canvas is already right).
+ */
+export function renderActualFloodOverlay(state) {
+  const { width: w, height: h, heightFloat } = state;
+  const mud = state.mudImageData.data;
+  if (!hasFloodPixels(mud)) return null;
+  const pools = computeWaterLevelMap(state.sceneryImageData.data, heightFloat, w, h);
+  const levels = buildFloodLevelMap(mud, w, h, (idx) => heightFloat[idx], pools);
+  return buildMudView(state, (dst, idx4) => {
+    if (!levels) return;
+    const depth = levels[idx4 / 4] - heightFloat[idx4 / 4];
+    if (depth > 0.05) putWaterPixel(dst, idx4, depth);
+  });
+}
+
 function paintActualSceneryPixels(src, dst, heightFloat, waterLevelMap, w, rect) {
   const x0 = rect.x0 | 0;
   const y0 = rect.y0 | 0;
@@ -1003,13 +1072,7 @@ function paintActualSceneryPixels(src, dst, heightFloat, waterLevelMap, w, rect)
       if (isWaterSceneryPixel(src, idx4)) {
         const wl = waterLevelMap[i];
         const depth = wl - (heightFloat[i] || 0);
-        if (wl >= 0 && depth > 0.05) {
-          const dNorm = clamp(depth / 10, 0, 1);
-          dst[idx4] = Math.round(52 - dNorm * 34);
-          dst[idx4 + 1] = Math.round(168 - dNorm * 90);
-          dst[idx4 + 2] = Math.round(235 - dNorm * 55);
-          dst[idx4 + 3] = Math.round(185 + dNorm * 55);
-        }
+        if (wl >= 0 && depth > 0.05) putWaterPixel(dst, idx4, depth);
       } else {
         dst[idx4] = src[idx4];
         dst[idx4 + 1] = src[idx4 + 1];
@@ -1380,6 +1443,99 @@ function passesHeightWallMask(surfData, pixIdx, wallMask) {
   if (wallMask === 'lock_walls') return !wall;
   if (wallMask === 'only_walls') return wall;
   return true;
+}
+
+const WALL_GROUND_ITERS = 80;
+const WALL_GROUND_RELAX = 1.6;
+/** A WALL pixel this far off the ground around it is a standing wall, not terrain. */
+const WALL_GROUND_TOL = 0.5;
+const wallGroundCache = new WeakMap();
+
+/**
+ * Bare ground of a height snapshot: the terrain, with standing walls taken away. Under each patch
+ * of WALL pixels the ground is filled in smoothly from the terrain around the patch, so new walls
+ * are measured from the ground and never stack on an old wall or on a neighbouring spline's.
+ * Cached per snapshot (`src` must not be written afterwards). Returns `src` when there are no walls.
+ */
+function groundUnderWalls(src, surfData, w, h) {
+  if (!surfData) return src;
+  const cached = wallGroundCache.get(src);
+  if (cached) return cached;
+  const total = w * h;
+  const todo = new Uint8Array(total);
+  let count = 0;
+  for (let i = 0; i < total; i++) {
+    if (isWallAtIndex(surfData, i)) {
+      todo[i] = 1;
+      count++;
+    }
+  }
+  if (!count || count === total) {
+    wallGroundCache.set(src, src);
+    return src;
+  }
+
+  // Start from the nearest terrain, working inwards from the edge of each patch.
+  const fill = Float32Array.from(src);
+  const order = new Int32Array(count);
+  let tail = 0;
+  const forNeighbours = (i, fn) => {
+    const x = i % w;
+    if (x > 0) fn(i - 1);
+    if (x < w - 1) fn(i + 1);
+    if (i >= w) fn(i - w);
+    if (i < total - w) fn(i + w);
+  };
+  for (let i = 0; i < total; i++) {
+    if (todo[i] !== 1) continue;
+    let sum = 0;
+    let n = 0;
+    forNeighbours(i, (k) => {
+      if (todo[k]) return;
+      sum += src[k];
+      n++;
+    });
+    if (!n) continue;
+    fill[i] = sum / n;
+    order[tail++] = i;
+  }
+  for (let q = 0; q < tail; q++) todo[order[q]] = 2;
+  for (let head = 0; head < tail; head++) {
+    const i = order[head];
+    forNeighbours(i, (k) => {
+      if (todo[k] !== 1) return;
+      todo[k] = 2;
+      fill[k] = fill[i];
+      order[tail++] = k;
+    });
+  }
+
+  // Then relax, so the ground runs evenly from one side of the wall to the other.
+  for (let iter = 0; iter < WALL_GROUND_ITERS; iter++) {
+    let maxDelta = 0;
+    for (let q = 0; q < tail; q++) {
+      const i = order[iter & 1 ? tail - 1 - q : q];
+      const x = i % w;
+      let sum = 0;
+      let n = 0;
+      if (x > 0) { sum += fill[i - 1]; n++; }
+      if (x < w - 1) { sum += fill[i + 1]; n++; }
+      if (i >= w) { sum += fill[i - w]; n++; }
+      if (i < total - w) { sum += fill[i + w]; n++; }
+      const delta = (sum / n - fill[i]) * WALL_GROUND_RELAX;
+      fill[i] += delta;
+      if (Math.abs(delta) > maxDelta) maxDelta = Math.abs(delta);
+    }
+    if (maxDelta < 0.002) break;
+  }
+
+  // WALL paint with no wall standing on it is already terrain: keep it exactly.
+  for (let q = 0; q < tail; q++) {
+    const i = order[q];
+    if (Math.abs(src[i] - fill[i]) <= WALL_GROUND_TOL) fill[i] = src[i];
+  }
+  wallGroundCache.set(src, fill);
+  return fill;
 }
 
 /**
@@ -1774,16 +1930,16 @@ export function sampleTerrainMixPixel(mix, x, y) {
 
 /**
  * Sample shoulder (off-track) surface code and visual RGB from terrainMix in [0, 1].
- * - Surface code is strictly absolute: GRASS if < 0.5, OFFROAD if >= 0.5.
- * - Visual layer smoothly blends between GRASS and OFFROAD along terrainMix.
+ * - Surface code changes with the road's: GRASS beside pavement (< 0.25), OFFROAD beside dirt track and dirt.
+ * - Visual layer blends from GRASS at full pavement to full OFFROAD at dirt track (0.5) and beyond.
  */
 function sampleShoulderMixPixel(mix, x, y) {
   const m = clamp(Number(mix) || 0, 0, 1);
-  const surfaceType = m >= 0.5 ? SURFACE_TYPES.OFFROAD : SURFACE_TYPES.GRASS;
+  const surfaceType = m >= 0.25 ? SURFACE_TYPES.OFFROAD : SURFACE_TYPES.GRASS;
   const rgbGrass = sampleVisualTextureRGB(SURFACE_TYPES.GRASS, x, y);
   const rgbOff = sampleVisualTextureRGB(SURFACE_TYPES.OFFROAD, x, y);
   const n2 = hash2(x >> 2, y >> 2);
-  const blend = clamp(m + (n2 - 0.5) * 0.22, 0, 1);
+  const blend = m >= 0.5 ? 1 : clamp(m * 2 + (n2 - 0.5) * 0.22, 0, 1);
   const visualRGB = [
     clamp(Math.round(rgbGrass[0] + (rgbOff[0] - rgbGrass[0]) * blend), 0, 255),
     clamp(Math.round(rgbGrass[1] + (rgbOff[1] - rgbGrass[1]) * blend), 0, 255),
@@ -2012,7 +2168,7 @@ function otherSplineCandidates(segs, ownerCount, raw, cx, cy) {
  * Grade one spline's road into state.heightFloat, reading heights only from `src` (a snapshot).
  *   target    'main' | 'branch:<idx>'
  *   src       Float32Array source heights (never state.heightFloat itself)
- *   addWalls  raise the WALL band beyond wallOffset (same rules as the paint stamp)
+ *   addWalls  raise the WALL band beyond wallOffset: the set wall height above the ground under it
  *   override  optional { smooth: false, cutDepth: 0 } for a Re-level-only stamp
  * Overlap rules: the main road floor always writes; a branch floor never writes over the main
  * floor; wall blends and WALL bands never write over any other spline's floor.
@@ -2171,6 +2327,10 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
   const targets = new Float32Array(rw * rh).fill(NaN);
   const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
 
+  // Shoulders blend out to the bare ground as well: the paint stamp turns old walls there into shoulder.
+  const ground = groundUnderWalls(src, surfData, w, h);
+  const wallRise = wallHeightWorld(mapDef);
+
   const stats = { maxCut: 0, maxFill: 0, clippedLow: 0, clippedHigh: 0, steps: 0, junctionSteps: 0, written: 0, protected: 0, lane: 0 };
   const r = {};
   const reach = (sg) => Math.max(sg.woA, sg.woB) + band;
@@ -2235,7 +2395,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
           const f = bestFrac;
           const hw = best.hwA + (best.hwB - best.hwA) * f;
           const wo = best.woA + (best.woB - best.woA) * f;
-          const lim = wo + band;
+          const lim = wo + band + BAND_EDGE_EPS;
           if (bestD2 > lim * lim) continue;
           const d = Math.sqrt(bestD2);
           const segLen = Math.sqrt(best.vx * best.vx + best.vy * best.vy) || 1;
@@ -2246,15 +2406,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
           const idx = y * w + x;
           const srcH = src[idx];
 
-          let rimH = srcH;
-          if (band > 0 && d > wo) {
-            // Terrain just beyond the band: this stamp never writes there, so a re-stamp cannot stack.
-            const rimD = wo + band + 1;
-            const cxp = best.ax + best.vx * f;
-            const cyp = best.ay + best.vy * f;
-            rimH = bilinear(src, w, h, cxp + nx * side * rimD, cyp + ny * side * rimD);
-          }
-          gradedHeight(profile, arcLen, d, side, hw, wo, srcH, rimH, band > 0, wallHeightWorld(mapDef), r);
+          gradedHeight(profile, arcLen, d, side, hw, wo, ground[idx], ground[idx], band > 0, wallRise, r);
           if (r.region === REGION.NONE) continue;
 
           // Overlap with other splines.
@@ -2384,6 +2536,31 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
   stats.clampedPoints = profile.clampedPoints;
   syncHeightFloatToImageData(state, x0, y0, x1, y1);
   return { rect: { x0, y0, x1, y1 }, profile, geo, stats, mask, targets };
+}
+
+/**
+ * After the paint pass of a graded stamp: put back the ground (`src`) wherever the grade raised a
+ * wall that the paint did not draw (a few pixels where wide and narrow road points meet). An
+ * unpainted ridge would read as terrain on the next stamp, and walls would build on it.
+ */
+export function dropUnpaintedWalls(state, res, src) {
+  if (!res || !res.rect || !res.mask) return 0;
+  const { x0, y0, x1, y1 } = res.rect;
+  const rw = x1 - x0 + 1;
+  const surfData = state.surfaceImageData.data;
+  let dropped = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const mi = (y - y0) * rw + (x - x0);
+      const idx = y * state.width + x;
+      if (res.mask[mi] !== REGION.BAND || isWallAtIndex(surfData, idx)) continue;
+      state.heightFloat[idx] = src[idx];
+      res.mask[mi] = REGION.NONE;
+      dropped++;
+    }
+  }
+  if (dropped) syncHeightFloatToImageData(state, x0, y0, x1, y1);
+  return dropped;
 }
 
 const MASK_PROTECTED_FLOOR = 4;
@@ -2611,7 +2788,7 @@ export function removeSplineWallHeights(state, target = 'main') {
  * - target = 'all': stamps full canvas (main + all branches + OOB outside) for new starter maps.
  * - target = 'main': stamps ONLY the main spline corridor onto existing layers.
  * - target = 'branch:<idx>': stamps ONLY that specific branch spline corridor onto existing layers.
- * Single-spline dirt track stamps keep the ground beside the road instead of painting a shoulder.
+ * Between road and wall it paints a shoulder: offroad beside dirt track and dirt, blending to grass beside pavement.
  */
 export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVEMENT, target = 'all', options = {}) {
   const { width: w, height: h, mapDef } = state;
@@ -2626,6 +2803,10 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
 
   const surfData = state.surfaceImageData.data;
   const mapData = state.mapImageData.data;
+  // Read before anything is painted: walls rise from the ground they stand on, not from the road.
+  const wallGround = addWalls && writeWallHeights && state.heightFloat
+    ? groundUnderWalls(state.heightFloat.slice(), surfData, w, h)
+    : null;
 
   // Single-spline stamping mode ('main' or 'branch:<idx>'): only paint within the active spline's corridor
   if (target !== 'all') {
@@ -2708,7 +2889,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
       for (let x = x0; x <= x1; x++) {
         const hit = closestOnSegments(segs, x, y);
         const maxDist = addWalls ? hit ? hit.wallOffset + wallThick : 0 : hit ? hit.wallOffset : 0;
-        if (!hit || hit.dist > maxDist) continue;
+        if (!hit || hit.dist > maxDist + BAND_EDGE_EPS) continue;
 
         const dist = hit.dist;
         const localHalfW = hit.halfWidth;
@@ -2766,24 +2947,12 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
               }
             }
           }
-        } else if (dist <= localWallOff) {
+        } else if (dist <= localWallOff + BAND_EDGE_EPS) {
           // Don't overwrite existing drivable roads at branch/main junctions with shoulder
           if (onExistingRoad) continue;
           const shoulder = sampleShoulderMixPixel(hit.terrainMix, x, y);
           sType = shoulder.surfaceType;
           visRGB = shoulder.visualRGB;
-
-          // A dirt track has no shoulder of its own: the ground already there stays and the road
-          // edge fades into it. The painted shoulder phases in as the mix leaves the dirt track
-          // range. An old wall is still replaced, and out of bounds keeps its look but becomes
-          // drivable run-off.
-          const shoulderPaint = existingSurf === SURFACE_TYPES.WALL
-            ? 1
-            : clamp((Math.abs(hit.terrainMix - 0.5) - 0.25) / 0.1, 0, 1);
-          if (shoulderPaint < 1) {
-            visRGB = [0, 1, 2].map((c) => Math.round(mapData[idx + c] + (visRGB[c] - mapData[idx + c]) * shoulderPaint));
-            if (shoulderPaint < 0.5 && existingSurf !== SURFACE_TYPES.OUT_OF_BOUNDS) sType = existingSurf;
-          }
 
           // Optional edge stripes / dirt markers right outside the road edge (DIRT_TRACK stays solid)
           const roadSurfForEdge = hit.terrainMix < 0.25
@@ -2811,7 +2980,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
 
           // Blend off-track visual edges smoothly into existing grass/offroad at branch mouths & outer overlaps
           const onExistingOfftrack = existingSurf === SURFACE_TYPES.GRASS || existingSurf === SURFACE_TYPES.OFFROAD;
-          if (onExistingOfftrack && isBranch && shoulderPaint > 0) {
+          if (onExistingOfftrack && isBranch) {
             const endAlpha = clamp(Math.min(hit.param, 1 - hit.param) / 0.08, 0, 1);
             visAlpha = endAlpha;
             if (visAlpha < 0.5) {
@@ -2853,11 +3022,8 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
         }
         mapData[idx + 3] = 255;
 
-        if (sType === SURFACE_TYPES.WALL && heightFloat && writeWallHeights) {
-          const cx = clamp(Math.round(hit.cx), 0, w - 1);
-          const cy = clamp(Math.round(hit.cy), 0, h - 1);
-          const baseH = heightFloat[cy * w + cx];
-          heightFloat[row + x] = clamp(baseH + wallRise, 0, maxH);
+        if (sType === SURFACE_TYPES.WALL && wallGround) {
+          heightFloat[row + x] = clamp(wallGround[row + x] + wallRise, 0, maxH);
           touchedHeight = true;
         }
       }
@@ -2953,12 +3119,8 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
       mapData[idx + 2] = vb;
       mapData[idx + 3] = 255;
 
-      if (sType === SURFACE_TYPES.WALL && heightFloatAll && writeWallHeights) {
-        const wallSrc = inMainWall ? mainHit : bestBrHit;
-        const cx = clamp(Math.round(wallSrc.cx), 0, w - 1);
-        const cy = clamp(Math.round(wallSrc.cy), 0, h - 1);
-        const baseH = heightFloatAll[cy * w + cx];
-        heightFloatAll[row + x] = clamp(baseH + wallRiseAll, 0, maxHAll);
+      if (sType === SURFACE_TYPES.WALL && wallGround) {
+        heightFloatAll[row + x] = clamp(wallGround[row + x] + wallRiseAll, 0, maxHAll);
         touchedHeightAll = true;
       }
     }

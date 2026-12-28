@@ -328,11 +328,11 @@ export function buildStation(track, sampler, closed, s) {
 const corridors = new WeakMap();
 
 /**
- * Which ground the weather gives a track: frozen water (snow) and a snowstorm's mud change the
+ * Which ground the weather gives a track: frozen water (snow), a snowstorm's mud and flood water change the
  * surfaces and heights corridors and plans are built on, so their caches are kept per ground.
  */
 export function groundKey(track) {
-  return (track && track.iceActive ? 1 : 0) + (track && track.snowStorm ? 2 : 0);
+  return (track && track.iceActive ? 1 : 0) + (track && track.snowStorm ? 2 : 0) + (track && track.floodActive ? 4 : 0);
 }
 
 /** The guide -> corridor cache for the track's current ground. */

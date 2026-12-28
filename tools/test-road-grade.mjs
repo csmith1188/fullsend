@@ -94,6 +94,12 @@ function grade(state, target = 'branch:0', opts = {}) {
   return { state, src, res };
 }
 
+/** The paint half of a graded stamp, as the editor commits it. */
+function paintWalls(state, target = 'branch:0') {
+  if (!state.mapImageData) state.mapImageData = { data: new Uint8ClampedArray(W * H * 4) };
+  brushes.stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, { addWalls: true, skipWallHeights: true });
+}
+
 const at = (state, x, y) => state.heightFloat[y * W + x];
 const sameBytes = (a, b) => {
   if (a.length !== b.length) return false;
@@ -527,15 +533,16 @@ section('Overlaps: main vs branch precedence, hairpin, clipping');
   const rc = grade(sc).res;
   check(rc.stats.clippedLow > 0 && at(sc, 256, 256) === 0, `deep cut on low ground clips at 0 and is counted (${rc.stats.clippedLow} px)`);
 
-  // Wall band: anchored to the rim, does not stack on a re-stamp.
+  // Wall band: stands on its own ground, does not stack on a re-stamp.
   const sw = makeState(branchMap(ABC, { halfWidth: 20, wallOffset: 36, grade: { cutDepth: 4 } }), () => 20);
   const src1 = sw.heightFloat.slice();
   brushes.gradeSplineHeights(sw, 'branch:0', { src: src1, addWalls: true });
   const band1 = at(sw, 256, 256 + 40);
+  paintWalls(sw);
   const src2 = sw.heightFloat.slice();
   brushes.gradeSplineHeights(sw, 'branch:0', { src: src2, addWalls: true });
   const band2 = at(sw, 256, 256 + 40);
-  check(near(band1, 20 + WALL_HEIGHT, 1e-4) && near(band2, band1, 1e-4), `WALL band = rim + ${WALL_HEIGHT} and does not stack (${band1.toFixed(2)} -> ${band2.toFixed(2)})`);
+  check(near(band1, 20 + WALL_HEIGHT, 1e-4) && near(band2, band1, 1e-4), `WALL band = ground + ${WALL_HEIGHT} and does not stack (${band1.toFixed(2)} -> ${band2.toFixed(2)})`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -993,6 +1000,7 @@ section('Wall height scales with Max Height');
     const src1 = s.heightFloat.slice();
     brushes.gradeSplineHeights(s, 'branch:0', { src: src1, addWalls: true });
     const band1 = at(s, 256, 256 + 40);
+    paintWalls(s);
     const src2 = s.heightFloat.slice();
     brushes.gradeSplineHeights(s, 'branch:0', { src: src2, addWalls: true });
     const band2 = at(s, 256, 256 + 40);
@@ -1000,14 +1008,118 @@ section('Wall height scales with Max Height');
   };
 
   const d44 = stampBand(44, 10);
-  check(near(d44.band1, 20 + 10, 1e-4) && near(d44.band2, d44.band1, 1e-4), `Max Height 44, wallHeight 10: WALL band = rim + 10 and does not stack (${d44.band1.toFixed(2)})`);
+  check(near(d44.band1, 20 + 10, 1e-4) && near(d44.band2, d44.band1, 1e-4), `Max Height 44, wallHeight 10: WALL band = ground + 10 and does not stack (${d44.band1.toFixed(2)})`);
   const d88 = stampBand(88, 10);
-  check(near(d88.band1, 20 + 20, 1e-4) && near(d88.band2, d88.band1, 1e-4), `Max Height 88, wallHeight 10: WALL band = rim + 20 and does not stack (${d88.band1.toFixed(2)})`);
+  check(near(d88.band1, 20 + 20, 1e-4) && near(d88.band2, d88.band1, 1e-4), `Max Height 88, wallHeight 10: WALL band = ground + 20 and does not stack (${d88.band1.toFixed(2)})`);
 
   const paint = makeState(branchMap(ABC, { halfWidth: 20, wallOffset: 36 }, { maxHeight: 88, wallHeight: 10 }), () => 20);
   paint.mapImageData = { data: new Uint8ClampedArray(W * H * 4) };
   brushes.stampSplineToTrackLayers(paint, SURFACE_TYPES.DIRT, 'branch:0', { addWalls: true });
   check(near(at(paint, 256, 256 + 40), 20 + 20, 1e-3), `paint-only stamp uses scaled wall height (${at(paint, 256, 256 + 40).toFixed(2)})`);
+}
+
+section('Shoulders: offroad beside dirt track, blending to grass beside pavement');
+{
+  const line = [{ x: 60, y: 256, terrainMix: 0 }, { x: 256, y: 256, terrainMix: 0.5 }, { x: 450, y: 256, terrainMix: 0.5 }];
+  for (const under of ['GRASS', 'OUT_OF_BOUNDS', 'WALL']) {
+    const s = makeState(branchMap(line, { halfWidth: 18, wallOffset: 40 }), () => 20);
+    s.mapImageData = { data: new Uint8ClampedArray(W * H * 4) };
+    const d = s.surfaceImageData.data;
+    for (let i = 0; i < W * H; i++) d.set([...SURFACE_COLORS[under], 255], i * 4);
+    brushes.stampSplineToTrackLayers(s, SURFACE_TYPES.PAVEMENT, 'branch:0', { addWalls: true });
+    const code = (x, y) => brushes.classifySurfaceRGB(...d.subarray((y * W + x) * 4, (y * W + x) * 4 + 3));
+    const green = (x) => {
+      let g = 0;
+      for (let y = 285; y < 294; y++) for (let k = -6; k <= 6; k++) {
+        const i = (y * W + x + k) * 4;
+        g += s.mapImageData.data[i + 1] - s.mapImageData.data[i];
+      }
+      return g;
+    };
+    let bad = 0;
+    for (let x = 230; x <= 380; x++) for (const y of [220, 230, 280, 290]) if (code(x, y) !== SURFACE_TYPES.OFFROAD) bad++;
+    check(bad === 0, `over ${under}: dirt track shoulder is offroad (${bad} px are not)`);
+    check(code(110, 288) === SURFACE_TYPES.GRASS, `over ${under}: pavement shoulder is grass`);
+    check(code(330, 300) === SURFACE_TYPES.WALL, `over ${under}: the wall follows the shoulder`);
+    check(green(110) > green(190) && green(190) > green(330), `over ${under}: the look fades from grass to offroad (${green(110)} > ${green(190)} > ${green(330)})`);
+  }
+}
+
+section('Walls stand the set height above their own ground');
+{
+  // Side slope with a hollow beside the road: each side has its own ground height.
+  const terrain = (x, y) => 14 + 0.05 * (y - 256) + 1.2 * Math.sin(x * 0.03);
+  const cases = [
+    ['plain', {}],
+    ['raised road', { smooth: true, smoothStrength: 1 }],
+    ['cut', { cutDepth: 6 }],
+    ['banked', { bank: true }],
+  ];
+  const curve = [{ x: 60, y: 200 }, { x: 180, y: 290, bank: 16 }, { x: 320, y: 220, bank: 16 }, { x: 450, y: 300 }];
+  const stampers = {
+    graded: (s, t) => {
+      const src = s.heightFloat.slice();
+      const res = brushes.gradeSplineHeights(s, t, { src, addWalls: true });
+      paintWalls(s, t);
+      brushes.dropUnpaintedWalls(s, res, src);
+    },
+    'paint only': (s, t) => brushes.stampSplineToTrackLayers(s, SURFACE_TYPES.PAVEMENT, t, { addWalls: true }),
+  };
+  // Worst |wall top - (ground + rise)| over every WALL pixel, against the untouched terrain.
+  const worst = (s, ground, rise) => {
+    const d = s.surfaceImageData.data;
+    let bad = 0;
+    let n = 0;
+    for (let i = 0; i < W * H; i++) {
+      if (!(d[i * 4] > 200 && d[i * 4 + 1] < 60 && d[i * 4 + 2] < 60)) continue;
+      n++;
+      bad = Math.max(bad, Math.abs(s.heightFloat[i] - (ground(i % W, (i / W) | 0) + rise)));
+    }
+    return { bad, n };
+  };
+  const make = (map, ground) => {
+    const s = makeState(map, ground);
+    s.mapImageData = { data: new Uint8ClampedArray(W * H * 4) };
+    return s;
+  };
+  for (const [how, stamp] of Object.entries(stampers)) {
+    for (const [name, g] of cases) {
+      const s = make(branchMap(curve, { halfWidth: 18, wallOffset: 34, grade: g }, { wallHeight: 5 }), terrain);
+      stamp(s, 'branch:0');
+      const first = worst(s, terrain, 5);
+      check(first.n > 5000 && first.bad < 1e-3, `${how}, ${name}: every wall pixel is its own ground + 5 (off by ${first.bad.toFixed(3)}, ${first.n} px)`);
+      stamp(s, 'branch:0');
+      stamp(s, 'branch:0');
+      const again = worst(s, terrain, 5);
+      check(again.bad < 0.8, `${how}, ${name}: stamping three times does not stack (off by ${again.bad.toFixed(3)})`);
+    }
+    // A road along the foot of a cliff: a wall lower than the ground beside it is still a wall.
+    {
+      const cliff = (x, y) => (y > 256 + 44 ? 40 : 12);
+      const s = make(branchMap([{ x: 60, y: 256 }, { x: 256, y: 256 }, { x: 450, y: 256 }], { halfWidth: 18, wallOffset: 34 }, { maxHeight: 88, wallHeight: 5 }), cliff);
+      const top = () => {
+        let m = 0;
+        for (let i = 0; i < W * H; i++) if (s.surfaceImageData.data[i * 4] > 200 && s.surfaceImageData.data[i * 4 + 1] < 60) m = Math.max(m, s.heightFloat[i]);
+        return m;
+      };
+      stamp(s, 'branch:0');
+      stamp(s, 'branch:0');
+      const second = top();
+      for (let k = 0; k < 4; k++) stamp(s, 'branch:0');
+      check(top() <= 40 + 10 + 0.1 && top() - second < 0.5, `${how}, cliff foot: repeated stamps settle (${second.toFixed(2)} -> ${top().toFixed(2)})`);
+    }
+    // Two roads whose wall rings touch and overlap: neither builds on the other's walls.
+    for (const gap of [72, 76, 82]) {
+      const line = (y) => [{ x: 60, y }, { x: 256, y }, { x: 450, y }];
+      const s = make(branchMap(line(200), { halfWidth: 18, wallOffset: 34 }, { wallHeight: 5 }), terrain);
+      s.mapDef.branches.push({ terrainMix: 0.5, halfWidth: 18, wallOffset: 34, points: line(200 + gap) });
+      stamp(s, 'branch:0');
+      stamp(s, 'branch:1');
+      stamp(s, 'branch:0');
+      const r = worst(s, terrain, 5);
+      check(r.bad < 0.8, `${how}, roads ${gap} apart: walls beside each other stay at ground + 5 (off by ${r.bad.toFixed(3)})`);
+    }
+  }
 }
 
 section('Remove Walls flattens the active spline only');

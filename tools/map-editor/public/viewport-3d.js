@@ -17,6 +17,7 @@ import { setLightImageBaseUrl } from '/shared/light-post-render.js';
 import { SKY_IMAGE_PATHS, setSkyImages } from '/shared/sky-layers.js';
 import { createStormFx, stepStormFx } from '/shared/storm-fx.js';
 import { tintTrackMapForWeather } from '/shared/weather-look.js';
+import { drawMudWithoutFlood } from './brushes.js';
 
 // The editor serves public/assets/ at /game-assets/
 setStructureTextureBaseUrl('/game-assets/structures/');
@@ -229,7 +230,8 @@ export class Viewport3D {
       }
       this.rainMapCtx.clearRect(0, 0, w, h);
       this.rainMapCtx.drawImage(editorState.mapCanvas, 0, 0);
-      this.rainMapCtx.drawImage(editorState.mudCanvas, 0, 0);
+      // Flood water is drawn by the renderer as a water plane, not as ground colour
+      drawMudWithoutFlood(this.rainMapCtx, editorState);
       colorCanvas = this.rainMapCanvas;
       colorData = this.rainMapCtx.getImageData(0, 0, w, h).data;
     }

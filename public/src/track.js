@@ -18,6 +18,7 @@ import {
 import { buildDummyCars } from './dummy-cars.js';
 import { buildFlagPoles } from './flag-poles.js';
 import { buildLightPosts } from './light-posts.js';
+import { buildFloodLevelMap, isMudPixel, weatherHasFlood } from './flood-water.js';
 import { minLaunchSpeedToClear } from './sim/jump-predictor.js';
 
 const STRUCTURE_GRID_CELL = 32;
@@ -36,6 +37,11 @@ export class Track {
     this.wallSeamsRepaired = this._repairWallSeams();
     this.mudData = trackMud ? trackMud.data : null;
     this.isRain = Boolean(this.mudData);
+    // Flood water painted in the mud layer: on only in storms and snow storms (setWeather).
+    // While it is on, waterLevelMap holds pools + flood and baseWaterLevelMap the pools alone.
+    this.floodActive = false;
+    this.baseWaterLevelMap = null;
+    this._floodCache = null;
     this.setWeather('clear');
     this.heightValues = trackHeight ? trackHeight.values : null;
     this.heightW = trackHeight ? trackHeight.width : this.width;
@@ -1023,12 +1029,41 @@ export class Track {
     this.snowStorm = id === 'snowstorm';
     if (this.iceActive || !this.mudData) this.isRain = false;
     else if (id === 'rain' || id === 'storm') this.isRain = true;
+    this._applyFlood(weatherHasFlood(id));
     // Frozen pools are road, not gaps: the AI's jump list follows the ground (built on first use).
     if (this._jumpsByGround) {
-      const g = this.iceActive ? 'ice' : 'open';
+      const g = this.iceActive ? (this.floodActive ? 'iceFlood' : 'ice') : 'open';
       if (!this._jumpsByGround[g]) this._jumpsByGround[g] = this._detectJumps(this.iceActive);
       this.jumps = this._jumpsByGround[g];
     }
+  }
+
+  /** Swap waterLevelMap between the scenery pools alone and pools + painted flood water. */
+  _applyFlood(wanted) {
+    if (this.floodActive) {
+      this.waterLevelMap = this.baseWaterLevelMap;
+      this.baseWaterLevelMap = null;
+      this.floodActive = false;
+    }
+    if (!wanted || !this.mudData || !this.heightValues) return;
+    const base = this.waterLevelMap;
+    let cache = this._floodCache;
+    if (!cache || cache.mudData !== this.mudData || cache.base !== base) {
+      const direct = this.heightW === this.width && this.heightH === this.height;
+      const heightAt = direct
+        ? (idx) => this.heightValues[idx]
+        : (idx, x, y) => this.getTerrainHeightAt(x, y);
+      cache = {
+        mudData: this.mudData,
+        base,
+        levels: buildFloodLevelMap(this.mudData, this.width, this.height, heightAt, base),
+      };
+      this._floodCache = cache;
+    }
+    if (!cache.levels) return;
+    this.baseWaterLevelMap = base;
+    this.waterLevelMap = cache.levels;
+    this.floodActive = true;
   }
 
   /**
@@ -1064,7 +1099,7 @@ export class Track {
       const wl = this.waterLevelMap[iy * this.width + ix];
       if (wl >= 0 && wl > this.getHeightAt(x, y)) return SURFACE_TYPES.WATER;
     }
-    if (this.mudData && this.mudData[idx + 3] > 128) return SURFACE_TYPES.MUD;
+    if (this.mudData && isMudPixel(this.mudData, idx)) return SURFACE_TYPES.MUD;
     if (r > 200 && g > 120 && b < 60) return SURFACE_TYPES.DIRT;
     if (r > 155 && r <= 200 && g > 70 && g <= 130 && b < 50) return SURFACE_TYPES.DIRT_TRACK;
     if (r > 90 && r < 180 && g > 150 && b < 80) return SURFACE_TYPES.GRASS;

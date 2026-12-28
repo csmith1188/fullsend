@@ -18,11 +18,21 @@
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
+- Midi/Soundfont
+
 - Debug. enter "pratice"
 - Balance parts prices.
 
+- Less REQUIRED parts
+- SYSTEM slot: radiator, exhaust
+
+- Radiator Steam, oil smoke, pissing oil, oil slicks?, fire, dirt clouds on non-weather, scrapping sparks on broken axles, suspension, hard landings on pavement
+- exhaust smoke when damaged
+
 - Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
 - Select car per race (last map opposite of hell race so it requires an all rounder)
+
+- Always pass time? Pause to stop. Shopping takes more time? But jobs and repairs take less? Can make multiplayer easier
 
 - Traffic and NPC schedules
 - Winning more contests raises noteriarity, increases traffic to track, earning more passive income.

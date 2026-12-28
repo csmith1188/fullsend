@@ -4,6 +4,7 @@
 import { VEHICLES, SPRITE_SHEET } from './config.js';
 import { MAPS } from './track-data.js';
 import { decodeTrackHeight } from './height-codec.js';
+import { isMudPixel } from './flood-water.js';
 import { PARTS_LIST } from './parts-data.js';
 import { SKY_IMAGE_PATHS, setSkyImages } from './sky-layers.js';
 
@@ -325,7 +326,7 @@ export async function loadMapBundle(mapDef) {
   const mudPx = trackMud ? trackMud.data : null;
   const rainPx = rainImgData.data;
   for (let i = 0; i < basePx.length; i += 4) {
-    if (mudPx && mudPx[i + 3] > 128) {
+    if (mudPx && isMudPixel(mudPx, i)) {
       rainPx[i] = mudPx[i];
       rainPx[i + 1] = mudPx[i + 1];
       rainPx[i + 2] = mudPx[i + 2];

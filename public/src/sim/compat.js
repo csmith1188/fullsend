@@ -33,6 +33,7 @@ import * as Structures from '../structures.js';
 import * as DummyCars from '../dummy-cars.js';
 import * as FlagPoles from '../flag-poles.js';
 import * as LightPosts from '../light-posts.js';
+import * as FloodWater from '../flood-water.js';
 import * as HeightCodec from '../height-codec.js';
 import * as RaceExtras from '../race-extras.js';
 import * as RaceExtrapolator from '../race-extrapolator.js';
@@ -85,6 +86,7 @@ const RULE_MODULES = [
   ['dummy-cars', DummyCars],
   ['flag-poles', FlagPoles],
   ['light-posts', LightPosts],
+  ['flood-water', FloodWater],
   ['height-codec', HeightCodec],
   ['race-extras', RaceExtras],
   ['race-extrapolator', RaceExtrapolator],
