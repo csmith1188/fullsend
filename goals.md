@@ -62,14 +62,13 @@
     Razor shortcuts
         - Large puddles S curve with snorkel shortcut. lake in center/one edge of map with bridge
     Serpent Gorge ()
-        - Switchback mountain (initial d style) with steep shortcuts
-    Titan Endurance
         - Rally forest
+    Titan Endurance
+        - Moguls. huge jump and cheers
+        - combat map. no straightways. tight turns
+        - a total slog over speed
 
-Combine:
-    - Moguls. huge jump and cheers
-    - combat map. no straightways. tight turns
-    - a total slog over speed
+- Switchback mountain (initial d style) with steep shortcuts
 - Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
 
 - Higher cups, all dirt all road to force changing vehicles
