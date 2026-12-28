@@ -3540,11 +3540,33 @@ function buildIsDead(build, racer = null) {
 }
 
 /**
- * True when leaving the current Time Trial would put the player back at the track stop with a
- * DEAD car, so LEAVE has to be TOW HOME.
+ * True once a car that was driven to this track stop has gone out of bounds in a Time Trial.
+ * Remembered on worldTimeTrialReturn until the visit ends, so RETRY or CHANGE CAR can't bring
+ * LEAVE back.
+ */
+function timeTrialWentOob() {
+  const ret = worldTimeTrialReturn;
+  if (!ret) return false;
+  if (!ret.oob && gameState.sessionMode === 'TIME_TRIAL') {
+    const p2On = gameState.player2Active;
+    const parkedIds = [worldDriveBuild, p2On ? worldDriveP2Build : null]
+      .filter((b) => b && !b.isMinivan)
+      .map((b) => b.id);
+    ret.oob = [gameState.player, p2On ? gameState.player2 : null].some((r) => Boolean(
+      r && r.exploded && r.dnfReason === DNF_REASONS.OOB && r.liveBuild && parkedIds.includes(r.liveBuild.id)
+    ));
+  }
+  return Boolean(ret.oob);
+}
+
+/**
+ * True when leaving the current Time Trial has to be TOW HOME instead of LEAVE: a car driven to
+ * the track stop went out of bounds, or it would be parked there DEAD.
  */
 function timeTrialReturnNeedsTow() {
-  if (!worldTimeTrialReturn || !worldTimeTrialReturn.p1 || !worldDriveBuild || worldDriveBuild.isMinivan) return false;
+  if (!worldTimeTrialReturn || !worldTimeTrialReturn.p1 || !worldDriveBuild) return false;
+  if (timeTrialWentOob()) return true;
+  if (worldDriveBuild.isMinivan) return false;
   if (activeRaceSession && !activeRaceSession.settled && !gameState.player2Active) {
     // Soft-locked players get this run's damage back when it settles.
     if (playerStore.getCareer()?.softLocked) return false;
@@ -3557,10 +3579,11 @@ function timeTrialReturnNeedsTow() {
 
 /** Red tow from a menu: say what it costs before the day ends. */
 function confirmRedTow(onConfirm, lead = '') {
+  const why = timeTrialWentOob() ? 'Your car went out of bounds.' : "Your car can't be driven.";
   openConfirmModal({
     badge: 'TOW HOME?',
     title: 'TOW TO CEDAR VALLEY GARAGE?',
-    desc: `${lead}Your car can't be driven. The tow ends the day and all damage stays.`,
+    desc: `${lead}${why} The tow ends the day and all damage stays.`,
     confirmLabel: 'TOW HOME',
     confirmVariant: 'danger',
     onConfirm,
@@ -5823,7 +5846,7 @@ function captureWorldReturn() {
  * Leave a Time Trial (finished, DNF or abandoned) back to the Time Trial menu. Started from a
  * track stop, the Cedar Valley cars are put back where they were parked first, so BACK from the
  * menu reaches that stop. Never back to the Cedar Valley Garage, never back into the ended race.
- * `tow`: the parked car is DEAD, so tow it home instead (re-checked once the run settled).
+ * `tow`: the parked car is DEAD or went out of bounds, so tow it home instead (re-checked once the run settled).
  */
 async function leaveTimeTrialToMenu({ tow = false } = {}) {
   const ret = worldTimeTrialReturn;
@@ -8271,7 +8294,7 @@ async function showFinishScreen(sortedRacers) {
       });
 
       // The run is over: leave the course for the Time Trial menu, or by tow if the parked car is
-      // DEAD. A DNF can also go again while a race-ready car is left in the race inventory.
+      // DEAD or went out of bounds. A DNF can also go again while a race-ready car is left in the race inventory.
       const leaveButton = {
         label: timeTrialReturnNeedsTow() ? 'TOW HOME' : 'LEAVE',
         variant: 'danger',

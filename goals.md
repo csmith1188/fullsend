@@ -18,7 +18,9 @@
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
-- Midi/Soundfont
+- Midi/Soundfont. Read channel for game effects
+
+- crickets at night
 
 - Debug. enter "pratice"
 - Balance parts prices.

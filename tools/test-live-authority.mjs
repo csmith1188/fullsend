@@ -29,6 +29,7 @@ import { getTournamentPayout } from '../public/src/track-data.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { createRacer, handleIntegrityDepleted } from '../public/src/physics.js';
 import { OnlineClient } from '../public/src/online-client.js';
+import { loadServerTrack } from '../server/track-loader.mjs';
 import { setCareerDay } from './test-support/career-day.mjs';
 
 function createTempDb() {
@@ -87,6 +88,37 @@ async function main() {
     'Client prediction must not emit a local part-break event'
   );
   assert.equal(predictionRacer.exploded, false, 'Client prediction must wait for the authoritative wreck state');
+
+  // A finish the server has not confirmed yet must not drop the car a lap back (every bot "passed" it).
+  {
+    const totalLaps = 3;
+    const track = loadServerTrack('canyon-rally');
+    const n = track.spline.length;
+    const idx = n - 2;
+    const pt = track.spline[idx];
+    const racer = createRacer(
+      predictionSpec,
+      { x: pt.x, y: pt.y, heading: Math.atan2(pt.ty, pt.tx), t: idx / n },
+      true, 0, track.getHeightAt(pt.x, pt.y), 'AUTO', { build: predictionBuild, seed: 123 }
+    );
+    Object.assign(racer, {
+      splineIdx: idx, trackT: idx / n, startedRace: true, lap: totalLaps, sectorPassed: 3,
+      speed: 150, vx: pt.tx * 150, vy: pt.ty * 150,
+    });
+    const client = new OnlineClient();
+    client.latestPhase = 'RACING';
+    let last = totalLaps - 1 + idx / n;
+    for (let i = 0; i < 60; i++) {
+      client.stepLocalPrediction(racer, { throttle: 1 }, track, 1 / 60, 60 + i / 60, [], totalLaps);
+      assert.equal(racer.finished, false, 'Only the server finishes a car');
+      assert.ok(
+        Math.abs(racer.totalProgress - last) < 0.05,
+        `Progress jumped at the finish line: ${last} -> ${racer.totalProgress}`
+      );
+      last = racer.totalProgress;
+    }
+    assert.ok(last > totalLaps, 'The car crossed the finish line');
+  }
 
   const db = createTempDb();
   await db.exec(fs.readFileSync(path.resolve('db/init.sql'), 'utf8'));

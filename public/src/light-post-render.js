@@ -101,10 +101,10 @@ export function lampPanelFacing(g, x, y, z) {
   return (x - g.cx) * g.nx + (y - g.cy) * g.ny + (z - g.cz) * g.nz > 0;
 }
 
-/** 0 in daylight, 1 at night (follows the daylight blend that switches headlights on). */
+/** 0 in dry daylight, 1 at night and in rain or storms (dusk follows the daylight blend that switches headlights on). */
 export function lightPostNightLevel(weatherMode) {
   if (!weatherMode) return 0;
-  if (weatherMode.id === 'night' || weatherMode.id === 'hell') return 1;
+  if (weatherMode.id === 'night' || weatherMode.id === 'hell' || weatherMode.isRain) return 1;
   const d = Number.isFinite(weatherMode.daylight) ? weatherMode.daylight : 1;
   return clamp((0.82 - d) / 0.37, 0, 1);
 }

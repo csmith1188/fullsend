@@ -41,6 +41,7 @@ node tools/physics-lab/matrix.mjs     # Parallel AI time-trial matrix, 5 builds 
 node tools/test-garage-readout.mjs     # Garage top speed / launch vs what every reference build really does on flat pavement
 node tools/test-flight.mjs             # Flight invariants, incl. crest release with downforce = the predictor the AI plans with
 node tools/test-vehicle-fx.mjs         # Body roll / suspension squash / tyre marks: direction, handling, refresh-rate independence, surfaces, racers left untouched
+node tools/test-grid-revs.mjs           # Bots revving on the grid (public/src/grid-revs.js, audio only): every bot revs, styles differ, launch hold, any frame rate
 node tools/test-43-mode.mjs            # 4:3 mode in headless Chrome (~1.5 min, needs Chrome/Edge): every menu and overlay at 400x300, clicks, toggle, reload, window shapes, a practice race, both renderers (--out <dir> saves pictures for review)
 node tools/test-wall-clip.mjs          # Wall contact never means OOB: hits, wall-top landings and shoves stay on the approach side; clean flights over still OOB; wall seams repaired on load
 node tools/test-flood-water.mjs        # Flood water in the mud layer: storm water, snowstorm ice, dry otherwise, live weather changes, AI caches, bake key

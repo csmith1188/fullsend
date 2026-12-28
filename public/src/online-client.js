@@ -121,6 +121,27 @@ export function applySnapshotToRacer(r, s) {
   r.rank = s.rank;
 }
 
+/** Local racers whose predicted car has crossed the final line, but whose finish the server has not confirmed. */
+const unconfirmedFinish = new WeakSet();
+
+/**
+ * Take back a finish the local prediction made on its own: only the server finishes a car.
+ * The final lap does not advance `lap`, so until the server confirms, the racer step would put
+ * the car back at the start of that lap (a whole lap behind, "passed" by every rival). Keep its
+ * progress running on past the line instead.
+ */
+function holdPredictedFinish(racer, totalLaps) {
+  if (racer.finished) {
+    racer.finished = false;
+    racer.finishTime = 0;
+    unconfirmedFinish.add(racer);
+  }
+  if (unconfirmedFinish.has(racer) && Number.isFinite(totalLaps)) {
+    const t = racer.trackT || 0;
+    racer.totalProgress = totalLaps + (t > 0.85 ? t - 1 : t);
+  }
+}
+
 export class OnlineClient {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
@@ -711,6 +732,7 @@ export class OnlineClient {
 
     // Reset to authoritative server state
     applySnapshotToRacer(localRacer, auth);
+    unconfirmedFinish.delete(localRacer); // the replay below crosses the line again if it still applies
 
     const serverCollisionHit = (auth.collisionDamageCooldown || 0) > prevCollisionCd + 0.01;
     const visualErr = this._visualErrorFor(racerId);
@@ -745,10 +767,7 @@ export class OnlineClient {
         // Same tick-boundary snap as the server's stepWorld.
         quantizeRacerState(localRacer);
         // Never allow client prediction to mark the player finished before server confirms
-        if (localRacer.finished && !this.authFinished) {
-          localRacer.finished = false;
-          localRacer.finishTime = 0;
-        }
+        holdPredictedFinish(localRacer, totalLaps);
       }
     } else if (this.authFinished || this.authExploded || snap.phase !== 'RACING') {
       pendingForRacer.length = 0;
@@ -827,10 +846,7 @@ export class OnlineClient {
       quantizeRacerState(localRacer);
       // Gate finish strictly on authoritative server state so local prediction
       // never falsely finishes the car or halts input before the server confirms.
-      if (localRacer.finished && !authDone) {
-        localRacer.finished = false;
-        localRacer.finishTime = 0;
-      }
+      holdPredictedFinish(localRacer, totalLaps);
     } else {
       localRacer.controllerRumble = 0;
       if (localRacer.rumble > 0) {

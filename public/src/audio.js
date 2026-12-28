@@ -4,6 +4,7 @@
 
 import { SURFACE_TYPES } from './track-data.js';
 import { RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC } from './config.js';
+import { GridRevs, GRID_IDLE_RPM } from './grid-revs.js';
 import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
 import { normalizeSoundEmitterDef, soundEmitterGain } from './sound-emitters.js';
 import { resolveEngineSound, gameRpmToNorm, CLASSIC_MATCH_GAIN, MAX_SPEED_NORM } from './engine-synth.js';
@@ -936,6 +937,7 @@ export class RetroAudioEngine {
     this.preRaceBanterPlayed = false;
     this.p1RevHold = 0.14;
     this.p2RevHold = 0.14;
+    this.gridRevs = new GridRevs();
     this.pageHidden = typeof document !== 'undefined' ? document.hidden : false;
     this.recoveryPromise = null;
     this.lastAudioClock = null;
@@ -2631,6 +2633,7 @@ export class RetroAudioEngine {
     this.preRaceBanterPlayed = false;
     this.p1RevHold = 0.14;
     this.p2RevHold = 0.14;
+    this.gridRevs.reset();
     this._pauseBgm(true);
   }
 
@@ -3074,7 +3077,12 @@ export class RetroAudioEngine {
       const { other, listener, camAngle, dx, dy, dist } = item;
       const normDist = clamp(dist / MAX_HEAR_DIST, 0, 1);
       const proximity = Math.pow(1 - normDist, 1.8);
-      const baseVol = isCountdown ? 0.11 : 0.24;
+      // Bots rev on the grid, each in its own style; other humans' throttles are not known here
+      const gridRev = isCountdown && !isHumanRacer(other)
+        ? this.gridRevs.update(other.id, dt, gameState.countdownTimer)
+        : null;
+      const gridRpm = gridRev ? gridRev.rpm : GRID_IDLE_RPM;
+      const baseVol = isCountdown ? 0.11 + (gridRpm - GRID_IDLE_RPM) * 0.14 : 0.24;
       const vol = proximity * baseVol;
 
       // Stereo pan relative to listener camera facing
@@ -3101,12 +3109,12 @@ export class RetroAudioEngine {
 
       voice.setSound(engineSoundFor(other));
       voice.update({
-        rpm: isCountdown ? 0.16 : (other.rpm ?? 0.2),
+        rpm: isCountdown ? gridRpm : (other.rpm ?? 0.2),
         damage: isCountdown ? 0 : engineDamageFor(other),
         speed: engineSpeedFor(other),
         gear: other.gear || 1,
         isBoosting: !isCountdown && (other.boostTimer > 0 || other.manualBoosting),
-        throttle: isCountdown ? 0 : 0.8,
+        throttle: isCountdown ? (gridRev ? gridRev.throttle : 0) : 0.8,
         volume: vol,
         pan,
         doppler,
