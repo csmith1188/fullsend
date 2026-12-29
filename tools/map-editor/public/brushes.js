@@ -25,6 +25,7 @@ import {
 } from './road-grade.js';
 import { FLOOD_WATER_COLOR, buildFloodLevelMap, isFloodPixel } from '/shared/flood-water.js';
 
+import { drawPreviewPitStrips, drawPreviewStructuresAndProps } from './preview-props.js';
 export { getPointBank, SPLINE_BANK_MAX } from './road-grade.js';
 
 /** Ratio wall height at Max Height 44 (same units as the spline Wall Height input). */
@@ -1239,7 +1240,8 @@ export function scatterOobScenery(state) {
  * Render the final composited top-down preview map (`*-preview.png`) for in-game
  * map previews/minimaps and balance-sim 2D MapView.
  * Composites: visual map + subtle heightmap hillshading + actual submerged water
- * (self-levelled via waterLevelMap) + top-down shaded scenery (trees, boulders, tufts).
+ * (self-levelled via waterLevelMap) + top-down shaded scenery (trees, boulders, tufts) +
+ * pit strip markers, structures and props (await preloadPreviewImages first, or their textures may be missing).
  */
 export function renderFinalPreviewCanvas(state) {
   const { width: w, height: h, heightFloat } = state;
@@ -1400,6 +1402,10 @@ export function renderFinalPreviewCanvas(state) {
       }
     }
   }
+
+  // 3. Pit strips as bold markers, then structures and props
+  drawPreviewPitStrips(ctx, state.surfaceImageData);
+  drawPreviewStructuresAndProps(ctx, state.mapDef);
 
   return canvas;
 }

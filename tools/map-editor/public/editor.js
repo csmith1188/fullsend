@@ -37,6 +37,7 @@ import {
   markChunksDirtyForRect,
   consumeDirtyChunkRects,
 } from './brushes.js';
+import { preloadPreviewImages } from './preview-props.js';
 import { normalizeGrade, classifyWallSlope, computeControlBanks, CUT_DEPTH_MAX, CUT_TAPER_MAX } from './road-grade.js';
 import { SplineEditor } from './spline-editor.js';
 import { Viewport3D } from './viewport-3d.js';
@@ -1493,6 +1494,12 @@ async function saveCustomMap(targetId) {
     showToast('Invalid ID: use lowercase letters, numbers, hyphens, underscores', 3200);
     return;
   }
+  const def = state.mapDef;
+  await preloadPreviewImages(def);
+  if (state.mapDef !== def) {
+    showToast('Map changed while saving. Nothing was saved; save again.', 3800);
+    return;
+  }
   settleGradePreviewBeforeSave();
   showToast(`Saving custom-maps/${id}/…`, 2000);
   const res = await fetch(`/api/maps/custom/${encodeURIComponent(id)}`, {
@@ -1524,6 +1531,12 @@ function routeBakeNote(data) {
 
 async function overwriteGameMap() {
   if (state.source !== 'game' || !state.mapDef) return;
+  const def = state.mapDef;
+  await preloadPreviewImages(def);
+  if (state.mapDef !== def) {
+    showToast('Map changed while saving. Nothing was saved; save again.', 3800);
+    return;
+  }
   settleGradePreviewBeforeSave();
   const id = state.mapDef.id;
   showToast(`Overwriting game map '${id}'…`, 2000);
