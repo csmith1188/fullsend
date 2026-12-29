@@ -20,6 +20,8 @@
 # Features
 - Midi/Soundfont. Read channel for game effects
 
+- Fubar parts. Can't be repaired. Only replaced. Dusty recycles fubar. Could get expensive.
+
 - crickets at night
 
 - Debug. enter "pratice"
@@ -88,6 +90,15 @@
 - Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
 
 # Ideas
+- engine mileage and maintenance wear
+    - (All integrity drains adds to wear. wear leads to more integrity drain)
+    - more reason to go to the local hardware store. good planning and garage space = cheap amazon stuff
+    - wear based on different parts/fluid combined
+    - coolant, oil, transmission fluid, new and old, low std high
+    - comes out when you expect it to (breaks and part changes)
+    - trade up junk to low part
+    - brakes wear out and break, need replaced
+    - surprise leaks in the morning
 - Formbear
 - Need more reasons to rush around town. Uber deliveries? NPC schedules?
 - Mark will lend you high end car so you know what you're getting into
@@ -113,7 +124,6 @@
 - NPC behavior (truck ramming you, cars speeding away)
 - Nitro?
 - 6 and 10 speed transmissions for supercars and truck acceleration
-- engine mileage and maintenance wear
 - Faceplace player to player sales?
 - Custom tournaments/Cups
 - Stock Class
