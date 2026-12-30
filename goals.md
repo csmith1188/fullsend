@@ -23,6 +23,11 @@
 - Select car per race (last map opposite of hell race so it requires an all rounder)
 
 - Always pass time? Pause to stop. Shopping takes more time? But jobs and repairs take less? Can make multiplayer easier
+- Interrupted by cutscenes
+- Cutscenes at key moments heading to/from parks
+- Free drive and chat at fairs/events
+- Tavern after hours (must have more incentive than just lore)
+- Unique parts?
 
 - Traffic and NPC schedules
 - Winning more contests raises noteriarity, increases traffic to track, earning more passive income.
@@ -147,8 +152,6 @@ Just don't do it. Keep going. We're counting on you.
 
 [This is not thematic exposition. I'm telling you -- the player -- that this game lets you make a lot of mistakes and punishes you for them. Your successes will turn into resouces to make the game easier, so keep playing.]
 
-
-
 First garage entry
 - No car in Cedar Valley has all of its original parts.
 - If you don't know how to drive manual, you'll have to get an automatic transmission online or at the store.
@@ -158,6 +161,10 @@ Gravel "Rocky" Rhodes
 Dustin "Dusty" Rhodes
 Mark "No Relation" Rhodes
 Noboru "Ace" Sakamichi
+Veronica “Viper” Lane
+Miles “Shortcut” Cutter
+Rusty “Wrecker” Rutt
+Mack “Ironclad” Steele
 Officer
 Judge
 Ms. County Fair

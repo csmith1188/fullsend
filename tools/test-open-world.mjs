@@ -28,7 +28,7 @@ import { readFileSync } from 'node:fs';
 import { loadServerTrack } from '../server/track-loader.mjs';
 import { stepRaceSimulation, hashSimulationState } from '../public/src/race-sim.js';
 import { setAIDecisionObserver, setAITraceTick } from '../public/src/ai/trace.js';
-import { WORLD_SPEED_CAP_MPH } from '../public/src/world-pois.js';
+import { WORLD_SPEED_CAP_MPH, isInTimeStop } from '../public/src/world-pois.js';
 import { SPEED_SCALE } from '../public/src/config.js';
 import { computeBuildStats, PARTS_CATALOG } from '../public/src/parts-data.js';
 import {
@@ -321,6 +321,9 @@ assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds traile
   assert.equal(seen.ramTargets, 0, 'and never holds a ram target');
   assert.ok(seen.lockedTicks > 0, 'some traffic is outside town');
   assert.equal(seen.overCap, 0, 'traffic outside town keeps to the speed cap');
+  for (const r of traced.sim.racers) {
+    if (r.worldTraffic) assert.equal(isInTimeStop(r.x, r.y), false, 'default traffic stays on the main road when Notoriety is 0');
+  }
   const plain = drive(null);
   const first = plain.hashes.findIndex((h, i) => h !== traced.hashes[i]);
   assert.equal(first, -1, `traced and untraced Cedar Valley differ from tick ${first + 1}`);

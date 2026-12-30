@@ -16,6 +16,7 @@ import {
   shortRacerName,
 } from './canvas-ui.js';
 import { SCREEN_43_W as W, SCREEN_43_H as H } from './screen-mode.js';
+import { GAZETTE_BACK } from './gazette-layout.js';
 import { installPixelText } from './pixel-text.js';
 import { VEHICLES, RACE_GRID_SIZE, SPEED_TO_MPH, applyBuildToSpec, getDnfShortLabel, getDnfBannerText } from './config.js';
 import {
@@ -90,7 +91,7 @@ const MODES = new Set([
   'LOADING', 'GATE', 'RACE_LOADING', 'TITLE', 'GARAGE_HUB', 'WORLD_STOP', 'TIMETRIAL_MENU',
   'TOURNAMENT_MENU', 'CONTEST_MENU', 'GARAGE', 'FACEPLACE', 'RAINFOREST', 'PAUSED', 'FINISHED',
   'BUILD_MENU', 'ONLINE_SINGLE_MENU', 'ONLINE_TOURNAMENT_MENU', 'ONLINE_LOBBY', 'DOCK', 'LEDGER',
-  'TROPHY_ROOM', 'CALENDAR',
+  'TROPHY_ROOM', 'CALENDAR', 'GAZETTE',
 ]);
 
 const STATUS_STYLES = {
@@ -198,7 +199,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
 
   /** False for a menu mode without a layout here (a new screen): the default menus draw it. */
   canRender(vm) {
-    return MODES.has(vm.mode) || Boolean(vm.devConsoleOnly || vm.raceStatus);
+    return MODES.has(vm.mode) || Boolean(vm.devConsoleOnly || vm.raceStatus || vm.dialogue);
   }
 
   // --- Size and input ------------------------------------------------------
@@ -1100,7 +1101,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
   _renderMorningModal(ctx, vm, focusId) {
     const mm = vm.morningModal;
     const ev = mm.event || {};
-    const accents = { tow: COL.red, softLock: COL.red, sleptIn: COL.cyan, shipmentToday: COL.cyan, delivered: COL.green, faceSpace: COL.green };
+    const accents = { tow: COL.red, softLock: COL.red, sleptIn: COL.cyan, shipmentToday: COL.cyan, delivered: COL.green, faceSpace: COL.green, ticketSales: COL.green, ticketPriceUp: COL.gold, ticketPriceDown: COL.cyan };
     const accent = accents[ev.kind] || COL.gold;
     this._message(ctx, focusId, {
       tags: [
@@ -1110,6 +1111,64 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       text: String(ev.text || ''),
       buttons: [{ id: 'morning-next-btn', label: mm.index >= mm.total - 1 ? 'START DAY' : 'NEXT', variant: 'gold', onClick: vm.actions.nextMorning }],
     });
+  }
+
+  _dialoguePortraitSrc(speakerId) {
+    return speakerId ? `assets/ui43/dialogue-${speakerId}.png` : '';
+  }
+
+  _renderDialogue(ctx, vm, focusId) {
+    const d = vm.dialogue;
+    ctx.fillStyle = 'rgba(4, 8, 18, 0.42)';
+    ctx.fillRect(0, 0, W, H);
+
+    let portrait = this._dialoguePortrait(d.speakerId);
+    if (!portrait && d.speakerId) {
+      const fallback = `assets/gfx/dialogue/${d.speakerId}.png`;
+      if (!this._dialoguePortraits[`${d.speakerId}:full`]) {
+        const img = new Image();
+        img.src = fallback;
+        this._dialoguePortraits[`${d.speakerId}:full`] = img;
+      }
+      const img = this._dialoguePortraits[`${d.speakerId}:full`];
+      if (img.complete && img.naturalWidth) portrait = img;
+    }
+    if (portrait) {
+      const maxH = 268;
+      const maxW = 148;
+      const scale = Math.min(maxH / (portrait.naturalHeight || portrait.height), maxW / (portrait.naturalWidth || portrait.width));
+      const dw = Math.round((portrait.naturalWidth || portrait.width) * scale);
+      const dh = Math.round((portrait.naturalHeight || portrait.height) * scale);
+      ctx.drawImage(portrait, 4, H - dh, dw, dh);
+    }
+
+    const fx = 8;
+    const fy = 206;
+    const fw = W - 16;
+    const fh = 86;
+    this._drawFrame(ctx, fx, fy, fw, fh, COL.frameBg, this._isFocused('dialogue-continue', focusId) || this._isHovered('dialogue-continue') ? COL.gold : COL.frameBorder);
+    if (d.speakerName) this._tag(ctx, fx + 8, fy - 8, 14, d.speakerName, GOLD, { font: F1B, maxW: 160 });
+    this._wrapped(ctx, d.visibleText || '', fx + 8, fy + 14, fw - 16, 11, 5, TEXT_SOFT, F1);
+    if (d.pageComplete && this.cursorBlink < 0.55) {
+      ctx.fillStyle = COL.gold;
+      ctx.beginPath();
+      ctx.moveTo(fx + fw - 16, fy + fh - 14);
+      ctx.lineTo(fx + fw - 8, fy + fh - 14);
+      ctx.lineTo(fx + fw - 12, fy + fh - 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+    this._registerHit({
+      id: 'dialogue-continue',
+      x: 0,
+      y: 0,
+      w: W,
+      h: H,
+      hoverSound: false,
+      cursor: 'pointer',
+      onClick: vm.actions && vm.actions.advanceDialogue,
+    });
+    void focusId;
   }
 
   _renderPause(ctx, vm, focusId) {
@@ -2262,6 +2321,52 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
         if (day.events.length < 4) this._text(ctx, 'CONTESTS 7PM', 263, H - 11, '#c8cdf0');
       }
     }
+  }
+
+  _gazettePageSize() {
+    return { dw: W, dh: H, ox: 0, oy: 0 };
+  }
+
+  _gazetteFonts() {
+    return { date: F1, headline: F2B, body: F1, lineH: 9, headlineLineH: 16, ink: '#2a2418' };
+  }
+
+  _gazetteImages() {
+    if (!this._gazetteFront43) {
+      this._gazetteFront43 = loadImage('assets/ui43/gazette-front.png');
+      this._gazetteBack43 = loadImage('assets/ui43/gazette-back.png');
+    }
+    return { front: this._gazetteFront43, back: this._gazetteBack43 };
+  }
+
+  _gazetteBackColumns() {
+    // Keep the overflow copy below the 4:3 BACK / arrow strip.
+    const top = 104;
+    return GAZETTE_BACK.columns.map((c) => ({ ...c, y: top, h: c.h - (top - c.y) }));
+  }
+
+  _renderGazette(ctx, vm, focusId) {
+    const gz = vm.gazetteView;
+    const { dw, dh, ox, oy } = this._gazettePageSize();
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(0, 0, W, H);
+    if (gz) {
+      this._ensureGazetteFlow(ctx, gz, dw);
+      if (gz.slide) {
+        const p = 1 - (1 - gz.slide.t) ** 2;
+        const shift = Math.round(W * p) * gz.slide.dir;
+        this._drawGazettePage(ctx, gz, gz.slide.page, ox - shift, oy, dw, dh);
+        this._drawGazettePage(ctx, gz, gz.page, ox - shift + W * gz.slide.dir, oy, dw, dh);
+      } else this._drawGazettePage(ctx, gz, gz.page, ox, oy, dw, dh);
+    }
+    this._registerHit({
+      id: 'gazette-page', x: 0, y: 0, w: W, h: H, cursor: 'default', hoverSound: false,
+      onSwipe: vm.actions.gazetteSwipe,
+    });
+    const btn = { y: 4, h: TAB_H, focusId };
+    this._drawButton(ctx, { ...btn, id: 'gazette-back', x: 4, w: 42, label: 'BACK', variant: 'danger', onClick: vm.actions.closeGazette });
+    this._drawButton(ctx, { ...btn, id: 'gazette-prev', x: W - 72, w: 32, label: '◀', disabled: !gz || !gz.canPrev, onClick: vm.actions.gazettePrev });
+    this._drawButton(ctx, { ...btn, id: 'gazette-next', x: W - 36, w: 32, label: '▶', disabled: !gz || !gz.canNext, onClick: vm.actions.gazetteNext });
   }
 
   _drawCalendarPage(ctx, cal, ox, oy, dw, dh) {

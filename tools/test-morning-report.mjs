@@ -163,4 +163,21 @@ const allKinds = (state) => (state.career.morningReport?.events || []).map((e) =
   assert.equal(calendarHasDelivery(career, on(1)), false);
 }
 
+// Ticket pool and price changes land in the Morning Report.
+{
+  const state = makeDefaultPlayerSave();
+  state.career.hour = 20;
+  state.career.notoriety = 20;
+  state.career.ticketPool = 35;
+  state.career.ticketSold = 7;
+  state.career.ticketRaiseFlag = true;
+  state.career.ticketPrice = 5;
+  advanceCareerDayOnState(state);
+  assert.equal(state.money, makeDefaultPlayerSave().money + 35);
+  assert.equal(state.career.ticketPool, 0);
+  assert.equal(state.career.ticketPrice, 10);
+  assert.ok(kinds(state).includes('ticketSales'));
+  assert.ok(kinds(state).includes('ticketPriceUp'));
+}
+
 console.log('morning report checks passed');

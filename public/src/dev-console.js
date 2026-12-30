@@ -3,7 +3,7 @@
 // POST /api/teacher/dev, which re-checks teacher permissions server-side.
 
 const MAX_LOG_LINES = 200;
-const MAX_INPUT = 64;
+const MAX_INPUT = 256;
 
 export const DEV_CONSOLE_HELP = [
   'STATUS               show date, time, money',
@@ -19,6 +19,8 @@ export const DEV_CONSOLE_HELP = [
   'PGOVERLAY            toggle the physics readout (Proving Ground only)',
   'BOT [TEMPLATE]       add a bot; omit TEMPLATE for a random STANDARD racer',
   'BOT LIST             list vehicle template ids',
+  'DIALOGUE "Pit Girl","line 1","line 2"   show the NPC message window',
+  'DIALOGUE FILE <id> | DIALOGUE LIST     play or list public/data/dialogue/*.txt',
   'CLEAR | CLOSE        clear log / close console (also ` or ESC)',
 ];
 
@@ -89,8 +91,9 @@ export class DevConsole {
     if (this.history[this.history.length - 1] !== raw) this.history.push(raw);
     this.log(`> ${raw}`, 'cmd');
 
-    const [head, ...args] = raw.split(/\s+/);
-    const cmd = head.toLowerCase();
+    const tokens = tokenizeConsole(raw);
+    const cmd = (tokens[0] || '').toLowerCase();
+    const args = tokens.slice(1);
 
     if (cmd === 'help' || cmd === '?') { this.log(DEV_CONSOLE_HELP.join('\n'), 'info'); return; }
     if (cmd === 'clear' || cmd === 'cls') { this.lines = []; return; }
@@ -127,4 +130,38 @@ export class DevConsole {
   viewModel() {
     return { lines: this.lines, input: this.input, busy: this.busy };
   }
+}
+
+/** Split a console line into tokens. Quotes keep spaces; commas separate arguments. */
+export function tokenizeConsole(raw) {
+  const s = String(raw || '').trim();
+  const tokens = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t' || s[i] === ',')) i += 1;
+    if (i >= s.length) break;
+    if (s[i] === '"') {
+      i += 1;
+      let token = '';
+      while (i < s.length && s[i] !== '"') {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          token += s[i + 1];
+          i += 2;
+        } else {
+          token += s[i];
+          i += 1;
+        }
+      }
+      if (s[i] === '"') i += 1;
+      tokens.push(token);
+    } else {
+      let token = '';
+      while (i < s.length && s[i] !== ' ' && s[i] !== '\t' && s[i] !== ',') {
+        token += s[i];
+        i += 1;
+      }
+      tokens.push(token);
+    }
+  }
+  return tokens;
 }

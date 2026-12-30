@@ -38,6 +38,7 @@ export const RACER_CONFIG = [
   'id', 'vehicleId', 'name', 'brand', 'body', 'color', 'liftNorm', 'index', 'rank', 'playerNum',
   'isPlayer', 'isHuman', 'isLocalPlayer', 'spec', 'baseSpec', 'liveBuild', '_partHooks',
   'capabilities', 'partState', 'brokenPartUids', 'pitRepairedUids', 'ai',
+  'worldVisit', 'ticketForkLock',
 ];
 
 export const AI_STATE_FLOATS = [

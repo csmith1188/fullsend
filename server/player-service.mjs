@@ -86,6 +86,12 @@ import {
   RACE_END_HOUR,
   dayIndex,
 } from '../public/src/career-calendar.js';
+import { issueGazetteOnCareer } from '../public/src/gazette.js';
+import {
+  settleTicketCatchUpUnlessLive,
+  payoutTrackTicketsOnCareer,
+  acceptLiveTicketVisits,
+} from '../public/src/track-tickets.js';
 import { getShopProfile } from '../public/src/world-pois.js';
 import {
   reconcileCargo,
@@ -929,7 +935,7 @@ export function deliverDueShipmentsToState(state) {
  * `deferDayEnd` wraps past midnight onto 12:00 AM+ without FaceSpace / send-home so a
  * multi-question garage action can finish; `settleOvernight` then ends the day at 8:00 AM.
  */
-export function advanceCareerHourOnState(state, hours = 1, { userId = null, deferDayEnd = false } = {}) {
+export function advanceCareerHourOnState(state, hours = 1, { userId = null, deferDayEnd = false, ticketRaceHold = false, ticketLiveCovered = false } = {}) {
   const career = ensureCareer(state);
   const n = Math.max(1, Math.floor(Number(hours) || 1));
   let advancedDay = false;
@@ -938,6 +944,13 @@ export function advanceCareerHourOnState(state, hours = 1, { userId = null, defe
   const notices = [];
 
   const prevHour = Number.isFinite(Number(career.hour)) ? Number(career.hour) : DAY_START_HOUR;
+  const prevMinute = Number(career.minute) || 0;
+  settleTicketCatchUpUnlessLive(career, n * 60, {
+    fromHour: prevHour,
+    fromMinute: prevMinute,
+    raceHold: ticketRaceHold,
+    liveCovered: ticketLiveCovered,
+  });
   career.hour = prevHour + n;
 
   const crossedNoon = prevHour < NOON_HOUR && career.hour >= NOON_HOUR && career.hour < DAY_END_HOUR;
@@ -984,7 +997,7 @@ export function settleOvernightDayOnState(state, { userId = null } = {}) {
  * Crossing noon delivers shipments. Crossing midnight ends the day at 8:00 AM;
  * the client returns the player to Cedar Valley Garage.
  */
-export function advanceCareerMinutesOnState(state, minutes, { userId = null } = {}) {
+export function advanceCareerMinutesOnState(state, minutes, { userId = null, ticketRaceHold = false, ticketLiveCovered = false } = {}) {
   const career = ensureCareer(state);
   let left = Math.max(0, Math.min(24 * 60, Math.floor(Number(minutes) || 0)));
   let advancedDay = false;
@@ -994,6 +1007,12 @@ export function advanceCareerMinutesOnState(state, minutes, { userId = null } = 
   while (left > 0) {
     const room = 60 - (Number(career.minute) || 0);
     const step = Math.min(room, left);
+    settleTicketCatchUpUnlessLive(career, step, {
+      fromHour: Number(career.hour) || 0,
+      fromMinute: Number(career.minute) || 0,
+      raceHold: ticketRaceHold,
+      liveCovered: ticketLiveCovered,
+    });
     career.minute = (Number(career.minute) || 0) + step;
     left -= step;
     if (career.minute < 60) break;
@@ -1022,24 +1041,24 @@ export function advanceCareerMinutesOnState(state, minutes, { userId = null } = 
  * Advance the clock forward to hour:minute on the current day. Never goes backward and
  * never rolls past midnight: returns null (no change) when the clock is already there or later.
  */
-export function advanceCareerClockToOnState(state, hour, minute = 0, { userId = null } = {}) {
+export function advanceCareerClockToOnState(state, hour, minute = 0, { userId = null, ticketRaceHold = false, ticketLiveCovered = false } = {}) {
   const career = ensureCareer(state);
   const target = Math.max(0, Math.min(23, Math.round(Number(hour) || 0))) * 60
     + Math.max(0, Math.min(59, Math.round(Number(minute) || 0)));
   const now = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
   if (target <= now) return null;
-  return advanceCareerMinutesOnState(state, target - now, { userId });
+  return advanceCareerMinutesOnState(state, target - now, { userId, ticketRaceHold, ticketLiveCovered });
 }
 
-export function jumpCareerClockOnState(state, hour, minute = 0, { userId = null } = {}) {
+export function jumpCareerClockOnState(state, hour, minute = 0, { userId = null, ticketRaceHold = false, ticketLiveCovered = false } = {}) {
   const career = ensureCareer(state);
   const target = Math.max(0, Math.min(23, Math.round(Number(hour) || 0))) * 60
     + Math.max(0, Math.min(59, Math.round(Number(minute) || 0)));
   const now = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
-  if (target >= now) return advanceCareerMinutesOnState(state, target - now, { userId });
+  if (target >= now) return advanceCareerMinutesOnState(state, target - now, { userId, ticketRaceHold, ticketLiveCovered });
   const toMidnight = (24 * 60) - now;
-  const first = advanceCareerMinutesOnState(state, toMidnight, { userId });
-  const second = advanceCareerMinutesOnState(state, target, { userId });
+  const first = advanceCareerMinutesOnState(state, toMidnight, { userId, ticketRaceHold, ticketLiveCovered });
+  const second = advanceCareerMinutesOnState(state, target, { userId, ticketRaceHold, ticketLiveCovered });
   return {
     advancedDay: true,
     faceSpace: second.faceSpace || first.faceSpace,
@@ -1061,6 +1080,19 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
   const unackedEvents = career.morningReport && Array.isArray(career.morningReport.events)
     ? career.morningReport.events.slice()
     : [];
+
+  const ticketPay = payoutTrackTicketsOnCareer(career);
+  if (ticketPay.paid > 0) {
+    state.money = Math.max(0, Math.round((Number(state.money) || 0) + ticketPay.paid));
+    recordLedger(career, {
+      kind: 'sales',
+      amount: ticketPay.paid,
+      label: 'TRACK TICKETS',
+    });
+    notices.push({ type: 'ticketSales', paid: ticketPay.paid, sold: ticketPay.sold });
+  }
+  if (ticketPay.raised) notices.push({ type: 'ticketPriceUp', priceTo: ticketPay.priceTo });
+  if (ticketPay.dropped) notices.push({ type: 'ticketPriceDown', priceTo: ticketPay.priceTo });
 
   const saleRes = applyFaceSpaceSalesToState(state);
   let listings = null;
@@ -1116,6 +1148,7 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
   today.morningReport = events.length
     ? { month: today.month, day: today.day, yearOffset: today.yearOffset, events }
     : null;
+  issueGazetteOnCareer(today);
 
   return {
     faceSpace: {
@@ -1147,6 +1180,17 @@ export async function ackMorningReport(db, userId) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     ensureCareer(state).morningReport = null;
+    const saved = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, player: saved };
+  });
+}
+
+export async function ackGazette(db, userId) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    career.gazette = null;
+    issueGazetteOnCareer(career);
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player: saved };
   });
@@ -1204,7 +1248,12 @@ export async function advanceCareerHour(db, userId, hours = 1) {
         player: state,
       };
     }
-    const result = advanceCareerHourOnState(state, hours);
+    const race = await findUnsettledCareerRace(db, userId, ensureCareer(state));
+    const result = advanceCareerHourOnState(state, hours, {
+      userId,
+      ticketRaceHold: Boolean(race),
+      ticketLiveCovered: Boolean(state.career?.awayFromGarage),
+    });
     // If hour advance rolled into a new day, FaceSpace refresh needs userId
     if (result.advancedDay && userId != null) {
       const listings = refreshFaceSpaceListings(userId);
@@ -1222,9 +1271,15 @@ export async function tickCareerAfterQuiz(db, userId, { deferDayEnd = false, set
     if (state.career?.softLocked) {
       return { ok: true, skipped: true, player: state };
     }
+    const race = await findUnsettledCareerRace(db, userId, ensureCareer(state));
     const result = skipHour
       ? { advancedDay: false, faceSpace: null, delivered: [], notices: [], career: state.career }
-      : advanceCareerHourOnState(state, 1, { userId, deferDayEnd });
+      : advanceCareerHourOnState(state, 1, {
+        userId,
+        deferDayEnd,
+        ticketRaceHold: Boolean(race),
+        ticketLiveCovered: Boolean(state.career?.awayFromGarage),
+      });
     if (settleOvernight && !result.advancedDay) {
       const settled = settleOvernightDayOnState(state, { userId });
       if (settled.advancedDay) {
@@ -2640,7 +2695,12 @@ export async function tickCareerMinutes(db, userId, minutes) {
     const state = await loadPlayerStateRaw(db, userId);
     const career = ensureCareer(state);
     if (career.softLocked) return { ok: true, player: state, advancedDay: false, notices: [] };
-    const result = advanceCareerMinutesOnState(state, minutes, { userId });
+    const race = await findUnsettledCareerRace(db, userId, career);
+    const result = advanceCareerMinutesOnState(state, minutes, {
+      userId,
+      ticketRaceHold: Boolean(race),
+      ticketLiveCovered: Boolean(career.awayFromGarage),
+    });
     const player = await savePlayerStateRaw(db, userId, state);
     return {
       ok: true,
@@ -2652,10 +2712,33 @@ export async function tickCareerMinutes(db, userId, minutes) {
   });
 }
 
+export async function reportLiveTrackTickets(db, userId, { visits = 0, seconds = 0, raiseFlag = false } = {}) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    const career = ensureCareer(state);
+    if (career.softLocked || !career.awayFromGarage) {
+      return { ok: true, accepted: 0, player: state };
+    }
+    const race = await findUnsettledCareerRace(db, userId, career);
+    const res = acceptLiveTicketVisits(career, visits, {
+      raceHold: Boolean(race),
+      realSeconds: seconds,
+      raiseFlag: Boolean(raiseFlag),
+    });
+    const player = await savePlayerStateRaw(db, userId, state);
+    return { ok: true, accepted: res.accepted, player };
+  });
+}
+
 export async function jumpCareerClock(db, userId, hour, minute = 0) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    jumpCareerClockOnState(state, hour, minute, { userId });
+    const race = await findUnsettledCareerRace(db, userId, ensureCareer(state));
+    jumpCareerClockOnState(state, hour, minute, {
+      userId,
+      ticketRaceHold: Boolean(race),
+      ticketLiveCovered: Boolean(state.career?.awayFromGarage),
+    });
     const player = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player };
   });
@@ -2744,7 +2827,7 @@ export function applyReconnectPenaltyOnState(state, { userId = null, awayGapMs =
       result = settleOvernightDayOnState(state, { userId });
     } else {
       const before = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
-      result = advanceCareerClockToOnState(state, RACE_END_HOUR, 0, { userId });
+      result = advanceCareerClockToOnState(state, RACE_END_HOUR, 0, { userId, ticketRaceHold: true });
       if (!result) return none;
       const after = state.career;
       minutes = (Number(after.hour) || 0) * 60 + (Number(after.minute) || 0) - before;
@@ -2759,7 +2842,7 @@ export function applyReconnectPenaltyOnState(state, { userId = null, awayGapMs =
     } else {
       const now = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
       minutes = Math.min(RECONNECT_PENALTY_HOURS * 60, Math.max(0, DAY_END_HOUR * 60 - now));
-      result = advanceCareerMinutesOnState(state, minutes, { userId });
+      result = advanceCareerMinutesOnState(state, minutes, { userId, ticketLiveCovered: false });
     }
   }
 

@@ -655,6 +655,19 @@ router.post('/career/ack-morning', async (req, res) => {
   }
 });
 
+router.post('/career/ack-gazette', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.ackGazette(db, userId);
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/ack-gazette error:', err);
+    return res.status(500).json({ error: 'Failed to acknowledge the Gazette' });
+  }
+});
+
 router.post('/career/tow', async (req, res) => {
   try {
     const userId = req.session.userId;
@@ -682,6 +695,23 @@ router.post('/career/ack-sponsor', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/career/ack-sponsor error:', err);
     return res.status(500).json({ error: 'Failed to acknowledge sponsor' });
+  }
+});
+
+router.post('/career/ticket-visit', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { playerService } = await loadEsmModules();
+    const result = await playerService.reportLiveTrackTickets(db, userId, {
+      visits: req.body?.visits,
+      seconds: req.body?.seconds,
+      raiseFlag: Boolean(req.body?.raiseFlag),
+    });
+    return res.json(result);
+  } catch (err) {
+    console.error('[API] POST /api/career/ticket-visit error:', err);
+    return res.status(500).json({ error: 'Failed to record track tickets' });
   }
 });
 

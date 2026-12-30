@@ -18,7 +18,7 @@ npm run generate-structure-textures    # Create the starter structure textures i
 npm run generate-flag-images           # Create the starter flag images in public/assets/flags/ (american-flag.png; --force overwrites)
 npm run generate-light-images          # Create the starter lamp images in public/assets/lights/ (street-lamp.png, globe-lamp.png; --force overwrites)
 npm run generate-tire-icons            # The 16 tire icons in public/assets/parts/ from the four tread pictures in tools/tire-art/ (then run generate-ui43-assets)
-npm run generate-ui43-assets           # Reduced menu images for 4:3 mode in public/assets/ui43/ (office picture, trophies, part-icon sheets); re-run after changing those sources (node tools/generate-ui43-assets.mjs --check verifies)
+npm run generate-ui43-assets           # Reduced menu images for 4:3 mode in public/assets/ui43/ (office picture, trophies, Gazette pages, dialogue portraits, part-icon sheets); re-run after changing those sources (node tools/generate-ui43-assets.mjs --check verifies)
 npm run generate-sounds                # Create the starter sound emitter loops in public/assets/sounds/ (crowd-cheer.wav, pre-race.wav; keeps existing files; --force overwrites)
 node tools/generate-engine-samples.mjs # Engine sound preview WAVs (every engine, the classic exhaust, part mixes) through the game's own synth, into tools/engine-samples/ (gitignored); --raw keeps in-game levels, --calibrate prints each profile's `level`
 node tools/test-engine-sound.mjs       # Engine sound: every engine part has a profile, part layers mix, opt_exhaust overrides, broken parts drop out, synth finite/bounded/deterministic
@@ -46,6 +46,8 @@ node tools/test-flight.mjs             # Flight invariants, incl. crest release 
 node tools/test-vehicle-fx.mjs         # Body roll / suspension squash / tyre marks: direction, handling, refresh-rate independence, surfaces, racers left untouched
 node tools/test-grid-revs.mjs           # Bots revving on the grid (public/src/grid-revs.js, audio only): every bot revs, styles differ, launch hold, any frame rate
 node tools/test-43-mode.mjs            # 4:3 mode in headless Chrome (~1.5 min, needs Chrome/Edge): every menu and overlay at 400x300, clicks, toggle, reload, window shapes, a practice race, both renderers (--out <dir> saves pictures for review)
+node tools/prepare-dialogue-portraits.mjs # Crop full-size speaker pictures into public/assets/gfx/dialogue/ (then npm run generate-ui43-assets)
+node tools/test-dialogue.mjs          # Dialogue text files, speaker aliases, typewriter, click-to-continue, console quoting
 node tools/test-wall-clip.mjs          # Wall contact never means OOB: hits, wall-top landings and shoves stay on the approach side; clean flights over still OOB; wall seams repaired on load
 node tools/test-flood-water.mjs        # Flood water in the mud layer: storm water, snowstorm ice, dry otherwise, live weather changes, AI caches, bake key
 node tools/test-split-screen.mjs       # Split-screen races on the live server: P2 contacts and finish reach the client, each player drives until their own car is done, both cars keep damage on a forfeit, backup picks for either player
@@ -135,6 +137,7 @@ Zero-framework vanilla ES modules with a **dual-canvas** layout:
   - `hud-43.js` — 4:3 race and split-screen HUD; shared pieces are exported from `hud.js`.
   - Held Select / Tab while racing: `gameState.raceInfoExpanded` makes the HUD leave out its small ranking and minimap, and the menus draw the big ones (`_renderExpandedRaceInfo`) at `RACE_INFO_WIDE` (`hud.js`) / `RACE_INFO_43` (`hud-43.js`). The full-screen version is only for online racers who are done.
   - None of these are rule modules. `tools/test-support/menu-scenarios.mjs` lists the menu screens `tools/test-43-mode.mjs` opens.
+- `dialogue.js` — NPC message windows. Each conversation is one text file in `public/data/dialogue/` (`speaker:` plus pages split by blank lines or `---`; `[Name]` on its own line switches speaker). `DialogueSession` types each letter, then waits for click / Enter / Space / A. A filled speaker shows that character's full-size picture on the left behind the box (`public/assets/gfx/dialogue/`, 4:3 copies in `ui43/`). Teacher console: `DIALOGUE "Pit Girl","line 1","line 2"` (also `dailogue`), `DIALOGUE FILE pit-girl-hello`, `DIALOGUE LIST`. `tools/test-dialogue.mjs` guards parse and playback.
 - `player-store.js`, `garage.js`, `marketplace.js`, `quiz.js`, `leaderboards.js`, `online-client.js`, `gamepad.js`, `audio.js` — Domain controllers and Web Audio 16-bit synth.
 
 ---

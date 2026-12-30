@@ -23,6 +23,7 @@ import {
   findPoiAt,
   isInTimeStop,
 } from './world-pois.js';
+import { makeTicketVisitContext } from './track-tickets.js';
 
 export const WORLD_SPEED_CAP = WORLD_SPEED_CAP_MPH * SPEED_SCALE;
 
@@ -234,6 +235,8 @@ export function respawnWorldTraffic(racer, track) {
   racer.worldInTown = isInTimeStop(racer.x, racer.y);
   racer.worldDrive = !racer.worldInTown;
   racer.worldNoDamage = !racer.worldInTown;
+  racer.worldVisit = null;
+  racer.ticketForkLock = false;
 }
 
 export function createWorldSimulation({
@@ -247,6 +250,8 @@ export function createWorldSimulation({
   cargoState = null,
   spawn: spawnOverride = null,
   p2Spawn = null,
+  career = null,
+  ticketRaceHold = false,
 } = {}) {
   if (!track || !p1Build) return { ok: false, error: 'Missing world track or vehicle.' };
   const p1Stats = cargoState
@@ -354,6 +359,8 @@ export function createWorldSimulation({
     racer.worldInTown = false;
     racer.worldDrive = true;
     racer.worldNoDamage = true;
+    racer.worldVisit = null;
+    racer.ticketForkLock = false;
     racer.startedRace = true;
     initAIProfile(racer, i, 1, seed + i);
     if (racer.ai) {
@@ -380,5 +387,8 @@ export function createWorldSimulation({
     tick: 0,
     sorted: [...racers],
     allHumansDone: false,
+    ticketCtx: makeTicketVisitContext(career, { raceHold: ticketRaceHold }),
+    ticketLivePending: 0,
+    ticketRaiseLive: false,
   };
 }

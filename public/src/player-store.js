@@ -175,6 +175,14 @@ export class PlayerStore {
     return data;
   }
 
+  /** Clear the Gazette locally right away, then on the server. */
+  async ackGazette() {
+    if (this.career) this.career.gazette = null;
+    const data = await apiJson('/api/career/ack-gazette', { method: 'POST', body: '{}' });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
   /** Log an open-world tow; `endDay` also ends the day (red tow). */
   async towHome(inTown, { endDay = false } = {}) {
     const data = await apiJson('/api/career/tow', {
