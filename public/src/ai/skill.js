@@ -33,6 +33,39 @@ export const LAPSE_THROTTLE = 0.6;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+/**
+ * Cup mastery: which cornering techniques (ai/maneuver.js) a driver of this cup knows, how many
+ * entry speeds it compares for each, how often, and how clearly a technique must win.
+ * Explicit settings per cup difficulty (CUPS.aiDifficulty: Green 1.0, Blue 1.05, Black 1.10), the
+ * same for every class: what a technique is worth to a build comes from the build's own physics.
+ * Green has no techniques: it drives the planner's grip line exactly as it always has.
+ *
+ *   types        techniques compared (ai/maneuver.js TECHNIQUES)
+ *   scales       entry speeds compared, × the planned envelope (1 = plain grip, always compared)
+ *   chooseSec    seconds between comparisons
+ *   commit       seconds a technique already under way is favoured by (no flicker)
+ *   margin       seconds a technique must beat plain grip by
+ */
+export const CUP_MASTERY = Object.freeze({
+  green: Object.freeze({ tier: 'green', from: -Infinity, types: null }),
+  blue: Object.freeze({
+    tier: 'blue', from: 1.04, types: Object.freeze(['grip', 'lift', 'trail', 'drift']),
+    scales: Object.freeze([1.12, 1.3]),
+    chooseSec: 0.2, commit: 0.1, margin: 0.08,
+  }),
+  black: Object.freeze({
+    tier: 'black', from: 1.09, types: Object.freeze(['grip', 'lift', 'trail', 'drift', 'driftBoost']),
+    scales: Object.freeze([1.12, 1.25, 1.4, 1.6]),
+    chooseSec: 0.13, commit: 0.1, margin: 0.03,
+  }),
+});
+
+/** The mastery settings of a driver, from its cup difficulty alone (never its class or slot). */
+export function cupMastery(ai) {
+  const d = ai && Number.isFinite(ai.difficulty) ? ai.difficulty : 1;
+  return d >= CUP_MASTERY.black.from ? CUP_MASTERY.black : d >= CUP_MASTERY.blue.from ? CUP_MASTERY.blue : CUP_MASTERY.green;
+}
+
 /** Skill relative to the reference driver, -1..1 (0 = the planner's constants). */
 export function skillDelta(ai) {
   const s = ai && Number.isFinite(ai.skill) ? ai.skill : SKILL_REF;

@@ -668,7 +668,20 @@ export class MapView {
     const focus = this.focusEvent;
     const lineEv = focus && focus.kind === 'line' ? focus : rec.latest.line;
     const ctlEv = focus && focus.kind === 'controls' ? focus : rec.latest.controls;
+    const manEv = focus && focus.kind === 'maneuver' ? focus : rec.latest.maneuver;
     ctx.save();
+    // The drive predicted for the cornering technique taken: magenta while sliding, blue on boost.
+    if (manEv && manEv.data && Array.isArray(manEv.data.trail)) {
+      const tr = manEv.data.trail;
+      ctx.lineWidth = 3.2 * invZ;
+      for (let i = 1; i < tr.length; i++) {
+        ctx.beginPath();
+        ctx.moveTo(tr[i - 1].x, tr[i - 1].y);
+        ctx.lineTo(tr[i].x, tr[i].y);
+        ctx.strokeStyle = tr[i].drift ? 'rgba(240, 171, 252, 0.95)' : (tr[i].boost ? 'rgba(56, 189, 248, 0.95)' : 'rgba(253, 224, 71, 0.75)');
+        ctx.stroke();
+      }
+    }
     if (lineEv && lineEv.data && Array.isArray(lineEv.data.candidates)) {
       const d = lineEv.data;
       const o = d.origin || { x: sc.racer.x, y: sc.racer.y };

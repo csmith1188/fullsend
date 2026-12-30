@@ -68,7 +68,8 @@ import { boostDrainRate, boostGainOn, refillDistance, expectedWearAhead, boostFl
 import { guidePosition, guideCorridor, groundKey } from './ai/corridor.js';
 import { applyDriverProfile, profileSeedKey, prof } from './ai/driver-profile.js';
 import { resolveBehaviorContext, isRival } from './ai/behavior-context.js';
-import { skillMargins, stepLapse, LAPSE_CHECK_SEC } from './ai/skill.js';
+import { skillMargins, stepLapse, cupMastery, LAPSE_CHECK_SEC } from './ai/skill.js';
+import { chooseManeuver, driveManeuver, planEnvelope, maneuverPath, scaledEnvelope, MAN_SLIDE_SPEED, MAN_HOLD_SEC, MAN_HOLD_MAX, MAN_HOLD_ERR, MAN_HOLD_LEFT } from './ai/maneuver.js';
 import { updatePressure, pressureReserve, pressureWear, pressureRisk } from './ai/race-pressure.js';
 import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, walkChain, PLAN_STEP } from './ai/line-planner.js';
 
@@ -327,6 +328,17 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     lapseCheck: LAPSE_CHECK_SEC * (1 + (slotIndex % 8) / 8),
     lapseLeft: 0,
     lapseCount: 0,
+    // Cornering technique under way (ai/maneuver.js): '' = the planner's grip line. Its entry
+    // speed scale, raised envelope at the plan's points, slide direction (0 = not sliding),
+    // seconds to the next comparison, and how many techniques were started.
+    manType: '',
+    manScale: 1,
+    manV: [],
+    manSlide: 0,
+    manTimer: 0,
+    manHold: 0,
+    manHeld: 0,
+    manCount: 0,
   };
   if (racer.spec) applyDriverProfile(racer.ai, racer.spec, racer.ai.profileSeed);
 }
@@ -820,6 +832,38 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
   };
 }
 
+/** The lap checkpoints of the racer step (stepRacerPhysics): lap share each opens and closes at. */
+const LAP_SECTORS = [[0.22, 0.45], [0.48, 0.72], [0.74, Infinity]];
+const lapVoidMemo = new WeakMap();
+
+/**
+ * Whether driving this branch end to end skips a lap checkpoint, so the lap would not count. The
+ * nearest point of the main road moves along the branch as the racer step tracks it.
+ */
+export function branchVoidsLap(track, branchIdx) {
+  let memo = lapVoidMemo.get(track);
+  if (!memo) { memo = []; lapVoidMemo.set(track, memo); }
+  if (memo[branchIdx] !== undefined) return memo[branchIdx];
+  const br = track.branches[branchIdx];
+  let voids = false;
+  // A branch across the start line begins the next lap's checkpoints: not judged here.
+  if (br && br.pts && br.pts.length > 1 && br.exitT > br.entryT) {
+    let next = 0;
+    while (next < 3 && br.entryT >= LAP_SECTORS[next][0]) next++;
+    const seen = (t) => { if (next < 3 && t >= LAP_SECTORS[next][0] && t < LAP_SECTORS[next][1]) next++; };
+    let idx = track.findClosestSpline(br.pts[0].x, br.pts[0].y).index;
+    for (const p of br.pts) {
+      const c = track.findClosestSpline(p.x, p.y, idx);
+      idx = c.index;
+      seen(c.t);
+    }
+    for (let t = br.exitT; t < 1; t += 0.002) seen(t);
+    voids = next < 3;
+  }
+  memo[branchIdx] = voids;
+  return voids;
+}
+
 /**
  * Decide whether this AI build should take `branch` or stay on the main track, from what is left
  * of each from `fromU` on (a bot already on the branch compares the rest of it with the matching
@@ -898,6 +942,12 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
     take = true;
     vetoes.push('main-breaks-car');
     reason = 'main would break the car';
+  }
+  // A shortcut past a lap checkpoint costs the whole lap, however quick it is.
+  if (branchVoidsLap(track, branchIdx)) {
+    if (take) vetoes.push('branch-voids-lap');
+    take = false;
+    reason = 'branch would void the lap';
   }
   return {
     take,
@@ -1680,10 +1730,10 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
   let loc = have ? locateOnPlan(storedPlan(ai), { x: ai.planOx, y: ai.planOy }, racer.x, racer.y) : null;
   ai.replanTimer -= ctx.dt;
   const stale = !have || ai.planGuide !== guide || ai.planEnter !== enter || ai.planDir !== dir
-    || loc.err > PLAN_OFFLINE_ERR || loc.next >= ai.planLat.length - 3;
+    || loc.err > (ai.manHold > 0 ? MAN_HOLD_ERR : PLAN_OFFLINE_ERR) || loc.next >= ai.planLat.length - 3;
   let replanned = false;
   let fresh = null;
-  if (!racer.airborne && (stale || ai.replanTimer <= 0)) {
+  if (!racer.airborne && (stale || (ai.replanTimer <= 0 && (ai.manSlide === 0 || planLeft(ai, loc) < racer.speed * MAN_HOLD_LEFT)))) {
     const handlingFactor = spec.handlingFactor ?? 1.0;
     const aBrake = Math.max(20, 0.9 * estimateBrakingDecel(spec, racer.speed, { surface: driveSurfaceFor(track, racer.surface), handlingFactor }));
     const mainLen = guideCorridor(track, -1).len;
@@ -1725,6 +1775,17 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
         : null,
       withAlternatives: ctx.tracing,
     });
+    // Past the speed grip could take the present line at, the technique under way was checked on that
+    // line: a new one is only taken when the car can drive it on grip from here.
+    // Near the end of the old plan the new one is taken anyway: the way out of the bend matters more.
+    if (fresh && !stale && ai.manHold > 0 && planLeft(ai, loc) > racer.speed * MAN_HOLD_LEFT) {
+      const f = { x: fresh.x, y: fresh.y, v: fresh.v };
+      const l = locateOnPlan(f, { x: racer.x, y: racer.y }, racer.x, racer.y);
+      if (racer.speed > allowedSpeedNow(spec, racer, f, l.next, l.toNext, { surface: driveSurfaceFor(track, racer.surface), handlingFactor, brakeUse: margins.brakeUse }) + 2) {
+        fresh = null;
+        ai.replanTimer = margins.replanSec;
+      }
+    }
     if (fresh) {
       ai.planGuide = guide;
       ai.planEnter = enter;
@@ -1751,6 +1812,111 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
   }
   if (!have) return null;
   return { plan: storedPlan(ai), loc, carLat: pos.lat, replanned, fresh };
+}
+
+/** Length of the stored plan ahead of the car (wu). */
+function planLeft(ai, loc) {
+  let d = loc.toNext;
+  for (let k = loc.next; k < ai.planX.length - 1; k++) d += Math.hypot(ai.planX[k + 1] - ai.planX[k], ai.planY[k + 1] - ai.planY[k]);
+  return d;
+}
+
+/** Where a technique is in the corner (tools): lining up, turning on it, or driving out of it. */
+function maneuverPhase(ai, eased = false) {
+  if (!ai.manType) return '';
+  if (ai.manSlide !== 0 || eased) return 'turn';
+  return ai.manHeld > 0 ? 'exit' : 'approach';
+}
+
+function clearManeuver(ai) {
+  ai.manType = '';
+  ai.manScale = 1;
+  ai.manSlide = 0;
+  ai.manHold = 0;
+  ai.manHeld = 0;
+  if (ai.manV.length) ai.manV = [];
+}
+
+/** The wear price of a technique falls to MAN_WEAR_MIN of the line's own as the integrity to spare grows (over MAN_WEAR_SURPLUS points). */
+const MAN_WEAR_SURPLUS = 80;
+const MAN_WEAR_MIN = 0.5;
+const manOut = {};
+const manState = { type: '', sliding: 0 };
+
+/**
+ * How this bot drives the corners of its plan (ai/maneuver.js), for cups that know more than grip.
+ * Compares techniques every mastery.chooseSec, keeps the chosen one's envelope on the current plan
+ * in between, and returns the controls it asks for, or null for the planner's own grip driving.
+ */
+function updateManeuver(racer, ai, track, planInfo, mastery, ctx) {
+  const plan = planInfo.plan;
+  const loc = planInfo.loc;
+  const spec = racer.spec;
+  if (!ctx.allowed || racer.speed < MAN_SLIDE_SPEED - 12 || loc.next >= plan.x.length - 2) {
+    if (ai.manType && ctx.tracing) emitAIDecision(racer, 'maneuver', { event: 'abort', type: ai.manType, why: ctx.why || 'no plan or too slow' });
+    clearManeuver(ai);
+    ai.manTimer = Math.min(ai.manTimer, 0);
+    return null;
+  }
+  ai.manTimer -= ctx.dt;
+  if (ai.manTimer <= 0) {
+    ai.manTimer = mastery.chooseSec;
+    // Nothing to choose on a straight: the envelope never drops under what the car will reach.
+    let vMin = Infinity;
+    for (let k = loc.next; k < plan.v.length; k++) if (plan.v[k] < vMin) vMin = plan.v[k];
+    const choice = ai.manType || vMin < racer.speed * 1.05
+      ? chooseManeuver(racer, track, plan, loc, {
+        types: mastery.types, scales: mastery.scales, boulders: ctx.boulders, racers: ctx.racers, brakeUse: ctx.brakeUse,
+        wearSec: ctx.wearSec, floor: ctx.floor, boostFloor: ctx.boostFloor, climb: ctx.climb, commit: mastery.commit, trail: ctx.tracing, crest: ctx.crest,
+        current: ai.manType ? { type: ai.manType, scale: ai.manScale, sliding: ai.manSlide } : null,
+      })
+      : null;
+    let best = choice && choice.best;
+    if (best && best.type === 'grip' && best.scale === 1) best = null;
+    // A line even grip driving cannot follow is one the next replan will mend: nothing new is
+    // started on it (a technique already under way carries on).
+    if (best && !choice.grip.res.ok && !ai.manType) best = null;
+    if (best && choice.grip.score - best.score < mastery.margin) best = null;
+    if (best) {
+      if (best.type !== ai.manType) { ai.manCount += 1; ai.manSlide = 0; }
+      ai.manType = best.type;
+      ai.manScale = best.scale;
+      ai.manV = planEnvelope(choice.path, best.env, plan);
+    } else {
+      clearManeuver(ai);
+    }
+    if (ctx.tracing && choice) {
+      emitAIDecision(racer, 'maneuver', {
+        event: 'choose', type: ai.manType || 'grip', scale: ai.manScale, gate: choice.gate, count: ai.manCount,
+        phase: maneuverPhase(ai), wearSec: ctx.wearSec, floor: ctx.floor, boostFloor: ctx.boostFloor,
+        // What was predicted for the technique taken, and the drive to the gate it was judged on.
+        predicted: best ? { t: best.res.t, v: best.res.v, wear: best.res.wear, gain: choice.grip.res.ok ? choice.grip.score - best.score : null } : null,
+        trail: best && choice.trail ? choice.trail.filter((_, i) => i % 3 === 0).map((p) => ({ x: p.x, y: p.y, v: p.v, drift: p.drift, boost: p.boost })) : null,
+        candidates: choice.cands.map((c) => ({ type: c.type, scale: c.scale, ok: c.res.ok, why: c.res.why, score: Number.isFinite(c.score) ? c.score : null, t: c.res.t, v: c.res.v, wear: c.res.wear, driftSec: c.res.driftSec, boostSec: c.res.boostSec, slip: c.res.slip })),
+      });
+    }
+  } else if (ai.manType && (planInfo.replanned || ai.manV.length !== plan.v.length)) {
+    const path = maneuverPath(track, spec, racer, plan, loc, ctx.crest);
+    if (path) ai.manV = planEnvelope(path, scaledEnvelope(path, spec, ai.manScale, ctx.brakeUse, spec.handlingFactor ?? 1), plan);
+    else clearManeuver(ai);
+  }
+  if (!ai.manType) return null;
+  manState.type = ai.manType;
+  manState.sliding = ai.manSlide;
+  const aB = Math.max(10, ctx.brakeUse * estimateBrakingDecel(spec, racer.speed, { surface: driveSurfaceFor(track, racer.surface), handlingFactor: spec.handlingFactor ?? 1 }));
+  const c = driveManeuver(racer, track, plan, ai.manV, loc, manState, aB, manOut);
+  ai.manSlide = c ? manState.sliding : 0;
+  // Hold the line while the car slides on it, and from the moment it carries more speed than
+  // grip could still take this line at: the technique was checked on this line, not on the next one.
+  const pastGrip = racer.speed > allowedSpeedNow(spec, racer, plan, loc.next, loc.toNext, { surface: driveSurfaceFor(track, racer.surface), handlingFactor: spec.handlingFactor ?? 1, brakeUse: ctx.brakeUse }) + 2;
+  if (c && (pastGrip || ai.manSlide !== 0) && ai.manHeld < MAN_HOLD_MAX) {
+    ai.manHold = MAN_HOLD_SEC;
+    ai.manHeld += ctx.dt;
+  } else {
+    ai.manHold = Math.max(0, ai.manHold - ctx.dt);
+    if (ai.manHold <= 0) ai.manHeld = 0;
+  }
+  return c;
 }
 
 export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOverride = null, boulders = null) {
@@ -2756,6 +2922,14 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     }
   }
 
+  const mastery = cupMastery(ai);
+  const maneuverWhy = !racer.startedRace || racer.finished || racer.worldTraffic ? 'not racing'
+    : racer.airborne ? 'airborne'
+      : ai.recoveryTimer > 0 || ai.escapeTimer > 0 || ai.reverseRunupTimer > 0 || ai.stuckTimer > 0.3 ? 'recovering'
+        : approachingJump ? 'jump'
+          : inTargetPit || racer.surface === SURFACE_TYPES.PIT_STRIP ? 'pit' : '';
+  const maneuverAllowed = !maneuverWhy;
+
   // Speed modulation based on corner sharpness, narrow branch width, sharp branch entry, AND surface-effective Handling
   const aiSurf = driveSurfaceFor(track, racer.surface);
   const aiOffroad = aiSurf === SURFACE_TYPES.DIRT || aiSurf === SURFACE_TYPES.ROCKS || aiSurf === SURFACE_TYPES.OFFROAD;
@@ -2870,6 +3044,28 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         throttle = 0;
         brake = Math.max(brake, clamp(0.5 + brakePointExcess / 30, 0.5, 1));
       }
+    }
+  }
+
+  // The cornering technique for this plan (cups above Green): chosen before the turn, it takes the
+  // place of the grip steering and speed control above. Everything below still outranks it.
+  let maneuver = null;
+  if (planActive && mastery.types) {
+    const manFloor = aiDriftIntegrityFloor(racer);
+    const manBoostFloor = maneuverAllowed ? liveBoostFloor(racer, track, spec, guideT, totalLaps) : 0;
+    // Integrity to spare over both floors is cheap; near them a slide pays the full exchange.
+    const surplus = racer.integrity - Math.max(manFloor, manBoostFloor);
+    maneuver = updateManeuver(racer, ai, track, planInfo, mastery, {
+      dt, tracing, boulders, racers: allRacers, brakeUse: skillMargins(ai).brakeUse, climb: faceClimbSlope(aiLiftFactor),
+      allowed: maneuverAllowed, why: maneuverWhy, wearSec: lineWearPrice(racer.integrity, ai) * clamp(1 - surplus / MAN_WEAR_SURPLUS, MAN_WEAR_MIN, 1),
+      floor: manFloor, boostFloor: manBoostFloor,
+      // The crest found last tick (crestLiftOffSpeed runs below): its safe speed is never raised.
+      crest: ai.crestSafeSpeed > 0 ? { dist: ai.crestDist, safe: ai.crestSafeSpeed } : null,
+    });
+    if (maneuver) {
+      steer = maneuver.steer;
+      throttle = maneuver.throttle;
+      brake = maneuver.brake;
     }
   }
 
@@ -3007,7 +3203,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, aiWearArmor);
   const driftIntFloor = aiDriftIntegrityFloor(racer);
   const canSafelyDrift = !racer.finished && racer.integrity > driftIntFloor;
-  const allowAiDrift = driveMode !== 'FWD' || Math.abs(headingErr) > 0.42;
+  const allowAiDrift = maneuver !== null || driveMode !== 'FWD' || Math.abs(headingErr) > 0.42;
   const rearBrakesBroken = Boolean(spec.rearBrakesBroken);
   // On a planned line the bot drifts when it is too fast for the turn it is asking for on grip
   // (planDrift); otherwise on the old sharp-corner rule.
@@ -3018,7 +3214,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     canSafelyDrift &&
     handlingFactor >= 0.50 &&
     (planActive
-      ? planDrift
+      ? (maneuver ? maneuver.drift : planDrift)
       : sharpCorner && Math.abs(headingErr) > 0.18 && racer.speed > 78);
 
   let inTraffic = false;
@@ -3128,6 +3324,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       if (planActive) ai.boostHold = BOOST_HOLD_SEC;
     } else if (
       wantsDrift &&
+      !maneuver &&
       driveMode !== 'FWD' &&
       brake <= 0 &&
       turnRoom &&
@@ -3166,9 +3363,17 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       if (!planActive && racer.integrity < boostIntFloor + 8) {
         ai.boostCooldown = 0.9 + nextAiRand(ai) * 0.9;
       }
+    } else if (maneuver && maneuver.boost && brake <= 0) {
+      boost = true;
+      boostReason = 'maneuver';
     } else if (holdBurst) {
       boost = true;
       boostReason = 'held';
+    }
+    // A boost pad already gives the full boost: manual boost on top of it only costs integrity.
+    if (boost && mastery.types && racer.boostTimer > dt) {
+      boost = false;
+      boostReason = '';
     }
   }
 
@@ -3258,7 +3463,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       boostReason: boost ? boostReason : '',
       // Why a straight boost was not taken (tools only): the first condition that failed.
       boostBlock: boost ? '' : (!canBoostNow ? (racer.surface === SURFACE_TYPES.PIT_STRIP ? 'pit strip' : (liftingOff || !crestRoom) ? 'crest' : boulderCaution ? 'boulder' : faceCaution ? 'face' : 'cannot')
-        : brake > 0 ? 'braking' : !turnRoom ? 'turn' : (!planActive && ai.boostCooldown > 0) ? 'cooldown' : (inTargetPit && pitNeed > 0.30) ? 'pit line'
+        : mastery.types && racer.boostTimer > dt ? 'boost pad' : brake > 0 ? 'braking' : !turnRoom ? 'turn' : (!planActive && ai.boostCooldown > 0) ? 'cooldown' : (inTargetPit && pitNeed > 0.30) ? 'pit line'
           : racer.integrity <= boostIntFloor ? 'floor'
             : planActive ? (boostRunway <= 0 ? 'runway' : Math.abs(headingErr) >= BOOST_PLAN_HEADING ? 'heading' : 'saving for better ground') : 'lane rule'),
       boostGainHere,
@@ -3266,6 +3471,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       boostRunway,
       context: racer.worldTraffic ? (worldTrafficLocked ? 'world traffic (lane-locked)' : 'world traffic (in town)') : 'race',
       profile: { wear: ai.profWear, risk: ai.profRisk, reserve: ai.profReserve, groove: ai.profGroove, drift: ai.profDrift, passGap: ai.profPassGap, ram: ai.profRam, escape: ai.profEscape, yield: ai.profYield },
+      maneuver: ai.manType ? { type: ai.manType, scale: ai.manScale, phase: maneuverPhase(ai, Boolean(maneuver && maneuver.eased)), count: ai.manCount } : null,
       ramTarget: ai.ramTarget || null,
       escaping: escapeShare > 0,
       route: ai.activeBranchIdx >= 0 ? `branch #${ai.activeBranchIdx + 1}` : (ai.goAroundSplineIdx >= 0 ? 'go-around' : 'main'),
