@@ -27,6 +27,7 @@ import {
   geometryDamageRates,
   abrasionRate,
   materialFor,
+  abrasionOn,
   mechOf,
   terrainRoughness,
   estimateBrakingDecel,
@@ -247,7 +248,7 @@ export function staticNode(track, st, latQ, dir) {
     // Side slope and the lateral direction it falls toward (+1 / -1 in the station's frame).
     camber: fp ? Math.abs(fp.cross) : 0,
     downhill: fp && fp.cross * dir > 0 ? -1 : 1,
-    fp: fp ? { roughness: fp.roughness, kink: fp.kink } : null,
+    fp: fp ? { roughness: fp.roughness, kink: fp.kink, cross: fp.cross } : null,
     water: surf === SURFACE_TYPES.WATER && track.getWaterDepthAt ? track.getWaterDepthAt(x, y) : 0,
   };
   m.set(key, nd);
@@ -312,7 +313,7 @@ function damageRateWith(f, fp, surf, v, lift) {
   return geo.rough * f.damping
     + geo.bottomOut * (1 - f.skid * 0.5) * f.impactMitigation
     + geo.scrape * (1 - f.skid) * (1 - f.wearArmor)
-    + abrasionRate(materialFor(surf).abrasion, v) * f.liftMitigation;
+    + abrasionRate(abrasionOn(materialFor(surf), fp), v) * f.liftMitigation;
 }
 
 /** Integrity per second on a node's ground at speed v (geometry + abrasion, the racer step's rules). */

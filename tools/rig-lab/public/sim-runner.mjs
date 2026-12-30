@@ -86,7 +86,7 @@ function makeBoulder(id, x, y, groundZ, size) {
 }
 
 /** Scenario context handed to course(), input(), until() and metrics(). */
-export function scenarioContext(mods, spec, { entryMph = null, knob = null } = {}) {
+export function scenarioContext(mods, spec, { entryMph = null, knob = null, choice = {} } = {}) {
   return {
     mods,
     P: mods.physics,
@@ -97,6 +97,7 @@ export function scenarioContext(mods, spec, { entryMph = null, knob = null } = {
     mph: mods.config.SPEED_TO_MPH,
     entryMph,
     knob,
+    choice,
   };
 }
 
@@ -104,13 +105,15 @@ export function scenarioContext(mods, spec, { entryMph = null, knob = null } = {
  * Simulate a scenario. Returns { frames, events, course, strip, spec, ctx, ghost, summary }.
  *   build, overrides   the rig (overrides are re-applied if a part breaks mid-run)
  *   entryMph, knob     the scenario's controls (defaults from the scenario)
+ *   choice             { key: value } for the scenario's `choices` lists (defaults: each list's value)
  */
-export function runScenario(mods, scenario, { build, overrides = null, entryMph = null, knob = null, seed = 1, inputFn = null, ghost = true } = {}) {
+export function runScenario(mods, scenario, { build, overrides = null, entryMph = null, knob = null, choice = null, seed = 1, inputFn = null, ghost = true } = {}) {
   const P = mods.physics;
   const { spec } = deriveSpec(mods, build, overrides);
   const entry = Number.isFinite(entryMph) ? entryMph : scenario.entryMph ?? 0;
   const knobValue = scenario.knob ? (Number.isFinite(knob) ? knob : scenario.knob.value) : null;
-  const ctx = scenarioContext(mods, spec, { entryMph: entry, knob: knobValue });
+  const choiceValue = Object.fromEntries((scenario.choices || []).map((c) => [c.key, choice?.[c.key] ?? c.value]));
+  const ctx = scenarioContext(mods, spec, { entryMph: entry, knob: knobValue, choice: choiceValue });
   const course = scenario.course(ctx);
   const strip = makeCourseStrip(course);
   const heading = 0;
@@ -230,7 +233,7 @@ export function runScenario(mods, scenario, { build, overrides = null, entryMph 
 
   const run = { frames, events, course, strip, spec: racer.spec, startSpec: spec, ctx, racer, scenario, driver: state };
   if (ghost && scenario.ghost) {
-    const g = runScenario(mods, scenario, { build, overrides, entryMph: entry, knob: knobValue, seed, inputFn: scenario.ghost.input, ghost: false });
+    const g = runScenario(mods, scenario, { build, overrides, entryMph: entry, knob: knobValue, choice: choiceValue, seed, inputFn: scenario.ghost.input, ghost: false });
     run.ghost = { label: scenario.ghost.label, frames: g.frames, events: g.events };
   }
   run.summary = summarize(mods, run);

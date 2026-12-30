@@ -100,6 +100,28 @@ check('scenario facts for the starter', () => {
   }
 });
 
+check('climb scenarios: every surface, standing start and run-up, rollback', () => {
+  const sc = (id) => SCENARIOS.find((s) => s.id === id);
+  const climb = (build, surface, grade, opts = {}) => {
+    const run = runScenario(mods, sc('climb'), { build, knob: grade, choice: { surface, pitch: String(opts.pitch ?? 500) }, entryMph: opts.entry ?? 0 });
+    assert.ok(run.frames.every(finiteFrame), 'non-finite frame');
+    let far = -Infinity;
+    let back = 0;
+    for (const f of run.frames) { far = Math.max(far, f.u); back = Math.max(back, far - f.u); }
+    return { up: far >= run.course.top, back };
+  };
+  const [starter, truck] = [builds[0][1], (builds.find(([id]) => id === 'benchmark_lifted_truck') || builds[0])[1]];
+  for (const surface of ['PAVEMENT', 'DIRT_TRACK', 'DIRT', 'ROCKS', 'MUD']) {
+    const run = runScenario(mods, sc('grade'), { build: starter, choice: { surface } });
+    assert.ok(run.frames.some((f) => f.surface === surface), `grade did not run on ${surface}`);
+  }
+  assert.ok(climb(truck, 'DIRT', 0.4).up, 'the lifted truck should pull up 40% dirt from rest');
+  const stall = climb(starter, 'DIRT', 0.6);
+  assert.ok(!stall.up && stall.back > 20, `a 2WD starter should stall and roll back on 60% dirt: ${JSON.stringify(stall)}`);
+  assert.ok(climb(starter, 'DIRT', 0.4, { entry: 50, pitch: 60 }).up, 'a run-up should carry a short pitch');
+  assert.ok(!climb(starter, 'DIRT', 0.5, { entry: 50 }).up, 'a run-up should not carry a long steep pitch');
+});
+
 check('overrides reach the spec and the sim', () => {
   const build = builds[0][1];
   const base = deriveSpec(mods, build, null).spec;

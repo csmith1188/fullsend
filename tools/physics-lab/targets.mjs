@@ -39,6 +39,8 @@ export const TARGETS = {
 
   // --- Phase 4: terrain, damage, gaps ---
   abruptVsFilletedGradeDamage_lowClearance: { phase: 4, range: [3, null] },
+  // Changed in v5.29: judged on abrasion, not total wear. Low cars are meant to take heavy geometry
+  // damage at speed on rough dirt, and they cross rocks too slowly to take any.
   rockVsDirtWear_sameGeometry: { phase: 4, range: [2.5, null] },
   flatFloorCenteringForce_steerZero: { phase: 4, range: [0, 0] },
   routeChoice_timeDifference: { phase: 4, range: [0, 0.05] },

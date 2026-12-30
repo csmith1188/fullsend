@@ -136,6 +136,8 @@ const RUNUP_MAX_ATTEMPTS = 4;
 // wu/s the bot backs down a climb at for a run-up: faster, down the very slope it stalled on, it
 // rolls far past any run-up it needs (65 wu/s backwards, 120 wu off the road onto the grass).
 const RUNUP_REVERSE_MAX = 30;
+const RUNUP_REVERSE_OVER = 1.4;    // x RUNUP_REVERSE_MAX: past this the bot drives against the roll
+const RUNUP_ROLL_MIN = 2;          // wu/s of backward roll that counts as rolling (under AUTO_REVERSE_MAX_SPEED)
 const FACE_CAUTION_MIN_SPEED = 40;
 // wu/s: lift this far before coasting would only just reach a crest's safe speed (one 0.1 s check of slack).
 const CREST_LIFT_MARGIN = 4;
@@ -2583,7 +2585,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     wallAhead && fwdSpeed < 26 ||
     hillStalled
   );
-  if (isStalling && ai.recoveryTimer <= 0) {
+  // Backing down for a run-up, and driving against the roll that is left after it, is the recovery
+  // itself, not another stall: counted as one, it sends the car back again before it has driven at the climb.
+  const arrestingRoll = fwdSpeed <= 0.5 && ai.fwdAccelAvg > 5 && !wallAhead && !obstacleAhead;
+  if (isStalling && ai.recoveryTimer <= 0 && !(ai.reverseRunupTimer > 0) && !arrestingRoll) {
     ai.stallTimer = (ai.stallTimer || 0) + dt;
     if (ai.activeBranchIdx >= 0) {
       ai.branchStuckTimer = (ai.branchStuckTimer || 0) + dt;
@@ -2614,7 +2619,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       ai.runupResetTimer = 0;
       if (ai.runupAttempts >= 2 && ai.runupAttempts <= RUNUP_MAX_ATTEMPTS) {
         ai.recoveryTimer = 0;
-        ai.reverseRunupTimer = clamp(0.8 + ai.runupAttempts * 0.45, 1.4, 3.2);
+        ai.reverseRunupTimer = clamp(1.5 + ai.runupAttempts * 0.45, 2.1, 3.9);
       }
     }
     // Choose counter-steer direction away from the wall/edge (toward road center or open side)
@@ -3178,12 +3183,17 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let finalSteer = steer;
   if (!racer.finished && !racer.airborne) {
     if (ai.reverseRunupTimer > 0) {
-      // Held Brake is reverse drive once rolling backwards (the racer step's auto reverse): backing
-      // faster than a run-up needs, let go of it and drive forward against the roll instead.
-      const overRev = -fwdSpeed > RUNUP_REVERSE_MAX;
+      // Held Brake is reverse drive once reverse is engaged (the racer step's auto reverse): backing
+      // faster than a run-up needs, ease it so the engine holds the car back, and drive forward
+      // against the roll only when that is not enough. Pressed while the car rolls back in a forward
+      // gear it only brakes, so let the slope take the car down until reverse can engage.
+      const overRev = -fwdSpeed > RUNUP_REVERSE_MAX * RUNUP_REVERSE_OVER;
+      const rolling = fwdSpeed < -RUNUP_ROLL_MIN && !racer.inReverse;
       throttle = overRev ? 0.6 : 0;
-      brake = overRev ? 0 : 1.0;
+      brake = overRev || rolling ? 0 : (-fwdSpeed > RUNUP_REVERSE_MAX ? 0.05 : 1.0);
       reverse = !overRev;
+      // At rest against the slope behind with reverse engaged: that is all the run-up there is.
+      if (racer.inReverse && fwdSpeed > -RUNUP_ROLL_MIN && ai.fwdAccelAvg > 5) ai.reverseRunupTimer = 0;
       boost = false;
       finalSteer = -clamp(headingErr * 1.5, -0.6, 0.6);
     } else if (ai.recoveryTimer > 0) {

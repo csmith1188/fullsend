@@ -41,6 +41,7 @@ import {
   REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE, LIFT_FACTOR_MAX,
   LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH, MANUAL_SHIFT_COOLDOWN, AUTO_SHIFT_COOLDOWN,
   AUTO_SHIFT_CUT, AUTO_REVERSE_MAX_SPEED, AUTO_REVERSE_HOLD, PARKING_HOLD_SPEED, LOCKED_CENTER_BIND, BIND_SCRUB,
+  DRIVEN_AXLE_SHARE,
 } from './sim/constants.js';
 import { mechGripFor, mechOf, tireLateralScale, MECH_GRIP_GROUP } from './sim/mech-profile.js';
 export * from './sim/mech-profile.js';
@@ -53,7 +54,7 @@ import {
   longitudinalUsage, lateralGripScale, lateralTractionScale, yawSpeedRamp, holdsLaterally,
 } from './sim/tire-model.js';
 import {
-  computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff, MATERIALS,
+  computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff, abrasionOn, looseClimb, climbTraction, MATERIALS,
 } from './sim/materials.js';
 
 function clamp(v, lo, hi) {
@@ -1568,7 +1569,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         if (dmg > 0) racer.rumble = Math.max(racer.rumble, Math.min(4.2, 2.2 + geo.bottomOut * 0.04));
       }
       if (geo.scrape > 0) applyIntegrityDamage(geo.scrape * wearMitigation * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.SCRAPE);
-      const abrasion = abrasionRate(abrasionMaterial.abrasion, racer.speed) * liftMitigation;
+      const abrasion = abrasionRate(abrasionOn(abrasionMaterial, fp), racer.speed) * liftMitigation;
       if (abrasion > 0) applyIntegrityDamage(abrasion * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.ABRASION);
     }
 
@@ -1644,13 +1645,29 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // The timer keeps its value while reversing (brake held, rolling backwards), so reverse continues.
     const autoReverseReady = racer.autoReverseTimer >= AUTO_REVERSE_HOLD;
 
+    // Drive force for a pedal input and wheel force, driving forward (dir 1) or back (-1). On a loose climb
+    // the tyres hold less. Tyres spinning at that limit while gravity still wins have no grip left to
+    // hold the car as well, so the driven axles' rolling resistance stops adding to it: the car slides
+    // back instead of hanging on the slope. It only ever lets a stalled car go, never helps it climb.
+    let spinRelief = 0;
+    const driveUpTo = (driveInput, wheelForce, dir) => {
+      const driveGrade = clampedSlope * dir;
+      const available = traction * climbTraction(material, driveGrade);
+      const force = driveInput * Math.min(wheelForce, available);
+      if (driveInput * wheelForce >= available && force < Math.abs(gravityAlong) && fwdSpeed * dir <= 0) {
+        spinRelief = looseClimb(material, driveGrade) * DRIVEN_AXLE_SHARE[activeDrive] *
+          material.c0 * mechOf(spec, 'rollResist') * gradeCos * mass;
+      }
+      return force;
+    };
+
     const applyReverseDrive = (driveInput) => {
       isReversing = true;
       racer.inReverse = true;
       const revSpd = Math.max(0, -fwdSpeed);
       const revRpm = revSpd / REVERSE_SPEED_RANGE;
       const revForce = noPowerOutput ? 0 : engineDriveForce(driveline, REVERSE_GEAR_RATIO, revRpm, revSpd);
-      driveForce = -driveInput * Math.min(revForce, traction);
+      driveForce = -driveUpTo(driveInput, revForce, -1);
     };
 
     // Service (front) brake force. FRONT_SERVICE_BRAKE_SCALE lives in serviceBrakeAccel only.
@@ -1676,7 +1693,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         // Manual transmission shifted into R: throttle drives in reverse
         applyReverseDrive(effectiveThrottle);
       } else {
-        driveForce = effectiveThrottle * Math.min(engineForce, traction);
+        driveForce = driveUpTo(effectiveThrottle, engineForce, 1);
       }
     }
 
@@ -1717,7 +1734,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       ? Math.min(baseBrakePower * rearBrakeFactor * mass, rearBrakeGripLimit(mass, peakGrip * tractionScale, gradeCos))
       : 0;
 
-    fwdSpeed = stepLongitudinal(fwdSpeed, driveForce + gravityAlong, rollingForce + dragForce + brakeForce + engineBrake + parkingHold, mass, dt);
+    fwdSpeed = stepLongitudinal(fwdSpeed, driveForce + gravityAlong, rollingForce - spinRelief + dragForce + brakeForce + engineBrake + parkingHold, mass, dt);
     const longUsage = longitudinalUsage(Math.abs(driveForce) + brakeForce, mass, peakGrip * tractionScale);
 
     // Light rear-brake speed scrub when pulling the handbrake/drift at speed without regular brake

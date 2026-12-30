@@ -10,7 +10,7 @@ import {
   drivelineFromSpec, drivelineSpec, gearTable, gearRpm, engineDriveForce, tractionLimit,
   slopeSin, slopeCos, aeroForce,
 } from './driveline.js';
-import { materialFor, terrainDragCoeff, computeWaterSpeedScale } from './materials.js';
+import { materialFor, terrainDragCoeff, computeWaterSpeedScale, climbTraction } from './materials.js';
 import { mechGripFor, mechOf } from './mech-profile.js';
 import { offroadPaceMult, effectiveHandlingFor, handlingSurfaceKind } from '../physics.js';
 import { yawSpeedRamp } from './tire-model.js';
@@ -66,7 +66,7 @@ export function longitudinalBudget(spec, surface, slope, v, opts = {}) {
   let peak = material.grip * mechGripFor(spec, surface, Boolean(opts.isRain));
   if (surface === SURFACE_TYPES.WATER && sub > 0) peak *= Math.max(0.45, 1.0 - sub * 0.5);
   peak *= 1 + mechOf(spec, 'downforce') * (v / RATED_REF_SPEED) ** 2 / mass;
-  const traction = tractionLimit(mass, peak, routeDriveMode(spec, surface), cos);
+  const traction = tractionLimit(mass, peak, routeDriveMode(spec, surface), cos) * climbTraction(material, slope);
   let engine = 0;
   const powerMult = opts.powerMult ?? 1;
   for (let i = 0; i < top; i++) {

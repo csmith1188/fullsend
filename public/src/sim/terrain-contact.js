@@ -24,16 +24,17 @@ export const SUPPORT_TOLERANCE = 2.0;     // wu of second difference the support
 export const SUPPORT_LEVELS = 12;         // ...capped at this many height levels (16-bit maps: ~0.02 wu)
 export const AXLE_PROBE = 3.0;             // half-span of the per-axle curvature probe (wu)
 
-// Suspension and clearance, from the Lift stat (0..1). World units / g.
-export const ROUGH_ABSORB_BASE = 0.35;     // residual amplitude the suspension soaks at Lift 0
-export const ROUGH_ABSORB_LIFT = 0.9;      // + per unit Lift
+// Suspension and clearance, from the Lift stat (0..1). World units / g. The bases are low and the Lift
+// terms steep on purpose: Lift around 0.9-1.0 takes what it always did, Lift 0 has little to spare.
+export const ROUGH_ABSORB_BASE = 0.15;     // residual amplitude the suspension soaks at Lift 0
+export const ROUGH_ABSORB_LIFT = 1.05;     // + per unit Lift
 export const ROUGH_DAMAGE = 9;             // integrity/s per wu of excess amplitude at 100 wu/s
-export const BOTTOM_CAP_BASE = 2.5;        // compression the suspension takes at Lift 0 (x g)
-export const BOTTOM_CAP_LIFT = 3.5;        // + per unit Lift
+export const BOTTOM_CAP_BASE = 1.5;        // compression the suspension takes at Lift 0 (x g)
+export const BOTTOM_CAP_LIFT = 4.5;        // + per unit Lift
 export const BOTTOM_DAMAGE = 25;           // integrity/s per g of excess compression
-export const CLEARANCE_BASE = 0.3;         // belly clearance at Lift 0 (wu)
-export const CLEARANCE_LIFT = 0.5;         // + per unit Lift
-export const SCRAPE_DAMAGE = 12;           // integrity/s per wu of belly contact at 100 wu/s
+export const CLEARANCE_BASE = 0.15;        // belly clearance at Lift 0 (wu)
+export const CLEARANCE_LIFT = 0.65;        // + per unit Lift
+export const SCRAPE_DAMAGE = 18;           // integrity/s per wu of belly contact at 100 wu/s
 export const ABRASION_DAMAGE = 2.8;        // integrity/s at 100 wu/s for abrasion 1.0 (rocks)
 export const FLANK_PROBE = 3.5;            // how far ahead (along travel) a flank is looked for
 export const FLANK_SAFE_SPEED = 32;        // speed into a flank that costs nothing

@@ -8,16 +8,24 @@
 // 2. Footprint: a smooth ramp stored as 8-bit heights (quantized, bilinearly read) has zero
 //    roughness, zero kink and zero axle compression; the same ramp as rg16 too.
 // 3. Geometry damage takes no material input: identical footprints give identical rates.
-// 4. resolveDamage runs the part hook once per event and floors non-lethal wear at zero.
+// 4. Loose climbs: drive traction falls on steep loose ground only, a stalled car rolls back, brakes
+//    still hold, and the route model's climb limit is the one the racer step has.
+// 5. resolveDamage runs the part hook once per event and floors non-lethal wear at zero.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  sampleFootprint, axleCompression, geometryDamageRates, abrasionRate, heightQuantum,
+  sampleFootprint, axleCompression, geometryDamageRates, abrasionRate, heightQuantum, bottomOutCapacity, bellyClearance, roughAbsorb,
 } from '../public/src/sim/terrain-contact.js';
 import { resolveDamage, DAMAGE_CAUSES, setDamageObserver } from '../public/src/sim/damage-model.js';
-import { MATERIALS } from '../public/src/sim/materials.js';
+import { MATERIALS, abrasionOn, climbTraction } from '../public/src/sim/materials.js';
+import { GRAVITY } from '../public/src/sim/constants.js';
+import { maxClimbGrade } from '../public/src/sim/route-model.js';
+import { VEHICLES, applyBuildToSpec } from '../public/src/config.js';
+import { computeBuildStats } from '../public/src/parts-data.js';
+import { getTemplateById, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
+import { createRacer, stepRacerPhysics, restingHeightAt } from '../public/src/physics.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let passed = 0;
@@ -142,7 +150,94 @@ check('geometry damage takes no material input; abrasion is material-only', () =
   assert.ok(abrasionRate(MATERIALS.ROCKS.abrasion, 150) >= 2.5 * abrasionRate(MATERIALS.DIRT.abrasion, 150));
 });
 
-// ---- 4. Resolver ------------------------------------------------------------------------------
+check('dirt abrasion: smooth groove, mound flank, and a steady grade is not roughness', () => {
+  const D = MATERIALS.DIRT;
+  const groove = abrasionOn(D, { cross: 0, roughness: 0, grade: 0 });
+  assert.equal(groove, D.abrasionSmooth);
+  assert.equal(abrasionOn(D, { cross: 0.05, roughness: 0, grade: 0.6, supportGrade: 0.6 }), groove, 'a steady climb wears like the groove');
+  assert.equal(abrasionOn(D, { cross: -0.6, roughness: 0 }), D.abrasion, 'mound flank');
+  assert.equal(abrasionOn(D, { cross: 0, roughness: 0.6 }), D.abrasion, 'ruts');
+  let last = 0;
+  for (let c = 0; c <= 0.6; c += 0.02) {
+    const a = abrasionOn(D, { cross: c, roughness: 0 });
+    assert.ok(a >= last, 'rises with side slope');
+    last = a;
+  }
+  assert.ok(MATERIALS.DIRT_TRACK.abrasion < groove && D.abrasion < MATERIALS.OFFROAD.abrasion);
+  assert.equal(abrasionOn(MATERIALS.ROCKS, { cross: 0, roughness: 0 }), MATERIALS.ROCKS.abrasion, 'other materials ignore the footprint');
+});
+
+check('low Lift has little suspension to spare; high Lift keeps its old capacity', () => {
+  // The values before v5.29 at Lift 0.95 (a lifted truck or SUV).
+  assert.ok(Math.abs(bottomOutCapacity(0.95) / GRAVITY - 5.825) < 0.1);
+  assert.ok(Math.abs(bellyClearance(0.95) - 0.775) < 0.05);
+  assert.ok(Math.abs(roughAbsorb(0.95) - 1.205) < 0.1);
+  for (const f of [bottomOutCapacity, bellyClearance, roughAbsorb]) assert.ok(f(0.05) < 0.4 * f(0.95));
+});
+
+// ---- 4. Loose climbs --------------------------------------------------------------------------
+const slopeTrack = (surface, grade) => ({
+  isRain: false,
+  collidableScenery: [],
+  branches: [],
+  getSurfaceAt: () => surface,
+  getHeightAt: (x) => 2000 + grade * x,
+  getTerrainHeightAt: (x) => 2000 + grade * x,
+  getSlopeAlong: (x, y, fx) => grade * fx,
+  findClosestSpline: (x, y) => ({ index: 0, t: 0.5, lateral: 0, point: { tx: 1, ty: 0, x, y } }),
+});
+const NO_INPUT = { throttle: 0, brake: 0, reverse: false, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
+function driveSlope(templateId, surface, grade, input, { seconds = 4, heading = 0 } = {}) {
+  const build = instantiateTemplateBuild(getTemplateById(templateId));
+  const spec = applyBuildToSpec(VEHICLES[0], computeBuildStats(build));
+  const track = slopeTrack(surface, grade);
+  const r = createRacer(spec, { x: 0, y: 0, heading, t: 0.5 }, true, 0, restingHeightAt(track, 0, 0, heading), 'AUTO', { build, seed: 1 });
+  r.startedRace = true;
+  for (let k = 0; k < seconds * 60; k++) stepRacerPhysics(r, { ...NO_INPUT, ...input }, track, 1 / 60, k / 60, [], 3, false);
+  return { x: r.x, v: r.vx, r, spec };
+}
+
+check('climb traction: full on firm ground, downhill and gentle grades; bounded and smooth on loose climbs', () => {
+  for (const name of ['PAVEMENT', 'DIRT_TRACK']) assert.equal(climbTraction(MATERIALS[name], 0.8), 1, name);
+  for (const name of ['DIRT', 'ROCKS', 'OFFROAD', 'MUD']) {
+    const m = MATERIALS[name];
+    assert.equal(climbTraction(m, 0), 1);
+    assert.equal(climbTraction(m, -0.6), 1, 'downhill');
+    assert.ok(Math.abs(climbTraction(m, 2) - m.climbGrip) < 1e-12, 'bounded');
+    let last = 1;
+    for (let g = 0; g <= 1; g += 0.01) {
+      const c = climbTraction(m, g);
+      assert.ok(c <= last && last - c < 0.03, `${name} at ${g}`);
+      last = c;
+    }
+  }
+});
+
+check('a stalled car rolls back, boost cannot beat the traction cap, brakes and parking hold still hold', () => {
+  const stalled = driveSlope('benchmark_street_car', 'DIRT', 0.55, { throttle: 1 });
+  assert.ok(stalled.v < -10 && stalled.x < -10, `rolled back at full throttle: ${stalled.x.toFixed(1)}`);
+  assert.ok(!stalled.r.inReverse && stalled.r.gear >= 1, 'still in a forward gear');
+  const boosted = driveSlope('benchmark_street_car', 'DIRT', 0.55, { throttle: 1, boost: true });
+  assert.ok(boosted.x < -10, 'boost does not add traction');
+  // (Brake alone at rest is reverse on an automatic, so the service brake is held with the throttle down.)
+  for (const input of [{ brake: 1, throttle: 1 }, { drift: true }]) {
+    const held = driveSlope('benchmark_lifted_truck', 'DIRT', 0.25, input);
+    assert.ok(Math.abs(held.x) < 0.5, `${JSON.stringify(input)} let the truck slide ${held.x.toFixed(2)}`);
+  }
+  assert.ok(driveSlope('benchmark_lifted_truck', 'DIRT', 0.5, { throttle: 1 }).x > 30, 'the lifted truck climbs 50% dirt');
+});
+
+check('the route model and the racer step agree on the steepest loose climb', () => {
+  for (const id of ['benchmark_street_car', 'benchmark_rally_compact', 'benchmark_lifted_truck']) {
+    for (const surface of ['DIRT', 'ROCKS', 'MUD']) {
+      const limit = maxClimbGrade(driveSlope(id, surface, 0, {}, { seconds: 0.1 }).spec, surface);
+      assert.ok(driveSlope(id, surface, limit - 0.03, { throttle: 1 }).x > 3, `${id} should climb ${(limit - 0.03).toFixed(2)} ${surface}`);
+      assert.ok(driveSlope(id, surface, limit + 0.03, { throttle: 1 }).x < 3, `${id} should not climb ${(limit + 0.03).toFixed(2)} ${surface}`);
+    }
+  }
+});
+
+// ---- 5. Resolver ------------------------------------------------------------------------------
 check('resolveDamage: one hook call per event, cause recorded, non-lethal floor', () => {
   let calls = 0;
   const seen = [];
