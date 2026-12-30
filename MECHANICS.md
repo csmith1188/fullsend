@@ -208,7 +208,7 @@ Physics v5: **Speed Mult** is now the pace a neutral car settles at (through rol
 - When rain, storm, snow, or snow-storm weather is active (Practice, or a career wet day), each map activates its dedicated **mud overlay layer** (`*-mud.png`), combining intentional map-specific mud traps (apex puddles, split-lane strips, shortcut bogs, and basin crossings) with organic scattered mud puddles while preserving walls, Start/Finish, Pit Strips, and Boost Pads. In snow and snow storms that overlay is drawn as snow and still drives as mud. Snow does not wet the pavement.
 - **Flood water**: the mud layer can also hold flood water (`[30, 144, 255]` dodger blue, painted with **Flood Water** in the Map Editor's Mud Layer mode). In a **storm** each painted area fills like a scenery water pool: a flat plane at the lowest ground along its rim, so only ground below that level is under water. It drives, slows and drowns cars as **Water** does, on the road too. In a **snow storm** the same water is there as **ice**. In every other weather (rain and plain snow included) the painted area is ordinary ground, not mud. A pixel is either mud or flood water. Where a flood touches a scenery pool, the pool's surface counts as the rim. Rivals plan around the flood in storms and drive over the ice in snow storms.
 - Rain races feature the overcast rain sky strip, falling rain streaks, darkened wet terrain with visible mud zones on both the track and minimap, slick **Wet Asphalt** handling (favoring light, high-handling cars over heavy, low-handling builds on paved sections to balance heavy/lifted builds' advantage in **Mud**), and full **Mud** physics, AI routing, and squelch audio. Night rain keeps that rain sky and tints it with the moon.
-- **Mud physics** (physics v5): mud has dirt's rolling resistance at rest, a slower pace through speed-dependent drag, and low grip (0.45 g). Whether a stopped car can drive out of a mud hole depends on its tyres, driven axles and gearing: mud tyres (36" ×1.30, 40" ×1.50 mud grip), lockers (×1.25), AWD/4WD (all wheels driven) and low range all help; 28" street tyres (×0.85) and two-wheel drive struggle on any mud climb. `node tools/physics-lab/climb-check.mjs --rain` lists the spots on each map where a build cannot start from rest.
+- **Mud physics** (physics v5): mud has dirt's rolling resistance at rest, a slower pace through speed-dependent drag, and low grip (0.45 g). Whether a stopped car can drive out of a mud hole depends on its tyres, driven axles and gearing: Mud/Weather tires (×1.35 mud grip) and Crawlers (×1.15), lockers (×1.25), AWD/4WD (all wheels driven) and low range all help; Street tires (×0.75) and two-wheel drive struggle on any mud climb. `node tools/physics-lab/climb-check.mjs --rain` lists the spots on each map where a build cannot start from rest.
 
 ### Terrain Damage (physics v5: geometry + material)
 Terrain wear has two independent parts. **Geometry** is the shape of the ground and costs the same on every surface: a bumpy paved road and the same bumps in dirt wear a car identically. **Material** adds abrasion per distance on harsh surfaces. A steady slope of any steepness costs nothing, and slowing down or more **Lift** reduces every term.
@@ -336,7 +336,7 @@ Builds have three independent damage-mitigation stats:
   - **Drivetrain**: No power/torque output.
   - **Front Brakes**: No braking deceleration or brake oversteer recovery.
   - **Rear Brakes**: No drifting.
-  - **Tires**: Randomly pulls/drags the car toward the left or right side while moving.
+  - **Tires**: Randomly pulls/drags the car toward the left or right side while moving, and the tread's grip and armor bonuses are lost. The diameter's weight, Handling, Lift and gearing stay.
   - **Suspension**: The **front or rear** breaks at random (50/50). Either negates all **Lift** and **Lift Armor** (`0%`).
   - Suspension and axles are one part each, so they break **once**: the other end cannot break later. The HUD shows which end broke.
 - **DEAD Vehicle**: A vehicle with no power/torque output or with broken **Steering** counts as **DEAD**. The HUD drive box shows `DEAD` and the Pit Girl calls the run over. A car with broken steering still has engine power.
@@ -357,7 +357,7 @@ Builds have three independent damage-mitigation stats:
 ## 6. Vehicle Builds, Parts & Quality System
 
 ### Quality Tiers
-Every chassis and part has a quality tier that scales its benefits, its non-intrinsic drawbacks, price, and breakage risk during failed mechanic checks. **Intrinsic drawbacks** (physics v5) are the physical cost of what a part does — a transmission's gear ratio, a lift kit's or big tyre's handling loss, an independent axle's lower ride height, a heavy engine's mass up front — and are the **same at every quality**: High quality no longer softens them and Low quality no longer worsens them. Every part with a drawback declares it intrinsic except **drum brakes**, whose handling penalty still scales with quality. Part tooltips show the adjusted values.
+Every chassis and part has a quality tier that scales its benefits, its non-intrinsic drawbacks, price, and breakage risk during failed mechanic checks. **Intrinsic drawbacks** (physics v5) are the physical cost of what a part does — a transmission's gear ratio, a lift kit's or big tyre's handling loss, an independent axle's lower ride height, a heavy engine's mass up front — and are the **same at every quality**: High quality no longer softens them and Low quality no longer worsens them. Every part with a drawback declares it intrinsic except **drum brakes**, whose handling penalty still scales with quality. A part's `intrinsic` list can also name a physical *benefit* (a tire's Lift or Handling from its diameter): that is fixed too, and stays when the part breaks. Part tooltips show the adjusted values.
 
 | Quality | Positive Effects (`+`) | Negative Effects (`-`) | Cost Mult | Break Chance on Failed Check |
 | --- | --- | --- | --- | --- |
@@ -407,7 +407,34 @@ Each entry lists stat effects, then the part's mechanical profile in brackets wh
   - *Selectable 4WD* (`+1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [low range ×1.3 in 1st], 300 lbs, C3, `2/4WD` mid-race toggle)
   - An engaged part-time 4WD centre binds on pavement while turning (scrub ×0.08); AWD has a centre differential and does not.
 - **Axles** (one part for both axles): *Independent Axles* (`+4 HND, -2 LIFT`, 230 lbs, C1), *Straight Axles* (`+2 LIFT, +2 WEAR ARM`, 520 lbs, C1), *Heavy Straight Axles* (`-2 HND, +2 LIFT, +4 WEAR ARM, +2 IMP ARM`, 900 lbs, C2)
-- **Tires** (no tyre adds Torque; grip depends on the material): *28" Street Tires* (`+2 HND, -1 LIFT`, [grip pavement ×1.06 / loose ×0.94 / mud ×0.85, rolling ×0.92, final drive ×1.03], 160 lbs, C0), *32" All-Terrain Tires* (`+1 LIFT`, reference grip, 260 lbs, C1), *36" Mud-Terrain Tires* (`-2 HND, +2 LIFT, +1 WEAR ARM`, [grip ×0.97 / ×1.06 / ×1.30, rolling ×1.08, final drive ×0.96], 400 lbs, C2), *40" Crawler Tires* (`-3 HND, +3 LIFT, +1 WEAR ARM, +1 IMP ARM`, [grip ×0.94 / ×1.10 / ×1.50, rolling ×1.15, final drive ×0.92], 560 lbs, C3). A bigger tyre is taller gearing: more reach, less pull.
+- **Tires**: every tire is one diameter and one tread, 16 in all (`public/src/parts/tires/_tire-catalog.js`). No tire adds Power or Torque.
+  - **Diameter** is physical: the same at LOW, STANDARD and HIGH, and it stays when the tires break. A bigger tire is taller gearing (more reach, less pull). It never adds grip.
+
+    | Diameter | Weight | Handling | Lift | Final drive | Complexity | Street set |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | 28" | 160 lbs | +2 | -1 | ×1.10 | C0 | $340 |
+    | 32" | 260 lbs | 0 | +1 | ×1.00 | C1 | $520 |
+    | 36" | 400 lbs | -2 | +2 | ×0.93 | C2 | $780 |
+    | 40" | 560 lbs | -3 | +3 | ×0.85 | C3 | $1,050 |
+
+  - **Tread** multiplies the ground's own grip for driving and braking; half of the difference also reaches slide recovery (`TIRE_LATERAL_SHARE`). Values are STANDARD. Quality scales what is above 1 (and lower rolling resistance and armor); what is below 1 is the same at every quality. A broken set keeps only its drawbacks.
+
+    | Ground | Street | Rally | Mud/Weather | Crawler |
+    | --- | --- | --- | --- | --- |
+    | Dry pavement | **1.15** | 1.00 | 0.95 | 0.85 |
+    | Wet pavement | 1.00 | 1.05 | **1.15** | 0.85 |
+    | Dirt Track | 0.90 | **1.20** | 1.05 | 0.95 |
+    | Dirt | 0.94 | **1.15** | 1.10 | 1.05 |
+    | Grass, mud, water | 0.75 | 1.00 | **1.35** | 1.15 |
+    | Rocks, offroad | 0.80 | 1.00 | 1.10 | **1.35** |
+    | Ice | 0.85 | 0.95 | **1.25** | 0.90 |
+    | Rolling resistance | 0.92 | 1.00 | 1.08 | 1.15 |
+    | Armor | – | – | +1 Wear | +1 Wear, +1 Impact |
+    | Price | ×1.00 | ×1.08 | ×1.13 | ×1.20 |
+
+  - Wet pavement grip comes on top of rain's own braking and cornering penalties. On dry pavement and hard dirt the brake pads, not the tires, set the stopping distance.
+  - The four older tires keep their part ids: `tires_28` is 28" Street, `tires_32` 32" Rally, `tires_36` 36" Mud/Weather, `tires_40` 40" Crawler. The rest are `tires_<diameter>_<tread>`.
+  - In a Dock trade-up the four treads of a diameter share one ticket.
 - **Steering**: *Rack and Pinion* (`+2 HND, -1 LIFT`, [full steering at ×0.9 speed], 40 lbs, C2), *Pitman Arm* (`+1 LIFT, +1 WEAR ARM`, [×1.1], 75 lbs, C1), *Hydraulic Assist Steering* (`+1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [×0.8], 110 lbs, C3)
 - **Suspension** (one part for the whole car): *Leaf Springs* (`+4 LIFT, -3 HND, +2 WEAR ARM, +2 IMP ARM`, [harsh ×1.21], 330 lbs, C0), *Spring & Shocks* (`+4 LIFT, +2 WEAR ARM`, 290 lbs, C1), *Coilovers* (`+4 HND, -2 LIFT`, [travel −6, harsh ×1.10], 230 lbs, C2), *Bypass Shocks* (`+2 HND, +6 LIFT, +2 WEAR ARM`, [travel +10, harsh ×0.72], 310 lbs, C3)
 - **Older saves**: separate front and rear suspension and axles became these combined parts. The front one stayed installed and the rear one went to the inventory, even past the garage limit.
@@ -442,10 +469,11 @@ A part may carry a `mech` block alongside its stat effects. Stats are the broad 
 | `parasitic` | 0 | 0–0.2 | + | Share of engine output lost in the driveline |
 | `engineBrake` | 1 | 0.4–2.5 | × | Engine braking off throttle |
 | `shiftTime` | 1 | 0.5–2 | × | Shift (clutch-open) time |
-| `finalDrive` | 1 | 0.8–1.3 | × | Every gear: above 1 is shorter (more pull, less reach) |
+| `finalDrive` | 1 | 0.7–1.3 | × | Every gear: above 1 is shorter (more pull, less reach) |
 | `topGear` | 1 | 0.7–1.2 | × | Highest gear only (below 1 is an overdrive) |
 | `lowRange` | 1 | 1–2.2 | max | 1st-gear crawl ratio |
-| `gripPaved` / `gripLoose` / `gripMud` | 1 | 0.7–1.4 (mud 1.9) | × | Tyre grip on pavement / dirt, Dirt Track, rocks, grass / mud and water |
+| `gripPaved` / `gripLoose` / `gripMud` | 1 | 0.7–1.4 (mud 1.9) | × | Driveline grip (driven axles, lockers) on pavement / dirt, Dirt Track, rocks, grass / mud and water |
+| `tireDry` / `tireWet` / `tireTrack` / `tireDirt` / `tireSoft` / `tireRock` / `tireIce` | 1 | 0.6–1.6 | × | Tire tread grip on dry pavement / pavement in rain / Dirt Track / Dirt / grass, mud, water / rocks, offroad / ice. Multiplies the driveline grip once (`mechGripFor`, together kept within 0.5–1.9) |
 | `rollResist` | 1 | 0.7–1.5 | × | Rolling resistance |
 | `bind` | 0 | 0–0.4 | + | Locked-driveline scrub when turning on pavement |
 | `travel` | 0 | −12–20 | + | Suspension travel, added to the safe landing speed (wu/s) |
@@ -459,7 +487,7 @@ A part may carry a `mech` block alongside its stat effects. Stats are the broad 
 - **Stacking** is order-independent (parts are combined in part-id order) and the total is clamped to each field's range.
 - **Gearing**: a build's gear table is the base 5-speed table scaled by `finalDrive` (all gears), `lowRange` (1st) and `topGear` (the box's highest gear). The Garage-relevant **geared top speed** (`spec.gearedTopSpeed`) is the highest flat-pavement speed any gear can hold; it equals the rated speed unless short gearing revs out first.
 - **Garage readout**: `TOP SPEED` (garage spec card, build summaries and the race build picker) is the geared top speed, and `LAUNCH` is first-gear pull capped by what the driven tyres can put down on dry pavement (a light, powerful rear-drive car spins its tyres off the line). `tools/test-garage-readout.mjs` drives every reference build on flat pavement and requires the shown top speed within 2% and the launch within 5% of what the car really does (today both agree to within 0.4%).
-- **Tooltips**: part descriptions in the garage, Rainforest.com and FaceSpace list the stat effects, then up to three of the part's profile effects at that quality, largest first (for example `GRIP MUD +50% • ROLLING +15% • TALL GEARS -8%` on 40" tyres).
+- **Tooltips**: part descriptions in the garage, Rainforest.com and FaceSpace list the stat effects, then up to three of the part's profile effects at that quality, largest first (for example `ROCKS +35% • TALL GEARS -15% • MUD/GRASS +15%` on 40" Crawler tires, after their `BEST: ROCKS` label).
 - **Downforce** raises grip with speed² and pulls a grounded or drooping body down harder, so a car with a wing follows small crests at speed instead of floating off them. Once the car is airborne only gravity acts; downforce never changes a flight.
 - **Sim hooks** are range-checked centrally: a non-finite number a hook returns is rejected (the previous value stays) and a value outside its legal range is clamped (`SIM_HOOK_FIELD_RANGES` in `part-hooks.js`); `hookGuard` counts both and the shipped catalog trips neither.
 
@@ -642,7 +670,7 @@ Tournaments feature 5 distinct AI rivals (*Canyon Runner*, *Dune Hawk*, *Ridge C
 - **Boulder caution**: when a boulder lies on the line the bot is actually travelling, it brakes to arrive no faster than the speed at which an expected hit fits its damage budget (the same budget as crest lift-off; never below `45` units/s, where steering is near full authority and a hit costs about half). A healthy car takes light boulders at pace; heavy boulders or low Integrity slow it down. No boost while braking for one.
 - **Groove following**: on Canyon Dirt and Dirt Track a bot also considers the lowest smooth line ahead (the groove between mounds) as a lane, and checks that it can reach a lane without meeting a face it would stop on.
 - **Lift-off before crests**: a bot looks ahead along its line (main track or branch) for crests and drops that would throw it into a damaging landing, works out the fastest safe launch speed with the flight predictor, and lifts off (braking only if coasting is too late) just in time to arrive at that speed. It accepts a small hit while healthy and treads more carefully as Integrity falls. Whether the car leaves the ground at all is judged with its own downforce, exactly as the physics applies it: a car with a Rear Wing Spoiler or Side Skirts stays planted over crests that would float a bare car (a spoiler raises the speed a street car holds over a hump by about 9–19%), so it lifts later or not at all. A flight that would come down on a wall or out of bounds is never affordable. Designed jumps that need launch speed are left to the jump logic.
-- **Braking points**: a bot brakes for corners, boulders and faces from what its own car can do at that speed: its brakes, tyre grip on that surface (raised by downforce at speed), engine braking, rolling and aero drag, plus gravity along the road to the corner. Downhill it starts braking earlier, uphill later; a winged car's extra grip shortens its stops at speed.
+- **Braking points**: a bot brakes for corners, boulders and faces from what its own car can do at that speed: its brakes, tyre grip on that surface (its own tread, wet pavement in rain; raised by downforce at speed), engine braking, rolling and aero drag, plus gravity along the road to the corner. Downhill it starts braking earlier, uphill later; a winged car's extra grip shortens its stops at speed.
 - **Stalls and run-ups**: a bot that is still gaining speed is never treated as stuck. Stalled on the same climb twice (mud, a steep pitch), it backs straight down farther each time and takes a run-up instead of revving against the hill.
 - **Faces, walls and obstacles**: before steering at its aim point, a grounded bot checks whether the straight line there runs into a face it cannot climb (the same face test the physics uses, from its own Lift). If so it aims at a nearer clear, drivable point on the same line, so it follows a hairpin instead of cutting across the bank. It brakes before a face it is heading into fast enough to take flank damage, aiming to meet it below the damage speed. Pinned on a wall or obstacle, it reverses turning toward the open side (or toward its aim), then drives forward on the opposite lock, a three-point turn that grows longer on each repeat. Lanes that fold back across a hairpin are not chosen.
 - **Crest arrival speed**: the crest planner follows the speed the car would actually carry along the line, under throttle and coasting, including the grade, from where the car is to the lane it is heading for, and judges contact along the car's length. It lifts only when coasting would still arrive within `4` units/s of the safe launch speed, and brakes only when coasting would arrive more than `4` units/s too fast.
@@ -673,9 +701,9 @@ Ordinary stat-based parts only need metadata and `effects`:
 - `weight` (number, required): Weight in lbs.
 - `complexity` (integer `0..3`, required): Skill check complexity tier.
 - `effects` (object, optional): `{ handling, lift, power, torque, wearArmor, impactArmor }` (forbidden on `tool` parts).
-- `intrinsic` (`true` or string[], optional): drawbacks that are the physical cost of the part and do not change with quality. `true` covers every negative effect; a list names the stats (each must have a negative effect).
+- `intrinsic` (`true` or string[], optional): drawbacks that are the physical cost of the part and do not change with quality. `true` covers every negative effect; a list names the stats, and may include a physical benefit, which is then fixed too and survives breakage (tires).
 - `mech` (object of numbers, optional): the part's mechanical profile (see **Mechanical Profiles**). Unknown fields, non-finite numbers and values outside a field's range are rejected at load.
-- `meta` (object, optional): Slot metadata such as `{ transmissionMode, maxGears }`, `{ drivetrainMode }`, or tool `{ toolAction: 'remove'|'repair'|'install' }`.
+- `meta` (object, optional): Slot metadata such as `{ transmissionMode, maxGears }`, `{ drivetrainMode }`, `{ tireDiameter, tireTread }` (both required on tires), or tool `{ toolAction: 'remove'|'repair'|'install' }`.
 - `featureLabels` (string[], optional): Extra UI summary badges shown in Garage & Marketplaces.
 - `capabilities` (object, optional): Declarative flags synced in online snapshots and queryable via `hasRacerCapability()` / `getRacerCapability()` (e.g. `deepWaterIntake`, `ledLightBar`, `customHorn`).
 - `requirements` (object, optional): `{ chassisIds?, minQuality?, incompatiblePartIds? }` checked by `checkPartRequirements()`.

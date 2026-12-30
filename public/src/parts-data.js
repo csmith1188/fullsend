@@ -571,6 +571,14 @@ export function checkPartInstall(partDef, build, qualityId = 'STANDARD') {
   return req.ok ? req : { ...req, code: 'REQUIREMENTS' };
 }
 
+/**
+ * True when a part names `stat` in its `intrinsic` list: a physical effect, good or bad, that is the
+ * same at every quality and stays when the part breaks (tire size). `intrinsic: true` names none.
+ */
+export function isPhysicalEffect(intrinsic, stat) {
+  return Array.isArray(intrinsic) && intrinsic.includes(stat);
+}
+
 /** True when a part declares the drawback on `stat` intrinsic (`intrinsic: true` or a list of stats). */
 export function isIntrinsicDrawback(intrinsic, stat) {
   return intrinsic === true || (Array.isArray(intrinsic) && intrinsic.includes(stat));
@@ -581,14 +589,16 @@ export function isIntrinsicDrawback(intrinsic, stat) {
  *   Low quality  -> weakens (+) effects and worsens (-) effects
  *   High quality -> amplifies (+) effects and softens (-) effects
  * Intrinsic drawbacks (the physical cost of what the part does: a gear ratio, ride height, axle
- * geometry, mass) are the same at every quality. `intrinsic` is the part's declaration.
+ * geometry, mass) are the same at every quality, and so is any effect named in the `intrinsic`
+ * list (isPhysicalEffect). `intrinsic` is the part's declaration.
  */
 export function getAdjustedEffects(rawEffects, qualityId = 'STANDARD', intrinsic = null) {
   const q = QUALITIES[qualityId] || QUALITIES.STANDARD;
   const out = {};
   for (const [stat, val] of Object.entries(rawEffects || {})) {
     if (!val) continue;
-    const scaled = val > 0 ? val * q.posMult : (isIntrinsicDrawback(intrinsic, stat) ? val : val * q.negMult);
+    const fixed = val > 0 ? isPhysicalEffect(intrinsic, stat) : isIntrinsicDrawback(intrinsic, stat);
+    const scaled = fixed ? val : val * (val > 0 ? q.posMult : q.negMult);
     out[stat] = Number(scaled.toFixed(2));
   }
   return out;
@@ -915,7 +925,7 @@ export function computeBuildStats(build, options = null) {
   const addEffects = (raw, quality, benefitShare = 1, intrinsic = null) => {
     const adj = getAdjustedEffects(raw, quality, intrinsic);
     for (const [k, v] of Object.entries(adj)) {
-      if (k in totals) totals[k] += v > 0 ? v * benefitShare : v;
+      if (k in totals) totals[k] += v > 0 && !isPhysicalEffect(intrinsic, k) ? v * benefitShare : v;
     }
   };
 
@@ -950,7 +960,7 @@ export function computeBuildStats(build, options = null) {
       if (slot.key === 'transmission') transmissionMissing = true;
     } else if (inst.broken) {
       // Broken parts lose their positive benefits (half of them when only one end broke), keep all
-      // negative effects, and keep their weight.
+      // negative and physical (tire size) effects, and keep their weight.
       missingRequired.push(slot.label);
       brokenSlots[slot.key] = true;
       addEffects(def.effects, inst.quality, slot.halfBreak ? 0.5 : 0, def.intrinsic);

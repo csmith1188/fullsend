@@ -152,8 +152,9 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
     }
   }
 
-  // Validate optional intrinsic drawbacks: true (every negative effect) or a list of stats whose
-  // negative effect is the physical cost of the part and does not change with quality.
+  // Validate optional intrinsic effects: true (every negative effect) or a list of stats whose
+  // effect is physical and does not change with quality. A listed positive effect (tire size) is
+  // physical too: it neither scales with quality nor goes away when the part breaks.
   let intrinsic = null;
   if (raw.intrinsic !== undefined && raw.intrinsic !== null && raw.intrinsic !== false) {
     if (raw.intrinsic === true) {
@@ -165,8 +166,8 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
         if (!EFFECT_KEY_SET.has(key)) {
           throw new Error(`[PartsRegistry] Unknown intrinsic stat "${key}" on part "${id}"`);
         }
-        if (!(effects[key] < 0)) {
-          throw new Error(`[PartsRegistry] intrinsic stat "${key}" on part "${id}" is not a drawback (effect must be negative)`);
+        if (!effects[key]) {
+          throw new Error(`[PartsRegistry] intrinsic stat "${key}" on part "${id}" has no effect to fix`);
         }
         if (!intrinsic.includes(key)) intrinsic.push(key);
       }
@@ -199,6 +200,18 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
     meta.maxGears = mg;
   }
   if (drivetrainMode) meta.drivetrainMode = drivetrainMode;
+
+  // Tires carry their real diameter (inches) and tread; nothing reads them out of the part id.
+  if (slot === 'tires') {
+    const diameter = Number(meta.tireDiameter);
+    if (!Number.isFinite(diameter) || diameter < 20 || diameter > 60) {
+      throw new Error(`[PartsRegistry] Tire "${id}" requires meta.tireDiameter in inches (20..60)`);
+    }
+    if (!PART_ID_RE.test(String(meta.tireTread || ''))) {
+      throw new Error(`[PartsRegistry] Tire "${id}" requires meta.tireTread`);
+    }
+    meta.tireDiameter = diameter;
+  }
 
   const toolActionRaw = meta.toolAction ?? raw.toolAction;
   if (isToolSlot) {
@@ -293,6 +306,8 @@ export function validatePartDefinition(raw, sourceLabel = 'unknown', expectedId 
   if (meta.transmissionMode) normalized.transmissionMode = meta.transmissionMode;
   if (meta.maxGears !== undefined) normalized.maxGears = meta.maxGears;
   if (meta.drivetrainMode) normalized.drivetrainMode = meta.drivetrainMode;
+  if (meta.tireDiameter) normalized.tireDiameter = meta.tireDiameter;
+  if (meta.tireTread) normalized.tireTread = meta.tireTread;
 
   return normalized;
 }
@@ -347,6 +362,7 @@ async function discoverBrowserPartFiles(cacheBust = '') {
   const validated = [];
   for (const rel of files) {
     const clean = String(rel || '').replace(/^\/+/, '');
+    if (/\/_[^/]+\.js$/.test(clean)) continue; // shared data, not a part (the Node walk skips these too)
     if (!SAFE_MANIFEST_PATH_RE.test(clean)) {
       throw new Error(`[PartsRegistry] Rejected untrusted part path in manifest: "${rel}"`);
     }

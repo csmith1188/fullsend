@@ -154,11 +154,19 @@ const crawl = createRacer(spec, { x: iceX, y: iceY, heading: 0, t: 0 }, true, 0,
 crawl.vx = 0;
 crawl.vy = 0;
 crawl.speed = 0;
+// Measured on the pool itself: within two seconds the car leaves the ice and climbs its rough bank,
+// where the speed says how the tires grip rocks, not ice.
+let iceTicks = 0;
+let iceSpeed = 0;
 for (let i = 0; i < 120; i++) {
   stepRacerPhysics(crawl, input, track, 1 / 60, i / 60, [], 3, false);
+  if (driveSurfaceFor(track, track.getSurfaceAt(crawl.x, crawl.y)) !== SURFACE_TYPES.ICE) continue;
+  iceTicks += 1;
+  iceSpeed = Math.max(iceSpeed, crawl.speed);
 }
 assert.equal(crawl.exploded, false, 'a stopped car on ice does not sink');
-assert.ok(crawl.speed > 6, `ice has enough grip to crawl off, speed=${crawl.speed}`);
+assert.ok(iceTicks > 30, `the crawl is measured on the ice, ticks=${iceTicks}`);
+assert.ok(iceSpeed > 15, `ice has enough grip to crawl off, speed=${iceSpeed}`);
 
 track.setWeather('snowstorm');
 assert.equal(track.getSurfaceAt(paveX, paveY), SURFACE_TYPES.PAVEMENT);

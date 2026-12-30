@@ -5,7 +5,7 @@
  * Bump by hand for a behaviour change the automatic hash cannot see (e.g. a private helper).
  * Part of SIM_COMPAT_HASH (sim/compat.js) and of every baked route key (route-bake.js).
  */
-export const PHYSICS_REVISION = 'v5.27';
+export const PHYSICS_REVISION = 'v5.28';
 
 /** 1st gear ratio. Launch accel for a neutral 4,600 lb car is calibrated to this. */
 export const FIRST_GEAR_RATIO = 1.85;
@@ -124,6 +124,8 @@ export const AUTO_REVERSE_HOLD = 0.25;
 export const YAW_RAMP_SPEED = 48;
 /** Friction ellipse: lateral grip left at full longitudinal use is sqrt(1 - K). */
 export const ELLIPSE_LATERAL_K = 0.75;
+/** Share of a tire tread's grip difference that reaches slide recovery (tireLateralScale). */
+export const TIRE_LATERAL_SHARE = 0.5;
 /** Least drive traction left while cornering at the grip limit. */
 export const LATERAL_TRACTION_FLOOR = 0.3;
 /** Handbrake parking hold: below this speed the Drift button locks the rear wheels (up to rear grip). */

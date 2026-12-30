@@ -52,9 +52,17 @@ function shopItemRank(item) {
   return slotRank(item.data.capabilities && item.data.capabilities.crate ? 'tool' : item.data.slot);
 }
 
+// Tires are a size x tread grid: 28" Street, Rally, Mud/Weather, Crawler, then 32", 36", 40".
+const TREAD_RANK = new Map(['street', 'rally', 'mud', 'crawler'].map((key, i) => [key, i]));
+function tireRank(item) {
+  const { tireDiameter, tireTread } = item.data || {};
+  return tireDiameter ? tireDiameter * 10 + (TREAD_RANK.get(tireTread) ?? TREAD_RANK.size) : 0;
+}
+
 /** expandShopCatalog in display order. Everything that indexes shop items must use this one. */
 export function listShopItems(categoryId, profile = null) {
-  return expandShopCatalog(categoryId, profile).sort(byRank(shopItemRank));
+  return expandShopCatalog(categoryId, profile)
+    .sort((a, b) => shopItemRank(a) - shopItemRank(b) || tireRank(a) - tireRank(b));
 }
 
 /** Installed part instances in display order. */

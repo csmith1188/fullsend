@@ -5,7 +5,8 @@ import { VEHICLES, SPRITE_SHEET } from './config.js';
 import { MAPS } from './track-data.js';
 import { decodeTrackHeight } from './height-codec.js';
 import { isMudPixel } from './flood-water.js';
-import { PARTS_LIST } from './parts-data.js';
+import { PARTS_CATALOG, PARTS_LIST } from './parts-data.js';
+import { TIRE_TREAD_COLOURS } from './parts/tires/_tire-catalog.js';
 import { SKY_IMAGE_PATHS, setSkyImages } from './sky-layers.js';
 
 const ASSET_TOKEN_KEY = 'fullsend.assetTokens';
@@ -790,36 +791,38 @@ function createProceduralPartIcon(partId) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('V8', 32, 40);
-  } else if (partId === 'tires_40') {
-    // Massive 40" deep-lug crawler tire
+  } else if (PARTS_CATALOG[partId]?.tireDiameter) {
+    // Any tire: drawn as big as its diameter, rim in the tread's colour, lugs coarser off the road
+    const { tireDiameter, tireTread } = PARTS_CATALOG[partId];
+    const colour = TIRE_TREAD_COLOURS[tireTread] || '#ffaa2b';
+    const r = tireDiameter * 0.6;
     ctx.fillStyle = '#1f2633';
     ctx.beginPath();
-    ctx.arc(32, 32, 24, 0, Math.PI * 2);
+    ctx.arc(32, 32, r, 0, Math.PI * 2);
     ctx.fill();
-    // Deep outer mud lugs
+    const lug = { street: 2, rally: 4, mud: 6, crawler: 7 }[tireTread] || 4;
     ctx.fillStyle = '#384459';
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
       ctx.save();
-      ctx.translate(32 + Math.cos(a) * 23, 32 + Math.sin(a) * 23);
+      ctx.translate(32 + Math.cos(a) * (r - 1), 32 + Math.sin(a) * (r - 1));
       ctx.rotate(a);
-      ctx.fillRect(-3, -3.5, 6, 7);
+      ctx.fillRect(-lug / 2, -3.5, lug, 7);
       ctx.restore();
     }
-    // Beadlock rim
-    ctx.fillStyle = '#ffaa2b';
+    ctx.fillStyle = colour;
     ctx.beginPath();
     ctx.arc(32, 32, 12, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#2d3a4f';
+    ctx.fillStyle = '#18243d';
     ctx.beginPath();
-    ctx.arc(32, 32, 8, 0, Math.PI * 2);
+    ctx.arc(32, 32, 9, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#ffd836';
-    ctx.font = '900 9px "Courier New", Consolas, monospace';
+    ctx.fillStyle = colour;
+    ctx.font = '900 11px "Courier New", Consolas, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('40"', 32, 32);
+    ctx.fillText(String(tireDiameter), 32, 33);
   } else if (partId === 'opt_turbo') {
     // Snail-shell turbocharger compressor housing
     ctx.fillStyle = '#8fa9cc';

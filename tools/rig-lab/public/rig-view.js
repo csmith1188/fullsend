@@ -271,10 +271,8 @@ const OPTION_ELEMENTS = {
   opt_turbo: ['engine'], opt_supercharger: ['engine'], opt_intake: ['engine'],
 };
 
-function tyreSize(build) {
-  const id = build?.parts?.tires?.partId || '';
-  const m = /(\d{2})/.exec(id);
-  return m ? Number(m[1]) : null;
+function tyreSize(build, parts) {
+  return parts.getPartById(build?.parts?.tires?.partId)?.tireDiameter ?? null;
 }
 
 function spring(ctx, x, yTop, yBot, width, coils) {
@@ -476,7 +474,7 @@ export class RigView {
     const body = stats.body || 'cherokee';
     const lift = clamp(spec.liftFactor ?? 0.5, 0, P.LIFT_FACTOR_MAX);
     const travel = P.mechOf(spec, 'travel');
-    const size = tyreSize(build);
+    const size = tyreSize(build, mods.parts);
     const live = this.live;
     const liveSurface = live ? (live.surface === 'MUD' || live.surface === 'WATER' ? 'MUD' : /DIRT|ROCK|GRASS|OFFROAD/.test(live.surface) ? 'DIRT' : 'PAVEMENT') : null;
     const surf = liveSurface || this.surface;

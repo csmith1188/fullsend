@@ -63,10 +63,10 @@ export function boostDrainRate(spec) {
  * build holds there, less one (route-model with the racer step's BOOST_POWER_MULT). Traction caps
  * it: a street car spinning on rock gains nothing, a lifted truck gains most on dirt and rock.
  */
-export function boostGainOn(spec, surface, liftFactor, roughness = 0) {
-  const v0 = sustainedSpeed(spec, surface, 0, { liftFactor, roughness });
+export function boostGainOn(spec, surface, liftFactor, roughness = 0, isRain = false) {
+  const v0 = sustainedSpeed(spec, surface, 0, { liftFactor, roughness, isRain });
   if (!(v0 > 0)) return 0;
-  const vB = sustainedSpeed(spec, surface, 0, { liftFactor, roughness, powerMult: BOOST_POWER_MULT });
+  const vB = sustainedSpeed(spec, surface, 0, { liftFactor, roughness, isRain, powerMult: BOOST_POWER_MULT });
   return Math.max(0, vB / v0 - 1);
 }
 

@@ -89,9 +89,15 @@ function metrics(build) {
       lightness: -stats.totalWeight,
       wearArmor: stats.wearArmor,
       impactArmor: stats.impactArmor,
-      gripPaved: mechOf(spec, 'gripPaved'),
-      gripLoose: mechOf(spec, 'gripLoose'),
-      gripMud: mechOf(spec, 'gripMud'),
+      // Resolved tire x driveline grip on each ground (rain only changes pavement).
+      gripPaved: mechGripFor(spec, 'PAVEMENT'),
+      gripWet: mechGripFor(spec, 'PAVEMENT', true),
+      gripTrack: mechGripFor(spec, 'DIRT_TRACK'),
+      gripLoose: mechGripFor(spec, 'DIRT'),
+      gripRocks: mechGripFor(spec, 'ROCKS'),
+      gripMud: mechGripFor(spec, 'MUD'),
+      gripIce: mechGripFor(spec, 'ICE'),
+      roll: -mechOf(spec, 'rollResist'),
       smooth: -mechOf(spec, 'damping'),
       skid: mechOf(spec, 'skid'),
       steer: -mechOf(spec, 'yawRamp'),
@@ -180,9 +186,18 @@ const INTENT = {
   drivetrain_4wd_tcase: [['climbDirt', +1], ['handling', -1]],
   drivetrain_4wd_select: [['climbDirt', +1], ['lightness', -1]],
   drivetrain_fwd: [['lightness', +1], ['handling', -1]],
-  tires_28: [['gripPaved', +1], ['gripMud', -1]],
-  tires_36: [['gripMud', +1], ['gripPaved', -1]],
-  tires_40: [['gripMud', +1], ['gripPaved', -1]],
+  ...Object.fromEntries([28, 32, 36, 40].flatMap((size) => {
+    // Against the 32" Rally reference: the tread sets the grips, the size its own drawback.
+    const id = (tread) => ({ '28street': 'tires_28', '32rally': 'tires_32', '36mud': 'tires_36', '40crawler': 'tires_40' }[size + tread] || `tires_${size}_${tread}`);
+    const sizeCost = size === 28 ? [['lift', -1]] : size === 32 ? [] : [['handling', -1], ['lightness', -1]];
+    const rows = [
+      [id('street'), [['gripPaved', +1], ['gripMud', -1], ['gripRocks', -1], ...sizeCost]],
+      [id('mud'), [['gripMud', +1], ['gripWet', +1], ['gripIce', +1], ['gripPaved', -1], ['roll', -1], ...sizeCost]],
+      [id('crawler'), [['gripRocks', +1], ['gripPaved', -1], ['gripWet', -1], ['roll', -1], ...sizeCost]],
+    ];
+    if (size !== 32) rows.push([id('rally'), size === 28 ? [['handling', +1], ['lift', -1]] : [['lift', +1], ...sizeCost]]);
+    return rows;
+  })),
   suspension_coilovers: [['handling', +1], ['landing', -1]],
   suspension_bypass: [['landing', +1], ['lightness', -1]],
   suspension_leaf: [['impactArmor', +1], ['smooth', -1]],
@@ -285,12 +300,13 @@ check('mech benefits scale with quality, drawbacks do not; broken parts keep onl
   const broken = adjustMechBlock(mech, 1, true);
   assert.equal(broken.gripMud, undefined, 'broken part loses its benefit');
   assert.equal(broken.gripPaved, 0.94, 'broken part keeps its drawback');
-  // End to end: a broken 40" tyre keeps rolling resistance, loses mud grip.
+  // End to end: a broken 40" tyre keeps rolling resistance, loses mud and rock grip.
   const base = swapped(BASES[0], PARTS_CATALOG.tires_40);
   const intact = metrics(base).spec;
   base.parts.tires.broken = true;
   const brk = metrics(base).spec;
-  assert.ok(brk.mechGripMud < intact.mechGripMud);
+  assert.ok(mechGripFor(brk, 'MUD') < mechGripFor(intact, 'MUD'));
+  assert.ok(mechGripFor(brk, 'ROCKS') < mechGripFor(intact, 'ROCKS'));
   assert.equal(brk.mechRollResist, intact.mechRollResist);
 });
 

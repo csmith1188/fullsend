@@ -270,12 +270,13 @@ export function specNode(track, spec, st, latQ, dir, lift, carHeight) {
   let vHold = 0;
   let deep = false;
   let sub = 0;
+  const isRain = Boolean(track.isRain);
   if (!base.blocked) {
     sub = carHeight > 0 ? clamp(base.water / carHeight, 0, 1) : 0;
     deep = base.water >= carHeight * PLAN_WADE_SHARE;
-    vHold = sustainedSpeed(spec, base.surf, base.grade, { liftFactor: lift, roughness: base.roughT, submersion: sub });
+    vHold = sustainedSpeed(spec, base.surf, base.grade, { liftFactor: lift, roughness: base.roughT, submersion: sub, isRain });
   }
-  nd = { base, vHold, vBoost: NaN, deep, spec, lift, sub };
+  nd = { base, vHold, vBoost: NaN, deep, spec, lift, sub, isRain };
   m.set(key, nd);
   return nd;
 }
@@ -287,7 +288,7 @@ export function nodeBoost(nd) {
     // Boost is disabled on a pit strip (the racer step), so it holds nothing extra there.
     nd.vBoost = b.blocked ? 0 : b.raw === SURFACE_TYPES.PIT_STRIP
       ? nd.vHold
-      : sustainedSpeed(nd.spec, b.surf, b.grade, { liftFactor: nd.lift, roughness: b.roughT, submersion: nd.sub, powerMult: BOOST_POWER_MULT });
+      : sustainedSpeed(nd.spec, b.surf, b.grade, { liftFactor: nd.lift, roughness: b.roughT, submersion: nd.sub, isRain: nd.isRain, powerMult: BOOST_POWER_MULT });
   }
   return nd.vBoost;
 }
@@ -955,8 +956,8 @@ export function planRouteLine(track, spec, chain, length, opts = {}) {
       const vHold = nd.vHold;
       const vHoldRun = vHold > 0 ? vHold * PLAN_RUN_FRACTION : PLAN_V_FLOOR;
       let stallSec = 0;
-      if (valid && !(vHold > 0) && !carriesOverPitch(spec, b.surf, b.grade, ROUTE_PITCH_SPAN, { liftFactor: lift, roughness: b.roughT })) {
-        stallSec = (PLAN_STALL_SEC + Math.max(0, b.grade - maxClimbGrade(spec, b.surf)) * ROUTE_STALL_PER_GRADE) * (step / ROUTE_STALL_REF);
+      if (valid && !(vHold > 0) && !carriesOverPitch(spec, b.surf, b.grade, ROUTE_PITCH_SPAN, { liftFactor: lift, roughness: b.roughT, isRain })) {
+        stallSec = (PLAN_STALL_SEC + Math.max(0, b.grade - maxClimbGrade(spec, b.surf, { isRain })) * ROUTE_STALL_PER_GRADE) * (step / ROUTE_STALL_REF);
       }
       const crest = valid && opts.lip ? opts.lip(b, st, vHoldRun) : null;
       return {
@@ -1014,13 +1015,13 @@ export function planRouteLine(track, spec, chain, length, opts = {}) {
   vSeq[0] = path[1].v;
   for (let k = 1; k <= K; k++) {
     const n = path[k];
-    const bud = longitudinalBudget(spec, n.base.surf, n.base.grade, vSeq[k - 1], { liftFactor: lift, roughness: n.base.roughT });
+    const bud = longitudinalBudget(spec, n.base.surf, n.base.grade, vSeq[k - 1], { liftFactor: lift, roughness: n.base.roughT, isRain });
     const acc = (bud.drive - bud.resist) / bud.mass;
     vSeq[k] = Math.min(n.v, Math.sqrt(Math.max(PLAN_V_FLOOR * PLAN_V_FLOOR, vSeq[k - 1] * vSeq[k - 1] + 2 * acc * n.lenIn)));
   }
   for (let k = K - 1; k > 0; k--) {
     const n = path[k];
-    const aB = Math.max(20, estimateBrakingDecel(spec, vSeq[k], { surface: n.base.surf, slope: n.base.grade }));
+    const aB = Math.max(20, estimateBrakingDecel(spec, vSeq[k], { surface: n.base.surf, slope: n.base.grade, isRain }));
     vSeq[k] = Math.min(vSeq[k], Math.sqrt(vSeq[k + 1] * vSeq[k + 1] + 2 * aB * path[k + 1].lenIn));
   }
   const out = { K, step, d: [], L: [], t: [], v: [], dmg: [], stall: [], surf: [], raw: [], rough: [], grade: [], lat: [], x: [], y: [], turn: [], vHold: [], vBoost: [], lip: [] };
@@ -1220,7 +1221,7 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
   v[K - 1] = cap[K - 1];
   for (let k = K - 2; k >= 0; k--) {
     const vn = Number.isFinite(v[k + 1]) ? v[k + 1] : 400;
-    const aB = air[k + 1] ? 0 : Math.max(10, brakeUse * estimateBrakingDecel(spec, vn, { surface: surf[k], slope: grade[k], handlingFactor }));
+    const aB = air[k + 1] ? 0 : Math.max(10, brakeUse * estimateBrakingDecel(spec, vn, { surface: surf[k], slope: grade[k], handlingFactor, isRain }));
     v[k] = Math.min(cap[k], Math.sqrt(vn * vn + 2 * aB * len[k + 1]));
   }
   const vf = new Array(K);
@@ -1229,7 +1230,7 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
     let next = vPrev;
     if (!air[k]) {
       const boosted = cum[k + 1] <= boostDist && (raw || surf)[k] !== SURFACE_TYPES.PIT_STRIP && (!boostOn || boostOn[k]);
-      const bud = longitudinalBudget(spec, surf[k], grade[k], vPrev, { liftFactor: lift, powerMult: boosted ? BOOST_POWER_MULT : 1 });
+      const bud = longitudinalBudget(spec, surf[k], grade[k], vPrev, { liftFactor: lift, isRain, powerMult: boosted ? BOOST_POWER_MULT : 1 });
       const a = (bud.drive - bud.resist) / bud.mass;
       next = Math.sqrt(Math.max(PLAN_V_FLOOR * PLAN_V_FLOOR, vPrev * vPrev + 2 * a * len[k]));
     }
@@ -1243,11 +1244,11 @@ export function speedEnvelope(spec, racer, xs, ys, surf, grade, air, { isRain = 
  * Most the car may carry right now to keep to a plan's envelope: the braking distance to every
  * point ahead of it on the line (the envelope is already braked back point to point).
  */
-export function allowedSpeedNow(spec, racer, plan, fromIdx, distToFirst, { surface, slope = 0, handlingFactor = 1, brakeUse = PLAN_BRAKE_USE } = {}) {
+export function allowedSpeedNow(spec, racer, plan, fromIdx, distToFirst, { surface, slope = 0, handlingFactor = 1, brakeUse = PLAN_BRAKE_USE, isRain = false } = {}) {
   if (!plan || fromIdx >= plan.v.length) return Infinity;
   const vNext = plan.v[fromIdx];
   if (!Number.isFinite(vNext)) return Infinity;
-  const aB = Math.max(10, brakeUse * estimateBrakingDecel(spec, Math.max(vNext, racer.speed || 0), { surface, slope, handlingFactor }));
+  const aB = Math.max(10, brakeUse * estimateBrakingDecel(spec, Math.max(vNext, racer.speed || 0), { surface, slope, handlingFactor, isRain }));
   return Math.sqrt(vNext * vNext + 2 * aB * Math.max(0, distToFirst));
 }
 

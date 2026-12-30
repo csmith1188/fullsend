@@ -417,7 +417,7 @@ function routeLip(track, spec) {
 
 function routeLineRows(track, branchIdx, isBranch, spec, nSeg) {
   const { chain, length } = routeChain(track, branchIdx, isBranch);
-  const line = planRouteLine(track, spec, chain, length, { wearSec: SEARCH_DAMAGE_SEC, lip: routeLip(track, spec) });
+  const line = planRouteLine(track, spec, chain, length, { wearSec: SEARCH_DAMAGE_SEC, isRain: Boolean(track.isRain), lip: routeLip(track, spec) });
   const segLen = length / nSeg;
   const acc = Array.from({ length: nSeg }, () => ({ t: 0, dmg: 0, stall: 0, len: 0, pav: 0, trk: 0, dirt: 0, rock: 0, other: 0, rough: 0, gUp: 0, run: 0, lat: 0 }));
   if (!line) {
@@ -631,7 +631,7 @@ export function lapWearProfile(track, spec) {
   const len = guideCorridor(track, -1).len;
   let out = null;
   if (len > 0) {
-    const line = planRouteLine(track, spec, { guide: -1, s0: 0, dir: 1, enter: -1 }, len, { wearSec: SEARCH_DAMAGE_SEC, lip: routeLip(track, spec) });
+    const line = planRouteLine(track, spec, { guide: -1, s0: 0, dir: 1, enter: -1 }, len, { wearSec: SEARCH_DAMAGE_SEC, isRain: Boolean(track.isRain), lip: routeLip(track, spec) });
     if (line) {
       const cum = new Float64Array(line.K + 1);
       const gain = new Float32Array(line.K);

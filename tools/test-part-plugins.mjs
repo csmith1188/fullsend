@@ -71,11 +71,18 @@ const PHASE7_POWER_TORQUE_RESPEC = new Set([
   'tires_28', 'tires_36', 'tires_40',
 ]);
 // Parts added after the legacy CSV (Phase 7 downforce parts, the classic exhaust).
-const POST_CSV_PARTS = new Set(['opt_spoiler', 'opt_side_skirts', 'opt_exhaust']);
+// and the tire treads that fill the 4 x 4 size / tread grid around the four legacy tires.
+const POST_CSV_PARTS = new Set([
+  'opt_spoiler', 'opt_side_skirts', 'opt_exhaust',
+  'tires_28_rally', 'tires_28_mud', 'tires_28_crawler',
+  'tires_32_street', 'tires_32_mud', 'tires_32_crawler',
+  'tires_36_street', 'tires_36_rally', 'tires_36_crawler',
+  'tires_40_street', 'tires_40_rally', 'tires_40_mud',
+]);
 
 // 1. Parity with legacy parts.csv (+ inventory-only mechanic tools)
-test('All 61 parts auto-discovered; legacy parts.csv values still match', () => {
-  assert.equal(PARTS_LIST.length, 61, 'Expected 61 parts (54 vehicle + 3 tools + 3 trailers + 1 crate)');
+test('All 73 parts auto-discovered; legacy parts.csv values still match', () => {
+  assert.equal(PARTS_LIST.length, 73, 'Expected 73 parts (66 vehicle + 3 tools + 3 trailers + 1 crate)');
   const toolParts = PARTS_LIST.filter((p) => p.slot === 'tool');
   assert.equal(toolParts.length, 3, 'Expected 3 mechanic tools');
   for (const tool of toolParts) {
