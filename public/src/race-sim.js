@@ -20,6 +20,7 @@ import { CHASSIS_CATALOG, computeBuildStats, cloneBuildForRace } from './parts-d
 import {
   detachRaceExtras,
   buildRaceExtrasStash,
+  parkRaceInventory,
 } from './race-extras.js';
 import {
   createRacer,
@@ -34,6 +35,7 @@ import { getSimCompatHash } from './sim/compat.js';
 export { stepWorld, quantizeRacerState, quantizeWorld } from './sim/world-step.js';
 import { isInTimeStop, WORLD_SPEED_CAP_MPH } from './world-pois.js';
 import { respawnWorldTraffic } from './world-drive.js';
+import { updateTicketVisits, ticketVisitInput } from './track-tickets.js';
 import {
   RACER_STATE_FLOATS,
   RACER_STATE_EXACT,
@@ -494,6 +496,8 @@ export function buildRaceDescriptor({
   cargoState = null,
   // { [buildId]: integrity } recorded at a track POI; contests/tournaments only.
   startIntegrityByBuild = null,
+  // POI race pool ({ homeBuildIds, includeTow }). Contest/tournament starts park its cargo parts.
+  racePool = null,
 }) {
   const mapDef = MAPS.find((m) => m.id === mapId)
     || (isNonCompetitiveMode(mode) && mapId ? { id: mapId } : null);
@@ -513,6 +517,8 @@ export function buildRaceDescriptor({
     : { raceBuild: null, extras: [], cargoWeightLbs: 0 };
   const frozenP2 = p2Detached.raceBuild;
   const p2Extras = p2Detached.extras;
+  const parkPool = (mode === 'CONTEST' || mode === 'TOURNAMENT') && racePool && cargoState;
+  const raceInventory = parkPool ? parkRaceInventory(cargoState, racePool) : null;
 
   // Race builds never carry cargo mass (trailer + bed cargo are in extras).
   const p1Cargo = 0;
@@ -559,7 +565,8 @@ export function buildRaceDescriptor({
     p2CargoWeightLbs: p2Cargo,
     p1Extras,
     p2Extras,
-    extras: buildRaceExtrasStash(p1Extras, p2Extras),
+    extras: buildRaceExtrasStash(p1Extras, p2Extras, raceInventory),
+    raceInventory,
     p1StartIntegrity: resolveStartIntegrity(startIntegrityByBuild, frozenP1 && frozenP1.id),
     p2StartIntegrity: p2On ? resolveStartIntegrity(startIntegrityByBuild, frozenP2 && frozenP2.id) : 100,
   };
@@ -593,6 +600,7 @@ export function reissueRaceDescriptor(old) {
   next.p1Extras = old.p1Extras ?? next.p1Extras;
   next.p2Extras = old.p2Extras ?? next.p2Extras;
   next.extras = old.extras ?? next.extras;
+  next.raceInventory = old.raceInventory ?? next.raceInventory;
   next.p1StartIntegrity = old.p1StartIntegrity ?? next.p1StartIntegrity;
   next.p2StartIntegrity = old.p2StartIntegrity ?? next.p2StartIntegrity;
   next.reissuedFrom = old.compat || `v${old.version ?? '?'}`;
@@ -834,6 +842,8 @@ export function stepRaceSimulation(
   const normP1 = p1Input ? normalizeRaceInput(p1Input, { quantize: false }) : makeNeutralInput();
   const normP2 = p2Input ? normalizeRaceInput(p2Input, { quantize: false }) : makeNeutralInput();
 
+  if (isRacing && simState.worldRules) updateTicketVisits(simState);
+
   const inputFor = (r) => {
     if (simState.worldRules && r.worldTraffic && !r.isHuman) {
       if (r.exploded) {
@@ -841,17 +851,22 @@ export function stepRaceSimulation(
       }
       const inTown = isInTimeStop(r.x, r.y);
       r.worldInTown = inTown;
-      // Outside town: locked traffic. Inside town: full AI + damage.
-      r.worldDrive = !inTown;
-      r.worldNoDamage = !inTown;
+      const visiting = Boolean(r.worldVisit);
+      // Outside town: locked traffic. Inside town or on a ticket visit: race driving.
+      r.worldDrive = !inTown && !visiting;
+      r.worldNoDamage = !inTown && !visiting;
     }
     if (r.playerNum === 1 && isRacing && !r.finished) return normP1;
     if (r.playerNum === 2 && isRacing && !r.finished) return normP2;
+    if (simState.worldRules && r.worldTraffic && r.worldVisit) {
+      return ticketVisitInput(r, track);
+    }
     let input = computeAIInput(r, track, racers, leadHuman, FIXED_DT, totalLaps, boulders);
     if (
       simState.worldRules
       && r.worldTraffic
       && !r.worldInTown
+      && !r.worldVisit
       && r.speed >= WORLD_SPEED_CAP_MPH * SPEED_SCALE
     ) {
       if (aiTraceActive() && (input.throttle !== 0 || input.boost)) {

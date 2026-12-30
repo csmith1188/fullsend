@@ -1,53 +1,63 @@
-- traction stat? how different is plan specs from current code?
-- cars will always finish first, unless they die. this is the balancing tradeoff
-- therefore, more dirt/intregity/climb resistance
-- then more tests in race lab
-
 # Test
-- Wall remove/height
 - Add bots
 
 # Bugs
 - Login tab behavior
-- Lagging when finishing a race
+- Lagging when finishing a race. Checking entire race even when forfeited.
 
 # Parts
-- add parts in from return (tires, yse, cage effects)
-- LSD
+- Armor effects, directional
+- LSD / SYE
 - Selectable locker
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
 - Midi/Soundfont. Read channel for game effects
 
-- Fubar parts. Can't be repaired. Only replaced. Dusty recycles fubar. Could get expensive.
+- is weight handling penalty proportional to the chassis/engine power?
 
-- crickets at night
-
-- Debug. enter "pratice"
-- Balance parts prices.
-
-- Less REQUIRED parts
-- SYSTEM slot: radiator, exhaust
-
-- Radiator Steam, oil smoke, pissing oil, oil slicks?, fire, dirt clouds on non-weather, scrapping sparks on broken axles, suspension, hard landings on pavement
-- exhaust smoke when damaged
+- Debug. enter "practice"
+- Balance parts prices. Economy analysis
 
 - Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
 - Select car per race (last map opposite of hell race so it requires an all rounder)
 
 - Always pass time? Pause to stop. Shopping takes more time? But jobs and repairs take less? Can make multiplayer easier
+- Interrupted by cutscenes
+- Cutscenes at key moments heading to/from parks
+- Free drive and chat at fairs/events
+- Tavern after hours (must have more incentive than just lore)
+- Unique parts?
 
 - Traffic and NPC schedules
 - Winning more contests raises noteriarity, increases traffic to track, earning more passive income.
 
+- Title screen, switch player, log out
 - Dialogoue graphics/windows and exposition cutscenes
 - Racers should also guide you into building
 	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
 
-- Hairpin turn upcoming voicelines?
-- Or maybe less voicelines?
+# Maps
+- Rectangular maps
+- Finish Master Map
+- Finish all Black Diamonds
+- Hell
 
+- Switchback mountain (initial d style) with steep shortcuts
+- Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
+- Steppes up/down for extreme crawlers huge bypass.
+
+- Higher cups, all dirt all road to force changing vehicles
+- Higher cups, more mistakes and OOB to disqualify cars
+- Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
+
+# Ideas
+- Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
+- Mark Dyno (import some tools from rig-lab into game, compare to config on last visit)
+- Less REQUIRED parts
+- SYSTEM slot: radiator, exhaust
+- Radiator Steam, oil smoke, pissing oil, oil slicks?, fire?
+- Hairpin turn upcoming voicelines? Or maybe less voicelines?
 - Event gates / 3d Cutscene / camera maker suite
 - Other types of events:
     - Tow Challenge
@@ -58,38 +68,7 @@
     - One tournament a month. Qualifiers one week before tournament
     - Previous tournament wins bypass qualifiers
     - Sales
-
 - Have to pick up builds from neighborhood (need to finish master map first)
-- Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
-
-# Maps
-- Rectangular maps
-- Finish Master Map
-- Finish all Green Circles
-  - Velocity flats dirt trail
-- Finish all Blue Squares
-    - Hourglass pass punch instead of jump
-- Finish all Black Diamonds
-- Hell
-
-- Reuse
-    Razor shortcuts
-        - Large puddles S curve with snorkel shortcut. lake in center/one edge of map with bridge
-    Serpent Gorge ()
-        - Rally forest
-    Titan Endurance
-        - Moguls. huge jump and cheers
-        - combat map. no straightways. tight turns
-        - a total slog over speed
-
-- Switchback mountain (initial d style) with steep shortcuts
-- Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
-
-- Higher cups, all dirt all road to force changing vehicles
-- Higher cups, more mistakes and OOB to disqualify cars
-- Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
-
-# Ideas
 - engine mileage and maintenance wear
     - (All integrity drains adds to wear. wear leads to more integrity drain)
     - more reason to go to the local hardware store. good planning and garage space = cheap amazon stuff
@@ -182,6 +161,10 @@ Gravel "Rocky" Rhodes
 Dustin "Dusty" Rhodes
 Mark "No Relation" Rhodes
 Noboru "Ace" Sakamichi
+Veronica “Viper” Lane
+Miles “Shortcut” Cutter
+Rusty “Wrecker” Rutt
+Mack “Ironclad” Steele
 Officer
 Judge
 Ms. County Fair
@@ -203,6 +186,12 @@ Cedar Valley Garage will sponsor you for one year.
 If you haven't won a championship by then, I'm selling the place.
 Then I'm packing up and moving to the Keyes.
 Do us proud.
+
+Goons
+- Cedar Valley Garage/Track is prime real estate for a new Rainforest.com warehouse
+- Bossman is under pressure to sell
+- Gaining noteriety increases this pressure
+- Chase cutscene of goons trying to break your car
 
 # Sources
 https://freesound.org/people/GregorQuendel/sounds/481781/

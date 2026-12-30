@@ -409,6 +409,8 @@ export function replaySinglePlayerRace({
     rank: r.rank,
     roundPoints: r.exploded ? 0 : (TOURNAMENT_POINTS[r.rank - 1] || 0),
     extrapolated: Boolean(r.extrapolated),
+    integrity: Number.isFinite(r.integrity) ? r.integrity : null,
+    axleBrokenEnd: Number(r.axleBrokenEnd) || 0,
     brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
     pitRepairedUids: Array.isArray(r.pitRepairedUids) ? [...r.pitRepairedUids] : [],
   });

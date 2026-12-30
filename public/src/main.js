@@ -85,6 +85,12 @@ import { VehicleFx } from './vehicle-fx.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { DevConsole } from './dev-console.js';
 import {
+  DialogueSession,
+  dialogueFileUrl,
+  dialogueFromParts,
+  parseDialogueText,
+} from './dialogue.js';
+import {
   debugBotLivery,
   listDebugBotTemplates,
   pickRandomStandardTemplate,
@@ -127,7 +133,9 @@ import {
   CAREER_AWAY_HEARTBEAT_MS,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
+import { makeTicketVisitContext, takeTicketLivePending } from './track-tickets.js';
 import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH, WORLD_POIS } from './world-pois.js';
+import { markPartRepaired } from './part-condition.js';
 import {
   tradeUpPreview,
   listContainers,
@@ -406,6 +414,7 @@ const devConsole = new DevConsole({
   onLocal: (cmd, args) => {
     if (cmd === 'proving' || cmd === 'pgreset' || cmd === 'pgoverlay') return runProvingCommand(cmd, args);
     if (cmd === 'bot' || cmd === 'addbot') return runBotCommand(args);
+    if (cmd === 'dialogue' || cmd === 'dailogue' || cmd === 'dialog') return runDialogueCommand(args);
     if (cmd !== 'timescale') return null;
     if (!args.length) return `Timescale: ${devWorldTimeScale} min/sec (default ${GAME_MINUTES_PER_REAL_SECOND})`;
     const n = Number(args[0]);
@@ -421,6 +430,71 @@ const devConsole = new DevConsole({
 
 function canUseDevConsole() {
   return Boolean(isLoggedIn && currentUser.isTeacher);
+}
+
+let dialogueSession = null;
+
+function dialogueOpen() {
+  return Boolean(dialogueSession && dialogueSession.active);
+}
+
+function playDialogueScript(script) {
+  const session = new DialogueSession(script);
+  if (!session.active) return false;
+  dialogueSession = session;
+  keys.clear();
+  return true;
+}
+
+async function playDialogueFile(id) {
+  const url = dialogueFileUrl(id);
+  if (!url) throw new Error(`Unknown dialogue file ${id}`);
+  const resp = await fetch(`/${url}`, { cache: 'no-store' });
+  if (!resp.ok) throw new Error(`Could not load ${url} (${resp.status})`);
+  const script = parseDialogueText(await resp.text());
+  if (!playDialogueScript(script)) throw new Error(`${id} has no pages`);
+}
+
+function advanceDialogue() {
+  if (!dialogueOpen()) return;
+  if (isMenuInputBlocked()) return;
+  audio.playMenuSelect();
+  dialogueSession.advance();
+  if (!dialogueOpen()) dialogueSession = null;
+}
+
+function runDialogueCommand(args) {
+  if (!canUseDevConsole()) return 'Teacher only.';
+  const head = String(args[0] || '').trim();
+  if (!head) {
+    return 'Usage: DIALOGUE "Pit Girl","line 1","line 2"   or   DIALOGUE FILE pit-girl-hello   or   DIALOGUE LIST';
+  }
+  if (head.toUpperCase() === 'LIST' || head === '?') {
+    fetch('/data/dialogue/index.json', { cache: 'no-store' })
+      .then((resp) => (resp.ok ? resp.json() : { files: [] }))
+      .then((data) => {
+        const files = Array.isArray(data.files) ? data.files : [];
+        devConsole.log(files.length ? files.join('\n') : 'No dialogue files.', 'info');
+      })
+      .catch((err) => devConsole.log(`Dialogue list failed: ${err && err.message ? err.message : err}`, 'err'));
+    return 'Dialogue files:';
+  }
+  if (head.toUpperCase() === 'FILE') {
+    const id = String(args[1] || '').trim();
+    if (!id) return 'Usage: DIALOGUE FILE pit-girl-hello';
+    playDialogueFile(id)
+      .then(() => {
+        devConsole.close();
+        devConsole.log(`Playing ${id}`, 'ok');
+      })
+      .catch((err) => devConsole.log(err && err.message ? err.message : String(err), 'err'));
+    return `Loading ${id}...`;
+  }
+  const pages = args.slice(1);
+  if (!pages.length) return 'Usage: DIALOGUE "Pit Girl","line 1","line 2"';
+  if (!playDialogueScript(dialogueFromParts(head, pages))) return 'No message text.';
+  devConsole.close();
+  return `Dialogue: ${head || 'narration'} (${pages.length} part${pages.length === 1 ? '' : 's'})`;
 }
 
 // --- Proving Ground (teacher dev console only) ---------------------------------------------
@@ -665,6 +739,7 @@ function isDrivingMode(mode = gameState.mode) {
 function getActiveMenuSurface() {
   if (activeConfirm) return 'confirm';
   if (sponsorModal) return 'sponsor';
+  if (dialogueOpen()) return 'dialogue';
   if (getPendingMorningReport()) return 'morning';
   if (settingsModal) return controlsTestMode ? 'settings:test' : `settings:${settingsTab}`;
   if (vehicleSelectModal) return 'vehicle-select';
@@ -1545,6 +1620,83 @@ function getPendingMorningReport() {
   return report;
 }
 
+function getPendingGazette() {
+  if (!isLoggedIn) return null;
+  if (sponsorModal || activeConfirm || settingsModal || getPendingMorningReport()) return null;
+  const paper = playerStore.getCareer().gazette;
+  if (!paper || !paper.body) return null;
+  return paper;
+}
+
+function maybeOpenGazette() {
+  if (dialogueOpen()) return;
+  if (!getPendingGazette()) return;
+  if (gameState.mode !== 'GARAGE_HUB' && gameState.mode !== 'GAZETTE') return;
+  if (gameState.mode === 'GAZETTE') return;
+  gameState.mode = 'GAZETTE';
+  gameState.gazetteView = { page: 0, slide: null, pageCount: 1, flow: null };
+  syncUICanvasVisibility();
+}
+
+const GAZETTE_SLIDE_MS = 300;
+
+function closeGazette() {
+  gameState.gazetteView = null;
+  gameState.mode = 'GARAGE_HUB';
+  playerStore.ackGazette().then(() => {
+    maybeOpenGazette();
+  }).catch((err) => {
+    console.error('Failed to ack gazette:', err);
+  });
+  syncUICanvasVisibility();
+}
+
+function gazetteShiftPage(dir) {
+  const view = gameState.gazetteView;
+  if (!view || gameState.mode !== 'GAZETTE') return false;
+  const pageCount = Math.max(1, Number(view.pageCount) || 1);
+  const next = view.page + (dir < 0 ? -1 : 1);
+  if (next < 0 || next >= pageCount) return false;
+  if (next === view.page) return false;
+  view.slide = { page: view.page, dir: dir < 0 ? -1 : 1, startAt: performance.now() };
+  view.page = next;
+  audio.playMenuMove();
+  return true;
+}
+
+function gazetteSwipe(dir) {
+  if (dir === 'left') gazetteShiftPage(1);
+  else if (dir === 'right') gazetteShiftPage(-1);
+}
+
+function handleGazetteNav(nav, jp) {
+  if (jp.b) {
+    audio.playMenuBack();
+    closeGazette();
+    return;
+  }
+  if (nav.left) gazetteShiftPage(-1);
+  else if (nav.right) gazetteShiftPage(1);
+}
+
+function buildGazetteView() {
+  const paper = getPendingGazette();
+  const view = gameState.gazetteView;
+  if (!paper || !view || gameState.mode !== 'GAZETTE') return null;
+  if (view.slide) {
+    const t = (performance.now() - view.slide.startAt) / GAZETTE_SLIDE_MS;
+    if (t >= 1) view.slide = null;
+    else view.slide = { page: view.slide.page, dir: view.slide.dir, startAt: view.slide.startAt, t: Math.max(0, t) };
+  }
+  const pageCount = Math.max(1, Number(view.pageCount) || 1);
+  view.paper = paper;
+  view.page = view.page || 0;
+  view.canPrev = view.page > 0;
+  view.canNext = view.page < pageCount - 1;
+  view.pageCount = pageCount;
+  return view;
+}
+
 function advanceMorningModal() {
   const report = getPendingMorningReport();
   if (!report) return;
@@ -1554,7 +1706,9 @@ function advanceMorningModal() {
     return;
   }
   morningIdx = 0;
-  playerStore.ackMorningReport().catch((err) => {
+  playerStore.ackMorningReport().then(() => {
+    maybeOpenGazette();
+  }).catch((err) => {
     console.error('Failed to ack morning report:', err);
   });
 }
@@ -2152,7 +2306,9 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
         });
       }
       notices.garage = startRes.brokeItem
-        ? `Repair in-place completed, but ${partName} broke and stayed installed!`
+        ? (startRes.fubar
+          ? `Repair in-place completed, but ${partName} went FUBAR and stayed installed!`
+          : `Repair in-place completed, but ${partName} broke and stayed installed!`)
         : '';
       return;
     }
@@ -2456,22 +2612,30 @@ async function handleQuizAnswer(choiceIdx) {
     quizState.choices = [];
     quizState.cancelLabel = 'CONTINUE';
 
-    if (res.passed && res.brokeItem) {
+    if (res.interrupted) {
       audio.playMenuError();
-      quizState.resultNotice = `PASSED, BUT ${session.partName} BROKE during in-place repair and stayed broken!`;
+      quizState.resultNotice = 'PAST MIDNIGHT. REPAIR STOPPED. PROGRESS SAVED.';
+    } else if (res.passed && res.brokeItem) {
+      audio.playMenuError();
+      quizState.resultNotice = res.fubar
+        ? `PASSED, BUT ${session.partName} WENT FUBAR during in-place repair and stayed installed!`
+        : `PASSED, BUT ${session.partName} BROKE during in-place repair and stayed broken!`;
     } else if (res.passed) {
       audio.playMenuSuccess();
       quizState.resultNotice = `SKILL CHECK PASSED! ${session.actionLabel} succeeded!`;
     } else if (res.brokeItem) {
       audio.playMenuError();
+      const dmg = res.fubar ? 'WENT FUBAR' : 'BROKE';
       quizState.resultNotice = session.action === 'breakdown'
-        ? `FAILED! ${res.brokenPartName || 'A part on the rig'} BROKE on the rig (needs repair)!`
-        : `FAILED! ${session.partName} BROKE and was sent to inventory (needs repair)!`;
+        ? `FAILED! ${res.brokenPartName || 'A part on the rig'} ${dmg} on the rig (needs repair)!`
+        : `FAILED! ${session.partName} ${dmg} and was sent to inventory (needs repair)!`;
     } else {
       audio.playMenuError();
       quizState.resultNotice = session.action === 'breakdown'
         ? 'FAILED! Break down aborted (all parts survived intact).'
-        : `FAILED! ${session.actionLabel} failed (part survived intact).`;
+        : session.isRepair
+          ? `FAILED! ${session.actionLabel} failed. Repair progress reset.`
+          : `FAILED! ${session.actionLabel} failed (part survived intact).`;
     }
 
     if (activeQuizCallback) activeQuizCallback(res);
@@ -3457,6 +3621,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
       cargoState,
       spawn: resume ? resume.p1 : null,
       p2Spawn: resume ? resume.p2 : null,
+      career: playerStore.getCareer(),
     });
     if (!sim.ok) throw new Error(sim.error || 'Could not start Cedar Valley');
     gameState.simState = sim;
@@ -3704,7 +3869,9 @@ function findStorePartByUid(uid, worldBuild = worldDriveBuild) {
 function syncWorldBrokenUidToStore(uid, broken = true, worldBuild = worldDriveBuild) {
   if (!uid || !worldBuild || worldBuild.isMinivan) return;
   const storeInst = findStorePartByUid(uid, worldBuild);
-  if (storeInst) storeInst.broken = Boolean(broken);
+  if (!storeInst) return;
+  if (broken) storeInst.broken = true;
+  else markPartRepaired(storeInst);
 }
 
 function collectBrokenPartUidsFromBuild(build) {
@@ -3724,6 +3891,19 @@ function collectBrokenPartUidsFromBuild(build) {
   return uids;
 }
 
+function copyBrokenConditionFromStore(liveBuild, storeBuild) {
+  if (!liveBuild || !storeBuild) return;
+  const storeParts = getAllInstalledParts(storeBuild);
+  for (const inst of getAllInstalledParts(liveBuild)) {
+    const src = storeParts.find((p) => p && p.uid === inst.uid);
+    if (!src || !src.broken) continue;
+    inst.broken = true;
+    if (src.fubar) inst.fubar = true;
+    else delete inst.fubar;
+    if (src.repairProgress) inst.repairProgress = src.repairProgress;
+  }
+}
+
 async function persistWorldBrokenParts(uids) {
   if (!worldDriveBuild || worldDriveBuild.isMinivan) return;
   const list = Array.isArray(uids) ? uids.filter((u) => typeof u === 'string' && u.length > 0) : [];
@@ -3733,6 +3913,7 @@ async function persistWorldBrokenParts(uids) {
     // Keep worldDriveBuild pointing at the refreshed store build after server apply.
     const refreshed = playerStore.getBuilds().find((b) => b && b.id === worldDriveBuild.id);
     if (refreshed) worldDriveBuild = refreshed;
+    copyBrokenConditionFromStore(gameState.player && gameState.player.liveBuild, worldDriveBuild);
   } catch (err) {
     console.error('Failed to persist world broken parts', err);
     for (const uid of list) syncWorldBrokenUidToStore(uid, true);
@@ -3748,6 +3929,9 @@ async function persistWorldP2BrokenParts({ keepFence = false } = {}) {
   if (uids.length === 0) return;
   try {
     await playerStore.commitBrokenParts(worldDriveP2Build.id, uids);
+    const refreshed = playerStore.getBuilds().find((b) => b && b.id === worldDriveP2Build.id);
+    if (refreshed) worldDriveP2Build = refreshed;
+    copyBrokenConditionFromStore(p2.liveBuild, worldDriveP2Build);
   } catch (err) {
     console.error('Failed to persist Player 2 world broken parts', err);
     for (const uid of uids) syncWorldBrokenUidToStore(uid, true, worldDriveP2Build);
@@ -3811,10 +3995,10 @@ function repairWorldFenceBrokenParts() {
       const slot = parts[key];
       if (Array.isArray(slot)) {
         for (const inst of slot) {
-          if (inst && inst.uid === uid) inst.broken = false;
+          if (inst && inst.uid === uid) markPartRepaired(inst);
         }
       } else if (slot && slot.uid === uid) {
-        slot.broken = false;
+        markPartRepaired(slot);
       }
     }
     syncWorldBrokenUidToStore(uid, false);
@@ -3837,7 +4021,7 @@ function syncWorldRepairToLiveCars(uid) {
     if (!parts) continue;
     const inst = Object.values(parts).flat().find((p) => p && p.uid === uid && p.broken);
     if (!inst) continue;
-    inst.broken = false;
+    markPartRepaired(inst);
     recomputeWorldPlayerFromLiveBuild(racer);
   }
   if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.delete(uid);
@@ -4048,6 +4232,44 @@ async function flushWorldClock(forceMinutes = null) {
   }
 }
 
+let ticketVisitFlushInFlight = false;
+let ticketVisitAccSec = 0;
+
+async function flushTicketVisits(dt) {
+  const sim = gameState.simState;
+  if (!sim || !sim.worldRules) return;
+  const career = playerStore.getCareer();
+  sim.ticketCtx = makeTicketVisitContext(career, { raceHold: Boolean(activeRaceSession) });
+  ticketVisitAccSec += Math.max(0, Number(dt) || 0);
+  const visits = takeTicketLivePending(sim);
+  const raiseFlag = Boolean(sim.ticketRaiseLive);
+  if (raiseFlag) sim.ticketRaiseLive = false;
+  if (!isLoggedIn || ticketVisitFlushInFlight) {
+    if (visits) sim.ticketLivePending = (sim.ticketLivePending || 0) + visits;
+    if (raiseFlag) sim.ticketRaiseLive = true;
+    return;
+  }
+  if (visits <= 0 && !raiseFlag && ticketVisitAccSec < 2) return;
+  const seconds = ticketVisitAccSec;
+  ticketVisitAccSec = 0;
+  ticketVisitFlushInFlight = true;
+  try {
+    const resp = await fetch('/api/career/ticket-visit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ visits, seconds, raiseFlag }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!(resp.ok && data && data.ok) && visits) sim.ticketLivePending = (sim.ticketLivePending || 0) + visits;
+  } catch (err) {
+    console.error('Track ticket report failed', err);
+    if (visits) sim.ticketLivePending = (sim.ticketLivePending || 0) + visits;
+  } finally {
+    ticketVisitFlushInFlight = false;
+  }
+}
+
 function nullifyWorldPlayerSpeed(racer) {
   if (!racer) return;
   racer.speed = 0;
@@ -4227,7 +4449,7 @@ function cargoGridItem(state, item, loaded) {
     inspect: [
       item.name,
       item.quality ? String(item.quality) : '',
-      item.broken ? 'BROKEN' : '',
+      item.fubar ? 'FUBAR' : (item.broken ? 'BROKEN' : ''),
       loaded ? 'IN THIS CONTAINER' : 'LOOSE',
       `${item.cargo || 1} CARGO`,
       loaded ? 'SELECT TO UNLOAD' : 'SELECT TO LOAD',
@@ -4479,8 +4701,8 @@ function buildTradeInventory(state) {
       label: preview && preview.ok ? 'TRADE UP' : 'LOAD 3 PARTS',
       enabled: Boolean(preview && preview.ok),
       inspect: preview && preview.ok
-        ? [`REWARD: ${preview.label}`, 'THE THREE PARTS ARE SPENT']
-        : ['LOAD THREE LOOSE PARTS'],
+        ? [`REWARD: ${preview.label}`, 'BROKEN AND FUBAR PARTS COUNT', 'THE THREE PARTS ARE SPENT']
+        : ['LOAD THREE LOOSE PARTS, INCLUDING BROKEN OR FUBAR'],
     },
     selectedKey: gameState.tradeTarget != null ? `slot-${gameState.tradeTarget}` : null,
   };
@@ -4520,6 +4742,7 @@ function buildRepairInventory(state) {
       name: def.name,
       quality: inst.quality,
       broken: true,
+      fubar: Boolean(inst.fubar),
       buildId: build ? build.id : null,
       inPlace: Boolean(build),
       price,
@@ -4527,10 +4750,12 @@ function buildRepairInventory(state) {
       inspect: [
         def.name,
         String(inst.quality || 'STANDARD'),
+        inst.fubar ? 'FUBAR' : 'BROKEN',
         build ? `ON ${build.name}` : 'IN INVENTORY',
         `${build ? 'REPAIR IN PLACE' : 'REPAIR'} ${price != null ? `$${price.toLocaleString()}` : '...'}`,
+        inst.fubar ? 'SHOP PRICE IS THE NORMAL BROKEN RATE' : '',
         build ? 'STAYS INSTALLED' : 'STAYS IN INVENTORY',
-      ],
+      ].filter(Boolean),
     });
   };
   if (!selected || selected.key === 'inv') {
@@ -4582,7 +4807,7 @@ function openDock(trade = false, returnMode = null, kind = null) {
 function playerCargoState() {
   return {
     builds: playerStore.getBuilds(),
-    inventory: playerStore.getInventory(),
+    inventory: playerStore.getCargoInventory(),
     activeBuildIdx: playerStore.getActiveIndex(),
     career: playerStore.getCareer(),
   };
@@ -6676,6 +6901,11 @@ function setupRacers(includeAI, seed = null, { descriptor = null, allowIncomplet
         p1Color,
         p2Color,
         cargoState,
+        racePool: (gameState.tournament && gameState.tournament.racePool)
+          || (gameState.contest && gameState.contest.racePool)
+          || (racePoolStartFields().fromWorld
+            ? { homeBuildIds: worldHomeBuildIds(), includeTow: true }
+            : null),
       });
 
   // Keep parked extras for the race/tournament duration (future pit-swap update).
@@ -7824,6 +8054,9 @@ async function startContest(
       isRain: Boolean(weatherMode.isRain),
       descriptor,
       liveAuthority: startData.authorityMode === 'live',
+      racePool: racePoolStartFields().fromWorld
+        ? { homeBuildIds: worldHomeBuildIds(), includeTow: true }
+        : null,
     };
 
     resetRaceInputLog({
@@ -9261,6 +9494,7 @@ function handleBuyRfTool(tool) {
 // Canvas UI Actions & ViewModel Builder
 // ---------------------------------------------------------------------------
 const uiActions = {
+  advanceDialogue: () => advanceDialogue(),
   exitToGate: () => {
     openExitConfirmModal();
   },
@@ -9674,6 +9908,13 @@ const uiActions = {
   },
   calendarSwipe: (dir) => calendarSwipe(dir),
   calendarShowDates: () => calendarShowDates(),
+  closeGazette: () => {
+    audio.playMenuBack();
+    closeGazette();
+  },
+  gazettePrev: () => gazetteShiftPage(-1),
+  gazetteNext: () => gazetteShiftPage(1),
+  gazetteSwipe: (dir) => gazetteSwipe(dir),
   hubBack: () => {
     const room = gameState.hubRoom;
     // Back on the main hub menu always picks LEAVE (or END DAY / LEAVE after 6 PM).
@@ -10173,6 +10414,9 @@ function handleMenuBack() {
   } else if (m === 'CALENDAR') {
     audio.playMenuBack();
     closeCalendar();
+  } else if (m === 'GAZETTE') {
+    audio.playMenuBack();
+    closeGazette();
   } else if (m === 'TIMETRIAL_MENU') {
     if (menuNav.ttRow > 0) {
       audio.playMenuBack();
@@ -10243,6 +10487,7 @@ function computeCurrentFocusId(showFocus) {
     return ids[confirmBtnIdx];
   }
   if (sponsorModal) return 'sponsor-ack-btn';
+  if (dialogueOpen()) return 'dialogue-continue';
   if (getPendingMorningReport()) return 'morning-next-btn';
   if (vehicleSelectModal) {
     const ids = getVehicleSelectFocusIds();
@@ -10451,6 +10696,7 @@ function computeCurrentFocusId(showFocus) {
     const qIdx = Math.max(0, RF_QUALITY_ORDER.indexOf(rfQuality));
     return `rf-head-${qIdx}`;
   }
+  if (m === 'GAZETTE') return 'gazette-back';
   if (m === 'PAUSED') return `pause-${menuNav.pauseIdx}`;
   if (m === 'FINISHED') {
     if (
@@ -10483,6 +10729,7 @@ const BACK_BUTTON_BY_MODE = {
   TOURNAMENT_MENU: 'tourn-back-btn',
   CONTEST_MENU: 'contest-back-btn',
   CALENDAR: 'calendar-back',
+  GAZETTE: 'gazette-back',
   DOCK: 'dock-back',
   GARAGE: 'garage-back-btn',
   FACEPLACE: 'fp-back-btn',
@@ -10493,7 +10740,7 @@ const BACK_BUTTON_BY_MODE = {
 let backFocusKey = null; // key of the surface whose BACK button is focused
 
 function getBackFocusTarget() {
-  if (activeConfirm || sponsorModal || getPendingMorningReport() || vehicleSelectModal) return null;
+  if (activeConfirm || sponsorModal || dialogueOpen() || getPendingMorningReport() || vehicleSelectModal) return null;
   if (onlineModeModal) {
     return {
       key: 'modal:online-mode',
@@ -10657,6 +10904,11 @@ function runMenuPadActions(pads) {
       audio.playMenuSelect();
       ackSponsorModal();
     }
+    return;
+  }
+
+  if (dialogueOpen()) {
+    if (jp.a || jp.b || jp.start) advanceDialogue();
     return;
   }
 
@@ -11047,6 +11299,8 @@ function runMenuPadActions(pads) {
     handleTrophyRoomNav(nav, jp);
   } else if (m === 'CALENDAR') {
     handleCalendarNav(nav, jp);
+  } else if (m === 'GAZETTE') {
+    handleGazetteNav(nav, jp);
   } else if (m === 'ONLINE_SINGLE_MENU') {
     if (jp.a || jp.start) {
       audio.playMenuSelect();
@@ -11418,6 +11672,16 @@ window.addEventListener('keydown', (e) => {
   const menuNavEvent = arrowNav(e);
   const menuActivate = (e.code === 'Enter' || e.code === 'Space') && !e.repeat;
   const menuDriving = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN' || gameState.mode === 'LOADING' || gameState.mode === 'GATE';
+  if (dialogueOpen()) {
+    if (e.code === 'Enter' || e.code === 'Space' || e.code === 'Escape') {
+      e.preventDefault();
+      if (!e.repeat) advanceDialogue();
+    } else {
+      e.preventDefault();
+    }
+    return;
+  }
+
   if (getPendingMorningReport()) {
     if (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space') {
       e.preventDefault();
@@ -11679,7 +11943,7 @@ window.addEventListener('keydown', (e) => {
   } else if (m === 'PAUSED') {
     if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
     else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
-  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'TROPHY_ROOM' || m === 'CALENDAR' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
+  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'TROPHY_ROOM' || m === 'CALENDAR' || m === 'GAZETTE' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
     if (e.code === 'Escape') handleMenuBack();
   } else if (m === 'FINISHED') {
     const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
@@ -12171,6 +12435,7 @@ function stepSimulation(dt) {
     gameState.mode === 'LEDGER' ||
     gameState.mode === 'TROPHY_ROOM' ||
     gameState.mode === 'CALENDAR' ||
+    gameState.mode === 'GAZETTE' ||
     gameState.mode === 'TIMETRIAL_MENU' ||
     gameState.mode === 'TOURNAMENT_MENU' ||
     gameState.mode === 'CONTEST_MENU'
@@ -12399,7 +12664,7 @@ function stepSimulation(dt) {
           // Re-entry allowed only after leaving the POI circle entirely.
           worldPoiLatch = null;
         }
-        if (!frozen) {
+        if (!frozen && !dialogueOpen()) {
           // 1 real second = GAME_MINUTES_PER_REAL_SECOND in-game minutes.
           worldClockAcc += dt * devWorldTimeScale;
         } else if (poi && worldPoiLatch !== poi.id) {
@@ -12414,6 +12679,7 @@ function stepSimulation(dt) {
       gameState.worldTime = formatCareerTime(playerStore.getCareer());
       // Persist/display every completed in-game minute.
       if (worldClockAcc >= 1) flushWorldClock();
+      flushTicketVisits(dt);
     } else if (isRacing && allHumansDone && !(activeRaceSession && activeRaceSession.liveAuthority)) {
       if (typeof window !== 'undefined' && window.__FULLSEND_DEBUG__ && window.__FULLSEND_DEBUG__.captureTrace && window.__FULLSEND_DEBUG__.trace && gameState.simState) {
         window.__FULLSEND_DEBUG__.trace.finalSnapshot = snapshotSimulationState(gameState.simState);
@@ -12641,6 +12907,8 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     sponsorModal,
     sponsorModalText: SPONSOR_MODAL_TEXT,
     morningModal: buildMorningModalView(),
+    dialogue: dialogueOpen() ? dialogueSession.view() : null,
+    gazetteView: buildGazetteView(),
     muted: audio.isMuted(),
     connectedPads: latestPads.connectedCount,
     padName: latestPad.name,
@@ -13054,8 +13322,9 @@ function loop(now) {
     : simDt;
   // An offline race or drive waits for its first visible frame; online ones follow the server clock.
   sceneFade.observe(gameState.mode);
-  const holdSim = sceneFade.holding && !isOnlineActive;
+  const holdSim = (sceneFade.holding || dialogueOpen()) && !isOnlineActive;
   if (!holdSim) accumulator += stepDt;
+  if (dialogueOpen()) dialogueSession.update(frameDt);
   while (accumulator >= FIXED_DT) {
     stepSimulation(FIXED_DT);
     accumulator -= FIXED_DT;
@@ -13083,6 +13352,9 @@ function loop(now) {
   const p2LiveThrottle = latestPad2 ? (latestPad2.throttle || 0) : 0;
   updateWrongWayAlert(gameState.player, frameDt);
   if (gameState.player2Active) updateWrongWayAlert(gameState.player2, frameDt);
+  gameState.clockDaylight = careerUsesClockLighting()
+    ? daylightFactor(playerStore.getCareer())
+    : null;
   audio.updateRaceAudio(gameState, p1LiveThrottle, p2LiveThrottle, frameDt);
 
   // Touch chrome only when touch/tilt is the active last-input scheme.
@@ -13125,15 +13397,17 @@ function loop(now) {
   // Render full Canvas Menu UI whenever not actively driving, OR when Race Status overlay is active
   const inRace = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN';
   const showRaceOverlay = inRace && isRaceStatusOverlayActive();
-  const devConsoleOverRace = inRace && devConsole.isOpen && !showRaceOverlay;
+  const dialogueOverRace = inRace && dialogueOpen();
+  const devConsoleOverRace = inRace && devConsole.isOpen && !showRaceOverlay && !dialogueOverRace;
   if (inRace) {
-    menuUI.setHidden(!showRaceOverlay && !devConsoleOverRace);
-    menuUI.setPointerEvents((showRaceOverlay || devConsoleOverRace) ? 'none' : '');
+    menuUI.setHidden(!showRaceOverlay && !devConsoleOverRace && !dialogueOverRace);
+    menuUI.setPointerEvents(dialogueOverRace ? '' : ((showRaceOverlay || devConsoleOverRace) ? 'none' : ''));
   } else {
     menuUI.setPointerEvents('');
   }
 
   if (!inRace) {
+    maybeOpenGazette();
     const focusId = computeCurrentFocusId(latestPad.connected || settingsModal || menuCursorLatched);
     if (focusId && focusId !== menuNav.lastFocusId) {
       menuNav.lastFocusId = focusId;
@@ -13144,6 +13418,9 @@ function loop(now) {
     const vm = buildMenuViewModel(focusId, false);
     menuUI.render(vm, frameDt);
     if (focusId) menuUI.ensureItemVisible(focusId);
+  } else if (dialogueOverRace) {
+    const vm = buildMenuViewModel('dialogue-continue', false);
+    menuUI.render(vm, frameDt);
   } else if (showRaceOverlay) {
     const vm = buildMenuViewModel(null, true);
     menuUI.render(vm, frameDt);
@@ -13525,6 +13802,8 @@ async function boot() {
       leaderboards,
       audio,
       menuUI,
+      playDialogue: (speaker, ...pages) => playDialogueScript(dialogueFromParts(speaker, pages)),
+      playDialogueFile,
       maps: MAPS,
       cups: CUPS,
       user: currentUser,

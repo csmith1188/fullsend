@@ -1,6 +1,9 @@
 // Isomorphic career calendar helpers (Browser + Node).
 // No window/document/localStorage — used by server and client.
 
+import { NOTORIETY_CAP_LOG, sanitizeRaceLogEntry, sanitizeTournamentLog, sanitizeGazette } from './notoriety.js';
+import { makeDefaultTicketCareer, sanitizeTicketCareer } from './track-tickets.js';
+
 /** Career opens June 1 (yearOffset 0) treated as Sunday. */
 export const CAREER_START = Object.freeze({ month: 6, day: 1, yearOffset: 0 });
 /** Soft-lock triggers when advancing past this date without storyWon. */
@@ -134,6 +137,11 @@ export function makeDefaultCareer() {
     stats: makeDefaultCareerStats(),
     contestWins: [],
     tournamentWins: [],
+    notoriety: 0,
+    contestLog: [],
+    tournamentLog: null,
+    gazette: null,
+    ...makeDefaultTicketCareer(),
     weatherForecast: [],
     weatherForecastVersion: WEATHER_FORECAST_VERSION,
     weatherHistory: {},
@@ -500,6 +508,25 @@ export function buildMorningEvents(career, { yesterday = [], sleptIn = false, no
         title: 'SPONSOR PULLED OUT',
         text: 'The year is up without a championship. Your sponsor sold the garage and track. Reset your career in Settings.',
       });
+    } else if (n.type === 'ticketSales' && Number(n.paid) > 0) {
+      const cars = Math.max(0, Math.round(Number(n.sold) || 0));
+      events.push({
+        kind: 'ticketSales',
+        title: 'TRACK TICKETS',
+        text: `${cars} car${cars === 1 ? '' : 's'} bought tickets to the track out back, totaling $${Number(n.paid).toLocaleString()}.`,
+      });
+    } else if (n.type === 'ticketPriceUp') {
+      events.push({
+        kind: 'ticketPriceUp',
+        title: 'TICKET PRICE UP',
+        text: `Practice-loop tickets rose $5 to $${Number(n.priceTo) || 0}.`,
+      });
+    } else if (n.type === 'ticketPriceDown') {
+      events.push({
+        kind: 'ticketPriceDown',
+        title: 'TICKET PRICE DOWN',
+        text: `Practice-loop tickets dropped $5 to $${Number(n.priceTo) || 0}.`,
+      });
     }
   }
   const arrivingToday = (Array.isArray(career?.pendingShipments) ? career.pendingShipments : [])
@@ -665,6 +692,13 @@ export function sanitizeCareer(raw) {
     tournamentWins: Array.isArray(raw.tournamentWins)
       ? raw.tournamentWins.slice(-TOURNAMENT_WIN_CAP).map(sanitizeContestWin).filter(Boolean)
       : [],
+    notoriety: Math.round(Number(raw.notoriety) || 0),
+    contestLog: Array.isArray(raw.contestLog)
+      ? raw.contestLog.map(sanitizeRaceLogEntry).filter(Boolean).slice(-NOTORIETY_CAP_LOG)
+      : [],
+    tournamentLog: sanitizeTournamentLog(raw.tournamentLog),
+    gazette: sanitizeGazette(raw.gazette),
+    ...sanitizeTicketCareer(raw),
     weatherForecast: Array.isArray(raw.weatherForecast)
       ? raw.weatherForecast.slice(0, WEATHER_FORECAST_DAYS + 8).map(sanitizeForecastEntry).filter(Boolean)
       : [],
@@ -824,6 +858,10 @@ export function weekdayIndex(dateLike) {
 
 export function isSaturday(dateLike) {
   return weekdayIndex(dateLike) === 6;
+}
+
+export function isSunday(dateLike) {
+  return weekdayIndex(dateLike) === 0;
 }
 
 export function isContestDay(dateLike) {

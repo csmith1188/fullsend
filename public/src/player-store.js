@@ -13,6 +13,8 @@ import {
   PART_GARAGE_SPACE,
   STARTING_GARAGE_BAYS,
   MAX_GARAGE_BAYS,
+  garageLoosePartCount,
+  garageUsedSpace,
 } from './parts-data.js';
 
 import { openFormbarLogin } from './auth-client.js';
@@ -173,6 +175,14 @@ export class PlayerStore {
     return data;
   }
 
+  /** Clear the Gazette locally right away, then on the server. */
+  async ackGazette() {
+    if (this.career) this.career.gazette = null;
+    const data = await apiJson('/api/career/ack-gazette', { method: 'POST', body: '{}' });
+    if (data && data.player) this.applyServerState(data.player, { force: true });
+    return data;
+  }
+
   /** Log an open-world tow; `endDay` also ends the day (red tow). */
   async towHome(inTown, { endDay = false } = {}) {
     const data = await apiJson('/api/career/tow', {
@@ -316,7 +326,7 @@ export class PlayerStore {
   }
 
   getGarageUsedSpace() {
-    return this.builds.length * CHASSIS_GARAGE_SPACE + this.inventory.length * PART_GARAGE_SPACE;
+    return garageUsedSpace(this.builds, this.inventory);
   }
 
   getGarageFreeSpace() {
@@ -329,7 +339,7 @@ export class PlayerStore {
 
   canRemovePart() {
     if (this.hasGarageSpace(PART_GARAGE_SPACE)) return true;
-    return this.inventory.length === 0 && this.getGarageUsedSpace() <= this.getGarageCapacity();
+    return garageLoosePartCount(this.inventory) === 0 && this.getGarageUsedSpace() <= this.getGarageCapacity();
   }
 
   getGarageSpaceInfo() {
@@ -337,7 +347,7 @@ export class PlayerStore {
     const capacity = this.getGarageCapacity();
     const chassisCount = this.builds.length;
     const chassisSpace = chassisCount * CHASSIS_GARAGE_SPACE;
-    const partCount = this.inventory.length;
+    const partCount = garageLoosePartCount(this.inventory);
     const partSpace = partCount * PART_GARAGE_SPACE;
     const used = chassisSpace + partSpace;
     const free = Math.max(0, capacity - used);
@@ -393,7 +403,12 @@ export class PlayerStore {
   }
 
   getInventory() {
-    return this.inventory.filter((inst) => !inst.listedForSale);
+    return this.inventory.filter((inst) => inst && !inst.listedForSale && !inst.stowedIn);
+  }
+
+  /** Inventory including parts loaded as cargo (Dock, weight, Heavy Metal). */
+  getCargoInventory() {
+    return this.inventory.filter((inst) => inst && !inst.listedForSale);
   }
 
   getListedParts() {
@@ -402,7 +417,7 @@ export class PlayerStore {
 
   getInventoryForSlot(slotKey) {
     return this.inventory.filter((inst) => {
-      if (inst.listedForSale) return false;
+      if (!inst || inst.listedForSale || inst.stowedIn) return false;
       const def = PARTS_CATALOG[inst.partId];
       return def && def.slot === slotKey;
     });

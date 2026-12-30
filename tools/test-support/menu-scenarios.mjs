@@ -223,6 +223,20 @@ export const SCENARIOS = [
     focus: ['trophy-row-0', 'trophy-row-19', 'trophy-back-btn'],
   },
   { name: 'calendar', run: `${CALENDAR}; await new Promise((r) => setTimeout(r, 2700))`, focus: ['calendar-back', 'calendar-next'], skipBaseline: true },
+  {
+    name: 'gazette',
+    run: `T.over = () => ({ mode: 'GAZETTE', gazetteView: { paper: { headline: 'BLITZ TAKES CANYON OPENER; TITAN STILL HUNTING CONTACT', dateLabel: 'SATURDAY, JUNE 7, YEAR 1', body: 'Canyon Rallycross opened the Green Circle week. Tarmac Blitz owned the pavement. The new driver from Cedar Valley Garage left while the Jeep was still clean and still running.\\n\\nApex Shortcuts on Monday went to Apex Nomad. The garage Jeep finished fourth, panels dented.\\n\\nBaja Bypass belonged to Ridge Crawler. The Cedar Valley driver finished third, car whole.' }, page: 0, slide: null, pageCount: 2, canPrev: false, canNext: true, flow: null } });
+      await new Promise((r) => setTimeout(r, 400))`,
+    focus: ['gazette-back', 'gazette-next'],
+    skipBaseline: true,
+  },
+  {
+    name: 'gazette-back',
+    run: `T.over = () => ({ mode: 'GAZETTE', gazetteView: { paper: { headline: 'BLITZ HOLDS GREEN CIRCLE; GARAGE JEEP QUITS ONE ROUND HURT', dateLabel: 'SUNDAY, JUNE 8, YEAR 1', body: Array.from({ length: 18 }, (_, i) => 'Round ' + (i + 1) + ': the remaining field ran the cup map. Tarmac Blitz took the pavement. Iron Titan looked for contact. The Gazette prints the sheet as race news.').join('\\n\\n') }, page: 1, slide: null, pageCount: 2, canPrev: true, canNext: false, flow: null } });
+      await new Promise((r) => setTimeout(r, 400))`,
+    focus: ['gazette-back', 'gazette-prev'],
+    skipBaseline: true,
+  },
   { name: 'calendar-photo', run: `${CALENDAR}; await T.frames(); const v = T.vm.calendarView; T.over = () => ({ calendarView: { ...v, scrollT: 0 } }); await new Promise((r) => setTimeout(r, 1200))`, skipBaseline: true },
   {
     name: 'calendar-full',
@@ -263,6 +277,16 @@ export const SCENARIOS = [
     run: `T.over = () => ({ devConsoleOnly: true, devConsole: ${CONSOLE} })`,
   },
   { name: 'dev-console-menu', run: `T.over = () => ({ devConsole: ${CONSOLE} })` },
+  {
+    name: 'dialogue',
+    run: `T.over = () => ({ dialogue: { speakerId: 'pit_girl', speakerName: 'Pit Girl', visibleText: 'This is message part 1', pageComplete: true, pageIndex: 0, pageCount: 2 } })`,
+    focus: ['dialogue-continue'],
+  },
+  {
+    name: 'dialogue-plain',
+    run: `T.over = () => ({ dialogue: { speakerId: '', speakerName: '', visibleText: 'No portrait on this line.', pageComplete: false, pageIndex: 0, pageCount: 1 } })`,
+    focus: ['dialogue-continue'],
+  },
   {
     name: 'quiz-long',
     run: `T.over = () => ({ activeQuiz: { actionLabel: 'JOB', partName: 'SHIFT', scopeText: 'UNIT 9: OBJECTS', requiredStreak: 1, correctStreak: 0,

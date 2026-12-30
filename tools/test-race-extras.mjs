@@ -16,7 +16,7 @@ import { makeStarterBuild } from '../server/player-service.mjs';
 assert.ok(Array.isArray(EXTRA_PARTS) && EXTRA_PARTS.length >= 3, 'EXTRA_PARTS catalog');
 assert.deepStrictEqual(
   EXTRA_PARTS.map((e) => e.id),
-  ['vehicle_cargo', 'trailer', 'trailer_cargo'],
+  ['vehicle_cargo', 'trailer', 'trailer_cargo', 'race_inventory'],
   'EXTRA_PARTS ids'
 );
 
@@ -95,5 +95,25 @@ assert.ok(
   (descriptor.p1Build.parts.options || []).some((p) => p && p.partId === 'opt_snorkel'),
   'descriptor keeps non-trailer options'
 );
+
+const contest = buildRaceDescriptor({
+  mode: 'CONTEST',
+  mapId: MAPS[0].id,
+  seed: 42,
+  p1Build: garageBuild,
+  cargoState,
+  racePool: { homeBuildId: garageBuild.id, includeTow: true },
+});
+assert.ok(contest.raceInventory, 'contest parks race inventory');
+assert.ok(
+  contest.raceInventory.items.some((item) => item.uid === 'cargo-part-1'),
+  'bed cargo is in the contest race inventory'
+);
+assert.ok(
+  contest.raceInventory.items.some((item) => item.uid === 'cargo-part-2'),
+  'trailer cargo is in the contest race inventory'
+);
+assert.strictEqual(cargoState.inventory[0].stowedIn, `b:${garageBuild.id}`, 'save cargo stays stowed');
+assert.ok(contest.extras.raceInventory, 'extras stash keeps the race inventory');
 
 console.log('test-race-extras: ok');

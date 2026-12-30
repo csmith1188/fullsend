@@ -8,6 +8,8 @@ import {
   QUALITIES,
   QUALITY_RANK,
   PART_GARAGE_SPACE,
+  garageCapacityForBays,
+  garageUsedSpace,
   getAllInstalledParts,
   getInstalledPartsForSlot,
   isBuildBare,
@@ -163,6 +165,7 @@ export function cargoContents(state, key) {
         quality: part.quality,
         cargo: PART_CARGO_COST,
         broken: Boolean(part.broken),
+        fubar: Boolean(part.broken && part.fubar),
       });
     }
   }
@@ -265,6 +268,7 @@ export function looseCargoItems(state) {
       quality: part.quality,
       cargo: PART_CARGO_COST,
       broken: Boolean(part.broken),
+      fubar: Boolean(part.broken && part.fubar),
       trailer: isTrailerDef(def),
     });
   }
@@ -298,6 +302,9 @@ export function canLoad(state, key, item) {
     }
     if (getInstalledTrailer(build)) {
       return { ok: false, error: 'Remove the trailer from that vehicle before loading it.' };
+    }
+    if (cargoContents(state, buildContainerKey(build.id)).length > 0) {
+      return { ok: false, error: 'Unload that chassis\'s cargo before loading it.' };
     }
     if (container.kind === 'crate') {
       if (!isBuildBare(build)) return { ok: false, error: 'A crate holds one bare chassis and nothing else.' };
@@ -349,6 +356,12 @@ export function loadCargo(state, key, item) {
   return { ok: true };
 }
 
+function garageHasRoomForPart(state) {
+  const used = garageUsedSpace(state && state.builds, state && state.inventory);
+  const capacity = garageCapacityForBays(state && state.garageBays);
+  return used + PART_GARAGE_SPACE <= capacity;
+}
+
 export function unloadCargo(state, key, item) {
   const container = findContainer(state, key);
   if (!container) return { ok: false, error: 'Container not found.' };
@@ -361,8 +374,32 @@ export function unloadCargo(state, key, item) {
   }
   const found = findPartAnywhere(state, item && item.uid);
   if (!found || found.inst.stowedIn !== key) return { ok: false, error: 'That part is not in this container.' };
+  if (!garageHasRoomForPart(state)) {
+    const used = garageUsedSpace(state.builds, state.inventory);
+    const capacity = garageCapacityForBays(state.garageBays);
+    return { ok: false, error: `Need ${PART_GARAGE_SPACE} free garage space to unload a part (${used}/${capacity}).` };
+  }
   found.inst.stowedIn = null;
   return { ok: true };
+}
+
+/**
+ * Cargo parts in a race pool, snapshotted when a contest or tournament starts.
+ * The save keeps `stowedIn`; this list is the session's race inventory.
+ */
+export function snapshotRaceInventory(state, poolOpts = {}) {
+  const pool = getRacePool(state, poolOpts);
+  const items = [];
+  for (const key of pool.containerKeys) {
+    for (const item of cargoContents(state, key)) {
+      if (item.kind === 'part') items.push({ ...item, containerKey: key });
+    }
+  }
+  return {
+    containerKeys: pool.containerKeys.slice(),
+    buildIds: [...pool.buildIds],
+    items,
+  };
 }
 
 /**

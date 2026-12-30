@@ -552,6 +552,8 @@ export class PrivateRaceRoom {
       finishTime: r.finished && !r.exploded ? r.finishTime : null,
       bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
       rank: r.rank,
+      integrity: Number.isFinite(r.integrity) ? r.integrity : null,
+      axleBrokenEnd: Number(r.axleBrokenEnd) || 0,
       brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
       pitRepairedUids: Array.isArray(r.pitRepairedUids) ? [...r.pitRepairedUids] : [],
     } : null;

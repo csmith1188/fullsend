@@ -2129,7 +2129,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // 1. Branch Route Planning, Mid-Path Switching & State Transitions
   // -------------------------------------------------------------------------
   // World traffic outside the town fence stays on the main route only (no branches / pathfind).
-  const worldTrafficLocked = Boolean(racer.worldTraffic && !racer.worldInTown);
+  const worldTrafficLocked = Boolean(racer.worldTraffic && !racer.worldInTown && !racer.worldVisit);
   let approachBranch = null;
   let approachDistT = Infinity;
   ai.routeRecheckTimer = Math.max(0, (ai.routeRecheckTimer || 0) - dt);

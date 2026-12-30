@@ -1,0 +1,6 @@
+# Sample conversation for DIALOGUE FILE pit-girl-hello
+speaker: Pit Girl
+
+This is message part 1
+
+This is message part 2

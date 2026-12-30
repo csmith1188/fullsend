@@ -72,6 +72,17 @@ function emit(name, data) {
 if (!CHECK) fs.mkdirSync(OUT, { recursive: true });
 
 emit('office-hub.png', PNG.sync.write(reduce(readPng(path.join(ASSETS, 'ui', 'office-hub.png')), 400, 222)));
+const dialogueDir = path.join(ASSETS, 'gfx', 'dialogue');
+if (fs.existsSync(dialogueDir)) {
+  for (const file of fs.readdirSync(dialogueDir).filter((f) => f.endsWith('.png')).sort()) {
+    const src = readPng(path.join(dialogueDir, file));
+    const h = 280;
+    const w = Math.max(1, Math.round(h * (src.width / src.height)));
+    emit(`dialogue-${file}`, PNG.sync.write(reduce(src, w, h)));
+  }
+}
+emit('gazette-front.png', PNG.sync.write(reduce(readPng(path.join(ASSETS, 'ui', 'gazette-front.png')), 400, 300)));
+emit('gazette-back.png', PNG.sync.write(reduce(readPng(path.join(ASSETS, 'ui', 'gazette-back.png')), 400, 300)));
 for (const metal of ['bronze', 'silver', 'gold']) {
   emit(`trophy-${metal}.png`, PNG.sync.write(reduce(readPng(path.join(ASSETS, 'cups', `trophy-${metal}.png`)), 21, 27)));
 }

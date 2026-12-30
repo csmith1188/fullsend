@@ -121,7 +121,7 @@ export class GarageController {
   _cargoState() {
     return {
       builds: this.store.getBuilds(),
-      inventory: this.store.getInventory(),
+      inventory: this.store.getCargoInventory(),
       activeBuildIdx: this.store.getActiveIndex(),
     };
   }

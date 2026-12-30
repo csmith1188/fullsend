@@ -18,6 +18,7 @@ import {
   RACE_GRID_SIZE,
   TOURNAMENT_POINTS,
   selectBalancedAiVehicles,
+  isVehicleDead,
 } from '../public/src/config.js';
 import {
   MAPS,
@@ -32,6 +33,7 @@ import {
 } from '../public/src/track-data.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { getRacePool, applyRaceInventorySpareSwaps } from '../public/src/cargo.js';
+import { detachRaceExtras, buildRaceExtrasStash, parkRaceInventory } from '../public/src/race-extras.js';
 import {
   withUserLock,
   loadPlayerStateUnlocked,
@@ -49,6 +51,16 @@ import {
 import { recordLedger, CONTEST_START_HOUR, TOURNAMENT_FIRST_RACE_HOUR, RACE_END_HOUR, logCareerEvent, formatOrdinal } from '../public/src/career-calendar.js';
 import { contestMapIndex, bumpCareerStat, recordContestWin, recordTournamentWin, forecastWeatherId, dayIndex } from '../public/src/career-calendar.js';
 import { DNF_REASONS } from '../public/src/config.js';
+import { weekdayIndex } from '../public/src/career-calendar.js';
+import {
+  snapshotRacerOutcome,
+  combineHumanOutcomes,
+  notorietyDelta,
+  winnerNameFromStandings,
+  pushContestLog,
+  pushTournamentRound,
+  finishTournamentLog,
+} from '../public/src/notoriety.js';
 
 function cupDisplayName(cupId) {
   const cup = getCupById(cupId);
@@ -68,6 +80,93 @@ function bestHumanRank(...racers) {
     if (Number.isFinite(rank) && rank > 0 && (best == null || rank < best)) best = rank;
   }
   return best;
+}
+
+function humanBuildForResult(state, descriptor, meta, key) {
+  const buildId = key === 'p2' ? (meta.p2BuildId || descriptor.p2BuildId) : (meta.buildId || descriptor.buildId);
+  const fromSave = buildId && Array.isArray(state.builds) ? state.builds.find((b) => b.id === buildId) : null;
+  if (fromSave) return fromSave;
+  return key === 'p2' ? (descriptor.p2Build || descriptor.p1Build) : descriptor.p1Build;
+}
+
+function raceLogBase(career, { id, kind, cupId, mapId, classId, round = 0, paper = false, standings, outcome }) {
+  const map = MAPS.find((m) => m.id === mapId);
+  const delta = notorietyDelta(outcome);
+  return {
+    id,
+    kind,
+    cupId,
+    mapId,
+    mapName: (map && map.name) || '',
+    classId: classId || 'STANDARD',
+    month: career.month,
+    day: career.day,
+    yearOffset: career.yearOffset,
+    weekday: weekdayIndex(career),
+    round,
+    paper,
+    winnerName: winnerNameFromStandings(standings),
+    delta,
+    ...outcome,
+  };
+}
+
+function recordContestNotoriety(state, { contestId, cupId, mapId, classId, p1, p2, player2Active, standings, descriptor, meta }) {
+  const career = ensureCareer(state);
+  const o1 = snapshotRacerOutcome(p1, { build: humanBuildForResult(state, descriptor, meta, 'p1'), axleBrokenEnd: p1 && p1.axleBrokenEnd });
+  const o2 = player2Active ? snapshotRacerOutcome(p2, { build: humanBuildForResult(state, descriptor, meta, 'p2'), axleBrokenEnd: p2 && p2.axleBrokenEnd }) : null;
+  const outcome = combineHumanOutcomes([o1, o2]);
+  return pushContestLog(career, raceLogBase(career, {
+    id: `contest:${contestId}`,
+    kind: 'contest',
+    cupId,
+    mapId,
+    classId,
+    standings,
+    outcome,
+  }));
+}
+
+function quitOutcomeFromGarage(state, descriptor, meta, brokenParts) {
+  const cars = [
+    humanBuildForResult(state, descriptor, meta, 'p1'),
+    descriptor && descriptor.player2Active ? humanBuildForResult(state, descriptor, meta, 'p2') : null,
+  ].filter(Boolean);
+  const dead = cars.some((build) => isVehicleDead(computeBuildStats(build)));
+  const damaged = dead || Boolean(brokenParts && brokenParts.length);
+  return { quit: true, finished: false, exploded: false, dead, damaged, rank: null };
+}
+
+function recordTournamentRoundNotoriety(state, { tournamentId, cupId, mapId, classId, round, p1, p2, player2Active, standings, descriptor, meta, paper = false, outcomeOverride = null }) {
+  const career = ensureCareer(state);
+  let outcome = outcomeOverride;
+  if (paper) {
+    outcome = { quit: false, finished: false, exploded: false, dead: false, damaged: false, rank: null };
+  } else if (!outcome) {
+    const o1 = snapshotRacerOutcome(p1, { build: humanBuildForResult(state, descriptor, meta, 'p1'), axleBrokenEnd: p1 && p1.axleBrokenEnd });
+    const o2 = player2Active ? snapshotRacerOutcome(p2, { build: humanBuildForResult(state, descriptor, meta, 'p2'), axleBrokenEnd: p2 && p2.axleBrokenEnd }) : null;
+    outcome = combineHumanOutcomes([o1, o2]);
+  }
+  const entry = raceLogBase(career, {
+    id: `tourn:${tournamentId}:${round}`,
+    kind: 'tournament',
+    cupId,
+    mapId,
+    classId,
+    round,
+    paper,
+    standings,
+    outcome,
+  });
+  if (paper) entry.delta = 0;
+  return pushTournamentRound(career, entry, { id: tournamentId, cupId, classId });
+}
+
+function championFromTable(champTable) {
+  const table = Array.isArray(champTable) ? champTable : [];
+  const top = table[0];
+  const playerWon = Boolean(top && top.isPlayer);
+  return { championName: (top && (top.name || top.displayName)) || 'THE FIELD', playerWon };
 }
 
 /** Log a contest result for tomorrow's Morning Report. */
@@ -127,7 +226,7 @@ function humansForfeited({ forfeit = false, reason = null, p1 = null, p2 = null,
  * Forward-only: never rolls the day if it is already 9 PM or later. Returns true if changed.
  */
 function applyRaceEndClockToState(state, userId) {
-  return Boolean(advanceCareerClockToOnState(state, RACE_END_HOUR, 0, { userId }));
+  return Boolean(advanceCareerClockToOnState(state, RACE_END_HOUR, 0, { userId, ticketRaceHold: true }));
 }
 import {
   ensureMapRivalsSeeded as ensureMapRivalsSeededShared,
@@ -731,6 +830,7 @@ export async function startTournamentSession(db, {
       aiVehicleIds,
       cargoState: state,
       startIntegrityByBuild: poiIntegrity,
+      racePool,
     });
     stampTrackDigest(descriptor);
 
@@ -757,7 +857,7 @@ export async function startTournamentSession(db, {
 
     let savedPlayer = state;
     await withDbTransaction(db, async () => {
-      advanceCareerClockToOnState(state, TOURNAMENT_FIRST_RACE_HOUR, 0, { userId });
+      advanceCareerClockToOnState(state, TOURNAMENT_FIRST_RACE_HOUR, 0, { userId, ticketRaceHold: true });
       bumpCareerStat(ensureCareer(state), 'tournamentsEntered', 1);
       if (entryFee > 0) {
         state.money = Math.max(0, Math.round(state.money - entryFee));
@@ -891,6 +991,7 @@ export async function startContestSession(db, {
     }
     const poolRes = resolveStartRacePool(state, { fromWorld, homeBuildIds }, [activeBuild, p2Build]);
     if (!poolRes.ok) return poolRes;
+    const { racePool } = poolRes;
 
     const entryFee = getContestEntryFee(cup, cupClass.id);
     const prize = getContestPrize(cup, cupClass.id);
@@ -931,6 +1032,7 @@ export async function startContestSession(db, {
       p2Build,
       cargoState: state,
       startIntegrityByBuild: sanitizeStartIntegrityMap(startIntegrityByBuild),
+      racePool,
     });
     stampTrackDigest(descriptor);
 
@@ -942,13 +1044,14 @@ export async function startContestSession(db, {
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
       extras: descriptor.extras || null,
+      racePool,
       startedAt: Date.now(),
       careerDay: dayIndex(ensureCareer(state)),
     };
 
     let savedPlayer = state;
     await withDbTransaction(db, async () => {
-      advanceCareerClockToOnState(state, CONTEST_START_HOUR, 0, { userId });
+      advanceCareerClockToOnState(state, CONTEST_START_HOUR, 0, { userId, ticketRaceHold: true });
       bumpCareerStat(ensureCareer(state), 'contestsEntered', 1);
       if (entryFee > 0) {
         state.money = Math.max(0, Math.round(state.money - entryFee));
@@ -1142,8 +1245,43 @@ export async function recordTournamentAbandon(db, { userId, tournamentId }) {
       title: 'TOURNAMENT QUIT',
       text: `You quit the ${cupDisplayName(meta.cupId)} tournament. Your entry fee was not refunded.`,
     });
-    const clockMoved = applyRaceEndClockToState(state, userId);
-    const player = (logged || clockMoved) ? await savePlayerStateUnlocked(db, userId, state) : state;
+    const sessFull = await db.get(
+      `SELECT round, descriptor_json FROM race_sessions
+       WHERE user_id = ? AND mode = 'TOURNAMENT' AND race_id = ? AND status = 'STARTED'
+       ORDER BY round DESC LIMIT 1`,
+      [userId, tournamentId]
+    );
+    const descriptor = safeJsonParse(sessFull && sessFull.descriptor_json, {});
+    const round = Number(sessFull && sessFull.round) || 0;
+    const { brokenParts } = applyRaceBreaksToState(state, descriptor, meta, []);
+    recordTournamentRoundNotoriety(state, {
+      tournamentId,
+      cupId: meta.cupId,
+      mapId: descriptor.mapId || (Array.isArray(meta.maps) ? meta.maps[round] : ''),
+      classId: descriptor.classId || meta.classId,
+      round,
+      standings: meta.standings,
+      descriptor,
+      meta,
+      outcomeOverride: quitOutcomeFromGarage(state, descriptor, meta, brokenParts),
+    });
+    const totalRounds = Number(meta.totalRounds) || (Array.isArray(meta.maps) ? meta.maps.length : 6);
+    for (let r = round + 1; r < totalRounds; r++) {
+      recordTournamentRoundNotoriety(state, {
+        tournamentId,
+        cupId: meta.cupId,
+        mapId: Array.isArray(meta.maps) ? meta.maps[r] : '',
+        classId: descriptor.classId || meta.classId,
+        round: r,
+        standings: meta.standings,
+        descriptor,
+        meta,
+        paper: true,
+      });
+    }
+    finishTournamentLog(ensureCareer(state), championFromTable(meta.standings));
+    applyRaceEndClockToState(state, userId);
+    const player = await savePlayerStateUnlocked(db, userId, state);
     return { ok: true, status: 200, data: { logged, player } };
   });
 }
@@ -1306,6 +1444,29 @@ export async function quitTournament(db, { userId, tournamentId, digipogDeps = n
           title: 'TOURNAMENT QUIT',
           text: `You quit the ${cupDisplayName(meta.cupId)} tournament with ${racesLeft} race${racesLeft === 1 ? '' : 's'} left and finished ${placeText}${finalPayout > 0 ? `, earning $${finalPayout.toLocaleString()}` : ''}.`,
         });
+        const already = new Set(((ensureCareer(state).tournamentLog && ensureCareer(state).tournamentLog.rounds) || []).map((r) => r.round));
+        for (const qr of quitRounds) {
+          if (already.has(qr.round)) continue;
+          const named = (qr.roundStandings || []).map((row) => {
+            const entry = standingsMap.get(row.id) || {};
+            return { ...row, name: entry.name || row.id, finished: !row.exploded };
+          });
+          recordTournamentRoundNotoriety(state, {
+            tournamentId,
+            cupId: meta.cupId,
+            mapId: qr.mapId,
+            classId,
+            round: qr.round,
+            standings: named,
+            descriptor,
+            meta,
+            paper: qr.round !== quitRound,
+            outcomeOverride: qr.round === quitRound
+              ? quitOutcomeFromGarage(state, descriptor, meta, brokenParts)
+              : undefined,
+          });
+        }
+        finishTournamentLog(ensureCareer(state), championFromTable(champTable));
         applyRaceEndClockToState(state, userId);
 
         const savedPlayer = await savePlayerStateUnlocked(db, userId, state);
@@ -1508,11 +1669,20 @@ export async function selectTournamentBackupBuild(db, { userId, tournamentId, bu
       };
     }
     const side = forP2 ? 'p2' : 'p1';
+    const detached = detachRaceExtras(selectedBuild, state);
+    const p1Extras = forP2 ? (descriptor.p1Extras || []) : detached.extras;
+    const p2Extras = forP2 ? detached.extras : (descriptor.p2Extras || []);
+    const raceInventory = meta.racePool ? parkRaceInventory(state, meta.racePool) : (descriptor.raceInventory || null);
     const updatedDescriptor = {
       ...descriptor,
-      [`${side}Build`]: JSON.parse(JSON.stringify(selectedBuild)),
+      [`${side}Build`]: detached.raceBuild || JSON.parse(JSON.stringify(selectedBuild)),
+      [`${side}Extras`]: detached.extras,
+      [`${side}CargoWeightLbs`]: 0,
       [`${side}StartIntegrity`]: resolveStartIntegrity(meta.startIntegrityByBuild, selectedBuild.id),
+      extras: buildRaceExtrasStash(p1Extras, p2Extras, raceInventory),
+      raceInventory,
     };
+    meta.extras = updatedDescriptor.extras;
     if (forP2) meta.p2BuildId = selectedBuild.id;
     else meta.buildId = selectedBuild.id;
 
@@ -2308,7 +2478,7 @@ export async function settleLiveTournamentRoundFinish(db, {
           if (humansForfeited({ reason: terminalResult.reason, p1: terminalResult.p1, p2: terminalResult.p2, player2Active: descriptor.player2Active })) {
             applyRaceEndClockToState(state, userId);
           } else {
-            advanceCareerClockToOnState(state, TOURNAMENT_FIRST_RACE_HOUR + nextRound, 0, { userId });
+            advanceCareerClockToOnState(state, TOURNAMENT_FIRST_RACE_HOUR + nextRound, 0, { userId, ticketRaceHold: true });
           }
           stateChanged = true;
           nextSeed = randomSeed32();
@@ -2338,6 +2508,7 @@ export async function settleLiveTournamentRoundFinish(db, {
             aiVehicleIds: descriptor.aiVehicleIds,
             cargoState: state,
             startIntegrityByBuild: meta.startIntegrityByBuild || null,
+            racePool: meta.racePool || null,
           });
           stampTrackDigest(nextDescriptor);
           await db.run(
@@ -2352,6 +2523,19 @@ export async function settleLiveTournamentRoundFinish(db, {
           );
         }
 
+        if (recordTournamentRoundNotoriety(state, {
+          tournamentId,
+          cupId: (cup && cup.id) || meta.cupId,
+          mapId: descriptor.mapId,
+          classId: descriptor.classId || meta.classId,
+          round: reqRound,
+          p1: terminalResult.p1,
+          p2: terminalResult.p2,
+          player2Active: Boolean(descriptor.player2Active),
+          standings: enrichedRoundStandings,
+          descriptor,
+          meta,
+        })) stateChanged = true;
         if (isFinalRound) {
           careerDayAdvance = null;
           if (applyRaceEndClockToState(state, userId)) stateChanged = true;
@@ -2361,6 +2545,9 @@ export async function settleLiveTournamentRoundFinish(db, {
             champTable,
             finalPayout,
           })) stateChanged = true;
+          const champ = championFromTable(champTable);
+          finishTournamentLog(ensureCareer(state), champ);
+          stateChanged = true;
         }
         if (faultHook) await faultHook('before_save');
         const savedPlayer = stateChanged ? await savePlayerStateUnlocked(db, userId, state) : state;
@@ -2643,7 +2830,7 @@ export async function settleTournamentRoundFinish(db, {
           if (humansForfeited({ forfeit, p1: replay.p1, p2: replay.p2, player2Active: descriptor.player2Active })) {
             applyRaceEndClockToState(state, userId);
           } else {
-            advanceCareerClockToOnState(state, TOURNAMENT_FIRST_RACE_HOUR + nextRound, 0, { userId });
+            advanceCareerClockToOnState(state, TOURNAMENT_FIRST_RACE_HOUR + nextRound, 0, { userId, ticketRaceHold: true });
           }
           stateChanged = true;
           nextSeed = randomSeed32();
@@ -2673,6 +2860,7 @@ export async function settleTournamentRoundFinish(db, {
             aiVehicleIds: descriptor.aiVehicleIds,
             cargoState: state,
             startIntegrityByBuild: meta.startIntegrityByBuild || null,
+            racePool: meta.racePool || null,
           });
           stampTrackDigest(nextDescriptor);
 
@@ -2689,6 +2877,19 @@ export async function settleTournamentRoundFinish(db, {
           );
         }
 
+        if (recordTournamentRoundNotoriety(state, {
+          tournamentId,
+          cupId: (cup && cup.id) || meta.cupId,
+          mapId: descriptor.mapId,
+          classId: descriptor.classId || meta.classId,
+          round: reqRound,
+          p1: replay.p1,
+          p2: replay.p2,
+          player2Active: Boolean(descriptor.player2Active),
+          standings: replay.standings,
+          descriptor,
+          meta,
+        })) stateChanged = true;
         if (isFinalRound && applyRaceEndClockToState(state, userId)) stateChanged = true;
         if (isFinalRound && logTournamentResultToState(state, {
           tournamentId,
@@ -2696,6 +2897,10 @@ export async function settleTournamentRoundFinish(db, {
           champTable,
           finalPayout,
         })) stateChanged = true;
+        if (isFinalRound) {
+          finishTournamentLog(ensureCareer(state), championFromTable(champTable));
+          stateChanged = true;
+        }
 
         if (typeof isFinalRound !== 'undefined' ? (isFinalRound || forfeit) : true) {
           careerDayAdvance = null;
@@ -2981,6 +3186,18 @@ export async function settleLiveContestFinish(db, {
           p1: terminalResult.p1,
           p2: descriptor.player2Active ? terminalResult.p2 : null,
         })) stateChanged = true;
+        if (recordContestNotoriety(state, {
+          contestId,
+          cupId: meta.cupId,
+          mapId: descriptor.mapId,
+          classId: meta.classId || descriptor.classId,
+          p1: terminalResult.p1,
+          p2: terminalResult.p2,
+          player2Active: Boolean(descriptor.player2Active),
+          standings: terminalResult.standings,
+          descriptor,
+          meta,
+        })) stateChanged = true;
 
         {
           careerDayAdvance = null;
@@ -3205,6 +3422,18 @@ export async function settleContestFinish(db, {
           forfeit: Boolean(forfeit),
           p1: replay.p1,
           p2: descriptor.player2Active ? replay.p2 : null,
+        })) stateChanged = true;
+        if (recordContestNotoriety(state, {
+          contestId,
+          cupId: meta.cupId,
+          mapId: descriptor.mapId,
+          classId: meta.classId || descriptor.classId,
+          p1: replay.p1,
+          p2: replay.p2,
+          player2Active: Boolean(descriptor.player2Active),
+          standings: replay.standings,
+          descriptor,
+          meta,
         })) stateChanged = true;
 
         if (typeof isFinalRound !== 'undefined' ? (isFinalRound || forfeit) : true) {
