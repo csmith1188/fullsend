@@ -109,6 +109,7 @@ export class MechanicQuizSession {
         done: true,
         passed: true,
         brokeItem: this.brokeItem,
+        fubar: Boolean(payload.fubar),
         brokeTool: this.brokeTool,
         brokeToolName: this.brokeToolName,
         count: payload.count ?? null,
@@ -185,7 +186,20 @@ export class MechanicQuizSession {
           done: true,
           passed: true,
           brokeItem: this.brokeItem,
+          fubar: Boolean(payload.fubar),
           count: payload.count ?? null,
+          ...quizCareerFromPayload(payload),
+        };
+      }
+      if (payload.done) {
+        this.done = true;
+        this.passed = false;
+        return {
+          correct: true,
+          done: true,
+          passed: false,
+          interrupted: Boolean(payload.interrupted),
+          brokeItem: false,
           ...quizCareerFromPayload(payload),
         };
       }
@@ -208,6 +222,7 @@ export class MechanicQuizSession {
       done: true,
       passed: false,
       brokeItem: this.brokeItem,
+      fubar: Boolean(payload.fubar),
       brokenPartName: payload.brokenPartName || null,
       ...quizCareerFromPayload(payload),
     };

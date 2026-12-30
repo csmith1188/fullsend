@@ -952,6 +952,12 @@ router.post('/career/reset', async (req, res) => {
   }
 });
 
+function careerHourCrossedMidnight(payload) {
+  const career = (payload && payload.career) || (payload && payload.player && payload.player.career) || null;
+  const hour = Number(career && career.hour);
+  return Number.isFinite(hour) && (hour >= 24 || hour < 6);
+}
+
 /** Merge +1 career hour (quiz) into an API result payload. */
 async function mergeCareerQuizTick(playerService, db, userId, payload = {}, tickOpts = {}) {
   try {
@@ -1417,6 +1423,35 @@ router.post('/garage/action/start', async (req, res) => {
       req.session.activeJobQuiz = null;
     }
 
+    const activeClass = await resolveSessionActiveClass(req);
+    const classSettings = await getEffectiveClassSettings(activeClass);
+    const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
+    const planState = await playerService.loadPlayerSave(db, userId);
+    const repairPlan = playerService.repairQuizPlanOnState(planState, check, complexityMult);
+    const requiredStreak = repairPlan.total;
+    const startProgress = check.isRepair ? repairPlan.progress : 0;
+    const questionsNeeded = check.isRepair ? Math.max(0, repairPlan.remaining) : requiredStreak;
+
+    if (check.isRepair && questionsNeeded <= 0) {
+      const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
+      if (!execRes.ok) {
+        return res.status(execRes.status || 400).json({ error: execRes.error, code: 'GARAGE_ACTION_INVALID' });
+      }
+      return res.json({
+        skipped: true,
+        resumed: false,
+        sessionId: null,
+        requiredStreak,
+        correctStreak: requiredStreak,
+        scope: null,
+        question: null,
+        brokeTool: false,
+        brokeToolName: null,
+        brokeItem: Boolean(execRes.brokeItem),
+        player: execRes.player,
+      });
+    }
+
     // Consume matching mechanic tool up-front: discount already applied in check.requiredStreak.
     // Break roll always runs when a tool was selected, even if streak was already 1.
     let brokeTool = false;
@@ -1433,11 +1468,6 @@ router.post('/garage/action/start', async (req, res) => {
       if (toolRes && toolRes.player) toolPlayer = toolRes.player;
     }
 
-    const activeClass = await resolveSessionActiveClass(req);
-    const classSettings = await getEffectiveClassSettings(activeClass);
-    const complexityMult = (classSettings && classSettings.complexityMultiplier) || 1;
-    const requiredStreak = Math.max(1, Math.ceil(check.requiredStreak * complexityMult));
-
     // Question bypass still runs one confirm prompt per required skill-check answer (like Job).
     const shouldBypassQuiz =
       Boolean(classSettings && classSettings.allPlayersQuizBypass) ||
@@ -1445,8 +1475,8 @@ router.post('/garage/action/start', async (req, res) => {
     if (shouldBypassQuiz) {
       const isTeacherPrompt = Boolean(res.locals.isTeacher);
       const questions = [];
-      for (let i = 0; i < requiredStreak; i++) {
-        questions.push(makeTeacherGarageQuestion(pendingAction, isTeacherPrompt, i, requiredStreak));
+      for (let i = 0; i < questionsNeeded; i++) {
+        questions.push(makeTeacherGarageQuestion(pendingAction, isTeacherPrompt, startProgress + i, requiredStreak));
       }
       const sessionId = crypto.randomBytes(12).toString('hex');
       req.session.activeQuiz = {
@@ -1454,7 +1484,7 @@ router.post('/garage/action/start', async (req, res) => {
         teacherMode: true,
         isTeacherPrompt,
         requiredStreak,
-        correctStreak: 0,
+        correctStreak: startProgress,
         currentIndex: 0,
         scope: null,
         questions,
@@ -1471,7 +1501,7 @@ router.post('/garage/action/start', async (req, res) => {
           resumed: false,
           sessionId,
           requiredStreak,
-          correctStreak: 0,
+          correctStreak: startProgress,
           scope: null,
           question: sanitizeQuestionForClient(questions[0]),
           brokeTool,
@@ -1480,14 +1510,14 @@ router.post('/garage/action/start', async (req, res) => {
         });
       });
     }
-    let preparedBundle = await collectQuestionsForQuiz(req, requiredStreak, {
+    let preparedBundle = await collectQuestionsForQuiz(req, questionsNeeded, {
       activeClass,
       classSettings,
     });
     // Local sources may return fewer questions than requiredStreak; recycle like before.
     if (preparedBundle.source === 'local' && preparedBundle.questions.length > 0) {
       const recycled = [];
-      for (let i = 0; i < requiredStreak; i++) {
+      for (let i = 0; i < questionsNeeded; i++) {
         recycled.push(preparedBundle.questions[i % preparedBundle.questions.length]);
       }
       preparedBundle = {
@@ -1507,7 +1537,7 @@ router.post('/garage/action/start', async (req, res) => {
     req.session.activeQuiz = {
       sessionId,
       requiredStreak,
-      correctStreak: 0,
+      correctStreak: startProgress,
       currentIndex: 0,
       scope: preparedBundle.scope,
       questions: preparedBundle.questions,
@@ -1525,7 +1555,7 @@ router.post('/garage/action/start', async (req, res) => {
         resumed: false,
         sessionId,
         requiredStreak,
-        correctStreak: 0,
+        correctStreak: startProgress,
         scope: preparedBundle.scope || null,
         question: sanitizeQuestionForClient(preparedBundle.questions[0]),
         brokeTool,
@@ -1603,6 +1633,7 @@ router.post('/quiz/answer', async (req, res) => {
         let player = null;
         let count = null;
         let brokeItem = false;
+        let fubar = false;
         if (pendingAction) {
           const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
           if (!execRes.ok) {
@@ -1613,6 +1644,7 @@ router.post('/quiz/answer', async (req, res) => {
           player = execRes.player;
           count = execRes.count ?? null;
           brokeItem = Boolean(execRes.brokeItem);
+          fubar = Boolean(execRes.fubar);
         }
 
         const result = await mergeCareerQuizTick(playerService, db, userId, {
@@ -1620,12 +1652,18 @@ router.post('/quiz/answer', async (req, res) => {
           done: true,
           passed: true,
           brokeItem,
+          fubar,
           correctStreak: active.correctStreak,
           requiredStreak: active.requiredStreak,
           count,
           player,
         }, { deferDayEnd: true, settleOvernight: true });
         return req.session.save(() => res.json(result));
+      }
+
+      const pendingRepair = active.pendingAction;
+      if (pendingRepair && pendingRepair.isRepair && pendingRepair.partUid) {
+        await playerService.saveRepairProgress(db, userId, pendingRepair.partUid, active.correctStreak);
       }
 
       const nextQ = active.questions[active.currentIndex];
@@ -1638,6 +1676,20 @@ router.post('/quiz/answer', async (req, res) => {
         requiredStreak: active.requiredStreak,
         nextQuestion: sanitizeQuestionForClient(nextQ),
       }, { deferDayEnd: true, settleOvernight: false });
+
+      // A repair that is still unfinished stops when the answer puts the clock past midnight.
+      // Progress stays on the part; only a failed answer clears it.
+      if (pendingRepair && pendingRepair.isRepair && careerHourCrossedMidnight(result)) {
+        req.session.activeQuiz = null;
+        const settled = await mergeCareerQuizTick(playerService, db, userId, {
+          ...result,
+          done: true,
+          passed: false,
+          interrupted: true,
+          nextQuestion: undefined,
+        }, { deferDayEnd: true, settleOvernight: true, skipHour: true });
+        return req.session.save(() => res.json(settled));
+      }
       return req.session.save(() => res.json(result));
     }
 
@@ -1651,6 +1703,7 @@ router.post('/quiz/answer', async (req, res) => {
       done: true,
       passed: false,
       brokeItem: Boolean(failRes.brokeItem),
+      fubar: Boolean(failRes.fubar),
       brokenPartName: failRes.brokenPartName || null,
       correctStreak: active.correctStreak,
       requiredStreak: active.requiredStreak,

@@ -39,6 +39,13 @@ import {
   getFaceSpaceChassisSellPrice,
   getRequiredQuestions,
   previewGarageActionQuestions,
+} from './parts-data.js';
+import {
+  partDamageLabel,
+  previewRepairQuestionsForPart,
+  repairQuestionLabel,
+} from './part-condition.js';
+import {
   getToolEffectLabel,
   getAllInstalledParts,
   getInstalledPartsForSlot,
@@ -6511,7 +6518,13 @@ export class CanvasMenuUI {
           ...(vm.listedParts || []),
         ];
         const reqQs = previewGarageActionQuestions(def.complexity, 'remove', invForTools, complexityMult);
-        const inPlaceQs = previewGarageActionQuestions(def.complexity, 'repair_installed', invForTools, complexityMult);
+        const inPlacePlan = previewRepairQuestionsForPart({
+          complexity: def.complexity,
+          action: 'repair_installed',
+          inventory: invForTools,
+          complexityMultiplier: complexityMult,
+          part: inst,
+        });
         const cardH = viewOnly ? 104 : (inst.broken ? 198 : 154);
         // Scroll target for keyboard/gamepad focus: the whole card (plus the section header for the first card).
         const cardBounds = idx === 0 ? { y: curY - 22, h: cardH + 22 } : { y: curY, h: cardH };
@@ -6538,7 +6551,7 @@ export class CanvasMenuUI {
         ctx.font = FONT.SMALL;
         ctx.fillStyle = inst.broken ? COL.red : q.color;
         ctx.fillText(
-          this._fitText(ctx, inst.broken ? `[${q.label}] • BROKEN` : `[${q.label} QUALITY]`, tw),
+          this._fitText(ctx, inst.broken ? `[${q.label}] • ${partDamageLabel(inst)}` : `[${q.label} QUALITY]`, tw),
           tx,
           curY + 30
         );
@@ -6573,7 +6586,7 @@ export class CanvasMenuUI {
               y: curY + 150,
               w: innerW - 14,
               h: DIM.TAB_H,
-              label: `REPAIR IN-PLACE (${inPlaceQs}Q)`,
+              label: repairQuestionLabel(inPlacePlan, { inPlace: true }),
               variant: 'gold',
               font: FONT.SMALL,
               focusId,
@@ -6660,7 +6673,7 @@ export class CanvasMenuUI {
 
         ctx.font = FONT.SMALL;
         ctx.fillStyle = pInst.broken ? COL.red : q.color;
-        ctx.fillText(pInst.broken ? `[${q.label}] • BROKEN` : `[${q.label} QUALITY]`, tx, curY + 30);
+        ctx.fillText(pInst.broken ? `[${q.label}] • ${partDamageLabel(pInst)}` : `[${q.label} QUALITY]`, tx, curY + 30);
 
         ctx.fillStyle = '#a8c4e8';
         this._drawWrappedText(ctx, formatEffectsSummary(pDef.effects, pInst.quality, pDef.weight, pDef.id), tx, curY + 52, tw, 20, 2);
@@ -6672,19 +6685,20 @@ export class CanvasMenuUI {
             ...(vm.listedParts || []),
           ];
           if (pInst.broken) {
-            const repairQs = previewGarageActionQuestions(
-              pDef.complexity,
-              'repair_inventory',
-              invForTools,
-              complexityMult
-            );
+            const repairPlan = previewRepairQuestionsForPart({
+              complexity: pDef.complexity,
+              action: 'repair_inventory',
+              inventory: invForTools,
+              complexityMultiplier: complexityMult,
+              part: pInst,
+            });
             this._drawButton(ctx, {
               id: `garage-insp-inv-${idx}`,
               x: clip.x + 8,
               y: curY + 106,
               w: innerW - 14,
               h: DIM.TAB_H,
-              label: `REPAIR (${repairQs}Q CHECK)`,
+              label: repairQuestionLabel(repairPlan),
               variant: 'gold',
               font: FONT.SMALL,
               focusId,
@@ -7110,7 +7124,7 @@ export class CanvasMenuUI {
           const flags = [
             `[${q.label}]`,
             def.slot === 'tool' ? 'TOOL' : null,
-            p.broken ? 'BROKEN' : null,
+            p.broken ? partDamageLabel(p) : null,
             entry.isListed ? 'QUEUED • 50%/DAY' : null,
           ].filter(Boolean).join(' • ');
           ctx.fillText(this._fitText(ctx, flags, iw), ix, cy + 38);

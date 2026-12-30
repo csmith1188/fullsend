@@ -128,6 +128,7 @@ import {
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
 import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH, WORLD_POIS } from './world-pois.js';
+import { markPartRepaired } from './part-condition.js';
 import {
   tradeUpPreview,
   listContainers,
@@ -2152,7 +2153,9 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
         });
       }
       notices.garage = startRes.brokeItem
-        ? `Repair in-place completed, but ${partName} broke and stayed installed!`
+        ? (startRes.fubar
+          ? `Repair in-place completed, but ${partName} went FUBAR and stayed installed!`
+          : `Repair in-place completed, but ${partName} broke and stayed installed!`)
         : '';
       return;
     }
@@ -2456,22 +2459,30 @@ async function handleQuizAnswer(choiceIdx) {
     quizState.choices = [];
     quizState.cancelLabel = 'CONTINUE';
 
-    if (res.passed && res.brokeItem) {
+    if (res.interrupted) {
       audio.playMenuError();
-      quizState.resultNotice = `PASSED, BUT ${session.partName} BROKE during in-place repair and stayed broken!`;
+      quizState.resultNotice = 'PAST MIDNIGHT. REPAIR STOPPED. PROGRESS SAVED.';
+    } else if (res.passed && res.brokeItem) {
+      audio.playMenuError();
+      quizState.resultNotice = res.fubar
+        ? `PASSED, BUT ${session.partName} WENT FUBAR during in-place repair and stayed installed!`
+        : `PASSED, BUT ${session.partName} BROKE during in-place repair and stayed broken!`;
     } else if (res.passed) {
       audio.playMenuSuccess();
       quizState.resultNotice = `SKILL CHECK PASSED! ${session.actionLabel} succeeded!`;
     } else if (res.brokeItem) {
       audio.playMenuError();
+      const dmg = res.fubar ? 'WENT FUBAR' : 'BROKE';
       quizState.resultNotice = session.action === 'breakdown'
-        ? `FAILED! ${res.brokenPartName || 'A part on the rig'} BROKE on the rig (needs repair)!`
-        : `FAILED! ${session.partName} BROKE and was sent to inventory (needs repair)!`;
+        ? `FAILED! ${res.brokenPartName || 'A part on the rig'} ${dmg} on the rig (needs repair)!`
+        : `FAILED! ${session.partName} ${dmg} and was sent to inventory (needs repair)!`;
     } else {
       audio.playMenuError();
       quizState.resultNotice = session.action === 'breakdown'
         ? 'FAILED! Break down aborted (all parts survived intact).'
-        : `FAILED! ${session.actionLabel} failed (part survived intact).`;
+        : session.isRepair
+          ? `FAILED! ${session.actionLabel} failed. Repair progress reset.`
+          : `FAILED! ${session.actionLabel} failed (part survived intact).`;
     }
 
     if (activeQuizCallback) activeQuizCallback(res);
@@ -3704,7 +3715,9 @@ function findStorePartByUid(uid, worldBuild = worldDriveBuild) {
 function syncWorldBrokenUidToStore(uid, broken = true, worldBuild = worldDriveBuild) {
   if (!uid || !worldBuild || worldBuild.isMinivan) return;
   const storeInst = findStorePartByUid(uid, worldBuild);
-  if (storeInst) storeInst.broken = Boolean(broken);
+  if (!storeInst) return;
+  if (broken) storeInst.broken = true;
+  else markPartRepaired(storeInst);
 }
 
 function collectBrokenPartUidsFromBuild(build) {
@@ -3724,6 +3737,19 @@ function collectBrokenPartUidsFromBuild(build) {
   return uids;
 }
 
+function copyBrokenConditionFromStore(liveBuild, storeBuild) {
+  if (!liveBuild || !storeBuild) return;
+  const storeParts = getAllInstalledParts(storeBuild);
+  for (const inst of getAllInstalledParts(liveBuild)) {
+    const src = storeParts.find((p) => p && p.uid === inst.uid);
+    if (!src || !src.broken) continue;
+    inst.broken = true;
+    if (src.fubar) inst.fubar = true;
+    else delete inst.fubar;
+    if (src.repairProgress) inst.repairProgress = src.repairProgress;
+  }
+}
+
 async function persistWorldBrokenParts(uids) {
   if (!worldDriveBuild || worldDriveBuild.isMinivan) return;
   const list = Array.isArray(uids) ? uids.filter((u) => typeof u === 'string' && u.length > 0) : [];
@@ -3733,6 +3759,7 @@ async function persistWorldBrokenParts(uids) {
     // Keep worldDriveBuild pointing at the refreshed store build after server apply.
     const refreshed = playerStore.getBuilds().find((b) => b && b.id === worldDriveBuild.id);
     if (refreshed) worldDriveBuild = refreshed;
+    copyBrokenConditionFromStore(gameState.player && gameState.player.liveBuild, worldDriveBuild);
   } catch (err) {
     console.error('Failed to persist world broken parts', err);
     for (const uid of list) syncWorldBrokenUidToStore(uid, true);
@@ -3748,6 +3775,9 @@ async function persistWorldP2BrokenParts({ keepFence = false } = {}) {
   if (uids.length === 0) return;
   try {
     await playerStore.commitBrokenParts(worldDriveP2Build.id, uids);
+    const refreshed = playerStore.getBuilds().find((b) => b && b.id === worldDriveP2Build.id);
+    if (refreshed) worldDriveP2Build = refreshed;
+    copyBrokenConditionFromStore(p2.liveBuild, worldDriveP2Build);
   } catch (err) {
     console.error('Failed to persist Player 2 world broken parts', err);
     for (const uid of uids) syncWorldBrokenUidToStore(uid, true, worldDriveP2Build);
@@ -3811,10 +3841,10 @@ function repairWorldFenceBrokenParts() {
       const slot = parts[key];
       if (Array.isArray(slot)) {
         for (const inst of slot) {
-          if (inst && inst.uid === uid) inst.broken = false;
+          if (inst && inst.uid === uid) markPartRepaired(inst);
         }
       } else if (slot && slot.uid === uid) {
-        slot.broken = false;
+        markPartRepaired(slot);
       }
     }
     syncWorldBrokenUidToStore(uid, false);
@@ -3837,7 +3867,7 @@ function syncWorldRepairToLiveCars(uid) {
     if (!parts) continue;
     const inst = Object.values(parts).flat().find((p) => p && p.uid === uid && p.broken);
     if (!inst) continue;
-    inst.broken = false;
+    markPartRepaired(inst);
     recomputeWorldPlayerFromLiveBuild(racer);
   }
   if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.delete(uid);
@@ -4227,7 +4257,7 @@ function cargoGridItem(state, item, loaded) {
     inspect: [
       item.name,
       item.quality ? String(item.quality) : '',
-      item.broken ? 'BROKEN' : '',
+      item.fubar ? 'FUBAR' : (item.broken ? 'BROKEN' : ''),
       loaded ? 'IN THIS CONTAINER' : 'LOOSE',
       `${item.cargo || 1} CARGO`,
       loaded ? 'SELECT TO UNLOAD' : 'SELECT TO LOAD',
@@ -4479,8 +4509,8 @@ function buildTradeInventory(state) {
       label: preview && preview.ok ? 'TRADE UP' : 'LOAD 3 PARTS',
       enabled: Boolean(preview && preview.ok),
       inspect: preview && preview.ok
-        ? [`REWARD: ${preview.label}`, 'THE THREE PARTS ARE SPENT']
-        : ['LOAD THREE LOOSE PARTS'],
+        ? [`REWARD: ${preview.label}`, 'BROKEN AND FUBAR PARTS COUNT', 'THE THREE PARTS ARE SPENT']
+        : ['LOAD THREE LOOSE PARTS, INCLUDING BROKEN OR FUBAR'],
     },
     selectedKey: gameState.tradeTarget != null ? `slot-${gameState.tradeTarget}` : null,
   };
@@ -4520,6 +4550,7 @@ function buildRepairInventory(state) {
       name: def.name,
       quality: inst.quality,
       broken: true,
+      fubar: Boolean(inst.fubar),
       buildId: build ? build.id : null,
       inPlace: Boolean(build),
       price,
@@ -4527,10 +4558,12 @@ function buildRepairInventory(state) {
       inspect: [
         def.name,
         String(inst.quality || 'STANDARD'),
+        inst.fubar ? 'FUBAR' : 'BROKEN',
         build ? `ON ${build.name}` : 'IN INVENTORY',
         `${build ? 'REPAIR IN PLACE' : 'REPAIR'} ${price != null ? `$${price.toLocaleString()}` : '...'}`,
+        inst.fubar ? 'SHOP PRICE IS THE NORMAL BROKEN RATE' : '',
         build ? 'STAYS INSTALLED' : 'STAYS IN INVENTORY',
-      ],
+      ].filter(Boolean),
     });
   };
   if (!selected || selected.key === 'inv') {
@@ -13083,6 +13116,9 @@ function loop(now) {
   const p2LiveThrottle = latestPad2 ? (latestPad2.throttle || 0) : 0;
   updateWrongWayAlert(gameState.player, frameDt);
   if (gameState.player2Active) updateWrongWayAlert(gameState.player2, frameDt);
+  gameState.clockDaylight = careerUsesClockLighting()
+    ? daylightFactor(playerStore.getCareer())
+    : null;
   audio.updateRaceAudio(gameState, p1LiveThrottle, p2LiveThrottle, frameDt);
 
   // Touch chrome only when touch/tilt is the active last-input scheme.

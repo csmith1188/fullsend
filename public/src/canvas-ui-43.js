@@ -46,6 +46,13 @@ import {
   getFaceSpaceChassisSellPrice,
   getRequiredQuestions,
   previewGarageActionQuestions,
+} from './parts-data.js';
+import {
+  partDamageLabel,
+  previewRepairQuestionsForPart,
+  repairQuestionLabel,
+} from './part-condition.js';
+import {
   getToolEffectLabel,
   getInstalledPartsForSlot,
   buildOptionSlotCount,
@@ -1496,6 +1503,13 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     const mult = (vm.user && Number(vm.user.complexityMultiplier)) || 1;
     const toolPool = [...(vm.inventory || []), ...(vm.listedParts || [])];
     const checks = (def, action) => previewGarageActionQuestions(def.complexity, action, toolPool, mult);
+    const repairPlan = (def, action, part) => previewRepairQuestionsForPart({
+      complexity: def.complexity,
+      action,
+      inventory: toolPool,
+      complexityMultiplier: mult,
+      part,
+    });
     const canRemove = !vm.garageSpace || Boolean(vm.garageSpace.canRemovePart);
     const blocked = { OCCUPIED: 'REMOVE INSTALLED FIRST', DUPLICATE: 'ALREADY INSTALLED', OPTIONS_FULL: 'OPTION SLOTS FULL', TRAILER: 'ONE TRAILER ONLY' };
     const clip = { x: box.x + 3, y: box.y + 16, w: box.w - 6, h: box.h - 19 };
@@ -1508,7 +1522,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       const h = 42 + buttons.length * 19 + 2;
       this._drawSubPanel(ctx, clip.x + 1, y, w, h, part.broken ? '#361016' : COL.cardBg, part.broken ? COL.red : q.color);
       this._drawPartIconBox(ctx, clip.x + 5, y + 5, 24, def.id, part.broken ? COL.red : q.color, vm.assets);
-      this._partText(ctx, def, part.quality, { x: clip.x + 36, y: y + 4, w: w - 40, status: part.broken ? `${q.label} • BROKEN` : `${q.label} QUALITY`, statusColor: part.broken ? '#ff8080' : q.color });
+      this._partText(ctx, def, part.quality, { x: clip.x + 36, y: y + 4, w: w - 40, status: part.broken ? `${q.label} • ${partDamageLabel(part)}` : `${q.label} QUALITY`, statusColor: part.broken ? '#ff8080' : q.color });
       const bounds = first ? { y: y - 12, h: h + 12 } : { y, h };
       buttons.forEach((b, i) => this._drawButton(ctx, { ...b, x: clip.x + 5, y: y + 43 + i * 19, w: w - 8, h: 17, focusId, clip, scrollKey: 'garageInspector', scrollBounds: bounds }));
       return h + 4;
@@ -1524,7 +1538,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
         const buttons = [];
         if (!viewOnly) {
           buttons.push({ id: `garage-insp-remove-${idx}`, label: canRemove ? `REMOVE (${checks(def, 'remove')}Q CHECK)` : 'NO ROOM TO REMOVE', variant: canRemove ? 'danger' : 'secondary', onClick: () => vm.actions.removePart(slot.key, inst.uid) });
-          if (inst.broken) buttons.push({ id: `garage-insp-repair-${idx}`, label: `REPAIR IN-PLACE (${checks(def, 'repair_installed')}Q)`, variant: 'gold', onClick: () => vm.actions.repairInstalledPart(slot.key, inst.uid) });
+          if (inst.broken) buttons.push({ id: `garage-insp-repair-${idx}`, label: repairQuestionLabel(repairPlan(def, 'repair_installed', inst), { inPlace: true }), variant: 'gold', onClick: () => vm.actions.repairInstalledPart(slot.key, inst.uid) });
         }
         y += card(inst, y, idx === 0, buttons);
       });
@@ -1542,7 +1556,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
         const buttons = [];
         if (!viewOnly) {
           const id = `garage-insp-inv-${idx}`;
-          if (part.broken) buttons.push({ id, label: `REPAIR (${checks(def, 'repair_inventory')}Q CHECK)`, variant: 'gold', onClick: () => vm.actions.repairPart(part.uid) });
+          if (part.broken) buttons.push({ id, label: repairQuestionLabel(repairPlan(def, 'repair_inventory', part)), variant: 'gold', onClick: () => vm.actions.repairPart(part.uid) });
           else {
             const rules = checkPartInstall(def, build, part.quality);
             buttons.push({ id, label: rules.ok ? `INSTALL (${checks(def, 'install')}Q CHECK)` : (blocked[rules.code] || 'CANNOT INSTALL'), disabled: !rules.ok, onClick: () => vm.actions.installPart(slot.key, part.uid) });
@@ -1658,7 +1672,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       this._drawSubPanel(ctx, x, y, w, cardH, listed ? '#112a3d' : part.broken ? '#361016' : COL.cardBg, listed ? '#38d86b' : part.broken ? COL.red : '#5f86c9');
       this._drawPartIconBox(ctx, x + 4, y + 5, 24, def.id, q.color, vm.assets);
       this._text(ctx, `+$${price}`, x + w - 5, y + 5, COL.green, { align: 'right' });
-      const status = [q.label, def.slot === 'tool' ? 'TOOL' : '', part.broken ? 'BROKEN' : '', queued].filter(Boolean).join(' • ');
+      const status = [q.label, def.slot === 'tool' ? 'TOOL' : '', part.broken ? partDamageLabel(part) : '', queued].filter(Boolean).join(' • ');
       this._partText(ctx, def, part.quality, { x: x + 34, y: y + 5, w: w - 38, titleW: w - 74, status, statusColor: part.broken ? '#ff8080' : q.color });
       button(listed ? 'CANCEL LISTING' : `LIST ${def.slot === 'tool' ? 'TOOL' : 'PART'} (+$${price})`, {
         variant: listed ? 'danger' : 'secondary', onClick: () => (listed ? vm.actions.cancelPartSale(part, def) : vm.actions.listPartForSale(part, def)),

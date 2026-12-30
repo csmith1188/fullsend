@@ -163,6 +163,7 @@ export function cargoContents(state, key) {
         quality: part.quality,
         cargo: PART_CARGO_COST,
         broken: Boolean(part.broken),
+        fubar: Boolean(part.broken && part.fubar),
       });
     }
   }
@@ -265,6 +266,7 @@ export function looseCargoItems(state) {
       quality: part.quality,
       cargo: PART_CARGO_COST,
       broken: Boolean(part.broken),
+      fubar: Boolean(part.broken && part.fubar),
       trailer: isTrailerDef(def),
     });
   }

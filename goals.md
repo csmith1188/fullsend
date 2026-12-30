@@ -1,28 +1,18 @@
-- traction stat? how different is plan specs from current code?
-- cars will always finish first, unless they die. this is the balancing tradeoff
-- therefore, more dirt/intregity/climb resistance
-- then more tests in race lab
-
 # Test
-- Wall remove/height
 - Add bots
 
 # Bugs
 - Login tab behavior
-- Lagging when finishing a race
+- Lagging when finishing a race. Checking entire race even when forfeited.
 
 # Parts
-- add parts in from return (tires, yse, cage effects)
-- LSD
+- Armor effects, directional
+- LSD / SYE
 - Selectable locker
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
 - Midi/Soundfont. Read channel for game effects
-
-- Fubar parts. Can't be repaired. Only replaced. Dusty recycles fubar. Could get expensive.
-
-- crickets at night
 
 - Debug. enter "pratice"
 - Balance parts prices.
@@ -40,6 +30,8 @@
 
 - Traffic and NPC schedules
 - Winning more contests raises noteriarity, increases traffic to track, earning more passive income.
+
+- Mark Dyno (import some tools from rig-lab into game, compare to config on last visit)
 
 - Dialogoue graphics/windows and exposition cutscenes
 - Racers should also guide you into building
@@ -173,6 +165,8 @@ Just don't do it. Keep going. We're counting on you.
 
 [This is not thematic exposition. I'm telling you -- the player -- that this game lets you make a lot of mistakes and punishes you for them. Your successes will turn into resouces to make the game easier, so keep playing.]
 
+
+
 First garage entry
 - No car in Cedar Valley has all of its original parts.
 - If you don't know how to drive manual, you'll have to get an automatic transmission online or at the store.
@@ -203,6 +197,12 @@ Cedar Valley Garage will sponsor you for one year.
 If you haven't won a championship by then, I'm selling the place.
 Then I'm packing up and moving to the Keyes.
 Do us proud.
+
+Goons
+- Cedar Valley Garage/Track is prime real estate for a new Rainforest.com warehouse
+- Bossman is under pressure to sell
+- Gaining noteriety increases this pressure
+- Chase cutscene of goons trying to break your car
 
 # Sources
 https://freesound.org/people/GregorQuendel/sounds/481781/

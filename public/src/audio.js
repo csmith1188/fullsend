@@ -3,7 +3,7 @@
 // race SFX (gear shifts, countdown, impact bangs/crashes, explosion), and 16-bit menu chimes.
 
 import { SURFACE_TYPES } from './track-data.js';
-import { RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC } from './config.js';
+import { RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC, WEATHER_MODES, blendDaylight } from './config.js';
 import { GridRevs, GRID_IDLE_RPM } from './grid-revs.js';
 import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
 import { normalizeSoundEmitterDef, soundEmitterGain } from './sound-emitters.js';
@@ -28,10 +28,31 @@ const MAX_HEAR_DIST = 195;
 const MAX_EMITTER_VOICES = 6;
 const EMITTER_BASE_GAIN = 0.55;
 const SOUND_EMITTER_URL = 'assets/sounds/';
+const NIGHT_CRICKET_URL = 'assets/sounds/night-crickets.wav';
+// Soft bed under the engine. The loop itself is already a quiet outdoor mix.
+const NIGHT_CRICKET_GAIN = 0.22;
+// Headlights come on below this daylight (blendDaylight). Crickets swell from there to full night.
+const NIGHT_CRICKET_HEADLIGHT_DAYLIGHT = 0.82;
 // WebKit audio lifecycle regressions: bugs.webkit.org/show_bug.cgi?id=291892,
 // 295518, 263627, and 273511.
 const AUDIO_OPERATION_TIMEOUT_MS = 1800;
 const AUDIO_CLOCK_STALL_MS = 1200;
+
+/**
+ * 0..1 cricket level for Cedar Valley. Plays only on a dry clear night, while
+ * driving or paused on the master map, once the clock lighting would turn headlights on.
+ * `daylight` is daylightFactor (1 day, 0 night).
+ */
+export function nightCricketLevel({ sessionMode, mode, weather, daylight } = {}) {
+  if (sessionMode !== 'WORLD') return 0;
+  if (mode !== 'RACING' && mode !== 'PAUSED') return 0;
+  if ((weather || 'clear') !== 'clear') return 0;
+  if (!Number.isFinite(daylight)) return 0;
+  const lighting = blendDaylight(WEATHER_MODES.clear, daylight, 1);
+  if (!lighting.headlights) return 0;
+  const intoNight = (NIGHT_CRICKET_HEADLIGHT_DAYLIGHT - daylight) / 0.55;
+  return Math.max(0, Math.min(1, intoNight));
+}
 
 const RADIO_CLIP_IDS = [
   'racer-is-out',
@@ -871,6 +892,9 @@ export class RetroAudioEngine {
     this.emitterVoices = new Map(); // emitter index -> { src, gain, panner, buffer }
     this.emitterDefsSource = null;
     this.emitterDefs = [];
+    this.cricketBuffer = null;
+    this.cricketLoad = null;
+    this.cricketVoice = null;
 
     this.muted = false;
     this.settingsPersistence = null;
@@ -955,6 +979,7 @@ export class RetroAudioEngine {
       this.pageHidden = document.hidden;
       if (this.pageHidden) {
         if (this.ctx) this.silenceEngines(0.02);
+        this.stopNightCrickets(0.02);
         this._pauseBgm(false);
         this._suspendRadioPlayback();
         return;
@@ -1496,6 +1521,7 @@ export class RetroAudioEngine {
     this._persistSettings();
     if (this.muted) {
       this.stopRadio();
+      this.stopNightCrickets(0.04);
     }
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.42, this.ctx.currentTime, 0.02);
@@ -2763,8 +2789,75 @@ export class RetroAudioEngine {
     }
   }
 
+  _loadNightCrickets() {
+    if (this.cricketBuffer || this.cricketLoad || !this.ctx || typeof fetch !== 'function') return;
+    const ctx = this.ctx;
+    this.cricketLoad = fetch(NIGHT_CRICKET_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((arr) => (arr ? ctx.decodeAudioData(arr) : null))
+      .then((buf) => {
+        this.cricketBuffer = buf || null;
+      })
+      .catch(() => {
+        this.cricketBuffer = null;
+      })
+      .finally(() => {
+        this.cricketLoad = null;
+      });
+  }
+
+  stopNightCrickets(timeConst = 0.12) {
+    const voice = this.cricketVoice;
+    if (!voice) return;
+    this.cricketVoice = null;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    voice.gain.gain.setTargetAtTime(0, now, timeConst);
+    try {
+      voice.src.stop(now + timeConst * 6);
+    } catch {
+      // Ignore an already-stopped source
+    }
+  }
+
+  _updateNightCrickets(gameState) {
+    const level = nightCricketLevel({
+      sessionMode: gameState && gameState.sessionMode,
+      mode: gameState && gameState.mode,
+      weather: gameState && gameState.weather,
+      daylight: gameState && gameState.clockDaylight,
+    });
+    const audible =
+      level > 0.001 &&
+      !this.muted &&
+      !this.pageHidden &&
+      this.ctx &&
+      this.ctx.state === 'running';
+    if (!audible) {
+      this.stopNightCrickets();
+      return;
+    }
+    this._loadNightCrickets();
+    if (!this.cricketBuffer) return;
+    const now = this.ctx.currentTime;
+    if (!this.cricketVoice || this.cricketVoice.buffer !== this.cricketBuffer) {
+      this.stopNightCrickets(0.04);
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.cricketBuffer;
+      src.loop = true;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      src.connect(gain);
+      gain.connect(this.sfxBus || this.masterGain);
+      src.start(now);
+      this.cricketVoice = { src, gain, buffer: this.cricketBuffer };
+    }
+    this.cricketVoice.gain.gain.setTargetAtTime(level * NIGHT_CRICKET_GAIN, now, 0.35);
+  }
+
   updateRaceAudio(gameState, p1Throttle = 0, p2Throttle = 0, dt = 1 / 60) {
     this._worldDriveSilent = Boolean(gameState && gameState.sessionMode === 'WORLD');
+    this._updateNightCrickets(gameState);
     const healthNow = performance.now();
     if (this.ctx && !this.pageHidden && healthNow - this.lastHealthCheckAt >= 500) {
       this.lastHealthCheckAt = healthNow;
