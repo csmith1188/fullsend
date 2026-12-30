@@ -2526,6 +2526,7 @@ router.post('/races/tournament/select-build', async (req, res) => {
       userId,
       tournamentId: req.body?.tournamentId,
       buildIdx: req.body?.buildIdx,
+      playerNum: Number(req.body?.playerNum) === 2 ? 2 : 1,
     });
     return sendSettlementResult(res, result);
   } catch (err) {

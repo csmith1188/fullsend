@@ -305,17 +305,16 @@ export class PrivateRaceRoom {
   }
 
   _commitBrokenPartsNow() {
-    if (this.descriptor.player2Active || !this.dbGet || !this.dbRun || this.userId == null) {
+    if (!this.dbGet || !this.dbRun || this.userId == null) {
       return Promise.resolve(null);
     }
-    const p1 = this.sim && this.sim.p1;
-    if (!p1 || !Array.isArray(p1.brokenPartUids) || p1.brokenPartUids.length === 0) {
-      return Promise.resolve(null);
-    }
-    const hasNew = p1.brokenPartUids.some((uid) => uid && !this._committedBreakUids.has(uid));
+    // Both split-screen cars belong to this user; part uids are unique across builds.
+    const uidsToCommit = [this.sim && this.sim.p1, this.descriptor.player2Active && this.sim && this.sim.p2]
+      .flatMap((r) => (r && Array.isArray(r.brokenPartUids) ? r.brokenPartUids : []));
+    if (uidsToCommit.length === 0) return Promise.resolve(null);
+    const hasNew = uidsToCommit.some((uid) => uid && !this._committedBreakUids.has(uid));
     if (!hasNew) return this._breakCommitChain;
 
-    const uidsToCommit = [...p1.brokenPartUids];
     this._breakCommitChain = this._breakCommitChain.then(async () => {
       try {
         const db = { get: this.dbGet, run: this.dbRun, all: this.dbAll };
@@ -349,23 +348,21 @@ export class PrivateRaceRoom {
   }
 
   _emitBrokenPartEvents() {
-    const sentSockets = new Set();
-    let p1BrokePart = false;
+    let humanBrokePart = false;
     for (const racer of this.sim.racers) {
       if (racer.isHuman && Array.isArray(racer.brokenEvents) && racer.brokenEvents.length > 0) {
         const events = racer.brokenEvents.splice(0, racer.brokenEvents.length);
         const key = racer.playerNum === 2 ? 'P2' : 'P1';
-        if (key === 'P1') p1BrokePart = true;
+        humanBrokePart = true;
         const client = this.clients.get(key);
-        if (client && client.connected && client.ws && !sentSockets.has(client.ws)) {
-          sentSockets.add(client.ws);
+        if (client && client.connected && client.ws) {
           sendJson(client.ws, { type: 'part_broken', racerId: key, events });
         }
       } else if (!racer.isHuman && Array.isArray(racer.brokenEvents) && racer.brokenEvents.length > 0) {
         racer.brokenEvents.length = 0;
       }
     }
-    if (p1BrokePart) {
+    if (humanBrokePart) {
       this._commitBrokenPartsNow();
     }
   }

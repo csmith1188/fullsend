@@ -594,6 +594,8 @@ function runBotCommand(args) {
 let worldPoiLatch = null;
 let masterMapDef = null;
 let worldDriveBuild = null;
+// Whose car the open world follows (see worldLeadRacer).
+let worldLeadNum = 1;
 // Player 2's open-world car (null until P2 picks one while leaving the garage).
 let worldDriveP2Build = null;
 // Integrity recorded on arrival at a track POI: { poiId, p1, p2, byBuild: { [buildId]: integrity } }.
@@ -1738,9 +1740,10 @@ mobileInput.setContextProvider(() => ({
 }));
 
 const onlineClient = new OnlineClient({
-  onPartBroken: (events) => {
+  onPartBroken: (events, racerId) => {
+    const playerNum = gameState.player2Active && racerId === 'P2' ? 2 : 1;
     for (const ev of events) {
-      pushPartBreakAlert(1, ev);
+      pushPartBreakAlert(playerNum, ev);
     }
   },
   onPlayerStateSync: (player, brokenParts) => {
@@ -1758,7 +1761,7 @@ const onlineClient = new OnlineClient({
       gameState.countdownTimer = msg.countdownTimer ?? 3;
       onlineClient.startInputPump(
         readOnlineInput,
-        gameState.player2Active ? readPlayer2Input : null
+        gameState.player2Active ? readOnlinePlayer2Input : null
       );
       finishRaceLoading();
     } else {
@@ -3406,6 +3409,10 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
     buildIdx = null;
   }
   worldDriveBuild = build;
+  if (worldDriveP2Build && !worldDriveP2Build.isMinivan) {
+    // The saved copy: a race since then may have broken parts on it.
+    worldDriveP2Build = playerStore.getBuilds().find((b) => b && b.id === worldDriveP2Build.id) || worldDriveP2Build;
+  }
   worldPoiIntegrity = null;
   worldTimeTrialReturn = null;
   setCareerAwayFromGarage(true);
@@ -3459,6 +3466,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
     gameState.boulders = sim.boulders;
     gameState.particles = [];
     gameState.sessionMode = 'WORLD';
+    worldLeadNum = 1;
     gameState.totalLaps = Infinity;
     gameState.weather = worldWeather.id;
     gameState.isRain = Boolean(worldWeather.isRain);
@@ -3467,6 +3475,11 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
       // Back from a Time Trial: parked on that track's POI. createWorldSimulation restores the
       // integrity it had there from resume.p1 / resume.p2.
       worldPoiLatch = resume.poiId || null;
+      if (sim.p2 && resume.p2 && resume.p2.wrecked) {
+        sim.p2.exploded = true;
+        sim.p2.dnfReason = resume.p2.dnfReason;
+        nullifyWorldPlayerSpeed(sim.p2);
+      }
       gameState.worldStopPoi = null;
       gameState.worldStopEvent = null;
       gameState.worldStopP2HomeId = null;
@@ -3508,6 +3521,18 @@ function returnToGarageHub() {
   setHubRoom('main');
 }
 
+/** Out of bounds or wrecked players' cars on the master map. */
+function worldWreckedRacers() {
+  return [gameState.player, gameState.player2Active ? gameState.player2 : null].filter((r) => r && r.exploded);
+}
+
+/** The car the open world follows (clock, stops): Player 1's, or Player 2's once Player 1 is out. */
+function worldLeadRacer() {
+  const p = gameState.player;
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+  return p && p.exploded && p2 && !p2.exploded ? p2 : p;
+}
+
 function getWorldDriveLiveBuild() {
   return (gameState.player && gameState.player.liveBuild) || worldDriveBuild || null;
 }
@@ -3522,8 +3547,17 @@ function worldDriveNeedsTow() {
 }
 
 /**
+ * LEAVE at a stop becomes TOW HOME only when Player 1's own car can't drive on; a wrecked
+ * Player 2 is left out on the map (the pause menu still offers the tow).
+ */
+function worldStopNeedsTow() {
+  const p = gameState.player;
+  return Boolean(p && p.exploded) || buildIsDead(getWorldDriveLiveBuild(), p);
+}
+
+/**
  * Pause offers TOW HOME for a DEAD car anywhere, and inside the town fence (where the tow is
- * free) for any broken part. World stops still use worldDriveNeedsTow, so LEAVE stays LEAVE.
+ * free) for any broken part. World stops use worldStopNeedsTow, so LEAVE stays LEAVE.
  */
 function worldPauseOffersTow() {
   if (worldDriveNeedsTow()) return true;
@@ -3567,7 +3601,7 @@ function timeTrialReturnNeedsTow() {
   if (!worldTimeTrialReturn || !worldTimeTrialReturn.p1 || !worldDriveBuild) return false;
   if (timeTrialWentOob()) return true;
   if (worldDriveBuild.isMinivan) return false;
-  if (activeRaceSession && !activeRaceSession.settled && !gameState.player2Active) {
+  if (activeRaceSession && !activeRaceSession.settled) {
     // Soft-locked players get this run's damage back when it settles.
     if (playerStore.getCareer()?.softLocked) return false;
     // Breaks from this run may not have reached the save yet.
@@ -3608,13 +3642,13 @@ function confirmWorldPauseTowHome() {
 
 /** Leave a Cedar Valley stop for the open road, or by tow when the car is DEAD. */
 function leaveWorldStopOrTow() {
-  if (!worldDriveNeedsTow()) leaveWorldStop();
+  if (!worldStopNeedsTow()) leaveWorldStop();
   else if (worldPlayerInTownFence()) executeWorldTowHome();
   else confirmRedTow(() => executeWorldTowHome());
 }
 
 function worldStopLeaveButton() {
-  const tow = worldDriveNeedsTow();
+  const tow = worldStopNeedsTow();
   return {
     label: tow ? 'TOW HOME' : 'LEAVE',
     variant: tow && worldPlayerInTownFence() ? 'info' : 'danger',
@@ -3633,9 +3667,11 @@ function menuBackLeavesToWorld() {
   return false;
 }
 
+/** Whether a tow would be the free one: judged on the wrecked cars, or Player 1's when none is. */
 function worldPlayerInTownFence() {
-  const p = gameState.player;
-  return Boolean(p && isInTimeStop(p.x, p.y));
+  const wrecked = worldWreckedRacers();
+  const cars = wrecked.length > 0 ? wrecked : [gameState.player];
+  return cars.every((r) => Boolean(r && isInTimeStop(r.x, r.y)));
 }
 
 /** The store's current copy of the world car (worldDriveBuild goes stale after a server refresh). */
@@ -3646,8 +3682,10 @@ function getWorldDriveStoreBuild() {
   return worldDriveBuild;
 }
 
-function findStorePartByUid(uid) {
-  const build = getWorldDriveStoreBuild();
+function findStorePartByUid(uid, worldBuild = worldDriveBuild) {
+  const build = worldBuild === worldDriveBuild
+    ? getWorldDriveStoreBuild()
+    : playerStore.getBuilds().find((b) => b && worldBuild && b.id === worldBuild.id);
   if (!uid || !build || !build.parts) return null;
   const parts = build.parts;
   for (const key of Object.keys(parts)) {
@@ -3663,9 +3701,9 @@ function findStorePartByUid(uid) {
   return null;
 }
 
-function syncWorldBrokenUidToStore(uid, broken = true) {
-  if (!uid || !worldDriveBuild || worldDriveBuild.isMinivan) return;
-  const storeInst = findStorePartByUid(uid);
+function syncWorldBrokenUidToStore(uid, broken = true, worldBuild = worldDriveBuild) {
+  if (!uid || !worldBuild || worldBuild.isMinivan) return;
+  const storeInst = findStorePartByUid(uid, worldBuild);
   if (storeInst) storeInst.broken = Boolean(broken);
 }
 
@@ -3698,6 +3736,21 @@ async function persistWorldBrokenParts(uids) {
   } catch (err) {
     console.error('Failed to persist world broken parts', err);
     for (const uid of list) syncWorldBrokenUidToStore(uid, true);
+  }
+}
+
+/** Save Player 2's open-world damage. Parts broken inside the town fence are repaired for free. */
+async function persistWorldP2BrokenParts({ keepFence = false } = {}) {
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+  if (!p2 || !p2.liveBuild || !worldDriveP2Build || worldDriveP2Build.isMinivan) return;
+  const fence = gameState.worldFenceBrokenUids;
+  const uids = collectBrokenPartUidsFromBuild(p2.liveBuild).filter((uid) => keepFence || !(fence && fence.has(uid)));
+  if (uids.length === 0) return;
+  try {
+    await playerStore.commitBrokenParts(worldDriveP2Build.id, uids);
+  } catch (err) {
+    console.error('Failed to persist Player 2 world broken parts', err);
+    for (const uid of uids) syncWorldBrokenUidToStore(uid, true, worldDriveP2Build);
   }
 }
 
@@ -3909,6 +3962,7 @@ async function sendHomeAtMidnight({ fromQuiz = false } = {}) {
       const allBroken = collectBrokenPartUidsFromBuild(live);
       for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
       await persistWorldBrokenParts(allBroken);
+      await persistWorldP2BrokenParts({ keepFence: true });
     }
     returnToGarageHub();
     garage.syncUI();
@@ -3924,6 +3978,7 @@ async function executeWorldTowHome({ inTown = worldPlayerInTownFence() } = {}) {
   if (inTown) {
     // Blue tow: free-repair fence breaks only; parts broken outside the fence stay broken.
     // Fence breaks are never sent to the server, so only the outside-fence ones get persisted.
+    await persistWorldP2BrokenParts();
     const repaired = repairWorldFenceBrokenParts();
     const stayBroken = collectBrokenPartUidsFromBuild(live);
     await persistWorldBrokenParts(stayBroken);
@@ -3945,6 +4000,7 @@ async function executeWorldTowHome({ inTown = worldPlayerInTownFence() } = {}) {
   const allBroken = collectBrokenPartUidsFromBuild(live);
   for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
   await persistWorldBrokenParts(allBroken);
+  await persistWorldP2BrokenParts({ keepFence: true });
   const tick = await flushWorldClock();
   // Red tow ends the day, unless the clock already rolled past midnight.
   try {
@@ -4073,6 +4129,16 @@ async function openWorldStop(poi) {
   menuNav.hubIdx = 0;
 
   if (poi.kind === 'garage') {
+    if (worldWreckedRacers().length > 0) {
+      // One player drove home while the other was out: both cars keep the damage from outside town.
+      worldPoiLatch = poi.id; // the world still runs while this saves: don't enter again
+      const fence = gameState.worldFenceBrokenUids;
+      await persistWorldBrokenParts(collectBrokenPartUidsFromBuild(getWorldDriveLiveBuild())
+        .filter((uid) => !(fence && fence.has(uid))));
+      await persistWorldP2BrokenParts();
+      if (gameState.mode === 'GARAGE_HUB') return; // an overlapping call got here first
+      garage.syncUI();
+    }
     worldPoiIntegrity = null;
     restoreGarageIntegrity(gameState.player);
     if (gameState.player2Active) restoreGarageIntegrity(gameState.player2);
@@ -5294,14 +5360,32 @@ function joinOnlineAnyTournament() {
   openOnlineLobby({ mode: 'tournament', anyEligible: true, scope });
 }
 
+/** True when every player's own car can start the next tournament round. */
+function tournamentCarsReady() {
+  return checkActiveBuildReady() && (!gameState.player2Active || Boolean(getPlayer2BuildInfo()));
+}
+
+/** True when there are enough race-ready cars at the track to replace every broken one. */
+function canCoverTournamentCars() {
+  return getTournamentBackupIndices().length >= (gameState.player2Active ? 2 : 1);
+}
+
+/** Pick a backup for each player whose car broke (Player 1 first), then start the round. */
 function promptTournamentBackupVehicle(t, nextRoundIdx) {
   const cup = (t && t.cup) || getCupById((t && t.cupId) || 'blue-square');
+  const p2On = Boolean(gameState.player2Active);
+  const p2Info = p2On ? getPlayer2BuildInfo() : null;
+  const forP2 = p2On && checkActiveBuildReady() && !p2Info;
   openVehicleSelectModal({
+    ...(p2On ? { badge: `PLAYER ${forP2 ? 2 : 1} • SELECT VEHICLE` } : {}),
+    playerNum: forP2 ? 2 : 1,
+    excludeBuildIdx: forP2 ? playerStore.getActiveIndex() : (p2Info ? p2Info.buildIdx : null),
     title: `BACKUP VEHICLE • ${cup.shortName} RD ${nextRoundIdx + 1}`,
     subtitle: 'YOUR CAR BROKE! SELECT A BACKUP VEHICLE TO CONTINUE THE TOURNAMENT',
     canGoToGarage: false,
     syncBuildOnSelect: false,
-    loadingOnSelect: true,
+    // Player 2 still has to pick after Player 1 when both cars broke.
+    loadingOnSelect: !p2On || forP2 || Boolean(p2Info),
     onSelect: async (nextIdx) => {
       if (t && t.tournamentId) {
         try {
@@ -5309,7 +5393,7 @@ function promptTournamentBackupVehicle(t, nextRoundIdx) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'same-origin',
-            body: JSON.stringify({ tournamentId: t.tournamentId, buildIdx: nextIdx }),
+            body: JSON.stringify({ tournamentId: t.tournamentId, buildIdx: nextIdx, playerNum: forP2 ? 2 : 1 }),
           });
           if (resp.ok) {
             const data = await resp.json();
@@ -5318,19 +5402,26 @@ function promptTournamentBackupVehicle(t, nextRoundIdx) {
               t.nextDescriptor = data.descriptor;
             }
           } else {
+            cancelRaceLoading();
             audio.playMenuError();
             return;
           }
         } catch (err) {
           console.error('Failed to switch tournament build:', err);
+          cancelRaceLoading();
           audio.playMenuError();
           return;
         }
-      } else {
+      } else if (!forP2) {
         await playerStore.selectBuild(nextIdx);
       }
+      if (forP2) gameState.player2BuildIdx = nextIdx;
       garage.syncUI();
       updateTournamentPlayerNames();
+      if (!tournamentCarsReady()) {
+        promptTournamentBackupVehicle(t, nextRoundIdx);
+        return;
+      }
       await startTournamentRound(nextRoundIdx);
     },
   });
@@ -5834,7 +5925,11 @@ async function postJsonWithTimeout(url, body, timeoutMs = 20000) {
 
 /** Where the world cars stand right now (taken when a Time Trial starts from a track POI). */
 function captureWorldReturn() {
-  const pose = (r) => (r ? { x: r.x, y: r.y, heading: r.heading, integrity: r.integrity } : null);
+  const pose = (r) => (r ? {
+    x: r.x, y: r.y, heading: r.heading, integrity: r.integrity, wrecked: Boolean(r.exploded), dnfReason: r.dnfReason || null,
+  } : null);
+  // A wrecked Player 2 stays out on the map: save the damage before the race replaces the world.
+  if (gameState.player2Active && gameState.player2 && gameState.player2.exploded) persistWorldP2BrokenParts();
   return {
     poiId: gameState.worldStopPoi ? gameState.worldStopPoi.id : null,
     p1: pose(gameState.player),
@@ -6129,7 +6224,7 @@ function showTournamentQuitResult(data, { onLeave = null } = {}) {
   const racesLeft = Array.isArray(data.quitRounds) ? data.quitRounds.length : 0;
   const payTag = payout > 0 ? ` (+$${payout.toLocaleString()})` : ' — NO PAYOUT';
   const brokenNames = Array.isArray(data.brokenParts)
-    ? data.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId)
+    ? data.brokenParts.map((bp) => resultPartName(bp))
     : [];
 
   const racerById = racerLookup(gameState.racers);
@@ -6195,14 +6290,28 @@ function getValidBuildIndices({ allowStowed = false } = {}) {
     .map(({ idx }) => idx);
 }
 
-/** Race-ready backups for the current tournament: limited to the race pool for POI tournaments. */
-function spareSwapNamesFrom(swaps) {
-  if (!Array.isArray(swaps)) return [];
-  return swaps
-    .map((sw) => sw && sw.installed && (sw.installed.name || PARTS_CATALOG[sw.installed.partId]?.name || sw.installed.partId))
-    .filter(Boolean);
+/** Part name for the results screen, led by its player in split screen ("P2 V8 ENGINE"). */
+function resultPartName(part, playerNum = part && part.playerNum) {
+  if (!part) return '';
+  const name = part.name || PARTS_CATALOG[part.partId]?.name || part.partId;
+  return name && playerNum ? `P${playerNum} ${name}` : (name || '');
 }
 
+function spareSwapNamesFrom(swaps) {
+  if (!Array.isArray(swaps)) return [];
+  return swaps.map((sw) => sw && resultPartName(sw.installed, sw.playerNum)).filter(Boolean);
+}
+
+/** What Pit Girl fixed this round: one part per car. */
+function pitGirlNameFrom(result) {
+  if (!result) return '';
+  const parts = Array.isArray(result.pitGirlRepairedParts) && result.pitGirlRepairedParts.length > 0
+    ? result.pitGirlRepairedParts
+    : [result.pitGirlRepairedPart];
+  return parts.map((part) => resultPartName(part)).filter(Boolean).join(' and ');
+}
+
+/** Race-ready backups for the current tournament: limited to the race pool for POI tournaments. */
 function getTournamentBackupIndices() {
   const pool = currentRacePool();
   const builds = playerStore.getBuilds();
@@ -6635,7 +6744,7 @@ function resetRaceInputLog(meta = null) {
 }
 
 function maybeCommitSinglePartBreak(uid) {
-  if (!uid || !isLoggedIn || gameState.player2Active) return;
+  if (!uid || !isLoggedIn) return;
   if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'TOURNAMENT' && gameState.sessionMode !== 'CONTEST') return;
   const sess = activeRaceSession;
   if (!sess || sess.settled || sess.liveAuthority) return;
@@ -6696,24 +6805,24 @@ function maybeCommitSinglePartBreak(uid) {
 }
 
 function flushBrokenPartsOnUnload() {
-  if (!isLoggedIn || gameState.player2Active) return;
+  if (!isLoggedIn) return;
   if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'TOURNAMENT' && gameState.sessionMode !== 'CONTEST') return;
   const sess = activeRaceSession;
   if (!sess || sess.settled || sess.liveAuthority) return;
-  const p = gameState.player;
-  if (!p || !Array.isArray(p.brokenPartUids) || p.brokenPartUids.length === 0) return;
+  const brokenPartUids = humanBrokenPartUids();
+  if (brokenPartUids.length === 0) return;
 
   let url = null;
   let payload = null;
   if (gameState.sessionMode === 'TIME_TRIAL' && sess.raceId) {
     url = '/api/races/time-trial/wreck';
-    payload = { raceId: sess.raceId, brokenPartUids: [...p.brokenPartUids] };
+    payload = { raceId: sess.raceId, brokenPartUids };
   } else if (gameState.sessionMode === 'TOURNAMENT' && sess.tournamentId) {
     url = '/api/races/tournament/wreck';
-    payload = { tournamentId: sess.tournamentId, round: sess.round, brokenPartUids: [...p.brokenPartUids] };
+    payload = { tournamentId: sess.tournamentId, round: sess.round, brokenPartUids };
   } else if (gameState.sessionMode === 'CONTEST' && sess.contestId) {
     url = '/api/races/contest/wreck';
-    payload = { contestId: sess.contestId, brokenPartUids: [...p.brokenPartUids] };
+    payload = { contestId: sess.contestId, brokenPartUids };
   }
   if (!url || !payload) return;
 
@@ -6736,12 +6845,14 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', flushBrokenPartsOnUnload);
 }
 
+/** Uids broken this race on the players' own cars (both of them in split screen). */
+function humanBrokenPartUids() {
+  return [gameState.player, gameState.player2Active ? gameState.player2 : null]
+    .flatMap((r) => (r && Array.isArray(r.brokenPartUids) ? r.brokenPartUids : []));
+}
+
 function maybeTriggerImmediateWreckBreakage() {
-  const p = gameState.player;
-  if (!p || !Array.isArray(p.brokenPartUids) || p.brokenPartUids.length === 0) return;
-  for (const uid of p.brokenPartUids) {
-    maybeCommitSinglePartBreak(uid);
-  }
+  for (const uid of humanBrokenPartUids()) maybeCommitSinglePartBreak(uid);
 }
 
 async function awaitPendingWreckBreakage(sess = activeRaceSession) {
@@ -7754,9 +7865,8 @@ async function startTournamentRound(roundIdx) {
     cancelRaceLoading();
     return;
   }
-  if (!checkActiveBuildReady()) {
-    const validBackups = getTournamentBackupIndices();
-    if (validBackups.length > 0) {
+  if (!tournamentCarsReady()) {
+    if (canCoverTournamentCars()) {
       promptTournamentBackupVehicle(gameState.tournament, roundIdx);
     } else {
       audio.playMenuError();
@@ -8165,7 +8275,6 @@ async function showFinishScreen(sortedRacers) {
       spareSwapNames.length > 0 ? `Swapped in spare ${spareSwapNames.join(', ')}` : '',
       pitGirlRepairedName ? `Pit Girl fixed your ${pitGirlRepairedName}!` : '',
     ].filter(Boolean).join('  •  ');
-    const stillReady = checkActiveBuildReady();
 
     let badge = 'FINISH';
     let rankTitle = 'FINISH';
@@ -8532,9 +8641,9 @@ async function showFinishScreen(sortedRacers) {
         ];
       } else {
         const nextRoundIdx = t.round + 1;
-        const needsBackupOrRepair = !stillReady && !isFinalRound;
-        const validBackupIndices = needsBackupOrRepair ? getTournamentBackupIndices() : [];
-        const canContinueWithBackup = validBackupIndices.length > 0;
+        const carsReady = tournamentCarsReady();
+        const needsBackupOrRepair = !carsReady && !isFinalRound;
+        const canContinueWithBackup = needsBackupOrRepair && canCoverTournamentCars();
         const hasNextDescriptor = Boolean(t.nextDescriptor && t.nextDescriptor.round === nextRoundIdx);
 
         if (isFinalRound) {
@@ -8560,8 +8669,8 @@ async function showFinishScreen(sortedRacers) {
           buttons.push({
             label: 'NEXT RACE',
             variant: 'active',
-            disabled: !stillReady || !hasNextDescriptor,
-            onClick: (stillReady && hasNextDescriptor) ? () => startTournamentRound(nextRoundIdx) : null,
+            disabled: !carsReady || !hasNextDescriptor,
+            onClick: (carsReady && hasNextDescriptor) ? () => startTournamentRound(nextRoundIdx) : null,
           });
           buttons.push({
             label: 'QUIT TOURNAMENT',
@@ -8728,7 +8837,7 @@ async function showFinishScreen(sortedRacers) {
   };
 
   let brokenNames = (sess && Array.isArray(sess.brokenParts) && sess.brokenParts.length > 0)
-    ? sess.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId)
+    ? sess.brokenParts.map((bp) => resultPartName(bp))
     : [];
 
   // Immediately render the provisional finish screen with ZERO delay (unverified until server responds)
@@ -8739,10 +8848,10 @@ async function showFinishScreen(sortedRacers) {
       : (sess && sess.liveAuthority && sess.liveError
         ? 'RETRYABLE_ERROR'
         : (needsServerVerify ? 'VERIFYING' : null)));
-  const livePitGirlName = sess?.liveReceipt?.pitGirlRepairedPart?.name || '';
+  const livePitGirlName = pitGirlNameFrom(sess?.liveReceipt);
   const liveSpareSwapNames = spareSwapNamesFrom(sess?.liveReceipt?.spareSwaps);
   const liveBrokenNames = Array.isArray(sess?.liveReceipt?.brokenParts) && sess.liveReceipt.brokenParts.length > 0
-    ? sess.liveReceipt.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId)
+    ? sess.liveReceipt.brokenParts.map((bp) => resultPartName(bp))
     : brokenNames;
   const initialPayloads = buildFinishPayloads({
     verificationStatus: liveStatus,
@@ -8859,7 +8968,7 @@ async function showFinishScreen(sortedRacers) {
     try {
       await awaitPendingWreckBreakage(sess);
       if (Array.isArray(sess.brokenParts) && sess.brokenParts.length > 0) {
-        brokenNames = sess.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+        brokenNames = sess.brokenParts.map((bp) => resultPartName(bp));
       }
 
       const resp = await fetch(pending.endpoint, {
@@ -8958,11 +9067,9 @@ async function showFinishScreen(sortedRacers) {
       if (rawBody.player) playerStore.applyServerState(rawBody.player);
       if (Array.isArray(rawBody.listings)) marketplace.applyServerListings(rawBody.listings);
       if (Array.isArray(rawBody.brokenParts)) {
-        brokenNames = rawBody.brokenParts.map((bp) => bp.name || PARTS_CATALOG[bp.partId]?.name || bp.partId);
+        brokenNames = rawBody.brokenParts.map((bp) => resultPartName(bp));
       }
-      const pitGirlRepairedName = rawBody.pitGirlRepairedPart
-        ? (rawBody.pitGirlRepairedPart.name || PARTS_CATALOG[rawBody.pitGirlRepairedPart.partId]?.name || rawBody.pitGirlRepairedPart.partId)
-        : '';
+      const pitGirlRepairedName = pitGirlNameFrom(rawBody);
       const spareSwapNames = spareSwapNamesFrom(rawBody.spareSwaps);
       const facePlaceSaleSummary = formatSaleSummary(rawBody.facePlaceSales);
 
@@ -11203,6 +11310,10 @@ let pendingOnlineToggle4wd = false;
 let pendingP2ShiftUp = false;
 let pendingP2ShiftDown = false;
 let pendingP2Toggle4wd = false;
+// The input pump and local prediction each consume their own copy of a tap (as for Player 1).
+let pendingOnlineP2ShiftUp = false;
+let pendingOnlineP2ShiftDown = false;
+let pendingOnlineP2Toggle4wd = false;
 
 window.addEventListener('keydown', (e) => {
   audio.unlock();
@@ -11744,6 +11855,27 @@ function readPlayerInput() {
   return { throttle, brake, reverse, steer, lean: 0, drift, boost, shiftUp, shiftDown, toggle4wd };
 }
 
+/** Player 2's input for the live race server. */
+function readOnlinePlayer2Input() {
+  const pad = latestPad2;
+  const input = {
+    throttle: pad.throttle,
+    brake: pad.brake,
+    reverse: Boolean(pad.reverseHeld),
+    steer: pad.steer,
+    lean: 0,
+    drift: pad.drift,
+    boost: pad.boost,
+    shiftUp: pendingOnlineP2ShiftUp,
+    shiftDown: pendingOnlineP2ShiftDown,
+    toggle4wd: pendingOnlineP2Toggle4wd,
+  };
+  pendingOnlineP2ShiftUp = false;
+  pendingOnlineP2ShiftDown = false;
+  pendingOnlineP2Toggle4wd = false;
+  return input;
+}
+
 function readPlayer2Input() {
   const pad = latestPad2;
   const shiftUp = pendingP2ShiftUp;
@@ -11988,7 +12120,9 @@ function updatePartBreakAlerts(dt) {
     const events = p2.brokenEvents.splice(0, p2.brokenEvents.length);
     for (const ev of events) {
       pushPartBreakAlert(2, ev);
+      if (ev.uid) maybeCommitSinglePartBreak(ev.uid);
       if (ev.uid && gameState.sessionMode === 'WORLD') {
+        syncWorldBrokenUidToStore(ev.uid, true, worldDriveP2Build);
         if (isInTimeStop(p2.x, p2.y)) {
           if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
           gameState.worldFenceBrokenUids.add(ev.uid);
@@ -12234,17 +12368,19 @@ function stepSimulation(dt) {
     updateCamera(dt);
 
     if (isRacing && gameState.sessionMode === 'WORLD') {
-      const wrecked = Boolean(
-        (gameState.player && gameState.player.exploded)
-        || (gameState.player2Active && gameState.player2 && gameState.player2.exploded)
-      );
-      if (wrecked) {
-        // Tow home is always manual (pause → TOW HOME). Never auto-return to garage.
+      const p = worldLeadRacer();
+      if (p && p.exploded) {
+        // Nobody can drive on. Tow home is always manual (pause → TOW HOME). Never auto-return to garage.
         pauseRace();
         return;
       }
-      const p = gameState.player;
       if (p) {
+        if (worldLeadNum !== p.playerNum) {
+          // The other player took over: a stop they are already parked in must be left first.
+          worldLeadNum = p.playerNum;
+          const here = findPoiAt(p.x, p.y);
+          worldPoiLatch = here ? here.id : null;
+        }
         const inTown = isInTimeStop(p.x, p.y);
         // Fence breaks stay on the list for the whole drive; leaving the fence does not forget them.
         const poi = findPoiAt(p.x, p.y);
@@ -12258,7 +12394,8 @@ function stepSimulation(dt) {
           worldClockAcc += dt * devWorldTimeScale;
         } else if (poi && worldPoiLatch !== poi.id) {
           const mph = Math.abs(Number(p.speed) || 0) * SPEED_TO_MPH;
-          if (mph < WORLD_POI_ENTER_MPH) {
+          // Shops, jobs and tracks are Player 1's; Player 2 alone can only bring the drive home.
+          if (mph < WORLD_POI_ENTER_MPH && (p.playerNum === 1 || poi.kind === 'garage')) {
             openWorldStop(poi);
           }
         }
@@ -12466,7 +12603,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     sessionMode: gameState.sessionMode,
     pauseItems: gameState.mode === 'PAUSED' ? getPauseItems() : null,
     pauseOwner: gameState.pausedBy === 2 && gameState.player2Active ? 2 : 1,
-    backIsTow: menuBackLeavesToWorld() && worldDriveNeedsTow(),
+    backIsTow: menuBackLeavesToWorld() && worldStopNeedsTow(),
     worldNeedsTow: gameState.sessionMode === 'WORLD' && worldDriveNeedsTow(),
     worldTowInTown: gameState.sessionMode === 'WORLD' && worldPlayerInTownFence(),
     onlinePlayerDone: gameState.sessionMode === 'ONLINE' && isRacerDone(gameState.player),
@@ -12796,9 +12933,18 @@ function loop(now) {
       pendingToggle4wd = true;
       pendingOnlineToggle4wd = true;
     }
-    if (latestPad2.justPressed.shiftUp) pendingP2ShiftUp = true;
-    if (latestPad2.justPressed.shiftDown) pendingP2ShiftDown = true;
-    if (latestPad2.justPressed.lb) pendingP2Toggle4wd = true;
+    if (latestPad2.justPressed.shiftUp) {
+      pendingP2ShiftUp = true;
+      pendingOnlineP2ShiftUp = true;
+    }
+    if (latestPad2.justPressed.shiftDown) {
+      pendingP2ShiftDown = true;
+      pendingOnlineP2ShiftDown = true;
+    }
+    if (latestPad2.justPressed.lb) {
+      pendingP2Toggle4wd = true;
+      pendingOnlineP2Toggle4wd = true;
+    }
   } else if (gameState.mode !== 'COUNTDOWN') {
     pendingShiftUp = false;
     pendingShiftDown = false;
@@ -12809,6 +12955,9 @@ function loop(now) {
     pendingP2ShiftUp = false;
     pendingP2ShiftDown = false;
     pendingP2Toggle4wd = false;
+    pendingOnlineP2ShiftUp = false;
+    pendingOnlineP2ShiftDown = false;
+    pendingOnlineP2Toggle4wd = false;
   }
 
   // Mobile touch / tilt: activate only in single-player-style races

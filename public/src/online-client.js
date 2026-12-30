@@ -183,6 +183,7 @@ export class OnlineClient {
     this.latestFinishGraceTimer = null;
     this.authFinished = false;
     this.authExploded = false;
+    this.authDoneP2 = false; // split-screen Player 2 finished or wrecked (server confirmed)
     this.smoothedFrameDt = FIXED_DT;
 
     this.inputSeq = 0;
@@ -197,6 +198,7 @@ export class OnlineClient {
     this.visualErrP2 = { x: 0, y: 0, z: 0, heading: 0 };
     this.dummyParticles = [];
     this.pendingReconcile = null;
+    this.pendingReconcileP2 = null;
     this.pendingBoulderUpdates = null;
     this.inputPumpInterval = null;
     this.inputReader = null;
@@ -215,6 +217,7 @@ export class OnlineClient {
     this.visualErr = { x: 0, y: 0, z: 0, heading: 0 };
     this.visualErrP2 = { x: 0, y: 0, z: 0, heading: 0 };
     this.pendingReconcile = null;
+    this.pendingReconcileP2 = null;
     this.pendingBoulderUpdates = null;
     this.latestPhase = 'COUNTDOWN';
     this.latestCountdownTimer = 3.0;
@@ -222,6 +225,7 @@ export class OnlineClient {
     this.latestFinishGraceTimer = null;
     this.authFinished = false;
     this.authExploded = false;
+    this.authDoneP2 = false; // split-screen Player 2 finished or wrecked (server confirmed)
   }
 
   _visualErrorFor(racerId) {
@@ -262,32 +266,34 @@ export class OnlineClient {
 
   _pumpInput() {
     if (!this.connected || !this.inputReader) return;
-    if (this.latestPhase !== 'RACING' || this.authFinished || this.authExploded) return;
-    const raw = this.inputReader();
-    if (!raw) return;
+    if (this.latestPhase !== 'RACING') return;
 
-    this.inputSeq++;
-    const cleanInput = normalizeRaceInput(raw);
+    // Each split-screen player keeps driving until their own car is done.
+    const raw = this.authFinished || this.authExploded ? null : this.inputReader();
+    if (raw) {
+      this.inputSeq++;
+      const cleanInput = normalizeRaceInput(raw);
 
-    this._send({
-      type: 'input',
-      raceId: this.privateRaceId || undefined,
-      round: this.privateRound || 0,
-      racerId: 'P1',
-      seq: this.inputSeq,
-      input: cleanInput,
-    });
+      this._send({
+        type: 'input',
+        raceId: this.privateRaceId || undefined,
+        round: this.privateRound || 0,
+        racerId: 'P1',
+        seq: this.inputSeq,
+        input: cleanInput,
+      });
 
-    this.pendingInputs.push({
-      seq: this.inputSeq,
-      input: cleanInput,
-      sentAt: performance.now(),
-    });
-    if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
-      this.pendingInputs.shift();
+      this.pendingInputs.push({
+        seq: this.inputSeq,
+        input: cleanInput,
+        sentAt: performance.now(),
+      });
+      if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
+        this.pendingInputs.shift();
+      }
     }
 
-    if (this.inputReaderP2) {
+    if (this.inputReaderP2 && !this.authDoneP2) {
       const rawP2 = this.inputReaderP2();
       if (rawP2) {
         this.inputSeqP2++;
@@ -526,7 +532,7 @@ export class OnlineClient {
 
     if (msg.type === 'part_broken') {
       if (this.callbacks.onPartBroken && Array.isArray(msg.events)) {
-        this.callbacks.onPartBroken(msg.events);
+        this.callbacks.onPartBroken(msg.events, msg.racerId);
       }
       return;
     }
@@ -630,6 +636,8 @@ export class OnlineClient {
         this.authFinished = Boolean(authSelf.finished);
         this.authExploded = Boolean(authSelf.exploded);
       }
+      const authP2 = this.privateRaceId ? byId.get('P2') : null;
+      if (authP2) this.authDoneP2 = Boolean(authP2.finished || authP2.exploded);
 
       const snap = {
         serverTime: msg.serverTime,
@@ -645,6 +653,7 @@ export class OnlineClient {
         this.snapshots.shift();
       }
       this.pendingReconcile = snap;
+      if (authP2) this.pendingReconcileP2 = snap;
       if (Array.isArray(msg.boulders)) {
         this.pendingBoulderUpdates = msg.boulders;
       }
@@ -697,19 +706,28 @@ export class OnlineClient {
    * Caps prediction replay on low-FPS clients so they stay synced with authoritative server state.
    */
   reconcileLocalPlayer(localRacer, track, totalLaps, racerId = this.yourRacerId) {
-    if (!this.pendingReconcile || !localRacer || !track) return;
-    const snap = this.pendingReconcile;
-    this.pendingReconcile = null;
+    // Each split-screen car takes the snapshot once: sharing one slot would leave Player 2 on pure
+    // prediction (no contacts, no confirmed finish).
+    const isLocalP2 = Boolean(this.privateRaceId && racerId === 'P2');
+    const slot = isLocalP2 ? 'pendingReconcileP2' : 'pendingReconcile';
+    if (!this[slot] || !localRacer || !track) return;
+    const snap = this[slot];
+    this[slot] = null;
 
     const auth = snap.byId.get(racerId);
     if (!auth) return;
 
-    this.authFinished = Boolean(auth.finished);
-    this.authExploded = Boolean(auth.exploded);
+    const racerDone = Boolean(auth.finished || auth.exploded);
+    if (isLocalP2) {
+      this.authDoneP2 = racerDone;
+    } else {
+      this.authFinished = Boolean(auth.finished);
+      this.authExploded = Boolean(auth.exploded);
+    }
 
     const nowMs = performance.now();
     const ackSeq = Number(snap.acks[racerId] || 0);
-    const pendingForRacer = racerId === 'P2' ? this.pendingInputsP2 : this.pendingInputs;
+    const pendingForRacer = isLocalP2 ? this.pendingInputsP2 : this.pendingInputs;
     while (
       pendingForRacer.length > 0 &&
       (pendingForRacer[0].seq <= ackSeq || (nowMs - pendingForRacer[0].sentAt) > MAX_PENDING_AGE_MS)
@@ -750,7 +768,7 @@ export class OnlineClient {
     }
 
     // Replay each unacknowledged 60Hz input as exactly 1 fixed tick (avoids setInterval timestamp jitter)
-    if (snap.phase === 'RACING' && !this.authFinished && !this.authExploded && maxReplayTicks > 0) {
+    if (snap.phase === 'RACING' && !racerDone && maxReplayTicks > 0) {
       this.dummyParticles.length = 0;
       const replayCount = Math.min(pendingForRacer.length, maxReplayTicks);
       for (let i = 0; i < replayCount; i++) {
@@ -769,7 +787,7 @@ export class OnlineClient {
         // Never allow client prediction to mark the player finished before server confirms
         holdPredictedFinish(localRacer, totalLaps);
       }
-    } else if (this.authFinished || this.authExploded || snap.phase !== 'RACING') {
+    } else if (racerDone || snap.phase !== 'RACING') {
       pendingForRacer.length = 0;
     }
 
