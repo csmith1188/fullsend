@@ -217,7 +217,8 @@ export function drawRadioSubtitle(ctx, subtitle, x, bottomY, minW, maxW, compact
   ctx.restore();
 }
 
-export function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact = false) {
+/** `badge` ({ x, h, font, textY }) draws it as a small left-aligned tag instead of a centered banner. */
+export function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact = false, badge = null) {
   if (
     !racer ||
     mode !== 'RACING' ||
@@ -238,7 +239,7 @@ export function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact 
   if (lapsRemaining < 1) return;
 
   const isFinal = lapsRemaining === 1;
-  const label = isFinal ? 'FINAL LAP' : `${lapsRemaining} LAPS REMAINING`;
+  const label = isFinal ? 'FINAL LAP' : `${lapsRemaining} LAPS ${badge ? 'LEFT' : 'REMAINING'}`;
 
   const fadeIn = Math.min(1, elapsed / 0.15);
   const fadeOut = elapsed > duration - 0.45 ? Math.max(0, (duration - elapsed) / 0.45) : 1;
@@ -251,14 +252,16 @@ export function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact 
 
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.font = `bold ${fontSize}px "Courier New", monospace`;
+  ctx.font = badge ? badge.font : `bold ${fontSize}px "Courier New", monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
 
   const textW = ctx.measureText(label).width;
-  const boxW = Math.ceil(textW + padX * 2);
-  const boxH = fontSize + padY * 2;
-  const bx = Math.round(SCREEN_W * 0.5 - boxW * 0.5);
+  const boxW = Math.ceil(textW + (badge ? 5 : padX) * 2);
+  const boxH = badge ? badge.h : fontSize + padY * 2;
+  const bx = badge ? badge.x : Math.round(SCREEN_W * 0.5 - boxW * 0.5);
+  const textX = bx + boxW * 0.5;
+  const textY = y + (badge ? badge.textY : padY);
 
   ctx.fillStyle = isFinal ? 'rgba(32, 18, 6, 0.82)' : 'rgba(8, 16, 30, 0.80)';
   ctx.fillRect(bx, y, boxW, boxH);
@@ -268,9 +271,9 @@ export function drawLapBanner(ctx, racer, totalLaps, raceTime, mode, y, compact 
 
   const flashFinal = isFinal && elapsed < 1.2 && (Math.floor(elapsed * 8) & 1) === 1;
   ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-  ctx.fillText(label, SCREEN_W * 0.5 + 1, y + padY + 1);
+  if (!badge) ctx.fillText(label, textX + 1, textY + 1);
   ctx.fillStyle = isFinal ? (flashFinal ? '#ffffff' : '#ffe047') : '#52ffff';
-  ctx.fillText(label, SCREEN_W * 0.5, y + padY);
+  ctx.fillText(label, textX, textY);
 
   ctx.restore();
 }
@@ -412,7 +415,7 @@ export function renderHUD(ctx, state, assets) {
   });
 
   // --- Rearview mirror, centered between the lap/time card and integrity bar ---
-  drawRearviewMirror(ctx, player, racers, assets, rearviewMirrorRect(sessionMode, false), false, state.track, viewLighting(state));
+  drawRearviewMirror(ctx, player, racers, assets, rearviewMirrorRect(sessionMode), false, state.track, viewLighting(state));
 
   // --- DNF announcements directly below rearview ---
   const activeDnfs = Array.isArray(state.dnfAnnouncements) ? Math.min(2, state.dnfAnnouncements.length) : 0;
@@ -926,18 +929,11 @@ function racerHudColor(racer) {
 }
 
 /** Center the mirror in the gap between the left status card and the integrity bar. */
-function rearviewMirrorRect(sessionMode, compact) {
-  const w = compact ? 120 : 140;
-  const leftRight = compact
-    ? (sessionMode === 'WORLD' ? 8 : 142)
-    : (sessionMode === 'WORLD' ? 176 : 142);
-  const integrityLeft = compact ? SCREEN_W - 176 : SCREEN_W - 134;
-  return {
-    x: Math.round((leftRight + integrityLeft - w) * 0.5),
-    y: compact ? 4 : 6,
-    w,
-    h: compact ? 28 : 36,
-  };
+function rearviewMirrorRect(sessionMode) {
+  const w = 140;
+  const leftRight = sessionMode === 'WORLD' ? 176 : 142;
+  const integrityLeft = SCREEN_W - 134;
+  return { x: Math.round((leftRight + integrityLeft - w) * 0.5), y: 6, w, h: 36 };
 }
 
 /**
@@ -1109,6 +1105,7 @@ export function renderDnfAnnouncements(ctx, announcements, opts) {
     maxVisible,
     font,
     textOffsetY,
+    x = null, // left edge; centered when not given
   } = opts;
 
   const visible = announcements.slice(0, maxVisible);
@@ -1123,7 +1120,7 @@ export function renderDnfAnnouncements(ctx, announcements, opts) {
     const label = fitHudText(ctx, ann.text, maxW - 12);
     const textW = ctx.measureText(label).width;
     const boxW = Math.max(minW, Math.min(maxW, Math.ceil(textW) + 14));
-    const bx = Math.round(SCREEN_W * 0.5 - boxW * 0.5);
+    const bx = x != null ? x : Math.round(SCREEN_W * 0.5 - boxW * 0.5);
     const by = startY + i * (boxH + gap);
 
     ctx.globalAlpha = fade;
@@ -1134,7 +1131,7 @@ export function renderDnfAnnouncements(ctx, announcements, opts) {
     ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
 
     ctx.fillStyle = '#ffd24d';
-    ctx.fillText(label, SCREEN_W * 0.5, by + textOffsetY);
+    ctx.fillText(label, bx + boxW * 0.5, by + textOffsetY);
   }
 
   ctx.restore();
@@ -1142,7 +1139,8 @@ export function renderDnfAnnouncements(ctx, announcements, opts) {
 
 export function renderPartBreakAlerts(ctx, alerts, opts) {
   if (!alerts || alerts.length === 0) return;
-  const { startY, boxH, gap, maxW, maxVisible, compact } = opts;
+  // `x` (left edge) draws the boxes there, always `maxW` wide; centered when not given.
+  const { startY, boxH, gap, maxW, maxVisible, compact, x = null } = opts;
   const visible = alerts.slice(0, maxVisible);
 
   ctx.save();
@@ -1163,8 +1161,9 @@ export function renderPartBreakAlerts(ctx, alerts, opts) {
     const subTxt = al.detail ? fitHudText(ctx, al.detail, maxW - 14) : '';
     const subW = subTxt ? ctx.measureText(subTxt).width : 0;
 
-    const boxW = Math.max(compact ? 136 : 164, Math.min(maxW, Math.ceil(Math.max(titleW, subW)) + 16));
-    const bx = Math.round(SCREEN_W * 0.5 - boxW * 0.5);
+    const boxW = x != null ? maxW : Math.max(compact ? 136 : 164, Math.min(maxW, Math.ceil(Math.max(titleW, subW)) + 16));
+    const bx = x != null ? x : Math.round(SCREEN_W * 0.5 - boxW * 0.5);
+    const cx = bx + boxW * 0.5;
     const by = startY + i * (boxH + gap);
 
     ctx.globalAlpha = fade;
@@ -1176,12 +1175,12 @@ export function renderPartBreakAlerts(ctx, alerts, opts) {
 
     ctx.font = titleFont;
     ctx.fillStyle = '#ff6b57';
-    ctx.fillText(titleTxt, SCREEN_W * 0.5, by + (compact ? 2 : 3));
+    ctx.fillText(titleTxt, cx, by + (compact ? 2 : 3));
 
     if (subTxt) {
       ctx.font = subFont;
       ctx.fillStyle = '#ffe047';
-      ctx.fillText(subTxt, SCREEN_W * 0.5, by + (compact ? 11 : 13));
+      ctx.fillText(subTxt, cx, by + (compact ? 11 : 13));
     }
   }
 
@@ -1237,6 +1236,23 @@ export function renderBrokenPartsList(ctx, racer, opts) {
 export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
   const { racers, raceTime, mode } = state;
   const sessionMode = state.sessionMode || 'TOURNAMENT';
+  if (sessionMode === 'WORLD') {
+    if (mode !== 'RACING' || !racer.exploded) return;
+    const other = playerNum === 1 ? 'P2' : 'P1';
+    const lines = [getDnfBannerText(racer.dnfReason), `${other} CAN DRIVE HOME TO THE GARAGE`, 'OR PAUSE TO TOW HOME'];
+    const w = 210;
+    const x = Math.round((SCREEN_W - w) * 0.5);
+    const y = Math.round(vpH * 0.5) - 21;
+    drawPanel(ctx, x, y, w, 42);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 8px "Courier New", monospace';
+    lines.forEach((line, i) => {
+      ctx.fillStyle = i === 0 ? '#ff6b6b' : '#dce8ff';
+      ctx.fillText(line, x + w * 0.5, y + 6 + i * 12);
+    });
+    ctx.textAlign = 'left';
+    return;
+  }
   if (mode === 'RACING' && (racer.exploded || racer.finished)) {
     const otherTag = playerNum === 1 ? 'P2' : 'P1';
     const isDnf = Boolean(racer.exploded);
@@ -1307,7 +1323,7 @@ export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
       }
     });
     ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && racer.wrongWayAlert && sessionMode !== 'WORLD') {
+  } else if (mode === 'RACING' && racer.wrongWayAlert) {
     if (Math.floor(raceTime * 6) % 2 === 0) {
       ctx.textAlign = 'center';
       ctx.font = 'bold 14px "Courier New", monospace';
@@ -1316,6 +1332,36 @@ export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
       ctx.textAlign = 'left';
     }
   }
+}
+
+/**
+ * The one-line card of a split view: place and lap (Practice: best lap). The race clock is the
+ * same for both players, so it is drawn once, under the shared minimap (splitClockLines).
+ */
+export function splitCardParts(racer, state) {
+  const totalLaps = state.totalLaps ?? TOTAL_LAPS;
+  if (state.sessionMode === 'PRACTICE') {
+    return racer.exploded
+      ? { text: 'WRECKED', color: '#ff4d4d', lap: '' }
+      : { text: `BEST ${formatTime(racer.bestLapTime)}`, color: '#52ffff', lap: '' };
+  }
+  const lap = `L${Math.min(racer.lap, totalLaps)}/${totalLaps}`;
+  if (racer.exploded) return { text: 'DNF', color: '#ff4d4d', lap };
+  const left = state.racers.reduce((n, r) => n + (r.exploded ? 0 : 1), 0);
+  const rank = left > 0 ? Math.min(racer.rank, left) : racer.rank;
+  return { text: `${ordinal(rank)}/${left}`, color: rank === 1 ? '#ffe047' : '#ffffff', lap };
+}
+
+/** Shared split-screen clock: the race time and round, or how long the player still racing has left. */
+export function splitClockLines(state) {
+  const sessionMode = state.sessionMode || 'TOURNAMENT';
+  if (sessionMode === 'WORLD') return state.worldTime ? [{ text: state.worldTime, color: '#ffe047' }] : [];
+  if (sessionMode === 'PRACTICE') return [];
+  const lines = [{ text: formatTime(state.raceTime), color: '#ffffff' }];
+  const grace = state.onlineFinishGraceTimer;
+  if (state.mode === 'RACING' && Number.isFinite(grace)) lines.push({ text: `${Math.ceil(grace)}s LEFT`, color: '#ff6b6b' });
+  else if (state.tournament) lines.push({ text: `RD ${state.tournament.round + 1}/${state.tournament.totalRounds}`, color: '#a9c1e2' });
+  return lines;
 }
 
 function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) {
@@ -1346,93 +1392,44 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
     }
   }
 
-  // --- Top-left: P1/P2 Tag + Rank/Mode + Lap + Time (open world: none; time sits under the minimap) ---
+  // The middle of the view stays clear for driving: status on the left, damage on the right.
+  // --- Top-left: one line with P1/P2 tag, place and lap (open world: none) ---
+  const smallFont = 'bold 8px "Courier New", monospace';
+  let leftY = 4;
   if (sessionMode !== 'WORLD') {
-    drawPanel(ctx, 6, 4, 136, 30);
+    const card = splitCardParts(racer, state);
+    drawPanel(ctx, 6, leftY, 100, 13);
     ctx.fillStyle = accent;
-    ctx.fillRect(8, 6, 18, 11);
+    ctx.fillRect(7, leftY + 1, 16, 11);
     ctx.font = 'bold 9px "Courier New", monospace';
     ctx.fillStyle = '#08101c';
-    ctx.fillText(`P${playerNum}`, 11, 7);
+    ctx.fillText(`P${playerNum}`, 10, leftY + 2);
+    ctx.fillStyle = card.color;
+    ctx.fillText(card.text, 27, leftY + 2);
+    ctx.fillStyle = '#5ce6ff';
+    ctx.textAlign = 'right';
+    ctx.fillText(card.lap, 103, leftY + 2);
+    ctx.textAlign = 'left';
+    // --- Laps left, as a tag on the end of the card ---
+    drawLapBanner(ctx, racer, totalLaps, raceTime, mode, leftY, true, { x: 108, h: 13, font: smallFont, textY: 3 });
+    leftY += 15;
   }
 
-  const remainingCount = racers.reduce((acc, r) => acc + (r.exploded ? 0 : 1), 0);
-  if (sessionMode === 'WORLD') {
-    // No top-left card in the open world.
-  } else if (sessionMode === 'PRACTICE') {
-    ctx.font = 'bold 10px "Courier New", monospace';
-    ctx.fillStyle = racer.exploded ? '#ff4d4d' : '#ffe047';
-    ctx.fillText(racer.exploded ? 'WRECKED' : 'PRACTICE', 30, 7);
-    ctx.font = '8px "Courier New", monospace';
-    ctx.fillStyle = '#52ffff';
-    ctx.fillText(`BEST ${formatTime(racer.bestLapTime)}`, 10, 21);
-  } else if (sessionMode === 'TIME_TRIAL') {
-    ctx.font = 'bold 10px "Courier New", monospace';
-    if (racer.exploded) {
-      ctx.fillStyle = '#ff4d4d';
-      ctx.fillText('DNF', 30, 7);
-    } else {
-      const displayRank = remainingCount > 0 ? Math.min(racer.rank, remainingCount) : racer.rank;
-      ctx.fillStyle = displayRank === 1 ? '#ffe047' : '#ffffff';
-      ctx.fillText(`${ordinal(displayRank)}/${remainingCount}`, 30, 7);
-    }
-    ctx.fillStyle = '#5ce6ff';
-    ctx.fillText(`L${Math.min(racer.lap, totalLaps)}/${totalLaps}`, 106, 7);
-    ctx.font = '8px "Courier New", monospace';
-    ctx.fillStyle = '#d4e4ff';
-    ctx.fillText(`TIME ${formatTime(racer.finished ? racer.finishTime : raceTime)}`, 10, 21);
-  } else {
-    if (racer.exploded) {
-      ctx.font = 'bold 11px "Courier New", monospace';
-      ctx.fillStyle = '#ff4d4d';
-      ctx.fillText('DNF', 30, 6);
-    } else {
-      const displayRank = remainingCount > 0 ? Math.min(racer.rank, remainingCount) : racer.rank;
-      ctx.font = 'bold 11px "Courier New", monospace';
-      ctx.fillStyle = displayRank === 1 ? '#ffe047' : '#ffffff';
-      ctx.fillText(ordinal(displayRank), 30, 6);
-      ctx.font = 'bold 9px "Courier New", monospace';
-      ctx.fillStyle = '#8fa9cc';
-      ctx.fillText(`/${remainingCount}`, 56, 8);
-    }
-    ctx.fillStyle = '#5ce6ff';
-    ctx.fillText(`L${Math.min(racer.lap, totalLaps)}/${totalLaps}`, 106, 8);
-    ctx.font = '8px "Courier New", monospace';
-    ctx.fillStyle = '#d4e4ff';
-    const rdLabel = sessionMode === 'CONTEST'
-      ? 'CONTEST '
-      : (state.tournament ? `RD${state.tournament.round + 1}/${state.tournament.totalRounds} ` : '');
-    ctx.fillText(`${rdLabel}${formatTime(racer.finished ? racer.finishTime : raceTime)}`, 10, 21);
-  }
+  // --- Rearview mirror under the card ---
+  drawRearviewMirror(ctx, racer, racers, assets, { x: 6, y: leftY, w: 100, h: 28 }, true, state.track, viewLighting(state));
+  leftY += 30;
 
-  // --- Rearview mirror, centered between the lap/time card and integrity bar ---
-  drawRearviewMirror(ctx, racer, racers, assets, rearviewMirrorRect(sessionMode, true), true, state.track, viewLighting(state));
-
-  // --- DNF announcement directly below rearview ---
-  const activeSplitDnfs = Array.isArray(state.dnfAnnouncements) ? Math.min(1, state.dnfAnnouncements.length) : 0;
+  // --- DNF announcement under the mirror ---
   renderDnfAnnouncements(ctx, state.dnfAnnouncements, {
-    startY: 34,
+    x: 6,
+    startY: leftY,
     boxH: 13,
     gap: 2,
-    minW: 104,
-    maxW: 154,
+    minW: 100,
+    maxW: 160,
     maxVisible: 1,
-    font: 'bold 8px "Courier New", monospace',
+    font: smallFont,
     textOffsetY: 3,
-  });
-
-  // --- Lap completion banner ("X LAPS REMAINING" / "FINAL LAP") ---
-  drawLapBanner(ctx, racer, totalLaps, raceTime, mode, 36 + activeSplitDnfs * 15, true);
-
-  // --- Per-player Part Break Alerts ---
-  const splitBreakAlerts = playerNum === 1 ? state.partBreakAlerts : state.p2PartBreakAlerts;
-  renderPartBreakAlerts(ctx, splitBreakAlerts, {
-    startY: 53 + activeSplitDnfs * 15,
-    boxH: 20,
-    gap: 2,
-    maxW: 224,
-    maxVisible: 1,
-    compact: true,
   });
 
   // --- Top-right: Compact Integrity Bar (clear of the right-edge shared minimap) ---
@@ -1463,11 +1460,17 @@ function renderSplitViewportHUD(ctx, racer, playerNum, state, vpY, vpH, assets) 
   ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
   // --- Under Integrity (right-aligned): Persistent vertical list of broken parts ---
+  // A part that just broke is announced on top of that list.
+  const splitBreakAlerts = playerNum === 1 ? state.partBreakAlerts : state.p2PartBreakAlerts;
+  const breakAlertH = Array.isArray(splitBreakAlerts) && splitBreakAlerts.length > 0 ? 22 : 0;
+  renderPartBreakAlerts(ctx, splitBreakAlerts, {
+    x: intPanelX, startY: 32, boxH: 20, gap: 2, maxW: 108, maxVisible: 1, compact: true,
+  });
   renderBrokenPartsList(ctx, racer, {
     x: intPanelX,
-    y: 32,
+    y: 32 + breakAlertH,
     w: 108,
-    maxRows: 6,
+    maxRows: breakAlertH ? 5 : 6,
     compact: true,
   });
 
@@ -1669,15 +1672,17 @@ export function renderSplitScreenHUD(ctx, state, assets) {
   drawPanel(ctx, mx - 3, my - 3, mapSize + 6, mapSize + 6);
   ctx.drawImage(assets.minimapCanvas, mx, my, mapSize, mapSize);
 
-  // Open world: time of day only, directly below the shared minimap
-  if (sessionMode === 'WORLD' && state.worldTime) {
-    const timeH = 12;
+  // One clock for both players directly below the shared minimap (open world: time of day)
+  const clockLines = splitClockLines(state);
+  if (clockLines.length > 0) {
     const timeY = my + mapSize + 5;
-    drawPanel(ctx, mx - 3, timeY, mapSize + 6, timeH);
+    drawPanel(ctx, mx - 3, timeY, mapSize + 6, 2 + clockLines.length * 10);
     ctx.font = 'bold 8px "Courier New", monospace';
-    ctx.fillStyle = '#ffe047';
     ctx.textAlign = 'center';
-    ctx.fillText(state.worldTime, mx + mapSize * 0.5, timeY + 2);
+    clockLines.forEach((line, i) => {
+      ctx.fillStyle = line.color;
+      ctx.fillText(line.text, mx + mapSize * 0.5, timeY + 2 + i * 10);
+    });
     ctx.textAlign = 'left';
   }
 
