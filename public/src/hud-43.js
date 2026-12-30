@@ -22,6 +22,8 @@ import {
   renderDnfAnnouncements,
   renderMobileRaceControls,
   renderPartBreakAlerts,
+  splitCardParts,
+  splitClockLines,
   viewLighting,
 } from './hud.js';
 
@@ -278,39 +280,34 @@ function drawSplitView(ctx, racer, playerNum, state, vpY, vpH, assets) {
   ctx.textBaseline = 'top';
   portrait(ctx, state, assets, key, vpH, 95);
 
+  // The middle of the view stays clear for driving: status on the left, damage on the right.
+  let leftY = 5;
   if (sessionMode !== 'WORLD') {
-    drawPanel(ctx, 5, 5, 122, 30);
+    const card = splitCardParts(racer, state);
+    drawPanel(ctx, 5, leftY, 100, 13);
     ctx.fillStyle = playerNum === 1 ? '#52e5ff' : '#ff9838';
-    ctx.fillRect(8, 8, 16, 11);
-    text(ctx, `P${playerNum}`, 16, 10, '#08101c', F1, 'center');
-    const clock = formatTime(racer.finished ? racer.finishTime : raceTime);
-    if (sessionMode === 'PRACTICE') {
-      text(ctx, racer.exploded ? 'WRECKED' : 'PRACTICE', 29, 10, racer.exploded ? '#ff4d4d' : '#ffe047');
-      text(ctx, `BEST ${formatTime(racer.bestLapTime)}`, 9, 23, '#52ffff');
-    } else {
-      const left = racingCount(racers);
-      const rank = left > 0 ? Math.min(racer.rank, left) : racer.rank;
-      const place = racer.exploded ? 'DNF' : `${ordinal(rank)}/${left}`;
-      text(ctx, place, 29, 10, racer.exploded ? '#ff4d4d' : rank === 1 ? '#ffe047' : '#ffffff');
-      text(ctx, `L${Math.min(racer.lap, totalLaps)}/${totalLaps}`, 122, 10, '#5ce6ff', F1, 'right');
-      text(ctx, `${sessionMode === 'TIME_TRIAL' ? 'TIME ' : eventLabel(state, sessionMode)}${clock}`, 9, 23, '#d4e4ff');
-    }
+    ctx.fillRect(6, leftY + 1, 16, 11);
+    text(ctx, `P${playerNum}`, 14, leftY + 3, '#08101c', F1, 'center');
+    text(ctx, card.text, 26, leftY + 3, card.color);
+    text(ctx, card.lap, 102, leftY + 3, '#5ce6ff', F1, 'right');
+    drawLapBanner(ctx, racer, totalLaps, raceTime, mode, leftY, true, { x: 107, h: 13, font: F1, textY: 3 });
+    leftY += 15;
   }
+  drawRearviewMirror(ctx, racer, racers, assets, { x: 5, y: leftY, w: 100, h: 28 }, true, state.track, viewLighting(state));
+  renderDnfAnnouncements(ctx, state.dnfAnnouncements, {
+    x: 5, startY: leftY + 30, boxH: 13, gap: 2, minW: 100, maxW: 178, maxVisible: 1, font: F1, textOffsetY: 3,
+  });
 
   // Everything on the right stays left of the shared minimap column.
   const right = SCREEN_W - 68;
-  drawRearviewMirror(ctx, racer, racers, assets, { x: 131, y: 5, w: 100, h: 30 }, true, state.track, viewLighting(state));
   drawIntegrity(ctx, racer, right - 98, 5, 98, 26);
-  renderBrokenPartsList(ctx, racer, { x: right - 98, y: 34, w: 98, maxRows: 6, compact: true });
-
-  const dnfs = Array.isArray(state.dnfAnnouncements) ? Math.min(1, state.dnfAnnouncements.length) : 0;
-  renderDnfAnnouncements(ctx, state.dnfAnnouncements, {
-    startY: 38, boxH: 13, gap: 2, minW: 104, maxW: 190, maxVisible: 1, font: F1, textOffsetY: 3,
+  // A part that just broke is announced on top of the broken-parts list.
+  const breaks = playerNum === 1 ? state.partBreakAlerts : state.p2PartBreakAlerts;
+  const breakH = Array.isArray(breaks) && breaks.length > 0 ? 23 : 0;
+  renderPartBreakAlerts(ctx, breaks, {
+    x: right - 118, startY: 34, boxH: 21, gap: 2, maxW: 118, maxVisible: 1, compact: true,
   });
-  drawLapBanner(ctx, racer, totalLaps, raceTime, mode, 40 + dnfs * 15, true);
-  renderPartBreakAlerts(ctx, playerNum === 1 ? state.partBreakAlerts : state.p2PartBreakAlerts, {
-    startY: 58 + dnfs * 15, boxH: 21, gap: 2, maxW: 224, maxVisible: 1, compact: true,
-  });
+  renderBrokenPartsList(ctx, racer, { x: right - 98, y: 34 + breakH, w: 98, maxRows: breakH ? 5 : 6, compact: true });
 
   drawDash(ctx, racer, 5, vpH - 45, raceTime, { compact: true, driveKey: playerNum === 1 ? '[F/Y]' : '[Y]' });
   const subtitle = state.radioSubtitles ? state.radioSubtitles[key] : null;
@@ -341,9 +338,11 @@ export function renderSplitScreenHUD43(ctx, state, assets) {
     if (r.playerNum === 2) return { own: true, fill: '#ff7b24' };
     return sessionMode === 'WORLD' ? null : racerDot(r);
   }, true);
-  if (sessionMode === 'WORLD' && state.worldTime) {
-    drawPanel(ctx, mx - 3, my + size + 4, size + 6, 12);
-    text(ctx, state.worldTime, mx + size / 2, my + size + 7, '#ffe047', F1, 'center');
+  // One clock for both players (open world: time of day).
+  const clock = splitClockLines(state);
+  if (clock.length > 0) {
+    drawPanel(ctx, mx - 3, my + size + 4, size + 6, 2 + clock.length * 10);
+    clock.forEach((line, i) => text(ctx, line.text, mx + size / 2, my + size + 7 + i * 10, line.color, F1, 'center'));
   }
   drawSplitCountdown(ctx, state, weather, halfH);
   ctx.restore();

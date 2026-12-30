@@ -9,6 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { MAPS, SURFACE_TYPES } from '../public/src/track-data.js';
+import { branchVoidsLap } from '../public/src/ai.js';
 import { loadSim, labBuilds, neutralInput, DT } from './physics-lab/lib.mjs';
 
 const sim = await loadSim();
@@ -59,6 +60,8 @@ for (const map of MAPS) {
   };
   expectLap(`${map.id} main road`, lap(mainRun(track, 1, n - 1)));
   track.branches.forEach((br, i) => {
+    // The bots' own safeguard agrees: none of these is refused as a lap-voiding shortcut.
+    if (branchVoidsLap(track, i)) problems.push(`${map.id} branch ${i}: bots refuse it (branchVoidsLap)`);
     // Serpent Gorge's groove is stored from its far end: drive every branch in race direction.
     let along = 0;
     let at = track.findClosestSpline(br.pts[0].x, br.pts[0].y);

@@ -958,6 +958,7 @@ select:focus, input:focus {
 }
 .npc-ev-route .npc-ev-k { color: var(--accent); }
 .npc-ev-line .npc-ev-k { color: var(--good); }
+.npc-ev-maneuver .npc-ev-k { color: #f0abfc; }
 .npc-ev-controls .npc-ev-k { color: #7dd3fc; }
 .npc-ev-override .npc-ev-k { color: var(--danger); }
 .npc-detail {
