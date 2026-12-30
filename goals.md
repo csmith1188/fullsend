@@ -17,12 +17,6 @@
 - Debug. enter "pratice"
 - Balance parts prices.
 
-- Less REQUIRED parts
-- SYSTEM slot: radiator, exhaust
-
-- Radiator Steam, oil smoke, pissing oil, oil slicks?, fire, dirt clouds on non-weather, scrapping sparks on broken axles, suspension, hard landings on pavement
-- exhaust smoke when damaged
-
 - Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
 - Select car per race (last map opposite of hell race so it requires an all rounder)
 
@@ -31,15 +25,31 @@
 - Traffic and NPC schedules
 - Winning more contests raises noteriarity, increases traffic to track, earning more passive income.
 
-- Mark Dyno (import some tools from rig-lab into game, compare to config on last visit)
-
 - Dialogoue graphics/windows and exposition cutscenes
 - Racers should also guide you into building
 	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
 
-- Hairpin turn upcoming voicelines?
-- Or maybe less voicelines?
+# Maps
+- Rectangular maps
+- Finish Master Map
+- Finish all Black Diamonds
+- Hell
 
+- Switchback mountain (initial d style) with steep shortcuts
+- Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
+- Steppes up/down for extreme crawlers huge bypass.
+
+- Higher cups, all dirt all road to force changing vehicles
+- Higher cups, more mistakes and OOB to disqualify cars
+- Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
+
+# Ideas
+- Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
+- Mark Dyno (import some tools from rig-lab into game, compare to config on last visit)
+- Less REQUIRED parts
+- SYSTEM slot: radiator, exhaust
+- Radiator Steam, oil smoke, pissing oil, oil slicks?, fire?
+- Hairpin turn upcoming voicelines? Or maybe less voicelines?
 - Event gates / 3d Cutscene / camera maker suite
 - Other types of events:
     - Tow Challenge
@@ -50,38 +60,7 @@
     - One tournament a month. Qualifiers one week before tournament
     - Previous tournament wins bypass qualifiers
     - Sales
-
 - Have to pick up builds from neighborhood (need to finish master map first)
-- Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
-
-# Maps
-- Rectangular maps
-- Finish Master Map
-- Finish all Green Circles
-  - Velocity flats dirt trail
-- Finish all Blue Squares
-    - Hourglass pass punch instead of jump
-- Finish all Black Diamonds
-- Hell
-
-- Reuse
-    Razor shortcuts
-        - Large puddles S curve with snorkel shortcut. lake in center/one edge of map with bridge
-    Serpent Gorge ()
-        - Rally forest
-    Titan Endurance
-        - Moguls. huge jump and cheers
-        - combat map. no straightways. tight turns
-        - a total slog over speed
-
-- Switchback mountain (initial d style) with steep shortcuts
-- Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
-
-- Higher cups, all dirt all road to force changing vehicles
-- Higher cups, more mistakes and OOB to disqualify cars
-- Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
-
-# Ideas
 - engine mileage and maintenance wear
     - (All integrity drains adds to wear. wear leads to more integrity drain)
     - more reason to go to the local hardware store. good planning and garage space = cheap amazon stuff
