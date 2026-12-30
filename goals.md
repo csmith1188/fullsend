@@ -16,8 +16,8 @@
 
 - is weight handling penalty proportional to the chassis/engine power?
 
-- Debug. enter "pratice"
-- Balance parts prices.
+- Debug. enter "practice"
+- Balance parts prices. Economy analysis
 
 - Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
 - Select car per race (last map opposite of hell race so it requires an all rounder)
@@ -27,6 +27,7 @@
 - Traffic and NPC schedules
 - Winning more contests raises noteriarity, increases traffic to track, earning more passive income.
 
+- Title screen, switch player, log out
 - Dialogoue graphics/windows and exposition cutscenes
 - Racers should also guide you into building
 	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
