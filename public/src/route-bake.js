@@ -72,12 +72,12 @@ export const BUILD_COLS = ['t', 'dmg', 'stall', 'len', 'pav', 'trk', 'dirt', 'ro
 export const SEG = Object.freeze(Object.fromEntries(SEG_COLS.map((c, i) => [c, i])));
 export const BUILD = Object.freeze(Object.fromEntries(BUILD_COLS.map((c, i) => [c, i])));
 
-/** The four benchmark builds the bake measures, one per chassis. */
+/** The four maximized templates the bake measures, one per chassis. */
 export const ROUTE_ARCHETYPES = [
-  { id: 'street', template: 'benchmark_street_car', chassisId: 'cars', body: 'car' },
-  { id: 'rally', template: 'benchmark_rally_compact', chassisId: 'compact_2dr', body: 'suv' },
-  { id: 'suv', template: 'benchmark_trail_suv', chassisId: 'suv_4dr', body: 'cherokee' },
-  { id: 'truck', template: 'benchmark_lifted_truck', chassisId: 'truck', body: 'truck' },
+  { id: 'street', template: 'ai_magenta', chassisId: 'cars', body: 'car' },
+  { id: 'rally', template: 'ai_violet', chassisId: 'compact_2dr', body: 'suv' },
+  { id: 'suv', template: 'ai_emerald', chassisId: 'suv_4dr', body: 'cherokee' },
+  { id: 'truck', template: 'ai_teal', chassisId: 'truck', body: 'truck' },
 ];
 const BODY_ARCHETYPE = { car: 'street', suv: 'rally', cherokee: 'suv', truck: 'truck', minivan: 'suv' };
 
@@ -157,7 +157,7 @@ function round(v, digits) {
 }
 
 // ---------------------------------------------------------------------------
-// Benchmark builds.
+// Archetype builds.
 // ---------------------------------------------------------------------------
 
 const archetypeCache = new Map();
@@ -167,7 +167,7 @@ export function routeArchetypeFor(spec) {
   return BODY_ARCHETYPE[spec && spec.body] || 'suv';
 }
 
-/** Racer spec of a benchmark build, rebuilt when its template changes (Garage Studio reload). */
+/** Racer spec of an archetype's build, rebuilt when its template changes (Garage Studio reload). */
 export function routeArchetypeSpec(id) {
   const arch = ROUTE_ARCHETYPES.find((a) => a.id === id) || ROUTE_ARCHETYPES[2];
   const tpl = getTemplateById(arch.template);

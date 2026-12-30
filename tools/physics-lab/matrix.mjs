@@ -1,8 +1,9 @@
 // Phase 9 balance matrix: builds x maps x seeds of AI time trials, run in parallel, checked against
-// the legacy baseline (baselines/c89c504.json) and the Phase 9 targets in targets.mjs.
+// the Phase 9 targets in targets.mjs and, for --set baseline, the legacy baseline (baselines/c89c504.json).
 //
-//   node tools/physics-lab/matrix.mjs                          starter + 4 benchmarks, 18 maps, 5 seeds
-//   node tools/physics-lab/matrix.mjs --set premades           the 12 premade templates (LOW/STANDARD/HIGH x 4 chassis)
+//   node tools/physics-lab/matrix.mjs                          starter + the 8 templates, every map, 5 seeds
+//   node tools/physics-lab/matrix.mjs --set tiers              the 8 templates in LOW, STANDARD and HIGH
+//   node tools/physics-lab/matrix.mjs --set baseline           starter + the frozen c89c504 reference builds (the vs-legacy targets)
 //   node tools/physics-lab/matrix.mjs --builds starter,ai_gold --maps canyon-rally --seeds 1,7
 //   options: --jobs N (default: CPUs - 1)  --out file.json  --src <checkout>  --in file.json (report only)
 //            --no-cost (skip the tick-cost sample)  --rain (wet races)  --top N (outlier rows, default 12)
@@ -19,20 +20,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DT, REPO_ROOT, labBuilds, loadSim, neutralInput, parseArgs, round, runAiRace } from './lib.mjs';
-import { BASELINE, REFERENCE_BUILDS, SEEDS, TARGETS } from './targets.mjs';
+import { BASELINE, MAX_BUILDS, MIN_BUILDS, REFERENCE_BUILDS, SEEDS, TARGETS, TEMPLATE_BUILDS, shortBuildName } from './targets.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const SECTORS_PER_LAP = 4;
+const atQuality = (ids, quality) => ids.map((id) => (quality === 'STANDARD' ? id : `${id}@${quality}`));
 const SETS = {
+  templates: ['starter', ...TEMPLATE_BUILDS],
+  tiers: ['LOW', 'STANDARD', 'HIGH'].flatMap((q) => atQuality(TEMPLATE_BUILDS, q)),
   baseline: ['starter', ...REFERENCE_BUILDS],
-  premades: ['cars', 'compact_2dr', 'suv_4dr', 'truck'].flatMap((c) => ['low', 'standard', 'high'].map((t) => `premade_${c}_${t}`)),
 };
-// Builds compared as one budget class (same chassis tier, one per chassis).
+// Builds compared as one budget class (same role and quality, one per chassis).
 const MATCHED_GROUPS = {
-  benchmark: REFERENCE_BUILDS,
-  premade_low: SETS.premades.filter((id) => id.endsWith('_low')),
-  premade_standard: SETS.premades.filter((id) => id.endsWith('_standard')),
-  premade_high: SETS.premades.filter((id) => id.endsWith('_high')),
+  reference: REFERENCE_BUILDS,
+  ...Object.fromEntries(['LOW', 'STANDARD', 'HIGH'].flatMap((q) => [
+    [`max ${q}`, atQuality(MAX_BUILDS, q)],
+    [`min ${q}`, atQuality(MIN_BUILDS, q)],
+  ])),
 };
 
 const args = parseArgs();
@@ -80,7 +84,7 @@ function raceOne(sim, builds, dm, job, isRain) {
 
 async function worker() {
   const sim = await loadSim(root);
-  const builds = labBuilds(sim);
+  const builds = labBuilds(sim, { reference: true });
   let dm = null;
   try { dm = await import(pathToFileURL(path.join(root, 'public/src/sim/damage-model.js')).href); } catch { dm = null; }
   let guard = null;
@@ -134,12 +138,12 @@ function buildCost(sim, build) {
 
 async function main() {
   const sim = await loadSim(root);
-  const builds = labBuilds(sim);
+  const builds = labBuilds(sim, { reference: true });
   let data;
   if (args.in) {
     data = JSON.parse(fs.readFileSync(path.resolve(args.in), 'utf8'));
   } else {
-    const buildIds = args.builds ? String(args.builds).split(',') : SETS[args.set || 'baseline'];
+    const buildIds = args.builds ? String(args.builds).split(',') : SETS[args.set || 'templates'];
     if (!buildIds) throw new Error(`Unknown --set ${args.set}. Known: ${Object.keys(SETS).join(', ')}`);
     for (const id of buildIds) if (!builds[id]) throw new Error(`Unknown build ${id}`);
     const maps = args.maps ? String(args.maps).split(',') : sim.trackData.MAPS.map((m) => m.id);
@@ -180,7 +184,7 @@ async function main() {
     if (!args['no-cost']) {
       if (args['cost-base']) {
         const baseSim = await loadSim(path.resolve(String(args['cost-base'])));
-        const baseBuilds = labBuilds(baseSim);
+        const baseBuilds = labBuilds(baseSim, { reference: true });
         const mine = [];
         const theirs = [];
         for (let i = 0; i < 3; i++) {
@@ -230,7 +234,8 @@ function report(data) {
   // 1. Finishes and lap times against legacy.
   say(`Matrix ${data.label}: ${data.runs.length} races, ${buildIds.length} builds x ${maps.length} maps x ${data.seeds.length} seeds${data.rain ? ' (rain)' : ''}`);
   say('');
-  say(`${'map'.padEnd(18)} ${buildIds.map((b) => b.replace('benchmark_', '').replace('premade_', '').slice(0, 13).padStart(14)).join('')}   vsLegacy`);
+  say(`${'map'.padEnd(18)} ${buildIds.map((b) => shortBuildName(b).slice(0, 13).padStart(14)).join('')}   vsLegacy`);
+  const vsLegacy = buildIds.some((b) => REFERENCE_BUILDS.includes(b));
   const mapRatios = {};
   let lostWorst = 0;
   const lostCells = [];
@@ -241,7 +246,8 @@ function report(data) {
     const ratios = [];
     for (const b of buildIds) {
       const runs = runsBy.get(`${map}|${b}`) || [];
-      const legacy = base.laps?.[map]?.[b] || null;
+      // Laps against the old physics only mean something as a set of the builds it was recorded with.
+      const legacy = vsLegacy ? base.laps?.[map]?.[b] || null : null;
       const nFin = runs.filter(fin).length;
       finNew[b] = (finNew[b] || 0) + nFin;
       if (legacy) {
@@ -273,7 +279,7 @@ function report(data) {
   const finBuildRatios = buildIds.filter((b) => finOld[b] != null).map((b) => [b, finOld[b] ? finNew[b] / finOld[b] : null]);
   if (finBuildRatios.length) {
     const worst = finBuildRatios.reduce((a, c) => (c[1] < a[1] ? c : a));
-    targetRows.push(['finishesPerBuild_vsBaseline', fmt(worst[1]), verdict(worst[1], 'finishesPerBuild_vsBaseline'), finBuildRatios.map(([b]) => `${b.replace('benchmark_', '')} ${finOld[b]}->${finNew[b]}`).join(', ')]);
+    targetRows.push(['finishesPerBuild_vsBaseline', fmt(worst[1]), verdict(worst[1], 'finishesPerBuild_vsBaseline'), finBuildRatios.map(([b]) => `${shortBuildName(b)} ${finOld[b]}->${finNew[b]}`).join(', ')]);
     targetRows.push(['finishesLostPerMapAndBuild', String(lostWorst), verdict(lostWorst, 'finishesLostPerMapAndBuild'), lostCells.join(', ')]);
   }
 
@@ -295,7 +301,7 @@ function report(data) {
     const spread = Math.max(...Object.values(gm)) / Math.min(...Object.values(gm)) - 1;
     const costs = ids.map((id) => data.builds[id].cost);
     targetRows.push([`chassisSpread_matchedBudget[${group}]`, fmt(spread), verdict(spread, 'chassisSpread_matchedBudget'),
-      `${nMaps} maps; ${ids.map((id) => `${id.replace(/^(benchmark|premade)_/, '')} ${fmt(gm[id])} $${data.builds[id].cost}`).join(', ')}; cost spread ${fmt(Math.max(...costs) / Math.min(...costs) - 1)}`]);
+      `${nMaps} maps; ${ids.map((id) => `${shortBuildName(id)} ${fmt(gm[id])} $${data.builds[id].cost}`).join(', ')}; cost spread ${fmt(Math.max(...costs) / Math.min(...costs) - 1)}`]);
 
     // Sector wins inside the group: median sector time over seeds, winner per sector.
     const wins = Object.fromEntries(ids.map((id) => [id, 0]));
@@ -319,7 +325,7 @@ function report(data) {
     if (nSectors) {
       const share = Math.max(...Object.values(wins)) / nSectors;
       targetRows.push([`sectorWinShare_anyBuild[${group}]`, fmt(share), verdict(share, 'sectorWinShare_anyBuild'),
-        `${nSectors} sectors; ${ids.map((id) => `${id.replace(/^(benchmark|premade)_/, '')} ${wins[id]}`).join(', ')}`]);
+        `${nSectors} sectors; ${ids.map((id) => `${shortBuildName(id)} ${wins[id]}`).join(', ')}`]);
     }
   }
   targetRows.push(['physicsGuardTrips', String(data.guardTrips), verdict(data.guardTrips, 'physicsGuardTrips'), '']);
@@ -347,7 +353,7 @@ function report(data) {
   say(`Did not finish: ${dnfs.length}/${data.runs.length}`);
   for (const [reason, rs] of Object.entries(byReason).sort((a, b) => b[1].length - a[1].length)) {
     const cells = {};
-    for (const r of rs) cells[`${r.map}/${r.build.replace(/^(benchmark|premade)_/, '')}`] = (cells[`${r.map}/${r.build.replace(/^(benchmark|premade)_/, '')}`] || 0) + 1;
+    for (const r of rs) cells[`${r.map}/${shortBuildName(r.build)}`] = (cells[`${r.map}/${shortBuildName(r.build)}`] || 0) + 1;
     say(`  ${reason.padEnd(14)} ${String(rs.length).padStart(3)}  ${Object.entries(cells).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}${n > 1 ? `x${n}` : ''}`).join(', ')}`);
   }
   const damageTotals = {};
@@ -360,9 +366,9 @@ function report(data) {
     for (const r of all) if (r.time > m * 1.35) slow.push([r.time / m, r]);
   }
   slow.sort((a, b) => b[0] - a[0]);
-  say(`Slow finishes (> 1.35x map median): ${slow.length}${slow.length ? `; worst ${slow.slice(0, top).map(([k, r]) => `${r.map}/${r.build.replace(/^(benchmark|premade)_/, '')}/s${r.seed} ${fmt(k, 2)}x`).join(', ')}` : ''}`);
+  say(`Slow finishes (> 1.35x map median): ${slow.length}${slow.length ? `; worst ${slow.slice(0, top).map(([k, r]) => `${r.map}/${shortBuildName(r.build)}/s${r.seed} ${fmt(k, 2)}x`).join(', ')}` : ''}`);
   const air = [...data.runs].sort((a, b) => (b.longestAirSec || 0) - (a.longestAirSec || 0)).slice(0, 5);
-  say(`Longest flights: ${air.map((r) => `${r.map}/${r.build.replace(/^(benchmark|premade)_/, '')}/s${r.seed} ${fmt(r.longestAirSec, 2)}s`).join(', ')}`);
+  say(`Longest flights: ${air.map((r) => `${r.map}/${shortBuildName(r.build)}/s${r.seed} ${fmt(r.longestAirSec, 2)}s`).join(', ')}`);
   say('');
 
   // 4. Dominance: A dominates B if A costs no more, finishes every map B finishes as often, and is

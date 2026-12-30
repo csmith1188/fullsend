@@ -22,10 +22,10 @@ const check = (name, fn) => {
   console.log(`  ok  ${name}`);
 };
 
-check('STANDARD templates include the AI field and premade STANDARD builds', () => {
+check('STANDARD templates are the 8 shipped builds', () => {
   const ids = listStandardDebugBotTemplates().map((t) => t.id);
   assert.ok(ids.includes('ai_crimson'));
-  assert.ok(ids.includes('premade_suv_4dr_standard') || ids.some((id) => id.startsWith('premade_') && id.endsWith('_standard')));
+  assert.ok(ids.length >= 8);
   assert.ok(ids.every((id) => {
     const tpl = resolveDebugBotTemplate(id);
     return tpl && String(tpl.quality || 'STANDARD').toUpperCase() === 'STANDARD';
@@ -46,7 +46,7 @@ check('a missing query picks a STANDARD template', () => {
 });
 
 const track = loadServerTrack('canyon-rally', false);
-const starter = instantiateTemplateBuild(resolveDebugBotTemplate('premade_suv_4dr_standard'));
+const starter = instantiateTemplateBuild(resolveDebugBotTemplate('ai_gold'));
 
 check('spawn a random STANDARD bot and a named template onto Cedar Valley-style traffic', () => {
   const sim = createWorldSimulation({
@@ -66,7 +66,7 @@ check('spawn a random STANDARD bot and a named template onto Cedar Valley-style 
     startedRace: true,
   });
   sim.racers.push(a);
-  const named = resolveDebugBotTemplate('benchmark_street_car');
+  const named = resolveDebugBotTemplate('ai_magenta');
   const b = spawnDebugBot({
     track,
     racers: sim.racers,
@@ -79,7 +79,7 @@ check('spawn a random STANDARD bot and a named template onto Cedar Valley-style 
   assert.equal(sim.racers.length, before + 2);
   assert.equal(a.isHuman, false);
   assert.ok(a.ai);
-  assert.equal(b.templateId, 'benchmark_street_car');
+  assert.equal(b.templateId, 'ai_magenta');
   assert.notEqual(a.vehicleId, b.vehicleId);
   const ax = a.x;
   const ay = a.y;

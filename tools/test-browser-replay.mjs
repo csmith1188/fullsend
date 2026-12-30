@@ -637,7 +637,8 @@ async function main() {
         }),
       })).json();
       assert.equal(fin.verified, true);
-      assert.equal(fin.brokenParts.length, 0, '2P mode must not break parts on career save');
+      // Both cars keep what they broke (MECHANICS.md, Local 2-Player Split-Screen), named by player.
+      assert.ok(fin.brokenParts.every((bp) => bp.uid && (bp.playerNum === 1 || bp.playerNum === 2)), '2P broken parts must name the player');
       console.log(`[PASS] Browser 2P Split-Screen Rain Time Trial parity & settlement (ticks=${browserRun.ticks}, 0 tick divergence)`);
     }
 

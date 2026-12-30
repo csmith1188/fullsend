@@ -25,8 +25,8 @@ for (const mapId of ['canyon-rally', 'razor-shortcuts', 'obsidian-basin']) {
   cases.push({ mapId, buildId: 'benchmark_trail_suv', seed: 1337, includeAI: true, isRain: true });
 }
 
-const baseBuilds = labBuilds(base);
-const headBuilds = labBuilds(head);
+const baseBuilds = labBuilds(base, { reference: true });
+const headBuilds = labBuilds(head, { reference: true });
 let failed = 0;
 for (const { buildId, ...c } of cases) {
   const a = runAiRace(base, { ...c, build: baseBuilds[buildId] });

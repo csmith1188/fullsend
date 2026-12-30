@@ -1167,14 +1167,16 @@ export function renderPartBreakAlerts(ctx, alerts, opts) {
     const by = startY + i * (boxH + gap);
 
     ctx.globalAlpha = fade;
-    ctx.fillStyle = flash ? 'rgba(92, 18, 12, 0.92)' : 'rgba(34, 10, 14, 0.88)';
+    ctx.fillStyle = al.good
+      ? (flash ? 'rgba(14, 78, 36, 0.92)' : 'rgba(8, 32, 18, 0.88)')
+      : (flash ? 'rgba(92, 18, 12, 0.92)' : 'rgba(34, 10, 14, 0.88)');
     ctx.fillRect(bx, by, boxW, boxH);
-    ctx.strokeStyle = flash ? '#ffe047' : '#ff5544';
+    ctx.strokeStyle = flash ? '#ffe047' : al.good ? '#38e878' : '#ff5544';
     ctx.lineWidth = 1;
     ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
 
     ctx.font = titleFont;
-    ctx.fillStyle = '#ff6b57';
+    ctx.fillStyle = al.good ? '#38e878' : '#ff6b57';
     ctx.fillText(titleTxt, cx, by + (compact ? 2 : 3));
 
     if (subTxt) {

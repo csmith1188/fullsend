@@ -22,7 +22,7 @@ const SIZES = Object.keys(TIRE_SIZES).map(Number);
 const TREADS = Object.keys(TIRE_TREADS);
 const ALL = SIZES.flatMap((size) => TREADS.map((tread) => ({ size, tread, id: tireId(size, tread) })));
 const QUALITIES = ['LOW', 'STANDARD', 'HIGH'];
-const RIGS = ['benchmark_street_car', 'benchmark_rally_compact', 'benchmark_trail_suv', 'benchmark_lifted_truck'];
+const RIGS = ['ai_magenta', 'ai_violet', 'ai_emerald', 'ai_teal'];
 
 let passed = 0;
 function check(name, fn) {
@@ -107,9 +107,9 @@ check('size is physical: weight, Lift, Handling and gearing are equal at every q
       assert.equal(fx.lift, s.lift, `${id} ${quality} lift`);
       assert.equal(fx.handling ?? 0, s.handling, `${id} ${quality} handling`);
     }
-    const ref = fit('benchmark_trail_suv', id);
+    const ref = fit('ai_emerald', id);
     for (const [quality, broken] of [['LOW', false], ['HIGH', false], ['LOW', true], ['HIGH', true]]) {
-      const x = fit('benchmark_trail_suv', id, quality, broken);
+      const x = fit('ai_emerald', id, quality, broken);
       const why = `${id} ${quality}${broken ? ' broken' : ''}`;
       assert.equal(x.stats.totalWeight, ref.stats.totalWeight, `${why} weight`);
       assert.equal(x.spec.mechFinalDrive, ref.spec.mechFinalDrive, `${why} gearing`);
@@ -123,8 +123,8 @@ check('size is physical: weight, Lift, Handling and gearing are equal at every q
 
 check('tread: quality scales what is good, never what is bad; broken tires keep only the bad', () => {
   for (const { tread, id } of ALL) {
-    const [lo, std, hi] = QUALITIES.map((q) => fit('benchmark_trail_suv', id, q).spec);
-    const brk = fit('benchmark_trail_suv', id, 'HIGH', true);
+    const [lo, std, hi] = QUALITIES.map((q) => fit('ai_emerald', id, q).spec);
+    const brk = fit('ai_emerald', id, 'HIGH', true);
     for (const [field, v] of Object.entries(TIRE_TREADS[tread].mech)) {
       const dir = MECH_FIELDS[field].better === 'lower' ? -1 : 1;
       const good = dir * (v - MECH_FIELDS[field].neutral);
@@ -137,7 +137,7 @@ check('tread: quality scales what is good, never what is bad; broken tires keep 
       }
     }
     if (tread === 'mud' || tread === 'crawler') {
-      const ok = fit('benchmark_trail_suv', id, 'HIGH').stats;
+      const ok = fit('ai_emerald', id, 'HIGH').stats;
       assert.ok(brk.stats.wearArmor < ok.wearArmor, `${id} armor lost when broken`);
     }
   }
@@ -145,7 +145,7 @@ check('tread: quality scales what is good, never what is bad; broken tires keep 
 
 check('every surface reads exactly one tread field, multiplied once with the driveline grip', () => {
   const S = sim.trackData.SURFACE_TYPES;
-  const spec = fit('benchmark_lifted_truck', 'tires_36').spec;
+  const spec = fit('ai_teal', 'tires_36').spec;
   for (const surface of Object.values(S)) {
     if (surface === S.WALL || surface === S.OUT_OF_BOUNDS) continue;
     assert.ok(TIRE_GRIP_FIELD[surface], `${surface} has a tread field`);
@@ -173,7 +173,8 @@ check('each tread is the best of its size on its own ground (launch, climb and s
   for (const [surface, isRain, winner] of HOME) {
     const strip = makeStrip({ surface, isRain });
     for (const size of SIZES) {
-      const rows = TREADS.map((tread) => ({ tread, ...fit('benchmark_street_car', tireId(size, tread)) }));
+      // The low-geared climber: more pull than grip at every size, so the climbs measure the tread, not the engine.
+      const rows = TREADS.map((tread) => ({ tread, ...fit('ai_silver', tireId(size, tread)) }));
       const home = rows.find((r) => r.tread === winner);
       const where = `${size} ${surface}${isRain ? ' wet' : ''}`;
       for (const r of rows) {
@@ -189,7 +190,7 @@ check('each tread is the best of its size on its own ground (launch, climb and s
 });
 
 check('tread reaches the brakes where the tires, not the pads, are the limit', () => {
-  const at = (tread, surface, isRain = false) => stop(fit('benchmark_street_car', tireId(32, tread)).build, makeStrip({ surface, isRain }));
+  const at = (tread, surface, isRain = false) => stop(fit('ai_magenta', tireId(32, tread)).build, makeStrip({ surface, isRain }));
   assert.ok(at('mud', 'ICE') < at('street', 'ICE') * 0.9, 'mud / weather tires stop shorter on ice');
   assert.ok(at('mud', 'MUD') < at('street', 'MUD') * 0.9, 'and in mud');
   const wet = at('street', 'PAVEMENT', true);
@@ -218,7 +219,7 @@ check('final drive keeps the four sizes apart with every gearbox', () => {
   const boxes = parts.PARTS_LIST.filter((p) => p.slot === 'transmission');
   for (const box of boxes) {
     const fd = SIZES.map((size) => {
-      const build = structuredClone(BUILDS.benchmark_lifted_truck);
+      const build = structuredClone(BUILDS.ai_teal);
       build.parts.transmission = { uid: 'tb', partId: box.id, quality: 'HIGH', broken: false };
       build.parts.tires = { uid: 'tt', partId: tireId(size, 'rally'), quality: 'STANDARD', broken: false };
       return parts.computeBuildStats(build).mech.finalDrive;
@@ -249,7 +250,7 @@ check('no size and no tread is at least as good everywhere as another', () => {
 
 check('a race break takes the tread and leaves the size; repair restores the exact spec', () => {
   for (const id of ['tires_28_mud', 'tires_40']) {
-    const { build, spec } = fit('benchmark_trail_suv', id);
+    const { build, spec } = fit('ai_emerald', id);
     build.parts = { tires: build.parts.tires };
     const before = config.applyBuildToSpec(config.VEHICLES[0], parts.computeBuildStats(build));
     const racer = physics.createRacer(before, { x: 0, y: 0, heading: 0, t: 0 }, true, 0, 0, 'AUTO', { build, seed: 3 });
@@ -258,7 +259,7 @@ check('a race break takes the tread and leaves the size; repair restores the exa
     assert.equal(racer.spec.mechFinalDrive, before.mechFinalDrive, `${id} gearing stays`);
     assert.equal(racer.spec.mass, before.mass, `${id} weight stays`);
     assert.ok(mechGripFor(racer.spec, 'MUD') < mechGripFor(before, 'MUD'), `${id} loses its grip`);
-    const again = fit('benchmark_trail_suv', id);
+    const again = fit('ai_emerald', id);
     assert.deepEqual(again.spec, spec, `${id} repaired`);
   }
 });
@@ -267,7 +268,7 @@ check('same inputs, same result: every tire is deterministic over a mixed run', 
   const surface = (x) => (x < 120 ? 'PAVEMENT' : x < 260 ? 'DIRT' : x < 380 ? 'MUD' : 'ROCKS');
   const run = (id) => {
     const strip = makeStrip({ surface, isRain: true });
-    const { racer } = spawnOnStrip(sim, fit('benchmark_trail_suv', id).build, strip);
+    const { racer } = spawnOnStrip(sim, fit('ai_emerald', id).build, strip);
     for (let i = 0; i < 240; i++) stepOnStrip(sim, racer, strip, { throttle: 1, steer: i % 60 < 20 ? 0.4 : 0 }, i);
     return [racer.x, racer.y, racer.vx, racer.vy, racer.heading, racer.integrity];
   };

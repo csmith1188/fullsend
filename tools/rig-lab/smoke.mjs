@@ -34,7 +34,7 @@ const check = (name, fn) => {
 const state = new BuildState(mods);
 const tplIds = templates.getAllTemplates().map((t) => t.id);
 const builds = [['starter', state.build]];
-for (const id of ['benchmark_lifted_truck', 'premade_compact_2dr_high']) {
+for (const id of ['ai_teal', 'ai_violet@HIGH']) {
   if (tplIds.includes(id)) {
     state.loadBase(id);
     builds.push([id, state.build]);
@@ -110,7 +110,7 @@ check('climb scenarios: every surface, standing start and run-up, rollback', () 
     for (const f of run.frames) { far = Math.max(far, f.u); back = Math.max(back, far - f.u); }
     return { up: far >= run.course.top, back };
   };
-  const [starter, truck] = [builds[0][1], (builds.find(([id]) => id === 'benchmark_lifted_truck') || builds[0])[1]];
+  const [starter, truck] = [builds[0][1], (builds.find(([id]) => id === 'ai_teal') || builds[0])[1]];
   for (const surface of ['PAVEMENT', 'DIRT_TRACK', 'DIRT', 'ROCKS', 'MUD']) {
     const run = runScenario(mods, sc('grade'), { build: starter, choice: { surface } });
     assert.ok(run.frames.some((f) => f.surface === surface), `grade did not run on ${surface}`);

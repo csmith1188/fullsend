@@ -19,11 +19,9 @@ import { drivelineFromSpec, engineDriveForce, gearRpm, gearTable, gearedTopSpeed
 import { instantiateTemplateBuild } from '/shared/vehicle-templates.js';
 import { buildReadout, readoutRows, buildLegalityProblems } from '/shared/build-readout.js';
 
-const GROUP_ORDER = ['ai', 'premade', 'benchmark', 'custom'];
+const GROUP_ORDER = ['ai', 'custom'];
 const GROUP_LABELS = {
-  ai: 'AI Opponents (Game)',
-  premade: 'Balance Sim Premades',
-  benchmark: 'Benchmark / Teacher Builds',
+  ai: 'AI Drivers / Teacher Builds',
   custom: 'Custom Templates',
 };
 
@@ -106,7 +104,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
           <button class="tpl-item ${active}" data-tpl-id="${esc(tpl.id)}">
             <div>
               <div class="tpl-item-name">${esc(tpl.name)}</div>
-              <div class="tpl-item-meta">${esc(ch ? ch.name : tpl.chassisId)} &bull; ${esc(tpl.quality || 'STANDARD')}</div>
+              <div class="tpl-item-meta">${esc(ch ? ch.name : tpl.chassisId)}${tpl.role ? ` ${tpl.role === 'max' ? 'Max' : 'Min'}` : ''} &bull; ${esc(tpl.quality || 'STANDARD')}</div>
             </div>
             <span class="badge">${esc((tpl.options || []).length)} opt</span>
           </button>`;
@@ -552,6 +550,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
       required: { ...(cur.required || {}) },
       options: [...(cur.options || [])],
     };
+    delete copy.role; // a copy is a custom build, not one of the chassis' two shipped ones
     templates.push(copy);
     selectedId = id;
     markDirty();
@@ -562,7 +561,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
     const cur = getSelected();
     if (!cur) return;
     if (cur.group !== 'custom') {
-      showToast('Built-in AI/Premade/Benchmark templates cannot be deleted (edit or clone them instead).', true);
+      showToast('Built-in templates cannot be deleted (edit or clone them instead).', true);
       return;
     }
     templates = templates.filter((t) => t.id !== cur.id);

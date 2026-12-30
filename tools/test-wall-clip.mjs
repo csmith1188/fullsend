@@ -63,7 +63,7 @@ function run(r, ticks, input = { throttle: 1 }) {
 }
 
 check('full-throttle hits at any angle and speed stay on the approach side', () => {
-  for (const buildId of ['starter', 'benchmark_lifted_truck', 'premade_compact_2dr_high']) {
+  for (const buildId of ['starter', 'ai_teal', 'ai_violet@HIGH']) {
     for (const speed of [40, 120, 220, 340, 480]) {
       for (const deg of [0, 20, 45, 70, 85]) {
         const heading = (deg * Math.PI) / 180;
@@ -77,7 +77,7 @@ check('full-throttle hits at any angle and speed stay on the approach side', () 
 });
 
 check('a car that comes down on the wall top goes back out on the side it came from', () => {
-  for (const buildId of ['starter', 'benchmark_lifted_truck']) {
+  for (const buildId of ['starter', 'ai_teal']) {
     for (const vx of [20, 60, 140]) {
       // Airborne over the wall's near edge, sinking: it touches down on the wall top.
       const r = spawn(buildId, { x: 100.5, speed: vx, z: 8.2, vz: -14, airborne: true });

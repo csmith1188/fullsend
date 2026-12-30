@@ -126,7 +126,7 @@ check('install order does not change stats or spec', () => {
     if (Array.isArray(build.parts.options)) reversed.parts.options = [...build.parts.options].reverse();
     const a = parts.computeBuildStats(build);
     const b = parts.computeBuildStats(reversed);
-    for (const k of ['handlingNorm', 'liftNorm', 'powerNorm', 'torqueNorm', 'totalWeight', 'impactArmor', 'wearArmor']) assert.equal(a[k], b[k], `${build.id} ${k}`);
+    for (const k of ['handlingNorm', 'liftNorm', 'powerNorm', 'torqueNorm', 'totalWeight', 'impactArmor', 'wearArmor']) assert.ok(Math.abs(a[k] - b[k]) <= 1e-12 * Math.max(1, Math.abs(a[k])), `${build.id} ${k}: ${a[k]} vs ${b[k]}`); // sums of three or more parts differ in the last bit
     const sa = config.applyBuildToSpec(config.VEHICLES[0], a);
     const sb = config.applyBuildToSpec(config.VEHICLES[0], b);
     for (const k of ['P', 'T', 'topSpeed', 'handlingFactor', 'liftFactor', 'cda']) assert.equal(sa[k], sb[k], `${build.id} spec ${k}`);

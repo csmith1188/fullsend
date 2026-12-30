@@ -24,7 +24,8 @@ import { GRAVITY } from '../public/src/sim/constants.js';
 import { maxClimbGrade } from '../public/src/sim/route-model.js';
 import { VEHICLES, applyBuildToSpec } from '../public/src/config.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
-import { getTemplateById, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
+import { instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
+import { REFERENCE_TEMPLATES } from './physics-lab/reference-builds.mjs';
 import { createRacer, stepRacerPhysics, restingHeightAt } from '../public/src/physics.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,6 +54,7 @@ const ALLOWED_ASSIGN = [
   /^racer\.integrity = restoreIntegrity;$/,                          // part-break restore
   /^racer\.integrity = clamp\(breakRes\.restoreIntegrity, 0, 100\);$/,
   /^racer\.integrity = Math\.min\(100, racer\.integrity \+ 42 \* dt\);$/, // pit repair
+  /^racer\.integrity = PIT_REPAIR_INTEGRITY;$/,                       // pit strip traded a full bar for a part
   /integrity = 100;$/,                                               // garage / spawn resets
   /integrity = Math\.max\(p\.integrity, 25\);$/,                     // practice floor
   /integrity = rec\.p[12];$/,                                        // checkpoint restore
@@ -168,7 +170,7 @@ check('dirt abrasion: smooth groove, mound flank, and a steady grade is not roug
 });
 
 check('low Lift has little suspension to spare; high Lift keeps its old capacity', () => {
-  // The values before v5.30 at Lift 0.95 (a lifted truck or SUV).
+  // The values before v5.31 at Lift 0.95 (a lifted truck or SUV).
   assert.ok(Math.abs(bottomOutCapacity(0.95) / GRAVITY - 5.825) < 0.1);
   assert.ok(Math.abs(bellyClearance(0.95) - 0.775) < 0.05);
   assert.ok(Math.abs(roughAbsorb(0.95) - 1.205) < 0.1);
@@ -188,7 +190,7 @@ const slopeTrack = (surface, grade) => ({
 });
 const NO_INPUT = { throttle: 0, brake: 0, reverse: false, steer: 0, lean: 0, drift: false, boost: false, shiftUp: false, shiftDown: false, toggle4wd: false };
 function driveSlope(templateId, surface, grade, input, { seconds = 4, heading = 0 } = {}) {
-  const build = instantiateTemplateBuild(getTemplateById(templateId));
+  const build = instantiateTemplateBuild(REFERENCE_TEMPLATES.find((t) => t.id === templateId));
   const spec = applyBuildToSpec(VEHICLES[0], computeBuildStats(build));
   const track = slopeTrack(surface, grade);
   const r = createRacer(spec, { x: 0, y: 0, heading, t: 0.5 }, true, 0, restingHeightAt(track, 0, 0, heading), 'AUTO', { build, seed: 1 });

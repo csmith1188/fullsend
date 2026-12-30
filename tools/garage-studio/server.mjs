@@ -29,7 +29,7 @@ const HOST = process.env.GARAGE_STUDIO_HOST || '127.0.0.1';
 
 const PART_ID_RE = /^[a-z0-9_]+$/;
 const CATEGORY_RE = /^[a-z0-9_-]+$/;
-const VALID_GROUPS = new Set(['ai', 'premade', 'benchmark', 'custom']);
+const VALID_GROUPS = new Set(['ai', 'custom']);
 const VALID_CHASSIS = new Set(['cars', 'compact_2dr', 'suv_4dr', 'truck']);
 const VALID_QUALITIES = new Set(['LOW', 'STANDARD', 'HIGH']);
 
@@ -531,6 +531,8 @@ app.put('/api/templates', async (req, res) => {
         required,
         options,
       };
+      // Which of the chassis' two shipped builds this is (teacher panel, balance tools).
+      if (group !== 'custom' && (tpl.role === 'max' || tpl.role === 'min')) out.role = tpl.role;
       if (tpl.label) out.label = String(tpl.label).trim();
       sanitized.push(out);
     }
@@ -540,7 +542,7 @@ app.put('/api/templates', async (req, res) => {
     await fs.promises.writeFile(tmpPath, outJson, 'utf8');
     await fs.promises.rename(tmpPath, TEMPLATES_JSON_PATH);
 
-    // Shipped builds (AI, premade, benchmark) must stay legal (tools/test-build-legality.mjs):
+    // Shipped builds must stay legal (tools/test-build-legality.mjs):
     // report what would fail so the designer sees it at save time.
     const warnings = await templateLegalityWarnings(sanitized.filter((t) => t.group !== 'custom'));
     res.json({ ok: true, count: sanitized.length, warnings });

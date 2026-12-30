@@ -44,17 +44,17 @@ Never edit a fixture to make a result pass.
 | Command | Use it for |
 |---|---|
 | `npm run test:physics` | The gate. Hash coverage and compat refusal, one stepWorld, single damage path, flight invariants, Proving Ground geometry and reward refusal, power/torque, soft caps, build legality, part specialization, garage readout, leaderboard versioning, part plugins |
-| `node tools/physics-lab/run.mjs --all` | Every Proving Ground scenario × reference builds, plus scripted and AI laps. `--sector P05 --build benchmark_trail_suv`, `--builds all`, `--seed 7`, `--no-lap`, `--csv file`, `--out file --label name` |
+| `node tools/physics-lab/run.mjs --all` | Every Proving Ground scenario × the starter and the 8 templates, plus scripted and AI laps. `--sector P05 --build ai_emerald`, `--builds all`, `--seed 7`, `--no-lap`, `--csv file`, `--out file --label name` |
 | `node tools/physics-lab/fit.mjs` | Phase 2 force-model targets against the `c89c504` baseline; `--search` fits the stat mapping |
 | `node tools/physics-lab/fit.mjs --phase 3 --legacy <dir>` | Brakes, gears, coasting against a legacy checkout |
 | `node tools/physics-lab/fit.mjs --phase 4` | Terrain, clearance, damage, gaps |
 | `node tools/physics-lab/fit.mjs --phase 5` | Flight vs closed form, crest release, landing damage, armour path invariance |
 | `node tools/physics-lab/climb-check.mjs --both` | Climb-from-rest traps on every map's main route, dry and rain (report only) |
 | `node tools/physics-lab/loopholes.mjs` | Exploit probes against the real rules (armour cap, overweight, reverse laps, boost in the air, gear-dump braking, broken parts, wall-riding in gaps, air shortcuts across sector windows); `--only gear,air` runs a subset. Exit 1 on a failed probe; geometry findings print as reports |
-| `node tools/physics-lab/matrix.mjs` | AI time trials for starter + 4 benchmarks on all 18 maps and 5 seeds, in parallel worker processes, scored against the Phase 9 targets and the `c89c504` laps. `--set premades` runs the 12 premade templates (chassis spread per quality tier); `--cost-base <c89c504 checkout>` measures tick cost side by side on this machine (the stored baseline figures came from another machine); `--in <json>` re-prints a saved run; `--maps`, `--builds`, `--seeds`, `--jobs`, `--rain` narrow it |
+| `node tools/physics-lab/matrix.mjs` | AI time trials for the starter + the 8 templates on all 18 maps and 5 seeds, in parallel worker processes, scored against the Phase 9 targets. `--set tiers` runs the templates in every quality (chassis spread per role and tier); `--set baseline` runs the frozen reference builds (`reference-builds.mjs`) against the `c89c504` laps; `--cost-base <c89c504 checkout>` measures tick cost side by side on this machine (the stored baseline figures came from another machine); `--in <json>` re-prints a saved run; `--maps`, `--builds`, `--seeds`, `--jobs`, `--rain` narrow it |
 | `node tools/physics-lab/parity.mjs --base <dir>` | Prove a refactor did not change driving: same races, two checkouts, every tick compared |
 | `node tools/physics-lab/record-baseline.mjs --src <dir> --label <name>` | Record a versioned baseline (strip tests, AI laps on every map, tick cost) |
-| `node tools/test-garage-readout.mjs` | Garage top speed (2%) and launch (5%) against measured runs for every reference build |
+| `node tools/test-garage-readout.mjs` | Garage top speed (2%) and launch (5%) against measured runs for the starter and every template in every quality |
 | `node tools/test-blue-square-balance.mjs`, `test-black-diamond-balance.mjs` | Headless lap times, DNFs and archetype balance on the cup maps |
 | `npm run balance-sim` | Visual balance sim; map view colours each branch by the selected car's real AI route cost. Inspector shows the physics v5 build readout; telemetry and the v2 JSON export give damage by cause from `resolveDamage`, AI crest lift-off time, soft-cap details and the mech profile |
 

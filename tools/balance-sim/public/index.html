@@ -66,7 +66,7 @@
   </header>
 
   <main class="workspace">
-    <!-- Left Sidebar: Premade Adder & 8-Car Roster / Live Standings -->
+    <!-- Left Sidebar: Template Adder & 8-Car Roster / Live Standings -->
     <aside class="sidebar sidebar-left">
       <section class="panel">
         <div class="panel-title">Add Car from Template</div>
@@ -81,7 +81,8 @@
           <button class="btn btn-tier tier-high" data-add-tier="HIGH" title="Add selected template as HIGH quality">HIGH</button>
         </div>
         <div class="quick-preset-row">
-          <button id="btn-preset-benchmark" class="btn btn-sm" title="Load Benchmark / Teacher Builds">Benchmark Set</button>
+          <button id="btn-preset-max" class="btn btn-sm" title="Load the maximized build of every chassis">Max Set</button>
+          <button id="btn-preset-min" class="btn btn-sm" title="Load the minimized build of every chassis">Min Set</button>
           <button id="btn-clear-cars" class="btn btn-sm btn-danger-outline">Clear All</button>
         </div>
       </section>
@@ -269,7 +270,7 @@
               <button class="btn btn-xs" data-bulk-q="LOW">L</button>
               <button class="btn btn-xs" data-bulk-q="STANDARD">S</button>
               <button class="btn btn-xs" data-bulk-q="HIGH">H</button>
-              <button id="btn-reset-premade" class="btn btn-xs" title="Reset parts to source premade">Reset</button>
+              <button id="btn-reset-template" class="btn btn-xs" title="Reset parts to the source template">Reset</button>
             </div>
           </div>
           <div id="required-parts-list" class="parts-list"></div>

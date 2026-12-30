@@ -21,7 +21,7 @@ Commands change **your own save only**. The server checks teacher permission for
 | `PGRESET` | Puts the car back at the start of the current Proving Ground sector |
 | `PGOVERLAY` | Shows or hides the physics readout on the Proving Ground: speed, gear, contact, grade, cross slope, slip, integrity and the last damage event |
 | `BOT` | Adds one AI racer while driving. With no template it picks a random STANDARD vehicle template. `BOT LIST` prints every template id |
-| `BOT ai_crimson` / `BOT premade_truck_standard` | Adds that template. Ids, unique prefixes, and display names all work (`BOT canyon runner`) |
+| `BOT ai_crimson` / `BOT iron titan` | Adds that template. Ids, unique prefixes, and display names all work (`BOT canyon runner`) |
 | `HELP` | Lists the commands |
 | `CLEAR` | Clears the console log |
 | `CLOSE` | Closes the console |

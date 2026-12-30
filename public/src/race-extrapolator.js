@@ -28,6 +28,7 @@ function cloneRacerForSim(r, slotIdx, seed) {
     baseSpec: r.baseSpec ? deepClonePlain(r.baseSpec) : r.baseSpec,
     liveBuild: r.liveBuild ? cloneBuildForRace(r.liveBuild) : r.liveBuild,
     brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
+    pitRepairedUids: Array.isArray(r.pitRepairedUids) ? [...r.pitRepairedUids] : [],
     brokenPartLabels: Array.isArray(r.brokenPartLabels) ? [...r.brokenPartLabels] : [],
     brokenEvents: Array.isArray(r.brokenEvents) ? r.brokenEvents.map((e) => ({ ...e })) : [],
     ai: r.ai

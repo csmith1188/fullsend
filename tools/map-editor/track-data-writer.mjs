@@ -304,7 +304,7 @@ function formatBuildRows(builds, inner) {
 
 /**
  * Baked AI route costs (public/src/route-bake.js) as a JS literal: one segment row per line,
- * one line of rows per benchmark build.
+ * one line of rows per archetype build.
  */
 export function formatRouteBake(bake, indent = '      ') {
   if (!bake || typeof bake !== 'object') return null;

@@ -83,9 +83,10 @@ export function serializeRacerSnapshot(r, { idOverride = null, disconnected = fa
     hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
     hasSnorkel: Boolean(r.hasSnorkel),
     brokenPartLabels: Array.isArray(r.brokenPartLabels) ? r.brokenPartLabels : [],
-    // Only sent once something has broken, so an intact field costs nothing. Template-built AI
+    pitRepairs: r.pitRepairs || 0,
+    // Only sent once something has broken (or was repaired on a pit strip), so an intact field costs nothing. Template-built AI
     // cars have parts without uids, so the labels are what reliably says "this car is broken".
-    ...((r.brokenPartLabels && r.brokenPartLabels.length > 0) || (r.brokenPartUids && r.brokenPartUids.length > 0)
+    ...((r.brokenPartLabels && r.brokenPartLabels.length > 0) || (r.brokenPartUids && r.brokenPartUids.length > 0) || r.pitRepairs > 0
       ? { brokenPartUids: r.brokenPartUids || [], specSync: specScalars(r.spec) }
       : {}),
     splineIdx: r.splineIdx,

@@ -369,7 +369,7 @@ export const VEHICLES = [
     name: 'CANYON RUNNER',
     brand: 'GENERIC 4X4',
     body: 'truck',
-    color: [235, 58, 52],    // Rally Red (Balanced Rally)
+    color: [235, 58, 52],    // Rally Red (Lighter pavement harasser)
     tune: { lift: 0.48, speed: 0.58 },
     topSpeed: 196.5,
     accel: 165.0,
@@ -384,7 +384,7 @@ export const VEHICLES = [
     name: 'DUNE HAWK',
     brand: 'GENERIC 4X4',
     body: 'cherokee',
-    color: [248, 192, 34],   // Baja Gold (Lifted Baja Trophy)
+    color: [248, 192, 34],   // Baja Gold (Durable pavement sprinter)
     tune: { lift: 0.78, speed: 0.72 },
     topSpeed: 195.0,
     accel: 166.5,
@@ -399,7 +399,7 @@ export const VEHICLES = [
     name: 'RIDGE CRAWLER',
     brand: 'GENERIC 4X4',
     body: 'cherokee',
-    color: [44, 204, 96],    // Trail Green (High-Torque Rock Crawler)
+    color: [44, 204, 96],    // Trail Green (Dirt, mud and rock specialist)
     tune: { lift: 0.85, speed: 0.24 },
     topSpeed: 195.5,
     accel: 165.0,
@@ -414,7 +414,7 @@ export const VEHICLES = [
     name: 'MOAB VIPER',
     brand: 'GENERIC 4X4',
     body: 'car',
-    color: [255, 118, 32],   // Sunset Orange (Low-Lift Speed Interceptor)
+    color: [255, 118, 32],   // Sunset Orange (Durable dirt-groove runner)
     tune: { lift: 0.20, speed: 0.84 },
     topSpeed: 194.5,
     accel: 162.5,
@@ -429,7 +429,7 @@ export const VEHICLES = [
     name: 'APEX NOMAD',
     brand: 'GENERIC 4X4',
     body: 'suv',
-    color: [176, 72, 245],   // Cyber Violet (Cornering Specialist)
+    color: [176, 72, 245],   // Cyber Violet (AWD all-rounder)
     tune: { lift: 0.24, speed: 0.52 },
     topSpeed: 194.0,
     accel: 162.5,
@@ -444,7 +444,7 @@ export const VEHICLES = [
     name: 'IRON TITAN',
     brand: 'GENERIC 4X4',
     body: 'truck',
-    color: [48, 214, 206],   // Baja Teal (Heavy Diesel Crawler Truck)
+    color: [48, 214, 206],   // Baja Teal (Heavy armored attacker)
     tune: { lift: 0.72, speed: 0.36 },
     topSpeed: 195.0,
     accel: 164.0,
@@ -459,7 +459,7 @@ export const VEHICLES = [
     name: 'TARMAC BLITZ',
     brand: 'GENERIC 4X4',
     body: 'car',
-    color: [245, 76, 172],   // Rally Magenta (AWD Turbo Rally Car)
+    color: [245, 76, 172],   // Rally Magenta (Pavement leader)
     tune: { lift: 0.26, speed: 0.78 },
     topSpeed: 194.5,
     accel: 163.0,
@@ -474,7 +474,7 @@ export const VEHICLES = [
     name: 'MESA SCOUT',
     brand: 'GENERIC 4X4',
     body: 'suv',
-    color: [212, 226, 244],  // Arctic Silver (Trail-Spec 2-Door Compact)
+    color: [212, 226, 244],  // Arctic Silver (Lightweight rock and hill climber)
     tune: { lift: 0.62, speed: 0.56 },
     topSpeed: 194.5,
     accel: 163.5,
@@ -697,10 +697,11 @@ export const AI_BUILD_TEMPLATES = buildAiTemplatesMap();
 
 const BALANCE_CHASSIS_ORDER = ['truck', 'suv_4dr', 'cars', 'compact_2dr'];
 
+// Maximized template first, then the minimized one.
 const AI_IDS_BY_CHASSIS = {
-  truck: ['ai_crimson', 'ai_teal'],
-  suv_4dr: ['ai_gold', 'ai_emerald'],
-  cars: ['ai_orange', 'ai_magenta'],
+  truck: ['ai_teal', 'ai_crimson'],
+  suv_4dr: ['ai_emerald', 'ai_gold'],
+  cars: ['ai_magenta', 'ai_orange'],
   compact_2dr: ['ai_violet', 'ai_silver'],
 };
 

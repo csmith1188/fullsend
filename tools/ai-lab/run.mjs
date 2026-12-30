@@ -1,8 +1,8 @@
 // AI lab: seeded, headless AI races that measure how bots actually drive, not only how fast.
 //
-//   node tools/ai-lab/run.mjs                                   Velocity Flats + Ridge, 4 benchmarks, solo, 3 seeds
+//   node tools/ai-lab/run.mjs                                   Velocity Flats + Ridge, the 8 templates, solo, 3 seeds
 //   node tools/ai-lab/run.mjs --maps branch --mode field        every branch map, mixed-class field with collisions
-//   node tools/ai-lab/run.mjs --builds benchmark_street_car@LOW,benchmark_lifted_truck --seeds 1,2,3,4,5
+//   node tools/ai-lab/run.mjs --builds ai_magenta@LOW,ai_teal --seeds 1,2,3,4,5
 //   options: --maps <ids|branch|all>  --builds <templateId[@QUALITY],...>  --seeds 1,2,3
 //            --mode solo|field (solo: every build alone; field: all builds on one grid, collisions on)
 //            --copies N (field mode: each build N times, for matched-bot fields)
@@ -28,13 +28,15 @@ import { execSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { MotionDigest, parseArgs, round } from '../physics-lab/lib.mjs';
+import { REFERENCE_TEMPLATES } from '../physics-lab/reference-builds.mjs';
+import { TEMPLATE_BUILDS } from '../physics-lab/targets.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
 const DT = 1 / 60;
 const PROBE_EVERY = 3;            // ticks between corridor / groove probes
 const STRANDED_TICKS = 60 * 30;   // no progress for 30 s
-const DEFAULT_BUILDS = ['benchmark_street_car', 'benchmark_rally_compact', 'benchmark_trail_suv', 'benchmark_lifted_truck'];
+const DEFAULT_BUILDS = TEMPLATE_BUILDS;
 const DEFAULT_MAPS = ['velocity-flats', 'velocity-ridge'];
 
 const args = parseArgs();
@@ -80,7 +82,8 @@ function surfaceNames(SURFACE_TYPES) {
 
 function parseBuildSpec(lab, token) {
   const [id, quality] = token.split('@');
-  const tpl = lab.templates.getTemplateById(id);
+  // The frozen reference builds stay loadable by name, so runs can be compared with the stored baselines.
+  const tpl = lab.templates.getTemplateById(id) || REFERENCE_TEMPLATES.find((t) => t.id === id);
   if (!tpl) throw new Error(`Unknown template ${id}`);
   const build = lab.templates.instantiateTemplateBuild(tpl, quality || null);
   return { key: token, id, quality: quality || tpl.quality || 'STANDARD', chassisId: tpl.chassisId, build };

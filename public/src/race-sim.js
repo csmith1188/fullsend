@@ -56,6 +56,9 @@ export function simCompatHash() {
   return getSimCompatHash(SIM_PROTOCOL_VERSION);
 }
 
+/** Cedar Valley: pit strips charge Integrity but never fix parts (tows and garages do that). */
+const WORLD_STEP_RULES = { pitRepair: false };
+
 /**
  * Refuse a race whose rules are not the ones this process runs. Returns null when
  * compatible, otherwise a VERSION_MISMATCH result (never re-scored, nothing charged).
@@ -863,6 +866,7 @@ export function stepRaceSimulation(
     particles,
     collisionEvents,
     countLaps: simState.countLaps !== false,
+    rules: simState.worldRules ? WORLD_STEP_RULES : null,
   });
 
   const sorted = sortRacersByProgress(racers);

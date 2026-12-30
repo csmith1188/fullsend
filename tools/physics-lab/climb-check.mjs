@@ -1,6 +1,6 @@
 // Climb from rest: can a car that stops on the mandatory route get going again?
 //
-//   node tools/physics-lab/climb-check.mjs [--map canyon-rally] [--rain] [--both] [--builds starter,premade_cars_low]
+//   node tools/physics-lab/climb-check.mjs [--map canyon-rally] [--rain] [--both] [--builds starter,ai_orange@LOW]
 //
 // Walks each map's main spline (branches are optional routes). Wherever the ground ahead climbs
 // (smoothed over CLIMB_PROBE wu) by at least STEEP, or the car stands in mud on any climb, it parks
@@ -10,6 +10,7 @@
 //
 // Report only: this is the Phase 7 target (tyre and drivetrain grip per material), not a gate.
 import { loadSim, labBuilds, parseArgs } from './lib.mjs';
+import { TEMPLATE_BUILDS } from './targets.mjs';
 
 const args = parseArgs();
 const sim = await loadSim();
@@ -27,7 +28,7 @@ const SPOT_SPACING = 40; // wu between tested spots
 const mapIds = args.map ? String(args.map).split(',') : sim.trackData.MAPS.map((m) => m.id);
 const buildIds = args.builds
   ? String(args.builds).split(',')
-  : ['starter', 'premade_cars_low', 'premade_compact_2dr_low', 'premade_suv_4dr_low', 'premade_truck_low'];
+  : ['starter', ...TEMPLATE_BUILDS.map((id) => `${id}@LOW`)];
 const rainModes = args.both ? [false, true] : [Boolean(args.rain)];
 
 function specFor(build) {

@@ -1,9 +1,9 @@
 // Proving Ground runner.
 //
-//   node tools/physics-lab/run.mjs --all                       every scenario x reference builds + full lap
-//   node tools/physics-lab/run.mjs --sector P05 --build benchmark_trail_suv
+//   node tools/physics-lab/run.mjs --all                       every scenario x starter + the 8 templates + full lap
+//   node tools/physics-lab/run.mjs --sector P05 --build ai_emerald
 //   node tools/physics-lab/run.mjs --all --out tools/physics-lab/baselines/pg-v1.legacy.json --label legacy
-//   options: --builds starter,benchmark_street_car  --builds all  --seed 7  --no-lap  --lap-only  --csv file
+//   options: --builds starter,ai_magenta  --builds all  --seed 7  --no-lap  --lap-only  --csv file
 //
 // Scenario runs are deterministic for a given checkout and map version.
 
@@ -12,17 +12,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT, labBuilds, loadSim, parseArgs } from './lib.mjs';
 import { loadProvingGround, loadProvingGroundTrack, runLap, runScriptedLap, runSector } from './proving-ground.mjs';
-import { REFERENCE_BUILDS } from './targets.mjs';
+import { TEMPLATE_BUILDS, shortBuildName } from './targets.mjs';
 
 const args = parseArgs();
 const sim = await loadSim(args.src ? path.resolve(args.src) : REPO_ROOT);
-sim.labBuilds = labBuilds(sim);
+sim.labBuilds = labBuilds(sim, { reference: true });
 const pg = await loadProvingGround();
 const seed = Number(args.seed) || 1;
 
 const buildIds = args.builds === 'all'
   ? Object.keys(sim.labBuilds)
-  : (args.builds || args.build ? String(args.builds || args.build).split(',') : ['starter', ...REFERENCE_BUILDS]);
+  : (args.builds || args.build ? String(args.builds || args.build).split(',') : ['starter', ...TEMPLATE_BUILDS]);
 for (const id of buildIds) if (!sim.labBuilds[id]) throw new Error(`Unknown build ${id}. Known: ${Object.keys(sim.labBuilds).join(', ')}`);
 
 let sectors = pg.sectors.SECTORS;
@@ -69,7 +69,7 @@ if (!args['no-lap'] && !args.sector) {
 }
 
 // Console table: one row per scenario, one column per build.
-const short = (id) => id.replace('benchmark_', '').replace('premade_', '').slice(0, 13);
+const short = (id) => shortBuildName(id).slice(0, 16);
 const cell = (r) => {
   if (!r) return '';
   const dmg = r.integrityLost ? ` -${r.integrityLost.toFixed(0)}` : '';

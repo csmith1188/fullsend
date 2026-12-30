@@ -26,9 +26,10 @@ import { createRacer, handleIntegrityDepleted } from '../public/src/physics.js';
 import {
   VEHICLE_TEMPLATES,
   getTemplatesByGroup,
-  buildPremadeTemplatesMatrix,
+  getTemplatesByRole,
   instantiateTemplateBuild,
 } from '../public/src/vehicle-templates.js';
+import { isTeacherGarageRole, makeStarterBuild, makeTeacherTestGarageBuilds } from '../server/player-service.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CSV_PATH = path.resolve(__dirname, '../public/data/parts.csv');
@@ -143,7 +144,7 @@ test('Disc and drum brake modules compute exact quality-scaled brake factors via
 
 // 3. Special option hooks: Snorkel, Light Bar, La Cucaracha Horn
 test('Snorkel, Light Bar, and La Cucaracha Horn work via plugin hooks & capabilities', () => {
-  const tpl = getTemplatesByGroup('benchmark')[0];
+  const tpl = getTemplatesByRole('max')[0];
   const build = instantiateTemplateBuild(tpl, 'STANDARD');
   build.parts.options.push(
     { partId: 'opt_snorkel', quality: 'STANDARD', broken: false },
@@ -287,16 +288,36 @@ test('checkPartRequirements enforces chassisIds and minQuality', () => {
 });
 
 // 7. Shared Vehicle Templates integrity
-test('Shared vehicle-templates.json loads all AI, Premade, and Benchmark groups', () => {
-  assert.ok(VEHICLE_TEMPLATES.length >= 24, 'Expected at least 24 templates');
+test('Shared vehicle-templates.json ships 8 templates: a maximized and a minimized build per chassis', () => {
+  const shipped = VEHICLE_TEMPLATES.filter((t) => t.group !== 'custom');
+  assert.equal(shipped.length, 8);
+  assert.equal(getTemplatesByGroup('ai').length, 8);
   assert.equal(Object.keys(AI_BUILD_TEMPLATES).length, 8);
-  const premades = buildPremadeTemplatesMatrix();
-  for (const ch of ['cars', 'compact_2dr', 'suv_4dr', 'truck']) {
-    for (const q of ['LOW', 'STANDARD', 'HIGH']) {
-      assert.ok(premades[ch] && premades[ch][q], `Missing premade ${ch}/${q}`);
-    }
+  for (const role of ['max', 'min']) {
+    assert.deepEqual(getTemplatesByRole(role).map((t) => t.chassisId), ['cars', 'compact_2dr', 'suv_4dr', 'truck'], role);
   }
-  assert.equal(getTemplatesByGroup('benchmark').length, 4);
+  // Named after the AI driver who races it.
+  for (const tpl of shipped) assert.equal(tpl.name, VEHICLES.find((v) => v.id === tpl.id)?.name, tpl.id);
+  // The race AI never shifts, so every template needs an automatic gearbox.
+  for (const tpl of shipped) assert.equal(computeBuildStats(instantiateTemplateBuild(tpl)).transmissionMode, 'AUTO', tpl.id);
+});
+
+test('Teacher test garage: the Jeep Cherokee starter plus the four builds of the chosen role', () => {
+  assert.equal(makeStarterBuild().name, 'JEEP CHEROKEE');
+  for (const role of ['max', 'min']) {
+    const builds = makeTeacherTestGarageBuilds(role);
+    const templates = getTemplatesByRole(role);
+    assert.deepEqual(builds.map((b) => b.name), ['JEEP CHEROKEE', ...templates.map((t) => t.name)]);
+    templates.forEach((tpl, i) => {
+      const parts = builds[i + 1].parts;
+      for (const [slot, partId] of Object.entries(tpl.required)) assert.equal(parts[slot].partId, partId, `${tpl.id} ${slot}`);
+      assert.deepEqual(parts.options.map((o) => o.partId), tpl.options, `${tpl.id} options`);
+    });
+  }
+  for (const bad of [undefined, null, '', 'MAX', 'benchmark']) {
+    assert.equal(isTeacherGarageRole(bad), false);
+    assert.throws(() => makeTeacherTestGarageBuilds(bad));
+  }
 });
 
 // 8. Broken part mid-race detaches hooks cleanly

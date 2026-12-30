@@ -410,6 +410,7 @@ export function replaySinglePlayerRace({
     roundPoints: r.exploded ? 0 : (TOURNAMENT_POINTS[r.rank - 1] || 0),
     extrapolated: Boolean(r.extrapolated),
     brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
+    pitRepairedUids: Array.isArray(r.pitRepairedUids) ? [...r.pitRepairedUids] : [],
   });
 
   return {

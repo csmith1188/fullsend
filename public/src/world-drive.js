@@ -61,7 +61,7 @@ export function listUnloadableLeaveBuilds(state, isReady) {
   });
 }
 
-/** Same cheapest Low parts as the starter Ford Explorer, but Auto Med-Gear (LOW). */
+/** Same cheapest Low parts as the starter Jeep Cherokee, but Auto Med-Gear (LOW). */
 export function makeMinivanBuild() {
   const parts = {};
   for (const slot of REQUIRED_SLOTS) {

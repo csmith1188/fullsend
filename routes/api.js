@@ -69,24 +69,24 @@ const LEADERBOARD_PHYSICS_VERSION = 5;
 const LEGACY_PHYSICS_VERSION = 4;
 
 const MAP_PAR_TIMES = {
-  'canyon-rally': 66,
-  'shortcut-circuit': 72,
-  'baja-bypass': 64,
-  'switchback-gorge': 84,
-  'velocity-flats': 64,
-  'endurance-ring': 113,
-  'razor-shortcuts': 97,
-  'diablo-bypass': 118,
-  'serpent-gorge': 133,
-  'velocity-ridge': 150,
-  'hourglass-pass': 111,
-  'titan-endurance': 177,
-  'obsidian-basin': 157,
-  'dagger-cut': 89,
-  'cinder-bypass': 122,
-  'fang-switchbacks': 185,
-  'mach-canyon': 155,
-  'abyss-marathon': 266,
+  'canyon-rally': 61,
+  'shortcut-circuit': 58,
+  'baja-bypass': 44,
+  'switchback-gorge': 100,
+  'velocity-flats': 58,
+  'endurance-ring': 157,
+  'razor-shortcuts': 87,
+  'diablo-bypass': 66,
+  'serpent-gorge': 147,
+  'velocity-ridge': 148,
+  'hourglass-pass': 124,
+  'titan-endurance': 237,
+  'obsidian-basin': 197,
+  'dagger-cut': 135,
+  'cinder-bypass': 139,
+  'fang-switchbacks': 248,
+  'mach-canyon': 197,
+  'abyss-marathon': 333,
 };
 
 // Cached ESM module imports (shared isomorphic simulation + server services)
@@ -3172,15 +3172,20 @@ router.post('/teacher/dev', requireTeacher, async (req, res) => {
 
 router.post('/teacher/unlock-test-garage', requireTeacher, async (req, res) => {
   try {
+    const { playerService } = await loadEsmModules();
+    const role = req.body?.role;
+    if (!playerService.isTeacherGarageRole(role)) {
+      return res.status(400).json({ error: "Choose which builds to load: 'max' or 'min'." });
+    }
     const target = await resolveTeacherTargetUser(req.body?.targetFormbarId, req);
     if (!target.ok) {
       return res.status(target.status).json({ error: target.error });
     }
-    const { playerService } = await loadEsmModules();
-    const result = await playerService.unlockTeacherTestGarage(db, target.userId);
+    const result = await playerService.unlockTeacherTestGarage(db, target.userId, role);
     const player = result.player;
     return res.json({
       ok: true,
+      role,
       garageBays: player.garageBays,
       target: {
         username: target.username,

@@ -41,7 +41,7 @@ import {
   isToolPart,
 } from '../public/src/parts-data.js';
 import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
-import { getTemplatesByGroup } from '../public/src/vehicle-templates.js';
+import { TEMPLATE_ROLES, getTemplatesByRole } from '../public/src/vehicle-templates.js';
 import {
   makeDefaultCareer,
   sanitizeCareer,
@@ -177,7 +177,7 @@ export function makeStarterBuild() {
   }
   return {
     id: makeUid('build'),
-    name: 'FORD EXPLORER',
+    name: 'JEEP CHEROKEE',
     chassisId: 'suv_4dr',
     chassisQuality: 'LOW',
     colorIdx: getChassisColorIdx('suv_4dr'),
@@ -2168,11 +2168,27 @@ export function applyBrokenPartUidsToState(state, buildId = null, uids = []) {
   return { brokenParts, changed };
 }
 
-export async function commitBrokenPartUids(db, userId, buildId = null, uids = []) {
+/** Mark parts whole again on a build: broken earlier in a race, then repaired on a pit strip. */
+export function mendPartUidsInState(state, buildId = null, uids = []) {
+  const build = buildId
+    ? state.builds.find((b) => b.id === buildId)
+    : state.builds[state.activeBuildIdx];
+  const uidSet = new Set(uids);
+  let changed = false;
+  for (const part of Object.values((build && build.parts) || {}).flat()) {
+    if (!part || !part.broken || !uidSet.has(part.uid)) continue;
+    part.broken = false;
+    changed = true;
+  }
+  return changed;
+}
+
+export async function commitBrokenPartUids(db, userId, buildId = null, uids = [], repairedUids = []) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
+    const mended = mendPartUidsInState(state, buildId, repairedUids);
     const { brokenParts, changed } = applyBrokenPartUidsToState(state, buildId, uids);
-    const saved = changed ? await savePlayerStateRaw(db, userId, state) : state;
+    const saved = changed || mended ? await savePlayerStateRaw(db, userId, state) : state;
     return { brokenParts, player: saved };
   });
 }
@@ -2440,12 +2456,12 @@ export async function deductMoney(db, userId, amount) {
 }
 
 // ---------------------------------------------------------------------------
-// Teacher Panel Utility: Unlock All 5 Garages & Populate Starter + Test Builds
-// Loaded from public/data/vehicle-templates.json (group === 'benchmark')
+// Teacher Panel Utility: Unlock All 5 Garages & Populate Starter + 4 Template Builds, one per
+// chassis, all maximized or all minimized (role 'max' / 'min' in public/data/vehicle-templates.json)
 // ---------------------------------------------------------------------------
 
-function getTeacherTestBuildSpecs() {
-  return getTemplatesByGroup('benchmark').map((tpl) => ({
+function getTeacherTestBuildSpecs(role) {
+  return getTemplatesByRole(role).map((tpl) => ({
     name: tpl.name,
     chassisId: tpl.chassisId,
     chassisQuality: tpl.quality || 'STANDARD',
@@ -2457,9 +2473,14 @@ function getTeacherTestBuildSpecs() {
   }));
 }
 
-export function makeTeacherTestGarageBuilds() {
+export function isTeacherGarageRole(role) {
+  return TEMPLATE_ROLES.includes(role);
+}
+
+export function makeTeacherTestGarageBuilds(role) {
+  if (!isTeacherGarageRole(role)) throw new Error(`Unknown test garage role: ${role}`);
   const builds = [makeStarterBuild()];
-  for (const spec of getTeacherTestBuildSpecs()) {
+  for (const spec of getTeacherTestBuildSpecs(role)) {
     const parts = {};
     for (const [slotKey, val] of Object.entries(spec.parts)) {
       if (Array.isArray(val)) {
@@ -2483,11 +2504,12 @@ export function makeTeacherTestGarageBuilds() {
   return builds.slice(0, MAX_BUILDS);
 }
 
-export async function unlockTeacherTestGarage(db, userId) {
+export async function unlockTeacherTestGarage(db, userId, role) {
+  const builds = makeTeacherTestGarageBuilds(role);
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     state.garageBays = MAX_GARAGE_BAYS;
-    state.builds = makeTeacherTestGarageBuilds();
+    state.builds = builds;
     state.activeBuildIdx = 0;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player: saved };
