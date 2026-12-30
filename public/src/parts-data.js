@@ -25,7 +25,7 @@ export const QUALITIES = {
     id: 'LOW',
     label: 'LOW',
     color: '#ff8a65',
-    posMult: 0.70,   // Weakens positive (+) effects
+    posMult: 0.40,   // Weakens positive (+) effects
     negMult: 1.35,   // Worsens negative (-) effects
     costMult: 0.60,
     breakChance: 0.50,
@@ -35,7 +35,7 @@ export const QUALITIES = {
     id: 'STANDARD',
     label: 'STD',
     color: '#9ecbff',
-    posMult: 1.0,
+    posMult: 0.80,   // Catalog effects are quoted at 1.0; HIGH goes above them
     negMult: 1.0,
     costMult: 1.0,
     breakChance: 0.35,
@@ -823,13 +823,26 @@ const STAR_STAT_KEYS = ['handling', 'lift', 'power', 'torque'];
 /**
  * Single source of truth mapping raw build stat totals to normalized 0..1 physics
  * factors and 1.0★–5.0★ display ratings (so 1.0★ = physics floor and 5.0★ = physics cap).
+ * `base` is the norm at zero raw points, `slope` the gain per point, `kneeHi` the norm where the
+ * upper diminishing returns begin. Calibrated on the exact legal maxima measured by
+ * tools/stat-progression-audit.mjs: no all-LOW or all-STANDARD build reaches a knee (raw Handling
+ * 21.4, Lift 15.9 less chassis clearance, Power 14.7, Torque 12.4) or 5 stars; HIGH specialists do.
+ * The bases are as low as LOW rigs can take: lower ones stall LOW trucks on mandatory climbs.
+ * Re-run the audit and tools/test-soft-caps.mjs after changing a part's effects or QUALITIES.
  */
 export const STAT_NORM_CONFIG = {
-  handling: { base: 0.45, slope: 0.032, minNorm: 0.05, maxNorm: 1.0 },
-  lift:     { base: 0.28, slope: 0.048, minNorm: 0.00, maxNorm: 1.0 },
-  power:    { base: 0.38, slope: 0.045, minNorm: 0.05, maxNorm: 1.0 },
-  torque:   { base: 0.38, slope: 0.040, minNorm: 0.05, maxNorm: 1.0 },
+  handling: { base: 0.300, slope: 0.0287, minNorm: 0.05, maxNorm: 1.0, kneeHi: 0.915 },
+  lift:     { base: 0.255, slope: 0.0417, minNorm: 0.00, maxNorm: 1.0, kneeHi: 0.920 },
+  power:    { base: 0.340, slope: 0.0395, minNorm: 0.05, maxNorm: 1.0, kneeHi: 0.920 },
+  torque:   { base: 0.360, slope: 0.0445, minNorm: 0.05, maxNorm: 1.0, kneeHi: 0.910 },
 };
+
+/**
+ * Integrity protection per raw Wear Armor point, and the most any build can have. LOW wear rigs top
+ * out near 21%, STANDARD near 42%; only a HIGH wear-focused truck reaches the cap.
+ */
+export const WEAR_ARMOR_PER_POINT = 0.04;
+export const WEAR_ARMOR_MAX = 0.70;
 
 /**
  * Raw stat totals corresponding to the physics floor (min) and physics cap (max)
@@ -851,8 +864,8 @@ export const STAT_BOUNDS = Object.fromEntries(
 const NORM_QUANTUM = 1e6; // effective norms are rounded so every platform derives identical specs
 
 /**
- * Raw stat points -> effective norm (physics v5 soft caps). Linear, exactly as before, through
- * the middle (1 - 2 * STAT_SOFT_KNEE) of the legacy [minNorm, maxNorm] range; beyond each knee an
+ * Raw stat points -> effective norm (physics v5 soft caps). Linear between the lower knee
+ * (STAT_SOFT_KNEE of the [minNorm, maxNorm] range) and the stat's own `kneeHi`; beyond each knee an
  * exponential approach to STAT_SOFT_CEILING / STAT_SOFT_FLOOR with slope 1 at the knee. Strictly
  * increasing, continuous in value and slope, and never reaches either bound. `offset` is added to
  * the linear norm first (chassis clearance for Lift).
@@ -862,7 +875,7 @@ export function softStatNorm(statKey, rawVal, offset = 0) {
   if (!cfg) return 0.5;
   const lin = cfg.base + rawVal * cfg.slope + offset;
   const span = cfg.maxNorm - cfg.minNorm;
-  const kneeHi = cfg.maxNorm - STAT_SOFT_KNEE * span;
+  const kneeHi = cfg.kneeHi;
   const kneeLo = cfg.minNorm + STAT_SOFT_KNEE * span;
   let n = lin;
   if (lin > kneeHi) {
@@ -1097,7 +1110,7 @@ export function computeBuildStats(build, options = null) {
   //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain (negated if the axles are broken at either end)
   const liftArmor = suspensionBroken ? 0 : clamp(liftNorm * 0.78, 0, 0.92);
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
-  const wearArmor = axlesBroken ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
+  const wearArmor = axlesBroken ? 0 : clamp(totals.wearArmor * WEAR_ARMOR_PER_POINT, 0, WEAR_ARMOR_MAX);
 
   // Mom's loaner minivan: keep dedicated silhouette; parts come from the build.
   const isMinivan = Boolean(build && build.isMinivan);

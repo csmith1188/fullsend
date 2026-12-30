@@ -262,7 +262,7 @@ Builds have three independent damage-mitigation stats:
 1. **Lift Armor** (up to **92%**): Reduces material **abrasion** (Rocks, Off-Track, Dirt). Derived directly from the **Lift** stat (`liftNorm × 0.78`). Lift also raises suspension capacity, belly clearance and the roughness the suspension soaks (see Terrain Damage).
 2. **Impact Armor** (up to **70%**): Reduces Barrier Wall hits, flank contact (ledges, groove walls, berms), suspension bottom-out, slope-matched landing damage, dynamic boulder impacts, and car-to-car collision damage. Comes from the Full-Size Truck chassis, Leaf Springs, Heavy Straight Axles, Hydraulic Assist Steering, 40" Crawler Tires, and armor options (**Stinger Bumper**, **Rock Sliders**, **Panel Armor**, **Roll Cage**) (`~3.9%` per point, capping at `18` raw points).
    - *Design Note (Weight Tradeoff)*: Heavy Impact Armor parts intentionally trade wall-impact resilience for combat and obstacle-clearing mass. Because immovable **Barrier Walls** scale damage up with vehicle weight (`weightFactor^1.35`), stacking heavy armor increases wall-hit self-damage and braking distance; however, that same added weight benefits movable collisions—heavier armored rigs take **less** damage from and deal **more** damage to other cars, and absorb/punt movable **Rock Boulders** the same way (via boulder-to-car weight ratio and mass-weighted impulse).
-3. **Wear Armor** (up to **70%**): Reduces continuous **Overweight** wear damage, weight-scaled **Drift Wear**, and **Manual Boost** Integrity drain. Comes from Drum Brakes, Leaf/Spring/Bypass Suspension, Straight/Heavy Axles, Pitman/Hydro Steering, Heavy Diesel, 36"/40" Tires, and offroad/armor options (`+14%` per point).
+3. **Wear Armor** (up to **70%**): Reduces continuous **Overweight** wear damage, weight-scaled **Drift Wear**, and **Manual Boost** Integrity drain. Comes from Leaf/Spring/Bypass Suspension, Straight/Heavy Axles, Pitman/Hydro Steering, Heavy Diesel, both 4WD drivetrains, Mud/Weather and Crawler tires, **Long Arms**, **Slip Yoke Eliminator** and **Skid Plate** (`4%` per point). The best Low rig reaches about `21%` and the best Standard rig `42%`; only a High wear-focused truck reaches the `70%` maximum. Collision parts (Stinger, Panel Armor, Sliders, Roll Cage) give Impact Armor only.
 
 ### Car-to-Car Collisions
 - Racers collide horizontally within `9.5` world units (skipped if vertical separation `> 10` units, allowing jumps over other cars).
@@ -366,11 +366,11 @@ Every chassis and part has a quality tier that scales its benefits, its non-intr
 
 | Quality | Positive Effects (`+`) | Negative Effects (`-`) | Cost Mult | Break Chance on Failed Check |
 | --- | --- | --- | --- | --- |
-| **LOW** | `0.70×` | `1.35×` | `0.60×` | `50%` |
-| **STANDARD** | `1.00×` | `1.00×` | `1.00×` | `35%` |
+| **LOW** | `0.40×` | `1.35×` | `0.60×` | `50%` |
+| **STANDARD** | `0.80×` | `1.00×` | `1.00×` | `35%` |
 | **HIGH** | `1.35×` | `0.65×` | `1.70×` | `20%` |
 
-The Negative Effects column applies only to drawbacks that are not intrinsic.
+The Negative Effects column applies only to drawbacks that are not intrinsic. Part type decides what a rig is good at; quality decides how good. All-Low builds top out at `3.5★` in any one stat and all-Standard builds at `4.0★`, both with every point still worth its full amount. `5.0★` takes mostly High parts that raise that stat (see **Weight & Stat Scaling**).
 
 ### Chassis Catalog
 
@@ -381,7 +381,7 @@ The Negative Effects column applies only to drawbacks that are not intrinsic.
 | **4-Door SUV** | Cherokee / 4Runner / Explorer | `$2,000` | `2,800 lbs` | `5,900 lbs` | `1.00` | `1.00` | `0` | `1.00` | Neutral |
 | **Full-Size Truck** | Tacoma / Ram 1500 / F-150 | `$2,200` | `3,500 lbs` | `7,900 lbs` | `1.13` | `1.018` | `+0.048` | `0.95` | `+1 IMP ARM` (frame) |
 
-**Chassis identity is physical (physics v5)**, not stat bonuses: **drag area** sets the rated top speed for a given power; **yaw inertia** divides steering response and slip recovery (not braking); **ride height** adds to the suspension's Lift before the soft cap; the **axle ratio** multiplies wheel torque (launch, hills) without changing top speed. A car is slippery and short-geared, a truck bluff and tall-geared with a frame that takes hits. The values are calibrated so a mid-range Standard build drives as it did with the old bonuses (`+2 HND +2 PWR -2 LIFT` car, `+1 HND -1 LIFT` compact, `-1 HND -1 PWR +1 LIFT +1 TRQ` truck). A chassis's **advantages** (CdA or yaw below 1, extra ride height, axle above 1) scale with chassis quality like any benefit; its **disadvantages** are intrinsic.
+**Chassis identity is physical (physics v5)**, not stat bonuses: **drag area** sets the rated top speed for a given power; **yaw inertia** divides steering response and slip recovery (not braking); **ride height** adds to the suspension's Lift before the soft cap; the **axle ratio** multiplies wheel torque (launch, hills) without changing top speed. A car is slippery and short-geared, a truck bluff and tall-geared with a frame that takes hits. The values are calibrated so a mid-range build drives about as it did with the old bonuses (`+2 HND +2 PWR -2 LIFT` car, `+1 HND -1 LIFT` compact, `-1 HND -1 PWR +1 LIFT +1 TRQ` truck). A chassis's **advantages** (CdA or yaw below 1, extra ride height, axle above 1) scale with chassis quality like any benefit (the table shows them at `1.00×`; a Standard car's drag area is `0.864`); its **disadvantages** are intrinsic.
 
 ### Part Slots & Catalog
 A build has **9 Required Slots** (1 part each) and a set of **Option Slots** (1 optional part each, within your chassis weight budget). Chassis type and **chassis quality** set how many:
@@ -396,7 +396,7 @@ A build has **9 Required Slots** (1 part each) and a set of **Option Slots** (1 
 Every part in Options uses a slot, including trailers and broken parts. A vehicle that already had more options than slots when this rule arrived keeps them, but cannot take another until it is below its limit. AI opponents follow the same table: in a lower class they drop the last options on their template.
 
 
-Each entry lists stat effects, then the part's mechanical profile in brackets where it has one (see **Mechanical Profiles** below).
+Each entry lists stat effects, then the part's mechanical profile in brackets where it has one (see **Mechanical Profiles** below). These are catalog values, before quality: a `+` gives `0.40×` / `0.80×` / `1.35×` of it at Low / Standard / High.
 
 - **Engine**: *Inline-4 Engine* (`+1 HND, +2 PWR, +1 TRQ`, [high-rpm pull ×1.06, engine braking ×0.85], 310 lbs, C1), *V6 Engine* (`+3 PWR, +3 TRQ`, 490 lbs, C2), *Performance V8 Engine* (`-1 HND, +6 PWR, +3 TRQ`, [high-rpm pull ×1.08, engine braking ×1.1], 660 lbs, C3), *Heavy Diesel Engine* (`-2 HND, +6 PWR, +7 TRQ, +1 WEAR ARM`, [low-rpm pull ×1.12, high-rpm pull ×0.88, engine braking ×1.6], 860 lbs, C3). The V8 is the top-end engine; the diesel pulls hardest low down and holds descents, but is heavier and runs out of breath sooner.
 - **Transmission** (Manual = 5-speed + R, 160 lbs, C1; Auto = 4-speed + R, 240 lbs, C2; Overdrive Auto = 5-speed + R, 240 lbs, C2, higher cost). A gearbox no longer adds Power or Torque; it sets the gearing:
@@ -405,11 +405,11 @@ Each entry lists stat effects, then the part's mechanical profile in brackets wh
   - *Low-Gear* ([final drive ×1.12]): shorter: harder launches and climbs, revs out sooner (a 4-speed tops out below its rated speed).
   - *Overdrive* boxes add [top-gear ratio ×0.88, driveline loss 2%]: a long top gear that coasts further and pulls weakly.
 - **Drivetrain**:
-  - *Front-Wheel Drive* (`-1 HND, +1 PWR, +1 WEAR ARM`, 85 lbs, C0, `FWD`)
+  - *Front-Wheel Drive* (`-1 HND, +1 PWR`, 85 lbs, C0, `FWD`)
   - *Rear-Wheel Drive* (`+2 HND, +1 PWR`, 140 lbs, C1, `RWD`)
   - *Full-Time AWD* (`+1 HND`, [grip loose / mud ×1.04, driveline loss 3%], 210 lbs, C2, `AWD`)
-  - *4WD Transfer Case* (`-2 HND, +1 LIFT, -1 PWR, +1 WEAR ARM, +1 IMP ARM`, [low range ×1.6 in 1st, mud grip ×1.05], 270 lbs, C2, `4WD`)
-  - *Selectable 4WD* (`+1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [low range ×1.3 in 1st], 300 lbs, C3, `2/4WD` mid-race toggle)
+  - *4WD Transfer Case* (`-2 HND, -1 PWR, +1 WEAR ARM, +1 IMP ARM`, [low range ×1.6 in 1st, mud grip ×1.05], 270 lbs, C2, `4WD`)
+  - *Selectable 4WD* (`+1 WEAR ARM, +1 IMP ARM`, [low range ×1.3 in 1st], 300 lbs, C3, `2/4WD` mid-race toggle)
   - An engaged part-time 4WD centre binds on pavement while turning (scrub ×0.08); AWD has a centre differential and does not.
 - **Axles** (one part for both axles): *Independent Axles* (`+4 HND, -2 LIFT`, 230 lbs, C1), *Straight Axles* (`+2 LIFT, +2 WEAR ARM`, 520 lbs, C1), *Heavy Straight Axles* (`-2 HND, +2 LIFT, +4 WEAR ARM, +2 IMP ARM`, 900 lbs, C2)
 - **Tires**: every tire is one diameter and one tread, 16 in all (`public/src/parts/tires/_tire-catalog.js`). No tire adds Power or Torque.
@@ -422,7 +422,7 @@ Each entry lists stat effects, then the part's mechanical profile in brackets wh
     | 36" | 400 lbs | -2 | +2 | ×0.93 | C2 | $780 |
     | 40" | 560 lbs | -3 | +3 | ×0.85 | C3 | $1,050 |
 
-  - **Tread** multiplies the ground's own grip for driving and braking; half of the difference also reaches slide recovery (`TIRE_LATERAL_SHARE`). Values are STANDARD. Quality scales what is above 1 (and lower rolling resistance and armor); what is below 1 is the same at every quality. A broken set keeps only its drawbacks.
+  - **Tread** multiplies the ground's own grip for driving and braking; half of the difference also reaches slide recovery (`TIRE_LATERAL_SHARE`). Values are catalog values (`1.00×`). Quality scales what is above 1 (and lower rolling resistance and armor); what is below 1 is the same at every quality. A broken set keeps only its drawbacks.
 
     | Ground | Street | Rally | Mud/Weather | Crawler |
     | --- | --- | --- | --- | --- |
@@ -440,23 +440,23 @@ Each entry lists stat effects, then the part's mechanical profile in brackets wh
   - Wet pavement grip comes on top of rain's own braking and cornering penalties. On dry pavement and hard dirt the brake pads, not the tires, set the stopping distance.
   - The four older tires keep their part ids: `tires_28` is 28" Street, `tires_32` 32" Rally, `tires_36` 36" Mud/Weather, `tires_40` 40" Crawler. The rest are `tires_<diameter>_<tread>`.
   - In a Dock trade-up the four treads of a diameter share one ticket.
-- **Steering**: *Rack and Pinion* (`+2 HND, -1 LIFT`, [full steering at ×0.9 speed], 40 lbs, C2), *Pitman Arm* (`+1 LIFT, +1 WEAR ARM`, [×1.1], 75 lbs, C1), *Hydraulic Assist Steering* (`+1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [×0.8], 110 lbs, C3)
+- **Steering**: *Rack and Pinion* (`+2 HND, -1 LIFT`, [full steering at ×0.9 speed], 40 lbs, C2), *Pitman Arm* (`+1 WEAR ARM`, [×1.1], 75 lbs, C1), *Hydraulic Assist Steering* (`+1 HND, +1 WEAR ARM, +1 IMP ARM`, [×0.8], 110 lbs, C3)
 - **Suspension** (one part for the whole car): *Leaf Springs* (`+4 LIFT, -3 HND, +2 WEAR ARM, +2 IMP ARM`, [harsh ×1.21], 330 lbs, C0), *Spring & Shocks* (`+4 LIFT, +2 WEAR ARM`, 290 lbs, C1), *Coilovers* (`+4 HND, -2 LIFT`, [travel −6, harsh ×1.10], 230 lbs, C2), *Bypass Shocks* (`+2 HND, +6 LIFT, +2 WEAR ARM`, [travel +10, harsh ×0.72], 310 lbs, C3)
 - **Older saves**: separate front and rear suspension and axles became these combined parts. The front one stayed installed and the rear one went to the inventory, even past the garage limit.
-- **Front / Rear Brakes**: *Drum Brakes* (`-1 HND, +1 WEAR ARM`, 60/55 lbs, C0), *Disc Brakes* (`+1 HND`, 42/38 lbs, C1)
+- **Front / Rear Brakes**: *Drum Brakes* (`-1 HND`, 60/55 lbs, C0), *Disc Brakes* (`+0.5 HND`, 42/38 lbs, C1)
 - **Options (limited by chassis and chassis quality)**:
   - *Sway Bars* (`+2 HND, -2 LIFT`, [travel −4], 55 lbs, C1)
   - *Long Arms* (`-1 HND, +2 LIFT, +1 WEAR ARM`, [travel +5], 145 lbs, C2)
   - *Diff Lockers* (`-2 HND`, [grip loose ×1.10 / mud ×1.25, bind 0.12 on pavement], 115 lbs, C2)
-  - *Slip Yoke Eliminator* (`+1 HND, +1 LIFT, +1 WEAR ARM`, 75 lbs, C3)
-  - *Stinger Bumper* (`-1 HND, +1 WEAR ARM, +2 IMP ARM`, 210 lbs, C1)
-  - *Rock Sliders* (`-1 HND, +1 LIFT, +1 WEAR ARM, +1 IMP ARM`, [underbody 0.15], 190 lbs, C1)
-  - *Panel Armor* (`-1 HND, +2 WEAR ARM, +2 IMP ARM`, 260 lbs, C1)
+  - *Slip Yoke Eliminator* (`+1 WEAR ARM`, 75 lbs, C3)
+  - *Stinger Bumper* (`-1 HND, +2 IMP ARM`, 210 lbs, C1)
+  - *Rock Sliders* (`-1 HND, +1 IMP ARM`, [underbody 0.15], 190 lbs, C1)
+  - *Panel Armor* (`-1 HND, +2 IMP ARM`, 260 lbs, C1)
   - *Turbocharger* (`+3 PWR`, [low-rpm pull ×0.94 (lag), high-rpm pull ×1.06], 65 lbs, C3)
   - *Supercharger* (`+1 PWR, +3 TRQ`, [low-rpm pull ×1.05, driveline loss 3%], 115 lbs, C3)
   - *Cold Air Intake* (`+1 PWR`, 25 lbs, C0)
-  - *Roll Cage* (`+1 HND, +1 WEAR ARM, +2 IMP ARM`, 180 lbs, C2)
-  - *Skid Plate* (`+1 LIFT, +2 WEAR ARM`, [underbody 0.35], 130 lbs, C1)
+  - *Roll Cage* (`+2 IMP ARM`, 180 lbs, C2)
+  - *Skid Plate* (`+1 WEAR ARM`, [underbody 0.35], 130 lbs, C1)
   - *Rear Wing Spoiler* (`DOWNFORCE AT SPEED`, [downforce 0.22, drag ×1.05], 30 lbs, C1, $640)
   - *Body Kit Side Skirts* (`-1 LIFT`, [downforce 0.12, drag ×0.98], 45 lbs, C1, $520)
   - *Light Bar* (`WIDE LED BEAM`, 25 lbs, C1)
@@ -492,12 +492,12 @@ A part may carry a `mech` block alongside its stat effects. Stats are the broad 
 - **Stacking** is order-independent (parts are combined in part-id order) and the total is clamped to each field's range.
 - **Gearing**: a build's gear table is the base 5-speed table scaled by `finalDrive` (all gears), `lowRange` (1st) and `topGear` (the box's highest gear). The Garage-relevant **geared top speed** (`spec.gearedTopSpeed`) is the highest flat-pavement speed any gear can hold; it equals the rated speed unless short gearing revs out first.
 - **Garage readout**: `TOP SPEED` (garage spec card, build summaries and the race build picker) is the geared top speed, and `LAUNCH` is first-gear pull capped by what the driven tyres can put down on dry pavement (a light, powerful rear-drive car spins its tyres off the line). `tools/test-garage-readout.mjs` drives the starter and all 8 vehicle templates in every quality on flat pavement and requires the shown top speed within 2% and the launch within 5% of what the car really does (today both agree to within 0.4%).
-- **Tooltips**: part descriptions in the garage, Rainforest.com and FaceSpace list the stat effects, then up to three of the part's profile effects at that quality, largest first (for example `ROCKS +35% • TALL GEARS -15% • MUD/GRASS +15%` on 40" Crawler tires, after their `BEST: ROCKS` label).
+- **Tooltips**: part descriptions in the garage, Rainforest.com and FaceSpace list the stat effects, then up to three of the part's profile effects at that quality, largest first (for example `ROCKS +28% • TALL GEARS -15% • MUD/GRASS +12%` on Standard 40" Crawler tires, after their `BEST: ROCKS` label).
 - **Downforce** raises grip with speed² and pulls a grounded or drooping body down harder, so a car with a wing follows small crests at speed instead of floating off them. Once the car is airborne only gravity acts; downforce never changes a flight.
 - **Sim hooks** are range-checked centrally: a non-finite number a hook returns is rejected (the previous value stays) and a value outside its legal range is clamped (`SIM_HOOK_FIELD_RANGES` in `part-hooks.js`); `hookGuard` counts both and the shipped catalog trips neither.
 
 ### Weight & Stat Scaling
-- Raw stat totals are converted into physics norms (`Handling`, `Lift`, `Power`, `Torque`) via `STAT_NORM_CONFIG` with **soft caps** (physics v5): the mapping is linear, exactly as before, through the middle 60% of each stat's old range (`Handling` `-6.6` to `+11.3`, `Lift` `-1.7` to `+10.8`, `Power` `-3.1` to `+9.6`, `Torque` `-3.5` to `+10.8` raw), then bends smoothly toward a ceiling of `1.15` above and a floor of `0` below, which it never reaches. There is no hard cap any more: every extra point is worth a little, with diminishing returns, at both ends. `computeBuildStats` reports each stat's raw total, effective norm and the gain from one more (and one fewer) point in `statDetails`. Displayed **1.0★–5.0★** ratings still map from the norm (`0` = 1.0★, `1.0` and above = 5.0★). The handling floors in the spec are soft too, so the least-handling builds keep about their old value and still gain from every point.
+- Raw stat totals are converted into physics norms (`Handling`, `Lift`, `Power`, `Torque`) via `STAT_NORM_CONFIG` with **soft caps** (physics v5): the mapping is linear over the working range (`Handling` `-2.1` to `+21.4`, `Lift` `-1.3` to `+15.9` less the chassis ride height, `Power` `-2.5` to `+14.7`, `Torque` `-2.7` to `+12.4` raw), then bends smoothly toward a ceiling of `1.15` above and a floor of `0` below, which it never reaches. There is no hard cap any more: every extra point is worth a little, with diminishing returns, at both ends. The upper bend is placed past anything an all-Low or all-Standard build can reach: it takes at least five High Handling parts, three High Lift parts on an SUV (two on a truck), three High Power parts, or a High diesel with a High supercharger for Torque. A car can carry neither that Torque nor a truck's Lift. `tools/stat-progression-audit.mjs` measures all of this. `computeBuildStats` reports each stat's raw total, effective norm and the gain from one more (and one fewer) point in `statDetails`. Displayed **1.0★–5.0★** ratings still map from the norm (`0` = 1.0★, `1.0` and above = 5.0★). The handling floors in the spec are soft too, so the least-handling builds keep about their old value and still gain from every point.
 - **Mass** is the real build weight (`mass = totalWeight / 4600`; sanity bounds `0.2–5` only, never reached by a legal build), so a 2,945 lb car and a 7,900 lb truck are 0.64 and 1.72. Every force divides by it, and rolling resistance and grade scale with it, so lighter builds accelerate, climb and brake faster (Garage `LAUNCH` readout). Rated top speed falls slightly with weight through rolling resistance; aero does not depend on weight. Lighter builds also turn faster and take less **barrier-wall** impact damage, while heavier builds take **less** damage (and deal **more**) in car-to-car collisions and movable **Rock Boulder** hits, and take **more** damage when slamming into immovable walls. Dirt berms, terrain steps and hard landings do **not** scale their impact damage with weight; they scale with low Lift.
 - **Cargo Mass**: Outside of races, `totalWeight` includes chassis + installed parts **plus** every part in the vehicle bed and every part/chassis in an attached trailer (a hauled chassis adds its own installed weight and any cargo still loaded on it). When a race/tournament/contest starts, vehicle cargo, any installed trailer option, and that trailer's cargo are parked for the session (`EXTRA_PARTS` / race extras stash) and the race build runs without them; they are available again after the race or tournament ends.
 - **Overweight Penalty**: If `totalWeight > maxWeight`, the suspension sags (Lift is reduced by `overweight × 0.5`) and handling and braking are reduced; the extra weight is already in the mass, so it is not counted twice. The vehicle takes continuous **Overweight Wear Damage** to Integrity while moving above **1 MPH** (mitigated by Wear Armor; no wear while sitting still).
@@ -628,24 +628,24 @@ A full-screen menu with three parts (data from `GET /api/trophy-room`):
 
 | Cup | Track | Size | Laps (TT / Tourn) | Par Time | Profile |
 | --- | --- | --- | --- | --- | --- |
-| Green Circle | **Canyon Rallycross** | `1024px` | 3 / 7 | `61s` | Balanced 50/50 asphalt & canyon dirt/rocks |
-| Green Circle | **Apex Shortcuts** | `1024px` | 3 / 7 | `58s` | Mostly asphalt with 2 rocky dirt shortcuts |
-| Green Circle | **Baja Bypass** | `1024px` | 3 / 7 | `44s` | Mostly rough dirt with 2 fast asphalt bypasses |
-| Green Circle | **Switchback Gorge** | `1024px` | 3 / 7 | `100s` | Relentless hairpins, balanced dirt & asphalt |
-| Green Circle | **Velocity Flats** | `1024px` | 3 / 7 | `58s` | Long top-speed straights, balanced surfaces |
-| Green Circle | **Grand Endurance** | `1536px` | 3 / 7 | `157s` | Large endurance circuit with 3 pit strips |
-| Blue Square | **Razor Lakes** | `1536px` | 3 / 3 | `87s` | 1.5× asphalt straights, chicanes & steep dirt shortcuts |
-| Blue Square | **Diablo Bypass** | `1536px` | 3 / 3 | `66s` | 1.5× steep winding dirt & technical asphalt bypasses |
-| Blue Square | **Valley Rally** | `1536px` | 3 / 3 | `147s` | 1.5× extreme switchbacks & steep gorge climbs |
-| Blue Square | **The Long Shot** | `1536px` | 3 / 3 | `148s` | 1.5× high-speed straights, chicanes & steep dirt ridges |
-| Blue Square | **Hourglass Pass** | `1536px` | 3 / 3 | `124s` | 1.5× hourglass crossing: narrow center dirt pass jumped by an asphalt pit-strip ramp |
-| Blue Square | **Titan Serpent** | `2304px` | 3 / 3 | `237s` | Colossal marathon with towering climbs & 3 pit strips |
-| Black Diamond | **Obsidian Basin** | `2048px` | 3 / 3 | `197s` | 2× balanced multi-quadrant canyon weave, towering climbs & rocks |
-| Black Diamond | **Dagger Cut** | `2048px` | 3 / 3 | `135s` | 2× sprawling asphalt loop with 3 steep, boulder-choked dirt shortcuts |
-| Black Diamond | **Cinder Bypass** | `2048px` | 3 / 3 | `139s` | 2× brutal volcanic dirt spine with 3 sweeping outer asphalt bypasses |
-| Black Diamond | **Fang Switchbacks** | `2048px` | 3 / 3 | `248s` | 2× relentless 14-hairpin drift labyrinth across asphalt & dirt |
-| Black Diamond | **Mach Canyon** | `2048px` | 3 / 3 | `197s` | 2× stacked 5th-gear asphalt drag corridors & steep dirt ridge return |
-| Black Diamond | **Abyss Marathon** | `3072px` | 3 / 3 | `333s` | Colossal 2× endurance marathon, 50/50 surfaces & 4 pit strips |
+| Green Circle | **Canyon Rallycross** | `1024px` | 3 / 7 | `71s` | Balanced 50/50 asphalt & canyon dirt/rocks |
+| Green Circle | **Apex Shortcuts** | `1024px` | 3 / 7 | `65s` | Mostly asphalt with 2 rocky dirt shortcuts |
+| Green Circle | **Baja Bypass** | `1024px` | 3 / 7 | `49s` | Mostly rough dirt with 2 fast asphalt bypasses |
+| Green Circle | **Switchback Gorge** | `1024px` | 3 / 7 | `112s` | Relentless hairpins, balanced dirt & asphalt |
+| Green Circle | **Velocity Flats** | `1024px` | 3 / 7 | `68s` | Long top-speed straights, balanced surfaces |
+| Green Circle | **Grand Endurance** | `1536px` | 3 / 7 | `181s` | Large endurance circuit with 3 pit strips |
+| Blue Square | **Razor Lakes** | `1536px` | 3 / 3 | `100s` | 1.5× asphalt straights, chicanes & steep dirt shortcuts |
+| Blue Square | **Diablo Bypass** | `1536px` | 3 / 3 | `75s` | 1.5× steep winding dirt & technical asphalt bypasses |
+| Blue Square | **Valley Rally** | `1536px` | 3 / 3 | `182s` | 1.5× extreme switchbacks & steep gorge climbs |
+| Blue Square | **The Long Shot** | `1536px` | 3 / 3 | `183s` | 1.5× high-speed straights, chicanes & steep dirt ridges |
+| Blue Square | **Hourglass Pass** | `1536px` | 3 / 3 | `146s` | 1.5× hourglass crossing: narrow center dirt pass jumped by an asphalt pit-strip ramp |
+| Blue Square | **Titan Serpent** | `2304px` | 3 / 3 | `280s` | Colossal marathon with towering climbs & 3 pit strips |
+| Black Diamond | **Obsidian Basin** | `2048px` | 3 / 3 | `233s` | 2× balanced multi-quadrant canyon weave, towering climbs & rocks |
+| Black Diamond | **Dagger Cut** | `2048px` | 3 / 3 | `172s` | 2× sprawling asphalt loop with 3 steep, boulder-choked dirt shortcuts |
+| Black Diamond | **Cinder Bypass** | `2048px` | 3 / 3 | `197s` | 2× brutal volcanic dirt spine with 3 sweeping outer asphalt bypasses |
+| Black Diamond | **Fang Switchbacks** | `2048px` | 3 / 3 | `316s` | 2× relentless 14-hairpin drift labyrinth across asphalt & dirt |
+| Black Diamond | **Mach Canyon** | `2048px` | 3 / 3 | `235s` | 2× stacked 5th-gear asphalt drag corridors & steep dirt ridge return |
+| Black Diamond | **Abyss Marathon** | `3072px` | 3 / 3 | `412s` | Colossal 2× endurance marathon, 50/50 surfaces & 4 pit strips |
 
 ### Laps, Sectors & Scoring
 - **Grid revs**: while the grid waits for GO, bots near you rev their engines, each with its own habit (quick blips, big pumps, a long hold, near-redline show-offs, or calm taps), dealt anew every race. Most hold launch revs for the last second. Sound only: it gives no start advantage.
@@ -655,7 +655,7 @@ A full-screen menu with three parts (data from `GET /api/trophy-room`):
 - **Wrong Way**: Driving opposite the spline tangent at speed (`> 39` units/s) for **2 seconds** straight flashes a `WRONG WAY!` warning and plays a wrong-way voiceline. Shorter moments, such as turning on a bypass, do not trigger it.
 - **Tournament Points**: `1st: 12`, `2nd: 9`, `3rd: 7`, `4th: 5`, `5th: 4`, `6th: 3`, `7th: 2`, `8th: 1`, `Wrecked (DNF): 0`.
 - **Leaderboards & Top-5 Server Replays**: Persistent per-map top-5 boards stored in SQLite and seeded with 5 AI rival benchmarks (`0.94×` to `1.24×` par time). Every clean finish from a server-authorized race (Time Trial, Contest, Tournament round, or Public Online) posts to that track’s single shared board. The top 5 real (non-rival) server runs per track are saved as replay JSON files on server disk (`data/replays/`), with older runs pruned as faster runs displace them. Replay files record the physics protocol and rules hash they were raced under.
-- **Physics versions**: every board row carries a `physics_version`. Boards, records, rival seeds and replays use only the current version (5); times set under the old physics (version 4) are kept in the database, archived, and no longer shown or compared. Each map gets fresh rivals for the new version. Par times are the median AI Time Trial time of the 8 vehicle templates (`tools/physics-lab/matrix.mjs --seeds 1,7`), rounded to a second; re-measure them when the templates change. Boards that already have rivals keep them. Par only sets the seeded rivals' times; it never limits what a player may post. `MAP_PAR_TIMES` in `routes/api.js` and `server/leaderboard-service.mjs` and `parTime` in `track-data.js` hold the same values.
+- **Physics versions**: every board row carries a `physics_version`. Boards, records, rival seeds and replays use only the current version (6, the rebalanced part stats); times set under older physics (version 5: the same force model with the stronger old part stats; version 4: the physics before that) are kept in the database, archived, and no longer shown or compared. Each map gets fresh rivals for the new version. Par times are the median AI Time Trial time of the 8 vehicle templates (`tools/physics-lab/matrix.mjs --seeds 1,7`), rounded to a second; re-measure them when the templates change. Boards that already have rivals keep them. Par only sets the seeded rivals' times; it never limits what a player may post. `MAP_PAR_TIMES` in `routes/api.js` and `server/leaderboard-service.mjs` and `parTime` in `track-data.js` hold the same values.
 - **Rules check**: every race is stamped with a hash of the simulation rules (`SIM_COMPAT_HASH`: physics, parts catalog, AI and track code and data) and of its track. Starting, finishing or replaying a race, and joining an online lobby, is refused with `VERSION_MISMATCH` when the client, the stored race or the track no longer match the server: no payout and no damage, never re-scored under new rules. A browser running old code reloads once to pick up the new version. An unsettled race made under old rules is re-issued under the current ones when rejoined.
 - **Human Finish Window & AI Fast-Forward**: In multi-racer server-authorized races, once the first human cleanly finishes, remaining humans have **60 seconds** to finish before receiving a **no-part-break DNF**. Once all humans are done or DNF, any player may click **Next** to run an instant headless server simulation for the official AI standings/points/payout while clients continue displaying the AI racing live.
 

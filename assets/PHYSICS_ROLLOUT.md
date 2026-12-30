@@ -6,6 +6,8 @@ Nothing here has been deployed. Merging, pushing and deploying are the owner's d
 
 ---
 
+> **Leaderboard version 6 (stat progression rebalance).** `SIM_PROTOCOL_VERSION` is now 6. The force model is still "physics v5"; the version moved because LOW / STANDARD / HIGH part stats were rebalanced and laps got slower. Deploying it follows the same steps as below. No new migration is needed: v5 and v4 rows stay in `leaderboard_entries`, archived, and every board starts again with fresh rivals. Races and online rounds open during the update are handled as in section 2. Rolling back to v5 code needs no database change: it shows the v5 board again and ignores v6 rows.
+
 ## 1. What changes for players
 
 - One force model drives everything: one gravity; no speed caps; and drag that doesn't depend on the throttle. Power sets sustained speed, Torque sets hills and launches, and real mass matters.
@@ -21,12 +23,12 @@ Accounts, money, inventories, part IDs, prices, quality, ownership, ranks and sa
 
 | Item | Value now | Where | Purpose |
 |---|---|---|---|
-| `SIM_PROTOCOL_VERSION` | 5 (was 4) | `public/src/race-sim.js` | Race protocol and leaderboard `physics_version` |
-| `PHYSICS_REVISION` | `v5.31` | `public/src/sim/constants.js` (re-exported by `sim/compat.js`) | Readable part of the compat hash and of the AI route bake key; bump on any rule change, then `npm run bake-routes` |
-| `SIM_COMPAT_HASH` | `v5-v5.31-<hex>` | `sim/compat.js` | Hash of every rule module's source and data, the parts catalog and AI templates |
+| `SIM_PROTOCOL_VERSION` | 6 (was 5, and 4 before physics v5) | `public/src/race-sim.js` | Race protocol and leaderboard `physics_version` |
+| `PHYSICS_REVISION` | `v5.32` | `public/src/sim/constants.js` (re-exported by `sim/compat.js`) | Readable part of the compat hash and of the AI route bake key; bump on any rule change, then `npm run bake-routes` |
+| `SIM_COMPAT_HASH` | `v6-v5.32-<hex>` | `sim/compat.js` | Hash of every rule module's source and data, the parts catalog and AI templates |
 | `trackDigest` | per race | race descriptor | Heights, surface, mud, scenery, structures, water of the map raced, plus the AI route bake key and route danger values (`routeBakeDigest`) |
 | `PROVING_GROUND_VERSION` | 1 | `public/src/dev/proving-ground.js` | Dev map geometry (never in rewards) |
-| `physics_version` column | 5 for new rows; 4 for old rows | `leaderboard_entries` | Boards show only the current version; old rows are kept |
+| `physics_version` column | 6 for new rows; 5 and 4 for old rows | `leaderboard_entries` | Boards show only the current version; old rows are kept |
 
 **How mismatches are handled** (all return `VERSION_MISMATCH`: no payout, no damage charged, never re-scored):
 

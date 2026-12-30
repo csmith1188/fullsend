@@ -115,6 +115,8 @@ check('the decision trace is read-only: traced and untraced races hash the same 
 // ---------------------------------------------------------------------------
 
 const BENCH = ['ai_magenta', 'ai_violet', 'ai_emerald', 'ai_teal'];
+/** The same rigs in HIGH parts: quick enough for a technique to be worth more than the noise of one bend. */
+const BENCH_HIGH = BENCH.map((id) => `${id}@HIGH`);
 /** Front-drive car: the only layout with the lift technique. Every shipped template is all-wheel drive. */
 const FWD_CAR = {
   id: 'fwd_car', name: 'FWD CAR', chassisId: 'cars', quality: 'LOW',
@@ -131,7 +133,8 @@ const FIXTURE_CARS = { [FWD_CAR.id]: FWD_CAR, [STREET_CAR.id]: STREET_CAR };
 const specs = new Map();
 function benchBuild(id) {
   if (!specs.has(id)) {
-    const build = instantiateTemplateBuild(FIXTURE_CARS[id] || getTemplateById(id));
+    const [tplId, quality] = id.split('@');
+    const build = instantiateTemplateBuild(FIXTURE_CARS[tplId] || getTemplateById(tplId), quality);
     specs.set(id, { build, spec: applyBuildToSpec(VEHICLES[0], computeBuildStats(build)) });
   }
   return specs.get(id);
@@ -493,11 +496,11 @@ check('race pressure comes from time gaps to every rival, bots included, never w
 });
 
 check('a bot chasing another bot lowers its boost floor; the one ahead feels the pressure too', () => {
-  // Two AI compacts (no ram appetite) one behind the other; read their state after 3 s.
+  // Two AI compacts (no ram appetite) one behind the other; read their state after 2 s, while the gap is still open.
   const sample = (worldTarget) => {
     const cars = [];
     trafficScenario({
-      rammer: 'ai_violet', target: 'ai_violet', targetAi: true, gap: 60, side: 0, vR: 60, vT: 60, sec: 3,
+      rammer: 'ai_violet', target: 'ai_violet', targetAi: true, gap: 60, side: 0, vR: 60, vT: 60, sec: 2,
       setup: (R, Tg) => { if (worldTarget) Tg.worldTraffic = true; cars.push(R, Tg); },
     });
     return cars;
@@ -897,7 +900,7 @@ check('on wet, muddy and frozen ground the technique chosen drives as predicted 
   for (const [weather, surf] of [['rain', S.PAVEMENT], ['rain', S.DIRT], ['snow', S.PAVEMENT], ['snowstorm', S.DIRT]]) {
     const track = hairpinTrack({ surf, radius: 90 });
     track.setWeather(weather);
-    for (const id of BENCH) {
+    for (const id of BENCH_HIGH) {
       for (const speed of [90, 120, 150]) {
         const note = `${weather} ${surf} ${id} v${speed}`;
         const h = atHairpin(track, id, { speed, back: 90 });
@@ -944,10 +947,10 @@ check('techniques are judged in the drive Selectable 4WD is really in on each su
 
 check('Blue and Black drivers are quicker than Green round hairpins, use the techniques and hit nothing', () => {
   for (const surf of [S.PAVEMENT, S.DIRT]) {
-    // Three bends added up: on a single one-lap course, where a boost burst happens to fall can be
+    // Six bends added up: on a single one-lap course, where a boost burst happens to fall can be
     // worth more than the technique.
-    const tracks = [62, 90, 120].map((radius) => hairpinTrack({ surf, radius }));
-    for (const id of BENCH) {
+    const tracks = [62, 75, 90, 105, 120, 140].map((radius) => hairpinTrack({ surf, radius }));
+    for (const id of BENCH_HIGH) {
       const run = (difficulty) => {
         const used = new Set();
         let time = 0;

@@ -9,8 +9,7 @@ export default {
   "complexity": 0,
   "effects": {
     "handling": -1,
-    "power": 1,
-    "wearArmor": 1
+    "power": 1
   },
   "intrinsic": true,
   "meta": {

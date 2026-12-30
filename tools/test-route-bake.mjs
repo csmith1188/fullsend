@@ -255,13 +255,18 @@ check('the danger slider is what moves them on Velocity Flats', () => {
   const keep = track.mainDanger;
   track.mainDanger = 0;
   try {
-    const e = evaluateBranchDesirability(bot('ai_violet', 'HIGH', { slot: 0 }), track, track.branches[0], null, 0);
-    assert.ok(!e.take, 'with no danger the faster rough route wins for a high rig');
+    // The light climbing compact: quicker over the rough route in every quality, if nothing warns it off.
+    for (const q of ['LOW', 'HIGH']) {
+      const e = evaluateBranchDesirability(bot('ai_silver', q, { slot: 0 }), track, track.branches[0], null, 0);
+      assert.ok(!e.take, `with no danger the faster rough route wins for a ${q} climber`);
+    }
   } finally {
     track.mainDanger = keep;
   }
-  const e = evaluateBranchDesirability(bot('ai_violet', 'HIGH', { slot: 0, difficulty: 1.2 }), track, track.branches[0], null, 0);
-  assert.ok(!e.take, 'a high rig with a top driver still takes the faster rough route');
+  const low = evaluateBranchDesirability(bot('ai_silver', 'LOW', { slot: 0 }), track, track.branches[0], null, 0);
+  assert.ok(low.take, 'the danger sends the low rig to the dirt track');
+  const high = evaluateBranchDesirability(bot('ai_silver', 'HIGH', { slot: 0, difficulty: 1.2 }), track, track.branches[0], null, 0);
+  assert.ok(!high.take, 'a high rig with a top driver still takes the faster rough route');
 });
 
 console.log(`\nroute bake: ${passed} checks passed`);

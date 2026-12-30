@@ -73,8 +73,9 @@ await check('each combined part is its old front + rear pair, at every quality',
       const mech = adjustMechBlock(def.mech, pos);
       const m = [front, rear].map((h) => adjustMechBlock(h[3], pos));
       near(mech.travel || 0, (m[0].travel || 0) + (m[1].travel || 0), 1e-9, `${id} ${q} travel`);
-      // Quality scales one combined deviation instead of two halves: under 2% apart.
-      near(mech.damping || 1, (m[0].damping || 1) * (m[1].damping || 1), q === 'STANDARD' ? 1e-9 : 0.02, `${id} ${q} damping`);
+      // Quality scales one combined deviation instead of two halves: under 2% apart, and exact unscaled.
+      near(mech.damping || 1, (m[0].damping || 1) * (m[1].damping || 1), 0.02, `${id} ${q} damping`);
+      near(def.mech?.damping || 1, (front[3]?.damping || 1) * (rear[3]?.damping || 1), 1e-9, `${id} catalog damping`);
       const half = adjustMechBlock(def.mech, pos, 'half');
       if (def.mech?.damping < 1) near(half.damping, m[0].damping, 0.01, `${id} ${q} one end's damping`);
     }
@@ -169,7 +170,7 @@ await check('axle break: one end, seeded, with the old effect on every drive mod
       assert.equal(st.wearArmor, 0);
       // One of the two ends still gives its bonuses; the drawbacks stay.
       const base = computeBuildStats(build).totals;
-      near(st.totals.impactArmor, base.impactArmor - 1, 1e-9, 'half the impact armour');
+      near(st.totals.impactArmor, base.impactArmor - 0.5 * PARTS_CATALOG.axles_heavy.effects.impactArmor * QUALITIES.STANDARD.posMult, 1e-9, 'half the impact armour');
       near(st.totals.handling, base.handling, 1e-9, 'drawback kept');
       // Practice and the open world: a car that starts broken rolls its end and drives accordingly.
       const start = makeRacer(a.liveBuild, seed);
@@ -193,8 +194,10 @@ await check('suspension break: one end, no Lift or Lift Armor, half the other bo
     const st = computeBuildStats(r.liveBuild);
     assert.equal(st.liftNorm, 0);
     assert.equal(st.liftArmor, 0);
-    near(st.totals.handling, computeBuildStats(build).totals.handling - 1, 1e-9, 'half the handling');
-    near(st.mech.damping, 0.85, 1e-6, 'one end still damps');
+    const intact = computeBuildStats(build);
+    near(st.totals.handling, intact.totals.handling - 0.5 * PARTS_CATALOG.suspension_bypass.effects.handling * QUALITIES.STANDARD.posMult, 1e-9, 'half the handling');
+    assert.ok(intact.mech.damping < 1);
+    near(st.mech.damping, Math.sqrt(intact.mech.damping), 1e-6, 'one end still damps');
     assert.ok(r.brokenPartLabels.includes(r.suspensionBrokenEnd < 0 ? 'SUSP. (FRONT)' : 'SUSP. (REAR)'));
   }
   assert.deepEqual([...seen].sort(), [-1, 1]);

@@ -8,7 +8,7 @@ export default {
   weight: 38,
   complexity: 1,
   effects: {
-    handling: 1,
+    handling: 0.5,
   },
   hooks: {
     sim: {

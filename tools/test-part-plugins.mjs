@@ -71,6 +71,26 @@ const PHASE7_POWER_TORQUE_RESPEC = new Set([
   'drivetrain_awd', 'drivetrain_4wd_tcase', 'drivetrain_4wd_select', 'opt_lockers',
   'tires_28', 'tires_36', 'tires_40',
 ]);
+// The quality / stat progression rebalance removed redundant bonuses that stacked on parts whose real
+// job is elsewhere (braking, skid protection, crawl gearing). These are the only other differences
+// from the legacy CSV, with their exact new values.
+const PROGRESSION_RESPEC = {
+  front_brakes_disc: { handling: 0.5 },
+  rear_brakes_disc: { handling: 0.5 },
+  front_brakes_drum: { wearArmor: 0 },
+  rear_brakes_drum: { wearArmor: 0 },
+  steering_hydro: { lift: 0 },
+  steering_pitman: { lift: 0 },
+  drivetrain_4wd_select: { lift: 0 },
+  drivetrain_4wd_tcase: { lift: 0 },
+  drivetrain_fwd: { wearArmor: 0 },
+  opt_skid_plate: { lift: 0, wearArmor: 1 },
+  opt_sliders: { lift: 0, wearArmor: 0 },
+  opt_sye: { handling: 0, lift: 0 },
+  opt_roll_cage: { handling: 0, wearArmor: 0 },
+  opt_armor: { wearArmor: 0 },
+  opt_stinger: { wearArmor: 0 },
+};
 // Parts added after the legacy CSV (Phase 7 downforce parts, the classic exhaust).
 // and the tire treads that fill the 4 x 4 size / tread grid around the four legacy tires.
 const POST_CSV_PARTS = new Set([
@@ -112,7 +132,7 @@ test('All 73 parts auto-discovered; legacy parts.csv values still match', () => 
       assert.equal(part.complexity, Number(rec.complexity));
       for (const k of ['handling', 'lift', 'power', 'torque', 'wearArmor', 'impactArmor']) {
         if ((k === 'power' || k === 'torque') && PHASE7_POWER_TORQUE_RESPEC.has(id)) continue;
-        const expected = Number(rec[k] || 0);
+        const expected = PROGRESSION_RESPEC[id]?.[k] ?? Number(rec[k] || 0);
         const actual = Number(part.effects[k] || 0);
         assert.equal(actual, expected, `Stat mismatch ${id}.${k}`);
       }

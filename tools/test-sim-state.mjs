@@ -11,6 +11,7 @@ import {
   buildRaceDescriptor, computeTrackBufferDigest, createRaceSimulation, decodeInputsRLEStrict,
   diffSimulationSnapshots, hashSimulationState, normalizeRaceInput, snapshotSimulationState,
   stepRaceSimulation, simCompatHash, checkSimCompat, reissueRaceDescriptor, encodeRaceInputFrame,
+  SIM_PROTOCOL_VERSION,
 } from '../public/src/race-sim.js';
 import {
   AI_STATE_EXACT, AI_STATE_FLOATS, AI_STATE_MAPS, AI_STATE_ARRAYS, BOULDER_STATE_EXACT, BOULDER_STATE_FLOATS,
@@ -222,12 +223,13 @@ test('lab builds use real chassis', () => {
 test('races made under other rules or another track are refused, then re-issued cleanly', () => {
   const descriptor = stampTrackDigest(buildRaceDescriptor({ mode: 'TIME_TRIAL', mapId: 'canyon-rally', seed: 11, p1Build: clone(builds.ai_magenta) }));
   assert.equal(descriptor.compat, simCompatHash());
-  assert.match(descriptor.compat, /^v5-[\w.]+-[0-9a-f]{16}$/);
+  assert.ok(descriptor.compat.startsWith(`v${SIM_PROTOCOL_VERSION}-`));
+  assert.match(descriptor.compat, /^v\d+-[\w.]+-[0-9a-f]{16}$/);
   const track = loadServerTrack('canyon-rally', false);
   assert.equal(checkSimCompat({ descriptor, track, clientCompat: simCompatHash() }), null);
   assert.equal(checkSimCompat({ clientCompat: 'missing' })?.scope, 'client');
   assert.equal(checkSimCompat({ descriptor: { ...descriptor, compat: 'v5-v5.7-0000000000000000' } })?.scope, 'session');
-  assert.equal(checkSimCompat({ descriptor: { ...descriptor, version: 4 } })?.scope, 'session');
+  assert.equal(checkSimCompat({ descriptor: { ...descriptor, version: SIM_PROTOCOL_VERSION - 1 } })?.scope, 'session');
   assert.equal(checkSimCompat({ descriptor: { ...descriptor, trackDigest: 'deadbeef' }, track })?.scope, 'track');
 
   // Record a short honest run, then replay it under each kind of mismatch: refused, never scored.

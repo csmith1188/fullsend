@@ -110,12 +110,16 @@ check('climb scenarios: every surface, standing start and run-up, rollback', () 
     for (const f of run.frames) { far = Math.max(far, f.u); back = Math.max(back, far - f.u); }
     return { up: far >= run.course.top, back };
   };
-  const [starter, truck] = [builds[0][1], (builds.find(([id]) => id === 'ai_teal') || builds[0])[1]];
+  const starter = builds[0][1];
+  const truck = (quality) => templates.instantiateTemplateBuild(templates.getAllTemplates().find((t) => t.id === 'ai_teal'), quality);
   for (const surface of ['PAVEMENT', 'DIRT_TRACK', 'DIRT', 'ROCKS', 'MUD']) {
     const run = runScenario(mods, sc('grade'), { build: starter, choice: { surface } });
     assert.ok(run.frames.some((f) => f.surface === surface), `grade did not run on ${surface}`);
   }
-  assert.ok(climb(truck, 'DIRT', 0.4).up, 'the lifted truck should pull up 40% dirt from rest');
+  // Quality decides how steep the same lifted truck pulls from rest.
+  assert.ok(!climb(truck('LOW'), 'DIRT', 0.35).up, 'a LOW lifted truck should need a run-up on 35% dirt');
+  assert.ok(climb(truck('STANDARD'), 'DIRT', 0.35).up, 'the STANDARD lifted truck should pull up 35% dirt from rest');
+  assert.ok(climb(truck('HIGH'), 'DIRT', 0.4).up, 'the HIGH lifted truck should pull up 40% dirt from rest');
   const stall = climb(starter, 'DIRT', 0.6);
   assert.ok(!stall.up && stall.back > 20, `a 2WD starter should stall and roll back on 60% dirt: ${JSON.stringify(stall)}`);
   assert.ok(climb(starter, 'DIRT', 0.4, { entry: 50, pitch: 60 }).up, 'a run-up should carry a short pitch');

@@ -8,8 +8,7 @@ export default {
   "weight": 130,
   "complexity": 1,
   "effects": {
-    "lift": 1,
-    "wearArmor": 2
+    "wearArmor": 1
   },
   "mech": {
     "skid": 0.35
