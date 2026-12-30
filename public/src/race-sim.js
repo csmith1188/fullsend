@@ -20,6 +20,7 @@ import { CHASSIS_CATALOG, computeBuildStats, cloneBuildForRace } from './parts-d
 import {
   detachRaceExtras,
   buildRaceExtrasStash,
+  parkRaceInventory,
 } from './race-extras.js';
 import {
   createRacer,
@@ -492,6 +493,8 @@ export function buildRaceDescriptor({
   cargoState = null,
   // { [buildId]: integrity } recorded at a track POI; contests/tournaments only.
   startIntegrityByBuild = null,
+  // POI race pool ({ homeBuildIds, includeTow }). Contest/tournament starts park its cargo parts.
+  racePool = null,
 }) {
   const mapDef = MAPS.find((m) => m.id === mapId)
     || (isNonCompetitiveMode(mode) && mapId ? { id: mapId } : null);
@@ -511,6 +514,8 @@ export function buildRaceDescriptor({
     : { raceBuild: null, extras: [], cargoWeightLbs: 0 };
   const frozenP2 = p2Detached.raceBuild;
   const p2Extras = p2Detached.extras;
+  const parkPool = (mode === 'CONTEST' || mode === 'TOURNAMENT') && racePool && cargoState;
+  const raceInventory = parkPool ? parkRaceInventory(cargoState, racePool) : null;
 
   // Race builds never carry cargo mass (trailer + bed cargo are in extras).
   const p1Cargo = 0;
@@ -557,7 +562,8 @@ export function buildRaceDescriptor({
     p2CargoWeightLbs: p2Cargo,
     p1Extras,
     p2Extras,
-    extras: buildRaceExtrasStash(p1Extras, p2Extras),
+    extras: buildRaceExtrasStash(p1Extras, p2Extras, raceInventory),
+    raceInventory,
     p1StartIntegrity: resolveStartIntegrity(startIntegrityByBuild, frozenP1 && frozenP1.id),
     p2StartIntegrity: p2On ? resolveStartIntegrity(startIntegrityByBuild, frozenP2 && frozenP2.id) : 100,
   };
@@ -591,6 +597,7 @@ export function reissueRaceDescriptor(old) {
   next.p1Extras = old.p1Extras ?? next.p1Extras;
   next.p2Extras = old.p2Extras ?? next.p2Extras;
   next.extras = old.extras ?? next.extras;
+  next.raceInventory = old.raceInventory ?? next.raceInventory;
   next.p1StartIntegrity = old.p1StartIntegrity ?? next.p1StartIntegrity;
   next.p2StartIntegrity = old.p2StartIntegrity ?? next.p2StartIntegrity;
   next.reissuedFrom = old.compat || `v${old.version ?? '?'}`;

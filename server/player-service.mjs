@@ -20,6 +20,8 @@ import {
   PART_GARAGE_SPACE,
   STARTING_GARAGE_BAYS,
   MAX_GARAGE_BAYS,
+  garageLoosePartCount,
+  garageUsedSpace,
   getChassisColorIdx,
   getPartsForSlot,
   getRainforestPrice,
@@ -419,9 +421,7 @@ export function getGarageCapacity(state) {
 }
 
 export function getGarageUsedSpace(state) {
-  const buildsLen = Array.isArray(state.builds) ? state.builds.length : 0;
-  const invLen = Array.isArray(state.inventory) ? state.inventory.length : 0;
-  return buildsLen * CHASSIS_GARAGE_SPACE + invLen * PART_GARAGE_SPACE;
+  return garageUsedSpace(state && state.builds, state && state.inventory);
 }
 
 export function hasGarageSpace(state, requiredSpace) {
@@ -430,8 +430,7 @@ export function hasGarageSpace(state, requiredSpace) {
 
 export function canRemovePartFromGarage(state) {
   if (hasGarageSpace(state, PART_GARAGE_SPACE)) return true;
-  const invLen = Array.isArray(state.inventory) ? state.inventory.length : 0;
-  return invLen === 0 && getGarageUsedSpace(state) <= getGarageCapacity(state);
+  return garageLoosePartCount(state.inventory) === 0 && getGarageUsedSpace(state) <= getGarageCapacity(state);
 }
 
 export function getGarageSpaceInfo(state) {
@@ -439,7 +438,7 @@ export function getGarageSpaceInfo(state) {
   const capacity = bays * GARAGE_BAY_CAPACITY;
   const chassisCount = state.builds.length;
   const chassisSpace = chassisCount * CHASSIS_GARAGE_SPACE;
-  const partCount = state.inventory.length;
+  const partCount = garageLoosePartCount(state.inventory);
   const partSpace = partCount * PART_GARAGE_SPACE;
   const used = chassisSpace + partSpace;
   const free = Math.max(0, capacity - used);
@@ -1838,6 +1837,9 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     const pInst = state.inventory.find((p) => p.uid === partUid);
     if (!pInst || !pInst.broken || pInst.listedForSale) {
       return { ok: false, status: 400, error: 'Broken inventory part not found.' };
+    }
+    if (pInst.stowedIn) {
+      return { ok: false, status: 400, error: 'Unload this part from cargo before repairing it in the garage.' };
     }
     const def = PARTS_CATALOG[pInst.partId];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };

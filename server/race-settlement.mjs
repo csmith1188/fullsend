@@ -32,6 +32,7 @@ import {
 } from '../public/src/track-data.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
 import { getRacePool, applyRaceInventorySpareSwaps } from '../public/src/cargo.js';
+import { detachRaceExtras, buildRaceExtrasStash, parkRaceInventory } from '../public/src/race-extras.js';
 import {
   withUserLock,
   loadPlayerStateUnlocked,
@@ -731,6 +732,7 @@ export async function startTournamentSession(db, {
       aiVehicleIds,
       cargoState: state,
       startIntegrityByBuild: poiIntegrity,
+      racePool,
     });
     stampTrackDigest(descriptor);
 
@@ -891,6 +893,7 @@ export async function startContestSession(db, {
     }
     const poolRes = resolveStartRacePool(state, { fromWorld, homeBuildIds }, [activeBuild, p2Build]);
     if (!poolRes.ok) return poolRes;
+    const { racePool } = poolRes;
 
     const entryFee = getContestEntryFee(cup, cupClass.id);
     const prize = getContestPrize(cup, cupClass.id);
@@ -931,6 +934,7 @@ export async function startContestSession(db, {
       p2Build,
       cargoState: state,
       startIntegrityByBuild: sanitizeStartIntegrityMap(startIntegrityByBuild),
+      racePool,
     });
     stampTrackDigest(descriptor);
 
@@ -942,6 +946,7 @@ export async function startContestSession(db, {
       buildId: activeBuild.id,
       p2BuildId: p2Build ? p2Build.id : null,
       extras: descriptor.extras || null,
+      racePool,
       startedAt: Date.now(),
       careerDay: dayIndex(ensureCareer(state)),
     };
@@ -1508,11 +1513,20 @@ export async function selectTournamentBackupBuild(db, { userId, tournamentId, bu
       };
     }
     const side = forP2 ? 'p2' : 'p1';
+    const detached = detachRaceExtras(selectedBuild, state);
+    const p1Extras = forP2 ? (descriptor.p1Extras || []) : detached.extras;
+    const p2Extras = forP2 ? detached.extras : (descriptor.p2Extras || []);
+    const raceInventory = meta.racePool ? parkRaceInventory(state, meta.racePool) : (descriptor.raceInventory || null);
     const updatedDescriptor = {
       ...descriptor,
-      [`${side}Build`]: JSON.parse(JSON.stringify(selectedBuild)),
+      [`${side}Build`]: detached.raceBuild || JSON.parse(JSON.stringify(selectedBuild)),
+      [`${side}Extras`]: detached.extras,
+      [`${side}CargoWeightLbs`]: 0,
       [`${side}StartIntegrity`]: resolveStartIntegrity(meta.startIntegrityByBuild, selectedBuild.id),
+      extras: buildRaceExtrasStash(p1Extras, p2Extras, raceInventory),
+      raceInventory,
     };
+    meta.extras = updatedDescriptor.extras;
     if (forP2) meta.p2BuildId = selectedBuild.id;
     else meta.buildId = selectedBuild.id;
 
@@ -2338,6 +2352,7 @@ export async function settleLiveTournamentRoundFinish(db, {
             aiVehicleIds: descriptor.aiVehicleIds,
             cargoState: state,
             startIntegrityByBuild: meta.startIntegrityByBuild || null,
+            racePool: meta.racePool || null,
           });
           stampTrackDigest(nextDescriptor);
           await db.run(
@@ -2673,6 +2688,7 @@ export async function settleTournamentRoundFinish(db, {
             aiVehicleIds: descriptor.aiVehicleIds,
             cargoState: state,
             startIntegrityByBuild: meta.startIntegrityByBuild || null,
+            racePool: meta.racePool || null,
           });
           stampTrackDigest(nextDescriptor);
 

@@ -261,6 +261,30 @@ export const MAX_GARAGE_BAYS = 5;
 export const GARAGE_BAY_PRICE = 4000;
 export const GARAGE_BAY_PRICE_STEP = 4000;
 
+/** Loose garage parts: listed FaceSpace parts still count; cargo parts do not. */
+export function partUsesGarageSpace(part) {
+  return Boolean(part && !part.stowedIn);
+}
+
+export function garageLoosePartCount(inventory) {
+  if (!Array.isArray(inventory)) return 0;
+  let n = 0;
+  for (let i = 0; i < inventory.length; i++) {
+    if (partUsesGarageSpace(inventory[i])) n += 1;
+  }
+  return n;
+}
+
+export function garageUsedSpace(builds, inventory) {
+  const chassisCount = Array.isArray(builds) ? builds.length : 0;
+  return chassisCount * CHASSIS_GARAGE_SPACE + garageLoosePartCount(inventory) * PART_GARAGE_SPACE;
+}
+
+export function garageCapacityForBays(garageBays) {
+  const bays = Math.min(MAX_GARAGE_BAYS, Math.max(1, Math.round(Number(garageBays) || STARTING_GARAGE_BAYS)));
+  return bays * GARAGE_BAY_CAPACITY;
+}
+
 export function getGarageBayUpgradePrice(currentBays = STARTING_GARAGE_BAYS) {
   const bays = Math.max(STARTING_GARAGE_BAYS, Math.round(Number(currentBays) || STARTING_GARAGE_BAYS));
   const upgradesBought = bays - STARTING_GARAGE_BAYS;
@@ -717,7 +741,7 @@ export function findOwnedMechanicTool(inventory, garageAction, catalog = PARTS_C
   let best = null;
   let bestRank = -1;
   for (const inst of inventory) {
-    if (!inst || inst.listedForSale) continue;
+    if (!inst || inst.listedForSale || inst.stowedIn) continue;
     const def = catalog[inst.partId];
     if (!def || def.slot !== 'tool') continue;
     if ((def.meta && def.meta.toolAction) !== toolAction) continue;
@@ -764,7 +788,7 @@ export function listOwnedMechanicTools(inventory, catalog = PARTS_CATALOG) {
   if (!Array.isArray(inventory)) return [];
   const out = [];
   for (const inst of inventory) {
-    if (!inst) continue;
+    if (!inst || inst.stowedIn) continue;
     const def = catalog[inst.partId];
     if (!def || def.slot !== 'tool') continue;
     out.push({

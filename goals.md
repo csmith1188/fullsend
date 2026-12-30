@@ -14,6 +14,8 @@
 # Features
 - Midi/Soundfont. Read channel for game effects
 
+- is weight handling penalty proportional to the chassis/engine power?
+
 - Debug. enter "pratice"
 - Balance parts prices.
 

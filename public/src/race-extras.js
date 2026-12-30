@@ -8,6 +8,7 @@ import {
   buildContainerKey,
   partContainerKey,
   cargoContents,
+  snapshotRaceInventory,
 } from './cargo.js';
 
 /**
@@ -32,6 +33,12 @@ export const EXTRA_PARTS = Object.freeze([
     label: 'Trailer cargo',
     kind: 'cargo',
     container: 'trailer',
+  }),
+  Object.freeze({
+    id: 'race_inventory',
+    label: 'Race inventory cargo',
+    kind: 'cargo',
+    container: 'pool',
   }),
 ]);
 
@@ -125,6 +132,21 @@ export function detachRaceExtras(build, cargoState = null) {
 }
 
 /**
+ * Park race-pool cargo parts for a contest or tournament. Saves stay stowed;
+ * the snapshot is the session race inventory until the event ends.
+ */
+export function parkRaceInventory(cargoState, racePool) {
+  if (!cargoState || !racePool) return null;
+  const snap = snapshotRaceInventory(cargoState, racePool);
+  return {
+    extraId: 'race_inventory',
+    kind: 'cargo',
+    containerKeys: snap.containerKeys,
+    items: snap.items,
+  };
+}
+
+/**
  * Reattach previously detached trailer option(s) onto a race build clone.
  * Cargo stays referenced in the extras list (garage `stowedIn` was never cleared).
  * Used when ending a race/tournament session; safe no-op when extras is empty.
@@ -153,9 +175,11 @@ export function reattachRaceExtras(raceBuild, extras = []) {
 /**
  * Merge P1/P2 extras into one session stash for the race/tournament duration.
  */
-export function buildRaceExtrasStash(p1Extras = [], p2Extras = []) {
-  return {
+export function buildRaceExtrasStash(p1Extras = [], p2Extras = [], raceInventory = null) {
+  const stash = {
     p1: cloneExtrasList(p1Extras),
     p2: cloneExtrasList(p2Extras),
   };
+  if (raceInventory) stash.raceInventory = cloneExtrasList([raceInventory])[0];
+  return stash;
 }

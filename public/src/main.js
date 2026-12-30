@@ -4615,7 +4615,7 @@ function openDock(trade = false, returnMode = null, kind = null) {
 function playerCargoState() {
   return {
     builds: playerStore.getBuilds(),
-    inventory: playerStore.getInventory(),
+    inventory: playerStore.getCargoInventory(),
     activeBuildIdx: playerStore.getActiveIndex(),
     career: playerStore.getCareer(),
   };
@@ -6709,6 +6709,11 @@ function setupRacers(includeAI, seed = null, { descriptor = null, allowIncomplet
         p1Color,
         p2Color,
         cargoState,
+        racePool: (gameState.tournament && gameState.tournament.racePool)
+          || (gameState.contest && gameState.contest.racePool)
+          || (racePoolStartFields().fromWorld
+            ? { homeBuildIds: worldHomeBuildIds(), includeTow: true }
+            : null),
       });
 
   // Keep parked extras for the race/tournament duration (future pit-swap update).
@@ -7857,6 +7862,9 @@ async function startContest(
       isRain: Boolean(weatherMode.isRain),
       descriptor,
       liveAuthority: startData.authorityMode === 'live',
+      racePool: racePoolStartFields().fromWorld
+        ? { homeBuildIds: worldHomeBuildIds(), includeTow: true }
+        : null,
     };
 
     resetRaceInputLog({
