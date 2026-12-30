@@ -2437,7 +2437,7 @@ export const MAPS = [
       { tStart: -0.02, tEnd: 0.04, lateral: -30, halfWid: 9 },
       { tStart: 0.7, tEnd: 0.75, lateral: -50, halfWid: 15 },
     ],
-    parTime: 105,
+    parTime: 150,
     grade: null,
     structures: [],
     dummyCars: [],
