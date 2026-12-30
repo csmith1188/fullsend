@@ -141,7 +141,7 @@ Receipts prevent paying any race twice in either direction. Saves, inventories a
 - 138 climbing spots trap starter or LOW-quality builds from a standing start (`climb-check.mjs`, report only). Momentum gets them through in races.
 - Stopping distance is 2.0–2.2× legacy, above the predicted 1.5–1.9×. Needs a playtest verdict.
 - The Phase 4 check "a perturbed line costs the lifted truck time in the gap" flips by about 0.2% between phases (noise level).
-- Par times (`MAP_PAR_TIMES`, both copies) are not re-measured. They only seed rival ghost times. Proposal for the four maps outside ±12%: Canyon Rally 66→58, Diablo Bypass 118→144, Cinder Bypass 122→164, Fang Switchbacks 185→157. These come from small AI samples; owner decision.
+- Par times were re-measured on 2026-12-29 as the median AI Time Trial of the 8 vehicle templates (two seeds per map). They only seed rival ghost times, and boards that already have rivals keep them.
 - Browser determinism is measured in Chrome only. Firefox and Safari aren't measured yet.
 - Human playtests (keyboard, gamepad, touch) are pending.
 
@@ -158,6 +158,8 @@ Receipts prevent paying any race twice in either direction. Saves, inventories a
 **Feature flags:** only `RACE_AUDIT_ENFORCE` (server environment, off by default). No client-side physics or verification switch exists.
 
 ## 8. Measured results
+
+These results are from the release candidate. Its four benchmark builds and 12 premades are no longer game templates; the benchmark builds are kept as lab fixtures in `tools/physics-lab/reference-builds.mjs`.
 
 **Benchmark builds, flat pavement** (`fit.mjs`, `fit.mjs --phase 3`; baseline = commit `c89c504`):
 
@@ -184,7 +186,7 @@ Receipts prevent paying any race twice in either direction. Saves, inventories a
 | Street Car | 36 / – / 6 of 6 | 26 / 1 / 4 of 6 (2 wrecks) |
 | Lifted Truck | 18 / 0 / 6 of 6 | 16 / 0 / 6 of 6 |
 
-**AI time-trial matrix** (5 builds × 18 maps × 5 seeds): finishes are starter 73, street car 71, compact 87, SUV 90, truck 88 of 90 each. No build dominates on every map, and sector wins are spread (largest share 45%). Full table: run `node tools/physics-lab/matrix.mjs`.
+**AI time-trial matrix** (5 builds × 18 maps × 5 seeds): finishes are starter 73, street car 71, compact 87, SUV 90, truck 88 of 90 each. No build dominates on every map, and sector wins are spread (largest share 45%). To run the same builds again: `node tools/physics-lab/matrix.mjs --set baseline`.
 
 **Server cost** (`test-live-load.mjs`, 100 rooms × 8 cars): legacy 0.18 ms per room tick, v5 0.30 ms.
 

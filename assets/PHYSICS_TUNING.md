@@ -43,7 +43,7 @@ Never edit a fixture to make a result pass.
 
 | Command | Use it for |
 |---|---|
-| `npm run test:physics` | The gate. Hash coverage and compat refusal, one stepWorld, single damage path, flight invariants, Proving Ground geometry and reward refusal, power/torque, soft caps, build legality, part specialization, garage readout, leaderboard versioning, part plugins |
+| `npm run test:physics` | The gate. Hash coverage and compat refusal, one stepWorld, single damage path, flight invariants, wall contact, Proving Ground geometry and reward refusal, power/torque, soft caps, build legality, part specialization, tires, combined parts, pit repair, garage readout, leaderboard versioning, part plugins, route bakes, branch laps, flood water |
 | `node tools/physics-lab/run.mjs --all` | Every Proving Ground scenario × the starter and the 8 templates, plus scripted and AI laps. `--sector P05 --build ai_emerald`, `--builds all`, `--seed 7`, `--no-lap`, `--csv file`, `--out file --label name` |
 | `node tools/physics-lab/fit.mjs` | Phase 2 force-model targets against the `c89c504` baseline; `--search` fits the stat mapping |
 | `node tools/physics-lab/fit.mjs --phase 3 --legacy <dir>` | Brakes, gears, coasting against a legacy checkout |
@@ -91,7 +91,7 @@ When you change physics on purpose:
 
 1. Bump `PHYSICS_REVISION` in `sim/constants.js` so the hash's readable part says what changed, then run `npm run bake-routes`: the AI's baked route costs are keyed on it.
 2. Run `npm run test:physics` and the physics-lab tools above; report before/after.
-3. If lap times moved, re-measure `MAP_PAR_TIMES` and update **both** copies (`routes/api.js`, `server/leaderboard-service.mjs`). `tools/test-leaderboard-version.mjs` fails if they differ.
+3. If lap times moved, re-measure the par times: run `node tools/physics-lab/matrix.mjs --seeds 1,7` and take the median of the 8 templates on each map. Update **all three** copies (`MAP_PAR_TIMES` in `routes/api.js` and `server/leaderboard-service.mjs`, `parTime` in `track-data.js`) and the track table in `MECHANICS.md`. `tools/test-leaderboard-version.mjs` fails if the code copies differ.
 4. Ask the owner whether `SIM_PROTOCOL_VERSION` should move. It is also the leaderboard `physics_version`, so moving it archives every current board.
 5. Add any new racer field that affects physics or prediction to the hash/snapshot lists (`sim/state-fields.js`) and to online snapshot parity (`serializeRacerSnapshot`, `applySnapshotToRacer`).
 6. Update `MECHANICS.md` for anything a player would notice.
