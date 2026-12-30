@@ -68,6 +68,7 @@ const btnOvDecisions = document.getElementById('btn-ov-decisions');
 const npcIntent = document.getElementById('npc-intent');
 const npcSummary = document.getElementById('npc-summary');
 const npcLines = document.getElementById('npc-lines');
+const npcManeuver = document.getElementById('npc-maneuver');
 const npcRoutes = document.getElementById('npc-routes');
 const npcFilter = document.getElementById('npc-filter');
 const npcHistory = document.getElementById('npc-history');
@@ -935,6 +936,7 @@ function renderNpcPanel(sc) {
     npcIntent.className = 'status-pill';
     npcSummary.textContent = 'Turn on NPC Trace, then start or step the race.';
     npcLines.innerHTML = '';
+    npcManeuver.innerHTML = '';
     npcRoutes.innerHTML = '';
     npcHistory.innerHTML = '';
     npcHistoryKey = '';
@@ -976,6 +978,18 @@ function renderNpcPanel(sc) {
       + `<table class="npc-table"><tr><th>lane</th><th>cost</th><th>offsets (near/mid/far)</th></tr>${rows}</table>`;
   } else {
     npcLines.innerHTML = '<div class="muted-note">—</div>';
+  }
+  const man = (npcSelectedEvent && npcSelectedEvent.kind === 'maneuver' ? npcSelectedEvent : rec.latest.maneuver);
+  if (man && man.data.event === 'abort') {
+    npcManeuver.innerHTML = `<div class="muted-note">${esc(man.data.type)} given up: ${esc(man.data.why)} • tick ${man.tick}</div>`;
+  } else if (man) {
+    const d = man.data;
+    const rows = (d.candidates || []).map((c) => `<tr class="${c.ok && c.type === d.type && c.scale === d.scale ? 'npc-chosen' : ''}"><td>${esc(c.type)} ×${fmt(c.scale, 2)}</td>`
+      + (c.ok ? `<td>${fmt(c.score, 2)}</td><td>${fmt(c.t, 2)}</td><td>${fmt(c.v * SPEED_TO_MPH, 0)}</td><td>${fmt(c.wear, 1)}</td><td>${fmt(c.driftSec, 1)}/${fmt(c.boostSec, 1)}</td>` : `<td colspan="5">${esc(c.why)}</td>`) + '</tr>').join('');
+    npcManeuver.innerHTML = `<div class="muted-note"><b>${esc(d.type)}</b> ${esc(d.phase || '')} • tick ${man.tick} • judged ${fmt(d.gate, 0)} wu ahead${d.predicted && d.predicted.gain != null ? ` • saves ${fmt(d.predicted.gain, 2)} s over grip` : ''}</div>`
+      + `<table class="npc-table"><tr><th>technique</th><th>score</th><th>time</th><th>exit mph</th><th>wear</th><th>drift/boost s</th></tr>${rows}</table>`;
+  } else {
+    npcManeuver.innerHTML = '<div class="muted-note">—</div>';
   }
   const routes = Object.values(rec.routeByBranch).sort((a, b) => a.data.branchIdx - b.data.branchIdx);
   npcRoutes.innerHTML = routes.length === 0 ? '<div class="muted-note">No fork reached yet.</div>' : routes.map((ev) => {

@@ -155,6 +155,12 @@ function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, wea
     driftFrames: 0,
     brakeFrames: 0,
     boostWhileBraking: 0,
+    // Techniques: boost and slide at once, handbrake held (any drivetrain), time on each technique.
+    boostDriftFrames: 0,
+    driftInputFrames: 0,
+    techniqueFrames: {},
+    techniqueStarts: {},
+    prevTechnique: '',
     damageByCause: {},
     pitHeal: 0,
     stallRecoveries: 0,
@@ -256,6 +262,14 @@ function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, wea
         if (r.manualBoosting) s.boostFrames += 1;
         if (r.wasDrifting) s.driftFrames += 1;
         if (input.brake > 0.05) s.brakeFrames += 1;
+        if (input.drift) s.driftInputFrames += 1;
+        if (input.drift && r.manualBoosting) s.boostDriftFrames += 1;
+        const tech = (r.ai && r.ai.manType) || '';
+        if (tech) {
+          s.techniqueFrames[tech] = (s.techniqueFrames[tech] || 0) + 1;
+          if (tech !== s.prevTechnique) s.techniqueStarts[tech] = (s.techniqueStarts[tech] || 0) + 1;
+        }
+        s.prevTechnique = tech;
         if (input.boost && (input.brake > 0.05 || input.reverse)) s.boostWhileBraking += 1;
         if (r.integrity > s.prevIntegrity && r.surface === SURFACE_TYPES.PIT_STRIP) s.pitHeal += r.integrity - s.prevIntegrity;
         s.prevIntegrity = r.integrity;
@@ -409,6 +423,10 @@ function runOne(lab, { mapId, entries, seed, mode, difficulty, laps, isRain, wea
       offCorridorShare: round(s.offCorridorProbes / Math.max(1, s.probes), 4),
       boostSec: round(s.boostFrames * DT, 2),
       driftSec: round(s.driftFrames * DT, 2),
+      driftInputSec: round(s.driftInputFrames * DT, 2),
+      boostDriftSec: round(s.boostDriftFrames * DT, 2),
+      techniqueSec: Object.fromEntries(Object.entries(s.techniqueFrames).map(([k, v]) => [k, round(v * DT, 2)])),
+      techniqueStarts: s.techniqueStarts,
       brakeSec: round(s.brakeFrames * DT, 2),
       boostWhileBrakingFrames: s.boostWhileBraking,
       damageByCause: dmg,

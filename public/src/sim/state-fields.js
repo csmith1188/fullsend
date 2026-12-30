@@ -48,15 +48,17 @@ export const AI_STATE_FLOATS = [
   'replanTimer', 'turnOverTimer', 'planS0', 'planOx', 'planOy', 'planCost', 'envOverTimer', 'boostHold', 'boostGainBar',
   'profWear', 'profRisk', 'profReserve', 'profGroove', 'profDrift', 'profPassGap', 'profRam', 'profEscape', 'profYield',
   'ramTimer', 'pressChase', 'pressDefend', 'lapseCheck', 'lapseLeft',
+  'manScale', 'manTimer', 'manHold', 'manHeld',
 ];
 
 export const AI_STATE_EXACT = [
   'wasAirborne', 'activeBranchIdx', 'branchHintIdx', 'approachingBranchIdx', 'goAroundSplineIdx',
   'rngState', 'planGuide', 'planEnter', 'planDir', 'profileSeed', 'ramTarget', 'lapseCount',
+  'manType', 'manSlide', 'manCount',
 ];
 
 /** Number arrays on the AI object (the planned racing line), hashed element by element. */
-export const AI_STATE_ARRAYS = ['planLat', 'planX', 'planY', 'planV'];
+export const AI_STATE_ARRAYS = ['planLat', 'planX', 'planY', 'planV', 'manV'];
 
 /** Keyed maps on the AI object, covered as sorted [key, value] pairs. */
 export const AI_STATE_MAPS = ['branchDecisions', 'branchDecisionIntegrity', 'ramCooldowns'];

@@ -6,7 +6,7 @@
 // picked, a new intent or boost reason), so repeated frames do not flood it. Events are copied
 // on arrival; nothing here touches racer or AI state.
 
-export const TRACE_KINDS = ['route', 'line', 'controls', 'override'];
+export const TRACE_KINDS = ['route', 'line', 'maneuver', 'controls', 'override'];
 const MAX_HISTORY = 4000;
 
 const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : v);
@@ -20,6 +20,8 @@ function signature(kind, d) {
       const c = d.candidates && d.candidates[d.chosenIdx];
       return `${d.guide}|${d.branchIdx}|${c ? c.label : '-'}|${d.held ? 'hold' : 'pick'}`;
     }
+    case 'maneuver':
+      return `${d.event}|${d.type}|${d.scale}|${d.phase || ''}`;
     case 'controls':
       return `${d.intent}|${d.boostReason || '-'}|${d.brake > 0 ? 'B' : ''}${d.boost ? 'X' : ''}${d.drift ? 'D' : ''}${d.reverse ? 'R' : ''}`;
     default:
@@ -40,6 +42,14 @@ export function summarizeEvent(ev) {
       const c = d.candidates && d.candidates[d.chosenIdx];
       return `${d.guide}${d.branchIdx >= 0 ? `#${d.branchIdx + 1}` : ''}: ${d.held ? 'hold' : 'pick'} ${c ? c.label : '?'}`
         + ` (${d.candidates ? d.candidates.length : 0} cands${d.grooveOffered ? ', groove' : ''})`;
+    }
+    case 'maneuver': {
+      if (d.event === 'abort') return `abort ${d.type}: ${d.why}`;
+      const p = d.predicted;
+      const out = (d.candidates || []).filter((c) => !c.ok).length;
+      return `${d.type}${d.scale !== 1 ? ` ×${r1(d.scale * 10) / 10}` : ''} ${d.phase || ''}`
+        + `${p ? ` ${p.gain == null ? '' : `saves ${Math.round(p.gain * 100) / 100}s, `}wear ${r1(p.wear)}` : ''}`
+        + ` (${(d.candidates || []).length} cands, ${out} refused)`;
     }
     case 'controls':
       return `${d.intent}${d.boostReason ? ` boost:${d.boostReason}` : ''} thr ${r1(d.throttle)} brk ${r1(d.brake)} steer ${r1(d.steer)}`;

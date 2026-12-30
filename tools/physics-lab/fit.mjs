@@ -464,7 +464,7 @@ async function reportPhase4() {
       drift: ['PAVEMENT', 'DIRT_TRACK', 'DIRT'].map((surf) => round(lateralDriftSteerZero(build, surf), 9)),
     };
     // Material wear only. A low car crosses the rocks at a crawl and the dirt twin at 100 wu/s, where
-    // its geometry damage is large by design (v5.29), so total wear does not compare the materials.
+    // its geometry damage is large by design (v5.30), so total wear does not compare the materials.
     const abrasionPerWu = (m) => (m.damageByCause.abrasion || 0) / Math.max(1, m.distance);
     const dirtAbrasion = abrasionPerWu(s['R02.noise-dirt']);
     row.rockVsDirt = dirtAbrasion > 0 ? round(abrasionPerWu(s['R03.rocks']) / dirtAbrasion, 2) : null;
@@ -490,7 +490,7 @@ async function reportPhase4() {
     checks.push({ target: 'gap_plus1Handling_notSlower (D02 + off-line, 1%)', build: id, value: [gs.time, ps.time], pass: ps.time <= gs.time * 1.01 });
     checks.push({ target: 'gap_plus1Handling_damage (informational)', build: id, value: [gs.dmg, ps.dmg], pass: true, ...(ps.dmg <= gs.dmg ? {} : { exempt: 'informational: driver-path noise until Phase 8' }) });
     // Damage tolerance 15%: the slower off-line run wears a little less per wu (0.05 was sized for the
-    // near-zero dirt abrasion before v5.29).
+    // near-zero dirt abrasion before v5.30).
     checks.push({ target: 'gap_perturbedLine_costs', build: id, value: [g.time, row.gapPerturbed.time, g.dmg, row.gapPerturbed.dmg], pass: row.gapPerturbed.time >= g.time - 0.02 && row.gapPerturbed.dmg >= g.dmg - Math.max(0.05, 0.15 * g.dmg) });
     checks.push({ target: 'zeroCentringForce_steer0 (pavement, Dirt Track, dirt)', build: id, value: row.drift, pass: row.drift.every((d) => d < 1e-6) });
   }

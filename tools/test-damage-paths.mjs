@@ -168,7 +168,7 @@ check('dirt abrasion: smooth groove, mound flank, and a steady grade is not roug
 });
 
 check('low Lift has little suspension to spare; high Lift keeps its old capacity', () => {
-  // The values before v5.29 at Lift 0.95 (a lifted truck or SUV).
+  // The values before v5.30 at Lift 0.95 (a lifted truck or SUV).
   assert.ok(Math.abs(bottomOutCapacity(0.95) / GRAVITY - 5.825) < 0.1);
   assert.ok(Math.abs(bellyClearance(0.95) - 0.775) < 0.05);
   assert.ok(Math.abs(roughAbsorb(0.95) - 1.205) < 0.1);

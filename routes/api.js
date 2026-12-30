@@ -78,7 +78,7 @@ const MAP_PAR_TIMES = {
   'razor-shortcuts': 97,
   'diablo-bypass': 118,
   'serpent-gorge': 133,
-  'velocity-ridge': 105,
+  'velocity-ridge': 150,
   'hourglass-pass': 111,
   'titan-endurance': 177,
   'obsidian-basin': 157,
@@ -2526,6 +2526,7 @@ router.post('/races/tournament/select-build', async (req, res) => {
       userId,
       tournamentId: req.body?.tournamentId,
       buildIdx: req.body?.buildIdx,
+      playerNum: Number(req.body?.playerNum) === 2 ? 2 : 1,
     });
     return sendSettlementResult(res, result);
   } catch (err) {
