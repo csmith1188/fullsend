@@ -3,13 +3,13 @@
 import { VEHICLES, applyBuildToSpec, SPEED_TO_MPH } from '/shared/config.js';
 import {
   CHASSIS_CATALOG,
-  REQUIRED_SLOTS,
   QUALITY_LIST,
   getPartsForSlot,
   computeBuildStats,
   formatDrivetrainLabel,
   buildOptionSlotCount,
 } from '/shared/parts-data.js';
+import { DISPLAY_REQUIRED_SLOTS } from '/shared/part-order.js';
 import {
   MAX_SIM_CARS,
   DEFAULT_DRIVER_SKILL,
@@ -17,15 +17,15 @@ import {
   CAR_PALETTE,
   CHASSIS_ORDER,
   CHASSIS_SHORT_NAMES,
-  createBuildFromPremade,
-  createCarEntryFromPremade,
   getSavedTemplates,
   createCarEntryFromTemplate,
   cloneCarEntry,
-} from './premades.js';
-import { getTemplateById, getTemplatesByGroup, instantiateTemplateBuild } from '/shared/vehicle-templates.js';
+  defaultTemplateBuild,
+} from './roster.js';
+import { getTemplateById, getTemplatesByRole, instantiateTemplateBuild } from '/shared/vehicle-templates.js';
 import { buildReadout, readoutRows } from '/shared/build-readout.js';
 import { BalanceSimEngine, FIXED_DT, getSurfaceName } from './sim-engine.js';
+import { summarizeEvent } from './decision-trace.js';
 import { MapView } from './map-view.js';
 import { ChaseView3D } from './chase-3d.js';
 
@@ -38,6 +38,9 @@ let selectedCarId = null;
 let chasedCarId = null;
 let simSpeed = 1;
 let buildDirtyDuringRace = false;
+// NPC Decisions panel: the history event picked for inspection, and what the list last showed.
+let npcSelectedEvent = null;
+let npcHistoryKey = '';
 
 // DOM Elements
 const mapSelect = document.getElementById('map-select');
@@ -57,10 +60,25 @@ const btnOvSurface = document.getElementById('btn-ov-surface');
 const btnOvHeight = document.getElementById('btn-ov-height');
 const btnOvSplines = document.getElementById('btn-ov-splines');
 const btnFitView = document.getElementById('btn-fit-view');
+const seedInput = document.getElementById('seed-input');
+const btnOvCorridor = document.getElementById('btn-ov-corridor');
+const btnNpcTrace = document.getElementById('btn-npc-trace');
+const btnOvDecisions = document.getElementById('btn-ov-decisions');
+const npcIntent = document.getElementById('npc-intent');
+const npcSummary = document.getElementById('npc-summary');
+const npcLines = document.getElementById('npc-lines');
+const npcManeuver = document.getElementById('npc-maneuver');
+const npcRoutes = document.getElementById('npc-routes');
+const npcFilter = document.getElementById('npc-filter');
+const npcHistory = document.getElementById('npc-history');
+const npcEventDetail = document.getElementById('npc-event-detail');
+const btnNpcExportJson = document.getElementById('btn-npc-export-json');
+const btnNpcExportCsv = document.getElementById('btn-npc-export-csv');
 
 const addTemplateSelect = document.getElementById('add-template-select');
 const btnAddTemplateDefault = document.getElementById('btn-add-template-default');
-const btnPresetBenchmark = document.getElementById('btn-preset-benchmark');
+const btnPresetMax = document.getElementById('btn-preset-max');
+const btnPresetMin = document.getElementById('btn-preset-min');
 const btnClearCars = document.getElementById('btn-clear-cars');
 const carCountEl = document.getElementById('car-count');
 const btnTrailsAll = document.getElementById('btn-trails-all');
@@ -98,7 +116,7 @@ const requiredPartsList = document.getElementById('required-parts-list');
 const optCountEl = document.getElementById('opt-count');
 const addOptSelect = document.getElementById('add-opt-select');
 const btnAddOpt = document.getElementById('btn-add-opt');
-const btnResetPremade = document.getElementById('btn-reset-premade');
+const btnResetTemplate = document.getElementById('btn-reset-template');
 const optionalPartsList = document.getElementById('optional-parts-list');
 
 const statusClock = document.getElementById('status-clock');
@@ -144,6 +162,10 @@ const mapView = new MapView(document.getElementById('map-canvas'), {
   onSelectCar(carId) {
     selectCar(carId);
   },
+  // Latest recorded decisions of a car (decision overlay); null when the trace is off.
+  traceFor(carId) {
+    return engine.trace.enabled ? engine.trace.cars.get(carId) || null : null;
+  },
   onHover(wx, wy) {
     if (wx == null || wy == null || !engine.track) {
       statusCursor.textContent = 'X: — Y: —';
@@ -165,10 +187,8 @@ const mapView = new MapView(document.getElementById('map-canvas'), {
 // Populate Static Dropdowns
 // ---------------------------------------------------------------------------
 const TEMPLATE_GROUP_ORDER = [
-  { key: 'benchmark', label: 'Benchmark / Teacher Builds' },
+  { key: 'ai', label: 'AI Drivers / Teacher Builds' },
   { key: 'custom', label: 'Custom Templates' },
-  { key: 'ai', label: 'AI Opponents (Game)' },
-  { key: 'premade', label: 'Balance Sim Premades' },
 ];
 
 function populateTemplateSelect() {
@@ -183,7 +203,8 @@ function populateTemplateSelect() {
       const opt = document.createElement('option');
       opt.value = tpl.id;
       const chName = CHASSIS_SHORT_NAMES[tpl.chassisId] || tpl.chassisId;
-      opt.textContent = `${tpl.name} (${chName} • ${tpl.quality || 'STANDARD'})`;
+      const role = tpl.role ? ` ${tpl.role === 'max' ? 'Max' : 'Min'}` : '';
+      opt.textContent = `${tpl.name} (${chName}${role} • ${tpl.quality || 'STANDARD'})`;
       og.appendChild(opt);
     }
     addTemplateSelect.appendChild(og);
@@ -383,15 +404,10 @@ function setChasedCar(carId) {
   }
 }
 
-function loadDefaultBenchmarkPreset() {
-  const benchmarks = getTemplatesByGroup('benchmark');
-  if (benchmarks.length > 0) {
-    cars = benchmarks
-      .slice(0, MAX_SIM_CARS)
-      .map((tpl, idx) => createCarEntryFromTemplate(tpl, null, CAR_PALETTE[idx % CAR_PALETTE.length]));
-  } else {
-    cars = CHASSIS_ORDER.map((cid, idx) => createCarEntryFromPremade(cid, 'STANDARD', CAR_PALETTE[idx]));
-  }
+function loadRolePreset(role) {
+  cars = getTemplatesByRole(role)
+    .slice(0, MAX_SIM_CARS)
+    .map((tpl, idx) => createCarEntryFromTemplate(tpl, null, CAR_PALETTE[idx % CAR_PALETTE.length]));
   selectedCarId = cars[0] ? cars[0].id : null;
   onRosterChanged();
 }
@@ -404,6 +420,12 @@ function onRosterChanged() {
 
 function selectCar(carId) {
   selectedCarId = carId;
+  if (npcSelectedEvent) {
+    npcSelectedEvent = null;
+    npcEventDetail.classList.add('hidden');
+    mapView.setFocusEvent(null);
+  }
+  npcHistoryKey = '';
   renderRoster();
   renderInspector();
 }
@@ -425,6 +447,10 @@ function markBuildEdited() {
 // ---------------------------------------------------------------------------
 function resetSimulation() {
   buildDirtyDuringRace = false;
+  npcSelectedEvent = null;
+  npcHistoryKey = '';
+  npcEventDetail.classList.add('hidden');
+  mapView.setFocusEvent(null);
   editPendingBanner.classList.add('hidden');
   engine.setTotalLaps(lapsInput.value);
   engine.setupRace(cars);
@@ -732,7 +758,7 @@ function buildQualitySelect(currentQuality, onChange) {
 
 function renderRequiredPartsEditor(entry) {
   requiredPartsList.innerHTML = '';
-  for (const slot of REQUIRED_SLOTS) {
+  for (const slot of DISPLAY_REQUIRED_SLOTS) {
     const inst = entry.build.parts[slot.key];
     const slotParts = getPartsForSlot(slot.key);
 
@@ -879,7 +905,167 @@ function renderTelemetry() {
       .map((lt, idx) => `<span class="lap-chip">L${idx + 1}: ${lt.toFixed(2)}s</span>`)
       .join('');
   }
+  renderNpcPanel(sc);
 }
+
+// ---------------------------------------------------------------------------
+// Rendering: NPC Decisions (recorded from the shared AI, never recomputed here)
+// ---------------------------------------------------------------------------
+const fmt = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : '—');
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function routeDetailRow(label, d, cost) {
+  if (!d) return '';
+  return `<tr><td>${label}</td><td>${fmt(cost, 2)}</td><td>${fmt(d.time, 2)}</td><td>${fmt(d.stall, 2)}</td>`
+    + `<td>${fmt(d.routeDamage, 1)}+${fmt(d.boulderDamage, 1)}</td><td>${fmt(d.wearPenalty, 2)}</td>`
+    + `<td>${fmt(d.boostTimeSaved, 2)}/${fmt(d.driftTimeSaved, 2)}</td><td>${fmt(d.riskPenalty, 2)}</td>`
+    + `<td>${esc(d.terrainClass || '—')} ${d.offShare != null ? `${Math.round(d.offShare * 100)}%off` : ''}${d.breaks ? ' BREAKS' : ''}</td></tr>`;
+}
+
+function renderNpcPanel(sc) {
+  const traceOn = engine.trace.enabled;
+  const rec = traceOn ? engine.trace.cars.get(sc.carId) : null;
+  if (!traceOn) {
+    npcIntent.textContent = 'TRACE OFF';
+    npcIntent.className = 'status-pill';
+    npcSummary.textContent = 'Turn on NPC Trace, then start or step the race.';
+    npcLines.innerHTML = '';
+    npcManeuver.innerHTML = '';
+    npcRoutes.innerHTML = '';
+    npcHistory.innerHTML = '';
+    npcHistoryKey = '';
+    return;
+  }
+  if (!rec) {
+    npcIntent.textContent = 'NO DATA';
+    npcIntent.className = 'status-pill';
+    npcSummary.textContent = 'No decisions recorded yet for this car.';
+    return;
+  }
+  const ctl = rec.latest.controls ? rec.latest.controls.data : null;
+  if (ctl) {
+    npcIntent.textContent = String(ctl.intent || '—').toUpperCase();
+    npcIntent.className = `status-pill npc-intent-${ctl.intent}`;
+    const flags = Object.entries(ctl.flags || {}).filter(([, v]) => v).map(([k]) => k);
+    npcSummary.innerHTML = `<div><b>${esc(ctl.context)}</b> • skill ${fmt(ctl.skill, 3)} • pace ${fmt(ctl.pace, 3)}${ctl.trailingPlayer ? ' (trailing)' : ''}`
+      + ` • int ${fmt(ctl.integrity, 0)} (boost floor ${fmt(ctl.floors && ctl.floors.boost, 0)}, drift-boost ${fmt(ctl.floors && ctl.floors.driftBoost, 0)})</div>`
+      + `<div>thr ${fmt(ctl.throttle, 2)} brk ${fmt(ctl.brake, 2)} steer ${fmt(ctl.steer, 2)}${ctl.boost ? ` • <b>BOOST</b> (${esc(ctl.boostReason || '?')})` : ''}${ctl.drift ? ' • DRIFT' : ''}${ctl.reverse ? ' • REVERSE' : ''}`
+      + ` • ${fmt(ctl.speed * SPEED_TO_MPH, 0)} mph vs corner ${fmt(ctl.cornerSafeSpeed * SPEED_TO_MPH, 0)} mph</div>`
+      + `<div class="muted-note">${flags.length ? esc(flags.join(' • ')) : 'no caution flags'}${ctl.route ? ` • route: ${esc(ctl.route)}` : ''}</div>`;
+  }
+  const line = (npcSelectedEvent && npcSelectedEvent.kind === 'line' ? npcSelectedEvent : rec.latest.line);
+  if (line) {
+    const d = line.data;
+    const rows = (d.candidates || []).map((c, i) => {
+      const chosen = i === d.chosenIdx;
+      return `<tr class="${chosen ? 'npc-chosen' : ''}"><td>${esc(c.label)}</td><td>${fmt(c.cost, 1)}</td><td>${(c.at || []).map((v) => fmt(v, 0)).join(' / ')}</td></tr>`;
+    }).join('');
+    let planNote = '';
+    if (d.planner && Array.isArray(d.envelope) && d.envelope.length > 0) {
+      const sp = d.envelope.map((p) => Math.min(p.v, p.vf));
+      let kMin = 0;
+      for (let k = 1; k < sp.length; k++) if (sp[k] < sp[kMin]) kMin = k;
+      planNote = ` • planner line, cost ${fmt(d.planCost, 2)} s • slowest ${fmt(sp[kMin] * SPEED_TO_MPH, 0)} mph at point ${kMin + 1}/${sp.length} (${esc(d.envelope[kMin].surf || '')})`;
+    }
+    npcLines.innerHTML = `<div class="muted-note">${esc(d.guide)}${d.branchIdx >= 0 ? ` #${d.branchIdx + 1}` : ''} • tick ${line.tick} • ${d.planner ? 'replanned' : (d.held ? `held current lane ${fmt(d.currentLane, 1)} (within leeway)` : 'picked best')}${planNote}`
+      + `${d.grooveOffered ? '' : ` • no groove candidate (${esc(d.grooveReason || '')})`}${d.approachBiasLane != null ? ` • branch approach ${fmt(d.approachBiasLane, 0)}` : ''}${d.pitBiasLane != null ? ` • pit ${fmt(d.pitBiasLane, 0)}` : ''}</div>`
+      + `<table class="npc-table"><tr><th>lane</th><th>cost</th><th>offsets (near/mid/far)</th></tr>${rows}</table>`;
+  } else {
+    npcLines.innerHTML = '<div class="muted-note">—</div>';
+  }
+  const man = (npcSelectedEvent && npcSelectedEvent.kind === 'maneuver' ? npcSelectedEvent : rec.latest.maneuver);
+  if (man && man.data.event === 'abort') {
+    npcManeuver.innerHTML = `<div class="muted-note">${esc(man.data.type)} given up: ${esc(man.data.why)} • tick ${man.tick}</div>`;
+  } else if (man) {
+    const d = man.data;
+    const rows = (d.candidates || []).map((c) => `<tr class="${c.ok && c.type === d.type && c.scale === d.scale ? 'npc-chosen' : ''}"><td>${esc(c.type)} ×${fmt(c.scale, 2)}</td>`
+      + (c.ok ? `<td>${fmt(c.score, 2)}</td><td>${fmt(c.t, 2)}</td><td>${fmt(c.v * SPEED_TO_MPH, 0)}</td><td>${fmt(c.wear, 1)}</td><td>${fmt(c.driftSec, 1)}/${fmt(c.boostSec, 1)}</td>` : `<td colspan="5">${esc(c.why)}</td>`) + '</tr>').join('');
+    npcManeuver.innerHTML = `<div class="muted-note"><b>${esc(d.type)}</b> ${esc(d.phase || '')} • tick ${man.tick} • judged ${fmt(d.gate, 0)} wu ahead${d.predicted && d.predicted.gain != null ? ` • saves ${fmt(d.predicted.gain, 2)} s over grip` : ''}</div>`
+      + `<table class="npc-table"><tr><th>technique</th><th>score</th><th>time</th><th>exit mph</th><th>wear</th><th>drift/boost s</th></tr>${rows}</table>`;
+  } else {
+    npcManeuver.innerHTML = '<div class="muted-note">—</div>';
+  }
+  const routes = Object.values(rec.routeByBranch).sort((a, b) => a.data.branchIdx - b.data.branchIdx);
+  npcRoutes.innerHTML = routes.length === 0 ? '<div class="muted-note">No fork reached yet.</div>' : routes.map((ev) => {
+    const d = ev.data;
+    return `<div class="npc-route ${d.take ? 'npc-take' : ''}"><div><b>Branch #${d.branchIdx + 1}</b> ${esc(d.phase)} @ t ${fmt(ev.time, 1)}s: ${d.take ? 'TAKE' : 'main'} (Δ ${fmt(d.deltaSec, 2)} s${d.committed ? ', committed' : ''})`
+      + `${d.vetoes && d.vetoes.length ? ` • veto: ${esc(d.vetoes.join(', '))}` : ''}${d.reason ? ` • ${esc(d.reason)}` : ''}</div>`
+      + `<table class="npc-table"><tr><th></th><th>cost</th><th>time</th><th>stall</th><th>dmg</th><th>wear$</th><th>boost/drift</th><th>risk$</th><th>terrain</th></tr>`
+      + routeDetailRow('branch', d.branch, d.branchCost) + routeDetailRow('main', d.main, d.mainCost) + '</table></div>';
+  }).join('');
+
+  const kinds = npcFilter.value === 'all' ? null : new Set([npcFilter.value]);
+  const hist = engine.trace.history(sc.carId, kinds);
+  const key = `${sc.carId}|${npcFilter.value}|${hist.length}|${hist.length ? hist[hist.length - 1].tick : 0}|${npcSelectedEvent ? npcSelectedEvent.tick : -1}`;
+  if (key !== npcHistoryKey) {
+    npcHistoryKey = key;
+    const shown = hist.slice(-200).reverse();
+    npcHistory.innerHTML = shown.map((ev, i) => `<div class="npc-ev npc-ev-${ev.kind}${ev === npcSelectedEvent ? ' selected' : ''}" data-idx="${hist.length - 1 - i}">`
+      + `<span class="npc-ev-t">${fmt(ev.time, 2)}s</span> <span class="npc-ev-k">${ev.kind}</span> ${esc(summarizeEvent(ev))}</div>`).join('');
+  }
+}
+
+npcHistory.addEventListener('click', (e) => {
+  const row = e.target.closest('.npc-ev');
+  if (!row) return;
+  const sc = engine.getCarById(selectedCarId);
+  if (!sc) return;
+  const kinds = npcFilter.value === 'all' ? null : new Set([npcFilter.value]);
+  const ev = engine.trace.history(sc.carId, kinds)[Number(row.dataset.idx)];
+  if (!ev) return;
+  npcSelectedEvent = npcSelectedEvent === ev ? null : ev;
+  npcEventDetail.classList.toggle('hidden', !npcSelectedEvent);
+  npcEventDetail.textContent = npcSelectedEvent ? JSON.stringify(npcSelectedEvent, null, 1) : '';
+  mapView.setFocusEvent(npcSelectedEvent);
+  renderTelemetry();
+});
+
+npcFilter.addEventListener('change', () => {
+  npcHistoryKey = '';
+  renderTelemetry();
+});
+
+function npcTraceMeta() {
+  const mapDef = engine.mapBundle ? engine.mapBundle.mapDef : null;
+  return {
+    map: mapDef ? mapDef.id : null,
+    seed: engine.seed,
+    weather: engine.weather,
+    laps: engine.totalLaps,
+    collisions: engine.collisionsEnabled,
+    boulders: engine.bouldersEnabled,
+    tick: engine.tickCount,
+    cars: engine.simCars.map((c) => ({ name: c.entry.name, chassisId: c.entry.build.chassisId, quality: c.entry.build.chassisQuality, skill: c.entry.driverSkill, build: c.entry.build })),
+  };
+}
+
+function downloadText(text, name, type) {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`Exported ${name}`);
+}
+
+function npcCarNames() {
+  return new Map(engine.simCars.map((c) => [c.carId, c.entry.name]));
+}
+
+btnNpcExportJson.addEventListener('click', () => {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const meta = npcTraceMeta();
+  downloadText(JSON.stringify(engine.trace.toJSON(meta, npcCarNames()), null, 1), `npc-trace-${meta.map}-s${meta.seed}-${stamp}.json`, 'application/json');
+});
+btnNpcExportCsv.addEventListener('click', () => {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const meta = npcTraceMeta();
+  downloadText(engine.trace.toCSV(npcCarNames()), `npc-trace-${meta.map}-s${meta.seed}-${stamp}.csv`, 'text/csv');
+});
 
 // ---------------------------------------------------------------------------
 // Event Wiring
@@ -966,6 +1152,26 @@ function wireOverlayBtn(btn, key) {
 wireOverlayBtn(btnOvSurface, 'surface');
 wireOverlayBtn(btnOvHeight, 'height');
 wireOverlayBtn(btnOvSplines, 'splines');
+wireOverlayBtn(btnOvCorridor, 'corridor');
+wireOverlayBtn(btnOvDecisions, 'decisions');
+
+btnNpcTrace.addEventListener('click', () => {
+  const active = !btnNpcTrace.classList.contains('active');
+  btnNpcTrace.classList.toggle('active', active);
+  engine.setTraceEnabled(active);
+  if (!active) {
+    npcSelectedEvent = null;
+    mapView.setFocusEvent(null);
+    npcEventDetail.classList.add('hidden');
+  }
+  renderTelemetry();
+});
+
+seedInput.addEventListener('change', () => {
+  engine.setSeed(seedInput.value);
+  seedInput.value = engine.seed;
+  resetSimulation();
+});
 btnFitView.addEventListener('click', () => mapView.fitToView());
 
 btnAddTemplateDefault.addEventListener('click', () => {
@@ -978,9 +1184,13 @@ document.querySelectorAll('[data-add-tier]').forEach((btn) => {
   });
 });
 
-btnPresetBenchmark.addEventListener('click', () => {
+btnPresetMax.addEventListener('click', () => {
   setChasedCar(null);
-  loadDefaultBenchmarkPreset();
+  loadRolePreset('max');
+});
+btnPresetMin.addEventListener('click', () => {
+  setChasedCar(null);
+  loadRolePreset('min');
 });
 btnClearCars.addEventListener('click', () => {
   setChasedCar(null);
@@ -1066,7 +1276,7 @@ document.querySelectorAll('[data-bulk-q]').forEach((btn) => {
     if (!entry) return;
     const q = btn.dataset.bulkQ;
     entry.build.chassisQuality = q;
-    for (const slot of REQUIRED_SLOTS) {
+    for (const slot of DISPLAY_REQUIRED_SLOTS) {
       if (entry.build.parts[slot.key]) {
         entry.build.parts[slot.key].quality = q;
       }
@@ -1081,17 +1291,14 @@ document.querySelectorAll('[data-bulk-q]').forEach((btn) => {
   });
 });
 
-btnResetPremade.addEventListener('click', () => {
+btnResetTemplate.addEventListener('click', () => {
   const entry = getSelectedEntry();
   if (!entry) return;
-  const src = entry.sourcePremade || {
-    chassisId: entry.build.chassisId,
-    tier: entry.build.chassisQuality || 'STANDARD',
-  };
+  const src = entry.sourceTemplate || {};
   const tpl = src.templateId ? getTemplateById(src.templateId) : null;
   const fresh = tpl
     ? instantiateTemplateBuild(tpl, src.tier)
-    : createBuildFromPremade(src.chassisId, src.tier);
+    : defaultTemplateBuild(entry.build.chassisId, entry.build.chassisQuality || 'STANDARD');
   entry.build = fresh;
   entry.name = fresh.name;
   renderInspector();
@@ -1169,7 +1376,7 @@ function frame(now) {
 // ---------------------------------------------------------------------------
 async function boot() {
   initStaticSelects();
-  loadDefaultBenchmarkPreset();
+  loadRolePreset('max');
   await loadMapList();
   if (mapSelect.options.length > 0) {
     await selectAndLoadMap(mapSelect.value);

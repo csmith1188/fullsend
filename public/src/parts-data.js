@@ -286,8 +286,8 @@ export const RAINFOREST_TOOLS = [
 
 export const RAINFOREST_CATEGORIES = [
   { id: 'ALL', label: 'ALL', kind: 'all' },
-  { id: 'suspension', label: 'SUSPENSION', kind: 'slot', slots: ['frontSuspension', 'rearSuspension'] },
-  { id: 'axles', label: 'AXLES', kind: 'slot', slots: ['frontAxle', 'rearAxle'] },
+  { id: 'suspension', label: 'SUSPENSION', kind: 'slot', slots: ['suspension'] },
+  { id: 'axles', label: 'AXLES', kind: 'slot', slots: ['axles'] },
   { id: 'brakes', label: 'BRAKES', kind: 'slot', slots: ['frontBrakes', 'rearBrakes'] },
   { id: 'steering', label: 'STEERING', kind: 'slot', slots: ['steering'] },
   { id: 'engine', label: 'ENGINE', kind: 'slot', slots: ['engine'] },
@@ -375,11 +375,11 @@ export function expandShopCatalog(categoryId, profile = null) {
 // ---------------------------------------------------------------------------
 // Required & Optional Slot Definitions
 // ---------------------------------------------------------------------------
+// `halfBreak`: one part covers both ends of the car and only one end breaks, so a broken one keeps
+// half of its benefits (the racer picks the end: suspensionBrokenEnd / axleBrokenEnd).
 export const REQUIRED_SLOTS = [
-  { key: 'frontSuspension', label: 'FRONT SUSP.' },
-  { key: 'rearSuspension', label: 'REAR SUSP.' },
-  { key: 'frontAxle', label: 'FRONT AXLE' },
-  { key: 'rearAxle', label: 'REAR AXLE' },
+  { key: 'suspension', label: 'SUSPENSION', halfBreak: true },
+  { key: 'axles', label: 'AXLES', halfBreak: true },
   { key: 'frontBrakes', label: 'FRONT BRAKES' },
   { key: 'rearBrakes', label: 'REAR BRAKES' },
   { key: 'steering', label: 'STEERING' },
@@ -571,6 +571,14 @@ export function checkPartInstall(partDef, build, qualityId = 'STANDARD') {
   return req.ok ? req : { ...req, code: 'REQUIREMENTS' };
 }
 
+/**
+ * True when a part names `stat` in its `intrinsic` list: a physical effect, good or bad, that is the
+ * same at every quality and stays when the part breaks (tire size). `intrinsic: true` names none.
+ */
+export function isPhysicalEffect(intrinsic, stat) {
+  return Array.isArray(intrinsic) && intrinsic.includes(stat);
+}
+
 /** True when a part declares the drawback on `stat` intrinsic (`intrinsic: true` or a list of stats). */
 export function isIntrinsicDrawback(intrinsic, stat) {
   return intrinsic === true || (Array.isArray(intrinsic) && intrinsic.includes(stat));
@@ -581,14 +589,16 @@ export function isIntrinsicDrawback(intrinsic, stat) {
  *   Low quality  -> weakens (+) effects and worsens (-) effects
  *   High quality -> amplifies (+) effects and softens (-) effects
  * Intrinsic drawbacks (the physical cost of what the part does: a gear ratio, ride height, axle
- * geometry, mass) are the same at every quality. `intrinsic` is the part's declaration.
+ * geometry, mass) are the same at every quality, and so is any effect named in the `intrinsic`
+ * list (isPhysicalEffect). `intrinsic` is the part's declaration.
  */
 export function getAdjustedEffects(rawEffects, qualityId = 'STANDARD', intrinsic = null) {
   const q = QUALITIES[qualityId] || QUALITIES.STANDARD;
   const out = {};
   for (const [stat, val] of Object.entries(rawEffects || {})) {
     if (!val) continue;
-    const scaled = val > 0 ? val * q.posMult : (isIntrinsicDrawback(intrinsic, stat) ? val : val * q.negMult);
+    const fixed = val > 0 ? isPhysicalEffect(intrinsic, stat) : isIntrinsicDrawback(intrinsic, stat);
+    const scaled = fixed ? val : val * (val > 0 ? q.posMult : q.negMult);
     out[stat] = Number(scaled.toFixed(2));
   }
   return out;
@@ -897,6 +907,8 @@ export function computeBrakeFactor(partId, qualityId = 'STANDARD') {
 /**
  * Compute full effective vehicle stats, decoupled 1-5 star ratings, weight totals,
  * and race readiness from a build's Chassis + installed Required & Optional parts.
+ * options.cargoWeightLbs: cargo on board. options.axleBrokenEnd: which end of broken axles failed
+ * (-1 front, 1 rear); without it the drive mode is left alone (garage readout, before the roll).
  */
 export function computeBuildStats(build, options = null) {
   const chassisDef = CHASSIS_CATALOG[build.chassisId] || CHASSIS_CATALOG.suv_4dr;
@@ -909,11 +921,11 @@ export function computeBuildStats(build, options = null) {
     impactArmor: 0,
   };
 
-  const addEffects = (raw, quality, negativesOnly = false, intrinsic = null) => {
+  // benefitShare: 1 intact, 0 broken, 0.5 when only one end of the part is broken
+  const addEffects = (raw, quality, benefitShare = 1, intrinsic = null) => {
     const adj = getAdjustedEffects(raw, quality, intrinsic);
     for (const [k, v] of Object.entries(adj)) {
-      if (negativesOnly && v > 0) continue;
-      if (k in totals) totals[k] += v;
+      if (k in totals) totals[k] += v > 0 && !isPhysicalEffect(intrinsic, k) ? v * benefitShare : v;
     }
   };
 
@@ -947,11 +959,12 @@ export function computeBuildStats(build, options = null) {
       brokenSlots[slot.key] = true;
       if (slot.key === 'transmission') transmissionMissing = true;
     } else if (inst.broken) {
-      // Broken parts lose all positive benefits, keep all negative effects, and keep their weight.
+      // Broken parts lose their positive benefits (half of them when only one end broke), keep all
+      // negative and physical (tire size) effects, and keep their weight.
       missingRequired.push(slot.label);
       brokenSlots[slot.key] = true;
-      addEffects(def.effects, inst.quality, true, def.intrinsic);
-      addMech(def, inst, true);
+      addEffects(def.effects, inst.quality, slot.halfBreak ? 0.5 : 0, def.intrinsic);
+      addMech(def, inst, slot.halfBreak ? 'half' : true);
       totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
         transmissionMode = def.transmissionMode;
@@ -962,7 +975,7 @@ export function computeBuildStats(build, options = null) {
       }
     } else {
       brokenSlots[slot.key] = false;
-      addEffects(def.effects, inst.quality, false, def.intrinsic);
+      addEffects(def.effects, inst.quality, 1, def.intrinsic);
       addMech(def, inst, false);
       totalWeight += getPartWeight(def, inst.quality);
       if (slot.key === 'transmission' && def.transmissionMode) {
@@ -983,10 +996,10 @@ export function computeBuildStats(build, options = null) {
       totalWeight += getPartWeight(def, inst.quality);
       if (inst.broken) {
         // Broken optional parts lose benefits & special features, keep negatives & weight.
-        addEffects(def.effects, inst.quality, true, def.intrinsic);
+        addEffects(def.effects, inst.quality, 0, def.intrinsic);
         addMech(def, inst, true);
       } else {
-        addEffects(def.effects, inst.quality, false, def.intrinsic);
+        addEffects(def.effects, inst.quality, 1, def.intrinsic);
         addMech(def, inst, false);
       }
     }
@@ -1018,13 +1031,17 @@ export function computeBuildStats(build, options = null) {
   const engineBroken = Boolean(brokenSlots.engine);
   const transmissionBroken = Boolean(brokenSlots.transmission);
   const steeringBroken = Boolean(brokenSlots.steering);
-  const frontAxleBroken = Boolean(brokenSlots.frontAxle);
-  const rearAxleBroken = Boolean(brokenSlots.rearAxle);
+  // Missing axles fail at both ends; broken ones at the end the racer rolled.
+  const axlesBroken = Boolean(brokenSlots.axles);
+  const axlesMissing = axlesBroken && !(parts.axles && PARTS_CATALOG[parts.axles.partId]);
+  const axleBrokenEnd = Number(options && options.axleBrokenEnd) || 0;
+  const frontAxleBroken = axlesBroken && (axlesMissing || axleBrokenEnd < 0);
+  const rearAxleBroken = axlesBroken && (axlesMissing || axleBrokenEnd > 0);
   const drivetrainBroken = Boolean(brokenSlots.drivetrain);
   const frontBrakesBroken = Boolean(brokenSlots.frontBrakes);
   const rearBrakesBroken = Boolean(brokenSlots.rearBrakes);
   const tiresBroken = Boolean(brokenSlots.tires);
-  const suspensionBroken = Boolean(brokenSlots.frontSuspension || brokenSlots.rearSuspension);
+  const suspensionBroken = Boolean(brokenSlots.suspension);
 
   // Axle breakage changes driven-axle behavior and negates all wear armor
   let drivetrainMode = baseDrivetrainMode;
@@ -1077,10 +1094,10 @@ export function computeBuildStats(build, options = null) {
   // Three specialized armor types:
   //  - liftArmor: reduces dirt/rock lift damage (derived from Lift stat; negated if suspension broken)
   //  - impactArmor: reduces wall, unclimbable hill, and car collision damage
-  //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain (negated if either axle broken)
+  //  - wearArmor: reduces overweight wear damage, drift wear damage, and manual boost integrity drain (negated if the axles are broken at either end)
   const liftArmor = suspensionBroken ? 0 : clamp(liftNorm * 0.78, 0, 0.92);
   const impactArmor = clamp((totals.impactArmor / 18) * 0.70, 0, 0.70);
-  const wearArmor = (frontAxleBroken || rearAxleBroken) ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
+  const wearArmor = axlesBroken ? 0 : clamp(totals.wearArmor * 0.065, 0, 0.70);
 
   // Mom's loaner minivan: keep dedicated silhouette; parts come from the build.
   const isMinivan = Boolean(build && build.isMinivan);
@@ -1122,6 +1139,7 @@ export function computeBuildStats(build, options = null) {
     transmissionBroken,
     transmissionMissing,
     steeringBroken,
+    axlesBroken,
     frontAxleBroken,
     rearAxleBroken,
     drivetrainBroken,
@@ -1147,6 +1165,27 @@ export function computeBuildStats(build, options = null) {
   if (rearBrakesBroken) result.rearBrakeFactor = 0;
 
   return result;
+}
+
+/**
+ * Slots whose installed but broken part leaves the car DEAD (isVehicleDead), in repair order.
+ * Missing parts are left out: there is nothing to repair. Same rules as computeBuildStats.
+ */
+export function immobilizingSlots(build, axleBrokenEnd = 0) {
+  const parts = (build && build.parts) || {};
+  const brokenDef = (key) => (parts[key] && parts[key].broken && PARTS_CATALOG[parts[key].partId]) || null;
+  const out = [];
+  if (brokenDef('engine')) out.push('engine');
+  const trans = brokenDef('transmission');
+  if (trans && trans.transmissionMode !== 'MANUAL') out.push('transmission');
+  if (brokenDef('drivetrain')) out.push('drivetrain');
+  if (brokenDef('axles')) {
+    const driveDef = parts.drivetrain ? PARTS_CATALOG[parts.drivetrain.partId] : null;
+    const drive = (driveDef && driveDef.drivetrainMode) || 'AWD';
+    if ((axleBrokenEnd < 0 && drive === 'FWD') || (axleBrokenEnd > 0 && drive === 'RWD')) out.push('axles');
+  }
+  if (brokenDef('steering')) out.push('steering');
+  return out;
 }
 
 export function formatDrivetrainLabel(mode) {

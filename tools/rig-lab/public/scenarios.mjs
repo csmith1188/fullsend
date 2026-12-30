@@ -167,6 +167,37 @@ function handlingScenario(id, surfaceKey, name, entryMph = 20) {
 // then roll (throttle capped at TR_ROLL_THROTTLE, so launch frames are the full-throttle ones) into
 // the next band and stop again.
 const TR_SURFACES = [['PAVEMENT', 'Pavement'], ['DIRT_TRACK', 'Dirt track'], ['DIRT', 'Dirt'], ['GRASS', 'Grass'], ['MUD', 'Mud']];
+/** Surfaces the climbing scenarios run on (keys of SURFACE_TYPES). */
+const CLIMB_SURFACES = {
+  key: 'surface',
+  label: 'Surface',
+  value: 'PAVEMENT',
+  options: [
+    { value: 'PAVEMENT', label: 'Pavement' },
+    { value: 'DIRT_TRACK', label: 'Dirt track (packed)' },
+    { value: 'DIRT', label: 'Dirt (loose)' },
+    { value: 'ROCKS', label: 'Rocks' },
+    { value: 'MUD', label: 'Mud' },
+  ],
+};
+const climbSurfaceName = (ctx) => CLIMB_SURFACES.options.find((o) => o.value === ctx.choice.surface).label;
+/** Selectable 4WD is driven engaged off the pavement, as the AI and the route model assume. */
+const engage4wd = (r, ctx) => ctx.choice.surface !== 'PAVEMENT' && r.drivetrainMode === 'SELECT_4WD' && !r.fourWdEngaged;
+const forwardSpeed = (r) => r.vx * Math.cos(r.heading) + r.vy * Math.sin(r.heading);
+
+/** Furthest point reached, the distance rolled back from it and the fastest backward speed. */
+function rollbackOf(frames) {
+  let far = -Infinity;
+  let back = 0;
+  let speed = 0;
+  for (const f of frames) {
+    far = Math.max(far, f.u);
+    back = Math.max(back, far - f.u);
+    speed = Math.max(speed, -f.fwd);
+  }
+  return { far, back, speed };
+}
+
 const TR_BAND = 500;
 const TR_PAD = 15;
 const TR_ROLL_THROTTLE = 0.6;
@@ -573,13 +604,14 @@ export const SCENARIOS = [
   // -------------------------------------------------------------------------------------------
   {
     id: 'grade',
-    label: 'Gradual grades (pavement, down and up)',
-    blurb: 'Full throttle down gentle paved descents (5-20%), brake back to the entry speed on the flat, then steeper and steeper climbs until the car stalls.',
+    label: 'Gradual grades (down and up)',
+    blurb: 'Full throttle down gentle descents (5-20%), brake back to the entry speed on the flat, then steeper and steeper climbs until the car stalls. Pavement is the baseline.',
+    choices: [CLIMB_SURFACES],
     entryMph: 40,
     entryEditable: true,
     duration: 50,
     knob: { label: 'Steepest climb', min: 0.2, max: 0.8, step: 0.05, value: 0.5, fmt: (v) => pct(v) },
-    course: ({ S, pg, knob }) => {
+    course: ({ S, pg, knob, choice }) => {
       const SEG = 220;
       const descents = [0.05, 0.1, 0.15, 0.2];
       const grades = [];
@@ -607,7 +639,7 @@ export const SCENARIOS = [
       // Start high enough that the bottom of the descents sits at height 0.
       const drop = descents.reduce((a, g) => a + g * SEG, 0);
       return {
-        surface: () => S.PAVEMENT, height: (x) => prof(x) + drop, length: u + 180, markers,
+        surface: () => S[choice.surface], height: (x) => prof(x) + drop, length: u + 180, markers,
         descents, grades, descStart: 200, descEnd, climbStart, segLen: SEG,
       };
     },
@@ -621,21 +653,22 @@ export const SCENARIOS = [
         if (fwd > target + 2) return { brake: clamp((fwd - target) / 25, 0.2, 1), steer: laneKeep(r) };
         return { throttle: cruise(r, target), steer: laneKeep(r) };
       }
-      return { throttle: 1, steer: laneKeep(r) };
+      return { throttle: 1, steer: laneKeep(r), toggle4wd: engage4wd(r, ctx) };
     },
     until: (r, t, st) => {
-      const fwd = r.vx * Math.cos(r.heading) + r.vy * Math.sin(r.heading);
+      const fwd = forwardSpeed(r);
       st.slow = fwd < 3 ? (st.slow || 0) + DT : 0;
       return st.slow > 1.2;
     },
     metrics(run, ctx) {
       const { route, spec, S } = ctx;
+      const surface = S[ctx.choice.surface];
       const c = run.course;
       const rows = [{ section: `Downhill: speed at the end of each ${c.segLen} wu step (model: speed it could reach)` }];
       for (let i = 0; i < c.descents.length; i++) {
         const g = c.descents[i];
         const f = frameAtU(run.frames, c.descStart + (i + 1) * c.segLen - 20);
-        const model = route.sustainedSpeed(spec, S.PAVEMENT, -g) * ctx.mph;
+        const model = route.sustainedSpeed(spec, surface, -g) * ctx.mph;
         rows.push({ label: `-${pct(g)} grade`, value: f ? `${(f.fwd * ctx.mph).toFixed(0)} mph  (model ${model.toFixed(0)} mph)` : '—' });
       }
       const down = run.frames.filter((x) => x.u >= c.descStart && x.u < c.descEnd);
@@ -649,7 +682,7 @@ export const SCENARIOS = [
         const g = c.grades[i];
         const uEnd = c.climbStart + (i + 1) * c.segLen - 20;
         const f = frameAtU(run.frames, uEnd);
-        const model = route.sustainedSpeed(spec, S.PAVEMENT, g) * ctx.mph;
+        const model = route.sustainedSpeed(spec, surface, g) * ctx.mph;
         if (!f) {
           if (stall == null) stall = g;
           rows.push({ label: `${pct(g)} grade`, value: `stalled  (model ${model.toFixed(0)} mph)`, warn: true });
@@ -659,8 +692,62 @@ export const SCENARIOS = [
       }
       rows.push({ section: 'Climb limit' });
       rows.push({ label: 'Stalled on', value: stall == null ? 'none (climbed everything)' : `${pct(stall)} grade`, strong: true });
-      rows.push({ label: 'Max climb (model)', value: pct(route.maxClimbGrade(spec, S.PAVEMENT)), help: 'maxClimbGrade: steepest grade the car pulls up from a crawl.' });
+      rows.push({ label: 'Max climb (model)', value: pct(route.maxClimbGrade(spec, surface)), help: 'maxClimbGrade: steepest grade the car pulls up from a crawl.' });
+      rows.push({ label: 'Rolled back', value: `${rollbackOf(run.frames).back.toFixed(1)} wu by the end of the run` });
       return rows;
+    },
+  },
+  // -------------------------------------------------------------------------------------------
+  {
+    id: 'climb',
+    label: 'One climb: standing start or run-up',
+    blurb: 'Full throttle at a single grade: from rest on the slope (entry speed 0) or with a run at it. The throttle stays down after a stall, so a car that runs out of grip shows its rollback.',
+    choices: [
+      { ...CLIMB_SURFACES, value: 'DIRT' },
+      { key: 'pitch', label: 'Pitch', value: '500', options: [{ value: '60', label: 'Short (60 wu)' }, { value: '500', label: 'Long (500 wu)' }] },
+    ],
+    entryMph: 0,
+    entryMin: 0,
+    entryEditable: true,
+    duration: 30,
+    knob: { label: 'Grade', min: 0.1, max: 0.8, step: 0.05, value: 0.4, fmt: (v) => pct(v) },
+    course: ({ S, pg, knob, choice, entryMph }) => {
+      const foot = 600; // flat behind the climb for a car that rolls all the way back
+      const len = Number(choice.pitch);
+      const prof = pg.gradeProfile([[foot, 0], [len, knob], [400, 0]], 30);
+      return {
+        surface: () => S[choice.surface], height: prof, length: foot + len + 120,
+        startU: entryMph > 0 ? foot - 30 : foot + 25,
+        markers: [{ u: foot, label: pct(knob) }, { u: foot + len, label: 'TOP' }],
+        foot, top: foot + len, grade: knob,
+      };
+    },
+    input: (r, t, st, ctx) => ({ throttle: 1, steer: laneKeep(r), toggle4wd: engage4wd(r, ctx) }),
+    // Four seconds after the car stops climbing is long enough to see it hold or roll back.
+    until: (r, t, st) => {
+      st.stalled = t > 0.5 && forwardSpeed(r) < 1 ? (st.stalled || 0) + DT : 0;
+      return st.stalled > 4;
+    },
+    metrics(run, ctx) {
+      const { route, spec, S, P } = ctx;
+      const surface = S[ctx.choice.surface];
+      const c = run.course;
+      const f = run.frames;
+      const roll = rollbackOf(f);
+      const top = frameAtU(f, c.top);
+      const stall = top ? null : f.find((x) => x.t > 0.5 && x.fwd < 1);
+      const held = route.sustainedSpeed(spec, surface, c.grade);
+      return [
+        { section: `${climbSurfaceName(ctx)}, ${pct(c.grade)} for ${c.top - c.foot} wu` },
+        { label: 'Result', value: top ? 'climbed it' : 'did not reach the top', strong: true, warn: !top },
+        { label: 'Speed at the top', value: top ? `${(top.fwd * ctx.mph).toFixed(0)} mph  (model holds ${(held * ctx.mph).toFixed(0)} mph)` : '—' },
+        { label: 'Got up the pitch', value: `${clamp(roll.far - c.foot, 0, c.top - c.foot).toFixed(0)} wu` },
+        { label: 'Stopped climbing after', value: stall ? fmtS(stall.t) : '—' },
+        { label: 'Rolled back', value: `${roll.back.toFixed(1)} wu, up to ${(roll.speed * ctx.mph).toFixed(0)} mph`, warn: roll.back > 5 },
+        { section: 'Climb limit (model)' },
+        { label: 'Max climb from a crawl', value: pct(route.maxClimbGrade(spec, surface)), help: 'maxClimbGrade: steepest grade the car pulls up from a crawl.' },
+        { label: 'Drive traction left on this grade', value: pct(P.climbTraction(P.materialFor(surface), c.grade)), help: 'climbTraction: loose ground gives way under the driven tyres on steep climbs.' },
+      ];
     },
   },
   // -------------------------------------------------------------------------------------------
@@ -958,7 +1045,7 @@ function roughMetrics(run, ctx) {
   const air = f.filter((x) => x.air).length * DT;
   const avgSpeed = f.reduce((a, x) => a + x.fwd, 0) / Math.max(1, f.length);
   const roughMean = f.reduce((a, x) => a + x.rough, 0) / Math.max(1, f.length);
-  const geo = damageOf(run, ['rough', 'bottomOut', 'scrape', 'landing', 'flank']);
+  const geo = damageOf(run, ['rough', 'bottomOut', 'scrape', 'landing', 'flank', 'abrasion']);
   return [
     { section: 'Suspension' },
     { label: 'Peak axle compression', value: `${(peak / P.GRAVITY).toFixed(2)} g  (bottom-out at ${(cap / P.GRAVITY).toFixed(2)} g)`, warn: peak > cap },
@@ -969,7 +1056,10 @@ function roughMetrics(run, ctx) {
     { section: 'Wear over the section' },
     { label: 'Bottom-out damage', value: damageOf(run, 'bottomOut').toFixed(2) },
     { label: 'Rough-ground damage', value: damageOf(run, 'rough').toFixed(2) },
-    { label: 'Landing / scrape / face', value: `${damageOf(run, 'landing').toFixed(2)} / ${damageOf(run, 'scrape').toFixed(2)} / ${damageOf(run, 'flank').toFixed(2)}` },
+    { label: 'Belly scrape damage', value: damageOf(run, 'scrape').toFixed(2) },
+    { label: 'Face / flank damage', value: damageOf(run, 'flank').toFixed(2) },
+    { label: 'Landing damage', value: damageOf(run, 'landing').toFixed(2) },
+    { label: 'Surface abrasion', value: damageOf(run, 'abrasion').toFixed(2) },
     { label: 'Terrain wear rate', value: `${(geo / Math.max(1e-6, dur)).toFixed(2)} integrity/s`, strong: true },
   ];
 }

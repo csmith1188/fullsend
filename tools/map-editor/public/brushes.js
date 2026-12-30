@@ -7,6 +7,7 @@ import {
   SCENERY_COLORS,
   SCENERY_TYPES,
   WALL_HEIGHT,
+  MAX_TERRAIN_HEIGHT,
   buildTrackSpline,
   buildBranchSpline,
   getBranchTerrainMix,
@@ -20,9 +21,29 @@ import {
   bilinear,
   measureWallSlopes,
   WALL_BAND,
+  BAND_EDGE_EPS,
 } from './road-grade.js';
+import { FLOOD_WATER_COLOR, buildFloodLevelMap, isFloodPixel } from '/shared/flood-water.js';
 
+import { drawPreviewPitStrips, drawPreviewStructuresAndProps } from './preview-props.js';
 export { getPointBank, SPLINE_BANK_MAX } from './road-grade.js';
+
+/** Ratio wall height at Max Height 44 (same units as the spline Wall Height input). */
+export const DEFAULT_WALL_HEIGHT = WALL_HEIGHT;
+export const WALL_HEIGHT_REF_MAX = MAX_TERRAIN_HEIGHT;
+export const WALL_HEIGHT_MAX = 40;
+
+export function ratioWallHeight(mapDef) {
+  const n = Number(mapDef && mapDef.wallHeight);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_WALL_HEIGHT;
+  return Math.min(WALL_HEIGHT_MAX, n);
+}
+
+/** World-unit wall rise: stored ratio × (maxHeight / 44). */
+export function wallHeightWorld(mapDef) {
+  const maxH = Number(mapDef && mapDef.maxHeight) || WALL_HEIGHT_REF_MAX;
+  return ratioWallHeight(mapDef) * (maxH / WALL_HEIGHT_REF_MAX);
+}
 
 export const SURFACE_PALETTE = [
   { type: SURFACE_TYPES.PAVEMENT, label: 'Pavement', color: '#4040ff', rgb: SURFACE_COLORS.PAVEMENT },
@@ -205,6 +226,12 @@ function fbmNoise2D(x, y, scale = 18, seed = 0) {
   return clamp(n1 * 0.68 + n2 * 0.32, -1, 1);
 }
 
+const PIT_STRIPE_LIGHT = [255, 138, 240];
+const PIT_STRIPE_DARK = [216, 78, 236];
+const PIT_EDGE_RGB = [255, 255, 255];
+const PIT_STRIPE_LEN = 4; // px along the strip per stripe
+const PIT_EDGE_WIDTH = 2; // px of white line inside each edge
+
 /**
  * Synthesize textured visual pixel RGB for a given surface type at world (x, y),
  * matching the visual aesthetic of tools/generate-assets.mjs.
@@ -285,11 +312,9 @@ export function sampleVisualTextureRGB(surfaceType, x, y) {
       break;
     }
     case SURFACE_TYPES.PIT_STRIP: {
-      // Purple and magenta horizontal stripes
-      const stripe = ((y >> 2) & 1) === 0;
-      r = stripe ? 245 : 142;
-      g = stripe ? 58 : 30;
-      b = stripe ? 218 : 178;
+      // Freehand painting has no direction, so its stripes follow the map rows. Stamped strips
+      // run theirs across the spline instead (stampPitStripToTrackLayers).
+      [r, g, b] = ((y >> 2) & 1) === 0 ? PIT_STRIPE_LIGHT : PIT_STRIPE_DARK;
       break;
     }
     case SURFACE_TYPES.START_FINISH: {
@@ -613,13 +638,14 @@ export function floodFillTexture(state, startX, startY, opts) {
 }
 
 /**
- * Paint or erase rain mud layer (`*-mud.png`).
- * Track.getSurfaceAt checks `mudData[idx + 3] > 128`.
+ * Paint or erase the mud layer (`*-mud.png`): mud, or flood water (`opts.flood`).
+ * A pixel is one or the other; Track.getSurfaceAt tells them apart with flood-water.js.
  */
 export function paintMudDab(state, cx, cy, opts) {
   const { width: w, height: h } = state;
   const radius = Math.max(1, opts.radius || 18);
   const erase = Boolean(opts.erase);
+  const flood = Boolean(opts.flood);
   const wallMask = opts.wallMask || 'all';
   const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
   const bm = makeBrushShapeMetrics(radius, opts.shape, opts.angleDeg);
@@ -646,6 +672,11 @@ export function paintMudDab(state, cx, cy, opts) {
         mudData[idx + 1] = 0;
         mudData[idx + 2] = 0;
         mudData[idx + 3] = 0;
+      } else if (flood) {
+        mudData[idx] = FLOOD_WATER_COLOR[0];
+        mudData[idx + 1] = FLOOD_WATER_COLOR[1];
+        mudData[idx + 2] = FLOOD_WATER_COLOR[2];
+        mudData[idx + 3] = 255;
       } else {
         const n = hash2(x, y);
         mudData[idx] = Math.round(92 + (n - 0.5) * 18);
@@ -962,6 +993,67 @@ export function updateWaterLevelMapInRect(waterLevelMap, sceneryData, heightFloa
   return affected;
 }
 
+function putWaterPixel(dst, idx4, depth) {
+  const dNorm = clamp(depth / 10, 0, 1);
+  dst[idx4] = Math.round(52 - dNorm * 34);
+  dst[idx4 + 1] = Math.round(168 - dNorm * 90);
+  dst[idx4 + 2] = Math.round(235 - dNorm * 55);
+  dst[idx4 + 3] = Math.round(185 + dNorm * 55);
+}
+
+function hasFloodPixels(mudData) {
+  for (let i = 0; i < mudData.length; i += 4) if (isFloodPixel(mudData, i)) return true;
+  return false;
+}
+
+let _mudViewCanvas = null;
+
+/** Mud layer with each flood pixel replaced by `floodPixel(dst, idx4)` (left clear by default). */
+function buildMudView(state, floodPixel = null) {
+  const src = state.mudImageData.data;
+  const out = new ImageData(new Uint8ClampedArray(src), state.width, state.height);
+  const dst = out.data;
+  for (let i = 0; i < src.length; i += 4) {
+    if (!isFloodPixel(src, i)) continue;
+    dst[i] = 0;
+    dst[i + 1] = 0;
+    dst[i + 2] = 0;
+    dst[i + 3] = 0;
+    if (floodPixel) floodPixel(dst, i);
+  }
+  return out;
+}
+
+/** Draw the mud layer's mud only, for ground colour maps. */
+export function drawMudWithoutFlood(ctx, state) {
+  if (!hasFloodPixels(state.mudImageData.data)) {
+    ctx.drawImage(state.mudCanvas, 0, 0);
+    return;
+  }
+  if (!_mudViewCanvas) _mudViewCanvas = document.createElement('canvas');
+  _mudViewCanvas.width = state.width;
+  _mudViewCanvas.height = state.height;
+  _mudViewCanvas.getContext('2d').putImageData(buildMudView(state), 0, 0);
+  ctx.drawImage(_mudViewCanvas, 0, 0);
+}
+
+/**
+ * Mud layer as a storm shows it: flood paint clipped to the area really under water.
+ * Returns null when no flood water is painted (the mud canvas is already right).
+ */
+export function renderActualFloodOverlay(state) {
+  const { width: w, height: h, heightFloat } = state;
+  const mud = state.mudImageData.data;
+  if (!hasFloodPixels(mud)) return null;
+  const pools = computeWaterLevelMap(state.sceneryImageData.data, heightFloat, w, h);
+  const levels = buildFloodLevelMap(mud, w, h, (idx) => heightFloat[idx], pools);
+  return buildMudView(state, (dst, idx4) => {
+    if (!levels) return;
+    const depth = levels[idx4 / 4] - heightFloat[idx4 / 4];
+    if (depth > 0.05) putWaterPixel(dst, idx4, depth);
+  });
+}
+
 function paintActualSceneryPixels(src, dst, heightFloat, waterLevelMap, w, rect) {
   const x0 = rect.x0 | 0;
   const y0 = rect.y0 | 0;
@@ -981,13 +1073,7 @@ function paintActualSceneryPixels(src, dst, heightFloat, waterLevelMap, w, rect)
       if (isWaterSceneryPixel(src, idx4)) {
         const wl = waterLevelMap[i];
         const depth = wl - (heightFloat[i] || 0);
-        if (wl >= 0 && depth > 0.05) {
-          const dNorm = clamp(depth / 10, 0, 1);
-          dst[idx4] = Math.round(52 - dNorm * 34);
-          dst[idx4 + 1] = Math.round(168 - dNorm * 90);
-          dst[idx4 + 2] = Math.round(235 - dNorm * 55);
-          dst[idx4 + 3] = Math.round(185 + dNorm * 55);
-        }
+        if (wl >= 0 && depth > 0.05) putWaterPixel(dst, idx4, depth);
       } else {
         dst[idx4] = src[idx4];
         dst[idx4 + 1] = src[idx4 + 1];
@@ -1154,7 +1240,8 @@ export function scatterOobScenery(state) {
  * Render the final composited top-down preview map (`*-preview.png`) for in-game
  * map previews/minimaps and balance-sim 2D MapView.
  * Composites: visual map + subtle heightmap hillshading + actual submerged water
- * (self-levelled via waterLevelMap) + top-down shaded scenery (trees, boulders, tufts).
+ * (self-levelled via waterLevelMap) + top-down shaded scenery (trees, boulders, tufts) +
+ * pit strip markers, structures and props (await preloadPreviewImages first, or their textures may be missing).
  */
 export function renderFinalPreviewCanvas(state) {
   const { width: w, height: h, heightFloat } = state;
@@ -1316,6 +1403,10 @@ export function renderFinalPreviewCanvas(state) {
     }
   }
 
+  // 3. Pit strips as bold markers, then structures and props
+  drawPreviewPitStrips(ctx, state.surfaceImageData);
+  drawPreviewStructuresAndProps(ctx, state.mapDef);
+
   return canvas;
 }
 
@@ -1358,6 +1449,99 @@ function passesHeightWallMask(surfData, pixIdx, wallMask) {
   if (wallMask === 'lock_walls') return !wall;
   if (wallMask === 'only_walls') return wall;
   return true;
+}
+
+const WALL_GROUND_ITERS = 80;
+const WALL_GROUND_RELAX = 1.6;
+/** A WALL pixel this far off the ground around it is a standing wall, not terrain. */
+const WALL_GROUND_TOL = 0.5;
+const wallGroundCache = new WeakMap();
+
+/**
+ * Bare ground of a height snapshot: the terrain, with standing walls taken away. Under each patch
+ * of WALL pixels the ground is filled in smoothly from the terrain around the patch, so new walls
+ * are measured from the ground and never stack on an old wall or on a neighbouring spline's.
+ * Cached per snapshot (`src` must not be written afterwards). Returns `src` when there are no walls.
+ */
+function groundUnderWalls(src, surfData, w, h) {
+  if (!surfData) return src;
+  const cached = wallGroundCache.get(src);
+  if (cached) return cached;
+  const total = w * h;
+  const todo = new Uint8Array(total);
+  let count = 0;
+  for (let i = 0; i < total; i++) {
+    if (isWallAtIndex(surfData, i)) {
+      todo[i] = 1;
+      count++;
+    }
+  }
+  if (!count || count === total) {
+    wallGroundCache.set(src, src);
+    return src;
+  }
+
+  // Start from the nearest terrain, working inwards from the edge of each patch.
+  const fill = Float32Array.from(src);
+  const order = new Int32Array(count);
+  let tail = 0;
+  const forNeighbours = (i, fn) => {
+    const x = i % w;
+    if (x > 0) fn(i - 1);
+    if (x < w - 1) fn(i + 1);
+    if (i >= w) fn(i - w);
+    if (i < total - w) fn(i + w);
+  };
+  for (let i = 0; i < total; i++) {
+    if (todo[i] !== 1) continue;
+    let sum = 0;
+    let n = 0;
+    forNeighbours(i, (k) => {
+      if (todo[k]) return;
+      sum += src[k];
+      n++;
+    });
+    if (!n) continue;
+    fill[i] = sum / n;
+    order[tail++] = i;
+  }
+  for (let q = 0; q < tail; q++) todo[order[q]] = 2;
+  for (let head = 0; head < tail; head++) {
+    const i = order[head];
+    forNeighbours(i, (k) => {
+      if (todo[k] !== 1) return;
+      todo[k] = 2;
+      fill[k] = fill[i];
+      order[tail++] = k;
+    });
+  }
+
+  // Then relax, so the ground runs evenly from one side of the wall to the other.
+  for (let iter = 0; iter < WALL_GROUND_ITERS; iter++) {
+    let maxDelta = 0;
+    for (let q = 0; q < tail; q++) {
+      const i = order[iter & 1 ? tail - 1 - q : q];
+      const x = i % w;
+      let sum = 0;
+      let n = 0;
+      if (x > 0) { sum += fill[i - 1]; n++; }
+      if (x < w - 1) { sum += fill[i + 1]; n++; }
+      if (i >= w) { sum += fill[i - w]; n++; }
+      if (i < total - w) { sum += fill[i + w]; n++; }
+      const delta = (sum / n - fill[i]) * WALL_GROUND_RELAX;
+      fill[i] += delta;
+      if (Math.abs(delta) > maxDelta) maxDelta = Math.abs(delta);
+    }
+    if (maxDelta < 0.002) break;
+  }
+
+  // WALL paint with no wall standing on it is already terrain: keep it exactly.
+  for (let q = 0; q < tail; q++) {
+    const i = order[q];
+    if (Math.abs(src[i] - fill[i]) <= WALL_GROUND_TOL) fill[i] = src[i];
+  }
+  wallGroundCache.set(src, fill);
+  return fill;
 }
 
 /**
@@ -1752,16 +1936,16 @@ export function sampleTerrainMixPixel(mix, x, y) {
 
 /**
  * Sample shoulder (off-track) surface code and visual RGB from terrainMix in [0, 1].
- * - Surface code is strictly absolute: GRASS if < 0.5, OFFROAD if >= 0.5.
- * - Visual layer smoothly blends between GRASS and OFFROAD along terrainMix.
+ * - Surface code changes with the road's: GRASS beside pavement (< 0.25), OFFROAD beside dirt track and dirt.
+ * - Visual layer blends from GRASS at full pavement to full OFFROAD at dirt track (0.5) and beyond.
  */
 function sampleShoulderMixPixel(mix, x, y) {
   const m = clamp(Number(mix) || 0, 0, 1);
-  const surfaceType = m >= 0.5 ? SURFACE_TYPES.OFFROAD : SURFACE_TYPES.GRASS;
+  const surfaceType = m >= 0.25 ? SURFACE_TYPES.OFFROAD : SURFACE_TYPES.GRASS;
   const rgbGrass = sampleVisualTextureRGB(SURFACE_TYPES.GRASS, x, y);
   const rgbOff = sampleVisualTextureRGB(SURFACE_TYPES.OFFROAD, x, y);
   const n2 = hash2(x >> 2, y >> 2);
-  const blend = clamp(m + (n2 - 0.5) * 0.22, 0, 1);
+  const blend = m >= 0.5 ? 1 : clamp(m * 2 + (n2 - 0.5) * 0.22, 0, 1);
   const visualRGB = [
     clamp(Math.round(rgbGrass[0] + (rgbOff[0] - rgbGrass[0]) * blend), 0, 255),
     clamp(Math.round(rgbGrass[1] + (rgbOff[1] - rgbGrass[1]) * blend), 0, 255),
@@ -1990,7 +2174,7 @@ function otherSplineCandidates(segs, ownerCount, raw, cx, cy) {
  * Grade one spline's road into state.heightFloat, reading heights only from `src` (a snapshot).
  *   target    'main' | 'branch:<idx>'
  *   src       Float32Array source heights (never state.heightFloat itself)
- *   addWalls  raise the WALL band beyond wallOffset (same rules as the paint stamp)
+ *   addWalls  raise the WALL band beyond wallOffset: the set wall height above the ground under it
  *   override  optional { smooth: false, cutDepth: 0 } for a Re-level-only stamp
  * Overlap rules: the main road floor always writes; a branch floor never writes over the main
  * floor; wall blends and WALL bands never write over any other spline's floor.
@@ -2149,6 +2333,10 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
   const targets = new Float32Array(rw * rh).fill(NaN);
   const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
 
+  // Shoulders blend out to the bare ground as well: the paint stamp turns old walls there into shoulder.
+  const ground = groundUnderWalls(src, surfData, w, h);
+  const wallRise = wallHeightWorld(mapDef);
+
   const stats = { maxCut: 0, maxFill: 0, clippedLow: 0, clippedHigh: 0, steps: 0, junctionSteps: 0, written: 0, protected: 0, lane: 0 };
   const r = {};
   const reach = (sg) => Math.max(sg.woA, sg.woB) + band;
@@ -2213,7 +2401,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
           const f = bestFrac;
           const hw = best.hwA + (best.hwB - best.hwA) * f;
           const wo = best.woA + (best.woB - best.woA) * f;
-          const lim = wo + band;
+          const lim = wo + band + BAND_EDGE_EPS;
           if (bestD2 > lim * lim) continue;
           const d = Math.sqrt(bestD2);
           const segLen = Math.sqrt(best.vx * best.vx + best.vy * best.vy) || 1;
@@ -2224,15 +2412,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
           const idx = y * w + x;
           const srcH = src[idx];
 
-          let rimH = srcH;
-          if (band > 0 && d > wo) {
-            // Terrain just beyond the band: this stamp never writes there, so a re-stamp cannot stack.
-            const rimD = wo + band + 1;
-            const cxp = best.ax + best.vx * f;
-            const cyp = best.ay + best.vy * f;
-            rimH = bilinear(src, w, h, cxp + nx * side * rimD, cyp + ny * side * rimD);
-          }
-          gradedHeight(profile, arcLen, d, side, hw, wo, srcH, rimH, band > 0, WALL_HEIGHT, r);
+          gradedHeight(profile, arcLen, d, side, hw, wo, ground[idx], ground[idx], band > 0, wallRise, r);
           if (r.region === REGION.NONE) continue;
 
           // Overlap with other splines.
@@ -2364,6 +2544,31 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
   return { rect: { x0, y0, x1, y1 }, profile, geo, stats, mask, targets };
 }
 
+/**
+ * After the paint pass of a graded stamp: put back the ground (`src`) wherever the grade raised a
+ * wall that the paint did not draw (a few pixels where wide and narrow road points meet). An
+ * unpainted ridge would read as terrain on the next stamp, and walls would build on it.
+ */
+export function dropUnpaintedWalls(state, res, src) {
+  if (!res || !res.rect || !res.mask) return 0;
+  const { x0, y0, x1, y1 } = res.rect;
+  const rw = x1 - x0 + 1;
+  const surfData = state.surfaceImageData.data;
+  let dropped = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const mi = (y - y0) * rw + (x - x0);
+      const idx = y * state.width + x;
+      if (res.mask[mi] !== REGION.BAND || isWallAtIndex(surfData, idx)) continue;
+      state.heightFloat[idx] = src[idx];
+      res.mask[mi] = REGION.NONE;
+      dropped++;
+    }
+  }
+  if (dropped) syncHeightFloatToImageData(state, x0, y0, x1, y1);
+  return dropped;
+}
+
 const MASK_PROTECTED_FLOOR = 4;
 const MASK_PROTECTED_BLEND = 5;
 
@@ -2449,11 +2654,147 @@ function gradeRequestedCut(res) {
   return host ? normalizeGrade(host.grade).cutDepth : 0;
 }
 
+const WALL_REMOVE_PAD = 4;
+const WALL_REMOVE_ITERS = 256;
+const WALL_REMOVE_EPS = 0.01;
+const WALL_REMOVE_NEIGHBORS = [
+  [-1, 0], [1, 0], [0, -1], [0, 1],
+  [-1, -1], [1, -1], [-1, 1], [1, 1],
+];
+
+function splineSegsForTarget(mapDef, target, wallThick) {
+  const geo = getSplineGeometry(mapDef, target);
+  if (!geo || geo.pts.length < 2) return null;
+  return {
+    geo,
+    segs: buildSplineSegments(geo.pts, geo.closed, geo.defHalfW, geo.defWallOff, geo.defMix, wallThick),
+  };
+}
+
+function otherSplineSegLists(mapDef, target, wallThick) {
+  const lists = [];
+  const isBranch = typeof target === 'string' && target.startsWith('branch:');
+  const branchIdx = isBranch ? Number(target.slice(7)) : -1;
+  if (isBranch) {
+    const main = splineSegsForTarget(mapDef, 'main', wallThick);
+    if (main) lists.push(main.segs);
+  }
+  const branches = mapDef.branches || [];
+  for (let i = 0; i < branches.length; i++) {
+    if (isBranch && i === branchIdx) continue;
+    const other = splineSegsForTarget(mapDef, `branch:${i}`, wallThick);
+    if (other) lists.push(other.segs);
+  }
+  return lists;
+}
+
+/**
+ * Flatten WALL heights that belong to `target` (`main` | `branch:<idx>`).
+ * Non-wall heights stay fixed; wall pixels are filled by neighbor averaging so a ridge
+ * blends into the surrounding ground. Surface / visual paint is unchanged.
+ * Returns { rect, count }.
+ */
+export function removeSplineWallHeights(state, target = 'main') {
+  const { width: w, height: h, mapDef, heightFloat } = state;
+  const surfData = state.surfaceImageData ? state.surfaceImageData.data : null;
+  if (!mapDef || !heightFloat || !surfData) return { rect: null, count: 0 };
+
+  const wallThick = WALL_BAND + WALL_REMOVE_PAD;
+  const active = splineSegsForTarget(mapDef, target, wallThick);
+  if (!active) return { rect: null, count: 0 };
+  const others = otherSplineSegLists(mapDef, target, wallThick);
+
+  const mask = new Uint8Array(w * h);
+  let count = 0;
+  let x0 = w;
+  let y0 = h;
+  let x1 = -1;
+  let y1 = -1;
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const pix = row + x;
+      if (!isWallAtIndex(surfData, pix)) continue;
+      const hit = closestOnSegments(active.segs, x, y);
+      if (!hit) continue;
+      if (!(hit.dist > hit.wallOffset && hit.dist <= hit.wallOffset + wallThick)) continue;
+
+      let owned = true;
+      for (let i = 0; i < others.length; i++) {
+        const other = closestOnSegments(others[i], x, y);
+        if (!other) continue;
+        if (other.dist <= other.wallOffset) {
+          owned = false;
+          break;
+        }
+        const otherInBand = other.dist > other.wallOffset && other.dist <= other.wallOffset + wallThick;
+        if (otherInBand && other.dist + 1e-6 < hit.dist) {
+          owned = false;
+          break;
+        }
+      }
+      if (!owned) continue;
+
+      mask[pix] = 1;
+      count++;
+      if (x < x0) x0 = x;
+      if (y < y0) y0 = y;
+      if (x > x1) x1 = x;
+      if (y > y1) y1 = y;
+    }
+  }
+
+  if (!count) return { rect: null, count: 0 };
+
+  const maxH = Number(mapDef.maxHeight) || 44;
+  // Gauss-Seidel Laplace: non-wall heights stay put, wall pixels relax toward their neighbours.
+  const work = heightFloat.slice();
+  for (let iter = 0; iter < WALL_REMOVE_ITERS; iter++) {
+    let maxDelta = 0;
+    for (let y = y0; y <= y1; y++) {
+      const row = y * w;
+      for (let x = x0; x <= x1; x++) {
+        const pix = row + x;
+        if (!mask[pix]) continue;
+        let sum = 0;
+        let n = 0;
+        for (let k = 0; k < WALL_REMOVE_NEIGHBORS.length; k++) {
+          const nx = x + WALL_REMOVE_NEIGHBORS[k][0];
+          const ny = y + WALL_REMOVE_NEIGHBORS[k][1];
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          sum += work[ny * w + nx];
+          n++;
+        }
+        if (n <= 0) continue;
+        const hv = clamp(sum / n, 0, maxH);
+        const delta = Math.abs(hv - work[pix]);
+        if (delta > maxDelta) maxDelta = delta;
+        work[pix] = hv;
+      }
+    }
+    if (maxDelta < WALL_REMOVE_EPS) break;
+  }
+
+  for (let y = y0; y <= y1; y++) {
+    const row = y * w;
+    for (let x = x0; x <= x1; x++) {
+      const pix = row + x;
+      if (mask[pix]) heightFloat[pix] = work[pix];
+    }
+  }
+
+  const rect = { x0, y0, x1, y1 };
+  if (state.heightImageData) syncHeightFloatToImageData(state, x0, y0, x1, y1);
+  return { rect, count };
+}
+
 /**
  * Helper: stamp spline(s) + walls onto surface & visual map layers.
  * - target = 'all': stamps full canvas (main + all branches + OOB outside) for new starter maps.
  * - target = 'main': stamps ONLY the main spline corridor onto existing layers.
  * - target = 'branch:<idx>': stamps ONLY that specific branch spline corridor onto existing layers.
+ * Between road and wall it paints a shoulder: offroad beside dirt track and dirt, blending to grass beside pavement.
  */
 export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVEMENT, target = 'all', options = {}) {
   const { width: w, height: h, mapDef } = state;
@@ -2468,6 +2809,10 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
 
   const surfData = state.surfaceImageData.data;
   const mapData = state.mapImageData.data;
+  // Read before anything is painted: walls rise from the ground they stand on, not from the road.
+  const wallGround = addWalls && writeWallHeights && state.heightFloat
+    ? groundUnderWalls(state.heightFloat.slice(), surfData, w, h)
+    : null;
 
   // Single-spline stamping mode ('main' or 'branch:<idx>'): only paint within the active spline's corridor
   if (target !== 'all') {
@@ -2542,6 +2887,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
 
     const heightFloat = state.heightFloat;
     const maxH = Number(mapDef.maxHeight) || 44;
+    const wallRise = wallHeightWorld(mapDef);
     let touchedHeight = false;
 
     for (let y = y0; y <= y1; y++) {
@@ -2549,7 +2895,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
       for (let x = x0; x <= x1; x++) {
         const hit = closestOnSegments(segs, x, y);
         const maxDist = addWalls ? hit ? hit.wallOffset + wallThick : 0 : hit ? hit.wallOffset : 0;
-        if (!hit || hit.dist > maxDist) continue;
+        if (!hit || hit.dist > maxDist + BAND_EDGE_EPS) continue;
 
         const dist = hit.dist;
         const localHalfW = hit.halfWidth;
@@ -2607,7 +2953,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
               }
             }
           }
-        } else if (dist <= localWallOff) {
+        } else if (dist <= localWallOff + BAND_EDGE_EPS) {
           // Don't overwrite existing drivable roads at branch/main junctions with shoulder
           if (onExistingRoad) continue;
           const shoulder = sampleShoulderMixPixel(hit.terrainMix, x, y);
@@ -2682,11 +3028,8 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
         }
         mapData[idx + 3] = 255;
 
-        if (sType === SURFACE_TYPES.WALL && heightFloat && writeWallHeights) {
-          const cx = clamp(Math.round(hit.cx), 0, w - 1);
-          const cy = clamp(Math.round(hit.cy), 0, h - 1);
-          const baseH = heightFloat[cy * w + cx];
-          heightFloat[row + x] = clamp(baseH + WALL_HEIGHT, 0, maxH);
+        if (sType === SURFACE_TYPES.WALL && wallGround) {
+          heightFloat[row + x] = clamp(wallGround[row + x] + wallRise, 0, maxH);
           touchedHeight = true;
         }
       }
@@ -2718,6 +3061,7 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
   // Stamp outer walls, shoulders, roads, and start/finish line using smooth point-to-segment distance
   const heightFloatAll = state.heightFloat;
   const maxHAll = Number(mapDef.maxHeight) || 44;
+  const wallRiseAll = wallHeightWorld(mapDef);
   let touchedHeightAll = false;
   for (let y = 0; y < h; y++) {
     const row = y * w;
@@ -2781,12 +3125,8 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
       mapData[idx + 2] = vb;
       mapData[idx + 3] = 255;
 
-      if (sType === SURFACE_TYPES.WALL && heightFloatAll && writeWallHeights) {
-        const wallSrc = inMainWall ? mainHit : bestBrHit;
-        const cx = clamp(Math.round(wallSrc.cx), 0, w - 1);
-        const cy = clamp(Math.round(wallSrc.cy), 0, h - 1);
-        const baseH = heightFloatAll[cy * w + cx];
-        heightFloatAll[row + x] = clamp(baseH + WALL_HEIGHT, 0, maxHAll);
+      if (sType === SURFACE_TYPES.WALL && wallGround) {
+        heightFloatAll[row + x] = clamp(wallGround[row + x] + wallRiseAll, 0, maxHAll);
         touchedHeightAll = true;
       }
     }
@@ -2801,7 +3141,8 @@ export function stampSplineToTrackLayers(state, roadSurface = SURFACE_TYPES.PAVE
 
 /**
  * Stamp a single pit strip (by index in mapDef.pitStrips) onto the visual + surface layers.
- * Paints SURFACE_TYPES.PIT_STRIP on the surface layer and purple/magenta horizontal stripes on the visual layer.
+ * Paints SURFACE_TYPES.PIT_STRIP on the surface layer on the visual layer: magenta/purple
+ * stripes across the strip (perpendicular to its spline, so they turn with it) and white edge lines.
  */
 export function stampPitStripToTrackLayers(state, pitIdx) {
   const { width: w, height: h, mapDef } = state;
@@ -2871,8 +3212,17 @@ export function stampPitStripToTrackLayers(state, pitIdx) {
     }
   }
 
-  const segs = buildSplineSegments(pts, false, halfWid, halfWid, 0, 0);
+  const segs = buildSplineSegments(pts, false, halfWid, halfWid, 0, 0).filter((s) => s.invLen2 > 0);
   if (segs.length === 0) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+  const firstSeg = segs[0];
+  const lastSeg = segs[segs.length - 1];
+
+  // Distance along the strip, carried on straight past both ends so the rounded caps keep striping.
+  const stripArcAt = (hit, x, y) => {
+    const s = hit.arcLen <= firstSeg.arcA ? firstSeg : (hit.arcLen >= lastSeg.arcB ? lastSeg : null);
+    if (!s) return hit.arcLen;
+    return hit.arcLen + ((x - hit.cx) * s.vx + (y - hit.cy) * s.vy) * Math.sqrt(s.invLen2);
+  };
 
   let minX = w - 1;
   let minY = h - 1;
@@ -2906,7 +3256,12 @@ export function stampPitStripToTrackLayers(state, pitIdx) {
       surfData[idx + 2] = sRGB[2];
       surfData[idx + 3] = 255;
 
-      const [vr, vg, vb] = sampleVisualTextureRGB(SURFACE_TYPES.PIT_STRIP, x, y);
+      let rgb = PIT_EDGE_RGB;
+      if (hit.dist <= halfWid - PIT_EDGE_WIDTH) {
+        const stripe = Math.floor(stripArcAt(hit, x, y) / PIT_STRIPE_LEN);
+        rgb = (stripe & 1) === 0 ? PIT_STRIPE_LIGHT : PIT_STRIPE_DARK;
+      }
+      const [vr, vg, vb] = rgb;
       mapData[idx] = vr;
       mapData[idx + 1] = vg;
       mapData[idx + 2] = vb;

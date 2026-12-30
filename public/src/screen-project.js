@@ -1,7 +1,8 @@
 // Project world-space racers into Mode 7 screen space for hit-testing (tap-to-pause).
 // Mirrors billboard math in mode7.js / mode7-webgl.js.
 
-import { SCREEN_W, SCREEN_H, HORIZON_Y, MODE7, SPRITE_SHEET } from './config.js';
+import { SCREEN_W, SCREEN_H, HORIZON_Y } from './screen-mode.js';
+import { MODE7, SPRITE_SHEET } from './config.js';
 
 /**
  * Camera roll as a 2D post-rotation of the finished viewport image.

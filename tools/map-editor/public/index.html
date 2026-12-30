@@ -183,16 +183,18 @@
 
       <!-- Mud Layer Controls -->
       <section class="panel tool-section hidden" data-for-mode="mud">
-        <div class="panel-title">Rain Mud Layer (*-mud.png)</div>
+        <div class="panel-title">Mud Layer (*-mud.png)</div>
         <div class="submode-grid" id="mud-tool-buttons">
           <button class="sub-btn active" data-mud="paint">Paint Mud</button>
-          <button class="sub-btn" data-mud="erase">Erase Mud</button>
+          <button class="sub-btn" data-mud="flood">Flood Water</button>
+          <button class="sub-btn" data-mud="erase">Erase</button>
         </div>
         <div class="field-row">
           <label>Brush Size <span id="val-mud-radius">22</span>px</label>
           <input id="mud-radius" type="range" min="3" max="140" value="22" />
         </div>
-        <p class="hint">Mud pixels trigger wet mud physics in Rain/Hell weather.</p>
+        <p class="hint">Mud pixels drive as mud in Rain, Storm, Snow, and Snow Storm. Snow draws that overlay as snow.</p>
+        <p class="hint">Flood Water fills to a level plane like a scenery Water Pool, but only in Storm; in Snow Storm it is ice. In other weather the ground is dry. A pixel is mud or flood water, not both. This mode shows the full paint mask; other modes show the actual water area. Preview it in 3D with Storm or Snow Storm.</p>
       </section>
 
       <!-- Scenery Layer Controls -->
@@ -299,6 +301,11 @@
           <input id="chk-stamp-walls" type="checkbox" checked />
           Add walls
         </label>
+        <div class="field-row" data-tooltip="Wall rise in Max Height 44 units. The stored value stays the same when Max Height changes; stamped walls scale with the map height ratio. Example: 10 at Max Height 44 is 10 units; at Max Height 88 new stamps make 20-unit walls.">
+          <label>Wall Height <span id="val-spline-wallheight">7.5 (7.5 u)</span></label>
+          <input id="spline-wallheight" type="number" min="0" max="40" step="0.5" value="7.5" />
+        </div>
+        <button id="btn-remove-walls" class="btn btn-sm btn-full" data-tooltip="Flatten the ground under this spline's WALL pixels and blend those heights with the surrounding non-wall area. Wall paint stays. Other splines and non-wall ground are unchanged.">Remove Walls</button>
         <label class="check-row">
           <input id="chk-stamp-center" type="checkbox" checked />
           Center dashes / trail tracks
@@ -555,7 +562,7 @@
           <input type="range" min="0" max="3" step="0.05" id="lpost-light-strength" />
         </div>
         <div class="field-row">
-          <label><input type="checkbox" id="lpost-night-only" checked /> Only on at night</label>
+          <label><input type="checkbox" id="lpost-night-only" checked /> Only on at night and in rain</label>
         </div>
         <div id="lpost-info" class="hint"></div>
         <div id="lpost-selected-actions" class="btn-row hidden" style="margin-top:6px">
@@ -719,6 +726,9 @@
             <select id="vp3d-weather" title="Preview Weather">
               <option value="clear">Clear</option>
               <option value="rain">Rain (Mud)</option>
+              <option value="storm">Storm (Mud)</option>
+              <option value="snow">Snow</option>
+              <option value="snowstorm">Snow Storm</option>
               <option value="night">Night</option>
               <option value="hell">Hell</option>
             </select>

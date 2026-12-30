@@ -171,6 +171,7 @@ async function startTestHttpServer(db) {
             isRain ? bundle.trackMud : null,
             bundle.trackScenery
           );
+          track.setWeather(isRain ? 'rain' : 'clear');
           return computeTrackBufferDigest(track);
         },
 
@@ -178,13 +179,15 @@ async function startTestHttpServer(db) {
           const { maxTicks = 60 * 300, forceWreck = false, forfeitAtTick = null } = options;
           const mapDef = MAPS.find((m) => m.id === descriptor.mapId);
           const bundle = await loadMapBundle(mapDef);
+          const snowMud = descriptor.weather === 'snow' || descriptor.weather === 'snowstorm';
           const track = new Track(
             bundle.trackSurface,
             bundle.trackHeight,
             mapDef,
-            descriptor.isRain ? bundle.trackMud : null,
+            descriptor.isRain || snowMud ? bundle.trackMud : null,
             bundle.trackScenery
           );
+          track.setWeather(descriptor.weather || (descriptor.isRain ? 'rain' : 'clear'));
           const trackDigest = computeTrackBufferDigest(track);
           const sim = createRaceSimulation(descriptor, track);
           if (!sim.ok) throw new Error(sim.error);
@@ -263,8 +266,11 @@ async function startTestHttpServer(db) {
               applyForfeitToSim(sim);
               break;
             }
-            // A stopped car with no power or broken steering quits, as the game's AI does after 3 s.
-            if (sim.p1.spec && (sim.p1.spec.noPowerOutput || sim.p1.spec.steeringBroken) && sim.p1.speed < 1 && sim.tick > 180) {
+            // A car with no power (once stopped) or broken steering quits, as the game's AI does after
+            // 3 s (either player: a P2 whose engine broke would otherwise sit until maxTicks, and a car
+            // with broken steering can crawl in circles forever).
+            const deadCar = (r) => r && !r.finished && r.spec && ((r.spec.noPowerOutput && r.speed < 1) || r.spec.steeringBroken);
+            if ((deadCar(sim.p1) || (sim.player2Active && deadCar(sim.p2))) && sim.tick > 180) {
               forfeited = true;
               applyForfeitToSim(sim);
               break;
@@ -631,7 +637,8 @@ async function main() {
         }),
       })).json();
       assert.equal(fin.verified, true);
-      assert.equal(fin.brokenParts.length, 0, '2P mode must not break parts on career save');
+      // Both cars keep what they broke (MECHANICS.md, Local 2-Player Split-Screen), named by player.
+      assert.ok(fin.brokenParts.every((bp) => bp.uid && (bp.playerNum === 1 || bp.playerNum === 2)), '2P broken parts must name the player');
       console.log(`[PASS] Browser 2P Split-Screen Rain Time Trial parity & settlement (ticks=${browserRun.ticks}, 0 tick divergence)`);
     }
 

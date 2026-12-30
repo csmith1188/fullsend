@@ -29,7 +29,7 @@ const HOST = process.env.GARAGE_STUDIO_HOST || '127.0.0.1';
 
 const PART_ID_RE = /^[a-z0-9_]+$/;
 const CATEGORY_RE = /^[a-z0-9_-]+$/;
-const VALID_GROUPS = new Set(['ai', 'premade', 'benchmark', 'custom']);
+const VALID_GROUPS = new Set(['ai', 'custom']);
 const VALID_CHASSIS = new Set(['cars', 'compact_2dr', 'suv_4dr', 'truck']);
 const VALID_QUALITIES = new Set(['LOW', 'STANDARD', 'HIGH']);
 
@@ -327,6 +327,10 @@ app.put('/api/parts/:id', async (req, res) => {
 
     const existingAbs = path.join(PUBLIC_SRC_DIR, existingRel);
     const existingSource = await fs.promises.readFile(existingAbs, 'utf8');
+    if (/\btirePart\(/.test(existingSource)) {
+      // Saving would freeze one variant's numbers and detach it from the shared tire profiles.
+      return res.status(409).json({ error: 'Tires come from the shared size and tread profiles: edit public/src/parts/tires/_tire-catalog.js' });
+    }
     const preservedHooks = extractHooksBlock(existingSource);
     // The validated module as it stands: intrinsic drawbacks, mechanical profile and meta keys the
     // editor does not show (tool actions, ...) are kept unless the editor sends its own value.
@@ -527,6 +531,8 @@ app.put('/api/templates', async (req, res) => {
         required,
         options,
       };
+      // Which of the chassis' two shipped builds this is (teacher panel, balance tools).
+      if (group !== 'custom' && (tpl.role === 'max' || tpl.role === 'min')) out.role = tpl.role;
       if (tpl.label) out.label = String(tpl.label).trim();
       sanitized.push(out);
     }
@@ -536,7 +542,7 @@ app.put('/api/templates', async (req, res) => {
     await fs.promises.writeFile(tmpPath, outJson, 'utf8');
     await fs.promises.rename(tmpPath, TEMPLATES_JSON_PATH);
 
-    // Shipped builds (AI, premade, benchmark) must stay legal (tools/test-build-legality.mjs):
+    // Shipped builds must stay legal (tools/test-build-legality.mjs):
     // report what would fail so the designer sees it at save time.
     const warnings = await templateLegalityWarnings(sanitized.filter((t) => t.group !== 'custom'));
     res.json({ ok: true, count: sanitized.length, warnings });

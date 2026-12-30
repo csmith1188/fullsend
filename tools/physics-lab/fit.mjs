@@ -25,7 +25,7 @@ const args = parseArgs();
 const sim = await loadSim();
 const MPH = sim.config.SPEED_TO_MPH;
 const base = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'tools/physics-lab/baselines', `${BASELINE}.json`), 'utf8'));
-const builds = labBuilds(sim);
+const builds = labBuilds(sim, { reference: true });
 sim.labBuilds = builds; // the Proving Ground runner reads it
 const flat = makeStrip();
 // The frozen targets apply to the reference builds; the starter is reported alongside them.
@@ -214,9 +214,9 @@ function report(tuning = null) {
   const light = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], { ...sim.parts.computeBuildStats(builds.benchmark_street_car), totalWeight: 2945 });
   const heavy = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], { ...sim.parts.computeBuildStats(builds.benchmark_street_car), totalWeight: 7900 });
   checks.push({ target: 'mass2945vs7900_distinct', value: [round(light.mass, 4), round(heavy.mass, 4)], pass: heavy.mass / light.mass > 2.6 });
-  // Underpowered: the weakest premade truck stalls or rolls back on a grade the reference trucks climb.
-  const weak = crawlGrade(builds.premade_truck_low, lab({}));
-  checks.push({ target: 'underpowered_stalls', build: 'premade_truck_low', value: round(weak), pass: weak < rows.benchmark_lifted_truck.crawlGrade });
+  // Underpowered: the weakest LOW truck stalls or rolls back on a grade the reference trucks climb.
+  const weak = crawlGrade(builds['ai_crimson@LOW'], lab({}));
+  checks.push({ target: 'underpowered_stalls', build: 'ai_crimson@LOW', value: round(weak), pass: weak < rows.benchmark_lifted_truck.crawlGrade });
   checks.push({ target: 'physicsGuardTrips', value: sim.physics.physicsGuard.trips, pass: inRange(sim.physics.physicsGuard.trips, TARGETS.physicsGuardTrips) });
   return { tuning, rows, checks };
 }
@@ -344,7 +344,7 @@ function autoReverseBehaviour(build) {
 
 async function reportPhase3() {
   const legacy = args.legacy ? await loadSim(path.resolve(args.legacy)) : null;
-  const legacyBuilds = legacy ? labBuilds(legacy) : null;
+  const legacyBuilds = legacy ? labBuilds(legacy, { reference: true }) : null;
   const rows = {};
   const checks = [];
   for (const id of TARGET_BUILDS) {
@@ -463,7 +463,11 @@ async function reportPhase4() {
       gapSumPlus1Handling: { time: sumOf(plusRuns, (m) => m.time), dmg: sumOf(plusRuns, totalDamage) },
       drift: ['PAVEMENT', 'DIRT_TRACK', 'DIRT'].map((surf) => round(lateralDriftSteerZero(build, surf), 9)),
     };
-    row.rockVsDirt = row.dirtPerWu > 0 ? round(row.rockPerWu / row.dirtPerWu, 2) : null;
+    // Material wear only. A low car crosses the rocks at a crawl and the dirt twin at 100 wu/s, where
+    // its geometry damage is large by design (v5.31), so total wear does not compare the materials.
+    const abrasionPerWu = (m) => (m.damageByCause.abrasion || 0) / Math.max(1, m.distance);
+    const dirtAbrasion = abrasionPerWu(s['R02.noise-dirt']);
+    row.rockVsDirt = dirtAbrasion > 0 ? round(abrasionPerWu(s['R03.rocks']) / dirtAbrasion, 2) : null;
     rows[id] = row;
     // geometryDamageRates() takes no material input; what remains is speed and line on lower grip.
     const near = (a, b) => Math.abs(a - b) <= Math.max(0.25, 0.3 * Math.max(a, b));
@@ -475,7 +479,8 @@ async function reportPhase4() {
     checks.push({ target: 'smoothGrade30_geometryDamage ~0', build: id, value: row.smooth30, pass: row.smooth30 <= 0.5 });
     checks.push({ target: 'geometry_paved_equals_dirt (P06 edges before the descent)', build: id, value: [row.edgesPaved, row.edgesDirt], pass: near(row.edgesPaved, row.edgesDirt) });
     checks.push({ target: 'geometry_paved_equals_dirt (R02 noise)', build: id, value: [row.noisePaved, row.noiseDirt], pass: near(row.noisePaved, row.noiseDirt) });
-    checks.push({ target: 'rockWear_vsDirt_sameRecipe >= 2.5', build: id, value: row.rockVsDirt, pass: row.rockVsDirt != null && row.rockVsDirt >= 2.5 });
+    checks.push({ target: 'rockAbrasion_vsDirt_sameRecipe >= 2.5', build: id, value: row.rockVsDirt, pass: row.rockVsDirt != null && row.rockVsDirt >= 2.5 });
+    checks.push({ target: 'rockWear_above_dirt_perDistance (all causes)', build: id, value: [row.rockPerWu, row.dirtPerWu], pass: row.rockPerWu > row.dirtPerWu });
     const g = row.gap;
     const p = row.gapPlus1Handling;
     // Summed over D02 and D02 off-line, within 1%: the fixed-gain lab driver makes single runs
@@ -484,7 +489,9 @@ async function reportPhase4() {
     const ps = row.gapSumPlus1Handling;
     checks.push({ target: 'gap_plus1Handling_notSlower (D02 + off-line, 1%)', build: id, value: [gs.time, ps.time], pass: ps.time <= gs.time * 1.01 });
     checks.push({ target: 'gap_plus1Handling_damage (informational)', build: id, value: [gs.dmg, ps.dmg], pass: true, ...(ps.dmg <= gs.dmg ? {} : { exempt: 'informational: driver-path noise until Phase 8' }) });
-    checks.push({ target: 'gap_perturbedLine_costs', build: id, value: [g.time, row.gapPerturbed.time, g.dmg, row.gapPerturbed.dmg], pass: row.gapPerturbed.time >= g.time - 0.02 && row.gapPerturbed.dmg >= g.dmg - 0.05 });
+    // Damage tolerance 15%: the slower off-line run wears a little less per wu (0.05 was sized for the
+    // near-zero dirt abrasion before v5.31).
+    checks.push({ target: 'gap_perturbedLine_costs', build: id, value: [g.time, row.gapPerturbed.time, g.dmg, row.gapPerturbed.dmg], pass: row.gapPerturbed.time >= g.time - 0.02 && row.gapPerturbed.dmg >= g.dmg - Math.max(0.05, 0.15 * g.dmg) });
     checks.push({ target: 'zeroCentringForce_steer0 (pavement, Dirt Track, dirt)', build: id, value: row.drift, pass: row.drift.every((d) => d < 1e-6) });
   }
   // Lift lowers geometry damage: the lifted truck never takes more than the street car.

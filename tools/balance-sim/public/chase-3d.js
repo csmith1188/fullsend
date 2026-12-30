@@ -4,6 +4,7 @@
 import { SCREEN_W, SCREEN_H, MODE7 } from '/shared/config.js';
 import { WebGLMode7Renderer } from '/shared/mode7-webgl.js';
 import { Mode7Renderer } from '/shared/mode7.js';
+import { weatherMapCanvas } from './sim-engine.js';
 import {
   createBoulderSpriteSheet,
   createTreeSpriteSheet,
@@ -98,8 +99,7 @@ export class ChaseView3D {
 
   syncMap(mapBundle, track, weather = 'clear') {
     if (!mapBundle) return;
-    const isRain = weather === 'rain';
-    const src = isRain ? mapBundle.rainCanvas : mapBundle.mapImg;
+    const src = weatherMapCanvas(mapBundle, weather);
     const w = src.width;
     const h = src.height;
 
@@ -190,7 +190,7 @@ export class ChaseView3D {
     this._updateCamera(chasedSimCar.racer, track, dt);
 
     const racers = allSimCars.map((sc) => sc.racer);
-    const isRain = weather === 'rain';
+    const isRain = weather === 'rain' || weather === 'storm';
     this.renderer.render(this.camera, racers, particles || [], null, {
       weather,
       isRain,

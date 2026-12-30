@@ -10,10 +10,12 @@
 // Quality follows the rule for effects: the beneficial part of a deviation scales with the
 // quality's posMult; a drawback is physical and does not scale. Fields with no better direction
 // (gearing, engine braking) are tradeoffs and do not scale. A broken part keeps its drawbacks and
-// loses its benefits. After stacking, the total is clamped to the field's range.
+// loses its benefits; a part broken at one end of the car ('half') keeps half of them. After stacking, the total is clamped to the field's range.
 //
-// computeMechProfile() is deterministic for any install order (contributions are sorted by part id
+// combineMech() is deterministic for any install order (contributions are sorted by part id
 // before they are combined) and quantized to 1e-6 so the result hashes the same everywhere.
+
+import { TIRE_LATERAL_SHARE } from './constants.js';
 
 export const MECH_FIELDS = Object.freeze({
   powerScale: { neutral: 1, min: 0.8, max: 1.25, stack: 'multiply', better: 'higher', label: 'Peak power' },
@@ -22,12 +24,21 @@ export const MECH_FIELDS = Object.freeze({
   parasitic: { neutral: 0, min: 0, max: 0.2, stack: 'add', better: 'lower', label: 'Driveline loss' },
   engineBrake: { neutral: 1, min: 0.4, max: 2.5, stack: 'multiply', better: null, label: 'Engine braking' },
   shiftTime: { neutral: 1, min: 0.5, max: 2, stack: 'multiply', better: 'lower', label: 'Shift time' },
-  finalDrive: { neutral: 1, min: 0.8, max: 1.3, stack: 'multiply', better: null, label: 'Final drive (>1 shorter)' },
+  finalDrive: { neutral: 1, min: 0.7, max: 1.3, stack: 'multiply', better: null, label: 'Final drive (>1 shorter)' },
   topGear: { neutral: 1, min: 0.7, max: 1.2, stack: 'multiply', better: null, label: 'Top-gear ratio (<1 overdrive)' },
   lowRange: { neutral: 1, min: 1, max: 2.2, stack: 'max', better: 'higher', label: '1st-gear crawl ratio' },
   gripPaved: { neutral: 1, min: 0.7, max: 1.4, stack: 'multiply', better: 'higher', label: 'Grip: pavement' },
   gripLoose: { neutral: 1, min: 0.7, max: 1.4, stack: 'multiply', better: 'higher', label: 'Grip: dirt, rocks, grass' },
   gripMud: { neutral: 1, min: 0.7, max: 1.9, stack: 'multiply', better: 'higher', label: 'Grip: mud, water' },
+  // Tire tread, one field per ground the treads are specialized for. They multiply the broad grip
+  // fields above, which drivetrains and lockers use (tireGripFor / mechGripFor below).
+  tireDry: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'Tire: dry pavement' },
+  tireWet: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'Tire: wet pavement' },
+  tireTrack: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'Tire: packed dirt track' },
+  tireDirt: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'Tire: loose dirt' },
+  tireSoft: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'Tire: grass, mud, water' },
+  tireRock: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'Tire: rocks, offroad' },
+  tireIce: { neutral: 1, min: 0.6, max: 1.6, stack: 'multiply', better: 'higher', label: 'Tire: ice' },
   rollResist: { neutral: 1, min: 0.7, max: 1.5, stack: 'multiply', better: 'lower', label: 'Rolling resistance' },
   bind: { neutral: 0, min: 0, max: 0.4, stack: 'add', better: 'lower', label: 'Driveline bind (turning on grip)' },
   travel: { neutral: 0, min: -12, max: 20, stack: 'add', better: 'higher', label: 'Suspension travel (wu/s safe landing)' },
@@ -97,7 +108,9 @@ export function isMechBenefit(field, v) {
 
 /**
  * One part's contribution after quality and breakage. posMult scales the beneficial deviation;
- * drawbacks and tradeoff fields are unchanged; a broken part drops its benefits.
+ * drawbacks and tradeoff fields are unchanged; a broken part drops its benefits. broken 'half'
+ * (suspension or axles broken at one end) keeps what one of the two ends contributes: half of an
+ * additive benefit, the square root of a multiplying one.
  */
 export function adjustMechBlock(mech, posMult = 1, broken = false) {
   const out = {};
@@ -107,8 +120,10 @@ export function adjustMechBlock(mech, posMult = 1, broken = false) {
     if (!def) continue;
     const v = mech[field];
     if (isMechBenefit(field, v)) {
-      if (broken) continue;
-      out[field] = def.neutral + (v - def.neutral) * posMult;
+      if (broken && broken !== 'half') continue;
+      const full = def.neutral + (v - def.neutral) * posMult;
+      if (broken !== 'half') out[field] = full;
+      else out[field] = def.stack === 'multiply' ? Math.sqrt(full) : def.neutral + (full - def.neutral) / 2;
     } else {
       out[field] = v;
     }
@@ -127,7 +142,7 @@ export function combineMech(contributions) {
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.i - b.i));
   const out = neutralMechProfile();
   for (const c of list) {
-    const adj = adjustMechBlock(c.mech, c.posMult ?? 1, Boolean(c.broken));
+    const adj = adjustMechBlock(c.mech, c.posMult ?? 1, c.broken);
     for (const field of Object.keys(adj).sort()) {
       const def = MECH_FIELDS[field];
       const v = adj[field];
@@ -156,14 +171,45 @@ export function mechDiff(profile) {
 export const MECH_GRIP_GROUP = Object.freeze({
   PAVEMENT: 'gripPaved', START_FINISH: 'gripPaved', PIT_STRIP: 'gripPaved', BOOST: 'gripPaved',
   DIRT_TRACK: 'gripLoose', DIRT: 'gripLoose', ROCKS: 'gripLoose', OFFROAD: 'gripLoose', GRASS: 'gripLoose',
-  MUD: 'gripMud', WATER: 'gripMud',
+  MUD: 'gripMud', WATER: 'gripMud', ICE: 'gripMud',
 });
 
-/** Tyre grip multiplier for a surface from a spec (1 when the spec has no profile). */
-export function mechGripFor(spec, surface) {
-  const field = MECH_GRIP_GROUP[surface] || 'gripLoose';
+/** Tread field for each driven surface. Pavement in rain uses `tireWet` instead of `tireDry`. */
+export const TIRE_GRIP_FIELD = Object.freeze({
+  PAVEMENT: 'tireDry', START_FINISH: 'tireDry', PIT_STRIP: 'tireDry', BOOST: 'tireDry',
+  DIRT_TRACK: 'tireTrack', DIRT: 'tireDirt', GRASS: 'tireSoft', MUD: 'tireSoft', WATER: 'tireSoft',
+  ROCKS: 'tireRock', OFFROAD: 'tireRock', ICE: 'tireIce',
+});
+
+/** Least and most the parts together can multiply a surface's grip. */
+export const TOTAL_GRIP_RANGE = Object.freeze({ min: 0.5, max: 1.9 });
+
+/**
+ * Grip multiplier of the tires alone on a driven surface (driveSurfaceFor); 1 without a profile.
+ * `isRain` is the track's rain flag: it only matters on pavement (rain mud is its own surface).
+ */
+export function tireGripFor(spec, surface, isRain = false) {
+  let field = TIRE_GRIP_FIELD[surface] || 'tireRock';
+  if (isRain && field === 'tireDry') field = 'tireWet';
   const v = spec ? spec[mechSpecKey(field)] : undefined;
   return Number.isFinite(v) ? v : 1;
+}
+
+/**
+ * Grip multiplier for a surface from a spec (1 when the spec has no profile): the broad material
+ * group (drivetrain, lockers) times the tire tread. The one place the two are combined.
+ */
+export function mechGripFor(spec, surface, isRain = false) {
+  const v = spec ? spec[mechSpecKey(MECH_GRIP_GROUP[surface] || 'gripLoose')] : undefined;
+  return clamp((Number.isFinite(v) ? v : 1) * tireGripFor(spec, surface, isRain), TOTAL_GRIP_RANGE.min, TOTAL_GRIP_RANGE.max);
+}
+
+/**
+ * Slide recovery (lateral grip) multiplier of the tires: TIRE_LATERAL_SHARE of the tread's grip
+ * advantage or penalty, so treads differ in a slide without changing how steering works.
+ */
+export function tireLateralScale(spec, surface, isRain = false) {
+  return 1 + TIRE_LATERAL_SHARE * (tireGripFor(spec, surface, isRain) - 1);
 }
 
 /** Read one profile scalar from a spec, neutral when absent. */
@@ -197,6 +243,13 @@ const MECH_TOKEN = {
   gripPaved: (v) => `GRIP PAVED ${pct(v - 1)}`,
   gripLoose: (v) => `GRIP DIRT ${pct(v - 1)}`,
   gripMud: (v) => `GRIP MUD ${pct(v - 1)}`,
+  tireDry: (v) => `DRY ROAD ${pct(v - 1)}`,
+  tireWet: (v) => `WET ROAD ${pct(v - 1)}`,
+  tireTrack: (v) => `DIRT TRACK ${pct(v - 1)}`,
+  tireDirt: (v) => `DIRT ${pct(v - 1)}`,
+  tireSoft: (v) => `MUD/GRASS ${pct(v - 1)}`,
+  tireRock: (v) => `ROCKS ${pct(v - 1)}`,
+  tireIce: (v) => `ICE ${pct(v - 1)}`,
   rollResist: (v) => `ROLLING ${pct(v - 1)}`,
   bind: () => 'BINDS ON PAVEMENT',
   travel: (v) => `TRAVEL ${v > 0 ? '+' : ''}${Math.round(v)}`,

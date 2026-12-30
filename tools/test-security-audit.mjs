@@ -220,14 +220,14 @@ async function testDeterministicReplayVerification() {
     isRain: false,
     totalLaps,
     includeAI: false,
-    seed: 777,
+    seed: 778,
     player2Active: false,
     p1Build: build,
   });
   const sim = createRaceSimulation(descriptor, track);
   assert.equal(sim.ok, true);
   const simRacer = sim.p1;
-  initAIProfile(simRacer, 0, 1.0, 777);
+  initAIProfile(simRacer, 0, 1.0, 778);
 
   const p1RLE = [];
   const particles = [];

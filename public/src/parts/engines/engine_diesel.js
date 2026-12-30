@@ -7,6 +7,9 @@ export default {
   "baseCost": 1380,
   "weight": 860,
   "complexity": 3,
+  "capabilities": {
+    "engineSound": "diesel"
+  },
   "effects": {
     "handling": -2,
     "power": 6,

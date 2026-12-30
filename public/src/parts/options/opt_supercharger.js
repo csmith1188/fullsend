@@ -7,6 +7,9 @@ export default {
   "baseCost": 1060,
   "weight": 115,
   "complexity": 3,
+  "capabilities": {
+    "superchargerSound": true
+  },
   "effects": {
     "power": 1,
     "torque": 3

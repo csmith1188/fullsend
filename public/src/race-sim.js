@@ -27,6 +27,7 @@ import {
   spawnTrackBoulders,
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
+import { aiTraceActive, emitAIDecision } from './ai/trace.js';
 import { prepareRouteBakes, routeBakeDigest } from './route-bake.js';
 import { stepWorld } from './sim/world-step.js';
 import { getSimCompatHash } from './sim/compat.js';
@@ -39,6 +40,7 @@ import {
   AI_STATE_FLOATS,
   AI_STATE_EXACT,
   AI_STATE_MAPS,
+  AI_STATE_ARRAYS,
   BOULDER_STATE_FLOATS,
   BOULDER_STATE_EXACT,
   specScalars,
@@ -53,6 +55,9 @@ export const FIXED_DT = 1 / 60;
 export function simCompatHash() {
   return getSimCompatHash(SIM_PROTOCOL_VERSION);
 }
+
+/** Cedar Valley: pit strips charge Integrity but never fix parts (tows and garages do that). */
+const WORLD_STEP_RULES = { pitRepair: false };
 
 /**
  * Refuse a race whose rules are not the ones this process runs. Returns null when
@@ -605,6 +610,9 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
   if (!mapDef) {
     return { ok: false, code: 'UNKNOWN_MAP', error: `Unknown mapId: ${descriptor.mapId}` };
   }
+  if (typeof track.setWeather === 'function') {
+    track.setWeather(descriptor.weather || (descriptor.isRain ? 'rain' : 'clear'));
+  }
   // Load (or bake) the AI route costs before the first tick, never mid-race.
   prepareRouteBakes(track);
 
@@ -745,6 +753,8 @@ export function createRaceSimulation(descriptor, track, { allowIncomplete = fals
   }
 
   const boulders = spawnTrackBoulders(track, seed);
+  // Each AI build's own route costs, searched now rather than at the first fork.
+  prepareRouteBakes(track, racers.filter((r) => !r.isHuman).map((r) => r.spec));
 
   return {
     ok: true,
@@ -842,6 +852,9 @@ export function stepRaceSimulation(
       && !r.worldInTown
       && r.speed >= WORLD_SPEED_CAP_MPH * SPEED_SCALE
     ) {
+      if (aiTraceActive() && (input.throttle !== 0 || input.boost)) {
+        emitAIDecision(r, 'override', { reason: 'world speed cap', changed: { throttle: [input.throttle, 0], boost: [input.boost, false] } });
+      }
       input = { ...input, throttle: 0, boost: false };
     }
     return input;
@@ -853,6 +866,7 @@ export function stepRaceSimulation(
     particles,
     collisionEvents,
     countLaps: simState.countLaps !== false,
+    rules: simState.worldRules ? WORLD_STEP_RULES : null,
   });
 
   const sorted = sortRacersByProgress(racers);
@@ -939,6 +953,7 @@ export function snapshotSimulationState(simState) {
             ...pickFields(r.ai, AI_STATE_FLOATS),
             ...pickFields(r.ai, AI_STATE_EXACT),
             ...Object.fromEntries(AI_STATE_MAPS.map((k) => [k, { ...(r.ai[k] || {}) }])),
+            ...Object.fromEntries(AI_STATE_ARRAYS.map((k) => [k, Array.isArray(r.ai[k]) ? [...r.ai[k]] : []])),
           }
         : null,
     })),
@@ -967,6 +982,7 @@ export function hashSimulationState(simState) {
       for (let f = 0; f < AI_STATE_FLOATS.length; f++) h = hashFloat(h, r.ai[AI_STATE_FLOATS[f]]);
       for (let f = 0; f < AI_STATE_EXACT.length; f++) h = hashExact(h, r.ai[AI_STATE_EXACT[f]]);
       for (let f = 0; f < AI_STATE_MAPS.length; f++) h = hashPlainValue(h, r.ai[AI_STATE_MAPS[f]] || {});
+      for (let f = 0; f < AI_STATE_ARRAYS.length; f++) h = hashPlainValue(h, r.ai[AI_STATE_ARRAYS[f]] || []);
     }
   }
   const boulders = simState.boulders || [];

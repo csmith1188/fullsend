@@ -80,7 +80,7 @@ const cliff = (surfaceBeyond = 'PAVEMENT') => makeStrip({
 });
 
 check('inputs in the air change nothing (arc, heading, touchdown)', () => {
-  for (const id of ['starter', 'benchmark_street_car', 'benchmark_lifted_truck']) {
+  for (const id of ['starter', 'ai_magenta', 'ai_teal']) {
     const s = cliff();
     const a = spawn(id, s, { x: 60, z: 40, speed: 150, vz: 25, airborne: true });
     const b = spawn(id, s, { x: 60, z: 40, speed: 150, vz: 25, airborne: true });
@@ -96,7 +96,7 @@ check('inputs in the air change nothing (arc, heading, touchdown)', () => {
 });
 
 check('flight is the same over pavement and dirt (1e-6)', () => {
-  for (const id of ['starter', 'benchmark_rally_compact']) {
+  for (const id of ['starter', 'ai_violet']) {
     const sp = cliff('PAVEMENT');
     const sd = cliff('DIRT');
     const a = spawn(id, sp, { x: 60, z: 40, speed: 140, vz: 30, airborne: true });
@@ -109,7 +109,7 @@ check('flight is the same over pavement and dirt (1e-6)', () => {
 
 check('energy: conserved in flight without aero, aero and touchdown only remove it', () => {
   const s = cliff();
-  const a = spawn('benchmark_trail_suv', s, { x: 60, z: 60, speed: 160, vz: 40, airborne: true, specMutate: (sp) => { sp.cda = 0; } });
+  const a = spawn('ai_emerald', s, { x: 60, z: 60, speed: 160, vz: 40, airborne: true, specMutate: (sp) => { sp.cda = 0; } });
   const e0 = energy(a);
   let maxDrift = 0;
   for (let k = 0; k < 600 && a.airborne; k++) {
@@ -120,7 +120,7 @@ check('energy: conserved in flight without aero, aero and touchdown only remove 
     else if (wasAir) assert.ok(energy(a) <= before + 1e-9, 'touchdown adds no energy');
   }
   assert.ok(maxDrift < 1e-9, `flight energy drift ${maxDrift}`);
-  const b = spawn('benchmark_trail_suv', s, { x: 60, z: 60, speed: 160, vz: 40, airborne: true });
+  const b = spawn('ai_emerald', s, { x: 60, z: 60, speed: 160, vz: 40, airborne: true });
   let last = energy(b);
   for (let k = 0; k < 600 && b.airborne; k++) {
     step(b, s, NEUTRAL, k);
@@ -134,7 +134,7 @@ check('energy: conserved in flight without aero, aero and touchdown only remove 
 check('energy: a coasting ramp jump ends with less energy than it started', () => {
   // Flat run-in, 20% ramp 60 wu long, clean edge, flat landing.
   const ramp = makeStrip({ height: (x) => (x > 100 && x < 160 ? (x - 100) * 0.2 : 0) });
-  const r = spawn('benchmark_rally_compact', ramp, { x: 0, speed: 150 });
+  const r = spawn('ai_violet', ramp, { x: 0, speed: 150 });
   const e0 = energy(r);
   let flew = false;
   for (let k = 0; k < 240; k++) {
@@ -147,7 +147,7 @@ check('energy: a coasting ramp jump ends with less energy than it started', () =
 
 check('no tunnelling at 400 wu/s through a 2 wu ridge', () => {
   const ridge = makeStrip({ height: (x) => (x >= 200 && x <= 202 ? 40 : 0) });
-  for (const id of ['benchmark_street_car', 'benchmark_lifted_truck']) {
+  for (const id of ['ai_magenta', 'ai_teal']) {
     const r = spawn(id, ridge, { x: 100, z: 10, speed: 400, vz: 0, airborne: true });
     let crossedBelowTop = false;
     for (let k = 0; k < 30; k++) {
@@ -168,7 +168,7 @@ check('one touchdown and at most one landing damage event per flight', () => {
   let events = 0;
   P.setLandingObserver(() => { landings += 1; });
   P.setDamageObserver((who, cause) => { if (cause === 'landing') events += 1; });
-  const r = spawn('benchmark_street_car', s, { x: 60, z: 60, speed: 120, vz: 0, airborne: true });
+  const r = spawn('ai_magenta', s, { x: 60, z: 60, speed: 120, vz: 0, airborne: true });
   for (let k = 0; k < 240; k++) step(r, s, NEUTRAL, k);
   P.setLandingObserver(null);
   P.setDamageObserver(null);
@@ -178,7 +178,7 @@ check('one touchdown and at most one landing damage event per flight', () => {
 
 check('lip release: vz = speed x grade, then the exact arc', () => {
   const ramp = makeStrip({ height: (x) => (x > 100 && x < 180 ? (x - 100) * 0.3 : 0) });
-  const r = spawn('benchmark_street_car', ramp, { x: 0, speed: 150 });
+  const r = spawn('ai_magenta', ramp, { x: 0, speed: 150 });
   let release = null;
   for (let k = 0; k < 120 && !r.airborne; k++) {
     const pre = { x: r.x, vx: r.vx, vz: r.vz, z: r.z, g: r.groundZ };
@@ -208,7 +208,7 @@ check('8-bit heights: a quantized hill never throws the car or floats it', () =>
   strip.heightValues = true;
   assert.ok(Math.abs(P.heightQuantum(strip) - q) < 1e-12);
   for (const speed of [120, 200]) {
-    const r = spawn('benchmark_street_car', strip, { x: 0, speed });
+    const r = spawn('ai_magenta', strip, { x: 0, speed });
     let floats = 0;
     for (let k = 0; k < Math.round((1100 / speed) * 60); k++) {
       step(r, strip, { throttle: 0.6 }, k);
@@ -221,7 +221,7 @@ check('8-bit heights: a quantized hill never throws the car or floats it', () =>
 
 check('predictFlight matches the racer step', () => {
   const s = cliff();
-  const r = spawn('benchmark_rally_compact', s, { x: 60, z: 45, speed: 130, vz: 20, airborne: true });
+  const r = spawn('ai_violet', s, { x: 60, z: 45, speed: 130, vz: 20, airborne: true });
   const spec = r.spec;
   const mass = P.drivelineFromSpec(spec).mass;
   const pred = P.predictFlight({ z0: 45, vz0: 20, vh0: 130, groundAt: (d) => s.getHeightAt(60 + d, 0), cda: spec.cda ?? 1, mass });
@@ -232,7 +232,7 @@ check('predictFlight matches the racer step', () => {
 check('sheer faces stop the car at any speed, angle and phase (no climbing, flank damage)', () => {
   // 24 wu face at x = 300, approached from below at up to 400 wu/s.
   const face = makeStrip({ height: (x) => (x < 300 ? 0 : 24) });
-  for (const id of ['benchmark_street_car', 'benchmark_lifted_truck']) {
+  for (const id of ['ai_magenta', 'ai_teal']) {
     for (const speed of [90, 160, 230, 310, 400]) {
       for (const phase of [0, 0.37, 0.71]) {
         for (const angle of [0, 0.35]) {
@@ -277,7 +277,7 @@ check('independent +-1 level noise on every pixel: never airborne, body within 0
   const strip = makeStrip({ height, surface: 'PIT_STRIP' });
   strip.mapDef = { maxHeight: maxH };
   strip.heightValues = true;
-  for (const id of ['benchmark_street_car', 'benchmark_lifted_truck']) {
+  for (const id of ['ai_magenta', 'ai_teal']) {
     for (const speed of [120, 200, 280]) {
       const r = spawn(id, strip, { x: 0, speed });
       r.vy = speed * 0.2; // diagonal across the pixel grid
@@ -306,7 +306,7 @@ check('Canyon Rally pit strip: the body stays on the pavement (within one height
     }
   }
   assert.ok(line.length > 20, 'found the pit strip');
-  for (const id of ['benchmark_street_car', 'benchmark_lifted_truck']) {
+  for (const id of ['ai_magenta', 'ai_teal']) {
     for (const speed of [120, 170, 220, 280]) {
       const build = structuredClone(builds[id]);
       const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], sim.parts.computeBuildStats(build));
@@ -338,7 +338,7 @@ check('Canyon Rally start straight: no geometry damage, rumble or drive cut on f
   const q = P.heightQuantum(track);
   const x0 = 248, y0 = 760, y1 = 440;
   const hd = -Math.PI / 2;
-  for (const id of ['starter', 'benchmark_street_car', 'benchmark_lifted_truck']) {
+  for (const id of ['starter', 'ai_magenta', 'ai_teal']) {
     for (const speed of [80, 120, 160, 200]) {
       const build = structuredClone(builds[id]);
       const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], sim.parts.computeBuildStats(build));
@@ -365,7 +365,7 @@ check('Canyon Rally start straight: no geometry damage, rumble or drive cut on f
 
 check('a touchdown leaves the body at its resting height', () => {
   const strip = makeStrip({ height: (x) => (x < 50 ? 30 : 0) });
-  const r = spawn('benchmark_street_car', strip, { x: 20, speed: 150 });
+  const r = spawn('ai_magenta', strip, { x: 20, speed: 150 });
   const res = flyToTouchdown(r, strip);
   assert.ok(res.landed, 'landed');
   assert.ok(Math.abs(r.z - P.restingHeightAt(strip, r.x, r.y, r.heading)) < 1e-9, 'body at the resting height');
@@ -378,7 +378,7 @@ check('a visible 8-bit dip still costs damage (45% sides, 4 wu deep, 160 wu/s)',
   const strip = makeStrip({ height: (x) => Math.round((30 - Math.max(0, 4 - 0.45 * Math.abs(x - 300))) / q) * q });
   strip.mapDef = { maxHeight: maxH };
   strip.heightValues = true;
-  const r = spawn('benchmark_street_car', strip, { x: 150, speed: 160 });
+  const r = spawn('ai_magenta', strip, { x: 150, speed: 160 });
   r.z = r.groundZ = P.restingHeightAt(strip, 150, 0, 0);
   let total = 0;
   setDamageObserver((rr, cause, a) => { if (rr === r && (cause === 'bottomOut' || cause === 'landing')) total += a; });
@@ -404,7 +404,7 @@ check('crest release with downforce matches the shared predictor, and a spoiler 
     };
     const release = {};
     for (const [name, extra] of [['bare', []], ['spoiler', ['opt_spoiler']]]) {
-      const build = structuredClone(builds.benchmark_street_car);
+      const build = structuredClone(builds.ai_magenta);
       build.parts.options = [...build.parts.options, ...extra.map((partId) => ({ partId, quality: 'STANDARD', broken: false }))];
       const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], sim.parts.computeBuildStats(build));
       // Racer step: lowest speed (at the start of the crest) that leaves the ground before x=200.

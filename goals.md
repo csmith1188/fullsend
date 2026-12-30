@@ -1,44 +1,53 @@
-Not enough integrity damage over rough ground and moguls
-Not enough drop damage is probably why
-Cars are dominant on road, and just as good offroad, except for handling
-Trucks have non-speed benefits, which don't matter because they don't take damage and there are no cars nearby to hit
-Boulder hitting is good, though
-Trucks should drift less and boost more
-Trucks should be much better at climbing hills but aren't
+- traction stat? how different is plan specs from current code?
+- cars will always finish first, unless they die. this is the balancing tradeoff
+- therefore, more dirt/intregity/climb resistance
+- then more tests in race lab
 
-AI needs total overhual
-https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
+# Test
+- Wall remove/height
+- Add bots
 
 # Bugs
-- Fix/remove walls, then: Button to extrude walls up X amount, level with peak.
 - Login tab behavior
-- Bots need to be much much harder with rubber banding
+- Lagging when finishing a race
 
 # Parts
-- bump steer
-- required, non-slot parts (radiator, custom exhaust sounds)
+- add parts in from return (tires, yse, cage effects)
 - LSD
 - Selectable locker
-- Non-slot parts (required but not performance), like radiator/exhaust
+- https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
+- Midi/Soundfont. Read channel for game effects
 
-- Finish Master Map
-- Finish all Green Circles
+- Fubar parts. Can't be repaired. Only replaced. Dusty recycles fubar. Could get expensive.
 
-  - Velocity flats dirt trail
-  - Grand Endurance
-  - Switchback Gorge
-- Finish all Blue Squares
-- Finish all Black Diamonds
+- crickets at night
 
-- Have to pick up builds from neighborhood (need to finish master map first)
-- Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
-- Formbear
-- snow! (white grass, blue mud for ice)
-- moon cycles for lighting
-- Literal, Actual, Hell
+- Debug. enter "pratice"
+- Balance parts prices.
+
+- Less REQUIRED parts
+- SYSTEM slot: radiator, exhaust
+
+- Radiator Steam, oil smoke, pissing oil, oil slicks?, fire, dirt clouds on non-weather, scrapping sparks on broken axles, suspension, hard landings on pavement
+- exhaust smoke when damaged
+
+- Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
+- Select car per race (last map opposite of hell race so it requires an all rounder)
+
+- Always pass time? Pause to stop. Shopping takes more time? But jobs and repairs take less? Can make multiplayer easier
+
+- Traffic and NPC schedules
+- Winning more contests raises noteriarity, increases traffic to track, earning more passive income.
+
 - Dialogoue graphics/windows and exposition cutscenes
+- Racers should also guide you into building
+	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
+
+- Hairpin turn upcoming voicelines?
+- Or maybe less voicelines?
+
 - Event gates / 3d Cutscene / camera maker suite
 - Other types of events:
     - Tow Challenge
@@ -48,22 +57,61 @@ https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
     - local police testing new cars (race while they try to pit you)
     - One tournament a month. Qualifiers one week before tournament
     - Previous tournament wins bypass qualifiers
-- Winning more contests raises noteriarity, increases traffic to track, earning more passive income
-    - Low tier parts very cheap. Standard and high very expensive. benefits very expensive.
+    - Sales
 
-- Racers should also guide you into building
-	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
+- Have to pick up builds from neighborhood (need to finish master map first)
+- Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
 
 # Maps
-- Stadium Lights. Stadium stands
+- Rectangular maps
+- Finish Master Map
+- Finish all Green Circles
+  - Velocity flats dirt trail
+- Finish all Blue Squares
+    - Hourglass pass punch instead of jump
+- Finish all Black Diamonds
+- Hell
+
+- Reuse
+    Razor shortcuts
+        - Large puddles S curve with snorkel shortcut. lake in center/one edge of map with bridge
+    Serpent Gorge ()
+        - Rally forest
+    Titan Endurance
+        - Moguls. huge jump and cheers
+        - combat map. no straightways. tight turns
+        - a total slog over speed
+
 - Switchback mountain (initial d style) with steep shortcuts
-- Rally forest
-- Lake in center/one edge of map with bridge
-- Star cross
+- Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
+
+- Higher cups, all dirt all road to force changing vehicles
+- Higher cups, more mistakes and OOB to disqualify cars
 - Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
-- Large puddles S curve with snorkel shortcut
 
 # Ideas
+- engine mileage and maintenance wear
+    - (All integrity drains adds to wear. wear leads to more integrity drain)
+    - more reason to go to the local hardware store. good planning and garage space = cheap amazon stuff
+    - wear based on different parts/fluid combined
+    - coolant, oil, transmission fluid, new and old, low std high
+    - comes out when you expect it to (breaks and part changes)
+    - trade up junk to low part
+    - brakes wear out and break, need replaced
+    - surprise leaks in the morning
+- Formbear
+- Need more reasons to rush around town. Uber deliveries? NPC schedules?
+- Mark will lend you high end car so you know what you're getting into
+- Netscape dialup browser
+- Email for announcements, sales, and meme chains
+- "Always give 110%". loading bars go to 110% and 10% taxes
+- Different jobs have different interview streaks, less mistakes, more pay.
+- tools stack on repair in place
+- Grandma sends you cards with money at christmas
+- Park job minigame
+- Job is fixing specific broken parts on customer cars and being paid by the hour.
+- Jobs ask questions about that part slot.
+- Cup Qualifiers: X points in the league to qualify for the contest? Qualifier races give double points.
 - remove pit strips in time trials (analogous to only three mushrooms in mario kart. enhances important of getting there in one piece)
 - Custom master map preview with labels. or add label layer
 - rigs use gas (regular integrity drain on accelerating)
@@ -76,7 +124,6 @@ https://chatgpt.com/c/6b2860cd-e7cc-83e9-81cc-f9d6c22d1406
 - NPC behavior (truck ramming you, cars speeding away)
 - Nitro?
 - 6 and 10 speed transmissions for supercars and truck acceleration
-- engine mileage and maintenance wear
 - Faceplace player to player sales?
 - Custom tournaments/Cups
 - Stock Class
@@ -122,9 +169,14 @@ I'm not gonna lie. It's going to be hard.
 You're gonna struggle to keep your rig on the road.
 It's gonna break over and over. You'll be up past midnight fixing it again and again.
 You're gonna want to quit at first.
-Just don't do it. Keep going.
+Just don't do it. Keep going. We're counting on you.
 
 [This is not thematic exposition. I'm telling you -- the player -- that this game lets you make a lot of mistakes and punishes you for them. Your successes will turn into resouces to make the game easier, so keep playing.]
+
+First garage entry
+- No car in Cedar Valley has all of its original parts.
+- If you don't know how to drive manual, you'll have to get an automatic transmission online or at the store.
+- Or you can practice on our track out back and save some money.
 
 Gravel "Rocky" Rhodes
 Dustin "Dusty" Rhodes

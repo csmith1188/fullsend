@@ -2,8 +2,9 @@
 // Handles pavement vs. dirt/rock grip, L/R lean-drift, boost pads,
 // shield/turbo energy, wall bounces, car-to-car collisions, and lap progress.
 
-import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, SPEED_TO_MPH, applyBuildToSpec, getVehicleHeight } from './config.js';
+import { SURFACE_PHYSICS, TOTAL_LAPS, GEAR_RATIOS, DNF_REASONS, SPEED_TO_MPH, applyBuildToSpec, getVehicleHeight, isVehicleDead } from './config.js';
 import { SURFACE_TYPES, SCENERY_TYPES } from './track-data.js';
+import { driveSurfaceFor } from './track.js';
 import { STRUCTURE_RACER_MARGIN, structurePushOut } from './structures.js';
 import { dummyColorToHex } from './dummy-cars.js';
 import {
@@ -11,6 +12,7 @@ import {
   OPTIONAL_SLOTS,
   PARTS_CATALOG,
   computeBuildStats,
+  immobilizingSlots,
   cloneBuildForRace,
   nextSeededRand,
   getInstalledPartsForSlot,
@@ -40,8 +42,9 @@ import {
   REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE, LIFT_FACTOR_MAX,
   LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH, MANUAL_SHIFT_COOLDOWN, AUTO_SHIFT_COOLDOWN,
   AUTO_SHIFT_CUT, AUTO_REVERSE_MAX_SPEED, AUTO_REVERSE_HOLD, PARKING_HOLD_SPEED, LOCKED_CENTER_BIND, BIND_SCRUB,
+  DRIVEN_AXLE_SHARE,
 } from './sim/constants.js';
-import { mechGripFor, mechOf, MECH_GRIP_GROUP } from './sim/mech-profile.js';
+import { mechGripFor, mechOf, tireLateralScale, MECH_GRIP_GROUP } from './sim/mech-profile.js';
 export * from './sim/mech-profile.js';
 import {
   drivelineFromSpec, gearRpm, engineDriveForce, tractionLimit, slopeSin, slopeCos, aeroForce,
@@ -52,7 +55,7 @@ import {
   longitudinalUsage, lateralGripScale, lateralTractionScale, yawSpeedRamp, holdsLaterally,
 } from './sim/tire-model.js';
 import {
-  computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff, MATERIALS,
+  computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff, abrasionOn, looseClimb, climbTraction, MATERIALS,
 } from './sim/materials.js';
 
 function clamp(v, lo, hi) {
@@ -103,6 +106,7 @@ export function wetPavementHandlingMult(weightFactor = 1.0) {
  * 'dirt' (dirt, offroad, rocks), 'wetPaved' (paved in rain) or 'paved' (everything else).
  */
 export function handlingSurfaceKind(surface, { isRain = false, inWater = false } = {}) {
+  if (surface === SURFACE_TYPES.ICE) return 'mud';
   if (surface === SURFACE_TYPES.MUD || (surface === SURFACE_TYPES.WATER && inWater)) return 'mud';
   if (surface === SURFACE_TYPES.DIRT_TRACK) return 'dirtTrack';
   if (surface === SURFACE_TYPES.DIRT || surface === SURFACE_TYPES.OFFROAD || surface === SURFACE_TYPES.ROCKS) return 'dirt';
@@ -185,9 +189,10 @@ function autoUpshiftPays(spec, gear, speed, lostGear) {
  * Deceleration (wu/s^2) a build can count on when it brakes at `speed` on `surface`: half-scale
  * service brake (capped by front grip, which downforce raises with speed), engine braking in 4th,
  * rolling, aero and gravity on `slope` (rise/run along the travel, + uphill: downhill takes longer
- * to stop). Planning only (AI and lab drivers), so they brake from the same force model the car runs on.
+ * to stop). `isRain` (the track's flag) gives pavement its wet tire grip and wet brake penalty.
+ * Planning only (AI and lab drivers), so they brake from the same force model the car runs on.
  */
-export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVEMENT, handlingFactor = null, slope = 0 } = {}) {
+export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVEMENT, handlingFactor = null, slope = 0, isRain = false } = {}) {
   const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
   const material = materialFor(surface);
   const driveline = drivelineFromSpec(spec);
@@ -196,10 +201,11 @@ export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVE
   // Yaw inertia (chassis) changes turning, not braking.
   const hf = (handlingFactor ?? spec.handlingFactor ?? 1) / (spec.yawResponse ?? 1);
   const weightBrakeMult = Math.pow(1 / brakeWeightFactor(mass), 1.15) / Math.max(1.0, Math.sqrt(spec.weightWearMult ?? 1));
-  const base = (spec.baseAccel ?? 159.375) * surfCfg.accelMult * weightBrakeMult * clamp(0.75 + hf * 0.25, 0.75, 1.15);
+  const wetBrakeMult = handlingSurfaceKind(surface, { isRain }) === 'wetPaved' ? WET_PAVEMENT_BRAKE_MULT : 1;
+  const base = (spec.baseAccel ?? 159.375) * surfCfg.accelMult * weightBrakeMult * clamp(0.75 + hf * 0.25, 0.75, 1.15) * wetBrakeMult;
   const cos = slopeCos(slope);
   // Peak grip as the racer step has it at this speed: tyres per material, plus downforce load.
-  const peakGrip = material.grip * mechGripFor(spec, surface) * (1 + mechOf(spec, 'downforce') * (v / RATED_REF_SPEED) ** 2 / mass);
+  const peakGrip = material.grip * mechGripFor(spec, surface, isRain) * (1 + mechOf(spec, 'downforce') * (v / RATED_REF_SPEED) ** 2 / mass);
   const front = spec.frontBrakesBroken
     ? 0
     : Math.min(serviceBrakeAccel(base, clamp(spec.frontBrakeFactor ?? 1, 0.65, 1.35), v), frontBrakeGripLimit(1, peakGrip, cos));
@@ -223,10 +229,8 @@ function nextValidManualGear(curGear, dir, lostGear, maxGears = GEAR_RATIOS.leng
 }
 
 const BROKEN_SLOT_SHORT_LABELS = {
-  frontSuspension: 'FRONT SUSP.',
-  rearSuspension: 'REAR SUSP.',
-  frontAxle: 'FRONT AXLE',
-  rearAxle: 'REAR AXLE',
+  suspension: 'SUSP.',
+  axles: 'AXLES',
   frontBrakes: 'FRONT BRAKES',
   rearBrakes: 'REAR BRAKES',
   steering: 'STEERING',
@@ -236,7 +240,8 @@ const BROKEN_SLOT_SHORT_LABELS = {
   drivetrain: 'DRIVETRAIN',
 };
 
-function computeBrokenPartLabels(liveBuild, lostGear = null, tireDragSide = 0) {
+/** HUD labels for missing or broken parts; `state` is the racer (or its lostGear / side / end fields). */
+export function computeBrokenPartLabels(liveBuild, { lostGear = null, tireDragSide = 0, suspensionBrokenEnd = 0, axleBrokenEnd = 0 } = {}) {
   if (!liveBuild || !liveBuild.parts) return [];
   const labels = [];
   for (const slot of REQUIRED_SLOTS) {
@@ -248,6 +253,10 @@ function computeBrokenPartLabels(liveBuild, lostGear = null, tireDragSide = 0) {
         label = `TRANS (NO G${lostGear})`;
       } else if (slot.key === 'tires' && tireDragSide !== 0) {
         label = `TIRES (${tireDragSide < 0 ? 'LEFT' : 'RIGHT'})`;
+      } else if (slot.key === 'suspension' && suspensionBrokenEnd) {
+        label = `SUSP. (${suspensionBrokenEnd < 0 ? 'FRONT' : 'REAR'})`;
+      } else if (slot.key === 'axles' && axleBrokenEnd) {
+        label = `AXLES (${axleBrokenEnd < 0 ? 'FRONT' : 'REAR'})`;
       }
       labels.push(label);
     }
@@ -449,6 +458,17 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
   if (vehicleSpec.steeringBroken) {
     stuckSteer = Number(((rollRand() * 2) - 1).toFixed(3));
   }
+  // Broken suspension / axles fail at one end (-1 front, 1 rear). The axle end decides which wheels
+  // still drive, so the spec is worked out again once it is known.
+  let suspensionBrokenEnd = 0;
+  if (liveBuild?.parts?.suspension?.broken) suspensionBrokenEnd = rollRand() < 0.5 ? -1 : 1;
+  let axleBrokenEnd = 0;
+  let liveSpec = vehicleSpec;
+  if (liveBuild?.parts?.axles?.broken) {
+    axleBrokenEnd = rollRand() < 0.5 ? -1 : 1;
+    const cargoWeightLbs = Math.max(0, Number(options && options.cargoWeightLbs) || Number(vehicleSpec.cargoWeightLbs) || 0);
+    liveSpec = applyBuildToSpec(baseSpec, computeBuildStats(liveBuild, { cargoWeightLbs, axleBrokenEnd }));
+  }
 
   const startGear = lostGear === 1 ? 2 : 1;
   const startRpm = vehicleSpec.engineBroken ? 0 : 0.14;
@@ -468,7 +488,7 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     body: vehicleSpec.body || 'suv',
     color: vehicleSpec.color,
     liftNorm: vehicleSpec.liftFactor ?? 0,
-    spec: vehicleSpec,
+    spec: liveSpec,
     baseSpec,
     liveBuild,
     cargoWeightLbs: Math.max(0, Number(options && options.cargoWeightLbs) || Number(vehicleSpec.cargoWeightLbs) || 0),
@@ -481,12 +501,12 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     index,
     transmission: effTransMode,
     maxGears,
-    drivetrainMode: vehicleSpec.drivetrainMode || 'AWD',
+    drivetrainMode: liveSpec.drivetrainMode || 'AWD',
     hasLightBar: Boolean(mergedCapabilities.ledLightBar || vehicleSpec.hasLightBar),
     hasCucarachaHorn: Boolean(mergedCapabilities.customHorn === 'la_cucaracha' || vehicleSpec.hasCucarachaHorn),
     hasSnorkel: Boolean(mergedCapabilities.deepWaterIntake || vehicleSpec.hasSnorkel),
     waterSubmersion: 0,
-    fourWdEngaged: vehicleSpec.drivetrainMode === '4WD',
+    fourWdEngaged: liveSpec.drivetrainMode === '4WD',
     drivetrainCooldown: 0,
     gear: startGear,
     inReverse: false,
@@ -496,10 +516,14 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
 
     // Progressive single-part breakage state
     brokenPartUids: [],
-    brokenPartLabels: computeBrokenPartLabels(liveBuild, lostGear, tireDragSide),
+    pitRepairedUids: [], // broke in this race and fixed on a pit strip (settlement keeps the repair)
+    pitRepairs: 0,
+    brokenPartLabels: computeBrokenPartLabels(liveBuild, { lostGear, tireDragSide, suspensionBrokenEnd, axleBrokenEnd }),
     brokenEvents: [],
     lostGear,
     tireDragSide,
+    suspensionBrokenEnd,
+    axleBrokenEnd,
     stuckSteer,
     lastSteerInput: 0,
     aiForfeitTimer: 0,
@@ -609,6 +633,13 @@ export function updateParticles(particles, dt) {
   }
 }
 
+/** Record a part as broken in this race. A part fixed on a pit strip can break again. */
+function noteBrokenUid(racer, uid) {
+  if (!uid) return;
+  if (!racer.brokenPartUids.includes(uid)) racer.brokenPartUids.push(uid);
+  if (racer.pitRepairedUids) racer.pitRepairedUids = racer.pitRepairedUids.filter((u) => u !== uid);
+}
+
 /**
  * Instant wrecks (OOB, drowning) skip progressive single-part breakage, so they
  * break 1–3 random intact parts here (at least 1 required, if any remain).
@@ -653,9 +684,7 @@ function breakPartsOnInstantWreck(racer, reason) {
 
   for (const c of chosen) {
     c.inst.broken = true;
-    if (c.inst.uid && !racer.brokenPartUids.includes(c.inst.uid)) {
-      racer.brokenPartUids.push(c.inst.uid);
-    }
+    noteBrokenUid(racer, c.inst.uid);
     const def = PARTS_CATALOG[c.inst.partId];
     racer.brokenEvents.push({
       uid: c.inst.uid || null,
@@ -670,7 +699,7 @@ function breakPartsOnInstantWreck(racer, reason) {
       reason,
     });
   }
-  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer.lostGear, racer.tireDragSide);
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer);
 }
 
 function explodeRacer(racer, particles, reason = DNF_REASONS.IMPACT) {
@@ -735,10 +764,18 @@ function forfeitAiRacer(racer) {
   racer.totalProgress = -100;
 }
 
+/** Forget which end was broken once the suspension or axles are whole again (repairs in the open world). */
+export function clearRepairedEnds(racer) {
+  const parts = (racer.liveBuild && racer.liveBuild.parts) || {};
+  if (!parts.suspension || !parts.suspension.broken) racer.suspensionBrokenEnd = 0;
+  if (!parts.axles || !parts.axles.broken) racer.axleBrokenEnd = 0;
+}
+
 /** Recompute live stats, hooks & mechanical failure flags from racer.liveBuild. Returns the new spec. */
 function refreshRacerSpecFromBuild(racer) {
   const newStats = computeBuildStats(racer.liveBuild, {
     cargoWeightLbs: racer.cargoWeightLbs || 0,
+    axleBrokenEnd: racer.axleBrokenEnd,
   });
   const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
   racer.spec = newSpec;
@@ -752,8 +789,8 @@ function refreshRacerSpecFromBuild(racer) {
 }
 
 /**
- * Online clients never roll their own breakage. When the server reports new broken part uids,
- * mark the same parts on the local build and rebuild the spec so prediction matches.
+ * Online clients never roll their own breakage or pit repairs. When the server's broken part uids
+ * change, break or mend the same parts on the local build and rebuild the spec so prediction matches.
  */
 export function syncRacerBrokenParts(racer, brokenUids) {
   const known = new Set(racer.brokenPartUids || []);
@@ -763,7 +800,9 @@ export function syncRacerBrokenParts(racer, brokenUids) {
   const broken = new Set(brokenUids);
   for (const installed of Object.values(racer.liveBuild.parts)) {
     for (const inst of Array.isArray(installed) ? installed : [installed]) {
-      if (inst && inst.uid && broken.has(inst.uid)) inst.broken = true;
+      if (!inst || !inst.uid) continue;
+      if (broken.has(inst.uid)) inst.broken = true;
+      else if (known.has(inst.uid)) inst.broken = false;
     }
   }
   refreshRacerSpecFromBuild(racer);
@@ -818,16 +857,24 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   const chosen = intact[pickIdx];
   const def = PARTS_CATALOG[chosen.inst.partId];
   const prevDrive = racer.spec ? racer.spec.drivetrainMode : racer.drivetrainMode;
-  const wasNoPower = Boolean(racer.spec && racer.spec.noPowerOutput);
+  const wasDead = isVehicleDead(racer.spec);
 
   chosen.inst.broken = true;
-  if (chosen.inst.uid && !racer.brokenPartUids.includes(chosen.inst.uid)) {
-    racer.brokenPartUids.push(chosen.inst.uid);
-  }
+  noteBrokenUid(racer, chosen.inst.uid);
 
   // Restore 25 integrity for required parts, 10 integrity for optional parts
   const restoreIntegrity = chosen.isOptional ? 10 : 25;
   racer.integrity = restoreIntegrity;
+
+  // One end of the suspension or axles fails, picked like the tires' side. The part is then broken
+  // as a whole, so it leaves the intact list and cannot break again at the other end.
+  let brokenEnd = 0;
+  if (chosen.slotKey === 'suspension' || chosen.slotKey === 'axles') {
+    brokenEnd = rollRand() < 0.5 ? -1 : 1;
+    if (chosen.slotKey === 'suspension') racer.suspensionBrokenEnd = brokenEnd;
+    else racer.axleBrokenEnd = brokenEnd;
+  }
+  const endLabel = brokenEnd < 0 ? 'FRONT' : 'REAR';
 
   const newSpec = refreshRacerSpecFromBuild(racer);
   if (racer._partHooks && racer._partHooks.sim && racer._partHooks.sim.onDamageAndDurability) {
@@ -864,21 +911,13 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   } else if (chosen.slotKey === 'steering') {
     racer.stuckSteer = clamp(racer.lastSteerInput ?? 0, -1, 1);
     detail = 'STEERING LOCKED';
-  } else if (chosen.slotKey === 'frontAxle') {
+  } else if (chosen.slotKey === 'axles') {
     if (newSpec.noPowerOutput) {
-      detail = 'NO POWER • NO WEAR ARMOR';
+      detail = `${endLabel}: NO POWER • NO WEAR ARMOR`;
     } else if (prevDrive !== newSpec.drivetrainMode) {
-      detail = '2WD ONLY • NO WEAR ARMOR';
+      detail = `${endLabel}: ${brokenEnd < 0 ? '2WD' : 'FWD'} ONLY • NO WEAR ARMOR`;
     } else {
-      detail = 'NO WEAR ARMOR';
-    }
-  } else if (chosen.slotKey === 'rearAxle') {
-    if (newSpec.noPowerOutput) {
-      detail = 'NO POWER • NO WEAR ARMOR';
-    } else if (prevDrive !== newSpec.drivetrainMode) {
-      detail = 'FWD ONLY • NO WEAR ARMOR';
-    } else {
-      detail = 'NO WEAR ARMOR';
+      detail = `${endLabel}: NO WEAR ARMOR`;
     }
   } else if (chosen.slotKey === 'drivetrain') {
     detail = 'NO POWER OUTPUT';
@@ -890,13 +929,13 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
     const side = rollRand() < 0.5 ? -1 : 1;
     racer.tireDragSide = side;
     detail = side < 0 ? 'PULLING LEFT' : 'PULLING RIGHT';
-  } else if (chosen.slotKey === 'frontSuspension' || chosen.slotKey === 'rearSuspension') {
-    detail = 'NO LIFT / LIFT ARMOR';
+  } else if (chosen.slotKey === 'suspension') {
+    detail = `${endLabel}: NO LIFT / LIFT ARMOR`;
   } else if (chosen.isOptional) {
     detail = 'BENEFITS LOST (+10 INT)';
   }
 
-  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer.lostGear, racer.tireDragSide);
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer);
 
   racer.brokenEvents.push({
     uid: chosen.inst.uid || null,
@@ -906,7 +945,7 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
     detail,
     isOptional: chosen.isOptional,
     restoreIntegrity,
-    causedDead: Boolean(newSpec.noPowerOutput && !wasNoPower),
+    causedDead: isVehicleDead(newSpec) && !wasDead,
   });
 
   // Tactile feedback: brief rumble + metallic debris/smoke burst
@@ -931,6 +970,51 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
     }
   }
   return false;
+}
+
+/** Integrity left after a pit strip spends a full bar on repairing a part. */
+export const PIT_REPAIR_INTEGRITY = 10;
+
+/**
+ * A DEAD car whose Integrity is full on a pit strip trades it for a repair: one part that
+ * immobilizes it is fixed and Integrity drops to PIT_REPAIR_INTEGRITY. Still DEAD, it charges up
+ * and repairs again. Online clients wait for the server's repair. Returns true when a part was fixed.
+ */
+export function repairImmobilizingPart(racer) {
+  if (racer.finished || racer.exploded || racer.deferPartBreakageToServer) return false;
+  if (!isVehicleDead(racer.spec) || !racer.liveBuild) return false;
+  const slotKey = immobilizingSlots(racer.liveBuild, racer.axleBrokenEnd)[0];
+  if (!slotKey) return false;
+
+  const inst = racer.liveBuild.parts[slotKey];
+  inst.broken = false;
+  // Only a part that broke in this race is reported as mended; one that started broken
+  // (Practice) never was on the race's damage list.
+  if (inst.uid && racer.brokenPartUids.includes(inst.uid)) {
+    racer.brokenPartUids = racer.brokenPartUids.filter((u) => u !== inst.uid);
+    racer.pitRepairedUids = [...(racer.pitRepairedUids || []), inst.uid];
+  }
+  racer.pitRepairs = (racer.pitRepairs || 0) + 1;
+  racer.integrity = PIT_REPAIR_INTEGRITY;
+  if (slotKey === 'steering') racer.stuckSteer = null;
+  if (slotKey === 'transmission') racer.lostGear = null;
+  clearRepairedEnds(racer);
+
+  const newSpec = refreshRacerSpecFromBuild(racer);
+  if (newSpec.drivetrainMode !== 'SELECT_4WD') {
+    racer.fourWdEngaged = newSpec.drivetrainMode === '4WD';
+  }
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer);
+  const def = PARTS_CATALOG[inst.partId];
+  racer.brokenEvents.push({
+    uid: inst.uid || null,
+    slotKey,
+    partId: inst.partId,
+    partName: (def && def.name) || inst.partId,
+    detail: isVehicleDead(newSpec) ? 'STILL DEAD: KEEP CHARGING' : 'BACK IN THE RACE',
+    repaired: true,
+  });
+  return true;
 }
 
 export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true, rules = null) {
@@ -967,9 +1051,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const spec = racer.spec;
   const simHooks = racer._partHooks && racer._partHooks.sim;
   const surface = track.getSurfaceAt(racer.x, racer.y);
+  const driveSurface = driveSurfaceFor(track, surface);
   racer.surface = surface;
-  const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
-  const prevGroundZ = track.getHeightAt(racer.x, racer.y);
+  const surfCfg = SURFACE_PHYSICS[driveSurface] || SURFACE_PHYSICS.OFFROAD;
+  const prevGroundZ = track.getDriveHeightAt ? track.getDriveHeightAt(racer.x, racer.y) : track.getHeightAt(racer.x, racer.y);
   // Flying = airborne, or on the ballistic arc above the ground before the suspension droop runs out.
   // A body on its arc has no normal force: no drive, brakes, grade force, grip or steering.
   const groundQuantum = heightQuantum(track);
@@ -992,7 +1077,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // AI will always forfeit 3 seconds after losing power/torque output or steering
   if (!racer.isPlayer && !racer.finished && !racer.exploded) {
-    if (noPowerOutput || steeringBroken) {
+    const pitRepairPending = !racer.airborne && surface === SURFACE_TYPES.PIT_STRIP
+      && immobilizingSlots(racer.liveBuild, racer.axleBrokenEnd).length > 0;
+    if (isVehicleDead(spec) && pitRepairPending) {
+      // Being repaired on a pit strip: the forfeit clock waits.
+    } else if (isVehicleDead(spec)) {
       racer.aiForfeitTimer = (racer.aiForfeitTimer || 0) + dt;
       if (racer.aiForfeitTimer >= 3.0) {
         forfeitAiRacer(racer);
@@ -1034,6 +1123,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         0.28
       );
     }
+  }
+  if (!racer.airborne && surface === SURFACE_TYPES.PIT_STRIP && racer.integrity >= 100 && !(rules && rules.pitRepair === false)) {
+    repairImmobilizingPart(racer);
   }
 
   // Armor & overweight setup:
@@ -1162,25 +1254,29 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   let rearBrakeFactor = clamp(spec.rearBrakeFactor ?? 1.0, 0.65, 1.35);
   const carHeight = getVehicleHeight(spec);
   const waterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
-  const submergedDepth = waterLevel >= 0 ? Math.max(0, waterLevel - racer.z) : 0;
+  const onIce = driveSurface === SURFACE_TYPES.ICE;
+  const submergedDepth = (!onIce && waterLevel >= 0) ? Math.max(0, waterLevel - racer.z) : 0;
   const submersionRatio = carHeight > 0 ? submergedDepth / carHeight : 0;
   racer.waterSubmersion = clamp(submersionRatio, 0, 1.5);
-  const isWater = surface === SURFACE_TYPES.WATER && submergedDepth > 0;
-  const isMud = surface === SURFACE_TYPES.MUD || isWater;
-  const isGrass = surface === SURFACE_TYPES.GRASS;
+  const isWater = driveSurface === SURFACE_TYPES.WATER && submergedDepth > 0;
+  const isMud = driveSurface === SURFACE_TYPES.MUD || isWater;
+  const isIce = onIce;
+  const isGrass = driveSurface === SURFACE_TYPES.GRASS;
   const isPavedSurface =
-    surface === SURFACE_TYPES.PAVEMENT ||
-    surface === SURFACE_TYPES.START_FINISH ||
-    surface === SURFACE_TYPES.BOOST ||
-    surface === SURFACE_TYPES.PIT_STRIP;
+    driveSurface === SURFACE_TYPES.PAVEMENT ||
+    driveSurface === SURFACE_TYPES.START_FINISH ||
+    driveSurface === SURFACE_TYPES.BOOST ||
+    driveSurface === SURFACE_TYPES.PIT_STRIP;
   const isWetPavement = Boolean(track && track.isRain) && isPavedSurface;
 
   let effHandlingFactor = effectiveHandlingFor(
     spec,
-    handlingSurfaceKind(surface, { isRain: Boolean(track && track.isRain), inWater: isWater }),
+    handlingSurfaceKind(driveSurface, { isRain: Boolean(track && track.isRain), inWater: isWater }),
     liftFactor
   );
   let effLateralGrip = isWetPavement ? surfCfg.lateralGrip * WET_PAVEMENT_GRIP_MULT : surfCfg.lateralGrip;
+  // Tire tread: a share of its grip here also goes to slide recovery.
+  effLateralGrip *= tireLateralScale(spec, driveSurface, isWetPavement);
   if (simHooks && simHooks.onTractionAndHandling) {
     const trRes = runSimHook(
       racer._partHooks,
@@ -1455,9 +1551,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       if (ptRes && Number.isFinite(ptRes.gearWheel)) engineForce = Math.max(0, ptRes.gearWheel);
     }
     const isOffroadSurface =
-      surface === SURFACE_TYPES.DIRT ||
-      surface === SURFACE_TYPES.ROCKS ||
-      surface === SURFACE_TYPES.OFFROAD;
+      driveSurface === SURFACE_TYPES.DIRT ||
+      driveSurface === SURFACE_TYPES.ROCKS ||
+      driveSurface === SURFACE_TYPES.OFFROAD;
 
     // Sample terrain slope early so dirt/rock lift damage can use pitch angle & rate!
     // One footprint sample (wheelbase x track) feeds grade, camber and terrain damage.
@@ -1469,13 +1565,15 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     const pitchChange = Math.max(0, Math.abs(clampedSlope - racer.prevFwdSlope) - 0.04);
     const rawRoughness = terrainRoughness(Math.abs(latSlope), pitchAngle, pitchChange);
     const driveRoughScale = activeDrive === '4WD' ? 0.78 : (activeDrive === 'AWD' ? 0.90 : 1.0);
-    const roughness = surface === SURFACE_TYPES.DIRT ? rawRoughness * driveRoughScale : rawRoughness;
+    const roughness = driveSurface === SURFACE_TYPES.DIRT ? rawRoughness * driveRoughScale : rawRoughness;
 
     // Material: rolling resistance and peak grip. Legacy surface pace (lift curves, water depth,
     // mound roughness) becomes terrain drag that a neutral car balances at that pace.
-    const material = materialFor(surface);
-    // Tyres, lockers and drivetrain set grip per material group (mech gripPaved / gripLoose / gripMud).
-    let peakGrip = material.grip * mechGripFor(spec, surface);
+    // Snow-storm mud and ice change driving numbers; abrasion stays on the original surface.
+    const material = materialFor(driveSurface);
+    const abrasionMaterial = materialFor(surface);
+    // Lockers and drivetrain set grip per material group, tires per surface (wet pavement included).
+    let peakGrip = material.grip * mechGripFor(spec, driveSurface, isWetPavement);
     // Downforce adds normal load with the square of speed, so grip grows at speed.
     const downforceLoad = mechOf(spec, 'downforce') * (fwdSpeed / RATED_REF_SPEED) ** 2 / mass;
     peakGrip *= 1 + downforceLoad;
@@ -1494,11 +1592,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
     // Drivetrain on loose surfaces: traction comes from the driven-axle share in tractionLimit();
     // these drivetrain multipliers act only on brake strength.
-    if (isOffroadSurface || isMud) {
+    if (isOffroadSurface || isMud || isIce) {
       if (activeDrive === '4WD') brakeSurfMult *= 1.16;
       else if (activeDrive === 'AWD') brakeSurfMult *= 1.08;
       else if (activeDrive === 'FWD') brakeSurfMult *= 0.93;
-      else if (activeDrive === 'RWD') brakeSurfMult *= (surface === SURFACE_TYPES.DIRT ? 0.93 : 0.88);
+      else if (activeDrive === 'RWD') brakeSurfMult *= (driveSurface === SURFACE_TYPES.DIRT ? 0.93 : 0.88);
     } else if (isGrass) {
       if (activeDrive === 'AWD' || activeDrive === '4WD') brakeSurfMult *= 1.08;
       else if (activeDrive === 'FWD') brakeSurfMult *= 0.95;
@@ -1510,7 +1608,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     if (isOffroadSurface) {
       const dLift = liftFactor - 0.5;
       // Groove floor is packed and fast. Mound flanks keep the lift curve.
-      surfSpeedMult = offroadPaceMult(surface, liftFactor, roughness);
+      surfSpeedMult = offroadPaceMult(driveSurface, liftFactor, roughness);
       brakeSurfMult = clamp(brakeSurfMult * (1.0 + dLift * 0.85), 0.58, 1.48);
     }
 
@@ -1531,7 +1629,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         if (dmg > 0) racer.rumble = Math.max(racer.rumble, Math.min(4.2, 2.2 + geo.bottomOut * 0.04));
       }
       if (geo.scrape > 0) applyIntegrityDamage(geo.scrape * wearMitigation * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.SCRAPE);
-      const abrasion = abrasionRate(material.abrasion, racer.speed) * liftMitigation;
+      const abrasion = abrasionRate(abrasionOn(abrasionMaterial, fp), racer.speed) * liftMitigation;
       if (abrasion > 0) applyIntegrityDamage(abrasion * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.ABRASION);
     }
 
@@ -1607,13 +1705,29 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // The timer keeps its value while reversing (brake held, rolling backwards), so reverse continues.
     const autoReverseReady = racer.autoReverseTimer >= AUTO_REVERSE_HOLD;
 
+    // Drive force for a pedal input and wheel force, driving forward (dir 1) or back (-1). On a loose climb
+    // the tyres hold less. Tyres spinning at that limit while gravity still wins have no grip left to
+    // hold the car as well, so the driven axles' rolling resistance stops adding to it: the car slides
+    // back instead of hanging on the slope. It only ever lets a stalled car go, never helps it climb.
+    let spinRelief = 0;
+    const driveUpTo = (driveInput, wheelForce, dir) => {
+      const driveGrade = clampedSlope * dir;
+      const available = traction * climbTraction(material, driveGrade);
+      const force = driveInput * Math.min(wheelForce, available);
+      if (driveInput * wheelForce >= available && force < Math.abs(gravityAlong) && fwdSpeed * dir <= 0) {
+        spinRelief = looseClimb(material, driveGrade) * DRIVEN_AXLE_SHARE[activeDrive] *
+          material.c0 * mechOf(spec, 'rollResist') * gradeCos * mass;
+      }
+      return force;
+    };
+
     const applyReverseDrive = (driveInput) => {
       isReversing = true;
       racer.inReverse = true;
       const revSpd = Math.max(0, -fwdSpeed);
       const revRpm = revSpd / REVERSE_SPEED_RANGE;
       const revForce = noPowerOutput ? 0 : engineDriveForce(driveline, REVERSE_GEAR_RATIO, revRpm, revSpd);
-      driveForce = -driveInput * Math.min(revForce, traction);
+      driveForce = -driveUpTo(driveInput, revForce, -1);
     };
 
     // Service (front) brake force. FRONT_SERVICE_BRAKE_SCALE lives in serviceBrakeAccel only.
@@ -1639,7 +1753,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         // Manual transmission shifted into R: throttle drives in reverse
         applyReverseDrive(effectiveThrottle);
       } else {
-        driveForce = effectiveThrottle * Math.min(engineForce, traction);
+        driveForce = driveUpTo(effectiveThrottle, engineForce, 1);
       }
     }
 
@@ -1680,7 +1794,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       ? Math.min(baseBrakePower * rearBrakeFactor * mass, rearBrakeGripLimit(mass, peakGrip * tractionScale, gradeCos))
       : 0;
 
-    fwdSpeed = stepLongitudinal(fwdSpeed, driveForce + gravityAlong, rollingForce + dragForce + brakeForce + engineBrake + parkingHold, mass, dt);
+    fwdSpeed = stepLongitudinal(fwdSpeed, driveForce + gravityAlong, rollingForce - spinRelief + dragForce + brakeForce + engineBrake + parkingHold, mass, dt);
     const longUsage = longitudinalUsage(Math.abs(driveForce) + brakeForce, mass, peakGrip * tractionScale);
 
     // Light rear-brake speed scrub when pulling the handbrake/drift at speed without regular brake
@@ -1807,7 +1921,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
     // Tire smoke / drift skid plumes when sliding hard sideways!
     if (Math.abs(latSpeed) > 34.5 && racer.speed > 62.5 && Math.random() < 0.65) {
-      const smokeCol = isMud ? '#6e4a26' : (isOffroadSurface ? '#d9a46c' : (isWetPavement ? '#b8d8f0' : '#d8e0ea'));
+      const snowMud = Boolean(track && track.iceActive) && isMud;
+      const smokeCol = snowMud ? '#e8f2fa' : (isMud ? '#6e4a26' : (isOffroadSurface ? '#d9a46c' : (isWetPavement ? '#b8d8f0' : '#d8e0ea')));
       spawnParticle(
         particles,
         racer.x - nfx * 5 + (Math.random() - 0.5) * 6,
@@ -1854,28 +1969,30 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     racer.rpm += (targetRpm - racer.rpm) * Math.min(1, 14 * dt);
   }
 
-  // Manual transmission engine wear: maxing RPM at redline or bogging/lugging under throttle
+  // Manual transmission engine wear: redline or bogging/lugging only while the accelerator is down
   if (isManualTrans && racer.startedRace && !racer.finished && !engineBroken && !noPowerOutput) {
     const throttleIn = input.throttle ?? 0;
     const brakeIn = input.brake ?? 0;
     let engineWearRate = 0;
 
-    // 1) Redline / over-rev wear: pinning RPM at/above 95% with throttle, or over-revving >= 97%
-    if ((racer.rpm >= 0.95 && throttleIn > 0.1) || racer.rpm >= 0.97) {
-      const redlineSeverity = clamp((racer.rpm - 0.94) / 0.06, 0, 1);
-      engineWearRate += MANUAL_REDLINE_WEAR_RATE * redlineSeverity;
-    }
+    if (throttleIn > 0.1) {
+      // 1) Redline wear: pinning RPM at/above 95% with the accelerator down
+      if (racer.rpm >= 0.95) {
+        const redlineSeverity = clamp((racer.rpm - 0.94) / 0.06, 0, 1);
+        engineWearRate += MANUAL_REDLINE_WEAR_RATE * redlineSeverity;
+      }
 
-    // 2) Bogging / lugging wear: pressing throttle in gears 2-5 below the gear's powerband RPM while grounded
-    if (!racer.airborne && !racer.inReverse && racer.gear >= 2 && throttleIn > 0.1 && brakeIn <= 0) {
-      const bogRpm =
-        racer.gear >= 5 ? 0.60 :
-        racer.gear === 4 ? 0.48 :
-        racer.gear === 3 ? 0.36 :
-        0.28;
-      if (racer.rpm < bogRpm) {
-        const bogSeverity = clamp((bogRpm - racer.rpm) / Math.max(0.12, bogRpm - 0.12), 0, 1);
-        engineWearRate += MANUAL_BOG_WEAR_RATE * bogSeverity * throttleIn;
+      // 2) Bogging / lugging wear: gears 2-5 below the gear's powerband RPM while grounded
+      if (!racer.airborne && !racer.inReverse && racer.gear >= 2 && brakeIn <= 0) {
+        const bogRpm =
+          racer.gear >= 5 ? 0.60 :
+          racer.gear === 4 ? 0.48 :
+          racer.gear === 3 ? 0.36 :
+          0.28;
+        if (racer.rpm < bogRpm) {
+          const bogSeverity = clamp((bogRpm - racer.rpm) / Math.max(0.12, bogRpm - 0.12), 0, 1);
+          engineWearRate += MANUAL_BOG_WEAR_RATE * bogSeverity * throttleIn;
+        }
       }
     }
 
@@ -2252,7 +2369,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // Treated identically to a normal wreck.
   if (!racer.finished && !racer.exploded) {
     const postWaterLevel = track.getWaterLevelAt ? track.getWaterLevelAt(racer.x, racer.y) : -1;
-    const postSubmergedDepth = postWaterLevel >= 0 ? Math.max(0, postWaterLevel - racer.z) : 0;
+    const postOnIce = Boolean(track.iceActive) && track.getSurfaceAt(racer.x, racer.y) === SURFACE_TYPES.WATER;
+    const postSubmergedDepth = (!postOnIce && postWaterLevel >= 0) ? Math.max(0, postWaterLevel - racer.z) : 0;
     const postSubmersion = carHeight > 0 ? postSubmergedDepth / carHeight : 0;
     racer.waterSubmersion = clamp(postSubmersion, 0, 1.5);
     let fatalSubmersion = postSubmergedDepth >= carHeight * 0.5;
@@ -2569,7 +2687,9 @@ export function syncTrailerPose(racer, track, dt = 0, steer = 0) {
   racer.trailerX = hx - Math.cos(racer.trailerHeading) * bed;
   racer.trailerY = hy - Math.sin(racer.trailerHeading) * bed;
   if (track && typeof track.getHeightAt === 'function') {
-    racer.trailerGroundZ = track.getHeightAt(racer.trailerX, racer.trailerY);
+    racer.trailerGroundZ = track.getDriveHeightAt
+      ? track.getDriveHeightAt(racer.trailerX, racer.trailerY)
+      : track.getHeightAt(racer.trailerX, racer.trailerY);
   } else if (!Number.isFinite(racer.trailerGroundZ)) {
     racer.trailerGroundZ = Number.isFinite(racer.groundZ) ? racer.groundZ : 0;
   }
@@ -2595,6 +2715,29 @@ export function trailerWorldPose(racer) {
   return { x, y, heading, groundZ, angle };
 }
 
+/** Collision weight of a car (heavier cars budge less and take less damage). */
+function collisionWeight(spec) {
+  return clamp(spec?.weightFactor ?? 1.0, 0.65, 1.85);
+}
+
+/**
+ * Integrity a car-to-car hit at `closingSpeed` (wu/s along the contact normal) costs the car with
+ * `selfSpec`: 6..27 across ~1..50 MPH, times the other-to-self weight ratio and Impact Armor.
+ * The one formula resolveRacerCollisions applies and the AI predicts a contact with.
+ */
+export function vehicleImpactDamage(selfSpec, otherSpec, closingSpeed) {
+  const baseDamage = clamp(5.65 + Math.max(0, closingSpeed) * 0.182, 6, 27);
+  const impactMit = 1.0 - clamp(selfSpec?.impactArmor ?? 0, 0, 0.70);
+  return baseDamage * clamp(collisionWeight(otherSpec) / collisionWeight(selfSpec), 0.40, 2.25) * impactMit;
+}
+
+/** Speed change (wu/s, along the normal) a car-to-car hit at `closingSpeed` gives the car with `selfSpec`. */
+export function vehicleImpactDeltaV(selfSpec, otherSpec, closingSpeed) {
+  const wSelf = collisionWeight(selfSpec);
+  const wOther = collisionWeight(otherSpec);
+  return (Math.max(0, closingSpeed) * 0.65 + 14) * (2 * (wOther / (wSelf + wOther)));
+}
+
 export function resolveRacerCollisions(racers, particles, collisionEvents = null) {
   // Matches the projected visual SUV footprint (~9.5 world units wide)
   const minDist = 9.5;
@@ -2614,8 +2757,8 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
         const d = Math.sqrt(d2);
         const nx = dx / d;
         const ny = dy / d;
-        const wA = clamp(a.spec.weightFactor ?? 1.0, 0.65, 1.85);
-        const wB = clamp(b.spec.weightFactor ?? 1.0, 0.65, 1.85);
+        const wA = collisionWeight(a.spec);
+        const wB = collisionWeight(b.spec);
         const totalW = wA + wB;
         const shareA = wB / totalW;
         const shareB = wA / totalW;
@@ -2632,35 +2775,26 @@ export function resolveRacerCollisions(racers, particles, collisionEvents = null
         const relNorm = rvx * nx + rvy * ny;
         if (relNorm < 0) {
           const impactSpeed = -relNorm;
-          const impulse = impactSpeed * 0.65 + 14;
-          const impulseA = impulse * (2 * shareA);
-          const impulseB = impulse * (2 * shareB);
+          const impulseA = vehicleImpactDeltaV(a.spec, b.spec, impactSpeed);
+          const impulseB = vehicleImpactDeltaV(b.spec, a.spec, impactSpeed);
           a.vx -= nx * impulseA;
           a.vy -= ny * impulseA;
           b.vx += nx * impulseB;
           b.vy += ny * impulseB;
 
-          // Car-to-car collision integrity damage (scales linearly from 6..27 across ~1..50 MPH closing speed,
-          // multiplied by opponent-to-self weight ratio and Impact Armor mitigation)
-          // Heavier vehicles take less damage; lighter vehicles take more damage.
-          const baseDamage = clamp(5.65 + impactSpeed * 0.182, 6, 27);
-
+          // Car-to-car collision integrity damage (vehicleImpactDamage): heavier vehicles take less.
           let dmgA = 0;
           let dmgB = 0;
 
           if (!a.worldNoDamage && !a.worldDrive && a.collisionDamageCooldown <= 0 && !a.finished) {
-            const impactMitA = 1.0 - clamp(a.spec.impactArmor ?? 0, 0, 0.70);
-            dmgA = baseDamage * clamp(wB / wA, 0.40, 2.25) * impactMitA;
-            dmgA = resolveDamage(a, dmgA, DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
+            dmgA = resolveDamage(a, vehicleImpactDamage(a.spec, b.spec, impactSpeed), DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
             a.collisionDamageCooldown = 0.22;
             a.rumble = Math.max(a.rumble, Math.min(4.2, 1.8 + dmgA * 0.16));
             if (a.integrity < 0) handleIntegrityDepleted(a, particles, DNF_REASONS.IMPACT);
           }
 
           if (!b.worldNoDamage && !b.worldDrive && b.collisionDamageCooldown <= 0 && !b.finished) {
-            const impactMitB = 1.0 - clamp(b.spec.impactArmor ?? 0, 0, 0.70);
-            dmgB = baseDamage * clamp(wA / wB, 0.40, 2.25) * impactMitB;
-            dmgB = resolveDamage(b, dmgB, DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
+            dmgB = resolveDamage(b, vehicleImpactDamage(b.spec, a.spec, impactSpeed), DAMAGE_CAUSES.VEHICLE, DNF_REASONS.IMPACT).applied;
             b.collisionDamageCooldown = 0.22;
             b.rumble = Math.max(b.rumble, Math.min(4.2, 1.8 + dmgB * 0.16));
             if (b.integrity < 0) handleIntegrityDepleted(b, particles, DNF_REASONS.IMPACT);

@@ -15,6 +15,7 @@ import {
   getInstalledPartsForSlot,
   buildOptionSlotCount,
 } from './parts-data.js';
+import { sortSlotLabels } from './part-order.js';
 import {
   GRAVITY,
   RATED_REF_SPEED,
@@ -83,12 +84,21 @@ export function buildReadout(stats, spec) {
   };
   const climb = {};
   const sustainedMph = {};
-  const grip = {};
   for (const [key, surf] of Object.entries(surfaces)) {
     climb[key] = maxClimbGrade(spec, surf);
     sustainedMph[key] = sustainedSpeed(spec, surf, 0, { liftFactor: lift }) * SPEED_TO_MPH;
-    grip[key] = mechGripFor(spec, surf);
   }
+  // Tire tread times driveline, per ground the treads are specialized for.
+  const grip = {
+    paved: mechGripFor(spec, SURFACE_TYPES.PAVEMENT),
+    wet: mechGripFor(spec, SURFACE_TYPES.PAVEMENT, true),
+    track: mechGripFor(spec, SURFACE_TYPES.DIRT_TRACK),
+    dirt: mechGripFor(spec, SURFACE_TYPES.DIRT),
+    grass: mechGripFor(spec, SURFACE_TYPES.GRASS),
+    mud: mechGripFor(spec, SURFACE_TYPES.MUD),
+    rocks: mechGripFor(spec, SURFACE_TYPES.ROCKS),
+    ice: mechGripFor(spec, SURFACE_TYPES.ICE),
+  };
   const crestHoldMph = {};
   for (const r of READOUT_CREST_RADII) {
     const v = crestHoldSpeed(spec, r);
@@ -139,7 +149,9 @@ export function readoutRows(ro) {
     ['Launch', `${ro.launchAccel.toFixed(1)} u/s²`],
     ['Mass / P / T', `${ro.mass.toFixed(2)} / ${ro.power.toFixed(0)} / ${ro.torque.toFixed(0)}`],
     ['CdA / Downforce', `${ro.cda.toFixed(2)} / ${ro.downforce > 0 ? `+${pct(ro.downforceLoadAtTop)} grip @ top` : 'none'}`],
-    ['Grip Paved / Dirt / Mud', `${ro.grip.paved.toFixed(2)} / ${ro.grip.dirt.toFixed(2)} / ${ro.grip.mud.toFixed(2)}`],
+    ['Grip Dry / Wet / Track', `${ro.grip.paved.toFixed(2)} / ${ro.grip.wet.toFixed(2)} / ${ro.grip.track.toFixed(2)}`],
+    ['Grip Dirt / Grass / Mud', `${ro.grip.dirt.toFixed(2)} / ${ro.grip.grass.toFixed(2)} / ${ro.grip.mud.toFixed(2)}`],
+    ['Grip Rocks / Ice', `${ro.grip.rocks.toFixed(2)} / ${ro.grip.ice.toFixed(2)}`],
     ['Cruise Paved / Dirt / Mud', `${mph(ro.sustainedMph.paved)} / ${mph(ro.sustainedMph.dirt)} / ${mph(ro.sustainedMph.mud)} MPH`],
     ['Climb Paved / Dirt / Mud', `${pct(ro.climb.paved)} / ${pct(ro.climb.dirt)} / ${pct(ro.climb.mud)}`],
     ['Brake @60 / @top', `${ro.brakeDecel.at60Mph.toFixed(0)} / ${ro.brakeDecel.atTop.toFixed(0)} u/s²`],
@@ -150,7 +162,7 @@ export function readoutRows(ro) {
 }
 
 /**
- * Why a build would not be legal to ship as a template (AI opponent, premade, benchmark), or []
+ * Why a build would not be legal to ship as a template (the 8 shipped builds), or []
  * when it is: race-ready, within its chassis weight limit, eligible for the class its quality
  * implies, within its chassis's option slots (no duplicates, one trailer), every part's requirements met, stats inside the soft caps, and a finite physics spec.
  * tools/test-build-legality.mjs, Garage Studio's template editor and its save check all use this.
@@ -159,7 +171,7 @@ export function buildLegalityProblems(build, classId = 'STANDARD') {
   const problems = [];
   if (!CHASSIS_CATALOG[build?.chassisId]) return [`unknown chassis ${build?.chassisId}`];
   const st = computeBuildStats(build);
-  if (!st.isRaceReady) problems.push(`not race-ready (missing ${st.missingRequired.join(', ')})`);
+  if (!st.isRaceReady) problems.push(`not race-ready (missing ${sortSlotLabels(st.missingRequired).join(', ')})`);
   if (st.isOverweight) problems.push(`overweight ${st.totalWeight} / ${st.maxWeight} lb`);
   const options = getInstalledPartsForSlot(build, 'options');
   const optionSlots = buildOptionSlotCount(build);

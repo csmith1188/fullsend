@@ -6,9 +6,26 @@
 
 export const BASELINE = 'c89c504';
 export const SEEDS = [1, 7, 42, 1337, 90210];
+/** Frozen builds of the c89c504 baseline (reference-builds.mjs): only for comparisons against it. */
 export const REFERENCE_BUILDS = [
   'benchmark_street_car', 'benchmark_rally_compact', 'benchmark_trail_suv', 'benchmark_lifted_truck',
 ];
+
+/** The 8 shared templates (public/data/vehicle-templates.json), by role: car, compact, SUV, truck. */
+export const MAX_BUILDS = ['ai_magenta', 'ai_violet', 'ai_emerald', 'ai_teal'];
+export const MIN_BUILDS = ['ai_orange', 'ai_silver', 'ai_gold', 'ai_crimson'];
+export const TEMPLATE_BUILDS = [...MAX_BUILDS, ...MIN_BUILDS];
+
+const SHORT_NAMES = {
+  ai_magenta: 'car_max', ai_violet: 'compact_max', ai_emerald: 'suv_max', ai_teal: 'truck_max',
+  ai_orange: 'car_min', ai_silver: 'compact_min', ai_gold: 'suv_min', ai_crimson: 'truck_min',
+};
+/** Column label of a lab build id: 'ai_teal@LOW' -> 'truck_max@LOW'. */
+export function shortBuildName(id) {
+  const [base, quality] = String(id).split('@');
+  const name = SHORT_NAMES[base] || base.replace(/^benchmark_/, '');
+  return quality ? `${name}@${quality}` : name;
+}
 
 /** [min, max]; null means unbounded on that side. `phase` is when the target starts to apply. */
 export const TARGETS = {
@@ -39,6 +56,8 @@ export const TARGETS = {
 
   // --- Phase 4: terrain, damage, gaps ---
   abruptVsFilletedGradeDamage_lowClearance: { phase: 4, range: [3, null] },
+  // Changed in v5.31: judged on abrasion, not total wear. Low cars are meant to take heavy geometry
+  // damage at speed on rough dirt, and they cross rocks too slowly to take any.
   rockVsDirtWear_sameGeometry: { phase: 4, range: [2.5, null] },
   flatFloorCenteringForce_steerZero: { phase: 4, range: [0, 0] },
   routeChoice_timeDifference: { phase: 4, range: [0, 0.05] },

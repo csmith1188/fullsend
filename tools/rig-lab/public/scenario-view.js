@@ -100,21 +100,31 @@ export function initScenarioView({ els, state, mods, getColor, getRate, onFrame 
   }
 
   function settingsFor(sc) {
-    if (!settings[sc.id]) settings[sc.id] = { entryMph: sc.entryMph ?? 0, knob: sc.knob ? sc.knob.value : null };
+    if (!settings[sc.id]) settings[sc.id] = { entryMph: sc.entryMph ?? 0, knob: sc.knob ? sc.knob.value : null, choice: Object.fromEntries((sc.choices || []).map((c) => [c.key, c.value])) };
     return settings[sc.id];
   }
 
   function buildKnobs() {
     const s = settingsFor(scenario);
     const parts = [];
+    for (const c of scenario.choices || []) {
+      const opts = c.options.map((o) => `<option value="${esc(o.value)}"${o.value === s.choice[c.key] ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
+      parts.push(`<label class="knob">${esc(c.label)} <select data-c="${esc(c.key)}">${opts}</select></label>`);
+    }
     if (scenario.entryEditable) {
-      parts.push(`<label class="knob">Entry speed <input type="range" data-k="entryMph" min="5" max="120" step="1" value="${s.entryMph}"><b>${s.entryMph} mph</b></label>`);
+      parts.push(`<label class="knob">Entry speed <input type="range" data-k="entryMph" min="${scenario.entryMin ?? 5}" max="120" step="1" value="${s.entryMph}"><b>${s.entryMph} mph</b></label>`);
     }
     if (scenario.knob) {
       const k = scenario.knob;
       parts.push(`<label class="knob">${esc(k.label)} <input type="range" data-k="knob" min="${k.min}" max="${k.max}" step="${k.step}" value="${s.knob}"><b>${esc(k.fmt(s.knob))}</b></label>`);
     }
     knobs.innerHTML = parts.join('');
+    for (const list of knobs.querySelectorAll('select')) {
+      list.addEventListener('change', () => {
+        s.choice[list.dataset.c] = list.value;
+        schedule();
+      });
+    }
     for (const input of knobs.querySelectorAll('input')) {
       input.addEventListener('input', () => {
         const key = input.dataset.k;
@@ -145,6 +155,7 @@ export function initScenarioView({ els, state, mods, getColor, getRate, onFrame 
       overrides: overrides && state.hasOverrides() ? { ...state.overrides } : null,
       entryMph: scenario.entryEditable ? s.entryMph : scenario.entryMph,
       knob: s.knob,
+      choice: s.choice,
       ghost,
     });
   }

@@ -9,6 +9,11 @@
 import { GRAVITY, LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, LIFT_FACTOR_MAX } from './constants.js';
 import { heightEncodingOf, maxHeightOf, HEIGHT_ENCODINGS } from '../height-codec.js';
 
+/** Ground the car rides on. Ice sits on the water plane; otherwise this is the terrain height. */
+export function contactHeight(track, x, y) {
+  return typeof track.getDriveHeightAt === 'function' ? track.getDriveHeightAt(x, y) : track.getHeightAt(x, y);
+}
+
 export const FOOTPRINT_HALF_LENGTH = 4.75;
 export const FOOTPRINT_HALF_WIDTH = 2.5;
 // Ground steeper than this between neighbouring samples is a ledge, wall or drop, not something a
@@ -19,16 +24,17 @@ export const SUPPORT_TOLERANCE = 2.0;     // wu of second difference the support
 export const SUPPORT_LEVELS = 12;         // ...capped at this many height levels (16-bit maps: ~0.02 wu)
 export const AXLE_PROBE = 3.0;             // half-span of the per-axle curvature probe (wu)
 
-// Suspension and clearance, from the Lift stat (0..1). World units / g.
-export const ROUGH_ABSORB_BASE = 0.35;     // residual amplitude the suspension soaks at Lift 0
-export const ROUGH_ABSORB_LIFT = 0.9;      // + per unit Lift
+// Suspension and clearance, from the Lift stat (0..1). World units / g. The bases are low and the Lift
+// terms steep on purpose: Lift around 0.9-1.0 takes what it always did, Lift 0 has little to spare.
+export const ROUGH_ABSORB_BASE = 0.15;     // residual amplitude the suspension soaks at Lift 0
+export const ROUGH_ABSORB_LIFT = 1.05;     // + per unit Lift
 export const ROUGH_DAMAGE = 9;             // integrity/s per wu of excess amplitude at 100 wu/s
-export const BOTTOM_CAP_BASE = 2.5;        // compression the suspension takes at Lift 0 (x g)
-export const BOTTOM_CAP_LIFT = 3.5;        // + per unit Lift
+export const BOTTOM_CAP_BASE = 1.5;        // compression the suspension takes at Lift 0 (x g)
+export const BOTTOM_CAP_LIFT = 4.5;        // + per unit Lift
 export const BOTTOM_DAMAGE = 25;           // integrity/s per g of excess compression
-export const CLEARANCE_BASE = 0.3;         // belly clearance at Lift 0 (wu)
-export const CLEARANCE_LIFT = 0.5;         // + per unit Lift
-export const SCRAPE_DAMAGE = 12;           // integrity/s per wu of belly contact at 100 wu/s
+export const CLEARANCE_BASE = 0.15;        // belly clearance at Lift 0 (wu)
+export const CLEARANCE_LIFT = 0.65;        // + per unit Lift
+export const SCRAPE_DAMAGE = 18;           // integrity/s per wu of belly contact at 100 wu/s
 export const ABRASION_DAMAGE = 2.8;        // integrity/s at 100 wu/s for abrasion 1.0 (rocks)
 export const FLANK_PROBE = 3.5;            // how far ahead (along travel) a flank is looked for
 export const FLANK_SAFE_SPEED = 32;        // speed into a flank that costs nothing
@@ -76,7 +82,7 @@ export function sampleFootprint(track, x, y, fx, fy, rx, ry, out = {}) {
   let k = 0;
   for (let i = -1; i <= 1; i++) {
     for (let j = -1; j <= 1; j++) {
-      h[k++] = track.getHeightAt(x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
+      h[k++] = contactHeight(track, x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
     }
   }
   const rowR = (h[0] + h[1] + h[2]) / 3; // rear
@@ -150,7 +156,7 @@ export function supportHeightAt(track, x, y, fx, fy) {
   let k = 0;
   for (let i = -1; i <= 1; i++) {
     for (let j = -1; j <= 1; j++) {
-      h[k++] = track.getHeightAt(x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
+      h[k++] = contactHeight(track, x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
     }
   }
   return supportOf(h, supportCap(heightQuantum(track)));
@@ -268,14 +274,14 @@ export function sweepFace(track, x0, y0, x1, y1, z, climbSlope, step = FACE_STEP
     const s = ds * i;
     const x = x0 + ux * s;
     const y = y0 + uy * s;
-    const h = track.getHeightAt(x, y);
+    const h = contactHeight(track, x, y);
     // Reference FLANK_PROBE behind along the path (the body itself near the start).
     const back = s - FLANK_PROBE;
-    const ref = back <= 0 ? z : track.getHeightAt(x0 + ux * back, y0 + uy * back);
+    const ref = back <= 0 ? z : contactHeight(track, x0 + ux * back, y0 + uy * back);
     if ((h - ref - q) / FLANK_PROBE > climbSlope) {
       const reach = Math.max(0, Math.min(dist, ds * (i - 1) - FACE_LEAD));
-      const gx = track.getHeightAt(x + 1.5, y) - track.getHeightAt(x - 1.5, y);
-      const gy = track.getHeightAt(x, y + 1.5) - track.getHeightAt(x, y - 1.5);
+      const gx = contactHeight(track, x + 1.5, y) - contactHeight(track, x - 1.5, y);
+      const gy = contactHeight(track, x, y + 1.5) - contactHeight(track, x, y - 1.5);
       const g = Math.hypot(gx, gy);
       return { x: x0 + ux * reach, y: y0 + uy * reach, nx: g > 1e-9 ? -gx / g : -ux, ny: g > 1e-9 ? -gy / g : -uy };
     }
@@ -287,10 +293,10 @@ export function flankContact(track, x, y, z, dx, dy, climbSlope) {
   const q = heightQuantum(track);
   const px = x + dx * FLANK_PROBE;
   const py = y + dy * FLANK_PROBE;
-  const step = (track.getHeightAt(px, py) - z - q) / FLANK_PROBE;
+  const step = (contactHeight(track, px, py) - z - q) / FLANK_PROBE;
   if (!(step > climbSlope)) return null;
-  const gx = track.getHeightAt(px + 1.5, py) - track.getHeightAt(px - 1.5, py);
-  const gy = track.getHeightAt(px, py + 1.5) - track.getHeightAt(px, py - 1.5);
+  const gx = contactHeight(track, px + 1.5, py) - contactHeight(track, px - 1.5, py);
+  const gy = contactHeight(track, px, py + 1.5) - contactHeight(track, px, py - 1.5);
   const g = Math.hypot(gx, gy);
   if (g < 1e-9) return { nx: -dx, ny: -dy, step };
   return { nx: -gx / g, ny: -gy / g, step };

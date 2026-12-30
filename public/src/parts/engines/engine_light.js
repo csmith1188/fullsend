@@ -7,6 +7,9 @@ export default {
   "baseCost": 520,
   "weight": 310,
   "complexity": 1,
+  "capabilities": {
+    "engineSound": "inline4"
+  },
   "effects": {
     "handling": 1,
     "power": 2,

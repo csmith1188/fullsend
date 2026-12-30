@@ -502,8 +502,11 @@
         <div class="field-group">
           <label class="field-label">Test Garage Preset</label>
           <div class="input-row">
-            <button type="button" id="unlock-test-garage-btn" class="secondary">
-              Unlock All 5 Garages &amp; Fill Test Builds
+            <button type="button" class="secondary" data-test-garage-role="max">
+              Load Maximized Builds
+            </button>
+            <button type="button" class="secondary" data-test-garage-role="min">
+              Load Minimized Builds
             </button>
             <input
               type="number"
@@ -516,7 +519,7 @@
             />
           </div>
           <div class="hint" style="margin-top:6px;">
-            Unlocks all 5 garage bays and replaces current vehicles with the starter Ford Explorer plus the 4 test builds (Street Car, Rally Compact, Trail SUV, Lifted Truck). Leave Formbar ID blank for your account, or enter a Formbar ID to apply it to that user instead.
+            Unlocks all 5 garage bays and replaces current vehicles with the starter Jeep Cherokee plus 4 builds, one per chassis. <strong>Maximized</strong> plays to each chassis' strengths: <%= testGarageBuildNames.max %>. <strong>Minimized</strong> shores up its weaknesses for other types of driving: <%= testGarageBuildNames.min %>. Leave Formbar ID blank for your account, or enter a Formbar ID to apply it to that user instead.
           </div>
           <div id="test-garage-status" class="status-box" role="status" aria-live="polite"></div>
         </div>
@@ -552,7 +555,7 @@
     const quizBypassEnabledEl = document.getElementById('quiz-bypass-enabled');
     const teacherMoneyEl = document.getElementById('teacher-money');
     const teacherMoneyFormbarIdEl = document.getElementById('teacher-money-formbar-id');
-    const unlockTestGarageBtn = document.getElementById('unlock-test-garage-btn');
+    const testGarageBtns = Array.from(document.querySelectorAll('button[data-test-garage-role]'));
     const testGarageFormbarIdEl = document.getElementById('test-garage-formbar-id');
     const testGarageStatusEl = document.getElementById('test-garage-status');
     const testUrlBtn = document.getElementById('test-url-btn');
@@ -774,24 +777,26 @@
       });
     });
 
-    unlockTestGarageBtn.addEventListener('click', async () => {
+    testGarageBtns.forEach((btn) => btn.addEventListener('click', async () => {
+      const role = btn.getAttribute('data-test-garage-role');
+      const roleLabel = role === 'max' ? 'maximized' : 'minimized';
       const targetFormbarId = testGarageFormbarIdEl.value.trim();
       const targetLabel = targetFormbarId
         ? ('Formbar ID #' + targetFormbarId + "'s current vehicles")
         : 'your current vehicles';
       const confirmed = window.confirm(
-        'Unlock all 5 garage bays and replace ' + targetLabel + ' with the starter Ford Explorer and all 4 test builds?'
+        'Unlock all 5 garage bays and replace ' + targetLabel + ' with the starter Jeep Cherokee and the 4 ' + roleLabel + ' builds?'
       );
       if (!confirmed) return;
 
-      unlockTestGarageBtn.disabled = true;
+      testGarageBtns.forEach((b) => { b.disabled = true; });
       clearBox(testGarageStatusEl);
       try {
         const resp = await fetch('/api/teacher/unlock-test-garage', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
-          body: JSON.stringify({ targetFormbarId }),
+          body: JSON.stringify({ targetFormbarId, role }),
         });
         if (resp.status === 401) {
           window.location.href = '/login';
@@ -809,15 +814,15 @@
           testGarageStatusEl,
           'ok',
           'Unlocked all ' + data.garageBays + ' garage bays for ' + who + ' and loaded ' +
-          (data.builds || []).length + ' builds: ' + names +
+          (data.builds || []).length + ' builds (' + roleLabel + '): ' + names +
           '. Reload the game tab if it is already open.'
         );
       } catch (err) {
         setBox(testGarageStatusEl, 'err', err.message || 'Could not unlock test garage.');
       } finally {
-        unlockTestGarageBtn.disabled = false;
+        testGarageBtns.forEach((b) => { b.disabled = false; });
       }
-    });
+    }));
 
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();

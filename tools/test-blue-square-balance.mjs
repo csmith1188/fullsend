@@ -1,4 +1,4 @@
-// Headless balance test for 4 vehicle build archetypes across all 5 Blue Square Cup maps.
+// Headless balance test for the 8 vehicle templates across all 5 Blue Square Cup maps.
 // Uses the exact runtime Track, Parts/Build calculator, Physics, and AI modules.
 
 import fs from 'fs';
@@ -11,7 +11,7 @@ import { getMapsByCup, SURFACE_TYPES } from '../public/src/track-data.js';
 import { Track } from '../public/src/track.js';
 import { decodeTrackHeight } from '../public/src/height-codec.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
-import { getTemplatesByGroup, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
+import { TEMPLATE_CHASSIS_ORDER, getTemplateByRole, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
 import { createRacer, MANUAL_BOOST_WEAR_RATE } from '../public/src/physics.js';
 import { stepWorld } from '../public/src/sim/world-step.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
@@ -116,11 +116,12 @@ function loadTrack(mapDef) {
   return new Track(trackSurface, trackHeight, mapDef);
 }
 
-// 4 Distinct Build Archetypes loaded from public/data/vehicle-templates.json (group === 'benchmark')
-const TEST_BUILDS = getTemplatesByGroup('benchmark').map((tpl, idx) => {
+// The maximized and minimized build of every chassis (public/data/vehicle-templates.json)
+const CHASSIS_LABEL = { cars: 'CAR', compact_2dr: 'COMPACT', suv_4dr: 'SUV', truck: 'TRUCK' };
+const TEST_BUILDS = TEMPLATE_CHASSIS_ORDER.flatMap((ch) => ['max', 'min'].map((role) => getTemplateByRole(ch, role))).map((tpl) => {
   const build = instantiateTemplateBuild(tpl);
   return {
-    label: tpl.label || `${idx + 1}. ${tpl.name}`,
+    label: `${CHASSIS_LABEL[tpl.chassisId]} ${tpl.role.toUpperCase()}`,
     desc: tpl.desc || tpl.name,
     chassisId: build.chassisId,
     chassisQuality: build.chassisQuality,
@@ -254,7 +255,7 @@ for (const b of TEST_BUILDS) {
 // 2. Run across all 5 Blue Square Cup maps
 const blueMaps = getMapsByCup('blue-square');
 const cupTotals = TEST_BUILDS.map(() => ({ totalTime: 0, finishes: 0, wrecks: 0, points: 0, wins: 0 }));
-const CUP_PTS = [10, 6, 4, 2];
+const CUP_PTS = [10, 8, 6, 5, 4, 3, 2, 1];
 
 for (const mapDef of blueMaps) {
   console.log(`\n=== ${mapDef.name} (${mapDef.badge}) | par ${mapDef.parTime}s ===`);

@@ -20,6 +20,9 @@ export const BANK_FULL_RADIUS = 240;      // turn radius (wu) that reaches full 
 export const BANK_MAX_SLOPE = 0.5;        // floor cross slope cap (~27 deg), well under FOLLOW_SLOPE
 export const WALL_BAND = 9;               // px of WALL beyond wallOffset when Add walls is on (stamp)
 
+/** Slack at the band's edges, so the grade and the paint stamp put a pixel exactly on one in the same ring. */
+export const BAND_EDGE_EPS = 1e-6;
+
 // Mirrors of physics constants (public/src/sim/terrain-contact.js, constants.js). The road-grade
 // test asserts they still match.
 export const PHYS_FOLLOW_SLOPE = 0.85;
@@ -339,13 +342,13 @@ export const REGION = Object.freeze({ NONE: 0, FLOOR: 1, BLEND: 2, BAND: 3 });
  * Graded height for one pixel.
  *   s, d, side   arc position of the nearest centreline point, distance to it, side (+1 = +normal)
  *   hw, wo       half width and wall offset there (wallOffset measured from the centreline)
- *   srcH         source (original) height at this pixel
- *   rimH         source height just beyond the WALL band on this side (the band's anchor)
+ *   srcH         terrain height the shoulder blends out to at this pixel
+ *   groundH      bare ground under this pixel (srcH, without any wall already standing there)
  *   addWalls     raise the WALL band beyond wo
- *   wallHeight   WALL_HEIGHT
+ *   wallHeight   rise of the WALL band above groundH, whatever the road or other walls do
  * Returns { region, h } (h undefined for REGION.NONE).
  */
-export function gradedHeight(profile, s, d, side, hw, wo, srcH, rimH, addWalls, wallHeight, out = {}) {
+export function gradedHeight(profile, s, d, side, hw, wo, srcH, groundH, addWalls, wallHeight, out = {}) {
   const road = profileAt(profile, profile.road, s);
   const sigma = profileAt(profile, profile.sigma, s);
   if (d <= hw) {
@@ -355,15 +358,20 @@ export function gradedHeight(profile, s, d, side, hw, wo, srcH, rimH, addWalls, 
   }
   const edge = road + side * hw * sigma;
   const span = wo - hw;
-  if (d < wo && span > 0.5) {
+  if (d <= wo + BAND_EDGE_EPS) {
+    if (span <= 0.5) {
+      out.region = REGION.NONE;
+      out.h = undefined;
+      return out;
+    }
     const f = smoothstep01((d - hw) / span);
     out.region = REGION.BLEND;
     out.h = edge + (srcH - edge) * f;
     return out;
   }
-  if (addWalls && d <= wo + WALL_BAND) {
+  if (addWalls && d <= wo + WALL_BAND + BAND_EDGE_EPS) {
     out.region = REGION.BAND;
-    out.h = Math.max(edge, rimH) + wallHeight;
+    out.h = groundH + wallHeight;
     return out;
   }
   out.region = REGION.NONE;

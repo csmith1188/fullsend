@@ -18,6 +18,7 @@ import {
 import { buildDummyCars } from './dummy-cars.js';
 import { buildFlagPoles } from './flag-poles.js';
 import { buildLightPosts } from './light-posts.js';
+import { buildFloodLevelMap, isMudPixel, weatherHasFlood } from './flood-water.js';
 import { minLaunchSpeedToClear } from './sim/jump-predictor.js';
 
 const STRUCTURE_GRID_CELL = 32;
@@ -36,6 +37,12 @@ export class Track {
     this.wallSeamsRepaired = this._repairWallSeams();
     this.mudData = trackMud ? trackMud.data : null;
     this.isRain = Boolean(this.mudData);
+    // Flood water painted in the mud layer: on only in storms and snow storms (setWeather).
+    // While it is on, waterLevelMap holds pools + flood and baseWaterLevelMap the pools alone.
+    this.floodActive = false;
+    this.baseWaterLevelMap = null;
+    this._floodCache = null;
+    this.setWeather('clear');
     this.heightValues = trackHeight ? trackHeight.values : null;
     this.heightW = trackHeight ? trackHeight.width : this.width;
     this.heightH = trackHeight ? trackHeight.height : this.height;
@@ -125,7 +132,9 @@ export class Track {
       this._extractScenery(trackScenery);
     }
     this._scanRouteStrips();
-    this.jumps = this._detectJumps();
+    // Jumps per ground: open water (a pool is a gap) and frozen (setWeather swaps to the ice list).
+    this._jumpsByGround = { open: this._detectJumps(false) };
+    this.jumps = this._jumpsByGround.open;
 
     // Structures are seated on the raw terrain after jumps/scenery/water are derived from it.
     this.structures = [];
@@ -191,6 +200,9 @@ export class Track {
    * the wall, an invisible kill line a car meets when it scrapes or bounces off the wall. Real
    * out-of-bounds areas are wide bands and are left alone. Runs once, in place, before anything
    * else reads the surface, so every consumer (physics, AI, online server, track digest) agrees.
+   * Repairs go into the Track's own copy, never the caller's buffer: the browser shares one
+   * decoded bundle across every Track of a map (dry and rain, raced again), and the repair is
+   * not idempotent, so writing into the shared pixels made the next Track differ from the server's.
    * Returns the number of pixels repaired.
    */
   _repairWallSeams() {
@@ -238,14 +250,18 @@ export class Track {
         if (oob <= SEAM_MAX_OOB && wall > 0 && free >= 0) fixes.push(y * w + x, free);
       }
     }
+    if (fixes.length === 0) return 0;
+    const own = new Uint8Array(d.length);
+    own.set(d);
     for (let k = 0; k < fixes.length; k += 2) {
       const to = fixes[k] * 4;
       const from = fixes[k + 1] * 4;
-      d[to] = d[from];
-      d[to + 1] = d[from + 1];
-      d[to + 2] = d[from + 2];
-      d[to + 3] = d[from + 3];
+      own[to] = d[from];
+      own[to + 1] = d[from + 1];
+      own[to + 2] = d[from + 2];
+      own[to + 3] = d[from + 3];
     }
+    this.surfaceData = own;
     return fixes.length / 2;
   }
 
@@ -540,7 +556,7 @@ export class Track {
    * Works generally for overpass ramps, wall jumps, chasm gaps, and cliff drop-offs without
    * hardcoding map IDs. Also identifies intersecting underpass spline passes for go-around recovery.
    */
-  _detectJumps() {
+  _detectJumps(frozen = false) {
     const pts = this.spline;
     const n = pts.length;
     if (!n || !this.heightValues) return [];
@@ -549,7 +565,10 @@ export class Track {
     const surf = new Array(n);
     const cumDist = new Float32Array(n + 1);
     for (let i = 0; i < n; i++) {
-      h[i] = this.getHeightAt(pts[i].x, pts[i].y);
+      // Raw terrain (structures are seated after this), at a frozen pool's surface when frozen.
+      const ground = this.getTerrainHeightAt(pts[i].x, pts[i].y);
+      const wl = frozen ? this.getWaterLevelAt(pts[i].x, pts[i].y) : -1;
+      h[i] = wl > ground ? wl : ground;
       surf[i] = this.getSurfaceAt(pts[i].x, pts[i].y);
       const next = pts[(i + 1) % n];
       cumDist[i + 1] = cumDist[i] + Math.hypot(next.x - pts[i].x, next.y - pts[i].y);
@@ -1002,6 +1021,61 @@ export class Track {
     return wl > terrainH ? wl - terrainH : 0;
   }
 
+  /** Race weather for ice, snow-storm driving, and wet pavement. Snow keeps the mud overlay but is not rain. */
+  setWeather(weatherId) {
+    const id = String(weatherId || 'clear');
+    this.weather = id;
+    this.iceActive = id === 'snow' || id === 'snowstorm';
+    this.snowStorm = id === 'snowstorm';
+    if (this.iceActive || !this.mudData) this.isRain = false;
+    else if (id === 'rain' || id === 'storm') this.isRain = true;
+    this._applyFlood(weatherHasFlood(id));
+    // Frozen pools are road, not gaps: the AI's jump list follows the ground (built on first use).
+    if (this._jumpsByGround) {
+      const g = this.iceActive ? (this.floodActive ? 'iceFlood' : 'ice') : 'open';
+      if (!this._jumpsByGround[g]) this._jumpsByGround[g] = this._detectJumps(this.iceActive);
+      this.jumps = this._jumpsByGround[g];
+    }
+  }
+
+  /** Swap waterLevelMap between the scenery pools alone and pools + painted flood water. */
+  _applyFlood(wanted) {
+    if (this.floodActive) {
+      this.waterLevelMap = this.baseWaterLevelMap;
+      this.baseWaterLevelMap = null;
+      this.floodActive = false;
+    }
+    if (!wanted || !this.mudData || !this.heightValues) return;
+    const base = this.waterLevelMap;
+    let cache = this._floodCache;
+    if (!cache || cache.mudData !== this.mudData || cache.base !== base) {
+      const direct = this.heightW === this.width && this.heightH === this.height;
+      const heightAt = direct
+        ? (idx) => this.heightValues[idx]
+        : (idx, x, y) => this.getTerrainHeightAt(x, y);
+      cache = {
+        mudData: this.mudData,
+        base,
+        levels: buildFloodLevelMap(this.mudData, this.width, this.height, heightAt, base),
+      };
+      this._floodCache = cache;
+    }
+    if (!cache.levels) return;
+    this.baseWaterLevelMap = base;
+    this.waterLevelMap = cache.levels;
+    this.floodActive = true;
+  }
+
+  /**
+   * Height the car rides on. Ice raises a water pool to its plane; everything else is getHeightAt.
+   */
+  getDriveHeightAt(x, y) {
+    const ground = this.getHeightAt(x, y);
+    if (!this.iceActive) return ground;
+    const wl = this.getWaterLevelAt ? this.getWaterLevelAt(x, y) : -1;
+    return wl > ground ? wl : ground;
+  }
+
   /**
    * Look up the surface type at world coordinates (x, y) from assets/track-surface.png.
    */
@@ -1025,7 +1099,7 @@ export class Track {
       const wl = this.waterLevelMap[iy * this.width + ix];
       if (wl >= 0 && wl > this.getHeightAt(x, y)) return SURFACE_TYPES.WATER;
     }
-    if (this.mudData && this.mudData[idx + 3] > 128) return SURFACE_TYPES.MUD;
+    if (this.mudData && isMudPixel(this.mudData, idx)) return SURFACE_TYPES.MUD;
     if (r > 200 && g > 120 && b < 60) return SURFACE_TYPES.DIRT;
     if (r > 155 && r <= 200 && g > 70 && g <= 130 && b < 50) return SURFACE_TYPES.DIRT_TRACK;
     if (r > 90 && r < 180 && g > 150 && b < 80) return SURFACE_TYPES.GRASS;
@@ -1305,4 +1379,29 @@ export class Track {
   getSize() {
     return this.width;
   }
+}
+
+/**
+ * Surface the car actually drives on. getSurfaceAt stays the original surface:
+ * snow and snow storms turn water into ice, and a snow storm turns every other
+ * drivable surface into mud. Walls and out-of-bounds stay themselves.
+ */
+export function driveSurfaceFor(track, surface) {
+  if (!track || !surface) return surface;
+  if (track.iceActive && surface === SURFACE_TYPES.WATER) return SURFACE_TYPES.ICE;
+  if (!track.snowStorm) return surface;
+  if (
+    surface === SURFACE_TYPES.WALL
+    || surface === SURFACE_TYPES.OUT_OF_BOUNDS
+    || surface === SURFACE_TYPES.WATER
+    || surface === SURFACE_TYPES.ICE
+  ) {
+    return surface;
+  }
+  return SURFACE_TYPES.MUD;
+}
+
+export function driveSurfaceAt(track, x, y) {
+  if (!track || typeof track.getSurfaceAt !== 'function') return SURFACE_TYPES.OFFROAD;
+  return driveSurfaceFor(track, track.getSurfaceAt(x, y));
 }

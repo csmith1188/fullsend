@@ -26,9 +26,10 @@ import { createRacer, handleIntegrityDepleted } from '../public/src/physics.js';
 import {
   VEHICLE_TEMPLATES,
   getTemplatesByGroup,
-  buildPremadeTemplatesMatrix,
+  getTemplatesByRole,
   instantiateTemplateBuild,
 } from '../public/src/vehicle-templates.js';
+import { isTeacherGarageRole, makeStarterBuild, makeTeacherTestGarageBuilds } from '../server/player-service.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CSV_PATH = path.resolve(__dirname, '../public/data/parts.csv');
@@ -70,12 +71,19 @@ const PHASE7_POWER_TORQUE_RESPEC = new Set([
   'drivetrain_awd', 'drivetrain_4wd_tcase', 'drivetrain_4wd_select', 'opt_lockers',
   'tires_28', 'tires_36', 'tires_40',
 ]);
-// Parts added after the legacy CSV (Phase 7 downforce parts).
-const POST_CSV_PARTS = new Set(['opt_spoiler', 'opt_side_skirts']);
+// Parts added after the legacy CSV (Phase 7 downforce parts, the classic exhaust).
+// and the tire treads that fill the 4 x 4 size / tread grid around the four legacy tires.
+const POST_CSV_PARTS = new Set([
+  'opt_spoiler', 'opt_side_skirts', 'opt_exhaust',
+  'tires_28_rally', 'tires_28_mud', 'tires_28_crawler',
+  'tires_32_street', 'tires_32_mud', 'tires_32_crawler',
+  'tires_36_street', 'tires_36_rally', 'tires_36_crawler',
+  'tires_40_street', 'tires_40_rally', 'tires_40_mud',
+]);
 
 // 1. Parity with legacy parts.csv (+ inventory-only mechanic tools)
-test('All 67 parts auto-discovered; legacy parts.csv values still match', () => {
-  assert.equal(PARTS_LIST.length, 67, 'Expected 67 parts (60 vehicle + 3 tools + 3 trailers + 1 crate)');
+test('All 73 parts auto-discovered; legacy parts.csv values still match', () => {
+  assert.equal(PARTS_LIST.length, 73, 'Expected 73 parts (66 vehicle + 3 tools + 3 trailers + 1 crate)');
   const toolParts = PARTS_LIST.filter((p) => p.slot === 'tool');
   assert.equal(toolParts.length, 3, 'Expected 3 mechanic tools');
   for (const tool of toolParts) {
@@ -88,7 +96,7 @@ test('All 67 parts auto-discovered; legacy parts.csv values still match', () => 
     const lines = raw.split(/\r?\n/).filter((l) => l.trim());
     const headers = parseCsvLine(lines[0]).map((h) => h.trim());
     // CSV covers vehicle parts only; tools are module-only.
-    assert.equal(lines.length - 1, 58, 'Expected 58 legacy CSV vehicle parts');
+    assert.equal(lines.length - 1, 51, 'Expected 51 legacy CSV vehicle parts');
 
     for (let i = 1; i < lines.length; i++) {
       const cols = parseCsvLine(lines[i]);
@@ -136,7 +144,7 @@ test('Disc and drum brake modules compute exact quality-scaled brake factors via
 
 // 3. Special option hooks: Snorkel, Light Bar, La Cucaracha Horn
 test('Snorkel, Light Bar, and La Cucaracha Horn work via plugin hooks & capabilities', () => {
-  const tpl = getTemplatesByGroup('benchmark')[0];
+  const tpl = getTemplatesByRole('max')[0];
   const build = instantiateTemplateBuild(tpl, 'STANDARD');
   build.parts.options.push(
     { partId: 'opt_snorkel', quality: 'STANDARD', broken: false },
@@ -280,16 +288,36 @@ test('checkPartRequirements enforces chassisIds and minQuality', () => {
 });
 
 // 7. Shared Vehicle Templates integrity
-test('Shared vehicle-templates.json loads all AI, Premade, and Benchmark groups', () => {
-  assert.ok(VEHICLE_TEMPLATES.length >= 24, 'Expected at least 24 templates');
+test('Shared vehicle-templates.json ships 8 templates: a maximized and a minimized build per chassis', () => {
+  const shipped = VEHICLE_TEMPLATES.filter((t) => t.group !== 'custom');
+  assert.equal(shipped.length, 8);
+  assert.equal(getTemplatesByGroup('ai').length, 8);
   assert.equal(Object.keys(AI_BUILD_TEMPLATES).length, 8);
-  const premades = buildPremadeTemplatesMatrix();
-  for (const ch of ['cars', 'compact_2dr', 'suv_4dr', 'truck']) {
-    for (const q of ['LOW', 'STANDARD', 'HIGH']) {
-      assert.ok(premades[ch] && premades[ch][q], `Missing premade ${ch}/${q}`);
-    }
+  for (const role of ['max', 'min']) {
+    assert.deepEqual(getTemplatesByRole(role).map((t) => t.chassisId), ['cars', 'compact_2dr', 'suv_4dr', 'truck'], role);
   }
-  assert.equal(getTemplatesByGroup('benchmark').length, 4);
+  // Named after the AI driver who races it.
+  for (const tpl of shipped) assert.equal(tpl.name, VEHICLES.find((v) => v.id === tpl.id)?.name, tpl.id);
+  // The race AI never shifts, so every template needs an automatic gearbox.
+  for (const tpl of shipped) assert.equal(computeBuildStats(instantiateTemplateBuild(tpl)).transmissionMode, 'AUTO', tpl.id);
+});
+
+test('Teacher test garage: the Jeep Cherokee starter plus the four builds of the chosen role', () => {
+  assert.equal(makeStarterBuild().name, 'JEEP CHEROKEE');
+  for (const role of ['max', 'min']) {
+    const builds = makeTeacherTestGarageBuilds(role);
+    const templates = getTemplatesByRole(role);
+    assert.deepEqual(builds.map((b) => b.name), ['JEEP CHEROKEE', ...templates.map((t) => t.name)]);
+    templates.forEach((tpl, i) => {
+      const parts = builds[i + 1].parts;
+      for (const [slot, partId] of Object.entries(tpl.required)) assert.equal(parts[slot].partId, partId, `${tpl.id} ${slot}`);
+      assert.deepEqual(parts.options.map((o) => o.partId), tpl.options, `${tpl.id} options`);
+    });
+  }
+  for (const bad of [undefined, null, '', 'MAX', 'benchmark']) {
+    assert.equal(isTeacherGarageRole(bad), false);
+    assert.throws(() => makeTeacherTestGarageBuilds(bad));
+  }
 });
 
 // 8. Broken part mid-race detaches hooks cleanly

@@ -240,6 +240,7 @@ export function rearBrakeGripLimit(mass, peakGrip, normalScale = 1) {
 import { BASE_GEAR_RATIOS } from './constants.js';
 
 const gearTableCache = new Map();
+const specGearTables = new WeakMap();
 
 /**
  * Gear table for a spec: the base ratios scaled by final drive (all gears), low range (1st) and the
@@ -252,6 +253,9 @@ export function gearTable(spec) {
   const tg = Number.isFinite(spec?.mechTopGear) ? spec.mechTopGear : 1;
   const top = clamp(Math.round(spec?.maxGears ?? BASE_GEAR_RATIOS.length), 1, BASE_GEAR_RATIOS.length);
   if (fd === 1 && lr === 1 && tg === 1) return BASE_GEAR_RATIOS;
+  // Per spec object first (the hot path: no key string), checked against the inputs it was made from.
+  const own = spec && typeof spec === 'object' ? specGearTables.get(spec) : null;
+  if (own && own.fd === fd && own.lr === lr && own.tg === tg && own.top === top) return own.table;
   const key = `${fd}|${lr}|${tg}|${top}`;
   let table = gearTableCache.get(key);
   if (!table) {
@@ -261,6 +265,7 @@ export function gearTable(spec) {
     }));
     gearTableCache.set(key, table);
   }
+  if (spec && typeof spec === 'object') specGearTables.set(spec, { fd, lr, tg, top, table });
   return table;
 }
 

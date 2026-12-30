@@ -7,7 +7,6 @@ import { SPRITE_SHEET } from './config.js';
 import { createTintedSpriteSheet } from './assets.js';
 import {
   ALL_SLOTS,
-  REQUIRED_SLOTS,
   PARTS_CATALOG,
   computeBuildStats,
   getBuildColorIdx,
@@ -17,6 +16,7 @@ import {
   PART_GARAGE_SPACE,
   LIVERY_COLORS,
 } from './parts-data.js';
+import { SLOT_DISPLAY_ORDER } from './part-order.js';
 import { computeBuildStatsWithCargo } from './cargo.js';
 import { MINIVAN_COLOR } from './world-drive.js';
 
@@ -28,7 +28,7 @@ export class GarageController {
     this.store = playerStore;
     this.callbacks = callbacks; // { onBuildChange, onNotice, onRequestSkillCheck }
 
-    this.selectedSlotKey = REQUIRED_SLOTS[0].key;
+    this.selectedSlotKey = SLOT_DISPLAY_ORDER[0];
     this.viewOnly = false;
     this.inspectedListing = null;
     this.previewBuildIdx = null;

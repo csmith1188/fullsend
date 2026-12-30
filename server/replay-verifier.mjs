@@ -46,7 +46,7 @@ const trackDigestCache = new WeakMap();
  */
 export function stampTrackDigest(descriptor) {
   if (!descriptor || !descriptor.mapId) return descriptor;
-  const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
+  const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain), descriptor.weather);
   if (!track) return descriptor;
   let digest = trackDigestCache.get(track);
   if (digest === undefined) {
@@ -149,7 +149,7 @@ export function replaySinglePlayerRace({
         aiVehicleIds,
       });
 
-  const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
+  const track = loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain), descriptor.weather);
   const trackDigest = computeTrackBufferDigest(track);
   // A stored session must have been made under these exact rules and this exact track.
   const compat = checkSimCompat({ clientCompat: compatHash, descriptor, track });
@@ -410,6 +410,7 @@ export function replaySinglePlayerRace({
     roundPoints: r.exploded ? 0 : (TOURNAMENT_POINTS[r.rank - 1] || 0),
     extrapolated: Boolean(r.extrapolated),
     brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
+    pitRepairedUids: Array.isArray(r.pitRepairedUids) ? [...r.pitRepairedUids] : [],
   });
 
   return {
@@ -522,7 +523,7 @@ function* auditSteps({
       };
     }
 
-    const resolvedTrack = track || loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain));
+    const resolvedTrack = track || loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain), descriptor.weather);
     const sim = createRaceSimulation(descriptor, resolvedTrack);
     if (!sim.ok) {
       return {

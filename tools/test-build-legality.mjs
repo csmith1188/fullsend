@@ -1,4 +1,4 @@
-// Every shipped build is legal: the shared templates (AI opponents, premades, benchmarks) and the
+// Every shipped build is legal: the shared templates (two per chassis, in every quality) and the
 // starter are race-ready, within their chassis weight limit, eligible for the class their quality
 // implies, and produce a finite physics spec inside the stat soft caps.
 //
@@ -16,11 +16,11 @@ const { makeStarterBuild, generateFaceSpaceListing, validateGarageActionOnState 
 
 const builds = labBuilds(sim);
 builds.player_starter = makeStarterBuild();
-const qualityOf = Object.fromEntries(templates.getAllTemplates().map((t) => [t.id, t.quality || 'STANDARD']));
+const qualityOf = (id) => id.split('@')[1] || templates.getTemplateById(id)?.quality || 'STANDARD';
 let checked = 0;
 
 for (const [id, build] of Object.entries(builds)) {
-  const problems = buildLegalityProblems(build, qualityOf[id] || 'STANDARD');
+  const problems = buildLegalityProblems(build, qualityOf(id));
   assert.deepEqual(problems, [], `${id}: ${problems.join('; ')}`);
   checked += 1;
 }

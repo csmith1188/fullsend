@@ -11,6 +11,7 @@ import {
   paintSceneryDab,
   scatterOobScenery,
   renderActualSceneryOverlay,
+  renderActualFloodOverlay,
   renderFinalPreviewCanvas,
   paintHeightDab,
   applyLinearHeightGradient,
@@ -22,8 +23,13 @@ import {
   getPointBank,
   SPLINE_BANK_MAX,
   gradeSplineHeights,
+  dropUnpaintedWalls,
   verifyGradeCommit,
   getSplineGeometry,
+  removeSplineWallHeights,
+  ratioWallHeight,
+  wallHeightWorld,
+  WALL_HEIGHT_MAX,
   GRADE_SPS,
   sampleVisualTextureRGB,
   createChunkDirtyGrid,
@@ -31,6 +37,7 @@ import {
   markChunksDirtyForRect,
   consumeDirtyChunkRects,
 } from './brushes.js';
+import { preloadPreviewImages } from './preview-props.js';
 import { normalizeGrade, classifyWallSlope, computeControlBanks, CUT_DEPTH_MAX, CUT_TAPER_MAX } from './road-grade.js';
 import { SplineEditor } from './spline-editor.js';
 import { Viewport3D } from './viewport-3d.js';
@@ -112,6 +119,11 @@ const state = {
   mudCanvas: null,
   mudCtx: null,
   mudImageData: null,
+  // Mud layer with flood water clipped to its real extent (shown outside Mud mode)
+  floodViewCanvas: null,
+  floodViewCtx: null,
+  floodViewUsed: false,
+  floodViewDirty: true,
 
   sceneryCanvas: null,
   sceneryCtx: null,
@@ -151,7 +163,7 @@ const state = {
   heightWallMask: 'all', // 'all' | 'lock_walls' | 'only_walls'
   heightVisMode: 'heatmap', // 'heatmap' | 'grayscale'
 
-  mudTool: 'paint', // 'paint' | 'erase'
+  mudTool: 'paint', // 'paint' | 'flood' | 'erase'
   mudRadius: 22,
 
   sceneryType: SCENERY_TYPES.STATIC_BOULDER,
@@ -328,6 +340,12 @@ function allocateBuffers(w, h) {
   state.mudCtx = md.ctx;
   state.mudImageData = md.ctx.createImageData(w, h);
 
+  const fv = createOffscreen(w, h);
+  state.floodViewCanvas = fv.canvas;
+  state.floodViewCtx = fv.ctx;
+  state.floodViewUsed = false;
+  state.floodViewDirty = true;
+
   const sc = createOffscreen(w, h);
   state.sceneryCanvas = sc.canvas;
   state.sceneryCtx = sc.ctx;
@@ -344,6 +362,7 @@ function allocateBuffers(w, h) {
 }
 
 function markDerivedLayersDirty(rect = null) {
+  state.floodViewDirty = true;
   markChunksDirtyForRect(state.heightHeatChunks, rect, state.width, state.height);
   markChunksDirtyForRect(state.actualSceneryChunks, rect, state.width, state.height);
 }
@@ -378,6 +397,7 @@ function flushDirtyRect(layerKeys, rect) {
   const rh = rect.y1 - rect.y0 + 1;
   if (rw <= 0 || rh <= 0) return;
 
+  if (layerKeys.some((k) => k === 'mud' || k === 'height' || k === 'scenery')) state.floodViewDirty = true;
   for (const key of layerKeys) {
     if (key === 'map') state.mapCtx.putImageData(state.mapImageData, 0, 0, x, y, rw, rh);
     else if (key === 'surface') state.surfaceCtx.putImageData(state.surfaceImageData, 0, 0, x, y, rw, rh);
@@ -407,6 +427,7 @@ function captureSnapshot(layersToSave) {
 }
 
 function restoreSnapshot(snap) {
+  state.floodViewDirty = true;
   const keys = Object.keys(snap.layers);
   for (const key of keys) {
     if (key === 'map') {
@@ -575,10 +596,17 @@ function render2D() {
     }
   }
 
-  // 4. Rain Mud Overlay
+  // 4. Mud Overlay (raw paint in Mud mode; flood water clipped to its real extent in all other modes)
   if (state.layers.mud.visible && state.layers.mud.opacity > 0) {
     ctx2D.globalAlpha = state.layers.mud.opacity;
-    ctx2D.drawImage(state.mudCanvas, 0, 0);
+    if (state.mode !== 'mud' && state.floodViewDirty && !state.painting) {
+      const view = renderActualFloodOverlay(state);
+      if (view) state.floodViewCtx.putImageData(view, 0, 0);
+      state.floodViewUsed = Boolean(view);
+      state.floodViewDirty = false;
+    }
+    const floodView = state.mode !== 'mud' && state.floodViewUsed;
+    ctx2D.drawImage(floodView ? state.floodViewCanvas : state.mudCanvas, 0, 0);
   }
 
   // 5. Scenery Layer (raw paint mask in Scenery mode; actual submerged water area in all other modes)
@@ -748,6 +776,7 @@ function applyBrushAt(wx, wy, shiftKey) {
     const rect = paintMudDab(state, wx, wy, {
       radius: state.mudRadius,
       erase: state.mudTool === 'erase' || shiftKey,
+      flood: state.mudTool === 'flood',
       wallMask: state.heightWallMask,
       shape: state.brushShape,
       angleDeg: state.brushAngleDeg,
@@ -1085,7 +1114,7 @@ window.addEventListener('mouseup', () => {
     state.plateauStrokeHeight = null;
     pushUndo(state.pendingSnapshot);
     state.pendingSnapshot = null;
-    sync3D(state.mode === 'scenery' || state.mode === 'height');
+    sync3D(state.mode === 'scenery' || state.mode === 'height' || state.mode === 'mud');
     render2D();
   }
 });
@@ -1380,6 +1409,7 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
     maxHeight,
     trackHalfWidth: 46,
     wallOffset: 76,
+    wallHeight: 7.5,
     controlPoints,
     branches: [],
     pitStrips: [],
@@ -1464,6 +1494,12 @@ async function saveCustomMap(targetId) {
     showToast('Invalid ID: use lowercase letters, numbers, hyphens, underscores', 3200);
     return;
   }
+  const def = state.mapDef;
+  await preloadPreviewImages(def);
+  if (state.mapDef !== def) {
+    showToast('Map changed while saving. Nothing was saved; save again.', 3800);
+    return;
+  }
   settleGradePreviewBeforeSave();
   showToast(`Saving custom-maps/${id}/…`, 2000);
   const res = await fetch(`/api/maps/custom/${encodeURIComponent(id)}`, {
@@ -1495,6 +1531,12 @@ function routeBakeNote(data) {
 
 async function overwriteGameMap() {
   if (state.source !== 'game' || !state.mapDef) return;
+  const def = state.mapDef;
+  await preloadPreviewImages(def);
+  if (state.mapDef !== def) {
+    showToast('Map changed while saving. Nothing was saved; save again.', 3800);
+    return;
+  }
   settleGradePreviewBeforeSave();
   const id = state.mapDef.id;
   showToast(`Overwriting game map '${id}'…`, 2000);
@@ -1539,6 +1581,7 @@ function populateInspector() {
   $('height-maxheight').value = maxH;
   $('val-height-ratio').textContent = `${(maxH / 255).toFixed(3)} u/lvl`;
   $('meta-size').value = m.size ?? 1024;
+  syncWallHeightControls();
 
   renderBranchesInspector();
   renderPitsInspector();
@@ -1606,7 +1649,7 @@ function getSelectedSplinePoint() {
       defHalfW: br.halfWidth ?? 26,
       defWallOff: br.wallOffset ?? 44,
       defTerrainMix: getBranchTerrainMix(br),
-      hwRange: [12, 80],
+      hwRange: [1, 80],
       woRange: [18, 120],
       label: `Branch #${sel.branchIdx + 1} Pt #${sel.index}`,
     };
@@ -1689,7 +1732,7 @@ function syncSplineTargetControls() {
   if (target.kind === 'branch') {
     const hw = target.branch.halfWidth ?? 26;
     const wo = target.branch.wallOffset ?? 44;
-    hwSlider.min = '12';
+    hwSlider.min = '1';
     hwSlider.max = '80';
     hwSlider.value = String(hw);
     $('val-spline-halfwidth').textContent = String(hw);
@@ -1720,7 +1763,19 @@ function syncSplineTargetControls() {
   if (joinBtn) joinBtn.disabled = branches.length < 2;
   syncGradeControls();
   syncSelectedPointControls();
+  syncWallHeightControls();
   scheduleGradePreview();
+}
+
+function syncWallHeightControls() {
+  const m = state.mapDef;
+  const input = $('spline-wallheight');
+  const label = $('val-spline-wallheight');
+  if (!m || !input || !label) return;
+  const ratio = ratioWallHeight(m);
+  input.value = String(ratio);
+  const world = wallHeightWorld(m);
+  label.textContent = `${ratio} (${world.toFixed(1)} u)`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1984,7 +2039,7 @@ function commitSplineStamp() {
   const opts = stampOptions();
 
   if (!opts.gradeTerrain) {
-    // Paint only (and the old WALL ring height), exactly like before grading existed.
+    // Paint only (and the WALL ring height, from the ground it stands on).
     cancelGradeSession();
     const layers = opts.addWalls ? ['map', 'surface', 'height'] : ['map', 'surface'];
     const before = captureSnapshot(layers);
@@ -2024,10 +2079,11 @@ function commitSplineStamp() {
       mapDef: structuredClone(state.mapDef),
     },
   };
-  // Grading ran on the pre-paint surface (WALL ring exclusions); now paint, without the old
-  // centreline-based WALL heights.
+  // Grading ran on the pre-paint surface (WALL ring exclusions); now paint, without the paint
+  // stamp's own WALL heights.
   const paintRect = stampSplineToTrackLayers(state, SURFACE_TYPES.PAVEMENT, target, { ...opts, skipWallHeights: true });
   flushDirtyRect(['map', 'surface'], paintRect);
+  dropUnpaintedWalls(state, res, ses.S);
   flushHeightRect(ses.dirty);
 
   const host = gradeHostFor(target);
@@ -2408,8 +2464,8 @@ function renderBranchesInspector() {
       <div class="field-2col">
         <div class="field-row" data-tooltip="Default half-width of the branch road in pixels from its centerline (individual points can override).">
           <label>Half-W</label>
-          <input type="number" min="12" max="80" value="${hw}" data-br-idx="${idx}" data-br-key="halfWidth" />
-          <input type="range" min="12" max="80" value="${hw}" data-br-idx="${idx}" data-br-slider="halfWidth" />
+          <input type="number" min="1" max="80" value="${hw}" data-br-idx="${idx}" data-br-key="halfWidth" />
+          <input type="range" min="1" max="80" value="${hw}" data-br-idx="${idx}" data-br-slider="halfWidth" />
         </div>
         <div class="field-row" data-tooltip="Default distance in pixels from the branch centerline to its outer boundary walls (individual points can override).">
           <label>Wall Off</label>
@@ -2468,7 +2524,7 @@ function renderBranchesInspector() {
       if (el.type === 'checkbox') br[key] = el.checked;
       else if (el.type === 'number') {
         let v = Number(el.value);
-        if (key === 'halfWidth') v = clamp(Math.round(v || 26), 12, 80);
+        if (key === 'halfWidth') v = clamp(Math.round(Number.isFinite(v) ? v : 26), 1, 80);
         if (key === 'wallOffset') v = clamp(Math.round(v || 44), 18, 120);
         br[key] = v;
         el.value = String(v);
@@ -3010,6 +3066,36 @@ function bindUI() {
   $('chk-grade-preview')?.addEventListener('change', () => scheduleGradePreview());
   $('chk-stamp-grade')?.addEventListener('change', () => scheduleGradePreview());
   $('chk-stamp-walls')?.addEventListener('change', () => scheduleGradePreview());
+  $('spline-wallheight')?.addEventListener('change', (e) => {
+    if (!state.mapDef) return;
+    const v = clamp(Number(e.target.value), 0, WALL_HEIGHT_MAX);
+    const next = Number.isFinite(v) ? Math.round(v * 10) / 10 : ratioWallHeight(state.mapDef);
+    if (Math.abs(next - ratioWallHeight(state.mapDef)) < 1e-6) {
+      syncWallHeightControls();
+      return;
+    }
+    const before = captureSnapshot(['mapDef']);
+    state.mapDef.wallHeight = next;
+    syncWallHeightControls();
+    pushUndo(before);
+    scheduleGradePreview();
+  });
+  $('btn-remove-walls')?.addEventListener('click', () => {
+    if (!state.mapDef) return;
+    cancelGradeSession();
+    const target = state.splineTarget || 'main';
+    const before = captureSnapshot(['height']);
+    const res = removeSplineWallHeights(state, target);
+    if (!res || !res.count) {
+      showToast(`No walls to flatten on ${splineLabel(target)}`, 2000);
+      return;
+    }
+    flushHeightRect(res.rect);
+    pushUndo(before);
+    sync3D(true);
+    render2D();
+    showToast(`Flattened ${res.count} wall pixels on ${splineLabel(target)}`, 2200);
+  });
 
   const applyMaxHeightChange = (rawVal) => {
     if (!state.mapDef) return;
@@ -3019,6 +3105,7 @@ function bindUI() {
     if (Math.abs(newMaxH - oldMaxH) < 1e-4) {
       $('meta-maxheight').value = newMaxH;
       $('height-maxheight').value = newMaxH;
+      syncWallHeightControls();
       return;
     }
 
@@ -3038,6 +3125,7 @@ function bindUI() {
     $('meta-maxheight').value = newMaxH;
     $('height-maxheight').value = newMaxH;
     $('val-height-ratio').textContent = `${(newMaxH / 255).toFixed(3)} u/lvl`;
+    syncWallHeightControls();
 
     pushUndo(before);
     sync3D(true);
@@ -3119,7 +3207,7 @@ function bindUI() {
       }
     });
   };
-  bindSplineSizingSlider('spline-halfwidth', 'val-spline-halfwidth', 'trackHalfWidth', 'halfWidth', 'meta-halfwidth', [12, 120], [12, 80]);
+  bindSplineSizingSlider('spline-halfwidth', 'val-spline-halfwidth', 'trackHalfWidth', 'halfWidth', 'meta-halfwidth', [12, 120], [1, 80]);
   bindSplineSizingSlider('spline-walloffset', 'val-spline-walloffset', 'wallOffset', 'wallOffset', 'meta-walloffset', [20, 180], [18, 120]);
 
   // Route danger (AI risk) of the active spline: mainDanger on the map, danger on a branch.

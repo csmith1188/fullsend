@@ -230,6 +230,9 @@ function serializeEditableMapDef(mapDef) {
     maxHeight: mapDef.maxHeight || 44,
     trackHalfWidth: mapDef.trackHalfWidth || 46,
     wallOffset: mapDef.wallOffset || 76,
+    ...(Number.isFinite(Number(mapDef.wallHeight)) && Math.abs(Number(mapDef.wallHeight) - 7.5) > 1e-6
+      ? { wallHeight: Math.round(Math.max(0, Math.min(40, Number(mapDef.wallHeight))) * 10) / 10 }
+      : {}),
     ...(serializeDanger(mapDef.mainDanger) > 0 ? { mainDanger: serializeDanger(mapDef.mainDanger) } : {}),
     ...gradeProps(mapDef),
     controlPoints: Array.isArray(mapDef.controlPoints)

@@ -729,12 +729,27 @@ app.use((err, req, res, next) => {
   return next(err);
 });
 
+/** Names of the maximized and minimized template builds the teacher panel hands out, for its hint. */
+function testGarageBuildNames() {
+  const names = { max: [], min: [] };
+  try {
+    const file = path.join(__dirname, 'public', 'data', 'vehicle-templates.json');
+    for (const tpl of JSON.parse(fs.readFileSync(file, 'utf8')).templates) {
+      if (names[tpl.role]) names[tpl.role].push(tpl.name);
+    }
+  } catch (err) {
+    console.error('[Teacher] Could not read vehicle templates:', err.message);
+  }
+  return { max: names.max.join(', '), min: names.min.join(', ') };
+}
+
 // Teacher settings panel (pure HTML page, teacher-only)
 app.get('/teacher', isAuthenticated, (req, res) => {
   if (!res.locals.isTeacher) {
     return res.status(403).send('Teacher permissions required.');
   }
   res.render('teacher', {
+    testGarageBuildNames: testGarageBuildNames(),
     user: req.session.user,
     userId: req.session.userId ?? null,
     formbarId: req.session.formbarId ?? null,

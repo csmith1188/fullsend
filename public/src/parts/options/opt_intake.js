@@ -7,6 +7,9 @@ export default {
   "baseCost": 340,
   "weight": 25,
   "complexity": 0,
+  "capabilities": {
+    "intakeSound": true
+  },
   "effects": {
     "power": 1
   }

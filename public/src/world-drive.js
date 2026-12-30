@@ -61,7 +61,7 @@ export function listUnloadableLeaveBuilds(state, isReady) {
   });
 }
 
-/** Same cheapest Low parts as the starter Ford Explorer, but Auto Med-Gear (LOW). */
+/** Same cheapest Low parts as the starter Jeep Cherokee, but Auto Med-Gear (LOW). */
 export function makeMinivanBuild() {
   const parts = {};
   for (const slot of REQUIRED_SLOTS) {
@@ -170,6 +170,14 @@ export function findWorldSpawn(track) {
   return { x: fallback.x, y: fallback.y, heading: fallback.heading || 0 };
 }
 
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+/** Integrity a resumed world car starts with (parked at a Time Trial POI); a restore, not damage. */
+function applyStartIntegrity(racer, pose) {
+  const startInt = pose && pose.integrity != null ? Number(pose.integrity) : NaN;
+  if (Number.isFinite(startInt)) racer.integrity = clamp(startInt, 1, 100);
+}
+
 function placeOnSpline(track, t, lateral, reverse) {
   const pt = track.sampleAtT(t);
   const heading = (pt.heading || 0) + (reverse ? Math.PI : 0);
@@ -201,6 +209,8 @@ export function respawnWorldTraffic(racer, track) {
   racer.rumble = 0;
   racer.controllerRumble = 0;
   if (Array.isArray(racer.brokenPartUids)) racer.brokenPartUids.length = 0;
+  racer.suspensionBrokenEnd = 0;
+  racer.axleBrokenEnd = 0;
   if (Array.isArray(racer.brokenEvents)) racer.brokenEvents.length = 0;
   if (racer.liveBuild && racer.liveBuild.parts) {
     for (const key of Object.keys(racer.liveBuild.parts)) {
@@ -268,6 +278,7 @@ export function createWorldSimulation({
   p1.isLocalPlayer = true;
   p1.playerNum = 1;
   p1.startedRace = true;
+  applyStartIntegrity(p1, spawnOverride);
   applyTrailer(p1, p1Build, track);
   racers.push(p1);
 
@@ -303,6 +314,7 @@ export function createWorldSimulation({
     p2.isLocalPlayer = true;
     p2.playerNum = 2;
     p2.startedRace = true;
+    applyStartIntegrity(p2, p2Spawn);
     applyTrailer(p2, p2Build, track);
     racers.push(p2);
   }

@@ -19,6 +19,7 @@ import {
   getTournamentLaps,
 } from '../public/src/track-data.js';
 import { computeBuildStats, getBuildColorIdx, checkBuildClassEligibility } from '../public/src/parts-data.js';
+import { sortSlotLabels } from '../public/src/part-order.js';
 import { detachRaceExtras } from '../public/src/race-extras.js';
 import {
   createRacer,
@@ -27,6 +28,8 @@ import {
 } from '../public/src/physics.js';
 import { stepWorld } from '../public/src/sim/world-step.js';
 import { initAIProfile, computeAIInput } from '../public/src/ai.js';
+import { prepareRouteBakes } from '../public/src/route-bake.js';
+import { convertLegacyBuild } from './legacy-parts.mjs';
 import { normalizeRaceInput, checkSimCompat, reissueRaceDescriptor } from '../public/src/race-sim.js';
 import { stampTrackDigest } from './replay-verifier.mjs';
 import { PrivateRaceRoom } from './private-race-room.mjs';
@@ -130,6 +133,8 @@ function serializeRacerSnapshot(r) {
     drivetrainMode: r.drivetrainMode || (r.spec && r.spec.drivetrainMode) || 'AWD',
     lostGear: r.lostGear ?? null,
     tireDragSide: r.tireDragSide || 0,
+    suspensionBrokenEnd: r.suspensionBrokenEnd || 0,
+    axleBrokenEnd: r.axleBrokenEnd || 0,
     stuckSteer: r.stuckSteer ?? null,
     engineBroken: Boolean(r.spec && r.spec.engineBroken),
     noPowerOutput: Boolean(r.spec && r.spec.noPowerOutput),
@@ -146,6 +151,7 @@ function serializeRacerSnapshot(r) {
     hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
     hasSnorkel: Boolean(r.hasSnorkel),
     brokenPartLabels: Array.isArray(r.brokenPartLabels) ? r.brokenPartLabels : [],
+    pitRepairs: r.pitRepairs || 0,
     splineIdx: r.splineIdx,
     trackT: r.trackT,
     lap: r.lap,
@@ -206,6 +212,7 @@ class OnlineRaceRoom {
     this.tournamentStandings = new Map(); // racerId -> { id, displayName, buildName, isHuman, points }
 
     this._setupRacers(humanEntries);
+    this._warmRouteCosts();
     this._broadcastMatchStart();
 
     this.lastHrMs = performance.now();
@@ -352,6 +359,11 @@ class OnlineRaceRoom {
     }
   }
 
+  /** Each bot build's own route costs, searched before the start rather than at the first fork. */
+  _warmRouteCosts() {
+    prepareRouteBakes(this.track, this.racers.filter((r) => !r.isHuman).map((r) => r.spec));
+  }
+
   _resetRacersForNextRound() {
     const grid = this.track.getStartGrid(MAX_PLAYERS);
     const cupDef = getCupById(this.mapDef.cup);
@@ -446,6 +458,7 @@ class OnlineRaceRoom {
         });
       }
     }
+    this._warmRouteCosts();
   }
 
   _broadcastMatchStart() {
@@ -909,8 +922,7 @@ class OnlineRaceRoom {
       this.dbGet &&
       this.dbRun &&
       client.racer &&
-      Array.isArray(client.racer.brokenPartUids) &&
-      client.racer.brokenPartUids.length > 0
+      ((client.racer.brokenPartUids || []).length > 0 || (client.racer.pitRepairedUids || []).length > 0)
     );
   }
 
@@ -918,12 +930,13 @@ class OnlineRaceRoom {
     if (!this._shouldBreakPartsForClient(client)) {
       return Promise.resolve({ brokenParts: [], player: null });
     }
-    const uids = [...client.racer.brokenPartUids];
+    const uids = [...(client.racer.brokenPartUids || [])];
+    const repairedUids = [...(client.racer.pitRepairedUids || [])];
     const db = { get: this.dbGet, run: this.dbRun };
     client.roundBreakageRound = this.round;
     const prev = client.roundBreakagePromise || Promise.resolve();
     const promise = prev
-      .then(() => commitBrokenPartUids(db, client.userId, client.buildId, uids))
+      .then(() => commitBrokenPartUids(db, client.userId, client.buildId, uids, repairedUids))
       .then((res) => {
         if (res && res.player && client.connected && client.ws && client.ws.readyState === WebSocket.OPEN) {
           sendJson(client.ws, {
@@ -2069,7 +2082,7 @@ export function attachOnlineServer({
     if (!playerInfo.stats || !playerInfo.stats.isRaceReady) {
       sendJson(entry.ws, {
         type: 'queue_error',
-        error: `Build not race-ready! Missing: ${playerInfo.stats ? playerInfo.stats.missingRequired.join(', ') : 'parts'}. Visit Garage first.`,
+        error: `Build not race-ready! Missing: ${playerInfo.stats ? sortSlotLabels(playerInfo.stats.missingRequired).join(', ') : 'parts'}. Visit Garage first.`,
       });
       return;
     }
@@ -2220,11 +2233,15 @@ export function attachOnlineServer({
             if (row.status !== 'SETTLED' && !privateRooms.has(roomKeyForCompat)) {
               // An update landed after this session was made (e.g. between tournament rounds).
               // Re-issue the round under the current rules and race it from the start.
-              const sessionMismatch = checkSimCompat({ descriptor, track: loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain)) });
+              const sessionMismatch = checkSimCompat({ descriptor, track: loadServerTrack(descriptor.mapId, Boolean(descriptor.isRain), descriptor.weather) });
               if (sessionMismatch) {
                 const previous = descriptor.compat || `v${descriptor.version ?? '?'}`;
                 try {
-                  descriptor = stampTrackDigest(reissueRaceDescriptor(descriptor));
+                  descriptor = stampTrackDigest(reissueRaceDescriptor({
+                    ...descriptor,
+                    p1Build: convertLegacyBuild(descriptor.p1Build).build,
+                    p2Build: convertLegacyBuild(descriptor.p2Build).build,
+                  }));
                 } catch (err) {
                   sendJson(ws, { type: 'private_join_error', code: 'VERSION_MISMATCH', error: 'This race was made by an earlier version of the game and cannot be resumed.' });
                   return;

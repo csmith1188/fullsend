@@ -1,8 +1,18 @@
 // Shared Isomorphic Vehicle Templates Store (Browser + Node.js).
-// Single source of truth consumed by the main game (AI_BUILD_TEMPLATES, teacher test builds),
-// Balance Simulator (PREMADE_TEMPLATES), headless balance tests, and Garage Studio.
+// Single source of truth consumed by the main game (AI_BUILD_TEMPLATES, the teacher panel's test
+// garages), the Balance Simulator, headless balance tests, and Garage Studio.
+//
+// Eight shipped templates, two per chassis, named after the AI drivers who race them:
+//   role 'max'  maximized: plays to the chassis' strengths
+//   role 'min'  minimized: shores up its weaknesses for the other kinds of driving
+// Each is written at STANDARD quality; LOW and HIGH versions come from instantiateTemplateBuild's
+// quality override. Garage Studio can add 'custom' templates, which have no role.
 
 import { normalizeQualityId, optionSlotCount } from './parts-data.js';
+
+export const TEMPLATE_ROLES = Object.freeze(['max', 'min']);
+/** Chassis order templates are listed and handed out in. */
+export const TEMPLATE_CHASSIS_ORDER = Object.freeze(['cars', 'compact_2dr', 'suv_4dr', 'truck']);
 
 async function loadTemplatesJson(cacheBust = '') {
   const isNode = import.meta.url.startsWith('file:');
@@ -65,24 +75,14 @@ export function buildAiTemplatesMap() {
   return map;
 }
 
-/**
- * Build the PREMADE_TEMPLATES matrix: { [chassisId]: { LOW, STANDARD, HIGH } }.
- */
-export function buildPremadeTemplatesMatrix() {
-  const matrix = {};
-  for (const tpl of VEHICLE_TEMPLATES) {
-    if (!tpl || tpl.group !== 'premade') continue;
-    const ch = tpl.chassisId;
-    const q = normalizeQualityId(tpl.quality || 'STANDARD');
-    if (!matrix[ch]) matrix[ch] = {};
-    matrix[ch][q] = {
-      id: tpl.id,
-      name: tpl.name,
-      required: { ...(tpl.required || {}) },
-      options: [...(tpl.options || [])],
-    };
-  }
-  return matrix;
+/** The shipped template of a chassis and role ('max' or 'min'), or null. */
+export function getTemplateByRole(chassisId, role) {
+  return VEHICLE_TEMPLATES.find((t) => t && t.group === 'ai' && t.chassisId === chassisId && t.role === role) || null;
+}
+
+/** The four shipped templates of one role, one per chassis in TEMPLATE_CHASSIS_ORDER. */
+export function getTemplatesByRole(role) {
+  return TEMPLATE_CHASSIS_ORDER.map((chassisId) => getTemplateByRole(chassisId, role)).filter(Boolean);
 }
 
 /**

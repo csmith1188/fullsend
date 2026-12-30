@@ -4,12 +4,16 @@
 // time (ai.js evaluateBranchDesirability) instead of sampling the terrain while it races, so its
 // route choice is the same every lap and every race.
 //
-// Sampling: one station every BAKE_SPACING wu along the route, on five lines across the road (the
-// centre line and four parallels out to BAKE_LINE_REACH of the usable half width). Stations are
-// summarised per segment of about BAKE_SEGMENT wu: length, surface mix, height variance, grades,
-// roughness, turning, lateral spread and narrow-ridge stall (SEG_COLS), plus each benchmark build's
-// seconds, integrity damage and stall seconds (BUILD_COLS) from a best-line search over the five
-// lines with the shared route model, footprint, damage model and flight predictor.
+// Road statistics (SEG_COLS, for the editor and the AI's ridge rule): one station every BAKE_SPACING
+// wu along the route, on five lines across the road (the centre line and four parallels out to
+// BAKE_LINE_REACH of the usable half width), summarised per segment of about BAKE_SEGMENT wu: length,
+// surface mix, height variance, grades, roughness, turning, lateral spread and narrow-ridge stall.
+// Build rows (BUILD_COLS): the line the build really drives along the route (planRouteLine in
+// ai/line-planner.js: the racing-line planner's corridor stations, candidates and edge prices over
+// the whole route, with the flight predictor's crest landings), per segment: seconds, integrity
+// damage and stall seconds, and that line's own length, surface mix, roughness, steepest climb,
+// boostable runway and mean lateral. The AI evaluates its own build the same way at race time
+// (routeRowsForSpec); the stored benchmark rows are for tools and the fallback.
 //
 // A bake is valid only for the inputs in its key (routeBakeKey): bake version, physics revision,
 // benchmark templates, spline geometry, structures and the decoded surface / height / water
@@ -17,6 +21,8 @@
 // Isomorphic: no window, document or Node APIs.
 
 import { MAPS, SURFACE_TYPES } from './track-data.js';
+import { driveSurfaceFor } from './track.js';
+import { contactHeight } from './sim/terrain-contact.js';
 import { VEHICLES, applyBuildToSpec } from './config.js';
 import { computeBuildStats } from './parts-data.js';
 import { getTemplateById, instantiateTemplateBuild } from './vehicle-templates.js';
@@ -27,9 +33,6 @@ import {
   effectiveHandlingFor,
   handlingSurfaceKind,
   sampleFootprint,
-  sweepFace,
-  faceClimbSlope,
-  FLANK_PROBE,
   geometryDamageRates,
   abrasionRate,
   predictFlight,
@@ -40,13 +43,14 @@ import {
   MASS_MIN,
   MASS_MAX,
   drivelineFromSpec,
-  estimateBrakingDecel,
 } from './physics.js';
-import { sustainedSpeed, maxClimbGrade, longitudinalBudget } from './sim/route-model.js';
+import { sustainedSpeed, cornerSpeedForCurvature } from './sim/route-model.js';
 import { PHYSICS_REVISION } from './sim/constants.js';
+import { planRouteLine, PLAN_CORNER_USE } from './ai/line-planner.js';
+import { guideCorridor, groundKey } from './ai/corridor.js';
 
 /** Bump when the bake's sampling or output changes: every stored bake goes stale. */
-export const BAKE_VERSION = 1;
+export const BAKE_VERSION = 2;
 /** wu between stations along a route. */
 export const BAKE_SPACING = 4;
 /** Target segment length (wu) the stations are summarised over. */
@@ -58,17 +62,22 @@ const BAKE_LINE_REACH = 0.85;
 
 /** Columns of one segment summary row. */
 export const SEG_COLS = ['len', 'pav', 'trk', 'dirt', 'rock', 'other', 'hStd', 'gUp', 'gDn', 'rough', 'turn', 'spread', 'ridge'];
-/** Columns of one build row: seconds, integrity damage, stall seconds (excluding the ridge column). */
-export const BUILD_COLS = ['t', 'dmg', 'stall'];
+/**
+ * Columns of one build row: seconds, integrity damage, stall seconds (excluding the ridge column),
+ * then the build's chosen line through the segment: its length (wu), surface shares (paved, dirt
+ * track, dirt, rock, other), mean roughness, steepest climb grade, boostable runway (wu where the
+ * line allows the build's boosted speed: no stall, crest or bend it must slow for) and mean lateral.
+ */
+export const BUILD_COLS = ['t', 'dmg', 'stall', 'len', 'pav', 'trk', 'dirt', 'rock', 'other', 'rough', 'gUp', 'run', 'lat'];
 export const SEG = Object.freeze(Object.fromEntries(SEG_COLS.map((c, i) => [c, i])));
 export const BUILD = Object.freeze(Object.fromEntries(BUILD_COLS.map((c, i) => [c, i])));
 
-/** The four benchmark builds the bake measures, one per chassis. */
+/** The four maximized templates the bake measures, one per chassis. */
 export const ROUTE_ARCHETYPES = [
-  { id: 'street', template: 'benchmark_street_car', chassisId: 'cars', body: 'car' },
-  { id: 'rally', template: 'benchmark_rally_compact', chassisId: 'compact_2dr', body: 'suv' },
-  { id: 'suv', template: 'benchmark_trail_suv', chassisId: 'suv_4dr', body: 'cherokee' },
-  { id: 'truck', template: 'benchmark_lifted_truck', chassisId: 'truck', body: 'truck' },
+  { id: 'street', template: 'ai_magenta', chassisId: 'cars', body: 'car' },
+  { id: 'rally', template: 'ai_violet', chassisId: 'compact_2dr', body: 'suv' },
+  { id: 'suv', template: 'ai_emerald', chassisId: 'suv_4dr', body: 'cherokee' },
+  { id: 'truck', template: 'ai_teal', chassisId: 'truck', body: 'truck' },
 ];
 const BODY_ARCHETYPE = { car: 'street', suv: 'rally', cherokee: 'suv', truck: 'truck', minivan: 'suv' };
 
@@ -118,14 +127,17 @@ const STALL_REF_SPACING = 24;
 const CORNER_WINDOW = 48;
 // Grade change that counts toward roughness is measured over this distance (wu).
 const PITCH_SPAN = 24;
-// A move to the next line over is spread over this run (wu): extra distance and turning.
-const LANE_CHANGE_RUN = 48;
 // A path is exposed where the ground EXPOSURE_REACH wu past both edges lies more than EXPOSURE_DROP
-// below it: a ridge. Narrower than EXPOSED_MIN_HALF_WIDTH, no build holds its crown at racing speed.
+// below it and one side falls out of bounds or into a wall: a ridge. Narrower than
+// EXPOSED_MIN_HALF_WIDTH, no build holds its crown at racing speed.
 const EXPOSURE_REACH = 10;
 const EXPOSURE_DROP = 8;
 const EXPOSED_MIN_HALF_WIDTH = 16;
-// Seconds per point of integrity in the best-line search (the AI prices wear at race time).
+// Seconds per point of integrity in the best-line search (the AI prices wear at race time). Measured
+// with ai-lab (5 branch maps x 4 benchmarks x 2 seeds, route rows against the sections the bots
+// really drove): 0.16 predicted section time and damage best (0.04 / 0.08 / 0.32 no better). The
+// search pays more than the live planner's wear price because its line is a whole route long:
+// it cannot steer round the rough patch it meets later.
 const SEARCH_DAMAGE_SEC = 0.16;
 const V_MIN = 18;
 
@@ -145,7 +157,7 @@ function round(v, digits) {
 }
 
 // ---------------------------------------------------------------------------
-// Benchmark builds.
+// Archetype builds.
 // ---------------------------------------------------------------------------
 
 const archetypeCache = new Map();
@@ -155,7 +167,7 @@ export function routeArchetypeFor(spec) {
   return BODY_ARCHETYPE[spec && spec.body] || 'suv';
 }
 
-/** Racer spec of a benchmark build, rebuilt when its template changes (Garage Studio reload). */
+/** Racer spec of an archetype's build, rebuilt when its template changes (Garage Studio reload). */
 export function routeArchetypeSpec(id) {
   const arch = ROUTE_ARCHETYPES.find((a) => a.id === id) || ROUTE_ARCHETYPES[2];
   const tpl = getTemplateById(arch.template);
@@ -274,10 +286,20 @@ function makeSampler(poly) {
 }
 
 function pathExposedAt(track, x, y, nx, ny, halfWidth) {
-  const h = track.getHeightAt(x, y);
+  const h = contactHeight(track, x, y);
   const r = halfWidth + EXPOSURE_REACH;
-  return h - track.getHeightAt(x + nx * r, y + ny * r) > EXPOSURE_DROP
-    && h - track.getHeightAt(x - nx * r, y - ny * r) > EXPOSURE_DROP;
+  const ax = x + nx * r;
+  const ay = y + ny * r;
+  const bx = x - nx * r;
+  const by = y - ny * r;
+  if (!(h - contactHeight(track, ax, ay) > EXPOSURE_DROP && h - contactHeight(track, bx, by) > EXPOSURE_DROP)) return false;
+  // A car that slips off a crown onto ground it can drive on lands and carries on (the landing is
+  // priced by the damage model); only a drop out of bounds or into a wall ends the run.
+  const fatal = (sx, sy) => {
+    const s = track.getSurfaceAt(sx, sy);
+    return s === SURFACE_TYPES.OUT_OF_BOUNDS || s === SURFACE_TYPES.WALL;
+  };
+  return fatal(ax, ay) || fatal(bx, by);
 }
 
 /** Build-independent stations of one route (branch or the main span it bypasses). */
@@ -303,9 +325,10 @@ function sampleRoute(track, branch, isBranch) {
       const lat = fr * reach;
       const x = pt.x + pt.nx * lat;
       const y = pt.y + pt.ny * lat;
-      const surf = track.getSurfaceAt(x, y);
-      const h = track.getHeightAt(x, y);
-      if (surf === SURFACE_TYPES.WALL || surf === SURFACE_TYPES.OUT_OF_BOUNDS) return { lat, x, y, h, surf, valid: false };
+      const raw = track.getSurfaceAt(x, y);
+      const surf = driveSurfaceFor(track, raw);
+      const h = contactHeight(track, x, y);
+      if (raw === SURFACE_TYPES.WALL || raw === SURFACE_TYPES.OUT_OF_BOUNDS) return { lat, x, y, h, surf, valid: false };
       // The racer step's own footprint: grade and cross slope on the support surface.
       sampleFootprint(track, x, y, pt.tx, pt.ty, pt.nx, pt.ny, fp);
       const grade = clamp(fp.supportGrade, -0.85, 0.85);
@@ -333,7 +356,7 @@ function sampleRoute(track, branch, isBranch) {
 /** Landing damage of the lip at `probe` at speed v (0 when the car stays down). */
 function lipDropCost(track, probe, spec, lift, impactMitigation, travel, cda, mass, v) {
   const gContact = contactGravity(spec, v);
-  const groundAt = (dd) => track.getHeightAt(probe.x + probe.tx * dd, probe.y + probe.ty * dd);
+  const groundAt = (dd) => contactHeight(track, probe.x + probe.tx * dd, probe.y + probe.ty * dd);
   const h0 = groundAt(0);
   const approach = clamp((h0 - groundAt(-CREST_SLOPE_SPAN)) / CREST_SLOPE_SPAN, -1, 1);
   let leaves = false;
@@ -347,176 +370,94 @@ function lipDropCost(track, probe, spec, lift, impactMitigation, travel, cda, ma
   return landingDamage(flight.impact, lift, impactMitigation, travel);
 }
 
-function evaluateBuild(track, route, spec, branch) {
-  const { stations, n, ds, isBranch } = route;
-  const P = BAKE_LINE_FRACS.length;
+/** Plan chain and length of one side of a branch: the branch itself, or the main span it bypasses. */
+function routeChain(track, branchIdx, isBranch) {
+  const main = guideCorridor(track, -1);
+  const branch = track.branches[branchIdx];
+  const s0 = branch.entryT * main.len;
+  if (isBranch) return { chain: { guide: -1, s0, dir: 1, enter: branchIdx }, length: guideCorridor(track, branchIdx).len };
+  return { chain: { guide: -1, s0, dir: 1, enter: -1 }, length: Math.max(1, branch.mainSpanT * main.len) };
+}
+
+// A boostable stage carries the boosted speed through its bend at least this share of the way.
+const RUN_BOOST_SHARE = 0.8;
+
+/**
+ * Build rows (BUILD_COLS) of one side of a branch for `spec`, over `nSeg` equal segments: the
+ * line planRouteLine finds for this build, its seconds, damage and stalls, and what it drives on.
+ */
+function routeLip(track, spec) {
   const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
-  const liftMitigation = 1.0 - clamp(spec.liftArmor ?? (lift * 0.78), 0, 0.92);
   const impactMitigation = 1.0 - clamp(spec.impactArmor ?? 0, 0, 0.70);
-  const wearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
-  const skid = mechOf(spec, 'skid');
-  const damping = mechOf(spec, 'damping');
   const travel = mechOf(spec, 'travel');
   const driveline = drivelineFromSpec(spec);
   const cda = driveline.cda ?? spec.cda ?? 1;
   const mass = clamp(driveline.mass ?? spec.mass ?? 1, MASS_MIN, MASS_MAX);
-  const climb = faceClimbSlope(lift);
-  const isRain = false;
-  const narrowHalfW = isBranch ? branch.halfWidth : null;
-  const narrowScale = isBranch ? clamp(branch.halfWidth / 38, 0.68, 0.95) : 1.0;
   const budget = damageBudget(100);
-  const stallScale = ds / STALL_REF_SPACING;
-
-  // Corner sharpness as the driving code measures it, at this build's cruising speed.
-  const vCruise = Math.max(40, (spec.topSpeed || 120) * ROUTE_RUN_FRACTION);
-  const total = Math.max(1, track.totalLength);
-  const lenScale = 3000 / Math.max(1800, total);
-  const near = isBranch ? 14 : 0.012 * lenScale * total;
-  const far = isBranch
-    ? 2.1 * (30 + clamp(vCruise * 0.24, 0, 34))
-    : (0.025 + clamp(vCruise / 5400, 0, 0.025)) * lenScale * 1.85 * total;
-
-  // Per-probe values for this build.
-  const lip = (probe, v) => lipDropCost(track, probe, spec, lift, impactMitigation, travel, cda, mass, v);
-  const pv = stations.map((stn) => {
-    const sharp = Math.abs(wrapAngle(route.headingAt(stn.s + far) - route.headingAt(stn.s + near)));
-    return stn.probes.map((pr) => {
-      if (!pr.valid) return null;
-      const vHold = sustainedSpeed(spec, pr.surf, pr.grade, { liftFactor: lift, roughness: pr.roughT });
-      const vLine = vHold > 0 ? vHold * ROUTE_RUN_FRACTION : V_MIN;
-      return {
-        vLine,
-        stall: vHold > 0 ? 0 : 1.1 + Math.max(0, pr.grade - maxClimbGrade(spec, pr.surf)) * 5.8,
-        effHnd: effectiveHandlingFor(spec, handlingSurfaceKind(pr.surf, { isRain }), lift),
-        capSharp: sharp > SHARP_CORNER ? Math.max(V_MIN, aiCornerSpeed(spec, pr.surf, lift, isRain, sharp, narrowHalfW)) : Infinity,
-        dropRef: lip(pr, vLine),
-        event: false,
-        safe: Infinity,
-      };
-    });
-  });
-
-  // A crest is met by several consecutive lips on a line: count its landing once (the worst lip),
-  // and hold the crest-safe speed on every lip that would launch the car past its damage budget.
-  for (let p = 0; p < P; p++) {
-    let best = -1;
-    for (let i = 0; i <= n; i++) {
-      const b = i < n ? pv[i][p] : null;
-      if (b && b.dropRef > 0) {
-        if (best < 0 || b.dropRef > pv[best][p].dropRef) best = i;
-      } else if (best >= 0) {
-        pv[best][p].event = true;
-        best = -1;
-      }
-      if (b && b.dropRef > budget) {
-        const probe = stations[i].probes[p];
-        if (lip(probe, 20) > budget) b.safe = 20;
-        else {
-          let lo = 20;
-          let hi = b.vLine;
-          for (let k = 0; k < 8; k++) {
-            const m = (lo + hi) / 2;
-            if (lip(probe, m) <= budget) lo = m;
-            else hi = m;
-          }
-          b.safe = lo;
-        }
-      }
+  // A crest: landing damage at the speed the car holds there; over the damage budget the car
+  // lifts to the fastest speed that keeps the landing inside it (as the driving code does).
+  const lip = (node, st, vRun) => {
+    const probe = { x: node.x, y: node.y, tx: st.tx, ty: st.ty };
+    const at = (v) => lipDropCost(track, probe, spec, lift, impactMitigation, travel, cda, mass, v);
+    const d = at(vRun);
+    if (!(d > 0)) return null;
+    if (d <= budget) return { lip: d, safe: Infinity };
+    if (at(20) > budget) return { lip: at(20), safe: 20 };
+    let lo = 20;
+    let hi = vRun;
+    for (let k = 0; k < 8; k++) {
+      const m = (lo + hi) / 2;
+      if (at(m) <= budget) lo = m;
+      else hi = m;
     }
-  }
+    return { lip: at(lo), safe: lo };
+  };
+  return lip;
+}
 
-  // Best line to each line at each station; a move goes at most one line over.
-  let score = stations[0].probes.map((p) => (p.valid ? 0 : Infinity));
-  const choice = new Array(n);
-  const steps = new Array(n);
-  for (let i = 1; i < n; i++) {
-    const stn = stations[i];
-    const prevProbes = stations[i - 1].probes;
-    const next = new Array(P).fill(Infinity);
-    const ch = new Array(P).fill(-1);
-    const info = new Array(P).fill(null);
-    for (let p = 0; p < P; p++) {
-      const b = pv[i][p];
-      if (!b) continue;
-      const probe = stn.probes[p];
-      const cornerHnd = clamp(b.effHnd, 0.35, 1.55) * narrowScale;
-      const vArrive = Math.max(V_MIN, Math.min(b.vLine / (1 + stn.turn * (0.55 / cornerHnd)), b.capSharp, b.safe));
-      const dropD = b.event ? lip(probe, vArrive) : 0;
-      const geoMult = (v) => {
-        const geo = geometryDamageRates(probe.fp, v, lift);
-        return geo.rough * damping
-          + geo.bottomOut * (1 - skid * 0.5) * impactMitigation
-          + geo.scrape * (1 - skid) * (1 - wearArmor)
-          + abrasionRate(materialFor(probe.surf).abrasion, v) * liftMitigation;
-      };
-      for (let q = Math.max(0, p - 1); q <= Math.min(P - 1, p + 1); q++) {
-        if (score[q] === Infinity) continue;
-        const from = prevProbes[q];
-        const dLat = Math.abs(probe.lat - from.lat);
-        const segLen = ds + (Math.hypot(LANE_CHANGE_RUN, dLat) - LANE_CHANGE_RUN);
-        const latTurn = Math.atan2(dLat, LANE_CHANGE_RUN);
-        const cornerFactor = 1 / (1 + (stn.turn + latTurn) * (0.55 / cornerHnd));
-        const v = Math.max(V_MIN, Math.min(b.vLine * cornerFactor, b.capSharp, b.safe));
-        const t = segLen / v;
-        const blocked = Boolean(sweepFace(track, from.x, from.y, probe.x, probe.y, from.h, climb, FLANK_PROBE));
-        const stall = b.stall * stallScale + (blocked ? ROUTE_FACE_STALL : 0);
-        const liftD = geoMult(v) * t;
-        const s = score[q] + t + (liftD + dropD) * SEARCH_DAMAGE_SEC + stall;
-        if (s < next[p]) {
-          next[p] = s;
-          ch[p] = q;
-          info[p] = { t, v, segLen, dmg: liftD + dropD, stall, probe };
-        }
-      }
-    }
-    choice[i] = ch;
-    steps[i] = info;
-    score = next;
-  }
-
-  let end = -1;
-  for (let p = 0; p < P; p++) if (score[p] < Infinity && (end < 0 || score[p] < score[end])) end = p;
-  const t = new Float64Array(n);
-  const dmg = new Float64Array(n);
-  const stall = new Float64Array(n);
-  if (end < 0) {
+function routeLineRows(track, branchIdx, isBranch, spec, nSeg) {
+  const { chain, length } = routeChain(track, branchIdx, isBranch);
+  const line = planRouteLine(track, spec, chain, length, { wearSec: SEARCH_DAMAGE_SEC, isRain: Boolean(track.isRain), lip: routeLip(track, spec) });
+  const segLen = length / nSeg;
+  const acc = Array.from({ length: nSeg }, () => ({ t: 0, dmg: 0, stall: 0, len: 0, pav: 0, trk: 0, dirt: 0, rock: 0, other: 0, rough: 0, gUp: 0, run: 0, lat: 0 }));
+  if (!line) {
     // No line gets through: crawl and stall the whole way.
-    for (let i = 1; i < n; i++) {
-      t[i] = ds / V_MIN;
-      stall[i] = ROUTE_FACE_STALL;
+    for (const r of acc) {
+      r.t = segLen / V_MIN;
+      r.stall = ROUTE_FACE_STALL * (segLen / STALL_REF_SPACING);
+      r.len = segLen;
+      r.other = segLen;
     }
-    return { t, dmg, stall };
+  } else {
+    for (let k = 0; k < line.K; k++) {
+      const r = acc[Math.min(nSeg - 1, Math.max(0, Math.floor((line.d[k] - line.step / 2) / segLen)))];
+      const L = line.L[k];
+      const surf = line.surf[k];
+      r.t += line.t[k];
+      r.dmg += line.dmg[k];
+      r.stall += line.stall[k];
+      r.len += L;
+      if (PAVED.has(surf)) r.pav += L;
+      else if (surf === SURFACE_TYPES.DIRT_TRACK) r.trk += L;
+      else if (surf === SURFACE_TYPES.DIRT) r.dirt += L;
+      else if (surf === SURFACE_TYPES.ROCKS) r.rock += L;
+      else r.other += L;
+      r.rough += line.rough[k] * L;
+      r.gUp = Math.max(r.gUp, line.grade[k]);
+      r.lat += line.lat[k] * L;
+      const vB = line.vBoost[k];
+      if (!(line.stall[k] > 0) && !(line.lip[k] > 0) && vB > 0
+        && cornerSpeedForCurvature(spec, surf, line.turn[k] / Math.max(4, L) / PLAN_CORNER_USE) >= vB * RUN_BOOST_SHARE) r.run += L;
+    }
   }
-  const path = new Array(n).fill(null);
-  for (let i = n - 1, p = end; i > 0; i--) {
-    path[i] = steps[i][p];
-    p = choice[i][p];
-  }
-
-  // Speeds the car can string together: no faster than it accelerates between stations (route
-  // model drive and resistance, gravity included) and slow enough to brake for the next one.
-  const vSeq = new Float64Array(n);
-  vSeq[0] = path[1].v;
-  for (let i = 1; i < n; i++) {
-    const step = path[i];
-    const pr = step.probe;
-    const vPrev = vSeq[i - 1];
-    const bud = longitudinalBudget(spec, pr.surf, pr.grade, vPrev, { liftFactor: lift, roughness: pr.roughT });
-    const a = (bud.drive - bud.resist) / bud.mass;
-    vSeq[i] = Math.min(step.v, Math.sqrt(Math.max(V_MIN * V_MIN, vPrev * vPrev + 2 * a * step.segLen)));
-  }
-  for (let i = n - 2; i > 0; i--) {
-    const pr = path[i].probe;
-    const aB = Math.max(20, estimateBrakingDecel(spec, vSeq[i], { surface: pr.surf, slope: pr.grade }));
-    vSeq[i] = Math.min(vSeq[i], Math.sqrt(vSeq[i + 1] * vSeq[i + 1] + 2 * aB * path[i + 1].segLen));
-  }
-  for (let i = 1; i < n; i++) {
-    const step = path[i];
-    t[i] = step.segLen / Math.max(V_MIN, (vSeq[i - 1] + vSeq[i]) / 2);
-    dmg[i] = step.dmg;
-    stall[i] = step.stall;
-  }
-  return { t, dmg, stall };
+  return acc.map((r) => {
+    const len = Math.max(1e-6, r.len);
+    return [
+      round(r.t, 3), round(r.dmg, 2), round(r.stall, 2), round(r.len, 1),
+      round(r.pav / len, 2), round(r.trk / len, 2), round(r.dirt / len, 2), round(r.rock / len, 2), round(r.other / len, 2),
+      round(r.rough / len, 3), round(Math.max(0, r.gUp), 3), round(r.run, 1), round(r.lat / len, 1),
+    ];
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -602,18 +543,6 @@ function summarizeRoute(route) {
   });
 }
 
-function summarizeBuild(route, res) {
-  const { nSeg, segOfS } = segmentBounds(route);
-  const rows = Array.from({ length: nSeg }, () => [0, 0, 0]);
-  for (let i = 1; i < route.n; i++) {
-    const r = rows[segOfS((i - 0.5) * route.ds)];
-    r[0] += res.t[i];
-    r[1] += res.dmg[i];
-    r[2] += res.stall[i];
-  }
-  return rows.map((r) => [round(r[0], 3), round(r[1], 2), round(r[2], 2)]);
-}
-
 /**
  * Overall difficulty of a route for one build, 0..1: the share of the route's cost (seconds, plus
  * damage and stalls priced in seconds) above what it would cost at the build's flat pavement speed.
@@ -632,14 +561,120 @@ function routeDifficulty(segs, rows, spec) {
 function bakeSide(track, branch, isBranch) {
   const route = sampleRoute(track, branch, isBranch);
   const segs = summarizeRoute(route);
+  const { nSeg } = segmentBounds(route);
+  const branchIdx = track.branches.indexOf(branch);
   const builds = {};
   const diff = {};
   for (const arch of ROUTE_ARCHETYPES) {
     const spec = routeArchetypeSpec(arch.id);
-    builds[arch.id] = summarizeBuild(route, evaluateBuild(track, route, spec, branch));
+    builds[arch.id] = routeLineRows(track, branchIdx, isBranch, spec, nSeg);
     diff[arch.id] = routeDifficulty(segs, builds[arch.id], spec);
   }
   return { segs, builds, diff };
+}
+
+// Per-build rows at race time, keyed by spec identity (a broken part gives the racer a new spec
+// object, so stale rows are never read), then by track and side.
+const specRowsCache = new WeakMap();
+const segCountCache = new WeakMap();
+
+function routeSegCount(track, branchIdx, isBranch) {
+  let m = segCountCache.get(track);
+  if (!m) { m = new Map(); segCountCache.set(track, m); }
+  const key = branchIdx * 2 + (isBranch ? 1 : 0);
+  let n = m.get(key);
+  if (n === undefined) {
+    const len = Math.max(1, makeSampler(routePolyline(track, track.branches[branchIdx], isBranch)).len);
+    n = Math.max(1, Math.round(len / BAKE_SEGMENT));
+    m.set(key, n);
+  }
+  return n;
+}
+
+/**
+ * Build rows (BUILD_COLS) of branch `branchIdx` ('branch' side) or the main span it bypasses
+ * ('main') for this racer spec: the same search the bake runs for the benchmark builds, run for
+ * the racer's own build. Rows line up with the bake's segments (bake.segs / bake.main).
+ */
+export function routeRowsForSpec(track, branchIdx, side, spec) {
+  let byTrack = specRowsCache.get(spec);
+  if (!byTrack) { byTrack = new WeakMap(); specRowsCache.set(spec, byTrack); }
+  let m = byTrack.get(track);
+  if (!m) { m = new Map(); byTrack.set(track, m); }
+  const isBranch = side === 'branch';
+  // The ground key keeps rows made in one weather from being read in another (a Track is reused).
+  const key = `${groundKey(track)}|${branchIdx * 2 + (isBranch ? 1 : 0)}`;
+  let rows = m.get(key);
+  if (!rows) {
+    rows = routeLineRows(track, branchIdx, isBranch, spec, routeSegCount(track, branchIdx, isBranch));
+    m.set(key, rows);
+  }
+  return rows;
+}
+
+/**
+ * The line this build drives round the main loop, from the same search as the route rows (ground,
+ * faces, crests at the speed it holds, priced at SEARCH_DAMAGE_SEC): { len, step, cum, gain, tB }
+ * with cum[k] the damage over the first k stages (k * step wu), gain[k] what a second of boost
+ * saves on stage k (boosted / unboosted held speed less one, both capped by the line's own corner
+ * there; 0 on a pit strip, a stall or a crest) and tB[k] the seconds it spends boosting there.
+ * Null when no line gets round. Cached per spec object, like the rows.
+ */
+const lapWearCache = new WeakMap();
+export function lapWearProfile(track, spec) {
+  let byTrack = lapWearCache.get(spec);
+  if (!byTrack) { byTrack = new WeakMap(); lapWearCache.set(spec, byTrack); }
+  let byGround = byTrack.get(track);
+  if (!byGround) { byGround = new Map(); byTrack.set(track, byGround); }
+  const g = groundKey(track);
+  if (byGround.has(g)) return byGround.get(g);
+  const len = guideCorridor(track, -1).len;
+  let out = null;
+  if (len > 0) {
+    const line = planRouteLine(track, spec, { guide: -1, s0: 0, dir: 1, enter: -1 }, len, { wearSec: SEARCH_DAMAGE_SEC, isRain: Boolean(track.isRain), lip: routeLip(track, spec) });
+    if (line) {
+      const cum = new Float64Array(line.K + 1);
+      const gain = new Float32Array(line.K);
+      const tB = new Float32Array(line.K);
+      for (let k = 0; k < line.K; k++) {
+        cum[k + 1] = cum[k] + Math.max(0, line.dmg[k]);
+        const surf = line.surf[k];
+        const L = line.L[k];
+        const cap = cornerSpeedForCurvature(spec, surf, line.turn[k] / Math.max(4, L) / PLAN_CORNER_USE, { isRain: Boolean(track.isRain) });
+        const vH = Math.min(line.vHold[k], cap);
+        const vB = Math.min(line.vBoost[k], cap);
+        if (!(line.stall[k] > 0) && !(line.lip[k] > 0) && line.raw[k] !== SURFACE_TYPES.PIT_STRIP && vH > 0 && vB > 0) {
+          gain[k] = Math.max(0, vB / vH - 1);
+          tB[k] = L / vB;
+        }
+      }
+      out = { len, step: line.step, cum, gain, tB };
+    }
+  }
+  byGround.set(g, out);
+  return out;
+}
+
+/**
+ * Integrity the main-loop line takes over `dist` wu from arc length `s0` (lapWearProfile),
+ * whole laps included; 0 without a profile.
+ */
+export function lapWearAhead(profile, s0, dist) {
+  if (!profile || !(dist > 0)) return 0;
+  const { len, step, cum } = profile;
+  const K = cum.length - 1;
+  const lap = cum[K];
+  const at = (s) => {
+    const sw = ((s % len) + len) % len;
+    const f = sw / step;
+    const k = Math.min(K - 1, Math.floor(f));
+    return cum[k] + (cum[k + 1] - cum[k]) * (f - k);
+  };
+  const laps = Math.floor(dist / len);
+  const rest = dist - laps * len;
+  let d = at(s0 + rest) - at(s0);
+  if (d < 0) d += lap;
+  return laps * lap + d;
 }
 
 /** Bake one branch and the main span it bypasses. */
@@ -737,7 +772,8 @@ export function routeBakeKey(track) {
   h.int(track.heightH || 0);
   const hv = track.heightValues;
   if (hv) for (let i = 0; i < hv.length; i++) h.int(Math.round(hv[i] * 1024));
-  const wl = track.waterLevelMap;
+  // Scenery pools only: the stored bake is the clear-weather one, so storm flood water never changes the key.
+  const wl = track.floodActive ? track.baseWaterLevelMap : track.waterLevelMap;
   if (wl) for (let i = 0; i < wl.length; i++) h.int(Math.round(wl[i] * 1024));
   const key = h.hex();
   keyCache.set(track, key);
@@ -787,10 +823,21 @@ export function getRouteBake(track, branchIdx) {
   return bake;
 }
 
-/** Bake (or load) every branch now, so a race never bakes mid-lap. */
-export function prepareRouteBakes(track) {
+/**
+ * Bake (or load) every branch now, and the route rows of every racer spec given, so a race never
+ * bakes or searches a route mid-lap (a part that breaks mid-race gives a new spec, searched then).
+ */
+export function prepareRouteBakes(track, specs = []) {
   const n = track && track.branches ? track.branches.length : 0;
-  for (let i = 0; i < n; i++) getRouteBake(track, i);
+  for (let i = 0; i < n; i++) {
+    getRouteBake(track, i);
+    for (const spec of specs) {
+      if (!spec) continue;
+      routeRowsForSpec(track, i, 'branch', spec);
+      routeRowsForSpec(track, i, 'main', spec);
+    }
+  }
+  if (track && track.spline && track.spline.length > 1) for (const spec of specs) if (spec) lapWearProfile(track, spec);
   return n;
 }
 

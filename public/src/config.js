@@ -87,12 +87,54 @@ export const WEATHER_MODES = {
     label: 'RAIN',
     desc: 'WET ROADS & MUD ZONES',
     isRain: true,
+    isStorm: false,
     headlights: true,
     ambient: 0.52,
     fogColor: [64, 78, 96],
     headlightGain: 0.75,
     skyFill: '#404e60',
     skyTopFill: '#0a101b',
+  },
+  storm: {
+    id: 'storm',
+    label: 'STORM',
+    desc: 'HEAVY RAIN & LIGHTNING',
+    isRain: true,
+    isStorm: true,
+    headlights: true,
+    ambient: 0.36,
+    fogColor: [42, 50, 66],
+    headlightGain: 0.95,
+    skyFill: '#2a3344',
+    skyTopFill: '#070b14',
+  },
+  snow: {
+    id: 'snow',
+    label: 'SNOW',
+    desc: 'SNOWFALL & ICE',
+    isRain: false,
+    isSnow: true,
+    isStorm: false,
+    headlights: false,
+    ambient: 0.94,
+    fogColor: [214, 224, 236],
+    headlightGain: 0.35,
+    skyFill: '#d5e2ef',
+    skyTopFill: '#8aa0b6',
+  },
+  snowstorm: {
+    id: 'snowstorm',
+    label: 'SNOW STORM',
+    desc: 'BLIZZARD, ICE & MUD GRIP',
+    isRain: false,
+    isSnow: true,
+    isStorm: true,
+    headlights: true,
+    ambient: 0.68,
+    fogColor: [168, 182, 198],
+    headlightGain: 0.95,
+    skyFill: '#5c6c80',
+    skyTopFill: '#1c2836',
   },
   night: {
     id: 'night',
@@ -109,20 +151,23 @@ export const WEATHER_MODES = {
   hell: {
     id: 'hell',
     label: 'HELL',
-    desc: 'RAIN + VERY DARK NIGHT',
-    isRain: true,
+    desc: 'THE UNDERWORLD',
+    isRain: false,
     headlights: true,
-    ambient: 0.04,
-    fogColor: [3, 4, 8],
-    headlightGain: 1.35,
-    skyFill: '#030408',
-    skyTopFill: '#010103',
+    ambient: 0.28,
+    fogColor: [72, 12, 18],
+    headlightGain: 1.1,
+    skyFill: '#4a0514',
+    skyTopFill: '#0e0006',
   },
 };
 
 export const WEATHER_LIST = [
   WEATHER_MODES.clear,
   WEATHER_MODES.rain,
+  WEATHER_MODES.storm,
+  WEATHER_MODES.snow,
+  WEATHER_MODES.snowstorm,
   WEATHER_MODES.night,
   WEATHER_MODES.hell,
 ];
@@ -134,24 +179,115 @@ export function getWeatherMode(weatherId, isRain = false) {
   return isRain ? WEATHER_MODES.rain : WEATHER_MODES.clear;
 }
 
+/** Rain, storms, snow, and snow storms activate each map's mud overlay. Snow draws that overlay as snow. */
+export function weatherUsesMudLayer(weatherId) {
+  return weatherId === 'rain' || weatherId === 'storm' || weatherId === 'snow' || weatherId === 'snowstorm';
+}
+
 function lerpChannel(a, b, t) {
   return Math.round(a + (b - a) * t);
 }
 
-/** Night sky strip target for daylight crossfade (rain → hell, else night). */
+function clamp01(v, fallback = 1) {
+  if (!Number.isFinite(v)) return fallback;
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function cssRgb(rgb) {
+  return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+}
+
+/** Dry new-moon night: headlights and lamps carry the run. */
+export const MOON_NEW_AMBIENT = 0.03;
+/** Dry full-moon night: bright enough to race with headlights off. */
+export const MOON_FULL_AMBIENT = 0.40;
+/** Night ambient multiplier under rain and other overcast weather. */
+export const INCLEMENT_NIGHT_DIM = 0.45;
+/** Headlight gain on a rainy night, darker than a dry night. */
+export const RAIN_NIGHT_HEADLIGHT_GAIN = 1.35;
+
+function lerpRgb(from, to, t) {
+  return [
+    lerpChannel(from[0], to[0], t),
+    lerpChannel(from[1], to[1], t),
+    lerpChannel(from[2], to[2], t),
+  ];
+}
+
+/** Night lighting for a moon illumination (1 = full, 0 = new). Rain darkens the same curve. */
+export function moonNightLighting(isRain, illumination = 1) {
+  const illum = clamp01(illumination, 1);
+  const dryAmbient = MOON_NEW_AMBIENT + (MOON_FULL_AMBIENT - MOON_NEW_AMBIENT) * illum;
+  const ambient = isRain ? dryAmbient * INCLEMENT_NIGHT_DIM : dryAmbient;
+  const fogNew = isRain ? [3, 4, 8] : [4, 6, 12];
+  const fogFull = isRain ? [18, 22, 32] : [36, 46, 72];
+  const skyNew = isRain ? [3, 4, 8] : [6, 9, 18];
+  const skyFull = isRain ? [16, 20, 30] : [28, 38, 70];
+  const topNew = isRain ? [1, 1, 3] : [2, 3, 8];
+  const topFull = isRain ? [6, 8, 14] : [12, 18, 40];
+  return {
+    ambient,
+    fogColor: lerpRgb(fogNew, fogFull, illum),
+    skyFill: cssRgb(lerpRgb(skyNew, skyFull, illum)),
+    skyTopFill: cssRgb(lerpRgb(topNew, topFull, illum)),
+    headlights: true,
+    headlightGain: isRain ? RAIN_NIGHT_HEADLIGHT_GAIN : WEATHER_MODES.night.headlightGain,
+    moonIllumination: illum,
+  };
+}
+
+function applyMoonToNightPreset(weatherMode, illumination) {
+  const lit = moonNightLighting(Boolean(weatherMode.isRain || weatherMode.isSnow), illumination);
+  return {
+    ...weatherMode,
+    ambient: lit.ambient,
+    fogColor: lit.fogColor,
+    skyFill: lit.skyFill,
+    skyTopFill: lit.skyTopFill,
+    headlights: true,
+    headlightGain: lit.headlightGain,
+    moonIllumination: lit.moonIllumination,
+  };
+}
+
+/** Night sky strip target for daylight crossfade (rain → moon-tinted rain, else night). */
 export function nightSkyWeatherId(weatherMode) {
   if (!weatherMode) return 'night';
   if (weatherMode.id === 'hell' || weatherMode.id === 'night') return weatherMode.id;
-  return weatherMode.isRain ? 'hell' : 'night';
+  if (weatherMode.id === 'storm') return 'stormNight';
+  if (weatherMode.id === 'snowstorm') return 'snowStormNight';
+  if (weatherMode.id === 'snow' || weatherMode.isSnow) return 'snowNight';
+  return weatherMode.isRain ? 'rainNight' : 'night';
 }
 
-/** Blend a weather preset toward night. daylight 1 is unchanged, 0 is night. */
-export function blendDaylight(weatherMode, daylight) {
-  if (!weatherMode || daylight == null || !Number.isFinite(daylight) || daylight >= 0.999) {
+/** Brighten a weather preset for one lightning flash. flash is 0..1. */
+export function applyLightningFlash(weatherMode, flash) {
+  const t = Math.max(0, Math.min(1, Number(flash) || 0));
+  if (!weatherMode || t <= 0.001) return weatherMode;
+  return {
+    ...weatherMode,
+    ambient: weatherMode.ambient + (1.2 - weatherMode.ambient) * t,
+    lightningFlash: t,
+  };
+}
+
+/**
+ * Blend a weather preset toward night. daylight 1 is unchanged, 0 is night.
+ * Practice/map-editor Night passes daylight null and still takes moon lighting.
+ * Hell keeps its own sky and ambient; it is not a rain+night preset.
+ */
+export function blendDaylight(weatherMode, daylight, moonIllumination = 1) {
+  if (!weatherMode) return weatherMode;
+  if (weatherMode.id === 'hell') return weatherMode;
+  const illum = clamp01(moonIllumination, 1);
+  if (daylight == null || !Number.isFinite(daylight) || daylight >= 0.999) {
+    if (weatherMode.id === 'night') {
+      return applyMoonToNightPreset(weatherMode, illum);
+    }
     return weatherMode;
   }
   const t = daylight < 0 ? 0 : daylight > 1 ? 1 : daylight;
-  const night = weatherMode.isRain ? WEATHER_MODES.hell : WEATHER_MODES.night;
+  const night = moonNightLighting(Boolean(weatherMode.isRain || weatherMode.isSnow), illum);
   const lerp = (from, to) => from + (to - from) * t;
   const daySky = parseCssTriplet(weatherMode.skyFill);
   const nightSky = parseCssTriplet(night.skyFill);
@@ -176,6 +312,7 @@ export function blendDaylight(weatherMode, daylight) {
     ],
     skyFill: sky,
     skyTopFill: skyTop,
+    moonIllumination: illum,
   };
 }
 
@@ -189,6 +326,8 @@ function parseCssTriplet(color) {
       parseInt(hex.slice(5, 7), 16),
     ];
   }
+  const rgb = hex.match(/^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i);
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
   return null;
 }
 
@@ -230,7 +369,7 @@ export const VEHICLES = [
     name: 'CANYON RUNNER',
     brand: 'GENERIC 4X4',
     body: 'truck',
-    color: [235, 58, 52],    // Rally Red (Balanced Rally)
+    color: [235, 58, 52],    // Rally Red (Lighter pavement harasser)
     tune: { lift: 0.48, speed: 0.58 },
     topSpeed: 196.5,
     accel: 165.0,
@@ -245,7 +384,7 @@ export const VEHICLES = [
     name: 'DUNE HAWK',
     brand: 'GENERIC 4X4',
     body: 'cherokee',
-    color: [248, 192, 34],   // Baja Gold (Lifted Baja Trophy)
+    color: [248, 192, 34],   // Baja Gold (Durable pavement sprinter)
     tune: { lift: 0.78, speed: 0.72 },
     topSpeed: 195.0,
     accel: 166.5,
@@ -260,7 +399,7 @@ export const VEHICLES = [
     name: 'RIDGE CRAWLER',
     brand: 'GENERIC 4X4',
     body: 'cherokee',
-    color: [44, 204, 96],    // Trail Green (High-Torque Rock Crawler)
+    color: [44, 204, 96],    // Trail Green (Dirt, mud and rock specialist)
     tune: { lift: 0.85, speed: 0.24 },
     topSpeed: 195.5,
     accel: 165.0,
@@ -275,7 +414,7 @@ export const VEHICLES = [
     name: 'MOAB VIPER',
     brand: 'GENERIC 4X4',
     body: 'car',
-    color: [255, 118, 32],   // Sunset Orange (Low-Lift Speed Interceptor)
+    color: [255, 118, 32],   // Sunset Orange (Durable dirt-groove runner)
     tune: { lift: 0.20, speed: 0.84 },
     topSpeed: 194.5,
     accel: 162.5,
@@ -290,7 +429,7 @@ export const VEHICLES = [
     name: 'APEX NOMAD',
     brand: 'GENERIC 4X4',
     body: 'suv',
-    color: [176, 72, 245],   // Cyber Violet (Cornering Specialist)
+    color: [176, 72, 245],   // Cyber Violet (AWD all-rounder)
     tune: { lift: 0.24, speed: 0.52 },
     topSpeed: 194.0,
     accel: 162.5,
@@ -305,7 +444,7 @@ export const VEHICLES = [
     name: 'IRON TITAN',
     brand: 'GENERIC 4X4',
     body: 'truck',
-    color: [48, 214, 206],   // Baja Teal (Heavy Diesel Crawler Truck)
+    color: [48, 214, 206],   // Baja Teal (Heavy armored attacker)
     tune: { lift: 0.72, speed: 0.36 },
     topSpeed: 195.0,
     accel: 164.0,
@@ -320,7 +459,7 @@ export const VEHICLES = [
     name: 'TARMAC BLITZ',
     brand: 'GENERIC 4X4',
     body: 'car',
-    color: [245, 76, 172],   // Rally Magenta (AWD Turbo Rally Car)
+    color: [245, 76, 172],   // Rally Magenta (Pavement leader)
     tune: { lift: 0.26, speed: 0.78 },
     topSpeed: 194.5,
     accel: 163.0,
@@ -335,7 +474,7 @@ export const VEHICLES = [
     name: 'MESA SCOUT',
     brand: 'GENERIC 4X4',
     body: 'suv',
-    color: [212, 226, 244],  // Arctic Silver (Trail-Spec 2-Door Compact)
+    color: [212, 226, 244],  // Arctic Silver (Lightweight rock and hill climber)
     tune: { lift: 0.62, speed: 0.56 },
     topSpeed: 194.5,
     accel: 163.5,
@@ -351,6 +490,11 @@ export const DEFAULT_TUNE = {
   lift: 0.5,   // 0 = max Handling, 1 = max Lift
   speed: 0.5,  // 0 = max Torque,   1 = max Speed
 };
+
+/** DEAD vehicle: a broken part left it with no power output, or with locked steering. */
+export function isVehicleDead(spec) {
+  return Boolean(spec && (spec.noPowerOutput || spec.steeringBroken));
+}
 
 /**
  * Apply the two Garage sliders onto a base vehicle spec:
@@ -517,6 +661,7 @@ export function applyBuildToSpec(baseSpec, buildStats, lab = null) {
     transmissionBroken: Boolean(buildStats.transmissionBroken),
     transmissionMissing: Boolean(buildStats.transmissionMissing),
     steeringBroken: Boolean(buildStats.steeringBroken),
+    axlesBroken: Boolean(buildStats.axlesBroken),
     frontAxleBroken: Boolean(buildStats.frontAxleBroken),
     rearAxleBroken: Boolean(buildStats.rearAxleBroken),
     drivetrainBroken: Boolean(buildStats.drivetrainBroken),
@@ -552,10 +697,11 @@ export const AI_BUILD_TEMPLATES = buildAiTemplatesMap();
 
 const BALANCE_CHASSIS_ORDER = ['truck', 'suv_4dr', 'cars', 'compact_2dr'];
 
+// Maximized template first, then the minimized one.
 const AI_IDS_BY_CHASSIS = {
-  truck: ['ai_crimson', 'ai_teal'],
-  suv_4dr: ['ai_gold', 'ai_emerald'],
-  cars: ['ai_orange', 'ai_magenta'],
+  truck: ['ai_teal', 'ai_crimson'],
+  suv_4dr: ['ai_emerald', 'ai_gold'],
+  cars: ['ai_magenta', 'ai_orange'],
   compact_2dr: ['ai_violet', 'ai_silver'],
 };
 
@@ -764,6 +910,18 @@ export const SURFACE_PHYSICS = {
     rumble: 0.35,
     wearRate: 0.0,
     dust: true,
+  },
+  ICE: {
+    label: 'ICE',
+    color: '#d7eef8',
+    speedMult: 0.96,
+    accelMult: 0.88,
+    lateralGrip: 0.28,   // Almost no lateral bite
+    steerMult: 0.62,
+    drag: 0.28,
+    rumble: 0.05,
+    wearRate: 0.0,
+    dust: false,
   },
   OFFROAD: {
     label: 'ROUGH OFF-TRACK',

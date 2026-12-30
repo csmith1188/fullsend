@@ -1,5 +1,6 @@
+import { screenAspect } from './screen-mode.js';
+
 const RECOVERY_DELAYS_MS = [0, 80, 220, 500, 900];
-const GAME_ASPECT = 16 / 9;
 const VIEWPORT_DRIFT_PX = 3;
 
 // Standalone iOS reports can lag or disagree with the display: WebKit bugs 218983,
@@ -35,12 +36,12 @@ function isTextEntry(element) {
 }
 
 export class ViewportManager {
-  constructor({ app, viewport, gameCanvas, hudCanvas, uiCanvas, getMenuUI, getRenderer }) {
+  constructor({ app, viewport, gameCanvas, hudCanvas, getUICanvas, getMenuUI, getRenderer }) {
     this.app = app;
     this.viewport = viewport;
     this.gameCanvas = gameCanvas;
     this.hudCanvas = hudCanvas;
-    this.uiCanvas = uiCanvas;
+    this.getUICanvas = getUICanvas;
     this.getMenuUI = getMenuUI;
     this.getRenderer = getRenderer;
     this.sequence = 0;
@@ -218,8 +219,9 @@ export class ViewportManager {
     const safeBottom = Math.min(safe.bottom, height * 0.2);
     const availableWidth = Math.max(1, width - safeLeft - safeRight);
     const availableHeight = Math.max(1, height - safeTop - safeBottom);
-    const gameWidth = Math.min(availableWidth, availableHeight * GAME_ASPECT);
-    const gameHeight = gameWidth / GAME_ASPECT;
+    const aspect = screenAspect();
+    const gameWidth = Math.min(availableWidth, availableHeight * aspect);
+    const gameHeight = gameWidth / aspect;
     const gameLeft = safeLeft + (availableWidth - gameWidth) * 0.5;
     const gameTop = safeTop + (availableHeight - gameHeight) * 0.5;
 
@@ -259,6 +261,7 @@ export class ViewportManager {
   }
 
   _snapshot(layout) {
+    const uiCanvas = this.getUICanvas();
     const visualViewport = window.visualViewport;
     return {
       ...layout,
@@ -282,12 +285,12 @@ export class ViewportManager {
         viewport: getRect(this.viewport),
         gameCanvas: getRect(this.gameCanvas),
         hudCanvas: getRect(this.hudCanvas),
-        uiCanvas: getRect(this.uiCanvas),
+        uiCanvas: getRect(uiCanvas),
       },
       backing: {
         game: { width: this.gameCanvas.width, height: this.gameCanvas.height },
         hud: { width: this.hudCanvas.width, height: this.hudCanvas.height },
-        ui: { width: this.uiCanvas.width, height: this.uiCanvas.height },
+        ui: uiCanvas ? { width: uiCanvas.width, height: uiCanvas.height } : null,
         dpr: window.devicePixelRatio || 1,
       },
     };

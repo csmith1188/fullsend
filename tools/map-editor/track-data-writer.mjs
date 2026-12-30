@@ -304,7 +304,7 @@ function formatBuildRows(builds, inner) {
 
 /**
  * Baked AI route costs (public/src/route-bake.js) as a JS literal: one segment row per line,
- * one line of rows per benchmark build.
+ * one line of rows per archetype build.
  */
 export function formatRouteBake(bake, indent = '      ') {
   if (!bake || typeof bake !== 'object') return null;
@@ -512,6 +512,12 @@ export function patchGameMapInTrackData(mapId, updates) {
   if (Number.isFinite(Number(updates.maxHeight))) formattedEntries.push(['maxHeight', String(roundNum(updates.maxHeight, 2))]);
   if (Number.isFinite(Number(updates.trackHalfWidth))) formattedEntries.push(['trackHalfWidth', String(roundNum(updates.trackHalfWidth, 1))]);
   if (Number.isFinite(Number(updates.wallOffset))) formattedEntries.push(['wallOffset', String(roundNum(updates.wallOffset, 1))]);
+  if (Number.isFinite(Number(updates.wallHeight))) {
+    const wallH = roundNum(Math.max(0, Math.min(40, Number(updates.wallHeight))), 1);
+    if (Math.abs(wallH - 7.5) > 1e-6 || parseTopLevelProps(objSrc).has('wallHeight')) {
+      formattedEntries.push(['wallHeight', String(wallH)]);
+    }
+  }
   if (Number.isFinite(Number(updates.parTime))) formattedEntries.push(['parTime', String(roundNum(updates.parTime, 1))]);
   {
     // An object reset to defaults overwrites a stale entry with null.

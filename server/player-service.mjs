@@ -41,7 +41,7 @@ import {
   isToolPart,
 } from '../public/src/parts-data.js';
 import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
-import { getTemplatesByGroup } from '../public/src/vehicle-templates.js';
+import { TEMPLATE_ROLES, getTemplatesByRole } from '../public/src/vehicle-templates.js';
 import {
   makeDefaultCareer,
   sanitizeCareer,
@@ -65,6 +65,7 @@ import {
   buildMorningEvents,
   MORNING_EVENT_CAP,
   ensureWeatherForecast,
+  recordDelivery,
   isRainyDay,
   addDays,
   compareDates,
@@ -99,12 +100,13 @@ import {
   canCrateBuild,
 } from '../public/src/crated.js';
 
+import { convertLegacySave } from './legacy-parts.mjs';
+
 export const STARTING_CASH = 2500;
 export const MAX_BUILDS = 5;
 
 const STOCK_DRIVETRAIN = {
-  frontAxle: 'front_axle_straight',
-  rearAxle: 'rear_axle_straight',
+  axles: 'axles_straight',
   frontBrakes: 'front_brakes_drum',
   rearBrakes: 'rear_brakes_drum',
   steering: 'steering_pitman',
@@ -175,7 +177,7 @@ export function makeStarterBuild() {
   }
   return {
     id: makeUid('build'),
-    name: 'FORD EXPLORER',
+    name: 'JEEP CHEROKEE',
     chassisId: 'suv_4dr',
     chassisQuality: 'LOW',
     colorIdx: getChassisColorIdx('suv_4dr'),
@@ -725,6 +727,13 @@ async function loadPlayerStateRaw(db, userId) {
     rawCareer = {};
   }
 
+  // Separate front / rear suspension and axles become combined parts (sanitizeBuild would drop them).
+  ({ builds: rawBuilds, inventory: rawInventory, career: rawCareer } = convertLegacySave({
+    builds: rawBuilds,
+    inventory: rawInventory,
+    career: rawCareer,
+  }));
+
   let builds = Array.isArray(rawBuilds)
     ? rawBuilds.slice(0, MAX_BUILDS).map(sanitizeBuild).filter(Boolean)
     : [];
@@ -829,6 +838,7 @@ export function deliverDueShipmentsToState(state) {
       if (inst) {
         state.inventory.push(inst);
         delivered.push({ kind: 'part', part: inst, shipmentId: ship.id });
+        recordDelivery(career, ship);
       }
     } else if (ship.kind === 'chassis' && ship.payload) {
       const build = sanitizeBuild(ship.payload);
@@ -836,6 +846,7 @@ export function deliverDueShipmentsToState(state) {
         state.builds.push(build);
         state.activeBuildIdx = state.builds.length - 1;
         delivered.push({ kind: 'chassis', build, shipmentId: ship.id });
+        recordDelivery(career, ship);
       } else if (build) {
         // No bay room — keep pending
         remaining.push(ship);
@@ -1029,7 +1040,7 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
 
   // Morning Report: yesterday's log + overnight notices + today's schedule.
   // Stale "today" items from an unacked earlier report are dropped.
-  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay', 'rainToday']);
+  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay', 'rainToday', 'stormToday', 'snowToday', 'snowStormToday']);
   const carried = unackedEvents.filter((e) => e && !STALE_TODAY_KINDS.has(e.kind));
   // Re-read: helpers above call ensureCareer(), which replaces state.career.
   const today = ensureCareer(state);
@@ -2157,11 +2168,27 @@ export function applyBrokenPartUidsToState(state, buildId = null, uids = []) {
   return { brokenParts, changed };
 }
 
-export async function commitBrokenPartUids(db, userId, buildId = null, uids = []) {
+/** Mark parts whole again on a build: broken earlier in a race, then repaired on a pit strip. */
+export function mendPartUidsInState(state, buildId = null, uids = []) {
+  const build = buildId
+    ? state.builds.find((b) => b.id === buildId)
+    : state.builds[state.activeBuildIdx];
+  const uidSet = new Set(uids);
+  let changed = false;
+  for (const part of Object.values((build && build.parts) || {}).flat()) {
+    if (!part || !part.broken || !uidSet.has(part.uid)) continue;
+    part.broken = false;
+    changed = true;
+  }
+  return changed;
+}
+
+export async function commitBrokenPartUids(db, userId, buildId = null, uids = [], repairedUids = []) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
+    const mended = mendPartUidsInState(state, buildId, repairedUids);
     const { brokenParts, changed } = applyBrokenPartUidsToState(state, buildId, uids);
-    const saved = changed ? await savePlayerStateRaw(db, userId, state) : state;
+    const saved = changed || mended ? await savePlayerStateRaw(db, userId, state) : state;
     return { brokenParts, player: saved };
   });
 }
@@ -2429,12 +2456,12 @@ export async function deductMoney(db, userId, amount) {
 }
 
 // ---------------------------------------------------------------------------
-// Teacher Panel Utility: Unlock All 5 Garages & Populate Starter + Test Builds
-// Loaded from public/data/vehicle-templates.json (group === 'benchmark')
+// Teacher Panel Utility: Unlock All 5 Garages & Populate Starter + 4 Template Builds, one per
+// chassis, all maximized or all minimized (role 'max' / 'min' in public/data/vehicle-templates.json)
 // ---------------------------------------------------------------------------
 
-function getTeacherTestBuildSpecs() {
-  return getTemplatesByGroup('benchmark').map((tpl) => ({
+function getTeacherTestBuildSpecs(role) {
+  return getTemplatesByRole(role).map((tpl) => ({
     name: tpl.name,
     chassisId: tpl.chassisId,
     chassisQuality: tpl.quality || 'STANDARD',
@@ -2446,9 +2473,14 @@ function getTeacherTestBuildSpecs() {
   }));
 }
 
-export function makeTeacherTestGarageBuilds() {
+export function isTeacherGarageRole(role) {
+  return TEMPLATE_ROLES.includes(role);
+}
+
+export function makeTeacherTestGarageBuilds(role) {
+  if (!isTeacherGarageRole(role)) throw new Error(`Unknown test garage role: ${role}`);
   const builds = [makeStarterBuild()];
-  for (const spec of getTeacherTestBuildSpecs()) {
+  for (const spec of getTeacherTestBuildSpecs(role)) {
     const parts = {};
     for (const [slotKey, val] of Object.entries(spec.parts)) {
       if (Array.isArray(val)) {
@@ -2472,11 +2504,12 @@ export function makeTeacherTestGarageBuilds() {
   return builds.slice(0, MAX_BUILDS);
 }
 
-export async function unlockTeacherTestGarage(db, userId) {
+export async function unlockTeacherTestGarage(db, userId, role) {
+  const builds = makeTeacherTestGarageBuilds(role);
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     state.garageBays = MAX_GARAGE_BAYS;
-    state.builds = makeTeacherTestGarageBuilds();
+    state.builds = builds;
     state.activeBuildIdx = 0;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player: saved };
@@ -2776,15 +2809,41 @@ export async function applyTeacherDevCommand(db, userId, command, args = []) {
         break;
       }
       case 'weather': {
+        const want = String(argv[0] || '').trim().toLowerCase();
+        const labelOf = (e) => (e.hell ? 'HELL' : (e.snow && e.storm ? 'SNOW STORM' : (e.snow ? 'SNOW' : (e.storm ? 'STORM' : (e.rain ? 'RAIN' : 'DRY')))));
+        const refreshMorning = () => {
+          const report = career.morningReport;
+          if (!report || !Array.isArray(report.events)) return;
+          report.events = report.events.filter((e) => e && e.kind !== 'rainToday' && e.kind !== 'stormToday' && e.kind !== 'snowToday' && e.kind !== 'snowStormToday');
+          if (!report.events.length) career.morningReport = null;
+        };
+        if (want) {
+          if (want !== 'storm' && want !== 'rain' && want !== 'snow' && want !== 'snowstorm' && want !== 'hell' && want !== 'clear' && want !== 'dry') {
+            return fail('Usage: weather | weather storm | weather rain | weather snow | weather snowstorm | weather hell | weather clear');
+          }
+          ensureWeatherForecast(career);
+          const today = career.weatherForecast[0];
+          const hell = want === 'hell';
+          const snow = want === 'snow' || want === 'snowstorm';
+          const storm = want === 'storm' || want === 'snowstorm';
+          career.weatherForecast[0] = {
+            month: today.month,
+            day: today.day,
+            yearOffset: today.yearOffset,
+            rain: !hell && (storm || want === 'rain' || snow),
+            storm: !hell && storm,
+            snow: !hell && snow,
+            hell,
+          };
+          refreshMorning();
+          message = `Today set to ${labelOf(career.weatherForecast[0])}.`;
+          break;
+        }
         career.weatherForecast = [];
         ensureWeatherForecast(career);
-        // An unread Morning Report must not keep announcing rain that was rerolled away.
-        const report = career.morningReport;
-        if (report && Array.isArray(report.events) && !isRainyDay(career)) {
-          report.events = report.events.filter((e) => e && e.kind !== 'rainToday');
-          if (!report.events.length) career.morningReport = null;
-        }
-        const days = career.weatherForecast.map((e) => `${e.month}/${e.day} ${e.rain ? 'RAIN' : 'DRY'}`);
+        // An unread Morning Report must not keep announcing weather that was rerolled away.
+        refreshMorning();
+        const days = career.weatherForecast.map((e) => `${e.month}/${e.day} ${labelOf(e)}`);
         message = `Weather rerolled (today first):\n${days.slice(0, 4).join('  ·  ')}\n${days.slice(4).join('  ·  ')}`;
         break;
       }
