@@ -127,7 +127,7 @@ class PathFollower {
 const steerSignCache = new Map();
 function steerSign(sim, track) {
   if (steerSignCache.has(sim.root)) return steerSignCache.get(sim.root);
-  const desc = sim.raceSim.buildRaceDescriptor({ mode: 'PRACTICE', mapId: track.mapDef.id, seed: 1, p1Build: sim.labBuilds.benchmark_trail_suv });
+  const desc = sim.raceSim.buildRaceDescriptor({ mode: 'PRACTICE', mapId: track.mapDef.id, seed: 1, p1Build: sim.labBuilds.starter });
   const st = sim.raceSim.createRaceSimulation(desc, track);
   const r = st.p1;
   Object.assign(r, { x: 1000, y: 160, heading: 0, vx: 60, vy: 0, speed: 60 });

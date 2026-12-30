@@ -32,7 +32,7 @@ function test(name, fn) {
   console.log(`  ok  ${name}`);
 }
 
-function startRace({ mode = 'TIME_TRIAL', mapId = 'canyon-rally', includeAI = false, build = builds.benchmark_trail_suv, seed = 7 } = {}) {
+function startRace({ mode = 'TIME_TRIAL', mapId = 'canyon-rally', includeAI = false, build = builds.ai_emerald, seed = 7 } = {}) {
   const track = loadServerTrack(mapId, false);
   const descriptor = buildRaceDescriptor({ mode, mapId, includeAI, seed, p1Build: clone(build) });
   const state = createRaceSimulation(descriptor, track);
@@ -62,7 +62,7 @@ const field = drive(startRace({ mode: 'TOURNAMENT', mapId: 'diablo-bypass', incl
 
 // Races strip trailers, so tow one on an open strip to cover the trailer fields.
 const towing = (() => {
-  const build = clone(builds.benchmark_trail_suv);
+  const build = clone(builds.ai_emerald);
   build.parts.options = [{ uid: 'tow', partId: 'opt_trailer_small', quality: 'STANDARD', broken: false }];
   const strip = makeStrip();
   const { racer } = spawnOnStrip(sim, build, strip);
@@ -160,7 +160,7 @@ test('server-recorded inputs decode strictly, including shift and 4WD pulses', (
 });
 
 test('live audit replays an honest race to PASS and catches a forged result', () => {
-  for (const build of [builds.benchmark_trail_suv, builds.starter]) {
+  for (const build of [builds.ai_emerald, builds.starter]) {
     const recorder = new ServerInputRecorder();
     const race = drive(startRace({ build }), 60 * 240, recorder);
     const p1 = race.state.p1;
@@ -181,8 +181,8 @@ test('live audit replays an honest race to PASS and catches a forged result', ()
 
 test('after a part breaks, an online client ends up with the server\'s exact vehicle', () => {
   for (const hasBuild of [true, false]) {
-    const server = drive(startRace({ build: builds.benchmark_street_car }), 120).state.p1;
-    const client = drive(startRace({ build: builds.benchmark_street_car }), 120).state.p1;
+    const server = drive(startRace({ build: builds.ai_magenta }), 120).state.p1;
+    const client = drive(startRace({ build: builds.ai_magenta }), 120).state.p1;
     if (!hasBuild) client.liveBuild = null; // another player's car: no local build to rebuild from
     for (let n = 0; n < 4; n++) {
       server.integrity = -1;
@@ -195,7 +195,7 @@ test('after a part breaks, an online client ends up with the server\'s exact veh
 });
 
 test('unknown maps and chassis are errors in competitive modes', () => {
-  const p1Build = clone(builds.benchmark_trail_suv);
+  const p1Build = clone(builds.ai_emerald);
   for (const mode of ['TIME_TRIAL', 'TOURNAMENT', 'CONTEST']) {
     assert.throws(() => buildRaceDescriptor({ mode, mapId: 'no-such-map', seed: 1, p1Build }), /no-such-map/);
   }
@@ -212,7 +212,7 @@ test('every DNF reason the server emits has a banner', () => {
   assert.notEqual(getDnfBannerText(DNF_REASONS.TIME_LIMIT), getDnfBannerText('no-such-reason'));
 });
 
-test('benchmark builds use real chassis', () => {
+test('lab builds use real chassis', () => {
   for (const [id, build] of Object.entries(builds)) {
     const spec = applyBuildToSpec(VEHICLES[0], computeBuildStats(build));
     assert.ok(spec.topSpeed > 0 && spec.weightFactor > 0, id);
@@ -220,7 +220,7 @@ test('benchmark builds use real chassis', () => {
 });
 
 test('races made under other rules or another track are refused, then re-issued cleanly', () => {
-  const descriptor = stampTrackDigest(buildRaceDescriptor({ mode: 'TIME_TRIAL', mapId: 'canyon-rally', seed: 11, p1Build: clone(builds.benchmark_street_car) }));
+  const descriptor = stampTrackDigest(buildRaceDescriptor({ mode: 'TIME_TRIAL', mapId: 'canyon-rally', seed: 11, p1Build: clone(builds.ai_magenta) }));
   assert.equal(descriptor.compat, simCompatHash());
   assert.match(descriptor.compat, /^v5-[\w.]+-[0-9a-f]{16}$/);
   const track = loadServerTrack('canyon-rally', false);

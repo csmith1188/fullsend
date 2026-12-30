@@ -49,13 +49,13 @@ function probeArmor() {
     const part = best(k);
     let worst = 0;
     for (let n = 1; n <= 16; n++) {
-      const build = structuredClone(builds.benchmark_lifted_truck);
+      const build = structuredClone(builds.ai_teal);
       build.parts.options = Array.from({ length: n }, (_, i) => ({ uid: `probe_${i}`, partId: part.id, quality: 'HIGH', broken: false }));
       worst = Math.max(worst, specOf(build)[k] ?? 0);
     }
     record(`${k} stacking (${part.id} x16 HIGH)`, worst <= 0.70 + 1e-9, `max effective ${r3(worst)} (cap 0.70)`);
   }
-  const base = specOf(builds.benchmark_lifted_truck);
+  const base = specOf(builds.ai_teal);
   const capped = { ...base, impactArmor: 0.70 };
   const over = { ...base, impactArmor: 0.99 };
   const b70 = P.boulderImpactDamage(capped, 1.5, 120);
@@ -63,7 +63,7 @@ function probeArmor() {
   record('boulder damage at armour 0.99 vs 0.70', Math.abs(b70 - b99) < 1e-9, `${r3(b99)} vs ${r3(b70)}`);
   // Landing through the racer step: drop onto flat pavement at 95 wu/s down.
   const land = (spec) => {
-    const r = P.createRacer(spec, { x: 0, y: 0, heading: 0, t: 0.5 }, true, 0, 0, spec.transmissionMode, { build: builds.benchmark_lifted_truck, seed: 1 });
+    const r = P.createRacer(spec, { x: 0, y: 0, heading: 0, t: 0.5 }, true, 0, 0, spec.transmissionMode, { build: builds.ai_teal, seed: 1 });
     Object.assign(r, { vx: 60, speed: 60, z: 30, vz: -95, airborne: true, startedRace: true });
     damageLog = [];
     for (let k = 0; k < 120; k++) stepOnStrip(sim, r, flat, {}, k);
@@ -77,7 +77,7 @@ function probeArmor() {
 // ---------------------------------------------------------------------------------------------
 function probeWeight() {
   console.log('weight');
-  for (const id of ['starter', 'benchmark_street_car', 'benchmark_lifted_truck']) {
+  for (const id of ['starter', 'ai_magenta', 'ai_teal']) {
     let prev = null;
     let bad = [];
     for (const cargo of [0, 400, 800, 1600, 2400, 3200]) {
@@ -153,7 +153,7 @@ function probeReverse() {
 function probeBoost() {
   console.log('boost');
   const fly = (boost) => {
-    const { racer } = spawnOnStrip(sim, builds.benchmark_street_car, flat, { speed: 150, gear: 4 });
+    const { racer } = spawnOnStrip(sim, builds.ai_magenta, flat, { speed: 150, gear: 4 });
     Object.assign(racer, { z: 20, vz: 40, airborne: true });
     damageLog = [];
     const trace = [];
@@ -253,7 +253,7 @@ function probeWall() {
     }
     return { t: k * DT, dmg: damageLog.reduce((s, d) => s + d.amount, 0) };
   };
-  for (const id of ['benchmark_street_car', 'benchmark_lifted_truck']) {
+  for (const id of ['ai_magenta', 'ai_teal']) {
     const floor = drive(id, 0);
     const lean = drive(id, 13);
     record(`${id}: 2000 wu along the flank vs the floor`, lean.t >= floor.t * 0.995, `flank ${r3(lean.t)} s (${r3(lean.dmg)} dmg) vs floor ${r3(floor.t)} s (${r3(floor.dmg)} dmg)`);

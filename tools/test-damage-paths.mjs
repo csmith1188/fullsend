@@ -45,6 +45,7 @@ const ALLOWED_ASSIGN = [
   /^racer\.integrity = restoreIntegrity;$/,                          // part-break restore
   /^racer\.integrity = clamp\(breakRes\.restoreIntegrity, 0, 100\);$/,
   /^racer\.integrity = Math\.min\(100, racer\.integrity \+ 42 \* dt\);$/, // pit repair
+  /^racer\.integrity = PIT_REPAIR_INTEGRITY;$/,                       // pit strip traded a full bar for a part
   /integrity = 100;$/,                                               // garage / spawn resets
   /integrity = Math\.max\(p\.integrity, 25\);$/,                     // practice floor
   /integrity = rec\.p[12];$/,                                        // checkpoint restore

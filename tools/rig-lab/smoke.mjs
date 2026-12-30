@@ -34,7 +34,7 @@ const check = (name, fn) => {
 const state = new BuildState(mods);
 const tplIds = templates.getAllTemplates().map((t) => t.id);
 const builds = [['starter', state.build]];
-for (const id of ['benchmark_lifted_truck', 'premade_compact_2dr_high']) {
+for (const id of ['ai_teal', 'ai_violet@HIGH']) {
   if (tplIds.includes(id)) {
     state.loadBase(id);
     builds.push([id, state.build]);

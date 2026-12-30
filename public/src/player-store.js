@@ -64,7 +64,7 @@ function makeFallbackStarterBuild() {
   }
   return {
     id: 'starter_placeholder',
-    name: 'FORD EXPLORER',
+    name: 'JEEP CHEROKEE',
     chassisId: 'suv_4dr',
     chassisQuality: 'LOW',
     colorIdx: getChassisColorIdx('suv_4dr'),

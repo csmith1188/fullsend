@@ -4,7 +4,7 @@
 //
 // Every race map's stored bake is fresh and equals a fresh bake; every column stays in range (the
 // chosen line's own length, surface shares, runway and lateral included); a racer's own route rows
-// (routeRowsForSpec) are the bake's search for its build, so a benchmark build gets the stored rows;
+// (routeRowsForSpec) are the bake's search for its build, so an archetype's build gets the stored rows;
 // a mid-span join is priced from the real join point on both sides and counts only the pits still
 // ahead; the groove tie-break is capped; the cost of what is left of a route never grows as the car
 // gets further along it; risk tolerance
@@ -136,7 +136,7 @@ check('a racer\'s own route rows are the bake\'s search for its build', () => {
     const track = tracks.get(id);
     track.branches.forEach((br, i) => {
       for (const a of ROUTE_ARCHETYPES) {
-        // A fresh spec object of the same benchmark: the same rows as the stored bake.
+        // A fresh spec object of the same template: the same rows as the stored bake.
         const spec = benchSpec(a.template, 'STANDARD');
         const own = routeArchetypeSpec(a.id);
         assert.deepEqual(routeRowsForSpec(track, i, 'branch', own), br.def.bake.builds[a.id], `${id} #${i} ${a.id} branch`);
@@ -150,7 +150,7 @@ check('a racer\'s own route rows are the bake\'s search for its build', () => {
 check('a mid-span join is priced from the join point, with only the pits ahead', () => {
   const track = tracks.get('velocity-flats');
   const br = track.branches[0];
-  const r = bot('benchmark_rally_compact', 'STANDARD');
+  const r = bot('ai_violet', 'STANDARD');
   const atFork = evaluateBranchDesirability(r, track, br, null, 0);
   const joined = evaluateBranchDesirability(r, track, br, null, 0.5, { mainFromU: 0.5 });
   const lateMain = evaluateBranchDesirability(r, track, br, null, 0.5, { mainFromU: 0.8 });
@@ -162,7 +162,7 @@ check('a mid-span join is priced from the join point, with only the pits ahead',
   const keep = br.pitStrips;
   br.pitStrips = [{ uStart: 0.1, uEnd: 0.2, lateral: 0, halfWid: 9, length: 120 }];
   try {
-    const hurt = bot('benchmark_rally_compact', 'STANDARD', { integrity: 50 });
+    const hurt = bot('ai_violet', 'STANDARD', { integrity: 50 });
     const before = evaluateBranchDesirability(hurt, track, br, null, 0.05);
     const after = evaluateBranchDesirability(hurt, track, br, null, 0.5, { mainFromU: 0.5 });
     assert.ok(before.branchDetail.heal > 0, 'a pit ahead heals');
@@ -175,18 +175,20 @@ check('a mid-span join is priced from the join point, with only the pits ahead',
 check('the groove tie-break is capped and leans the way the groove is', () => {
   for (const [id, track] of tracks) {
     track.branches.forEach((br) => {
-      const e = evaluateBranchDesirability(bot('benchmark_street_car', 'LOW'), track, br, null, 0);
-      assert.ok(Math.abs(e.grooveTieSec) <= ROUTE_GROOVE_TIE_SEC + 1e-9, `${id}: tie-break ${e.grooveTieSec}`);
+      const car = bot('ai_magenta', 'LOW');
+      const e = evaluateBranchDesirability(car, track, br, null, 0);
+      // The driver's own groove liking scales the cap (ai/driver-profile.js).
+      assert.ok(Math.abs(e.grooveTieSec) <= ROUTE_GROOVE_TIE_SEC * car.ai.profGroove + 1e-9, `${id}: tie-break ${e.grooveTieSec}`);
       const lean = e.branchDetail.grooveShare - e.mainDetail.grooveShare;
       assert.ok(e.grooveTieSec * lean >= 0, `${id}: tie-break leans away from the groove`);
-      const off = evaluateBranchDesirability(bot('benchmark_street_car', 'LOW'), track, br, null, 0, { grooveTieSec: 0 });
+      const off = evaluateBranchDesirability(bot('ai_magenta', 'LOW'), track, br, null, 0, { grooveTieSec: 0 });
       assert.ok(Math.abs((off.mainCost - off.branchCost) - (e.mainCost - e.branchCost) + e.grooveTieSec) < 1e-6, `${id}: tie-break is the only difference`);
     });
   }
 });
 
 check('what is left of a route never costs more further along it', () => {
-  const r = bot('benchmark_rally_compact', 'STANDARD');
+  const r = bot('ai_violet', 'STANDARD');
   for (const [id, track] of tracks) {
     track.branches.forEach((br, i) => {
       let prevB = Infinity;
@@ -205,11 +207,11 @@ check('what is left of a route never costs more further along it', () => {
 });
 
 check('risk tolerance rises with rig quality and skill, falls with integrity', () => {
-  const low = bot('benchmark_street_car', 'LOW', { slot: 6 });
-  const std = bot('benchmark_street_car', 'STANDARD', { slot: 6 });
-  const high = bot('benchmark_street_car', 'HIGH', { slot: 6 });
-  const highTop = bot('benchmark_street_car', 'HIGH', { slot: 0, difficulty: 1.2 });
-  const hurt = bot('benchmark_street_car', 'HIGH', { slot: 0, difficulty: 1.2, integrity: 40 });
+  const low = bot('ai_magenta', 'LOW', { slot: 6 });
+  const std = bot('ai_magenta', 'STANDARD', { slot: 6 });
+  const high = bot('ai_magenta', 'HIGH', { slot: 6 });
+  const highTop = bot('ai_magenta', 'HIGH', { slot: 0, difficulty: 1.2 });
+  const hurt = bot('ai_magenta', 'HIGH', { slot: 0, difficulty: 1.2, integrity: 40 });
   assert.ok(routeRiskTolerance(low) < routeRiskTolerance(std));
   assert.ok(routeRiskTolerance(std) < routeRiskTolerance(high));
   assert.ok(routeRiskTolerance(high) < routeRiskTolerance(highTop));
@@ -237,7 +239,7 @@ check('low and standard rigs take the dirt track, not the rough route beside it'
     const track = tracks.get(id);
     const br = track.branches[bi];
     assert.ok(br.danger < track.mainDanger, `${id}: the dirt track should be the safer route`);
-    for (const tpl of ['benchmark_street_car', 'benchmark_rally_compact']) {
+    for (const tpl of ['ai_magenta', 'ai_violet']) {
       for (const q of ['LOW', 'STANDARD']) {
         for (const slot of [0, 3, 6]) {
           const e = evaluateBranchDesirability(bot(tpl, q, { slot }), track, br, null, 0);
@@ -253,12 +255,12 @@ check('the danger slider is what moves them on Velocity Flats', () => {
   const keep = track.mainDanger;
   track.mainDanger = 0;
   try {
-    const e = evaluateBranchDesirability(bot('benchmark_rally_compact', 'HIGH', { slot: 0 }), track, track.branches[0], null, 0);
+    const e = evaluateBranchDesirability(bot('ai_violet', 'HIGH', { slot: 0 }), track, track.branches[0], null, 0);
     assert.ok(!e.take, 'with no danger the faster rough route wins for a high rig');
   } finally {
     track.mainDanger = keep;
   }
-  const e = evaluateBranchDesirability(bot('benchmark_rally_compact', 'HIGH', { slot: 0, difficulty: 1.2 }), track, track.branches[0], null, 0);
+  const e = evaluateBranchDesirability(bot('ai_violet', 'HIGH', { slot: 0, difficulty: 1.2 }), track, track.branches[0], null, 0);
   assert.ok(!e.take, 'a high rig with a top driver still takes the faster rough route');
 });
 

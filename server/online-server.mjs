@@ -151,6 +151,7 @@ function serializeRacerSnapshot(r) {
     hasCucarachaHorn: Boolean(r.hasCucarachaHorn),
     hasSnorkel: Boolean(r.hasSnorkel),
     brokenPartLabels: Array.isArray(r.brokenPartLabels) ? r.brokenPartLabels : [],
+    pitRepairs: r.pitRepairs || 0,
     splineIdx: r.splineIdx,
     trackT: r.trackT,
     lap: r.lap,
@@ -921,8 +922,7 @@ class OnlineRaceRoom {
       this.dbGet &&
       this.dbRun &&
       client.racer &&
-      Array.isArray(client.racer.brokenPartUids) &&
-      client.racer.brokenPartUids.length > 0
+      ((client.racer.brokenPartUids || []).length > 0 || (client.racer.pitRepairedUids || []).length > 0)
     );
   }
 
@@ -930,12 +930,13 @@ class OnlineRaceRoom {
     if (!this._shouldBreakPartsForClient(client)) {
       return Promise.resolve({ brokenParts: [], player: null });
     }
-    const uids = [...client.racer.brokenPartUids];
+    const uids = [...(client.racer.brokenPartUids || [])];
+    const repairedUids = [...(client.racer.pitRepairedUids || [])];
     const db = { get: this.dbGet, run: this.dbRun };
     client.roundBreakageRound = this.round;
     const prev = client.roundBreakagePromise || Promise.resolve();
     const promise = prev
-      .then(() => commitBrokenPartUids(db, client.userId, client.buildId, uids))
+      .then(() => commitBrokenPartUids(db, client.userId, client.buildId, uids, repairedUids))
       .then((res) => {
         if (res && res.player && client.connected && client.ws && client.ws.readyState === WebSocket.OPEN) {
           sendJson(client.ws, {

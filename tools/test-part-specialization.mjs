@@ -125,7 +125,7 @@ function template(id) {
   return instantiateTemplateBuild(tpl, { quality: 'STANDARD' });
 }
 
-const BASES = ['premade_suv_4dr_standard', 'premade_truck_standard', 'premade_cars_standard'].map(template);
+const BASES = ['ai_emerald', 'ai_teal', 'ai_magenta'].map(template);
 
 function swapped(base, part) {
   const b = structuredClone(base);

@@ -18,7 +18,7 @@ const root = path.resolve(args.src || REPO_ROOT);
 const label = args.label || 'working-tree';
 const sim = await loadSim(root);
 const MPH = sim.config.SPEED_TO_MPH;
-const builds = labBuilds(sim);
+const builds = labBuilds(sim, { reference: true });
 const flat = makeStrip();
 const SEEDS = [1, 7, 42, 1337, 90210];
 

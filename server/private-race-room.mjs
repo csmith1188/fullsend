@@ -553,6 +553,7 @@ export class PrivateRaceRoom {
       bestLapTime: Number.isFinite(r.bestLapTime) ? r.bestLapTime : null,
       rank: r.rank,
       brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
+      pitRepairedUids: Array.isArray(r.pitRepairedUids) ? [...r.pitRepairedUids] : [],
     } : null;
 
     return {

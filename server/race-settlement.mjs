@@ -37,6 +37,7 @@ import {
   loadPlayerStateUnlocked,
   savePlayerStateUnlocked,
   applyBrokenPartUidsToState,
+  mendPartUidsInState,
   applyPitGirlRepairToState,
   applyCupClearToState,
   assertCareerAction,
@@ -223,7 +224,9 @@ function tagPlayer(descriptor, car, entry) {
 
 /**
  * Keep the damage of a race on every human car, however it ended (finish, wreck, OOB or forfeit).
- * `priorUids` were committed mid-race; `results.p1` / `results.p2` carry the final brokenPartUids.
+ * `priorUids` were committed mid-race; `results.p1` / `results.p2` carry the final brokenPartUids,
+ * and pitRepairedUids: parts that broke and were then fixed on a pit strip, so they end up whole.
+ * Results are server-verified; a client can never report a repair itself.
  */
 function applyRaceBreaksToState(state, descriptor, meta, priorUids, results = {}) {
   const brokenParts = [];
@@ -231,10 +234,14 @@ function applyRaceBreaksToState(state, descriptor, meta, priorUids, results = {}
   for (const car of humanRaceCars(descriptor, meta)) {
     if (!car.buildId) continue;
     const valid = installedPartUids(car.build);
+    const repaired = new Set((results[car.key]?.pitRepairedUids || []).filter((uid) => valid.has(uid)));
+    // Only undo damage this race committed.
+    const undo = (Array.isArray(priorUids) ? priorUids : []).filter((uid) => repaired.has(uid));
+    if (undo.length > 0 && mendPartUidsInState(state, car.buildId, undo)) changed = true;
     const uids = Array.from(new Set([
       ...(Array.isArray(priorUids) ? priorUids : []),
       ...(Array.isArray(results[car.key]?.brokenPartUids) ? results[car.key].brokenPartUids : []),
-    ])).filter((uid) => valid.has(uid));
+    ])).filter((uid) => valid.has(uid) && !repaired.has(uid));
     if (uids.length === 0) continue;
     const res = applyBrokenPartUidsToState(state, car.buildId, uids);
     brokenParts.push(...res.brokenParts.map((bp) => tagPlayer(descriptor, car, bp)));

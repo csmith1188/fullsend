@@ -15,7 +15,7 @@ import { getTemplateById, instantiateTemplateBuild } from '../../public/src/vehi
 import { withManualShifts } from '../physics-lab/lib.mjs';
 
 const mapId = process.argv[2] || 'shortcut-circuit';
-const id = process.argv[3] || 'benchmark_street_car';
+const id = process.argv[3] || 'ai_magenta';
 const track = loadServerTrack(mapId, false);
 const build = instantiateTemplateBuild(getTemplateById(id));
 const state = createRaceSimulation(buildRaceDescriptor({ mode: 'TIME_TRIAL', mapId, includeAI: false, seed: 1, p1Build: build }), track);

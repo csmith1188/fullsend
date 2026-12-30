@@ -1167,6 +1167,27 @@ export function computeBuildStats(build, options = null) {
   return result;
 }
 
+/**
+ * Slots whose installed but broken part leaves the car DEAD (isVehicleDead), in repair order.
+ * Missing parts are left out: there is nothing to repair. Same rules as computeBuildStats.
+ */
+export function immobilizingSlots(build, axleBrokenEnd = 0) {
+  const parts = (build && build.parts) || {};
+  const brokenDef = (key) => (parts[key] && parts[key].broken && PARTS_CATALOG[parts[key].partId]) || null;
+  const out = [];
+  if (brokenDef('engine')) out.push('engine');
+  const trans = brokenDef('transmission');
+  if (trans && trans.transmissionMode !== 'MANUAL') out.push('transmission');
+  if (brokenDef('drivetrain')) out.push('drivetrain');
+  if (brokenDef('axles')) {
+    const driveDef = parts.drivetrain ? PARTS_CATALOG[parts.drivetrain.partId] : null;
+    const drive = (driveDef && driveDef.drivetrainMode) || 'AWD';
+    if ((axleBrokenEnd < 0 && drive === 'FWD') || (axleBrokenEnd > 0 && drive === 'RWD')) out.push('axles');
+  }
+  if (brokenDef('steering')) out.push('steering');
+  return out;
+}
+
 export function formatDrivetrainLabel(mode) {
   if (mode === 'SELECT_4WD') return '2/4WD';
   return mode || 'AWD';

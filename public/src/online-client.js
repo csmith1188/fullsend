@@ -75,6 +75,7 @@ export function applySnapshotToRacer(r, s) {
   // The broken ends come first: the axle end decides the drive mode of the rebuilt spec.
   if (s.suspensionBrokenEnd !== undefined) r.suspensionBrokenEnd = s.suspensionBrokenEnd;
   if (s.axleBrokenEnd !== undefined) r.axleBrokenEnd = s.axleBrokenEnd;
+  if (s.pitRepairs !== undefined) r.pitRepairs = s.pitRepairs;
   if (Array.isArray(s.brokenPartUids)) syncRacerBrokenParts(r, s.brokenPartUids);
   r.gear = s.gear;
   if (s.maxGears !== undefined) r.maxGears = s.maxGears;

@@ -25,7 +25,7 @@ const args = parseArgs();
 const sim = await loadSim();
 const MPH = sim.config.SPEED_TO_MPH;
 const base = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'tools/physics-lab/baselines', `${BASELINE}.json`), 'utf8'));
-const builds = labBuilds(sim);
+const builds = labBuilds(sim, { reference: true });
 sim.labBuilds = builds; // the Proving Ground runner reads it
 const flat = makeStrip();
 // The frozen targets apply to the reference builds; the starter is reported alongside them.
@@ -214,9 +214,9 @@ function report(tuning = null) {
   const light = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], { ...sim.parts.computeBuildStats(builds.benchmark_street_car), totalWeight: 2945 });
   const heavy = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], { ...sim.parts.computeBuildStats(builds.benchmark_street_car), totalWeight: 7900 });
   checks.push({ target: 'mass2945vs7900_distinct', value: [round(light.mass, 4), round(heavy.mass, 4)], pass: heavy.mass / light.mass > 2.6 });
-  // Underpowered: the weakest premade truck stalls or rolls back on a grade the reference trucks climb.
-  const weak = crawlGrade(builds.premade_truck_low, lab({}));
-  checks.push({ target: 'underpowered_stalls', build: 'premade_truck_low', value: round(weak), pass: weak < rows.benchmark_lifted_truck.crawlGrade });
+  // Underpowered: the weakest LOW truck stalls or rolls back on a grade the reference trucks climb.
+  const weak = crawlGrade(builds['ai_crimson@LOW'], lab({}));
+  checks.push({ target: 'underpowered_stalls', build: 'ai_crimson@LOW', value: round(weak), pass: weak < rows.benchmark_lifted_truck.crawlGrade });
   checks.push({ target: 'physicsGuardTrips', value: sim.physics.physicsGuard.trips, pass: inRange(sim.physics.physicsGuard.trips, TARGETS.physicsGuardTrips) });
   return { tuning, rows, checks };
 }
@@ -344,7 +344,7 @@ function autoReverseBehaviour(build) {
 
 async function reportPhase3() {
   const legacy = args.legacy ? await loadSim(path.resolve(args.legacy)) : null;
-  const legacyBuilds = legacy ? labBuilds(legacy) : null;
+  const legacyBuilds = legacy ? labBuilds(legacy, { reference: true }) : null;
   const rows = {};
   const checks = [];
   for (const id of TARGET_BUILDS) {

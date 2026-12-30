@@ -5,7 +5,7 @@
 //   npm run bake-routes -- --stale      bake only maps whose stored bake is missing or stale
 //   npm run bake-routes -- --check      report stale maps and exit 1 if any (writes nothing)
 //
-// Run after any change to a map's splines, PNG layers or structures, the benchmark templates,
+// Run after any change to a map's splines, PNG layers or structures, the maximized templates,
 // PHYSICS_REVISION or route-bake.js. See public/src/route-bake.js.
 
 import { MAPS } from '../../public/src/track-data.js';

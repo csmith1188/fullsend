@@ -23,6 +23,7 @@ export const RACER_STATE_EXACT = [
   'tireDragSide', 'suspensionBrokenEnd', 'axleBrokenEnd', 'transmission', 'drivetrainMode', 'fourWdEngaged', 'hasSnorkel',
   'airborne', 'recharging', 'manualBoosting', 'wasDrifting', 'surface',
   'startedRace', 'finished', 'exploded', 'dnfReason', 'wrongWay', 'rngState',
+  'pitRepairs',
 ];
 
 /** Presentation only. Must never be read back by gameplay code. */
@@ -36,7 +37,7 @@ export const RACER_COSMETIC = [
 export const RACER_CONFIG = [
   'id', 'vehicleId', 'name', 'brand', 'body', 'color', 'liftNorm', 'index', 'rank', 'playerNum',
   'isPlayer', 'isHuman', 'isLocalPlayer', 'spec', 'baseSpec', 'liveBuild', '_partHooks',
-  'capabilities', 'partState', 'brokenPartUids', 'ai',
+  'capabilities', 'partState', 'brokenPartUids', 'pitRepairedUids', 'ai',
 ];
 
 export const AI_STATE_FLOATS = [

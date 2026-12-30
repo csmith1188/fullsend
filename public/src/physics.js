@@ -12,6 +12,7 @@ import {
   OPTIONAL_SLOTS,
   PARTS_CATALOG,
   computeBuildStats,
+  immobilizingSlots,
   cloneBuildForRace,
   nextSeededRand,
   getInstalledPartsForSlot,
@@ -514,6 +515,8 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
 
     // Progressive single-part breakage state
     brokenPartUids: [],
+    pitRepairedUids: [], // broke in this race and fixed on a pit strip (settlement keeps the repair)
+    pitRepairs: 0,
     brokenPartLabels: computeBrokenPartLabels(liveBuild, { lostGear, tireDragSide, suspensionBrokenEnd, axleBrokenEnd }),
     brokenEvents: [],
     lostGear,
@@ -629,6 +632,13 @@ export function updateParticles(particles, dt) {
   }
 }
 
+/** Record a part as broken in this race. A part fixed on a pit strip can break again. */
+function noteBrokenUid(racer, uid) {
+  if (!uid) return;
+  if (!racer.brokenPartUids.includes(uid)) racer.brokenPartUids.push(uid);
+  if (racer.pitRepairedUids) racer.pitRepairedUids = racer.pitRepairedUids.filter((u) => u !== uid);
+}
+
 /**
  * Instant wrecks (OOB, drowning) skip progressive single-part breakage, so they
  * break 1–3 random intact parts here (at least 1 required, if any remain).
@@ -673,9 +683,7 @@ function breakPartsOnInstantWreck(racer, reason) {
 
   for (const c of chosen) {
     c.inst.broken = true;
-    if (c.inst.uid && !racer.brokenPartUids.includes(c.inst.uid)) {
-      racer.brokenPartUids.push(c.inst.uid);
-    }
+    noteBrokenUid(racer, c.inst.uid);
     const def = PARTS_CATALOG[c.inst.partId];
     racer.brokenEvents.push({
       uid: c.inst.uid || null,
@@ -780,8 +788,8 @@ function refreshRacerSpecFromBuild(racer) {
 }
 
 /**
- * Online clients never roll their own breakage. When the server reports new broken part uids,
- * mark the same parts on the local build and rebuild the spec so prediction matches.
+ * Online clients never roll their own breakage or pit repairs. When the server's broken part uids
+ * change, break or mend the same parts on the local build and rebuild the spec so prediction matches.
  */
 export function syncRacerBrokenParts(racer, brokenUids) {
   const known = new Set(racer.brokenPartUids || []);
@@ -791,7 +799,9 @@ export function syncRacerBrokenParts(racer, brokenUids) {
   const broken = new Set(brokenUids);
   for (const installed of Object.values(racer.liveBuild.parts)) {
     for (const inst of Array.isArray(installed) ? installed : [installed]) {
-      if (inst && inst.uid && broken.has(inst.uid)) inst.broken = true;
+      if (!inst || !inst.uid) continue;
+      if (broken.has(inst.uid)) inst.broken = true;
+      else if (known.has(inst.uid)) inst.broken = false;
     }
   }
   refreshRacerSpecFromBuild(racer);
@@ -849,9 +859,7 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   const wasDead = isVehicleDead(racer.spec);
 
   chosen.inst.broken = true;
-  if (chosen.inst.uid && !racer.brokenPartUids.includes(chosen.inst.uid)) {
-    racer.brokenPartUids.push(chosen.inst.uid);
-  }
+  noteBrokenUid(racer, chosen.inst.uid);
 
   // Restore 25 integrity for required parts, 10 integrity for optional parts
   const restoreIntegrity = chosen.isOptional ? 10 : 25;
@@ -963,6 +971,51 @@ export function handleIntegrityDepleted(racer, particles, reason = DNF_REASONS.I
   return false;
 }
 
+/** Integrity left after a pit strip spends a full bar on repairing a part. */
+export const PIT_REPAIR_INTEGRITY = 10;
+
+/**
+ * A DEAD car whose Integrity is full on a pit strip trades it for a repair: one part that
+ * immobilizes it is fixed and Integrity drops to PIT_REPAIR_INTEGRITY. Still DEAD, it charges up
+ * and repairs again. Online clients wait for the server's repair. Returns true when a part was fixed.
+ */
+export function repairImmobilizingPart(racer) {
+  if (racer.finished || racer.exploded || racer.deferPartBreakageToServer) return false;
+  if (!isVehicleDead(racer.spec) || !racer.liveBuild) return false;
+  const slotKey = immobilizingSlots(racer.liveBuild, racer.axleBrokenEnd)[0];
+  if (!slotKey) return false;
+
+  const inst = racer.liveBuild.parts[slotKey];
+  inst.broken = false;
+  // Only a part that broke in this race is reported as mended; one that started broken
+  // (Practice) never was on the race's damage list.
+  if (inst.uid && racer.brokenPartUids.includes(inst.uid)) {
+    racer.brokenPartUids = racer.brokenPartUids.filter((u) => u !== inst.uid);
+    racer.pitRepairedUids = [...(racer.pitRepairedUids || []), inst.uid];
+  }
+  racer.pitRepairs = (racer.pitRepairs || 0) + 1;
+  racer.integrity = PIT_REPAIR_INTEGRITY;
+  if (slotKey === 'steering') racer.stuckSteer = null;
+  if (slotKey === 'transmission') racer.lostGear = null;
+  clearRepairedEnds(racer);
+
+  const newSpec = refreshRacerSpecFromBuild(racer);
+  if (newSpec.drivetrainMode !== 'SELECT_4WD') {
+    racer.fourWdEngaged = newSpec.drivetrainMode === '4WD';
+  }
+  racer.brokenPartLabels = computeBrokenPartLabels(racer.liveBuild, racer);
+  const def = PARTS_CATALOG[inst.partId];
+  racer.brokenEvents.push({
+    uid: inst.uid || null,
+    slotKey,
+    partId: inst.partId,
+    partName: (def && def.name) || inst.partId,
+    detail: isVehicleDead(newSpec) ? 'STILL DEAD: KEEP CHARGING' : 'BACK IN THE RACE',
+    repaired: true,
+  });
+  return true;
+}
+
 export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, totalLaps = TOTAL_LAPS, countLaps = true, rules = null) {
   // Per-racer world flags only (traffic outside town). Do not apply global rules.world
   // to humans — open world restores player handbrake, boost, and integrity damage.
@@ -1023,7 +1076,11 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
   // AI will always forfeit 3 seconds after losing power/torque output or steering
   if (!racer.isPlayer && !racer.finished && !racer.exploded) {
-    if (isVehicleDead(spec)) {
+    const pitRepairPending = !racer.airborne && surface === SURFACE_TYPES.PIT_STRIP
+      && immobilizingSlots(racer.liveBuild, racer.axleBrokenEnd).length > 0;
+    if (isVehicleDead(spec) && pitRepairPending) {
+      // Being repaired on a pit strip: the forfeit clock waits.
+    } else if (isVehicleDead(spec)) {
       racer.aiForfeitTimer = (racer.aiForfeitTimer || 0) + dt;
       if (racer.aiForfeitTimer >= 3.0) {
         forfeitAiRacer(racer);
@@ -1065,6 +1122,9 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
         0.28
       );
     }
+  }
+  if (!racer.airborne && surface === SURFACE_TYPES.PIT_STRIP && racer.integrity >= 100 && !(rules && rules.pitRepair === false)) {
+    repairImmobilizingPart(racer);
   }
 
   // Armor & overweight setup:

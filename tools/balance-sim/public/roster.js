@@ -1,10 +1,9 @@
-// Curated weight-legal premade builds (3 tiers per chassis: LOW, STANDARD, HIGH)
-// and distinct 8-car visual palette for the Balance Simulator.
+// Sim roster entries made from the shared vehicle templates, and a distinct 8-car visual palette for
+// the Balance Simulator.
 
-import { CHASSIS_CATALOG } from '/shared/parts-data.js';
 import {
-  buildPremadeTemplatesMatrix,
   getAllTemplates,
+  getTemplateByRole,
   instantiateTemplateBuild,
 } from '/shared/vehicle-templates.js';
 
@@ -46,14 +45,6 @@ export const CHASSIS_SHORT_NAMES = {
   truck: 'Full Truck',
 };
 
-function makePart(partId, quality) {
-  return { partId, quality, broken: false };
-}
-
-// 12 Premades: 4 chassis x 3 part/quality tiers (LOW, STANDARD, HIGH)
-// Loaded from public/data/vehicle-templates.json (editable via Garage Studio).
-export const PREMADE_TEMPLATES = buildPremadeTemplatesMatrix();
-
 export function getSavedTemplates() {
   return getAllTemplates();
 }
@@ -67,44 +58,16 @@ export function createCarEntryFromTemplate(tpl, qualityOverride = null, colorHex
     color: colorHex || CAR_PALETTE[(seq - 1) % CAR_PALETTE.length],
     driverSkill: DEFAULT_DRIVER_SKILL,
     showTrail: false,
-    sourcePremade: { templateId: tpl.id, chassisId: build.chassisId, tier: build.chassisQuality },
+    sourceTemplate: { templateId: tpl.id, tier: build.chassisQuality },
     build,
   };
 }
 
 let nextCarSeq = 1;
 
-export function createBuildFromPremade(chassisId, tier = 'STANDARD') {
-  const safeChassis = CHASSIS_CATALOG[chassisId] ? chassisId : 'suv_4dr';
-  const safeTier = tier === 'LOW' || tier === 'HIGH' ? tier : 'STANDARD';
-  const tpl = PREMADE_TEMPLATES[safeChassis][safeTier];
-
-  const parts = {};
-  for (const [slotKey, partId] of Object.entries(tpl.required)) {
-    parts[slotKey] = makePart(partId, safeTier);
-  }
-  parts.options = (tpl.options || []).map((partId) => makePart(partId, safeTier));
-
-  return {
-    name: tpl.name,
-    chassisId: safeChassis,
-    chassisQuality: safeTier,
-    parts,
-  };
-}
-
-export function createCarEntryFromPremade(chassisId, tier = 'STANDARD', colorHex = null) {
-  const build = createBuildFromPremade(chassisId, tier);
-  const seq = nextCarSeq++;
-  return {
-    id: `car_${seq}`,
-    name: build.name,
-    color: colorHex || CAR_PALETTE[(seq - 1) % CAR_PALETTE.length],
-    driverSkill: DEFAULT_DRIVER_SKILL,
-    showTrail: false,
-    sourcePremade: { chassisId: build.chassisId, tier: build.chassisQuality },
-    build,
-  };
+/** Default template of a chassis (its maximized build) at a quality tier. */
+export function defaultTemplateBuild(chassisId, tier = 'STANDARD') {
+  return instantiateTemplateBuild(getTemplateByRole(chassisId, 'max') || getTemplateByRole('suv_4dr', 'max'), tier);
 }
 
 export function cloneCarEntry(srcEntry, colorHex = null) {
@@ -125,7 +88,7 @@ export function cloneCarEntry(srcEntry, colorHex = null) {
     color: colorHex || CAR_PALETTE[(seq - 1) % CAR_PALETTE.length],
     driverSkill: Number.isFinite(srcEntry.driverSkill) ? srcEntry.driverSkill : DEFAULT_DRIVER_SKILL,
     showTrail: Boolean(srcEntry.showTrail),
-    sourcePremade: srcEntry.sourcePremade ? { ...srcEntry.sourcePremade } : null,
+    sourceTemplate: srcEntry.sourceTemplate ? { ...srcEntry.sourceTemplate } : null,
     build: {
       name: `${srcEntry.name} (Copy)`,
       chassisId: srcEntry.build.chassisId,

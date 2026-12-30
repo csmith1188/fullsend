@@ -523,10 +523,10 @@ function runProvingCommand(cmd, args) {
 }
 
 function formatBotTemplateList() {
-  const groups = { ai: [], premade: [], benchmark: [] };
+  const groups = { ai: [], custom: [] };
   for (const tpl of listDebugBotTemplates()) {
     const g = groups[tpl.group] || (groups[tpl.group] = []);
-    g.push(`${tpl.id} (${tpl.quality || 'STANDARD'})`);
+    g.push(`${tpl.id}  ${tpl.name}${tpl.role ? `, ${tpl.role === 'max' ? 'maximized' : 'minimized'}` : ''} (${tpl.quality || 'STANDARD'})`);
   }
   return Object.entries(groups)
     .filter(([, ids]) => ids.length)
@@ -12080,12 +12080,21 @@ function pushPartBreakAlert(playerNum, ev) {
   const partLabel = String(ev.partName || ev.partId || ev.slotKey || 'PART').toUpperCase();
   const detail = String(ev.detail || 'PART BROKEN').toUpperCase();
   list.unshift({
-    title: `BROKEN: ${partLabel}`,
+    title: `${ev.repaired ? 'REPAIRED' : 'BROKEN'}: ${partLabel}`,
     detail,
+    good: Boolean(ev.repaired),
     timer: 4.2,
     maxTimer: 4.2,
   });
   if (list.length > 3) list.length = 3;
+  if (ev.repaired) {
+    audio.playMenuSuccess();
+    // The results screen starts from this list until the server's verdict arrives.
+    if (activeRaceSession && Array.isArray(activeRaceSession.brokenParts)) {
+      activeRaceSession.brokenParts = activeRaceSession.brokenParts.filter((bp) => bp.uid !== ev.uid);
+    }
+    return;
+  }
   const pan = gameState.player2Active ? (playerNum === 2 ? 0.35 : -0.35) : 0;
   audio.playPartBreak(pan, playerNum === 2 ? 'p2' : 'p1', Boolean(ev.causedDead));
 }
@@ -12102,7 +12111,7 @@ function updatePartBreakAlerts(dt) {
     const events = p1.brokenEvents.splice(0, p1.brokenEvents.length);
     for (const ev of events) {
       pushPartBreakAlert(1, ev);
-      if (ev.uid) {
+      if (ev.uid && !ev.repaired) {
         maybeCommitSinglePartBreak(ev.uid);
         if (gameState.sessionMode === 'WORLD') {
           syncWorldBrokenUidToStore(ev.uid, true);
@@ -12120,6 +12129,7 @@ function updatePartBreakAlerts(dt) {
     const events = p2.brokenEvents.splice(0, p2.brokenEvents.length);
     for (const ev of events) {
       pushPartBreakAlert(2, ev);
+      if (ev.repaired) continue;
       if (ev.uid) maybeCommitSinglePartBreak(ev.uid);
       if (ev.uid && gameState.sessionMode === 'WORLD') {
         syncWorldBrokenUidToStore(ev.uid, true, worldDriveP2Build);

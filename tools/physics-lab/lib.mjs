@@ -6,6 +6,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { REFERENCE_TEMPLATES } from './reference-builds.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const DT = 1 / 60;
@@ -60,10 +61,21 @@ export function starterBuild({ parts }) {
   return { id: 'starter', name: 'STARTER', chassisId: 'suv_4dr', chassisQuality: 'LOW', parts: installed };
 }
 
-/** Every build the lab knows by name: the starter plus all shared templates. */
-export function labBuilds(sim) {
+/**
+ * Every build the lab knows by name: the starter, all shared templates, and each template in the
+ * other two qualities ('ai_teal@LOW', 'ai_teal@HIGH'). `reference: true` adds the frozen builds of
+ * the c89c504 baseline, unless this checkout still ships them itself.
+ */
+export function labBuilds(sim, { reference = false } = {}) {
+  const { getAllTemplates, instantiateTemplateBuild } = sim.templates;
   const out = { starter: starterBuild(sim) };
-  for (const tpl of sim.templates.getAllTemplates()) out[tpl.id] = sim.templates.instantiateTemplateBuild(tpl);
+  for (const tpl of getAllTemplates()) out[tpl.id] = instantiateTemplateBuild(tpl);
+  for (const tpl of getAllTemplates()) {
+    for (const quality of ['LOW', 'STANDARD', 'HIGH']) {
+      if (quality !== (tpl.quality || 'STANDARD')) out[`${tpl.id}@${quality}`] = instantiateTemplateBuild(tpl, quality);
+    }
+  }
+  if (reference) for (const tpl of REFERENCE_TEMPLATES) out[tpl.id] ??= instantiateTemplateBuild(tpl);
   for (const [id, build] of Object.entries(out)) {
     if (!sim.parts.CHASSIS_CATALOG[build.chassisId]) throw new Error(`Build ${id}: unknown chassisId ${build.chassisId}`);
   }
