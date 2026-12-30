@@ -1,7 +1,8 @@
-// Render-only vehicle motion (public/src/vehicle-fx.js): roll, suspension squash, tyre marks.
+// Render-only vehicle motion (public/src/vehicle-fx.js): roll, suspension squash, tyre marks,
+// oil stains, exhaust smoke and underside sparks.
 //   node tools/test-vehicle-fx.mjs
 import assert from 'node:assert/strict';
-import { VehicleFx, rollTargetFor, heaveToStretch, posedSpriteCorners, tireMarkStyle, ROLL_MAX, SQUASH_MAX, STRETCH_MAX } from '../public/src/vehicle-fx.js';
+import { VehicleFx, rollTargetFor, heaveToStretch, posedSpriteCorners, tireMarkStyle, smokeLook, SMOKE_INTEGRITY, SMOKE_BLACK_INTEGRITY, STAIN_MAX_RADIUS, VEHICLE_WIDTH, ROLL_MAX, SQUASH_MAX, STRETCH_MAX } from '../public/src/vehicle-fx.js';
 import { SURFACE_TYPES as S } from '../public/src/track-data.js';
 import { GRAVITY } from '../public/src/sim/constants.js';
 
@@ -191,6 +192,169 @@ test('racers are never written to', () => {
   const racers = [r];
   const fx = new VehicleFx();
   for (let i = 0; i < 5; i++) fx.update(racers, flat(), 1 / 60);
+});
+
+function driveFx(over = {}, { frames = 90, surface = S.PAVEMENT, heightAt = () => 0, dt = 1 / 60 } = {}) {
+  const fx = new VehicleFx();
+  const r = car(1, { integrity: 100, ...over });
+  const racers = [r];
+  const track = {
+    ...flat(surface),
+    getDriveHeightAt: heightAt,
+    getHeightAt: heightAt,
+  };
+  let peakSparks = 0;
+  let peakSmoke = 0;
+  for (let i = 0; i < frames; i++) {
+    r.x += (r.vx || 0) * dt;
+    r.y += (r.vy || 0) * dt;
+    fx.update(racers, track, dt);
+    peakSparks = Math.max(peakSparks, fx.countParticles('spark'));
+    peakSmoke = Math.max(peakSmoke, fx.countParticles('smoke'));
+  }
+  return { fx, r, racers, track, peakSparks, peakSmoke };
+}
+
+test('a broken engine or transmission leaves oil; a healthy car does not', () => {
+  assert.equal(driveFx().fx.stainCount, 0);
+  assert.ok(driveFx({ spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, engineBroken: true } }).fx.stainCount > 0);
+  assert.ok(driveFx({ spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, transmissionBroken: true } }).fx.stainCount > 0);
+  assert.equal(driveFx({ spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, engineBroken: true } }, { surface: S.WATER }).fx.stainCount, 0);
+  assert.equal(driveFx({ airborne: true, spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, engineBroken: true } }).fx.stainCount, 0);
+});
+
+test('a leaking car leaves a trail while moving and a puddle while parked', () => {
+  const parked = driveFx({ spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, engineBroken: true } }, { frames: 80 });
+  assert.ok(parked.fx.stainCount >= 1);
+  assert.ok(parked.fx.stainCount <= 3, 'a parked leak grows one puddle');
+  const moving = driveFx({ vx: 40, spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, transmissionBroken: true } }, { frames: 90 });
+  assert.ok(moving.fx.stainCount > parked.fx.stainCount);
+  const cam = { x: parked.r.x - 40, y: parked.r.y, z: 25, angle: 0 };
+  let round = 0;
+  let square = 0;
+  parked.fx.forEachVisibleMark(cam, 480, 270, 195, 195, 100, (q) => {
+    if (q.round) round++;
+    else square++;
+  });
+  assert.ok(round > 0, 'oil stains emit as round ground marks');
+  assert.equal(square, 0);
+});
+
+test('oil stains vary in size, grow when a drip lands inside, ease, and cap near two vehicle widths', () => {
+  assert.equal(STAIN_MAX_RADIUS, VEHICLE_WIDTH);
+  const leak = { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, engineBroken: true };
+  const moving = driveFx({ vx: 40, spec: leak }, { frames: 120 });
+  const radii = [];
+  moving.fx.forEachStain((s) => radii.push(s.radius));
+  assert.ok(radii.length > 3);
+  assert.ok(Math.max(...radii) - Math.min(...radii) > 0.25, 'drip sizes vary');
+
+  const fx = new VehicleFx();
+  const r = car(1, { spec: leak });
+  const racers = [r];
+  const track = flat();
+  fx.update(racers, track, 1 / 60);
+  const afterFirst = [];
+  for (let i = 0; i < 20; i++) fx.update(racers, track, 1 / 60);
+  fx.forEachStain((s) => afterFirst.push({ n: 1, radius: s.radius, target: s.targetRadius }));
+  assert.equal(fx.stainCount, 1);
+  const first = afterFirst[0];
+  assert.ok(first.radius > 0);
+
+  const mid = { radius: 0, target: 0 };
+  for (let i = 0; i < 8; i++) fx.update(racers, track, 1 / 60);
+  fx.forEachStain((s) => { mid.radius = s.radius; mid.target = s.targetRadius; });
+  assert.ok(mid.target > first.radius, 'a drip inside the puddle grows the target');
+  assert.ok(mid.radius < mid.target - 1e-3, 'the drawn stain eases toward the new size');
+  assert.ok(mid.radius > first.radius, 'the drawn stain has started growing');
+
+  for (let i = 0; i < 900; i++) fx.update(racers, track, 1 / 60);
+  let parked = 0;
+  let maxR = 0;
+  fx.forEachStain((s) => {
+    parked++;
+    maxR = Math.max(maxR, s.radius, s.targetRadius);
+  });
+  assert.equal(parked, 1, 'parked drips keep feeding one puddle');
+  assert.ok(maxR > first.radius * 1.6, 'the puddle grows well past a single drip');
+  assert.ok(maxR <= STAIN_MAX_RADIUS + 1e-6, 'growth stops near two vehicle widths');
+  assert.ok(maxR > STAIN_MAX_RADIUS * 0.92, 'a long leak reaches the cap');
+});
+
+test('exhaust smoke starts at 50 integrity and gets darker and thicker as it falls', () => {
+  assert.equal(driveFx({ integrity: 51 }).peakSmoke, 0);
+  const light = driveFx({ integrity: SMOKE_INTEGRITY }, { frames: 70 });
+  const heavy = driveFx({ integrity: 5 }, { frames: 70 });
+  assert.ok(light.peakSmoke > 0);
+  assert.ok(heavy.peakSmoke > light.peakSmoke);
+  const pale = smokeLook(50);
+  const mid = smokeLook(30);
+  const black = smokeLook(SMOKE_BLACK_INTEGRITY);
+  const dead = smokeLook(0);
+  assert.ok(pale.rgb[0] > mid.rgb[0] && mid.rgb[0] > black.rgb[0]);
+  assert.equal(black.rgb[0], dead.rgb[0]);
+  assert.ok(black.rgb[0] <= 28, 'smoke is black by 10 integrity');
+  assert.ok(pale.size < mid.size && mid.size < dead.size);
+  assert.ok(pale.rate < dead.rate);
+});
+
+test('sparks fly on a bottom-out, a broken axle, or broken tyres', () => {
+  assert.equal(driveFx({ vx: 80 }).peakSparks, 0);
+  const dip = (x) => {
+    const d = Math.abs(x);
+    return d < 6 ? -1.2 * (1 - d / 6) : 0;
+  };
+  assert.ok(driveFx({ vx: 80, x: -4 }, { heightAt: dip, frames: 40 }).peakSparks > 0, 'bottom-out');
+  assert.ok(driveFx({
+    vx: 40,
+    spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, frontAxleBroken: true, axlesBroken: true },
+  }).peakSparks > 0, 'broken axle');
+  const scraped = driveFx({
+    vx: 40,
+    tireDragSide: 1,
+    spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, tiresBroken: true },
+  });
+  assert.ok(scraped.peakSparks > 0, 'broken tyres');
+  let redSparks = 0;
+  scraped.fx.forEachParticle((p) => {
+    if (p.color === '#ff1e0c' || p.color === '#ff5a28') redSparks++;
+  });
+  assert.ok(redSparks > 0, 'sparks are bright red');
+  assert.equal(driveFx({
+    vx: 40,
+    airborne: true,
+    spec: { handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, tiresBroken: true },
+  }).peakSparks, 0);
+});
+
+test('damage smoke density stays close across refresh rates', () => {
+  const at = (hz) => driveFx({ integrity: 10 }, { frames: Math.round(1.2 * hz), dt: 1 / hz }).peakSmoke;
+  const a = at(30);
+  const b = at(60);
+  const c = at(144);
+  assert.ok(a > 0 && b > 0 && c > 0);
+  assert.ok(Math.abs(a - b) <= Math.max(6, b * 0.45), `30 Hz ${a} vs 60 Hz ${b}`);
+  assert.ok(Math.abs(c - b) <= Math.max(6, b * 0.45), `144 Hz ${c} vs 60 Hz ${b}`);
+});
+
+test('damage cues never write to the racer', () => {
+  const r = car(1, {
+    vx: 40, integrity: 12, tireDragSide: -1,
+    spec: Object.freeze({ handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, engineBroken: true, tiresBroken: true }),
+  });
+  const before = JSON.stringify(r);
+  const fx = new VehicleFx();
+  const racers = [r];
+  const track = flat();
+  for (let i = 0; i < 40; i++) {
+    r.x += r.vx / 60;
+    fx.update(racers, track, 1 / 60);
+  }
+  r.x = 0;
+  assert.equal(JSON.stringify(r), before);
+  assert.ok(fx.stainCount > 0);
+  assert.ok(fx.countParticles('smoke') > 0);
+  assert.ok(fx.countParticles('spark') > 0);
 });
 
 console.log(`vehicle-fx: ${passed} passed`);

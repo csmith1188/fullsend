@@ -1993,9 +1993,29 @@ export class WebGLMode7Renderer {
       it.alpha = clamp(p.life / p.maxLife, 0, 1);
       drawList.push(it);
     }
+    if (this._frameVehicleFx) {
+      this._frameVehicleFx.forEachParticle((p) => {
+        const dx = p.x - camX;
+        const dy = p.y - camY;
+        const z = dx * fx + dy * fy;
+        if (z < 6 || z > 360) return;
+        const lat = dx * rx + dy * ry;
+        const sx = vpW * 0.5 + (lat * focalX) / (z * fovScale);
+        if (sx < -20 || sx > vpW + 20) return;
+        const it = this._allocDrawItem();
+        it.kind = 'particle';
+        it.z = z;
+        it.sx = sx;
+        it.sy = horizonY + ((camZ - p.z) * focalY) / z;
+        it.size = Math.max(1.5, (p.size * 28 * yScale) / z);
+        it.color = p.color;
+        it.alpha = p.alpha;
+        drawList.push(it);
+      });
+    }
 
     const vehicleFx = this._frameVehicleFx;
-    if (drawList.length === 0 && !(vehicleFx && vehicleFx.markCount)) return;
+    if (drawList.length === 0 && !(vehicleFx && (vehicleFx.markCount || vehicleFx.stainCount))) return;
 
     // Painter's algorithm: farthest first for proper alpha blending
     drawList.sort((a, b) => b.z - a.z);
@@ -2024,7 +2044,7 @@ export class WebGLMode7Renderer {
         const spot = spotCount > 0 ? this._evalSpotlightAt(q.wx, q.wy, spotlights) : null;
         const shade = Math.min(1, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0));
         this._pushQuadPts(
-          this.whiteTex,
+          q.round ? this.shadowTex : this.whiteTex,
           toNdcX(q.ax), toNdcY(q.ay),
           toNdcX(q.bx), toNdcY(q.by),
           toNdcX(q.cx), toNdcY(q.cy),
