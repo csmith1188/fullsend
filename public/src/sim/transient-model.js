@@ -25,7 +25,7 @@ import {
   aeroForce, brakeWeightFactor, serviceBrakeAccel, frontBrakeGripLimit,
 } from './driveline.js';
 import { materialFor, terrainDragCoeff } from './materials.js';
-import { mechGripFor, mechOf, MECH_GRIP_GROUP } from './mech-profile.js';
+import { mechGripFor, mechOf, tireLateralScale, MECH_GRIP_GROUP } from './mech-profile.js';
 import { longitudinalUsage, lateralGripScale, lateralTractionScale, yawSpeedRamp } from './tire-model.js';
 import {
   effectiveHandlingFor, handlingSurfaceKind, WET_PAVEMENT_GRIP_MULT, WET_PAVEMENT_BRAKE_MULT,
@@ -80,7 +80,7 @@ export function groundProfile(spec, surface, drive, isRain = false) {
   const material = materialFor(surface);
   const front = clamp(spec.frontBrakeFactor ?? 1, 0.65, 1.35);
   const rear = clamp(spec.rearBrakeFactor ?? 1, 0.65, 1.35);
-  const lateralGrip = cfg.lateralGrip * (wet ? WET_PAVEMENT_GRIP_MULT : 1);
+  const lateralGrip = cfg.lateralGrip * (wet ? WET_PAVEMENT_GRIP_MULT : 1) * tireLateralScale(spec, surface, wet);
   const carveScale = clamp(lateralGrip / 7.4, 0.15, 1);
   const df = DRIFT_BY_DRIVE[drive] || DRIFT_BY_DRIVE.AWD;
   const paveBind4 = drive === '4WD' && paved;
@@ -123,7 +123,7 @@ export function groundProfile(spec, surface, drive, isRain = false) {
     exitBonus: df.exit * clamp(rear, 0.80, 1.25),
     brakeRetention: clamp(0.35 + 0.32 * front, 0.45, 0.78),
     // Longitudinal.
-    peak: material.grip * mechGripFor(spec, surface),
+    peak: material.grip * mechGripFor(spec, surface, wet),
     downforce: mechOf(spec, 'downforce') / mass,
     roll: material.c0 * mechOf(spec, 'rollResist'),
     c0: material.c0,

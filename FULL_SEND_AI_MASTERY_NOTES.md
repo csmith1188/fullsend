@@ -1,6 +1,6 @@
 # Full Send: AI driving mastery, plan, changes and results
 
-Compared with commit `13ba597`. Physics rules, part stats and player controls are unchanged. `PHYSICS_REVISION` is `v5.28` (the AI is part of the compat hash, so server and client ship together and races started before it are refused at finish); `SIM_PROTOCOL_VERSION` is unchanged.
+Compared with commit `13ba597`. Physics rules, part stats and player controls are unchanged. `PHYSICS_REVISION` is `v5.29` (main had taken `v5.28` for the tire catalog) (the AI is part of the compat hash, so server and client ship together and races started before it are refused at finish); `SIM_PROTOCOL_VERSION` is unchanged.
 
 ## What changed
 
@@ -53,13 +53,21 @@ Solo, same seed, old AI against new, all 18 maps, LOW and HIGH builds, seeds 1 a
 - **Personalities:** only trucks and SUVs ram, as before; trucks and SUVs remain the heavy boosters.
 - **AI cost per car per tick:** Black 219 → 365 µs, Blue 216 → 287 µs, Green unchanged.
 
+### After merging the tire catalog
+
+The results above predate main's tire catalog (`15d1a2e`), which changed grip physics. The transient model now uses the same tread and wet-pavement grip as the racer step, and a test holds it to every tread, dry and wet (worst 3.9%, mean 1.4%). Checked against main on the merged code, seed 1:
+
+- Green LOW: 16 of 16 runs identical (4 maps).
+- Black, 6 maps: -3.5 to -8.3% by class, unfinished 1 → 0.
+- Black in rain, 3 maps: 0 to -9.5%, unfinished 3 → 3.
+
 ## Tests
 
 `test-ai-behavior` covers: the model against the real step, each technique beating grip in the real physics (0.14 to 0.85 s on a suitable corner), unsafe ones refused (wall, water, boulder, parked car, crest, broken parts, low integrity), wet and frozen ground, the pad rule, Selectable 4WD, Blue and Black quicker than Green, no techniques in Cedar Valley, and traced equal to untraced.
 
 Two checks fail, and fail the same way on `13ba597`:
 
-- `test-route-bake`: the groove tie-break on Diablo Bypass is 0.3009, over its 0.30 cap.
+- `test-route-bake`: the groove tie-break on Diablo Bypass is over its 0.30 cap (0.3009 then, 0.331 on main since the tire catalog).
 - `test-leaderboard-version`: the Velocity Flats par time is 63 in `track-data.js` and 64 in `MAP_PAR_TIMES`.
 
 With those two assertions relaxed in a temporary copy, the rest of both files passes. `npm run test:physics` stops at the first failure, so its parts were run one by one.

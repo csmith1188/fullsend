@@ -30,6 +30,7 @@ import { buildRaceDescriptor, createRaceSimulation, stepRaceSimulation, normaliz
 import { initAIProfile, computeAIInput, branchVoidsLap, evaluateBranchDesirability } from '../public/src/ai.js';
 import { setAIDecisionObserver, setAITraceTick } from '../public/src/ai/trace.js';
 import { getTemplateById, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
+import { driveSurfaceFor } from '../public/src/track.js';
 import { SURFACE_TYPES as S } from '../public/src/track-data.js';
 import { applyBuildToSpec, VEHICLES } from '../public/src/config.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
@@ -658,6 +659,43 @@ check('the transient model agrees with the racer step in grip, lift, trail, drif
   for (const [name, e] of Object.entries(sum)) assert.ok(e.pos / e.n < 0.025, `${name}: mean position error ${((e.pos / e.n) * 100).toFixed(2)}%`);
 });
 
+check('the transient model follows every tire tread, dry and in the rain', () => {
+  const builds = labBuilds(sim);
+  const scripts = {
+    grip: (t) => ({ throttle: 1, steer: t < 0.9 ? 1 : 0 }),
+    trail: (t) => (t < 0.5 ? { brake: 0.35, steer: 1 } : { throttle: 1, steer: 0.4 }),
+    drift: (t) => (t < 0.8 ? { throttle: 1, steer: 1, drift: true } : { throttle: 1, steer: -0.3 }),
+  };
+  let worst = 0;
+  let sum = 0;
+  let n = 0;
+  for (const [id, treads] of [['benchmark_street_car', ['tires_28', 'tires_28_rally', 'tires_28_mud', 'tires_28_crawler']], ['benchmark_trail_suv', ['tires_36', 'tires_36_street', 'tires_36_rally', 'tires_36_crawler']]]) {
+    for (const partId of treads) {
+      const build = { ...builds[id], parts: { ...builds[id].parts, tires: { ...builds[id].parts.tires, partId } } };
+      for (const [surf, isRain] of [[S.PAVEMENT, false], [S.PAVEMENT, true], [S.DIRT, false], [S.DIRT_TRACK, false]]) {
+        const strip = makeStrip({ surface: surf, isRain });
+        for (const [name, script] of Object.entries(scripts)) {
+          const { racer: r } = spawnOnStrip(sim, build, strip, { speed: 130, gear: 3 });
+          r.fourWdEngaged = routeDriveMode(r.spec, surf) === '4WD';
+          for (let k = 0; k < 6; k++) stepOnStrip(sim, r, strip, neutralInput({ throttle: 0.6 }), k);
+          const st = transientState(r);
+          const g = groundProfile(r.spec, surf, activeDriveOf(r), isRain);
+          const at = { x: r.x, y: r.y };
+          for (let k = 0; k < 90; k++) stepOnStrip(sim, r, strip, neutralInput(script(k / 60)), k + 6);
+          for (let k = 0; k < 1.5 / TRANSIENT_DT; k++) stepTransient(st, script(k * TRANSIENT_DT), g, TRANSIENT_DT);
+          const pos = Math.hypot(st.x - r.x, st.y - r.y) / Math.max(1, Math.hypot(r.x - at.x, r.y - at.y));
+          assert.ok(pos < 0.08, `${id} ${partId} ${surf}${isRain ? ' wet' : ''} ${name}: position off by ${(pos * 100).toFixed(1)}%`);
+          worst = Math.max(worst, pos);
+          sum += pos;
+          n += 1;
+        }
+      }
+    }
+  }
+  assert.ok(sum / n < 0.025, `mean position error ${((sum / n) * 100).toFixed(2)}%`);
+  console.log(`      worst ${(worst * 100).toFixed(1)}%, mean ${((sum / n) * 100).toFixed(1)}% of the way driven`);
+});
+
 check('cup mastery: Green has no techniques, Blue a few, Black the most; never by class or slot', () => {
   const at = (difficulty) => cupMastery({ difficulty });
   assert.equal(at(1.0).types, null);
@@ -726,7 +764,7 @@ function driveTechnique(track, h, type, scale, gate) {
       return { t: k * DT, v: r.speed, wear: 100 - r.integrity, slid: slid * DT };
     }
     const loc = locateOnPlan(plan, origin, r.x, r.y);
-    const aB = Math.max(10, PLAN_BRAKE_USE * estimateBrakingDecel(r.spec, r.speed, { surface: r.surface, handlingFactor: r.spec.handlingFactor ?? 1 }));
+    const aB = Math.max(10, PLAN_BRAKE_USE * estimateBrakingDecel(r.spec, r.speed, { surface: driveSurfaceFor(track, r.surface), handlingFactor: r.spec.handlingFactor ?? 1, isRain: Boolean(track.isRain) }));
     const c = driveManeuver(r, track, plan, manV, loc, m, aB, {});
     if (!c) return null;
     if (c.drift) slid += 1;

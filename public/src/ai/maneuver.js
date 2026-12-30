@@ -131,7 +131,7 @@ export function maneuverPath(track, spec, racer, plan, loc, crest = null) {
   slope[N - 1] = slope[N - 2];
   const surf = x.map((_, k) => driveSurfaceFor(track, track.getSurfaceAt(x[k], y[k])));
   const lip = crest && crest.safe > 0 ? s.map((d) => (Math.abs(d - crest.dist) < MAN_CREST_REACH ? crest.safe : Infinity)) : null;
-  return { x, y, s, v, idx, slope, surf, lip, crest: lip ? crest : null, length: s[N - 1], N };
+  return { x, y, s, v, idx, slope, surf, isRain: Boolean(track.isRain), lip, crest: lip ? crest : null, length: s[N - 1], N };
 }
 
 /** Speed the envelope allows at each point with every cap raised by `scale`, braked back again. */
@@ -143,7 +143,7 @@ export function scaledEnvelope(path, spec, scale, brakeUse, handlingFactor = 1) 
   for (let k = N - 2; k >= 0; k--) {
     const cap = lip ? Math.min(v[k] * scale, Math.max(v[k], lip[k])) : v[k] * scale;
     const vn = out[k + 1];
-    const aB = Math.max(10, brakeUse * estimateBrakingDecel(spec, Math.min(vn, 400), { surface: surf[k], slope: slope[k], handlingFactor }));
+    const aB = Math.max(10, brakeUse * estimateBrakingDecel(spec, Math.min(vn, 400), { surface: surf[k], slope: slope[k], handlingFactor, isRain: path.isRain }));
     out[k] = Math.min(cap, Math.sqrt(vn * vn + 2 * aB * (s[k + 1] - s[k])));
   }
   return out;

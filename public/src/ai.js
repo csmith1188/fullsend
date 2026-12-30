@@ -1782,7 +1782,7 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
     if (fresh && !stale && ai.manHold > 0 && planLeft(ai, loc) > racer.speed * MAN_HOLD_LEFT) {
       const f = { x: fresh.x, y: fresh.y, v: fresh.v };
       const l = locateOnPlan(f, { x: racer.x, y: racer.y }, racer.x, racer.y);
-      if (racer.speed > allowedSpeedNow(spec, racer, f, l.next, l.toNext, { surface: driveSurfaceFor(track, racer.surface), handlingFactor, brakeUse: margins.brakeUse }) + 2) {
+      if (racer.speed > allowedSpeedNow(spec, racer, f, l.next, l.toNext, { surface: driveSurfaceFor(track, racer.surface), handlingFactor, brakeUse: margins.brakeUse, isRain: Boolean(track.isRain) }) + 2) {
         fresh = null;
         ai.replanTimer = margins.replanSec;
       }
@@ -1904,12 +1904,12 @@ function updateManeuver(racer, ai, track, planInfo, mastery, ctx) {
   if (!ai.manType) return null;
   manState.type = ai.manType;
   manState.sliding = ai.manSlide;
-  const aB = Math.max(10, ctx.brakeUse * estimateBrakingDecel(spec, racer.speed, { surface: driveSurfaceFor(track, racer.surface), handlingFactor: spec.handlingFactor ?? 1 }));
+  const aB = Math.max(10, ctx.brakeUse * estimateBrakingDecel(spec, racer.speed, { surface: driveSurfaceFor(track, racer.surface), handlingFactor: spec.handlingFactor ?? 1, isRain: Boolean(track.isRain) }));
   const c = driveManeuver(racer, track, plan, ai.manV, loc, manState, aB, manOut);
   ai.manSlide = c ? manState.sliding : 0;
   // Hold the line while the car slides on it, and from the moment it carries more speed than
   // grip could still take this line at: the technique was checked on this line, not on the next one.
-  const pastGrip = racer.speed > allowedSpeedNow(spec, racer, plan, loc.next, loc.toNext, { surface: driveSurfaceFor(track, racer.surface), handlingFactor: spec.handlingFactor ?? 1, brakeUse: ctx.brakeUse }) + 2;
+  const pastGrip = racer.speed > allowedSpeedNow(spec, racer, plan, loc.next, loc.toNext, { surface: driveSurfaceFor(track, racer.surface), handlingFactor: spec.handlingFactor ?? 1, brakeUse: ctx.brakeUse, isRain: Boolean(track.isRain) }) + 2;
   if (c && (pastGrip || ai.manSlide !== 0) && ai.manHeld < MAN_HOLD_MAX) {
     ai.manHold = MAN_HOLD_SEC;
     ai.manHeld += ctx.dt;
