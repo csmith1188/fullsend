@@ -65,12 +65,12 @@ The results above predate main's tire catalog (`15d1a2e`), which changed grip ph
 
 `test-ai-behavior` covers: the model against the real step, each technique beating grip in the real physics (0.14 to 0.85 s on a suitable corner), unsafe ones refused (wall, water, boulder, parked car, crest, broken parts, low integrity), wet and frozen ground, the pad rule, Selectable 4WD, Blue and Black quicker than Green, no techniques in Cedar Valley, and traced equal to untraced.
 
-Two checks fail, and fail the same way on `13ba597`:
+Two checks failed when this was written, and failed the same way on `13ba597`. Both were fixed on 2026-12-29 (the tie-break check now allows for the driver's own groove liking; the par times were re-measured and match):
 
-- `test-route-bake`: the groove tie-break on Diablo Bypass is over its 0.30 cap (0.3009 then, 0.331 on main since the tire catalog).
-- `test-leaderboard-version`: the Velocity Flats par time is 63 in `track-data.js` and 64 in `MAP_PAR_TIMES`.
+- `test-route-bake`: the groove tie-break on Diablo Bypass was over its 0.30 cap (0.3009 then, 0.331 on main since the tire catalog).
+- `test-leaderboard-version`: the Velocity Flats par time was 63 in `track-data.js` and 64 in `MAP_PAR_TIMES`.
 
-With those two assertions relaxed in a temporary copy, the rest of both files passes. `npm run test:physics` stops at the first failure, so its parts were run one by one.
+With those two assertions relaxed in a temporary copy, the rest of both files passed. `npm run test:physics` stops at the first failure, so its parts were run one by one.
 
 ## Tried and left out
 
