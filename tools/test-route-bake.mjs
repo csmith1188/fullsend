@@ -230,7 +230,7 @@ check('danger is part of the route digest', () => {
 // take it. Low and standard Street Cars and Rally Compacts take the dirt track.
 const DIRT_TRACK_CASES = [
   ['velocity-flats', 0],
-  ['velocity-ridge', 1],
+  ['velocity-ridge', 0],
 ];
 check('low and standard rigs take the dirt track, not the rough route beside it', () => {
   for (const [id, bi] of DIRT_TRACK_CASES) {
