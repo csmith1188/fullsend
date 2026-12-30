@@ -487,7 +487,16 @@ export function rollTradeUp(parts) {
     return { ...preview, chassisId: chassis.id, colorIdx: chassis.colorIdx };
   }
   const pool = Object.values(PARTS_CATALOG).filter((def) => def && !isCrateDef(def) && def.slot !== 'tool');
-  const def = pool[Math.floor(Math.random() * pool.length)];
+  // The four treads of a tire size share one ticket, so tires do not crowd out every other part.
+  const tickets = new Map();
+  for (const def of pool) {
+    const key = def.tireDiameter ? `tires_${def.tireDiameter}` : def.id;
+    if (!tickets.has(key)) tickets.set(key, []);
+    tickets.get(key).push(def);
+  }
+  const groups = [...tickets.values()];
+  const group = groups[Math.floor(Math.random() * groups.length)] || [];
+  const def = group[Math.floor(Math.random() * group.length)];
   return { ...preview, partId: def ? def.id : null };
 }
 

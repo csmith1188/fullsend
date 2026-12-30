@@ -51,6 +51,7 @@ function massOf(spec, driveline) {
  * (rise/run, + uphill), in the racer step's units (mass * wu/s^2). Drive is the best gear's
  * engine force capped by traction of the driven axles. `opts.powerMult` scales engine power and
  * torque as the racer step does while boosting (BOOST_POWER_MULT); traction does not change.
+ * `opts.isRain` (the track's flag) gives pavement its wet tire grip, here and in the functions below.
  */
 export function longitudinalBudget(spec, surface, slope, v, opts = {}) {
   const driveline = drivelineFromSpec(spec);
@@ -62,7 +63,7 @@ export function longitudinalBudget(spec, surface, slope, v, opts = {}) {
   const cos = slopeCos(slope);
   const material = materialFor(surface);
   const sub = clamp(opts.submersion ?? 0, 0, 1);
-  let peak = material.grip * mechGripFor(spec, surface);
+  let peak = material.grip * mechGripFor(spec, surface, Boolean(opts.isRain));
   if (surface === SURFACE_TYPES.WATER && sub > 0) peak *= Math.max(0.45, 1.0 - sub * 0.5);
   peak *= 1 + mechOf(spec, 'downforce') * (v / RATED_REF_SPEED) ** 2 / mass;
   const traction = tractionLimit(mass, peak, routeDriveMode(spec, surface), cos);
@@ -106,7 +107,7 @@ export function sustainedSpeed(spec, surface, slope = 0, opts = {}) {
   // Grid points of this surface / submersion / power variant, by number (no key string per point).
   let memo = sustainedGrid.get(spec);
   if (!memo) { memo = new Map(); sustainedGrid.set(spec, memo); }
-  const vk = `${surface}|${Math.round((opts.submersion ?? 0) * 100)}|${opts.powerMult ?? 1}`;
+  const vk = `${surface}|${Math.round((opts.submersion ?? 0) * 100)}|${opts.powerMult ?? 1}|${opts.isRain ? 1 : 0}`;
   let grid = memo.get(vk);
   if (!grid) { grid = new Map(); memo.set(vk, grid); }
   const at = (i, j) => {
@@ -127,7 +128,7 @@ export function sustainedSpeed(spec, surface, slope = 0, opts = {}) {
 }
 
 function sustainedAt(spec, surface, s, pace, opts) {
-  const key = `${surface}|${s}|${Math.round(pace * 1000)}|${Math.round((opts.submersion ?? 0) * 100)}|${opts.powerMult ?? 1}`;
+  const key = `${surface}|${s}|${Math.round(pace * 1000)}|${Math.round((opts.submersion ?? 0) * 100)}|${opts.powerMult ?? 1}|${opts.isRain ? 1 : 0}`;
   let memo = sustainedMemo.get(spec);
   if (!memo) { memo = new Map(); sustainedMemo.set(spec, memo); }
   const hit = memo.get(key);
@@ -166,7 +167,7 @@ const climbMemo = new WeakMap();
 
 /** Steepest grade the car can climb from a crawl on this surface (drive and traction both hold). */
 export function maxClimbGrade(spec, surface, opts = {}) {
-  const key = `${surface}|${Math.round((opts.submersion ?? 0) * 100)}`;
+  const key = `${surface}|${Math.round((opts.submersion ?? 0) * 100)}|${opts.isRain ? 1 : 0}`;
   let memo = climbMemo.get(spec);
   if (!memo) { memo = new Map(); climbMemo.set(spec, memo); }
   const hit = memo.get(key);

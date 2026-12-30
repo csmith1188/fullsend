@@ -124,6 +124,8 @@ export const AUTO_REVERSE_HOLD = 0.25;
 export const YAW_RAMP_SPEED = 48;
 /** Friction ellipse: lateral grip left at full longitudinal use is sqrt(1 - K). */
 export const ELLIPSE_LATERAL_K = 0.75;
+/** Share of a tire tread's grip difference that reaches slide recovery (tireLateralScale). */
+export const TIRE_LATERAL_SHARE = 0.5;
 /** Least drive traction left while cornering at the grip limit. */
 export const LATERAL_TRACTION_FLOOR = 0.3;
 /** Handbrake parking hold: below this speed the Drift button locks the rear wheels (up to rear grip). */

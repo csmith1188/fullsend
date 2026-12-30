@@ -42,7 +42,7 @@ import {
   LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH, MANUAL_SHIFT_COOLDOWN, AUTO_SHIFT_COOLDOWN,
   AUTO_SHIFT_CUT, AUTO_REVERSE_MAX_SPEED, AUTO_REVERSE_HOLD, PARKING_HOLD_SPEED, LOCKED_CENTER_BIND, BIND_SCRUB,
 } from './sim/constants.js';
-import { mechGripFor, mechOf, MECH_GRIP_GROUP } from './sim/mech-profile.js';
+import { mechGripFor, mechOf, tireLateralScale, MECH_GRIP_GROUP } from './sim/mech-profile.js';
 export * from './sim/mech-profile.js';
 import {
   drivelineFromSpec, gearRpm, engineDriveForce, tractionLimit, slopeSin, slopeCos, aeroForce,
@@ -187,9 +187,10 @@ function autoUpshiftPays(spec, gear, speed, lostGear) {
  * Deceleration (wu/s^2) a build can count on when it brakes at `speed` on `surface`: half-scale
  * service brake (capped by front grip, which downforce raises with speed), engine braking in 4th,
  * rolling, aero and gravity on `slope` (rise/run along the travel, + uphill: downhill takes longer
- * to stop). Planning only (AI and lab drivers), so they brake from the same force model the car runs on.
+ * to stop). `isRain` (the track's flag) gives pavement its wet tire grip and wet brake penalty.
+ * Planning only (AI and lab drivers), so they brake from the same force model the car runs on.
  */
-export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVEMENT, handlingFactor = null, slope = 0 } = {}) {
+export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVEMENT, handlingFactor = null, slope = 0, isRain = false } = {}) {
   const surfCfg = SURFACE_PHYSICS[surface] || SURFACE_PHYSICS.OFFROAD;
   const material = materialFor(surface);
   const driveline = drivelineFromSpec(spec);
@@ -198,10 +199,11 @@ export function estimateBrakingDecel(spec, speed, { surface = SURFACE_TYPES.PAVE
   // Yaw inertia (chassis) changes turning, not braking.
   const hf = (handlingFactor ?? spec.handlingFactor ?? 1) / (spec.yawResponse ?? 1);
   const weightBrakeMult = Math.pow(1 / brakeWeightFactor(mass), 1.15) / Math.max(1.0, Math.sqrt(spec.weightWearMult ?? 1));
-  const base = (spec.baseAccel ?? 159.375) * surfCfg.accelMult * weightBrakeMult * clamp(0.75 + hf * 0.25, 0.75, 1.15);
+  const wetBrakeMult = handlingSurfaceKind(surface, { isRain }) === 'wetPaved' ? WET_PAVEMENT_BRAKE_MULT : 1;
+  const base = (spec.baseAccel ?? 159.375) * surfCfg.accelMult * weightBrakeMult * clamp(0.75 + hf * 0.25, 0.75, 1.15) * wetBrakeMult;
   const cos = slopeCos(slope);
   // Peak grip as the racer step has it at this speed: tyres per material, plus downforce load.
-  const peakGrip = material.grip * mechGripFor(spec, surface) * (1 + mechOf(spec, 'downforce') * (v / RATED_REF_SPEED) ** 2 / mass);
+  const peakGrip = material.grip * mechGripFor(spec, surface, isRain) * (1 + mechOf(spec, 'downforce') * (v / RATED_REF_SPEED) ** 2 / mass);
   const front = spec.frontBrakesBroken
     ? 0
     : Math.min(serviceBrakeAccel(base, clamp(spec.frontBrakeFactor ?? 1, 0.65, 1.35), v), frontBrakeGripLimit(1, peakGrip, cos));
@@ -1212,6 +1214,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     liftFactor
   );
   let effLateralGrip = isWetPavement ? surfCfg.lateralGrip * WET_PAVEMENT_GRIP_MULT : surfCfg.lateralGrip;
+  // Tire tread: a share of its grip here also goes to slide recovery.
+  effLateralGrip *= tireLateralScale(spec, driveSurface, isWetPavement);
   if (simHooks && simHooks.onTractionAndHandling) {
     const trRes = runSimHook(
       racer._partHooks,
@@ -1507,8 +1511,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // Snow-storm mud and ice change driving numbers; abrasion stays on the original surface.
     const material = materialFor(driveSurface);
     const abrasionMaterial = materialFor(surface);
-    // Tyres, lockers and drivetrain set grip per material group (mech gripPaved / gripLoose / gripMud).
-    let peakGrip = material.grip * mechGripFor(spec, driveSurface);
+    // Lockers and drivetrain set grip per material group, tires per surface (wet pavement included).
+    let peakGrip = material.grip * mechGripFor(spec, driveSurface, isWetPavement);
     // Downforce adds normal load with the square of speed, so grip grows at speed.
     const downforceLoad = mechOf(spec, 'downforce') * (fwdSpeed / RATED_REF_SPEED) ** 2 / mass;
     peakGrip *= 1 + downforceLoad;

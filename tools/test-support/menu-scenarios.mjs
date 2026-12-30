@@ -104,6 +104,17 @@ export const SCENARIOS = [
     focus: ['fp-grid-0', 'fp-grid-1', 'fp-grid-4'],
   },
   { name: 'rainforest', run: `T.vm.actions.openRainforestFromBuild()`, focus: ['rf-cat-0', 'rf-cat-1', 'rf-grid-0', 'rf-grid-9', 'rf-back-btn'] },
+  {
+    name: 'rainforest-tires', // 16 tires x 2 qualities
+    run: `T.vm.actions.openRainforestFromBuild(); await T.frames(); T.vm.actions.setRfCategory('tires')`,
+    focus: ['rf-grid-0', 'rf-grid-31', 'rf-back-btn'],
+  },
+  {
+    name: 'garage-tires',
+    run: `T.vm.actions.openGarage(); await T.frames(); T.vm.actions.selectGarageSlot('tires');
+      T.over = () => ({ getSlotInventory: () => [${PART('tires_36_rally')}, ${PART('tires_28_mud', ', broken: true')}, ${PART('tires_40_street')}] })`,
+    focus: ['garage-node-tires', 'garage-insp-inv-0', 'garage-insp-inv-1', 'garage-insp-inv-2'],
+  },
   { name: 'time-trial', run: mode('TIMETRIAL_MENU'), focus: ['tt-cup-0', 'tt-cup-2', 'tt-map-0', 'tt-map-4', 'tt-start-btn', 'tt-back-btn'] },
   { name: 'tournament', run: `${mode('TOURNAMENT_MENU')}; T.over = () => ({ money: 125000, cupClears: { 'green-circle': ['LOW', 'STANDARD', 'HIGH'] } })`, focus: ['tourn-cup-0', 'tourn-cup-2', 'tourn-class-0', 'tourn-class-2', 'tourn-start-btn', 'tourn-back-btn'] },
   { name: 'contest', run: mode('CONTEST_MENU'), focus: ['contest-cup-1', 'contest-class-1', 'contest-start-btn', 'contest-back-btn'] },

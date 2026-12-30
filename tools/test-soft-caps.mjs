@@ -135,11 +135,17 @@ check('install order does not change stats or spec', () => {
 
 check('intrinsic drawbacks do not change with quality; benefits and plain drawbacks do', () => {
   let intrinsicSeen = 0;
+  const physicalSeen = new Set();
   for (const def of parts.PARTS_LIST) {
     for (const [stat, v] of Object.entries(def.effects)) {
       const at = (q) => parts.getAdjustedEffects(def.effects, q, def.intrinsic)[stat];
       if (v < 0 && parts.isIntrinsicDrawback(def.intrinsic, stat)) {
         intrinsicSeen += 1;
+        assert.equal(at('LOW'), v, `${def.id} ${stat} LOW`);
+        assert.equal(at('HIGH'), v, `${def.id} ${stat} HIGH`);
+      } else if (Array.isArray(def.intrinsic) && def.intrinsic.includes(stat)) {
+        // A named benefit is physical too (tire diameter): fixed at every quality.
+        physicalSeen.add(def.slot);
         assert.equal(at('LOW'), v, `${def.id} ${stat} LOW`);
         assert.equal(at('HIGH'), v, `${def.id} ${stat} HIGH`);
       } else if (v < 0) {
@@ -150,6 +156,7 @@ check('intrinsic drawbacks do not change with quality; benefits and plain drawba
     }
   }
   assert.ok(intrinsicSeen > 15, 'catalog declares intrinsic drawbacks');
+  assert.deepEqual([...physicalSeen], ['tires'], 'only tire size declares fixed benefits');
   const drum = parts.PARTS_CATALOG.front_brakes_drum;
   assert.ok(!parts.isIntrinsicDrawback(drum.intrinsic, 'handling'), 'drum brake handling stays quality-scaled');
 });

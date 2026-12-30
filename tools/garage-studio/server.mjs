@@ -327,6 +327,10 @@ app.put('/api/parts/:id', async (req, res) => {
 
     const existingAbs = path.join(PUBLIC_SRC_DIR, existingRel);
     const existingSource = await fs.promises.readFile(existingAbs, 'utf8');
+    if (/\btirePart\(/.test(existingSource)) {
+      // Saving would freeze one variant's numbers and detach it from the shared tire profiles.
+      return res.status(409).json({ error: 'Tires come from the shared size and tread profiles: edit public/src/parts/tires/_tire-catalog.js' });
+    }
     const preservedHooks = extractHooksBlock(existingSource);
     // The validated module as it stands: intrinsic drawbacks, mechanical profile and meta keys the
     // editor does not show (tool actions, ...) are kept unless the editor sends its own value.
