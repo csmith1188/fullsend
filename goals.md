@@ -162,7 +162,13 @@ First garage entry
 Gravel "Rocky" Rhodes
 Dustin "Dusty" Rhodes
 Mark "No Relation" Rhodes
+	Ace's dad partnered with mark who is from out of town to open a franchise of precision parts.
 Noboru "Ace" Sakamichi
+	Ace's dad came to America as a Toyota employee to help open a plant.
+	He had to quit because of ailing health, but used his wages to open franchises locally.
+	Ace's dad first franchised a partzone, then used the profits to franchise precision parts.
+	Ace came back from the city to take care of his dad, who is ailing from improper PPE years ago.
+	Ace is jealous that the family business is in Mark's hands, while he's stuck managing the common parts store.
 Veronica “Viper” Lane
 Miles “Shortcut” Cutter
 Rusty “Wrecker” Rutt
