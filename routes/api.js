@@ -65,28 +65,28 @@ const JOB_ANSWER_MIN_INTERVAL_MS = 350;
 // Boards show only times set under the current physics (SIM_PROTOCOL_VERSION in
 // public/src/race-sim.js; tools/test-leaderboard-version.mjs keeps them equal).
 // Older rows stay in the table, archived.
-const LEADERBOARD_PHYSICS_VERSION = 5;
+const LEADERBOARD_PHYSICS_VERSION = 6;
 const LEGACY_PHYSICS_VERSION = 4;
 
 const MAP_PAR_TIMES = {
-  'canyon-rally': 61,
-  'shortcut-circuit': 58,
-  'baja-bypass': 44,
-  'switchback-gorge': 100,
-  'velocity-flats': 58,
-  'endurance-ring': 157,
-  'razor-shortcuts': 87,
-  'diablo-bypass': 66,
-  'serpent-gorge': 147,
-  'velocity-ridge': 148,
-  'hourglass-pass': 124,
-  'titan-endurance': 237,
-  'obsidian-basin': 197,
-  'dagger-cut': 135,
-  'cinder-bypass': 139,
-  'fang-switchbacks': 248,
-  'mach-canyon': 197,
-  'abyss-marathon': 333,
+  'canyon-rally': 71,
+  'shortcut-circuit': 65,
+  'baja-bypass': 49,
+  'switchback-gorge': 112,
+  'velocity-flats': 68,
+  'endurance-ring': 181,
+  'razor-shortcuts': 100,
+  'diablo-bypass': 75,
+  'serpent-gorge': 182,
+  'velocity-ridge': 183,
+  'hourglass-pass': 146,
+  'titan-endurance': 280,
+  'obsidian-basin': 233,
+  'dagger-cut': 172,
+  'cinder-bypass': 197,
+  'fang-switchbacks': 316,
+  'mach-canyon': 235,
+  'abyss-marathon': 412,
 };
 
 // Cached ESM module imports (shared isomorphic simulation + server services)

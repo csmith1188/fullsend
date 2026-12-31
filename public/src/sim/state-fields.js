@@ -51,6 +51,7 @@ export const AI_STATE_FLOATS = [
   'profWear', 'profRisk', 'profReserve', 'profGroove', 'profDrift', 'profPassGap', 'profRam', 'profEscape', 'profYield',
   'ramTimer', 'pressChase', 'pressDefend', 'lapseCheck', 'lapseLeft',
   'manScale', 'manTimer', 'manHold', 'manHeld',
+  'assistBoost', 'assistDrift', 'assistSteer',
 ];
 
 export const AI_STATE_EXACT = [

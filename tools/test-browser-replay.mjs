@@ -157,6 +157,22 @@ async function startTestHttpServer(db) {
       import { simCompatComponents } from './src/sim/compat.js';
       import { initAIProfile, computeAIInput } from './src/ai.js';
 
+      // Shifts like a person with a manual gearbox (as withManualShifts in tools/physics-lab/lib.mjs),
+      // reverse included: a driver that cannot leave R sits in it until maxTicks.
+      const manualShifts = (r, raw) => {
+        const out = { ...raw, shiftUp: false, shiftDown: false };
+        if (r.transmission !== 'MANUAL') return out;
+        if (raw.reverse) {
+          if (r.gear === 0) return { ...out, throttle: Math.max(raw.throttle || 0, raw.brake || 0), brake: 0 };
+          return { ...out, throttle: 0, shiftDown: !(r.shiftCooldown > 0) };
+        }
+        if (r.shiftCooldown > 0) return out;
+        if (r.gear === 0) return { ...out, shiftUp: raw.throttle > 0 };
+        out.shiftUp = r.rpm >= 0.9 && r.gear < 5;
+        out.shiftDown = !out.shiftUp && r.rpm <= 0.35 && r.gear > 1;
+        return out;
+      };
+
       window.__HARNESS__ = {
         getCompat() {
           return { hash: simCompatHash(), components: simCompatComponents() };
@@ -227,22 +243,14 @@ async function startTestHttpServer(db) {
                 });
               } else {
                 const raw1 = computeAIInput({ ...sim.p1, ai: p1DriverProxy.ai }, track, sim.racers, sim.p1, FIXED_DT, sim.totalLaps);
-                p1Input = normalizeRaceInput({
-                  ...raw1,
-                  shiftUp: sim.p1.transmission === 'MANUAL' && sim.p1.rpm >= 0.9 && sim.p1.gear < 5,
-                  shiftDown: sim.p1.transmission === 'MANUAL' && sim.p1.rpm <= 0.35 && sim.p1.gear > 1,
-                });
+                p1Input = normalizeRaceInput(manualShifts(sim.p1, raw1));
               }
               encodeRaceInputFrame(p1InputsRLE, p1Input);
             }
 
             if (sim.player2Active && sim.p2 && !sim.p2.finished) {
               const raw2 = computeAIInput({ ...sim.p2, ai: p2DriverProxy.ai }, track, sim.racers, sim.p2, FIXED_DT, sim.totalLaps);
-              p2Input = normalizeRaceInput({
-                ...raw2,
-                shiftUp: sim.p2.transmission === 'MANUAL' && sim.p2.rpm >= 0.9 && sim.p2.gear < 5,
-                shiftDown: sim.p2.transmission === 'MANUAL' && sim.p2.rpm <= 0.35 && sim.p2.gear > 1,
-              });
+              p2Input = normalizeRaceInput(manualShifts(sim.p2, raw2));
               encodeRaceInputFrame(p2InputsRLE, p2Input);
             }
 

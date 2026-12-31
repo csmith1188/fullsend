@@ -74,6 +74,9 @@ export const PLAN_FACE_SEC = 4;
 export const PLAN_SCENERY_SEC = 3;
 /** Seconds for water deeper than the car can wade (it would drown). */
 export const PLAN_DEEP_WATER_SEC = 30;
+/** How far (wu) to the side of a node opts.line.shoreSec looks for water deep enough to drown the car, and its step. */
+const SHORE_REACH = 24;
+const SHORE_STEP = 6;
 /** Share of the car's height above which water counts as deep (the racer step drowns it at 0.5). */
 export const PLAN_WADE_SHARE = 0.42;
 /**
@@ -383,6 +386,10 @@ function chordLateral(st, ax, ay, bx, by) {
  *   cornerUse    share of the yaw limit corners are planned at (default PLAN_CORNER_USE; the
  *                driver's skill margin, ai/skill.js)
  *   brakeUse     share of the braking the envelope is braked back at (default PLAN_BRAKE_USE)
+ *   line         { cands, fixed, climbSec, shoreSec }: candidates per stage and fixed points across the road
+ *                (a harder cup's CUP_MASTERY.line; default PLAN_MAX_CANDS, PLAN_FIXED_POINTS), seconds
+ *                per wu climbed over what the build climbs from a crawl (default 0), and seconds per
+ *                stage right beside water that would drown the car (default 0)
  * Returns { chain, step, lat[], x[], y[], v[], vf[], cap[], surf[], cost, alts } or null.
  */
 export function planLine(racer, track, opts) {
@@ -397,6 +404,9 @@ export function planLine(racer, track, opts) {
   const isRain = Boolean(opts.isRain);
   const handlingFactor = spec.handlingFactor ?? 1;
   const cornerUse = opts.cornerUse ?? PLAN_CORNER_USE;
+  const maxCands = opts.line?.cands ?? PLAN_MAX_CANDS;
+  const fixedPoints = opts.line?.fixed ?? PLAN_FIXED_POINTS;
+  const shoreSec = canWade ? 0 : opts.line?.shoreSec ?? 0;
   const brakeUse = opts.brakeUse ?? PLAN_BRAKE_USE;
   const ds = stageDistances(clamp(opts.horizon ?? PLAN_MIN_HORIZON, PLAN_MIN_HORIZON, PLAN_MAX_HORIZON));
   const K = ds.length;
@@ -499,11 +509,11 @@ export function planLine(racer, track, opts) {
     if (opts.pit && sg.guide === -1 && inSpan(sg.s, opts.pit.s0, opts.pit.s1, sg.corridor.len)) pushCand(cands, clamp(opts.pit.lat, lo, hi), 'pit');
     const pl = prevLatAt(sg);
     if (pl !== null) pushCand(cands, clamp(pl, lo, hi), 'prev');
-    for (let i = 0; i < PLAN_FIXED_POINTS; i++) {
-      const f = PLAN_FIXED_POINTS === 1 ? 0.5 : i / (PLAN_FIXED_POINTS - 1);
+    for (let i = 0; i < fixedPoints; i++) {
+      const f = fixedPoints === 1 ? 0.5 : i / (fixedPoints - 1);
       pushCand(cands, lo + (hi - lo) * f, null);
     }
-    sg.cands = cands.slice(0, PLAN_MAX_CANDS);
+    sg.cands = cands.slice(0, maxCands);
   }
 
   // Live obstacles near the plan.
@@ -572,6 +582,7 @@ export function planLine(racer, track, opts) {
         valid = true;
       } else if (valid) {
         hazard += groundHazard(track, sg.st, c.lat, nd, canWade, vRef, hasStructures);
+        if (shoreSec > 0) hazard += shoreSec * shoreNearness(track, sg.st, c.lat, carHeight);
         if (b.raw === SURFACE_TYPES.PIT_STRIP && opts.pitAvoidSec) hazard += opts.pitAvoidSec;
         if (opts.pit && sg.guide === -1 && inSpan(sg.s, opts.pit.s0, opts.pit.s1, sg.corridor.len)) {
           hazard += Math.abs(c.lat - opts.pit.lat) * opts.pit.weight;
@@ -643,7 +654,7 @@ export function planLine(racer, track, opts) {
   // A car outside the legal range (landed or knocked off its line) must still get a line back
   // onto it: its first edge is not held to the range it starts outside of.
   const carInside = stages[0].mids.length === 0 || segmentInCorridor(x0, y0, 0, 0, stages[0].mids);
-  const E = edgeContext(track, spec, lift, climb, wearSec, isRain, speed0, cornerUse);
+  const E = edgeContext(track, spec, lift, climb, wearSec, isRain, speed0, cornerUse, opts.line?.climbSec ?? 0);
   for (let k = 0; k < K; k++) {
     const sg = stages[k];
     const prevSg = k > 0 ? stages[k - 1] : null;
@@ -772,14 +783,54 @@ function groundHazard(track, st, lat, nd, canWade, vRef, hasStructures) {
   return hazard;
 }
 
-function edgeContext(track, spec, lift, climb, wearSec, isRain, speed0, cornerUse = PLAN_CORNER_USE) {
+const shoreNodes = new WeakMap(); // station -> Map(lat -> deepest water at each SHORE_STEP to either side)
+
+/**
+ * How near a node is to water deep enough to drown the car, 1 (beside it) to 0 (SHORE_REACH away).
+ * A bank is slick and falls toward the water, so a car that touches it slides in.
+ */
+function shoreNearness(track, st, lat, carHeight) {
+  if (!track.getWaterDepthAt || track.iceActive) return 0;
+  let byLat = shoreNodes.get(st);
+  if (!byLat) { byLat = new Map(); shoreNodes.set(st, byLat); }
+  let depths = byLat.get(lat);
+  if (!depths) {
+    depths = [];
+    for (let d = SHORE_STEP; d <= SHORE_REACH; d += SHORE_STEP) {
+      let deepest = 0;
+      for (const side of [-d, d]) deepest = Math.max(deepest, track.getWaterDepthAt(st.x + st.nx * (lat + side), st.y + st.ny * (lat + side)));
+      depths.push(deepest);
+    }
+    byLat.set(lat, depths);
+  }
+  for (let k = 0; k < depths.length; k++) if (depths[k] >= carHeight * 0.5) return 1 - (k * SHORE_STEP) / SHORE_REACH;
+  return 0;
+}
+
+function edgeContext(track, spec, lift, climb, wearSec, isRain, speed0, cornerUse = PLAN_CORNER_USE, climbSec = 0) {
   return {
+    climbSec, climbMax: climbSec > 0 ? new Map() : null,
     track, spec, lift, climb, wearSec, speed0, cornerUse,
     cornerOpts: { isRain },
     dmgK: groundDamageFactors(spec, lift),
     // Outputs of the last edgeCost call.
     head: 0, L: 0, v: 0, t: 0, dmg: 0, stall: 0, turn: 0,
   };
+}
+
+/** Share of the grade a build can climb from a crawl from which an edge's own rise is charged (opts.line.climbSec). */
+const EDGE_CLIMB_SHARE = 0.7;
+/** Rise (wu) an edge may have before its parts are looked at, and how many parts. */
+const EDGE_CLIMB_MIN_RISE = 2;
+const EDGE_CLIMB_PARTS = 4;
+
+function climbLimit(E, surf) {
+  let g = E.climbMax.get(surf);
+  if (g === undefined) {
+    g = maxClimbGrade(E.spec, surf, E.cornerOpts);
+    E.climbMax.set(surf, g);
+  }
+  return g;
 }
 
 /**
@@ -831,6 +882,21 @@ function edgeCost(E, sg, a, b, limitTurn, checkMids, steep, hasObstacles) {
       const o = segmentObstacleCost(ab.x, ab.y, bb.x, bb.y, bb.z, sg.scenery, sg.boulders, E.spec, v, E.wearSec);
       c += o;
       stall += o;
+    }
+    if (E.climbSec > 0 && bb.z > ab.z + EDGE_CLIMB_MIN_RISE) {
+      // The rise along the edge itself: a line that cuts up the side of a gully climbs far more
+      // than the road does, and the grade at its nodes (along the road) does not show it.
+      const hold = EDGE_CLIMB_SHARE * climbLimit(E, bb.surf) * L / EDGE_CLIMB_PARTS;
+      let over = 0;
+      let z = ab.z;
+      for (let k = 1; k <= EDGE_CLIMB_PARTS; k++) {
+        const f = k / EDGE_CLIMB_PARTS;
+        const zk = k < EDGE_CLIMB_PARTS ? contactHeight(E.track, ab.x + dx * f, ab.y + dy * f) : bb.z;
+        if (zk - z > hold) over += zk - z - hold;
+        z = zk;
+      }
+      c += over * E.climbSec;
+      stall += over * E.climbSec;
     }
     if (c >= b.cost) return Infinity;
     if (steep && sweepFace(E.track, ab.x, ab.y, bb.x, bb.y, ab.z, E.climb, FLANK_PROBE)) {

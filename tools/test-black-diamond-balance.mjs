@@ -82,7 +82,7 @@ for (const [label, actual, expected] of checks) {
 console.log('\n=== 4. BLACK DIAMOND CUP 2X MAP SIMULATION (LOW vs STD vs HIGH) ===');
 const bdMaps = getMapsByCup('black-diamond');
 const DT = 1 / 60;
-const MAX_SIM_SEC = 420; // 7 minutes max per 3-lap marathon
+const MAX_SIM_SEC = 600; // 10 minutes max per 3-lap marathon
 
 function simulateSolo(track, mapDef, aiVehicle, classId) {
   const spec = buildAiRacerSpec(aiVehicle, classId);

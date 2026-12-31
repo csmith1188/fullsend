@@ -151,7 +151,7 @@ export class MotionDigest {
  * Drive one race with the AI at P1's wheel through the same input path a human uses.
  * Returns the outcome plus a motion digest; `onTick(sim, tick)` can observe.
  */
-export function runAiRace(sim, { build, mapId, includeAI = false, seed = 7, isRain = false, maxTicks = 60 * 420, onTick = null }) {
+export function runAiRace(sim, { build, mapId, includeAI = false, seed = 7, isRain = false, maxTicks = 60 * 600, onTick = null }) {
   const { raceSim, ai, loader } = sim;
   const track = loader.loadServerTrack(mapId, isRain);
   const descriptor = raceSim.buildRaceDescriptor({

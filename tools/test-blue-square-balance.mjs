@@ -140,7 +140,7 @@ function simulateBuildOnMap(buildDef, track, mapDef) {
   racer.ai.skill = 1.0;
 
   const dt = 1 / 60;
-  const maxTime = 240;
+  const maxTime = 420;
   const totalLaps = mapDef.laps || 3;
   const particles = [];
 

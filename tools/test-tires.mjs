@@ -173,8 +173,9 @@ check('each tread is the best of its size on its own ground (launch, climb and s
   for (const [surface, isRain, winner] of HOME) {
     const strip = makeStrip({ surface, isRain });
     for (const size of SIZES) {
-      // The low-geared climber: more pull than grip at every size, so the climbs measure the tread, not the engine.
-      const rows = TREADS.map((tread) => ({ tread, ...fit('ai_silver', tireId(size, tread)) }));
+      // The low-geared climber in HIGH: more pull than grip at every size, so the climbs measure the tread, not
+      // the engine. (In STANDARD its engine cannot spin tall 40" tires on pavement, whatever the tread.)
+      const rows = TREADS.map((tread) => ({ tread, ...fit('ai_silver@HIGH', tireId(size, tread)) }));
       const home = rows.find((r) => r.tread === winner);
       const where = `${size} ${surface}${isRain ? ' wet' : ''}`;
       for (const r of rows) {

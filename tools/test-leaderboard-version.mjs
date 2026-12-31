@@ -69,14 +69,20 @@ await test('a pre-v5 table is upgraded additively; old rows are archived, not de
   const legacy = await db.all('SELECT physics_version FROM leaderboard_entries');
   assert.deepEqual(legacy.map((r) => r.physics_version), [4, 4]);
 
-  // First view seeds rivals for the current physics; the impossible v4 time is not shown.
+  // A board from the version just before this one: a player's record and a rival.
+  const prev = SIM_PROTOCOL_VERSION - 1;
+  await db.run(`INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, physics_version)
+    VALUES ('canyon-rally', 7, 'LASTVERSION', 'PREV RIG', 40.0, 13.0, 0, ?), ('canyon-rally', NULL, 'APEX GHOST', 'PRO SPEC', 45.0, 15.0, 1, ?)`, [prev, prev]);
+  const archived = await db.all('SELECT * FROM leaderboard_entries ORDER BY id');
+
+  // First view seeds rivals for the current physics; older, faster times are not shown.
   const board = await getBoardForMap(db, 'canyon-rally', 7);
   assert.equal(board.length, 5);
   assert.ok(board.every((r) => r.isRival), 'only current-version rivals so far');
-  assert.ok(!board.some((r) => r.name === 'OLDTIMER'));
+  assert.ok(!board.some((r) => r.name === 'OLDTIMER' || r.name === 'LASTVERSION'));
 
   const rec = await recordServerRaceLeaderboardEntry(db, {
-    mapId: 'canyon-rally', userId: 7, playerName: 'NEWTIMER', buildName: 'V5 RIG', finishTime: 50, bestLapTime: 16,
+    mapId: 'canyon-rally', userId: 7, playerName: 'NEWTIMER', buildName: 'NEW RIG', finishTime: 50, bestLapTime: 16,
     replayPayload: { inputs: [] },
   });
   const row = await db.get('SELECT physics_version, replay_path FROM leaderboard_entries WHERE id = ?', [rec.insertedId]);
@@ -84,13 +90,14 @@ await test('a pre-v5 table is upgraded additively; old rows are archived, not de
   assert.ok(row.replay_path, 'top-5 replay saved');
   const saved = JSON.parse(fs.readFileSync(`${process.env.FULLSEND_REPLAYS_DIR}/${row.replay_path}`, 'utf8'));
   assert.equal(saved.simProtocolVersion, SIM_PROTOCOL_VERSION);
-  assert.match(saved.simCompat, /^v5-/);
+  assert.ok(saved.simCompat.startsWith(`v${SIM_PROTOCOL_VERSION}-`));
 
   const after = await getBoardForMap(db, 'canyon-rally', 7);
   assert.equal(after[0].name, 'NEWTIMER');
   assert.ok(after[0].isPlayer);
   const counts = await db.all('SELECT physics_version v, COUNT(*) n FROM leaderboard_entries GROUP BY physics_version ORDER BY v');
-  assert.deepEqual(counts.map((c) => [c.v, c.n]), [[4, 2], [SIM_PROTOCOL_VERSION, 6]], 'archived rows kept beside the new board');
+  assert.deepEqual(counts.map((c) => [c.v, c.n]), [[4, 2], [prev, 2], [SIM_PROTOCOL_VERSION, 6]], 'archived rows kept beside the new board');
+  assert.deepEqual(await db.all('SELECT * FROM leaderboard_entries WHERE physics_version < ? ORDER BY id', [SIM_PROTOCOL_VERSION]), archived, 'archived rows untouched');
   await db.close();
 });
 

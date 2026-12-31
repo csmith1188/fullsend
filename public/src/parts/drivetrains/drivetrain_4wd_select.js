@@ -8,7 +8,6 @@ export default {
   "weight": 300,
   "complexity": 3,
   "effects": {
-    "lift": 1,
     "wearArmor": 1,
     "impactArmor": 1
   },

@@ -9,7 +9,6 @@ export default {
   complexity: 0,
   effects: {
     handling: -1,
-    wearArmor: 1,
   },
   hooks: {
     sim: {

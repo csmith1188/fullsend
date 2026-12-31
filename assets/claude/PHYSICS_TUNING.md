@@ -76,7 +76,7 @@ For a baseline of old code, check the commit out into a separate folder (a git w
 | Contact release, flight, touchdown, landing damage | `public/src/sim/jump-predictor.js` | Safe landing speed `45 + 20 × Lift`; Impact Armor scales damage only |
 | Friction ellipse, yaw ramp, static hold | `public/src/sim/tire-model.js` | |
 | Part mechanical profiles (fields, ranges, stacking) | `public/src/sim/mech-profile.js` | Add a field here before any part uses it |
-| Stat soft caps, quality, intrinsic drawbacks | `public/src/parts-data.js` | |
+| Stat soft caps, quality, Wear Armor scale, intrinsic drawbacks | `public/src/parts-data.js` | Run `node tools/stat-progression-audit.mjs --compare tools/physics-lab/baselines/stat-progression-c00a445.json` to see every exact maximum, knee and template before / after. |
 | AI predictions | `public/src/sim/route-model.js` | Shares the driveline, material and grip functions; never give the AI its own formula |
 
 **Tuning order:** invariants → global constants (`fit.mjs`) → materials, suspension, damage → gaps and route lengths → stats and parts → AI → human playtests. Change one variable at a time. No regression is fixed with a class bonus or a part-id branch.

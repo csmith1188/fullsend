@@ -404,7 +404,9 @@ check('crest release with downforce matches the shared predictor, and a spoiler 
     };
     const release = {};
     for (const [name, extra] of [['bare', []], ['spoiler', ['opt_spoiler']]]) {
-      const build = structuredClone(builds.ai_magenta);
+      // HIGH: enough power to hold its speed over the crest. The predictor assumes constant speed, and a
+      // slower car sheds a few percent between the crest and lift-off.
+      const build = structuredClone(builds['ai_magenta@HIGH']);
       build.parts.options = [...build.parts.options, ...extra.map((partId) => ({ partId, quality: 'STANDARD', broken: false }))];
       const spec = sim.config.applyBuildToSpec(sim.config.VEHICLES[0], sim.parts.computeBuildStats(build));
       // Racer step: lowest speed (at the start of the crest) that leaves the ground before x=200.

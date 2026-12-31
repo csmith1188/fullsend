@@ -539,7 +539,7 @@ async function reportPhase5() {
   const checks = [];
   const allFlights = [];
   // J02 at 190 wu/s with a gate on every crest top: release iff v^2 / R > g (outside a +-8% band).
-  const j02 = { ...byId['J02.crests'], start: { ...byId['J02.crests'].start, speed: 190 }, drive: { cruise: 190 },
+  const j02 = { ...byId['J02.crests'], start: { ...byId['J02.crests'].start, speed: 200 }, drive: { cruise: 200 },
     gates: F.J02.map((c) => ({ u: c.top, label: `${c.surface}:R${c.R}` })) };
   for (const id of PACE_BUILDS) {
     const build = builds[id];

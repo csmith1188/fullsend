@@ -27,23 +27,23 @@
 import assert from 'node:assert/strict';
 import { loadServerTrack } from '../server/track-loader.mjs';
 import { buildRaceDescriptor, createRaceSimulation, stepRaceSimulation, normalizeRaceInput, hashSimulationState } from '../public/src/race-sim.js';
-import { initAIProfile, computeAIInput, branchVoidsLap, evaluateBranchDesirability } from '../public/src/ai.js';
+import { initAIProfile, computeAIInput, branchVoidsLap, evaluateBranchDesirability, forkEntrySpeedNow } from '../public/src/ai.js';
 import { setAIDecisionObserver, setAITraceTick } from '../public/src/ai/trace.js';
 import { getTemplateById, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
 import { driveSurfaceFor } from '../public/src/track.js';
 import { SURFACE_TYPES as S } from '../public/src/track-data.js';
 import { applyBuildToSpec, VEHICLES } from '../public/src/config.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
-import { createRacer, restingHeightAt, vehicleImpactDamage, vehicleImpactDeltaV } from '../public/src/physics.js';
+import { createRacer, restingHeightAt, vehicleImpactDamage, vehicleImpactDeltaV, applyBotAssist, handleIntegrityDepleted, repairImmobilizingPart, computeDriftWearRate, MANUAL_BOOST_WEAR_RATE } from '../public/src/physics.js';
 import { makeDriverProfile, profileSeedKey, CLASS_PROFILES, PROFILE_FIELDS, PROFILE_SPREAD } from '../public/src/ai/driver-profile.js';
-import { boostFloor, boostGainFloor, boostGainOn } from '../public/src/ai/boost-policy.js';
+import { boostFloor, boostGainFloor, boostGainOn, boostDrainRate } from '../public/src/ai/boost-policy.js';
 import { guideCorridor } from '../public/src/ai/corridor.js';
 import { stepWorld } from '../public/src/sim/world-step.js';
 import { setDamageObserver, DAMAGE_CAUSES } from '../public/src/sim/damage-model.js';
 import { fullLockYawRate, routeDriveMode } from '../public/src/sim/route-model.js';
 import { guidePosition } from '../public/src/ai/corridor.js';
 import { planLine, locateOnPlan, walkChain, staticNode, specNode, nodeBoost, PLAN_CORNER_USE, PLAN_BRAKE_USE } from '../public/src/ai/line-planner.js';
-import { skillMargins, lapseChance, stepLapse, LAPSE_THROTTLE, CUP_MASTERY, cupMastery } from '../public/src/ai/skill.js';
+import { skillMargins, lapseChance, stepLapse, LAPSE_THROTTLE, CUP_MASTERY, cupMastery, CUP_ASSIST, cupAssist } from '../public/src/ai/skill.js';
 import { chooseManeuver, driveManeuver, maneuverPath, scaledEnvelope, planEnvelope, maneuverDrive, techniqueAvailable } from '../public/src/ai/maneuver.js';
 import { TRANSIENT_DT, transientState, groundProfile, stepTransient, activeDriveOf } from '../public/src/sim/transient-model.js';
 import { estimateBrakingDecel } from '../public/src/physics.js';
@@ -115,6 +115,8 @@ check('the decision trace is read-only: traced and untraced races hash the same 
 // ---------------------------------------------------------------------------
 
 const BENCH = ['ai_magenta', 'ai_violet', 'ai_emerald', 'ai_teal'];
+/** The same rigs in HIGH parts: quick enough for a technique to be worth more than the noise of one bend. */
+const BENCH_HIGH = BENCH.map((id) => `${id}@HIGH`);
 /** Front-drive car: the only layout with the lift technique. Every shipped template is all-wheel drive. */
 const FWD_CAR = {
   id: 'fwd_car', name: 'FWD CAR', chassisId: 'cars', quality: 'LOW',
@@ -131,7 +133,8 @@ const FIXTURE_CARS = { [FWD_CAR.id]: FWD_CAR, [STREET_CAR.id]: STREET_CAR };
 const specs = new Map();
 function benchBuild(id) {
   if (!specs.has(id)) {
-    const build = instantiateTemplateBuild(FIXTURE_CARS[id] || getTemplateById(id));
+    const [tplId, quality] = id.split('@');
+    const build = instantiateTemplateBuild(FIXTURE_CARS[tplId] || getTemplateById(tplId), quality);
     specs.set(id, { build, spec: applyBuildToSpec(VEHICLES[0], computeBuildStats(build)) });
   }
   return specs.get(id);
@@ -436,7 +439,7 @@ check('a street car boosts away from a truck closing behind', () => {
   assert.ok(run.escBoost > run.escaping * 0.5, `and boosted away (${run.escBoost} of ${run.escaping} ticks)`);
 });
 
-check('skill sets driving margins and lapses, never the car; skill 1.0 is the planner reference', () => {
+check('skill sets driving margins and lapses, not the car; skill 1.0 is the planner reference', () => {
   const ref = skillMargins({ skill: 1.0 });
   assert.equal(ref.cornerUse, PLAN_CORNER_USE);
   assert.equal(ref.brakeUse, PLAN_BRAKE_USE);
@@ -493,11 +496,11 @@ check('race pressure comes from time gaps to every rival, bots included, never w
 });
 
 check('a bot chasing another bot lowers its boost floor; the one ahead feels the pressure too', () => {
-  // Two AI compacts (no ram appetite) one behind the other; read their state after 3 s.
+  // Two AI compacts (no ram appetite) one behind the other; read their state after 2 s, while the gap is still open.
   const sample = (worldTarget) => {
     const cars = [];
     trafficScenario({
-      rammer: 'ai_violet', target: 'ai_violet', targetAi: true, gap: 60, side: 0, vR: 60, vT: 60, sec: 3,
+      rammer: 'ai_violet', target: 'ai_violet', targetAi: true, gap: 60, side: 0, vR: 60, vT: 60, sec: 2,
       setup: (R, Tg) => { if (worldTarget) Tg.worldTraffic = true; cars.push(R, Tg); },
     });
     return cars;
@@ -726,6 +729,256 @@ check('cup mastery: Green has no techniques, Blue a few, Black the most; never b
   assert.ok(CUP_MASTERY.black.chooseSec < CUP_MASTERY.blue.chooseSec && CUP_MASTERY.black.margin < CUP_MASTERY.blue.margin);
 });
 
+check('cup settings leave Green at the planner\'s constants; Blue and Black drive closer to the limit', () => {
+  const green = skillMargins({ skill: 1.0, difficulty: 1.0 });
+  const blue = skillMargins({ skill: 1.0, difficulty: 1.05 });
+  const black = skillMargins({ skill: 1.0, difficulty: 1.10 });
+  assert.equal(green.cornerUse, PLAN_CORNER_USE);
+  assert.equal(green.brakeUse, PLAN_BRAKE_USE);
+  for (const key of ['cornerUse', 'brakeUse']) {
+    assert.ok(black[key] > blue[key] && blue[key] > green[key], `${key}: Black over Blue over Green`);
+    assert.ok(skillMargins({ skill: 1.2, difficulty: 1.10 })[key] <= 1, `${key}: never past what the car can do`);
+  }
+  for (const key of ['corner', 'brake', 'line', 'reserve', 'exchange', 'maxDanger']) assert.equal(CUP_MASTERY.green[key], undefined, `Green has no ${key}`);
+  assert.equal(CUP_MASTERY.green.wear ?? 1, 1);
+});
+
+check('a harder cup brakes for the turn into a branch before the plan shows it', () => {
+  // Branch 1 of Diablo Bypass leaves the road at over two radians.
+  const track = loadServerTrack('diablo-bypass', false, 'clear');
+  const br = track.branches[1];
+  const { build, spec } = benchBuild('ai_teal');
+  const at = (back, speed) => {
+    const t = (br.entryT - back / track.totalLength + 1) % 1;
+    const p = br.entryPoint;
+    const r = createRacer(spec, { x: p.x, y: p.y, heading: p.heading ?? 0, t }, false, 0, 20, spec.transmissionMode, { build, seed: 1 });
+    initAIProfile(r, 0, 1.10, 1);
+    r.trackT = t;
+    r.speed = speed;
+    r.ai.approachingBranchIdx = 1;
+    return forkEntrySpeedNow(r, track, r.ai, S.PAVEMENT);
+  };
+  const near = at(90, 150);
+  const far = at(260, 150);
+  assert.ok(near < 150, `has to be braking close to the fork (${near.toFixed(0)})`);
+  assert.ok(far > near, 'and may go faster further away');
+  assert.equal(at(90, 20), Infinity, 'nothing to brake for when slow');
+  const r = createRacer(spec, track.getStartGrid(1)[0], false, 0, 20, spec.transmissionMode, { build, seed: 1 });
+  initAIProfile(r, 0, 1.10, 1);
+  assert.equal(forkEntrySpeedNow(r, track, r.ai, S.PAVEMENT), Infinity, 'no branch, no limit');
+});
+
+check('Black drivers refuse the routes marked most dangerous', () => {
+  const track = loadServerTrack('fang-switchbacks', false, 'clear');
+  const i = track.branches.findIndex((b) => b.danger > CUP_MASTERY.black.maxDanger);
+  assert.ok(i >= 0, 'Fang Switchbacks has such a branch');
+  let vetoed = 0;
+  for (const id of BENCH) {
+    const { build, spec } = benchBuild(id);
+    const r = createRacer(spec, track.getStartGrid(1)[0], false, 0, 20, spec.transmissionMode, { build, seed: 1 });
+    initAIProfile(r, 0, 1.10, 1);
+    const e = evaluateBranchDesirability(r, track, track.branches[i], null, 0);
+    assert.equal(e.take, false, id);
+    if (e.vetoes.includes('branch-too-dangerous')) vetoed += 1;
+    initAIProfile(r, 0, 1.0, 1);
+    assert.ok(!evaluateBranchDesirability(r, track, track.branches[i], null, 0).vetoes.includes('branch-too-dangerous'), `${id}: Green has no such rule`);
+  }
+  console.log(`     (${vetoed} of ${BENCH.length} would have taken it)`);
+});
+
+check('with climbSec the planner leaves a ditch by its gentle end, not up its side', () => {
+  // One half of the first straight is a muddy ditch 14 deep with a steep side; it rises to
+  // the road gently further on.
+  const depth = (s) => 14 * Math.max(0, Math.min(1, (300 - s) / 140));
+  const { track } = makeFixtureTrack({
+    id: 'fx-ditch',
+    paint: ({ s, lat, py }) => {
+      if (py > 400 || s > 300) return { surf: S.PAVEMENT, h: 30 };
+      const side = Math.max(0, Math.min(1, (lat - 6) / 12));
+      return { surf: side > 0 ? S.MUD : S.PAVEMENT, h: 30 - depth(s) * side };
+    },
+  });
+  const { build, spec } = benchBuild('ai_crimson');
+  const st = guideCorridor(track, -1);
+  const at = [...Array(st.n).keys()].map((k) => st.station(k)).find((q) => q.s >= 60);
+  const x = at.x + at.nx * 26;
+  const y = at.y + at.ny * 26;
+  const heading = Math.atan2(-at.nx, at.ny);
+  const fwd = Math.cos(heading) * Math.cos(at.heading ?? heading) + Math.sin(heading) * Math.sin(at.heading ?? heading) >= 0 ? heading : heading + Math.PI;
+  const r = createRacer(spec, { x, y, heading: fwd, t: at.s / st.len }, false, 0, restingHeightAt(track, x, y, fwd), spec.transmissionMode, { build, seed: 1 });
+  r.speed = 40; r.vx = Math.cos(fwd) * 40; r.vy = Math.sin(fwd) * 40;
+  const steepest = (line) => {
+    const plan = planLine(r, track, { chain: { guide: -1, s0: at.s, dir: 1, enter: -1 }, horizon: 300, line });
+    let g = 0;
+    let [px, py] = [x, y];
+    for (let k = 0; k < plan.x.length; k++) {
+      for (let j = 1; j <= 4; j++) {
+        const a = (j - 1) / 4; const b = j / 4;
+        const [dx, dy] = [plan.x[k] - px, plan.y[k] - py];
+        const rise = track.getHeightAt(px + dx * b, py + dy * b) - track.getHeightAt(px + dx * a, py + dy * a);
+        g = Math.max(g, rise / Math.max(1, Math.hypot(dx, dy) / 4));
+      }
+      [px, py] = [plan.x[k], plan.y[k]];
+    }
+    return g;
+  };
+  const plain = steepest(undefined);
+  const careful = steepest(CUP_MASTERY.black.line);
+  assert.ok(careful < plain * 0.75, `steepest pitch ${careful.toFixed(2)} vs ${plain.toFixed(2)} without`);
+});
+
+check('harder cups keep off the bank of a deep lake, and steer out when they slide onto it', () => {
+  // A lake along one side of the first straight: the bank starts 22 wu out and falls to 6 deep.
+  const { track } = makeFixtureTrack({
+    id: 'fx-lake',
+    paint: ({ py, lat }) => ({ surf: S.PAVEMENT, h: py < 400 && lat > 22 ? 20 - Math.min(14, (lat - 22) * 0.3) : 20 }),
+  });
+  track.waterLevelMap = new Float32Array(track.width * track.height).fill(-1);
+  for (let y = 0; y < 450; y++) {
+    for (let x = 0; x < track.width; x++) {
+      const h = track.getHeightAt(x + 0.5, y + 0.5);
+      if (h > 5 && h < 19.9) track.waterLevelMap[y * track.width + x] = 20;
+    }
+  }
+  track.setWeather('clear');
+  const corridor = guideCorridor(track, -1);
+  const at = [...Array(corridor.n).keys()].map((k) => corridor.station(k)).find((q) => q.s >= 60);
+  const { build, spec } = benchBuild('ai_silver');
+  const beside = (lat, nose, speed, difficulty) => {
+    const heading = Math.atan2(at.ty, at.tx);
+    const x = at.x + at.nx * lat;
+    const y = at.y + at.ny * lat;
+    const r = createRacer(spec, { x, y, heading: heading + nose, t: at.s / corridor.len }, false, 0, restingHeightAt(track, x, y, heading), spec.transmissionMode, { build: structuredClone(build), baseSpec: VEHICLES[0], seed: 1 });
+    r.surface = track.getSurfaceAt(x, y);
+    initAIProfile(r, 2, difficulty, 1);
+    r.startedRace = true;
+    r.speed = speed;
+    r.vx = Math.cos(heading) * speed;
+    r.vy = Math.sin(heading) * speed;
+    return r;
+  };
+  const near = beside(20, 0, 90, 1.10);
+  const outermost = (line) => {
+    const plan = planLine(near, track, { chain: { guide: -1, s0: at.s, dir: 1, enter: -1 }, horizon: 200, line, pit: { s0: at.s, s1: at.s + 160, lat: 21, weight: 0.01 } });
+    return Math.max(...plan.lat.slice(3, 8));
+  };
+  const plain = outermost({ ...CUP_MASTERY.black.line, shoreSec: 0 });
+  const careful = outermost(CUP_MASTERY.black.line);
+  assert.ok(careful < plain - 4, `furthest out ${careful.toFixed(0)} vs ${plain.toFixed(0)} without`);
+
+  // On the bank with the nose already turned in, but still going along it.
+  const inward = Math.sign(at.tx * -at.ny - at.ty * -at.nx) * 0.35;
+  for (const difficulty of [1.05, 1.10]) {
+    const r = beside(28, inward, 90, difficulty);
+    let wetBoost = 0;
+    let wet = 0;
+    for (let k = 1; k <= 180; k++) {
+      stepWorld({ racers: [r], track, boulders: [], raceTime: k / 60, totalLaps: 1 }, (x) => {
+        const input = computeAIInput(x, track, [x], null, 1 / 60, 1, []);
+        if (x.surface === S.WATER) { wet += 1; if (input.boost) wetBoost += 1; }
+        return input;
+      }, { dt: 1 / 60, particles: [], collide: false });
+      assert.ok(!r.exploded, `x${difficulty}: drowned after ${(k / 60).toFixed(1)} s`);
+    }
+    assert.ok(wet > 0, 'it was on the bank');
+    assert.notEqual(r.surface, S.WATER, `x${difficulty}: and it left it`);
+    console.log(`     (x${difficulty}: ${(wet / 60).toFixed(1)} s in the water, boosting ${(wetBoost / 60).toFixed(1)} s)`);
+  }
+});
+
+/** A bench car with a cup's driver in it. */
+function cupCar(id, difficulty, setup = null) {
+  const { build, spec } = benchBuild(id);
+  const track = hairpinTrack({ radius: 90 });
+  const g = track.getStartGrid(1)[0];
+  const r = createRacer(spec, g, false, 0, 20, spec.transmissionMode, { build: structuredClone(build), baseSpec: VEHICLES[0], seed: 3 });
+  if (setup) setup(r);
+  const plain = r.spec;
+  initAIProfile(r, 0, difficulty, 1);
+  return { r, plain };
+}
+
+check('cup help: Blue and Black bots only, the same for every class, never a player or traffic', () => {
+  const { green, blue, black } = CUP_ASSIST;
+  assert.deepEqual({ ...green }, { boost: 1, drift: 1, steer: 1 }, 'Green gets none');
+  assert.ok(black.boost < blue.boost && blue.boost < 1 && black.drift < blue.drift && blue.drift < 1, 'Black pays least');
+  assert.ok(black.steer >= blue.steer && blue.steer >= 1 && black.steer <= 1.2, 'at most 20% more steering');
+  for (const id of BENCH) {
+    const g = cupCar(id, 1.0);
+    assert.equal(g.r.spec, g.plain, `${id}: a Green bot drives the build's own spec`);
+    for (const [difficulty, help] of [[1.05, blue], [1.10, black]]) {
+      const { r, plain } = cupCar(id, difficulty);
+      assert.equal(r.spec.boostWearMult, help.boost);
+      assert.equal(r.spec.driftWearMult, help.drift);
+      assert.ok(Math.abs(r.spec.handling / plain.handling - help.steer) < 1e-9);
+      // Nothing else about the car changes.
+      const same = Object.keys(plain).filter((k) => k !== 'handling').every((k) => r.spec[k] === plain[k]);
+      assert.ok(same && !('boostWearMult' in plain), `${id}: only boost wear, drift wear and steering differ`);
+      initAIProfile(r, 0, difficulty, 1);
+      assert.ok(Math.abs(r.spec.handling / plain.handling - help.steer) < 1e-9, 'help never adds up');
+    }
+    for (const setup of [(r) => { r.isHuman = true; }, (r) => { r.isPlayer = true; }, (r) => { r.worldTraffic = true; }]) {
+      const { r, plain } = cupCar(id, 1.10, setup);
+      assert.equal(r.spec, plain, `${id}: no help for players or Cedar Valley traffic`);
+    }
+  }
+  assert.equal(cupAssist({}, 1.10), black);
+  assert.equal(applyBotAssist(null, {}), null);
+});
+
+check('cup help survives a broken part and its repair', () => {
+  const help = CUP_ASSIST.black;
+  for (const id of BENCH) {
+    const { r } = cupCar(id, 1.10);
+    const holds = (when) => {
+      const plain = applyBotAssist(r.spec, null);
+      assert.equal(r.spec.boostWearMult, help.boost, `${id} ${when}`);
+      assert.equal(r.spec.driftWearMult, help.drift, `${id} ${when}`);
+      assert.ok(Math.abs(r.spec.handling / plain.handling - help.steer) < 1e-9, `${id} ${when}`);
+    };
+    for (let k = 0; k < 4; k++) {
+      const before = r.spec;
+      r.integrity = -1;
+      handleIntegrityDepleted(r, []);
+      if (r.exploded) break;
+      assert.notEqual(r.spec, before, `${id}: the break rebuilt the spec`);
+      holds(`after break ${k + 1}`);
+    }
+    r.exploded = false;
+    r.integrity = 100;
+    if (repairImmobilizingPart(r)) holds('after a repair');
+  }
+});
+
+check('a helped bot plans with the wear it really pays', () => {
+  const strip = makeStrip({ surface: S.PAVEMENT });
+  const builds = labBuilds(sim);
+  for (const help of [CUP_ASSIST.green, CUP_ASSIST.blue, CUP_ASSIST.black]) {
+    for (const id of BENCH) {
+      const { racer: r } = spawnOnStrip(sim, builds[id], strip, { speed: 130, gear: 3 });
+      r.spec = applyBotAssist(r.spec, { assistBoost: help.boost, assistDrift: help.drift, assistSteer: help.steer });
+      for (let k = 0; k < 6; k++) stepOnStrip(sim, r, strip, neutralInput({ throttle: 0.6 }), k);
+      const st = transientState(r);
+      const g = groundProfile(r.spec, S.PAVEMENT, activeDriveOf(r));
+      const at = { x: r.x, y: r.y };
+      const spent = { drift: 0, boost: 0 };
+      setDamageObserver((rr, cause, amount) => { if (rr === r && cause in spent) spent[cause] += amount; });
+      const script = (t) => (t < 0.5 ? { throttle: 1, steer: 1, drift: true, boost: true } : { throttle: 1, steer: 0 });
+      for (let k = 0; k < 90; k++) stepOnStrip(sim, r, strip, neutralInput(script(k / 60)), k + 6);
+      setDamageObserver(null);
+      for (let k = 0; k < 1.5 / TRANSIENT_DT; k++) stepTransient(st, script(k * TRANSIENT_DT), g, TRANSIENT_DT);
+      const tag = `${id} boost x${help.boost}`;
+      assert.ok(Math.abs(st.wear - spent.drift - spent.boost) < 0.35, `${tag}: wear ${st.wear.toFixed(2)} vs ${(spent.drift + spent.boost).toFixed(2)}`);
+      const pos = Math.hypot(st.x - r.x, st.y - r.y) / Math.max(1, Math.hypot(r.x - at.x, r.y - at.y));
+      assert.ok(pos < 0.08, `${tag}: position off by ${(pos * 100).toFixed(1)}%`);
+      const rate = MANUAL_BOOST_WEAR_RATE * (1 - (r.spec.wearArmor || 0)) * help.boost;
+      assert.ok(Math.abs(boostDrainRate(r.spec) - Math.max(1, rate)) < 1e-6, `${tag}: the boost policy uses the same rate`);
+      assert.ok(Math.abs(spent.boost - rate * 0.5) < 0.3, `${tag}: the car pays ${spent.boost.toFixed(2)} for half a second`);
+    }
+  }
+  assert.ok(Math.abs(computeDriftWearRate(1, 160, 0, 0.25) - 0.25 * computeDriftWearRate(1, 160, 0)) < 1e-9);
+});
+
 /** A course of straights joined by tight half circles on one surface. */
 function hairpinTrack({ surf = S.PAVEMENT, radius = 62, halfWidth = 34, wallOffset = 44, half = 300, extra = null } = {}) {
   return makeFixtureTrack({
@@ -897,7 +1150,7 @@ check('on wet, muddy and frozen ground the technique chosen drives as predicted 
   for (const [weather, surf] of [['rain', S.PAVEMENT], ['rain', S.DIRT], ['snow', S.PAVEMENT], ['snowstorm', S.DIRT]]) {
     const track = hairpinTrack({ surf, radius: 90 });
     track.setWeather(weather);
-    for (const id of BENCH) {
+    for (const id of BENCH_HIGH) {
       for (const speed of [90, 120, 150]) {
         const note = `${weather} ${surf} ${id} v${speed}`;
         const h = atHairpin(track, id, { speed, back: 90 });
@@ -944,10 +1197,10 @@ check('techniques are judged in the drive Selectable 4WD is really in on each su
 
 check('Blue and Black drivers are quicker than Green round hairpins, use the techniques and hit nothing', () => {
   for (const surf of [S.PAVEMENT, S.DIRT]) {
-    // Three bends added up: on a single one-lap course, where a boost burst happens to fall can be
+    // Six bends added up: on a single one-lap course, where a boost burst happens to fall can be
     // worth more than the technique.
-    const tracks = [62, 90, 120].map((radius) => hairpinTrack({ surf, radius }));
-    for (const id of BENCH) {
+    const tracks = [62, 75, 90, 105, 120, 140].map((radius) => hairpinTrack({ surf, radius }));
+    for (const id of BENCH_HIGH) {
       const run = (difficulty) => {
         const used = new Set();
         let time = 0;

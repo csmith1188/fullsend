@@ -9,8 +9,6 @@ export default {
   "complexity": 1,
   "effects": {
     "handling": -1,
-    "lift": 1,
-    "wearArmor": 1,
     "impactArmor": 1
   },
   "intrinsic": true,

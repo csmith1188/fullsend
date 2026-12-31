@@ -1,8 +1,9 @@
 // Driver skill (isomorphic rule module, in the compat hash).
 //
 // A bot's skill (ai.skill: slot tier × cup difficulty, initAIProfile in ai.js) sets how close to
-// the car's limits it drives and how often it slips, never what the car can do: no throttle over
-// 1, no grip, power or damage help. A skill of exactly 1.0 drives at the planner's own constants,
+// the car's limits it drives and how often it slips, never what the car can do. What Blue and Black
+// bots get on top of that is in one table, CUP_ASSIST: cheaper boost and drift, and more steering;
+// never power, armour or anything that depends on where a player is. A skill of exactly 1.0 drives at the planner's own constants,
 // so a skill-1.0 bot is the reference driver the route bake and the measuring tools assume.
 //
 //   cornerUse   share of the yaw limit corners are planned at (PLAN_CORNER_USE ± SKILL_CORNER_SPAN)
@@ -45,6 +46,20 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
  *   chooseSec    seconds between comparisons
  *   commit       seconds a technique already under way is favoured by (no flicker)
  *   margin       seconds a technique must beat plain grip by
+ *   corner       + share of the yaw limit corners are planned at (skillMargins)
+ *   brake        + share of the braking the envelope is braked at
+ *   line         planLine's line options: candidates per stage, fixed lanes, and the seconds a wu of
+ *                rise near the car's climb limit costs (climbSec), so a line goes round a pit or
+ *                gully side it could stall on, and the seconds a stage right beside drowning
+ *                water costs (shoreSec)
+ *   reserve      integrity kept back from boost, on top of the wear expected ahead (boostFloor);
+ *                undefined = BOOST_RESERVE_BASE
+ *   exchange     least seconds a point of integrity must buy to boost at all (boostGainFloor)
+ *   wear         × the price of a point of integrity on the line and in route choice: with cheap
+ *                boost a point buys more, so ground damage costs more
+ *   maxDanger    routes the designer marked over this danger are refused
+ * A cup with techniques also brakes for a fork before the planned line shows it (forkEntrySpeedNow
+ * in ai.js). Green leaves all of it at the planner's own constants.
  */
 export const CUP_MASTERY = Object.freeze({
   green: Object.freeze({ tier: 'green', from: -Infinity, types: null }),
@@ -52,13 +67,36 @@ export const CUP_MASTERY = Object.freeze({
     tier: 'blue', from: 1.04, types: Object.freeze(['grip', 'lift', 'trail', 'drift']),
     scales: Object.freeze([1.12, 1.3]),
     chooseSec: 0.2, commit: 0.1, margin: 0.08,
+    corner: 0.02, brake: 0.02, line: Object.freeze({ cands: 12, fixed: 8, climbSec: 0.25, shoreSec: 0.8 }),
+    reserve: 24, exchange: 0.004, wear: 2, maxDanger: 1,
   }),
   black: Object.freeze({
     tier: 'black', from: 1.09, types: Object.freeze(['grip', 'lift', 'trail', 'drift', 'driftBoost']),
     scales: Object.freeze([1.12, 1.25, 1.4, 1.6]),
     chooseSec: 0.13, commit: 0.1, margin: 0.03,
+    corner: 0.05, brake: 0.04, line: Object.freeze({ cands: 15, fixed: 11, climbSec: 0.25, shoreSec: 0.8 }),
+    reserve: 24, exchange: 0, wear: 3, maxDanger: 0.9,
   }),
 });
+
+/**
+ * Help a cup gives its bots, on top of driving better: the share of the normal integrity that boost
+ * and drift cost them, and steering (yaw) as a multiple of their build's own. The same for every
+ * class, fixed for the race and never tied to where a player is. Green has none. The physics reads
+ * it from the bot's own copy of its spec (applyBotAssist in physics.js), and so does every
+ * prediction the bot makes, so it plans with what it really pays.
+ */
+export const CUP_ASSIST = Object.freeze({
+  green: Object.freeze({ boost: 1, drift: 1, steer: 1 }),
+  blue: Object.freeze({ boost: 0.5, drift: 0.5, steer: 1.1 }),
+  black: Object.freeze({ boost: 0.25, drift: 0.25, steer: 1.2 }),
+});
+
+/** The help a racer gets in a cup of this difficulty: none for players or Cedar Valley traffic. */
+export function cupAssist(racer, difficulty) {
+  if (!racer || racer.isHuman || racer.isPlayer || racer.worldTraffic) return CUP_ASSIST.green;
+  return CUP_ASSIST[cupMastery({ difficulty }).tier];
+}
 
 /** The mastery settings of a driver, from its cup difficulty alone (never its class or slot). */
 export function cupMastery(ai) {
@@ -75,9 +113,10 @@ export function skillDelta(ai) {
 /** The margins a driver of this skill plans and drives with. */
 export function skillMargins(ai) {
   const d = skillDelta(ai);
+  const cup = cupMastery(ai);
   return {
-    cornerUse: PLAN_CORNER_USE + SKILL_CORNER_SPAN * d,
-    brakeUse: PLAN_BRAKE_USE + SKILL_BRAKE_SPAN * d,
+    cornerUse: PLAN_CORNER_USE + SKILL_CORNER_SPAN * d + (cup.corner ?? 0),
+    brakeUse: PLAN_BRAKE_USE + SKILL_BRAKE_SPAN * d + (cup.brake ?? 0),
     replanSec: SKILL_REPLAN_BASE - SKILL_REPLAN_SPAN * d,
     horizonMul: SKILL_HORIZON_BASE + SKILL_HORIZON_SPAN * d,
   };

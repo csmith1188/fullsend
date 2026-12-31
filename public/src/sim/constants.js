@@ -5,7 +5,7 @@
  * Bump by hand for a behaviour change the automatic hash cannot see (e.g. a private helper).
  * Part of SIM_COMPAT_HASH (sim/compat.js) and of every baked route key (route-bake.js).
  */
-export const PHYSICS_REVISION = 'v5.31';
+export const PHYSICS_REVISION = 'v5.33';
 
 /** 1st gear ratio. Launch accel for a neutral 4,600 lb car is calibrated to this. */
 export const FIRST_GEAR_RATIO = 1.85;
@@ -133,13 +133,13 @@ export const PARKING_HOLD_SPEED = 3;
 
 // ---------------------------------------------------------------------------
 // Stat soft caps (physics v5, Phase 6). parts-data.js maps raw stat points to an effective norm:
-// linear (unchanged) through the middle 60% of each stat's range, then a smooth exponential
-// approach to the ceiling above and to the floor below. Neither is ever reached, so every point
+// linear between the lower knee and the stat's own upper knee (STAT_NORM_CONFIG kneeHi), then a
+// smooth exponential approach to the ceiling above and to the floor below. Neither is ever reached, so every point
 // of a stat is worth something at both ends; the slope is continuous at the knees.
 // ---------------------------------------------------------------------------
 export const STAT_SOFT_CEILING = 1.15;
 export const STAT_SOFT_FLOOR = 0;
-/** Fraction of each stat's legacy [min, max] norm range given to each soft end. */
+/** Fraction of each stat's [min, max] norm range given to the lower soft end. */
 export const STAT_SOFT_KNEE = 0.2;
 /** Sanity bound on liftFactor in physics: above the soft ceiling plus any chassis clearance. Never binds. */
 export const LIFT_FACTOR_MAX = 1.5;
