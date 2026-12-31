@@ -1,0 +1,79 @@
+{
+  "canvas": {
+    "width": 1683,
+    "height": 935
+  },
+  "layers": [
+    "fullsend-bar-background.png",
+    "crtContent (optional, clipped to fullsend-bar-crt-mask.png)",
+    "characters (far to near)",
+    "fullsend-bar-foreground.png"
+  ],
+  "spriteAnchor": "center-top of the complete 1024x1536 sprite canvas; scale to spriteHeight preserving aspect ratio",
+  "seats": [
+    {
+      "id": "middle_1",
+      "centerX": 577,
+      "topY": 304,
+      "spriteHeight": 450,
+      "depthOrder": 0
+    },
+    {
+      "id": "middle_2",
+      "centerX": 798,
+      "topY": 304,
+      "spriteHeight": 450,
+      "depthOrder": 1
+    },
+    {
+      "id": "middle_3",
+      "centerX": 1010,
+      "topY": 295,
+      "spriteHeight": 470,
+      "depthOrder": 2
+    },
+    {
+      "id": "middle_4",
+      "centerX": 1225,
+      "topY": 304,
+      "spriteHeight": 450,
+      "depthOrder": 3
+    },
+    {
+      "id": "left_far",
+      "centerX": 250,
+      "topY": 337,
+      "spriteHeight": 475,
+      "depthOrder": 4
+    },
+    {
+      "id": "left_near",
+      "centerX": 114,
+      "topY": 360,
+      "spriteHeight": 520,
+      "depthOrder": 5
+    }
+  ],
+  "crt": {
+    "overlayBounds": {
+      "x": 747,
+      "y": 130,
+      "width": 219,
+      "height": 150
+    },
+    "safeInset": {
+      "x": 753,
+      "y": 136,
+      "width": 206,
+      "height": 137
+    },
+    "mask": "fullsend-bar-crt-mask.png",
+    "note": "Approximate front-facing CRT screen bounds; use the mask alpha to clip overlay pixels and preserve the curved bezel. Tune to taste."
+  },
+  "notes": [
+    "Foreground contains the counter, working fixtures and bar props with transparency above the outer edge of the bar. The newly visible spare stool is decorative; the six established player positions are unchanged.",
+    "Seat transforms were visually verified in the supplied seating test. Tune per character if desired.",
+    "Draw a sprite using its complete original portrait canvas at the listed anchor and scale; the counter layer hides its lower body.",
+    "The game renderer has not been tested."
+  ]
+}
