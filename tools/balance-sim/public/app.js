@@ -25,6 +25,7 @@ import {
 import { getTemplateById, getTemplatesByRole, instantiateTemplateBuild } from '/shared/vehicle-templates.js';
 import { buildReadout, readoutRows } from '/shared/build-readout.js';
 import { BalanceSimEngine, FIXED_DT, getSurfaceName } from './sim-engine.js';
+import { cupAssist, cupMastery } from '/shared/ai/skill.js';
 import { summarizeEvent } from './decision-trace.js';
 import { MapView } from './map-view.js';
 import { ChaseView3D } from './chase-3d.js';
@@ -1241,6 +1242,12 @@ function syncSkillInputs(skillVal) {
   inspSkillNum.value = formatted;
   const hasPreset = DRIVER_SKILL_PRESETS.some((p) => p.value.toFixed(2) === formatted);
   inspSkillPreset.value = hasPreset ? formatted : 'custom';
+  // The cup this skill drives as, and the help that cup gives its bots (CUP_ASSIST in ai/skill.js).
+  const help = cupAssist({}, clamped);
+  const tier = { green: 'Green Circle', blue: 'Blue Square', black: 'Black Diamond' }[cupMastery({ difficulty: clamped }).tier];
+  document.getElementById('insp-skill-help').textContent = help.boost === 1 && help.drift === 1 && help.steer === 1
+    ? `Drives as ${tier}: no help`
+    : `Drives as ${tier}: boost wear ×${help.boost}, drift wear ×${help.drift}, steering ×${help.steer}`;
 }
 
 inspChassisQuality.addEventListener('change', () => {

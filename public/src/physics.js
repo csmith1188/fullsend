@@ -152,8 +152,9 @@ export function offroadPaceMult(surface, liftFactor, roughness) {
 
 /**
  * Continuous drift wear rate (Integrity/s), scaled by vehicle weight and mitigated by Wear Armor.
+ * `wearMult` is a Blue or Black bot's help (spec.driftWearMult); 1 for everyone else.
  */
-export function computeDriftWearRate(weightFactor, speed, wearArmor = 0) {
+export function computeDriftWearRate(weightFactor, speed, wearArmor = 0, wearMult = 1) {
   if (!(speed > DRIFT_WEAR_MIN_SPEED)) return 0;
   const speedScale = clamp(
     (speed - DRIFT_WEAR_MIN_SPEED) / (DRIFT_WEAR_FULL_SPEED - DRIFT_WEAR_MIN_SPEED),
@@ -163,7 +164,7 @@ export function computeDriftWearRate(weightFactor, speed, wearArmor = 0) {
   const weight = clamp(weightFactor ?? 1.0, 0.65, 1.85);
   const weightScale = Math.pow(weight / DRIFT_WEAR_REF_WEIGHT, DRIFT_WEAR_WEIGHT_EXP);
   const wearMitigation = 1.0 - clamp(wearArmor ?? 0, 0, 0.70);
-  return DRIFT_WEAR_BASE_RATE * weightScale * speedScale * wearMitigation;
+  return DRIFT_WEAR_BASE_RATE * weightScale * speedScale * wearMitigation * wearMult;
 }
 
 /**
@@ -771,13 +772,34 @@ export function clearRepairedEnds(racer) {
   if (!parts.axles || !parts.axles.broken) racer.axleBrokenEnd = 0;
 }
 
+// The spec a helped one was made from, so helping a spec twice never adds up.
+const unassisted = new WeakMap();
+
+/**
+ * A bot's spec with its cup's help (CUP_ASSIST in ai/skill.js, held on ai.assistBoost, assistDrift and
+ * assistSteer): boost and drift wear multipliers, and steering (yaw) on top of its build's. Returns
+ * the plain spec when there is none, so players, traffic and Green bots carry no extra field.
+ */
+export function applyBotAssist(spec, ai) {
+  if (!spec) return spec;
+  const plain = unassisted.get(spec) || spec;
+  const boost = ai && Number.isFinite(ai.assistBoost) ? ai.assistBoost : 1;
+  const drift = ai && Number.isFinite(ai.assistDrift) ? ai.assistDrift : 1;
+  const steer = ai && Number.isFinite(ai.assistSteer) ? ai.assistSteer : 1;
+  if (boost === 1 && drift === 1 && steer === 1) return plain;
+  const helped = { ...plain, boostWearMult: boost, driftWearMult: drift, handling: plain.handling * steer };
+  unassisted.set(helped, plain);
+  return helped;
+}
+
 /** Recompute live stats, hooks & mechanical failure flags from racer.liveBuild. Returns the new spec. */
 function refreshRacerSpecFromBuild(racer) {
   const newStats = computeBuildStats(racer.liveBuild, {
     cargoWeightLbs: racer.cargoWeightLbs || 0,
     axleBrokenEnd: racer.axleBrokenEnd,
   });
-  const newSpec = applyBuildToSpec(racer.baseSpec || racer.spec, newStats);
+  // A bot keeps its cup's help when a part breaks or is repaired.
+  const newSpec = applyBotAssist(applyBuildToSpec(racer.baseSpec || racer.spec, newStats), racer.ai);
   racer.spec = newSpec;
   racer._partHooks = newStats._compiledHooks || compilePartHooksFromBuild(racer.liveBuild, PARTS_CATALOG, { includeCosmetic: true });
   racer.capabilities = { ...(newStats.capabilities || {}) };
@@ -1173,7 +1195,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const onPitStrip = surface === SURFACE_TYPES.PIT_STRIP;
   if (!racer.airborne && !noPowerOutput && input.boost && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
     racer.manualBoosting = true;
-    let boostDrainRate = MANUAL_BOOST_WEAR_RATE * wearMitigation;
+    let boostDrainRate = MANUAL_BOOST_WEAR_RATE * wearMitigation * (spec.boostWearMult ?? 1);
     if (simHooks && simHooks.onFuelConsumption) {
       const fuelRes = runSimHook(
         racer._partHooks,
@@ -1208,7 +1230,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   // Drift wear damage over time (scales steeply with vehicle weight, mitigated by Wear Armor)
   if (racer.startedRace && !racer.airborne && driftActive && racer.speed > DRIFT_WEAR_MIN_SPEED) {
     const driveDriftWearMult = activeDrive === 'FWD' ? 0.45 : 1.0;
-    const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, wearArmor) * driveDriftWearMult;
+    const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, wearArmor, spec.driftWearMult ?? 1) * driveDriftWearMult;
     applyIntegrityDamage(driftWearRate * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.DRIFT, true);
   }
 

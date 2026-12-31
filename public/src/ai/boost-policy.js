@@ -53,9 +53,9 @@ export const BOOST_MIN_GAIN = 0.03;
  */
 export const BOOST_MIN_EXCHANGE = 0.012;
 
-/** Integrity per second a held boost costs this build (MANUAL_BOOST_WEAR_RATE less Wear Armor). */
+/** Integrity per second a held boost costs this build (MANUAL_BOOST_WEAR_RATE less Wear Armor, × its cup's help). */
 export function boostDrainRate(spec) {
-  return Math.max(1, MANUAL_BOOST_WEAR_RATE * (1 - clamp(spec.wearArmor ?? 0, 0, 0.70)));
+  return Math.max(1, MANUAL_BOOST_WEAR_RATE * (1 - clamp(spec.wearArmor ?? 0, 0, 0.70)) * (spec.boostWearMult ?? 1));
 }
 
 /**
@@ -107,17 +107,17 @@ export function boostExchange(spec, gain) {
 }
 
 /** Least gain on which a second of boost is worth this build's integrity (BOOST_MIN_EXCHANGE). */
-export function boostGainFloor(spec) {
-  const x = BOOST_MIN_EXCHANGE * boostDrainRate(spec);
+export function boostGainFloor(spec, minExchange = BOOST_MIN_EXCHANGE) {
+  const x = minExchange * boostDrainRate(spec);
   return x >= 1 ? Infinity : Math.max(BOOST_MIN_GAIN, x / (1 - x));
 }
 
 /** Integrity this build keeps in hand when boosting, given the wear still ahead of it. */
-export function boostFloor(spec, wearAhead, reserveAdd = 0) {
+export function boostFloor(spec, wearAhead, reserveAdd = 0, reserveBase = BOOST_RESERVE_BASE) {
   const lift = clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const liftArmor = clamp(spec.liftArmor ?? (lift * 0.78), 0, 0.92);
   // reserveAdd: the driver profile's own reserve (ai/driver-profile.js), points.
-  const reserve = BOOST_RESERVE_BASE - BOOST_RESERVE_ARMOR * liftArmor + (reserveAdd || 0);
+  const reserve = reserveBase - BOOST_RESERVE_ARMOR * liftArmor + (reserveAdd || 0);
   return clamp(Math.round(reserve + Math.max(0, wearAhead || 0)), LOW_INTEGRITY_ACTION_FLOOR + 4, 90);
 }
 

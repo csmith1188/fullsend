@@ -17,9 +17,9 @@ import {
   terrainRoughness,
   lowLiftVulnerability,
   computeDriftWearRate,
+  applyBotAssist,
   computeWaterSpeedScale,
   LOW_INTEGRITY_ACTION_FLOOR,
-  MANUAL_BOOST_WEAR_RATE,
   BOOST_POWER_MULT,
   estimateBrakingDecel,
   materialFor,
@@ -65,10 +65,10 @@ import {
 } from './route-bake.js';
 import { aiTraceActive, emitAIDecision } from './ai/trace.js';
 import { boostDrainRate, boostGainOn, refillDistance, expectedWearAhead, boostFloor, spendGainBar, routeBoostCredit, lapBoostBar, boostGainFloor, BOOST_MIN_GAIN } from './ai/boost-policy.js';
-import { guidePosition, guideCorridor, groundKey } from './ai/corridor.js';
+import { guidePosition, guideCorridor, groundKey, junctionCorridor, JUNCTION_LEAD } from './ai/corridor.js';
 import { applyDriverProfile, profileSeedKey, prof } from './ai/driver-profile.js';
 import { resolveBehaviorContext, isRival } from './ai/behavior-context.js';
-import { skillMargins, stepLapse, cupMastery, LAPSE_CHECK_SEC } from './ai/skill.js';
+import { skillMargins, stepLapse, cupMastery, cupAssist, LAPSE_CHECK_SEC } from './ai/skill.js';
 import { chooseManeuver, driveManeuver, planEnvelope, maneuverPath, scaledEnvelope, MAN_SLIDE_SPEED, MAN_HOLD_SEC, MAN_HOLD_MAX, MAN_HOLD_ERR, MAN_HOLD_LEFT } from './ai/maneuver.js';
 import { updatePressure, pressureReserve, pressureWear, pressureRisk } from './ai/race-pressure.js';
 import { planLine, locateOnPlan, pointAlongPlan, allowedSpeedNow, walkChain, PLAN_STEP } from './ai/line-planner.js';
@@ -180,6 +180,9 @@ const BOOST_HOLD_SEC = 0.45;
 const BOOST_ENVELOPE_GAP = 4;
 const BOOST_PLAN_HEADING = 0.6;
 const PLAN_OFFLINE_ERR = 12;
+// Slip (rad) on a water bank from which a harder cup's driver steers against it, and the most it adds.
+const BANK_SLIDE_SLIP = 0.12;
+const BANK_SLIDE_MAX = 0.7;
 // Pure pursuit on the planned line: look-ahead wu at rest and per wu/s.
 const PLAN_LOOK_BASE = 22;
 const PLAN_LOOK_GAIN = 0.26;
@@ -342,7 +345,50 @@ export function initAIProfile(racer, slotIndex, difficulty = 1.0, seed = null) {
     manHeld: 0,
     manCount: 0,
   };
+  // The cup's help to its bots (ai/skill.js CUP_ASSIST), on this bot's own copy of its spec.
+  const assist = cupAssist(racer, difficulty);
+  racer.ai.assistBoost = assist.boost;
+  racer.ai.assistDrift = assist.drift;
+  racer.ai.assistSteer = assist.steer;
+  racer.spec = applyBotAssist(racer.spec, racer.ai);
   if (racer.spec) applyDriverProfile(racer.ai, racer.spec, racer.ai.profileSeed);
+}
+
+const forkBendMemo = new WeakMap();
+
+/** Mean curvature (1/wu) of the way from the main road into a branch (junctionCorridor), and the painted ground at the fork. */
+function forkBend(track, branchIdx) {
+  let memo = forkBendMemo.get(track);
+  if (!memo) { memo = []; forkBendMemo.set(track, memo); }
+  if (memo[branchIdx]) return memo[branchIdx];
+  const j = junctionCorridor(track, branchIdx, 'entry');
+  const p = track.branches[branchIdx].entryPoint;
+  let turn = 0;
+  if (j) for (let k = 0; k < j.n; k++) turn += (j.station(k).kappa || 0) * j.ds;
+  memo[branchIdx] = { kappa: j ? Math.abs(turn) / Math.max(1, j.len) : 0, surf: p ? track.getSurfaceAt(p.x, p.y) : null };
+  return memo[branchIdx];
+}
+
+/**
+ * Highest speed now from which the car can still brake to the corner speed of the turn into the
+ * branch it is about to take. Infinity when it is taking none or is already in the turn.
+ */
+export function forkEntrySpeedNow(racer, track, ai, surface) {
+  const i = ai.activeBranchIdx >= 0 ? ai.activeBranchIdx : ai.approachingBranchIdx;
+  const br = i >= 0 && track.branches ? track.branches[i] : null;
+  if (!br) return Infinity;
+  const dT = forwardDeltaT(racer.trackT, br.entryT);
+  const dist = dT * track.totalLength - JUNCTION_LEAD;
+  if (!(dist > 0) || dT > 0.3) return Infinity;
+  const bend = forkBend(track, i);
+  if (!(bend.kappa > 1e-4)) return Infinity;
+  const isRain = Boolean(track.isRain);
+  const ground = driveSurfaceFor(track, bend.surf);
+  const margins = skillMargins(ai);
+  const vTurn = Math.max(minRadiusSpeed(racer.spec, ground, { isRain }), cornerSpeedForCurvature(racer.spec, ground, bend.kappa / margins.cornerUse, { isRain }));
+  if (!(vTurn < racer.speed)) return Infinity;
+  const decel = Math.max(10, margins.brakeUse * estimateBrakingDecel(racer.spec, racer.speed, { surface, isRain }));
+  return Math.sqrt(vTurn * vTurn + 2 * decel * dist);
 }
 
 /**
@@ -502,7 +548,7 @@ export { boostGainOn };
 function liveBoostFloor(racer, track, spec, guideT, totalLaps) {
   const lapLen = guideCorridor(track, -1).len;
   const dist = refillDistance(racer, track, guideT, totalLaps);
-  return boostFloor(spec, expectedWearAhead(track, spec, guideT * lapLen, dist), prof(racer.ai, 'profReserve') + pressureReserve(racer.ai));
+  return boostFloor(spec, expectedWearAhead(track, spec, guideT * lapLen, dist), prof(racer.ai, 'profReserve') + pressureReserve(racer.ai), cupMastery(racer.ai).reserve);
 }
 
 /**
@@ -775,17 +821,17 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
   // once past it (meta.boostFloor: reserve + the wear after the merge to the next pit or the
   // finish, liveBoostFloor), spent best gain first over the route's boostable runs as the live
   // policy spends it (routeBoostCredit), then what is left on drift.
-  const boostIntFloor = Number.isFinite(meta.boostFloor) ? meta.boostFloor : boostFloor(spec, 0, prof(racer.ai, 'profReserve'));
+  const boostIntFloor = Number.isFinite(meta.boostFloor) ? meta.boostFloor : boostFloor(spec, 0, prof(racer.ai, 'profReserve'), cupMastery(racer.ai).reserve);
   const usableBudget = Math.max(0, integrityMargin - boostIntFloor);
   const boostWearPerSec = boostDrainRate(spec);
-  const credit = routeBoostCredit(straightRuns, usableBudget / boostWearPerSec, boostGainFloor(spec));
+  const credit = routeBoostCredit(straightRuns, usableBudget / boostWearPerSec, boostGainFloor(spec, cupMastery(racer.ai).exchange));
   const straightBoostSec = credit.sec;
   const boostTimeSaved = credit.saved + (meta.boostPads || []).length * 0.35;
 
   let driftTimeSaved = 0;
   const canDrift = driveMode !== 'FWD' && !spec.rearBrakesBroken && handlingFactor >= 0.50 && driftCornerTime > 0;
   if (canDrift) {
-    const driftWearRate = computeDriftWearRate(weightFactor, baseCruiseSpeed * 0.85, wearArmor);
+    const driftWearRate = computeDriftWearRate(weightFactor, baseCruiseSpeed * 0.85, wearArmor, spec.driftWearMult ?? 1);
     const usableDriftBudget = Math.max(0, usableBudget - straightBoostSec * boostWearPerSec);
     const maxDriftSec = driftWearRate > 0.5 ? usableDriftBudget / driftWearRate : driftCornerTime;
     const viableDriftSec = Math.min(driftCornerTime, maxDriftSec);
@@ -803,7 +849,7 @@ function scoreBakedRoute(racer, track, branch, branchIdx, bake, side, u0, meta) 
     wearPenaltySec = 30 + (ROUTE_BREAK_MARGIN - integrityMargin) * 1.4;
   } else {
     const lowIntegrityMult = integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0);
-    wearPenaltySec = netWear * WEAR_SEC_PER_POINT * lowIntegrityMult * prof(racer.ai, 'profWear');
+    wearPenaltySec = netWear * WEAR_SEC_PER_POINT * lowIntegrityMult * prof(racer.ai, 'profWear') * (cupMastery(racer.ai).wear ?? 1);
   }
   const pitRouteBonusSec = effectiveHeal * routePitNeed * 0.14;
 
@@ -945,6 +991,13 @@ export function evaluateBranchDesirability(racer, track, branch, boulders = null
     take = true;
     vetoes.push('main-breaks-car');
     reason = 'main would break the car';
+  }
+  // The worst rocky shortcuts (a ledge with a pit beside it) pay only when nothing goes wrong, and a
+  // cheap boost makes them look quicker still: a harder cup's driver knows to leave them.
+  if (branch.danger > (cupMastery(racer.ai).maxDanger ?? 1)) {
+    if (take) vetoes.push('branch-too-dangerous');
+    take = false;
+    reason = 'branch too dangerous';
   }
   // A shortcut past a lap checkpoint costs the whole lap, however quick it is.
   if (branchVoidsLap(track, branchIdx)) {
@@ -1416,13 +1469,13 @@ function aiDriftIntegrityFloor(racer) {
   const spec = racer.spec;
   const liftArmor = clamp(spec.liftArmor ?? (clamp(spec.liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX) * 0.78), 0, 0.92);
   const wearArmor = clamp(spec.wearArmor ?? 0, 0, 0.70);
-  const rate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, wearArmor);
+  const rate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, wearArmor, spec.driftWearMult ?? 1);
   return clamp(Math.round(24 + (1 - liftArmor) * 26 + rate * 0.35), 28, 72);
 }
 
 /** Seconds one integrity point is worth to this driver now (wear exchange × profile × condition). */
 function lineWearPrice(integrity, ai = null) {
-  return WEAR_SEC_PER_POINT * prof(ai, 'profWear') * pressureWear(ai) * (integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0));
+  return WEAR_SEC_PER_POINT * prof(ai, 'profWear') * pressureWear(ai) * (cupMastery(ai).wear ?? 1) * (integrity < 55 ? 1.85 : (integrity < 75 ? 1.25 : 1.0));
 }
 
 /** The stored plan as the planner's shape. */
@@ -1758,6 +1811,7 @@ function updatePlan(racer, ai, track, allRacers, boulders, ctx) {
       chain: { guide, s0: pos.s, dir, enter },
       horizon: (margins.horizonMul * racer.speed * racer.speed) / (2 * aBrake) + 90,
       cornerUse: margins.cornerUse,
+      line: cupMastery(ai).line,
       brakeUse: margins.brakeUse,
       wearSec: lineWearPrice(racer.integrity, ai),
       racers: allRacers,
@@ -2300,7 +2354,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const tracing = aiTraceActive();
   const usePlanner = Boolean(racer.startedRace) && !worldTrafficLocked && ai.goAroundSplineIdx < 0;
   const trafficInfo = usePlanner
-    ? updateTrafficIntents(racer, ai, allRacers, behavior, dt, boostFloor(spec, 0, prof(ai, 'profReserve')), track)
+    ? updateTrafficIntents(racer, ai, allRacers, behavior, dt, boostFloor(spec, 0, prof(ai, 'profReserve'), cupMastery(ai).reserve), track)
     : null;
   const planInfo = usePlanner
     ? updatePlan(racer, ai, track, allRacers, boulders, {
@@ -2929,6 +2983,18 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   }
 
   const mastery = cupMastery(ai);
+  // Sliding down a water bank: the nose can point at the line while the car still goes sideways
+  // into the deep. A harder cup's driver steers the way it is really going back to the line, and
+  // keeps the throttle on without boost until the slide is over.
+  let bankSlide = false;
+  if (mastery.types && planActive && !racer.airborne && racer.speed > 20 && driveSurfaceFor(track, racer.surface) === SURFACE_TYPES.WATER
+    && !hasRacerCapability(racer, 'deepWaterIntake')) {
+    const slip = wrapAngle(desiredHeading - Math.atan2(racer.vy, racer.vx)) - headingErr;
+    if (Math.abs(slip) > BANK_SLIDE_SLIP) {
+      bankSlide = true;
+      steer = clamp((headingErr + clamp(slip, -BANK_SLIDE_MAX, BANK_SLIDE_MAX)) * 2.85, -1, 1);
+    }
+  }
   const maneuverWhy = !racer.startedRace || racer.finished || racer.worldTraffic ? 'not racing'
     : racer.airborne ? 'airborne'
       : ai.recoveryTimer > 0 || ai.escapeTimer > 0 || ai.reverseRunupTimer > 0 || ai.stuckTimer > 0.3 ? 'recovering'
@@ -2958,6 +3024,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     vAllowed = allowedSpeedNow(spec, racer, planInfo.plan, planInfo.loc.next, planInfo.loc.toNext, {
       surface: aiSurf, slope: clamp(aheadSlope, -1, 1), handlingFactor, brakeUse: skillMargins(ai).brakeUse, isRain: Boolean(track.isRain),
     });
+    // A harder cup's driver arrives at a fork faster: brake for the turn into the branch from
+    // where the car has to, not from where the planned line first shows how tight it is.
+    if (mastery.types) vAllowed = Math.min(vAllowed, forkEntrySpeedNow(racer, track, ai, aiSurf));
     vEnvelope = vAllowed;
     // The turn pure pursuit asks for right now (heading error over the aim distance) must be one
     // the car can make at this speed: the line's envelope does not know how the car is pointing.
@@ -2997,7 +3066,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     // price the line pays for integrity. (Speeds are still planned on grip: a held drift's yaw
     // falls away as the slide eats forward speed.)
     if (ai.turnOverTimer >= PLAN_TURN_BRAKE_SEC && Math.abs(headingErr) > 0.18 && racer.speed > 50) {
-      const driftCost = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, clamp(spec.wearArmor ?? 0, 0, 0.70))
+      const driftCost = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, clamp(spec.wearArmor ?? 0, 0, 0.70), spec.driftWearMult ?? 1)
         * lineWearPrice(racer.integrity, ai);
       planDrift = 1 - vTurn / racer.speed > driftCost;
     }
@@ -3206,7 +3275,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const driftBoostAggro = clamp((ai.driftBoostAggression ?? 0.5) * prof(ai, 'profDrift'), 0.22, 1.0);
   const driveMode = spec.drivetrainMode || racer.drivetrainMode || 'AWD';
 
-  const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, aiWearArmor);
+  const driftWearRate = computeDriftWearRate(spec.weightFactor ?? 1.0, racer.speed, aiWearArmor, spec.driftWearMult ?? 1);
   const driftIntFloor = aiDriftIntegrityFloor(racer);
   const canSafelyDrift = !racer.finished && racer.integrity > driftIntFloor;
   const allowAiDrift = maneuver !== null || driveMode !== 'FWD' || Math.abs(headingErr) > 0.42;
@@ -3246,7 +3315,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // ground on the way into a pit it is about to use.
   if (planActive && (forceRouteRecheck || !(ai.boostGainBar > 0))) {
     // Never under the least gain this build's integrity is worth spending on (boostGainFloor).
-    ai.boostGainBar = Math.max(boostGainFloor(spec), boostGainBar(racer, ai, track, spec, aiLiftFactor, boostIntFloor, guideT, totalLaps));
+    ai.boostGainBar = Math.max(boostGainFloor(spec, mastery.exchange), boostGainBar(racer, ai, track, spec, aiLiftFactor, boostIntFloor, guideT, totalLaps));
   }
   // Running from a rammer closing behind (escape): spend boost on any ground it pays on, not only
   // where the budget would (the integrity floor is unchanged).
@@ -3260,7 +3329,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     boostRunway = t >= need ? t : 0;
   }
 
-  const manualBoostWearRate = MANUAL_BOOST_WEAR_RATE * (1.0 - aiWearArmor);
+  const manualBoostWearRate = boostDrainRate(spec);
   const combinedDriftBoostWear = manualBoostWearRate + driftWearRate;
   // Keep a margin above straight-boost floor so bots preserve integrity for higher-efficiency
   // 3.0x straightaway boosts, while spending surplus integrity (or pre-pit / final-lap reserves)
@@ -3358,7 +3427,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       racer.integrity > boostIntFloor &&
       (planActive
         ? boostRunway > 0 && Math.abs(headingErr) < BOOST_PLAN_HEADING && (boostGainHere > boostGainNeed || pitAhead)
-        : ai.boostCooldown <= 0 && boostGainHere > boostGainFloor(spec) && !sharpCorner && Math.abs(headingErr) < 0.24
+        : ai.boostCooldown <= 0 && boostGainHere > boostGainFloor(spec, mastery.exchange) && !sharpCorner && Math.abs(headingErr) < 0.24
           && (!aiOffroad || aiLiftArmor >= 0.35))
     ) {
       // On a planned line the floor alone ends a burst (no cooldown pulses near it); the lane
@@ -3424,6 +3493,12 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
 
   if (racer.finished) {
     throttle = 0.5;
+    boost = false;
+  }
+  if (bankSlide && !reverse && Math.abs(headingErr) < Math.PI / 2) {
+    // Only drive climbs back up the bank: lifting or braking for the turn lets the car sink.
+    throttle = 1;
+    brake = 0;
     boost = false;
   }
   // Backing off a rival it just hit that is still close ahead: no throttle, no boost.

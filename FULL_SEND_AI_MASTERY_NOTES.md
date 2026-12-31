@@ -98,3 +98,71 @@ With those two assertions relaxed in a temporary copy, the rest of both files pa
 Branch 0 runs from 39% to 78% of the lap and skips the second lap checkpoint (48 to 72%). Any car that takes it, a player's included, loses that lap. The bots were made to avoid it (`branchVoidsLap`), without changing the map or the lap rule.
 
 The branch has since been removed from the map, so no race map has a lap-voiding branch; `tools/test-branch-laps.mjs` guards that. `branchVoidsLap` stays as a safeguard for new maps. The dirt track branch is now branch 0.
+
+## Second pass: Black about 25% faster than Green
+
+The first pass left Black only 3 to 4% ahead of Green in the same car on current `main`. The target was now 25% more speed (about 20% less time), Blue about halfway, Green unchanged. `PHYSICS_REVISION` is `v5.33`; only the keys of the baked routes changed.
+
+**Better driving came first, and was not enough.** Bolder margins, more lines, closer edges and faster corner entries gave about 4 to 5% in all. Since the stat rebalance, integrity is the limit: cars ended near 20 integrity and boosted 12 to 13% of the time. More engine power added nothing. So Blue and Black bots now also get help, in one table (`CUP_ASSIST` in `ai/skill.js`):
+
+| Cup | Boost wear | Drift wear | Steering |
+|---|---|---|---|
+| Green | ×1 | ×1 | ×1 |
+| Blue | ×0.5 | ×0.5 | ×1.1 |
+| Black | ×0.25 | ×0.25 | ×1.2 |
+
+It is the same for every class, fixed for the race and never tied to a player's position. Players, Cedar Valley traffic and Green bots get none.
+
+What else changed, for Blue and Black only (`CUP_MASTERY`):
+
+| Change | Why |
+|---|---|
+| Closer corner and brake margins, 12 / 15 candidate lines, 8 / 11 fixed lanes | Uses the help; more lines across the shoulder |
+| Integrity priced × 2 / × 3, boost reserve 24 (Green 26) | With cheap boost a point of integrity buys more, so ground damage costs more |
+| `climbSec`: price of the rise along a line | Cars cut up gully sides on Cinder Bypass and stalled (-7% → -14%) |
+| `shoreSec` and `bankSlide` | Blue cars slid into the lake on Razor Lakes (4 of 24 drowned → 0 in the final runs) |
+| `forkEntrySpeedNow` | Cars reached a tight fork on Diablo Bypass too fast (3 of 8 lost → 0) |
+| `maxDanger` 0.9 (Black) | The ledge on Fang Switchbacks wrecked cars |
+
+### Results
+
+Against Green on `main` (`c4ff508`): the same 8 template cars, solo, full race length, seeds 1 to 3, 144 paired races per cup. Seeds 1 and 2 were used while tuning, seed 3 much less; all three agree.
+
+| | Black (6 maps) | Blue (6 maps) |
+|---|---|---|
+| Median time | **-19.1%** (about 24% faster) | **-10.0%** (about 11% faster) |
+| Mean time | -17.3% | -10.0% |
+| Street car / compact / SUV / truck | -17.3 / -18.5 / -19.0 / -20.9% | -9.5 / -9.1 / -10.7 / -10.9% |
+| Finished, Green → cup | 138 → 141 of 144 | 142 → 142 of 144 |
+| Slower than Green | 4 races, all on Cinder Bypass (+1 to +7%) | 1 race (+5%) |
+
+| Black map | Time | Blue map | Time |
+|---|---|---|---|
+| Obsidian Basin | -20.5% | Valley Rally | -14.0% |
+| Abyss Marathon | -20.0% | Diablo Bypass | -11.3% |
+| Mach Canyon | -18.9% | The Long Shot | -10.9% |
+| Dagger Cut | -16.8% | Hourglass Pass | -10.1% |
+| Fang Switchbacks | -14.8% | Titan Serpent | -9.1% |
+| Cinder Bypass | -14.2% | Razor Lakes | -8.0% |
+
+- **Green is identical** to `main` tick for tick: 8 cars on all 18 maps, plus 3 maps in rain and in a snowstorm (192 races).
+- **Mixed fields of eight** (each car once with a Green driver, once with a harder one, contact on, 12 races per cup): the harder driver won 44 of 48 pairs at both cups. Every pair it lost, it had dropped out.
+- **Parts** (Dagger Cut, Mach Canyon, Obsidian Basin): Black gains 22% over Green with LOW parts and 16% with HIGH. HIGH still beats STANDARD beats LOW for every class, but LOW to STANDARD is worth less at Black (8 to 10%) than at Green (11 to 17%), since cheap boost hides weak Wear Armor.
+- **Rain** (same 3 maps): -17%, finished 20 → 22 of 24. **Snowstorm**: -15%, finished 9 → 11 of 24; most cars of both cups get stranded there, as on `main`. On Dagger Cut alone Black does worse than Green (1 of 8 against 6 of 8).
+- **AI cost per car per tick** on an idle machine (Dagger Cut): Black about 270 µs, Green about 115 µs. With three test runs sharing the processor: Black 368, Blue 335 µs (median).
+
+### Tried and left out
+
+| Idea | Result |
+|---|---|
+| Less room to the road edge | More crashes, no gain |
+| Boosting up steep climbs from a crawl | No clear gain over three seeds |
+| Shorter boost runway | No gain |
+| Entry speeds up to ×1.9 with a smaller winning margin | No clear gain |
+| 15% more engine power | No gain on top of the rest |
+
+### Remaining
+
+- **Fang Switchbacks and Cinder Bypass gain least** (about -14 to -15%): one is all hairpins, the other loose climbs.
+- **A Black car can still be lost to boulders**, or slide into the ditch beside Dagger Cut's first branch and not get out.
+- **How hard a cup feels to a person** cannot be measured without a person driving. `CUP_ASSIST` is the one place to turn it up or down.

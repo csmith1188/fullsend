@@ -265,8 +265,12 @@ check('the danger slider is what moves them on Velocity Flats', () => {
   }
   const low = evaluateBranchDesirability(bot('ai_silver', 'LOW', { slot: 0 }), track, track.branches[0], null, 0);
   assert.ok(low.take, 'the danger sends the low rig to the dirt track');
-  const high = evaluateBranchDesirability(bot('ai_silver', 'HIGH', { slot: 0, difficulty: 1.2 }), track, track.branches[0], null, 0);
-  assert.ok(!high.take, 'a high rig with a top driver still takes the faster rough route');
+  const high = evaluateBranchDesirability(bot('ai_silver', 'HIGH', { slot: 0 }), track, track.branches[0], null, 0);
+  assert.ok(!high.take, 'a high rig still takes the faster rough route');
+  // A Black driver's cheap boost makes the smoother route the quicker one (raced: 52.5 s against
+  // 54.8 s on the rough one, mean of three seeds), and its higher price on ground damage says so.
+  const black = evaluateBranchDesirability(bot('ai_silver', 'HIGH', { slot: 0, difficulty: 1.1 }), track, track.branches[0], null, 0);
+  assert.ok(black.take, 'a Black driver takes the dirt track');
 });
 
 console.log(`\nroute bake: ${passed} checks passed`);

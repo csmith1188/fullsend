@@ -203,8 +203,8 @@ export function stepTransient(s, input, g, dt, slope = 0, cross = 0, rough = 0) 
 
   // Wear of the two techniques, as the racer step charges it.
   let wear = 0;
-  if (manual) wear += MANUAL_BOOST_WEAR_RATE * (1 - g.wearArmor) * dt;
-  if (drifting) wear += computeDriftWearRate(g.spec.weightFactor ?? 1, s.speed, g.wearArmor) * g.df.wear * dt;
+  if (manual) wear += MANUAL_BOOST_WEAR_RATE * (1 - g.wearArmor) * (g.spec.boostWearMult ?? 1) * dt;
+  if (drifting) wear += computeDriftWearRate(g.spec.weightFactor ?? 1, s.speed, g.wearArmor, g.spec.driftWearMult ?? 1) * g.df.wear * dt;
   s.wear += wear;
   s.left -= wear;
 
