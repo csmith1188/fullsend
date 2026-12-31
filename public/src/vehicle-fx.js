@@ -1,7 +1,8 @@
-// Render-only vehicle motion: sprung body roll, suspension squash / stretch, and tyre marks.
+// Render-only vehicle motion and damage cues: sprung body roll, suspension squash / stretch,
+// tyre marks, oil stains, exhaust smoke and underside sparks.
 //
-// Everything here is derived from the motion the racers already have (velocity, heading, handling),
-// kept outside the racer objects and never read back by gameplay code. It is not a rule module:
+// Everything here is derived from the motion and damage state the racers already have, kept
+// outside the racer objects and never read back by gameplay code. It is not a rule module:
 // tuning it does not touch the compat hash, snapshots, replays or online play.
 //
 // main.js owns one VehicleFx, updates it once per drawn frame, and passes it to the renderers as
@@ -12,6 +13,7 @@ import { SURFACE_TYPES } from './track-data.js';
 import { driveSurfaceFor } from './track.js';
 import { effectiveHandlingFor, handlingSurfaceKind } from './physics.js';
 import { GRAVITY } from './sim/constants.js';
+import { axleCompression, bottomOutCapacity } from './sim/terrain-contact.js';
 
 // --- Body roll -------------------------------------------------------------------------------
 export const ROLL_PER_G = 0.18;       // rad of lean per g of cornering at handling 1.0
@@ -59,6 +61,76 @@ const WHEELS = [
 
 const TELEPORT_DIST = 60;             // wu in one frame: restart the springs
 const MAX_SUBSTEP = 1 / 120;
+
+// --- Damage cues -----------------------------------------------------------------------------
+export const SMOKE_INTEGRITY = 50;    // tailpipe smoke starts at this integrity and below
+export const SMOKE_BLACK_INTEGRITY = 10; // smoke is fully black at this integrity and below
+const STAIN_CAPACITY = 900;
+const STAIN_LIFE = 36;
+const STAIN_FADE = 10;
+const STAIN_STEP = 3.2;               // wu between drips while moving
+const STAIN_PARK_SEC = 0.16;          // s between drips while parked
+export const VEHICLE_WIDTH = 9.5;     // wu; matches the 9.5 SUV collision diameter
+export const STAIN_MAX_RADIUS = VEHICLE_WIDTH; // diameter about twice a vehicle width
+const STAIN_RADIUS = [1.45, 3.05];    // wu; a single drip, varied per drop
+const STAIN_GROW_SHARE = 0.72;        // how much of a drip's area a stain already under it takes
+const STAIN_EASE = 5.5;               // 1/s; visual radius eases toward the grown target
+const STAIN_RGB = [22, 14, 8];
+const FX_CAPACITY = 420;
+const SMOKE_LIFE = [0.85, 1.55];      // s at 50% integrity, at 0
+const SMOKE_SIZE = [3.4, 7.4];
+const SMOKE_RATE = [10, 32];          // particles per second
+const SMOKE_GROW = [1.8, 4.2];
+const SPARK_RATE_SCRAPE = 28;
+const SPARK_RATE_BOTTOM = 42;
+const SPARK_LIFE = 0.36;
+const SPARK_SIZE = 3.6;
+const SPARK_SPEED_MIN = 10;           // wu/s; a parked scrape does not throw sparks
+const BOTTOM_SPEED_MIN = 8;           // same gate as the physics bottom-out damage
+const OIL_DRIP_Z = 0.12;
+
+/** 0 at SMOKE_INTEGRITY, 1 at 0 integrity. Thickness still grows all the way down. */
+export function smokeSeverity(integrity) {
+  const i = Number.isFinite(integrity) ? integrity : 100;
+  return clamp((SMOKE_INTEGRITY - i) / SMOKE_INTEGRITY, 0, 1);
+}
+
+/** 0 at SMOKE_INTEGRITY, 1 at SMOKE_BLACK_INTEGRITY: colour darkens faster than thickness. */
+export function smokeDarkness(integrity) {
+  const i = Number.isFinite(integrity) ? integrity : 100;
+  return clamp((SMOKE_INTEGRITY - i) / (SMOKE_INTEGRITY - SMOKE_BLACK_INTEGRITY), 0, 1);
+}
+
+/** White at the smoke threshold, then gray, then black by about 10 integrity. */
+export function smokeLook(integrity) {
+  const t = smokeSeverity(integrity);
+  const d = smokeDarkness(integrity);
+  const v = Math.round(236 - d * 214);
+  return {
+    t,
+    d,
+    rgb: [v, v, Math.min(255, v + (d < 0.35 ? 6 : 0))],
+    color: `rgb(${v},${v},${Math.min(255, v + (d < 0.35 ? 6 : 0))})`,
+    size: SMOKE_SIZE[0] + (SMOKE_SIZE[1] - SMOKE_SIZE[0]) * t,
+    rate: SMOKE_RATE[0] + (SMOKE_RATE[1] - SMOKE_RATE[0]) * t,
+    life: SMOKE_LIFE[0] + (SMOKE_LIFE[1] - SMOKE_LIFE[0]) * t,
+    grow: SMOKE_GROW[0] + (SMOKE_GROW[1] - SMOKE_GROW[0]) * t,
+    alpha: 0.55 + 0.32 * t,
+  };
+}
+
+function hash01(n) {
+  let t = (n + 0x6d2b79f5) | 0;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function groundOk(surface) {
+  return surface !== SURFACE_TYPES.WATER
+    && surface !== SURFACE_TYPES.WALL
+    && surface !== SURFACE_TYPES.OUT_OF_BOUNDS;
+}
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -110,6 +182,8 @@ function newBody(r) {
     latAccel: 0, vertAccel: 0,
     roll: 0, rollVel: 0, heave: 0, heaveVel: 0,
     wheels: [null, null, null, null],
+    oilX: r.x, oilY: r.y,
+    smokeAcc: 0, sparkAcc: 0, dripAcc: STAIN_PARK_SEC, seed: 1, bottoming: false,
   };
 }
 
@@ -118,8 +192,12 @@ export class VehicleFx {
     this._bodies = new WeakMap(); // racer -> springs and wheel trails
     this._marks = [];             // ring buffer of segments
     this._nextMark = 0;
+    this._stains = [];            // oil blobs
+    this._nextStain = 0;
+    this._fx = [];                // smoke and sparks
     this._racers = null;
     this._track = null;
+    this._tick = 0;
     this.time = 0;
   }
 
@@ -127,6 +205,9 @@ export class VehicleFx {
     this._bodies = new WeakMap();
     this._marks.length = 0;
     this._nextMark = 0;
+    this._stains.length = 0;
+    this._nextStain = 0;
+    this._fx.length = 0;
   }
 
   /** Advance by one drawn frame. A new racer list or track (new race, restart) starts clean. */
@@ -138,7 +219,10 @@ export class VehicleFx {
     }
     if (!racers || !track || !(dt > 0)) return;
     this.time += dt;
+    this._tick++;
     for (const r of racers) this._updateRacer(r, track, dt);
+    this._easeStains(dt);
+    this._stepFx(track, dt);
   }
 
   _updateRacer(r, track, dt) {
@@ -186,6 +270,246 @@ export class VehicleFx {
     }
 
     this._layMarks(r, b, track);
+    this._emitDamageFx(r, b, track, dt);
+  }
+
+  _emitDamageFx(r, b, track, dt) {
+    if (r.exploded) return;
+    const spec = r.spec || {};
+    const heading = r.heading + (r.visualYaw || 0);
+    const fx = Math.cos(heading);
+    const fy = Math.sin(heading);
+    const surface = driveSurfaceFor(track, track.getSurfaceAt(r.x, r.y));
+    const dry = groundOk(surface);
+    const speed = Math.hypot(r.vx || 0, r.vy || 0);
+
+    if ((spec.engineBroken || spec.transmissionBroken) && !r.airborne && dry) {
+      this._layOil(r, b, track, dt, spec.engineBroken && spec.transmissionBroken);
+    }
+
+    const integrity = Number.isFinite(r.integrity) ? r.integrity : 100;
+    if (integrity <= SMOKE_INTEGRITY) {
+      const look = smokeLook(integrity);
+      b.smokeAcc += look.rate * dt;
+      while (b.smokeAcc >= 1) {
+        b.smokeAcc -= 1;
+        this._spawnSmoke(r, b, fx, fy, look);
+      }
+    } else {
+      b.smokeAcc = 0;
+    }
+
+    let sparkRate = 0;
+    let sparkFwd = 0;
+    let sparkSide = 0;
+    if (!r.airborne && dry) {
+      if ((spec.frontAxleBroken || spec.rearAxleBroken || spec.axlesBroken || spec.tiresBroken) && speed > SPARK_SPEED_MIN) {
+        sparkRate += SPARK_RATE_SCRAPE;
+        if (spec.frontAxleBroken && !spec.rearAxleBroken) sparkFwd = 3.2;
+        else if (spec.rearAxleBroken && !spec.frontAxleBroken) sparkFwd = -2.4;
+        if (spec.tiresBroken && r.tireDragSide) sparkSide = r.tireDragSide * 3.4;
+      }
+      let bottoming = false;
+      if (speed > BOTTOM_SPEED_MIN) {
+        const nfx = Math.cos(r.heading);
+        const nfy = Math.sin(r.heading);
+        const fwdSpeed = (r.vx || 0) * nfx + (r.vy || 0) * nfy;
+        const compression = axleCompression(track, r.x, r.y, nfx, nfy, fwdSpeed);
+        bottoming = compression > bottomOutCapacity(spec.liftFactor);
+        if (bottoming) {
+          sparkRate += SPARK_RATE_BOTTOM;
+          sparkFwd = 0;
+        }
+      }
+      if (bottoming && !b.bottoming) b.sparkAcc += 4;
+      b.bottoming = bottoming;
+    } else {
+      b.bottoming = false;
+    }
+    if (sparkRate > 0) {
+      b.sparkAcc += sparkRate * dt;
+      while (b.sparkAcc >= 1) {
+        b.sparkAcc -= 1;
+        this._spawnSpark(r, b, fx, fy, sparkFwd, sparkSide);
+      }
+    } else {
+      b.sparkAcc = 0;
+    }
+  }
+
+  _layOil(r, b, track, dt, heavy) {
+    const x = r.x;
+    const y = r.y;
+    const z = track.getDriveHeightAt(x, y) + OIL_DRIP_Z;
+    const speed = Math.hypot(r.vx || 0, r.vy || 0);
+    if (speed < 6) {
+      b.dripAcc += dt * (heavy ? 1.35 : 1);
+      if (b.dripAcc < STAIN_PARK_SEC) return;
+      b.dripAcc = 0;
+      this._dropOil(x, y, z, b, heavy);
+      b.oilX = x;
+      b.oilY = y;
+      return;
+    }
+    const step = heavy ? STAIN_STEP * 0.7 : STAIN_STEP;
+    const dist = Math.hypot(x - b.oilX, y - b.oilY);
+    if (dist < step) return;
+    if (dist > MARK_MAX_STEP) {
+      b.oilX = x;
+      b.oilY = y;
+      return;
+    }
+    this._dropOil(x, y, z, b, heavy);
+    b.oilX = x;
+    b.oilY = y;
+  }
+
+  _dripRadius(b, heavy) {
+    b.seed = (b.seed + 5 + this._tick) | 0;
+    const u = hash01(b.seed);
+    const span = STAIN_RADIUS[1] - STAIN_RADIUS[0];
+    return (STAIN_RADIUS[0] + u * span) * (heavy ? 1.12 : 1);
+  }
+
+  /** A drip whose centre lands in a live stain grows that stain; otherwise it starts a new one. */
+  _dropOil(x, y, z, b, heavy) {
+    const drip = this._dripRadius(b, heavy);
+    const hit = this._stainAt(x, y);
+    if (hit) {
+      const grown = Math.sqrt(hit.targetRadius * hit.targetRadius + drip * drip * STAIN_GROW_SHARE);
+      hit.targetRadius = Math.min(STAIN_MAX_RADIUS, grown);
+      hit.born = this.time;
+      hit.z = z;
+      return hit;
+    }
+    return this._addStain(x, y, z, drip);
+  }
+
+  _stainAt(x, y) {
+    let best = null;
+    let bestD = Infinity;
+    for (const s of this._stains) {
+      if (this.time - s.born > STAIN_LIFE) continue;
+      const reach = Math.max(s.radius, s.targetRadius);
+      const d = Math.hypot(x - s.x, y - s.y);
+      if (d <= reach && d < bestD) {
+        best = s;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  _easeStains(dt) {
+    const k = 1 - Math.exp(-STAIN_EASE * dt);
+    for (const s of this._stains) {
+      if (s.radius >= s.targetRadius - 1e-4) continue;
+      s.radius += (s.targetRadius - s.radius) * k;
+      this._setStainQuad(s);
+    }
+  }
+
+  _addStain(x, y, z, radius) {
+    const stain = {
+      x, y, z, radius, targetRadius: radius, born: this.time, rgb: STAIN_RGB, alpha: 0.84,
+    };
+    this._setStainQuad(stain);
+    if (this._stains.length < STAIN_CAPACITY) this._stains.push(stain);
+    else {
+      this._stains[this._nextStain] = stain;
+      this._nextStain = (this._nextStain + 1) % STAIN_CAPACITY;
+    }
+    return stain;
+  }
+
+  _setStainQuad(s) {
+    const r = s.radius;
+    s.x0 = s.x - r; s.y0 = s.y - r;
+    s.x1 = s.x + r; s.y1 = s.y - r;
+    s.x2 = s.x - r; s.y2 = s.y + r;
+    s.x3 = s.x + r; s.y3 = s.y + r;
+    s.za = s.z; s.zb = s.z;
+  }
+
+  _spawnSmoke(r, b, fx, fy, look) {
+    b.seed = (b.seed + 1 + this._tick) | 0;
+    const u = hash01(b.seed);
+    const v = hash01(b.seed + 17);
+    const w = hash01(b.seed + 41);
+    const rear = 6.4;
+    this._addFx({
+      kind: 'smoke',
+      x: r.x - fx * rear + (u - 0.5) * 1.4,
+      y: r.y - fy * rear + (v - 0.5) * 1.4,
+      z: (r.z || 0) + 3.8 + w * 0.8,
+      vx: (r.vx || 0) * 0.12 + (u - 0.5) * 5,
+      vy: (r.vy || 0) * 0.12 + (v - 0.5) * 5,
+      vz: 12 + w * 8,
+      size: look.size * (0.75 + u * 0.4),
+      grow: look.grow,
+      color: look.color,
+      life: look.life * (0.85 + v * 0.3),
+      maxLife: look.life,
+      alpha0: look.alpha,
+    });
+  }
+
+  _spawnSpark(r, b, fx, fy, fwd, side) {
+    b.seed = (b.seed + 3 + this._tick) | 0;
+    const u = hash01(b.seed);
+    const v = hash01(b.seed + 9);
+    const w = hash01(b.seed + 23);
+    const rx = -fy;
+    const ry = fx;
+    this._addFx({
+      kind: 'spark',
+      x: r.x + fx * (fwd - 1.4) + rx * side + (u - 0.5) * 2.2,
+      y: r.y + fy * (fwd - 1.4) + ry * side + (v - 0.5) * 2.2,
+      z: (r.z || 0) + 0.45,
+      vx: -fx * (16 + u * 22) - (r.vx || 0) * 0.08 + (u - 0.5) * 18,
+      vy: -fy * (16 + v * 22) - (r.vy || 0) * 0.08 + (v - 0.5) * 18,
+      vz: 8 + w * 16,
+      size: SPARK_SIZE * (0.7 + u * 0.6),
+      grow: 0,
+      color: w > 0.55 ? '#ff5a28' : '#ff1e0c',
+      life: SPARK_LIFE * (0.7 + v * 0.6),
+      maxLife: SPARK_LIFE,
+      alpha0: 1,
+    });
+  }
+
+  _addFx(p) {
+    if (this._fx.length < FX_CAPACITY) this._fx.push(p);
+    else this._fx.shift();
+  }
+
+  _stepFx(track, dt) {
+    for (let i = this._fx.length - 1; i >= 0; i--) {
+      const p = this._fx[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this._fx.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      if (p.kind === 'smoke') {
+        p.size += p.grow * dt;
+        p.vx *= Math.exp(-1.4 * dt);
+        p.vy *= Math.exp(-1.4 * dt);
+        p.vz *= Math.exp(-0.6 * dt);
+      } else {
+        p.vz -= 32 * dt;
+        const ground = track.getDriveHeightAt(p.x, p.y) + 0.05;
+        if (p.z < ground) {
+          p.z = ground;
+          p.vz *= -0.25;
+          p.vx *= 0.6;
+          p.vy *= 0.6;
+        }
+      }
+    }
   }
 
   _layMarks(r, b, track) {
@@ -251,6 +575,27 @@ export class VehicleFx {
     return this._marks.length;
   }
 
+  get stainCount() {
+    return this._stains.length;
+  }
+
+  /** Live oil stains, for tests and drawing helpers. */
+  forEachStain(emit) {
+    for (const s of this._stains) {
+      if (this.time - s.born <= STAIN_LIFE) emit(s);
+    }
+  }
+
+  get particleCount() {
+    return this._fx.length;
+  }
+
+  countParticles(kind) {
+    let n = 0;
+    for (const p of this._fx) if (!kind || p.kind === kind) n++;
+    return n;
+  }
+
   /**
    * How to draw a racer's sprite, or null for its plain rectangle.
    * viewYaw = direction from the camera to the car minus the car's drawn heading (0 = seen from
@@ -277,52 +622,72 @@ export class VehicleFx {
     const kx = focalX / MODE7.fovScale;
     const cx = vpW * 0.5;
     const q = this._quad || (this._quad = {});
-    for (const m of this._marks) {
-      const left = MARK_LIFE - (this.time - m.born);
-      if (left <= 0) continue;
-      const dx = m.x0 - camera.x;
-      const dy = m.y0 - camera.y;
-      const near = dx * fx + dy * fy;
-      if (near < 6 || near > MARK_MAX_DIST) continue;
-      const depth = (x, y) => (x - camera.x) * fx + (y - camera.y) * fy;
-      const zb = depth(m.x1, m.y1);
-      const zc = depth(m.x2, m.y2);
-      const zd = depth(m.x3, m.y3);
-      if (zb < 6 || zc < 6 || zd < 6) continue;
-      const sx = (x, y, z) => cx + ((-(x - camera.x) * fy + (y - camera.y) * fx) * kx) / z;
-      const sy = (h, z) => horizonY + ((camera.z - h) * focalY) / z;
-      q.ax = sx(m.x0, m.y0, near); q.ay = sy(m.za, near);
-      q.bx = sx(m.x1, m.y1, zb); q.by = sy(m.za, zb);
-      q.cx = sx(m.x2, m.y2, zc); q.cy = sy(m.zb, zc);
-      q.dx = sx(m.x3, m.y3, zd); q.dy = sy(m.zb, zd);
-      if (Math.max(q.ax, q.bx, q.cx, q.dx) < 0 || Math.min(q.ax, q.bx, q.cx, q.dx) > vpW) continue;
-      if (Math.max(q.ay, q.by, q.cy, q.dy) < 0 || Math.min(q.ay, q.by, q.cy, q.dy) > vpH) continue;
+    const walk = (list, life, fade, round) => {
+      for (const m of list) {
+        const left = life - (this.time - m.born);
+        if (left <= 0) continue;
+        const dx = m.x0 - camera.x;
+        const dy = m.y0 - camera.y;
+        const near = dx * fx + dy * fy;
+        if (near < 6 || near > MARK_MAX_DIST) continue;
+        const depth = (x, y) => (x - camera.x) * fx + (y - camera.y) * fy;
+        const zb = depth(m.x1, m.y1);
+        const zc = depth(m.x2, m.y2);
+        const zd = depth(m.x3, m.y3);
+        if (zb < 6 || zc < 6 || zd < 6) continue;
+        const sx = (x, y, z) => cx + ((-(x - camera.x) * fy + (y - camera.y) * fx) * kx) / z;
+        const sy = (h, z) => horizonY + ((camera.z - h) * focalY) / z;
+        q.ax = sx(m.x0, m.y0, near); q.ay = sy(m.za, near);
+        q.bx = sx(m.x1, m.y1, zb); q.by = sy(m.za, zb);
+        q.cx = sx(m.x2, m.y2, zc); q.cy = sy(m.zb, zc);
+        q.dx = sx(m.x3, m.y3, zd); q.dy = sy(m.zb, zd);
+        if (Math.max(q.ax, q.bx, q.cx, q.dx) < 0 || Math.min(q.ax, q.bx, q.cx, q.dx) > vpW) continue;
+        if (Math.max(q.ay, q.by, q.cy, q.dy) < 0 || Math.min(q.ay, q.by, q.cy, q.dy) > vpH) continue;
 
-      // Far marks are thinner than a pixel: draw them one pixel wide and fainter, not dotted.
-      let alpha = m.alpha * Math.min(1, left / MARK_FADE);
-      alpha *= Math.min(1, (MARK_MAX_DIST - near) / 60);
-      const lx = (q.cx + q.dx - q.ax - q.bx) * 0.5;
-      const ly = (q.cy + q.dy - q.ay - q.by) * 0.5;
-      const len = Math.hypot(lx, ly);
-      if (len > 0.01) {
-        const px = -ly / len;
-        const py = lx / len;
-        const across = ((q.bx + q.dx - q.ax - q.cx) * px + (q.by + q.dy - q.ay - q.cy) * py) * 0.5;
-        const thick = Math.abs(across);
-        if (thick < 1) {
-          const grow = (1 - thick) * 0.5 * (across < 0 ? -1 : 1);
-          q.ax -= px * grow; q.ay -= py * grow; q.cx -= px * grow; q.cy -= py * grow;
-          q.bx += px * grow; q.by += py * grow; q.dx += px * grow; q.dy += py * grow;
-          alpha *= Math.max(0.35, thick);
+        // Far marks are thinner than a pixel: draw them one pixel wide and fainter, not dotted.
+        let alpha = m.alpha * Math.min(1, left / fade);
+        alpha *= Math.min(1, (MARK_MAX_DIST - near) / 60);
+        const lx = (q.cx + q.dx - q.ax - q.bx) * 0.5;
+        const ly = (q.cy + q.dy - q.ay - q.by) * 0.5;
+        const len = Math.hypot(lx, ly);
+        if (len > 0.01) {
+          const px = -ly / len;
+          const py = lx / len;
+          const across = ((q.bx + q.dx - q.ax - q.cx) * px + (q.by + q.dy - q.ay - q.cy) * py) * 0.5;
+          const thick = Math.abs(across);
+          if (thick < 1) {
+            const grow = (1 - thick) * 0.5 * (across < 0 ? -1 : 1);
+            q.ax -= px * grow; q.ay -= py * grow; q.cx -= px * grow; q.cy -= py * grow;
+            q.bx += px * grow; q.by += py * grow; q.dx += px * grow; q.dy += py * grow;
+            alpha *= Math.max(0.35, thick);
+          }
         }
+        if (alpha < 0.02) continue;
+        q.z = (near + zb + zc + zd) * 0.25;
+        q.wx = m.x0;
+        q.wy = m.y0;
+        q.rgb = m.rgb;
+        q.alpha = alpha;
+        q.round = round;
+        emit(q);
       }
-      if (alpha < 0.02) continue;
-      q.z = (near + zb + zc + zd) * 0.25;
-      q.wx = m.x0;
-      q.wy = m.y0;
-      q.rgb = m.rgb;
-      q.alpha = alpha;
-      emit(q);
+    };
+    walk(this._marks, MARK_LIFE, MARK_FADE, false);
+    walk(this._stains, STAIN_LIFE, STAIN_FADE, true);
+  }
+
+  /** Damage smoke and sparks in world space, same shape the renderers already draw for dust. */
+  forEachParticle(emit) {
+    const p = this._particle || (this._particle = {});
+    for (const src of this._fx) {
+      const t = clamp(src.life / src.maxLife, 0, 1);
+      p.x = src.x;
+      p.y = src.y;
+      p.z = src.z;
+      p.size = src.size;
+      p.color = src.color;
+      p.alpha = (src.alpha0 ?? 1) * t;
+      emit(p);
     }
   }
 }

@@ -31,6 +31,45 @@ import {
 } from './light-post-render.js';
 import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, AURORA_PARALLAX, getSkyLayers, skyLayersForWeather, skyAllowsAurora, skyTopColor, skyLayerScroll } from './sky-layers.js';
 
+/** True when screen point (px, py) lies inside the circle inscribed in projected quad q. */
+function insideProjectedCircle(px, py, q) {
+  const ax = q.ax;
+  const ay = q.ay;
+  const bx = q.bx - ax;
+  const by = q.by - ay;
+  const cx = q.cx - ax;
+  const cy = q.cy - ay;
+  const dx = ax - q.bx + q.dx - q.cx;
+  const dy = ay - q.by + q.dy - q.cy;
+  const hx = px - ax;
+  const hy = py - ay;
+  const cross = (ux, uy, vx, vy) => ux * vy - uy * vx;
+  const k2 = cross(dx, dy, cx, cy);
+  const k1 = cross(bx, by, cx, cy) + cross(hx, hy, dx, dy);
+  const k0 = cross(hx, hy, bx, by);
+  let u;
+  let v;
+  if (Math.abs(k2) < 1e-5) {
+    if (Math.abs(k1) < 1e-8) return false;
+    v = -k0 / k1;
+    const denX = bx + dx * v;
+    const denY = by + dy * v;
+    u = Math.abs(denX) > Math.abs(denY) ? (hx - cx * v) / denX : (hy - cy * v) / denY;
+  } else {
+    const disc = k1 * k1 - 4 * k0 * k2;
+    if (disc < 0) return false;
+    const sqrt = Math.sqrt(disc);
+    v = (-k1 - sqrt) / (2 * k2);
+    if (v < -0.02 || v > 1.02) v = (-k1 + sqrt) / (2 * k2);
+    const denX = bx + dx * v;
+    const denY = by + dy * v;
+    u = Math.abs(denX) > Math.abs(denY) ? (hx - cx * v) / denX : (hy - cy * v) / denY;
+  }
+  const du = u - 0.5;
+  const dv = v - 0.5;
+  return du * du + dv * dv <= 0.25;
+}
+
 const STRUCT_Z_NEAR = 4.0;
 /** Lamps lighting the ground at once (the software terrain loop runs per pixel). */
 const MAX_LAMP_SPOTLIGHTS = 8;
@@ -499,6 +538,7 @@ export class Mode7Renderer {
         const x0 = Math.max(0, Math.ceil(xa - 0.5));
         const x1 = Math.min(vpW - 1, Math.ceil(xb - 0.5) - 1);
         for (let x = x0; x <= x1; x++) {
+          if (q.round && !insideProjectedCircle(x + 0.5, yc, q)) continue;
           const d = (y * SCREEN_W + x) * 4;
           if (out[d + 3] === 0 || depthBuf[x * SCREEN_H + y] < compareZ) continue;
           out[d] += (r - out[d]) * q.alpha;
@@ -1253,6 +1293,28 @@ export class Mode7Renderer {
         size,
         color: p.color,
         alpha: clamp(p.life / p.maxLife, 0, 1),
+      });
+    }
+    if (this._frameVehicleFx) {
+      this._frameVehicleFx.forEachParticle((p) => {
+        const dx = p.x - camX;
+        const dy = p.y - camY;
+        const z = dx * fx + dy * fy;
+        if (z < 6 || z > 360) return;
+        const lat = dx * rx + dy * ry;
+        const sx = vpW * 0.5 + (lat * focalX) / (z * fovScale);
+        if (sx < -20 || sx > vpW + 20) return;
+        const sy = horizonY + ((camZ - p.z) * focalY) / z;
+        const size = Math.max(1.5, (p.size * 28 * yScale) / z);
+        drawList.push({
+          kind: 'particle',
+          z,
+          sx,
+          sy,
+          size,
+          color: p.color,
+          alpha: p.alpha,
+        });
       });
     }
 

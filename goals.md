@@ -152,6 +152,8 @@ Just don't do it. Keep going. We're counting on you.
 
 [This is not thematic exposition. I'm telling you -- the player -- that this game lets you make a lot of mistakes and punishes you for them. Your successes will turn into resouces to make the game easier, so keep playing.]
 
+
+
 First garage entry
 - No car in Cedar Valley has all of its original parts.
 - If you don't know how to drive manual, you'll have to get an automatic transmission online or at the store.
