@@ -23,7 +23,7 @@ function contactHeight(track,  x, y) {
 
 export const CONTACT_DROOP = 1.0;               // wu of droop before the wheels leave the ground
 export const CONTACT_UP_ACCEL = 3 * GRAVITY;    // most upward acceleration the suspension gives the body
-export const CONTACT_SMOOTH_PER_LEVEL = 20;     // wu of ground-speed filtering per height level (8-bit maps)
+export const CONTACT_SMOOTH_PER_LEVEL = 20;     // wu of ground-speed filtering per height level (8-bit maps; 16-bit uses cvars.terrain.contactSmooth)
 // Safe impact speeds: plan seed 30 / 50 cost 57 of 90 existing-map AI races (crest hops are routine
 // on 8-bit maps); 45 / 65 keeps 68 finishing and a 40 wu drop still costs ~42-44 unarmoured.
 export const LANDING_SAFE_BASE = 45;            // wu/s of normal impact absorbed at Lift 0

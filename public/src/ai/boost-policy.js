@@ -50,8 +50,9 @@ export const BOOST_MIN_GAIN = 0.03;
  * 0.010-0.015, 0.015-0.024 and 0.016-0.031 on pavement-dirt. Chosen over 0 and 0.009 on the
  * ai-lab solo run (18 maps x 4 builds x 2 seeds): fewest lost finishes (street cars strand without
  * it); the cost is a rally compact about 3 s slower on long paved maps (no pavement boost).
+ * Scaled by 1/0.7 with the 70% boost drain so the same ground still has to clear the same gain.
  */
-export const BOOST_MIN_EXCHANGE = 0.012;
+export const BOOST_MIN_EXCHANGE = 0.017;
 
 /** Integrity per second a held boost costs this build (MANUAL_BOOST_WEAR_RATE less Wear Armor, × its cup's help). */
 export function boostDrainRate(spec) {

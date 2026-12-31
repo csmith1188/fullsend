@@ -40,7 +40,7 @@ export function dirtResistance(liftFactor, roughness, push) {
   const lift = clamp(liftFactor ?? 0.5, 0, LIFT_FACTOR_MAX);
   const liftCurve = Math.pow(lift, 2.3);
   const liftSpeed = 0.58 + 0.60 * liftCurve;
-  const smoothSpeed = 0.94;
+  const smoothSpeed = cvars.dirt.smoothSpeed;
   // The trough has some width. Only real mound roughness falls back to the lift curve.
   const roughBlend = clamp(((roughness || 0) - 0.16) / 0.85, 0, 1);
   let speedMult = smoothSpeed + (liftSpeed - smoothSpeed) * roughBlend;
@@ -59,6 +59,7 @@ export function dirtResistance(liftFactor, roughness, push) {
 // ---------------------------------------------------------------------------
 
 import { NEUTRAL_POWER, RATED_REF_SPEED, K_AERO, LIFT_FACTOR_MAX } from './constants.js';
+import { cvars } from './cvars.js';
 
 /**
  * Per material: c0 = rolling resistance per unit mass at any speed; grip = peak tyre grip as a
@@ -76,7 +77,7 @@ export const MATERIALS = {
   BOOST: { c0: 8, grip: 1.15, abrasion: 0 },
   DIRT_TRACK: { c0: 10, grip: 0.95, abrasion: 0.02 },
   GRASS: { c0: 11, grip: 0.55, abrasion: 0.08 },
-  DIRT: { c0: 14, grip: 0.80, abrasion: 0.20, abrasionSmooth: 0.06, climbGrip: 0.65 },
+  DIRT: { c0: 14, grip: 0.80, abrasion: 0.60, abrasionSmooth: 0.40, climbGrip: 0.65 },
   // Rain mud is wet ground: dirt's rolling resistance at rest (the extra mud loss is speed-dependent
   // terrain drag, so the mud pace is unchanged) with mud grip. Phase 7: a stopped car is held by grip,
   // tyres and driven axles, not by a static bog term.
@@ -94,8 +95,18 @@ export function materialFor(surface) {
 }
 
 /** Uphill grades (rise/run) between which loose ground loses drive traction, from none to climbGrip. */
-export const CLIMB_GRIP_START = 0.35;
-export const CLIMB_GRIP_FULL = 0.65;
+export const CLIMB_GRIP_START = 0.20;
+export const CLIMB_GRIP_FULL = 0.45;
+/** Least drive-traction share a loose climb keeps. */
+export const CLIMB_TRACTION_MIN = 0.20;
+
+function liveClimbGrip(material) {
+  if (material === MATERIALS.DIRT) return cvars.climb.dirt;
+  if (material === MATERIALS.ROCKS) return cvars.climb.rocks;
+  if (material === MATERIALS.OFFROAD) return cvars.climb.offroad;
+  if (material === MATERIALS.MUD) return cvars.climb.mud;
+  return material.climbGrip;
+}
 
 /**
  * How far a climb is into the range where loose ground gives way: 0 up to CLIMB_GRIP_START (and at
@@ -103,8 +114,11 @@ export const CLIMB_GRIP_FULL = 0.65;
  * wheels drive (+ uphill; pass the negated grade in reverse).
  */
 export function looseClimb(material, driveGrade) {
-  if (material.climbGrip === undefined || !(driveGrade > CLIMB_GRIP_START)) return 0;
-  return Math.min(1, (driveGrade - CLIMB_GRIP_START) / (CLIMB_GRIP_FULL - CLIMB_GRIP_START));
+  const grip = liveClimbGrip(material);
+  const start = cvars.climb.gripStart;
+  const full = Math.max(start + 1e-6, cvars.climb.gripFull);
+  if (grip === undefined || !(driveGrade > start)) return 0;
+  return Math.min(1, (driveGrade - start) / (full - start));
 }
 
 /**
@@ -112,7 +126,9 @@ export function looseClimb(material, driveGrade) {
  * cornering keep the material's full grip. The racer step and the route model both read this.
  */
 export function climbTraction(material, driveGrade) {
-  return 1 - (1 - (material.climbGrip ?? 1)) * looseClimb(material, driveGrade);
+  const grip = liveClimbGrip(material) ?? 1;
+  const raw = 1 - (1 - grip) * looseClimb(material, driveGrade);
+  return Math.max(cvars.climb.tractionMin, raw);
 }
 
 // Footprint readings between which ground stops being a groove floor and is rough: cross slope (mound
@@ -128,12 +144,25 @@ export const GROOVE_RESIDUAL_ROUGH = 0.35;
  * with abrasionSmooth depends on the footprint. The racer step and the AI's damage estimates both
  * read this.
  */
+function liveAbrasion(material) {
+  if (material === MATERIALS.DIRT) return { rough: cvars.abrasion.roughDirt, smooth: cvars.abrasion.smoothDirt };
+  if (material === MATERIALS.DIRT_TRACK) return { rough: cvars.abrasion.dirtTrack };
+  if (material === MATERIALS.GRASS) return { rough: cvars.abrasion.grass };
+  if (material === MATERIALS.MUD) return { rough: cvars.abrasion.mud };
+  if (material === MATERIALS.ROCKS) return { rough: cvars.abrasion.rocks };
+  if (material === MATERIALS.OFFROAD) return { rough: cvars.abrasion.offroad };
+  return { rough: material.abrasion, smooth: material.abrasionSmooth };
+}
+
 export function abrasionOn(material, fp) {
-  const rough = material.abrasion;
-  const smooth = material.abrasionSmooth;
+  const live = liveAbrasion(material);
+  const rough = live.rough;
+  const smooth = live.smooth;
   if (smooth === undefined || !fp) return rough;
-  const camber = Math.max(0, Math.abs(fp.cross) - GROOVE_CAMBER_SMOOTH) / (GROOVE_CAMBER_ROUGH - GROOVE_CAMBER_SMOOTH);
-  const residual = Math.max(0, fp.roughness - GROOVE_RESIDUAL_SMOOTH) / (GROOVE_RESIDUAL_ROUGH - GROOVE_RESIDUAL_SMOOTH);
+  const camberSpan = Math.max(1e-6, cvars.groove.camberRough - cvars.groove.camberSmooth);
+  const residualSpan = Math.max(1e-6, cvars.groove.residualRough - cvars.groove.residualSmooth);
+  const camber = Math.max(0, Math.abs(fp.cross) - cvars.groove.camberSmooth) / camberSpan;
+  const residual = Math.max(0, fp.roughness - cvars.groove.residualSmooth) / residualSpan;
   return smooth + (rough - smooth) * Math.min(1, camber + residual);
 }
 

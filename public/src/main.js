@@ -84,6 +84,7 @@ import { createStormFx, stepStormFx } from './storm-fx.js';
 import { VehicleFx } from './vehicle-fx.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { DevConsole } from './dev-console.js';
+import { resetCvars, runCvarCommand } from './sim/cvars.js';
 import {
   DialogueSession,
   dialogueFileUrl,
@@ -415,6 +416,15 @@ const devConsole = new DevConsole({
     if (cmd === 'proving' || cmd === 'pgreset' || cmd === 'pgoverlay') return runProvingCommand(cmd, args);
     if (cmd === 'bot' || cmd === 'addbot') return runBotCommand(args);
     if (cmd === 'dialogue' || cmd === 'dailogue' || cmd === 'dialog') return runDialogueCommand(args);
+    if (cmd === 'cvar') {
+      const head = String(args[0] || '').toLowerCase();
+      const grouped = args.length >= 2 && !args[0].includes('.') && Number.isNaN(Number(args[1]));
+      const writing = head === 'reset' || (grouped ? args.length >= 3 : args.length >= 2);
+      if (gameState.sessionMode === 'ONLINE' && writing) {
+        return 'Cvars stay at the shipped values in online rooms.';
+      }
+      return runCvarCommand(args);
+    }
     if (cmd !== 'timescale') return null;
     if (!args.length) return `Timescale: ${devWorldTimeScale} min/sec (default ${GAME_MINUTES_PER_REAL_SECOND})`;
     const n = Number(args[0]);
@@ -7202,6 +7212,7 @@ async function startOnlineMatch(msg) {
         standings: Array.isArray(msg.tournamentStandings) ? msg.tournamentStandings : [],
       }
     : null;
+  resetCvars();
   gameState.sessionMode = 'ONLINE';
   gameState.totalLaps = msg.totalLaps || mapDef.laps || TOTAL_LAPS;
   finishData = null;

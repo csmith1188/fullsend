@@ -21,6 +21,7 @@ export const DEV_CONSOLE_HELP = [
   'BOT LIST             list vehicle template ids',
   'DIALOGUE "Pit Girl","line 1","line 2"   show the NPC message window',
   'DIALOGUE FILE <id> | DIALOGUE LIST     play or list public/data/dialogue/*.txt',
+  'CVAR HELP | NAME [VALUE] | RESET       session physics tuning (teacher; not online)',
   'CLEAR | CLOSE        clear log / close console (also ` or ESC)',
 ];
 

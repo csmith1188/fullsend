@@ -88,8 +88,8 @@ export const CUP_MASTERY = Object.freeze({
  */
 export const CUP_ASSIST = Object.freeze({
   green: Object.freeze({ boost: 1, drift: 1, steer: 1 }),
-  blue: Object.freeze({ boost: 0.5, drift: 0.5, steer: 1.1 }),
-  black: Object.freeze({ boost: 0.25, drift: 0.25, steer: 1.2 }),
+  blue: Object.freeze({ boost: 0.75, drift: 0.75, steer: 1.1 }),
+  black: Object.freeze({ boost: 0.5, drift: 0.5, steer: 1.2 }),
 });
 
 /** The help a racer gets in a cup of this difficulty: none for players or Cedar Valley traffic. */

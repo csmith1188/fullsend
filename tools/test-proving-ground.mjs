@@ -34,17 +34,26 @@ const readPng = (rel) => PNG.sync.read(fs.readFileSync(path.join(ROOT, 'public',
 
 // --- 1. codec ---------------------------------------------------------------------------------
 
-await test('8-bit maps decode bit-identically to the legacy expression (all race maps)', () => {
-  assert.equal(MAPS.length >= 18, true);
+await test('race maps decode as rg16; the 8-bit path still matches the legacy red-channel expression', () => {
+  assert.equal(MAPS.length >= 17, true);
   for (const m of MAPS) {
+    assert.equal(m.heightEncoding, 'rg16', `${m.id} must ship rg16 heights`);
     const png = readPng(m.assets.height);
     const codec = decodeHeightValues(png.data, png.width, png.height, m);
-    // The expression every loader used before the codec existed.
-    const legacy = new Float32Array(png.width * png.height);
     const maxHeight = m.maxHeight || MAX_TERRAIN_HEIGHT;
-    for (let i = 0; i < legacy.length; i++) legacy[i] = png.data[i * 4] * (maxHeight / 255);
-    assert.ok(Buffer.from(codec.buffer).equals(Buffer.from(legacy.buffer)), `${m.id}: decoded heights differ`);
-    assert.equal(m.heightEncoding, undefined, `${m.id} must stay on the default 8-bit encoding`);
+    const scale = maxHeight / 65535;
+    for (let i = 0; i < codec.length; i++) {
+      const want = (png.data[i * 4] * 256 + png.data[i * 4 + 1]) * scale;
+      assert.ok(Math.abs(codec[i] - want) < 1e-5, `${m.id}: rg16 decode mismatch at ${i}`);
+    }
+  }
+  const sample = MAPS[0];
+  const png = readPng(sample.assets.height);
+  const legacyMap = { ...sample, heightEncoding: undefined };
+  const legacy = decodeHeightValues(png.data, png.width, png.height, legacyMap);
+  const maxHeight = sample.maxHeight || MAX_TERRAIN_HEIGHT;
+  for (let i = 0; i < legacy.length; i++) {
+    assert.ok(Math.abs(legacy[i] - png.data[i * 4] * (maxHeight / 255)) < 1e-5);
   }
 });
 

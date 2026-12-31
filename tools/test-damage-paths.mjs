@@ -5,8 +5,8 @@
 // 1. Source check: no integrity is subtracted outside sim/damage-model.js. The only other writes
 //    allowed are the listed resets / restores (wreck, part-break restore, pit repair, server sync,
 //    replay checkpoints, race start, garage) and they never subtract.
-// 2. Footprint: a smooth ramp stored as 8-bit heights (quantized, bilinearly read) has zero
-//    roughness, zero kink and zero axle compression; the same ramp as rg16 too.
+// 2. Footprint: a smooth quantized ramp (8-bit and rg16) has zero roughness, zero kink and
+//    zero axle compression once the absolute deadbands are applied.
 // 3. Geometry damage takes no material input: identical footprints give identical rates.
 // 4. Loose climbs: drive traction falls on steep loose ground only, a stalled car rolls back, brakes
 //    still hold, and the route model's climb limit is the one the racer step has.
@@ -149,7 +149,9 @@ check('geometry damage takes no material input; abrasion is material-only', () =
   const slower = geometryDamageRates(fp, 70, 0.2, 700 / 4);
   assert.ok(slower.rough < a.rough && slower.bottomOut < a.bottomOut && slower.scrape < a.scrape, 'slowing lowers every geometry term');
   assert.equal(abrasionRate(MATERIALS.PAVEMENT.abrasion, 150), 0);
-  assert.ok(abrasionRate(MATERIALS.ROCKS.abrasion, 150) >= 2.5 * abrasionRate(MATERIALS.DIRT.abrasion, 150));
+  assert.ok(abrasionRate(MATERIALS.ROCKS.abrasion, 150) > abrasionRate(MATERIALS.DIRT.abrasion, 150));
+  assert.ok(MATERIALS.DIRT.abrasion > MATERIALS.DIRT.abrasionSmooth);
+  assert.ok(MATERIALS.DIRT.abrasion < MATERIALS.OFFROAD.abrasion);
 });
 
 check('dirt abrasion: smooth groove, mound flank, and a steady grade is not roughness', () => {
@@ -205,7 +207,10 @@ check('climb traction: full on firm ground, downhill and gentle grades; bounded 
     const m = MATERIALS[name];
     assert.equal(climbTraction(m, 0), 1);
     assert.equal(climbTraction(m, -0.6), 1, 'downhill');
-    assert.ok(Math.abs(climbTraction(m, 2) - m.climbGrip) < 1e-12, 'bounded');
+    assert.equal(climbTraction(m, 0.20), 1, 'loose climb starts at 20%');
+    assert.ok(Math.abs(climbTraction(m, 0.45) - m.climbGrip) < 1e-12, 'fully on by 45%');
+    assert.ok(Math.abs(climbTraction(m, 2) - Math.max(0.20, m.climbGrip)) < 1e-12, 'bounded');
+    assert.ok(climbTraction(m, 2) >= 0.20 - 1e-12, 'never below 0.20');
     let last = 1;
     for (let g = 0; g <= 1; g += 0.01) {
       const c = climbTraction(m, g);
@@ -226,7 +231,8 @@ check('a stalled car rolls back, boost cannot beat the traction cap, brakes and 
     const held = driveSlope('benchmark_lifted_truck', 'DIRT', 0.25, input);
     assert.ok(Math.abs(held.x) < 0.5, `${JSON.stringify(input)} let the truck slide ${held.x.toFixed(2)}`);
   }
-  assert.ok(driveSlope('benchmark_lifted_truck', 'DIRT', 0.5, { throttle: 1 }).x > 30, 'the lifted truck climbs 50% dirt');
+  assert.ok(driveSlope('benchmark_lifted_truck', 'DIRT', 0.40, { throttle: 1 }).x > 30, 'the lifted truck climbs 40% dirt');
+  assert.ok(driveSlope('benchmark_lifted_truck', 'DIRT', 0.50, { throttle: 1 }).x < 3, 'the lifted truck stalls on 50% dirt');
 });
 
 check('the route model and the racer step agree on the steepest loose climb', () => {

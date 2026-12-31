@@ -24,6 +24,17 @@ import {
   BAND_EDGE_EPS,
 } from './road-grade.js';
 import { FLOOD_WATER_COLOR, buildFloodLevelMap, isFloodPixel } from '/shared/flood-water.js';
+import { encodeHeightValues, heightEncodingOf, HEIGHT_ENCODINGS } from '/shared/height-codec.js';
+
+/** Heightmap levels for this map: 65535 on rg16, 255 on the legacy 8-bit path. */
+export function heightLevelsOf(mapDef) {
+  return heightEncodingOf(mapDef) === HEIGHT_ENCODINGS.RG16 ? 65535 : 255;
+}
+
+export function heightQuantumOf(mapDef) {
+  const maxH = Number(mapDef && mapDef.maxHeight) || 44;
+  return maxH / heightLevelsOf(mapDef);
+}
 
 import { drawPreviewPitStrips, drawPreviewStructuresAndProps } from './preview-props.js';
 export { getPointBank, SPLINE_BANK_MAX } from './road-grade.js';
@@ -1411,13 +1422,13 @@ export function renderFinalPreviewCanvas(state) {
 }
 
 /**
- * Sync Float32Array height buffer (in 0..maxHeight world units) to grayscale ImageData (0..255)
- * for a given dirty rect.
+ * Sync Float32Array height buffer (in 0..maxHeight world units) to the height ImageData
+ * for a given dirty rect. rg16 maps write the high byte in red and the low byte in green.
  */
 export function syncHeightFloatToImageData(state, x0, y0, x1, y1) {
   const { width: w, height: h, heightFloat, heightImageData } = state;
   const maxH = state.mapDef.maxHeight || 44;
-  const invMax = 255 / Math.max(1, maxH);
+  const encoding = heightEncodingOf(state.mapDef);
   const data = heightImageData.data;
 
   const cx0 = Math.max(0, x0 | 0);
@@ -1428,12 +1439,13 @@ export function syncHeightFloatToImageData(state, x0, y0, x1, y1) {
   for (let y = cy0; y <= cy1; y++) {
     const row = y * w;
     for (let x = cx0; x <= cx1; x++) {
-      const g = clamp(Math.round(heightFloat[row + x] * invMax), 0, 255);
-      const idx = (row + x) * 4;
-      data[idx] = g;
-      data[idx + 1] = g;
-      data[idx + 2] = g;
-      data[idx + 3] = 255;
+      const idx = row + x;
+      const encoded = encodeHeightValues(heightFloat.subarray(idx, idx + 1), maxH, encoding);
+      const o = idx * 4;
+      data[o] = encoded[0];
+      data[o + 1] = encoded[1];
+      data[o + 2] = encoded[2];
+      data[o + 3] = 255;
     }
   }
 }
@@ -2186,7 +2198,7 @@ export function gradeSplineHeights(state, target, { src, addWalls = true, overri
   const geo = getSplineGeometry(mapDef, target);
   if (!geo || geo.pts.length < 2 || !src || !out || src === out) return { rect: null, geo };
   const maxH = Number(mapDef.maxHeight) || 44;
-  const quantum = maxH / 255;
+  const quantum = heightQuantumOf(mapDef);
   const band = addWalls ? WALL_BAND : 0;
 
   const segs = buildSplineSegments(geo.pts, geo.closed, geo.defHalfW, geo.defWallOff, geo.defMix, band);
@@ -2573,7 +2585,7 @@ const MASK_PROTECTED_FLOOR = 4;
 const MASK_PROTECTED_BLEND = 5;
 
 /**
- * Check a grade against the heightmap as committed: the 8-bit height layer the map saves
+ * Check a grade against the heightmap as committed: the height layer the map saves
  * (state.heightImageData) and the float buffer, pixel by pixel against the targets the grade
  * computed. `original` is the terrain the grade started from (its src snapshot).
  * Floor pixels count as missed when the committed height is more than half a height level from
@@ -2583,7 +2595,8 @@ export function verifyGradeCommit(state, res, original) {
   if (!res || !res.rect || !res.mask || !res.targets || !original) return null;
   const { width: w, mapDef } = state;
   const maxH = Number(mapDef.maxHeight) || 44;
-  const q = maxH / 255;
+  const q = heightQuantumOf(mapDef);
+  const rg16 = heightEncodingOf(mapDef) === HEIGHT_ENCODINGS.RG16;
   const tol = q * 0.5 + 1e-3;
   const hf = state.heightFloat;
   const h8 = state.heightImageData ? state.heightImageData.data : null;
@@ -2619,7 +2632,9 @@ export function verifyGradeCommit(state, res, original) {
       const idx = y * w + x;
       const o = original[idx];
       const f = hf[idx];
-      const committed = h8 ? h8[idx * 4] * q : f;
+      const committed = h8
+        ? (rg16 ? (h8[idx * 4] * 256 + h8[idx * 4 + 1]) : h8[idx * 4]) * q
+        : f;
       const isFloor = m === REGION.FLOOR || m === MASK_PROTECTED_FLOOR;
       const change = f - o;
       if (-change > out.maxActualCut) out.maxActualCut = -change;

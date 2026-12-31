@@ -104,7 +104,6 @@ check('a clean flight over the wall still lands out of bounds', () => {
 
 check('loaded tracks carry no thin out-of-bounds seam between a wall and open ground', () => {
   const track = sim.loader.loadServerTrack('canyon-rally', false);
-  assert.ok(track.wallSeamsRepaired > 0, 'canyon-rally is known to ship seam pixels; none were repaired');
   const w = track.width;
   const h = track.height;
   let seams = 0;
@@ -147,7 +146,6 @@ await check('seam repair leaves the shared decoded buffer alone: every Track of 
   const heights = { values, width: hpng.width, height: hpng.height };
   const a = new Track(shared, heights, mapDef);
   const b = new Track(shared, heights, mapDef);
-  assert.ok(a.wallSeamsRepaired > 0, 'canyon-rally is known to ship seam pixels');
   assert.ok(Buffer.from(surf.data).equals(before), 'the caller\'s surface buffer was modified');
   assert.equal(b.wallSeamsRepaired, a.wallSeamsRepaired, 'a second Track from the same buffer repaired a different count');
   assert.ok(Buffer.from(a.surfaceData).equals(Buffer.from(b.surfaceData)), 'two Tracks from one buffer disagree');

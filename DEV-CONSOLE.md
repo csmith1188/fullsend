@@ -23,6 +23,10 @@ Commands change **your own save only**. The server checks teacher permission for
 | `BOT` | Adds one AI racer while driving. With no template it picks a random STANDARD vehicle template. `BOT LIST` prints every template id |
 | `BOT ai_crimson` / `BOT iron titan` | Adds that template. Ids, unique prefixes, and display names all work (`BOT canyon runner`) |
 | `HELP` | Lists the commands |
+| `CVAR HELP` | Lists every editable physics tuning name, its current value, and the shipped default |
+| `CVAR <name>` | Prints the current value. Nested names use a group plus a key, for example `CVAR abrasion smoothDirt` |
+| `CVAR <name> <value>` | Sets the value for this page session. Examples: `CVAR lateralSlopeForceCap 0.75`, `CVAR abrasion smoothDirt 0.4` |
+| `CVAR RESET` | Restores the shipped defaults |
 | `CLEAR` | Clears the console log |
 | `CLOSE` | Closes the console |
 
@@ -38,3 +42,4 @@ Commands change **your own save only**. The server checks teacher permission for
 - The Proving Ground is a Practice session: nothing is saved, paid or ranked, and every Time Trial, tournament, contest, online and leaderboard route rejects the map. It is not listed in the Practice menu.
 - `WEATHER` updates the Calendar, Cedar Valley, and the drive already on screen. A local Contest, Tournament, Time Trial, or Practice already under way switches with it. Online races stay Clear. `DATE` and `DAY` also refresh Cedar Valley and career drives to the new day's forecast.
 - `BOT` works while driving locally (Practice, Cedar Valley, Time Trial, Contest, Tournament). It is refused online. Extra bots are session-only and are not part of a scored field.
+- `CVAR` is session-only and teacher-only. A change takes effect on the next physics or AI read. Route bakes stay at the shipped defaults. Online rooms keep the shipped values so the client and server stay in sync. Editable names include abrasion (`smoothDirt`, `roughDirt`, `dirtTrack`, `grass`, `mud`, `rocks`, `offroad`), `dirt.smoothSpeed`, `lateralSlopeForceCap`, climb (`gripStart`, `gripFull`, `tractionMin`, `dirt`, `rocks`, `offroad`, `mud`), terrain deadbands (`roughnessDeadband`, `kinkDeadband`, `compressionDeadband`, `supportTolerance`, `contactFollow`, `contactSmooth`) and groove blend thresholds (`camberSmooth`, `camberRough`, `residualSmooth`, `residualRough`).

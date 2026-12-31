@@ -228,6 +228,7 @@ function serializeEditableMapDef(mapDef) {
     laps: mapDef.laps || 3,
     parTime: mapDef.parTime || 68,
     maxHeight: mapDef.maxHeight || 44,
+    ...(mapDef.heightEncoding === 'rg16' ? { heightEncoding: 'rg16' } : {}),
     trackHalfWidth: mapDef.trackHalfWidth || 46,
     wallOffset: mapDef.wallOffset || 76,
     ...(Number.isFinite(Number(mapDef.wallHeight)) && Math.abs(Number(mapDef.wallHeight) - 7.5) > 1e-6

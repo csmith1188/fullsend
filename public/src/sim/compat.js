@@ -14,6 +14,7 @@
 
 import * as Constants from './constants.js';
 import * as Materials from './materials.js';
+import * as Cvars from './cvars.js';
 import * as MechProfile from './mech-profile.js';
 import * as Driveline from './driveline.js';
 import * as TerrainContact from './terrain-contact.js';
@@ -53,7 +54,7 @@ import { PHYSICS_REVISION } from './constants.js';
 export { PHYSICS_REVISION };
 
 // Exports that are runtime counters or caches, not rules.
-const MUTABLE_EXPORTS = new Set(['physicsGuard', 'hookGuard']);
+const MUTABLE_EXPORTS = new Set(['physicsGuard', 'hookGuard', 'cvars']);
 // Reloadable data (reloadPartsCatalog, reloadVehicleTemplates): hashed fresh on every call.
 const LIVE_DATA_EXPORTS = new Set(['PARTS_CATALOG', 'PARTS_LIST', 'PARTS_BY_CATEGORY']);
 
@@ -61,6 +62,7 @@ const LIVE_DATA_EXPORTS = new Set(['PARTS_CATALOG', 'PARTS_LIST', 'PARTS_BY_CATE
 const RULE_MODULES = [
   ['constants', Constants],
   ['materials', Materials],
+  ['cvars', Cvars],
   ['mech-profile', MechProfile],
   ['driveline', Driveline],
   ['terrain-contact', TerrainContact],

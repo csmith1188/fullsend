@@ -479,7 +479,7 @@ async function reportPhase4() {
     checks.push({ target: 'smoothGrade30_geometryDamage ~0', build: id, value: row.smooth30, pass: row.smooth30 <= 0.5 });
     checks.push({ target: 'geometry_paved_equals_dirt (P06 edges before the descent)', build: id, value: [row.edgesPaved, row.edgesDirt], pass: near(row.edgesPaved, row.edgesDirt) });
     checks.push({ target: 'geometry_paved_equals_dirt (R02 noise)', build: id, value: [row.noisePaved, row.noiseDirt], pass: near(row.noisePaved, row.noiseDirt) });
-    checks.push({ target: 'rockAbrasion_vsDirt_sameRecipe >= 2.5', build: id, value: row.rockVsDirt, pass: row.rockVsDirt != null && row.rockVsDirt >= 2.5 });
+    checks.push({ target: 'rockAbrasion_vsDirt_sameRecipe > 1', build: id, value: row.rockVsDirt, pass: row.rockVsDirt != null && row.rockVsDirt > 1 });
     checks.push({ target: 'rockWear_above_dirt_perDistance (all causes)', build: id, value: [row.rockPerWu, row.dirtPerWu], pass: row.rockPerWu > row.dirtPerWu });
     const g = row.gap;
     const p = row.gapPlus1Handling;

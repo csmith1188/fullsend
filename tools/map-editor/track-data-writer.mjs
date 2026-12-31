@@ -510,6 +510,7 @@ export function patchGameMapInTrackData(mapId, updates) {
   if (Number.isFinite(Number(updates.size))) formattedEntries.push(['size', String(Math.round(Number(updates.size)))]);
   if (Number.isFinite(Number(updates.laps))) formattedEntries.push(['laps', String(Math.max(1, Math.round(Number(updates.laps))))]);
   if (Number.isFinite(Number(updates.maxHeight))) formattedEntries.push(['maxHeight', String(roundNum(updates.maxHeight, 2))]);
+  if (updates.heightEncoding === 'rg16') formattedEntries.push(['heightEncoding', formatString('rg16')]);
   if (Number.isFinite(Number(updates.trackHalfWidth))) formattedEntries.push(['trackHalfWidth', String(roundNum(updates.trackHalfWidth, 1))]);
   if (Number.isFinite(Number(updates.wallOffset))) formattedEntries.push(['wallOffset', String(roundNum(updates.wallOffset, 1))]);
   if (Number.isFinite(Number(updates.wallHeight))) {

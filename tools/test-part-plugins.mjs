@@ -241,7 +241,7 @@ test('Hook stacking modes (add, multiply, modify, override) and priority order a
       slot: 'options',
       hooks: {
         sim: {
-          onFuelConsumption: { priority: 5, mode: 'override', handler: () => ({ boostDrainRate: 10 }) },
+          onDamageAndDurability: { priority: 5, mode: 'override', handler: () => ({ amount: 10 }) },
         },
       },
     },
@@ -250,7 +250,7 @@ test('Hook stacking modes (add, multiply, modify, override) and priority order a
       slot: 'options',
       hooks: {
         sim: {
-          onFuelConsumption: { priority: 20, mode: 'override', handler: () => ({ boostDrainRate: 2 }) },
+          onDamageAndDurability: { priority: 20, mode: 'override', handler: () => ({ amount: 2 }) },
         },
       },
     },
@@ -274,14 +274,14 @@ test('Hook stacking modes (add, multiply, modify, override) and priority order a
   assert.equal(spdRes.maxSpd, 170);
 
   // Highest priority override wins (priority 20 -> 2)
-  const fuelRes = runSimHook(compiled, 'onFuelConsumption', {}, { boostDrainRate: 25 });
-  assert.equal(fuelRes.boostDrainRate, 2);
+  const dmgRes = runSimHook(compiled, 'onDamageAndDurability', {}, { amount: 25 });
+  assert.equal(dmgRes.amount, 2);
 
   // Broken part detaches its hook
   build.parts.options[4].broken = true;
   const compiledAfterBreak = compilePartHooksFromBuild(build, synthCatalog);
-  const fuelRes2 = runSimHook(compiledAfterBreak, 'onFuelConsumption', {}, { boostDrainRate: 25 });
-  assert.equal(fuelRes2.boostDrainRate, 10);
+  const dmgRes2 = runSimHook(compiledAfterBreak, 'onDamageAndDurability', {}, { amount: 25 });
+  assert.equal(dmgRes2.amount, 10);
 });
 
 // 5. Validation rejects malformed part modules

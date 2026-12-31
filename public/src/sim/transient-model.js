@@ -25,6 +25,7 @@ import {
   aeroForce, brakeWeightFactor, serviceBrakeAccel, frontBrakeGripLimit,
 } from './driveline.js';
 import { climbTraction, materialFor, terrainDragCoeff } from './materials.js';
+import { cvars } from './cvars.js';
 import { mechGripFor, mechOf, tireLateralScale, MECH_GRIP_GROUP } from './mech-profile.js';
 import { longitudinalUsage, lateralGripScale, lateralTractionScale, yawSpeedRamp } from './tire-model.js';
 import {
@@ -323,7 +324,7 @@ export function stepTransient(s, input, g, dt, slope = 0, cross = 0, rough = 0) 
   s.slope += (sl - s.slope) * Math.min(1, 14 * dt);
 
   // Camber, corner scrub, slip recovery.
-  lat -= GRAVITY * slopeSin(clamp(cross, -0.5, 0.5)) * dt;
+  lat -= GRAVITY * slopeSin(clamp(cross, -cvars.lateralSlopeForceCap, cvars.lateralSlopeForceCap)) * dt;
   fwd -= fwd * Math.abs(steer) * 0.16 * (1 - g.quality * (drifting ? 0.88 : 0.68)) * dt;
   let grip = g.slipGrip / (1 + Math.max(0, norm - 0.35) * g.slipDrop);
   if (drifting) {

@@ -34,7 +34,7 @@ import { driveSurfaceFor } from '../public/src/track.js';
 import { SURFACE_TYPES as S } from '../public/src/track-data.js';
 import { applyBuildToSpec, VEHICLES } from '../public/src/config.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
-import { createRacer, restingHeightAt, vehicleImpactDamage, vehicleImpactDeltaV, applyBotAssist, handleIntegrityDepleted, repairImmobilizingPart, computeDriftWearRate, MANUAL_BOOST_WEAR_RATE } from '../public/src/physics.js';
+import { createRacer, restingHeightAt, vehicleImpactDamage, vehicleImpactDeltaV, applyBotAssist, handleIntegrityDepleted, repairImmobilizingPart, computeDriftWearRate, MANUAL_BOOST_WEAR_RATE, DRIFT_WEAR_BASE_RATE } from '../public/src/physics.js';
 import { makeDriverProfile, profileSeedKey, CLASS_PROFILES, PROFILE_FIELDS, PROFILE_SPREAD } from '../public/src/ai/driver-profile.js';
 import { boostFloor, boostGainFloor, boostGainOn, boostDrainRate } from '../public/src/ai/boost-policy.js';
 import { guideCorridor } from '../public/src/ai/corridor.js';
@@ -899,8 +899,12 @@ function cupCar(id, difficulty, setup = null) {
 }
 
 check('cup help: Blue and Black bots only, the same for every class, never a player or traffic', () => {
+  assert.equal(MANUAL_BOOST_WEAR_RATE, 17.85, 'manual boost drain is 70% of the former 25.5/s');
+  assert.equal(DRIFT_WEAR_BASE_RATE, 6.3, 'drift wear base is 70% of the former 9.0/s');
   const { green, blue, black } = CUP_ASSIST;
   assert.deepEqual({ ...green }, { boost: 1, drift: 1, steer: 1 }, 'Green gets none');
+  assert.deepEqual({ boost: blue.boost, drift: blue.drift }, { boost: 0.75, drift: 0.75 }, 'Blue pays 75% of boost and drift wear');
+  assert.deepEqual({ boost: black.boost, drift: black.drift }, { boost: 0.5, drift: 0.5 }, 'Black pays 50% of boost and drift wear');
   assert.ok(black.boost < blue.boost && blue.boost < 1 && black.drift < blue.drift && blue.drift < 1, 'Black pays least');
   assert.ok(black.steer >= blue.steer && blue.steer >= 1 && black.steer <= 1.2, 'at most 20% more steering');
   for (const id of BENCH) {

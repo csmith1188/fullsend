@@ -862,7 +862,7 @@ export const SCENARIOS = [
       const g3 = run.ghost ? frameAtT(run.ghost.frames, 3) : null;
       return [
         { section: 'Boost' },
-        { label: 'Drain rate', value: vsModel(drain / Math.max(1e-6, tBoost), P.MANUAL_BOOST_WEAR_RATE * (1 - (spec.wearArmor ?? 0)), '/s', 2), strong: true, help: 'Model: 25.5 integrity/s x (1 - wear armour) (a part hook may change it).' },
+        { label: 'Drain rate', value: vsModel(drain / Math.max(1e-6, tBoost), P.MANUAL_BOOST_WEAR_RATE * (1 - (spec.wearArmor ?? 0)), '/s', 2), strong: true, help: 'Model: 17.85 integrity/s x (1 - wear armour) (a part hook may change it).' },
         { label: 'Boost time until cut-out', value: cut ? `${cut.t.toFixed(2)} s (integrity ${cut.integ.toFixed(1)})` : `${tBoost.toFixed(2)} s (still boosting)` },
         { label: 'Integrity burned', value: drain.toFixed(1) },
         { label: 'Speed at 3 s: boost / none', value: at3 && g3 ? `${(at3.fwd * ctx.mph).toFixed(0)} / ${(g3.fwd * ctx.mph).toFixed(0)} mph` : '—' },

@@ -11,7 +11,6 @@ export const SIM_HOOK_NAMES = Object.freeze([
   'onAccelAndTopSpeed',
   'onTractionAndHandling',
   'onSuspensionAndTerrain',
-  'onFuelConsumption',
   'onDamageAndDurability',
   'onRaceComplete',
 ]);
@@ -244,7 +243,6 @@ export const SIM_HOOK_FIELD_RANGES = Object.freeze({
   surfAccelMult: [0.05, 3],
   surfDrag: [0, 20],
   boostDrainRate: [0, 1000],
-  fuelBurnRate: [0, 1000],
   amount: [0, 1000],
   restoreIntegrity: [0, 100],
 });

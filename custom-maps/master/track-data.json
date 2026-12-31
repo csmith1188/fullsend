@@ -8,6 +8,7 @@
   "laps": 3,
   "parTime": 110,
   "maxHeight": 176,
+  "heightEncoding": "rg16",
   "trackHalfWidth": 46,
   "wallOffset": 76,
   "controlPoints": [

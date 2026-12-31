@@ -6,7 +6,7 @@ import { buildAiTemplatesMap } from './vehicle-templates.js';
 import { enginePowerFromDelta, torqueFlatFromDelta, massFromWeight, drivelineSpec, gearTable, gearedTopSpeed, tractionLimit } from './sim/driveline.js';
 import { neutralMechProfile, mechSpecScalars, mechGripFor } from './sim/mech-profile.js';
 import { MATERIALS } from './sim/materials.js';
-import { TORQUE_FLAT_SCALE, OVERWEIGHT_LIFT_LOSS, BASE_GEAR_RATIOS, C_ROLL_PAVEMENT } from './sim/constants.js';
+import { OVERWEIGHT_LIFT_LOSS, BASE_GEAR_RATIOS, C_ROLL_PAVEMENT } from './sim/constants.js';
 
 export const SCREEN_W = 480;
 export const SCREEN_H = 270;
@@ -486,73 +486,9 @@ export const VEHICLES = [
   },
 ];
 
-export const DEFAULT_TUNE = {
-  lift: 0.5,   // 0 = max Handling, 1 = max Lift
-  speed: 0.5,  // 0 = max Torque,   1 = max Speed
-};
-
 /** DEAD vehicle: a broken part left it with no power output, or with locked steering. */
 export function isVehicleDead(spec) {
   return Boolean(spec && (spec.noPowerOutput || spec.steeringBroken));
-}
-
-/**
- * Apply the two Garage sliders onto a base vehicle spec:
- *   - lift  in [0, 1]: Handling (0) <---> Lift (1)
- *   - speed in [0, 1]: Torque   (0) <---> Speed (1)
- */
-export function applyTuneToSpec(baseSpec, tune = DEFAULT_TUNE, difficultyScale = 1.0) {
-  const lift = Math.max(0, Math.min(1, tune.lift ?? 0.5));
-  const speed = Math.max(0, Math.min(1, tune.speed ?? 0.5));
-  const diffDelta = Math.max(0, difficultyScale - 1.0);
-
-  // Signed offsets in [-1, +1] around balanced midpoint 0.5
-  const dLift = (lift - 0.5) * 2;     // -1 = max Handling, +1 = max Lift
-  const dSpeed = (speed - 0.5) * 2;   // -1 = max Torque,   +1 = max Speed
-
-  const torqueFactor = (1 - dSpeed * 0.43 + (dSpeed < 0 ? -dSpeed * 0.05 : 0)) * (1 + diffDelta * 0.9);
-  const powerFactor = Math.max(0.55, (1 + dSpeed * 0.45) * (1 + diffDelta * 0.9));
-  const handlingScale = 1 + diffDelta * 0.7;
-  const enginePower = Math.max(0.45, powerFactor);
-  const torqueFlat = (torqueFactor - 1) * TORQUE_FLAT_SCALE;
-  const weightFactor = baseSpec.weightFactor ?? 1.0;
-  // Rated speed scales roughly with P^0.4, so difficulty's speed scale becomes a power scale.
-  const drive = drivelineSpec({
-    dPower: dSpeed,
-    dTorque: torqueFactor - 1,
-    mass: weightFactor,
-    cda: baseSpec.cda ?? 1,
-    powerScale: Math.pow(Math.max(0.5, difficultyScale), 2.5),
-  });
-
-  return {
-    ...baseSpec,
-    baseAccel: baseSpec.accel * (1 + diffDelta * 1.3),
-    topSpeed: drive.ratedSpeed,
-    accel: drive.launchAccel,
-    P: drive.P,
-    T: drive.T,
-    Thigh: drive.Thigh,
-    mass: drive.mass,
-    cda: drive.cda,
-    dPower: dSpeed,
-    torqueFactor,
-    powerFactor,
-    enginePower,
-    torqueFlat,
-    handling: baseSpec.handling * (1 - dLift * 0.34) * handlingScale,
-    handlingFactor: (1 - dLift * 0.52) * handlingScale,
-    liftFactor: lift,
-    weightFactor,
-    weightWearMult: 1.0,
-    overweightRatio: 0,
-    liftArmor: Math.min(0.92, lift * 0.78 + (baseSpec.liftArmorBonus || 0) + diffDelta * 0.85),
-    impactArmor: Math.min(0.70, (baseSpec.impactArmor || 0) + diffDelta * 1.4),
-    wearArmor: baseSpec.wearArmor || 0,
-    frontBrakeFactor: baseSpec.frontBrakeFactor ?? 1.0,
-    rearBrakeFactor: baseSpec.rearBrakeFactor ?? 1.0,
-    offroadGrip: baseSpec.offroadGrip * (1 - dLift * 0.10 - dSpeed * 0.10),
-  };
 }
 
 /**
@@ -850,7 +786,6 @@ export const SURFACE_PHYSICS = {
     lateralGrip: 5.2,
     drag: 1.15,
     rumble: 0.7,
-    wearRate: 5.5,    // Integrity wear on rough dirt (heavily mitigated by Lift)
     dust: true,
   },
   DIRT_TRACK: {
@@ -861,7 +796,6 @@ export const SURFACE_PHYSICS = {
     lateralGrip: 6.1,
     drag: 0.70,
     rumble: 0.15,
-    wearRate: 0.0,
     dust: true,
   },
   ROCKS: {
@@ -872,7 +806,6 @@ export const SURFACE_PHYSICS = {
     lateralGrip: 4.4,
     drag: 1.75,
     rumble: 1.8,
-    wearRate: 16.5,   // Heavy integrity wear on rocks (heavily mitigated by Lift)
     dust: true,
   },
   GRASS: {
@@ -884,7 +817,6 @@ export const SURFACE_PHYSICS = {
     steerMult: 0.58,     // Sluggish turn-in on slick grass
     drag: 0.72,
     rumble: 0.55,
-    wearRate: 0.0,
     dust: true,
   },
   MUD: {
@@ -896,7 +828,6 @@ export const SURFACE_PHYSICS = {
     steerMult: 0.85,
     drag: 1.35,
     rumble: 0.35,
-    wearRate: 0.0,
     dust: true,
   },
   WATER: {
@@ -908,7 +839,6 @@ export const SURFACE_PHYSICS = {
     steerMult: 0.85,
     drag: 1.35,
     rumble: 0.35,
-    wearRate: 0.0,
     dust: true,
   },
   ICE: {
@@ -920,7 +850,6 @@ export const SURFACE_PHYSICS = {
     steerMult: 0.62,
     drag: 0.28,
     rumble: 0.05,
-    wearRate: 0.0,
     dust: false,
   },
   OFFROAD: {
@@ -932,7 +861,6 @@ export const SURFACE_PHYSICS = {
     steerMult: 0.86,
     drag: 1.70,
     rumble: 1.7,
-    wearRate: 20.0,      // Severe integrity wear on rough off-track terrain
     dust: true,
   },
   BOOST: {

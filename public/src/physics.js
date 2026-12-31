@@ -26,11 +26,12 @@ export { DAMAGE_CAUSES, setDamageObserver } from './sim/damage-model.js';
 import { DAMAGE_CAUSES, resolveDamage } from './sim/damage-model.js';
 import {
   sampleFootprint, axleCompression, geometryDamageRates, abrasionRate, flankContact, flankDamage, heightQuantum, sweepFace,
+  contactFollowSlack, contactSmoothLength,
   faceClimbSlope, supportHeightAt, FOOTPRINT_HALF_LENGTH,
 } from './sim/terrain-contact.js';
 export * from './sim/terrain-contact.js';
 import {
-  CONTACT_DROOP, CONTACT_UP_ACCEL, CONTACT_SMOOTH_PER_LEVEL, ballisticZ, sweepTouchdown, groundGradient, removeNormalVelocity,
+  CONTACT_DROOP, CONTACT_UP_ACCEL, ballisticZ, sweepTouchdown, groundGradient, removeNormalVelocity,
   landingDamage, landingScrub, airDragScale, notifyLanding, contactGravity,
 } from './sim/jump-predictor.js';
 export * from './sim/jump-predictor.js';
@@ -57,19 +58,20 @@ import {
 import {
   computeWaterSpeedScale, terrainRoughness, lowLiftVulnerability, dirtResistance, materialFor, terrainDragCoeff, abrasionOn, looseClimb, climbTraction, MATERIALS,
 } from './sim/materials.js';
+import { cvars } from './sim/cvars.js';
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
 /** Manual turbo boost integrity drain per second before Wear Armor. */
-export const MANUAL_BOOST_WEAR_RATE = 25.5;
+export const MANUAL_BOOST_WEAR_RATE = 17.85;
 /** Engine power multiplier while boosting (grounded). Boost is a boost to power, never mid-air speed. */
 export const BOOST_POWER_MULT = 3.0;
 /** Engine power multiplier while boosting during a drift. */
 export const DRIFT_BOOST_POWER_MULT = 1.65;
 /** Base drift wear rate (Integrity/s) at light-car weightFactor (0.72) before Wear Armor. */
-export const DRIFT_WEAR_BASE_RATE = 9.0;
+export const DRIFT_WEAR_BASE_RATE = 6.3;
 /** Reference light-car weightFactor (light cars pay low drift wear; heavier rigs scale steeply). */
 export const DRIFT_WEAR_REF_WEIGHT = 0.72;
 /** Weight exponent for drift wear so heavy builds pay steeply unless mitigated by Wear Armor. */
@@ -1079,7 +1081,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const prevGroundZ = track.getDriveHeightAt ? track.getDriveHeightAt(racer.x, racer.y) : track.getHeightAt(racer.x, racer.y);
   // Flying = airborne, or on the ballistic arc above the ground before the suspension droop runs out.
   // A body on its arc has no normal force: no drive, brakes, grade force, grip or steering.
-  const groundQuantum = heightQuantum(track);
+  const groundQuantum = contactFollowSlack(track);
   const flying = racer.airborne || racer.z > (racer.groundZ ?? prevGroundZ) + groundQuantum + 1e-9;
 
   if (simHooks && simHooks.onPhysicsStep) {
@@ -1195,32 +1197,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
   const onPitStrip = surface === SURFACE_TYPES.PIT_STRIP;
   if (!racer.airborne && !noPowerOutput && input.boost && !onPitStrip && racer.integrity > LOW_INTEGRITY_ACTION_FLOOR && !racer.finished) {
     racer.manualBoosting = true;
-    let boostDrainRate = MANUAL_BOOST_WEAR_RATE * wearMitigation * (spec.boostWearMult ?? 1);
-    if (simHooks && simHooks.onFuelConsumption) {
-      const fuelRes = runSimHook(
-        racer._partHooks,
-        'onFuelConsumption',
-        { racer, input, track, dt, raceTime, surface, phase: 'boost' },
-        { boostDrainRate, fuelBurnRate: 0 }
-      );
-      if (fuelRes && Number.isFinite(fuelRes.boostDrainRate)) {
-        boostDrainRate = Math.max(0, fuelRes.boostDrainRate);
-      }
-      if (fuelRes && Number.isFinite(fuelRes.fuelBurnRate) && fuelRes.fuelBurnRate > 0) {
-        racer.fuel = Math.max(0, (racer.fuel ?? 100) - fuelRes.fuelBurnRate * dt);
-      }
-    }
+    const boostDrainRate = MANUAL_BOOST_WEAR_RATE * wearMitigation * (spec.boostWearMult ?? 1);
     applyIntegrityDamage(boostDrainRate * dt, DNF_REASONS.WEAR, DAMAGE_CAUSES.BOOST, true);
-  } else if (simHooks && simHooks.onFuelConsumption && racer.startedRace && !racer.finished) {
-    const fuelRes = runSimHook(
-      racer._partHooks,
-      'onFuelConsumption',
-      { racer, input, track, dt, raceTime, surface, phase: 'cruise' },
-      { boostDrainRate: 0, fuelBurnRate: 0 }
-    );
-    if (fuelRes && Number.isFinite(fuelRes.fuelBurnRate) && fuelRes.fuelBurnRate > 0) {
-      racer.fuel = Math.max(0, (racer.fuel ?? 100) - fuelRes.fuelBurnRate * dt);
-    }
   }
 
   // Drift is disabled when Rear Brakes are broken or at low Integrity (<= 8).
@@ -1870,7 +1848,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
 
     // Lateral bank / camber: the same gravity, projected across the slope, for every vehicle.
     // A car at rest stays put while the cross-slope pull is within its grip (static hold).
-    const camberAccel = GRAVITY * slopeSin(clamp(latSlope, -0.5, 0.5));
+    const camberAccel = GRAVITY * slopeSin(clamp(latSlope, -cvars.lateralSlopeForceCap, cvars.lateralSlopeForceCap));
     if (holdsLaterally(fwdSpeed, latSpeed, camberAccel, peakGrip * tractionScale)) {
       latSpeed = 0;
     } else {
@@ -2214,7 +2192,7 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
       // felt. The suspension lifts the body at most CONTACT_UP_ACCEL; the rest of a sudden rise is
       // compression (terrain-contact.js), not upward speed.
       const vzGround = (newGroundZ - racer.z) / dt;
-      const smoothLen = Math.min(FOOTPRINT_HALF_LENGTH, CONTACT_SMOOTH_PER_LEVEL * groundQuantum);
+      const smoothLen = contactSmoothLength(track);
       const follow = dt / (dt + smoothLen / Math.max(1, Math.abs(racer.speed)));
       const vzFollow = racer.vz + (vzGround - racer.vz) * follow;
       racer.vz = clamp(vzFollow, vzBall, racer.vz + CONTACT_UP_ACCEL * dt);

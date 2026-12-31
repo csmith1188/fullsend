@@ -26,7 +26,7 @@ import {
   sampleSplineAtT,
   isTInDirtRanges,
 } from '../public/src/track-data.js';
-import { decodeHeightValues } from '../public/src/height-codec.js';
+import { decodeHeightValues, encodeHeightValues, heightEncodingOf } from '../public/src/height-codec.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const ASSETS_DIR = path.join(ROOT, 'public', 'assets');
@@ -1089,15 +1089,7 @@ function generateTrackMaps(mapDef) {
     hSrc = hDst;
   }
 
-  for (let i = 0; i < W * H; i++) {
-    const hVal = hSrc[i];
-    const gray = clamp(Math.round((hVal / maxTerrainH) * 255), 0, 255);
-    const p = i * 4;
-    heightBuf[p] = gray;
-    heightBuf[p + 1] = gray;
-    heightBuf[p + 2] = gray;
-    heightBuf[p + 3] = 255;
-  }
+  heightBuf.set(encodeHeightValues(hSrc, maxTerrainH, heightEncodingOf(mapDef)));
 
   const { sceneryLayer, sceneryCounts } = generateSceneryLayer(W, H, surface, hSrc, mapDef);
 

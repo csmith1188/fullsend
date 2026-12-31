@@ -4,10 +4,13 @@
 // kinks, flanks) and the AI. Geometry and material are separate: the sampler sees only heights;
 // the surface material adds rolling resistance, grip and abrasion elsewhere.
 //
-// Nine samples over the wheelbase x track (3 rows of 3). Everything derived from them has a
-// deadband of at least one height level, so 8-bit heightmap quantization is never felt as bumps.
+// Nine samples over the wheelbase x track (3 rows of 3). Everything derived from them has an
+// absolute world-unit deadband (and never less than one height level), so subtle paved dips stay
+// quiet on both 8-bit custom maps and 16-bit race maps, while real bumps still count.
 import { GRAVITY, LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, LIFT_FACTOR_MAX } from './constants.js';
 import { heightEncodingOf, maxHeightOf, HEIGHT_ENCODINGS } from '../height-codec.js';
+import { cvars } from './cvars.js';
+import { CONTACT_SMOOTH_PER_LEVEL } from './jump-predictor.js';
 
 /** Ground the car rides on. Ice sits on the water plane; otherwise this is the terrain height. */
 export function contactHeight(track, x, y) {
@@ -111,9 +114,9 @@ export function sampleFootprint(track, x, y, fx, fy, rx, ry, out = {}) {
   // Support height: the middle sample moved toward the mean of three in a line (mean - middle =
   // second difference / 3), by at most a third of the tolerance. Ripples and stair steps up to the
   // tolerance are averaged; a real edge shifts the support by at most tol / 3 and the shift is
-  // monotonic (no bump). 8-bit maps carry terrace steps of ~1 wu that look flat in play, so the
-  // tolerance is SUPPORT_TOLERANCE there; 16-bit maps have nothing to bridge (12 levels ~0.02 wu).
-  out.supportH = supportOf(h, supportCap(q));
+  // monotonic (no bump). The tolerance is an absolute world-unit value, so 16-bit maps still
+  // bridge subtle paved dips the same way 8-bit maps did.
+  out.supportH = supportOf(h, supportCap(track, q));
   let ss = 0;
   k = 0;
   for (let i = -1; i <= 1; i++) {
@@ -126,15 +129,33 @@ export function sampleFootprint(track, x, y, fx, fy, rx, ry, out = {}) {
   out.supportGrade = frontLedge && !rearLedge ? (rowC - rowR) / L : rearLedge && !frontLedge ? (rowF - rowC) / L : grade;
   out.cross = cross;
   out.ledge = ledge;
-  out.kink = ledge ? 0 : deadband(kinkRaw, (2 * q) / L);
-  out.roughness = ledge ? 0 : Math.max(0, Math.sqrt(ss / 9) - q);
+  out.kink = ledge ? 0 : deadband(kinkRaw, Math.max((2 * q) / L, cvars.terrain.kinkDeadband));
+  out.roughness = ledge ? 0 : Math.max(0, Math.sqrt(ss / 9) - Math.max(q, cvars.terrain.roughnessDeadband));
   out.centerH = rowC;
   out.quantum = q;
   return out;
 }
 
-function supportCap(q) {
-  return Math.min(SUPPORT_TOLERANCE, SUPPORT_LEVELS * q) / 3;
+function supportCap(track, q) {
+  // Analytic strips with no heightmap keep the old zero-quantum follow. Real maps use an
+  // absolute bridge so 16-bit pavement still ignores subtle dips.
+  if (!track || !track.heightValues) return Math.min(SUPPORT_TOLERANCE, SUPPORT_LEVELS * q) / 3;
+  return Math.max(cvars.terrain.supportTolerance, Math.min(SUPPORT_TOLERANCE, SUPPORT_LEVELS * q)) / 3;
+}
+
+/** Contact slack above the ground before the body counts as flying. */
+export function contactFollowSlack(track) {
+  const q = heightQuantum(track);
+  if (!track || !track.heightValues) return q;
+  return Math.max(q, cvars.terrain.contactFollow);
+}
+
+/** Ground-speed filter length while the body is carried by the ground. */
+export function contactSmoothLength(track) {
+  const q = heightQuantum(track);
+  const fromLevels = CONTACT_SMOOTH_PER_LEVEL * q;
+  if (!track || !track.heightValues) return Math.min(FOOTPRINT_HALF_LENGTH, fromLevels);
+  return Math.min(FOOTPRINT_HALF_LENGTH, Math.max(fromLevels, cvars.terrain.contactSmooth));
 }
 function pick3(a, b, c, cap) {
   const m = (a - 2 * b + c) / 3;
@@ -159,7 +180,7 @@ export function supportHeightAt(track, x, y, fx, fy) {
       h[k++] = contactHeight(track, x + fx * L * i + rx * W * j, y + fy * L * i + ry * W * j);
     }
   }
-  return supportOf(h, supportCap(heightQuantum(track)));
+  return supportOf(h, supportCap(track, heightQuantum(track)));
 }
 
 /**
@@ -176,7 +197,8 @@ export function axleCompression(track, x, y, fx, fy, speed) {
   const v = Math.abs(speed);
   if (!(v > 1e-6)) return 0;
   const P = AXLE_PROBE;
-  const dead = 2 * heightQuantum(track);
+  const q = heightQuantum(track);
+  const dead = Math.max(2 * q, cvars.terrain.compressionDeadband);
   let worst = 0;
   for (const s of [FOOTPRINT_HALF_LENGTH, -FOOTPRINT_HALF_LENGTH]) {
     const ax = x + fx * s;

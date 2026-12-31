@@ -24,8 +24,8 @@ Accounts, money, inventories, part IDs, prices, quality, ownership, ranks and sa
 | Item | Value now | Where | Purpose |
 |---|---|---|---|
 | `SIM_PROTOCOL_VERSION` | 6 (was 5, and 4 before physics v5) | `public/src/race-sim.js` | Race protocol and leaderboard `physics_version` |
-| `PHYSICS_REVISION` | `v5.33` | `public/src/sim/constants.js` (re-exported by `sim/compat.js`) | Readable part of the compat hash and of the AI route bake key; bump on any rule change, then `npm run bake-routes` |
-| `SIM_COMPAT_HASH` | `v6-v5.33-<hex>` | `sim/compat.js` | Hash of every rule module's source and data, the parts catalog and AI templates |
+| `PHYSICS_REVISION` | `v5.35` | `public/src/sim/constants.js` (re-exported by `sim/compat.js`) | Readable part of the compat hash and of the AI route bake key; bump on any rule change, then `npm run bake-routes` |
+| `SIM_COMPAT_HASH` | `v6-v5.35-<hex>` | `sim/compat.js` | Hash of every rule module's source and data, the parts catalog and AI templates |
 | `trackDigest` | per race | race descriptor | Heights, surface, mud, scenery, structures, water of the map raced, plus the AI route bake key and route danger values (`routeBakeDigest`) |
 | `PROVING_GROUND_VERSION` | 1 | `public/src/dev/proving-ground.js` | Dev map geometry (never in rewards) |
 | `physics_version` column | 6 for new rows; 5 and 4 for old rows | `leaderboard_entries` | Boards show only the current version; old rows are kept |
@@ -155,7 +155,7 @@ Receipts prevent paying any race twice in either direction. Saves, inventories a
 
 **Game approximations, by design:** game units (1 wu = 1 px, mass 1.0 = 4,600 lb), not SI. 8-bit heightmaps are read through a one-level deadband and a footprint filter. Brake strength keeps per-surface multipliers, capped by tyre grip. Flight has gravity and light drag only. The landing safe speed is linear in Lift.
 
-**Removed in Phase 10:** unused leftovers from earlier phases. These are the lift- and weight-scaled camber pull (`offroadCamberScale`), `shouldTakeBranch`, `dropImpactSpeed`, `gearEntry`, `NEUTRAL_MAX_CLIMB` (a climb solve at every module load), `RATED_GEAR_RATIO`, the fixed terrain-affinity constant, and a handling value the AI computed every tick and discarded. Proving Ground runs and 50 AI races are identical before and after. `applyTuneToSpec` (old garage sliders, unused) predates the overhaul and was left in place. There is one physics implementation: no legacy mode, and no client-selectable option.
+**Removed in Phase 10:** unused leftovers from earlier phases. These are the lift- and weight-scaled camber pull (`offroadCamberScale`), `shouldTakeBranch`, `dropImpactSpeed`, `gearEntry`, `NEUTRAL_MAX_CLIMB` (a climb solve at every module load), `RATED_GEAR_RATIO`, the fixed terrain-affinity constant, and a handling value the AI computed every tick and discarded. Proving Ground runs and 50 AI races are identical before and after. `applyTuneToSpec` and `DEFAULT_TUNE` (old garage sliders, unused) were removed with the unused surface `wearRate` and the `onFuelConsumption` hook. There is one physics implementation: no legacy mode, and no client-selectable option.
 
 **Feature flags:** only `RACE_AUDIT_ENFORCE` (server environment, off by default). No client-side physics or verification switch exists.
 

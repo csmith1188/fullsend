@@ -41,6 +41,8 @@ import { preloadPreviewImages } from './preview-props.js';
 import { normalizeGrade, classifyWallSlope, computeControlBanks, CUT_DEPTH_MAX, CUT_TAPER_MAX } from './road-grade.js';
 import { SplineEditor } from './spline-editor.js';
 import { Viewport3D } from './viewport-3d.js';
+import { decodeHeightValues, encodeHeightValues, heightEncodingOf, HEIGHT_ENCODINGS } from '/shared/height-codec.js';
+import { heightLevelsOf } from './brushes.js';
 import { createStructureTool } from './structure-tool.js';
 import { createDummyCarTool } from './dummy-car-tool.js';
 import { createFlagPoleTool } from './flag-pole-tool.js';
@@ -1351,12 +1353,13 @@ async function loadMap(source, id) {
     loadLayerInto(data.layerUrls.map, state.mapCtx, state.mapImageData),
     loadLayerInto(data.layerUrls.surface, state.surfaceCtx, state.surfaceImageData),
     loadLayerInto(data.layerUrls.height, state.heightCtx, state.heightImageData, () => {
-      const g = Math.round((10 / (state.mapDef.maxHeight || 44)) * 255);
+      const maxH = state.mapDef.maxHeight || 44;
+      const encoded = encodeHeightValues(Float32Array.of(10), maxH, heightEncodingOf(state.mapDef));
       const d = state.heightImageData.data;
       for (let i = 0; i < d.length; i += 4) {
-        d[i] = g;
-        d[i + 1] = g;
-        d[i + 2] = g;
+        d[i] = encoded[0];
+        d[i + 1] = encoded[1];
+        d[i + 2] = encoded[2];
         d[i + 3] = 255;
       }
     }),
@@ -1365,11 +1368,7 @@ async function loadMap(source, id) {
   ]);
 
   // Populate heightFloat from loaded heightImageData
-  const maxH = state.mapDef.maxHeight || 44;
-  const hd = state.heightImageData.data;
-  for (let i = 0; i < state.heightFloat.length; i++) {
-    state.heightFloat[i] = (hd[i * 4] / 255) * maxH;
-  }
+  state.heightFloat.set(decodeHeightValues(state.heightImageData.data, state.width, state.height, state.mapDef));
   markDerivedLayersDirty(null);
 
   populateInspector();
@@ -1407,6 +1406,7 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
     laps: 3,
     parTime: size > 1024 ? 110 : 68,
     maxHeight,
+    heightEncoding: 'rg16',
     trackHalfWidth: 46,
     wallOffset: 76,
     wallHeight: 7.5,
@@ -1579,7 +1579,7 @@ function populateInspector() {
   const maxH = m.maxHeight ?? 44;
   $('meta-maxheight').value = maxH;
   $('height-maxheight').value = maxH;
-  $('val-height-ratio').textContent = `${(maxH / 255).toFixed(3)} u/lvl`;
+  $('val-height-ratio').textContent = `${(maxH / heightLevelsOf(m)).toFixed(3)} u/lvl`;
   $('meta-size').value = m.size ?? 1024;
   syncWallHeightControls();
 
@@ -1903,7 +1903,7 @@ function buildGradeOverlay(ses) {
     const off = createOffscreen(rw, rh);
     ov = { canvas: off.canvas, ctx: off.ctx, img: off.ctx.createImageData(rw, rh) };
   }
-  const q = (Number(state.mapDef.maxHeight) || 44) / 255;
+  const q = (Number(state.mapDef.maxHeight) || 44) / heightLevelsOf(state.mapDef);
   const data = ov.img.data;
   const hf = state.heightFloat;
   const S = ses.S;
@@ -3124,13 +3124,13 @@ function bindUI() {
 
     $('meta-maxheight').value = newMaxH;
     $('height-maxheight').value = newMaxH;
-    $('val-height-ratio').textContent = `${(newMaxH / 255).toFixed(3)} u/lvl`;
+    $('val-height-ratio').textContent = `${(newMaxH / heightLevelsOf(state.mapDef)).toFixed(3)} u/lvl`;
     syncWallHeightControls();
 
     pushUndo(before);
     sync3D(true);
     render2D();
-    showToast(`Max Height set to ${newMaxH} (${(newMaxH / 255).toFixed(3)} u/lvl)`, 1800);
+    showToast(`Max Height set to ${newMaxH} (${(newMaxH / heightLevelsOf(state.mapDef)).toFixed(3)} u/lvl)`, 1800);
   };
 
   // Inspector metadata bindings

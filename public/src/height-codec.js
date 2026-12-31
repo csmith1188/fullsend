@@ -3,10 +3,10 @@
 // Every reader of a *-height.png goes through decodeHeightValues so the browser, the server,
 // the replay verifier and the tools can never disagree about terrain.
 //
-//   (default)  8-bit: red channel, 0..255 -> 0..maxHeight. All shipped race maps use this.
+//   (default)  8-bit: red channel, 0..255 -> 0..maxHeight. Old custom maps with no flag still use this.
 //   'rg16'     16-bit: red = high byte, green = low byte, 0..65535 -> 0..maxHeight. Blue repeats
 //              the high byte, so an old 8-bit reader still sees roughly the right terrain.
-//              Used by calibrated dev maps whose fixtures need grades exact to 0.5%.
+//              Shipped race maps and the Proving Ground use this.
 
 import { MAX_TERRAIN_HEIGHT } from './track-data.js';
 
