@@ -1,6 +1,6 @@
-// Every shipped build is legal: the shared templates (two per chassis, in every quality) and the
-// starter are race-ready, within their chassis weight limit, eligible for the class their quality
-// implies, and produce a finite physics spec inside the stat soft caps.
+// Every shipped build is legal: the shared templates (stock, maximized and minimized per chassis,
+// in every quality) and the starter are race-ready, within their chassis weight limit, eligible
+// for the class their quality implies, and produce a finite physics spec inside the stat soft caps.
 //
 //   node tools/test-build-legality.mjs
 import assert from 'node:assert/strict';
@@ -29,6 +29,15 @@ for (const [id, build] of Object.entries(builds)) {
 for (const tpl of templates.getTemplatesByGroup('ai')) {
   for (const cls of ['LOW', 'STANDARD', 'HIGH']) {
     assert.deepEqual(buildLegalityProblems(createAiBuild(tpl.id, cls), cls), [], `${tpl.id} in ${cls}`);
+  }
+}
+
+// Stock teacher builds stay legal at every quality, with no options.
+for (const tpl of templates.getTemplatesByRole('stock')) {
+  for (const cls of ['LOW', 'STANDARD', 'HIGH']) {
+    const build = templates.instantiateTemplateBuild(tpl, cls);
+    assert.deepEqual(buildLegalityProblems(build, cls), [], `${tpl.id} in ${cls}`);
+    assert.equal((build.parts.options || []).length, 0, `${tpl.id} ${cls} options`);
   }
 }
 

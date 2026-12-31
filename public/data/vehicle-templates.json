@@ -176,6 +176,94 @@
         "drivetrain": "drivetrain_awd"
       },
       "options": ["opt_turbo", "opt_stinger", "opt_roll_cage", "opt_snorkel", "opt_skid_plate", "opt_intake"]
+    },
+    {
+      "id": "stock_cars",
+      "group": "stock",
+      "role": "stock",
+      "name": "STOCK CAR",
+      "desc": "Car, stock: front-wheel drive, independent running gear and street tires, no options",
+      "chassisId": "cars",
+      "quality": "STANDARD",
+      "colorIdx": 3,
+      "required": {
+        "suspension": "suspension_spring_shocks",
+        "axles": "axles_independent",
+        "frontBrakes": "front_brakes_disc",
+        "rearBrakes": "rear_brakes_drum",
+        "steering": "steering_rack",
+        "engine": "engine_light",
+        "tires": "tires_28",
+        "transmission": "trans_auto_med",
+        "drivetrain": "drivetrain_fwd"
+      },
+      "options": []
+    },
+    {
+      "id": "stock_compact",
+      "group": "stock",
+      "role": "stock",
+      "name": "STOCK COMPACT",
+      "desc": "Compact, stock: all-wheel drive, straight axles and street tires, no options",
+      "chassisId": "compact_2dr",
+      "quality": "STANDARD",
+      "colorIdx": 2,
+      "required": {
+        "suspension": "suspension_spring_shocks",
+        "axles": "axles_straight",
+        "frontBrakes": "front_brakes_disc",
+        "rearBrakes": "rear_brakes_drum",
+        "steering": "steering_pitman",
+        "engine": "engine_medium",
+        "tires": "tires_32_street",
+        "transmission": "trans_auto_med",
+        "drivetrain": "drivetrain_awd"
+      },
+      "options": []
+    },
+    {
+      "id": "stock_suv",
+      "group": "stock",
+      "role": "stock",
+      "name": "STOCK SUV",
+      "desc": "SUV, stock: rear-wheel drive, independent axles and street tires, no options",
+      "chassisId": "suv_4dr",
+      "quality": "STANDARD",
+      "colorIdx": 1,
+      "required": {
+        "suspension": "suspension_spring_shocks",
+        "axles": "axles_independent",
+        "frontBrakes": "front_brakes_disc",
+        "rearBrakes": "rear_brakes_drum",
+        "steering": "steering_hydro",
+        "engine": "engine_medium",
+        "tires": "tires_32_street",
+        "transmission": "trans_auto_med",
+        "drivetrain": "drivetrain_rwd"
+      },
+      "options": []
+    },
+    {
+      "id": "stock_truck",
+      "group": "stock",
+      "role": "stock",
+      "name": "STOCK TRUCK",
+      "desc": "Truck, stock: selectable 4WD, leaf springs, straight axles and street tires, no options",
+      "chassisId": "truck",
+      "quality": "STANDARD",
+      "colorIdx": 0,
+      "required": {
+        "suspension": "suspension_leaf",
+        "axles": "axles_straight",
+        "frontBrakes": "front_brakes_disc",
+        "rearBrakes": "rear_brakes_drum",
+        "steering": "steering_hydro",
+        "engine": "engine_v8",
+        "tires": "tires_32_street",
+        "transmission": "trans_auto_med",
+        "drivetrain": "drivetrain_4wd_select"
+      },
+      "options": []
     }
   ]
 }

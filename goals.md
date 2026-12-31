@@ -12,6 +12,8 @@
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
+- Formbar access passes (key for rig-lab, map-maker/tester, etc)
+
 - Midi/Soundfont. Read channel for game effects
 
 - is weight handling penalty proportional to the chassis/engine power?

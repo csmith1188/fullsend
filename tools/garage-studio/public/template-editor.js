@@ -19,9 +19,10 @@ import { drivelineFromSpec, engineDriveForce, gearRpm, gearTable, gearedTopSpeed
 import { instantiateTemplateBuild } from '/shared/vehicle-templates.js';
 import { buildReadout, readoutRows, buildLegalityProblems } from '/shared/build-readout.js';
 
-const GROUP_ORDER = ['ai', 'custom'];
+const GROUP_ORDER = ['ai', 'stock', 'custom'];
 const GROUP_LABELS = {
   ai: 'AI Drivers / Teacher Builds',
+  stock: 'Stock / Teacher Builds',
   custom: 'Custom Templates',
 };
 
@@ -104,7 +105,7 @@ export function initTemplateEditor({ showToast, setStatus }) {
           <button class="tpl-item ${active}" data-tpl-id="${esc(tpl.id)}">
             <div>
               <div class="tpl-item-name">${esc(tpl.name)}</div>
-              <div class="tpl-item-meta">${esc(ch ? ch.name : tpl.chassisId)}${tpl.role ? ` ${tpl.role === 'max' ? 'Max' : 'Min'}` : ''} &bull; ${esc(tpl.quality || 'STANDARD')}</div>
+              <div class="tpl-item-meta">${esc(ch ? ch.name : tpl.chassisId)}${tpl.role ? ` ${tpl.role === 'max' ? 'Max' : (tpl.role === 'min' ? 'Min' : 'Stock')}` : ''} &bull; ${esc(tpl.quality || 'STANDARD')}</div>
             </div>
             <span class="badge">${esc((tpl.options || []).length)} opt</span>
           </button>`;

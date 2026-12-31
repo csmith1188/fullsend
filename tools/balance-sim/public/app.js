@@ -189,6 +189,7 @@ const mapView = new MapView(document.getElementById('map-canvas'), {
 // ---------------------------------------------------------------------------
 const TEMPLATE_GROUP_ORDER = [
   { key: 'ai', label: 'AI Drivers / Teacher Builds' },
+  { key: 'stock', label: 'Stock / Teacher Builds' },
   { key: 'custom', label: 'Custom Templates' },
 ];
 
@@ -204,7 +205,7 @@ function populateTemplateSelect() {
       const opt = document.createElement('option');
       opt.value = tpl.id;
       const chName = CHASSIS_SHORT_NAMES[tpl.chassisId] || tpl.chassisId;
-      const role = tpl.role ? ` ${tpl.role === 'max' ? 'Max' : 'Min'}` : '';
+      const role = tpl.role ? ` ${tpl.role === 'max' ? 'Max' : (tpl.role === 'min' ? 'Min' : 'Stock')}` : '';
       opt.textContent = `${tpl.name} (${chName}${role} • ${tpl.quality || 'STANDARD'})`;
       og.appendChild(opt);
     }

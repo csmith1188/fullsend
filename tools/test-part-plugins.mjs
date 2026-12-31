@@ -21,7 +21,7 @@ import {
   runCosmeticHook,
   hasRacerCapability,
 } from '../public/src/part-hooks.js';
-import { VEHICLES, AI_BUILD_TEMPLATES, applyBuildToSpec } from '../public/src/config.js';
+import { VEHICLES, AI_BUILD_TEMPLATES, applyBuildToSpec, selectBalancedAiVehicles } from '../public/src/config.js';
 import { createRacer, handleIntegrityDepleted } from '../public/src/physics.js';
 import {
   VEHICLE_TEMPLATES,
@@ -29,7 +29,13 @@ import {
   getTemplatesByRole,
   instantiateTemplateBuild,
 } from '../public/src/vehicle-templates.js';
-import { isTeacherGarageRole, makeStarterBuild, makeTeacherTestGarageBuilds } from '../server/player-service.mjs';
+import {
+  STOCK_CAR_NAMES_BY_CHASSIS,
+  isTeacherGarageQuality,
+  isTeacherGarageRole,
+  makeStarterBuild,
+  makeTeacherTestGarageBuilds,
+} from '../server/player-service.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CSV_PATH = path.resolve(__dirname, '../public/data/parts.csv');
@@ -308,35 +314,89 @@ test('checkPartRequirements enforces chassisIds and minQuality', () => {
 });
 
 // 7. Shared Vehicle Templates integrity
-test('Shared vehicle-templates.json ships 8 templates: a maximized and a minimized build per chassis', () => {
+test('Shared vehicle-templates.json ships stock, maximized and minimized builds per chassis', () => {
   const shipped = VEHICLE_TEMPLATES.filter((t) => t.group !== 'custom');
-  assert.equal(shipped.length, 8);
+  assert.equal(shipped.length, 12);
   assert.equal(getTemplatesByGroup('ai').length, 8);
+  assert.equal(getTemplatesByGroup('stock').length, 4);
   assert.equal(Object.keys(AI_BUILD_TEMPLATES).length, 8);
-  for (const role of ['max', 'min']) {
+  for (const role of ['stock', 'max', 'min']) {
     assert.deepEqual(getTemplatesByRole(role).map((t) => t.chassisId), ['cars', 'compact_2dr', 'suv_4dr', 'truck'], role);
   }
   // Named after the AI driver who races it.
-  for (const tpl of shipped) assert.equal(tpl.name, VEHICLES.find((v) => v.id === tpl.id)?.name, tpl.id);
+  for (const tpl of getTemplatesByGroup('ai')) assert.equal(tpl.name, VEHICLES.find((v) => v.id === tpl.id)?.name, tpl.id);
   // The race AI never shifts, so every template needs an automatic gearbox.
   for (const tpl of shipped) assert.equal(computeBuildStats(instantiateTemplateBuild(tpl)).transmissionMode, 'AUTO', tpl.id);
 });
 
-test('Teacher test garage: the Jeep Cherokee starter plus the four builds of the chosen role', () => {
-  assert.equal(makeStarterBuild().name, 'JEEP CHEROKEE');
-  for (const role of ['max', 'min']) {
-    const builds = makeTeacherTestGarageBuilds(role);
-    const templates = getTemplatesByRole(role);
-    assert.deepEqual(builds.map((b) => b.name), ['JEEP CHEROKEE', ...templates.map((t) => t.name)]);
-    templates.forEach((tpl, i) => {
-      const parts = builds[i + 1].parts;
-      for (const [slot, partId] of Object.entries(tpl.required)) assert.equal(parts[slot].partId, partId, `${tpl.id} ${slot}`);
-      assert.deepEqual(parts.options.map((o) => o.partId), tpl.options, `${tpl.id} options`);
+test('Stock templates use factory drivetrains and no options', () => {
+  const expected = {
+    cars: 'drivetrain_fwd',
+    compact_2dr: 'drivetrain_awd',
+    suv_4dr: 'drivetrain_rwd',
+    truck: 'drivetrain_4wd_select',
+  };
+  for (const tpl of getTemplatesByRole('stock')) {
+    assert.deepEqual(tpl.options || [], [], tpl.id);
+    assert.equal(tpl.required.drivetrain, expected[tpl.chassisId], tpl.id);
+    const build = instantiateTemplateBuild(tpl);
+    assert.equal((build.parts.options || []).length, 0, tpl.id);
+  }
+});
+
+test('A player filling a chassis slot leaves the minimized AI of that chassis', () => {
+  const chassisBody = { cars: 'cars', compact_2dr: 'compact_2dr', suv_4dr: 'suv_4dr', truck: 'truck' };
+  for (const chassisId of Object.keys(chassisBody)) {
+    const selected = selectBalancedAiVehicles([chassisId], 8);
+    const ofChassis = selected.filter((v) => {
+      const tpl = VEHICLE_TEMPLATES.find((t) => t.id === v.id);
+      return tpl && tpl.chassisId === chassisId;
     });
+    assert.equal(ofChassis.length, 1, chassisId);
+    const minTpl = getTemplatesByRole('min').find((t) => t.chassisId === chassisId);
+    assert.equal(ofChassis[0].id, minTpl.id, chassisId);
+  }
+});
+
+test('Teacher test garage: the Jeep Cherokee starter plus the four builds of the chosen role and quality', () => {
+  assert.equal(makeStarterBuild().name, 'JEEP CHEROKEE');
+  const qualityAbbr = { LOW: 'LOW', STANDARD: 'STD', HIGH: 'HIGH' };
+  const chassisType = { cars: 'CAR', compact_2dr: 'COMPACT', suv_4dr: 'SUV', truck: 'TRUCK' };
+  for (const role of ['stock', 'max', 'min']) {
+    for (const quality of ['LOW', 'STANDARD', 'HIGH']) {
+      const builds = makeTeacherTestGarageBuilds(role, quality);
+      const templates = getTemplatesByRole(role);
+      assert.equal(builds.length, 5, `${role} ${quality}`);
+      assert.equal(builds[0].name, 'JEEP CHEROKEE');
+      templates.forEach((tpl, i) => {
+        const build = builds[i + 1];
+        assert.equal(build.chassisQuality, quality, `${tpl.id} ${quality}`);
+        if (role === 'stock') {
+          const pool = (STOCK_CAR_NAMES_BY_CHASSIS[tpl.chassisId] || []).map((n) => n.slice(0, 18));
+          assert.ok(pool.includes(build.name), build.name);
+        } else {
+          assert.equal(build.name, `${qualityAbbr[quality]}/${chassisType[tpl.chassisId]}`);
+        }
+        const live = instantiateTemplateBuild(tpl, quality);
+        for (const [slot, inst] of Object.entries(live.parts)) {
+          if (slot === 'options') {
+            assert.deepEqual((build.parts.options || []).map((o) => o.partId), inst.map((o) => o.partId), `${tpl.id} ${quality} options`);
+            for (const opt of build.parts.options || []) assert.equal(opt.quality, quality);
+          } else {
+            assert.equal(build.parts[slot].partId, inst.partId, `${tpl.id} ${slot}`);
+            assert.equal(build.parts[slot].quality, quality, `${tpl.id} ${slot} quality`);
+          }
+        }
+      });
+    }
   }
   for (const bad of [undefined, null, '', 'MAX', 'benchmark']) {
     assert.equal(isTeacherGarageRole(bad), false);
     assert.throws(() => makeTeacherTestGarageBuilds(bad));
+  }
+  for (const bad of ['MAX', 'medium', 'ultra']) {
+    assert.equal(isTeacherGarageQuality(bad), false);
+    assert.throws(() => makeTeacherTestGarageBuilds('max', bad));
   }
 });
 

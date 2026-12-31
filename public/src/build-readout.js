@@ -162,7 +162,7 @@ export function readoutRows(ro) {
 }
 
 /**
- * Why a build would not be legal to ship as a template (the 8 shipped builds), or []
+ * Why a build would not be legal to ship as a template (the shipped stock / max / min builds), or []
  * when it is: race-ready, within its chassis weight limit, eligible for the class its quality
  * implies, within its chassis's option slots (no duplicates, one trailer), every part's requirements met, stats inside the soft caps, and a finite physics spec.
  * tools/test-build-legality.mjs, Garage Studio's template editor and its save check all use this.

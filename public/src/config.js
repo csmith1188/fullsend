@@ -633,12 +633,13 @@ export const AI_BUILD_TEMPLATES = buildAiTemplatesMap();
 
 const BALANCE_CHASSIS_ORDER = ['truck', 'suv_4dr', 'cars', 'compact_2dr'];
 
-// Maximized template first, then the minimized one.
+// Minimized template first, then the maximized one. When a player already fills a chassis
+// slot, the one bot left of that chassis is the minimized driver.
 const AI_IDS_BY_CHASSIS = {
-  truck: ['ai_teal', 'ai_crimson'],
-  suv_4dr: ['ai_emerald', 'ai_gold'],
-  cars: ['ai_magenta', 'ai_orange'],
-  compact_2dr: ['ai_violet', 'ai_silver'],
+  truck: ['ai_crimson', 'ai_teal'],
+  suv_4dr: ['ai_gold', 'ai_emerald'],
+  cars: ['ai_orange', 'ai_magenta'],
+  compact_2dr: ['ai_silver', 'ai_violet'],
 };
 
 const BODY_TO_CHASSIS_ID = {

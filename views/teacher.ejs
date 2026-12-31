@@ -217,6 +217,27 @@
       margin-top: 8px;
     }
 
+    .test-garage-grid {
+      display: grid;
+      grid-template-columns: 88px repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 8px;
+      align-items: center;
+    }
+
+    .test-garage-grid .grid-head,
+    .test-garage-grid .grid-role {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .test-garage-grid .grid-head {
+      text-align: center;
+    }
+
     .slider-header {
       display: flex;
       align-items: center;
@@ -501,13 +522,25 @@
 
         <div class="field-group">
           <label class="field-label">Test Garage Preset</label>
-          <div class="input-row">
-            <button type="button" class="secondary" data-test-garage-role="max">
-              Load Maximized Builds
-            </button>
-            <button type="button" class="secondary" data-test-garage-role="min">
-              Load Minimized Builds
-            </button>
+          <div class="test-garage-grid" role="group" aria-label="Test garage builds by type and quality">
+            <div></div>
+            <div class="grid-head">Low</div>
+            <div class="grid-head">Standard</div>
+            <div class="grid-head">High</div>
+            <div class="grid-role">Stock</div>
+            <button type="button" class="secondary" data-test-garage-role="stock" data-test-garage-quality="LOW">Low</button>
+            <button type="button" class="secondary" data-test-garage-role="stock" data-test-garage-quality="STANDARD">Std</button>
+            <button type="button" class="secondary" data-test-garage-role="stock" data-test-garage-quality="HIGH">High</button>
+            <div class="grid-role">Max</div>
+            <button type="button" class="secondary" data-test-garage-role="max" data-test-garage-quality="LOW">Low</button>
+            <button type="button" class="secondary" data-test-garage-role="max" data-test-garage-quality="STANDARD">Std</button>
+            <button type="button" class="secondary" data-test-garage-role="max" data-test-garage-quality="HIGH">High</button>
+            <div class="grid-role">Min</div>
+            <button type="button" class="secondary" data-test-garage-role="min" data-test-garage-quality="LOW">Low</button>
+            <button type="button" class="secondary" data-test-garage-role="min" data-test-garage-quality="STANDARD">Std</button>
+            <button type="button" class="secondary" data-test-garage-role="min" data-test-garage-quality="HIGH">High</button>
+          </div>
+          <div class="input-row" style="margin-top:8px;">
             <input
               type="number"
               id="test-garage-formbar-id"
@@ -519,7 +552,7 @@
             />
           </div>
           <div class="hint" style="margin-top:6px;">
-            Unlocks all 5 garage bays and replaces current vehicles with the starter Jeep Cherokee plus 4 builds, one per chassis. <strong>Maximized</strong> plays to each chassis' strengths: <%= testGarageBuildNames.max %>. <strong>Minimized</strong> shores up its weaknesses for other types of driving: <%= testGarageBuildNames.min %>. Leave Formbar ID blank for your account, or enter a Formbar ID to apply it to that user instead.
+            Unlocks all 5 garage bays and replaces current vehicles with the starter Jeep Cherokee plus 4 builds, one per chassis. <strong>Stock</strong> uses factory-style parts and no options. <strong>Maximized</strong> plays to each chassis' strengths. <strong>Minimized</strong> shores up its weaknesses for other types of driving. Leave Formbar ID blank for your account, or enter a Formbar ID to apply it to that user instead.
           </div>
           <div id="test-garage-status" class="status-box" role="status" aria-live="polite"></div>
         </div>
@@ -779,13 +812,15 @@
 
     testGarageBtns.forEach((btn) => btn.addEventListener('click', async () => {
       const role = btn.getAttribute('data-test-garage-role');
-      const roleLabel = role === 'max' ? 'maximized' : 'minimized';
+      const quality = btn.getAttribute('data-test-garage-quality') || 'STANDARD';
+      const roleLabel = role === 'max' ? 'maximized' : (role === 'min' ? 'minimized' : 'stock');
+      const qualityLabel = quality === 'LOW' ? 'Low' : (quality === 'HIGH' ? 'High' : 'Standard');
       const targetFormbarId = testGarageFormbarIdEl.value.trim();
       const targetLabel = targetFormbarId
         ? ('Formbar ID #' + targetFormbarId + "'s current vehicles")
         : 'your current vehicles';
       const confirmed = window.confirm(
-        'Unlock all 5 garage bays and replace ' + targetLabel + ' with the starter Jeep Cherokee and the 4 ' + roleLabel + ' builds?'
+        'Unlock all 5 garage bays and replace ' + targetLabel + ' with the starter Jeep Cherokee and the 4 ' + qualityLabel + ' ' + roleLabel + ' builds?'
       );
       if (!confirmed) return;
 
@@ -796,7 +831,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
-          body: JSON.stringify({ targetFormbarId, role }),
+          body: JSON.stringify({ targetFormbarId, role, quality }),
         });
         if (resp.status === 401) {
           window.location.href = '/login';
@@ -814,7 +849,7 @@
           testGarageStatusEl,
           'ok',
           'Unlocked all ' + data.garageBays + ' garage bays for ' + who + ' and loaded ' +
-          (data.builds || []).length + ' builds (' + roleLabel + '): ' + names +
+          (data.builds || []).length + ' builds (' + qualityLabel + ' ' + roleLabel + '): ' + names +
           '. Reload the game tab if it is already open.'
         );
       } catch (err) {

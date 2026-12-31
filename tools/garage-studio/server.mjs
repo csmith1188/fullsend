@@ -29,7 +29,7 @@ const HOST = process.env.GARAGE_STUDIO_HOST || '127.0.0.1';
 
 const PART_ID_RE = /^[a-z0-9_]+$/;
 const CATEGORY_RE = /^[a-z0-9_-]+$/;
-const VALID_GROUPS = new Set(['ai', 'custom']);
+const VALID_GROUPS = new Set(['ai', 'stock', 'custom']);
 const VALID_CHASSIS = new Set(['cars', 'compact_2dr', 'suv_4dr', 'truck']);
 const VALID_QUALITIES = new Set(['LOW', 'STANDARD', 'HIGH']);
 
@@ -531,8 +531,9 @@ app.put('/api/templates', async (req, res) => {
         required,
         options,
       };
-      // Which of the chassis' two shipped builds this is (teacher panel, balance tools).
-      if (group !== 'custom' && (tpl.role === 'max' || tpl.role === 'min')) out.role = tpl.role;
+      // Which of the chassis' shipped builds this is (teacher panel, balance tools).
+      if (group === 'ai' && (tpl.role === 'max' || tpl.role === 'min')) out.role = tpl.role;
+      if (group === 'stock') out.role = 'stock';
       if (tpl.label) out.label = String(tpl.label).trim();
       sanitized.push(out);
     }

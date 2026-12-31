@@ -51,7 +51,7 @@ import {
   repairQuestionsForPart,
 } from '../public/src/part-condition.js';
 import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
-import { TEMPLATE_ROLES, getTemplatesByRole } from '../public/src/vehicle-templates.js';
+import { TEMPLATE_ROLES, getTemplatesByRole, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
 import {
   makeDefaultCareer,
   sanitizeCareer,
@@ -135,12 +135,21 @@ const STOCK_DRIVETRAIN_PART_BY_CHASSIS = {
   truck: 'drivetrain_4wd_tcase',
 };
 
-const STOCK_CAR_NAMES_BY_CHASSIS = {
+export const STOCK_CAR_NAMES_BY_CHASSIS = {
   cars: ['SUBARU IMPREZA', 'MAZDA MIATA', 'HONDA CIVIC'],
   compact_2dr: ['JEEP WRANGLER', 'TOYOTA LAND CRUISER', 'SUZUKI SAMURAI'],
   suv_4dr: ['JEEP CHEROKEE', 'FORD EXPLORER', 'TOYOTA 4RUNNER'],
   truck: ['TOYOTA TACOMA', 'DODGE RAM 1500', 'FORD F150'],
 };
+
+const TEACHER_CHASSIS_TYPE = {
+  cars: 'CAR',
+  compact_2dr: 'COMPACT',
+  suv_4dr: 'SUV',
+  truck: 'TRUCK',
+};
+
+export const TEACHER_GARAGE_QUALITIES = Object.freeze(['LOW', 'STANDARD', 'HIGH']);
 
 // Per-user async mutex to prevent concurrent read-modify-write races (double spend / dupes)
 const userLocks = new Map();
@@ -2631,44 +2640,56 @@ export async function deductMoney(db, userId, amount) {
 
 // ---------------------------------------------------------------------------
 // Teacher Panel Utility: Unlock All 5 Garages & Populate Starter + 4 Template Builds, one per
-// chassis, all maximized or all minimized (role 'max' / 'min' in public/data/vehicle-templates.json)
+// chassis, stock / maximized / minimized at LOW, STANDARD or HIGH
 // ---------------------------------------------------------------------------
 
-function getTeacherTestBuildSpecs(role) {
-  return getTemplatesByRole(role).map((tpl) => ({
-    name: tpl.name,
-    chassisId: tpl.chassisId,
-    chassisQuality: tpl.quality || 'STANDARD',
-    colorIdx: Number.isInteger(tpl.colorIdx) ? tpl.colorIdx : getChassisColorIdx(tpl.chassisId),
-    parts: {
-      ...(tpl.required || {}),
-      options: [...(tpl.options || [])],
-    },
-  }));
+function teacherTemplateRigName(role, tpl, quality) {
+  if (role === 'stock') {
+    const pool = STOCK_CAR_NAMES_BY_CHASSIS[tpl.chassisId] || [tpl.name];
+    return pickRandom(pool);
+  }
+  const abbr = (QUALITIES[quality] && QUALITIES[quality].label) || quality;
+  const chassis = TEACHER_CHASSIS_TYPE[tpl.chassisId] || String(tpl.chassisId || '').toUpperCase();
+  return `${abbr}/${chassis}`;
 }
 
 export function isTeacherGarageRole(role) {
   return TEMPLATE_ROLES.includes(role);
 }
 
-export function makeTeacherTestGarageBuilds(role) {
+export function isTeacherGarageQuality(quality) {
+  return parseTeacherGarageQuality(quality) != null;
+}
+
+/** LOW / STANDARD / HIGH, or null when the value is not a test-garage quality. */
+export function parseTeacherGarageQuality(quality) {
+  if (quality == null || quality === '') return 'STANDARD';
+  const key = String(quality).toUpperCase();
+  if (key === 'STD') return 'STANDARD';
+  return TEACHER_GARAGE_QUALITIES.includes(key) ? key : null;
+}
+
+export function makeTeacherTestGarageBuilds(role, quality = 'STANDARD') {
   if (!isTeacherGarageRole(role)) throw new Error(`Unknown test garage role: ${role}`);
+  const q = parseTeacherGarageQuality(quality);
+  if (!q) throw new Error(`Unknown test garage quality: ${quality}`);
   const builds = [makeStarterBuild()];
-  for (const spec of getTeacherTestBuildSpecs(role)) {
+  for (const tpl of getTemplatesByRole(role)) {
+    const live = instantiateTemplateBuild(tpl, q);
     const parts = {};
-    for (const [slotKey, val] of Object.entries(spec.parts)) {
+    for (const [slotKey, val] of Object.entries(live.parts)) {
       if (Array.isArray(val)) {
-        parts[slotKey] = val.map((partId) => createPartInstance(partId, spec.chassisQuality, false));
-      } else {
-        parts[slotKey] = createPartInstance(val, spec.chassisQuality, false);
+        parts[slotKey] = val.map((inst) => createPartInstance(inst.partId, q, false));
+      } else if (val && val.partId) {
+        parts[slotKey] = createPartInstance(val.partId, q, false);
       }
     }
     const build = sanitizeBuild({
       id: makeUid('build'),
-      name: spec.name,
-      chassisId: spec.chassisId,
-      chassisQuality: spec.chassisQuality,
-      colorIdx: spec.colorIdx,
+      name: teacherTemplateRigName(role, tpl, q),
+      chassisId: live.chassisId,
+      chassisQuality: q,
+      colorIdx: Number.isInteger(live.colorIdx) ? live.colorIdx : getChassisColorIdx(live.chassisId),
       drivetrainMigrated: true,
       drivetrainSlotMigrated: true,
       parts,
@@ -2678,8 +2699,9 @@ export function makeTeacherTestGarageBuilds(role) {
   return builds.slice(0, MAX_BUILDS);
 }
 
-export async function unlockTeacherTestGarage(db, userId, role) {
-  const builds = makeTeacherTestGarageBuilds(role);
+export async function unlockTeacherTestGarage(db, userId, role, quality = 'STANDARD') {
+  if (!parseTeacherGarageQuality(quality)) throw new Error(`Unknown test garage quality: ${quality}`);
+  const builds = makeTeacherTestGarageBuilds(role, quality);
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     state.garageBays = MAX_GARAGE_BAYS;

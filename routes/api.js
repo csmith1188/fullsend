@@ -3258,17 +3258,22 @@ router.post('/teacher/unlock-test-garage', requireTeacher, async (req, res) => {
     const { playerService } = await loadEsmModules();
     const role = req.body?.role;
     if (!playerService.isTeacherGarageRole(role)) {
-      return res.status(400).json({ error: "Choose which builds to load: 'max' or 'min'." });
+      return res.status(400).json({ error: "Choose which builds to load: 'stock', 'max' or 'min'." });
+    }
+    const quality = playerService.parseTeacherGarageQuality(req.body?.quality);
+    if (!quality) {
+      return res.status(400).json({ error: "Choose part quality: 'LOW', 'STANDARD' or 'HIGH'." });
     }
     const target = await resolveTeacherTargetUser(req.body?.targetFormbarId, req);
     if (!target.ok) {
       return res.status(target.status).json({ error: target.error });
     }
-    const result = await playerService.unlockTeacherTestGarage(db, target.userId, role);
+    const result = await playerService.unlockTeacherTestGarage(db, target.userId, role, quality);
     const player = result.player;
     return res.json({
       ok: true,
       role,
+      quality,
       garageBays: player.garageBays,
       target: {
         username: target.username,

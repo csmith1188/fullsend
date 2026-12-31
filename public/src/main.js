@@ -610,7 +610,7 @@ function formatBotTemplateList() {
   const groups = { ai: [], custom: [] };
   for (const tpl of listDebugBotTemplates()) {
     const g = groups[tpl.group] || (groups[tpl.group] = []);
-    g.push(`${tpl.id}  ${tpl.name}${tpl.role ? `, ${tpl.role === 'max' ? 'maximized' : 'minimized'}` : ''} (${tpl.quality || 'STANDARD'})`);
+    g.push(`${tpl.id}  ${tpl.name}${tpl.role ? `, ${tpl.role === 'max' ? 'maximized' : (tpl.role === 'min' ? 'minimized' : 'stock')}` : ''} (${tpl.quality || 'STANDARD'})`);
   }
   return Object.entries(groups)
     .filter(([, ids]) => ids.length)
