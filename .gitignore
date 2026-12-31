@@ -7,3 +7,5 @@ data/replays/
 assets/dirtshark/Backup
 tools/engine-samples/
 tools/cricket-samples/
+docs/.vitepress/dist
+docs/.vitepress/cache

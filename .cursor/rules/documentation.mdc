@@ -1,0 +1,20 @@
+---
+description: Keep Full Send living docs in lockstep with gameplay changes
+alwaysApply: true
+---
+
+# Living documentation
+
+Follow `AGENTS.md`, including the living documentation protocol.
+
+- Significant mechanics get documentation in `docs/`.
+- Mechanic pull requests include the matching docs change in the same commit or pull request.
+- Write Markdown, Mermaid, and Vue. Keep the Markdown readable without VitePress.
+- Reuse `docs/components/shared/` before adding a new primitive.
+- Import isomorphic game modules through `docs/lib/load-game.mjs`. Do not copy `GRAVITY`, gear tables, part stats, or AI constants.
+- Animated demos use Rig Lab `runScenario` and `stepWorld`. Label chrome **Live game logic** or **Illustrative**.
+- Cite files and functions.
+- Run `npm run docs:build` after relevant documentation or mechanic changes.
+- Canonical references stay at `MECHANICS.md`, `AGENTS.md`, `DEV-CONSOLE.md`, and `assets/claude/`.
+
+To turn an ad-hoc chart into permanent docs, move the calculation into a Vue demo under `docs/components/`, register it in the VitePress theme, and embed it in the matching chapter.

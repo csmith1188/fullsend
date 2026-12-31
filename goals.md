@@ -12,6 +12,23 @@
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
+
+
+
+- Endless treadmill mode. Spawn connecting maps two "tiles" out and shift in branches
+- "Crossfade" maps to sync with music. lengths based on expected finish time. you can "DJ" a course to the player's progress
+- how fast can we move and stamp splines?
+- take an endless mode to each park. this is where cutscenes and point to points happen
+- camera props take snapshots at key moments. puts them in the paper. (map editor "drop camera at 3d position")
+- cutscenes use midi to control cameras, transitions, effects/props in race, and sync recorded samples
+
+- "closing time" after 6pm
+- stewball before 9?
+- start in the song at a position that would predictably end at the next song change time. mix them.
+- long way home, don't wanna be, billy og, oi ag, closing time, stewball, don't mess with me, crush?, divine attack?, hero?, kallisto?, Quit your lowdown?, wolf like me?, hand in my pocket?, ghost town?, young turks?, knights of?, shadowtask?
+
+- you live above the inn/lodge/motels. you start and end there. you can only leave the garage. arriving at the inn after 6pm loads the bar. random characters show up each night. they interact. lore. cutscene triggers and flaggers. some NPCs visit at times outside of after 6pm and can load the bar
+
 - Formbar access passes (key for rig-lab, map-maker/tester, etc)
 
 - Midi/Soundfont. Read channel for game effects

@@ -11,6 +11,9 @@ Full Send is an SNES Mode 7-inspired arcade rallycross racer with a parts-driven
 
 ```bash
 npm start                              # Run Express + WebSocket server (default http://localhost:3001)
+npm run docs:dev                       # VitePress living documentation (interactive demos use the real game modules)
+npm run docs:build                     # Static docs site in docs/.vitepress/dist
+npm run docs:preview                   # Preview the built docs site
 npm run init-db                        # Initialize SQLite schema (db/init.sql -> db/database.db)
 npm run migrate                        # Run init-db + all db/migrate-*.js scripts
 npm run generate-assets                # Regenerate all track PNGs & 16-angle vehicle sprites in public/assets/
@@ -61,7 +64,7 @@ node tools/test-ai-behavior.mjs        # AI behaviour suite (add part of a check
 node tools/ai-lab/run.mjs              # Seeded AI races that measure how bots drive: route decided vs corridor really driven, predicted vs actual section time/damage, groove retention, off-corridor share, boost, damage by cause, field-mode ram commitments / rams that reached their target / contact damage dealt and taken, AI tick cost, motion digest (--maps branch|all, --mode solo|field, --copies N, --tiers for race skill tiers in field mode, --baseline --tag, --compare file, --src <checkout>, --weather clear|rain|storm|snow|snowstorm)
 ```
 
-See `PHYSICS_TUNING.md` for the Proving Ground, the physics-lab tools and how to tune constants or parts. See `PHYSICS_ROLLOUT.md` for deploying physics v5, the smoke checklist and rollback.
+See `assets/claude/PHYSICS_TUNING.md` for the Proving Ground, the physics-lab tools and how to tune constants or parts. See `assets/claude/PHYSICS_ROLLOUT.md` for deploying physics v5, the smoke checklist and rollback.
 
 Environment variables (`.env`, gitignored): `PORT`, `SESSION_SECRET`, `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL`, `THIS_URL`, `QUIZBANK_URL`, `API_KEY`, `FORMBAR_CRATE_ITEM_START_ID` (`AUTH_URL` still accepted as a legacy alias for `FORMBAR_CLIENT_URL`). Dock crates need `API_KEY` to belong to a Formbar **Manager** (`global.users.manage`, for POST/DELETE on another user's inventory), and `FORMBAR_CRATE_ITEM_START_ID` = the first id inserted by `db/formbar-crated-chassis.sql` (run against the Formbar DB). Diagnostic endpoint: `GET /debug` (teacher-only). `RACE_AUDIT_ENFORCE=1` (server only, off by default) makes the live race audit withhold gross mismatches; off, it only logs `race.audit_would_reject`.
 
@@ -162,4 +165,20 @@ Zero-framework vanilla ES modules with a **dual-canvas** layout:
 
 - **Physics / parts / AI / track tuning**: Run `node tools/test-blue-square-balance.mjs` to benchmark lap times, DNF/wreck rates, and archetype balance headlessly without needing Formbar login.
 - **Syntax / server startup check**: After backend or shared-module edits, verify `node -e "import('./server/online-server.mjs')"` or start the server cleanly (ensure `db/database.db` exists via `npm run init-db` first).
-- **Documentation**: Update `MECHANICS.md` whenever player-facing physics, part stats, surface rules, or economy numbers change.
+- **Documentation**: Update `MECHANICS.md` whenever player-facing physics, part stats, surface rules, or economy numbers change. Significant mechanics also get a living-docs chapter under `docs/mechanics/`. Run `npm run docs:build` after relevant documentation or mechanic changes. Keep gameplay docs in the same commit or pull request as the mechanic change.
+
+## Living documentation protocol
+
+The VitePress site in `docs/` is the interactive companion to the root references. Canonical files stay where they are: `MECHANICS.md`, `AGENTS.md`, `DEV-CONSOLE.md`, `assets/claude/PHYSICS_TUNING.md`, `assets/claude/PHYSICS_ROLLOUT.md`.
+
+- Significant mechanics get documentation. A mechanic pull request includes the matching docs change.
+- Pages are Markdown, with Mermaid for diagrams and Vue for interactive demos.
+- Reuse `docs/components/shared/` before adding a new control or chart.
+- Import game logic from the isomorphic `public/src/` modules through `docs/lib/load-game.mjs`. Do not copy `GRAVITY`, gear tables, part stats, or AI constants into the docs.
+- Animated driving uses Rig Lab `runScenario` and `stepWorld`. Closed-form readouts call the same functions the garage and AI use.
+- Label demo chrome **Live game logic** or **Illustrative**. Do not present a documentation-only physics or AI.
+- Cite files and functions. Keep the Markdown readable if VitePress is not used; interactive widgets may appear as component tags.
+- After relevant changes, run `npm run docs:build`.
+- Put docs in the same commit as the gameplay change.
+
+To turn an ad-hoc chart into permanent docs: move the calculation into a Vue demo under `docs/components/`, register it in `docs/.vitepress/theme/index.js`, embed the tag in a Markdown chapter, and delete the one-off numbers from the page.

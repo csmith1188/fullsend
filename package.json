@@ -23,7 +23,10 @@
     "test:physics": "node tools/test-sim-state.mjs && node tools/test-damage-paths.mjs && node tools/test-flight.mjs && node tools/test-wall-clip.mjs && node tools/test-proving-ground.mjs && node tools/test-power-torque-rebalance.mjs && node tools/test-soft-caps.mjs && node tools/test-build-legality.mjs && node tools/test-part-specialization.mjs && node tools/test-tires.mjs && node tools/test-combined-parts.mjs && node tools/test-pit-repair.mjs && node tools/test-garage-readout.mjs && node tools/test-leaderboard-version.mjs && node tools/test-part-plugins.mjs && node tools/test-route-bake.mjs && node tools/test-branch-laps.mjs && node tools/test-flood-water.mjs",
     "test:gamepad-controls": "node tools/test-gamepad-controls.mjs",
     "test:live-authority": "node tools/test-live-authority.mjs",
-    "test:live-load": "node tools/test-live-load.mjs"
+    "test:live-load": "node tools/test-live-load.mjs",
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs"
   },
   "dependencies": {
     "connect-sqlite3": "^0.9.16",
@@ -35,5 +38,13 @@
     "pngjs": "^7.0.0",
     "sqlite3": "^5.1.7",
     "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "chart.js": "^4.6.4",
+    "katex": "^0.19.6",
+    "markdown-it-texmath": "^1.0.0",
+    "mermaid": "^13.0.0",
+    "vitepress": "^1.6.4",
+    "vue": "^3.5.48"
   }
 }
