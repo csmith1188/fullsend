@@ -125,6 +125,7 @@ The simulation runs at a fixed **60 Hz** timestep (`1/60s`). World speeds scale 
 - Cars **lean out of the turn** on their springs with cornering force. The lean falls with **Effective Handling** on the current surface: a poor-handling car leans further (settling at up to about 14°); a good one stays flatter. The springs are loosely damped, so the body **overshoots and rocks back**: a quick left-right flick throws it well past its settled lean (up to about 19°), and poor handling keeps rocking longer.
 - The sprite **flattens** when the suspension compresses (landings, dips; up to 24%) and **stretches** when the wheels hang (crests, jumps; up to 12%). At normal ride height it is its default size.
 - **Tyre marks** are left when sliding sideways, sooner while drifting: rear tyres first, all four in a full slide. Black on pavement, brown on dirt and grass, pale on ice; none in water or in the air. They fade out after about 28 seconds.
+- **Traction-loss dust** kicks off the driven wheels when those tyres start to lose forward traction (a launch, a loose climb, or boost that the surface cannot hold). White on pavement, tan on dirt, gray-tan off-road, black on rocks, brown in mud, blue under water, green on grass, lighter brown / dark tan on Dirt Track. Every car in view shows it, in both split-screen cameras.
 - None of this changes grip, speed or damage.
 
 ### Drifting (Rear Brakes) & Drivetrains

@@ -1,8 +1,8 @@
 // Render-only vehicle motion (public/src/vehicle-fx.js): roll, suspension squash, tyre marks,
-// oil stains, exhaust smoke and underside sparks.
+// oil stains, exhaust smoke, underside sparks and traction-loss wheel dust.
 //   node tools/test-vehicle-fx.mjs
 import assert from 'node:assert/strict';
-import { VehicleFx, rollTargetFor, heaveToStretch, posedSpriteCorners, tireMarkStyle, smokeLook, SMOKE_INTEGRITY, SMOKE_BLACK_INTEGRITY, STAIN_MAX_RADIUS, VEHICLE_WIDTH, ROLL_MAX, SQUASH_MAX, STRETCH_MAX } from '../public/src/vehicle-fx.js';
+import { VehicleFx, rollTargetFor, heaveToStretch, posedSpriteCorners, tireMarkStyle, smokeLook, tractionDustStyle, forwardTractionLoss, SMOKE_INTEGRITY, SMOKE_BLACK_INTEGRITY, STAIN_MAX_RADIUS, VEHICLE_WIDTH, ROLL_MAX, SQUASH_MAX, STRETCH_MAX } from '../public/src/vehicle-fx.js';
 import { SURFACE_TYPES as S } from '../public/src/track-data.js';
 import { GRAVITY } from '../public/src/sim/constants.js';
 
@@ -302,7 +302,7 @@ test('sparks fly on a bottom-out, a broken axle, or broken tyres', () => {
   assert.equal(driveFx({ vx: 80 }).peakSparks, 0);
   const dip = (x) => {
     const d = Math.abs(x);
-    return d < 6 ? -1.2 * (1 - d / 6) : 0;
+    return d < 6 ? -2.0 * (1 - d / 6) : 0;
   };
   assert.ok(driveFx({ vx: 80, x: -4 }, { heightAt: dip, frames: 40 }).peakSparks > 0, 'bottom-out');
   assert.ok(driveFx({
@@ -335,6 +335,132 @@ test('damage smoke density stays close across refresh rates', () => {
   assert.ok(a > 0 && b > 0 && c > 0);
   assert.ok(Math.abs(a - b) <= Math.max(6, b * 0.45), `30 Hz ${a} vs 60 Hz ${b}`);
   assert.ok(Math.abs(c - b) <= Math.max(6, b * 0.45), `144 Hz ${c} vs 60 Hz ${b}`);
+});
+
+const powerSpec = (over = {}) => ({
+  handlingFactor: 1, liftFactor: 0.5, weightFactor: 1, mass: 1,
+  P: 18000, T: 900, Thigh: 420, topSpeed: 192, cda: 1,
+  drivetrainMode: 'RWD', ...over,
+});
+
+const waterTrack = (surface = S.WATER) => ({
+  ...flat(surface),
+  getWaterLevelAt: () => 4,
+  getTerrainHeightAt: () => 0,
+});
+
+function spinUp({ surface = S.MUD, spec = powerSpec(), over = {}, frames = 80, track = null, dt = 1 / 60, accel = 90, hold = false } = {}) {
+  const fx = new VehicleFx();
+  const r = car(1, { vx: 8, rpm: 0.72, gear: 1, spec, ...over });
+  const racers = [r];
+  const ground = track || flat(surface);
+  let peak = 0;
+  const colors = new Set();
+  const offsets = [];
+  for (let i = 0; i < frames; i++) {
+    if (!hold) {
+      r.vx += accel * dt;
+      r.x += r.vx * dt;
+    }
+    fx.update(racers, ground, dt);
+    peak = Math.max(peak, fx.countParticles('slip'));
+    fx.forEachParticle((p) => {
+      colors.add(p.color);
+      offsets.push(p.x - r.x);
+    });
+  }
+  return { fx, r, racers, track: ground, peak, colors, offsets };
+}
+
+test('wheel dust colours follow the surface under the tyre', () => {
+  assert.deepEqual(tractionDustStyle(S.PAVEMENT).rgb, [244, 246, 248]);
+  assert.deepEqual(tractionDustStyle(S.START_FINISH).rgb, tractionDustStyle(S.PAVEMENT).rgb);
+  assert.deepEqual(tractionDustStyle(S.DIRT).rgb, [210, 180, 140]);
+  assert.deepEqual(tractionDustStyle(S.OFFROAD).rgb, [179, 164, 140]);
+  assert.deepEqual(tractionDustStyle(S.ROCKS).rgb, [28, 28, 30]);
+  assert.deepEqual(tractionDustStyle(S.MUD).rgb, [107, 68, 35]);
+  assert.deepEqual(tractionDustStyle(S.GRASS).rgb, [61, 154, 58]);
+  assert.deepEqual(tractionDustStyle(S.DIRT_TRACK).rgb, [196, 160, 106]);
+  assert.deepEqual(tractionDustStyle(S.WATER).rgb, [56, 164, 232]);
+  assert.deepEqual(tractionDustStyle(S.DIRT, true).rgb, tractionDustStyle(S.WATER).rgb);
+  assert.equal(tractionDustStyle(S.WALL), null);
+  assert.equal(tractionDustStyle(S.OUT_OF_BOUNDS), null);
+});
+
+test('losing forward traction throws surface-coloured particles from the driven wheels', () => {
+  const hooked = spinUp({
+    surface: S.PAVEMENT, accel: 0, frames: 50,
+    spec: powerSpec({ P: 4900, T: 55, Thigh: 40, drivetrainMode: 'AWD' }),
+    over: { vx: 90, rpm: 0.55, gear: 4 },
+  });
+  assert.equal(hooked.peak, 0, 'a car holding speed does not throw traction dust');
+  const spinning = spinUp();
+  assert.ok(spinning.peak > 0, 'a hard launch on mud throws dust');
+  assert.ok(spinning.colors.has(tractionDustStyle(S.MUD).color), 'mud dust is brown');
+  assert.equal(spinUp({ over: { airborne: true } }).peak, 0);
+  assert.equal(spinUp({ spec: powerSpec({ engineBroken: true }) }).peak, 0);
+
+  for (const [surface, track] of [
+    [S.PAVEMENT, null], [S.DIRT, null], [S.OFFROAD, null], [S.ROCKS, null],
+    [S.GRASS, null], [S.DIRT_TRACK, null], [S.MUD, null],
+    [S.WATER, waterTrack()],
+  ]) {
+    const got = spinUp({ surface, track });
+    assert.ok(got.peak > 0, `${surface} launch throws particles`);
+    const want = tractionDustStyle(surface, surface === S.WATER).color;
+    assert.ok(got.colors.has(want), `${surface} particles use ${want}`);
+  }
+
+  const pool = spinUp({ surface: S.DIRT, track: waterTrack(S.DIRT) });
+  assert.ok(pool.peak > 0 && pool.colors.has(tractionDustStyle(S.WATER).color), 'a wheel under water throws blue spray');
+});
+
+test('RWD dust comes from the rear tyres; AWD uses every driven wheel', () => {
+  const rear = spinUp({ spec: powerSpec({ drivetrainMode: 'RWD' }), frames: 24, hold: true });
+  assert.ok(rear.offsets.length > 0);
+  assert.ok(Math.max(...rear.offsets) < 1.2, `RWD dust stays behind the nose, got ${Math.max(...rear.offsets)}`);
+
+  const all = spinUp({ spec: powerSpec({ drivetrainMode: 'AWD' }), frames: 36, hold: true });
+  const front = all.offsets.filter((dx) => dx > 1).length;
+  const back = all.offsets.filter((dx) => dx < -1).length;
+  assert.ok(front > 0 && back > 0, `AWD dust from both axles (front ${front}, rear ${back})`);
+});
+
+test('traction dust density stays close across refresh rates', () => {
+  const at = (hz) => spinUp({ frames: Math.round(1.1 * hz), dt: 1 / hz }).peak;
+  const a = at(30);
+  const b = at(60);
+  const c = at(144);
+  assert.ok(a > 0 && b > 0 && c > 0);
+  assert.ok(Math.abs(a - b) <= Math.max(6, b * 0.5), `30 Hz ${a} vs 60 Hz ${b}`);
+  assert.ok(Math.abs(c - b) <= Math.max(6, b * 0.5), `144 Hz ${c} vs 60 Hz ${b}`);
+});
+
+test('traction dust never writes to the racer', () => {
+  const r = Object.freeze(car(1, {
+    vx: 12, rpm: 0.7, gear: 1,
+    spec: Object.freeze(powerSpec()),
+  }));
+  const before = JSON.stringify(r);
+  const fx = new VehicleFx();
+  const racers = [r];
+  const track = flat(S.MUD);
+  for (let i = 0; i < 20; i++) fx.update(racers, track, 1 / 60);
+  assert.equal(JSON.stringify(r), before);
+});
+
+test('forwardTractionLoss is high on a spinning mud launch and zero when hooked up', () => {
+  const spinning = car(1, { vx: 10, rpm: 0.75, gear: 1, spec: powerSpec() });
+  const hooked = car(1, {
+    vx: 90, rpm: 0.5, gear: 4,
+    spec: powerSpec({ P: 4900, T: 55, Thigh: 40, drivetrainMode: 'AWD' }),
+  });
+  const mud = flat(S.MUD);
+  const pave = flat(S.PAVEMENT);
+  assert.ok(forwardTractionLoss(spinning, mud, { fwdAccel: 40 }).severity > 0);
+  assert.equal(forwardTractionLoss(hooked, pave, { fwdAccel: 0 }).severity, 0);
+  assert.equal(forwardTractionLoss(hooked, pave, { fwdAccel: -40 }).driving, false);
+  assert.equal(forwardTractionLoss(spinning, mud, { fwdAccel: 40 }).drive, 'RWD');
 });
 
 test('damage cues never write to the racer', () => {
