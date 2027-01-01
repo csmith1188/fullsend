@@ -19,7 +19,7 @@
       <button id="btn-new-map" class="btn btn-accent">+ New Custom</button>
     </div>
 
-    <div class="topbar-group">
+    <div class="topbar-group" id="chunk-toolbar">
       <select id="chunk-select" title="Map chunks"></select>
       <button id="btn-load-chunk" class="btn">Load Chunk</button>
       <button id="btn-new-chunk" class="btn">+ Chunk</button>
@@ -45,6 +45,7 @@
       <button id="btn-redo" class="btn" title="Redo (Ctrl+Y)">Redo</button>
       <button id="btn-fit-view" class="btn">Fit 2D</button>
       <button id="btn-toggle-3d" class="btn btn-active">3D View</button>
+      <button id="btn-studio-mode" class="btn" title="Studio mode hides mapping tools and keeps doodads, gates and cameras">Studio Mode</button>
     </div>
   </header>
 
@@ -60,7 +61,9 @@
           <button class="mode-btn" data-mode="scenery">Scenery</button>
           <button class="mode-btn" data-mode="spline">Splines</button>
           <button class="mode-btn" data-mode="structure">Structures</button>
-          <button class="mode-btn" data-mode="props" title="Flag poles, light posts and dummy cars">Props</button>
+          <button class="mode-btn" data-mode="props" title="Flag poles, light posts, dummy cars and sound emitters">Props</button>
+          <button class="mode-btn" data-mode="gates">Gates</button>
+          <button class="mode-btn" data-mode="cutcam">Cameras</button>
           <button class="mode-btn" data-mode="camera">3D Cam Pos</button>
         </div>
         <div class="divider"></div>
@@ -475,6 +478,9 @@
           <button id="btn-struct-delete" class="btn btn-sm btn-danger">Delete</button>
         </div>
         <p class="hint">Textures live in public/assets/structures/. Each structure sits on the lowest ground point under its footprint.</p>
+        <div class="divider"></div>
+        <div class="panel-title">Trigger bindings</div>
+        <div id="doodad-bindings-structure"></div>
       </section>
 
       <!-- Props: flag poles, light posts, dummy cars and sound emitters -->
@@ -661,8 +667,69 @@
           <button id="btn-semit-deselect" class="btn btn-sm">Deselect</button>
           <button id="btn-semit-delete" class="btn btn-sm btn-danger">Delete</button>
         </div>
-        <p class="hint">Sounds live in public/assets/sounds/ and loop forever. In game the sound plays at full volume near the speaker (the filled disc) and fades to silence at the dashed circle. It is audio only: racers drive straight through.</p>
+        <div class="field-row">
+          <label><input type="checkbox" id="semit-start-on" checked /> Start on</label>
+        </div>
+        <div class="field-row">
+          <label><input type="checkbox" id="semit-looping" checked /> Looping</label>
+        </div>
+        <p class="hint">Sounds live in public/assets/sounds/. Start on plays when the drive begins. Looping repeats until a trigger stops it. Full volume near the speaker (the filled disc) fades to silence at the dashed circle. Audio only: racers drive straight through.</p>
       </div>
+        <div class="divider"></div>
+        <div class="panel-title">Trigger bindings</div>
+        <div id="doodad-bindings"></div>
+      </section>
+
+      <section class="panel" id="weather-controller-panel">
+        <div class="panel-title">Weather controller</div>
+        <p class="hint">Built into every map. Bind a gate to change the current weather in local sessions.</p>
+        <button id="btn-weather-doodad" class="btn btn-sm btn-full">Edit weather controller</button>
+        <div id="doodad-bindings-weather" class="hidden"></div>
+      </section>
+
+      <section class="panel tool-section hidden" data-for-mode="gates">
+        <div class="panel-title">Trigger Gates</div>
+        <div class="submode-grid" id="gate-tool-buttons">
+          <button class="sub-btn active" data-gtool="select">Select / Move</button>
+          <button class="sub-btn" data-gtool="place">Place New</button>
+        </div>
+        <p class="hint">Drag a point to reshape. Click an edge to insert a point. Right-click a point to delete it. Enter or double-click finishes a new polygon.</p>
+        <div class="field-row">
+          <label id="gate-props-label">No gate selected</label>
+        </div>
+        <div class="field-row">
+          <label>Name</label>
+          <input id="gate-name" type="text" maxlength="48" />
+        </div>
+        <div id="gate-info" class="hint"></div>
+        <div id="gate-selected-actions" class="btn-row hidden">
+          <button id="btn-gate-delete" class="btn btn-sm btn-danger">Delete</button>
+        </div>
+      </section>
+
+      <section class="panel tool-section hidden" data-for-mode="cutcam">
+        <div class="panel-title">Cameras</div>
+        <p class="hint">Fly the 3D preview to the shot you want, then Place Camera here.</p>
+        <button id="btn-place-camera-left" class="btn btn-full">Place Camera here</button>
+        <div class="field-row">
+          <label>Camera</label>
+          <select id="camera-select"></select>
+        </div>
+        <div class="field-row">
+          <label id="camera-props-label">No camera selected</label>
+        </div>
+        <label class="check-row">
+          <input id="camera-look-through" type="checkbox" />
+          Look through selected camera
+        </label>
+        <div id="camera-info" class="hint"></div>
+        <div id="camera-selected-actions" class="btn-row hidden">
+          <button id="btn-camera-update" class="btn btn-sm">Update from 3D view</button>
+          <button id="btn-camera-delete" class="btn btn-sm btn-danger">Delete</button>
+        </div>
+        <div class="divider"></div>
+        <div class="panel-title">Trigger bindings</div>
+        <div id="doodad-bindings-camera"></div>
       </section>
 
       <!-- 3D Camera Teleport Mode -->
@@ -721,6 +788,14 @@
             <input type="range" min="0" max="100" value="100" data-layer-op="soundEmitters" />
           </div>
           <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="triggerGates" checked /> Trigger Gates</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="triggerGates" />
+          </div>
+          <div class="layer-row">
+            <label><input type="checkbox" data-layer-vis="cameras" checked /> Cameras</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="cameras" />
+          </div>
+          <div class="layer-row">
             <label><input type="checkbox" data-layer-vis="grid" /> 64px Grid</label>
             <span></span>
           </div>
@@ -748,6 +823,7 @@
               <option value="hell">Hell</option>
             </select>
             <button id="btn-snap-start" class="btn btn-sm">Start Grid</button>
+            <button id="btn-place-camera" class="btn btn-sm">Place Camera here</button>
             <button id="btn-expand-3d" class="btn btn-sm">Expand</button>
           </div>
         </div>

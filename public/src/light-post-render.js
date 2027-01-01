@@ -111,6 +111,7 @@ export function lightPostNightLevel(weatherMode) {
 
 /** Light gain of one post for this night level; 0 = lamp off. */
 export function lightPostGain(post, nightLevel) {
+  if (post && post.lampOff) return 0;
   return LAMP_GAIN * post.lightStrength * (post.nightOnly ? nightLevel : 1);
 }
 

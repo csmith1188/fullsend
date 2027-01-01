@@ -12,6 +12,8 @@ export const SOUND_EMITTER_DEFAULTS = Object.freeze({
   sound: 'crowd-cheer.wav', // file in public/assets/sounds/
   distance: 160, // world units: silent at and beyond this distance
   volume: 0.8, // 0..1 at the emitter
+  startOn: true, // plays when the race / world drive starts
+  looping: true, // loops until a trigger stops it
 });
 
 export const SOUND_EMITTER_MIN_DISTANCE = 20;
@@ -34,7 +36,7 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/** Clean one saved/edited entry: { x, y, distance, volume, sound }. */
+/** Clean one saved/edited entry: { x, y, distance, volume, sound, startOn, looping }. */
 export function normalizeSoundEmitterDef(def) {
   const d = def && typeof def === 'object' ? def : {};
   const D = SOUND_EMITTER_DEFAULTS;
@@ -44,6 +46,8 @@ export function normalizeSoundEmitterDef(def) {
     distance: Math.round(clamp(finiteOr(d.distance, D.distance), SOUND_EMITTER_MIN_DISTANCE, SOUND_EMITTER_MAX_DISTANCE)),
     volume: Math.round(clamp(finiteOr(d.volume, D.volume), 0, 1) * 100) / 100,
     sound: isValidSoundFileName(d.sound) ? d.sound : D.sound,
+    startOn: d.startOn === undefined ? D.startOn : Boolean(d.startOn),
+    looping: d.looping === undefined ? D.looping : Boolean(d.looping),
   };
 }
 

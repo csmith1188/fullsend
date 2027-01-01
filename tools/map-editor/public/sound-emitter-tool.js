@@ -10,6 +10,7 @@ import {
   SOUND_EMITTER_FULL_VOLUME_FRACTION,
   normalizeSoundEmitterDef,
 } from '/shared/sound-emitters.js';
+import { copyDoodadMeta } from '/shared/doodads.js';
 
 const $ = (id) => document.getElementById(id);
 const SOUND_URL = '/game-assets/sounds/';
@@ -60,7 +61,7 @@ export function createSoundEmitterTool(deps) {
     if (def) {
       // New placements copy the last selected emitter
       const n = normalizeSoundEmitterDef(def);
-      tool.defaults = { sound: n.sound, distance: n.distance, volume: n.volume };
+      tool.defaults = { sound: n.sound, distance: n.distance, volume: n.volume, startOn: n.startOn, looping: n.looping };
     }
     syncPanel();
     render2D();
@@ -391,6 +392,10 @@ export function createSoundEmitterTool(deps) {
     if (vol && document.activeElement !== vol) vol.value = String(Math.round(props.volume * 100));
     const volVal = $('semit-volume-val');
     if (volVal) volVal.textContent = String(Math.round(props.volume * 100));
+    const startOn = $('semit-start-on');
+    if (startOn) startOn.checked = props.startOn !== false;
+    const looping = $('semit-looping');
+    if (looping) looping.checked = props.looping !== false;
     if (tool.preview) tool.preview.volume = props.volume;
     const actions = $('semit-selected-actions');
     if (actions) actions.classList.toggle('hidden', !def);
@@ -411,9 +416,8 @@ export function createSoundEmitterTool(deps) {
     if (!def) {
       const d = { ...tool.defaults };
       mutate(d);
-      tool.defaults = normalizeSoundEmitterDef({ ...d, x: 0, y: 0 });
-      delete tool.defaults.x;
-      delete tool.defaults.y;
+      const n = normalizeSoundEmitterDef({ ...d, x: 0, y: 0 });
+      tool.defaults = { sound: n.sound, distance: n.distance, volume: n.volume, startOn: n.startOn, looping: n.looping };
       syncPanel();
       return;
     }
@@ -488,6 +492,8 @@ export function createSoundEmitterTool(deps) {
       vol.addEventListener('input', () => applyProp((d) => { d.volume = Number(vol.value) / 100; }, true));
       vol.addEventListener('change', () => applyProp((d) => { d.volume = Number(vol.value) / 100; }));
     }
+    $('semit-start-on')?.addEventListener('change', () => applyProp((d) => { d.startOn = $('semit-start-on').checked; }));
+    $('semit-looping')?.addEventListener('change', () => applyProp((d) => { d.looping = $('semit-looping').checked; }));
     $('btn-semit-preview')?.addEventListener('click', togglePreview);
     $('btn-semit-duplicate')?.addEventListener('click', duplicateSelected);
     $('btn-semit-deselect')?.addEventListener('click', () => setSelected(-1));
@@ -519,7 +525,7 @@ export function createSoundEmitterTool(deps) {
   /** Called after load / undo / redo replaced state.mapDef. */
   function onMapDefReplaced() {
     if (state.mapDef && Array.isArray(state.mapDef.soundEmitters)) {
-      state.mapDef.soundEmitters = state.mapDef.soundEmitters.map((d) => normalizeSoundEmitterDef(d));
+      state.mapDef.soundEmitters = state.mapDef.soundEmitters.map((d) => copyDoodadMeta(d, normalizeSoundEmitterDef(d), 'soundEmitter'));
     }
     if (tool.selected >= list().length) tool.selected = -1;
     tool.drag = null;
