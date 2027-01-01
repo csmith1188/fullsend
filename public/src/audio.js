@@ -8,6 +8,15 @@ import { GridRevs, GRID_IDLE_RPM } from './grid-revs.js';
 import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
 import { normalizeSoundEmitterDef, soundEmitterGain } from './sound-emitters.js';
 import { resolveEngineSound, gameRpmToNorm, CLASSIC_MATCH_GAIN, MAX_SPEED_NORM } from './engine-synth.js';
+import {
+  MUSIC_BACKEND_STORAGE_KEY,
+  MUSIC_CONFIG,
+  playlistTrackIds,
+  resolveMusicBackend,
+  scenePlaylistId,
+  trackById,
+} from './music-config.js';
+import { MidiMusicPlayer } from './midi-music.js';
 
 const ENGINE_WORKLET_NAME = 'fullsend-engine';
 const ENGINE_WORKLET_URL = new URL('./engine-worklet.js', import.meta.url);
@@ -16,6 +25,7 @@ const STORAGE_MUTE_KEY = 'fullsend_muted_v1';
 const STORAGE_VOLUMES_KEY = 'fullsend_volumes_v1';
 const BGM_TRACK_URL = 'assets/bgm/billy.mp3';
 const BGM_VOLUME_SCALE = 0.4;
+const MIDI_VOLUME_SCALE = 0.55;
 const DEFAULT_VOLUMES = Object.freeze({
   bgm: 0.5,
   sfx: 1.0,
@@ -913,6 +923,15 @@ export class RetroAudioEngine {
     this.bgmStartedAt = 0;
     this.bgmWanted = false;
     this.audioPreviewActive = false;
+    this.musicBackend = resolveMusicBackend();
+    this.midiMusic = this.musicBackend === 'midi' ? new MidiMusicPlayer(MUSIC_CONFIG) : null;
+    this.midiFailed = false;
+    this.midiPlayPromise = null;
+    this.mp3FallbackActive = false;
+    this.currentMusicScene = 'race';
+    if (this.midiMusic) this.midiMusic.preloadSoundfont().catch((error) => {
+      console.warn('[Audio] MIDI soundfont preload failed:', error);
+    });
 
     this.lastMoveSoundAt = 0;
     this.p1PrevGear = 1;
@@ -1104,7 +1123,10 @@ export class RetroAudioEngine {
 
   async _recreateAudioGraph(reason) {
     const oldContext = this.ctx;
-    if (this.bgmSource) this._pauseBgm(false);
+    if (this.bgmSource || (this.midiMusic && this.midiMusic.ready)) this._pauseBgm(false);
+    this._destroyMidiMusic();
+    this.midiFailed = false;
+    this.mp3FallbackActive = false;
     if (this.radioSource && this.radioCurrentItem) {
       const currentItem = { ...this.radioCurrentItem };
       if (oldContext && this.radioStartedAt) {
@@ -1139,6 +1161,7 @@ export class RetroAudioEngine {
     this.lastAudioClock = null;
     this.lastAudioClockProgressAt = performance.now();
     this._ensureBgmBuffer();
+    this._preloadMidiMusic();
     this._preloadRadioClips();
     if (this.ctx.state !== 'running') {
       await this._withAudioTimeout(this.ctx.resume(), 'AudioContext.resume after recreation');
@@ -1200,6 +1223,7 @@ export class RetroAudioEngine {
     this.emitterVoices = new Map();
     this.bgmSource = null;
     this.bgmLoadPromise = null;
+    this.midiPlayPromise = null;
     this.radioSource = null;
     this.radioPreloadStarted = false;
   }
@@ -1250,6 +1274,7 @@ export class RetroAudioEngine {
       })));
     }
     this._loadEngineWorklet();
+    this._preloadMidiMusic();
   }
 
   // Per-engine voices need the AudioWorklet; until it loads (or where it is missing) every car
@@ -1436,9 +1461,29 @@ export class RetroAudioEngine {
     return loadPromise;
   }
 
+  _useMidiMusic() {
+    return this.musicBackend === 'midi' && this.midiMusic && !this.midiFailed && !this.mp3FallbackActive;
+  }
+
+  _destroyMidiMusic() {
+    if (this.midiMusic) this.midiMusic.destroy();
+    this.midiPlayPromise = null;
+  }
+
+  _preloadMidiMusic() {
+    if (!this._useMidiMusic() || !this.ctx || !this.bgmBus) return Promise.resolve(false);
+    return this.midiMusic.ensureReady(this.ctx, this.bgmBus).then(() => true).catch((error) => {
+      console.warn('[Audio] MIDI music unavailable, using MP3 playback:', error);
+      this.midiFailed = true;
+      this.mp3FallbackActive = Boolean(MUSIC_CONFIG.fallbackToMp3);
+      return false;
+    });
+  }
+
   _getEffectiveBgmVolume() {
     if (this.muted || this.pageHidden) return 0;
-    return clamp(this.volumes.bgm, 0, 1) * BGM_VOLUME_SCALE;
+    const scale = this._useMidiMusic() ? MIDI_VOLUME_SCALE : BGM_VOLUME_SCALE;
+    return clamp(this.volumes.bgm, 0, 1) * scale;
   }
 
   _syncBgmVolume() {
@@ -1447,6 +1492,10 @@ export class RetroAudioEngine {
   }
 
   _pauseBgm(resetTime = false) {
+    if (this._useMidiMusic() && this.midiMusic) {
+      if (resetTime) this.midiMusic.stop();
+      else this.midiMusic.pause();
+    }
     if (this.bgmSource) {
       if (this.bgmBuffer && this.ctx) {
         const elapsed = this.ctx.currentTime - this.bgmStartedAt;
@@ -1465,7 +1514,7 @@ export class RetroAudioEngine {
     }
   }
 
-  _playBgm() {
+  _playMp3Bgm() {
     if (!this.bgmWanted || !this.ctx || !this.bgmBuffer || this.bgmSource || this.ctx.state !== 'running') return;
     const source = this.ctx.createBufferSource();
     source.buffer = this.bgmBuffer;
@@ -1475,6 +1524,44 @@ export class RetroAudioEngine {
     this.bgmStartedAt = this.ctx.currentTime;
     source.start(0, this.bgmOffset % this.bgmBuffer.duration);
     this._syncBgmVolume();
+  }
+
+  _fallbackToMp3(reason) {
+    if (!MUSIC_CONFIG.fallbackToMp3) return;
+    console.warn('[Audio] Falling back to MP3 music:', reason);
+    this.mp3FallbackActive = true;
+    this._ensureBgmBuffer().then((buffer) => {
+      if (buffer && this.bgmWanted && !this.muted && !this.pageHidden) this._playMp3Bgm();
+    });
+  }
+
+  _playMidiBgm() {
+    if (!this.bgmWanted || !this.ctx || this.ctx.state !== 'running' || !this.midiMusic) return;
+    if (this.midiPlayPromise) return;
+    if (this.midiMusic.ready && this.midiMusic.getState().playing) {
+      this._syncBgmVolume();
+      return;
+    }
+    const playlistId = scenePlaylistId(this.currentMusicScene);
+    this.midiPlayPromise = this.midiMusic.ensureReady(this.ctx, this.bgmBus)
+      .then(() => this.midiMusic.playPlaylist(playlistId))
+      .then(() => {
+        this.midiPlayPromise = null;
+        this._syncBgmVolume();
+      })
+      .catch((error) => {
+        this.midiPlayPromise = null;
+        this.midiFailed = true;
+        this._fallbackToMp3(error);
+      });
+  }
+
+  _playBgm() {
+    if (this._useMidiMusic()) {
+      this._playMidiBgm();
+      return;
+    }
+    this._playMp3Bgm();
   }
 
   _updateRaceBgm(gameState) {
@@ -1488,13 +1575,16 @@ export class RetroAudioEngine {
       (isRacing || inPausedPreview);
 
     this.bgmWanted = wantsMusic;
+    this.currentMusicScene = 'race';
     if (this.pageHidden) {
       this._pauseBgm(false);
       return;
     }
 
     if (wantsMusic) {
-      if (this.bgmBuffer) {
+      if (this._useMidiMusic()) {
+        this._playBgm();
+      } else if (this.bgmBuffer) {
         this._playBgm();
       } else {
         this._ensureBgmBuffer().then((buffer) => {
@@ -1510,6 +1600,114 @@ export class RetroAudioEngine {
       mode === 'PAUSED' ||
       (mode === 'GARAGE' && Array.isArray(gameState.racers) && gameState.racers.length > 0);
     this._pauseBgm(!inRaceContext);
+  }
+
+  getMusicBackend() {
+    return this._useMidiMusic() ? 'midi' : 'mp3';
+  }
+
+  setMusicBackend(backend) {
+    const next = backend === 'mp3' ? 'mp3' : 'midi';
+    this._pauseBgm(false);
+    this.musicBackend = next;
+    this.midiFailed = false;
+    this.mp3FallbackActive = false;
+    try {
+      localStorage.setItem(MUSIC_BACKEND_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+    if (next === 'midi' && !this.midiMusic) this.midiMusic = new MidiMusicPlayer(MUSIC_CONFIG);
+    if (next === 'mp3') this._destroyMidiMusic();
+    this._syncBgmVolume();
+    if (this.bgmWanted) this._playBgm();
+    return this.getMusicBackend();
+  }
+
+  playMusicTrack(trackId) {
+    const track = trackById(trackId);
+    if (!track) return Promise.resolve(false);
+    this.bgmWanted = true;
+    if (this._useMidiMusic() && this.midiMusic) {
+      return this.midiMusic.ensureReady(this.ctx, this.bgmBus)
+        .then(() => this.midiMusic.playTrack(trackId))
+        .catch((error) => {
+          this._fallbackToMp3(error);
+          return false;
+        });
+    }
+    return this._ensureBgmBuffer().then((buffer) => {
+      if (buffer) this._playMp3Bgm();
+      return Boolean(buffer);
+    });
+  }
+
+  playMusicPlaylist(playlistId) {
+    const ids = playlistTrackIds(playlistId);
+    if (!ids.length) return Promise.resolve(false);
+    this.bgmWanted = true;
+    if (this._useMidiMusic() && this.midiMusic) {
+      return this.midiMusic.ensureReady(this.ctx, this.bgmBus)
+        .then(() => this.midiMusic.playPlaylist(playlistId));
+    }
+    return this.playMusicTrack(ids[0]);
+  }
+
+  pauseMusic() {
+    this._pauseBgm(false);
+  }
+
+  resumeMusic() {
+    this.bgmWanted = true;
+    this._playBgm();
+  }
+
+  stopMusic() {
+    this.bgmWanted = false;
+    this._pauseBgm(true);
+  }
+
+  setMusicLoop(loop) {
+    if (this.midiMusic) this.midiMusic.setLoop(loop);
+    return Boolean(loop);
+  }
+
+  setMusicTempo(rate) {
+    if (this.midiMusic) return this.midiMusic.setTempo(rate);
+    return 1;
+  }
+
+  seekMusic(seconds) {
+    if (this._useMidiMusic() && this.midiMusic) return this.midiMusic.seek(seconds);
+    if (this.bgmBuffer) {
+      this.bgmOffset = clamp(Number(seconds) || 0, 0, this.bgmBuffer.duration);
+      if (this.bgmSource) {
+        this._pauseBgm(false);
+        this._playMp3Bgm();
+      }
+      return this.bgmOffset;
+    }
+    return 0;
+  }
+
+  setMusicChannelVolume(channel, volume) {
+    if (this.midiMusic) return this.midiMusic.setChannelVolume(channel, volume);
+    return 0;
+  }
+
+  setMusicChannelMuted(channel, muted) {
+    if (this.midiMusic) return this.midiMusic.setChannelMuted(channel, muted);
+    return false;
+  }
+
+  getMusicState() {
+    if (this._useMidiMusic() && this.midiMusic) return this.midiMusic.getState();
+    return {
+      backend: 'mp3',
+      playing: Boolean(this.bgmSource),
+      currentTime: this.bgmOffset,
+      duration: this.bgmBuffer ? this.bgmBuffer.duration : 0,
+    };
   }
 
   isMuted() {
@@ -1547,6 +1745,7 @@ export class RetroAudioEngine {
 
     this._requestAudioRecovery('user interaction', { userGesture: true });
     this._ensureBgmBuffer();
+    this._preloadMidiMusic();
     this._preloadRadioClips();
     return true;
   }

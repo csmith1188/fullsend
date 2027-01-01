@@ -20,7 +20,7 @@ flowchart TB
 
 - Backend: `app.js`, `routes/api.js`, SQLite, Formbar session
 - Shared: `config.js`, `parts-data.js`, `physics.js`, `ai.js`, `track.js`
-- Client: `main.js`, Mode 7 renderers, canvas UI
+- Client: `main.js`, Mode 7 renderers, canvas UI, `audio.js` / `midi-music.js`
 - Tools: Rig Lab, Balance Sim, Garage Studio, map editor, physics-lab
 
 ## Documentation
