@@ -88,7 +88,7 @@ const TEXT_SOFT = '#dce8ff';
 const TEXT_DIM = '#a9c1e2'; // lighter than COL.textDim: thin 1x strokes need the contrast
 
 const MODES = new Set([
-  'LOADING', 'GATE', 'RACE_LOADING', 'TITLE', 'GARAGE_HUB', 'WORLD_STOP', 'TIMETRIAL_MENU',
+  'LOADING', 'GATE', 'RACE_LOADING', 'TITLE', 'GARAGE_HUB', 'INN_HUB', 'WORLD_STOP', 'TIMETRIAL_MENU',
   'TOURNAMENT_MENU', 'CONTEST_MENU', 'GARAGE', 'FACEPLACE', 'RAINFOREST', 'PAUSED', 'FINISHED',
   'BUILD_MENU', 'ONLINE_SINGLE_MENU', 'ONLINE_TOURNAMENT_MENU', 'ONLINE_LOBBY', 'DOCK', 'LEDGER',
   'TROPHY_ROOM', 'CALENDAR', 'GAZETTE',
@@ -141,6 +141,12 @@ const OFFICE_SPOTS = {
   leave: [[517, 750, 1307, 934]],
 };
 
+/** Inn bar hotspots in the full-size picture's pixels (1683 wide), as in CanvasMenuUI. */
+const INN_SPOTS = {
+  exit: [[86, 168, 218, 554]],
+  leave: [[1496, 176, 1656, 554]],
+};
+
 const money = (n) => `$${Number(n || 0).toLocaleString()}`;
 const qualityOf = (id) => QUALITIES[id || 'STANDARD'] || QUALITIES.STANDARD;
 
@@ -176,6 +182,8 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
   constructor(canvas, callbacks = {}) {
     super(canvas, callbacks);
     this._officeHubImg = loadImage('assets/ui43/office-hub.png');
+    this._barBgImg = loadImage('assets/ui43/bar-background.png');
+    this._barFgImg = loadImage('assets/ui43/bar-foreground.png');
     for (const metal of ['bronze', 'silver', 'gold']) {
       this._classTrophyImgs[metal] = loadImage(`assets/ui43/trophy-${metal}.png`);
     }
@@ -606,6 +614,54 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     }
     this._tag(ctx, x, 3, TAB_H, 'CEDAR VALLEY GARAGE', GOLD);
     this._drawButton(ctx, { id: 'hub-settings', x: W - 60, y: 3, w: 56, h: TAB_H, label: 'SETTINGS', focusId, onClick: vm.actions.openSettings });
+    if (vm.careerClock) this._tag(ctx, W - 63, 3, TAB_H, vm.careerClock, this._clockStyle(vm), { right: true });
+  }
+
+  _renderInnHub(ctx, vm, focusId) {
+    const picY = 23;
+    const scale = W / OFFICE_IMG_W;
+    ctx.fillStyle = COL.frameBg;
+    ctx.fillRect(0, 0, W, H);
+    const bgReady = imageReady(this._barBgImg);
+    if (bgReady) {
+      ctx.drawImage(this._barBgImg, 0, picY);
+      if (imageReady(this._barFgImg)) ctx.drawImage(this._barFgImg, 0, picY);
+    }
+    ctx.fillStyle = COL.frameBorder;
+    ctx.fillRect(0, picY - 1, W, 1);
+    ctx.fillRect(0, picY + 222, W, 1);
+
+    let litSpot = null;
+    for (const spot of vm.innActions || []) {
+      const id = `inn-spot-${spot.key}`;
+      const rects = (INN_SPOTS[spot.key] || []).map(([x0, y0, x1, y1]) => ({
+        x: Math.round(x0 * scale),
+        y: Math.round(picY + y0 * scale),
+        w: Math.round((x1 - x0) * scale),
+        h: Math.min(picY + 222, Math.round(picY + y1 * scale)) - Math.round(picY + y0 * scale),
+      }));
+      for (const r of rects) {
+        if (!bgReady) this._drawSubPanel(ctx, r.x, r.y, r.w, r.h, '#0c1633', '#2d4c94');
+        this._registerHit({ id, ...r, onClick: spot.onClick });
+      }
+      if (!litSpot && (this._isFocused(id, focusId) || this._isHovered(id))) litSpot = { spot, rects };
+    }
+    if (litSpot) {
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ff2020';
+      for (const r of litSpot.rects) ctx.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+      this._text(ctx, litSpot.spot.label, W / 2, 273, litSpot.spot.variant === 'danger' ? '#ff9c9c' : COL.gold, { font: F2B, align: 'center', base: 'middle', maxW: W - 20 });
+    } else {
+      this._text(ctx, 'PICK A DOOR IN THE INN', W / 2, 273, TEXT_DIM, { align: 'center', base: 'middle' });
+    }
+
+    let x = 4;
+    if (vm.user && vm.user.isTeacher) {
+      this._drawButton(ctx, { id: 'inn-teacher', x, y: 3, w: 50, h: TAB_H, label: 'TEACHER', variant: 'gold', focusId, onClick: vm.actions.openTeacherPanel });
+      x += 53;
+    }
+    this._tag(ctx, x, 3, TAB_H, 'THE INN', GOLD);
+    this._drawButton(ctx, { id: 'inn-settings', x: W - 60, y: 3, w: 56, h: TAB_H, label: 'SETTINGS', focusId, onClick: vm.actions.openSettings });
     if (vm.careerClock) this._tag(ctx, W - 63, 3, TAB_H, vm.careerClock, this._clockStyle(vm), { right: true });
   }
 

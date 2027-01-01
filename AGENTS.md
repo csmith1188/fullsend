@@ -21,7 +21,7 @@ npm run generate-structure-textures    # Create the starter structure textures i
 npm run generate-flag-images           # Create the starter flag images in public/assets/flags/ (american-flag.png; --force overwrites)
 npm run generate-light-images          # Create the starter lamp images in public/assets/lights/ (street-lamp.png, globe-lamp.png; --force overwrites)
 npm run generate-tire-icons            # The 16 tire icons in public/assets/parts/ from the four tread pictures in tools/tire-art/ (then run generate-ui43-assets)
-npm run generate-ui43-assets           # Reduced menu images for 4:3 mode in public/assets/ui43/ (office picture, trophies, Gazette pages, dialogue portraits, part-icon sheets); re-run after changing those sources (node tools/generate-ui43-assets.mjs --check verifies)
+npm run generate-ui43-assets           # Reduced menu images for 4:3 mode in public/assets/ui43/ (office picture, Inn bar pictures, trophies, Gazette pages, dialogue portraits, part-icon sheets); re-run after changing those sources (node tools/generate-ui43-assets.mjs --check verifies)
 npm run generate-sounds                # Create the starter sound emitter loops in public/assets/sounds/ (crowd-cheer.wav, pre-race.wav; keeps existing files; --force overwrites)
 node tools/generate-engine-samples.mjs # Engine sound preview WAVs (every engine, the classic exhaust, part mixes) through the game's own synth, into tools/engine-samples/ (gitignored); --raw keeps in-game levels, --calibrate prints each profile's `level`
 node tools/test-engine-sound.mjs       # Engine sound: every engine part has a profile, part layers mix, opt_exhaust overrides, broken parts drop out, synth finite/bounded/deterministic

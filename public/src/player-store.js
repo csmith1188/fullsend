@@ -90,6 +90,8 @@ export class PlayerStore {
     this.career = makeDefaultCareer();
     this.saveRevision = 0;
     this._hydrated = false;
+    this.pendingReconnectPenalty = null;
+    this.returnedFromOuting = false;
   }
 
   applyServerState(data, { force = false } = {}) {
@@ -238,6 +240,7 @@ export class PlayerStore {
     this._resumePromise = apiJson('/api/career/resume', { method: 'POST', body: '{}' })
       .then((data) => {
         if (data && data.penalty) this.pendingReconnectPenalty = data.penalty;
+        if (data && data.wasAway) this.returnedFromOuting = true;
       })
       .catch((err) => {
         console.error('Career resume failed', err);

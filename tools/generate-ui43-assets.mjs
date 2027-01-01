@@ -72,6 +72,8 @@ function emit(name, data) {
 if (!CHECK) fs.mkdirSync(OUT, { recursive: true });
 
 emit('office-hub.png', PNG.sync.write(reduce(readPng(path.join(ASSETS, 'ui', 'office-hub.png')), 400, 222)));
+emit('bar-background.png', PNG.sync.write(reduce(readPng(path.join(ASSETS, 'ui', 'bar-background.png')), 400, 222)));
+emit('bar-foreground.png', PNG.sync.write(reduce(readPng(path.join(ASSETS, 'ui', 'bar-foreground.png')), 400, 222)));
 const dialogueDir = path.join(ASSETS, 'gfx', 'dialogue');
 if (fs.existsSync(dialogueDir)) {
   for (const file of fs.readdirSync(dialogueDir).filter((f) => f.endsWith('.png')).sort()) {

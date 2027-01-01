@@ -9,6 +9,7 @@ export const WORLD_POI_ENTER_MPH = 1;
 
 export const WORLD_POIS = Object.freeze([
   { id: 'garage', name: 'CEDAR VALLEY GARAGE', kind: 'garage', x: 800, y: 1052, radius: WORLD_POI_RADIUS },
+  { id: 'inn', name: 'THE INN', kind: 'inn', x: 1861, y: 1516, radius: WORLD_POI_RADIUS },
   { id: 'job', name: 'THE JOB', kind: 'job', x: 760, y: 960, radius: WORLD_POI_RADIUS },
   { id: 'gravel', name: 'HEAVY METAL MACHINE SHOPS', kind: 'gravel', x: 1375, y: 1568, radius: WORLD_POI_RADIUS },
   { id: 'dusty', name: "DUSTY'S DIRTPILE", kind: 'dusty', x: 2590, y: 1184, radius: WORLD_POI_RADIUS },

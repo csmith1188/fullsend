@@ -134,6 +134,8 @@ export function makeDefaultCareer() {
     dayLog: [],
     morningReport: null,
     awayFromGarage: false,
+    // False until the first day ends. A new career starts at Cedar Valley Garage; later mornings start at the Inn.
+    innHome: false,
     stats: makeDefaultCareerStats(),
     contestWins: [],
     tournamentWins: [],
@@ -684,6 +686,8 @@ export function sanitizeCareer(raw) {
     // Set while the player is out in Cedar Valley; a new page session that finds it set within
     // RECONNECT_PENALTY_WINDOW_SEC pays RECONNECT_PENALTY_HOURS (applyReconnectPenaltyOnState).
     awayFromGarage: Boolean(raw.awayFromGarage),
+    // Older saves have no flag: they already finished a first day, so they wake at the Inn.
+    innHome: raw.innHome == null ? true : Boolean(raw.innHome),
     crateSync: sanitizeCrateSync(raw.crateSync),
     stats: sanitizeCareerStats(raw.stats),
     contestWins: Array.isArray(raw.contestWins)

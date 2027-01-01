@@ -1121,6 +1121,7 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
   career.yearOffset = next.yearOffset;
   career.hour = morningHour;
   career.minute = 0;
+  career.innHome = true;
 
   if (!career.storyWon && isPastDeadline(career)) {
     career.softLocked = true;
@@ -2904,7 +2905,7 @@ export async function resumeCareerSession(db, userId, { now = Date.now() } = {})
     const state = await loadPlayerStateRaw(db, userId);
     const career = ensureCareer(state);
     const race = await findUnsettledCareerRace(db, userId, career);
-    if (!career.awayFromGarage && !race) return { ok: true, penalty: null, player: state };
+    if (!career.awayFromGarage && !race) return { ok: true, penalty: null, wasAway: false, player: state };
     const res = applyReconnectPenaltyOnState(state, {
       userId,
       awayGapMs: seenAt != null ? now - seenAt : null,
@@ -2922,6 +2923,7 @@ export async function resumeCareerSession(db, userId, { now = Date.now() } = {})
           advancedDay: res.advancedDay,
         }
         : null,
+      wasAway: true,
       player,
     };
   });

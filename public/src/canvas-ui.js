@@ -224,6 +224,10 @@ export class CanvasMenuUI {
     }
     this._officeHubImg = new Image();
     this._officeHubImg.src = 'assets/ui/office-hub.png';
+    this._barBgImg = new Image();
+    this._barBgImg.src = 'assets/ui/bar-background.png';
+    this._barFgImg = new Image();
+    this._barFgImg.src = 'assets/ui/bar-foreground.png';
     this._calendarImg = new Image();
     this._calendarImg.src = 'assets/ui/calendar.png';
     this._calendarPhotos = {};
@@ -1905,6 +1909,7 @@ export class CanvasMenuUI {
     else if (m === 'LOADING' || m === 'GATE') this._renderBoot(ctx, vm, bgFocusId);
     else if (m === 'RACE_LOADING') this._renderRaceLoading(ctx, vm);
     else if (m === 'TITLE' || m === 'GARAGE_HUB') this._renderGarageHub(ctx, vm, bgFocusId);
+    else if (m === 'INN_HUB') this._renderInnHub(ctx, vm, bgFocusId);
     else if (m === 'DOCK') this._renderDock(ctx, vm, bgFocusId);
     else if (m === 'WORLD_STOP' && !vm.activeQuiz) this._renderWorldStop(ctx, vm, bgFocusId);
     else if (m === 'BUILD_MENU') this._renderBuildMenu(ctx, vm, bgFocusId);
@@ -5656,6 +5661,137 @@ export class CanvasMenuUI {
     ctx.arc(cx, cy, Math.max(1, 1.5 * scale), 0, TAU);
     ctx.fill();
     ctx.restore();
+  }
+
+  /**
+   * Inn bar scene: title bar over the bar picture. Rear EXIT ends the day; the front door leaves.
+   * Hotspots are image pixels on the 1683×935 bar art.
+   */
+  _renderInnHub(ctx, vm, focusId) {
+    const BAR_H = 56;
+    const IMG_W = 1683;
+    const IMG_H = 935;
+    const scale = (UI_H - BAR_H) / IMG_H;
+    const dw = Math.round(IMG_W * scale);
+    const dh = UI_H - BAR_H;
+    const ox = Math.round((UI_W - dw) * 0.5);
+    const oy = BAR_H;
+
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(0, 0, UI_W, UI_H);
+    const bg = this._barBgImg;
+    const fg = this._barFgImg;
+    const bgReady = bg && bg.complete && bg.naturalWidth > 0;
+    if (bgReady) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(bg, ox, oy, dw, dh);
+      if (fg && fg.complete && fg.naturalWidth > 0) ctx.drawImage(fg, ox, oy, dw, dh);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = COL.frameBg;
+      ctx.fillRect(ox, oy, dw, dh);
+    }
+
+    const SPOT_RECTS = {
+      exit: [[86, 168, 218, 554]],
+      leave: [[1496, 176, 1656, 554]],
+    };
+    const toScreen = ([x0, y0, x1, y1]) => {
+      const x = Math.round(ox + x0 * scale);
+      const y = Math.round(oy + y0 * scale);
+      return { x, y, w: Math.round(ox + x1 * scale) - x, h: Math.round(oy + y1 * scale) - y };
+    };
+
+    const spots = vm.innActions || [];
+    let litSpot = null;
+    spots.forEach((spot) => {
+      const rects = (SPOT_RECTS[spot.key] || []).map(toScreen);
+      const id = `inn-spot-${spot.key}`;
+      const lit = this._isFocused(id, focusId) || this._isHovered(id);
+      if (!bgReady) {
+        rects.forEach((r) => this._drawSubPanel(ctx, r.x, r.y, r.w, r.h, '#0c1633', '#2d4c94'));
+        const r0 = rects[rects.length - 1];
+        if (r0) {
+          ctx.font = FONT.SMALL;
+          ctx.fillStyle = COL.textDim;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(spot.label, r0.x + r0.w * 0.5, r0.y + r0.h * 0.5);
+        }
+      }
+      rects.forEach((r) => this._registerHit({ id, x: r.x, y: r.y, w: r.w, h: r.h, onClick: spot.onClick }));
+      if (lit && !litSpot) litSpot = { spot, rects };
+    });
+
+    if (litSpot) {
+      const { spot, rects } = litSpot;
+      const danger = spot.variant === 'danger';
+      rects.forEach((r) => {
+        ctx.strokeStyle = COL.black;
+        ctx.lineWidth = 4;
+        ctx.strokeRect(r.x + 3, r.y + 3, r.w, r.h);
+        ctx.strokeStyle = '#ff2020';
+        ctx.strokeRect(r.x + 1, r.y + 1, r.w, r.h);
+      });
+      const box = rects.reduce((a, r) => ({
+        x0: Math.min(a.x0, r.x), y0: Math.min(a.y0, r.y),
+        x1: Math.max(a.x1, r.x + r.w), y1: Math.max(a.y1, r.y + r.h),
+      }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+      const pillH = 30;
+      const pillW = this._measurePillWidth(ctx, spot.label, FONT.BODY, { minW: 120 });
+      let py = box.y1 + 10;
+      if (py + pillH > UI_H - 6) py = box.y0 - pillH - 10;
+      const px = Math.max(6, Math.min(UI_W - pillW - 6, Math.round((box.x0 + box.x1) * 0.5 - pillW * 0.5)));
+      this._drawPill(ctx, px, py, pillW, pillH, spot.label, {
+        bg: danger ? '#781d22' : '#1c1808',
+        border: danger ? '#ff8080' : COL.gold,
+        color: danger ? '#ffffff' : COL.gold,
+        font: FONT.BODY,
+      });
+    }
+
+    ctx.fillStyle = COL.frameBorder;
+    ctx.fillRect(0, 0, UI_W, BAR_H);
+    ctx.fillStyle = COL.frameBg;
+    ctx.fillRect(0, 0, UI_W, BAR_H - 3);
+    const topY = Math.round((BAR_H - 3 - DIM.TAB_H) * 0.5);
+    let titleX = 16;
+    if (vm.user && vm.user.isTeacher) {
+      this._drawButton(ctx, {
+        id: 'inn-teacher',
+        x: titleX,
+        y: topY,
+        w: 120,
+        h: DIM.TAB_H,
+        label: 'TEACHER',
+        variant: 'gold',
+        font: FONT.SMALL,
+        focusId,
+        onClick: vm.actions.openTeacherPanel,
+      });
+      titleX += 132;
+    }
+    this._drawPill(ctx, titleX, topY, 220, DIM.TAB_H, 'THE INN', {
+      bg: '#1c1808', border: COL.gold, color: COL.gold, font: FONT.BODY,
+    });
+    if (vm.careerClock) {
+      this._drawPill(ctx, UI_W - 136 - 280, topY, 270, DIM.TAB_H, vm.careerClock, {
+        bg: '#0c1633', border: '#2d4c94', color: COL.cyan, font: FONT.SMALL,
+      });
+    }
+    this._drawButton(ctx, {
+      id: 'inn-settings',
+      x: UI_W - 120,
+      y: topY,
+      w: 104,
+      h: DIM.TAB_H,
+      label: 'SETTINGS',
+      variant: 'secondary',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.openSettings,
+    });
   }
 
   _renderWorldStop(ctx, vm, focusId) {
