@@ -9,6 +9,8 @@ import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
 import { tintTrackMapForWeather } from './weather-look.js';
+import { innTvWeatherId } from './inn-tv.js';
+import { innGuestsTonight } from './inn-guests.js';
 import { createMode7Renderer } from './mode7-webgl.js';
 import {
   createRacer,
@@ -45,7 +47,7 @@ import {
 import { renderHUD, rankedRacers, renderSplitScreenHUD, renderProvingOverlay, renderEndlessOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
 import { ChunkStreamer, listEndlessChunkIds } from './chunk-streamer.js';
 import { ENDLESS_MAP } from './dev/endless-chunks.js';
-import { ENDLESS_MAP_ID, getStarterChunkDef } from './map-chunks.js';
+import { ENDLESS_MAP_ID, SOCKET_CENTER, getStarterChunkDef } from './map-chunks.js';
 import {
   mobileInput,
   loadMobileSettingsFromStorage,
@@ -134,6 +136,7 @@ import {
   calendarWeatherId,
   calendarHasDelivery,
   CAREER_AWAY_HEARTBEAT_MS,
+  towEndsDay,
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR, findInnSpawn, INN_LEAVE_HEADING } from './world-drive.js';
 import { makeTicketVisitContext, takeTicketLivePending } from './track-tickets.js';
@@ -149,6 +152,7 @@ import {
   cargoWeightForBuild,
   computeBuildStatsWithCargo,
   getRacePool,
+  pitStopParts,
 } from './cargo.js';
 import {
   CRATED_KEY,
@@ -2118,6 +2122,7 @@ const onlineClient = new OnlineClient({
           if (receipt.nextDescriptor) t.nextDescriptor = receipt.nextDescriptor;
           if (receipt.nextSeed != null) t.seed = receipt.nextSeed;
           if (receipt.nextIsRain != null) t.isRain = Boolean(receipt.nextIsRain);
+          noteTournamentPitStop(t, receipt);
         }
         if (gameState.sessionMode === 'TIME_TRIAL' && Array.isArray(receipt.board) && gameState.currentMap) {
           leaderboards.setBoardFromServer(
@@ -2315,6 +2320,8 @@ function formatQuizScope(scope, question) {
 }
 
 async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLabel, partName, complexity, requiredStreak = null, quality, isRepair, inPlace = false, onResult }) {
+  const pit = activePitStop();
+  if (pit && pit.finishing) return;
   quizReturnHomeAfterClose = false;
   const session = new MechanicQuizSession({
     action,
@@ -2328,7 +2335,8 @@ async function openSkillCheckQuiz({ action, buildId, slotKey, partUid, actionLab
     quality,
     isRepair,
     inPlace,
-    inventory: playerStore.inventory,
+    inventory: pit ? garage.getLooseParts() : playerStore.inventory,
+    tournamentId: pit ? gameState.tournament.tournamentId : null,
   });
   activeQuiz = session;
   activeQuizCallback = onResult;
@@ -2430,7 +2438,8 @@ function syncQuizQuestionState() {
     }
     quizState.quality = '';
   } else {
-    quizState.actionLabel = activeQuiz.actionLabel;
+    const pit = activePitStop();
+    quizState.actionLabel = pit ? `${activeQuiz.actionLabel} • ${pit.questionsLeft} LEFT` : activeQuiz.actionLabel;
     quizState.correctStreak = activeQuiz.correctStreak;
     quizState.requiredStreak = activeQuiz.requiredStreak;
     quizState.partName = activeQuiz.partName;
@@ -2532,6 +2541,7 @@ function closeSkillCheckQuiz() {
   if (shouldGoHome) {
     sendHomeAtMidnight({ fromQuiz: true });
   }
+  finishPitStopIfSpent();
   if (pendingToolBreak) {
     openToolBrokenModal(brokenToolName);
   }
@@ -2557,7 +2567,12 @@ async function handleQuizAnswer(choiceIdx) {
 
   try {
     const res = await session.submitAnswer(choiceIdx);
-    if (activeQuiz !== session) return;
+    // Counted even when the player backed out while it was being graded.
+    if (session.pitQuestionsLeft !== null) notePitQuestionsLeft(session);
+    if (activeQuiz !== session) {
+      finishPitStopIfSpent();
+      return;
+    }
     quizState.busy = false;
 
     if (res && res.player) {
@@ -2683,7 +2698,9 @@ async function handleQuizAnswer(choiceIdx) {
 
     if (res.interrupted) {
       audio.playMenuError();
-      quizState.resultNotice = 'PAST MIDNIGHT. REPAIR STOPPED. PROGRESS SAVED.';
+      quizState.resultNotice = session.tournamentId
+        ? 'OUT OF QUESTIONS. REPAIR STOPPED. PROGRESS SAVED.'
+        : 'PAST MIDNIGHT. REPAIR STOPPED. PROGRESS SAVED.';
     } else if (res.passed && res.brokeItem) {
       audio.playMenuError();
       quizState.resultNotice = res.fubar
@@ -3134,6 +3151,7 @@ function restoreRaceExtrasAfterSession() {
 }
 
 function openMainMenu({ reopenOnlineModal = false } = {}) {
+  garage.setPitStop(null);
   gateAuthOpen = false;
   gateAuthError = '';
   const wasLiveOrOnline = gameState.sessionMode === 'ONLINE' || Boolean(activeRaceSession && activeRaceSession.liveAuthority);
@@ -3207,6 +3225,7 @@ function openCareerHome({ reopenOnlineModal = false } = {}) {
 }
 
 function openInnHome({ reopenOnlineModal = false } = {}) {
+  garage.setPitStop(null);
   gateAuthOpen = false;
   gateAuthError = '';
   maybeTriggerImmediateWreckBreakage();
@@ -3967,12 +3986,11 @@ function worldStopNeedsTow() {
 }
 
 /**
- * Pause offers TOW HOME for a DEAD car anywhere, and inside the town fence (where the tow is
- * free) for any broken part. World stops use worldStopNeedsTow, so LEAVE stays LEAVE.
+ * Pause offers TOW HOME anywhere on the map for a DEAD car or any broken part. World stops use
+ * worldStopNeedsTow, so LEAVE stays LEAVE while the car still drives.
  */
 function worldPauseOffersTow() {
   if (worldDriveNeedsTow()) return true;
-  if (!worldPlayerInTownFence()) return false;
   const p2 = gameState.player2Active ? gameState.player2 : null;
   return collectBrokenPartUidsFromBuild(getWorldDriveLiveBuild()).length > 0
     || collectBrokenPartUidsFromBuild(p2 && p2.liveBuild).length > 0;
@@ -4022,13 +4040,20 @@ function timeTrialReturnNeedsTow() {
   return buildIsDead(getWorldDriveStoreBuild());
 }
 
-/** Red tow from a menu: say what it costs before the day ends. */
+/** Red tow (outside the town fence): say where it goes and what it costs first. */
 function confirmRedTow(onConfirm, lead = '') {
-  const why = timeTrialWentOob() ? 'Your car went out of bounds.' : "Your car can't be driven.";
+  let why = 'Your car has broken parts.';
+  if (timeTrialWentOob()) why = 'Your car went out of bounds.';
+  else if (worldTimeTrialReturn || worldDriveNeedsTow()) why = "Your car can't be driven.";
+  const career = playerStore.getCareer();
+  const toInn = towEndsDay(career);
+  let cost = 'The tow gets you there at 9:00 PM. ';
+  if (toInn) cost = 'It is past 9:00 PM, so the tow ends the day and you wake up at the Inn. ';
+  else if (career.softLocked) cost = '';
   openConfirmModal({
     badge: 'TOW HOME?',
-    title: 'TOW TO CEDAR VALLEY GARAGE?',
-    desc: `${lead}${why} The tow ends the day and all damage stays.`,
+    title: toInn ? 'TOW TO THE INN?' : 'TOW TO CEDAR VALLEY GARAGE?',
+    desc: `${lead}${why} ${cost}All damage stays.`,
     confirmLabel: 'TOW HOME',
     confirmVariant: 'danger',
     onConfirm,
@@ -4037,16 +4062,16 @@ function confirmRedTow(onConfirm, lead = '') {
 
 /** Pause TOW HOME on the master map (see worldPauseOffersTow): always confirmed. */
 function confirmWorldPauseTowHome() {
-  const inTown = worldPlayerInTownFence();
-  const desc = inTown
-    ? 'This tow is free and the day does not end. Parts broken in town are repaired. Parts broken outside town stay broken.'
-    : "Your car can't be driven. The tow ends the day and all damage stays.";
+  if (!worldPlayerInTownFence()) {
+    confirmRedTow(() => executeWorldTowHome());
+    return;
+  }
   openConfirmModal({
     badge: 'TOW HOME?',
     title: 'TOW TO CEDAR VALLEY GARAGE?',
-    desc,
+    desc: 'This tow is free and no time passes. Parts broken in town are repaired. Parts broken outside town stay broken.',
     confirmLabel: 'TOW HOME',
-    confirmVariant: inTown ? 'primary' : 'danger',
+    confirmVariant: 'primary',
     onConfirm: () => executeWorldTowHome(),
   });
 }
@@ -4412,12 +4437,7 @@ async function executeWorldTowHome({ inTown = worldPlayerInTownFence() } = {}) {
     const repaired = repairWorldFenceBrokenParts();
     const stayBroken = collectBrokenPartUidsFromBuild(live);
     await persistWorldBrokenParts(stayBroken);
-    // Blue tow is free and silent: no day change and nothing in tomorrow's Morning Report.
-    const tick = await flushWorldClock();
-    if (tick && tick.advancedDay) {
-      worldTowInFlight = false;
-      return;
-    }
+    // Blue tow is free and silent: no time passes and nothing goes in tomorrow's Morning Report.
     returnToGarageHub();
     if (repaired > 0) {
       notices.garage = `Towed to Cedar Valley Garage. ${repaired} part${repaired === 1 ? '' : 's'} broken in town repaired.`;
@@ -4426,21 +4446,23 @@ async function executeWorldTowHome({ inTown = worldPlayerInTownFence() } = {}) {
     worldTowInFlight = false;
     return;
   }
-  // Red tow: end the day and return to Cedar Valley Garage with all damage kept.
+  // Red tow: all damage kept. To the garage at 9:00 PM, or after that the Inn the next morning.
   const allBroken = collectBrokenPartUidsFromBuild(live);
   for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
   await persistWorldBrokenParts(allBroken);
   await persistWorldP2BrokenParts({ keepFence: true });
   const tick = await flushWorldClock();
-  // Red tow ends the day, unless the clock already rolled past midnight.
+  // Midnight on the last clock tick already started the next day: the tow passes no more time.
+  let nextDay = Boolean(tick && tick.advancedDay);
   try {
-    await playerStore.towHome(false, { endDay: !(tick && tick.advancedDay) });
+    const res = await playerStore.towHome(false, { passTime: !nextDay });
+    if (res && res.advancedDay) nextDay = true;
     garage.syncUI();
   } catch (err) {
     console.error('World tow failed', err);
   }
-  // Midnight during the tow clock already left the outing; still land at the garage.
-  returnToGarageHub();
+  if (nextDay) returnToCareerHome();
+  else returnToGarageHub();
   worldTowInFlight = false;
 }
 
@@ -6034,6 +6056,7 @@ function openGarage(fromMode) {
   if (!requireLoggedIn()) return;
   returnModeFromGarage = fromMode;
   const viewOnly = fromMode === 'PAUSED' || Boolean(gameState.tournament);
+  garage.setPitStop(null);
   gameState.mode = 'GARAGE';
   garageInspectorLocked = false;
   menuNav.garageZone = viewOnly ? 'RADIAL' : 'FLEET';
@@ -6062,6 +6085,138 @@ function openGarage(fromMode) {
   syncUICanvasVisibility();
 }
 
+/** Remember the pit stop a settled tournament round opened (never reopening a finished one). */
+function noteTournamentPitStop(t, receipt) {
+  if (!t || !receipt || !receipt.pitStop) return;
+  const round = receipt.round + 1;
+  if (t.pitStop && t.pitStop.round === round) return;
+  t.pitStop = { ...receipt.pitStop, round };
+}
+
+function notePitQuestionsLeft(session) {
+  const t = gameState.tournament;
+  if (t && t.pitStop && t.tournamentId === session.tournamentId) t.pitStop.questionsLeft = session.pitQuestionsLeft;
+}
+
+/** The pit stop whose garage is open right now, or null. */
+function activePitStop() {
+  return garage.isPitStop() ? (gameState.tournament && gameState.tournament.pitStop) || null : null;
+}
+
+function finishPitStopIfSpent() {
+  const pit = activePitStop();
+  if (pit && pit.questionsLeft <= 0) finishTournamentPitStop();
+}
+
+/**
+ * Temporary garage between two tournament rounds: only the race inventory, and a set number of
+ * questions. BACK or the last question ends it (finishTournamentPitStop).
+ */
+function openTournamentPitStop() {
+  const t = gameState.tournament;
+  if (!t || !t.pitStop || !t.pitStop.open) return;
+  const pool = currentRacePool();
+  t.pitStop.standings = finishData;
+  garage.setViewOnly(false);
+  garage.setPitStop({
+    buildIdx: playerStore.getActiveIndex(),
+    buildIds: pool ? pool.buildIds : null,
+    parts: () => pitStopParts(playerCargoState(), currentRacePool()),
+  });
+  returnModeFromGarage = 'FINISHED';
+  gameState.mode = 'GARAGE';
+  garageInspectorLocked = false;
+  menuNav.garageZone = 'FLEET';
+  menuNav.garageFleetDock = false;
+  menuNav.garageRadialIdx = Math.max(0, GARAGE_RADIAL_SLOTS.findIndex((s) => s.key === garage.selectedSlotKey));
+  menuNav.garageInspIdx = 0;
+  notices.garage = `PIT STOP: ${t.pitStop.questionsLeft} QUESTIONS, THEN PIT GIRL FIXES 1 PART`;
+  menuUI.resetScroll('garageInspector');
+  garage.syncUI();
+  syncUICanvasVisibility();
+  audio.playMenuSelect();
+}
+
+/** Pit Girl fixes her part, then the standings come back with the cars checked for the next round. */
+async function finishTournamentPitStop() {
+  const t = gameState.tournament;
+  const pit = t && t.pitStop;
+  if (!pit || !pit.open || pit.finishing) return;
+  pit.finishing = true;
+  notices.garage = 'PIT GIRL IS FINISHING UP...';
+  let res = null;
+  try {
+    res = await postJsonWithTimeout('/api/races/tournament/pit-stop/finish', { tournamentId: t.tournamentId });
+  } catch (err) {
+    console.error('[PitStop] network error:', err);
+  }
+  pit.finishing = false;
+  if (gameState.tournament !== t) return;
+  if (!res || !res.ok || !res.data || !res.data.nextDescriptor) {
+    if (res && res.status === 401) openFormbarLogin({ fallbackToRedirect: false });
+    notices.garage = `${(res && res.data && res.data.error) || 'Could not reach the server.'} Press BACK to try again.`;
+    audio.playMenuError();
+    return;
+  }
+  pit.open = false;
+  t.nextDescriptor = res.data.nextDescriptor;
+  garage.setPitStop(null);
+  if (res.data.player) playerStore.applyServerState(res.data.player);
+  garage.syncUI();
+  notices.garage = '';
+
+  const fixed = pitGirlNameFrom(res.data);
+  const broken = tournamentBrokenPartNames();
+  const nextMap = (t.maps || MAPS)[pit.round];
+  finishData = {
+    ...pit.standings,
+    subtitle: [
+      fixed ? `Pit Girl fixed your ${fixed}!` : '',
+      broken.length > 0 ? `Still broken: ${broken.join(', ')}` : `Next: ${nextMap ? nextMap.name : 'Next Race'}`,
+    ].filter(Boolean).join('  •  '),
+    buttons: tournamentStandingsButtons(t, pit.round),
+  };
+  pit.standings = null;
+  gameState.mode = 'FINISHED';
+  menuNav.finishIdx = 0;
+  menuNav.finishRow = 0;
+  syncUICanvasVisibility();
+  if (fixed) audio.playMenuSuccess();
+}
+
+/** Parts still broken on the cars about to race. */
+function tournamentBrokenPartNames() {
+  const p2 = gameState.player2Active ? playerStore.getBuilds()[gameState.player2BuildIdx] : null;
+  return [playerStore.getActiveBuild(), p2].flatMap((build, i) => (build
+    ? getAllInstalledParts(build).filter((p) => p && p.broken).map((p) => resultPartName(p, p2 ? i + 1 : undefined))
+    : []));
+}
+
+/** Standings buttons between rounds. Cars are only checked once the pit stop is over. */
+function tournamentStandingsButtons(t, nextRoundIdx) {
+  const quit = { label: 'QUIT TOURNAMENT', variant: 'danger', onClick: () => requestQuitTournament() };
+  if (t.pitStop && t.pitStop.open && t.pitStop.round === nextRoundIdx) {
+    return [{ label: 'NEXT', variant: 'active', onClick: () => openTournamentPitStop() }, quit];
+  }
+  const carsReady = tournamentCarsReady();
+  const canStart = carsReady && Boolean(t.nextDescriptor && t.nextDescriptor.round === nextRoundIdx);
+  const buttons = [];
+  if (!carsReady && canCoverTournamentCars()) {
+    buttons.push({
+      label: 'CHOOSE VEHICLE',
+      variant: 'secondary',
+      onClick: () => promptTournamentBackupVehicle(t, nextRoundIdx),
+    });
+  }
+  buttons.push({
+    label: 'NEXT RACE',
+    variant: 'active',
+    disabled: !canStart,
+    onClick: canStart ? () => startTournamentRound(nextRoundIdx) : null,
+  }, quit);
+  return buttons;
+}
+
 function openFaceSpaceInspectGarage(listing) {
   if (!listing || !listing.build) return;
   returnModeFromGarage = 'FACEPLACE';
@@ -6078,6 +6233,10 @@ function openFaceSpaceInspectGarage(listing) {
 }
 
 function closeGarage() {
+  if (garage.isPitStop()) {
+    finishTournamentPitStop();
+    return;
+  }
   menuUI.commitBuildNameEdit();
   const wasRepair = Boolean(gameState.shopRepair);
   gameState.shopRepair = false;
@@ -6769,18 +6928,9 @@ function resultPartName(part, playerNum = part && part.playerNum) {
   return name && playerNum ? `P${playerNum} ${name}` : (name || '');
 }
 
-function spareSwapNamesFrom(swaps) {
-  if (!Array.isArray(swaps)) return [];
-  return swaps.map((sw) => sw && resultPartName(sw.installed, sw.playerNum)).filter(Boolean);
-}
-
-/** What Pit Girl fixed this round: one part per car. */
+/** What Pit Girl fixed at the pit stop: one part per car. */
 function pitGirlNameFrom(result) {
-  if (!result) return '';
-  const parts = Array.isArray(result.pitGirlRepairedParts) && result.pitGirlRepairedParts.length > 0
-    ? result.pitGirlRepairedParts
-    : [result.pitGirlRepairedPart];
-  return parts.map((part) => resultPartName(part)).filter(Boolean).join(' and ');
+  return ((result && result.pitGirlRepairedParts) || []).map((part) => resultPartName(part)).filter(Boolean).join(' and ');
 }
 
 /** Race-ready backups for the current tournament: limited to the race pool for POI tournaments. */
@@ -6940,6 +7090,7 @@ const endlessDrive = {
   overlay: true,
   streamer: null,
   startId: 'straight',
+  seed: null, // null = a new road every drive
   syncing: false,
 };
 
@@ -6980,12 +7131,12 @@ async function loadEndlessWorld(startId, weatherId) {
   const id = getStarterChunkDef(startId) ? startId : 'straight';
   endlessDrive.startId = id;
   endlessDrive.streamer = new ChunkStreamer({
-    seed: 1337,
+    seed: endlessDrive.seed ?? 1 + Math.floor(Math.random() * 0xfffffffe),
     startId: id,
     tryLoad: true,
     weatherId: weatherId || 'clear',
   });
-  await endlessDrive.streamer.start(256, 96);
+  await endlessDrive.streamer.start(SOCKET_CENTER, 96);
   const track = endlessDrive.streamer.track;
   endlessDrive.streamer.setWeather(weatherId || 'clear');
   gameState.currentMap = { ...ENDLESS_MAP };
@@ -7023,7 +7174,7 @@ function placeOnEndlessStart() {
   const r = gameState.player;
   const track = gameState.track;
   if (!r || !track) return false;
-  r.x = 256;
+  r.x = SOCKET_CENTER;
   r.y = 96;
   r.heading = Math.PI / 2;
   r.visualYaw = 0;
@@ -7053,10 +7204,13 @@ function runEndlessCommand(cmd, args) {
   if (provingGroundBusy()) return 'Leave the current race first (endless driving runs as Practice only).';
   const startId = query.toLowerCase();
   if (!getStarterChunkDef(startId)) return `Unknown chunk ${startId}. ENDLESS LIST shows them.`;
+  const seed = args[1] == null ? null : Number(args[1]);
+  if (seed !== null && !(Number.isInteger(seed) && seed > 0 && seed <= 0xffffffff)) return 'The seed is a whole number above 0.';
   endlessDrive.startId = startId;
+  endlessDrive.seed = seed;
   startPractice(gameState.weather || 'clear', { ...ENDLESS_MAP, startChunkId: startId }).then(() => {
     placeOnEndlessStart();
-    devConsole.log(`Endless driving in ${startId}`, 'ok');
+    devConsole.log(`Endless driving in ${startId}, seed ${endlessDrive.streamer.seed}`, 'ok');
   }).catch((err) => devConsole.log(err && err.message ? err.message : String(err), 'err'));
   return `Loading endless ${startId}...`;
 }
@@ -8584,7 +8738,7 @@ function requestForfeitTournamentRound() {
     badge: 'FORFEIT ROUND?',
     rightPill: `RD ${(t.round || 0) + 1}/${t.totalRounds}`,
     title: `FORFEIT ${mapName}?`,
-    desc: 'Retire from this round with a DNF (0 PTS). Spares in your race inventory swap in, then Pit Girl fixes 1 broken part before the next round.',
+    desc: 'Retire from this round with a DNF (0 PTS). You still get the garage before the next race, then Pit Girl fixes 1 broken part.',
     confirmLabel: 'FORFEIT',
     confirmVariant: 'danger',
     onConfirm: () => { forfeitTournamentRound(); },
@@ -8877,8 +9031,6 @@ async function showFinishScreen(sortedRacers) {
     errorCode = '',
     onRetry = null,
     brokenNames = [],
-    pitGirlRepairedName = '',
-    spareSwapNames = [],
     facePlaceSaleSummary = '',
     serverTTRes = null,
     serverTournRes = null,
@@ -8893,11 +9045,6 @@ async function showFinishScreen(sortedRacers) {
     const brokenSummary = brokenNames.length > 0
       ? `Broken parts (remove in Garage to repair): ${brokenNames.join(', ')}`
       : '';
-    const pitGirlSummary = [
-      spareSwapNames.length > 0 ? `Swapped in spare ${spareSwapNames.join(', ')}` : '',
-      pitGirlRepairedName ? `Pit Girl fixed your ${pitGirlRepairedName}!` : '',
-    ].filter(Boolean).join('  •  ');
-
     let badge = 'FINISH';
     let rankTitle = 'FINISH';
     let subtitle = '';
@@ -9175,12 +9322,8 @@ async function showFinishScreen(sortedRacers) {
           subtitle = skipExtrapolation
             ? 'Simulating the rest of the field and saving your DNF...'
             : 'Footage being reviewed by the judges...';
-        } else if (pitGirlSummary && brokenSummary) {
-          subtitle = `${pitGirlSummary}  •  ${brokenSummary}`;
-        } else if (pitGirlSummary) {
-          subtitle = `${pitGirlSummary}  •  Next: ${cupMaps[t.round + 1].name}`;
-        } else if (brokenSummary) {
-          subtitle = brokenSummary;
+        } else if (brokenNames.length > 0) {
+          subtitle = `Broken: ${brokenNames.join(', ')}  •  Press NEXT for the garage`;
         } else {
           subtitle = `Next: ${cupMaps[t.round + 1].name}  •  Payouts at Tournament End`;
         }
@@ -9239,7 +9382,7 @@ async function showFinishScreen(sortedRacers) {
         tournamentRaceResults = {
           badge: `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • RACE RESULTS`,
           rankTitle: raceRankTitle,
-          subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}${pitGirlSummary ? `  •  ${pitGirlSummary}` : ''}${isVerifying ? (skipExtrapolation ? '  •  SIMULATING THE REST OF THE FIELD...' : '  •  UNVERIFIED') : '  •  Press NEXT for Tournament Standings'}`,
+          subtitle: `${gameState.currentMap.name}${hasExtrapolated ? '  •  ~ SIMULATED' : ''}${isVerifying ? (skipExtrapolation ? '  •  SIMULATING THE REST OF THE FIELD...' : '  •  UNVERIFIED') : '  •  Press NEXT for Tournament Standings'}`,
           rows: raceRows,
           buttons: [
             {
@@ -9264,12 +9407,6 @@ async function showFinishScreen(sortedRacers) {
           { label: 'SAVING...', variant: 'secondary', disabled: true, onClick: null },
         ];
       } else {
-        const nextRoundIdx = t.round + 1;
-        const carsReady = tournamentCarsReady();
-        const needsBackupOrRepair = !carsReady && !isFinalRound;
-        const canContinueWithBackup = needsBackupOrRepair && canCoverTournamentCars();
-        const hasNextDescriptor = Boolean(t.nextDescriptor && t.nextDescriptor.round === nextRoundIdx);
-
         if (isFinalRound) {
           buttons = [
             {
@@ -9282,25 +9419,7 @@ async function showFinishScreen(sortedRacers) {
             },
           ];
         } else {
-          buttons = [];
-          if (needsBackupOrRepair && canContinueWithBackup) {
-            buttons.push({
-              label: 'CHOOSE VEHICLE',
-              variant: 'secondary',
-              onClick: () => promptTournamentBackupVehicle(t, nextRoundIdx),
-            });
-          }
-          buttons.push({
-            label: 'NEXT RACE',
-            variant: 'active',
-            disabled: !carsReady || !hasNextDescriptor,
-            onClick: (carsReady && hasNextDescriptor) ? () => startTournamentRound(nextRoundIdx) : null,
-          });
-          buttons.push({
-            label: 'QUIT TOURNAMENT',
-            variant: 'danger',
-            onClick: () => requestQuitTournament(),
-          });
+          buttons = tournamentStandingsButtons(t, t.round + 1);
         }
       }
     } else if (gameState.sessionMode === 'CONTEST' && gameState.contest) {
@@ -9472,8 +9591,6 @@ async function showFinishScreen(sortedRacers) {
       : (sess && sess.liveAuthority && sess.liveError
         ? 'RETRYABLE_ERROR'
         : (needsServerVerify ? 'VERIFYING' : null)));
-  const livePitGirlName = pitGirlNameFrom(sess?.liveReceipt);
-  const liveSpareSwapNames = spareSwapNamesFrom(sess?.liveReceipt?.spareSwaps);
   const liveBrokenNames = Array.isArray(sess?.liveReceipt?.brokenParts) && sess.liveReceipt.brokenParts.length > 0
     ? sess.liveReceipt.brokenParts.map((bp) => resultPartName(bp))
     : brokenNames;
@@ -9497,8 +9614,6 @@ async function showFinishScreen(sortedRacers) {
     serverContestRes: sess && sess.liveReceipt && gameState.sessionMode === 'CONTEST' ? sess.liveReceipt : null,
     serverTournRes: sess && sess.liveReceipt && gameState.sessionMode === 'TOURNAMENT' ? sess.liveReceipt : null,
     brokenNames: liveBrokenNames,
-    pitGirlRepairedName: livePitGirlName,
-    spareSwapNames: liveSpareSwapNames,
   });
   if (initialPayloads.tournamentRaceResults && !(sess && sess.autoOpenStandings)) {
     finishData = initialPayloads.tournamentRaceResults;
@@ -9693,8 +9808,6 @@ async function showFinishScreen(sortedRacers) {
       if (Array.isArray(rawBody.brokenParts)) {
         brokenNames = rawBody.brokenParts.map((bp) => resultPartName(bp));
       }
-      const pitGirlRepairedName = pitGirlNameFrom(rawBody);
-      const spareSwapNames = spareSwapNamesFrom(rawBody.spareSwaps);
       const facePlaceSaleSummary = formatSaleSummary(rawBody.facePlaceSales);
 
       if (needsTTVerify && Array.isArray(rawBody.board)) {
@@ -9717,6 +9830,7 @@ async function showFinishScreen(sortedRacers) {
           if (rawBody.nextSeed != null) t.seed = rawBody.nextSeed;
           if (rawBody.nextIsRain != null) t.isRain = Boolean(rawBody.nextIsRain);
           if (rawBody.nextDescriptor) t.nextDescriptor = rawBody.nextDescriptor;
+          noteTournamentPitStop(t, rawBody);
         }
       }
 
@@ -9730,8 +9844,6 @@ async function showFinishScreen(sortedRacers) {
       const verifiedPayloads = buildFinishPayloads({
         verificationStatus: verifiedStatus,
         brokenNames,
-        pitGirlRepairedName,
-        spareSwapNames,
         facePlaceSaleSummary,
         serverTTRes: needsTTVerify ? rawBody : null,
         serverTournRes: needsTournVerify ? rawBody : null,
@@ -10639,10 +10751,11 @@ const menuNav = {
 
 /** DOCK button is drawn in the garage fleet row (mirrors canvas-ui `!viewOnly && !fpListing`). */
 function isGarageDockAvailable() {
-  return !garage.isViewOnly() && !garage.getInspectedListing();
+  return !garage.isViewOnly() && !garage.getInspectedListing() && !garage.isPitStop();
 }
 
 function getGarageRadialCount() {
+  if (garage.isPitStop()) return GARAGE_RADIAL_SLOTS.length;
   return (!garage.isViewOnly() || garage.isFaceSpaceInspect())
     ? GARAGE_RADIAL_SLOTS.length + 1
     : GARAGE_RADIAL_SLOTS.length;
@@ -10659,7 +10772,7 @@ function getGarageInspectorIds() {
     ids.push(`garage-insp-remove-${i}`);
     if (inst && inst.broken) ids.push(`garage-insp-repair-${i}`);
   });
-  const inv = playerStore.getInventoryForSlot(slotKey);
+  const inv = garage.getLoosePartsForSlot(slotKey);
   inv.forEach((_, i) => ids.push(`garage-insp-inv-${i}`));
   return ids;
 }
@@ -11533,7 +11646,8 @@ function runMenuPadActions(pads) {
       handleMenuBack();
     }
   } else if (m === 'GARAGE') {
-    const buildCount = playerStore.getBuilds().length;
+    const fleet = garage.getFleetIndices();
+    const buildCount = fleet.length;
     const inspIds = getGarageInspectorIds();
 
     if (menuNav.garageZone === 'FLEET') {
@@ -11541,7 +11655,7 @@ function runMenuPadActions(pads) {
       const dockAvail = isGarageDockAvailable();
       if (!dockAvail) menuNav.garageFleetDock = false;
       const posCount = buildCount + (dockAvail ? 1 : 0);
-      const curPos = menuNav.garageFleetDock ? buildCount : garage.getDisplayedBuildIndex();
+      const curPos = menuNav.garageFleetDock ? buildCount : fleet.indexOf(garage.getDisplayedBuildIndex());
       let step = 0;
       if (nav.left) step = -1;
       else if (nav.right || nav.down) step = 1;
@@ -11551,8 +11665,8 @@ function runMenuPadActions(pads) {
           menuNav.garageFleetDock = true;
         } else {
           menuNav.garageFleetDock = false;
-          if (nextPos !== garage.getDisplayedBuildIndex()) {
-            garage.selectDisplayedBuild(nextPos);
+          if (fleet[nextPos] !== garage.getDisplayedBuildIndex()) {
+            garage.selectDisplayedBuild(fleet[nextPos]);
             menuUI.resetScroll('garageInspector');
           }
         }
@@ -13354,6 +13468,8 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     hubSpot: currentHubSpot(),
     hubActions: gameState.mode === 'GARAGE_HUB' ? hubActionsForRoom(gameState.hubRoom || 'main') : [],
     innActions: gameState.mode === 'INN_HUB' ? innMainSpots() : [],
+    innTvWeather: gameState.mode === 'INN_HUB' ? innTvWeatherId(playerStore.getCareer()) : null,
+    innGuests: gameState.mode === 'INN_HUB' ? innGuestsTonight(playerStore.getCareer(), currentUser.userId ?? currentUser.username) : [],
     shopProfile: getShopProfile(shopProfileId),
     worldStop: buildWorldStopView(),
     dock: buildDockView(),
@@ -13408,19 +13524,21 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     displayedBuildIdx: garage.getDisplayedBuildIndex(),
     selectedSlotKey: garage.selectedSlotKey,
     garageInspectorLocked,
-    garageSpace: playerStore.getGarageSpaceInfo(),
-    inventoryCount: playerStore.getInventory().length,
-    mechanicTools: listOwnedMechanicTools(playerStore.inventory),
-    getSlotInvCount: (slotKey) => playerStore.getInventoryForSlot(slotKey).length,
-    getSlotInventory: (slotKey) => playerStore.getInventoryForSlot(slotKey),
+    garageFleetIdxs: garage.getFleetIndices(),
+    pitQuestionsLeft: activePitStop() ? activePitStop().questionsLeft : null,
+    garageSpace: garage.isPitStop() ? null : playerStore.getGarageSpaceInfo(),
+    inventoryCount: garage.getLooseParts().length,
+    mechanicTools: listOwnedMechanicTools(garage.isPitStop() ? garage.getLooseParts() : playerStore.inventory),
+    getSlotInvCount: (slotKey) => garage.getLoosePartsForSlot(slotKey).length,
+    getSlotInventory: (slotKey) => garage.getLoosePartsForSlot(slotKey),
     garageNotice: notices.garage,
     fpActiveTab,
     fpListings: marketplace.getFaceSpaceListings(),
     listedBuilds: playerStore.getListedBuilds(),
     bareBuilds: playerStore.getBareUnlistedBuilds(),
     unlistedBuildCount: playerStore.getBuilds().filter((b) => !b.listedForSale).length,
-    listedParts: playerStore.getListedParts(),
-    inventory: playerStore.getInventory(),
+    listedParts: garage.isPitStop() ? [] : playerStore.getListedParts(),
+    inventory: garage.getLooseParts(),
     fpNotice: notices.fp,
     rfQuality,
     rfCategory,

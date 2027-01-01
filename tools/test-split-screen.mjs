@@ -126,6 +126,7 @@ try {
   }
 
   // --- Both cars keep their damage on a forfeit ---
+  await setCareerDay(db, 1, 'contest');
   const c2 = await contest('split-2');
   assert.equal(c2.ok, true, c2.error);
   {

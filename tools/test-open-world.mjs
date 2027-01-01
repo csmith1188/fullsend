@@ -20,7 +20,8 @@ import {
   unloadCargo,
   listContainers,
   getRacePool,
-  applyRaceInventorySpareSwaps,
+  pitStopParts,
+  stowInRacePool,
   isPitGirlTowLocked,
   PIT_GIRL_TOW_KEY,
 } from '../public/src/cargo.js';
@@ -167,22 +168,27 @@ const pool2 = getRacePool(state, { homeBuildIds: ['tow', 'p2home'] });
 assert.ok(pool2.buildIds.has('p2home') && pool2.buildIds.has('race') && pool2.buildIds.has('tow'));
 assert.ok(pool2.containerKeys.includes('b:p2home') && pool2.containerKeys.includes('p:trail'));
 
-// Spare swap: best quality, then best price; broken part takes the spare's spot.
-const brokenTire = { uid: 'bt', partId: 'tires_28', quality: 'STANDARD', broken: true };
-const swapBuild = { id: 'sw', name: 'SW', chassisId: 'truck', chassisQuality: 'STANDARD', parts: { tires: brokenTire } };
-const swapState = {
-  builds: [swapBuild],
+// Pit stop: only parts in the pool's containers, and a removed part always finds a place in it.
+const pitState = {
+  builds: [{ id: 'sw', name: 'SW', chassisId: 'truck', chassisQuality: 'STANDARD', parts: {} }],
   inventory: [
-    { uid: 's_std', partId: 'tires_28', quality: 'STANDARD', broken: false, stowedIn: 'b:sw' },
-    { uid: 's_high', partId: 'tires_28', quality: 'HIGH', broken: false, stowedIn: PIT_GIRL_TOW_KEY },
-    { uid: 's_home', partId: 'tires_28', quality: 'HIGH', broken: false },
+    { uid: 'bed', partId: 'tires_28', quality: 'STANDARD', broken: false, stowedIn: 'b:sw' },
+    { uid: 'tow', partId: 'tires_28', quality: 'HIGH', broken: true, stowedIn: PIT_GIRL_TOW_KEY },
+    { uid: 'home', partId: 'tires_28', quality: 'HIGH', broken: false },
   ],
 };
-const swapRes = applyRaceInventorySpareSwaps(swapState, 'sw', ['b:sw', PIT_GIRL_TOW_KEY]);
-assert.equal(swapRes.swaps.length, 1);
-assert.equal(swapBuild.parts.tires.uid, 's_high');
-assert.equal(swapState.inventory.find((p) => p.uid === 'bt').stowedIn, PIT_GIRL_TOW_KEY);
-assert.equal(swapState.inventory.length, 3, 'Swap is one-for-one');
+const pitPool = getRacePool(pitState, { homeBuildId: 'sw', includeTow: true });
+const bench = pitStopParts(pitState, pitPool);
+assert.deepEqual(bench.map((p) => p.uid), ['bed', 'tow']);
+assert.ok(bench.every((p) => !p.stowedIn), 'Race inventory reads as loose parts');
+assert.equal(pitState.inventory[0].stowedIn, 'b:sw', 'The save keeps its cargo places');
+for (let i = 0; i < 20; i++) {
+  const part = { uid: `r${i}`, partId: 'tires_28', quality: 'LOW', broken: true };
+  stowInRacePool(pitState, part, pitPool);
+  pitState.inventory.push(part);
+}
+assert.equal(pitState.inventory.filter((p) => p.stowedIn === 'b:sw').length, 4, 'The bed fills first and never overflows');
+assert.ok(pitState.inventory.slice(3).every((p) => pitPool.containerKeys.includes(p.stowedIn)));
 
 const preview = tradeUpPreview([
   { quality: 'LOW' },

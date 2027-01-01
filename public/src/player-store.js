@@ -185,11 +185,11 @@ export class PlayerStore {
     return data;
   }
 
-  /** Log an open-world tow; `endDay` also ends the day (red tow). */
-  async towHome(inTown, { endDay = false } = {}) {
+  /** Record an open-world tow; `passTime` runs the clock to 9:00 PM, or to the next day after that. */
+  async towHome(inTown, { passTime = false } = {}) {
     const data = await apiJson('/api/career/tow', {
       method: 'POST',
-      body: JSON.stringify({ inTown: Boolean(inTown), endDay: Boolean(endDay) }),
+      body: JSON.stringify({ inTown: Boolean(inTown), passTime: Boolean(passTime) }),
     });
     if (data && data.player) this.applyServerState(data.player, { force: true });
     return data;

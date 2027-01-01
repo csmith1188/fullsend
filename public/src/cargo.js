@@ -14,10 +14,6 @@ import {
   getInstalledPartsForSlot,
   isBuildBare,
   computeBuildStats,
-  ALL_SLOTS,
-  checkPartRequirements,
-  getRainforestPrice,
-  isToolPart,
   getPartWeight,
 } from './parts-data.js';
 import { clockMinutes } from './career-calendar.js';
@@ -430,77 +426,34 @@ export function getRacePool(state, { homeBuildIds = null, homeBuildId = null, in
   return { containerKeys, buildIds };
 }
 
-function partSortPrice(inst) {
-  const def = PARTS_CATALOG[inst.partId];
-  return def ? getRainforestPrice(def.baseCost, inst.quality) : 0;
+/** Questions a player gets in the temporary garage between two tournament rounds. */
+export const PIT_STOP_QUESTIONS = 8;
+
+/**
+ * Loose parts a pit stop can use: everything in the race pool's containers, copied without
+ * `stowedIn` so the garage and tool helpers treat them as on the bench. Without a pool (a
+ * tournament not started at a track POI) it is the garage's own loose parts.
+ */
+export function pitStopParts(state, pool) {
+  const loose = ((state && state.inventory) || []).filter((p) => p && !p.listedForSale);
+  if (!pool) return loose.filter((p) => !p.stowedIn);
+  const keys = new Set(pool.containerKeys);
+  return loose
+    .filter((p) => keys.has(p.stowedIn) && !isTrailerDef(PARTS_CATALOG[p.partId]))
+    .map((p) => ({ ...p, stowedIn: null }));
 }
 
 /**
- * Swap broken installed parts on `buildId` for intact spares stowed in `containerKeys`.
- * Highest quality first, then highest price. The broken part takes the spare's cargo spot.
- * @returns {{ swaps: object[], changed: boolean }}
+ * Put a part taken off at a pit stop into the race pool: the first container with room. When all
+ * are full it goes on the last one (the Pit Girl Tow) anyway, so a full load never blocks a change.
  */
-export function applyRaceInventorySpareSwaps(state, buildId, containerKeys = []) {
-  const swaps = [];
-  const build = state && Array.isArray(state.builds)
-    ? state.builds.find((b) => b && b.id === buildId)
-    : null;
-  if (!build || !build.parts || !Array.isArray(state.inventory)) return { swaps, changed: false };
-  const keySet = new Set(containerKeys || []);
-  if (keySet.size === 0) return { swaps, changed: false };
-
-  const trySwap = (slotKey, broken, place) => {
-    const others = getAllInstalledParts(build).filter((p) => p && p !== broken);
-    const candidates = state.inventory.filter((p) => {
-      if (!p || p.broken || p.listedForSale || !p.stowedIn || !keySet.has(p.stowedIn)) return false;
-      const def = PARTS_CATALOG[p.partId];
-      if (!def || def.slot !== slotKey) return false;
-      if (isTrailerDef(def) || isCrateDef(def) || isToolPart(def)) return false;
-      if (others.some((o) => o.partId === p.partId)) return false;
-      return checkPartRequirements(def, build, p.quality).ok;
-    });
-    if (candidates.length === 0) return;
-    candidates.sort((a, b) => {
-      const qa = QUALITY_RANK[a.quality] ?? 1;
-      const qb = QUALITY_RANK[b.quality] ?? 1;
-      if (qb !== qa) return qb - qa;
-      return partSortPrice(b) - partSortPrice(a);
-    });
-    const spare = candidates[0];
-    const fromKey = spare.stowedIn;
-    const invIdx = state.inventory.indexOf(spare);
-    state.inventory.splice(invIdx, 1);
-    delete spare.stowedIn;
-    place(spare);
-    broken.stowedIn = fromKey;
-    state.inventory.push(broken);
-    const spareDef = PARTS_CATALOG[spare.partId];
-    const brokenDef = PARTS_CATALOG[broken.partId];
-    swaps.push({
-      slotKey,
-      removed: { uid: broken.uid, partId: broken.partId, name: brokenDef ? brokenDef.name : broken.partId },
-      installed: {
-        uid: spare.uid,
-        partId: spare.partId,
-        name: spareDef ? spareDef.name : spare.partId,
-        quality: spare.quality,
-      },
-    });
-  };
-
-  for (const slot of ALL_SLOTS) {
-    const val = build.parts[slot.key];
-    if (!val) continue;
-    if (Array.isArray(val)) {
-      for (let i = 0; i < val.length; i++) {
-        const inst = val[i];
-        if (inst && inst.broken) trySwap(slot.key, inst, (spare) => { val[i] = spare; });
-      }
-    } else if (val.broken) {
-      trySwap(slot.key, val, (spare) => { build.parts[slot.key] = spare; });
-    }
-  }
-  return { swaps, changed: swaps.length > 0 };
+export function stowInRacePool(state, part, pool) {
+  const keys = pool.containerKeys;
+  const roomy = keys.find((key) => {
+    const container = findContainer(state, key);
+    return container && cargoUsed(state, key) + PART_CARGO_COST <= container.capacity;
+  });
+  part.stowedIn = roomy || keys[keys.length - 1];
 }
 
 export function tradeUpPreview(parts) {

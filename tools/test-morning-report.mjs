@@ -5,6 +5,8 @@ import {
   sanitizeCareer,
   LATE_NIGHT_MORNING_HOUR,
   DAY_START_HOUR,
+  TOW_ARRIVAL_HOUR,
+  towEndsDay,
   WEATHER_FORECAST_VERSION,
   calendarHasDelivery,
   calendarWeatherId,
@@ -15,6 +17,7 @@ import {
   advanceCareerMinutesOnState,
   deliverDueShipmentsToState,
   recordTowOnState,
+  applyTowOnState,
 } from '../server/player-service.mjs';
 
 // Daily rain is a random roll, so the general checks ignore it (covered separately below).
@@ -111,6 +114,68 @@ const allKinds = (state) => (state.career.morningReport?.events || []).map((e) =
   recordTowOnState(state, { inTown: false });
   assert.equal(kinds(state)[0], 'tow');
   assert.deepEqual(state.career.dayLog, []);
+}
+
+// Tows: garage at 9:00 PM, the Inn the next day when later than that, and free of time in town.
+{
+  assert.equal(TOW_ARRIVAL_HOUR, 21);
+  const at = (hour, minute = 0) => {
+    const state = makeDefaultPlayerSave();
+    Object.assign(state.career, { hour, minute, innHome: false });
+    return state;
+  };
+  const tow = (state, opts) => {
+    const res = applyTowOnState(state, { passTime: true, ...opts });
+    const { day, hour, minute } = state.career;
+    return { advancedDay: Boolean(res.advancedDay), day, hour, minute };
+  };
+  const towEvent = (state) => (state.career.morningReport?.events || []).find((e) => e.kind === 'tow');
+
+  // At or before 9:00 PM: same day, 9:00 PM, still at the garage, reported tomorrow.
+  for (const [h, m] of [[6, 0], [14, 25], [20, 59], [21, 0]]) {
+    const state = at(h, m);
+    assert.equal(towEndsDay(state.career), false);
+    assert.deepEqual(tow(state), { advancedDay: false, day: 1, hour: 21, minute: 0 }, `towed at ${h}:${m}`);
+    assert.equal(state.career.innHome, false);
+    advanceCareerDayOnState(state);
+    assert.match(towEvent(state).text, /Cedar Valley Garage/);
+  }
+
+  // After 9:00 PM: next morning at the Inn. Past midnight also sleeps in.
+  for (const [h, m, morning] of [[21, 1, DAY_START_HOUR], [23, 59, DAY_START_HOUR], [1, 30, LATE_NIGHT_MORNING_HOUR]]) {
+    const state = at(h, m);
+    assert.equal(towEndsDay(state.career), true);
+    assert.deepEqual(tow(state), { advancedDay: true, day: 2, hour: morning, minute: 0 }, `towed at ${h}:${m}`);
+    assert.equal(state.career.innHome, true);
+    assert.match(towEvent(state).text, /the Inn/);
+  }
+
+  // Inside the fence: nothing moves at any hour, and nothing is reported.
+  for (const h of [10, 23]) {
+    const state = at(h, 10);
+    assert.deepEqual(tow(state, { inTown: true }), { advancedDay: false, day: 1, hour: h, minute: 10 });
+    assert.deepEqual(state.career.dayLog, []);
+  }
+
+  // The day already rolled over on the way: the new morning's clock stays put.
+  const rolled = at(8);
+  assert.deepEqual(tow(rolled, { passTime: false }), { advancedDay: false, day: 1, hour: 8, minute: 0 });
+
+  // Soft-locked: towed to the garage, clock stopped.
+  for (const h of [10, 22]) {
+    const locked = at(h);
+    locked.career.softLocked = true;
+    assert.deepEqual(tow(locked), { advancedDay: false, day: 1, hour: h, minute: 0 });
+  }
+
+  // A shipment due today still arrives when the tow runs past noon.
+  const ship = at(10);
+  ship.career.pendingShipments = [{
+    id: 'ship1', kind: 'part', payload: makeDefaultPlayerSave().builds[0].parts.engine,
+    arriveMonth: 6, arriveDay: 1, arriveYearOffset: 0,
+  }];
+  tow(ship);
+  assert.equal(ship.career.pendingShipments.length, 0);
 }
 
 // Weather forecast: rolled 7 days out, kept across day rolls, rain day reported.

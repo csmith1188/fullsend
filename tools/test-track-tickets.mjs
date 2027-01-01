@@ -1,4 +1,4 @@
-// Practice-loop tickets: chance, cap, leave, catch-up, day-roll payout, live visits.
+// Practice-loop tickets: chance, cap, visit length, time skips, day-roll price, live visits.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -7,7 +7,13 @@ import {
   TICKET_MAX_CARS,
   ticketBuyChance,
   ticketOccupancy,
-  runTicketOpportunity,
+  rollTicketVisitMinutes,
+  settleTicketCatchUpUnlessLive,
+  TICKET_VISIT_ENTRY_MIN,
+  TICKET_VISIT_LAP_MIN,
+  TICKET_VISIT_EXIT_MIN,
+  TICKET_DROP_MIN_OBSERVED,
+  TICKET_LOOP_BRANCH,
   settleTicketMinutesOnCareer,
   payoutTrackTicketsOnCareer,
   acceptLiveTicketVisits,
@@ -20,6 +26,7 @@ import {
   advanceCareerDayOnState,
   advanceCareerMinutesOnState,
   advanceCareerHourOnState,
+  advanceCareerClockToOnState,
 } from '../server/player-service.mjs';
 import { loadServerTrack } from '../server/track-loader.mjs';
 import { createWorldSimulation, makeMinivanBuild } from '../public/src/world-drive.js';
@@ -69,40 +76,108 @@ function dayOccupancy(notoriety, price, seed = 7) {
   assert.ok(Math.abs(high - 3) < 1.0, `one $5 rise leaves average occupancy near 3 (got ${high.toFixed(2)})`);
 }
 
+// A full track turns the 8th buyer away: nobody enters, no sale, and the price will rise.
 {
-  const career = makeDefaultCareer();
-  career.notoriety = 80;
-  career.ticketPrice = 5;
-  career.ticketRng = 99;
-  career.ticketOnTrack = 0b01111111; // 7 cars
-  const before = career.ticketSold;
-  // Force every road car's buy roll by repeating until a road car exists.
-  career.ticketOnTrack = 0b01111111;
   let flagged = false;
-  for (let i = 0; i < 40 && !flagged; i++) {
-    career.ticketOnTrack = 0b01111111;
-    runTicketOpportunity(career);
-    if (career.ticketRaiseFlag) flagged = true;
+  for (let seed = 1; seed <= 40 && !flagged; seed++) {
+    const career = makeDefaultCareer();
+    career.notoriety = 80;
+    career.ticketRng = seed * 7919;
+    career.ticketOnTrack = 0b01111111; // 7 cars
+    career.ticketCars = [500, 500, 500, 500, 500, 500, 500, 1];
+    settleTicketMinutesOnCareer(career, 5, { fromHour: 10, fromMinute: 0 });
+    assert.equal(ticketOccupancy(career.ticketOnTrack), TICKET_MAX_CARS);
+    assert.equal(career.ticketSold, 0);
+    flagged = career.ticketRaiseFlag;
   }
-  assert.equal(ticketOccupancy(0b01111111), 7);
   assert.ok(flagged, 'an 8th successful roll sets the raise flag');
-  assert.ok(career.ticketSold >= before);
 }
 
+// Visits end on a 25% roll after each practice-loop lap, so they average 4 laps.
 {
-  const career = makeDefaultCareer();
-  career.notoriety = 40;
-  career.ticketRng = 3;
-  career.ticketOnTrack = 0b00000001;
-  let left = 0;
-  const trials = 400;
+  let x = 12345;
+  const rand = () => { x = (Math.imul(x, 1103515245) + 12345) >>> 0; return x / 4294967296; };
+  const trials = 4000;
+  const shortest = TICKET_VISIT_ENTRY_MIN + TICKET_VISIT_EXIT_MIN;
+  let sum = 0;
+  let oneLap = 0;
   for (let i = 0; i < trials; i++) {
-    career.ticketOnTrack = 0b00000001;
-    runTicketOpportunity(career);
-    if (!(career.ticketOnTrack & 1)) left += 1;
+    const m = rollTicketVisitMinutes(rand);
+    sum += m;
+    if (m === shortest) oneLap += 1;
   }
-  const share = left / trials;
-  assert.ok(share > 0.15 && share < 0.35, `about 25% leave after a lap (got ${share.toFixed(2)})`);
+  const mean = shortest + 3 * TICKET_VISIT_LAP_MIN;
+  assert.ok(Math.abs(oneLap / trials - 0.25) < 0.04, `about 25% leave after a lap (got ${(oneLap / trials).toFixed(2)})`);
+  assert.ok(Math.abs(sum / trials - mean) < mean * 0.06, `visits average ${mean} minutes (got ${(sum / trials).toFixed(0)})`);
+}
+
+// A time skip gives the same day however it is split: one jump, hours, or single minutes.
+{
+  const run = (chunk) => {
+    const career = makeDefaultCareer();
+    Object.assign(career, { notoriety: 40, ticketRng: 4242 });
+    for (let t = 0; t < 720; t += chunk) {
+      settleTicketMinutesOnCareer(career, chunk, { fromHour: 6 + Math.floor(t / 60), fromMinute: t % 60 });
+    }
+    return career;
+  };
+  const whole = run(720);
+  for (const chunk of [60, 1]) {
+    const split = run(chunk);
+    assert.equal(split.ticketSold, whole.ticketSold, `${chunk}-minute steps sell the same`);
+    assert.equal(split.ticketRaiseFlag, whole.ticketRaiseFlag);
+    assert.ok(Math.abs(split.ticketOccSum - whole.ticketOccSum) < 0.01);
+  }
+}
+
+// Time skips do not put everyone on the track at once.
+{
+  const days = 400;
+  let raised = 0;
+  let occ = 0;
+  let sold = 0;
+  let biggestMinute = 0;
+  for (let seed = 1; seed <= days; seed++) {
+    const d = dayOccupancy(40, 5, seed * 7919);
+    raised += d.raise ? 1 : 0;
+    occ += d.avg;
+    sold += d.sold;
+  }
+  for (let seed = 1; seed <= 40; seed++) {
+    const career = makeDefaultCareer();
+    Object.assign(career, { notoriety: 40, ticketRng: seed * 7919 });
+    for (let t = 0; t < 720; t++) {
+      const res = settleTicketMinutesOnCareer(career, 1, { fromHour: 6 + Math.floor(t / 60), fromMinute: t % 60 });
+      biggestMinute = Math.max(biggestMinute, res.sold);
+    }
+  }
+  assert.ok(raised / days < 0.2, `a skipped day at $5 rarely raises the price (got ${(raised / days).toFixed(2)})`);
+  assert.ok(raised > 0, 'a skipped day can still raise the price');
+  // The live world sim at Notoriety 40 and $5: about 3.3 cars on average and 14 tickets a day.
+  assert.ok(occ / days > 2.8 && occ / days < 4.4, `average crowd near the live one (got ${(occ / days).toFixed(2)})`);
+  assert.ok(sold / days > 11 && sold / days < 18, `tickets near the live count (got ${(sold / days).toFixed(1)})`);
+  assert.ok(biggestMinute <= 3, `buyers arrive spread out (got ${biggestMinute} in one minute)`);
+}
+
+// While the player drives, only the live world may sell or raise; the background sim may not.
+{
+  let simRaised = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const fresh = () => Object.assign(makeDefaultCareer(), { notoriety: 80, ticketRng: seed * 7919 });
+    const skip = fresh();
+    settleTicketMinutesOnCareer(skip, 720, { fromHour: 6, fromMinute: 0 });
+    if (!skip.ticketRaiseFlag) continue;
+    simRaised += 1;
+    const live = fresh();
+    settleTicketCatchUpUnlessLive(live, 720, { fromHour: 6, fromMinute: 0, liveCovered: true });
+    assert.equal(live.ticketRaiseFlag, false, 'the background sim cannot raise the price of a driven day');
+    assert.equal(live.ticketSold, 0);
+    assert.ok(live.ticketOccMin > 0, 'a driven day still counts occupancy');
+    acceptLiveTicketVisits(Object.assign(live, { hour: 12 }), 0, { realSeconds: 2, raiseFlag: true });
+    settleTicketCatchUpUnlessLive(live, 60, { fromHour: 12, fromMinute: 0, liveCovered: true });
+    assert.equal(live.ticketRaiseFlag, true, 'a full track the player saw does raise it');
+  }
+  assert.ok(simRaised > 0);
 }
 
 {
@@ -154,8 +229,8 @@ function dayOccupancy(notoriety, price, seed = 7) {
   const state = makeDefaultPlayerSave();
   state.career.hour = 20;
   state.career.ticketPrice = 10;
-  state.career.ticketOccSum = 1;
-  state.career.ticketOccMin = 1;
+  state.career.ticketOccSum = TICKET_DROP_MIN_OBSERVED;
+  state.career.ticketOccMin = TICKET_DROP_MIN_OBSERVED;
   state.career.ticketRaiseFlag = false;
   advanceCareerDayOnState(state);
   assert.equal(state.career.ticketPrice, 5, 'low occupancy drops the price $5');
@@ -166,9 +241,50 @@ function dayOccupancy(notoriety, price, seed = 7) {
   state.career.hour = 20;
   state.career.ticketPrice = 5;
   state.career.ticketOccSum = 0;
-  state.career.ticketOccMin = 10;
+  state.career.ticketOccMin = TICKET_DROP_MIN_OBSERVED;
   advanceCareerDayOnState(state);
   assert.equal(state.career.ticketPrice, 5, 'price never drops below $5');
+}
+
+// A day that was mostly not simulated says nothing about demand, so the price stays.
+{
+  const at = (hour) => {
+    const state = makeDefaultPlayerSave();
+    Object.assign(state.career, { hour, minute: 0, notoriety: 1, ticketPrice: 10 });
+    return state;
+  };
+  const early = at(6);
+  advanceCareerDayOnState(early);
+  assert.equal(early.career.ticketPrice, 10, 'ending the day at 6:00 AM keeps the price');
+
+  // Drive out to a contest in the morning; entering it jumps to 7:00 PM with sales held.
+  const race = at(6);
+  advanceCareerMinutesOnState(race, 4 * 60);
+  advanceCareerClockToOnState(race, 19, 0, { ticketRaceHold: true });
+  advanceCareerDayOnState(race);
+  assert.equal(race.career.ticketPrice, 10, 'a contest day keeps the price');
+
+  // A quiet day that was simulated to closing time does drop it.
+  const quiet = at(6);
+  advanceCareerClockToOnState(quiet, 21, 0);
+  assert.equal(quiet.career.ticketOnTrack, 0);
+  assert.equal(quiet.career.ticketCars, null, 'traffic clears at closing time');
+  advanceCareerDayOnState(quiet);
+  assert.equal(quiet.career.ticketPrice, 5, 'a quiet full day drops the price');
+  assert.equal(quiet.career.ticketSimMin, 0);
+}
+
+// Saves: the countdowns survive a round trip, and older or damaged ones start fresh.
+{
+  const career = makeDefaultCareer();
+  Object.assign(career, { notoriety: 40, ticketRng: 99 });
+  settleTicketMinutesOnCareer(career, 300, { fromHour: 6, fromMinute: 0 });
+  const saved = sanitizeCareer(JSON.parse(JSON.stringify(career)));
+  assert.deepEqual(saved.ticketCars, career.ticketCars);
+  assert.ok(Math.abs(saved.ticketSimMin - 300) < 0.01);
+  for (const bad of [undefined, 'x', [1, 2], [1, 2, 3, 4, 5, 6, 7, -1], [1, 2, 3, 4, 5, 6, 7, 'x']]) {
+    assert.equal(sanitizeCareer({ ...career, ticketCars: bad }).ticketCars, null);
+  }
 }
 
 {
@@ -187,6 +303,9 @@ function dayOccupancy(notoriety, price, seed = 7) {
   const assets = Object.fromEntries(Object.entries(data.assets).map(([k, f]) => [k, `../custom-maps/master/${f}`]));
   const track = loadServerTrack({ ...data, id: 'master', isCustom: true, assets }, false);
   assert.ok(Math.abs(track.totalLength - CEDAR_VALLEY_MAIN_LENGTH) < 2, 'cached main length matches the master spline');
+  const loopPts = track.branches[TICKET_LOOP_BRANCH].pts;
+  const loopLen = loopPts.reduce((sum, pt, i) => (i ? sum + Math.hypot(pt.x - loopPts[i - 1].x, pt.y - loopPts[i - 1].y) : 0), 0);
+  assert.ok(Math.abs(loopLen - 2627) < 80, `practice loop changed length (${loopLen.toFixed(0)}): re-measure TICKET_VISIT_*_MIN`);
   const career = makeDefaultCareer();
   career.notoriety = 60;
   career.ticketPrice = 5;

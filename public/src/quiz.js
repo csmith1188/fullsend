@@ -30,11 +30,16 @@ export class MechanicQuizSession {
     isRepair = false,
     inPlace = false,
     inventory = null,
+    tournamentId = null,
   }) {
     this.action = action;
     this.buildId = buildId;
     this.slotKey = slotKey;
     this.partUid = partUid;
+    /** Set during a pit stop between tournament rounds. */
+    this.tournamentId = tournamentId;
+    /** Pit stop questions left after the latest answer (null outside a pit stop). */
+    this.pitQuestionsLeft = null;
     this.actionLabel = actionLabel;
     this.partName = partName;
     this.quality = quality;
@@ -71,6 +76,7 @@ export class MechanicQuizSession {
         buildId: this.buildId,
         slotKey: this.slotKey,
         partUid: this.partUid,
+        ...(this.tournamentId ? { tournamentId: this.tournamentId } : {}),
       }),
     });
 
@@ -175,6 +181,7 @@ export class MechanicQuizSession {
 
     this.correctStreak = payload.correctStreak ?? this.correctStreak;
     this.requiredStreak = payload.requiredStreak ?? this.requiredStreak;
+    this.pitQuestionsLeft = payload.pitQuestionsLeft ?? this.pitQuestionsLeft;
 
     if (payload.correct) {
       if (payload.done && payload.passed) {

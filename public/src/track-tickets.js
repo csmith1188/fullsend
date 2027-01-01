@@ -20,6 +20,18 @@ export const CEDAR_VALLEY_MAIN_LENGTH = 10039.5;
 /** Career minutes for one NPC main-road lap at the 40 mph world cap (1 s = 2 min). */
 export const TICKET_LAP_CAREER_MIN =
   (CEDAR_VALLEY_MAIN_LENGTH / (WORLD_SPEED_CAP_MPH * SPEED_SCALE)) * 2;
+/**
+ * Career minutes of a practice-loop visit, measured from visiting cars in the live world
+ * sim: buying at the fork to the first line crossing, each full loop lap, and the last
+ * line crossing back out to the main road.
+ */
+export const TICKET_VISIT_ENTRY_MIN = 14;
+export const TICKET_VISIT_LAP_MIN = 61;
+export const TICKET_VISIT_EXIT_MIN = 19;
+/** The track opens empty: occupancy counts only after one main-road lap of traffic. */
+export const TICKET_WARMUP_MIN = TICKET_LAP_CAREER_MIN;
+/** Counted minutes a day needs before low occupancy may drop the price. */
+export const TICKET_DROP_MIN_OBSERVED = 240;
 export const TICKET_CHANCE_NOTORIETY = 14;
 export const TICKET_CHANCE_BASE = 1.18;
 
@@ -36,11 +48,19 @@ export function makeDefaultTicketCareer() {
     ticketOccSum: 0,
     ticketOccMin: 0,
     ticketOnTrack: 0,
-    ticketOppAcc: 0,
+    ticketSimMin: 0,
+    ticketCars: null,
     ticketRng: 1,
     ticketLiveUsed: 0,
     ticketLiveBudget: 0,
   };
+}
+
+/** Minutes until each traffic car's next event, or null when the day has not started. */
+function sanitizeTicketCars(raw) {
+  if (!Array.isArray(raw) || raw.length !== WORLD_TRAFFIC_COUNT) return null;
+  const cars = raw.map(Number);
+  return cars.every((m) => Number.isFinite(m) && m >= 0) ? cars : null;
 }
 
 export function sanitizeTicketCareer(raw) {
@@ -58,7 +78,8 @@ export function sanitizeTicketCareer(raw) {
     ticketOccSum: Math.max(0, Number(src.ticketOccSum) || 0),
     ticketOccMin: Math.max(0, Number(src.ticketOccMin) || 0),
     ticketOnTrack: onTrack,
-    ticketOppAcc: Math.max(0, Number(src.ticketOppAcc) || 0),
+    ticketSimMin: Math.max(0, Number(src.ticketSimMin) || 0),
+    ticketCars: sanitizeTicketCars(src.ticketCars),
     ticketRng: (Math.floor(Number(src.ticketRng) || 1) >>> 0) || 1,
     ticketLiveUsed: Math.max(0, Math.round(Number(src.ticketLiveUsed) || 0)),
     ticketLiveBudget: Math.max(0, Number(src.ticketLiveBudget) || 0),
@@ -123,22 +144,64 @@ function sellTicket(career) {
   career.ticketSold = Math.max(0, Math.round(Number(career.ticketSold) || 0) + 1);
 }
 
-/** One main-road lap opportunity: loop cars may leave, road cars may buy. */
-export function runTicketOpportunity(career) {
-  const chance = ticketBuyChance(career.notoriety, career.ticketPrice);
-  for (let i = 0; i < WORLD_TRAFFIC_COUNT; i++) {
-    if (isOnTrack(career, i)) {
-      if (nextRand(career) < TICKET_LEAVE_CHANCE) setOnTrack(career, i, false);
-      continue;
-    }
-    if (nextRand(career) >= chance) continue;
+/** Length of one visit: laps until the 25% leave roll hits, plus the way in and out. */
+export function rollTicketVisitMinutes(rand) {
+  let minutes = TICKET_VISIT_ENTRY_MIN + TICKET_VISIT_EXIT_MIN;
+  while (rand() >= TICKET_LEAVE_CHANCE) minutes += TICKET_VISIT_LAP_MIN;
+  return minutes;
+}
+
+/** Spread the traffic around the main road, so each car reaches the fork at its own time. */
+function seedTicketCars(career) {
+  career.ticketCars = Array.from(
+    { length: WORLD_TRAFFIC_COUNT },
+    () => nextRand(career) * TICKET_LAP_CAREER_MIN,
+  );
+}
+
+/**
+ * One car's countdown ran out. A visiting car is back on the main road and owes a full lap
+ * before the fork. A road car is at the fork: it may buy, and a buyer that finds the track
+ * full drives on and sets the raise flag.
+ */
+function runTicketCarEvent(career, idx) {
+  let next = TICKET_LAP_CAREER_MIN;
+  if (isOnTrack(career, idx)) {
+    setOnTrack(career, idx, false);
+  } else if (nextRand(career) < ticketBuyChance(career.notoriety, career.ticketPrice)) {
     if (ticketOccupancy(career.ticketOnTrack) >= TICKET_MAX_CARS) {
       career.ticketRaiseFlag = true;
-      continue;
+    } else {
+      setOnTrack(career, idx, true);
+      sellTicket(career);
+      next = rollTicketVisitMinutes(() => nextRand(career));
     }
-    setOnTrack(career, i, true);
-    sellTicket(career);
   }
+  career.ticketCars[idx] = next;
+}
+
+/** Run open, unheld minutes car by car. The result does not depend on how they are split up. */
+function runTicketMinutes(career, minutes) {
+  if (!career.ticketCars) seedTicketCars(career);
+  const cars = career.ticketCars;
+  let left = minutes;
+  while (left > 1e-6) {
+    const step = Math.min(left, ...cars);
+    const counted = Math.max(0, step - Math.max(0, TICKET_WARMUP_MIN - career.ticketSimMin));
+    career.ticketOccSum += ticketOccupancy(career.ticketOnTrack) * counted;
+    career.ticketOccMin += counted;
+    career.ticketSimMin += step;
+    left -= step;
+    for (let i = 0; i < cars.length; i++) cars[i] = Math.max(0, cars[i] - step);
+    for (let i = 0; i < cars.length; i++) {
+      if (cars[i] <= 1e-6) runTicketCarEvent(career, i);
+    }
+  }
+}
+
+function clearTicketTraffic(career) {
+  career.ticketOnTrack = 0;
+  career.ticketCars = null;
 }
 
 function eligibleMinutesBetween(hour, minute, addMin) {
@@ -166,27 +229,15 @@ export function settleTicketMinutesOnCareer(career, minutes, { fromHour, fromMin
   if (eligible <= 0 || raceHold) {
     if (!ticketHourOpen({ hour: hour + Math.floor((minute + add) / 60), minute: (minute + add) % 60 })
       && (hour * 60 + minute + add) >= TICKET_CLOSE_HOUR * 60) {
-      career.ticketOnTrack = 0;
+      clearTicketTraffic(career);
     }
     return { sold: 0, minutes: 0 };
   }
   const before = career.ticketSold;
-  let left = eligible;
-  while (left > 1e-9) {
-    const toOpp = Math.max(1e-6, (1 - career.ticketOppAcc) * TICKET_LAP_CAREER_MIN);
-    const step = Math.min(left, toOpp);
-    career.ticketOccSum += ticketOccupancy(career.ticketOnTrack) * step;
-    career.ticketOccMin += step;
-    career.ticketOppAcc += step / TICKET_LAP_CAREER_MIN;
-    left -= step;
-    if (career.ticketOppAcc >= 1 - 1e-9) {
-      career.ticketOppAcc = 0;
-      runTicketOpportunity(career);
-    }
-  }
+  runTicketMinutes(career, eligible);
   const afterHour = hour + Math.floor((minute + add) / 60);
   const afterMin = (minute + add) % 60;
-  if (afterHour * 60 + afterMin >= TICKET_CLOSE_HOUR * 60) career.ticketOnTrack = 0;
+  if (afterHour * 60 + afterMin >= TICKET_CLOSE_HOUR * 60) clearTicketTraffic(career);
   return { sold: career.ticketSold - before, minutes: eligible };
 }
 
@@ -209,15 +260,16 @@ export function acceptLiveTicketVisits(career, visits, { raceHold = false, realS
 
 export function settleTicketCatchUpUnlessLive(career, minutes, opts = {}) {
   if (opts.liveCovered) {
-    // Live reports own the pool for these minutes; still advance occupancy via the sim
-    // so the morning price sees a full day, then undo the extra pool the sim added.
+    // Live reports own the pool and the raise flag for these minutes. The sim still runs so
+    // the morning price sees a full day's occupancy, but its sales and a full track that the
+    // player never saw are undone.
     const pool = career.ticketPool;
     const sold = career.ticketSold;
     const raise = career.ticketRaiseFlag;
     settleTicketMinutesOnCareer(career, minutes, opts);
     career.ticketPool = pool;
     career.ticketSold = sold;
-    career.ticketRaiseFlag = raise || career.ticketRaiseFlag;
+    career.ticketRaiseFlag = raise;
     return { sold: 0, minutes };
   }
   return settleTicketMinutesOnCareer(career, minutes, opts);
@@ -232,13 +284,16 @@ export function payoutTrackTicketsOnCareer(career) {
   const sold = Math.max(0, Math.round(Number(career.ticketSold) || 0));
   const priceFrom = career.ticketPrice;
   const avg = ticketAverageOccupancy(career);
+  // Race holds, early nights and tows leave part of the day unsimulated. Too little of it
+  // says nothing about demand, so the price stays.
+  const judged = career.ticketOccMin >= TICKET_DROP_MIN_OBSERVED;
   let raised = false;
   let dropped = false;
   if (career.ticketRaiseFlag) {
     career.ticketPrice += TICKET_PRICE_STEP;
     career.ticketRaiseFlag = false;
     raised = true;
-  } else if (avg <= TICKET_OCC_DROP && career.ticketPrice > TICKET_PRICE_MIN) {
+  } else if (judged && avg <= TICKET_OCC_DROP && career.ticketPrice > TICKET_PRICE_MIN) {
     career.ticketPrice -= TICKET_PRICE_STEP;
     dropped = true;
   }
@@ -247,8 +302,8 @@ export function payoutTrackTicketsOnCareer(career) {
   career.ticketSold = 0;
   career.ticketOccSum = 0;
   career.ticketOccMin = 0;
-  career.ticketOnTrack = 0;
-  career.ticketOppAcc = 0;
+  career.ticketSimMin = 0;
+  clearTicketTraffic(career);
   career.ticketLiveUsed = 0;
   career.ticketLiveBudget = 0;
   return { paid, sold, priceFrom, priceTo, raised, dropped, avg };

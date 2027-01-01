@@ -63,6 +63,6 @@ export async function fetchChunkLayers(id, baseUrl = '') {
     loadImg(def.assets?.mud || `${id}-mud.png`),
     loadImg(def.assets?.scenery || `${id}-scenery.png`),
   ]);
-  if (!map || !surface || !height) return null;
+  if (!map || !surface || !height || map.width !== CHUNK_SIZE) return null;
   return { def, layers: layersFromDecoded({ map, surface, height, mud, scenery, def }) };
 }

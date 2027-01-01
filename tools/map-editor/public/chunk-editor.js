@@ -192,7 +192,7 @@ export function bootChunkEditor(api) {
   function rotateCurrent() {
     const def = currentChunkDef();
     if (!def || api.state.width !== CHUNK_SIZE) {
-      api.showToast('Rotate works on a single 512 chunk', 2400);
+      api.showToast('Rotate works on a single chunk', 2400);
       return;
     }
     api.flushAllImageDataToCanvases();

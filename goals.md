@@ -12,13 +12,10 @@
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
+- ++ noteriety for being dead and repairing and finishing race
+- ++ notoriety for getting a time trial record. goes in newspaper
+- (global and local leaderboards seperate. no other seperate boards. times note weather and trial/race on entries)
 
-
-
-- Endless treadmill mode. Spawn connecting maps two "tiles" out and shift in branches
-- "Crossfade" maps to sync with music. lengths based on expected finish time. you can "DJ" a course to the player's progress
-- how fast can we move and stamp splines?
-- take an endless mode to each park. this is where cutscenes and point to points happen
 - camera props take snapshots at key moments. puts them in the paper. (map editor "drop camera at 3d position")
 - cutscenes use midi to control cameras, transitions, effects/props in race, and sync recorded samples
 
@@ -27,11 +24,14 @@
 - start in the song at a position that would predictably end at the next song change time. mix them.
 - long way home, don't wanna be, billy og, oi ag, closing time, stewball, don't mess with me, crush?, divine attack?, hero?, kallisto?, Quit your lowdown?, wolf like me?, hand in my pocket?, ghost town?, young turks?, knights of?, shadowtask?
 
-- you live above the inn/lodge/motels. you start and end there. you can only leave the garage. arriving at the inn after 6pm loads the bar. random characters show up each night. they interact. lore. cutscene triggers and flaggers. some NPCs visit at times outside of after 6pm and can load the bar
+- chunks should connect on z axis at center points, regardless of height (what about edges?)
+
+- light dirt clouds
+- make POI points editable in map editor
+
+- traction particles even when not moving
 
 - Formbar access passes (key for rig-lab, map-maker/tester, etc)
-
-- Midi/Soundfont. Read channel for game effects
 
 - is weight handling penalty proportional to the chassis/engine power?
 
@@ -46,10 +46,7 @@
 - Cutscenes at key moments heading to/from parks
 - Free drive and chat at fairs/events
 - Tavern after hours (must have more incentive than just lore)
-- Unique parts?
-
-- Traffic and NPC schedules
-- Winning more contests raises noteriarity, increases traffic to track, earning more passive income.
+- Unique parts? quest parts? relationship parts?
 
 - Title screen, switch player, log out
 - Dialogoue graphics/windows and exposition cutscenes
@@ -71,6 +68,8 @@
 - Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
 
 # Ideas
+- red light gate triggers camera if ran
+- Traffic and NPC schedules
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
 - Mark Dyno (import some tools from rig-lab into game, compare to config on last visit)
 - Less REQUIRED parts
@@ -79,6 +78,7 @@
 - Hairpin turn upcoming voicelines? Or maybe less voicelines?
 - Event gates / 3d Cutscene / camera maker suite
 - Other types of events:
+    - Endless mode deliveries
     - Tow Challenge
     - Rock climbing mode/map
     - Cedar Valley road race
@@ -98,7 +98,7 @@
     - brakes wear out and break, need replaced
     - surprise leaks in the morning
 - Formbear
-- Need more reasons to rush around town. Uber deliveries? NPC schedules?
+- Need more reasons to rush around town. Uber deliveries (like facespace pick up)? NPC schedules?
 - Mark will lend you high end car so you know what you're getting into
 - Netscape dialup browser
 - Email for announcements, sales, and meme chains

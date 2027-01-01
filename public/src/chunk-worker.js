@@ -1,6 +1,6 @@
-// Off-main-thread generate/load for 512x512 map chunks. Not a rule module.
+// Off-main-thread generate/load for map chunks. Not a rule module.
 
-import { CHUNK_SIZE, generateChunkLayers, generateFieldLayers, getStarterChunkDef } from './map-chunks.js';
+import { CHUNK_SIZE, generateChunkLayers, generateFieldLayers, getStarterChunkDef, rotateChunkLayers } from './map-chunks.js';
 import { decodeTrackHeight } from './height-codec.js';
 
 function copyBuf(src) {
@@ -52,12 +52,13 @@ async function loadSaved(id, baseUrl) {
     decodePng(`${root}/${def.assets?.mud || `${id}-mud.png`}`),
     decodePng(`${root}/${def.assets?.scenery || `${id}-scenery.png`}`),
   ]);
-  if (!map || !surface || !height) return null;
+  // A chunk saved at another size is stale: generate it instead.
+  if (!map || !surface || !height || map.width !== CHUNK_SIZE) return null;
   const heightObj = decodeTrackHeight(height, def);
   const empty = generateFieldLayers();
   return {
     def,
-    layers: packLayers({
+    layers: {
       width: CHUNK_SIZE,
       height: CHUNK_SIZE,
       visual: map.data,
@@ -68,8 +69,19 @@ async function loadSaved(id, baseUrl) {
       heightRgba: height.data,
       sockets: def.sockets || [],
       controlPoints: def.controlPoints || [],
-    }),
+    },
   };
+}
+
+/** Posts layers rotated by `turns`, handing their buffers over instead of copying them. */
+function reply(reqId, packed, turns) {
+  if (!packed) {
+    self.postMessage({ reqId, ok: true, packed: null });
+    return;
+  }
+  const layers = packLayers(rotateChunkLayers(packed.layers, turns || 0));
+  const buffers = Object.values(layers).filter(ArrayBuffer.isView).map((v) => v.buffer);
+  self.postMessage({ reqId, ok: true, packed: { def: packed.def, layers } }, buffers);
 }
 
 self.onmessage = async (ev) => {
@@ -77,13 +89,12 @@ self.onmessage = async (ev) => {
   const id = msg.reqId;
   try {
     if (msg.type === 'load') {
-      const packed = await loadSaved(msg.id, msg.baseUrl || '');
-      self.postMessage({ reqId: id, ok: true, packed });
+      reply(id, await loadSaved(msg.id, msg.baseUrl || ''), msg.turns);
       return;
     }
     const def = msg.def || getStarterChunkDef(msg.id) || { type: 'field' };
     const layers = (!def || def.type === 'field') ? generateFieldLayers() : generateChunkLayers(def);
-    self.postMessage({ reqId: id, ok: true, packed: { def, layers: packLayers(layers) } });
+    reply(id, { def, layers }, msg.turns);
   } catch (err) {
     self.postMessage({ reqId: id, ok: false, error: err && err.message ? err.message : String(err) });
   }

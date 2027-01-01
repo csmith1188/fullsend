@@ -65,6 +65,9 @@ import {
 } from './parts-data.js';
 import { DISPLAY_REQUIRED_SLOTS, DISPLAY_SLOTS, SHOP_CATEGORIES, listShopItems } from './part-order.js';
 import { LIVERY_COLORS } from './garage.js';
+import { isTrailerDef } from './cargo.js';
+import { INN_GUESTS, INN_GUEST_SRC, INN_SEATS } from './inn-guests.js';
+import { INN_TV_RECT, INN_TV_WEATHERS } from './inn-tv.js';
 import { RACE_INFO_WIDE, formatTime, hasRankings, ordinal } from './hud.js';
 import { parseQuizMarkdown } from './markdown.js';
 
@@ -228,6 +231,16 @@ export class CanvasMenuUI {
     this._barBgImg.src = 'assets/ui/bar-background.png';
     this._barFgImg = new Image();
     this._barFgImg.src = 'assets/ui/bar-foreground.png';
+    this._innTvImgs = Object.fromEntries(INN_TV_WEATHERS.map((id) => {
+      const img = new Image();
+      img.src = `assets/ui/inn-tv-${id}.png`;
+      return [id, img];
+    }));
+    this._innGuestImgs = Object.fromEntries(INN_GUESTS.map((id) => {
+      const img = new Image();
+      img.src = `assets/ui/inn-guest-${id}.png`;
+      return [id, img];
+    }));
     this._calendarImg = new Image();
     this._calendarImg.src = 'assets/ui/calendar.png';
     this._calendarPhotos = {};
@@ -5606,12 +5619,7 @@ export class CanvasMenuUI {
     const cx = ox + 712 * scale;
     const cy = oy + 199.5 * scale;
     const r = 36 * scale;
-    const hour = Number(vm.career?.hour) || 0;
-    const minute = Number(vm.career?.minute) || 0;
     const TAU = Math.PI * 2;
-    const minAngle = (minute / 60) * TAU;
-    const hourAngle = (((hour % 12) + minute / 60) / 12) * TAU;
-    const secAngle = ((performance.now() / 60000) % 1) * TAU;
 
     ctx.save();
     // Repaint the face to hide the painted hands.
@@ -5638,7 +5646,38 @@ export class CanvasMenuUI {
       ctx.lineTo(cx + Math.sin(a) * r1, cy - Math.cos(a) * r1);
       ctx.stroke();
     }
+    ctx.restore();
+    this._drawClockHands(ctx, vm, cx, cy, r, scale);
+  }
 
+  /**
+   * Live hands over the clock painted in the Inn bar picture. The painted numerals stay; only the
+   * middle of the face is repainted to hide the painted hands (the minute hand's tip reaches
+   * between the 1 and 2 marks). Image pixels: pivot (612.5, 180).
+   */
+  _drawInnClock(ctx, vm, ox, oy, scale) {
+    const cx = ox + 612.5 * scale;
+    const cy = oy + 180 * scale;
+    ctx.save();
+    ctx.fillStyle = 'rgb(253,194,138)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 24.5 * scale, 0, Math.PI * 2);
+    ctx.arc(cx + 18.5 * scale, cy - 16.5 * scale, 3.6 * scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    this._drawClockHands(ctx, vm, cx, cy, 34 * scale, scale);
+  }
+
+  /** Hour and minute hands at the career time, and a second hand that just sweeps. */
+  _drawClockHands(ctx, vm, cx, cy, r, scale) {
+    const hour = Number(vm.career?.hour) || 0;
+    const minute = Number(vm.career?.minute) || 0;
+    const TAU = Math.PI * 2;
+    const minAngle = (minute / 60) * TAU;
+    const hourAngle = (((hour % 12) + minute / 60) / 12) * TAU;
+    const secAngle = ((performance.now() / 60000) % 1) * TAU;
+
+    ctx.save();
     const hand = (angle, len, width, color, tail = 0) => {
       ctx.strokeStyle = color;
       ctx.lineWidth = Math.max(1, width * scale);
@@ -5682,68 +5721,76 @@ export class CanvasMenuUI {
     const bg = this._barBgImg;
     const fg = this._barFgImg;
     const bgReady = bg && bg.complete && bg.naturalWidth > 0;
+
+    const SPOT_RECTS = { exit: [68, 222, 238, 524], leave: [1470, 128, 1680, 580] };
+    const spots = (vm.innActions || []).map((spot) => {
+      const [x0, y0, x1, y1] = SPOT_RECTS[spot.key];
+      const x = Math.round(ox + x0 * scale);
+      const y = Math.round(oy + y0 * scale);
+      const r = { x, y, w: Math.round(ox + x1 * scale) - x, h: Math.round(oy + y1 * scale) - y };
+      const id = `inn-spot-${spot.key}`;
+      this._registerHit({ id, ...r, onClick: spot.onClick });
+      return { spot, r, lit: this._isFocused(id, focusId) || this._isHovered(id) };
+    });
+    const lit = spots.find((s) => s.lit);
+    const drawLitBox = () => {
+      if (!lit) return;
+      const { r } = lit;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = COL.black;
+      ctx.strokeRect(r.x + 3, r.y + 3, r.w, r.h);
+      ctx.strokeStyle = '#ff2020';
+      ctx.strokeRect(r.x + 1, r.y + 1, r.w, r.h);
+    };
+
     if (bgReady) {
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(bg, ox, oy, dw, dh);
+      // Weather report over the game painted on the TV, until 6 PM.
+      const tv = this._innTvImgs[vm.innTvWeather];
+      if (tv && tv.complete && tv.naturalWidth > 0) {
+        const r = INN_TV_RECT;
+        ctx.drawImage(tv, ox + r.x * scale, oy + r.y * scale, r.w * scale, r.h * scale);
+      }
+      this._drawInnClock(ctx, vm, ox, oy, scale);
+      drawLitBox(); // on the wall, behind the guests
+      // Tonight's guests, far to near; the counter in front hides their lower bodies.
+      ctx.beginPath();
+      ctx.rect(ox, oy, dw, dh);
+      ctx.clip();
+      for (const { id, seat } of vm.innGuests || []) {
+        const img = this._innGuestImgs[id];
+        if (!img || !img.complete || !img.naturalWidth) continue;
+        const { x, y, h } = INN_SEATS[seat];
+        const k = (h / INN_GUEST_SRC.h) * scale;
+        const w = INN_GUEST_SRC.w * k;
+        ctx.drawImage(img, ox + x * scale - w / 2, oy + y * scale, w, INN_GUEST_SRC.keep * k);
+      }
       if (fg && fg.complete && fg.naturalWidth > 0) ctx.drawImage(fg, ox, oy, dw, dh);
       ctx.restore();
     } else {
       ctx.fillStyle = COL.frameBg;
       ctx.fillRect(ox, oy, dw, dh);
+      for (const { spot, r } of spots) {
+        this._drawSubPanel(ctx, r.x, r.y, r.w, r.h, '#0c1633', '#2d4c94');
+        ctx.font = FONT.SMALL;
+        ctx.fillStyle = COL.textDim;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(spot.label, r.x + r.w * 0.5, r.y + r.h * 0.5);
+      }
+      drawLitBox();
     }
 
-    const SPOT_RECTS = {
-      exit: [[86, 168, 218, 554]],
-      leave: [[1496, 176, 1656, 554]],
-    };
-    const toScreen = ([x0, y0, x1, y1]) => {
-      const x = Math.round(ox + x0 * scale);
-      const y = Math.round(oy + y0 * scale);
-      return { x, y, w: Math.round(ox + x1 * scale) - x, h: Math.round(oy + y1 * scale) - y };
-    };
-
-    const spots = vm.innActions || [];
-    let litSpot = null;
-    spots.forEach((spot) => {
-      const rects = (SPOT_RECTS[spot.key] || []).map(toScreen);
-      const id = `inn-spot-${spot.key}`;
-      const lit = this._isFocused(id, focusId) || this._isHovered(id);
-      if (!bgReady) {
-        rects.forEach((r) => this._drawSubPanel(ctx, r.x, r.y, r.w, r.h, '#0c1633', '#2d4c94'));
-        const r0 = rects[rects.length - 1];
-        if (r0) {
-          ctx.font = FONT.SMALL;
-          ctx.fillStyle = COL.textDim;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(spot.label, r0.x + r0.w * 0.5, r0.y + r0.h * 0.5);
-        }
-      }
-      rects.forEach((r) => this._registerHit({ id, x: r.x, y: r.y, w: r.w, h: r.h, onClick: spot.onClick }));
-      if (lit && !litSpot) litSpot = { spot, rects };
-    });
-
-    if (litSpot) {
-      const { spot, rects } = litSpot;
+    if (lit) {
+      // Label above the door, over everything else in the picture.
+      const { spot, r } = lit;
       const danger = spot.variant === 'danger';
-      rects.forEach((r) => {
-        ctx.strokeStyle = COL.black;
-        ctx.lineWidth = 4;
-        ctx.strokeRect(r.x + 3, r.y + 3, r.w, r.h);
-        ctx.strokeStyle = '#ff2020';
-        ctx.strokeRect(r.x + 1, r.y + 1, r.w, r.h);
-      });
-      const box = rects.reduce((a, r) => ({
-        x0: Math.min(a.x0, r.x), y0: Math.min(a.y0, r.y),
-        x1: Math.max(a.x1, r.x + r.w), y1: Math.max(a.y1, r.y + r.h),
-      }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
       const pillH = 30;
       const pillW = this._measurePillWidth(ctx, spot.label, FONT.BODY, { minW: 120 });
-      let py = box.y1 + 10;
-      if (py + pillH > UI_H - 6) py = box.y0 - pillH - 10;
-      const px = Math.max(6, Math.min(UI_W - pillW - 6, Math.round((box.x0 + box.x1) * 0.5 - pillW * 0.5)));
-      this._drawPill(ctx, px, py, pillW, pillH, spot.label, {
+      const px = Math.max(6, Math.min(UI_W - pillW - 6, Math.round(r.x + r.w * 0.5 - pillW * 0.5)));
+      this._drawPill(ctx, px, r.y - pillH - 8, pillW, pillH, spot.label, {
         bg: danger ? '#781d22' : '#1c1808',
         border: danger ? '#ff8080' : COL.gold,
         color: danger ? '#ffffff' : COL.gold,
@@ -6072,7 +6119,9 @@ export class CanvasMenuUI {
     const nameX = fx + 204;
     const nameW = 190;
     const nameId = 'garage-name-input';
-    const nameHovered = !viewOnly && this._isHovered(nameId);
+    const pitStop = vm.pitQuestionsLeft !== null;
+    const canRename = !viewOnly && !pitStop;
+    const nameHovered = canRename && this._isHovered(nameId);
     ctx.fillStyle = '#091129';
     ctx.fillRect(nameX, topY, nameW, DIM.TAB_H);
     ctx.strokeStyle = this.editingBuildName ? COL.gold : (nameHovered ? COL.cyan : '#4e80b8');
@@ -6087,7 +6136,7 @@ export class CanvasMenuUI {
     const cursorChar = (this.editingBuildName && this.cursorBlink < 0.5) ? '_' : '';
     ctx.fillText(this._fitText(ctx, `${shownName}${cursorChar}`, nameW - 10), nameX + 6, topY + DIM.TAB_H * 0.5 + 1);
 
-    if (!viewOnly) {
+    if (canRename) {
       this._registerHit({
         id: nameId,
         x: nameX,
@@ -6181,7 +6230,8 @@ export class CanvasMenuUI {
         });
         bx += bw + 6;
       }
-      builds.forEach((b, idx) => {
+      vm.garageFleetIdxs.forEach((idx) => {
+        const b = builds[idx];
         if (outsideBuild) return;
         if (pauseCarView && idx !== dispIdx) return;
         const st = computeBuildStats(b);
@@ -6209,7 +6259,7 @@ export class CanvasMenuUI {
 
     const dockW = 100;
     const dockX = fx + fw - 16 - dockW;
-    if (!viewOnly && !fpListing) {
+    if (!viewOnly && !fpListing && !pitStop) {
       this._drawButton(ctx, {
         id: 'garage-dock-btn',
         x: dockX,
@@ -6225,7 +6275,7 @@ export class CanvasMenuUI {
     }
     if (vm.garageNotice) {
       const nx = bx + 6;
-      const rightEdge = (!viewOnly && !fpListing) ? dockX - 8 : fx + fw - 16;
+      const rightEdge = (!viewOnly && !fpListing && !pitStop) ? dockX - 8 : fx + fw - 16;
       const nw = rightEdge - nx;
       if (nw > 140) {
         this._drawNoticeToast(ctx, vm.garageNotice, nx, fleetY + 2, nw, 34);
@@ -6736,7 +6786,14 @@ export class CanvasMenuUI {
     });
 
     // Bottom-right button: BREAK DOWN (normal garage) or BUY RIG (FaceSpace view-only inspect)
-    if (!vm.garageViewOnly) {
+    if (vm.pitQuestionsLeft !== null) {
+      this._drawPill(ctx, x + w - 198, y + h - 42, 190, 34, `QUESTIONS LEFT: ${vm.pitQuestionsLeft}`, {
+        bg: '#1c1808',
+        border: COL.gold,
+        color: COL.gold,
+        font: FONT.SMALL,
+      });
+    } else if (!vm.garageViewOnly) {
       const bdW = 118;
       const bdH = 34;
       this._drawButton(ctx, {
@@ -6886,7 +6943,8 @@ export class CanvasMenuUI {
         this._drawWrappedText(ctx, formatEffectsSummary(def.effects, inst.quality, def.weight, def.id), tx, curY + 52, tw, 20, 2);
 
         if (!viewOnly) {
-          const removeLabel = !hasSpaceToRemove
+          const hitched = vm.pitQuestionsLeft !== null && isTrailerDef(def);
+          const removeLabel = hitched ? 'TRAILER STAYS HITCHED' : !hasSpaceToRemove
             ? 'NO ROOM TO REMOVE'
             : `REMOVE (${reqQs}Q CHECK)`;
           this._drawButton(ctx, {
@@ -6896,6 +6954,7 @@ export class CanvasMenuUI {
             w: innerW - 14,
             h: DIM.TAB_H,
             label: removeLabel,
+            disabled: hitched,
             variant: hasSpaceToRemove ? 'danger' : 'secondary',
             font: FONT.SMALL,
             focusId,
@@ -6962,7 +7021,9 @@ export class CanvasMenuUI {
       ctx.textBaseline = 'top';
       this._drawWrappedText(
         ctx,
-        'No matching parts in inventory. Buy on Rainforest.com or strip a FaceSpace rig!',
+        vm.pitQuestionsLeft !== null
+          ? 'No matching parts in your race inventory.'
+          : 'No matching parts in inventory. Buy on Rainforest.com or strip a FaceSpace rig!',
         clip.x + 10,
         curY + 10,
         innerW - 20,

@@ -1,7 +1,7 @@
 // Generate or load chunk layers, preferring a Worker so the drive loop stays free.
 // Not a rule module.
 
-import { generateChunkLayers, generateFieldLayers, getStarterChunkDef } from './map-chunks.js';
+import { generateChunkLayers, generateFieldLayers, getStarterChunkDef, rotateChunkLayers } from './map-chunks.js';
 import { fetchChunkLayers } from './chunk-assets.js';
 
 let worker = null;
@@ -54,17 +54,20 @@ function askWorker(payload) {
   });
 }
 
-/** Load a saved chunk when present, otherwise generate from the type recipe. */
-export async function realizeChunkLayers({ def, id, tryLoad = true, baseUrl = '' } = {}) {
+/**
+ * Load a saved chunk when present, otherwise generate from the type recipe.
+ * Layers come back rotated by `turns`; the returned def is not.
+ */
+export async function realizeChunkLayers({ def, id, tryLoad = true, baseUrl = '', turns = 0 } = {}) {
   const chunkId = id || (def && def.id);
   if (tryLoad && chunkId && (!def || def.type !== 'field')) {
     try {
-      const packed = await askWorker({ type: 'load', id: chunkId, baseUrl });
+      const packed = await askWorker({ type: 'load', id: chunkId, baseUrl, turns });
       if (packed && packed.layers) return { ...packed, source: 'load' };
     } catch {
       try {
         const packed = await fetchChunkLayers(chunkId, baseUrl);
-        if (packed && packed.layers) return { ...packed, source: 'load' };
+        if (packed && packed.layers) return { ...packed, layers: rotateChunkLayers(packed.layers, turns), source: 'load' };
       } catch {
         /* generate below */
       }
@@ -72,10 +75,10 @@ export async function realizeChunkLayers({ def, id, tryLoad = true, baseUrl = ''
   }
   const recipe = def || getStarterChunkDef(chunkId);
   try {
-    const packed = await askWorker({ type: 'generate', id: chunkId, def: recipe });
+    const packed = await askWorker({ type: 'generate', id: chunkId, def: recipe, turns });
     if (packed && packed.layers) return { ...packed, source: 'generate' };
   } catch {
     /* main thread fallback */
   }
-  return { def: recipe, layers: layersFor(recipe), source: 'generate' };
+  return { def: recipe, layers: rotateChunkLayers(layersFor(recipe), turns), source: 'generate' };
 }

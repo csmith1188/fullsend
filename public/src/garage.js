@@ -34,6 +34,8 @@ export class GarageController {
     this.previewBuildIdx = null;
     /** Non-fleet vehicle shown by pause VIEW CAR (e.g. Mom's Minivan). */
     this.previewBuild = null;
+    /** Pit stop between tournament rounds: `{ buildIdx, buildIds, parts }` (see setPitStop). */
+    this.pitStop = null;
     this.baseSuvImg = null;
     this.bodyBaseSheets = {};
     this.previewSheets = new Map();
@@ -57,6 +59,40 @@ export class GarageController {
     } else {
       this.previewBuildIdx = this.store.getActiveIndex();
     }
+  }
+
+  /**
+   * Work on the race inventory only, without changing which car is the active one.
+   * `buildIds` is a Set of the cars at the track (null: every car), `parts()` its loose parts.
+   */
+  setPitStop(pitStop) {
+    this.pitStop = pitStop || null;
+  }
+
+  isPitStop() {
+    return Boolean(this.pitStop);
+  }
+
+  /** Fleet positions this garage shows. */
+  getFleetIndices() {
+    const ids = this.pitStop && this.pitStop.buildIds;
+    return this.store.getBuilds()
+      .map((b, idx) => idx)
+      .filter((idx) => !ids || ids.has(this.store.getBuilds()[idx].id));
+  }
+
+  /** Loose parts this garage can install or repair. */
+  getLooseParts() {
+    return this.pitStop ? this.pitStop.parts() : this.store.getInventory();
+  }
+
+  getLoosePartsForSlot(slotKey) {
+    return this.getLooseParts().filter((p) => PARTS_CATALOG[p.partId]?.slot === slotKey);
+  }
+
+  /** The car being worked on. */
+  _workBuild() {
+    return this.pitStop ? this.store.getBuilds()[this.pitStop.buildIdx] : this.store.getActiveBuild();
   }
 
   /** Pause "VIEW CAR" locks inspection to the current vehicle — no fleet switching. */
@@ -90,6 +126,7 @@ export class GarageController {
   getDisplayedBuildIndex() {
     // Non-fleet preview (Mom's Minivan) matches no fleet slot.
     if (this.viewOnly && this.previewBuild) return -1;
+    if (this.pitStop) return this.pitStop.buildIdx;
     const builds = this.store.getBuilds();
     if (this.viewOnly && this.previewBuildIdx !== null && builds.length > 0) {
       return Math.max(0, Math.min(builds.length - 1, this.previewBuildIdx));
@@ -104,7 +141,9 @@ export class GarageController {
     const builds = this.store.getBuilds();
     if (builds.length === 0) return;
     const clamped = Math.max(0, Math.min(builds.length - 1, idx));
-    if (this.viewOnly) {
+    if (this.pitStop) {
+      if (this.getFleetIndices().includes(clamped)) this.pitStop.buildIdx = clamped;
+    } else if (this.viewOnly) {
       this.previewBuildIdx = clamped;
     } else {
       this.store.selectBuild(clamped);
@@ -113,7 +152,7 @@ export class GarageController {
   }
 
   setActiveBuildName(name) {
-    if (this.viewOnly) return;
+    if (this.viewOnly || this.pitStop) return;
     this.store.setActiveBuildName(name);
     this.syncUI();
   }
@@ -175,7 +214,7 @@ export class GarageController {
   }
 
   breakDownActiveBuild() {
-    if (this.viewOnly) return;
+    if (this.viewOnly || this.pitStop) return;
     const build = this.store.getActiveBuild();
     const installedCount = build ? getAllInstalledParts(build).length : 0;
     if (installedCount === 0) {
@@ -226,7 +265,7 @@ export class GarageController {
 
   requestRemovePart(slotKey, partUid = null) {
     if (this.viewOnly) return;
-    if (!this.store.canRemovePart()) {
+    if (!this.pitStop && !this.store.canRemovePart()) {
       const sp = this.store.getGarageSpaceInfo();
       if (this.callbacks.onNotice) {
         this.callbacks.onNotice(
@@ -235,7 +274,7 @@ export class GarageController {
       }
       return;
     }
-    const build = this.store.getActiveBuild();
+    const build = this._workBuild();
     if (!build || !build.parts) return;
     const installed = getInstalledPartsForSlot(build, slotKey);
     const inst = partUid ? installed.find((p) => p.uid === partUid) : installed[0];
@@ -262,9 +301,9 @@ export class GarageController {
 
   requestInstallPart(slotKey, partUid) {
     if (this.viewOnly) return;
-    const build = this.store.getActiveBuild();
+    const build = this._workBuild();
     if (!build) return;
-    const pInst = this.store.getInventory().find((p) => p.uid === partUid);
+    const pInst = this.getLooseParts().find((p) => p.uid === partUid);
     if (!pInst || pInst.broken) return;
     const pDef = PARTS_CATALOG[pInst.partId];
     if (!pDef || !this.callbacks.onRequestSkillCheck) return;
@@ -294,7 +333,7 @@ export class GarageController {
 
   requestRepairInstalledPart(slotKey, partUid = null) {
     if (this.viewOnly) return;
-    const build = this.store.getActiveBuild();
+    const build = this._workBuild();
     if (!build || !build.parts) return;
     const installed = getInstalledPartsForSlot(build, slotKey);
     const inst = partUid ? installed.find((p) => p.uid === partUid) : installed[0];
@@ -329,7 +368,7 @@ export class GarageController {
 
   requestRepairPart(partUid) {
     if (this.viewOnly) return;
-    const pInst = this.store.getInventory().find((p) => p.uid === partUid);
+    const pInst = this.getLooseParts().find((p) => p.uid === partUid);
     if (!pInst || !pInst.broken) return;
     const pDef = PARTS_CATALOG[pInst.partId];
     if (!pDef || !this.callbacks.onRequestSkillCheck) return;

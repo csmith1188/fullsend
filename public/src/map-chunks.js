@@ -1,4 +1,4 @@
-// 512x512 map chunks: sockets, cardinal rotation, starter recipes, and layer generation.
+// 1024x1024 map chunks: sockets, cardinal rotation, starter recipes, and layer generation.
 // Isomorphic (no DOM). Not a rule module: existing race maps keep using Track unchanged.
 
 import {
@@ -11,7 +11,7 @@ import {
 } from './track-data.js';
 import { encodeHeightValues, HEIGHT_ENCODINGS } from './height-codec.js';
 
-export const CHUNK_SIZE = 512;
+export const CHUNK_SIZE = 1024;
 export const CHUNK_HALF_WIDTH = TRACK_HALF_WIDTH;
 export const CHUNK_WALL_OFFSET = WALL_OFFSET;
 export const CHUNK_MAX_HEIGHT = 88;
@@ -20,8 +20,12 @@ export const SOCKET_HEIGHT = 16;
 export const SOCKET_CENTER = CHUNK_SIZE / 2;
 export const CHUNK_EDGES = Object.freeze(['N', 'E', 'S', 'W']);
 export const CHUNK_TYPES = Object.freeze(['straight', 'technical', 'corner']);
-export const STREAM_RADIUS = 2;
-export const STREAM_UNLOAD_RADIUS = 3;
+/** Chunks kept loaded around the player, in cells. One chunk is already twice the draw distance. */
+export const STREAM_RADIUS = 1;
+/** A chunk unloads once the player is this far from its edge (world units). At most 16 chunks stay resident. */
+export const STREAM_KEEP_DISTANCE = CHUNK_SIZE * 1.25;
+/** Road cells laid out past the player in both directions, before their rasters are needed. */
+export const STREAM_PATH_AHEAD = 3;
 export const ENDLESS_MAP_ID = 'endless-chunks';
 
 const EDGE_DELTA = Object.freeze({
@@ -142,44 +146,49 @@ function catmullControl(points) {
   }));
 }
 
+/** Starter roads are authored on a 512 grid and scaled to the chunk size. */
+const RECIPE_SCALE = CHUNK_SIZE / 512;
+const GENERATE_SAMPLES = 18 * RECIPE_SCALE;
+
 export function starterControlPoints(type) {
   const c = SOCKET_CENTER;
   const last = CHUNK_SIZE - 1;
+  const k = RECIPE_SCALE;
   if (type === 'straight') {
     return catmullControl([
       { x: c, y: 0 },
-      { x: c, y: 128 },
-      { x: c, y: 256 },
-      { x: c, y: 384 },
+      { x: c, y: 128 * k },
+      { x: c, y: 256 * k },
+      { x: c, y: 384 * k },
       { x: c, y: last },
     ]);
   }
   if (type === 'technical') {
     return catmullControl([
       { x: c, y: 0 },
-      { x: c, y: 70 },
-      { x: 318, y: 130 },
-      { x: 210, y: 190 },
-      { x: 168, y: 250 },
-      { x: 230, y: 292 },
-      { x: 330, y: 268 },
-      { x: 348, y: 330 },
-      { x: 250, y: 372 },
-      { x: 188, y: 430 },
-      { x: c, y: 470 },
+      { x: c, y: 70 * k },
+      { x: 318 * k, y: 130 * k },
+      { x: 210 * k, y: 190 * k },
+      { x: 168 * k, y: 250 * k },
+      { x: 230 * k, y: 292 * k },
+      { x: 330 * k, y: 268 * k },
+      { x: 348 * k, y: 330 * k },
+      { x: 250 * k, y: 372 * k },
+      { x: 188 * k, y: 430 * k },
+      { x: c, y: 470 * k },
       { x: c, y: last },
     ]);
   }
   if (type === 'corner') {
-    const pts = [{ x: c, y: 0 }, { x: c, y: 90 }, { x: c, y: 150 }];
-    const r = 106;
+    const pts = [{ x: c, y: 0 }, { x: c, y: 90 * k }, { x: c, y: 150 * k }];
+    const r = 106 * k;
     const cx = c + r;
-    const cy = 150;
+    const cy = 150 * k;
     for (let i = 1; i <= 10; i++) {
       const t = (i / 10) * (Math.PI / 2);
       pts.push({ x: cx - Math.cos(t) * r, y: cy + Math.sin(t) * r });
     }
-    pts.push({ x: 400, y: c }, { x: last, y: c });
+    pts.push({ x: 400 * k, y: c }, { x: last, y: c });
     return catmullControl(pts);
   }
   return [];
@@ -238,22 +247,36 @@ function setPx(data, n, x, y, rgb, a = 255) {
   data[o + 3] = a;
 }
 
-function nearestOnSpline(samples, x, y) {
-  let best = 0;
-  let bestD = Infinity;
-  let lat = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i];
-    const dx = x - p.x;
-    const dy = y - p.y;
-    const d2 = dx * dx + dy * dy;
-    if (d2 < bestD) {
-      bestD = d2;
-      best = i;
-      lat = dx * p.nx + dy * p.ny;
+/**
+ * Nearest spline sample for every pixel close enough to be road, verge or wall.
+ * Walks each sample's own neighbourhood instead of testing every pixel against every sample.
+ */
+function nearestSampleField(samples, n) {
+  const dist2 = new Float64Array(n * n).fill(Infinity);
+  const index = new Int32Array(n * n).fill(-1);
+  let reach = 0;
+  for (const p of samples) reach = Math.max(reach, (p.wallOffset || CHUNK_WALL_OFFSET) + WALL_THICKNESS, p.halfWidth || CHUNK_HALF_WIDTH);
+  reach += 1;
+  for (let s = 0; s < samples.length; s++) {
+    const p = samples[s];
+    const x0 = Math.max(0, Math.floor(p.x - reach));
+    const x1 = Math.min(n - 1, Math.ceil(p.x + reach));
+    const y0 = Math.max(0, Math.floor(p.y - reach));
+    const y1 = Math.min(n - 1, Math.ceil(p.y + reach));
+    for (let y = y0; y <= y1; y++) {
+      const dy = y + 0.5 - p.y;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x + 0.5 - p.x;
+        const d2 = dx * dx + dy * dy;
+        const i = y * n + x;
+        if (d2 < dist2[i]) {
+          dist2[i] = d2;
+          index[i] = s;
+        }
+      }
     }
   }
-  return { dist: Math.sqrt(bestD), lat, sample: samples[best] };
+  return { dist2, index };
 }
 
 function applySocketApron(n, surface, visual, height, sockets) {
@@ -324,28 +347,31 @@ export function generateChunkLayers(def) {
     ? def.controlPoints
     : starterControlPoints(type);
   if (pts.length >= 2) {
-    const samples = buildBranchSpline(pts, 18, {
+    const samples = buildBranchSpline(pts, GENERATE_SAMPLES, {
       halfWidth: def.trackHalfWidth || CHUNK_HALF_WIDTH,
       wallOffset: def.wallOffset || CHUNK_WALL_OFFSET,
       terrainMix: 0,
     });
+    const near = nearestSampleField(samples, n);
     for (let y = 0; y < n; y++) {
       for (let x = 0; x < n; x++) {
-        const hit = nearestOnSpline(samples, x + 0.5, y + 0.5);
-        const hw = hit.sample.halfWidth || CHUNK_HALF_WIDTH;
-        const wo = hit.sample.wallOffset || CHUNK_WALL_OFFSET;
         const i = y * n + x;
-        if (hit.dist <= hw) {
+        if (near.index[i] < 0) continue;
+        const sample = samples[near.index[i]];
+        const dist = Math.sqrt(near.dist2[i]);
+        const hw = sample.halfWidth || CHUNK_HALF_WIDTH;
+        const wo = sample.wallOffset || CHUNK_WALL_OFFSET;
+        if (dist <= hw) {
           setPx(surface, n, x, y, SURFACE_COLORS.PAVEMENT);
           setPx(visual, n, x, y, [58, 58, 66]);
           height[i] = SOCKET_HEIGHT;
-        } else if (hit.dist <= hw + 10) {
+        } else if (dist <= hw + 10) {
           setPx(surface, n, x, y, SURFACE_COLORS.GRASS);
           setPx(visual, n, x, y, [96, 146, 50]);
-          height[i] = SOCKET_HEIGHT + (hit.dist - hw) * 0.02;
-        } else if (hit.dist <= wo) {
+          height[i] = SOCKET_HEIGHT + (dist - hw) * 0.02;
+        } else if (dist <= wo) {
           height[i] = SOCKET_HEIGHT + 0.4;
-        } else if (hit.dist <= wo + WALL_THICKNESS) {
+        } else if (dist <= wo + WALL_THICKNESS) {
           setPx(surface, n, x, y, SURFACE_COLORS.WALL);
           setPx(visual, n, x, y, [168, 42, 36]);
           height[i] = SOCKET_HEIGHT + WALL_HEIGHT;
@@ -592,27 +618,24 @@ export function chunkRng(seed) {
 
 /**
  * Pick a catalog type and rotation so `entryEdge` can receive a road from the previous chunk.
- * `entryEdge` is the edge of the NEW chunk that faces the previous one.
+ * `entryEdge` is the edge of the NEW chunk that faces the previous one. `exits` limits where the
+ * road may leave. Types are drawn evenly, then a rotation within the type.
  */
-export function pickChunkForEntry(entryEdge, rng, preferId = null) {
-  const catalog = STARTER_CHUNKS;
-  const wanted = preferId ? catalog.find((c) => c.id === preferId) : null;
-  const order = wanted ? [wanted, ...catalog.filter((c) => c !== wanted)] : catalog;
-  const ranked = [];
-  for (const row of order) {
+export function pickChunkForEntry(entryEdge, rng, exits = CHUNK_EDGES) {
+  const byType = [];
+  for (const row of STARTER_CHUNKS) {
+    const fits = [];
     for (let turns = 0; turns < 4; turns++) {
       const def = rotateChunkDef(makeChunkDef(row.id, row.type, { name: row.name }), turns);
-      if ((def.sockets || []).some((s) => s.edge === entryEdge)) {
-        ranked.push({ id: row.id, type: row.type, turns, def });
-      }
+      if (!def.sockets.some((s) => s.edge === entryEdge)) continue;
+      const out = otherSocket(def, entryEdge);
+      if (out && exits.includes(out.edge)) fits.push({ id: row.id, type: row.type, turns, def });
     }
+    if (fits.length) byType.push(fits);
   }
-  if (!ranked.length) return null;
-  if (wanted) {
-    const hit = ranked.find((r) => r.id === wanted.id);
-    if (hit && rng() < 0.55) return hit;
-  }
-  return ranked[Math.floor(rng() * ranked.length)];
+  if (!byType.length) return null;
+  const fits = byType[Math.floor(rng() * byType.length)];
+  return fits[Math.floor(rng() * fits.length)];
 }
 
 export function otherSocket(def, entryEdge) {

@@ -17,8 +17,11 @@ import {
   rotateChunkDef,
   rotateChunkLayers,
   translateProp,
+  socketLocalPoint,
   SOCKET_HEIGHT,
+  SOCKET_CENTER,
 } from './map-chunks.js';
+import { ATLAS_SLOTS } from './chunk-atlas.js';
 
 const STRUCTURE_GRID_CELL = 32;
 
@@ -26,6 +29,39 @@ function copyBytes(src) {
   const out = new Uint8ClampedArray(src.length);
   out.set(src);
   return out;
+}
+
+/** Answers a whole-raster question once per buffer. Placements of one chunk variant share buffers. */
+function rememberPerBuffer(scan) {
+  const known = new WeakMap();
+  return (buffer) => {
+    let answer = known.get(buffer);
+    if (answer === undefined) {
+      answer = scan(buffer);
+      known.set(buffer, answer);
+    }
+    return answer;
+  };
+}
+
+const hasOutOfBounds = rememberPerBuffer((d) => {
+  for (let i = 0; i < d.length; i += 4) if (surfaceClass(d[i], d[i + 1], d[i + 2]) === 2) return true;
+  return false;
+});
+
+const hasScenery = rememberPerBuffer((d) => {
+  for (let i = 3; i < d.length; i += 4) if (d[i] >= 128) return true;
+  return false;
+});
+
+/** Chunk control points in race direction. Rotated and reversed chunks are authored the other way round. */
+function pointsInRaceDirection(points, cell) {
+  if (!cell || !cell.inEdge) return points;
+  const entry = socketLocalPoint(cell.inEdge);
+  const a = points[0];
+  const b = points[points.length - 1];
+  const startsAtExit = Math.hypot(b.x - entry.x, b.y - entry.y) < Math.hypot(a.x - entry.x, a.y - entry.y);
+  return startsAtExit ? [...points].reverse() : points;
 }
 
 function surfaceClass(r, g, b) {
@@ -71,8 +107,7 @@ export class ChunkedTrack {
     this._structGrid = null;
     this._floodCache = null;
     this.atlasSlots = new Map();
-    this._nextSlot = 0;
-    this.maxSlots = 64;
+    this.maxSlots = ATLAS_SLOTS * ATLAS_SLOTS;
     this.pathOrder = [];
     this.minimapView = null;
   }
@@ -112,15 +147,13 @@ export class ChunkedTrack {
   }
 
   _repairChunkSeams(chunk) {
+    if (!hasOutOfBounds(chunk.surface)) return;
     const n = CHUNK_SIZE;
     const d = chunk.surface;
     const cls = new Uint8Array(n * n);
-    let anyOob = false;
     for (let p = 0, i = 0; p < n * n; p++, i += 4) {
       cls[p] = surfaceClass(d[i], d[i + 1], d[i + 2]);
-      if (cls[p] === 2) anyOob = true;
     }
-    if (!anyOob) return;
     const ox = chunk.cx * n;
     const oy = chunk.cy * n;
     const sampleCls = (lx, ly) => {
@@ -180,7 +213,7 @@ export class ChunkedTrack {
     if (this.chunks.has(key)) return this.chunks.get(key);
     const chunk = {
       ...placed,
-      surface: copyBytes(placed.surface),
+      surface: placed.surface,
       visual: placed.visual,
       mud: placed.mud,
       scenery: placed.scenery,
@@ -190,7 +223,7 @@ export class ChunkedTrack {
     };
     this.chunks.set(key, chunk);
     this._repairChunkSeams(chunk);
-    this._rebuildDerived();
+    this._rebuildDerived(chunk.cx, chunk.cy);
     this._updateBounds();
     return chunk;
   }
@@ -201,17 +234,19 @@ export class ChunkedTrack {
     if (!chunk) return;
     this.chunks.delete(key);
     this.atlasSlots.delete(key);
-    this._rebuildDerived();
+    for (const [k, c] of this.chunks) if (c.slot < 0) c.slot = this._allocSlot(k);
+    this._rebuildDerived(cx, cy);
     this._updateBounds();
   }
 
+  /** A free atlas slot, or -1 when the atlas is full (the chunk still drives, it just isn't drawn yet). */
   _allocSlot(key) {
     if (this.atlasSlots.has(key)) return this.atlasSlots.get(key);
     const used = new Set(this.atlasSlots.values());
     let slot = 0;
     while (used.has(slot) && slot < this.maxSlots) slot++;
+    if (slot >= this.maxSlots) return -1;
     this.atlasSlots.set(key, slot);
-    this._nextSlot = slot + 1;
     return slot;
   }
 
@@ -266,6 +301,7 @@ export class ChunkedTrack {
     };
   }
 
+  /** Resident road centreline, in race direction: the order and direction of `pathOrder`. */
   _rebuildSpline() {
     const pts = [];
     const seen = new Set();
@@ -274,19 +310,19 @@ export class ChunkedTrack {
       const c = this.getChunk(cell.cx, cell.cy);
       if (!c || seen.has(chunkKey(c.cx, c.cy))) continue;
       if ((c.def.controlPoints || []).length < 2) continue;
-      ordered.push(c);
+      ordered.push({ c, cell });
       seen.add(chunkKey(c.cx, c.cy));
     }
     for (const c of this.chunks.values()) {
       if (seen.has(chunkKey(c.cx, c.cy))) continue;
       if ((c.def.controlPoints || []).length < 2) continue;
-      ordered.push(c);
+      ordered.push({ c, cell: null });
     }
-    for (const c of ordered) {
+    for (const { c, cell } of ordered) {
       const ox = c.cx * CHUNK_SIZE;
       const oy = c.cy * CHUNK_SIZE;
-      const local = c.def.controlPoints.map((p) => ({ ...p, x: p.x + ox, y: p.y + oy }));
-      const samples = buildBranchSpline(local, 12, {
+      const local = pointsInRaceDirection(c.def.controlPoints, cell).map((p) => ({ ...p, x: p.x + ox, y: p.y + oy }));
+      const samples = buildBranchSpline(local, 24, {
         halfWidth: c.def.trackHalfWidth || 46,
         wallOffset: c.def.wallOffset || 76,
         terrainMix: 0,
@@ -300,7 +336,7 @@ export class ChunkedTrack {
       }
     }
     if (!pts.length) {
-      pts.push({ x: 256, y: 256, tx: 0, ty: 1, nx: -1, ny: 0, t: 0, heading: Math.PI / 2, halfWidth: 46, wallOffset: 76 });
+      pts.push({ x: SOCKET_CENTER, y: SOCKET_CENTER, tx: 0, ty: 1, nx: -1, ny: 0, t: 0, heading: Math.PI / 2, halfWidth: 46, wallOffset: 76 });
     }
     let len = 0;
     for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
@@ -317,7 +353,7 @@ export class ChunkedTrack {
   _extractChunkScenery(chunk) {
     const n = CHUNK_SIZE;
     const data = chunk.scenery;
-    if (!data) return { items: [], pools: [], water: null };
+    if (!data || !hasScenery(data)) return { items: [], pools: [], water: null };
     const visited = new Uint8Array(n * n);
     const items = [];
     const pools = [];
@@ -430,15 +466,19 @@ export class ChunkedTrack {
     return { items, pools, water };
   }
 
-  _rebuildDerived() {
+  /** Refreshes world data after the chunk at (cx, cy) came or went. Only it and its neighbours rescan scenery. */
+  _rebuildDerived(cx, cy) {
     this._worldProps();
     this._rebuildSpline();
     this.scenery = [];
     this.collidableScenery = [];
     this.waterPools = [];
     for (const chunk of this.chunks.values()) {
-      const extracted = this._extractChunkScenery(chunk);
-      chunk.waterLevelMap = extracted.water;
+      if (!chunk.extracted || Math.max(Math.abs(chunk.cx - cx), Math.abs(chunk.cy - cy)) <= 1) {
+        chunk.extracted = this._extractChunkScenery(chunk);
+        chunk.waterLevelMap = chunk.extracted.water;
+      }
+      const extracted = chunk.extracted;
       this.scenery.push(...extracted.items);
       for (const item of extracted.items) if (item.collidable) this.collidableScenery.push(item);
       this.waterPools.push(...extracted.pools);
@@ -624,42 +664,22 @@ export class ChunkedTrack {
     return SURFACE_TYPES.OFFROAD;
   }
 
-  findClosestSpline(x, y, hintIdx = -1) {
+  /**
+   * Nearest resident road sample. `Track` starts from the racer's last index, but here every index
+   * moves when a chunk loads or unloads, so an old one can hold the car to the wrong leg of a
+   * hairpin. The resident road is short enough to search whole.
+   */
+  findClosestSpline(x, y) {
     const pts = this.spline;
-    const n = pts.length;
     let bestIdx = 0;
     let bestDist2 = Infinity;
-    if (hintIdx >= 0 && hintIdx < n) {
-      const window = 18;
-      for (let offset = -window; offset <= window; offset++) {
-        const idx = hintIdx + offset;
-        if (idx < 0 || idx >= n) continue;
-        const p = pts[idx];
-        const d2 = (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y);
-        if (d2 < bestDist2) {
-          bestDist2 = d2;
-          bestIdx = idx;
-        }
-      }
-      if (bestDist2 > 140 * 140) {
-        bestDist2 = Infinity;
-        for (let i = 0; i < n; i++) {
-          const p = pts[i];
-          const d2 = (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y);
-          if (d2 < bestDist2) {
-            bestDist2 = d2;
-            bestIdx = i;
-          }
-        }
-      }
-    } else {
-      for (let i = 0; i < n; i++) {
-        const p = pts[i];
-        const d2 = (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y);
-        if (d2 < bestDist2) {
-          bestDist2 = d2;
-          bestIdx = i;
-        }
+    for (let i = 0; i < pts.length; i++) {
+      const dx = x - pts[i].x;
+      const dy = y - pts[i].y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestDist2) {
+        bestDist2 = d2;
+        bestIdx = i;
       }
     }
     const pt = pts[bestIdx];
@@ -671,13 +691,13 @@ export class ChunkedTrack {
     return null;
   }
 
-  findClosestRoadCenter(x, y, hintIdx = -1) {
-    return this.findClosestSpline(x, y, hintIdx);
+  findClosestRoadCenter(x, y) {
+    return this.findClosestSpline(x, y);
   }
 
   sampleAtT(t) {
     const pts = this.spline;
-    if (!pts.length) return { x: 256, y: 256, heading: Math.PI / 2, nx: -1, ny: 0, t: 0 };
+    if (!pts.length) return { x: SOCKET_CENTER, y: SOCKET_CENTER, heading: Math.PI / 2, nx: -1, ny: 0, t: 0 };
     const u = Math.max(0, Math.min(1, t));
     let i = 0;
     while (i < pts.length - 1 && pts[i + 1].t < u) i++;
@@ -714,7 +734,7 @@ export class ChunkedTrack {
 
   /** Player-centred resident window for the HUD minimap. */
   updateMinimapView(x, y) {
-    const span = CHUNK_SIZE * 5;
+    const span = CHUNK_SIZE * 2.5;
     this.minimapView = {
       originX: x - span / 2,
       originY: y - span / 2,
@@ -741,9 +761,10 @@ export class ChunkedTrack {
   }
 }
 
-export function makePlacedChunk({ cx, cy, def, layers, turns = 0, source = 'generate', loadMs = 0 }) {
+/** `layersTurned` means the rasters already carry the rotation, as they do coming from the worker. */
+export function makePlacedChunk({ cx, cy, def, layers, layersTurned = false, turns = 0, source = 'generate', loadMs = 0 }) {
   const rotatedDef = rotateChunkDef(def, turns);
-  const rotatedLayers = rotateChunkLayers(layers, turns);
+  const rotatedLayers = layersTurned ? layers : rotateChunkLayers(layers, turns);
   return {
     cx,
     cy,

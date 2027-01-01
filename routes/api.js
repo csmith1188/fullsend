@@ -675,7 +675,7 @@ router.post('/career/tow', async (req, res) => {
     const { playerService } = await loadEsmModules();
     const result = await playerService.towHome(db, userId, {
       inTown: Boolean(req.body?.inTown),
-      endDay: Boolean(req.body?.endDay),
+      passTime: Boolean(req.body?.passTime),
     });
     return res.json(result);
   } catch (err) {
@@ -1393,7 +1393,18 @@ router.post('/garage/action/start', async (req, res) => {
       });
     }
 
+    // Work between two tournament rounds: race inventory only, and a limited number of questions.
+    let pit = null;
+    if (req.body?.tournamentId) {
+      const { raceSettlement } = await loadEsmModules();
+      const found = await raceSettlement.getOpenPitStop(db, { userId, tournamentId: String(req.body.tournamentId) });
+      if (!found.ok) return res.status(found.status).json({ error: found.error, code: 'GARAGE_ACTION_INVALID' });
+      pit = found.pitStop;
+    }
+    const pitStop = pit ? { tournamentId: pit.tournamentId, racePool: pit.racePool } : null;
+
     const check = await playerService.validateGarageAction(db, userId, {
+      pitStop,
       action: req.body?.action,
       buildId: req.body?.buildId || null,
       slotKey: req.body?.slotKey || null,
@@ -1412,6 +1423,7 @@ router.post('/garage/action/start', async (req, res) => {
       quality: check.quality,
       isRepair: check.isRepair,
       inPlace: check.inPlace,
+      pitStop,
     };
 
     // Resume the same unanswered skill check so backing out cannot swap QuizBank questions.
@@ -1460,7 +1472,17 @@ router.post('/garage/action/start', async (req, res) => {
     const repairPlan = playerService.repairQuizPlanOnState(planState, check, complexityMult);
     const requiredStreak = repairPlan.total;
     const startProgress = check.isRepair ? repairPlan.progress : 0;
-    const questionsNeeded = check.isRepair ? Math.max(0, repairPlan.remaining) : requiredStreak;
+    let questionsNeeded = check.isRepair ? Math.max(0, repairPlan.remaining) : requiredStreak;
+    if (pit && questionsNeeded > pit.questionsLeft) {
+      // A repair keeps its progress for later; a half-done install or removal would be wasted.
+      if (!check.isRepair) {
+        return res.status(400).json({
+          error: `This takes ${questionsNeeded} questions and you have ${pit.questionsLeft} left.`,
+          code: 'GARAGE_ACTION_INVALID',
+        });
+      }
+      questionsNeeded = pit.questionsLeft;
+    }
 
     if (check.isRepair && questionsNeeded <= 0) {
       const execRes = await playerService.executeGarageAction(db, userId, pendingAction);
@@ -1632,6 +1654,16 @@ router.post('/quiz/answer', async (req, res) => {
       return res.status(400).json({ error: 'Quiz session already completed' });
     }
 
+    const pitStop = (active.pendingAction && active.pendingAction.pitStop) || null;
+    if (pitStop) {
+      const { raceSettlement } = await loadEsmModules();
+      const open = await raceSettlement.getOpenPitStop(db, { userId, tournamentId: pitStop.tournamentId });
+      if (!open.ok) {
+        req.session.activeQuiz = null;
+        return req.session.save(() => res.status(open.status).json({ error: open.error, code: open.code }));
+      }
+    }
+
     let graded;
     try {
       graded = await resolveQuestionCorrectness(req, currentQ, choiceIdx);
@@ -1649,8 +1681,22 @@ router.post('/quiz/answer', async (req, res) => {
       });
     }
 
-    const { playerService } = await loadEsmModules();
+    const { playerService, raceSettlement } = await loadEsmModules();
     const isCorrect = graded.isCorrect;
+
+    // Pit stop work is paid for in questions, not career hours.
+    let pitQuestionsLeft = null;
+    if (pitStop) {
+      const spent = await raceSettlement.spendPitStopQuestion(db, { userId, tournamentId: pitStop.tournamentId });
+      if (!spent.ok) {
+        req.session.activeQuiz = null;
+        return req.session.save(() => res.status(spent.status).json({ error: spent.error, code: spent.code }));
+      }
+      pitQuestionsLeft = spent.questionsLeft;
+    }
+    const withCareerHour = (payload, tickOpts) => (pitStop
+      ? { ...payload, pitQuestionsLeft }
+      : mergeCareerQuizTick(playerService, db, userId, payload, tickOpts));
 
     if (isCorrect) {
       active.correctStreak += 1;
@@ -1677,7 +1723,7 @@ router.post('/quiz/answer', async (req, res) => {
           fubar = Boolean(execRes.fubar);
         }
 
-        const result = await mergeCareerQuizTick(playerService, db, userId, {
+        const result = await withCareerHour({
           correct: true,
           done: true,
           passed: true,
@@ -1692,12 +1738,30 @@ router.post('/quiz/answer', async (req, res) => {
       }
 
       const pendingRepair = active.pendingAction;
+      let progressPlayer = null;
       if (pendingRepair && pendingRepair.isRepair && pendingRepair.partUid) {
-        await playerService.saveRepairProgress(db, userId, pendingRepair.partUid, active.correctStreak);
+        const saved = await playerService.saveRepairProgress(db, userId, pendingRepair.partUid, active.correctStreak);
+        if (pitStop) progressPlayer = saved.player;
+      }
+
+      // Out of pit stop questions: the work stops here and a repair keeps its progress.
+      if (pitStop && pitQuestionsLeft <= 0) {
+        req.session.activeQuiz = null;
+        return req.session.save(() => res.json({
+          correct: true,
+          done: true,
+          passed: false,
+          interrupted: true,
+          brokeItem: false,
+          correctStreak: active.correctStreak,
+          requiredStreak: active.requiredStreak,
+          pitQuestionsLeft,
+          player: progressPlayer,
+        }));
       }
 
       const nextQ = active.questions[active.currentIndex];
-      const result = await mergeCareerQuizTick(playerService, db, userId, {
+      const result = await withCareerHour({
         correct: true,
         done: false,
         passed: false,
@@ -1705,6 +1769,7 @@ router.post('/quiz/answer', async (req, res) => {
         correctStreak: active.correctStreak,
         requiredStreak: active.requiredStreak,
         nextQuestion: sanitizeQuestionForClient(nextQ),
+        player: progressPlayer,
       }, { deferDayEnd: true, settleOvernight: false });
 
       // A repair that is still unfinished stops when the answer puts the clock past midnight.
@@ -1728,7 +1793,7 @@ router.post('/quiz/answer', async (req, res) => {
     req.session.activeQuiz = null;
     const failRes = await playerService.applyFailedGarageAction(db, userId, pendingAction);
 
-    const result = await mergeCareerQuizTick(playerService, db, userId, {
+    const result = await withCareerHour({
       correct: false,
       done: true,
       passed: false,
@@ -2615,6 +2680,24 @@ router.post('/races/tournament/select-build', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/races/tournament/select-build error:', err);
     return res.status(500).json({ code: 'SELECT_BUILD_FAILED', error: 'Failed to switch tournament build' });
+  }
+});
+
+// End the temporary garage between rounds: Pit Girl fixes 1 part per car, then the next round is ready.
+router.post('/races/tournament/pit-stop/finish', async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
+
+    const { raceSettlement } = await loadEsmModules();
+    const result = await raceSettlement.finishTournamentPitStop(db, {
+      userId,
+      tournamentId: req.body?.tournamentId,
+    });
+    return sendSettlementResult(res, result);
+  } catch (err) {
+    console.error('[API] POST /api/races/tournament/pit-stop/finish error:', err);
+    return res.status(500).json({ code: 'PIT_STOP_FAILED', error: 'Failed to finish the pit stop' });
   }
 });
 

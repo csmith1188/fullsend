@@ -1,12 +1,18 @@
-// CPU atlas packing for streamed 512x512 chunks. Render-only, not a rule module.
+// CPU atlas packing for streamed map chunks. Render-only, not a rule module.
 
 import { CHUNK_SIZE, chunkKey } from './map-chunks.js';
 
-export const ATLAS_SLOTS = 8;
+/** Slots per atlas side. 4 x 4 covers every chunk the streamer keeps, in a 4096 texture. */
+export const ATLAS_SLOTS = 4;
 export const ATLAS_SIZE = ATLAS_SLOTS * CHUNK_SIZE;
 export const SLOT_MAP_SIZE = 32;
 
+// Dry chunks of one variant share a height buffer, so they share the packed copy too.
+const packedDry = new WeakMap();
+
 export function packChunkHeightWater(chunk, maxHeight) {
+  const dry = chunk.waterLevelMap ? null : packedDry.get(chunk.heightValues);
+  if (dry && dry.maxHeight === maxHeight) return dry.packed;
   const n = CHUNK_SIZE;
   const packed = new Uint8Array(n * n * 4);
   const invMax = 255 / maxHeight;
@@ -24,6 +30,7 @@ export function packChunkHeightWater(chunk, maxHeight) {
     }
     packed[o + 3] = 255;
   }
+  if (!water) packedDry.set(chunk.heightValues, { maxHeight, packed });
   return packed;
 }
 
@@ -34,9 +41,11 @@ export function slotOrigin(slot) {
   };
 }
 
-export function buildSlotMap(track, originCx, originCy) {
+/** Chunk cell -> atlas slot + 1. Chunks missing from `uploaded` stay empty until their pixels are on the GPU. */
+export function buildSlotMap(track, originCx, originCy, uploaded) {
   const data = new Uint8Array(SLOT_MAP_SIZE * SLOT_MAP_SIZE * 4);
   for (const chunk of track.chunks.values()) {
+    if (!uploaded.has(chunkKey(chunk.cx, chunk.cy))) continue;
     const rx = chunk.cx - originCx;
     const ry = chunk.cy - originCy;
     if (rx < 0 || ry < 0 || rx >= SLOT_MAP_SIZE || ry >= SLOT_MAP_SIZE) continue;

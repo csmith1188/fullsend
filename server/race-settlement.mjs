@@ -32,7 +32,7 @@ import {
   getContestPrize,
 } from '../public/src/track-data.js';
 import { computeBuildStats } from '../public/src/parts-data.js';
-import { getRacePool, applyRaceInventorySpareSwaps } from '../public/src/cargo.js';
+import { getRacePool, PIT_STOP_QUESTIONS } from '../public/src/cargo.js';
 import { detachRaceExtras, buildRaceExtrasStash, parkRaceInventory } from '../public/src/race-extras.js';
 import {
   withUserLock,
@@ -349,36 +349,110 @@ function applyRaceBreaksToState(state, descriptor, meta, priorUids, results = {}
   return { brokenParts, changed };
 }
 
+/** Put a player's car, as it is in the save now, into a race descriptor. Mutates `descriptor` and `meta`. */
+function refreshDescriptorCar(state, descriptor, meta, side, build) {
+  const detached = detachRaceExtras(build, state);
+  const raceInventory = meta.racePool ? parkRaceInventory(state, meta.racePool) : (descriptor.raceInventory || null);
+  descriptor[`${side}Build`] = detached.raceBuild || JSON.parse(JSON.stringify(build));
+  descriptor[`${side}Extras`] = detached.extras;
+  descriptor[`${side}CargoWeightLbs`] = 0;
+  descriptor[`${side}StartIntegrity`] = resolveStartIntegrity(meta.startIntegrityByBuild, build.id);
+  descriptor.extras = buildRaceExtrasStash(descriptor.p1Extras || [], descriptor.p2Extras || [], raceInventory);
+  descriptor.raceInventory = raceInventory;
+  meta.extras = descriptor.extras;
+}
+
+/** A fresh stop in the temporary garage, kept in the next round's session until it is finished. */
+function openPitStop() {
+  return { open: true, questionsLeft: PIT_STOP_QUESTIONS };
+}
+
+/** The tournament round waiting to start, with its pit stop. */
+async function loadPitStopRow(db, userId, tournamentId) {
+  const row = tournamentId && await db.get(
+    `SELECT round, descriptor_json, meta_json
+     FROM race_sessions
+     WHERE user_id = ? AND mode = 'TOURNAMENT' AND race_id = ? AND status = 'STARTED'
+     ORDER BY round DESC LIMIT 1`,
+    [userId, tournamentId]
+  );
+  const meta = row ? safeJsonParse(row.meta_json, {}) : null;
+  return meta && meta.pitStop ? { row, meta, pitStop: meta.pitStop } : null;
+}
+
+const PIT_STOP_CLOSED = Object.freeze({
+  ok: false, status: 409, code: 'PIT_STOP_CLOSED', error: 'The pit stop is over.',
+});
+
+/** An open pit stop for garage work: `{ ok, pitStop: { tournamentId, racePool, questionsLeft } }`. */
+export async function getOpenPitStop(db, { userId, tournamentId }) {
+  const found = await loadPitStopRow(db, userId, tournamentId);
+  if (!found || !found.pitStop.open || found.pitStop.questionsLeft <= 0) return PIT_STOP_CLOSED;
+  return {
+    ok: true,
+    pitStop: { tournamentId, racePool: found.meta.racePool || null, questionsLeft: found.pitStop.questionsLeft },
+  };
+}
+
+/** Count one answered question against the pit stop, right or wrong. */
+export async function spendPitStopQuestion(db, { userId, tournamentId }) {
+  return withUserLock(userId, async () => {
+    const found = await loadPitStopRow(db, userId, tournamentId);
+    if (!found || !found.pitStop.open || found.pitStop.questionsLeft <= 0) return PIT_STOP_CLOSED;
+    found.pitStop.questionsLeft -= 1;
+    await db.run(
+      `UPDATE race_sessions SET meta_json = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = ? AND mode = 'TOURNAMENT' AND race_id = ? AND round = ?`,
+      [JSON.stringify(found.meta), userId, tournamentId, found.row.round]
+    );
+    return { ok: true, questionsLeft: found.pitStop.questionsLeft };
+  });
+}
+
 /**
- * Between tournament rounds, on every human car: swap broken parts for spares in the race pool
- * (POI tournaments only), then Pit Girl fixes 1 remaining broken part.
+ * End the pit stop: Pit Girl fixes 1 broken part on each human car, then the next round's
+ * descriptor takes the cars as they now are. Calling it again returns the same result.
  */
-function applyTournamentPitWork(state, descriptor, meta, brokenParts) {
-  const pool = racePoolForMeta(state, meta);
-  const spareSwaps = [];
-  const repairedParts = [];
-  const fixedUids = new Set();
-  let changed = false;
-  for (const car of humanRaceCars(descriptor, meta)) {
-    if (!car.buildId) continue;
-    const swapRes = pool
-      ? applyRaceInventorySpareSwaps(state, car.buildId, pool.containerKeys)
-      : { swaps: [], changed: false };
-    if (swapRes.changed) {
-      changed = true;
-      for (const sw of swapRes.swaps) {
-        fixedUids.add(sw.removed.uid);
-        spareSwaps.push(tagPlayer(descriptor, car, sw));
+export async function finishTournamentPitStop(db, { userId, tournamentId }) {
+  return withUserLock(userId, async () => {
+    const found = await loadPitStopRow(db, userId, tournamentId);
+    if (!found) {
+      return { ok: false, status: 400, code: 'SESSION_MISSING', error: 'No pit stop in progress.' };
+    }
+    const { row, meta, pitStop } = found;
+    const descriptor = safeJsonParse(row.descriptor_json, {});
+    let player = await loadPlayerStateUnlocked(db, userId);
+    if (pitStop.open) {
+      const repairedParts = [];
+      for (const car of humanRaceCars(descriptor, meta)) {
+        const build = player.builds.find((b) => b.id === car.buildId);
+        if (!build) continue;
+        const { repairedPart } = applyPitGirlRepairToState(player, build.id);
+        if (repairedPart) repairedParts.push(tagPlayer(descriptor, car, repairedPart));
+        refreshDescriptorCar(player, descriptor, meta, car.key, build);
       }
+      meta.pitStop = { ...pitStop, open: false, repairedParts };
+      await withDbTransaction(db, async () => {
+        player = await savePlayerStateUnlocked(db, userId, player);
+        await db.run(
+          `UPDATE race_sessions SET descriptor_json = ?, meta_json = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE user_id = ? AND mode = 'TOURNAMENT' AND race_id = ? AND round = ?`,
+          [JSON.stringify(descriptor), JSON.stringify(meta), userId, tournamentId, row.round]
+        );
+      });
     }
-    const { repairedPart } = applyPitGirlRepairToState(state, car.buildId);
-    if (repairedPart) {
-      changed = true;
-      fixedUids.add(repairedPart.uid);
-      repairedParts.push(tagPlayer(descriptor, car, repairedPart));
-    }
-  }
-  return { spareSwaps, repairedParts, brokenParts: brokenParts.filter((bp) => !fixedUids.has(bp.uid)), changed };
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        ok: true,
+        round: row.round,
+        pitGirlRepairedParts: meta.pitStop.repairedParts || [],
+        nextDescriptor: descriptor,
+        player,
+      },
+    };
+  });
 }
 
 // Per-DB connection transaction queue to prevent nested BEGIN IMMEDIATE errors on SQLite
@@ -1648,6 +1722,9 @@ export async function selectTournamentBackupBuild(db, { userId, tournamentId, bu
 
     const descriptor = safeJsonParse(sessRow.descriptor_json, {});
     const meta = safeJsonParse(sessRow.meta_json, {});
+    if (meta.pitStop && meta.pitStop.open) {
+      return { ok: false, status: 409, code: 'PIT_STOP_OPEN', error: 'Finish the pit stop before choosing a backup vehicle.' };
+    }
     const forP2 = Number(playerNum) === 2;
     if (forP2 && !descriptor.player2Active) {
       return { ok: false, status: 400, code: 'NO_PLAYER_2', error: 'This tournament has no Player 2.' };
@@ -1669,20 +1746,8 @@ export async function selectTournamentBackupBuild(db, { userId, tournamentId, bu
       };
     }
     const side = forP2 ? 'p2' : 'p1';
-    const detached = detachRaceExtras(selectedBuild, state);
-    const p1Extras = forP2 ? (descriptor.p1Extras || []) : detached.extras;
-    const p2Extras = forP2 ? detached.extras : (descriptor.p2Extras || []);
-    const raceInventory = meta.racePool ? parkRaceInventory(state, meta.racePool) : (descriptor.raceInventory || null);
-    const updatedDescriptor = {
-      ...descriptor,
-      [`${side}Build`]: detached.raceBuild || JSON.parse(JSON.stringify(selectedBuild)),
-      [`${side}Extras`]: detached.extras,
-      [`${side}CargoWeightLbs`]: 0,
-      [`${side}StartIntegrity`]: resolveStartIntegrity(meta.startIntegrityByBuild, selectedBuild.id),
-      extras: buildRaceExtrasStash(p1Extras, p2Extras, raceInventory),
-      raceInventory,
-    };
-    meta.extras = updatedDescriptor.extras;
+    const updatedDescriptor = { ...descriptor };
+    refreshDescriptorCar(state, updatedDescriptor, meta, side, selectedBuild);
     if (forP2) meta.p2BuildId = selectedBuild.id;
     else meta.buildId = selectedBuild.id;
 
@@ -2384,17 +2449,10 @@ export async function settleLiveTournamentRoundFinish(db, {
 
         const priorBreakUids = safeJsonParse(sessRow.committed_break_uids_json, []);
         const brk = applyRaceBreaksToState(state, descriptor, meta, priorBreakUids, terminalResult);
-        let brokenParts = brk.brokenParts;
+        const { brokenParts } = brk;
         if (brk.changed) stateChanged = true;
-        // Finish, DNF, or forfeit: spares first, then Pit Girl fixes 1 part per car before legality.
-        const pitWork = isFinalRound ? null : applyTournamentPitWork(state, descriptor, meta, brokenParts);
-        const spareSwaps = pitWork ? pitWork.spareSwaps : [];
-        const pitGirlRepairedParts = pitWork ? pitWork.repairedParts : [];
-        const pitGirlRepairedPart = pitGirlRepairedParts[0] || null;
-        if (pitWork) {
-          brokenParts = pitWork.brokenParts;
-          if (pitWork.changed) stateChanged = true;
-        }
+        // Finish, DNF, or forfeit: the player gets a pit stop, then Pit Girl (finishTournamentPitStop).
+        const pitStop = isFinalRound ? null : openPitStop();
 
         // Post clean human finish times from tournament rounds to the track+weather leaderboard & top-5 replays
         if (terminalResult.p1?.finished && !terminalResult.p1?.exploded && terminalResult.p1?.finishTime > 0) {
@@ -2519,6 +2577,7 @@ export async function settleLiveTournamentRoundFinish(db, {
               liveAuthority: true,
               standings: champTable,
               extras: nextDescriptor.extras || meta.extras || null,
+              pitStop,
             })]
           );
         }
@@ -2571,9 +2630,7 @@ export async function settleLiveTournamentRoundFinish(db, {
           digipogReward: pendingDigipogReward,
           cupCleared,
           brokenParts,
-          pitGirlRepairedPart,
-          pitGirlRepairedParts,
-          spareSwaps,
+          pitStop,
           auditVerdict: audit.verdict,
           facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
           careerDayAdvance,
@@ -2764,17 +2821,10 @@ export async function settleTournamentRoundFinish(db, {
         let stateChanged = false;
 
         const brk = applyRaceBreaksToState(state, descriptor, meta, priorBreakUids, replay);
-        let brokenParts = brk.brokenParts;
+        const { brokenParts } = brk;
         if (brk.changed) stateChanged = true;
-        // Finish, DNF, or forfeit: spares first, then Pit Girl fixes 1 part per car before legality.
-        const pitWork = isFinalRound ? null : applyTournamentPitWork(state, descriptor, meta, brokenParts);
-        const spareSwaps = pitWork ? pitWork.spareSwaps : [];
-        const pitGirlRepairedParts = pitWork ? pitWork.repairedParts : [];
-        const pitGirlRepairedPart = pitGirlRepairedParts[0] || null;
-        if (pitWork) {
-          brokenParts = pitWork.brokenParts;
-          if (pitWork.changed) stateChanged = true;
-        }
+        // Finish, DNF, or forfeit: the player gets a pit stop, then Pit Girl (finishTournamentPitStop).
+        const pitStop = isFinalRound ? null : openPitStop();
 
 
         let nextSeed = null;
@@ -2868,6 +2918,7 @@ export async function settleTournamentRoundFinish(db, {
             ...meta,
             standings: champTable,
             extras: nextDescriptor.extras || meta.extras || null,
+            pitStop,
           };
 
           await db.run(
@@ -2926,9 +2977,7 @@ export async function settleTournamentRoundFinish(db, {
           digipogReward: pendingDigipogReward,
           cupCleared,
           brokenParts,
-          pitGirlRepairedPart,
-          pitGirlRepairedParts,
-          spareSwaps,
+          pitStop,
           facePlaceSales: { sold: [], soldBuilds: [], totalEarned: 0, remainingListed: 0 },
           careerDayAdvance,
           nextSeed,

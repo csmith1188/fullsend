@@ -1,10 +1,12 @@
-// Stream 512x512 chunks around the player. Generate or accept loaded layers asynchronously.
+// Stream map chunks around the player. Generate or accept loaded layers asynchronously.
 // Not a rule module.
 
 import {
   CHUNK_SIZE,
+  SOCKET_CENTER,
   STREAM_RADIUS,
-  STREAM_UNLOAD_RADIUS,
+  STREAM_KEEP_DISTANCE,
+  STREAM_PATH_AHEAD,
   chunkKey,
   worldToChunk,
   chunkRng,
@@ -20,18 +22,31 @@ import { ChunkedTrack, makePlacedChunk, layersForDef } from './chunked-track.js'
 import { realizeChunkLayers } from './chunk-realize.js';
 import { tintTrackMapForWeather } from './weather-look.js';
 
+const FIELD_DEF = makeChunkDef('field', 'field', { sockets: [], controlPoints: [] });
+
+const now = () => ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+
 function chebyshev(ax, ay, bx, by) {
   return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
 }
 
-function chunkOverlapsView(cx, cy, x, y, radius = 480) {
+function chunkOffset(cx, cy, x, y) {
   const ox = cx * CHUNK_SIZE;
   const oy = cy * CHUNK_SIZE;
-  const nx = Math.max(ox, Math.min(ox + CHUNK_SIZE, x));
-  const ny = Math.max(oy, Math.min(oy + CHUNK_SIZE, y));
-  const dx = x - nx;
-  const dy = y - ny;
+  return {
+    dx: Math.max(ox - x, 0, x - (ox + CHUNK_SIZE)),
+    dy: Math.max(oy - y, 0, y - (oy + CHUNK_SIZE)),
+  };
+}
+
+function chunkOverlapsView(cx, cy, x, y, radius = 480) {
+  const { dx, dy } = chunkOffset(cx, cy, x, y);
   return dx * dx + dy * dy <= radius * radius;
+}
+
+function withinKeepDistance(cx, cy, x, y) {
+  const { dx, dy } = chunkOffset(cx, cy, x, y);
+  return Math.max(dx, dy) <= STREAM_KEEP_DISTANCE;
 }
 
 function tintPlaced(placed, weatherId) {
@@ -56,7 +71,9 @@ export class ChunkStreamer {
     this.tryLoad = Boolean(tryLoad || loadChunk);
     this.weatherId = weatherId || 'clear';
     this.waiting = new Map();
-    this.playerX = 256;
+    // Finished rasters by chunk id and rotation. Every placement of a variant shares its buffers.
+    this.variants = new Map();
+    this.playerX = SOCKET_CENTER;
     this.playerY = 96;
     this.track = new ChunkedTrack({
       id: 'endless-chunks',
@@ -67,12 +84,14 @@ export class ChunkStreamer {
     });
     this.path = [];
     this.pathIndex = new Map();
+    this.track.pathOrder = this.path;
     this.pending = new Map();
     this.stats = {
       lastLoadMs: 0,
       lastGenMs: 0,
       loads: 0,
       generates: 0,
+      placed: 0,
       unloads: 0,
       atlasUploads: 0,
     };
@@ -95,38 +114,57 @@ export class ChunkStreamer {
     return !chunkOverlapsView(cx, cy, cam.x, cam.y);
   }
 
+  _integrate(placed) {
+    if (this.track.getChunk(placed.cx, placed.cy)) return;
+    this.track.integrateChunk(placed);
+    this.stats.placed++;
+  }
+
   _integrateWaiting(opts = {}) {
     for (const [key, placed] of [...this.waiting.entries()]) {
       if (!this._mayIntegrate(placed.cx, placed.cy, opts)) continue;
-      if (!this.track.getChunk(placed.cx, placed.cy)) this.track.integrateChunk(placed);
+      this._integrate(placed);
       this.waiting.delete(key);
     }
   }
 
   async ensureChunk(cx, cy, spec, opts = {}) {
     const key = chunkKey(cx, cy);
-    if (this.track.getChunk(cx, cy) || this.pending.has(key) || this.waiting.has(key)) {
-      this._integrateWaiting(opts);
-      return;
-    }
-    const job = this._realize(cx, cy, spec);
+    if (this.track.getChunk(cx, cy) || this.pending.has(key) || this.waiting.has(key)) return;
+    const job = this._variant(spec);
     this.pending.set(key, job);
     try {
-      const placed = await job;
-      if (this.track.getChunk(cx, cy)) return;
-      if (this._mayIntegrate(cx, cy, opts)) this.track.integrateChunk(placed);
+      const variant = await job;
+      // The player may have left while this was being made.
+      if (!withinKeepDistance(cx, cy, this.playerX, this.playerY)) return;
+      const placed = { ...variant, cx, cy };
+      if (this._mayIntegrate(cx, cy, opts)) this._integrate(placed);
       else this.waiting.set(key, placed);
     } finally {
       this.pending.delete(key);
     }
   }
 
-  async _realize(cx, cy, spec) {
-    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-    let def = spec.def;
+  /** The rotated, weather-tinted raster for a chunk id. Made once per drive, then reused. */
+  _variant(spec) {
+    const turns = spec.turns || 0;
+    const key = `${spec.def.id}:${turns}`;
+    let job = this.variants.get(key);
+    if (!job) {
+      job = this._realize(spec.def, turns);
+      this.variants.set(key, job);
+      job.catch(() => this.variants.delete(key));
+    }
+    return job;
+  }
+
+  async _realize(baseDef, turns) {
+    const t0 = now();
+    let def = baseDef;
     let layers = null;
+    let layersTurned = false;
     let source = 'generate';
-    if (this.loadChunk && def && def.id && def.type !== 'field') {
+    if (this.loadChunk && def.type !== 'field') {
       try {
         const packed = await this.loadChunk(def.id);
         if (packed && packed.layers) {
@@ -141,15 +179,12 @@ export class ChunkStreamer {
         layers = null;
       }
     }
-    if (!layers && def && def.type !== 'field') {
+    if (!layers) {
       try {
-        const packed = await realizeChunkLayers({
-          def,
-          id: def.id,
-          tryLoad: this.tryLoad,
-        });
+        const packed = await realizeChunkLayers({ def, id: def.id, tryLoad: this.tryLoad, turns });
         if (packed && packed.layers) {
           layers = packed.layers;
+          layersTurned = true;
           if (packed.def && this.tryLoad) def = packed.def;
           source = packed.source === 'load' ? 'load' : 'generate';
         }
@@ -161,7 +196,7 @@ export class ChunkStreamer {
       layers = layersForDef(def);
       source = 'generate';
     }
-    const elapsed = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0;
+    const elapsed = now() - t0;
     if (source === 'load') {
       this.stats.loads++;
       this.stats.lastLoadMs = elapsed;
@@ -169,86 +204,70 @@ export class ChunkStreamer {
       this.stats.generates++;
       this.stats.lastGenMs = elapsed;
     }
-    return tintPlaced(makePlacedChunk({
-      cx,
-      cy,
-      def,
-      layers,
-      turns: spec.turns || 0,
-      source,
-      loadMs: elapsed,
-    }), this.weatherId);
+    return tintPlaced(makePlacedChunk({ cx: 0, cy: 0, def, layers, layersTurned, turns, source, loadMs: elapsed }), this.weatherId);
   }
 
-  _rememberPath(cell) {
-    this.path.push(cell);
-    this.pathIndex.set(chunkKey(cell.cx, cell.cy), cell);
+  /**
+   * Edges the road may leave a new cell through. Keeps the road endless: it never turns back
+   * toward the start, so it cannot run into itself. It also drops a full extra row before a run
+   * reverses, so a cell beside the player is always within STREAM_PATH_AHEAD cells along the
+   * road, and is known to be road before its raster loads.
+   */
+  _allowedExits(prev, entryEdge, atHead) {
+    const onward = atHead ? 'S' : 'N';
+    if (entryEdge === 'E' || entryEdge === 'W') return [oppositeEdge(entryEdge), onward];
+    const prevEntry = atHead ? prev.inEdge : prev.outEdge;
+    if (prevEntry === 'E' || prevEntry === 'W') return [oppositeEdge(prevEntry), onward];
+    return ['E', 'W', onward];
   }
 
   _placeNeighbor(cell, exitEdge, atHead) {
-    if (!cell) return null;
-    const sock = (cell.def.sockets || []).find((s) => s.edge === exitEdge);
-    if (!sock) return null;
     const d = edgeDelta(exitEdge);
     const nx = cell.cx + d.dx;
     const ny = cell.cy + d.dy;
-    if (this.pathIndex.has(chunkKey(nx, ny))) return this.pathCell(nx, ny);
     const entryEdge = oppositeEdge(exitEdge);
-    const pick = pickChunkForEntry(entryEdge, this.rng);
-    if (!pick) return null;
-    const out = otherSocket(pick.def, entryEdge);
+    const pick = pickChunkForEntry(entryEdge, this.rng, this._allowedExits(cell, entryEdge, atHead));
+    const farEdge = otherSocket(pick.def, entryEdge).edge;
+    // inEdge -> outEdge is the race direction for every cell, including those laid behind the start.
     const next = {
       cx: nx,
       cy: ny,
       id: pick.id,
       type: pick.type,
       turns: pick.turns,
-      def: pick.def,
       baseDef: getStarterChunkDef(pick.id),
-      entryEdge,
-      inEdge: atHead ? entryEdge : (out ? out.edge : entryEdge),
-      outEdge: atHead ? (out ? out.edge : entryEdge) : entryEdge,
+      inEdge: atHead ? entryEdge : farEdge,
+      outEdge: atHead ? farEdge : entryEdge,
     };
     if (atHead) this.path.push(next);
     else this.path.unshift(next);
     this.pathIndex.set(chunkKey(nx, ny), next);
-    return next;
   }
 
   _extendHead() {
     const head = this.path[this.path.length - 1];
-    if (!head) return;
     this._placeNeighbor(head, head.outEdge, true);
   }
 
   _extendTail() {
     const tail = this.path[0];
-    if (!tail) return;
     this._placeNeighbor(tail, tail.inEdge, false);
   }
 
-  async start(playerX = 256, playerY = 400) {
-    this.playerX = playerX;
-    this.playerY = playerY;
+  async start(playerX = SOCKET_CENTER, playerY = 96) {
     const startDef = getStarterChunkDef(this.startId) || getStarterChunkDef('straight');
-    const socks = startDef.sockets || [];
-    this.path = [{
+    const first = {
       cx: 0,
       cy: 0,
       id: startDef.id,
       type: startDef.type,
       turns: 0,
-      def: startDef,
       baseDef: startDef,
-      entryEdge: socks[0] ? socks[0].edge : 'N',
-      inEdge: socks[0] ? socks[0].edge : 'N',
-      outEdge: socks[1] ? socks[1].edge : 'S',
-    }];
-    this.pathIndex.set(chunkKey(0, 0), this.path[0]);
-    for (let i = 0; i < STREAM_RADIUS; i++) {
-      this._extendHead();
-      this._extendTail();
-    }
+      inEdge: startDef.sockets[0].edge,
+      outEdge: startDef.sockets[1].edge,
+    };
+    this.path.push(first);
+    this.pathIndex.set(chunkKey(0, 0), first);
     await this.syncAround(playerX, playerY, { forceVisible: true });
     this.ready = true;
     return this.track;
@@ -258,86 +277,83 @@ export class ChunkStreamer {
     return worldToChunk(x, y);
   }
 
-  _pathProgress(cx, cy) {
-    const cell = this.pathCell(cx, cy);
-    if (!cell) return -1;
-    return this.path.indexOf(cell);
+  /** The road cell the player is in, or the closest one when they are on a field chunk. */
+  _nearestPathCell(here) {
+    const exact = this.pathCell(here.cx, here.cy);
+    if (exact) return exact;
+    let best = this.path[0];
+    let bestD = Infinity;
+    for (const c of this.path) {
+      const d = chebyshev(c.cx, c.cy, here.cx, here.cy);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  _unloadFar(x, y, camera) {
+    const cam = camera || { x, y };
+    for (const chunk of [...this.track.chunks.values()]) {
+      if (withinKeepDistance(chunk.cx, chunk.cy, x, y) || chunkOverlapsView(chunk.cx, chunk.cy, cam.x, cam.y)) continue;
+      this.track.removeChunk(chunk.cx, chunk.cy);
+      this.stats.unloads++;
+    }
+    for (const [key, placed] of this.waiting) {
+      if (!withinKeepDistance(placed.cx, placed.cy, x, y)) this.waiting.delete(key);
+    }
   }
 
   async syncAround(x, y, { forceVisible = false, camera = null } = {}) {
     this.playerX = x;
     this.playerY = y;
     const here = worldToChunk(x, y);
-    let idx = this._pathProgress(here.cx, here.cy);
-    if (idx < 0) {
-      // Stay on the nearest path cell if the car is on a field neighbour.
-      let best = 0;
-      let bestD = Infinity;
-      this.path.forEach((c, i) => {
-        const d = chebyshev(c.cx, c.cy, here.cx, here.cy);
-        if (d < bestD) {
-          bestD = d;
-          best = i;
+    const on = this._nearestPathCell(here);
+    while (this.path.length - 1 - this.path.indexOf(on) < STREAM_PATH_AHEAD) this._extendHead();
+    while (this.path.indexOf(on) < STREAM_PATH_AHEAD) this._extendTail();
+
+    // Free atlas slots before the new row asks for them.
+    this._unloadFar(x, y, camera);
+
+    const needed = new Map();
+    const need = (c) => {
+      for (let dy = -STREAM_RADIUS; dy <= STREAM_RADIUS; dy++) {
+        for (let dx = -STREAM_RADIUS; dx <= STREAM_RADIUS; dx++) {
+          needed.set(chunkKey(c.cx + dx, c.cy + dy), { cx: c.cx + dx, cy: c.cy + dy });
         }
-      });
-      idx = best;
-    }
-    let guard = 0;
-    while (this.path.length - 1 - idx < STREAM_RADIUS && guard++ < 16) this._extendHead();
-    guard = 0;
-    while (idx < STREAM_RADIUS && guard++ < 16) {
-      this._extendTail();
-      idx = this._pathProgress(here.cx, here.cy);
-      if (idx < 0) break;
-    }
-
-    const needed = [];
-    for (let dy = -STREAM_RADIUS; dy <= STREAM_RADIUS; dy++) {
-      for (let dx = -STREAM_RADIUS; dx <= STREAM_RADIUS; dx++) {
-        needed.push({ cx: here.cx + dx, cy: here.cy + dy });
       }
-    }
-    if (camera) {
-      const cam = worldToChunk(camera.x, camera.y);
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) needed.push({ cx: cam.cx + dx, cy: cam.cy + dy });
-      }
-    }
+    };
+    need(here);
+    if (camera) need(worldToChunk(camera.x, camera.y));
 
-    const pathJobs = [];
-    const fieldJobs = [];
-    for (const cell of needed) {
-      const pathCell = this.pathCell(cell.cx, cell.cy);
-      if (pathCell) pathJobs.push(this.ensureChunk(cell.cx, cell.cy, { def: pathCell.baseDef || pathCell.def, turns: pathCell.turns || 0 }, { forceVisible, camera }));
-      else fieldJobs.push(this.ensureChunk(cell.cx, cell.cy, {
-        def: makeChunkDef(`field-${cell.cx}-${cell.cy}`, 'field', { sockets: [], controlPoints: [] }),
-        turns: 0,
-      }, { forceVisible, camera }));
+    const jobs = [];
+    for (const { cx, cy } of needed.values()) {
+      const cell = this.pathCell(cx, cy);
+      const spec = cell ? { def: cell.baseDef, turns: cell.turns } : { def: FIELD_DEF, turns: 0 };
+      jobs.push(this.ensureChunk(cx, cy, spec, { forceVisible, camera }));
     }
-    await Promise.all(pathJobs);
-    await Promise.all(fieldJobs);
+    await Promise.all(jobs);
     this._integrateWaiting({ forceVisible, camera });
-    this.track.pathOrder = this.path.slice();
-    this.track._rebuildSpline();
-
-    const cam = camera || { x, y };
-    for (const chunk of [...this.track.chunks.values()]) {
-      const dist = chebyshev(chunk.cx, chunk.cy, here.cx, here.cy);
-      const keepCam = chunkOverlapsView(chunk.cx, chunk.cy, cam.x, cam.y);
-      if (dist > STREAM_UNLOAD_RADIUS && !keepCam) {
-        this.track.removeChunk(chunk.cx, chunk.cy);
-        this.stats.unloads++;
-      }
-    }
     this.track.updateMinimapView(x, y);
     return this.track;
   }
 
   setWeather(weatherId) {
-    this.weatherId = weatherId || 'clear';
-    this.track.setWeather(this.weatherId);
-    for (const chunk of this.track.chunks.values()) tintPlaced(chunk, this.weatherId);
-    for (const placed of this.waiting.values()) tintPlaced(placed, this.weatherId);
+    const next = weatherId || 'clear';
+    const changed = next !== this.weatherId;
+    this.weatherId = next;
+    this.track.setWeather(next);
+    if (!changed) return;
+    // Tint each shared raster once, then point its placements at the result.
+    const tinted = new Map();
+    const retint = (placed) => {
+      if (!tinted.has(placed.visualRaw)) tinted.set(placed.visualRaw, tintPlaced({ ...placed }, next).visual);
+      placed.visual = tinted.get(placed.visualRaw);
+    };
+    for (const chunk of this.track.chunks.values()) retint(chunk);
+    for (const placed of this.waiting.values()) retint(placed);
+    for (const job of this.variants.values()) job.then(retint, () => {});
   }
 
   overlayInfo(x, y) {
@@ -353,6 +369,7 @@ export class ChunkStreamer {
     }));
     return {
       here,
+      seed: this.seed,
       resident,
       residentCount: resident.length,
       pathLength: this.path.length,

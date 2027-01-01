@@ -72,6 +72,11 @@ export const SCENARIOS = [
   { name: 'race-loading', run: `T.over = () => ({ mode: 'RACE_LOADING', raceLoading: { progress: 0.62, label: 'LOADING CANYON RALLYCROSS' } })` },
   { name: 'office', run: mode('GARAGE_HUB'), focus: ['hub-spot-garage', 'hub-spot-trophy', 'hub-spot-calendar', 'hub-spot-laptop', 'hub-spot-ledger', 'hub-spot-leave', 'hub-settings'] },
   { name: 'inn', run: mode('INN_HUB'), focus: ['inn-spot-exit', 'inn-spot-leave', 'inn-settings'] },
+  {
+    name: 'inn-evening',
+    run: `${mode('INN_HUB')}; T.over = (vm) => ({ career: { ...vm.career, hour: 19, minute: 40 }, innTvWeather: null, innGuests: ['mark', 'dusty', 'ace', 'gravel', 'viper', 'wrecker'].map((id, seat) => ({ id, seat })) })`,
+    focus: ['inn-spot-exit', 'inn-spot-leave', 'inn-settings'],
+  },
   { name: 'laptop', run: `F.state.hubRoom = 'laptop'`, focus: ['hub-btn-0', 'hub-btn-1', 'hub-btn-2', 'hub-back'] },
   {
     name: 'town-stop',

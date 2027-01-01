@@ -35,13 +35,14 @@ import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, AURORA_PARALLAX, getSkyLayers, sk
 import { viewRollTransform } from './screen-project.js';
 import {
   ATLAS_SIZE,
+  ATLAS_SLOTS,
   SLOT_MAP_SIZE,
   packChunkHeightWater,
   slotOrigin,
   buildSlotMap,
   atlasOriginFor,
 } from './chunk-atlas.js';
-import { CHUNK_SIZE, chunkKey } from './map-chunks.js';
+import { CHUNK_SIZE } from './map-chunks.js';
 
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
@@ -277,8 +278,8 @@ void main() {
     vec2 ipos;
     vec2 uv;
     if (uChunked > 0.5) {
-      vec2 chunk = floor(wp / 512.0);
-      vec2 local = wp - chunk * 512.0;
+      vec2 chunk = floor(wp / ${CHUNK_SIZE}.0);
+      vec2 local = wp - chunk * ${CHUNK_SIZE}.0;
       vec2 rel = chunk - uChunkOrigin;
       if (rel.x < 0.0 || rel.y < 0.0 || rel.x >= 32.0 || rel.y >= 32.0) {
         z += 0.65 + z * 0.017;
@@ -290,9 +291,9 @@ void main() {
         continue;
       }
       float slot = slotCode - 1.0;
-      vec2 atlas = vec2(mod(slot, 8.0), floor(slot / 8.0)) * 512.0 + floor(clamp(local, vec2(0.0), vec2(511.0)));
+      vec2 atlas = vec2(mod(slot, ${ATLAS_SLOTS}.0), floor(slot / ${ATLAS_SLOTS}.0)) * ${CHUNK_SIZE}.0 + floor(clamp(local, vec2(0.0), vec2(${CHUNK_SIZE - 1}.0)));
       ipos = floor(wp);
-      uv = (atlas + 0.5) / 4096.0;
+      uv = (atlas + 0.5) / ${ATLAS_SIZE}.0;
     } else {
       ipos = floor(clamp(wp, vec2(0.0), maxCoord));
       uv = (ipos + 0.5) / uMapSize;
@@ -1272,6 +1273,8 @@ export class WebGLMode7Renderer {
     }
     this.chunked = false;
     this.chunkTrack = null;
+    // The map upload resized the shared textures, so the next endless drive needs a new atlas.
+    this._atlasReady = false;
   }
 
   setChunkedTrack(track) {
@@ -1303,11 +1306,16 @@ export class WebGLMode7Renderer {
       this._chunkUploads = new Map();
     }
 
+    for (const key of this._chunkUploads.keys()) if (!track.chunks.has(key)) this._chunkUploads.delete(key);
     let uploads = 0;
-    for (const chunk of track.chunks.values()) {
-      const key = chunkKey(chunk.cx, chunk.cy);
+    // The first fill uploads everything. After that new chunks arrive far outside the draw
+    // distance, so one per frame is enough and a whole row never lands in a single frame.
+    let newLeft = this._chunkUploads.size ? 1 : Infinity;
+    for (const [key, chunk] of track.chunks) {
+      if (chunk.slot < 0) continue;
       const prev = this._chunkUploads.get(key);
       if (prev && prev.slot === chunk.slot && prev.visual === chunk.visual) continue;
+      if (!prev && newLeft-- <= 0) continue;
       const origin = slotOrigin(chunk.slot);
       gl.bindTexture(gl.TEXTURE_2D, this.trackColorTex);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, origin.x, origin.y, CHUNK_SIZE, CHUNK_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, chunk.visual);
@@ -1316,9 +1324,6 @@ export class WebGLMode7Renderer {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, origin.x, origin.y, CHUNK_SIZE, CHUNK_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, packed);
       this._chunkUploads.set(key, { slot: chunk.slot, visual: chunk.visual });
       uploads++;
-    }
-    for (const key of [...this._chunkUploads.keys()]) {
-      if (![...track.chunks.values()].some((c) => chunkKey(c.cx, c.cy) === key)) this._chunkUploads.delete(key);
     }
     this._lastChunkUploads = uploads;
     this.mapW = ATLAS_SIZE;
@@ -1332,7 +1337,7 @@ export class WebGLMode7Renderer {
     if (!this.chunked || !this.chunkTrack || this.contextLost) return;
     const gl = this.gl;
     this._chunkOrigin = atlasOriginFor(this.chunkTrack, camera.x, camera.y);
-    const data = buildSlotMap(this.chunkTrack, this._chunkOrigin.cx, this._chunkOrigin.cy);
+    const data = buildSlotMap(this.chunkTrack, this._chunkOrigin.cx, this._chunkOrigin.cy, this._chunkUploads);
     gl.bindTexture(gl.TEXTURE_2D, this.slotMapTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SLOT_MAP_SIZE, SLOT_MAP_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);

@@ -65,6 +65,9 @@ import {
 } from './parts-data.js';
 import { DISPLAY_REQUIRED_SLOTS, SHOP_CATEGORIES, listShopItems } from './part-order.js';
 import { LIVERY_COLORS } from './garage.js';
+import { isTrailerDef } from './cargo.js';
+import { INN_GUESTS, INN_GUEST_CELL_43, INN_SEATS_43 } from './inn-guests.js';
+import { INN_TV_RECT_43, INN_TV_WEATHERS } from './inn-tv.js';
 import { formatTime, hasRankings, ordinal } from './hud.js';
 import { RACE_INFO_43 } from './hud-43.js';
 import { parseQuizMarkdown } from './markdown.js';
@@ -143,8 +146,8 @@ const OFFICE_SPOTS = {
 
 /** Inn bar hotspots in the full-size picture's pixels (1683 wide), as in CanvasMenuUI. */
 const INN_SPOTS = {
-  exit: [[86, 168, 218, 554]],
-  leave: [[1496, 176, 1656, 554]],
+  exit: [68, 222, 238, 524],
+  leave: [1470, 128, 1680, 580],
 };
 
 const money = (n) => `$${Number(n || 0).toLocaleString()}`;
@@ -184,6 +187,8 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     this._officeHubImg = loadImage('assets/ui43/office-hub.png');
     this._barBgImg = loadImage('assets/ui43/bar-background.png');
     this._barFgImg = loadImage('assets/ui43/bar-foreground.png');
+    this._innTvImgs = Object.fromEntries(INN_TV_WEATHERS.map((id) => [id, loadImage(`assets/ui43/inn-tv-${id}.png`)]));
+    this._innGuestSheet = loadImage('assets/ui43/inn-guests.png');
     for (const metal of ['bronze', 'silver', 'gold']) {
       this._classTrophyImgs[metal] = loadImage(`assets/ui43/trophy-${metal}.png`);
     }
@@ -623,37 +628,52 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     ctx.fillStyle = COL.frameBg;
     ctx.fillRect(0, 0, W, H);
     const bgReady = imageReady(this._barBgImg);
+    const spots = (vm.innActions || []).map((spot) => {
+      const [x0, y0, x1, y1] = INN_SPOTS[spot.key];
+      const x = Math.round(x0 * scale);
+      const y = Math.round(picY + y0 * scale);
+      const r = { x, y, w: Math.round(x1 * scale) - x, h: Math.round(picY + y1 * scale) - y };
+      const id = `inn-spot-${spot.key}`;
+      this._registerHit({ id, ...r, onClick: spot.onClick });
+      return { spot, r, lit: this._isFocused(id, focusId) || this._isHovered(id) };
+    });
+    const lit = spots.find((s) => s.lit);
+    const drawLitBox = () => {
+      if (!lit) return;
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ff2020';
+      ctx.strokeRect(lit.r.x + 1, lit.r.y + 1, lit.r.w - 2, lit.r.h - 2);
+    };
     if (bgReady) {
       ctx.drawImage(this._barBgImg, 0, picY);
+      const tv = this._innTvImgs[vm.innTvWeather];
+      if (imageReady(tv)) ctx.drawImage(tv, INN_TV_RECT_43.x, picY + INN_TV_RECT_43.y);
+      this._drawInnClock(ctx, vm, 0, picY, scale);
+      drawLitBox(); // on the wall, behind the guests
+      if (imageReady(this._innGuestSheet)) {
+        const { w: cw, h: ch } = INN_GUEST_CELL_43;
+        for (const { id, seat } of vm.innGuests || []) {
+          const { x, y, w, h } = INN_SEATS_43[seat];
+          ctx.drawImage(this._innGuestSheet, INN_GUESTS.indexOf(id) * cw, seat * ch, w, h, x, picY + y, w, h);
+        }
+      }
       if (imageReady(this._barFgImg)) ctx.drawImage(this._barFgImg, 0, picY);
+    } else {
+      for (const { r } of spots) this._drawSubPanel(ctx, r.x, r.y, r.w, r.h, '#0c1633', '#2d4c94');
+      drawLitBox();
     }
     ctx.fillStyle = COL.frameBorder;
     ctx.fillRect(0, picY - 1, W, 1);
     ctx.fillRect(0, picY + 222, W, 1);
 
-    let litSpot = null;
-    for (const spot of vm.innActions || []) {
-      const id = `inn-spot-${spot.key}`;
-      const rects = (INN_SPOTS[spot.key] || []).map(([x0, y0, x1, y1]) => ({
-        x: Math.round(x0 * scale),
-        y: Math.round(picY + y0 * scale),
-        w: Math.round((x1 - x0) * scale),
-        h: Math.min(picY + 222, Math.round(picY + y1 * scale)) - Math.round(picY + y0 * scale),
-      }));
-      for (const r of rects) {
-        if (!bgReady) this._drawSubPanel(ctx, r.x, r.y, r.w, r.h, '#0c1633', '#2d4c94');
-        this._registerHit({ id, ...r, onClick: spot.onClick });
-      }
-      if (!litSpot && (this._isFocused(id, focusId) || this._isHovered(id))) litSpot = { spot, rects };
+    if (lit) {
+      // Label above the door, as in the 16:9 menus.
+      const { spot, r } = lit;
+      const w = this._measurePillWidth(ctx, spot.label, F1, { padX: 10 });
+      const px = Math.max(2, Math.min(W - w - 2, Math.round(r.x + (r.w - w) / 2)));
+      this._tag(ctx, px, r.y - TAB_H - 1, TAB_H, spot.label, spot.variant === 'danger' ? { bg: '#781d22', border: '#ff8080', color: '#ffffff' } : GOLD);
     }
-    if (litSpot) {
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#ff2020';
-      for (const r of litSpot.rects) ctx.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
-      this._text(ctx, litSpot.spot.label, W / 2, 273, litSpot.spot.variant === 'danger' ? '#ff9c9c' : COL.gold, { font: F2B, align: 'center', base: 'middle', maxW: W - 20 });
-    } else {
-      this._text(ctx, 'PICK A DOOR IN THE INN', W / 2, 273, TEXT_DIM, { align: 'center', base: 'middle' });
-    }
+    this._text(ctx, 'PICK A DOOR IN THE INN', W / 2, 273, TEXT_DIM, { align: 'center', base: 'middle' });
 
     let x = 4;
     if (vm.user && vm.user.isTeacher) {
@@ -1442,11 +1462,13 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
 
     // Name box and status in the top row
     const nameW = 122;
+    const pitStop = vm.pitQuestionsLeft !== null;
+    const canRename = !viewOnly && !pitStop;
     const nameId = 'garage-name-input';
-    this._box(ctx, span.left, 6, nameW, TAB_H, '#091129', this.editingBuildName ? COL.gold : !viewOnly && this._isHovered(nameId) ? COL.cyan : '#4e80b8');
+    this._box(ctx, span.left, 6, nameW, TAB_H, '#091129', this.editingBuildName ? COL.gold : canRename && this._isHovered(nameId) ? COL.cyan : '#4e80b8');
     const shown = this.editingBuildName ? `${this.editNameBuffer}${this.cursorBlink < 0.5 ? '_' : ''}` : build.name;
     this._text(ctx, shown, span.left + 5, 14, '#ffffff', { font: F1B, base: 'middle', maxW: nameW - 8 });
-    if (!viewOnly) this._registerHit({ id: nameId, x: span.left, y: 6, w: nameW, h: TAB_H, cursor: 'text', onClick: () => this.startBuildNameEdit(build.name) });
+    if (canRename) this._registerHit({ id: nameId, x: span.left, y: 6, w: nameW, h: TAB_H, cursor: 'text', onClick: () => this.startBuildNameEdit(build.name) });
     const ready = stats.isRaceReady && !stats.isOverweight;
     const status = !stats.isRaceReady ? `MISSING ${stats.missingRequired.length} REQ` : `${stats.isOverweight ? 'OVERWEIGHT' : 'READY'} • ${stats.transmissionMode}`;
     this._drawPill(ctx, span.left + nameW + 4, 6, span.right - span.left - nameW - 4, TAB_H, status, ready ? GREEN : RED);
@@ -1491,8 +1513,8 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       this._drawButton(ctx, { id: 'garage-fleet-current', x: 6, y, w: 180, h: TAB_H, label: `CURRENT: ${outside.name}`, variant: 'active', align: 'left', swatchColor: vm.garageInfo.colorHex || '#f6f4ee', focusId });
       return;
     }
-    const docked = !viewOnly;
-    const cars = vm.builds.map((b, idx) => ({ b, idx })).filter(({ idx }) => !paused || idx === vm.displayedBuildIdx);
+    const docked = !viewOnly && vm.pitQuestionsLeft === null;
+    const cars = vm.garageFleetIdxs.map((idx) => ({ b: vm.builds[idx], idx })).filter(({ idx }) => !paused || idx === vm.displayedBuildIdx);
     const w = Math.min(130, Math.floor((W - 12 - (docked ? 42 : 0) + 3) / Math.max(1, cars.length)) - 3);
     cars.forEach(({ b, idx }, i) => {
       const ok = computeBuildStats(b).isRaceReady;
@@ -1544,7 +1566,8 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       });
     });
     const btn = { x, y: 273, w, h: 19, focusId };
-    if (!viewOnly) this._drawButton(ctx, { ...btn, id: 'garage-breakdown-btn', label: 'BREAK DOWN', onClick: vm.actions.breakDownBuild });
+    if (vm.pitQuestionsLeft !== null) this._drawPill(ctx, x, 273, w, 19, `QUESTIONS LEFT: ${vm.pitQuestionsLeft}`, { bg: '#1c1808', border: COL.gold, color: COL.gold });
+    else if (!viewOnly) this._drawButton(ctx, { ...btn, id: 'garage-breakdown-btn', label: 'BREAK DOWN', onClick: vm.actions.breakDownBuild });
     else if (listing) this._drawButton(ctx, { ...btn, id: 'garage-buyrig-btn', label: `BUY RIG (${money(listing.price)})`, variant: 'gold', onClick: vm.actions.buyInspectedFaceSpaceListing });
   }
 
@@ -1652,7 +1675,9 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
         if (!def) return;
         const buttons = [];
         if (!viewOnly) {
-          buttons.push({ id: `garage-insp-remove-${idx}`, label: canRemove ? `REMOVE (${checks(def, 'remove')}Q CHECK)` : 'NO ROOM TO REMOVE', variant: canRemove ? 'danger' : 'secondary', onClick: () => vm.actions.removePart(slot.key, inst.uid) });
+          const hitched = vm.pitQuestionsLeft !== null && isTrailerDef(def);
+          if (hitched) buttons.push({ id: `garage-insp-remove-${idx}`, label: 'TRAILER STAYS HITCHED', disabled: true });
+          else buttons.push({ id: `garage-insp-remove-${idx}`, label: canRemove ? `REMOVE (${checks(def, 'remove')}Q CHECK)` : 'NO ROOM TO REMOVE', variant: canRemove ? 'danger' : 'secondary', onClick: () => vm.actions.removePart(slot.key, inst.uid) });
           if (inst.broken) buttons.push({ id: `garage-insp-repair-${idx}`, label: repairQuestionLabel(repairPlan(def, 'repair_installed', inst), { inPlace: true }), variant: 'gold', onClick: () => vm.actions.repairInstalledPart(slot.key, inst.uid) });
         }
         y += card(inst, y, idx === 0, buttons);
@@ -1681,7 +1706,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       });
       if (!inventory.length) {
         this._drawSubPanel(ctx, clip.x + 1, y, w, 30, '#091129', '#243659');
-        this._wrapped(ctx, 'No matching parts in inventory. Buy on Rainforest.com or strip a FaceSpace rig!', clip.x + 7, y + 6, w - 12, 10, 2, TEXT_DIM);
+        this._wrapped(ctx, vm.pitQuestionsLeft !== null ? 'No matching parts in your race inventory.' : 'No matching parts in inventory. Buy on Rainforest.com or strip a FaceSpace rig!', clip.x + 7, y + 6, w - 12, 10, 2, TEXT_DIM);
         y += 34;
       }
       return y - top + 2;

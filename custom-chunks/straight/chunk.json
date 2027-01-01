@@ -2,43 +2,43 @@
   "id": "straight",
   "type": "straight",
   "name": "Straight",
-  "size": 512,
+  "size": 1024,
   "maxHeight": 88,
   "heightEncoding": "rg16",
   "trackHalfWidth": 46,
   "wallOffset": 76,
   "controlPoints": [
     {
-      "x": 256,
+      "x": 512,
       "y": 0,
       "halfWidth": 46,
       "wallOffset": 76,
       "terrainMix": 0
     },
     {
-      "x": 256,
-      "y": 128,
-      "halfWidth": 46,
-      "wallOffset": 76,
-      "terrainMix": 0
-    },
-    {
-      "x": 256,
+      "x": 512,
       "y": 256,
       "halfWidth": 46,
       "wallOffset": 76,
       "terrainMix": 0
     },
     {
-      "x": 256,
-      "y": 384,
+      "x": 512,
+      "y": 512,
       "halfWidth": 46,
       "wallOffset": 76,
       "terrainMix": 0
     },
     {
-      "x": 256,
-      "y": 511,
+      "x": 512,
+      "y": 768,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 512,
+      "y": 1023,
       "halfWidth": 46,
       "wallOffset": 76,
       "terrainMix": 0
@@ -47,7 +47,7 @@
   "sockets": [
     {
       "edge": "N",
-      "x": 256,
+      "x": 512,
       "y": 0,
       "heading": -1.5707963267948966,
       "halfWidth": 46,
@@ -56,8 +56,8 @@
     },
     {
       "edge": "S",
-      "x": 256,
-      "y": 511,
+      "x": 512,
+      "y": 1023,
       "heading": 1.5707963267948966,
       "halfWidth": 46,
       "wallOffset": 76,

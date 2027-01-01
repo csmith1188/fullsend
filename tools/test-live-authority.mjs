@@ -358,6 +358,7 @@ async function main() {
   });
   assert.equal(contestStart.ok, true, contestStart.error);
   const beforeCancel = await db.get('SELECT money FROM player_saves WHERE user_id = 1');
+  await setCareerDay(db, 1, 'contest'); // the first contest moved the clock to 7:00 PM
   const canceledStart = await startContestSession(db, {
     userId: 1,
     cupId: 'blue-square',

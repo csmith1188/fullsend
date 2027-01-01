@@ -16,6 +16,8 @@
     "generate-light-images": "node tools/generate-light-images.mjs",
     "generate-tire-icons": "node tools/generate-tire-icons.mjs",
     "generate-ui43-assets": "node tools/generate-ui43-assets.mjs",
+    "generate-inn-tv": "node tools/generate-inn-tv.mjs",
+    "generate-inn-guests": "node tools/generate-inn-guests.mjs",
     "generate-sounds": "node tools/generate-sounds.mjs",
     "vendor-spessasynth": "node tools/vendor-spessasynth.mjs",
     "generate-snes-soundfont": "node tools/generate-snes-soundfont.mjs",

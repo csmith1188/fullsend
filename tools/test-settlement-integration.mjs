@@ -32,13 +32,19 @@ import {
   savePlayerStateUnlocked,
   loadPlayerStateUnlocked,
   withUserLock,
+  validateGarageAction,
+  executeGarageAction,
 } from '../server/player-service.mjs';
+import { PIT_STOP_QUESTIONS } from '../public/src/cargo.js';
 import {
   startTimeTrialSession,
   startTournamentSession,
   startContestSession,
   commitRaceWreckDamage,
   selectTournamentBackupBuild,
+  getOpenPitStop,
+  spendPitStopQuestion,
+  finishTournamentPitStop,
   settleTimeTrialFinish,
   settleTournamentRoundFinish,
   settleContestFinish,
@@ -588,31 +594,37 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
   });
   assert.equal(r0Res.ok, true, `Round 0 failed: ${r0Res.error}`);
   assert.equal(r0Res.data.isFinalRound, false);
+  assert.deepEqual(r0Res.data.pitStop, { open: true, questionsLeft: PIT_STOP_QUESTIONS });
+  const earlySwitch = await selectTournamentBackupBuild(db, { userId, tournamentId, buildIdx: 1 });
+  assert.equal(earlySwitch.code, 'PIT_STOP_OPEN', 'No backup pick before the pit stop is over');
+  const pit0 = await finishTournamentPitStop(db, { userId, tournamentId });
+  assert.equal(pit0.ok, true, pit0.error);
+  const fixed0 = pit0.data.pitGirlRepairedParts[0];
   if (!r0Res.data.p1.exploded) {
-    assert.ok(r0Res.data.pitGirlRepairedPart, 'Pit Girl must repair single broken required part on clean finish');
-    const stillBroken = (r0Res.data.brokenParts || []).map((bp) => bp.uid);
+    assert.ok(fixed0, 'Pit Girl must repair single broken required part on clean finish');
+    const stillBroken = (r0Res.data.brokenParts || []).map((bp) => bp.uid).filter((uid) => uid !== fixed0.uid);
     if (stillBroken.length === 0) {
-      assert.equal(r0Res.data.pitGirlRepairedPart.uid, firstReqPartUid);
+      assert.equal(fixed0.uid, firstReqPartUid);
       assert.equal(
-        r0Res.data.nextDescriptor.p1Build.parts.frontBrakes.broken,
+        pit0.data.nextDescriptor.p1Build.parts.frontBrakes.broken,
         false,
         'Next round descriptor must reflect Pit Girl repair'
       );
     } else {
       // A race collision broke another required part too (random seed). The Pit Girl repairs the
       // first broken required slot, which may be that one; the other stays broken.
-      const repairedUid = r0Res.data.pitGirlRepairedPart.uid;
+      const repairedUid = fixed0.uid;
       assert.ok(!stillBroken.includes(repairedUid), 'repaired part is no longer listed as broken');
-      const nextParts = r0Res.data.nextDescriptor.p1Build.parts;
+      const nextParts = pit0.data.nextDescriptor.p1Build.parts;
       const repairedSlot = Object.values(nextParts).find((p) => p && p.uid === repairedUid);
       assert.ok(repairedSlot && repairedSlot.broken === false, 'Next round descriptor must reflect Pit Girl repair');
     }
   }
   // Race seeds are random: the scripted driver sometimes wrecks here, or finishes with another
   // required part broken in a collision (Pit Girl repairs one). Either way backup 1 is used up.
-  const r0NextReady = !r0Res.data.p1.exploded && computeBuildStats(r0Res.data.nextDescriptor.p1Build).isRaceReady;
+  const r0NextReady = !r0Res.data.p1.exploded && computeBuildStats(pit0.data.nextDescriptor.p1Build).isRaceReady;
   if (r0NextReady) {
-    currentDescriptor = r0Res.data.nextDescriptor;
+    currentDescriptor = pit0.data.nextDescriptor;
   } else {
     const sw0 = await selectTournamentBackupBuild(db, { userId, tournamentId, buildIdx: 1 });
     assert.equal(sw0.ok, true);
@@ -642,8 +654,9 @@ async function testFullTournamentWithRejectionRepairAndBackup(db) {
   });
   assert.equal(r1Res.ok, true);
   assert.equal(r1Res.data.p1.exploded, true);
+  const pit1 = await finishTournamentPitStop(db, { userId, tournamentId });
   assert.ok(
-    [reqUidA, reqUidB].includes(r1Res.data.pitGirlRepairedPart?.uid),
+    pit1.data.pitGirlRepairedParts.length === 1 && [reqUidA, reqUidB].includes(pit1.data.pitGirlRepairedParts[0].uid),
     'Pit Girl fixes exactly one broken required part, also after a forfeit (MECHANICS.md)'
   );
 
@@ -873,7 +886,7 @@ async function testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db) {
   }
 }
 
-async function testPoiRacePoolBackupAndSpareSwap(db) {
+async function testPoiRacePoolBackupAndPitStop(db) {
   const userId = 1;
   await creditMoney(db, userId, 5000);
   let homeId = null;
@@ -939,21 +952,46 @@ async function testPoiRacePoolBackupAndSpareSwap(db) {
     },
   });
   assert.equal(r0.ok, true, r0.error);
-  assert.equal(r0.data.spareSwaps.length, 1, 'Broken engine is swapped for a spare from the race pool');
-  assert.equal(r0.data.spareSwaps[0].installed.uid, 'spare_engine_high', 'Highest-quality pool spare is used');
-  assert.equal(r0.data.pitGirlRepairedPart, null, 'Nothing left for Pit Girl after the swap');
-  assert.equal(r0.data.brokenParts.length, 0);
-  assert.equal(r0.data.nextDescriptor.p1Build.parts.engine.uid, 'spare_engine_high');
+  assert.equal(r0.data.brokenParts.length, 1, 'The round only reports the damage');
+  assert.equal(r0.data.nextDescriptor.p1Build.parts.engine.broken, true, 'Nothing is swapped or fixed before the pit stop');
+
+  const open = await getOpenPitStop(db, { userId, tournamentId });
+  assert.equal(open.ok, true, open.error);
+  const pitStop = { tournamentId, racePool: open.pitStop.racePool };
+  const act = { buildId: homeId, slotKey: 'engine', pitStop };
+  const garageSpare = await validateGarageAction(db, userId, { ...act, action: 'install', partUid: 'garage_engine' });
+  assert.equal(garageSpare.ok, false, 'Spares left in the garage are out of reach');
+  const outsideId = (await loadPlayerSave(db, userId)).builds[1].id;
+  const outsideCar = await validateGarageAction(db, userId, { ...act, buildId: outsideId, action: 'remove', partUid: null });
+  assert.equal(outsideCar.ok, false, 'Cars left in the garage are out of reach');
+  const stripped = await validateGarageAction(db, userId, { ...act, action: 'breakdown' });
+  assert.equal(stripped.ok, false, 'No break down at a pit stop');
+  assert.equal((await executeGarageAction(db, userId, { ...act, action: 'remove', partUid: engineUid })).ok, true);
+  assert.equal((await executeGarageAction(db, userId, { ...act, action: 'install', partUid: 'spare_engine_high' })).ok, true);
+
+  for (let left = PIT_STOP_QUESTIONS - 1; left >= 0; left--) {
+    assert.equal((await spendPitStopQuestion(db, { userId, tournamentId })).questionsLeft, left);
+  }
+  assert.equal((await spendPitStopQuestion(db, { userId, tournamentId })).code, 'PIT_STOP_CLOSED', 'No ninth question');
+  assert.equal((await getOpenPitStop(db, { userId, tournamentId })).ok, false);
+
+  const pit = await finishTournamentPitStop(db, { userId, tournamentId });
+  assert.equal(pit.ok, true, pit.error);
+  assert.deepEqual(pit.data.pitGirlRepairedParts, [], 'Nothing left for Pit Girl after the change');
+  assert.equal(pit.data.nextDescriptor.p1Build.parts.engine.uid, 'spare_engine_high', 'The next round races the changed car');
+  assert.ok(!pit.data.nextDescriptor.p1Build.parts.engine.stowedIn, 'An installed spare is no longer cargo');
+  const again = await finishTournamentPitStop(db, { userId, tournamentId });
+  assert.deepEqual(again.data.nextDescriptor, pit.data.nextDescriptor, 'Finishing twice changes nothing');
   const after = await loadPlayerSave(db, userId);
   const oldEngine = after.inventory.find((p) => p.uid === engineUid);
-  assert.ok(oldEngine && oldEngine.broken && oldEngine.stowedIn === 'tow:pitgirl', 'Broken engine takes the spare\'s tow spot');
+  assert.ok(oldEngine && oldEngine.broken && oldEngine.stowedIn, 'The removed engine stays in the race inventory');
   assert.ok(after.inventory.some((p) => p.uid === 'garage_engine' && !p.stowedIn), 'Garage spares are never used');
 
   const towIdx = after.builds.findIndex((b) => b.id === towCarId);
   const towSel = await selectTournamentBackupBuild(db, { userId, tournamentId, buildIdx: towIdx });
   assert.equal(towSel.ok, true, `Pit Girl Tow chassis must be an eligible backup: ${towSel.error}`);
 
-  console.log('[PASS] POI race pool limits backups and swaps in the best spare before Pit Girl');
+  console.log('[PASS] POI race pool limits backups and the pit stop garage');
 }
 
 async function testSplitScreenPlayer2Rules(db) {
@@ -1141,7 +1179,7 @@ async function main() {
     pinRandom();
     await testLiveAuthorityAuditGraceReplaysAndCumulativePoints(db);
     pinRandom();
-    await testPoiRacePoolBackupAndSpareSwap(db);
+    await testPoiRacePoolBackupAndPitStop(db);
     pinRandom();
     await testSplitScreenPlayer2Rules(db);
     pinRandom();

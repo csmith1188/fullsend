@@ -65,6 +65,8 @@ import {
   NOON_HOUR,
   isOvernightHour,
   nextMorningHour,
+  towEndsDay,
+  TOW_ARRIVAL_HOUR,
   CONTEST_START_HOUR,
   TOURNAMENT_FIRST_RACE_HOUR,
   recordLedger,
@@ -105,6 +107,9 @@ import {
   isTrailerDef,
   isCrateDef,
   CHASSIS_CARGO_COST,
+  getRacePool,
+  pitStopParts,
+  stowInRacePool,
 } from '../public/src/cargo.js';
 import {
   CRATE_ITEMS,
@@ -1007,7 +1012,7 @@ export function settleOvernightDayOnState(state, { userId = null } = {}) {
  * the client returns the player to Cedar Valley Garage.
  */
 export function advanceCareerMinutesOnState(state, minutes, { userId = null, ticketRaceHold = false, ticketLiveCovered = false } = {}) {
-  const career = ensureCareer(state);
+  let career = ensureCareer(state);
   let left = Math.max(0, Math.min(24 * 60, Math.floor(Number(minutes) || 0)));
   let advancedDay = false;
   let faceSpace = null;
@@ -1030,6 +1035,8 @@ export function advanceCareerMinutesOnState(state, minutes, { userId = null, tic
     career.hour = prevHour + 1;
     if (prevHour < NOON_HOUR && career.hour >= NOON_HOUR && career.hour < DAY_END_HOUR) {
       const shipRes = deliverDueShipmentsToState(state);
+      // Delivering replaces state.career: keep counting on the live one, not a discarded copy.
+      career = state.career;
       if (shipRes.delivered.length) {
         delivered.push(...shipRes.delivered);
         notices.push({ type: 'shipment', delivered: shipRes.delivered });
@@ -1211,14 +1218,15 @@ export async function ackGazette(db, userId) {
  * tomorrow morning). If an unacked Morning Report exists, the day rolled during this
  * outing (the hub modal blocks leaving otherwise), so the tow belongs in that report.
  * A blue (inside-the-fence) tow is free and is never reported.
+ * `toInn`: the tow ran into the next day, so it ended at the Inn instead of the garage.
  */
-export function recordTowOnState(state, { inTown = false } = {}) {
+export function recordTowOnState(state, { inTown = false, toInn = false } = {}) {
   if (inTown) return false;
   const career = ensureCareer(state);
   const ev = {
     kind: 'tow',
     title: 'TOWED BACK',
-    text: 'You broke down out past town and got towed back to Cedar Valley Garage. Your damage was kept.',
+    text: `You broke down out past town and got towed back to ${toInn ? 'the Inn' : 'Cedar Valley Garage'}. Your damage was kept.`,
   };
   const report = career.morningReport;
   if (report && Array.isArray(report.events) && report.events.length < MORNING_EVENT_CAP) {
@@ -1229,19 +1237,27 @@ export function recordTowOnState(state, { inTown = false } = {}) {
 }
 
 /**
- * Open-world tow home. Logs the tow; `endDay` also ends the day (red tow).
- * Soft-locked careers still return home but skip the day advance.
+ * Apply an open-world tow. Inside the fence nothing changes: no time passes. Outside it, the
+ * clock goes forward to TOW_ARRIVAL_HOUR, or the day ends when it is already later (towEndsDay).
+ * `passTime` is false when the day already rolled over on the way, so only the log is written.
+ * Soft-locked careers are towed without the clock moving.
  */
-export async function towHome(db, userId, { inTown = false, endDay = false } = {}) {
+export function applyTowOnState(state, { userId = null, inTown = false, passTime = false } = {}) {
+  if (inTown) return { advancedDay: false };
+  const endsDay = passTime && towEndsDay(ensureCareer(state));
+  recordTowOnState(state, { inTown, toInn: endsDay || !passTime });
+  if (endsDay) return { ...advanceCareerDayOnState(state, { userId }), advancedDay: true };
+  if (!passTime || state.career.softLocked) return { advancedDay: false };
+  return advanceCareerClockToOnState(state, TOW_ARRIVAL_HOUR, 0, { userId }) || { advancedDay: false };
+}
+
+/** Open-world tow home; `advancedDay` in the result means the player wakes at the Inn. */
+export async function towHome(db, userId, { inTown = false, passTime = false } = {}) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
-    recordTowOnState(state, { inTown });
-    let dayRes = null;
-    if (endDay && !inTown && assertCareerAction(state.career, 'advanceDay').ok) {
-      dayRes = advanceCareerDayOnState(state, { userId });
-    }
+    const result = applyTowOnState(state, { userId, inTown, passTime });
     const saved = await savePlayerStateRaw(db, userId, state);
-    return { ok: true, advancedDay: Boolean(dayRes), ...(dayRes || {}), player: saved };
+    return { ok: true, ...result, player: saved };
   });
 }
 
@@ -1870,9 +1886,9 @@ export async function resolveFaceSpaceSales(db, userId) {
 // Garage Actions & Server-Authoritative Skill Check Binding
 // ---------------------------------------------------------------------------
 
-function attachMechanicToolDiscount(state, result) {
+function attachMechanicToolDiscount(state, result, pool = null) {
   if (!result || !result.ok) return result;
-  const tool = findOwnedMechanicTool(state.inventory, result.action);
+  const tool = findOwnedMechanicTool(pool ? pitStopParts(state, pool) : state.inventory, result.action);
   if (!tool) {
     return {
       ...result,
@@ -1892,20 +1908,32 @@ function attachMechanicToolDiscount(state, result) {
   };
 }
 
-export function validateGarageActionOnState(state, { action, buildId, slotKey, partUid }) {
+/**
+ * `pitStop` is set by the server for work between tournament rounds: `{ tournamentId, racePool }`.
+ * With a race pool, only the cars and parts brought to the track can be worked on.
+ */
+export function validateGarageActionOnState(state, { action, buildId, slotKey, partUid, pitStop = null }) {
   const validActions = new Set(['install', 'remove', 'repair_installed', 'repair_inventory', 'breakdown']);
   if (!validActions.has(action)) {
     return { ok: false, status: 400, error: 'Invalid garage action.' };
   }
+  const pool = pitStop && pitStop.racePool ? getRacePool(state, pitStop.racePool) : null;
+  if (pitStop && action === 'breakdown') {
+    return { ok: false, status: 400, error: 'No time to break down a car between races.' };
+  }
+  /** Why a loose part cannot be used where the player is, or '' when it can. */
+  const partOutOfReach = (inst, doing) => {
+    if (pool) return pool.containerKeys.includes(inst.stowedIn) ? '' : 'That part is not at the track.';
+    return inst.stowedIn ? `Unload this part from cargo before ${doing}.` : '';
+  };
 
   if (action === 'repair_inventory') {
     const pInst = state.inventory.find((p) => p.uid === partUid);
     if (!pInst || !pInst.broken || pInst.listedForSale) {
       return { ok: false, status: 400, error: 'Broken inventory part not found.' };
     }
-    if (pInst.stowedIn) {
-      return { ok: false, status: 400, error: 'Unload this part from cargo before repairing it in the garage.' };
-    }
+    const reach = partOutOfReach(pInst, 'repairing it in the garage');
+    if (reach) return { ok: false, status: 400, error: reach };
     const def = PARTS_CATALOG[pInst.partId];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
     if (isToolPart(def)) {
@@ -1923,7 +1951,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: true,
       inPlace: false,
       requiredStreak,
-    });
+    }, pool);
   }
 
   const buildIdx = buildId
@@ -1932,6 +1960,9 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
   const build = state.builds[buildIdx];
   if (!build || build.listedForSale) {
     return { ok: false, status: 400, error: 'Target build not found or listed for sale.' };
+  }
+  if (pool && !pool.buildIds.has(build.id)) {
+    return { ok: false, status: 400, error: 'That vehicle is not at the track.' };
   }
 
   if (action === 'breakdown') {
@@ -1984,8 +2015,10 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     if (isTrailerDef(def) && build.stowedIn) {
       return { ok: false, status: 400, error: 'Unload this vehicle from cargo before hitching a trailer.' };
     }
-    if (pInst.stowedIn) {
-      return { ok: false, status: 400, error: 'Unload this part from cargo before installing it.' };
+    const reach = partOutOfReach(pInst, 'installing it');
+    if (reach) return { ok: false, status: 400, error: reach };
+    if (pitStop && isTrailerDef(def)) {
+      return { ok: false, status: 400, error: 'Trailers stay as they are until the tournament ends.' };
     }
     const requiredStreak = getRequiredQuestions(def.complexity, false, false);
     return attachMechanicToolDiscount(state, {
@@ -1999,11 +2032,11 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: false,
       inPlace: false,
       requiredStreak,
-    });
+    }, pool);
   }
 
   if (action === 'remove') {
-    if (!canRemovePartFromGarage(state)) {
+    if (!pool && !canRemovePartFromGarage(state)) {
       const sp = getGarageSpaceInfo(state);
       return {
         ok: false,
@@ -2016,6 +2049,9 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
     if (!inst) return { ok: false, status: 400, error: 'Installed part not found.' };
     const def = PARTS_CATALOG[inst.partId];
     if (!def) return { ok: false, status: 400, error: 'Unknown part definition.' };
+    if (pitStop && isTrailerDef(def)) {
+      return { ok: false, status: 400, error: 'Trailers stay as they are until the tournament ends.' };
+    }
     const requiredStreak = getRequiredQuestions(def.complexity, false, false);
     return attachMechanicToolDiscount(state, {
       ok: true,
@@ -2028,7 +2064,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: false,
       inPlace: false,
       requiredStreak,
-    });
+    }, pool);
   }
 
   if (action === 'repair_installed') {
@@ -2049,7 +2085,7 @@ export function validateGarageActionOnState(state, { action, buildId, slotKey, p
       isRepair: true,
       inPlace: true,
       requiredStreak,
-    });
+    }, pool);
   }
 
   return { ok: false, status: 400, error: 'Unsupported garage action.' };
@@ -2103,6 +2139,7 @@ export async function executeGarageAction(db, userId, pendingAction) {
     if (!check.ok) return check;
 
     const { action, buildId, slotKey, partUid } = check;
+    const racePool = pendingAction.pitStop && pendingAction.pitStop.racePool;
 
     if (action === 'repair_inventory') {
       const p = state.inventory.find((x) => x.uid === partUid);
@@ -2111,6 +2148,7 @@ export async function executeGarageAction(db, userId, pendingAction) {
       const build = state.builds.find((b) => b.id === buildId);
       const invIdx = state.inventory.findIndex((p) => p.uid === partUid);
       const part = state.inventory.splice(invIdx, 1)[0];
+      delete part.stowedIn;
       if (!build.parts) build.parts = {};
       if (isMultiSlot(slotKey)) {
         if (!Array.isArray(build.parts[slotKey])) {
@@ -2136,6 +2174,7 @@ export async function executeGarageAction(db, userId, pendingAction) {
         delete build.parts[slotKey];
       }
       if (!removed) return { ok: false, status: 400, error: 'Installed part no longer present.' };
+      if (racePool) stowInRacePool(state, removed, getRacePool(state, racePool));
       state.inventory.push(removed);
     } else if (action === 'repair_installed') {
       const build = state.builds.find((b) => b.id === buildId);
@@ -2423,8 +2462,7 @@ export function applyPitGirlRepairToState(state, buildId = null) {
 }
 
 /**
- * Between tournament rounds (finish, DNF, or forfeit), after spares are swapped in,
- * Pit Girl fixes 1 broken part (required first) before next-round eligibility is checked.
+ * Between online tournament rounds (finish, DNF, or forfeit), Pit Girl fixes 1 broken part (required first) before next-round eligibility is checked.
  */
 export async function pitGirlRepairSingleBrokenRequiredPart(db, userId, buildId = null) {
   return withUserLock(userId, async () => {

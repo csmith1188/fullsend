@@ -1661,8 +1661,9 @@ export function renderEndlessOverlay(ctx, info) {
   const s = info.stats || {};
   const lines = [
     `ENDLESS ${info.here ? `${info.here.cx},${info.here.cy}` : '?'}  res ${info.residentCount || 0}  path ${info.pathLength || 0}`,
+    `seed ${info.seed || '?'}`,
     `load ${Number(s.lastLoadMs || 0).toFixed(1)}ms  gen ${Number(s.lastGenMs || 0).toFixed(1)}ms  atlas ${s.atlasUploads || 0}`,
-    `loads ${s.loads || 0}  gens ${s.generates || 0}  unload ${s.unloads || 0}  pending ${info.pending || 0}`,
+    `new ${s.placed || 0}  out ${s.unloads || 0}  load ${s.loads || 0}  gen ${s.generates || 0}  wait ${info.pending || 0}`,
   ];
   const cells = (info.resident || []).slice(0, 8);
   for (const c of cells) {

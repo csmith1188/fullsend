@@ -35,6 +35,7 @@ import {
   settleTournamentRoundFinish,
   settleContestFinish,
   selectTournamentBackupBuild,
+  finishTournamentPitStop,
 } from '../server/race-settlement.mjs';
 import {
   loadPlayerSave,
@@ -744,7 +745,7 @@ async function main() {
         assert.equal(fin.verified, true, `Tournament round ${rd} failed: ${JSON.stringify(fin)}`);
         if (rd < 5) {
           assert.ok(fin.nextDescriptor, `Missing nextDescriptor after round ${rd}`);
-          desc = fin.nextDescriptor;
+          desc = (await finishTournamentPitStop(db, { userId: 1, tournamentId: start.tournamentId })).data.nextDescriptor;
           // Race seeds are random: round 0 can finish with two required parts broken in collisions
           // (Pit Girl repairs one). A player then switches to the backup build, and so do we.
           if (!computeBuildStats(desc.p1Build).isRaceReady) {

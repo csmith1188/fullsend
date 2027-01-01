@@ -2,9 +2,9 @@
 
 ## Overview
 
-Endless driving uses 512×512 map chunks instead of one finite raster. Each chunk carries the same layers as a race map: visual, surface, height, mud, scenery, structures, and props. An open through-road spline crosses the tile. Existing cup maps, Cedar Valley, Practice, and online races still use the finite `Track` in `public/src/track.js`.
+Endless driving uses 1024×1024 map chunks instead of one finite raster. Each chunk carries the same layers as a race map: visual, surface, height, mud, scenery, structures, and props. An open through-road spline crosses the tile. Existing cup maps, Cedar Valley, Practice, and online races still use the finite `Track` in `public/src/track.js`.
 
-Teacher command `ENDLESS [chunkId]` starts a Practice session on map id `endless-chunks`. That id is not in `MAPS` or the par-time tables, so it pays nothing and writes no leaderboard row.
+Teacher command `ENDLESS [chunkId] [seed]` starts a Practice session on map id `endless-chunks`. That id is not in `MAPS` or the par-time tables, so it pays nothing and writes no leaderboard row. Every drive gets a new random seed, so a new road. The overlay shows the seed, and passing it back repeats that road.
 
 ## Gameplay purpose
 
@@ -12,19 +12,30 @@ Phase 1 is a driving test: stream road ahead, reverse, and take corners without 
 
 ## Inputs
 
-- Chunk size `CHUNK_SIZE` (512) in `public/src/map-chunks.js`
+- Chunk size `CHUNK_SIZE` (1024) in `public/src/map-chunks.js`
 - Starter types: straight (opposite edges), technical (opposite edges, hairpin), corner (adjacent edges)
 - Canonical sockets at the centre of each used edge, heading perpendicular to that edge, shared `TRACK_HALF_WIDTH` / `WALL_OFFSET`
 - Cardinal rotation `0/90/180/270`. Pixel rotate is `(x, y) -> (size-1-y, x)` for 90° clockwise
-- Saved files under `custom-chunks/<id>/` (`chunk.json` plus the layer PNGs). Missing files generate from the type recipe
+- Saved files under `custom-chunks/<id>/` (`chunk.json` plus the layer PNGs). Missing files, and files saved at another size, generate from the type recipe
 
 ## Calculation
 
-World coordinates stay absolute: chunk `(cx, cy)` sits at origin `(cx*512, cy*512)`. There is no coordinate treadmill.
+World coordinates stay absolute: chunk `(cx, cy)` sits at origin `(cx*1024, cy*1024)`. There is no coordinate treadmill.
 
 `ChunkedTrack` in `public/src/chunked-track.js` answers the same physics queries as `Track`: `getSurfaceAt`, `getTerrainHeightAt`, `getHeightAt`, `getDriveHeightAt`, `getWaterLevelAt`, structure and scenery collision, `findClosestSpline` / `findClosestRoadCenter`. `stepRacerPhysics` and `stepWorld` stay unchanged. Unloaded cells are `OUT_OF_BOUNDS`. Painted OOB inside a chunk still wrecks.
 
-`ChunkStreamer` in `public/src/chunk-streamer.js` keeps every chunk within Chebyshev distance 2 of the player, keeps a chunk the camera still overlaps, and unloads beyond distance 3. Generate and load run through `realizeChunkLayers` (`public/src/chunk-realize.js`) on a Worker when the runtime has one. A finished chunk integrates only when that cell is off camera, unless the player is already in the neighbouring cell.
+`ChunkStreamer` in `public/src/chunk-streamer.js` loads the 3×3 chunks around the player (`STREAM_RADIUS`) and unloads a chunk once the player is more than `STREAM_KEEP_DISTANCE` from its edge, unless the camera still overlaps it. That is at most 16 chunks, which is what the 4×4 atlas holds. Generate, load and rotate run through `realizeChunkLayers` (`public/src/chunk-realize.js`) on a Worker when the runtime has one. Each chunk id and rotation is made once per drive, and every placement of it shares those buffers. A finished chunk integrates only when that cell is off camera, unless the player is already in the neighbouring cell.
+
+### Road layout
+
+The road is laid cell by cell, `STREAM_PATH_AHEAD` cells past the player in both directions. `_allowedExits` keeps it endless with two rules:
+
+- Ahead of the start the road goes south, east or west, never back north. Behind the start it is the mirror image. So the road cannot run into itself.
+- After a run east or west, it drops at least one full extra row before it reverses. So any cell next to the player that will become road is already known to be road when its raster loads.
+
+### Race direction
+
+Every road cell stores `inEdge` and `outEdge`, and the race direction is always `inEdge` to `outEdge`. Chunks are authored in one direction but get placed rotated or reversed, so `ChunkedTrack._rebuildSpline` flips a chunk's control points when they start at the exit. Spline tangents then always point along the race direction, and that is what the wrong-way check in `stepRacerPhysics` compares the car against. `findClosestSpline` searches the whole resident road rather than starting from the racer's last index, because indices move whenever a chunk loads or unloads.
 
 Bilinear height and wall sweeps sample resident neighbours, so an interior seam is never treated as a raster edge.
 
@@ -58,7 +69,7 @@ Vehicle physics is the same as on a finite map. Only the ground query path chang
 
 ## Interactions
 
-Weather tint runs per newly loaded chunk (`tintTrackMapForWeather`). The HUD minimap shows the resident window around the car, not a finite overview. `ENDLESSOVERLAY` lists chunk ids, rotations, sockets, resident count, and generate/load times.
+Weather tint runs per newly loaded chunk (`tintTrackMapForWeather`). The HUD minimap shows the resident window around the car, not a finite overview. `ENDLESSOVERLAY` lists the seed, chunk ids, rotations, sockets, resident count, chunks placed and unloaded, and generate/load times.
 
 Water pools and flood paint should stay at least 32 wu inside a chunk so pool extract does not rewrite a neighbour already on screen.
 
@@ -70,7 +81,7 @@ Map editor chunk save path: `custom-chunks/<id>/`. The editor serves `/custom-ch
 
 ## Balance
 
-Starter roads use pavement and the shared socket elevation. Field tiles fill the Chebyshev neighbourhood off the through-road so the horizon stays ground, not empty OOB, while the path remains the driveable route.
+Starter roads use pavement and the shared socket elevation. Field tiles fill the 3×3 neighbourhood off the through-road so the horizon stays ground, not empty OOB, while the path remains the driveable route.
 
 ## Limitations
 
@@ -78,4 +89,4 @@ No MIDI sync, park travel, story events, online chunk rooms, or conversion of sh
 
 ## Implementation notes
 
-`ChunkedTrack` is not a rule module and is not in `SIM_COMPAT_HASH`. Mode 7 keeps the one-texture path for every current map. Endless uploads atlas slots with `texSubImage2D` (`public/src/chunk-atlas.js`, `mode7-webgl.js`) and samples chunks in software `mode7.js`.
+`ChunkedTrack` is not a rule module and is not in `SIM_COMPAT_HASH`. Mode 7 keeps the one-texture path for every current map. Endless uploads atlas slots with `texSubImage2D`, one new chunk per frame after the first fill (`public/src/chunk-atlas.js`, `mode7-webgl.js`), and samples chunks in software `mode7.js`.

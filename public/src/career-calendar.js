@@ -18,6 +18,7 @@ export const TOURNAMENT_ENTRY_HOUR = 12; // Saturday tournaments must be started
 export const CONTEST_START_HOUR = 19; // Contests take place at 7:00 PM
 export const TOURNAMENT_FIRST_RACE_HOUR = 13; // Round 1 starts at 1:00 PM
 export const RACE_END_HOUR = 21; // Finishing/quitting a contest or tournament jumps to 9:00 PM
+export const TOW_ARRIVAL_HOUR = 21; // A tow from outside the town fence reaches the garage at 9:00 PM
 export const DAY_END_HOUR = 24; // Midnight rolls the calendar; clock continues at 12:00 AM
 export const NOON_HOUR = 12;
 /** Refreshing or losing the connection while out of the garage costs this many career hours. */
@@ -1000,6 +1001,17 @@ export function isOvernightHour(hour) {
 /** Morning hour used when ending the current day. Overnight endings start at 8:00 AM. */
 export function nextMorningHour(career) {
   return isOvernightHour(career?.hour) ? LATE_NIGHT_MORNING_HOUR : DAY_START_HOUR;
+}
+
+/**
+ * True when a tow from outside the town fence is too late to reach the garage today (after
+ * 9:00 PM): it ends the day and the player wakes at the Inn. At 9:00 PM or earlier the tow
+ * arrives at the garage at 9:00 PM. A soft-locked career's clock is stopped, so its day never ends.
+ */
+export function towEndsDay(career) {
+  if (!career || career.softLocked) return false;
+  const minutes = (Number(career.hour) || 0) * 60 + (Number(career.minute) || 0);
+  return isOvernightHour(career.hour) || minutes > TOW_ARRIVAL_HOUR * 60;
 }
 
 /** Minutes the dawn and dusk windows have slid since June 1. Reverses after Dec 1. */

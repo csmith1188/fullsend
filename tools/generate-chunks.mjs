@@ -1,4 +1,4 @@
-// Write the starter 512x512 chunk catalog under custom-chunks/<id>/.
+// Write the starter 1024x1024 chunk catalog under custom-chunks/<id>/.
 //   node tools/generate-chunks.mjs
 
 import fs from 'node:fs';

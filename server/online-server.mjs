@@ -2237,7 +2237,7 @@ export function attachOnlineServer({
           sendJson(ws, { type: 'private_join_error', code: 'ROUND_MISMATCH', error: 'Invalid private race identity.' });
         } else {
           dbGet(
-            'SELECT status, mode, descriptor_json FROM race_sessions WHERE user_id = ? AND race_id = ? AND round = ?',
+            'SELECT status, mode, descriptor_json, meta_json FROM race_sessions WHERE user_id = ? AND race_id = ? AND round = ?',
             [entry.userId, raceId, round]
           ).then(async (row) => {
             if (!row) {
@@ -2248,6 +2248,12 @@ export function attachOnlineServer({
             try { descriptor = JSON.parse(row.descriptor_json); } catch { descriptor = null; }
             if (!descriptor || String(descriptor.raceId) !== raceId) {
               sendJson(ws, { type: 'private_join_error', code: 'ROUND_MISMATCH', error: 'Race descriptor mismatch.' });
+              return;
+            }
+            let sessionMeta = {};
+            try { sessionMeta = JSON.parse(row.meta_json || '{}'); } catch {}
+            if (sessionMeta.pitStop && sessionMeta.pitStop.open) {
+              sendJson(ws, { type: 'private_join_error', code: 'PIT_STOP_OPEN', error: 'Finish the pit stop before the next race.' });
               return;
             }
             const roomKeyForCompat = `${raceId}:${round}`;
