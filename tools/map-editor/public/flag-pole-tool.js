@@ -12,6 +12,7 @@ import {
   snapFlagPoleAngle,
   flagLengthForHeight,
 } from '/shared/flag-poles.js';
+import { copyDoodadMeta } from '/shared/doodads.js';
 import {
   getFlagImage,
   getFlagImageVersion,
@@ -595,7 +596,7 @@ export function createFlagPoleTool(deps) {
   /** Called after load / undo / redo replaced state.mapDef. */
   function onMapDefReplaced() {
     if (state.mapDef && Array.isArray(state.mapDef.flagPoles)) {
-      state.mapDef.flagPoles = state.mapDef.flagPoles.map((d) => normalizeFlagPoleDef(d));
+      state.mapDef.flagPoles = state.mapDef.flagPoles.map((d) => copyDoodadMeta(d, normalizeFlagPoleDef(d), 'flagPole'));
     }
     if (tool.selected >= list().length) tool.selected = -1;
     tool.drag = null;

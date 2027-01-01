@@ -15,6 +15,8 @@ import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
 import { normalizeFlagPoleDef, isValidFlagImageName } from '../../public/src/flag-poles.js';
 import { normalizeLightPostDef, isValidLightImageName } from '../../public/src/light-posts.js';
 import { normalizeSoundEmitterDef, isValidSoundFileName } from '../../public/src/sound-emitters.js';
+import { copyDoodadMeta, ensureMapDoodads, normalizeCameraDef, normalizeWeatherController } from '../../public/src/doodads.js';
+import { normalizeTriggerGates } from '../../public/src/trigger-gates.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const PUBLIC_SRC_DIR = path.join(ROOT, 'public', 'src');
@@ -141,7 +143,7 @@ function serializeStructures(list) {
     const foundation = n.foundationHeight > 0
       ? { foundationHeight: r1(n.foundationHeight), foundationTexture: n.foundationTexture }
       : {};
-    return {
+    return copyDoodadMeta(s, {
       x: r1(n.x),
       y: r1(n.y),
       width: r1(n.width),
@@ -155,28 +157,28 @@ function serializeStructures(list) {
       ...walls,
       texScale: r1(n.texScale),
       ...foundation,
-    };
+    }, 'structure');
   });
 }
 
 function serializeDummyCars(list) {
   if (!Array.isArray(list)) return [];
-  return list.map((d) => normalizeDummyCarDef(d));
+  return list.map((d) => copyDoodadMeta(d, normalizeDummyCarDef(d), 'dummyCar'));
 }
 
 function serializeFlagPoles(list) {
   if (!Array.isArray(list)) return [];
-  return list.map((d) => normalizeFlagPoleDef(d));
+  return list.map((d) => copyDoodadMeta(d, normalizeFlagPoleDef(d), 'flagPole'));
 }
 
 function serializeLightPosts(list) {
   if (!Array.isArray(list)) return [];
-  return list.map((d) => normalizeLightPostDef(d));
+  return list.map((d) => copyDoodadMeta(d, normalizeLightPostDef(d), 'lightPost'));
 }
 
 function serializeSoundEmitters(list) {
   if (!Array.isArray(list)) return [];
-  return list.map((d) => normalizeSoundEmitterDef(d));
+  return list.map((d) => copyDoodadMeta(d, normalizeSoundEmitterDef(d), 'soundEmitter'));
 }
 
 // Route danger 0..1 (the AI's risk slider for a spline), two decimals.
@@ -218,6 +220,7 @@ function stripBakes(mapDef) {
 }
 
 function serializeEditableMapDef(mapDef) {
+  ensureMapDoodads(mapDef);
   return {
     id: mapDef.id,
     cup: mapDef.cup || 'green-circle',
@@ -277,6 +280,9 @@ function serializeEditableMapDef(mapDef) {
     flagPoles: serializeFlagPoles(mapDef.flagPoles),
     lightPosts: serializeLightPosts(mapDef.lightPosts),
     soundEmitters: serializeSoundEmitters(mapDef.soundEmitters),
+    cameras: (mapDef.cameras || []).map((c, i) => normalizeCameraDef(c, `camera-${i + 1}`)),
+    triggerGates: normalizeTriggerGates(mapDef.triggerGates),
+    weatherController: normalizeWeatherController(mapDef.weatherController),
   };
 }
 

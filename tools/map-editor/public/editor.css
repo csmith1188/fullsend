@@ -188,6 +188,36 @@ input[type="range"] {
   border-left: 1px solid var(--border);
 }
 
+body.studio-mode .workspace {
+  grid-template-columns: 268px 1fr;
+}
+body.studio-mode .sidebar-right,
+body.studio-mode .mode-btn[data-mode="track"],
+body.studio-mode .mode-btn[data-mode="height"],
+body.studio-mode .mode-btn[data-mode="mud"],
+body.studio-mode .mode-btn[data-mode="scenery"],
+body.studio-mode .mode-btn[data-mode="spline"],
+body.studio-mode #brush-shape-buttons,
+body.studio-mode #brush-angle-row,
+body.studio-mode #global-wall-mask,
+body.studio-mode .panel:has(#brush-shape-buttons) .field-row,
+body.studio-mode .panel:has(#brush-shape-buttons) .hint,
+body.studio-mode .layer-row:has([data-layer-vis="surface"]),
+body.studio-mode .layer-row:has([data-layer-vis="height"]),
+body.studio-mode .layer-row:has([data-layer-vis="mud"]),
+body.studio-mode .layer-row:has([data-layer-vis="scenery"]),
+body.studio-mode .layer-row:has([data-layer-vis="spline"]) {
+  display: none !important;
+}
+
+.binding-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  margin-bottom: 6px;
+  background: var(--panel-alt);
+}
+
 .panel {
   background: var(--panel-alt);
   border: 1px solid var(--border);

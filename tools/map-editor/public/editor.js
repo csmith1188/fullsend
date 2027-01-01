@@ -49,6 +49,10 @@ import { createFlagPoleTool } from './flag-pole-tool.js';
 import { createLightPostTool } from './light-post-tool.js';
 import { createSoundEmitterTool } from './sound-emitter-tool.js';
 import { createPropsTool } from './props-tool.js';
+import { createGateTool } from './gate-tool.js';
+import { createCameraTool } from './camera-tool.js';
+import { createDoodadPanel } from './doodad-panel.js';
+import { ensureMapDoodads } from '/shared/doodads.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -138,7 +142,9 @@ const state = {
   waterLevelMap: null,
 
   // Active mode & tool settings
-  mode: 'track', // 'track' | 'height' | 'mud' | 'scenery' | 'spline' | 'camera'
+  mode: 'track', // mapping modes plus structure, props, gates, cutcam, camera
+  studioMode: false,
+  weatherDoodadOpen: false,
   splineTarget: 'main', // 'main' | 'branch:<idx>'
   brushShape: 'circle', // 'circle' | 'square'
   brushAngleDeg: 0, // 0..90 degrees for square brush
@@ -184,6 +190,8 @@ const state = {
     flagPoles: { visible: true, opacity: 1 },
     lightPosts: { visible: true, opacity: 1 },
     soundEmitters: { visible: true, opacity: 1 },
+    triggerGates: { visible: true, opacity: 1 },
+    cameras: { visible: true, opacity: 1 },
     grid: { visible: false, opacity: 0.35 },
   },
 
@@ -306,6 +314,58 @@ const propsTool = createPropsTool({
   tools: { flagpole: flagPoleTool, lightpost: lightPostTool, dummycar: dummyCarTool, soundemitter: soundEmitterTool },
   showLayer: (key) => setLayerVis(key, true),
 });
+
+const gateTool = createGateTool({
+  state,
+  captureSnapshot,
+  pushUndo,
+  render2D,
+  showToast,
+});
+
+const cameraTool = createCameraTool({
+  state,
+  captureSnapshot,
+  pushUndo,
+  render2D,
+  showToast,
+  viewport3D,
+  onChanged: () => doodadPanel.render(),
+});
+
+const doodadPanel = createDoodadPanel({
+  state,
+  captureSnapshot,
+  pushUndo,
+  getTargets: currentDoodadTargets,
+});
+
+function currentDoodadTargets() {
+  if (!state.mapDef) return [];
+  const out = [];
+  if (state.weatherDoodadOpen) {
+    out.push({ kind: 'weather', item: state.mapDef.weatherController });
+  }
+  if (state.mode === 'cutcam') {
+    const cam = cameraTool.getSelected();
+    if (cam) out.push({ kind: 'camera', item: cam });
+  }
+  if (state.mode === 'props') {
+    if (lightPostTool.selected >= 0) {
+      out.push({ kind: 'lightPost', item: state.mapDef.lightPosts[lightPostTool.selected] });
+    } else if (soundEmitterTool.selected >= 0) {
+      out.push({ kind: 'soundEmitter', item: state.mapDef.soundEmitters[soundEmitterTool.selected] });
+    } else if (flagPoleTool.selected >= 0) {
+      out.push({ kind: 'flagPole', item: state.mapDef.flagPoles[flagPoleTool.selected] });
+    } else if (dummyCarTool.selected >= 0) {
+      out.push({ kind: 'dummyCar', item: state.mapDef.dummyCars[dummyCarTool.selected] });
+    }
+  }
+  if (state.mode === 'structure' && structureTool.tool && structureTool.tool.selected >= 0) {
+    out.push({ kind: 'structure', item: state.mapDef.structures[structureTool.tool.selected] });
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Buffer Initialization & Undo/Redo Snapshots
@@ -650,6 +710,17 @@ function render2D() {
   // 6c. Props: dummy cars, flag poles, light posts (light pools, posts, lamp heads)
   propsTool.drawOverlay(ctx2D, state.mode === 'props');
 
+  if (!state.layers.triggerGates || state.layers.triggerGates.visible) {
+    ctx2D.globalAlpha = state.layers.triggerGates ? state.layers.triggerGates.opacity : 1;
+    gateTool.drawOverlay(ctx2D, state.mode === 'gates');
+    ctx2D.globalAlpha = 1;
+  }
+  if (!state.layers.cameras || state.layers.cameras.visible) {
+    ctx2D.globalAlpha = state.layers.cameras ? state.layers.cameras.opacity : 1;
+    cameraTool.drawOverlay(ctx2D);
+    ctx2D.globalAlpha = 1;
+  }
+
   // 6d. Road grading preview: cut (red) / fill (blue) tint
   const gradeOv = state.gradeSession && state.gradeSession.overlay;
   if (gradeOv) ctx2D.drawImage(gradeOv.canvas, gradeOv.x, gradeOv.y);
@@ -841,7 +912,7 @@ function getAffectedLayersForCurrentMode() {
   if (state.mode === 'height') return ['height'];
   if (state.mode === 'mud') return ['mud'];
   if (state.mode === 'scenery') return ['scenery'];
-  if (state.mode === 'spline' || state.mode === 'structure' || state.mode === 'props') return ['mapDef'];
+  if (state.mode === 'spline' || state.mode === 'structure' || state.mode === 'props' || state.mode === 'gates' || state.mode === 'cutcam') return ['mapDef'];
   return [];
 }
 
@@ -893,6 +964,20 @@ canvas2D.addEventListener('mousedown', (e) => {
   // Props mode: flag poles, light posts, dummy cars (place / select / move / turn / right-click delete)
   if (state.mode === 'props') {
     propsTool.onPointerDown(w.x, w.y, e);
+    doodadPanel.render();
+    render2D();
+    return;
+  }
+
+  if (state.mode === 'gates') {
+    gateTool.onPointerDown(w.x, w.y, e);
+    render2D();
+    return;
+  }
+
+  if (state.mode === 'cutcam') {
+    cameraTool.onPointerDown(w.x, w.y, e);
+    doodadPanel.render();
     render2D();
     return;
   }
@@ -1014,6 +1099,9 @@ window.addEventListener('mousemove', (e) => {
   if (state.mode === 'props' && propsTool.onPointerMove(w.x, w.y, e)) {
     return;
   }
+  if (state.mode === 'gates' && gateTool.onPointerMove(w.x, w.y, e)) {
+    return;
+  }
 
   if (state.mode === 'spline' && state.mapDef) {
     const res = splineEditor.onPointerMove(state.mapDef, w.x, w.y, state.view.zoom);
@@ -1051,7 +1139,8 @@ window.addEventListener('mouseup', () => {
     return;
   }
 
-  if (structureTool.onPointerUp() || propsTool.onPointerUp()) {
+  if (structureTool.onPointerUp() || propsTool.onPointerUp() || gateTool.onPointerUp()) {
+    doodadPanel.render();
     render2D();
     return;
   }
@@ -1213,6 +1302,15 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
+  if (
+    state.mode === 'gates' &&
+    state.mapDef &&
+    document.activeElement !== $('canvas-3d') &&
+    gateTool.onKeyDown(e)
+  ) {
+    e.preventDefault();
+    return;
+  }
   if (e.key === 'Escape' && state.gradeSession) {
     e.preventDefault();
     discardGradePreview();
@@ -1328,6 +1426,7 @@ async function loadMap(source, id) {
   resetGradeState();
   state.source = data.source;
   state.mapDef = data.mapDef;
+  ensureMapDoodads(state.mapDef);
   state.fileTargets = data.fileTargets || {};
   state.dirty = false;
   state.undoStack.length = 0;
@@ -1418,7 +1517,11 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
     flagPoles: [],
     lightPosts: [],
     soundEmitters: [],
+    cameras: [],
+    triggerGates: [],
+    weatherController: { id: 'weather-1', bindings: [] },
   };
+  ensureMapDoodads(state.mapDef);
   state.fileTargets = {
     trackData: `custom-maps/${id}/track-data.json`,
     map: `custom-maps/${id}/${id}-map.png`,
@@ -1588,6 +1691,9 @@ function populateInspector() {
   syncSplineTargetControls();
   structureTool.onMapDefReplaced();
   propsTool.onMapDefReplaced();
+  gateTool.onMapDefReplaced();
+  cameraTool.onMapDefReplaced();
+  doodadPanel.render();
 }
 
 function getActiveSplineTarget() {
@@ -2797,7 +2903,10 @@ function setMode(mode) {
   if (mode === 'structure') structureTool.syncPanel();
   if (mode === 'props') propsTool.onEnter();
   else soundEmitterTool.stopPreview();
+  if (mode === 'gates') gateTool.syncPanel();
+  if (mode === 'cutcam') cameraTool.syncPanel();
   if (mode === 'spline') scheduleGradePreview();
+  doodadPanel.render();
   render2D();
 }
 
@@ -3034,6 +3143,23 @@ function bindUI() {
   $('btn-fit-view').addEventListener('click', fit2DView);
 
   // 3D viewport buttons
+  $('btn-studio-mode')?.addEventListener('click', () => {
+    state.studioMode = !state.studioMode;
+    document.body.classList.toggle('studio-mode', state.studioMode);
+    $('btn-studio-mode').textContent = state.studioMode ? 'Mapping Mode' : 'Studio Mode';
+    $('btn-studio-mode').classList.toggle('btn-active', state.studioMode);
+    if (state.studioMode && ['track', 'height', 'mud', 'scenery', 'spline'].includes(state.mode)) {
+      setMode('props');
+    }
+    resize2DCanvas();
+  });
+
+  $('btn-weather-doodad')?.addEventListener('click', () => {
+    state.weatherDoodadOpen = !state.weatherDoodadOpen;
+    $('doodad-bindings-weather')?.classList.toggle('hidden', !state.weatherDoodadOpen);
+    doodadPanel.render();
+  });
+
   $('btn-toggle-3d').addEventListener('click', () => {
     const pane = $('viewport-3d-pane');
     const willShow = pane.classList.contains('hidden');
@@ -3558,6 +3684,9 @@ async function boot() {
   lightPostTool.bindPanel();
   soundEmitterTool.bindPanel();
   propsTool.bindPanel();
+  gateTool.bindPanel();
+  cameraTool.bindPanel();
+  doodadPanel.render();
   resize2DCanvas();
   await Promise.all([
     refreshMapList(),
