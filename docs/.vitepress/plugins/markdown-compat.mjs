@@ -9,7 +9,7 @@ const ALLOWED_TAGS = new Set([
   'thead', 'tr', 'ul', 'clientonly', 'mermaidiagram', 'demoframe',
   'terrainresistancedemo', 'hillclimbdemo', 'integritydemo', 'softcapdemo',
   'partprogressiondemo', 'drivetraindemo', 'driftdemo', 'airbornedemo',
-  'groovedemo', 'boostdemo', 'aitablesdemo', 'aidecisiondemo',
+  'groovedemo', 'boostdemo', 'aitablesdemo', 'aidecisiondemo', 'mapchunkdemo',
 ]);
 
 function tagName(html) {

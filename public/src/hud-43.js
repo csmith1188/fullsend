@@ -155,11 +155,16 @@ function drawMinimap(ctx, state, assets, mx, my, size, weather, dotFor, compact)
   if (expanded) return;
 
   const trackSize = state.track ? state.track.getSize() : 1024;
+  const mini = state.track && state.track.chunked ? state.track.minimapView : null;
   for (const r of state.racers) {
     const color = dotFor(r);
     if (!color) continue;
-    const x = Math.round(mx + (r.x / trackSize) * size);
-    const y = Math.round(my + (r.y / trackSize) * size);
+    const x = Math.round(mini
+      ? mx + ((r.x - mini.originX) / mini.size) * size
+      : mx + (r.x / trackSize) * size);
+    const y = Math.round(mini
+      ? my + ((r.y - mini.originY) / mini.size) * size
+      : my + (r.y / trackSize) * size);
     if (color.own) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(x - 2, y - 2, 5, 5);

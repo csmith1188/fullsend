@@ -23,5 +23,6 @@ Each chapter follows the same outline: overview, gameplay purpose, inputs, calcu
 ## Opponents
 
 - [AI decision-making](/mechanics/ai)
+- [Map chunks](/mechanics/map-chunks)
 
 Career, economy, garage skill checks, and netcode are documented in the full rules. They are not given separate interactive engines here.

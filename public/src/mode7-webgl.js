@@ -33,6 +33,15 @@ import {
 } from './light-post-render.js';
 import { SKY_LAYERS, SKY_STRIP_W, SKY_STRIP_H, AURORA_PARALLAX, getSkyLayers, skyLayersForWeather, skyAllowsAurora, skyTopColor, skyLayerScroll } from './sky-layers.js';
 import { viewRollTransform } from './screen-project.js';
+import {
+  ATLAS_SIZE,
+  SLOT_MAP_SIZE,
+  packChunkHeightWater,
+  slotOrigin,
+  buildSlotMap,
+  atlasOriginFor,
+} from './chunk-atlas.js';
+import { CHUNK_SIZE, chunkKey } from './map-chunks.js';
 
 const Z_NEAR = 4.0;
 const Z_FAR = 500.0;
@@ -207,7 +216,10 @@ uniform vec4 uProj;         // vpW, vpH, focalX, focalY
 uniform vec2 uProj2;        // horizonY, fovScale
 uniform sampler2D uColorTex;
 uniform sampler2D uHeightWaterTex;
+uniform sampler2D uSlotMap;
 uniform vec2 uMapSize;
+uniform float uChunked;
+uniform vec2 uChunkOrigin;
 uniform float uMaxHeight;
 uniform float uInvMaxH;
 uniform float uWavePhase;
@@ -262,8 +274,29 @@ void main() {
   for (int iter = 0; iter < 180; iter++) {
     if (z >= zMax) break;
     vec2 wp = uCamPos.xy + dir * z;
-    vec2 ipos = floor(clamp(wp, vec2(0.0), maxCoord));
-    vec2 uv = (ipos + 0.5) / uMapSize;
+    vec2 ipos;
+    vec2 uv;
+    if (uChunked > 0.5) {
+      vec2 chunk = floor(wp / 512.0);
+      vec2 local = wp - chunk * 512.0;
+      vec2 rel = chunk - uChunkOrigin;
+      if (rel.x < 0.0 || rel.y < 0.0 || rel.x >= 32.0 || rel.y >= 32.0) {
+        z += 0.65 + z * 0.017;
+        continue;
+      }
+      float slotCode = texture(uSlotMap, (rel + 0.5) / 32.0).r * 255.0;
+      if (slotCode < 0.5) {
+        z += 0.65 + z * 0.017;
+        continue;
+      }
+      float slot = slotCode - 1.0;
+      vec2 atlas = vec2(mod(slot, 8.0), floor(slot / 8.0)) * 512.0 + floor(clamp(local, vec2(0.0), vec2(511.0)));
+      ipos = floor(wp);
+      uv = (atlas + 0.5) / 4096.0;
+    } else {
+      ipos = floor(clamp(wp, vec2(0.0), maxCoord));
+      uv = (ipos + 0.5) / uMapSize;
+    }
     vec4 hw = texture(uHeightWaterTex, uv);
     float terrainH = hw.r * uMaxHeight;
     float waterH = hw.g * uMaxHeight;
@@ -653,6 +686,10 @@ export class WebGLMode7Renderer {
 
     this.trackColorTex = null;
     this.trackHeightWaterTex = null;
+    this.slotMapTex = null;
+    this.chunked = false;
+    this.chunkTrack = null;
+    this._chunkUploads = new Map();
     this.mapW = 1024;
     this.mapH = 1024;
     this.maxHeight = MAX_TERRAIN_HEIGHT;
@@ -850,6 +887,9 @@ export class WebGLMode7Renderer {
       uFogColor: gl.getUniformLocation(tp, 'uFogColor'),
       uColorTex: gl.getUniformLocation(tp, 'uColorTex'),
       uHeightWaterTex: gl.getUniformLocation(tp, 'uHeightWaterTex'),
+      uSlotMap: gl.getUniformLocation(tp, 'uSlotMap'),
+      uChunked: gl.getUniformLocation(tp, 'uChunked'),
+      uChunkOrigin: gl.getUniformLocation(tp, 'uChunkOrigin'),
       uSpotCount: gl.getUniformLocation(tp, 'uSpotCount'),
       uSpotOriginDir: gl.getUniformLocation(tp, 'uSpotOriginDir[0]'),
       uSpotParams: gl.getUniformLocation(tp, 'uSpotParams[0]'),
@@ -1230,6 +1270,76 @@ export class WebGLMode7Renderer {
       this._uploadedHeightSource = assets.trackHeight;
       this._uploadedWaterSource = resolvedWater;
     }
+    this.chunked = false;
+    this.chunkTrack = null;
+  }
+
+  setChunkedTrack(track) {
+    if (!track || this.contextLost) return;
+    const gl = this.gl;
+    this.chunked = true;
+    this.chunkTrack = track;
+    this.maxHeight = (track.mapDef && track.mapDef.maxHeight) || 88;
+    if (!this.trackColorTex) this.trackColorTex = gl.createTexture();
+    if (!this.trackHeightWaterTex) this.trackHeightWaterTex = gl.createTexture();
+    if (!this.slotMapTex) this.slotMapTex = gl.createTexture();
+
+    const ensureAtlas = (tex) => {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    };
+
+    if (this._atlasReady !== true) {
+      gl.bindTexture(gl.TEXTURE_2D, this.trackColorTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, ATLAS_SIZE, ATLAS_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      ensureAtlas(this.trackColorTex);
+      gl.bindTexture(gl.TEXTURE_2D, this.trackHeightWaterTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, ATLAS_SIZE, ATLAS_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      ensureAtlas(this.trackHeightWaterTex);
+      this._atlasReady = true;
+      this._chunkUploads = new Map();
+    }
+
+    let uploads = 0;
+    for (const chunk of track.chunks.values()) {
+      const key = chunkKey(chunk.cx, chunk.cy);
+      const prev = this._chunkUploads.get(key);
+      if (prev && prev.slot === chunk.slot && prev.visual === chunk.visual) continue;
+      const origin = slotOrigin(chunk.slot);
+      gl.bindTexture(gl.TEXTURE_2D, this.trackColorTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, origin.x, origin.y, CHUNK_SIZE, CHUNK_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, chunk.visual);
+      const packed = packChunkHeightWater(chunk, this.maxHeight);
+      gl.bindTexture(gl.TEXTURE_2D, this.trackHeightWaterTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, origin.x, origin.y, CHUNK_SIZE, CHUNK_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, packed);
+      this._chunkUploads.set(key, { slot: chunk.slot, visual: chunk.visual });
+      uploads++;
+    }
+    for (const key of [...this._chunkUploads.keys()]) {
+      if (![...track.chunks.values()].some((c) => chunkKey(c.cx, c.cy) === key)) this._chunkUploads.delete(key);
+    }
+    this._lastChunkUploads = uploads;
+    this.mapW = ATLAS_SIZE;
+    this.mapH = ATLAS_SIZE;
+    this._uploadedColorSource = track;
+    this._uploadedHeightSource = track;
+    this._uploadedWaterSource = track;
+  }
+
+  syncChunkSlotMap(camera) {
+    if (!this.chunked || !this.chunkTrack || this.contextLost) return;
+    const gl = this.gl;
+    this._chunkOrigin = atlasOriginFor(this.chunkTrack, camera.x, camera.y);
+    const data = buildSlotMap(this.chunkTrack, this._chunkOrigin.cx, this._chunkOrigin.cy);
+    gl.bindTexture(gl.TEXTURE_2D, this.slotMapTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SLOT_MAP_SIZE, SLOT_MAP_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
   clearHud() {
@@ -1473,7 +1583,10 @@ export class WebGLMode7Renderer {
 
     // Ensure map & water textures stay synchronized if assets/water changed
     const waterLevelMap = options && options.waterLevelMap ? options.waterLevelMap : null;
-    if (
+    if (options && options.chunkTrack) {
+      this.setChunkedTrack(options.chunkTrack);
+      this.syncChunkSlotMap(camera);
+    } else if (
       this._uploadedColorSource !== this.assets.trackMap ||
       this._uploadedHeightSource !== this.assets.trackHeight ||
       this._uploadedWaterSource !== waterLevelMap
@@ -1631,6 +1744,14 @@ export class WebGLMode7Renderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.trackHeightWaterTex);
     gl.uniform1i(this.tLoc.uHeightWaterTex, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.slotMapTex || this.trackColorTex);
+    if (this.tLoc.uSlotMap) gl.uniform1i(this.tLoc.uSlotMap, 2);
+    if (this.tLoc.uChunked) gl.uniform1f(this.tLoc.uChunked, this.chunked ? 1 : 0);
+    if (this.tLoc.uChunkOrigin) {
+      const origin = this._chunkOrigin || { cx: 0, cy: 0 };
+      gl.uniform2f(this.tLoc.uChunkOrigin, origin.cx, origin.cy);
+    }
 
     gl.uniform3f(this.tLoc.uCamPos, camera.x, camera.y, camera.z);
     gl.uniform4f(this.tLoc.uCamBasis, fx, fy, rx, ry);

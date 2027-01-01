@@ -20,6 +20,8 @@ Commands change **your own save only**. The server checks teacher permission for
 | `PROVING [sector]` | Opens the Proving Ground physics test map as a Practice session with your active build. With a sector (`P05.climb5-30`) or fixture (`J03`) it puts the car at that test's start. `PROVING LIST` lists them. Refused during any other race |
 | `PGRESET` | Puts the car back at the start of the current Proving Ground sector |
 | `PGOVERLAY` | Shows or hides the physics readout on the Proving Ground: speed, gear, contact, grade, cross slope, slip, integrity and the last damage event |
+| `ENDLESS [chunkId]` | Starts endless chunk driving as Practice. `ENDLESS LIST` prints starter ids (`straight`, `technical`, `corner`). A chunk id forces the start tile. Refused during a scored race |
+| `ENDLESSOVERLAY` | Shows or hides the endless chunk overlay: bounds, ids, rotations, sockets, resident count, generate/load times, atlas uploads |
 | `BOT` | Adds one AI racer while driving. With no template it picks a random STANDARD vehicle template. `BOT LIST` prints every template id |
 | `BOT ai_crimson` / `BOT iron titan` | Adds that template. Ids, unique prefixes, and display names all work (`BOT canyon runner`) |
 | `HELP` | Lists the commands |

@@ -49,6 +49,7 @@ import { createFlagPoleTool } from './flag-pole-tool.js';
 import { createLightPostTool } from './light-post-tool.js';
 import { createSoundEmitterTool } from './sound-emitter-tool.js';
 import { createPropsTool } from './props-tool.js';
+import { bootChunkEditor } from './chunk-editor.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -3577,3 +3578,19 @@ boot().catch((err) => {
   console.error(err);
   showToast(`Init error: ${err.message}`, 5000);
 });
+
+window.FullSendMapEditor = {
+  state,
+  allocateBuffers,
+  loadImg,
+  collectLayerPngPayloads,
+  showToast,
+  fit2DView,
+  render2D,
+  populateInspector,
+  sync3D,
+  decodeHeightValues,
+  encodeHeightValues,
+  flushAllImageDataToCanvases,
+};
+bootChunkEditor(window.FullSendMapEditor);

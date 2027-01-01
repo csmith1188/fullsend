@@ -78,6 +78,7 @@ export async function loadGame() {
       profiles,
       ai,
       trace,
+      mapChunks,
     ] = await Promise.all([
       gameImport('config.js'),
       gameImport('parts-data.js'),
@@ -101,6 +102,7 @@ export async function loadGame() {
       gameImport('ai/driver-profile.js'),
       gameImport('ai.js'),
       gameImport('ai/trace.js'),
+      gameImport('map-chunks.js'),
     ]);
 
     const mods = { config, parts, physics, worldStep, trackData, pg, route, readout, templates };
@@ -128,6 +130,7 @@ export async function loadGame() {
       profiles,
       ai,
       trace,
+      mapChunks,
       mods,
       runScenario,
       SCENARIOS,

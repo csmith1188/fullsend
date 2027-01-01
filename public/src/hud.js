@@ -638,11 +638,16 @@ export function renderHUD(ctx, state, assets) {
 
   // Draw racer dots on minimap (open world: local humans only)
   const trackSize = state.track ? state.track.getSize() : 1024;
+  const mini = state.track && state.track.chunked ? state.track.minimapView : null;
   for (const r of racers) {
     if (expanded || r.disconnected || r.dnfReason === 'quit') continue;
     if (sessionMode === 'WORLD' && !r.isHuman && !r.isPlayer) continue;
-    const rx = mx + (r.x / trackSize) * mapSize;
-    const ry = my + (r.y / trackSize) * mapSize;
+    const rx = mini
+      ? mx + ((r.x - mini.originX) / mini.size) * mapSize
+      : mx + (r.x / trackSize) * mapSize;
+    const ry = mini
+      ? my + ((r.y - mini.originY) / mini.size) * mapSize
+      : my + (r.y / trackSize) * mapSize;
     if (r.isPlayer) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(rx - 2.5, ry - 2.5, 5, 5);
@@ -1624,6 +1629,35 @@ export function renderProvingOverlay(ctx, r, track, pg) {
   drawPanel(ctx, x, y, w, h);
   ctx.fillStyle = '#d8f3ff';
   lines.forEach((line, i) => ctx.fillText(fitHudText(ctx, line, w - 8), x + 4, y + 4 + i * 9));
+  ctx.restore();
+}
+
+/** Endless chunk debug overlay (teacher ENDLESS). */
+export function renderEndlessOverlay(ctx, info) {
+  if (!info) return;
+  const s = info.stats || {};
+  const lines = [
+    `ENDLESS ${info.here ? `${info.here.cx},${info.here.cy}` : '?'}  res ${info.residentCount || 0}  path ${info.pathLength || 0}`,
+    `load ${Number(s.lastLoadMs || 0).toFixed(1)}ms  gen ${Number(s.lastGenMs || 0).toFixed(1)}ms  atlas ${s.atlasUploads || 0}`,
+    `loads ${s.loads || 0}  gens ${s.generates || 0}  unload ${s.unloads || 0}  pending ${info.pending || 0}`,
+  ];
+  const cells = (info.resident || []).slice(0, 8);
+  for (const c of cells) {
+    lines.push(`${c.cx},${c.cy} ${c.id} r${c.turns * 90} ${c.sockets || '-'} #${c.slot}`);
+  }
+  ctx.save();
+  ctx.textBaseline = 'top';
+  ctx.font = '8px "Courier New", monospace';
+  const w = 220;
+  const h = lines.length * 9 + 6;
+  const x = 8;
+  const y = 54;
+  ctx.fillStyle = 'rgba(6, 12, 22, 0.78)';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = 'rgba(82, 180, 255, 0.55)';
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  ctx.fillStyle = '#d8f3ff';
+  lines.forEach((line, i) => ctx.fillText(String(line).slice(0, 42), x + 4, y + 4 + i * 9));
   ctx.restore();
 }
 

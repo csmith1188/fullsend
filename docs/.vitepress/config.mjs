@@ -79,6 +79,7 @@ export default defineConfig({
           { text: 'Grooves and faces', link: '/mechanics/grooves' },
           { text: 'Boost', link: '/mechanics/boost' },
           { text: 'AI decision-making', link: '/mechanics/ai' },
+          { text: 'Map chunks', link: '/mechanics/map-chunks' },
         ],
       },
       {

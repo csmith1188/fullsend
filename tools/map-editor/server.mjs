@@ -15,12 +15,14 @@ import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
 import { normalizeFlagPoleDef, isValidFlagImageName } from '../../public/src/flag-poles.js';
 import { normalizeLightPostDef, isValidLightImageName } from '../../public/src/light-posts.js';
 import { normalizeSoundEmitterDef, isValidSoundFileName } from '../../public/src/sound-emitters.js';
+import { validateChunkDef, CHUNK_SIZE } from '../../public/src/map-chunks.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const PUBLIC_SRC_DIR = path.join(ROOT, 'public', 'src');
 const PUBLIC_DATA_DIR = path.join(ROOT, 'public', 'data');
 const GAME_ASSETS_DIR = path.join(ROOT, 'public', 'assets');
 const CUSTOM_MAPS_DIR = path.join(ROOT, 'custom-maps');
+const CUSTOM_CHUNKS_DIR = path.join(ROOT, 'custom-chunks');
 const EDITOR_PUBLIC_DIR = path.join(import.meta.dirname, 'public');
 const TRACK_DATA_PATH = path.join(PUBLIC_SRC_DIR, 'track-data.js');
 const STRUCTURE_TEX_DIR = path.join(GAME_ASSETS_DIR, 'structures');
@@ -33,6 +35,7 @@ const PORT = Number(process.env.MAP_EDITOR_PORT) || 3002;
 const HOST = process.env.MAP_EDITOR_HOST || '127.0.0.1';
 
 fs.mkdirSync(CUSTOM_MAPS_DIR, { recursive: true });
+fs.mkdirSync(CUSTOM_CHUNKS_DIR, { recursive: true });
 fs.mkdirSync(STRUCTURE_TEX_DIR, { recursive: true });
 fs.mkdirSync(FLAG_IMAGE_DIR, { recursive: true });
 fs.mkdirSync(LIGHT_IMAGE_DIR, { recursive: true });
@@ -315,6 +318,7 @@ app.use('/shared', express.static(PUBLIC_SRC_DIR));
 app.use('/data', express.static(PUBLIC_DATA_DIR));
 app.use('/game-assets', express.static(GAME_ASSETS_DIR));
 app.use('/custom-assets', express.static(CUSTOM_MAPS_DIR));
+app.use('/custom-chunks', express.static(CUSTOM_CHUNKS_DIR));
 app.use('/', express.static(EDITOR_PUBLIC_DIR));
 
 // Required by /shared/assets.js -> parts-data.js (pulled in by viewport-3d.js)
@@ -751,7 +755,79 @@ app.post('/api/sounds', (req, res) => {
   }
 });
 
+function listCustomChunks() {
+  if (!fs.existsSync(CUSTOM_CHUNKS_DIR)) return [];
+  return fs.readdirSync(CUSTOM_CHUNKS_DIR, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && MAP_ID_RE.test(e.name))
+    .map((e) => {
+      const jsonPath = path.join(CUSTOM_CHUNKS_DIR, e.name, 'chunk.json');
+      if (!fs.existsSync(jsonPath)) return null;
+      try {
+        const def = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+        return { id: e.name, type: def.type, name: def.name || e.name, size: def.size || CHUNK_SIZE };
+      } catch {
+        return { id: e.name, type: 'straight', name: e.name, size: CHUNK_SIZE };
+      }
+    })
+    .filter(Boolean);
+}
+
+app.get('/api/chunks', (req, res) => {
+  res.json({ chunks: listCustomChunks() });
+});
+
+app.get('/api/chunks/:id', (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!MAP_ID_RE.test(id)) return res.status(400).json({ error: 'Invalid chunk id' });
+    const dir = path.join(CUSTOM_CHUNKS_DIR, id);
+    const jsonPath = path.join(dir, 'chunk.json');
+    if (!fs.existsSync(jsonPath)) return res.status(404).json({ error: `Chunk '${id}' not found` });
+    const chunkDef = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    const cacheBust = `?v=${Date.now()}`;
+    const layerUrls = {};
+    for (const key of ['map', 'preview', 'surface', 'height', 'mud', 'scenery']) {
+      const fileName = `${id}-${key}.png`;
+      layerUrls[key] = fs.existsSync(path.join(dir, fileName)) ? `/custom-chunks/${id}/${fileName}${cacheBust}` : null;
+    }
+    res.json({ id, chunkDef, layerUrls });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/chunks/:id', (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!MAP_ID_RE.test(id)) return res.status(400).json({ error: 'Invalid chunk id' });
+    const { chunkDef, layers } = req.body || {};
+    if (!chunkDef || !layers) return res.status(400).json({ error: 'Missing chunkDef or layers' });
+    const def = { ...chunkDef, id, size: CHUNK_SIZE };
+    const problems = validateChunkDef(def);
+    if (problems.length) return res.status(400).json({ error: problems.join('; '), problems });
+    const dir = path.join(CUSTOM_CHUNKS_DIR, id);
+    fs.mkdirSync(dir, { recursive: true });
+    def.assets = {
+      map: `${id}-map.png`,
+      preview: `${id}-preview.png`,
+      surface: `${id}-surface.png`,
+      height: `${id}-height.png`,
+      mud: `${id}-mud.png`,
+      scenery: `${id}-scenery.png`,
+    };
+    fs.writeFileSync(path.join(dir, 'chunk.json'), `${JSON.stringify(def, null, 2)}\n`, 'utf8');
+    for (const key of ['map', 'preview', 'surface', 'height', 'mud', 'scenery']) {
+      if (!layers[key]) continue;
+      fs.writeFileSync(path.join(dir, `${id}-${key}.png`), decodeBase64Png(layers[key]));
+    }
+    res.json({ ok: true, id, problems: [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.listen(PORT, HOST, () => {
   console.log(`Full Send Map Editor running at http://${HOST}:${PORT}`);
   console.log(`Custom maps folder: ${CUSTOM_MAPS_DIR}`);
+  console.log(`Custom chunks folder: ${CUSTOM_CHUNKS_DIR}`);
 });

@@ -1,0 +1,130 @@
+{
+  "id": "technical",
+  "type": "technical",
+  "name": "Technical",
+  "size": 512,
+  "maxHeight": 88,
+  "heightEncoding": "rg16",
+  "trackHalfWidth": 46,
+  "wallOffset": 76,
+  "controlPoints": [
+    {
+      "x": 256,
+      "y": 0,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 70,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 318,
+      "y": 130,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 210,
+      "y": 190,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 168,
+      "y": 250,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 230,
+      "y": 292,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 330,
+      "y": 268,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 348,
+      "y": 330,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 250,
+      "y": 372,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 188,
+      "y": 430,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 470,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 511,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    }
+  ],
+  "sockets": [
+    {
+      "edge": "N",
+      "x": 256,
+      "y": 0,
+      "heading": -1.5707963267948966,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "elevation": 16
+    },
+    {
+      "edge": "S",
+      "x": 256,
+      "y": 511,
+      "heading": 1.5707963267948966,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "elevation": 16
+    }
+  ],
+  "structures": [],
+  "dummyCars": [],
+  "flagPoles": [],
+  "lightPosts": [],
+  "soundEmitters": [],
+  "branches": [],
+  "assets": {
+    "map": "technical-map.png",
+    "preview": "technical-preview.png",
+    "surface": "technical-surface.png",
+    "height": "technical-height.png",
+    "mud": "technical-mud.png",
+    "scenery": "technical-scenery.png"
+  }
+}
