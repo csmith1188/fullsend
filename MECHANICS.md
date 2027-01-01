@@ -171,7 +171,7 @@ Vehicles use a **Manual (5-speed + R)**, **Automatic (4-speed + R)**, or **Overd
 - **Manual Shifting**: Gives direct control over gear selection (a flashing `SHIFT!` alert appears near redline on the HUD). Pinning RPM at redline (`>= 95%` with the accelerator down, up to `4.8`/s) or bogging/lugging the engine with the accelerator down in gears 2–5 below its powerband (`28% / 36% / 48% / 60%` RPM, up to `3.6`/s) deals continuous **Wear** Integrity damage (mitigated by **Wear Armor**). Coasting, engine-braking, or over-revving with the throttle released deals no redline or chug wear.
 
 ### Elevation, Slopes & Airborne Physics
-- Tracks use a bilinearly interpolated 16-bit heightmap (`track-height.png`, `heightEncoding: 'rg16'`). Cedar Valley uses the same encoding. Old custom maps with no flag still decode as 8-bit. The car reads grade and banking from its nine-sample footprint (see Terrain Damage). When half the wheelbase is over a ledge (a lip, a drop, the foot of a wall), the grade comes from the half still on the ground, so a lip never reads as a steep slope under the wheels.
+- Tracks use a bilinearly interpolated 16-bit heightmap (`track-height.png`, `heightEncoding: 'rg16'`). Cedar Valley uses the same encoding. Old custom maps with no flag still decode as 8-bit. A 16-bit map must hold real 16-bit slopes: one first painted in 8 bits climbs in steps of `Max Height / 255` (`0.94` units on Titan Serpent), and the car would feel every step as a bump. `npm run smooth-heights` turns such steps into slopes without moving any point more than half a step. The car reads grade and banking from its nine-sample footprint (see Terrain Damage). When half the wheelbase is over a ledge (a lip, a drop, the foot of a wall), the grade comes from the half still on the ground, so a lip never reads as a steep slope under the wheels.
 - **Uphill / Downhill Gravity**: grade is the along-slope part of gravity (`mass × 135 × sin(grade)`) in the same force sum as the engine, on every surface and with or without throttle. 1st gear out-pulls steep grades and 5th bogs; a car with too little torque for a grade stalls and rolls back. Rolling resistance alone holds a car still on grades up to about 6%.
 - **Steep Ledges & Flanks**: ground ahead **in the direction the car is travelling** that rises more steeply than the car can climb (`0.85 + (Lift − 0.5) × 0.44` rise per run, measured 3.5 units ahead) acts like a wall with no bounce: the velocity going into the flank is removed and the rest (sliding along it) is kept. One rule covers head-on ledges, groove walls and berms at any angle. The same test is also swept along every tick's path (every unit, `5.75` units ahead so the nose meets it), so no speed, angle or tick timing lets a car on the ground skip a wall and pop up onto it; a car stopped this way rests short of the face. Damage grows with the square of the speed into the flank (`12 × (v² − 32²) / 100²`, capped at `28`; nothing below `32` units/s), scaled by low-lift vulnerability (`1.35 − Lift × 0.75`) and Impact Armor. Geometry only: torque, gear, surface and weight do not change it, and the car is never thrown backwards.
 - **Banked Corners**: cross slope pulls every vehicle the same way, `135 × sin(cross slope)` toward the low side, with the slope used for that pull capped at `±0.75`. Held by tyre grip until the slope beats it. No per-class or per-lift term. The map editor still authors road banks up to `0.5`.
@@ -638,24 +638,24 @@ A full-screen menu with three parts (data from `GET /api/trophy-room`):
 
 | Cup | Track | Size | Laps (TT / Tourn) | Par Time | Profile |
 | --- | --- | --- | --- | --- | --- |
-| Green Circle | **Canyon Rallycross** | `1024px` | 3 / 7 | `70s` | Balanced 50/50 asphalt & canyon dirt/rocks |
+| Green Circle | **Canyon Rallycross** | `1024px` | 3 / 7 | `69s` | Balanced 50/50 asphalt & canyon dirt/rocks |
 | Green Circle | **Apex Shortcuts** | `1024px` | 3 / 7 | `63s` | Mostly asphalt with 2 rocky dirt shortcuts |
 | Green Circle | **Baja Bypass** | `1024px` | 3 / 7 | `48s` | Mostly rough dirt with 2 fast asphalt bypasses |
-| Green Circle | **Switchback Gorge** | `1024px` | 3 / 7 | `111s` | Relentless hairpins, balanced dirt & asphalt |
+| Green Circle | **Switchback Gorge** | `1024px` | 3 / 7 | `110s` | Relentless hairpins, balanced dirt & asphalt |
 | Green Circle | **Velocity Flats** | `1024px` | 3 / 7 | `67s` | Long top-speed straights, balanced surfaces |
-| Green Circle | **Grand Endurance** | `1536px` | 3 / 7 | `177s` | Large endurance circuit with 3 pit strips |
-| Blue Square | **Razor Lakes** | `1536px` | 3 / 3 | `97s` | 1.5× asphalt straights, chicanes & steep dirt shortcuts |
+| Green Circle | **Grand Endurance** | `1536px` | 3 / 7 | `176s` | Large endurance circuit with 3 pit strips |
+| Blue Square | **Razor Lakes** | `1536px` | 3 / 3 | `98s` | 1.5× asphalt straights, chicanes & steep dirt shortcuts |
 | Blue Square | **Diablo Bypass** | `1536px` | 3 / 3 | `71s` | 1.5× steep winding dirt & technical asphalt bypasses |
 | Blue Square | **Valley Rally** | `1536px` | 3 / 3 | `178s` | 1.5× extreme switchbacks & steep gorge climbs |
-| Blue Square | **The Long Shot** | `1536px` | 3 / 3 | `181s` | 1.5× high-speed straights, chicanes & steep dirt ridges |
+| Blue Square | **The Long Shot** | `1536px` | 3 / 3 | `179s` | 1.5× high-speed straights, chicanes & steep dirt ridges |
 | Blue Square | **Hourglass Pass** | `1536px` | 3 / 3 | `143s` | 1.5× hourglass crossing: narrow center dirt pass jumped by an asphalt pit-strip ramp |
-| Blue Square | **Titan Serpent** | `2304px` | 3 / 3 | `283s` | Colossal marathon with towering climbs & 3 pit strips |
-| Black Diamond | **Obsidian Basin** | `2048px` | 3 / 3 | `233s` | 2× balanced multi-quadrant canyon weave, towering climbs & rocks |
-| Black Diamond | **Dagger Cut** | `2048px` | 3 / 3 | `159s` | 2× sprawling asphalt loop with 3 steep, boulder-choked dirt shortcuts |
-| Black Diamond | **Cinder Bypass** | `2048px` | 3 / 3 | `222s` | 2× brutal volcanic dirt spine with 3 sweeping outer asphalt bypasses |
+| Blue Square | **Titan Serpent** | `2304px` | 3 / 3 | `277s` | Colossal marathon with towering climbs & 3 pit strips |
+| Black Diamond | **Obsidian Basin** | `2048px` | 3 / 3 | `232s` | 2× balanced multi-quadrant canyon weave, towering climbs & rocks |
+| Black Diamond | **Dagger Cut** | `2048px` | 3 / 3 | `169s` | 2× sprawling asphalt loop with 3 steep, boulder-choked dirt shortcuts |
+| Black Diamond | **Cinder Bypass** | `2048px` | 3 / 3 | `189s` | 2× brutal volcanic dirt spine with 3 sweeping outer asphalt bypasses |
 | Black Diamond | **Fang Switchbacks** | `2048px` | 3 / 3 | `308s` | 2× relentless 14-hairpin drift labyrinth across asphalt & dirt |
-| Black Diamond | **Mach Canyon** | `2048px` | 3 / 3 | `239s` | 2× stacked 5th-gear asphalt drag corridors & steep dirt ridge return |
-| Black Diamond | **Abyss Marathon** | `3072px` | 3 / 3 | `410s` | Colossal 2× endurance marathon, 50/50 surfaces & 4 pit strips |
+| Black Diamond | **Mach Canyon** | `2048px` | 3 / 3 | `234s` | 2× stacked 5th-gear asphalt drag corridors & steep dirt ridge return |
+| Black Diamond | **Abyss Marathon** | `3072px` | 3 / 3 | `403s` | Colossal 2× endurance marathon, 50/50 surfaces & 4 pit strips |
 
 ### Laps, Sectors & Scoring
 - **Grid revs**: while the grid waits for GO, bots near you rev their engines, each with its own habit (quick blips, big pumps, a long hold, near-redline show-offs, or calm taps), dealt anew every race. Most hold launch revs for the last second. Sound only: it gives no start advantage.

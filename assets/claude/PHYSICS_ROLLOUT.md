@@ -24,8 +24,8 @@ Accounts, money, inventories, part IDs, prices, quality, ownership, ranks and sa
 | Item | Value now | Where | Purpose |
 |---|---|---|---|
 | `SIM_PROTOCOL_VERSION` | 6 (was 5, and 4 before physics v5) | `public/src/race-sim.js` | Race protocol and leaderboard `physics_version` |
-| `PHYSICS_REVISION` | `v5.35` | `public/src/sim/constants.js` (re-exported by `sim/compat.js`) | Readable part of the compat hash and of the AI route bake key; bump on any rule change, then `npm run bake-routes` |
-| `SIM_COMPAT_HASH` | `v6-v5.35-<hex>` | `sim/compat.js` | Hash of every rule module's source and data, the parts catalog and AI templates |
+| `PHYSICS_REVISION` | `v5.36` | `public/src/sim/constants.js` (re-exported by `sim/compat.js`) | Readable part of the compat hash and of the AI route bake key; bump on any rule change, then `npm run bake-routes` |
+| `SIM_COMPAT_HASH` | `v6-v5.36-<hex>` | `sim/compat.js` | Hash of every rule module's source and data, the parts catalog and AI templates |
 | `trackDigest` | per race | race descriptor | Heights, surface, mud, scenery, structures, water of the map raced, plus the AI route bake key and route danger values (`routeBakeDigest`) |
 | `PROVING_GROUND_VERSION` | 1 | `public/src/dev/proving-ground.js` | Dev map geometry (never in rewards) |
 | `physics_version` column | 6 for new rows; 5 and 4 for old rows | `leaderboard_entries` | Boards show only the current version; old rows are kept |
@@ -143,7 +143,7 @@ Receipts prevent paying any race twice in either direction. Saves, inventories a
 - 138 climbing spots trap starter or LOW-quality builds from a standing start (`climb-check.mjs`, report only). Momentum gets them through in races.
 - Stopping distance is 2.0–2.2× legacy, above the predicted 1.5–1.9×. Needs a playtest verdict.
 - The Phase 4 check "a perturbed line costs the lifted truck time in the gap" flips by about 0.2% between phases (noise level).
-- Par times were re-measured on 2026-12-29 as the median AI Time Trial of the 8 vehicle templates (two seeds per map). They only seed rival ghost times, and boards that already have rivals keep them.
+- Par times were re-measured on 2026-12-31 as the median AI Time Trial of the 8 vehicle templates (two seeds per map). They only seed rival ghost times, and boards that already have rivals keep them.
 - Browser determinism is measured in Chrome only. Firefox and Safari aren't measured yet.
 - Human playtests (keyboard, gamepad, touch) are pending.
 

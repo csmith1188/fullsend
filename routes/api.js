@@ -69,24 +69,24 @@ const LEADERBOARD_PHYSICS_VERSION = 6;
 const LEGACY_PHYSICS_VERSION = 4;
 
 const MAP_PAR_TIMES = {
-  'canyon-rally': 70,
+  'canyon-rally': 69,
   'shortcut-circuit': 63,
   'baja-bypass': 48,
-  'switchback-gorge': 111,
+  'switchback-gorge': 110,
   'velocity-flats': 67,
-  'endurance-ring': 177,
-  'razor-shortcuts': 97,
+  'endurance-ring': 176,
+  'razor-shortcuts': 98,
   'diablo-bypass': 71,
   'serpent-gorge': 178,
-  'velocity-ridge': 181,
+  'velocity-ridge': 179,
   'hourglass-pass': 143,
-  'titan-endurance': 283,
-  'obsidian-basin': 233,
-  'dagger-cut': 159,
-  'cinder-bypass': 222,
+  'titan-endurance': 277,
+  'obsidian-basin': 232,
+  'dagger-cut': 169,
+  'cinder-bypass': 189,
   'fang-switchbacks': 308,
-  'mach-canyon': 239,
-  'abyss-marathon': 410,
+  'mach-canyon': 234,
+  'abyss-marathon': 403,
 };
 
 // Cached ESM module imports (shared isomorphic simulation + server services)

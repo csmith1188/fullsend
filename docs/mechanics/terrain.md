@@ -21,6 +21,14 @@ Build spec, painted surface, weather (`driveSurfaceFor` rules: snow turns water 
 - Abrasion: `abrasionOn`, then $\text{ABRASION\_DAMAGE} \times \text{abrasion} \times (v/100)^{1.5}$ Integrity/s, reduced by Lift Armor
 - Handling: `handlingSurfaceKind` and `effectiveHandlingFor` in `public/src/physics.js`
 
+## Heightmaps must be smooth
+
+The footprint reads the map's heights, and its deadbands (`cvars.terrain` in `sim/cvars.js`) are fixed world-unit sizes. A map flagged `heightEncoding: 'rg16'` is taken as exact, so its slopes have to be real slopes.
+
+An 8-bit map that is only re-flagged still climbs in steps of `maxHeight / 255`. On Titan Serpent that is 0.94 units, larger than every deadband, so flat-looking road thumps: bottom-out damage, false faces on dirt hills, and a body that hops up and down.
+
+`npm run smooth-heights` (`tools/height-terraces.mjs`) rebuilds the slope between steps. No point moves more than half a step, so lips, ramps and walls stay put. `tools/test-road-smoothness.mjs` fails if a terraced map ships.
+
 ## Interactive demonstration
 
 <TerrainResistanceDemo />
@@ -37,7 +45,7 @@ Weather rewrites the driven surface. Boost raises power, not grip. Abrasion is s
 
 ## Sources
 
-`sim/materials.js`, `sim/route-model.js`, `sim/mech-profile.js`, `physics.js`, `track.js` (`driveSurfaceFor`).
+`sim/materials.js`, `sim/route-model.js`, `sim/mech-profile.js`, `physics.js`, `track.js` (`driveSurfaceFor`), `height-codec.js` (`decodeHeightValues`), `tools/height-terraces.mjs` (`smoothTerraces`).
 
 ## Balance
 
