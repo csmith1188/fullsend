@@ -1,0 +1,151 @@
+{
+  "id": "corner",
+  "type": "corner",
+  "name": "Corner",
+  "size": 512,
+  "maxHeight": 88,
+  "heightEncoding": "rg16",
+  "trackHalfWidth": 46,
+  "wallOffset": 76,
+  "controlPoints": [
+    {
+      "x": 256,
+      "y": 0,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 90,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 150,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 257.3050358969154,
+      "y": 166.58205329426448,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 261.1880092727137,
+      "y": 182.7558014037444,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 267.55330843603303,
+      "y": 198.12299297239196,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 276.24419859625556,
+      "y": 212.30523674300215,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 287.0466811942259,
+      "y": 224.95331880577402,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 299.6947632569978,
+      "y": 235.75580140374444,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 313.87700702760804,
+      "y": 244.44669156396697,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 329.24419859625556,
+      "y": 250.8119907272863,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 345.4179467057355,
+      "y": 254.6949641030846,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 362,
+      "y": 256,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 400,
+      "y": 256,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 511,
+      "y": 256,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    }
+  ],
+  "sockets": [
+    {
+      "edge": "N",
+      "x": 256,
+      "y": 0,
+      "heading": -1.5707963267948966,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "elevation": 16
+    },
+    {
+      "edge": "E",
+      "x": 511,
+      "y": 256,
+      "heading": 0,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "elevation": 16
+    }
+  ],
+  "structures": [],
+  "dummyCars": [],
+  "flagPoles": [],
+  "lightPosts": [],
+  "soundEmitters": [],
+  "branches": [],
+  "assets": {
+    "map": "corner-map.png",
+    "preview": "corner-preview.png",
+    "surface": "corner-surface.png",
+    "height": "corner-height.png",
+    "mud": "corner-mud.png",
+    "scenery": "corner-scenery.png"
+  }
+}

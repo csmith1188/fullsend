@@ -1,0 +1,81 @@
+{
+  "id": "straight",
+  "type": "straight",
+  "name": "Straight",
+  "size": 512,
+  "maxHeight": 88,
+  "heightEncoding": "rg16",
+  "trackHalfWidth": 46,
+  "wallOffset": 76,
+  "controlPoints": [
+    {
+      "x": 256,
+      "y": 0,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 128,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 256,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 384,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    },
+    {
+      "x": 256,
+      "y": 511,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "terrainMix": 0
+    }
+  ],
+  "sockets": [
+    {
+      "edge": "N",
+      "x": 256,
+      "y": 0,
+      "heading": -1.5707963267948966,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "elevation": 16
+    },
+    {
+      "edge": "S",
+      "x": 256,
+      "y": 511,
+      "heading": 1.5707963267948966,
+      "halfWidth": 46,
+      "wallOffset": 76,
+      "elevation": 16
+    }
+  ],
+  "structures": [],
+  "dummyCars": [],
+  "flagPoles": [],
+  "lightPosts": [],
+  "soundEmitters": [],
+  "branches": [],
+  "assets": {
+    "map": "straight-map.png",
+    "preview": "straight-preview.png",
+    "surface": "straight-surface.png",
+    "height": "straight-height.png",
+    "mud": "straight-mud.png",
+    "scenery": "straight-scenery.png"
+  }
+}

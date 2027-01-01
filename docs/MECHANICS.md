@@ -23,6 +23,7 @@ Each chapter follows the same outline: overview, gameplay purpose, inputs, calcu
 ## Opponents
 
 - [AI decision-making](/mechanics/ai)
+- [Map chunks](/mechanics/map-chunks)
 
 ## Audio
 

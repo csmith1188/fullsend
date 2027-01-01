@@ -380,6 +380,11 @@ app.use('/custom-maps', express.static(path.join(__dirname, 'custom-maps'), {
     res.setHeader('Cache-Control', 'no-cache');
   },
 }));
+app.use('/custom-chunks', express.static(path.join(__dirname, 'custom-chunks'), {
+  setHeaders(res) {
+    res.setHeader('Cache-Control', 'no-cache');
+  },
+}));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 

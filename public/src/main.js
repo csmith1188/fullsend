@@ -42,7 +42,10 @@ import {
   buildRaceExtrasStash,
   simCompatHash,
 } from './race-sim.js';
-import { renderHUD, rankedRacers, renderSplitScreenHUD, renderProvingOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
+import { renderHUD, rankedRacers, renderSplitScreenHUD, renderProvingOverlay, renderEndlessOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
+import { ChunkStreamer, listEndlessChunkIds } from './chunk-streamer.js';
+import { ENDLESS_MAP } from './dev/endless-chunks.js';
+import { ENDLESS_MAP_ID, getStarterChunkDef } from './map-chunks.js';
 import {
   mobileInput,
   loadMobileSettingsFromStorage,
@@ -413,6 +416,7 @@ const devConsole = new DevConsole({
   },
   onLocal: (cmd, args) => {
     if (cmd === 'proving' || cmd === 'pgreset' || cmd === 'pgoverlay') return runProvingCommand(cmd, args);
+    if (cmd === 'endless' || cmd === 'endlessoverlay') return runEndlessCommand(cmd, args);
     if (cmd === 'bot' || cmd === 'addbot') return runBotCommand(args);
     if (cmd === 'dialogue' || cmd === 'dailogue' || cmd === 'dialog') return runDialogueCommand(args);
     if (cmd === 'cvar') {
@@ -6856,6 +6860,15 @@ async function applyLiveWeather(weatherId) {
   const id = weatherMode.id;
   const rainFlag = id === 'rain' || id === 'storm';
   const mudFlag = weatherUsesMudLayer(id);
+  if (isEndlessSession() && endlessDrive.streamer) {
+    endlessDrive.streamer.setWeather(id);
+    gameState.isRain = rainFlag;
+    gameState.weather = id;
+    if (gameState.renderer && typeof gameState.renderer.setChunkedTrack === 'function') {
+      gameState.renderer.setChunkedTrack(gameState.track);
+    }
+    return;
+  }
   if (
     (gameState.weather || 'clear') === id
     && Boolean(gameState.isRain) === rainFlag
@@ -6882,10 +6895,139 @@ async function syncLiveCareerWeather({ overridePractice = false } = {}) {
   await applyLiveWeather(careerDriveWeatherId());
 }
 
+const endlessDrive = {
+  overlay: true,
+  streamer: null,
+  startId: 'straight',
+  syncing: false,
+};
+
+function isEndlessSession() {
+  return Boolean(gameState.currentMap && gameState.currentMap.id === ENDLESS_MAP_ID);
+}
+
+function dummyChunkAssets() {
+  const data = new Uint8ClampedArray(4);
+  data[3] = 255;
+  const minimapCanvas = document.createElement('canvas');
+  minimapCanvas.width = 76;
+  minimapCanvas.height = 76;
+  return {
+    trackMap: { width: 1, height: 1, data, canvas: null },
+    trackSurface: { width: 1, height: 1, data },
+    trackHeight: { width: 1, height: 1, values: new Float32Array([16]), maxHeight: 88 },
+    trackMud: null,
+    trackScenery: null,
+    minimapCanvas,
+    previewCanvas: minimapCanvas,
+    chunkTrack: null,
+  };
+}
+
+function paintEndlessMinimap() {
+  const track = gameState.track;
+  const canvas = gameState.assets && gameState.assets.minimapCanvas;
+  const player = gameState.player;
+  if (!track || !track.chunked || !canvas || !player || typeof track.paintMinimap !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(canvas.width, canvas.height);
+  track.paintMinimap(img.data, canvas.width, player.x, player.y);
+  ctx.putImageData(img, 0, 0);
+}
+
+async function loadEndlessWorld(startId, weatherId) {
+  const id = getStarterChunkDef(startId) ? startId : 'straight';
+  endlessDrive.startId = id;
+  endlessDrive.streamer = new ChunkStreamer({
+    seed: 1337,
+    startId: id,
+    tryLoad: true,
+    weatherId: weatherId || 'clear',
+  });
+  await endlessDrive.streamer.start(256, 96);
+  const track = endlessDrive.streamer.track;
+  endlessDrive.streamer.setWeather(weatherId || 'clear');
+  gameState.currentMap = { ...ENDLESS_MAP };
+  gameState.track = track;
+  gameState.isRain = weatherId === 'rain' || weatherId === 'storm';
+  gameState.weather = weatherId || 'clear';
+  const assets = dummyChunkAssets();
+  assets.chunkTrack = track;
+  gameState.assets.trackMap = assets.trackMap;
+  gameState.assets.trackSurface = assets.trackSurface;
+  gameState.assets.trackHeight = assets.trackHeight;
+  gameState.assets.trackMud = null;
+  gameState.assets.trackScenery = null;
+  gameState.assets.chunkTrack = track;
+  if (!gameState.renderer) {
+    gameState.renderer = createMode7Renderer(canvas, hudCanvas, gameState.assets);
+  }
+  if (gameState.renderer.setMapAssets) gameState.renderer.setMapAssets(gameState.assets, null);
+  if (typeof gameState.renderer.setChunkedTrack === 'function') {
+    gameState.renderer.setChunkedTrack(track);
+  }
+  paintEndlessMinimap();
+}
+
+function tickEndlessStreaming() {
+  if (!isEndlessSession() || !endlessDrive.streamer || !gameState.player || endlessDrive.syncing) return;
+  endlessDrive.syncing = true;
+  endlessDrive.streamer.syncAround(gameState.player.x, gameState.player.y, { camera: gameState.camera })
+    .then(() => paintEndlessMinimap())
+    .catch((err) => console.error('Endless stream failed', err))
+    .finally(() => { endlessDrive.syncing = false; });
+}
+
+function placeOnEndlessStart() {
+  const r = gameState.player;
+  const track = gameState.track;
+  if (!r || !track) return false;
+  r.x = 256;
+  r.y = 96;
+  r.heading = Math.PI / 2;
+  r.visualYaw = 0;
+  r.vx = 0;
+  r.vy = 0;
+  r.vz = 0;
+  r.speed = 0;
+  r.groundZ = restingHeightAt(track, r.x, r.y, r.heading);
+  r.z = r.groundZ;
+  r.airborne = false;
+  r.airTime = 0;
+  r.splineIdx = track.findClosestSpline(r.x, r.y).index;
+  initCameraBehindRacer(gameState.camera, r);
+  return true;
+}
+
+function runEndlessCommand(cmd, args) {
+  if (!canUseDevConsole()) return 'Teacher only.';
+  if (cmd === 'endlessoverlay') {
+    endlessDrive.overlay = !endlessDrive.overlay;
+    return `Endless overlay ${endlessDrive.overlay ? 'ON' : 'OFF'}`;
+  }
+  const query = String(args[0] || '').trim();
+  if (!query || query.toUpperCase() === 'LIST' || query === '?') {
+    return `Endless chunks: ${listEndlessChunkIds().join(' ')}`;
+  }
+  if (provingGroundBusy()) return 'Leave the current race first (endless driving runs as Practice only).';
+  const startId = query.toLowerCase();
+  if (!getStarterChunkDef(startId)) return `Unknown chunk ${startId}. ENDLESS LIST shows them.`;
+  endlessDrive.startId = startId;
+  startPractice(gameState.weather || 'clear', { ...ENDLESS_MAP, startChunkId: startId }).then(() => {
+    placeOnEndlessStart();
+    devConsole.log(`Endless driving in ${startId}`, 'ok');
+  }).catch((err) => devConsole.log(err && err.message ? err.message : String(err), 'err'));
+  return `Loading endless ${startId}...`;
+}
+
 async function ensureMapLoaded(mapDef, isRain = false, weather = null) {
   const weatherId = weather || (isRain ? 'rain' : 'clear');
   const rainFlag = weatherId === 'rain' || weatherId === 'storm' || (!weather && Boolean(isRain));
   const mudFlag = weatherUsesMudLayer(weatherId) || (!weather && Boolean(isRain));
+  if (mapDef && (mapDef.endless || mapDef.id === ENDLESS_MAP_ID)) {
+    await loadEndlessWorld(mapDef.startChunkId || endlessDrive.startId || 'straight', weatherId);
+    return;
+  }
   if (
     gameState.currentMap &&
     gameState.currentMap.id === mapDef.id &&
@@ -7368,6 +7510,7 @@ async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed =
   } else {
     finishRaceLoading();
   }
+  if (mapDef && (mapDef.endless || mapDef.id === ENDLESS_MAP_ID)) placeOnEndlessStart();
 }
 
 async function startOnlineMatch(msg) {
@@ -12856,6 +12999,7 @@ function stepSimulation(dt) {
     updateDnfAnnouncements(dt);
     updatePartBreakAlerts(dt);
     updateCamera(dt);
+    tickEndlessStreaming();
 
     if (isRacing && gameState.sessionMode === 'WORLD') {
       const p = worldLeadRacer();
@@ -13283,6 +13427,7 @@ function drawRaceView(now, frameDt) {
     flagPoles: gameState.track ? gameState.track.flagPoles : null,
     lightPosts: gameState.track ? gameState.track.lightPosts : null,
     waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
+    chunkTrack: gameState.track && gameState.track.chunked ? gameState.track : null,
     isRain: gameState.isRain,
     weather: gameState.weather,
     daylight: careerUsesClockLighting()
@@ -13324,6 +13469,13 @@ function drawRaceView(now, frameDt) {
     (is43 ? renderHUD43 : renderHUD)(gameState.renderer.hudCtx, gameState, gameState.assets);
     if (provingGround.overlay && isProvingGroundSession()) {
       renderProvingOverlay(gameState.renderer.hudCtx, gameState.player, gameState.track, provingGround);
+    }
+    if (endlessDrive.overlay && isEndlessSession() && endlessDrive.streamer && gameState.player) {
+      const info = endlessDrive.streamer.overlayInfo(gameState.player.x, gameState.player.y);
+      if (gameState.renderer && gameState.renderer._lastChunkUploads != null) {
+        info.stats.atlasUploads = gameState.renderer._lastChunkUploads;
+      }
+      renderEndlessOverlay(gameState.renderer.hudCtx, info);
     }
   }
 }
