@@ -2895,7 +2895,9 @@ export class RetroAudioEngine {
     const defs = gameState.track && gameState.track.mapDef ? gameState.track.mapDef.soundEmitters : null;
     if (defs !== this.emitterDefsSource) {
       this.emitterDefsSource = defs;
-      this.emitterDefs = Array.isArray(defs) ? defs.map(normalizeSoundEmitterDef) : [];
+      this.emitterDefs = Array.isArray(defs)
+        ? defs.map((d, i) => ({ ...normalizeSoundEmitterDef(d), id: (d && d.id) || `sound-${i + 1}` }))
+        : [];
       this.stopSoundEmitters(0.05);
     }
     return this.emitterDefs;
@@ -2925,9 +2927,13 @@ export class RetroAudioEngine {
       return;
     }
 
+    const runtime = gameState && gameState.doodadRuntime;
     const heard = [];
     for (let i = 0; i < emitters.length; i++) {
       const e = emitters[i];
+      const slot = runtime && Array.isArray(runtime.emitters) ? runtime.emitters[i] : null;
+      const playingWanted = slot ? slot.playing : e.startOn;
+      if (!playingWanted) continue;
       let best = null;
       for (const l of listeners) {
         const dx = e.x - l.x;
@@ -2947,14 +2953,17 @@ export class RetroAudioEngine {
       const buffer = this.emitterBuffers.get(h.emitter.sound);
       if (!buffer) continue;
       let voice = this.emitterVoices.get(h.key);
-      if (voice && voice.buffer !== buffer) {
+      const wantLoop = runtime && runtime.emitters && runtime.emitters[h.key]
+        ? Boolean(runtime.emitters[h.key].looping)
+        : Boolean(h.emitter.looping);
+      if (voice && (voice.buffer !== buffer || voice.looping !== wantLoop)) {
         this._stopEmitterVoice(voice, now);
         voice = null;
       }
       if (!voice) {
         const src = this.ctx.createBufferSource();
         src.buffer = buffer;
-        src.loop = true;
+        src.loop = wantLoop;
         const gain = this.ctx.createGain();
         gain.gain.value = 0;
         src.connect(gain);
@@ -2967,8 +2976,17 @@ export class RetroAudioEngine {
           gain.connect(this.sfxBus || this.masterGain);
         }
         // Random start point so several emitters playing the same file do not phase
-        src.start(now, Math.random() * buffer.duration);
-        voice = { src, gain, panner, buffer };
+        src.start(now, wantLoop ? Math.random() * buffer.duration : 0);
+        voice = { src, gain, panner, buffer, looping: wantLoop };
+        if (!wantLoop) {
+          const key = h.key;
+          src.onended = () => {
+            const live = this.emitterVoices.get(key);
+            if (live && live.src === src) this.emitterVoices.delete(key);
+            const rt = gameState && gameState.doodadRuntime;
+            if (rt && rt.emitters && rt.emitters[key]) rt.emitters[key].playing = false;
+          };
+        }
         this.emitterVoices.set(h.key, voice);
       }
       playing.add(h.key);

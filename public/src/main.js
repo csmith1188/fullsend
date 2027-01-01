@@ -162,6 +162,17 @@ import { CanvasMenuUI43 } from './canvas-ui-43.js';
 import { MenuUIRouter } from './menu-ui-router.js';
 import { renderHUD43, renderSplitScreenHUD43 } from './hud-43.js';
 import { installPixelText, uninstallPixelText } from './pixel-text.js';
+import { ensureMapDoodads } from './doodads.js';
+import {
+  applyLampRuntime,
+  createDoodadRuntime,
+  displayCameraFor,
+  resetDoodadRuntime,
+  stepCinematicCameras,
+  stepDoodadRuntime,
+  takePendingSnapshots,
+  takePendingWeather,
+} from './doodad-runtime.js';
 
 // Shared TOURNAMENT_POINTS imported from ./config.js
 
@@ -354,6 +365,7 @@ const gameState = {
   worldStopEvent: null,
   raceTime: 0,
   countdownTimer: 3.0,
+  doodadRuntime: createDoodadRuntime(),
   onlinePingMs: null,
   onlineFinishGraceTimer: null,
   onlineAuthFinished: false,
@@ -3881,6 +3893,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
     }
     initCameraBehindRacer(gameState.camera, gameState.player);
     if (gameState.player2) initCameraBehindRacer(gameState.camera2, gameState.player2);
+    resetDoodadRuntime(gameState.doodadRuntime, gameState.currentMap);
     gameState.mode = 'RACING';
     raceLoadingReturnMode = null;
     syncUICanvasVisibility();
@@ -7049,6 +7062,7 @@ function runEndlessCommand(cmd, args) {
 }
 
 async function ensureMapLoaded(mapDef, isRain = false, weather = null) {
+  ensureMapDoodads(mapDef);
   const weatherId = weather || (isRain ? 'rain' : 'clear');
   const rainFlag = weatherId === 'rain' || weatherId === 'storm' || (!weather && Boolean(isRain));
   const mudFlag = weatherUsesMudLayer(weatherId) || (!weather && Boolean(isRain));
@@ -7208,6 +7222,7 @@ function finishRaceLoading() {
   gameState.mode = 'COUNTDOWN';
   raceLoadingReturnMode = null;
   raceLoadingAwaitingServerSync = false;
+  resetDoodadRuntime(gameState.doodadRuntime, gameState.currentMap);
   syncUICanvasVisibility();
 }
 
@@ -12690,6 +12705,58 @@ function updateCamera(dt) {
   }
 }
 
+function doodadDriveActive() {
+  const mode = gameState.mode;
+  return mode === 'COUNTDOWN' || mode === 'RACING' || mode === 'FINISHED';
+}
+
+function stepMapDoodads(dt) {
+  if (!doodadDriveActive() || !gameState.track || !gameState.currentMap) return;
+  const rt = gameState.doodadRuntime || (gameState.doodadRuntime = createDoodadRuntime());
+  const countedRace = gameState.sessionMode !== 'WORLD';
+  stepDoodadRuntime(rt, {
+    mapDef: gameState.currentMap,
+    racers: gameState.racers,
+    players: { p1: gameState.player, p2: gameState.player2Active ? gameState.player2 : null },
+    raceTime: gameState.raceTime,
+    countedRace,
+    terrainHeightAt: (x, y) => gameState.track.getTerrainHeightAt(x, y),
+    camera: gameState.camera,
+    camera2: gameState.camera2,
+  });
+  stepCinematicCameras(rt, dt);
+  applyLampRuntime(gameState.track.lightPosts, gameState.currentMap, rt);
+  const weather = takePendingWeather(rt);
+  if (weather && liveWeatherCanChange()) {
+    applyLiveWeather(weather);
+  }
+}
+
+function downloadGameSnapshot(cameraId) {
+  if (!canvas || typeof canvas.toBlob !== 'function') return;
+  const mapId = (gameState.currentMap && gameState.currentMap.id) || 'map';
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const name = `${mapId}-${cameraId || 'camera'}-${stamp}.png`;
+  try {
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    }, 'image/png');
+  } catch {
+    // Disk write is not available in this host.
+  }
+}
+
+function flushDoodadSnapshots() {
+  const shots = takePendingSnapshots(gameState.doodadRuntime);
+  for (const shot of shots) downloadGameSnapshot(shot.cameraId);
+}
+
 function isRacerDone(r) {
   return Boolean(r && (r.finished || r.exploded));
 }
@@ -13449,6 +13516,13 @@ function drawRaceView(now, frameDt) {
     ? resolveTournamentRivalId(gameState.player2.id)
     : null;
   vehicleFx.update(gameState.racers, gameState.track, frameDt);
+  applyLampRuntime(
+    gameState.track ? gameState.track.lightPosts : null,
+    gameState.currentMap,
+    gameState.doodadRuntime,
+  );
+  const cam1 = displayCameraFor(gameState.doodadRuntime, 1, gameState.camera);
+  const cam2 = displayCameraFor(gameState.doodadRuntime, 2, gameState.camera2);
   const renderOpts = {
     vehicleFx,
     boulders: gameState.boulders,
@@ -13482,13 +13556,13 @@ function drawRaceView(now, frameDt) {
   gameState.renderer.clearHud();
   if (gameState.player2Active && gameState.player2) {
     const halfH = Math.floor(SCREEN_H / 2);
-    gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, {
+    gameState.renderer.render(cam1, gameState.racers, gameState.particles, {
       x: 0,
       y: 0,
       w: SCREEN_W,
       h: halfH,
     }, renderOpts);
-    gameState.renderer.render(gameState.camera2, gameState.racers, gameState.particles, {
+    gameState.renderer.render(cam2, gameState.racers, gameState.particles, {
       x: 0,
       y: halfH,
       w: SCREEN_W,
@@ -13496,7 +13570,7 @@ function drawRaceView(now, frameDt) {
     }, { ...renderOpts, rivalRacerId: p2RivalId });
     (is43 ? renderSplitScreenHUD43 : renderSplitScreenHUD)(gameState.renderer.hudCtx, gameState, gameState.assets);
   } else {
-    gameState.renderer.render(gameState.camera, gameState.racers, gameState.particles, null, renderOpts);
+    gameState.renderer.render(cam1, gameState.racers, gameState.particles, null, renderOpts);
     (is43 ? renderHUD43 : renderHUD)(gameState.renderer.hudCtx, gameState, gameState.assets);
     if (provingGround.overlay && isProvingGroundSession()) {
       renderProvingOverlay(gameState.renderer.hudCtx, gameState.player, gameState.track, provingGround);
@@ -13789,7 +13863,9 @@ function loop(now) {
       gameState.mode === 'RACING' ||
       gameState.mode === 'FINISHED')
   ) {
+    stepMapDoodads(frameDt);
     drawRaceView(now, frameDt);
+    flushDoodadSnapshots();
   } else if (gameState.renderer && gameState.mode !== 'PAUSED') {
     gameState.renderer.clearHud();
   }
@@ -14167,6 +14243,7 @@ async function boot() {
     if (manifestOk) persistAssetManifest();
     gameState.assets = loadedAssets;
     gameState.currentMap = MAPS[0];
+    ensureMapDoodads(MAPS[0]);
     gameState.track = new Track(
       gameState.assets.trackSurface,
       gameState.assets.trackHeight,

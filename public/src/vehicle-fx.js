@@ -1,5 +1,6 @@
 // Render-only vehicle motion and damage cues: sprung body roll, suspension squash / stretch,
-// tyre marks, oil stains, exhaust smoke and underside sparks.
+// tyre marks, oil stains, exhaust smoke, underside sparks, and wheel dust when drive traction
+// starts to give way.
 //
 // Everything here is derived from the motion and damage state the racers already have, kept
 // outside the racer objects and never read back by gameplay code. It is not a rule module:
@@ -11,9 +12,13 @@
 import { MODE7 } from './config.js';
 import { SURFACE_TYPES } from './track-data.js';
 import { driveSurfaceFor } from './track.js';
-import { effectiveHandlingFor, handlingSurfaceKind } from './physics.js';
-import { GRAVITY } from './sim/constants.js';
+import { effectiveHandlingFor, handlingSurfaceKind, BOOST_POWER_MULT, DRIFT_BOOST_POWER_MULT } from './physics.js';
+import { GRAVITY, MASS_MIN, MASS_MAX, RATED_REF_SPEED, REVERSE_GEAR_RATIO } from './sim/constants.js';
 import { axleCompression, bottomOutCapacity } from './sim/terrain-contact.js';
+import { materialFor, climbTraction } from './sim/materials.js';
+import { mechGripFor, mechOf } from './sim/mech-profile.js';
+import { drivelineFromSpec, gearTable, gearRpm, engineDriveForce, tractionLimit, slopeSin, slopeCos, aeroForce } from './sim/driveline.js';
+import { lateralTractionScale } from './sim/tire-model.js';
 
 // --- Body roll -------------------------------------------------------------------------------
 export const ROLL_PER_G = 0.18;       // rad of lean per g of cornering at handling 1.0
@@ -76,7 +81,7 @@ const STAIN_RADIUS = [1.45, 3.05];    // wu; a single drip, varied per drop
 const STAIN_GROW_SHARE = 0.72;        // how much of a drip's area a stain already under it takes
 const STAIN_EASE = 5.5;               // 1/s; visual radius eases toward the grown target
 const STAIN_RGB = [22, 14, 8];
-const FX_CAPACITY = 420;
+const FX_CAPACITY = 840;
 const SMOKE_LIFE = [0.85, 1.55];      // s at 50% integrity, at 0
 const SMOKE_SIZE = [3.4, 7.4];
 const SMOKE_RATE = [10, 32];          // particles per second
@@ -88,6 +93,17 @@ const SPARK_SIZE = 3.6;
 const SPARK_SPEED_MIN = 10;           // wu/s; a parked scrape does not throw sparks
 const BOTTOM_SPEED_MIN = 8;           // same gate as the physics bottom-out damage
 const OIL_DRIP_Z = 0.12;
+
+// --- Forward traction dust -------------------------------------------------------------------
+const SLIP_OVER_START = 1.0;          // engine force / available drive traction; particles start as wheels spin
+const SLIP_OVER_FULL = 1.85;
+const SLIP_RATE = [8, 40];            // particles per second at the start of loss, at full spin
+const SLIP_LIFE = [0.28, 0.55];
+const SLIP_SIZE = [2.3, 4.6];
+const SLIP_DRIVE_ACCEL = 6;           // wu/s² of extra forward accel that counts as on the throttle
+const SLIP_LAUNCH_SPEED = 16;         // wu/s
+const SLIP_LAUNCH_RPM = 0.30;
+const SLIP_GRADE_SPAN = 6;            // wu; height sample for the climb grade
 
 /** 0 at SMOKE_INTEGRITY, 1 at 0 integrity. Thickness still grows all the way down. */
 export function smokeSeverity(integrity) {
@@ -161,6 +177,145 @@ export function tireMarkStyle(surface, iceActive = false) {
   }
 }
 
+function rgbCss(rgb) {
+  return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+}
+
+/**
+ * Colour of wheel dust / spray when a driven tyre loses forward traction.
+ * `underWater` covers a wheel in a pool even if the painted surface is something else.
+ * @returns {{ rgb: number[], color: string, spray: boolean } | null}
+ */
+export function tractionDustStyle(surface, underWater = false) {
+  if (underWater || surface === SURFACE_TYPES.WATER) {
+    const rgb = [56, 164, 232];
+    return { rgb, color: rgbCss(rgb), spray: true };
+  }
+  switch (surface) {
+    case SURFACE_TYPES.PAVEMENT:
+    case SURFACE_TYPES.START_FINISH:
+    case SURFACE_TYPES.PIT_STRIP:
+    case SURFACE_TYPES.BOOST:
+      return { rgb: [244, 246, 248], color: rgbCss([244, 246, 248]), spray: false };
+    case SURFACE_TYPES.DIRT:
+      return { rgb: [210, 180, 140], color: rgbCss([210, 180, 140]), spray: false };
+    case SURFACE_TYPES.OFFROAD:
+      return { rgb: [179, 164, 140], color: rgbCss([179, 164, 140]), spray: false };
+    case SURFACE_TYPES.ROCKS:
+      return { rgb: [28, 28, 30], color: rgbCss([28, 28, 30]), spray: false };
+    case SURFACE_TYPES.MUD:
+      return { rgb: [107, 68, 35], color: rgbCss([107, 68, 35]), spray: false };
+    case SURFACE_TYPES.GRASS:
+      return { rgb: [61, 154, 58], color: rgbCss([61, 154, 58]), spray: false };
+    case SURFACE_TYPES.DIRT_TRACK:
+      return { rgb: [196, 160, 106], color: rgbCss([196, 160, 106]), spray: false };
+    case SURFACE_TYPES.ICE:
+      return { rgb: [220, 236, 246], color: rgbCss([220, 236, 246]), spray: false };
+    default:
+      return null;
+  }
+}
+
+function activeDriveFor(r) {
+  const spec = r.spec || {};
+  const base = r.drivetrainMode || spec.drivetrainMode || 'AWD';
+  if (base === 'SELECT_4WD') return r.fourWdEngaged ? '4WD' : 'RWD';
+  return base;
+}
+
+function wheelUnderWater(track, r, x, y) {
+  const painted = track.getSurfaceAt(x, y);
+  const driven = driveSurfaceFor(track, painted);
+  if (driven === SURFACE_TYPES.WATER) return true;
+  if (track.iceActive) return false;
+  if (typeof track.getWaterLevelAt !== 'function') return (r.waterSubmersion || 0) > 0.04;
+  const wl = track.getWaterLevelAt(x, y);
+  if (!(wl >= 0)) return false;
+  const ground = typeof track.getTerrainHeightAt === 'function'
+    ? track.getTerrainHeightAt(x, y)
+    : track.getDriveHeightAt(x, y);
+  return wl > ground + 0.12;
+}
+
+function driveGradeAt(track, r) {
+  const fx = Math.cos(r.heading);
+  const fy = Math.sin(r.heading);
+  const h0 = track.getDriveHeightAt(r.x - fx * SLIP_GRADE_SPAN * 0.5, r.y - fy * SLIP_GRADE_SPAN * 0.5);
+  const h1 = track.getDriveHeightAt(r.x + fx * SLIP_GRADE_SPAN * 0.5, r.y + fy * SLIP_GRADE_SPAN * 0.5);
+  return clamp((h1 - h0) / SLIP_GRADE_SPAN, -0.85, 0.85);
+}
+
+/**
+ * How far a car's driven tyres are past their forward traction, from the same engine and grip
+ * limits the racer step uses. 0 while the tyres still hook up.
+ * @returns {{ severity: number, over: number, engine: number, traction: number, drive: string, driving: boolean }}
+ */
+export function forwardTractionLoss(r, track, motion = {}) {
+  const empty = { severity: 0, over: 0, engine: 0, traction: 0, drive: 'AWD', driving: false };
+  if (!r || !track || r.airborne || r.exploded) return empty;
+  const spec = r.spec || {};
+  if (spec.engineBroken || spec.noPowerOutput) return empty;
+  const surface = driveSurfaceFor(track, track.getSurfaceAt(r.x, r.y));
+  if (surface === SURFACE_TYPES.WALL || surface === SURFACE_TYPES.OUT_OF_BOUNDS) return empty;
+
+  const drive = activeDriveFor(r);
+  const driveline = drivelineFromSpec(spec);
+  const mass = clamp(driveline.mass ?? spec.mass ?? spec.weightFactor ?? 1, MASS_MIN, MASS_MAX);
+  const heading = r.heading || 0;
+  const fx = Math.cos(heading);
+  const fy = Math.sin(heading);
+  const fwdSpeed = (r.vx || 0) * fx + (r.vy || 0) * fy;
+  const reversing = Boolean(r.inReverse) || fwdSpeed < -2;
+  const dir = reversing ? -1 : 1;
+  const speedForGear = Math.max(0, fwdSpeed * dir);
+  const gears = gearTable(spec);
+  const gearNum = reversing ? 1 : Math.max(1, r.gear || 1);
+  const gearCfg = reversing
+    ? { torqueMult: REVERSE_GEAR_RATIO, maxSpeedFrac: gears[0]?.maxSpeedFrac ?? 0.28 }
+    : gears[clamp(gearNum - 1, 0, gears.length - 1)];
+  const rated = spec.topSpeed || RATED_REF_SPEED;
+  const rpm = gearRpm(speedForGear, rated, gearCfg.maxSpeedFrac);
+  const boosting = !reversing && (Boolean(r.manualBoosting) || (r.boostTimer || 0) > 0);
+  const powerMult = boosting ? (r.wasDrifting ? DRIFT_BOOST_POWER_MULT : BOOST_POWER_MULT) : 1;
+  const engine = engineDriveForce(driveline, gearCfg.torqueMult, rpm, speedForGear, {
+    gear: reversing ? 1 : gearNum,
+    powerMult,
+  });
+
+  const material = materialFor(surface);
+  const isPaved = surface === SURFACE_TYPES.PAVEMENT || surface === SURFACE_TYPES.START_FINISH
+    || surface === SURFACE_TYPES.BOOST || surface === SURFACE_TYPES.PIT_STRIP;
+  const isRain = Boolean(track.isRain);
+  let peakGrip = material.grip * mechGripFor(spec, surface, isRain && isPaved);
+  const downforce = mechOf(spec, 'downforce');
+  peakGrip *= 1 + downforce * (fwdSpeed / RATED_REF_SPEED) ** 2 / mass;
+  const sub = clamp(r.waterSubmersion || 0, 0, 1);
+  if (surface === SURFACE_TYPES.WATER && sub > 0) peakGrip *= Math.max(0.45, 1 - sub * 0.5);
+
+  const grade = driveGradeAt(track, r);
+  const driveGrade = grade * dir;
+  const latAccel = Number.isFinite(motion.latAccel) ? motion.latAccel : 0;
+  const traction = tractionLimit(mass, peakGrip, drive, slopeCos(grade))
+    * lateralTractionScale(latAccel, peakGrip)
+    * climbTraction(material, driveGrade);
+
+  const fwdAccel = Number.isFinite(motion.fwdAccel) ? motion.fwdAccel : 0;
+  const cda = driveline.cda ?? spec.cda ?? 1;
+  const resist = (material.c0 * mechOf(spec, 'rollResist') * slopeCos(grade) * mass) + aeroForce(cda, Math.abs(fwdSpeed));
+  const coastAccel = -GRAVITY * slopeSin(grade) - Math.sign(fwdSpeed || dir) * resist / mass;
+  const extra = dir * (fwdAccel - coastAccel);
+  const speed = Math.hypot(r.vx || 0, r.vy || 0);
+  const driving = extra > SLIP_DRIVE_ACCEL
+    || boosting
+    || (speed < SLIP_LAUNCH_SPEED && (r.rpm || 0) > SLIP_LAUNCH_RPM && extra > -4);
+
+  const over = traction > 1e-3 ? engine / traction : 99;
+  const severity = driving && over > SLIP_OVER_START
+    ? clamp((over - SLIP_OVER_START) / (SLIP_OVER_FULL - SLIP_OVER_START), 0, 1)
+    : 0;
+  return { severity, over, engine, traction, drive, driving };
+}
+
 /** Lean (rad) a car settles at; + = toward its right side. latAccel is + to the right (right turn). */
 export function rollTargetFor(latAccel, handling) {
   const g = latAccel / GRAVITY;
@@ -179,11 +334,11 @@ export function heaveToStretch(heave) {
 function newBody(r) {
   return {
     x: r.x, y: r.y, vx: r.vx || 0, vy: r.vy || 0, vz: r.vz || 0,
-    latAccel: 0, vertAccel: 0,
+    latAccel: 0, vertAccel: 0, fwdAccel: 0,
     roll: 0, rollVel: 0, heave: 0, heaveVel: 0,
     wheels: [null, null, null, null],
     oilX: r.x, oilY: r.y,
-    smokeAcc: 0, sparkAcc: 0, dripAcc: STAIN_PARK_SEC, seed: 1, bottoming: false,
+    smokeAcc: 0, sparkAcc: 0, slipAcc: 0, dripAcc: STAIN_PARK_SEC, seed: 1, bottoming: false,
   };
 }
 
@@ -242,8 +397,10 @@ export class VehicleFx {
     const fx = Math.cos(r.heading);
     const fy = Math.sin(r.heading);
     const latRaw = (-(r.vx - b.vx) * fy + (r.vy - b.vy) * fx) / dt;
+    const fwdRaw = ((r.vx - b.vx) * fx + (r.vy - b.vy) * fy) / dt;
     const vertRaw = (r.vz - b.vz) / dt;
     b.latAccel += (latRaw - b.latAccel) * (1 - Math.exp(-ROLL_ACCEL_SMOOTH * dt));
+    b.fwdAccel += (fwdRaw - b.fwdAccel) * (1 - Math.exp(-ROLL_ACCEL_SMOOTH * dt));
     b.vertAccel += (vertRaw - b.vertAccel) * (1 - Math.exp(-HEAVE_ACCEL_SMOOTH * dt));
     b.x = r.x; b.y = r.y;
     b.vx = r.vx; b.vy = r.vy; b.vz = r.vz;
@@ -271,6 +428,7 @@ export class VehicleFx {
 
     this._layMarks(r, b, track);
     this._emitDamageFx(r, b, track, dt);
+    this._emitTractionFx(r, b, track, dt);
   }
 
   _emitDamageFx(r, b, track, dt) {
@@ -335,6 +493,69 @@ export class VehicleFx {
     } else {
       b.sparkAcc = 0;
     }
+  }
+
+  _emitTractionFx(r, b, track, dt) {
+    if (r.exploded) {
+      b.slipAcc = 0;
+      return;
+    }
+    const loss = forwardTractionLoss(r, track, { fwdAccel: b.fwdAccel, latAccel: b.latAccel });
+    if (!(loss.severity > 0)) {
+      b.slipAcc = 0;
+      return;
+    }
+    const heading = r.heading + (r.visualYaw || 0);
+    const fx = Math.cos(heading);
+    const fy = Math.sin(heading);
+    const rate = SLIP_RATE[0] + (SLIP_RATE[1] - SLIP_RATE[0]) * loss.severity;
+    b.slipAcc += rate * dt;
+    const driven = [];
+    for (let i = 0; i < WHEELS.length; i++) {
+      const front = WHEELS[i][2];
+      if (loss.drive === 'FWD' && !front) continue;
+      if (loss.drive === 'RWD' && front) continue;
+      driven.push(i);
+    }
+    if (!driven.length) return;
+    while (b.slipAcc >= 1) {
+      b.slipAcc -= 1;
+      const i = driven[Math.floor(hash01((b.seed = (b.seed + 7 + this._tick) | 0)) * driven.length) % driven.length];
+      this._spawnSlip(r, b, track, fx, fy, WHEELS[i], loss.severity);
+    }
+  }
+
+  _spawnSlip(r, b, track, fx, fy, wheel, severity) {
+    b.seed = (b.seed + 11 + this._tick) | 0;
+    const u = hash01(b.seed);
+    const v = hash01(b.seed + 13);
+    const w = hash01(b.seed + 29);
+    const [fwd, side] = wheel;
+    const x = r.x + fx * fwd - fy * side;
+    const y = r.y + fy * fwd + fx * side;
+    const underWater = wheelUnderWater(track, r, x, y);
+    const surface = driveSurfaceFor(track, track.getSurfaceAt(x, y));
+    const style = tractionDustStyle(surface, underWater);
+    if (!style) return;
+    const life = SLIP_LIFE[0] + (SLIP_LIFE[1] - SLIP_LIFE[0]) * (0.45 + 0.55 * severity) * (0.8 + v * 0.4);
+    const size = SLIP_SIZE[0] + (SLIP_SIZE[1] - SLIP_SIZE[0]) * (0.4 + 0.6 * severity) * (0.75 + u * 0.5);
+    const back = 10 + u * 16 + severity * 10;
+    const lift = style.spray ? 12 + w * 14 : 5 + w * 8;
+    this._addFx({
+      kind: 'slip',
+      x: x + (u - 0.5) * 0.8,
+      y: y + (v - 0.5) * 0.8,
+      z: track.getDriveHeightAt(x, y) + 0.55 + w * 0.4,
+      vx: -fx * back + (r.vx || 0) * 0.08 + (u - 0.5) * 10,
+      vy: -fy * back + (r.vy || 0) * 0.08 + (v - 0.5) * 10,
+      vz: lift,
+      size,
+      grow: style.spray ? 1.4 : 2.2 + severity * 1.6,
+      color: style.color,
+      life,
+      maxLife: life,
+      alpha0: style.spray ? 0.72 : 0.58 + 0.28 * severity,
+    });
   }
 
   _layOil(r, b, track, dt, heavy) {
@@ -499,6 +720,18 @@ export class VehicleFx {
         p.vx *= Math.exp(-1.4 * dt);
         p.vy *= Math.exp(-1.4 * dt);
         p.vz *= Math.exp(-0.6 * dt);
+      } else if (p.kind === 'slip') {
+        p.size += (p.grow || 0) * dt;
+        p.vx *= Math.exp(-1.8 * dt);
+        p.vy *= Math.exp(-1.8 * dt);
+        p.vz -= 22 * dt;
+        const ground = track.getDriveHeightAt(p.x, p.y) + 0.08;
+        if (p.z < ground) {
+          p.z = ground;
+          p.vz *= -0.12;
+          p.vx *= 0.55;
+          p.vy *= 0.55;
+        }
       } else {
         p.vz -= 32 * dt;
         const ground = track.getDriveHeightAt(p.x, p.y) + 0.05;

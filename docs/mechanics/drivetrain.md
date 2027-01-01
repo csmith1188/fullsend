@@ -37,7 +37,7 @@ Short gearing can rev out before rated speed. Overdrive reaches the same power-l
 
 ## Balance
 
-Garage launch is first-gear pull capped by driven-tyre grip on dry pavement.
+Garage launch is first-gear pull capped by driven-tyre grip on dry pavement. When that grip gives way, the driven wheels throw surface-coloured dust (`forwardTractionLoss` in `vehicle-fx.js`).
 
 ## Limitations
 

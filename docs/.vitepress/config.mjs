@@ -81,6 +81,7 @@ export default defineConfig({
           { text: 'Boost', link: '/mechanics/boost' },
           { text: 'AI decision-making', link: '/mechanics/ai' },
           { text: 'Map chunks', link: '/mechanics/map-chunks' },
+          { text: 'Trigger gates and doodads', link: '/mechanics/doodads' },
         ],
       },
       {
