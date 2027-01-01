@@ -13,28 +13,23 @@
       <span class="brand-sub">MAP EDITOR</span>
     </div>
 
-    <div class="topbar-group">
+    <div class="ui-mode-switch" id="ui-mode-switch" role="group" aria-label="Workspace mode">
+      <button data-ui-mode="edit" title="Paint, sculpt and lay out a map">Editing</button>
+      <button data-ui-mode="studio" title="Gates, cameras, doodads and weather for cutscenes">Studio</button>
+      <button data-ui-mode="chunk" title="Edit road chunks side by side on a grid">Chunks</button>
+    </div>
+
+    <div class="topbar-group" data-ui-modes="edit studio">
       <select id="map-select" title="Select a Game Map or Custom Map"></select>
       <button id="btn-load-map" class="btn">Load</button>
       <button id="btn-new-map" class="btn btn-accent">+ New Custom</button>
     </div>
 
-    <div class="topbar-group" id="chunk-toolbar">
-      <select id="chunk-select" title="Map chunks"></select>
-      <button id="btn-load-chunk" class="btn">Load Chunk</button>
-      <button id="btn-new-chunk" class="btn">+ Chunk</button>
-      <button id="btn-save-chunk" class="btn btn-primary">Save Chunk</button>
-      <button id="btn-rotate-chunk" class="btn">Rotate 90</button>
-      <select id="chunk-place-dir" title="Place beside direction">
-        <option value="E">East</option>
-        <option value="S">South</option>
-        <option value="W">West</option>
-        <option value="N">North</option>
-      </select>
-      <button id="btn-place-chunk" class="btn">Place Beside</button>
+    <div class="topbar-group" data-ui-modes="chunk">
+      <button id="btn-save-chunks" class="btn btn-primary" title="Save every changed chunk to custom-chunks/" disabled>Save Chunks</button>
     </div>
 
-    <div class="topbar-group">
+    <div class="topbar-group" data-ui-modes="edit studio">
       <button id="btn-save-custom" class="btn btn-primary">Save Custom</button>
       <button id="btn-save-as-custom" class="btn">Save As Custom…</button>
       <button id="btn-overwrite-game" class="btn btn-danger" disabled>Overwrite Game Map</button>
@@ -45,7 +40,6 @@
       <button id="btn-redo" class="btn" title="Redo (Ctrl+Y)">Redo</button>
       <button id="btn-fit-view" class="btn">Fit 2D</button>
       <button id="btn-toggle-3d" class="btn btn-active">3D View</button>
-      <button id="btn-studio-mode" class="btn" title="Studio mode hides mapping tools and keeps doodads, gates and cameras">Studio Mode</button>
     </div>
   </header>
 
@@ -53,7 +47,7 @@
     <!-- Left Sidebar: Modes, Brushes, Layers -->
     <aside class="sidebar sidebar-left">
       <section class="panel">
-        <div class="panel-title">Edit Mode / Layer</div>
+        <div class="panel-title">Tools</div>
         <div class="mode-grid" id="mode-buttons">
           <button class="mode-btn active" data-mode="track">Track Paint</button>
           <button class="mode-btn" data-mode="height">Heightmap</button>
@@ -66,6 +60,7 @@
           <button class="mode-btn" data-mode="cutcam">Cameras</button>
           <button class="mode-btn" data-mode="camera">3D Cam Pos</button>
         </div>
+        <div data-ui-modes="edit chunk">
         <div class="divider"></div>
         <div class="field-row">
           <label>Brush Shape</label>
@@ -87,6 +82,7 @@
           </select>
         </div>
         <p class="hint">Ctrl+Wheel: Resize (Circle) / Rotate 0&ndash;90&deg; (Square)</p>
+        </div>
       </section>
 
       <!-- Track / Texture Paint Controls -->
@@ -185,7 +181,7 @@
         </div>
 
         <div class="divider"></div>
-        <div class="field-row">
+        <div class="field-row" data-ui-modes="edit">
           <label>Max Height (Ratio) <span id="val-height-ratio">0.173 u/lvl</span></label>
           <input id="height-maxheight" type="number" step="1" min="4" max="300" value="44" />
         </div>
@@ -305,7 +301,7 @@
           <button id="btn-reset-point-sizing" class="btn btn-sm btn-full">Reset Point to Spline Default</button>
           <button id="btn-make-start-line" class="btn btn-sm btn-full hidden" style="margin-top:6px">Make Starting Line</button>
         </div>
-        <div id="spline-main-actions">
+        <div id="spline-main-actions" data-ui-modes="edit">
           <div class="divider"></div>
           <button id="btn-flip-start-dir" class="btn btn-sm btn-full">Flip Start Line Direction</button>
         </div>
@@ -478,9 +474,11 @@
           <button id="btn-struct-delete" class="btn btn-sm btn-danger">Delete</button>
         </div>
         <p class="hint">Textures live in public/assets/structures/. Each structure sits on the lowest ground point under its footprint.</p>
-        <div class="divider"></div>
-        <div class="panel-title">Trigger bindings</div>
-        <div id="doodad-bindings-structure"></div>
+        <div data-ui-modes="studio">
+          <div class="divider"></div>
+          <div class="panel-title">Trigger bindings</div>
+          <div id="doodad-bindings-structure"></div>
+        </div>
       </section>
 
       <!-- Props: flag poles, light posts, dummy cars and sound emitters -->
@@ -675,16 +673,11 @@
         </div>
         <p class="hint">Sounds live in public/assets/sounds/. Start on plays when the drive begins. Looping repeats until a trigger stops it. Full volume near the speaker (the filled disc) fades to silence at the dashed circle. Audio only: racers drive straight through.</p>
       </div>
-        <div class="divider"></div>
-        <div class="panel-title">Trigger bindings</div>
-        <div id="doodad-bindings"></div>
-      </section>
-
-      <section class="panel" id="weather-controller-panel">
-        <div class="panel-title">Weather controller</div>
-        <p class="hint">Built into every map. Bind a gate to change the current weather in local sessions.</p>
-        <button id="btn-weather-doodad" class="btn btn-sm btn-full">Edit weather controller</button>
-        <div id="doodad-bindings-weather" class="hidden"></div>
+        <div data-ui-modes="studio">
+          <div class="divider"></div>
+          <div class="panel-title">Trigger bindings</div>
+          <div id="doodad-bindings"></div>
+        </div>
       </section>
 
       <section class="panel tool-section hidden" data-for-mode="gates">
@@ -736,7 +729,7 @@
       <section class="panel tool-section hidden" data-for-mode="camera">
         <div class="panel-title">3D Camera Placement</div>
         <p class="hint">Click anywhere on the 2D map to teleport the 3D fly-through camera there.</p>
-        <button id="btn-snap-start-left" class="btn btn-full">Snap to Start Grid</button>
+        <button id="btn-snap-start-left" class="btn btn-full" data-ui-modes="edit studio">Snap to Start Grid</button>
       </section>
 
       <!-- Layer Visibility & Opacity -->
@@ -747,23 +740,23 @@
             <label><input type="checkbox" data-layer-vis="map" checked /> Visual Map</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="map" />
           </div>
-          <div class="layer-row">
+          <div class="layer-row" data-ui-modes="edit chunk">
             <label><input type="checkbox" data-layer-vis="surface" /> Surface Codes</label>
             <input type="range" min="0" max="100" value="55" data-layer-op="surface" />
           </div>
-          <div class="layer-row">
+          <div class="layer-row" data-ui-modes="edit chunk">
             <label><input type="checkbox" data-layer-vis="height" /> Heightmap</label>
             <input type="range" min="0" max="100" value="65" data-layer-op="height" />
           </div>
-          <div class="layer-row">
+          <div class="layer-row" data-ui-modes="edit chunk">
             <label><input type="checkbox" data-layer-vis="mud" checked /> Mud Overlay</label>
             <input type="range" min="0" max="100" value="85" data-layer-op="mud" />
           </div>
-          <div class="layer-row">
+          <div class="layer-row" data-ui-modes="edit chunk">
             <label><input type="checkbox" data-layer-vis="scenery" checked /> Scenery</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="scenery" />
           </div>
-          <div class="layer-row">
+          <div class="layer-row" data-ui-modes="edit chunk">
             <label><input type="checkbox" data-layer-vis="spline" checked /> Splines</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="spline" />
           </div>
@@ -787,11 +780,11 @@
             <label><input type="checkbox" data-layer-vis="soundEmitters" checked /> Sound Emitters</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="soundEmitters" />
           </div>
-          <div class="layer-row">
+          <div class="layer-row" data-ui-modes="edit studio">
             <label><input type="checkbox" data-layer-vis="triggerGates" checked /> Trigger Gates</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="triggerGates" />
           </div>
-          <div class="layer-row">
+          <div class="layer-row" data-ui-modes="edit studio">
             <label><input type="checkbox" data-layer-vis="cameras" checked /> Cameras</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="cameras" />
           </div>
@@ -822,8 +815,8 @@
               <option value="night">Night</option>
               <option value="hell">Hell</option>
             </select>
-            <button id="btn-snap-start" class="btn btn-sm">Start Grid</button>
-            <button id="btn-place-camera" class="btn btn-sm">Place Camera here</button>
+            <button id="btn-snap-start" class="btn btn-sm" data-ui-modes="edit studio">Start Grid</button>
+            <button id="btn-place-camera" class="btn btn-sm" data-ui-modes="studio">Place Camera here</button>
             <button id="btn-expand-3d" class="btn btn-sm">Expand</button>
           </div>
         </div>
@@ -837,8 +830,70 @@
       </div>
     </section>
 
-    <!-- Right Sidebar: track-data.js Inspector -->
-    <aside class="sidebar sidebar-right">
+    <!-- Right Sidebar, Studio: everything a cutscene can use -->
+    <aside class="sidebar sidebar-right" data-ui-modes="studio">
+      <section class="panel">
+        <div class="panel-head-row">
+          <div class="panel-title">Gates (<span id="studio-gate-count">0</span>)</div>
+          <button id="btn-studio-new-gate" class="btn btn-sm">+ New Gate</button>
+        </div>
+        <div class="outline-list" id="studio-gate-list"></div>
+        <p class="hint" id="studio-gate-empty">No gates yet. A gate is an area that sets off doodads when a car drives in or out.</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">Doodads (<span id="studio-doodad-count">0</span>)</div>
+        <div class="outline-list" id="studio-doodad-list"></div>
+        <p class="hint" id="studio-doodad-empty">No doodads yet. Add them with Cameras, Props or Structures on the left.</p>
+      </section>
+
+      <section class="panel" id="weather-controller-panel">
+        <div class="panel-title">Weather controller</div>
+        <p class="hint">Built into every map. Bind a gate to change the current weather in local sessions.</p>
+        <button id="btn-weather-doodad" class="btn btn-sm btn-full">Edit weather controller</button>
+        <div id="doodad-bindings-weather" class="hidden"></div>
+      </section>
+    </aside>
+
+    <!-- Right Sidebar, Chunks: grid and library -->
+    <aside class="sidebar sidebar-right" data-ui-modes="chunk">
+      <section class="panel">
+        <div class="panel-title">Chunk Grid</div>
+        <div class="chunk-board" id="chunk-board"></div>
+        <p class="hint" id="chunk-seam-status"></p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">Selected Cell</div>
+        <div class="chunk-selected" id="chunk-selected-label">None</div>
+        <p class="hint" id="chunk-selected-info"></p>
+        <div class="submode-grid">
+          <button id="btn-chunk-alone" class="btn btn-sm" title="Open only this chunk, with its road spline">Edit Alone</button>
+          <button id="btn-chunk-rotate" class="btn btn-sm">Rotate 90&deg;</button>
+          <button id="btn-chunk-copy" class="btn btn-sm" title="Give this cell its own copy of the chunk">Make Copy</button>
+          <button id="btn-chunk-remove" class="btn btn-sm">Remove</button>
+        </div>
+        <button id="btn-chunk-replace" class="btn btn-sm btn-full">Replace Cell</button>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">Chunk Library</div>
+        <p class="hint">Pick a chunk, then click an empty cell in the grid.</p>
+        <div class="outline-list" id="chunk-library"></div>
+        <div class="divider"></div>
+        <div class="field-row">
+          <label for="new-chunk-id">New chunk</label>
+          <div class="new-chunk-row">
+            <input id="new-chunk-id" type="text" maxlength="64" placeholder="chunk-id" />
+            <select id="new-chunk-type" aria-label="Road type"></select>
+          </div>
+        </div>
+        <button id="btn-new-chunk" class="btn btn-sm btn-full">+ Create Chunk</button>
+      </section>
+    </aside>
+
+    <!-- Right Sidebar, Editing: track-data.js Inspector -->
+    <aside class="sidebar sidebar-right" data-ui-modes="edit">
       <section class="panel">
         <div class="panel-title" data-tooltip="Core map properties saved to public/src/track-data.js (or custom-maps/<id>/track-data.json).">track-data.js Metadata</div>
         <div class="meta-grid">

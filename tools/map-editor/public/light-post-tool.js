@@ -795,6 +795,7 @@ export function createLightPostTool(deps) {
     syncPanel,
     onMapDefReplaced,
     hitTest,
+    select: setSelected,
     deselect: () => setSelected(-1),
     setToolMode(mode) {
       tool.mode = mode;

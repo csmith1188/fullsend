@@ -137,6 +137,7 @@ export function createGateTool(deps) {
     pushUndo(before);
     state.dirty = true;
     syncPanel();
+    render2D();
   }
 
   function onPointerMove(wx, wy) {
@@ -240,16 +241,18 @@ export function createGateTool(deps) {
     if (actions) actions.classList.toggle('hidden', !g);
   }
 
+  function setToolMode(mode) {
+    tool.mode = mode;
+    tool.draft = [];
+    document.querySelectorAll('#gate-tool-buttons [data-gtool]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.gtool === mode);
+    });
+    syncPanel();
+  }
+
   function bindPanel() {
     document.querySelectorAll('#gate-tool-buttons [data-gtool]').forEach((b) => {
-      b.addEventListener('click', () => {
-        tool.mode = b.dataset.gtool;
-        tool.draft = [];
-        document.querySelectorAll('#gate-tool-buttons [data-gtool]').forEach((x) => {
-          x.classList.toggle('active', x.dataset.gtool === tool.mode);
-        });
-        syncPanel();
-      });
+      b.addEventListener('click', () => setToolMode(b.dataset.gtool));
     });
     $('gate-name')?.addEventListener('change', () => {
       const g = selectedGate();
@@ -291,6 +294,8 @@ export function createGateTool(deps) {
     bindPanel,
     syncPanel,
     onMapDefReplaced,
+    setToolMode,
+    select: setSelected,
     get selected() {
       return tool.selected;
     },

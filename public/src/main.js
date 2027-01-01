@@ -6130,7 +6130,7 @@ function openTournamentPitStop() {
   menuNav.garageFleetDock = false;
   menuNav.garageRadialIdx = Math.max(0, GARAGE_RADIAL_SLOTS.findIndex((s) => s.key === garage.selectedSlotKey));
   menuNav.garageInspIdx = 0;
-  notices.garage = `PIT STOP: ${t.pitStop.questionsLeft} QUESTIONS, THEN PIT GIRL FIXES 1 PART`;
+  notices.garage = 'PIT STOP: FIX OR CHANGE PARTS, THEN PIT GIRL FIXES 1';
   menuUI.resetScroll('garageInspector');
   garage.syncUI();
   syncUICanvasVisibility();
@@ -9323,7 +9323,7 @@ async function showFinishScreen(sortedRacers) {
             ? 'Simulating the rest of the field and saving your DNF...'
             : 'Footage being reviewed by the judges...';
         } else if (brokenNames.length > 0) {
-          subtitle = `Broken: ${brokenNames.join(', ')}  •  Press NEXT for the garage`;
+          subtitle = `NEXT: garage  •  Broken: ${brokenNames.join(', ')}`;
         } else {
           subtitle = `Next: ${cupMaps[t.round + 1].name}  •  Payouts at Tournament End`;
         }

@@ -1,6 +1,6 @@
 // Runs the real game page in headless Chrome against a throwaway static server, for menu and
 // render tests. No database, no .env and no real login: the test player gets a made-up fresh career
-// from GET /api/player and every other /api call answers 503. `guest: true` signs nobody in.
+// from GET /api/player and every other /api call answers 503. `guest: true` signs nobody in; `api` is a handler tried before those answers.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -40,7 +40,7 @@ function walk(dir, out = []) {
   return out;
 }
 
-export async function startGameServer({ root = ROOT, guest = false } = {}) {
+export async function startGameServer({ root = ROOT, guest = false, api = null } = {}) {
   const { makeDefaultPlayerSave } = await import(pathToFileURL(path.join(root, 'server', 'player-service.mjs')));
   const save = makeDefaultPlayerSave();
   save.career = { ...(save.career || {}), sponsorSeen: true };
@@ -66,6 +66,7 @@ export async function startGameServer({ root = ROOT, guest = false } = {}) {
     onlineClassOnly: false, complexityMultiplier: 1, jobReward: 25, jobRaiseBonus: 5,
     allPlayersQuizBypass: false, quizBypassEnabled: false, activeClass: null, activeClassName: null,
   }));
+  if (api) app.use('/api', express.json(), api);
   app.use('/api', (req, res) => {
     if (guest) return res.status(401).json({ error: 'Authentication required' });
     if (req.method === 'GET' && req.path === '/player') return res.json(save);

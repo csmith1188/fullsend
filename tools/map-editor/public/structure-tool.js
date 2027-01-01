@@ -837,6 +837,7 @@ export function createStructureTool(deps) {
     onWheel,
     onKeyDown,
     onMapDefReplaced,
+    select: setSelected,
     isDragging: () => Boolean(tool.drag),
   };
 }

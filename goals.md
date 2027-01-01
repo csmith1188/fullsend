@@ -12,6 +12,10 @@
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
+- modal confirms before 6pm to say there's a lot of day left when ending
+
+- cricekts only when loading in or when becoming dark
+
 - ++ noteriety for being dead and repairing and finishing race
 - ++ notoriety for getting a time trial record. goes in newspaper
 - (global and local leaderboards seperate. no other seperate boards. times note weather and trial/race on entries)

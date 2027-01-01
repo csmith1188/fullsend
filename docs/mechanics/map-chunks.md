@@ -73,11 +73,22 @@ Weather tint runs per newly loaded chunk (`tintTrackMapForWeather`). The HUD min
 
 Water pools and flood paint should stay at least 32 wu inside a chunk so pool extract does not rewrite a neighbour already on screen.
 
+## Editing chunks
+
+Run `npm run map-editor` and pick **Chunks** at the left of the top bar. The open map is set aside, with its undo history, until you go back to Editing or Studio.
+
+- The 3×3 grid on the right shows which chunk is in each cell. Pick a chunk in the library, then click an empty cell. `bestTurns` turns it so the most roads join.
+- Paint, sculpt and place props on the canvas, across seams too. A dot marks each road end: green is joined, yellow is open, red runs into a neighbour with no matching road.
+- Cells with the same chunk are linked copies. An edit to one shows in all of them. **Make Copy** gives a cell its own chunk.
+- **Rotate 90°** turns the cell on the grid only. The saved chunk keeps its own orientation, because the game rotates chunks itself.
+- **Edit Alone** opens one chunk and turns on the Splines tool, to reshape its road.
+- **Save Chunks** writes every changed chunk to `custom-chunks/<id>/`. The grid layout is not saved, and changing it clears the undo history.
+
 ## Sources
 
 `public/src/map-chunks.js`, `public/src/chunked-track.js`, `public/src/chunk-streamer.js`, `public/src/chunk-realize.js`, `public/src/dev/endless-chunks.js`, `tools/generate-chunks.mjs`, `tools/test-map-chunks.mjs`.
 
-Map editor chunk save path: `custom-chunks/<id>/`. The editor serves `/custom-chunks` and `/api/chunks`; the game serves `/custom-chunks` from `app.js`.
+Map editor: `tools/map-editor/public/chunk-grid.js` (`commitLayer`, `commitProps`, `gridSeams`, `bestTurns`), `tools/map-editor/public/chunk-editor.js`, `tools/test-map-editor-modes.mjs`. Chunk save path: `custom-chunks/<id>/`. The editor serves `/custom-chunks` and `/api/chunks`; the game serves `/custom-chunks` from `app.js`.
 
 ## Balance
 

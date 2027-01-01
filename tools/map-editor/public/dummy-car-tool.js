@@ -528,6 +528,7 @@ export function createDummyCarTool(deps) {
     syncPanel,
     onMapDefReplaced,
     hitTest,
+    select: setSelected,
     deselect: () => setSelected(-1),
     setToolMode(mode) {
       tool.mode = mode;

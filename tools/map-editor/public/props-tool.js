@@ -102,6 +102,12 @@ export function createPropsTool(deps) {
     bindPanel,
     syncPanel,
     onMapDefReplaced,
+    /** Select one prop from outside the canvas (the Studio list). */
+    selectItem(kind, idx) {
+      setKind(kind);
+      setToolMode('select');
+      tools[kind].select(idx);
+    },
     onEnter() {
       ensureLayer();
       syncPanel();

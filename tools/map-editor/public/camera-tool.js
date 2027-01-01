@@ -212,6 +212,7 @@ export function createCameraTool(deps) {
     syncPanel,
     onMapDefReplaced,
     placeHere,
+    select: setSelected,
     get selected() {
       return tool.selected;
     },

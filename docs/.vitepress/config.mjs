@@ -82,6 +82,7 @@ export default defineConfig({
           { text: 'AI decision-making', link: '/mechanics/ai' },
           { text: 'Map chunks', link: '/mechanics/map-chunks' },
           { text: 'Trigger gates and doodads', link: '/mechanics/doodads' },
+          { text: 'Tournament pit stop', link: '/mechanics/pit-stop' },
         ],
       },
       {

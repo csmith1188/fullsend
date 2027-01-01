@@ -545,6 +545,7 @@ export function createSoundEmitterTool(deps) {
     onMapDefReplaced,
     hitTest,
     stopPreview,
+    select: setSelected,
     deselect: () => setSelected(-1),
     setToolMode(mode) {
       tool.mode = mode;

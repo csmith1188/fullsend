@@ -54,6 +54,8 @@ import { createGateTool } from './gate-tool.js';
 import { createCameraTool } from './camera-tool.js';
 import { createDoodadPanel } from './doodad-panel.js';
 import { ensureMapDoodads } from '/shared/doodads.js';
+import { createStudioPanel } from './studio-panel.js';
+import { applyUiLayout, DEFAULT_UI_MODE, isUiMode, readStoredUiMode, storeUiMode, toolForUiMode } from './ui-modes.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -90,7 +92,7 @@ function showToast(msg, duration = 2600) {
 // Global Editor State
 // ---------------------------------------------------------------------------
 const state = {
-  source: 'game', // 'game' | 'custom'
+  source: 'game', // 'game' | 'custom' | 'chunk'
   fileTargets: {},
   cups: [],
   mapDef: null,
@@ -144,7 +146,8 @@ const state = {
 
   // Active mode & tool settings
   mode: 'track', // mapping modes plus structure, props, gates, cutcam, camera
-  studioMode: false,
+  uiMode: DEFAULT_UI_MODE, // workspace mode: 'edit' | 'studio' | 'chunk' (ui-modes.js)
+  toolByUiMode: {}, // the tool last used in each workspace mode
   weatherDoodadOpen: false,
   splineTarget: 'main', // 'main' | 'branch:<idx>'
   brushShape: 'circle', // 'circle' | 'square'
@@ -341,6 +344,66 @@ const doodadPanel = createDoodadPanel({
   getTargets: currentDoodadTargets,
 });
 
+// The five prop lists on a map def, and the tool that owns each one's selection
+const PROP_TOOLS = {
+  structures: { kind: 'structure', tool: structureTool, selected: () => structureTool.tool.selected },
+  flagPoles: { kind: 'flagpole', tool: flagPoleTool, selected: () => flagPoleTool.selected },
+  lightPosts: { kind: 'lightpost', tool: lightPostTool, selected: () => lightPostTool.selected },
+  dummyCars: { kind: 'dummycar', tool: dummyCarTool, selected: () => dummyCarTool.selected },
+  soundEmitters: { kind: 'soundemitter', tool: soundEmitterTool, selected: () => soundEmitterTool.selected },
+};
+
+const studioPanel = createStudioPanel({
+  state,
+  selectedIndex(kind) {
+    if (kind === 'gate') return state.mode === 'gates' ? gateTool.selected : -1;
+    if (kind === 'camera') return state.mode === 'cutcam' ? cameraTool.selected : -1;
+    if (state.mode !== (kind === 'structure' ? 'structure' : 'props')) return -1;
+    return Object.values(PROP_TOOLS).find((p) => p.kind === kind).selected();
+  },
+  onPick(kind, idx) {
+    if (kind === 'gate') {
+      setMode('gates');
+      gateTool.setToolMode('select');
+      gateTool.select(idx);
+      bringIntoView(state.mapDef.triggerGates[idx].points);
+    } else if (kind === 'camera') {
+      setMode('cutcam');
+      cameraTool.select(idx);
+      bringIntoView([state.mapDef.cameras[idx]]);
+    } else {
+      const [key, entry] = Object.entries(PROP_TOOLS).find(([, p]) => p.kind === kind);
+      setMode(kind === 'structure' ? 'structure' : 'props');
+      if (kind === 'structure') entry.tool.select(idx);
+      else propsTool.selectItem(kind, idx);
+      bringIntoView([state.mapDef[key][idx]]);
+    }
+    doodadPanel.render();
+    render2D();
+  },
+  onNewGate() {
+    if (!state.mapDef) return;
+    setMode('gates');
+    gateTool.select(-1);
+    gateTool.setToolMode('place');
+    showToast('Click the corners of the gate, then press Enter', 2600);
+  },
+});
+
+/** Pan the 2D view to a point set unless its centre is already on screen. */
+function bringIntoView(points) {
+  const x = points.reduce((s, p) => s + p.x, 0) / points.length;
+  const y = points.reduce((s, p) => s + p.y, 0) / points.length;
+  const rect = viewport2DWrap.getBoundingClientRect();
+  const sx = x * state.view.zoom + state.view.panX;
+  const sy = y * state.view.zoom + state.view.panY;
+  if (sx >= 0 && sy >= 0 && sx <= rect.width && sy <= rect.height) return;
+  state.view.panX = rect.width * 0.5 - x * state.view.zoom;
+  state.view.panY = rect.height * 0.5 - y * state.view.zoom;
+}
+
+let chunkEditor = null; // set at the end of this file, once the API it uses exists
+
 function currentDoodadTargets() {
   if (!state.mapDef) return [];
   const out = [];
@@ -517,20 +580,35 @@ function restoreSnapshot(snap) {
       populateInspector();
     }
   }
+  chunkEditor?.commit(keys);
   sync3D(true);
   render2D();
+}
+
+/** Chunk grids are up to nine times a map, so their undo history is capped by size too. */
+const CHUNK_UNDO_BYTES = 768 * 1024 * 1024;
+
+function undoBytes(entry) {
+  return [entry.before, entry.after].reduce(
+    (n, snap) => n + Object.values(snap.layers).reduce((m, l) => m + (l.byteLength || 0), 0), 0);
 }
 
 function pushUndo(beforeSnap) {
   if (!beforeSnap) return;
   const keys = Object.keys(beforeSnap.layers);
+  chunkEditor?.commit(keys);
   const afterSnap = captureSnapshot(keys);
   if (keys.includes('height')) state.heightGen++;
   state.undoStack.push({ before: beforeSnap, after: afterSnap });
   if (state.undoStack.length > 24) state.undoStack.shift();
+  if (state.uiMode === 'chunk') {
+    let bytes = state.undoStack.reduce((n, entry) => n + undoBytes(entry), 0);
+    while (bytes > CHUNK_UNDO_BYTES && state.undoStack.length > 1) bytes -= undoBytes(state.undoStack.shift());
+  }
   state.redoStack.length = 0;
   state.dirty = true;
   updateStatusSource();
+  studioPanel.sync();
 }
 
 function doUndo() {
@@ -584,7 +662,7 @@ function fit2DView() {
     (rect.width - pad * 2) / state.width,
     (rect.height - pad * 2) / state.height
   );
-  state.view.zoom = clamp(scale, 0.18, 4.0);
+  state.view.zoom = clamp(scale, 0.05, 4.0);
   state.view.panX = (rect.width - state.width * state.view.zoom) * 0.5;
   state.view.panY = (rect.height - state.height * state.view.zoom) * 0.5;
   $('status-zoom').textContent = `Zoom: ${Math.round(state.view.zoom * 100)}%`;
@@ -730,6 +808,9 @@ function render2D() {
   if (state.layers.spline.visible && state.mapDef) {
     splineEditor.drawOverlay(ctx2D, state.mapDef, state.view.zoom, state.mode === 'spline', state.splineTarget);
   }
+
+  chunkEditor?.drawOverlay(ctx2D);
+  studioPanel.sync();
 
   // 8. 3D Camera Position + FOV Cone
   if (viewport3D.active) {
@@ -935,6 +1016,7 @@ canvas2D.addEventListener('mousedown', (e) => {
   }
 
   const w = screenToWorld(e.clientX, e.clientY);
+  chunkEditor?.selectAt(w.x, w.y);
 
   // Alt+Click eyedropper
   if (e.altKey && e.button === 0) {
@@ -958,6 +1040,7 @@ canvas2D.addEventListener('mousedown', (e) => {
   // Structures mode (place / select / move / resize / rotate / right-click delete)
   if (state.mode === 'structure') {
     structureTool.onPointerDown(w.x, w.y, e);
+    doodadPanel.render();
     render2D();
     return;
   }
@@ -1267,7 +1350,7 @@ canvas2D.addEventListener('wheel', (e) => {
   const beforeY = (sy - state.view.panY) / state.view.zoom;
 
   const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
-  state.view.zoom = clamp(state.view.zoom * factor, 0.15, 8.0);
+  state.view.zoom = clamp(state.view.zoom * factor, 0.05, 8.0);
   state.view.panX = sx - beforeX * state.view.zoom;
   state.view.panY = sy - beforeY * state.view.zoom;
 
@@ -1354,7 +1437,7 @@ function updateCursorStatus(wx, wy) {
 
 function updateStatusSource() {
   if (!state.mapDef) return;
-  const tag = state.source === 'game' ? 'GAME MAP' : 'CUSTOM MAP';
+  const tag = { game: 'GAME MAP', custom: 'CUSTOM MAP', chunk: 'CHUNKS' }[state.source];
   const star = state.dirty ? ' *' : '';
   $('status-source').textContent = `[${tag}] ${state.mapDef.id}${star}`;
   $('btn-overwrite-game').disabled = state.source !== 'game';
@@ -1415,7 +1498,23 @@ async function refreshMapList(selectValue = null) {
   cupSel.appendChild(customCupOpt);
 }
 
-async function loadMap(source, id) {
+/** Map loads and saves that are still running. The workspace mode cannot change under them. */
+let mapJobs = 0;
+
+async function asMapJob(job) {
+  mapJobs++;
+  try {
+    return await job();
+  } finally {
+    mapJobs--;
+  }
+}
+
+const loadMap = (source, id) => asMapJob(() => loadMapNow(source, id));
+const saveCustomMap = (targetId) => asMapJob(() => saveCustomMapNow(targetId));
+const overwriteGameMap = () => asMapJob(() => overwriteGameMapNow());
+
+async function loadMapNow(source, id) {
   showToast(`Loading ${source}:${id}…`, 1500);
   const res = await fetch(`/api/maps/${encodeURIComponent(source)}/${encodeURIComponent(id)}`);
   if (!res.ok) {
@@ -1592,7 +1691,7 @@ function collectLayerPngPayloads() {
   };
 }
 
-async function saveCustomMap(targetId) {
+async function saveCustomMapNow(targetId) {
   const id = String(targetId || '').trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9-_]{0,63}$/.test(id)) {
     showToast('Invalid ID: use lowercase letters, numbers, hyphens, underscores', 3200);
@@ -1633,7 +1732,7 @@ function routeBakeNote(data) {
   return data.routesBaked ? `, baked ${data.routesBaked} AI route(s)` : '';
 }
 
-async function overwriteGameMap() {
+async function overwriteGameMapNow() {
   if (state.source !== 'game' || !state.mapDef) return;
   const def = state.mapDef;
   await preloadPreviewImages(def);
@@ -2879,6 +2978,87 @@ function updateScenerySwatchUI() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Workspace modes: Editing, Studio, Chunks
+// ---------------------------------------------------------------------------
+// Everything that belongs to the open map. Chunks mode puts its own canvas in these fields, so
+// the map waits here with its undo history until Editing or Studio is picked again.
+const MAP_DOCUMENT_KEYS = [
+  'source', 'fileTargets', 'mapDef', 'dirty', 'width', 'height',
+  'mapCanvas', 'mapCtx', 'mapImageData',
+  'surfaceCanvas', 'surfaceCtx', 'surfaceImageData',
+  'heightCanvas', 'heightCtx', 'heightImageData', 'heightFloat',
+  'gradeRecords', 'gradeAnswers', 'lastGradeStats',
+  'heightHeatCanvas', 'heightHeatCtx', 'heightHeatImageData', 'heightHeatChunks',
+  'mudCanvas', 'mudCtx', 'mudImageData',
+  'floodViewCanvas', 'floodViewCtx', 'floodViewUsed', 'floodViewDirty',
+  'sceneryCanvas', 'sceneryCtx', 'sceneryImageData',
+  'actualSceneryCanvas', 'actualSceneryCtx', 'actualSceneryImageData', 'actualSceneryChunks',
+  'waterLevelMap', 'splineTarget', 'view', 'undoStack', 'redoStack',
+];
+const CAMERA_KEYS = ['x', 'y', 'z', 'angle', 'pitchY'];
+let parkedMap = null;
+
+const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj[k]]));
+
+function clearSelections() {
+  gateTool.select(-1);
+  cameraTool.select(-1);
+  for (const { tool } of Object.values(PROP_TOOLS)) tool.select(-1);
+}
+
+/** Start a fresh document: no undo history, grading records or selection from the last one. */
+function resetDocument() {
+  state.undoStack = [];
+  state.redoStack = [];
+  state.gradeRecords = new Map();
+  state.gradeAnswers = new Map();
+  resetGradeState();
+  state.splineTarget = 'main';
+  clearSelections();
+}
+
+function parkMap() {
+  clearSelections();
+  parkedMap = { fields: pick(state, MAP_DOCUMENT_KEYS), camera: pick(viewport3D.camera, CAMERA_KEYS) };
+  state.mapDef = null; // the canvas takes no input until the chunk grid is on it
+  state.mapCanvas = null;
+  state.view = { ...state.view };
+  resetDocument();
+  ctx2D.clearRect(0, 0, canvas2D.width, canvas2D.height);
+}
+
+function unparkMap() {
+  resetDocument();
+  Object.assign(state, parkedMap.fields);
+  Object.assign(viewport3D.camera, parkedMap.camera);
+  parkedMap = null;
+  state.heightGen++;
+  if (!state.mapDef) return;
+  populateInspector();
+  updateStatusSource();
+  sync3D(true);
+}
+
+async function setUiMode(next) {
+  if (!isUiMode(next) || next === state.uiMode) return;
+  if (mapJobs) {
+    showToast('Wait for the map to finish loading or saving', 2200);
+    return;
+  }
+  cancelGradeSession();
+  const previous = state.uiMode;
+  state.toolByUiMode[previous] = state.mode;
+  if (next === 'chunk') parkMap();
+  state.uiMode = next;
+  if (previous === 'chunk') unparkMap();
+  storeUiMode(next);
+  applyUiLayout(next);
+  setMode(toolForUiMode(next, state.toolByUiMode[next]));
+  resize2DCanvas();
+  if (next === 'chunk') await chunkEditor.enter();
+}
+
 function setMode(mode) {
   if (mode !== 'spline') cancelGradeSession();
   state.mode = mode;
@@ -3144,16 +3324,10 @@ function bindUI() {
   $('btn-fit-view').addEventListener('click', fit2DView);
 
   // 3D viewport buttons
-  $('btn-studio-mode')?.addEventListener('click', () => {
-    state.studioMode = !state.studioMode;
-    document.body.classList.toggle('studio-mode', state.studioMode);
-    $('btn-studio-mode').textContent = state.studioMode ? 'Mapping Mode' : 'Studio Mode';
-    $('btn-studio-mode').classList.toggle('btn-active', state.studioMode);
-    if (state.studioMode && ['track', 'height', 'mud', 'scenery', 'spline'].includes(state.mode)) {
-      setMode('props');
-    }
-    resize2DCanvas();
+  document.querySelectorAll('#ui-mode-switch [data-ui-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => setUiMode(btn.dataset.uiMode));
   });
+  applyUiLayout(state.uiMode);
 
   $('btn-weather-doodad')?.addEventListener('click', () => {
     state.weatherDoodadOpen = !state.weatherDoodadOpen;
@@ -3701,6 +3875,7 @@ async function boot() {
     const [source, id] = firstVal.split(':');
     await loadMap(source, id);
   }
+  await setUiMode(readStoredUiMode());
 }
 
 boot().catch((err) => {
@@ -3712,14 +3887,27 @@ window.FullSendMapEditor = {
   state,
   allocateBuffers,
   loadImg,
-  collectLayerPngPayloads,
   showToast,
   fit2DView,
   render2D,
   populateInspector,
+  updateStatusSource,
   sync3D,
-  decodeHeightValues,
-  encodeHeightValues,
+  setMode,
+  setUiMode,
+  resetDocument,
+  cancelGradeSession,
   flushAllImageDataToCanvases,
+  flushDirtyRect,
+  syncHeights: (r = { x0: 0, y0: 0, x1: state.width - 1, y1: state.height - 1 }) => syncHeightFloatToImageData(state, r.x0, r.y0, r.x1, r.y1),
+  selectedProp: (key) => PROP_TOOLS[key].selected(),
+  selectProp: (key, idx) => PROP_TOOLS[key].tool.select(idx),
+  lookAt3D({ x, y, angle }) {
+    Object.assign(viewport3D.camera, { x, y, angle, pitchY: 0, z: viewport3D.sampleGroundHeight(x, y) + 24 });
+    render2D();
+  },
+  get track3D() {
+    return viewport3D.track;
+  },
 };
-bootChunkEditor(window.FullSendMapEditor);
+chunkEditor = bootChunkEditor(window.FullSendMapEditor);

@@ -24,7 +24,9 @@ A camera pose is the editor 3D fly-through (`x`, `y`, `z`, `angle`, `pitchY`). *
 
 ## Authoring
 
-`npm run map-editor` — Gates, Cameras, Props, and **Studio mode**. Studio mode hides mapping tools and keeps doodad / cutscene chrome.
+Run `npm run map-editor` and pick **Studio** at the left of the top bar. The left sidebar has the Gates, Cameras, Props and Structures tools. The right sidebar lists every gate (with the number of triggers that use it), every doodad, and the weather controller. Click a row to select that item and edit it on the left. **+ New Gate** starts a polygon: click its corners, then press Enter.
+
+Trigger bindings are shown in Studio only. **Editing** mode has the mapping tools, map info, branches and pit strips. Both modes work on the same open map. The mode list is `UI_MODES` in [`ui-modes.js`](../../tools/map-editor/public/ui-modes.js).
 
 ```bash
 node tools/test-trigger-gates.mjs
