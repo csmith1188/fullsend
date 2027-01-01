@@ -1,5 +1,8 @@
-# Test
-- Add bots
+- connect nearest branch points for shortcuts
+- wall height by game units not factor
+- why are trucks avoiding bypasses?
+- AI needs to be even smarter, considering paths outside of walls and offroad areas
+- water DNF not working in balance sim?
 
 # Bugs
 - Login tab behavior
@@ -58,10 +61,14 @@
 	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
 
 # Maps
-- Rectangular maps
 - Finish Master Map
 - Finish all Black Diamonds
 - Hell
+
+- Logner descriptions for maps
+- Obsidian Basin: Entirely dirt. gap surfing. offroad bypasses. Star shape?
+- Mach Canyon: outer flat pavement, thin roads pavement and turns. inner gap surfing straights
+- Abyssal Pits: Moguls? Endurance. bridges?
 
 - Switchback mountain (initial d style) with steep shortcuts
 - Star cross. One big outer circle and one small inner. Star points go up to center as highest point. this means more lift makes more natural shortcuts.
