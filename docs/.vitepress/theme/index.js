@@ -25,6 +25,7 @@ export default {
     app.component('BoostDemo', client(() => import('../../components/physics/BoostDemo.vue')));
     app.component('AiTablesDemo', client(() => import('../../components/ai/AiTablesDemo.vue')));
     app.component('AiDecisionDemo', client(() => import('../../components/ai/AiDecisionDemo.vue')));
+    app.component('FogDemo', client(() => import('../../components/world/FogDemo.vue')));
     app.component('MapChunkDemo', client(() => import('../../components/world/MapChunkDemo.vue')));
   },
 };

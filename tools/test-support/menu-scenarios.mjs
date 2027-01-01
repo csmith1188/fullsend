@@ -251,7 +251,7 @@ export const SCENARIOS = [
     run: `${CALENDAR}; await T.frames();
       const cells = T.vm.calendarView.page.cells;
       T.over = (vm) => ({ calendarView: { ...vm.calendarView, scrollT: 1, page: { ...vm.calendarView.page, firstWeekday: 6, cells: Array.from({ length: 31 }, (_, i) => ({ ...cells[(i + 6 - vm.calendarView.page.firstWeekday + 7) % 7 + 7], day: i + 1,
-        isPast: i < 11, isToday: i === 11, weather: ['clear', 'rain', 'storm', 'snow', 'snowstorm'][i % 5], moonPhase: i % 8, delivery: i === 4 || i === 13, wonContest: i === 3, wonTournament: i === 7 })) } } })`,
+        isPast: i < 11, isToday: i === 11, weather: ['clear', 'rain', 'storm', 'snow', 'snowstorm', 'fog'][i % 6], moonPhase: i % 8, delivery: i === 4 || i === 13, wonContest: i === 3, wonTournament: i === 7 })) } } })`,
     skipBaseline: true,
   },
   { name: 'race-status', run: `T.over = () => ({ mode: 'RACING', raceStatus: ${STATUS} })` },

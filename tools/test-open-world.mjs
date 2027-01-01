@@ -320,7 +320,7 @@ assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds traile
     }
     return { sim, hashes };
   };
-  const seen = { traffic: 0, ramCommits: 0, ramTargets: 0, overCap: 0, lockedTicks: 0, moved: 0 };
+  const seen = { traffic: 0, ramCommits: 0, ramTargets: 0, overCap: 0, lockedTicks: 0, moved: 0, laneLow: Infinity };
   const startPos = new Map();
   const observer = (racer, kind, d) => {
     if (!racer.worldTraffic) return;
@@ -336,6 +336,8 @@ assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds traile
       if (r.ai.ramTarget) seen.ramTargets += 1;
       if (!r.worldInTown) {
         seen.lockedTicks += 1;
+        // Distance from the centre line toward the car's own side of the road (negative: across it).
+        seen.laneLow = Math.min(seen.laneLow, track.findClosestSpline(r.x, r.y).lateral * Math.sign(r.worldLane));
         // The cap lifts the throttle at the cap, so a car may roll a little over it, never far.
         if (r.speed > WORLD_SPEED_CAP_MPH * SPEED_SCALE * 1.15) seen.overCap += 1;
       }
@@ -350,6 +352,7 @@ assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds traile
   assert.equal(seen.ramTargets, 0, 'and never holds a ram target');
   assert.ok(seen.lockedTicks > 0, 'some traffic is outside town');
   assert.equal(seen.overCap, 0, 'traffic outside town keeps to the speed cap');
+  assert.ok(seen.laneLow > 0, `traffic never crosses the centre line, bends included (closest ${seen.laneLow.toFixed(1)} wu)`);
   for (const r of traced.sim.racers) {
     if (r.worldTraffic) assert.equal(isInTimeStop(r.x, r.y), false, 'default traffic stays on the main road when Notoriety is 0');
   }

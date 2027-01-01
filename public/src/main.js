@@ -9,6 +9,7 @@ import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
 import { tintTrackMapForWeather } from './weather-look.js';
+import { morningFogStrength, withFog } from './fog-look.js';
 import { innTvWeatherId, isInnEvening } from './inn-tv.js';
 import { innGuestsTonight } from './inn-guests.js';
 import { createMode7Renderer } from './mode7-webgl.js';
@@ -76,7 +77,9 @@ import {
   listOwnedMechanicTools,
 } from './parts-data.js';
 import { SHOP_CATEGORIES, listShopItems, sortInstalledParts, sortSlotLabels } from './part-order.js';
-import { PlayerStore } from './player-store.js';
+import { PlayerStore, setNoAnswerHandler } from './player-store.js';
+import { ServerLink, ServerLinkLostError } from './server-link.js';
+import { ReconnectOverlay } from './reconnect-overlay.js';
 import { MechanicQuizSession, JobQuizSession } from './quiz.js';
 import { MarketplaceManager } from './marketplace.js';
 import { LedgerController } from './ledger.js';
@@ -1850,14 +1853,8 @@ async function advanceCareerDayFromUi() {
       ? 'Your sponsor sold the garage. Career locked — reset in Settings.'
       : 'A new day begins.';
     morningIdx = 0;
-    if (gameState.sessionMode === 'WORLD') {
-      const live = getWorldDriveLiveBuild();
-      const allBroken = collectBrokenPartUidsFromBuild(live);
-      for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
-      await persistWorldBrokenParts(allBroken);
-      await persistWorldP2BrokenParts({ keepFence: true });
-      teardownWorldToHub();
-    }
+    // The damage was saved when the car pulled up at the Inn.
+    if (gameState.sessionMode === 'WORLD') teardownWorldToHub();
     openCareerHome();
   } catch (err) {
     notices.garage = err.message || 'Could not advance day.';
@@ -2237,7 +2234,15 @@ const onlineClient = new OnlineClient({
     }
     if (gameState.sessionMode === 'ONLINE' && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING' || gameState.mode === 'PAUSED')) {
       openMainMenu();
+    } else if (activeRaceSession && activeRaceSession.liveAuthority && !activeRaceSession.settled
+      && onlineClient.latestPhase !== 'FINISHED') {
+      // The race ran on the server and can't be rejoined: wait for the server, then leave the race.
+      const sess = activeRaceSession;
+      serverLink.request(() => playerStore.ping()).then(() => {
+        if (activeRaceSession === sess && !sess.settled && !onlineClient.connected) serverLink.lose('race');
+      }, () => {});
     }
+    serverLink.check();
   },
 });
 
@@ -3272,20 +3277,12 @@ function careerHasInnHome() {
 }
 
 /**
- * Career home after login / a new morning. A brand-new or reset career still opens the
- * garage office; later days open the Inn. A reconnect that was still out in Cedar Valley
- * on the same day still lands at the garage, as today.
+ * Career home after login / a new morning: wherever the server last had the player. A new career,
+ * a tow or a reconnect that was out in Cedar Valley is at the garage; a new morning is at the Inn.
  */
 function openCareerHome({ reopenOnlineModal = false } = {}) {
-  if (playerStore.returnedFromOuting) {
-    const penalty = playerStore.pendingReconnectPenalty;
-    playerStore.returnedFromOuting = false;
-    if (!penalty || !penalty.advancedDay) {
-      openMainMenu({ reopenOnlineModal });
-      return;
-    }
-  }
-  if (careerHasInnHome()) openInnHome({ reopenOnlineModal });
+  const atInn = isLoggedIn && playerStore.getCareer().location?.place === 'inn';
+  if (atInn) openInnHome({ reopenOnlineModal });
   else openMainMenu({ reopenOnlineModal });
 }
 
@@ -3903,7 +3900,6 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
   }
   worldPoiIntegrity = null;
   worldTimeTrialReturn = null;
-  setCareerAwayFromGarage(true);
   if (Number.isInteger(buildIdx) && buildIdx >= 0 && !build.isMinivan) {
     playerStore.selectBuild(buildIdx);
   }
@@ -3913,6 +3909,15 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
     gameState.worldPois = resolveWorldPois(mapDef);
     const worldWeather = getWeatherMode(forecastWeatherId(playerStore.getCareer() || {}));
     await ensureMapLoaded(mapDef, worldWeather.isRain, worldWeather.id);
+    careerOuting = true;
+    const startPoi = resume ? gameState.worldPois.find((w) => w.id === resume.poiId) : null;
+    const checkedIn = await checkInCareer({
+      place: startPoi ? startPoi.placeId : 'road',
+      inTown: !resume || isInTimeStop(resume.p1.x, resume.p1.y),
+      dead: false,
+    });
+    // The connection dropped while loading and the player is at the start screen.
+    if (!checkedIn || gameState.mode !== 'RACE_LOADING') return false;
     const cargoState = playerCargoState();
     const infoStats = computeBuildStatsWithCargo(build, cargoState);
     const colorIdx = getBuildColorIdx(build);
@@ -3991,6 +3996,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
     return true;
   } catch (err) {
     console.error(err);
+    careerOuting = false;
     cancelRaceLoading(true);
     audio.playMenuError();
     return false;
@@ -4187,6 +4193,13 @@ function menuBackLeavesToWorld() {
   return false;
 }
 
+/** No car on the road can go on: only a tow gets the players home. */
+function worldNobodyCanDrive() {
+  if (!worldStopNeedsTow()) return false;
+  const p2 = gameState.player2Active ? gameState.player2 : null;
+  return !p2 || Boolean(p2.exploded) || buildIsDead(p2.liveBuild, p2);
+}
+
 /** Whether a tow would be the free one: judged on the wrecked cars, or Player 1's when none is. */
 function worldPlayerInTownFence() {
   const wrecked = worldWreckedRacers();
@@ -4221,12 +4234,10 @@ function findStorePartByUid(uid, worldBuild = worldDriveBuild) {
   return null;
 }
 
-function syncWorldBrokenUidToStore(uid, broken = true, worldBuild = worldDriveBuild) {
+function syncWorldBrokenUidToStore(uid, worldBuild = worldDriveBuild) {
   if (!uid || !worldBuild || worldBuild.isMinivan) return;
   const storeInst = findStorePartByUid(uid, worldBuild);
-  if (!storeInst) return;
-  if (broken) storeInst.broken = true;
-  else markPartRepaired(storeInst);
+  if (storeInst) storeInst.broken = true;
 }
 
 function collectBrokenPartUidsFromBuild(build) {
@@ -4259,38 +4270,31 @@ function copyBrokenConditionFromStore(liveBuild, storeBuild) {
   }
 }
 
-async function persistWorldBrokenParts(uids) {
-  if (!worldDriveBuild || worldDriveBuild.isMinivan) return;
-  const list = Array.isArray(uids) ? uids.filter((u) => typeof u === 'string' && u.length > 0) : [];
-  if (list.length === 0) return;
-  try {
-    await playerStore.commitBrokenParts(worldDriveBuild.id, list);
-    // Keep worldDriveBuild pointing at the refreshed store build after server apply.
-    const refreshed = playerStore.getBuilds().find((b) => b && b.id === worldDriveBuild.id);
-    if (refreshed) worldDriveBuild = refreshed;
-    copyBrokenConditionFromStore(gameState.player && gameState.player.liveBuild, worldDriveBuild);
-  } catch (err) {
-    console.error('Failed to persist world broken parts', err);
-    for (const uid of list) syncWorldBrokenUidToStore(uid, true);
-  }
+/**
+ * Everything broken on the cars on the road, for the server. `townUids` broke inside the town
+ * fence. Null while no open-world car is being driven, which leaves the saved damage alone.
+ */
+function worldDamageReport() {
+  if (gameState.sessionMode !== 'WORLD') return null;
+  const fence = gameState.worldFenceBrokenUids;
+  const cars = [[gameState.player, worldDriveBuild]];
+  if (gameState.player2Active) cars.push([gameState.player2, worldDriveP2Build]);
+  return cars
+    .filter(([racer, build]) => racer && racer.liveBuild && build && !build.isMinivan)
+    .map(([racer, build]) => {
+      const uids = collectBrokenPartUidsFromBuild(racer.liveBuild);
+      return { buildId: build.id, uids, townUids: uids.filter((uid) => fence && fence.has(uid)) };
+    });
 }
 
-/** Save Player 2's open-world damage. Parts broken inside the town fence are repaired for free. */
-async function persistWorldP2BrokenParts({ keepFence = false } = {}) {
-  const p2 = gameState.player2Active ? gameState.player2 : null;
-  if (!p2 || !p2.liveBuild || !worldDriveP2Build || worldDriveP2Build.isMinivan) return;
-  const fence = gameState.worldFenceBrokenUids;
-  const uids = collectBrokenPartUidsFromBuild(p2.liveBuild).filter((uid) => keepFence || !(fence && fence.has(uid)));
-  if (uids.length === 0) return;
-  try {
-    await playerStore.commitBrokenParts(worldDriveP2Build.id, uids);
-    const refreshed = playerStore.getBuilds().find((b) => b && b.id === worldDriveP2Build.id);
-    if (refreshed) worldDriveP2Build = refreshed;
-    copyBrokenConditionFromStore(p2.liveBuild, worldDriveP2Build);
-  } catch (err) {
-    console.error('Failed to persist Player 2 world broken parts', err);
-    for (const uid of uids) syncWorldBrokenUidToStore(uid, true, worldDriveP2Build);
-  }
+/** The server decides how badly a part broke: copy that onto the cars being driven. */
+function refreshWorldBuildsFromStore() {
+  if (gameState.sessionMode !== 'WORLD') return;
+  copyBrokenConditionFromStore(gameState.player && gameState.player.liveBuild, getWorldDriveStoreBuild());
+  if (!worldDriveP2Build || worldDriveP2Build.isMinivan) return;
+  const fresh = playerStore.getBuilds().find((b) => b && b.id === worldDriveP2Build.id);
+  if (fresh) worldDriveP2Build = fresh;
+  copyBrokenConditionFromStore(gameState.player2 && gameState.player2.liveBuild, worldDriveP2Build);
 }
 
 function refreshWorldDriveCargoWeight(racer = gameState.player) {
@@ -4335,39 +4339,6 @@ function recomputeWorldPlayerFromLiveBuild(racer) {
   }
 }
 
-/** Repairs every part broken inside the fence this drive. Returns how many were fixed. */
-function repairWorldFenceBrokenParts() {
-  const p = gameState.player;
-  const uids = gameState.worldFenceBrokenUids;
-  if (!p || !p.liveBuild || !uids || uids.size === 0) {
-    if (p) p.integrity = Math.max(p.integrity, 25);
-    return 0;
-  }
-  const repaired = uids.size;
-  const parts = p.liveBuild.parts || {};
-  for (const uid of uids) {
-    for (const key of Object.keys(parts)) {
-      const slot = parts[key];
-      if (Array.isArray(slot)) {
-        for (const inst of slot) {
-          if (inst && inst.uid === uid) markPartRepaired(inst);
-        }
-      } else if (slot && slot.uid === uid) {
-        markPartRepaired(slot);
-      }
-    }
-    syncWorldBrokenUidToStore(uid, false);
-  }
-  uids.clear();
-  p.exploded = false;
-  p.explodeTimer = 0;
-  p.finished = false;
-  p.dnfReason = null;
-  p.integrity = 100;
-  recomputeWorldPlayerFromLiveBuild(p);
-  return repaired;
-}
-
 /** A shop repaired an installed part: fix it on the car being driven too, not only in the save. */
 function syncWorldRepairToLiveCars(uid) {
   if (!uid || gameState.sessionMode !== 'WORLD') return;
@@ -4387,68 +4358,110 @@ let worldClockFlushInFlight = false;
 let midnightReturnInFlight = false;
 
 /**
- * Refresh / disconnect penalty. The server keeps `career.awayFromGarage` while the player is
- * out in Cedar Valley; a page that reloads with it still set within a minute of the last
- * heartbeat pays 2 career hours (applyReconnectPenaltyOnState). Drive-out sets it; landing in
- * the hub by any path clears it.
+ * Connection to the game server, for signed-in players. The server is told where the player is:
+ * on every move between places, on every break, and as a heartbeat. When it stops answering, the
+ * game freezes under a countdown; if that runs out, back to the start screen.
  */
-let careerAwayWanted = false;
-let careerAwayServer = false;
-let careerAwayInFlight = false;
-let careerAwayRetryAt = 0;
-let careerAwayHeartbeatTimer = null;
+const serverLink = new ServerLink({
+  ping: () => playerStore.ping(),
+  isActive: () => isLoggedIn && gameState.mode !== 'GATE' && gameState.mode !== 'LOADING',
+  onChange: (waiting) => {
+    keys.clear();
+    mobileInput.neutralize();
+    if (waiting) {
+      audio.silenceEngines(0.03);
+      reconnectOverlay.show(serverLink.secondsLeft());
+    } else {
+      reconnectOverlay.hide();
+    }
+  },
+  onLost: dropToStartScreen,
+});
+const reconnectOverlay = new ReconnectOverlay(viewportEl);
+setNoAnswerHandler(() => serverLink.check());
 
-function setCareerAwayFromGarage(away) {
-  careerAwayWanted = Boolean(away);
-  flushCareerAwayFlag();
+/** How often the position is compared with what the server last heard (ms). */
+const CAREER_REPORT_POLL_MS = 250;
+/** True from driving out of career home until landing back in it. */
+let careerOuting = false;
+let careerReportChain = Promise.resolve();
+let careerReportsPending = 0;
+let careerReportSentKey = null;
+let careerReportCheckedAt = 0;
+let careerReportDirty = false;
+/** The outing was cut off: load the career again before playing on. */
+let careerResyncNeeded = false;
+
+setInterval(() => {
   // A timer, not the frame loop, so a hidden tab keeps reporting in.
-  if (careerAwayWanted && !careerAwayHeartbeatTimer) {
-    careerAwayHeartbeatTimer = setInterval(sendCareerAwayHeartbeat, CAREER_AWAY_HEARTBEAT_MS);
+  if (!serverLink.isActive() || serverLink.waiting || careerReportsPending > 0) return;
+  if (careerOuting) checkInCareer();
+  else serverLink.check();
+}, CAREER_AWAY_HEARTBEAT_MS);
+
+/** Where the player is now, or null in screens that don't say (the last report stands). */
+function careerLocationReport() {
+  if (!careerOuting) {
+    if (!isCareerHomeMode()) return null;
+    return { away: false, place: gameState.mode === 'INN_HUB' ? 'inn' : 'garage', inTown: true, dead: false };
   }
-}
-
-/** While out, re-confirm "still away" so the server can tell a quick refresh from a long absence. */
-function sendCareerAwayHeartbeat() {
-  if (!careerAwayWanted) {
-    clearInterval(careerAwayHeartbeatTimer);
-    careerAwayHeartbeatTimer = null;
-    return;
+  const poi = gameState.worldStopPoi;
+  const report = { away: true, place: poi ? poi.placeId : 'road', inTown: false, dead: false };
+  if (gameState.sessionMode === 'WORLD' && gameState.player) {
+    report.inTown = worldPlayerInTownFence();
+    report.dead = worldNobodyCanDrive();
+    // Parked at a stop the cars can't break, and a shop may be repairing them right now.
+    if (!poi) report.damage = worldDamageReport();
+  } else if (gameState.sessionMode === 'TIME_TRIAL' && worldTimeTrialReturn && worldTimeTrialReturn.p1) {
+    report.inTown = isInTimeStop(worldTimeTrialReturn.p1.x, worldTimeTrialReturn.p1.y);
+    report.dead = timeTrialReturnNeedsTow();
   }
-  // Shares the in-flight latch so a late heartbeat can never land after the hub's "back home".
-  if (!isLoggedIn || careerAwayInFlight || !careerAwayServer) return;
-  careerAwayInFlight = true;
-  playerStore.setAwayFromGarage(true)
-    .catch((err) => console.error('Career away heartbeat failed', err))
-    .finally(() => {
-      careerAwayInFlight = false;
-      flushCareerAwayFlag();
-    });
+  return report;
 }
 
-function flushCareerAwayFlag() {
-  if (!isLoggedIn || careerAwayInFlight || careerAwayWanted === careerAwayServer) return;
-  if (performance.now() < careerAwayRetryAt) return;
-  const sending = careerAwayWanted;
-  careerAwayInFlight = true;
-  playerStore.setAwayFromGarage(sending)
-    .then((ok) => {
-      if (ok) careerAwayServer = sending;
-      else careerAwayRetryAt = performance.now() + 5000;
-    })
-    .catch((err) => {
-      console.error('Career away flag failed', err);
-      careerAwayRetryAt = performance.now() + 5000;
-    })
-    .finally(() => {
-      careerAwayInFlight = false;
-      flushCareerAwayFlag();
-    });
+/**
+ * Report the position and wait for the answer, in order with every other report. Resolves false
+ * when the connection is gone: the player is at the start screen and the caller must stop.
+ */
+function checkInCareer(extra = null) {
+  if (!isLoggedIn) return Promise.resolve(true);
+  const epoch = serverLink.epoch;
+  careerReportsPending += 1;
+  const run = careerReportChain.then(async () => {
+    if (epoch !== serverLink.epoch) return false;
+    const base = careerLocationReport();
+    if (!base && !extra) return true;
+    const report = { ...(base || { away: careerOuting }), ...extra };
+    try {
+      await serverLink.request(() => playerStore.reportLocation(report));
+    } catch (err) {
+      if (err instanceof ServerLinkLostError) return false;
+      // Answered, but refused: play on, the next report carries the same facts.
+      console.error('Career position report refused', err);
+      return true;
+    }
+    if (!extra) careerReportSentKey = JSON.stringify(report);
+    if (report.damage) refreshWorldBuildsFromStore();
+    return true;
+  }).finally(() => { careerReportsPending -= 1; });
+  careerReportChain = run.catch(() => {});
+  return run;
 }
 
-/** Per frame: clear the away flag once back at the hub, and report a reconnect penalty there. */
-function syncCareerAwayFlag() {
-  if (isCareerHomeMode() && careerAwayWanted) careerAwayWanted = false;
-  flushCareerAwayFlag();
+/** Per frame: report a changed position, and explain a reconnect penalty once back at the hub. */
+function syncCareerLocation(now) {
+  if (!isLoggedIn || gameState.mode === 'GATE' || gameState.mode === 'LOADING') return;
+  if (careerOuting && isCareerHomeMode() && !innIsVisit()) careerOuting = false;
+  if (careerReportsPending === 0 && (careerReportDirty || now - careerReportCheckedAt >= CAREER_REPORT_POLL_MS)) {
+    careerReportCheckedAt = now;
+    careerReportDirty = false;
+    const report = careerLocationReport();
+    if (report && JSON.stringify(report) !== careerReportSentKey) checkInCareer();
+  }
+  showReconnectPenalty();
+}
+
+function showReconnectPenalty() {
   const penalty = playerStore.pendingReconnectPenalty;
   if (!penalty || !isCareerHomeMode()) return;
   if (sponsorModal || activeConfirm || settingsModal) return;
@@ -4456,24 +4469,52 @@ function syncCareerAwayFlag() {
   // A penalty that ran past midnight is reported by the Morning Report instead.
   if (penalty.advancedDay) return;
   const clock = formatCareerClock(playerStore.getCareer());
+  let title = `+${penalty.hours} HOURS`;
+  let desc = `You left Cedar Valley mid-outing (page refresh or disconnect). Getting back to Cedar Valley Garage cost ${penalty.hours} hours. It is now ${clock}.`;
   if (penalty.kind === 'race') {
     const eventName = penalty.raceMode === 'TOURNAMENT' ? 'tournament' : 'contest';
-    openConfirmModal({
-      badge: 'LOST CONNECTION',
-      title: 'RACE OVER',
-      desc: `You lost connection during the ${eventName}. It ran on without you, and the day's racing is done. It is now ${clock}.`,
-      confirmLabel: 'OK',
-      onConfirm: () => {},
-    });
-    return;
+    title = 'RACE OVER';
+    desc = `You lost connection during the ${eventName}. It ran on without you, and the day's racing is done. It is now ${clock}.`;
+  } else if (penalty.kind === 'tow') {
+    title = 'TOWED HOME';
+    desc = `Your car could not be driven when you left, so it was towed to Cedar Valley Garage. All damage stays. It is now ${clock}.`;
   }
-  openConfirmModal({
-    badge: 'LOST CONNECTION',
-    title: `+${penalty.hours} HOURS`,
-    desc: `You left Cedar Valley mid-outing (page refresh or disconnect). Getting back to Cedar Valley Garage cost ${penalty.hours} hours. It is now ${clock}.`,
-    confirmLabel: 'OK',
-    onConfirm: () => {},
-  });
+  openConfirmModal({ badge: 'LOST CONNECTION', title, desc, confirmLabel: 'OK', onConfirm: () => {} });
+}
+
+/** The server stayed away, the session ended, or a live race was cut off: back to the start screen. */
+function dropToStartScreen(reason) {
+  reconnectOverlay.hide();
+  garage.setPitStop(null);
+  restoreRaceExtrasAfterSession();
+  resetRaceInputLog(null);
+  teardownWorldToHub();
+  careerOuting = false;
+  careerReportSentKey = null;
+  careerResyncNeeded = true;
+  worldTimeTrialReturn = null;
+  worldDriveBuild = null;
+  worldDriveP2Build = null;
+  activeQuiz = null;
+  activeQuizCallback = null;
+  quizState = null;
+  quizReturnHomeAfterClose = false;
+  dialogueSession = null;
+  sponsorModal = false;
+  finishData = null;
+  finishScreenSeq += 1;
+  pendingFinishSubmission = null;
+  gameState.tournament = null;
+  gameState.contest = null;
+  gameState.gazetteView = null;
+  raceLoadingReturnMode = null;
+  raceLoadingAwaitingServerSync = false;
+  if (reason === 'session') applyGuestSession();
+  exitToGate();
+  let desc = 'The server did not answer in time. Your career is saved up to the moment the connection dropped. Press START to reconnect.';
+  if (reason === 'session') desc = 'Your login has ended. Your career is saved up to that moment. Log in again to continue.';
+  else if (reason === 'race') desc = 'The connection dropped during the race, so the race could not go on. Press START to return to your career.';
+  openConfirmModal({ badge: 'DISCONNECTED', title: 'LOST CONNECTION', desc, confirmLabel: 'OK', onConfirm: () => {} });
 }
 
 /** Force the player out of Cedar Valley into career home when the calendar rolls at midnight. */
@@ -4497,11 +4538,9 @@ async function sendHomeAtMidnight({ fromQuiz = false } = {}) {
       quizState = null;
     }
     if (gameState.sessionMode === 'WORLD') {
-      const live = getWorldDriveLiveBuild();
-      const allBroken = collectBrokenPartUidsFromBuild(live);
-      for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
-      await persistWorldBrokenParts(allBroken);
-      await persistWorldP2BrokenParts({ keepFence: true });
+      const home = careerHasInnHome() ? 'inn' : 'garage';
+      if (!await checkInCareer({ away: false, place: home, damage: worldDamageReport() })) return;
+      careerOuting = false;
     }
     returnToCareerHome();
     garage.syncUI();
@@ -4513,41 +4552,44 @@ async function sendHomeAtMidnight({ fromQuiz = false } = {}) {
 async function executeWorldTowHome({ inTown = worldPlayerInTownFence() } = {}) {
   if (worldTowInFlight) return;
   worldTowInFlight = true;
-  const live = getWorldDriveLiveBuild();
-  if (inTown) {
-    // Blue tow: free-repair fence breaks only; parts broken outside the fence stay broken.
-    // Fence breaks are never sent to the server, so only the outside-fence ones get persisted.
-    await persistWorldP2BrokenParts();
-    const repaired = repairWorldFenceBrokenParts();
-    const stayBroken = collectBrokenPartUidsFromBuild(live);
-    await persistWorldBrokenParts(stayBroken);
-    // Blue tow is free and silent: no time passes and nothing goes in tomorrow's Morning Report.
-    returnToGarageHub();
+  const epoch = serverLink.epoch;
+  try {
+    // Blue tow: the server repairs the fence breaks; parts broken outside the fence stay broken. It
+    // is free and silent: no time passes and nothing goes in tomorrow's Morning Report.
+    // Red tow: all damage kept. To the garage at 9:00 PM, or after that the Inn the next morning.
+    const damage = worldDamageReport();
+    const repaired = inTown && gameState.worldFenceBrokenUids ? gameState.worldFenceBrokenUids.size : 0;
+    const tick = inTown ? null : await flushWorldClock();
+    // Midnight on the last clock tick already started the next day: the tow passes no more time.
+    let nextDay = Boolean(tick && tick.advancedDay);
+    if (isLoggedIn) {
+      const tow = {
+        inTown,
+        passTime: !inTown && !nextDay,
+        opId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        damage,
+      };
+      // Reports already on their way must not land after the tow.
+      await careerReportChain;
+      if (epoch !== serverLink.epoch) return;
+      const res = await serverLink.request(() => playerStore.towHome(tow));
+      if (res && res.advancedDay) nextDay = true;
+    }
+    careerOuting = false;
+    if (nextDay) returnToCareerHome();
+    else returnToGarageHub();
     if (repaired > 0) {
       notices.garage = `Towed to Cedar Valley Garage. ${repaired} part${repaired === 1 ? '' : 's'} broken in town repaired.`;
     }
     garage.syncUI();
-    worldTowInFlight = false;
-    return;
-  }
-  // Red tow: all damage kept. To the garage at 9:00 PM, or after that the Inn the next morning.
-  const allBroken = collectBrokenPartUidsFromBuild(live);
-  for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
-  await persistWorldBrokenParts(allBroken);
-  await persistWorldP2BrokenParts({ keepFence: true });
-  const tick = await flushWorldClock();
-  // Midnight on the last clock tick already started the next day: the tow passes no more time.
-  let nextDay = Boolean(tick && tick.advancedDay);
-  try {
-    const res = await playerStore.towHome(false, { passTime: !nextDay });
-    if (res && res.advancedDay) nextDay = true;
-    garage.syncUI();
   } catch (err) {
+    // Lost connection: already at the start screen. Refused: still on the road, the tow can be tried again.
+    if (err instanceof ServerLinkLostError) return;
     console.error('World tow failed', err);
+    audio.playMenuError();
+  } finally {
+    worldTowInFlight = false;
   }
-  if (nextDay) returnToCareerHome();
-  else returnToGarageHub();
-  worldTowInFlight = false;
 }
 
 async function flushWorldClock(forceMinutes = null) {
@@ -4572,9 +4614,13 @@ async function flushWorldClock(forceMinutes = null) {
     if (resp.ok && data && data.player) playerStore.applyServerState(data.player);
     const advancedDay = Boolean(resp.ok && data && data.advancedDay);
     if (advancedDay) await sendHomeAtMidnight();
+    if (resp.status === 401) serverLink.check();
     return { advancedDay, notices: (data && data.notices) || [] };
   } catch (err) {
     console.error('Career clock tick failed', err);
+    // The time still counts once the server is back.
+    worldClockAcc += minutes;
+    serverLink.check();
     return { advancedDay: false };
   } finally {
     worldClockFlushInFlight = false;
@@ -4678,15 +4724,31 @@ function leaveWorldStop() {
   gameState.worldStopP2HomeId = null;
   gameState.shopRepair = false;
   gameState.mode = 'RACING';
+  careerReportDirty = true; // back on the road: check in now
   syncUICanvasVisibility();
 }
 
+/** The world holds still while the server confirms the arrival. */
+let worldStopOpening = false;
+
 /** Enter a Cedar Valley POI by opening its destination menu directly (no enter/leave gate). */
 async function openWorldStop(poi) {
-  if (!poi) return;
-  const tick = await flushWorldClock();
-  if (tick && tick.advancedDay) return;
-  if (gameState.sessionMode !== 'WORLD') return;
+  if (!poi || worldStopOpening) return;
+  worldStopOpening = true;
+  try {
+    const tick = await flushWorldClock();
+    if (tick && tick.advancedDay) return;
+    const home = poi.kind === 'garage';
+    const arrived = await checkInCareer({
+      away: !home,
+      place: poi.placeId,
+      // One player drove home while the other was out: only the damage from outside town stays.
+      mendTown: home && worldWreckedRacers().length > 0,
+    });
+    if (!arrived || gameState.sessionMode !== 'WORLD') return;
+  } finally {
+    worldStopOpening = false;
+  }
   nullifyWorldPlayerSpeed(gameState.player);
   if (gameState.player2Active) nullifyWorldPlayerSpeed(gameState.player2);
   gameState.worldStopPoi = poi;
@@ -4700,16 +4762,7 @@ async function openWorldStop(poi) {
   menuNav.hubIdx = 0;
 
   if (poi.kind === 'garage') {
-    if (worldWreckedRacers().length > 0) {
-      // One player drove home while the other was out: both cars keep the damage from outside town.
-      worldPoiLatch = poi.id; // the world still runs while this saves: don't enter again
-      const fence = gameState.worldFenceBrokenUids;
-      await persistWorldBrokenParts(collectBrokenPartUidsFromBuild(getWorldDriveLiveBuild())
-        .filter((uid) => !(fence && fence.has(uid))));
-      await persistWorldP2BrokenParts();
-      if (gameState.mode === 'GARAGE_HUB') return; // an overlapping call got here first
-      garage.syncUI();
-    }
+    garage.syncUI();
     worldPoiIntegrity = null;
     restoreGarageIntegrity(gameState.player);
     if (gameState.player2Active) restoreGarageIntegrity(gameState.player2);
@@ -6643,8 +6696,6 @@ function captureWorldReturn() {
   const pose = (r) => (r ? {
     x: r.x, y: r.y, heading: r.heading, integrity: r.integrity, wrecked: Boolean(r.exploded), dnfReason: r.dnfReason || null,
   } : null);
-  // A wrecked Player 2 stays out on the map: save the damage before the race replaces the world.
-  if (gameState.player2Active && gameState.player2 && gameState.player2.exploded) persistWorldP2BrokenParts();
   return {
     poiId: gameState.worldStopPoi ? gameState.worldStopPoi.id : null,
     p1: pose(gameState.player),
@@ -7764,6 +7815,8 @@ async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed =
     cancelRaceLoading();
     throw err;
   }
+  // The connection dropped while loading and the player is at the start screen.
+  if (gameState.mode === 'GATE') return;
   updateRaceLoading('BUILDING RACE GRID', 0.76);
   gameState.sessionMode = sessionMode;
   gameState.totalLaps = (descriptor && descriptor.totalLaps) || totalLaps;
@@ -11457,7 +11510,7 @@ function runMenuPadActions(pads) {
   const pad2 = pads.p2;
   const connectedCount = pads.connectedCount;
 
-  if (gameState.mode === 'LOADING' || gameState.mode === 'GATE') {
+  if (gameState.mode === 'LOADING' || (gameState.mode === 'GATE' && !activeConfirm)) {
     if (!pad.connected) return;
     const jp = pad.justPressed;
     const nav = pad.nav;
@@ -12182,7 +12235,7 @@ window.addEventListener('keydown', (e) => {
   if (switchedDevice && settingsModal && settingsTab === 'controls') syncControlsTiltListening();
   syncMenuInputGate();
 
-  if (gameState.mode === 'LOADING' || gameState.mode === 'GATE') {
+  if (gameState.mode === 'LOADING' || (gameState.mode === 'GATE' && !activeConfirm)) {
     if ((e.code === 'Enter' || e.code === 'Space') && e.repeat) return;
     if (gameState.mode === 'LOADING') {
       if (e.code === 'Enter' || e.code === 'Space') {
@@ -12276,7 +12329,7 @@ window.addEventListener('keydown', (e) => {
 
   const menuNavEvent = arrowNav(e);
   const menuActivate = (e.code === 'Enter' || e.code === 'Space') && !e.repeat;
-  const menuDriving = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN' || gameState.mode === 'LOADING' || gameState.mode === 'GATE';
+  const menuDriving = gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN' || gameState.mode === 'LOADING' || (gameState.mode === 'GATE' && !activeConfirm);
   if (dialogueOpen()) {
     if (e.code === 'Enter' || e.code === 'Space' || e.code === 'Escape') {
       e.preventDefault();
@@ -13035,7 +13088,8 @@ function updatePartBreakAlerts(dt) {
       if (ev.uid && !ev.repaired) {
         maybeCommitSinglePartBreak(ev.uid);
         if (gameState.sessionMode === 'WORLD') {
-          syncWorldBrokenUidToStore(ev.uid, true);
+          syncWorldBrokenUidToStore(ev.uid);
+          careerReportDirty = true;
           // Every part broken inside the 1024px fence is free-repaired by the blue tow.
           if (isInTimeStop(p1.x, p1.y)) {
             if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
@@ -13053,7 +13107,8 @@ function updatePartBreakAlerts(dt) {
       if (ev.repaired) continue;
       if (ev.uid) maybeCommitSinglePartBreak(ev.uid);
       if (ev.uid && gameState.sessionMode === 'WORLD') {
-        syncWorldBrokenUidToStore(ev.uid, true, worldDriveP2Build);
+        syncWorldBrokenUidToStore(ev.uid, worldDriveP2Build);
+        careerReportDirty = true;
         if (isInTimeStop(p2.x, p2.y)) {
           if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
           gameState.worldFenceBrokenUids.add(ev.uid);
@@ -13749,6 +13804,9 @@ function drawRaceView(now, frameDt) {
     daylight: careerUsesClockLighting()
       ? daylightFactor(playerStore.getCareer())
       : null,
+    morningFog: careerUsesClockLighting()
+      ? morningFogStrength(playerStore.getCareer(), gameState.weather)
+      : 0,
     ...currentMoonLighting(),
     lightningFlash: currentLightningFlash(now * 0.001),
     time: now * 0.001,
@@ -13756,11 +13814,11 @@ function drawRaceView(now, frameDt) {
   };
   // Same lighting as the main view, for the HUD's rearview mirror
   gameState.viewLighting = applyLightningFlash(
-    blendDaylight(
+    withFog(blendDaylight(
       getWeatherMode(renderOpts.weather, Boolean(renderOpts.isRain)),
       renderOpts.daylight,
       renderOpts.moonIllumination
-    ),
+    ), renderOpts.morningFog),
     renderOpts.lightningFlash
   );
   gameState.raceInfoExpanded = isRaceInfoExpanded();
@@ -13803,7 +13861,16 @@ function loop(now) {
   const catchingUp = asleep || wasAsleep;
   wasAsleep = asleep;
   lastTime = now;
-  syncCareerAwayFlag();
+  if (serverLink.waiting) {
+    // Frozen until the server answers. Pads are still read, so a press now does nothing later.
+    gamepad.pollAll();
+    gamepad.stopRumble(0);
+    gamepad.stopRumble(1);
+    reconnectOverlay.show(serverLink.secondsLeft());
+    scheduleLoop();
+    return;
+  }
+  syncCareerLocation(now);
 
   const simDt = Math.min(catchingUp ? MAX_UNFOCUSED_FRAME_DT : MAX_FOCUSED_FRAME_DT, elapsed);
   const frameDt = Math.min(MAX_FOCUSED_FRAME_DT, elapsed);
@@ -14006,7 +14073,7 @@ function loop(now) {
     : simDt;
   // An offline race or drive waits for its first visible frame; online ones follow the server clock.
   sceneFade.observe(gameState.mode);
-  const holdSim = (sceneFade.holding || dialogueOpen()) && !isOnlineActive;
+  const holdSim = (sceneFade.holding || dialogueOpen() || worldStopOpening) && !isOnlineActive;
   if (!holdSim) accumulator += stepDt;
   if (dialogueOpen()) dialogueSession.update(frameDt);
   while (accumulator >= FIXED_DT) {
@@ -14387,8 +14454,32 @@ function enterGame() {
     boot();
     return;
   }
+  if (isLoggedIn && careerResyncNeeded) {
+    resyncCareerThenEnter();
+    return;
+  }
   if (isLoggedIn) openCareerHome();
   else openMainMenu();
+}
+
+/** After a lost connection: get the career as the server has it, or stay at the start screen. */
+async function resyncCareerThenEnter() {
+  gateAuthOpen = true;
+  gateAuthBusy = true;
+  gateAuthStatus = 'RECONNECTING...';
+  try {
+    await playerStore.resyncSession();
+    careerResyncNeeded = false;
+    garage.syncUI();
+  } catch (err) {
+    console.error('Reconnect failed', err);
+    gateAuthError = err.status === 401 ? 'LOGIN ENDED. LOG IN AGAIN.' : 'SERVER NOT REACHABLE. TRY AGAIN.';
+    if (err.status === 401) applyGuestSession();
+  } finally {
+    gateAuthStatus = '';
+    gateAuthBusy = false;
+  }
+  if (!careerResyncNeeded && gameState.mode === 'GATE') enterGame();
 }
 
 /** Loading is done and the loading screen waits on its START button. */
@@ -14553,6 +14644,8 @@ async function boot() {
 }
 
 authClient.connect({
+  // The first sign of a stopped server: this socket closes at once.
+  onSocketClosed: () => serverLink.check(),
   onAuthUpdate: handleRemoteAuthUpdate,
   onPopupBlocked: () => {
     if (gameState.mode !== 'LOADING') {

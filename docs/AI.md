@@ -18,6 +18,16 @@ Spec, track, weather, cup difficulty, slot skill, nearby rivals.
 
 Decision payloads are emitted through `setAIDecisionObserver` in `public/src/ai/trace.js` (`route`, `line`, `maneuver`, `controls`). Tracing is read-only.
 
+## Cedar Valley traffic
+
+Outside the town fence, world traffic does not use the racing-line planner, which would cut across the whole road. `computeAIInput` in `public/src/ai.js` holds each car to its own lane (`racer.worldLane`, from `WORLD_LANE_OFFSET` in `public/src/world-pois.js`):
+
+- `trafficLook` and `trafficLanePoint` aim at a near point on the lane itself, a true distance from the car, so bends are followed instead of cut.
+- `trafficLaneSpeed` brakes for the bends of that lane, using the shared cornering and braking models.
+- `trafficLaneWanted` moves a car toward its own shoulder before a bend on its inside that is tighter than the car can turn.
+
+`tools/test-open-world.mjs` checks that no traffic car crosses the centre line.
+
 ## Interactive demonstration
 
 [AI decision-making](/mechanics/ai) runs `computeAIInput` on a PNG-free oval fixture and shows the recorded decisions.

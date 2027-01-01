@@ -294,7 +294,7 @@ async function race(url, webgl) {
         g.renderer.render({ ...cam, roll }, g.racers, [], null, opts);
         shots['race-roll' + roll] = join();
       }
-      for (const weather of ['rain', 'storm', 'snow', 'snowstorm']) {
+      for (const weather of ['rain', 'storm', 'snow', 'snowstorm', 'fog']) {
         g.renderer.clearHud();
         g.renderer.render(cam, g.racers, [], null, { ...opts, weather });
         shots['weather-' + weather] = join();

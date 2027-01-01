@@ -136,6 +136,19 @@ export const WEATHER_MODES = {
     skyFill: '#5c6c80',
     skyTopFill: '#1c2836',
   },
+  fog: {
+    id: 'fog',
+    label: 'FOG',
+    desc: 'HEAVY FOG, DRY ROADS',
+    isRain: false,
+    isFog: true,
+    headlights: true,
+    ambient: 0.84,
+    fogColor: [186, 194, 201],
+    headlightGain: 0.45,
+    skyFill: '#bac2c9',
+    skyTopFill: '#a4aeb7',
+  },
   night: {
     id: 'night',
     label: 'NIGHT',
@@ -168,6 +181,7 @@ export const WEATHER_LIST = [
   WEATHER_MODES.storm,
   WEATHER_MODES.snow,
   WEATHER_MODES.snowstorm,
+  WEATHER_MODES.fog,
   WEATHER_MODES.night,
   WEATHER_MODES.hell,
 ];

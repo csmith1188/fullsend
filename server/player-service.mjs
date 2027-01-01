@@ -55,6 +55,8 @@ import { TEMPLATE_ROLES, getTemplatesByRole, instantiateTemplateBuild } from '..
 import {
   makeDefaultCareer,
   sanitizeCareer,
+  sanitizeCareerLocation,
+  clockMinutes,
   assertCareerAction,
   nextCalendarDate,
   isPastDeadline,
@@ -1131,6 +1133,9 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
   career.hour = morningHour;
   career.minute = 0;
   career.innHome = true;
+  // Every way a day ends puts the player in bed at the Inn.
+  career.awayFromGarage = false;
+  career.location = sanitizeCareerLocation({ place: 'inn' });
 
   if (!career.storyWon && isPastDeadline(career)) {
     career.softLocked = true;
@@ -1155,7 +1160,7 @@ export function advanceCareerDayOnState(state, { userId = null, startHour = null
 
   // Morning Report: yesterday's log + overnight notices + today's schedule.
   // Stale "today" items from an unacked earlier report are dropped.
-  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay', 'rainToday', 'stormToday', 'snowToday', 'snowStormToday']);
+  const STALE_TODAY_KINDS = new Set(['shipmentToday', 'tournamentDay', 'rainToday', 'stormToday', 'snowToday', 'snowStormToday', 'fogToday']);
   const carried = unackedEvents.filter((e) => e && !STALE_TODAY_KINDS.has(e.kind));
   // Re-read: helpers above call ensureCareer(), which replaces state.career.
   const today = ensureCareer(state);
@@ -1276,11 +1281,51 @@ export function applyTowOnState(state, { userId = null, inTown = false, passTime
   return advanceCareerClockToOnState(state, TOW_ARRIVAL_HOUR, 0, { userId }) || { advancedDay: false };
 }
 
-/** Open-world tow home; `advancedDay` in the result means the player wakes at the Inn. */
-export async function towHome(db, userId, { inTown = false, passTime = false } = {}) {
+/** Save the parts the open-world cars have broken. `reports`: [{ buildId, uids, townUids }]. */
+function applyWorldDamageOnState(state, reports) {
+  const townBroken = [];
+  let changed = false;
+  for (const entry of (Array.isArray(reports) ? reports : []).slice(0, 2)) {
+    if (!entry || typeof entry.buildId !== 'string' || !Array.isArray(entry.uids)) continue;
+    const res = applyBrokenPartUidsToState(state, entry.buildId, entry.uids.slice(0, 64));
+    if (res.changed) changed = true;
+    const town = new Set(Array.isArray(entry.townUids) ? entry.townUids : []);
+    for (const part of res.brokenParts) if (town.has(part.uid)) townBroken.push(part.uid);
+  }
+  return { changed, townBroken };
+}
+
+/** The free town tow: repair the parts broken inside the fence, on every car. */
+function mendTownBrokenOnState(state, uids) {
+  if (!uids.length) return false;
+  let changed = false;
+  for (const build of state.builds) {
+    if (mendPartUidsInState(state, build.id, uids)) changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Open-world tow home; `advancedDay` in the result means the player wakes at the Inn. Damage, the
+ * clock and the new location are saved together. `opId` makes a retry after a lost reply safe.
+ */
+export async function towHome(db, userId, { inTown = false, passTime = false, opId = null, damage = null } = {}) {
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
+    const id = typeof opId === 'string' && opId ? opId.slice(0, 64) : null;
+    const last = ensureCareer(state).lastTow;
+    if (id && last && last.id === id) return { ok: true, advancedDay: last.advancedDay, player: state };
+    const broken = applyWorldDamageOnState(state, damage);
+    if (inTown) {
+      mendTownBrokenOnState(state, damage ? broken.townBroken : state.career.location.townBroken);
+    }
     const result = applyTowOnState(state, { userId, inTown, passTime });
+    const career = ensureCareer(state);
+    const atInn = Boolean(result.advancedDay) || (!inTown && !passTime);
+    career.location = sanitizeCareerLocation({ place: atInn ? 'inn' : 'garage' });
+    career.awayFromGarage = false;
+    if (id) career.lastTow = { id, advancedDay: Boolean(result.advancedDay) };
+    careerAwaySeenAt.delete(String(userId));
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, ...result, player: saved };
   });
@@ -2838,22 +2883,38 @@ export async function jumpCareerClock(db, userId, hour, minute = 0) {
 const careerAwaySeenAt = new Map();
 
 /**
- * Mark the player as out of (true) or back in (false) Cedar Valley Garage. The client sets it
- * when it drives out, repeats it as a heartbeat while out, and clears it when it lands back in
- * the hub, so a page that reloads while it is still set was refreshed or lost its connection
- * mid-outing.
+ * The client's position report: sent when the player moves between places, when a car breaks or
+ * dies, and as a heartbeat while out. `away` is true from driving out until landing back in the
+ * hub, so a page that loads while it is still set was refreshed or lost its connection mid-outing.
+ * `damage` (see applyWorldDamageOnState) is the full list of broken parts on the cars being
+ * driven; leave it out when they are not on the road. `mendTown` repairs the town breaks on
+ * arrival (one player brought a wrecked car home).
  */
-export async function setCareerAway(db, userId, away, { now = Date.now() } = {}) {
+export async function reportCareerLocation(db, userId, {
+  away = false, place = null, inTown = false, dead = false, damage = null, mendTown = false,
+} = {}, { now = Date.now() } = {}) {
   const next = Boolean(away);
   if (next) careerAwaySeenAt.set(String(userId), now);
   else careerAwaySeenAt.delete(String(userId));
   return withUserLock(userId, async () => {
     const state = await loadPlayerStateRaw(db, userId);
     const career = ensureCareer(state);
-    if (career.awayFromGarage === next) return { ok: true, away: next };
+    const before = JSON.stringify([career.awayFromGarage, career.location]);
+    const res = applyWorldDamageOnState(state, damage);
+    let townBroken = career.awayFromGarage ? career.location.townBroken : [];
+    if (Array.isArray(damage)) townBroken = res.townBroken;
+    const mended = Boolean(!next && mendTown) && mendTownBrokenOnState(state, townBroken);
     career.awayFromGarage = next;
-    await savePlayerStateRaw(db, userId, state);
-    return { ok: true, away: next };
+    career.location = sanitizeCareerLocation({
+      place: place || career.location.place,
+      inTown,
+      dead: next && dead,
+      townBroken: next ? townBroken : [],
+    }, career.innHome);
+    const changed = res.changed || mended;
+    if (!changed && JSON.stringify([next, career.location]) === before) return { ok: true, away: next };
+    const player = await savePlayerStateRaw(db, userId, state);
+    return changed ? { ok: true, away: next, player } : { ok: true, away: next };
   });
 }
 
@@ -2895,14 +2956,34 @@ export async function findUnsettledCareerRace(db, userId, career) {
  * long) advances the clock RECONNECT_PENALTY_HOURS. Reaching midnight ends the day there (next
  * morning 8:00 AM, the same sleep-in as any late night) and the leftover hours are dropped.
  * A clock already past midnight (a garage check that ran over) just settles the night.
- * Soft-locked careers only clear the flag.
+ * Undrivable when last seen (`location.dead`): the tow they would have needed happens instead. In
+ * town that is the free one, then the rules above; outside it is the red tow, however long the
+ * page was gone, and no penalty hours on top. Damage reported during the outing always stays.
+ * Soft-locked careers only clear the flag (and get the free town tow).
  */
 export function applyReconnectPenaltyOnState(state, { userId = null, awayGapMs = null, race = null } = {}) {
   const career = ensureCareer(state);
   const none = { applied: false, advancedDay: false, minutes: 0, notices: [], faceSpace: null, kind: null };
   const wasAway = career.awayFromGarage;
+  const { dead, inTown, townBroken } = career.location;
   career.awayFromGarage = false;
+  if (wasAway || race) career.location = sanitizeCareerLocation({ place: 'garage' });
+  const towed = wasAway && dead && !race;
+  // Undrivable in town: the free tow, which repairs what broke in town.
+  if (towed && inTown) mendTownBrokenOnState(state, townBroken);
   if (career.softLocked) return none;
+  if (towed && !inTown) {
+    const from = clockMinutes(career);
+    const tow = applyTowOnState(state, { userId, passTime: true });
+    return {
+      applied: true,
+      advancedDay: Boolean(tow.advancedDay),
+      minutes: tow.advancedDay ? 0 : Math.max(0, clockMinutes(state.career) - from),
+      notices: tow.notices || [],
+      faceSpace: tow.faceSpace || null,
+      kind: 'tow',
+    };
+  }
 
   let result;
   let minutes = 0;
@@ -2981,7 +3062,7 @@ export async function resumeCareerSession(db, userId, { now = Date.now() } = {})
         ? {
           kind: res.kind,
           raceMode: race ? race.mode : null,
-          hours: res.kind === 'race' ? Math.round(res.minutes / 60) : RECONNECT_PENALTY_HOURS,
+          hours: res.kind === 'refresh' ? RECONNECT_PENALTY_HOURS : Math.round(res.minutes / 60),
           minutes: res.minutes,
           advancedDay: res.advancedDay,
         }
@@ -3099,16 +3180,16 @@ export async function applyTeacherDevCommand(db, userId, command, args = []) {
       }
       case 'weather': {
         const want = String(argv[0] || '').trim().toLowerCase();
-        const labelOf = (e) => (e.hell ? 'HELL' : (e.snow && e.storm ? 'SNOW STORM' : (e.snow ? 'SNOW' : (e.storm ? 'STORM' : (e.rain ? 'RAIN' : 'DRY')))));
+        const labelOf = (e) => (e.hell ? 'HELL' : e.fog ? 'FOG' : (e.snow && e.storm ? 'SNOW STORM' : (e.snow ? 'SNOW' : (e.storm ? 'STORM' : (e.rain ? 'RAIN' : 'DRY')))));
         const refreshMorning = () => {
           const report = career.morningReport;
           if (!report || !Array.isArray(report.events)) return;
-          report.events = report.events.filter((e) => e && e.kind !== 'rainToday' && e.kind !== 'stormToday' && e.kind !== 'snowToday' && e.kind !== 'snowStormToday');
+          report.events = report.events.filter((e) => e && e.kind !== 'rainToday' && e.kind !== 'stormToday' && e.kind !== 'snowToday' && e.kind !== 'snowStormToday' && e.kind !== 'fogToday');
           if (!report.events.length) career.morningReport = null;
         };
         if (want) {
-          if (want !== 'storm' && want !== 'rain' && want !== 'snow' && want !== 'snowstorm' && want !== 'hell' && want !== 'clear' && want !== 'dry') {
-            return fail('Usage: weather | weather storm | weather rain | weather snow | weather snowstorm | weather hell | weather clear');
+          if (want !== 'storm' && want !== 'rain' && want !== 'snow' && want !== 'snowstorm' && want !== 'fog' && want !== 'hell' && want !== 'clear' && want !== 'dry') {
+            return fail('Usage: weather | weather storm | weather rain | weather snow | weather snowstorm | weather fog | weather hell | weather clear');
           }
           ensureWeatherForecast(career);
           const today = career.weatherForecast[0];
@@ -3123,6 +3204,7 @@ export async function applyTeacherDevCommand(db, userId, command, args = []) {
             storm: !hell && storm,
             snow: !hell && snow,
             hell,
+            fog: want === 'fog',
           };
           refreshMorning();
           message = `Today set to ${labelOf(career.weatherForecast[0])}.`;

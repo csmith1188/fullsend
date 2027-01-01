@@ -1,8 +1,9 @@
 // Retro F-Zero arcade HUD & live top-down minimap drawn directly onto canvas.
 
 import { SCREEN_W, SCREEN_H } from './screen-mode.js';
-import { MODE7, TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, isVehicleDead, RACE_COUNTDOWN_SEC } from './config.js';
+import { TOTAL_LAPS, RACE_GRID_SIZE, SPRITE_SHEET, SPEED_TO_MPH, getDnfBannerText, getDnfShortLabel, getWeatherMode, isVehicleDead, RACE_COUNTDOWN_SEC } from './config.js';
 import { getRacerSpriteSheet, getRadioPortraitSprite, getHeadLightSheet, racerTailLightsOn } from './assets.js';
+import { fogAt, fogOf } from './fog-look.js';
 import { resolveMobileLayout } from './mobile-input.js';
 import { sortSlotLabels } from './part-order.js';
 
@@ -114,6 +115,14 @@ export function getHudWeatherDisplay(state) {
       compactBadge: 'STORM',
       color: '#c9d7ff',
       countdown: 'STORM! HEAVY RAIN & MUD',
+    };
+  }
+  if (wm.id === 'fog') {
+    return {
+      badge: 'FOG',
+      compactBadge: 'FOG',
+      color: '#dfe6ec',
+      countdown: 'HEAVY FOG! SHORT VIEW',
     };
   }
   if (wm.id === 'rain') {
@@ -818,11 +827,6 @@ function rearviewAmbient(wm) {
   return Math.max(REARVIEW_MIN_AMBIENT, wm.ambient);
 }
 
-/** Haze share at a distance, on the main view's fog curve. */
-function rearviewFog(z) {
-  return Math.max(0, Math.min(0.88, (z - MODE7.fogStart) / (MODE7.fogEnd - MODE7.fogStart)));
-}
-
 function rearviewWaterRgb(wm) {
   if (wm.isSnow) return [222, 234, 240];
   if (wm.id === 'hell') return [160, 26, 21];
@@ -908,11 +912,12 @@ function drawRearviewGround(ctx, viewer, track, assets, innerX, horizonY, innerW
   const ambient = rearviewAmbient(wm);
   const waterRgb = rearviewWaterRgb(wm);
   const fogColor = wm.fogColor;
+  const viewFog = fogOf(wm);
 
   for (let py = 0; py < groundH; py++) {
     const t = (py + 0.5) / groundH;
     const z = (zFar * zNear) / (zNear + zSpan * t);
-    const fog = rearviewFog(z);
+    const fog = fogAt(viewFog, z);
     const lit = ambient * (1 - fog) * REARVIEW_GLASS;
     const haze = fog * REARVIEW_GLASS;
     for (let pxCol = 0; pxCol < innerW; pxCol++) {
@@ -1079,7 +1084,7 @@ export function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = 
     if (sheet && sheet.width) {
       const fw = SPRITE_SHEET.frameW;
       const fh = SPRITE_SHEET.frameH;
-      const fog = rearviewFog(hit.rearDist);
+      const fog = fogAt(fogOf(wm), hit.rearDist);
       const shaded = shadeRearviewSprite(sheet, hit.frame, rearviewAmbient(wm), fog, wm.fogColor);
       ctx.drawImage(shaded, 0, 0, fw, fh, drawX, drawY, spriteW, spriteH);
       // Headlights follow the same on/off rule as tail lights; unshaded, so they glow in the dark

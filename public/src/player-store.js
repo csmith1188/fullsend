@@ -23,15 +23,38 @@ import { makeDefaultCareer, sanitizeCareer } from './career-calendar.js';
 export const MAX_BUILDS = 5;
 export const STARTING_CASH = 2500;
 
-async function apiJson(url, options = {}) {
-  const resp = await fetch(url, {
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
+/** Told when a career call gets no answer, so the connection check runs (see server-link.js). */
+let onNoAnswer = null;
+export function setNoAnswerHandler(fn) {
+  onNoAnswer = fn;
+}
+
+/** Connection checks give up on a silent server after this long. */
+const LINK_TIMEOUT_MS = 8000;
+
+async function apiJson(url, { timeoutMs = 0, linkCall = false, ...options } = {}) {
+  const ctrl = timeoutMs > 0 ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  let resp;
+  try {
+    resp = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+      ...options,
+    });
+  } catch (err) {
+    if (!linkCall && onNoAnswer) onNoAnswer();
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (resp.status === 401) {
-    openFormbarLogin({ fallbackToRedirect: false });
-    throw new Error('Session expired. Please log in with Formbar.');
+    // The connection check has its own way out: the start screen.
+    if (!linkCall) openFormbarLogin({ fallbackToRedirect: false });
+    const err = new Error('Session expired. Please log in with Formbar.');
+    err.status = 401;
+    throw err;
   }
   let data = null;
   try {
@@ -91,7 +114,6 @@ export class PlayerStore {
     this.saveRevision = 0;
     this._hydrated = false;
     this.pendingReconnectPenalty = null;
-    this.returnedFromOuting = false;
   }
 
   applyServerState(data, { force = false } = {}) {
@@ -185,11 +207,16 @@ export class PlayerStore {
     return data;
   }
 
-  /** Record an open-world tow; `passTime` runs the clock to 9:00 PM, or to the next day after that. */
-  async towHome(inTown, { passTime = false } = {}) {
+  /**
+   * Tow home from the open world. `passTime` runs the clock to 9:00 PM, or to the next day after
+   * that; `damage` is saved with it. `opId` identifies this tow, so it is safe to send again.
+   */
+  async towHome({ inTown, passTime, opId, damage }) {
     const data = await apiJson('/api/career/tow', {
       method: 'POST',
-      body: JSON.stringify({ inTown: Boolean(inTown), passTime: Boolean(passTime) }),
+      body: JSON.stringify({ inTown, passTime, opId, damage }),
+      timeoutMs: LINK_TIMEOUT_MS,
+      linkCall: true,
     });
     if (data && data.player) this.applyServerState(data.player, { force: true });
     return data;
@@ -201,20 +228,6 @@ export class PlayerStore {
     const data = await apiJson('/api/races/tournament/abandon', {
       method: 'POST',
       body: JSON.stringify({ tournamentId }),
-    });
-    if (data && data.player) this.applyServerState(data.player, { force: true });
-    return data;
-  }
-
-  /** Persist broken installed-part UIDs onto a build (open-world tow / damage). */
-  async commitBrokenParts(buildId, brokenPartUids = []) {
-    const uids = Array.isArray(brokenPartUids)
-      ? brokenPartUids.filter((u) => typeof u === 'string' && u.length > 0)
-      : [];
-    if (!buildId || uids.length === 0) return null;
-    const data = await apiJson('/api/player/broken-parts', {
-      method: 'POST',
-      body: JSON.stringify({ buildId, brokenPartUids: uids }),
     });
     if (data && data.player) this.applyServerState(data.player, { force: true });
     return data;
@@ -240,7 +253,6 @@ export class PlayerStore {
     this._resumePromise = apiJson('/api/career/resume', { method: 'POST', body: '{}' })
       .then((data) => {
         if (data && data.penalty) this.pendingReconnectPenalty = data.penalty;
-        if (data && data.wasAway) this.returnedFromOuting = true;
       })
       .catch((err) => {
         console.error('Career resume failed', err);
@@ -248,13 +260,31 @@ export class PlayerStore {
     return this._resumePromise;
   }
 
-  /** Tell the server whether the player is out of the garage (refresh / disconnect penalty). */
-  async setAwayFromGarage(away) {
-    const data = await apiJson('/api/career/away', {
+  /** Connection check: throws when the server does not answer or the session is gone. */
+  async ping() {
+    await apiJson('/api/ping', { method: 'GET', cache: 'no-store', timeoutMs: LINK_TIMEOUT_MS, linkCall: true });
+  }
+
+  /** Tell the server where the player is and what broke (reportCareerLocation). Safe to repeat. */
+  async reportLocation(report) {
+    const data = await apiJson('/api/career/location', {
       method: 'POST',
-      body: JSON.stringify({ away: Boolean(away) }),
+      body: JSON.stringify(report),
+      // A report already on its way still arrives when the page is closed or refreshed.
+      keepalive: true,
+      timeoutMs: LINK_TIMEOUT_MS,
+      linkCall: true,
     });
-    return Boolean(data && data.ok);
+    if (data && data.player) this.applyServerState(data.player);
+    return data;
+  }
+
+  /** Coming back after a lost connection: the server finishes the outing, as after a page reload. */
+  async resyncSession() {
+    const opts = { timeoutMs: LINK_TIMEOUT_MS, linkCall: true };
+    const resumed = await apiJson('/api/career/resume', { method: 'POST', body: '{}', ...opts });
+    if (resumed && resumed.penalty) this.pendingReconnectPenalty = resumed.penalty;
+    this.applyServerState(await apiJson('/api/player', { method: 'GET', ...opts }), { force: true });
   }
 
   async loadFromServer() {

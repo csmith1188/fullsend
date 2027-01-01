@@ -37,6 +37,8 @@ export const WEATHER_RAIN_CHANCE = 0.2;
 export const WEATHER_RAIN_FOLLOW_CHANCE = 0.3;
 /** A rolled rain or snow day becomes a storm with this chance. */
 export const WEATHER_STORM_CHANCE = 0.3;
+/** A dry day becomes a fog day with this chance. Fog is dry: no rain, snow or mud. */
+export const WEATHER_FOG_CHANCE = 0.12;
 /** Forecast covers today plus this many days ahead. */
 export const WEATHER_FORECAST_DAYS = 7;
 /** Bump to discard and reroll every save's forecast on its next server load. */
@@ -118,6 +120,28 @@ function sanitizePendingLedgerRow(raw) {
   };
 }
 
+const TOWN_BROKEN_CAP = 64;
+
+/**
+ * Where the player is, as last reported to the server (reportCareerLocation):
+ * `place` is 'garage', 'inn', 'road' or the POI place they are parked at; `inTown` is inside the
+ * town fence; `dead` means nobody can drive on, so only a tow gets them home; `townBroken` lists
+ * the parts broken inside the fence this outing (the free town tow repairs them).
+ */
+export function sanitizeCareerLocation(raw, innHome = true) {
+  const place = raw && typeof raw.place === 'string' && /^[a-z0-9_-]{1,40}$/i.test(raw.place)
+    ? raw.place
+    : (innHome ? 'inn' : 'garage');
+  return {
+    place,
+    inTown: Boolean(raw && raw.inTown),
+    dead: Boolean(raw && raw.dead),
+    townBroken: raw && Array.isArray(raw.townBroken)
+      ? [...new Set(raw.townBroken.filter((u) => typeof u === 'string' && u.length > 0 && u.length <= 64))].slice(0, TOWN_BROKEN_CAP)
+      : [],
+  };
+}
+
 export function makeDefaultCareer() {
   return {
     month: CAREER_START.month,
@@ -137,6 +161,8 @@ export function makeDefaultCareer() {
     awayFromGarage: false,
     // False until the first day ends. A new career starts at Cedar Valley Garage; later mornings start at the Inn.
     innHome: false,
+    location: sanitizeCareerLocation(null, false),
+    lastTow: null,
     stats: makeDefaultCareerStats(),
     contestWins: [],
     tournamentWins: [],
@@ -163,6 +189,7 @@ function sanitizeForecastEntry(raw) {
   const day = Math.max(1, Math.min(daysInMonth(month, yearOffset), Math.round(Number(raw.day) || 1)));
   const hell = Boolean(raw.hell);
   if (hell) return { month, day, yearOffset, rain: false, storm: false, snow: false, hell: true };
+  if (raw.fog) return { month, day, yearOffset, rain: false, storm: false, snow: false, fog: true };
   const storm = Boolean(raw.storm);
   const snow = Boolean(raw.snow);
   return { month, day, yearOffset, rain: Boolean(raw.rain) || storm || snow, storm, snow };
@@ -185,7 +212,7 @@ export function snowSeasonActive(dateLike) {
 // ---------------------------------------------------------------------------
 /** Most days kept in weatherHistory / deliveryHistory (a career is 426 days). */
 export const CALENDAR_HISTORY_CAP = 500;
-const WEATHER_IDS = Object.freeze(['clear', 'rain', 'storm', 'snow', 'snowstorm', 'hell']);
+const WEATHER_IDS = Object.freeze(['clear', 'rain', 'storm', 'snow', 'snowstorm', 'fog', 'hell']);
 
 /** { [dayIndex]: weather id }, newest CALENDAR_HISTORY_CAP days. */
 function sanitizeWeatherHistory(raw) {
@@ -234,6 +261,7 @@ function rollForecastDay(date, prevWet, rng) {
   const wet = rng() < chance;
   const storm = wet && stormSeasonActive(date) && rng() < WEATHER_STORM_CHANCE;
   const snow = wet && snowSeasonActive(date);
+  const fog = !wet && rng() < WEATHER_FOG_CHANCE;
   return {
     month: date.month,
     day: date.day,
@@ -241,6 +269,7 @@ function rollForecastDay(date, prevWet, rng) {
     rain: wet || storm,
     storm,
     snow,
+    ...(fog ? { fog } : {}),
   };
 }
 
@@ -331,9 +360,16 @@ export function isHellDay(career, dateLike = career) {
   return Boolean(entry && entry.hell);
 }
 
-/** Career race weather id: hell, snowstorm, snow, storm, rain, or clear. */
+/** True when the given date is forecast as a fog day: heavy fog from morning to night, dry ground. */
+export function isFogDay(career, dateLike = career) {
+  const entry = getForecastForDate(career, dateLike);
+  return Boolean(entry && entry.fog);
+}
+
+/** Career race weather id: hell, fog, snowstorm, snow, storm, rain, or clear. */
 export function forecastWeatherId(career, dateLike = career) {
   if (isHellDay(career, dateLike)) return 'hell';
+  if (isFogDay(career, dateLike)) return 'fog';
   if (isSnowStormDay(career, dateLike)) return 'snowstorm';
   if (isSnowDay(career, dateLike)) return 'snow';
   if (isStormDay(career, dateLike)) return 'storm';
@@ -568,6 +604,12 @@ export function buildMorningEvents(career, { yesterday = [], sleptIn = false, no
       title: 'RAIN TODAY',
       text: 'Rain is falling all day. Contests, tournaments and time trials will run wet.',
     });
+  } else if (isFogDay(career)) {
+    events.push({
+      kind: 'fogToday',
+      title: 'FOG TODAY',
+      text: 'Heavy fog is hanging over the valley all day. Roads are dry, but contests, tournaments and time trials will run with a very short view.',
+    });
   }
   if (!career?.softLocked && isSaturday(career)) {
     events.push({
@@ -690,6 +732,11 @@ export function sanitizeCareer(raw) {
     awayFromGarage: Boolean(raw.awayFromGarage),
     // Older saves have no flag: they already finished a first day, so they wake at the Inn.
     innHome: raw.innHome == null ? true : Boolean(raw.innHome),
+    location: sanitizeCareerLocation(raw.location, raw.innHome == null ? true : Boolean(raw.innHome)),
+    // The last tow request applied, so a retry after a lost reply is not charged twice.
+    lastTow: raw.lastTow && typeof raw.lastTow.id === 'string' && raw.lastTow.id
+      ? { id: raw.lastTow.id.slice(0, 64), advancedDay: Boolean(raw.lastTow.advancedDay) }
+      : null,
     crateSync: sanitizeCrateSync(raw.crateSync),
     stats: sanitizeCareerStats(raw.stats),
     contestWins: Array.isArray(raw.contestWins)

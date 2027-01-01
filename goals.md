@@ -23,7 +23,7 @@
 
 - POIs split into radius gates and teleporters triggered by gates (speed < 0 condition, pass disance from center)
 
-- Can voicelines be generated live by dialgoue?
+- All dialogue or jsut key lines?
 
 - Better SF2, or commit to mp3s
 - Blend samples/loops/segments queued by midi

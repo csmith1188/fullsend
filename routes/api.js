@@ -683,6 +683,8 @@ router.post('/career/tow', async (req, res) => {
     const result = await playerService.towHome(db, userId, {
       inTown: Boolean(req.body?.inTown),
       passTime: Boolean(req.body?.passTime),
+      opId: req.body?.opId,
+      damage: req.body?.damage,
     });
     return res.json(result);
   } catch (err) {
@@ -749,15 +751,29 @@ router.post('/career/jump', async (req, res) => {
   }
 });
 
-router.post('/career/away', async (req, res) => {
+// Connection check. isAuthenticated has already answered 401 when the session is gone.
+router.get('/ping', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true });
+});
+
+// Where the player is: every move between places, every break, and a heartbeat while out.
+router.post('/career/location', async (req, res) => {
   try {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
     const { playerService } = await loadEsmModules();
-    const result = await playerService.setCareerAway(db, userId, Boolean(req.body?.away));
+    const result = await playerService.reportCareerLocation(db, userId, {
+      away: Boolean(req.body?.away),
+      place: req.body?.place,
+      inTown: Boolean(req.body?.inTown),
+      dead: Boolean(req.body?.dead),
+      damage: req.body?.damage,
+      mendTown: Boolean(req.body?.mendTown),
+    });
     return res.json(result);
   } catch (err) {
-    console.error('[API] POST /api/career/away error:', err);
+    console.error('[API] POST /api/career/location error:', err);
     return res.status(500).json({ error: 'Failed to update career location' });
   }
 });
@@ -1215,23 +1231,6 @@ router.patch('/player/builds/:buildId', async (req, res) => {
   } catch (err) {
     console.error('[API] PATCH /api/player/builds/:buildId error:', err);
     return res.status(500).json({ error: 'Failed to update build cosmetics' });
-  }
-});
-
-/** Persist world-drive / open-session part breakage onto a build. */
-router.post('/player/broken-parts', async (req, res) => {
-  try {
-    const userId = req.session.userId;
-    if (!userId) return res.status(401).json({ error: 'Authentication required' });
-
-    const buildId = req.body?.buildId != null ? String(req.body.buildId) : null;
-    const uids = Array.isArray(req.body?.brokenPartUids) ? req.body.brokenPartUids : [];
-    const { playerService } = await loadEsmModules();
-    const result = await playerService.commitBrokenPartUids(db, userId, buildId, uids);
-    return res.json({ ok: true, brokenParts: result.brokenParts || [], player: result.player });
-  } catch (err) {
-    console.error('[API] POST /api/player/broken-parts error:', err);
-    return res.status(500).json({ error: 'Failed to commit broken parts' });
   }
 });
 

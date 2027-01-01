@@ -28,6 +28,8 @@ Each chapter follows the same outline: overview, gameplay purpose, inputs, calcu
 ## Career
 
 - [Notoriety and the Gazette](/mechanics/notoriety)
+- [Server connection](/mechanics/connection)
+- [Fog](/mechanics/fog)
 
 ## Audio
 

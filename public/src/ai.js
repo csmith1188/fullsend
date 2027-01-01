@@ -1113,6 +1113,102 @@ function pointToSegmentDistSq(px, py, ax, ay, bx, by) {
   return dx * dx + dy * dy;
 }
 
+// World traffic outside town follows its own lane this closely: the look-ahead along the lane
+// (wu, plus seconds of travel) and how far and how finely the lane's bends are read for braking.
+const TRAFFIC_LOOK_BASE = 16;
+const TRAFFIC_LOOK_GAIN = 0.2;
+const TRAFFIC_LOOK_MAX = 40;
+// On the inside of a bend tighter than the car can turn it moves up to this far over toward its own
+// shoulder first: in full once its tightest radius is (1 + 1 / gain) times the bend's, read from
+// `hold` behind the car to `reach` ahead, moved over at this rate per second.
+const TRAFFIC_SHOULDER_SHIFT = 18;
+const TRAFFIC_SHOULDER_GAIN = 4;
+const TRAFFIC_SHOULDER_REACH = 110;
+const TRAFFIC_SHOULDER_HOLD = 36;
+const TRAFFIC_SHOULDER_RATE = 2;
+const TRAFFIC_SCAN_STEP = 12;
+const TRAFFIC_BEND_SPAN = 18;
+const TRAFFIC_TURN_USE = 0.8;
+const TRAFFIC_BRAKE_USE = 0.6;
+const TRAFFIC_MIN_SPEED = 30;
+
+/** The point `d` wu along the main road (dir ±1) from progress `t`, `lane` wu off its centre. */
+function trafficLanePoint(track, t, d, dir, lane) {
+  const pts = track.spline;
+  const at = (((t + (d * dir) / track.totalLength) % 1) + 1) % 1;
+  // First sample at or past `at` (past the last one the road closes on sample 0).
+  let lo = 0;
+  let hi = pts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid].t < at) lo = mid + 1;
+    else hi = mid;
+  }
+  const b = pts[lo % pts.length];
+  const a = pts[(lo - 1 + pts.length) % pts.length];
+  const span = (b.t - a.t + 1) % 1;
+  const f = span > 1e-9 ? ((at - a.t + 1) % 1) / span : 0;
+  const mix = (ka, kb) => ka + (kb - ka) * f;
+  return {
+    x: mix(a.x + a.nx * lane, b.x + b.nx * lane),
+    y: mix(a.y + a.ny * lane, b.y + b.ny * lane),
+  };
+}
+
+/**
+ * How far along the road from progress `t` lane-locked traffic aims: where its lane is the look-ahead
+ * away from the car. On the inside of a tight bend the lane is much shorter than the road, so this
+ * reaches round the bend and the car turns in early instead of running wide across the centre.
+ */
+function trafficLook(racer, track, t, dir, lane) {
+  const look = clamp(TRAFFIC_LOOK_BASE + racer.speed * TRAFFIC_LOOK_GAIN, TRAFFIC_LOOK_BASE, TRAFFIC_LOOK_MAX);
+  let d = look;
+  while (d < look * 3) {
+    const p = trafficLanePoint(track, t, d, dir, lane);
+    if (Math.hypot(p.x - racer.x, p.y - racer.y) >= look) break;
+    d += 3;
+  }
+  return d;
+}
+
+/** The lane traffic wants now: its own, or further over when a bend inside it is too tight for the car. */
+function trafficLaneWanted(racer, track, t, dir, lane, surf) {
+  const opts = { isRain: Boolean(track.isRain) };
+  const v = minRadiusSpeed(racer.spec, surf, opts);
+  const yaw = fullLockYawRate(racer.spec, surf, v, opts);
+  if (!(yaw > 1e-3)) return lane;
+  const side = Math.sign(lane);
+  let kappa = 0;
+  for (let d = -TRAFFIC_SHOULDER_HOLD; d <= TRAFFIC_SHOULDER_REACH; d += TRAFFIC_SCAN_STEP) {
+    const a = track.sampleAtT(t + ((d - TRAFFIC_BEND_SPAN) * dir) / track.totalLength);
+    const b = track.sampleAtT(t + ((d + TRAFFIC_BEND_SPAN) * dir) / track.totalLength);
+    // Positive when the road turns toward this lane's side.
+    const toward = dir * side * (Math.cos(b.heading) * a.nx + Math.sin(b.heading) * a.ny);
+    kappa = Math.max(kappa, toward / (2 * TRAFFIC_BEND_SPAN));
+  }
+  return lane + side * TRAFFIC_SHOULDER_SHIFT * clamp(((v / yaw) * kappa - 1) * TRAFFIC_SHOULDER_GAIN, 0, 1);
+}
+
+/** The speed lane-locked traffic may hold now and still take every bend of its lane ahead. */
+function trafficLaneSpeed(racer, track, t, dir, lane, surf) {
+  const opts = { isRain: Boolean(track.isRain) };
+  const spec = racer.spec;
+  const floor = Math.max(TRAFFIC_MIN_SPEED, minRadiusSpeed(spec, surf, opts));
+  const aBrake = TRAFFIC_BRAKE_USE * Math.max(20, estimateBrakingDecel(spec, racer.speed, { surface: surf, handlingFactor: spec.handlingFactor ?? 1, ...opts }));
+  const reach = (racer.speed * racer.speed) / (2 * aBrake) + TRAFFIC_LOOK_MAX;
+  let allowed = Infinity;
+  for (let d = 0; d <= reach; d += TRAFFIC_SCAN_STEP) {
+    const p = trafficLanePoint(track, t, d - TRAFFIC_BEND_SPAN, dir, lane);
+    const q = trafficLanePoint(track, t, d, dir, lane);
+    const r = trafficLanePoint(track, t, d + TRAFFIC_BEND_SPAN, dir, lane);
+    const turn = Math.abs(wrapAngle(Math.atan2(r.y - q.y, r.x - q.x) - Math.atan2(q.y - p.y, q.x - p.x)));
+    const len = (Math.hypot(q.x - p.x, q.y - p.y) + Math.hypot(r.x - q.x, r.y - q.y)) / 2;
+    const vc = Math.max(floor, cornerSpeedForCurvature(spec, surf, turn / Math.max(6, len) / TRAFFIC_TURN_USE, opts));
+    allowed = Math.min(allowed, Math.sqrt(vc * vc + 2 * aBrake * Math.max(0, d - TRAFFIC_BEND_SPAN)));
+  }
+  return allowed;
+}
+
 /**
  * Score a candidate lateral lane along the active guide path (main spline or branch)
  * based on this AI car's specific stats:
@@ -2897,7 +2993,10 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     laneRate = Math.max(laneRate, 6.5 + pitNeed * 2.8);
   }
   // Outside town, traffic stays locked to its road-side lane (no free pathfinding).
-  if (worldTrafficLocked && Number.isFinite(racer.worldLane)) bestLane = racer.worldLane;
+  const trafficLane = worldTrafficLocked && Number.isFinite(racer.worldLane) ? racer.worldLane : null;
+  const trafficDir = racer.worldReverse ? -1 : 1;
+  let trafficT = 0;
+  if (trafficLane !== null) bestLane = trafficLane;
   let tx;
   let ty;
   let planLook = 0;
@@ -2921,6 +3020,19 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       planLook = Math.max(lookFloor, planLook * 0.72);
       aim = pointAlongPlan(planInfo.plan, racer.x, racer.y, planInfo.loc, planLook);
     }
+    tx = aim.x;
+    ty = aim.y;
+  } else if (trafficLane !== null) {
+    // Pure pursuit along the lane itself, from where the car really is along the road: a far aim
+    // point cuts the inside of a bend, across the centre line into oncoming cars.
+    const c = track.findClosestSpline(racer.x, racer.y, racer.splineIdx).point;
+    trafficT = c.t + ((racer.x - c.x) * Math.cos(c.heading) + (racer.y - c.y) * Math.sin(c.heading)) / track.totalLength;
+    const want = trafficLaneWanted(racer, track, trafficT, trafficDir, trafficLane, driveSurfaceFor(track, racer.surface));
+    ai.currentLane += (want - ai.currentLane) * Math.min(1, TRAFFIC_SHOULDER_RATE * dt);
+    const lane = ai.currentLane;
+    const look = trafficLook(racer, track, trafficT, trafficDir, lane);
+    const aim = trafficLanePoint(track, trafficT, look, trafficDir, lane);
+    aimAt = (frac) => ({ ...trafficLanePoint(track, trafficT, look * frac, trafficDir, lane), nx: 0, ny: 0 });
     tx = aim.x;
     ty = aim.y;
   } else {
@@ -2969,7 +3081,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   const headingErr = wrapAngle(desiredHeading - racer.heading);
 
   let steer = clamp(headingErr * 2.85, -1, 1);
-  if (planActive && !racer.airborne && racer.speed > 20) {
+  if ((planActive || trafficLane !== null) && !racer.airborne && racer.speed > 20) {
     // Pure pursuit: the curvature that reaches the aim point, steered with the racer step's own
     // full-lock yaw rate (route-model), so the car turns as much as the line needs at any speed.
     const aimDist = Math.max(10, Math.hypot(tx - racer.x, ty - racer.y));
@@ -3120,6 +3232,19 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
         brake = Math.max(brake, clamp(0.5 + brakePointExcess / 30, 0.5, 1));
       }
     }
+    // Lane-locked traffic slows to what its own lane's bends allow, so it does not run wide.
+    if (trafficLane !== null && !racer.airborne) {
+      vAllowed = trafficLaneSpeed(racer, track, trafficT, trafficDir, trafficLane, aiSurf);
+      // ...and no faster than the turn back to its lane allows, when it is off it.
+      const kappaNow = (2 * Math.sin(Math.min(Math.abs(headingErr), Math.PI / 2))) / Math.max(10, Math.hypot(tx - racer.x, ty - racer.y));
+      vAllowed = Math.min(vAllowed, Math.max(TRAFFIC_MIN_SPEED, minRadiusSpeed(spec, aiSurf, { isRain: Boolean(track.isRain) }),
+        cornerSpeedForCurvature(spec, aiSurf, kappaNow / TRAFFIC_TURN_USE, { isRain: Boolean(track.isRain) })));
+      const over = racer.speed - vAllowed;
+      if (over > 0) {
+        throttle = 0;
+        if (over > PLAN_BRAKE_OVER) brake = Math.max(brake, clamp(0.5 + over / 30, 0.5, 1));
+      }
+    }
   }
 
   // The cornering technique for this plan (cups above Green): chosen before the turn, it takes the
@@ -3148,7 +3273,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   // On a planned line the envelope already includes the grade: the climb override only applies
   // while the car is within it.
   if ((aheadSlope > 0.08 || ai.stuckTimer > 0.2 || (approachingJump && Math.abs(headingErr) < 0.38))
-      && (!planActive || racer.speed <= vAllowed || ai.stuckTimer > 0.2)) {
+      && ((!planActive && trafficLane === null) || racer.speed <= vAllowed || ai.stuckTimer > 0.2)) {
     throttle = 1.0;
     brake = 0;
   }

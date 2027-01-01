@@ -40,6 +40,7 @@ class AuthClient {
     this.clientId = readStoredClientId();
     this.onAuthUpdate = null;
     this.onPopupBlocked = null;
+    this.onSocketClosed = null;
     this._reconnectTimer = null;
     this._reconnectDelayMs = 1000;
     this._started = false;
@@ -58,7 +59,8 @@ class AuthClient {
     this._closeLoginPopup();
   }
 
-  connect({ onAuthUpdate = null, onPopupBlocked = null } = {}) {
+  connect({ onAuthUpdate = null, onPopupBlocked = null, onSocketClosed = null } = {}) {
+    if (typeof onSocketClosed === 'function') this.onSocketClosed = onSocketClosed;
     if (typeof onAuthUpdate === 'function') this.onAuthUpdate = onAuthUpdate;
     if (typeof onPopupBlocked === 'function') this.onPopupBlocked = onPopupBlocked;
     this._started = true;
@@ -210,6 +212,7 @@ class AuthClient {
       if (this._started) {
         this._scheduleReconnect();
       }
+      if (this.onSocketClosed) this.onSocketClosed();
     });
 
     ws.addEventListener('error', () => {

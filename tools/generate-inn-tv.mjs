@@ -164,6 +164,8 @@ const FONT_BIG = {
   C: ['01111', '10000', '10000', '10000', '10000', '10000', '01111'],
   D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
   E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01111', '10000', '10000', '10011', '10001', '10001', '01111'],
   H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
   I: ['111', '010', '010', '010', '010', '010', '111'],
   L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
@@ -181,6 +183,8 @@ const FONT_SMALL = {
   A: ['010', '101', '111', '101', '101'],
   C: ['011', '100', '100', '100', '011'],
   E: ['111', '100', '110', '100', '111'],
+  F: ['111', '100', '110', '100', '100'],
+  G: ['0111', '1000', '1011', '1001', '0111'],
   H: ['101', '101', '111', '101', '101'],
   I: ['1', '1', '1', '1', '1'],
   L: ['100', '100', '100', '100', '111'],
@@ -238,6 +242,11 @@ const LOOKS = {
     sky: ['#4a5b78', '#61758f', '#7c90a8', '#98abbf', '#b5c5d4'],
     far: '#7488a2', peak: '#c9d7e4', near: '#c3d3e2', nearLight: '#e6eff7', trees: '#54727c',
     cloud: ['#dbe5ee', '#a9b9ca', '#73859c'], accent: '#3a5c8c',
+  },
+  fog: {
+    sky: ['#8e9ca8', '#a0adb7', '#b2bdc5', '#c4cdd3', '#d5dbdf'],
+    far: '#a3b0b9', peak: '#b4bfc7', near: '#7f9690', nearLight: '#95a9a3', trees: '#5f7a78',
+    cloud: ['#f4f7f8', '#d3dbe0', '#9dabb5'], accent: '#56707f',
   },
   hell: {
     sky: ['#2a0610', '#560c14', '#8c1a14', '#c83c14', '#f47a1c'],
@@ -335,6 +344,20 @@ function fallBig(layer, weather, { count, seed, front = false }) {
   }
 }
 
+const MIST = ['#eef2f4', '#dbe2e6'];
+
+/** Rolling bank of mist: solid along the middle, breaking up into dither at its top and bottom. */
+function mistBank(layer, y, half, { color = MIST[0], x0 = 0, x1 = layer.w, wave = 2, phase = 0, dense = 1 } = {}) {
+  for (let py = Math.floor(y - half - wave); py <= y + half + wave; py++) {
+    for (let px = x0; px < x1; px++) {
+      const mid = y + Math.sin(px * 0.09 + phase) * wave;
+      const ends = Math.min(1, (px - x0 + 1) / 14, (x1 - px) / 14);
+      const cover = (1 - Math.abs(py - mid) / half) * 1.6 * dense * (x0 > 0 || x1 < layer.w ? ends : 1);
+      if (cover > BAYER[(py & 3) * 4 + (px & 3)]) layer.set(px, py, color);
+    }
+  }
+}
+
 function sceneBig(weather) {
   const look = LOOKS[weather];
   const s = new Layer(INN_TV_RECT.w, INN_TV_RECT.h);
@@ -381,6 +404,15 @@ function sceneBig(weather) {
     for (const [x, w, h, lean] of [[30, 18, 30, -3], [41, 20, 42, 2], [54, 22, 48, -2], [66, 20, 40, 3], [76, 16, 28, 4]]) flame(s, x, 46, w, h, lean);
     s.over(k);
     for (const [x, w, h, lean] of [[10, 20, 26, 2], [30, 18, 18, -2], [52, 22, 28, 3], [74, 18, 20, -2], [94, 20, 26, 2], [116, 18, 18, 0], [200, 24, 34, -3], [216, 20, 24, 0]]) flame(s, x, 119, w, h, lean);
+  } else if (weather === 'fog') {
+    mistBank(s, 62, 9, { color: MIST[1], phase: 1, dense: 0.8 });
+    mistBank(s, 82, 10, { phase: 2.4 });
+    mistBank(s, 104, 11, { color: MIST[1], phase: 4 });
+    cloudBig(s, ICON[0], ICON[1], look.cloud);
+    const bars = new Layer(s.w, s.h);
+    for (const [x0, x1, y] of [[18, 72, 62], [30, 86, 71], [22, 66, 80]]) bars.limb(x0, y, x1, y, 2.2, '#ffffff');
+    bars.outline('#5b6d7a', 1.5);
+    s.over(bars);
   } else {
     fallBig(s, weather, { count: { rain: 90, storm: 120, snow: 60, snowstorm: 130 }[weather], seed: 7 });
     if (weather === 'storm') boltBig(s, 48, 46);
@@ -636,6 +668,11 @@ function drawBig(weather, label) {
   reporterBig(s, weather);
   const front = { rain: 14, storm: 26, snow: 16, snowstorm: 46, hell: 30 }[weather];
   if (front) fallBig(s, weather, { count: front, seed: 23, front: true });
+  if (weather === 'fog') {
+    // Mist drifts in front of the reporter, below the face.
+    mistBank(s, 112, 9, { phase: 0.6 });
+    mistBank(s, 97, 4, { color: MIST[1], x0: 128, x1: 219, phase: 2, dense: 0.7 });
+  }
   captionBig(s, weather, label);
   return s;
 }
@@ -649,6 +686,7 @@ const HEADS_43 = {
   clear: ['..hhhhh..', '.hhHHhhh.', '.hsssssh.', '.sKKKKKs.', '.sKKsKKd.', '.sssdssd.', '..hhhhd..', '..swwsd..', '...ssd...'],
   rain: ['..hhhhh..', '.hhHHhhh.', '.hsssssh.', '.ssssssd.', '.sKssKsd.', '.sssdssd.', '..hhhhd..', '..swwsd..', '...ssd...'],
   storm: ['..hhhhhhh', '.hhHHhhhhh', '.hsssshhh', '.sWWsWWdh', '.sWKsWKd.', '.sssdssd.', '..hhhhd..', '..smmsd..', '...ssd...'],
+  fog: ['..hhhhh..', '.hhHHhhh.', '.hsssssh.', '.ssssssd.', '.sKssKsd.', '.sssdssd.', '..hhhhd..', '..swwsd..', '...ssd...'],
   snow: ['...ccc...', '..bbbbB..', '.bbbbbBB.', '.ccccccc.', '.sKssKsd.', '.rssdsrd.', '..hhhhd..', '..swwsd..', '...ssd...'],
   snowstorm: ['..wwwww..', '.ppppppP.', 'pcccccccP', 'pcssssscP', 'pcKKsKKcP', 'pcssdsscP', 'pcwwwwwcP', 'pccsmscPP', '.pcccccP.'],
   hell: ['.f.fy.f..', '.fyyyyff.', '.hhhhhhh.', '.sWWsWWd.', '.sWKsWKd.', '.sssdssd.', '..hhhhd..', '..smmsd..', '...ssd...'],
@@ -731,7 +769,8 @@ function icon43(layer, weather) {
     }
     const flakes = { snow: [[6, 13], [12, 16], [17, 13]], snowstorm: [[5, 13], [18, 13]] }[weather] || [];
     i.sprite(5, 3, CLOUD_43, { l, m, d });
-    i.outline(weather === 'snow' ? '#2f5f94' : INK);
+    if (weather === 'fog') for (const [x, y, w] of [[4, 12, 14], [7, 16, 15], [5, 20, 11]]) i.rect(x, y, w, 2, '#ffffff');
+    i.outline({ snow: '#2f5f94', fog: '#4f6270' }[weather] || INK);
     for (const [x, y] of flakes) i.sprite(x, y, ['.bwb.', 'wbwbw', 'bwwwb', 'wbwbw', '.bwb.'], { w: '#ffffff', b: '#2f66a8' });
   }
   layer.over(i);
@@ -759,10 +798,12 @@ function draw43(weather, label) {
   s.rect(0, 25, 53, 12, look.near);
   for (const [x, y] of [[0, 18], [18, 19], [23, 17], [44, 19], [48, 17]]) s.sprite(x, y, PINE_43, { t: look.trees });
   if (weather === 'hell') for (const x of [3, 10, 17, 24, 50]) s.sprite(x - 2, 23, ['..f..', '.ff.f', 'ffyff', 'fyyyf', 'yyyyy'], { f: '#ff5a1e', y: '#ffd83c' });
+  if (weather === 'fog') for (const [y, phase] of [[16, 0], [24, 2]]) mistBank(s, y, 3, { color: MIST[1], wave: 1, phase, dense: 0.7 });
   fall43(s, weather, { rain: 34, storm: 34, snow: 30, snowstorm: 60 }[weather] || 0, 5);
   icon43(s, weather);
   reporter43(s, weather);
   fall43(s, weather, { rain: 5, storm: 8, snow: 5, snowstorm: 16, hell: 9 }[weather] || 0, 11);
+  if (weather === 'fog') mistBank(s, 26, 2.5, { wave: 1, phase: 1 });
   s.rect(0, FLOOR_43, 53, 9, look.accent);
   s.rect(0, FLOOR_43, 53, 1, GOLD);
   const x = Math.round((53 - textWidth(FONT_SMALL, label, 1)) / 2);

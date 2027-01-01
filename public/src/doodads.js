@@ -29,7 +29,7 @@ export const LIGHT_ACTIONS = Object.freeze(['turnOn', 'turnOff', 'toggle']);
 export const SOUND_ACTIONS = Object.freeze(['play', 'stop', 'loopOn', 'loopOff', 'toggleLoop']);
 export const WEATHER_ACTIONS = Object.freeze(['setWeather']);
 export const CAMERA_EASINGS = Object.freeze(['linear', 'easeIn', 'easeOut', 'easeInOut']);
-export const WEATHER_IDS = Object.freeze(['clear', 'rain', 'storm', 'snow', 'snowstorm', 'night', 'hell']);
+export const WEATHER_IDS = Object.freeze(['clear', 'rain', 'storm', 'snow', 'snowstorm', 'fog', 'night', 'hell']);
 
 export const CAMERA_DEFAULTS = Object.freeze({
   x: 512,

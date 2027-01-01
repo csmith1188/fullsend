@@ -601,6 +601,9 @@ export class CanvasMenuUI {
     if (key === 'storm') {
       return { label: 'STORM', w: 68, bg: '#14182c', border: '#9eb0e8', color: '#d5defc' };
     }
+    if (key === 'fog') {
+      return { label: 'FOG', w: 50, bg: '#2a3038', border: '#b4bec8', color: '#e4eaf0' };
+    }
     if (key === 'rain' || key === 'wet' || (!key && isWet)) {
       return { label: 'WET', w: 50, bg: '#0c233c', border: COL.cyan, color: '#7ee8ff' };
     }
@@ -3629,8 +3632,8 @@ export class CanvasMenuUI {
     const options = (modal && Array.isArray(modal.options)) ? modal.options : [];
 
     const btnW = 420;
-    const btnH = 60;
-    const btnGap = 12;
+    const btnH = 56;
+    const btnGap = 8;
     const backH = 44;
     const fw = 480;
     const fh = 104 + options.length * btnH + Math.max(0, options.length - 1) * btnGap + backH + 40;
@@ -5194,7 +5197,7 @@ export class CanvasMenuUI {
     ctx.restore();
   }
 
-  /** Small ink-style forecast icon centered at (cx, cy), about `s` px wide: sun, rain cloud, storm, snow, or Hell. */
+  /** Small ink-style forecast icon centered at (cx, cy), about `s` px wide: sun, rain cloud, storm, snow, fog, or Hell. */
   _drawCalendarWeatherIcon(ctx, kind, cx, cy, s) {
     ctx.save();
     ctx.lineCap = 'round';
@@ -5266,6 +5269,27 @@ export class CanvasMenuUI {
         ctx.lineTo(x, y + s * 0.16);
         ctx.moveTo(x - s * 0.07, y + s * 0.08);
         ctx.lineTo(x + s * 0.07, y + s * 0.08);
+        ctx.stroke();
+      }
+    } else if (kind === 'fog') {
+      // Pale cloud sitting on three staggered bars of mist.
+      const cy0 = cy - s * 0.12;
+      ctx.fillStyle = '#c3ccd4';
+      ctx.strokeStyle = '#5c6874';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx - s * 0.22, cy0 + s * 0.02, s * 0.18, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.arc(cx - s * 0.02, cy0 - s * 0.12, s * 0.25, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.arc(cx + s * 0.25, cy0 + s * 0.02, s * 0.18, Math.PI * 1.5, Math.PI * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#7d8a97';
+      ctx.lineWidth = Math.max(1.5, s * 0.09);
+      for (const [dx, dy, half] of [[-0.06, 0.32, 0.34], [0.08, 0.46, 0.32], [-0.08, 0.6, 0.24]]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + (dx - half) * s, cy0 + dy * s);
+        ctx.lineTo(cx + (dx + half) * s, cy0 + dy * s);
         ctx.stroke();
       }
     } else if (kind === 'snow') {

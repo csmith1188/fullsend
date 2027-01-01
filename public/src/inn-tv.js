@@ -4,7 +4,7 @@
 import { EVENING_HOUR, forecastWeatherId, isOvernightHour } from './career-calendar.js';
 
 /** Every weather a career day can have (Night is Practice only). One picture each, per menu size. */
-export const INN_TV_WEATHERS = Object.freeze(['clear', 'rain', 'storm', 'snow', 'snowstorm', 'hell']);
+export const INN_TV_WEATHERS = Object.freeze(['clear', 'rain', 'storm', 'snow', 'snowstorm', 'fog', 'hell']);
 
 /** Screen in the 1683x935 bar picture: crt.overlayBounds in assets/fullsend-bar-layout.json. */
 export const INN_TV_RECT = Object.freeze({ x: 747, y: 130, w: 219, h: 150 });

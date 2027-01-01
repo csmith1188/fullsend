@@ -13,11 +13,11 @@ Commands change **your own save only**. The server checks teacher permission for
 | `DATE 7/4 [year]` | Sets the date. Year 1 is the first career year. Dates past the July 31 deadline soft-lock the career, the same as normal play |
 | `DAY [N]` / `DAY -N` | Ends N days (1–60) the normal way, so FaceSpace sales and shipments still happen. A negative N goes back up to 60 days; this only moves the date and undoes nothing. Refused if it would land before June 1, year 1 or after July 31, year 2 (use `DATE` to go past the deadline) |
 | `MONEY 5000` / `MONEY +500` / `MONEY -500` | Sets or adjusts cash |
-| `WEATHER` | Rerolls the forecast for today and the next 7 days, using the normal rain, snow, and storm odds, and prints the result. Today can come up the same again |
-| `WEATHER STORM` / `WEATHER RAIN` / `WEATHER SNOW` / `WEATHER SNOWSTORM` / `WEATHER HELL` / `WEATHER CLEAR` | Sets today's weather and applies it immediately to the current drive, including Cedar Valley, Practice, and a local Contest, Tournament, or Time Trial already under way |
+| `WEATHER` | Rerolls the forecast for today and the next 7 days, using the normal rain, snow, storm, and fog odds, and prints the result. Today can come up the same again |
+| `WEATHER STORM` / `WEATHER RAIN` / `WEATHER SNOW` / `WEATHER SNOWSTORM` / `WEATHER FOG` / `WEATHER HELL` / `WEATHER CLEAR` | Sets today's weather and applies it immediately to the current drive, including Cedar Valley, Practice, and a local Contest, Tournament, or Time Trial already under way |
 | `UNLOCK` | Clears the career soft-lock |
 | `TIMESCALE N` | Sets how fast the open-world clock runs, in in-game minutes per real second (default 2; `0` pauses it). Lasts until the page reloads |
-| `PRACTICE <map> [weather]` | Starts Practice on that map with your active build. Weather is `clear`, `rain`, `storm`, `snow`, `snowstorm`, `night` or `hell`; without it, the weather on screen is kept. `PRACTICE LIST` prints every map |
+| `PRACTICE <map> [weather]` | Starts Practice on that map with your active build. Weather is `clear`, `rain`, `storm`, `snow`, `snowstorm`, `fog`, `night` or `hell`; without it, the weather on screen is kept. `PRACTICE LIST` prints every map |
 | `TIMETRIAL <map>` / `TT <map>` | Starts a Time Trial on that map |
 | `CONTEST <map> [LOW\|STD\|HIGH]` | Starts a Contest on that map, on any day and at any time. The class is STD if you leave it out |
 | `CONTEST <cup> [LOW\|STD\|HIGH]` | The same, on that cup's map for today (the cup's first map on a Saturday) |

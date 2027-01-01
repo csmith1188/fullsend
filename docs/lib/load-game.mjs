@@ -79,6 +79,8 @@ export async function loadGame() {
       ai,
       trace,
       mapChunks,
+      fog,
+      calendar,
     ] = await Promise.all([
       gameImport('config.js'),
       gameImport('parts-data.js'),
@@ -103,6 +105,8 @@ export async function loadGame() {
       gameImport('ai.js'),
       gameImport('ai/trace.js'),
       gameImport('map-chunks.js'),
+      gameImport('fog-look.js'),
+      gameImport('career-calendar.js'),
     ]);
 
     const mods = { config, parts, physics, worldStep, trackData, pg, route, readout, templates };
@@ -131,6 +135,8 @@ export async function loadGame() {
       ai,
       trace,
       mapChunks,
+      fog,
+      calendar,
       mods,
       runScenario,
       SCENARIOS,

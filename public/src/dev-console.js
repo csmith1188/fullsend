@@ -11,7 +11,7 @@ export const DEV_CONSOLE_HELP = [
   'DATE 7/4 [YEAR]      set the calendar date (year 1 = first career year)',
   'DAY [N] | DAY -N     end N days with normal processing, or go back N days',
   'MONEY 5000 | +500    set or adjust cash',
-  'WEATHER [STORM|RAIN|SNOW|SNOWSTORM|HELL|CLEAR]  reroll the forecast, or set today now',
+  'WEATHER [STORM|RAIN|SNOW|SNOWSTORM|FOG|HELL|CLEAR]  reroll the forecast, or set today now',
   'UNLOCK               clear the career soft-lock',
   'TIMESCALE N          open-world minutes per real second (0 pauses; this session)',
   'PRACTICE <MAP> [WEATHER]   free run on a map; PRACTICE LIST for maps',

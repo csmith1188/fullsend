@@ -13,7 +13,7 @@ import { makeDefaultCareer } from '../public/src/career-calendar.js';
 const root = path.resolve(import.meta.dirname, '..');
 const FLAGS = {
   clear: {}, rain: { rain: true }, storm: { rain: true, storm: true }, snow: { rain: true, snow: true },
-  snowstorm: { rain: true, storm: true, snow: true }, hell: { hell: true },
+  snowstorm: { rain: true, storm: true, snow: true }, fog: { fog: true }, hell: { hell: true },
 };
 const careerAt = (weather, hour, minute = 0) => {
   const career = { ...makeDefaultCareer(), hour, minute };

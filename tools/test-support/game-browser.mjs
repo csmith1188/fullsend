@@ -70,6 +70,8 @@ export async function startGameServer({ root = ROOT, guest = false, api = null }
   app.use('/api', (req, res) => {
     if (guest) return res.status(401).json({ error: 'Authentication required' });
     if (req.method === 'GET' && req.path === '/player') return res.json(save);
+    // The connection check: without these the page would go back to the start screen.
+    if (req.path === '/ping' || req.path === '/career/location') return res.json({ ok: true });
     return res.status(503).json({ error: 'Not available in this test' });
   });
   const server = http.createServer(app);

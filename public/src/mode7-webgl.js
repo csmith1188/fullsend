@@ -15,6 +15,7 @@ import { Mode7Renderer } from './mode7.js';
 import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { trailerWorldPose } from './physics.js';
 import { scatter01, snowCoverSheet } from './weather-look.js';
+import { withFog, fogOf, fogAt, fogShadow, fogSkyBands } from './fog-look.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTextureVersion } from './structure-textures.js';
 import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
@@ -230,6 +231,7 @@ uniform float uIsHell;
 uniform float uAmbient;
 uniform float uFogStart;
 uniform float uFogRange;
+uniform float uFogMax;
 uniform vec3 uFogColor;
 
 ${HEADLIGHT_GLSL}
@@ -400,7 +402,7 @@ void main() {
   col = min(col, vec3(1.0));
 
   if (hitZ > uFogStart) {
-    float fog = min(0.88, (hitZ - uFogStart) / uFogRange);
+    float fog = min(uFogMax, (hitZ - uFogStart) / uFogRange);
     col = mix(col, uFogColor, fog);
   }
 
@@ -476,7 +478,7 @@ uniform vec3 uCamPos;
 uniform vec4 uCamBasis; // fx, fy, rx, ry
 uniform vec4 uProj;     // vpW, vpH, focalX, focalY
 uniform vec2 uProj2;    // horizonY, fovScale
-uniform vec2 uFog;      // fogStart, fogRange
+uniform vec3 uFog;      // fogStart, fogRange, fogMax
 
 out vec2 vUV;
 out vec3 vNormal;
@@ -497,7 +499,7 @@ void main() {
   vUV = aUV;
   vNormal = aNormal;
   vWorld = aPos;
-  vFog = clamp((z - uFog.x) / uFog.y, 0.0, 0.88);
+  vFog = clamp((z - uFog.x) / uFog.y, 0.0, uFog.z);
 }
 `;
 
@@ -836,7 +838,8 @@ export class WebGLMode7Renderer {
     gl.uniform4f(this.sLoc.uCamBasis, fx, fy, -fy, fx);
     gl.uniform4f(this.sLoc.uProj, vpW, vpH, focalX, focalY);
     gl.uniform2f(this.sLoc.uProj2, horizonY, MODE7.fovScale);
-    gl.uniform2f(this.sLoc.uFog, MODE7.fogStart, MODE7.fogEnd - MODE7.fogStart);
+    const viewFog = fogOf(weatherMode);
+    gl.uniform3f(this.sLoc.uFog, viewFog.start, viewFog.range, viewFog.max);
     gl.uniform1f(this.sLoc.uAmbient, weatherMode.ambient);
     gl.uniform3f(this.sLoc.uFogColor, fogR, fogG, fogB);
     gl.uniform3f(this.sLoc.uLightDir, STRUCTURE_LIGHT[0], STRUCTURE_LIGHT[1], STRUCTURE_LIGHT[2]);
@@ -885,6 +888,7 @@ export class WebGLMode7Renderer {
       uAmbient: gl.getUniformLocation(tp, 'uAmbient'),
       uFogStart: gl.getUniformLocation(tp, 'uFogStart'),
       uFogRange: gl.getUniformLocation(tp, 'uFogRange'),
+      uFogMax: gl.getUniformLocation(tp, 'uFogMax'),
       uFogColor: gl.getUniformLocation(tp, 'uFogColor'),
       uColorTex: gl.getUniformLocation(tp, 'uColorTex'),
       uHeightWaterTex: gl.getUniformLocation(tp, 'uHeightWaterTex'),
@@ -1600,11 +1604,11 @@ export class WebGLMode7Renderer {
     }
 
     const weatherMode = applyLightningFlash(
-      blendDaylight(
+      withFog(blendDaylight(
         getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
         options ? options.daylight : null,
         options && options.moonIllumination
-      ),
+      ), options && options.morningFog),
       options && options.lightningFlash
     );
     const isRain = weatherMode.isRain;
@@ -1724,6 +1728,22 @@ export class WebGLMode7Renderer {
       gl.disable(gl.BLEND);
     }
     this._flushQuads();
+    const skyBands = fogSkyBands(fogOf(weatherMode), horizonY, vpH);
+    if (skyBands.length) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      for (const band of skyBands) {
+        this._pushQuad(
+          this.whiteTex,
+          -1.0, 1.0 - (band.y0 / vpH) * 2.0, 1.0, 1.0 - (band.y1 / vpH) * 2.0, 0.999,
+          0, 0, 1, 1,
+          fogR, fogG, fogB, band.alpha,
+          1.0, 0.0, 0.0, 0.0
+        );
+      }
+      this._flushQuads();
+      gl.disable(gl.BLEND);
+    }
 
     // -----------------------------------------------------------------------
     // 2. GPU Heightfield Mode 7 Terrain (writes hardware depth buffer)
@@ -1770,8 +1790,10 @@ export class WebGLMode7Renderer {
     gl.uniform1f(this.tLoc.uIsIce, (weatherMode.id === 'snow' || weatherMode.id === 'snowstorm') ? 1.0 : 0.0);
     gl.uniform1f(this.tLoc.uIsHell, weatherMode.id === 'hell' ? 1.0 : 0.0);
     gl.uniform1f(this.tLoc.uAmbient, weatherMode.ambient);
-    gl.uniform1f(this.tLoc.uFogStart, MODE7.fogStart);
-    gl.uniform1f(this.tLoc.uFogRange, MODE7.fogEnd - MODE7.fogStart);
+    const viewFog = fogOf(weatherMode);
+    gl.uniform1f(this.tLoc.uFogStart, viewFog.start);
+    gl.uniform1f(this.tLoc.uFogRange, viewFog.range);
+    gl.uniform1f(this.tLoc.uFogMax, viewFog.max);
     gl.uniform3f(this.tLoc.uFogColor, fogR, fogG, fogB);
 
     const spotCount = spotlights.length;
@@ -1905,8 +1927,7 @@ export class WebGLMode7Renderer {
     const gl = this.gl;
     const ambient = weatherMode.ambient;
     const spotCount = spotlights.length;
-    const fogStart = MODE7.fogStart;
-    const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const viewFog = fogOf(weatherMode);
     const lampNight = lightPostNightLevel(weatherMode);
 
     const camX = camera.x;
@@ -2170,7 +2191,7 @@ export class WebGLMode7Renderer {
     for (const marks of [poiMarkers, vehicleFx]) {
       if (!marks) continue;
       marks.forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, (q) => {
-        const fog = q.z > fogStart ? Math.min(0.88, (q.z - fogStart) / fogRange) : 0;
+        const fog = fogAt(viewFog, q.z);
         const spot = spotCount > 0 ? this._evalSpotlightAt(q.wx, q.wy, spotlights) : null;
         const shade = Math.min(1, Math.max(q.minLight, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0)));
         this._pushQuadPts(
@@ -2204,7 +2225,7 @@ export class WebGLMode7Renderer {
           toNdcY(item.sy + half),
           ndcZ,
           0, 0, 1, 1,
-          rgb[0], rgb[1], rgb[2], item.alpha * 0.85,
+          rgb[0], rgb[1], rgb[2], item.alpha * 0.85 * fogShadow(viewFog, item.z),
           1.0, 0.0, 0.0, 0.0
         );
       } else if (item.kind === 'boulder') {
@@ -2224,7 +2245,7 @@ export class WebGLMode7Renderer {
           : 1;
 
         const shadowShrink = 1 / (1 + item.altitude * 0.05);
-        const shadowAlpha = clamp(0.45 * shadowShrink, 0.14, 0.45) * fadeAlpha;
+        const shadowAlpha = clamp(0.45 * shadowShrink, 0.14, 0.45) * fadeAlpha * fogShadow(viewFog, item.z);
         const shRx = dw * 0.36 * shadowShrink;
         const shRy = dh * 0.12 * shadowShrink;
         const ndcZShadow = depthFromZ(Math.max(4.01, item.z - (3.0 + item.z * 0.03)));
@@ -2240,7 +2261,7 @@ export class WebGLMode7Renderer {
           1.0, 0.0, 0.0, 0.0
         );
 
-        const bFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+        const bFog = fogAt(viewFog, item.z);
         const bSpot = spotCount > 0 ? this._evalSpotlightAt(b.x, b.y, spotlights) : null;
         const bWarm = bSpot ? bSpot.warm : 0;
         const bWhite = bSpot ? bSpot.white : 0;
@@ -2266,7 +2287,7 @@ export class WebGLMode7Renderer {
       } else if (item.kind === 'flagpole') {
         const pole = item.flagPole;
         const z = item.z;
-        const pFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
+        const pFog = fogAt(viewFog, z);
         const pSpot = spotCount > 0 ? this._evalSpotlightAt(pole.x, pole.y, spotlights) : null;
         const pWarm = pSpot ? pSpot.warm : 0;
         const pWhite = pSpot ? pSpot.white : 0;
@@ -2284,7 +2305,7 @@ export class WebGLMode7Renderer {
           toNdcX(item.sx + shR), toNdcY(item.groundSy + shR * 0.35),
           depthFromZ(Math.max(4.01, z - (3.0 + z * 0.03))),
           0, 0, 1, 1,
-          8 / 255, 10 / 255, 16 / 255, 0.38,
+          8 / 255, 10 / 255, 16 / 255, 0.38 * fogShadow(viewFog, z),
           1.0, 0.0, 0.0, 0.0
         );
         const poleZ = depthFromZ(Math.max(4.01, z - 0.6));
@@ -2349,7 +2370,7 @@ export class WebGLMode7Renderer {
       } else if (item.kind === 'lightpost') {
         const post = item.lightPost;
         const z = item.z;
-        const lFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
+        const lFog = fogAt(viewFog, z);
         const lSpot = spotCount > 0 ? this._evalSpotlightAt(post.x, post.y, spotlights) : null;
         const lWarm = lSpot ? lSpot.warm : 0;
         const lWhite = lSpot ? lSpot.white : 0;
@@ -2366,7 +2387,7 @@ export class WebGLMode7Renderer {
           toNdcX(item.sx + shR), toNdcY(item.groundSy + shR * 0.35),
           depthFromZ(Math.max(4.01, z - (3.0 + z * 0.03))),
           0, 0, 1, 1,
-          8 / 255, 10 / 255, 16 / 255, 0.38,
+          8 / 255, 10 / 255, 16 / 255, 0.38 * fogShadow(viewFog, z),
           1.0, 0.0, 0.0, 0.0
         );
         // Two-tone post (lit left, shaded right)
@@ -2450,12 +2471,12 @@ export class WebGLMode7Renderer {
             toNdcY(shadowCenterY + shRy),
             ndcZShadow,
             0, 0, 1, 1,
-            8 / 255, (isTree ? 12 : 10) / 255, (isTree ? 10 : 16) / 255, (isTree ? 0.36 : 0.42) * distAlpha,
+            8 / 255, (isTree ? 12 : 10) / 255, (isTree ? 10 : 16) / 255, (isTree ? 0.36 : 0.42) * distAlpha * fogShadow(viewFog, item.z),
             1.0, 0.0, 0.0, 0.0
           );
         }
 
-        const sFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+        const sFog = fogAt(viewFog, item.z);
         const sSpot = spotCount > 0 ? this._evalSpotlightAt(s.x, s.y, spotlights) : null;
         const sWarm = sSpot ? sSpot.warm : 0;
         const sWhite = sSpot ? sSpot.white : 0;
@@ -2508,13 +2529,13 @@ export class WebGLMode7Renderer {
               toNdcY(shadowCenterY + shRy),
               ndcZShadow,
               0, 0, 1, 1,
-              18 / 255, 12 / 255, 10 / 255, 0.78,
+              18 / 255, 12 / 255, 10 / 255, 0.78 * fogShadow(viewFog, item.z),
               1.0, 0.0, 0.0, 0.0
             );
           }
         } else {
           const shadowShrink = 1 / (1 + item.altitude * 0.045);
-          const shadowAlpha = clamp(0.48 * shadowShrink, 0.14, 0.48);
+          const shadowAlpha = clamp(0.48 * shadowShrink, 0.14, 0.48) * fogShadow(viewFog, item.z);
           const shRx = dw * 0.34 * shadowShrink;
           const shRy = dh * 0.11 * shadowShrink;
           this._pushQuad(
@@ -2548,7 +2569,7 @@ export class WebGLMode7Renderer {
             );
           }
 
-          const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+          const rFog = fogAt(viewFog, item.z);
           const spotX = isTrailer && item.worldX != null ? item.worldX : r.x;
           const spotY = isTrailer && item.worldY != null ? item.worldY : r.y;
           const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotlights) : null;

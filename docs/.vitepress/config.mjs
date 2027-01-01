@@ -81,9 +81,11 @@ export default defineConfig({
           { text: 'Boost', link: '/mechanics/boost' },
           { text: 'AI decision-making', link: '/mechanics/ai' },
           { text: 'Map chunks', link: '/mechanics/map-chunks' },
+          { text: 'Fog', link: '/mechanics/fog' },
           { text: 'Trigger gates and doodads', link: '/mechanics/doodads' },
           { text: 'Tournament pit stop', link: '/mechanics/pit-stop' },
           { text: 'Notoriety and the Gazette', link: '/mechanics/notoriety' },
+          { text: 'Server connection', link: '/mechanics/connection' },
         ],
       },
       {

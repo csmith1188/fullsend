@@ -12,6 +12,7 @@ import { runCosmeticHook, hasRacerCapability } from './part-hooks.js';
 import { viewRollTransform } from './screen-project.js';
 import { trailerWorldPose } from './physics.js';
 import { scatter01, snowCoverSheet } from './weather-look.js';
+import { withFog, fogOf, fogAt, fogShadow, fogSkyBands } from './fog-look.js';
 import { buildStructureMesh, structureTextureFor, STRUCTURE_VERTEX_FLOATS, STRUCTURE_MESH_SLOTS } from './structures.js';
 import { getStructureTexture, getStructureTexturePixels } from './structure-textures.js';
 import { getFlagImage, flagAspect, computeFlagCloth, FLAG_POLE_VISUAL_RADIUS, FLAG_FINIAL_RADIUS } from './flag-render.js';
@@ -170,11 +171,11 @@ export class Mode7Renderer {
   render(camera, racers, particles, viewport = null, options = null) {
     const ctx = this.ctx;
     const weatherMode = applyLightningFlash(
-      blendDaylight(
+      withFog(blendDaylight(
         getWeatherMode(options && options.weather, Boolean(options && options.isRain)),
         options ? options.daylight : null,
         options && options.moonIllumination
-      ),
+      ), options && options.morningFog),
       options && options.lightningFlash
     );
     const isRain = weatherMode.isRain;
@@ -247,6 +248,11 @@ export class Mode7Renderer {
     } else if (skyTopY > 0) {
       ctx.fillStyle = weatherMode.skyTopFill;
       ctx.fillRect(0, 0, vpW, skyTopY);
+    }
+    const [hazeR, hazeG, hazeB] = weatherMode.fogColor || MODE7.fogColor;
+    for (const band of fogSkyBands(fogOf(weatherMode), horizonY, vpH)) {
+      ctx.fillStyle = `rgba(${hazeR}, ${hazeG}, ${hazeB}, ${band.alpha.toFixed(3)})`;
+      ctx.fillRect(0, band.y0, vpW, band.y1 - band.y0);
     }
 
     // 2. Heightmap-displaced Mode 7 terrain projection (+ self-levelling flat water planes + headlights)
@@ -514,11 +520,11 @@ export class Mode7Renderer {
     const depthBuf = this.depthBuffer;
     const ambient = weatherMode.ambient;
     const fogCol = weatherMode.fogColor || MODE7.fogColor;
-    const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const viewFog = fogOf(weatherMode);
     const px = [0, 0, 0, 0];
     const py = [0, 0, 0, 0];
     marks.forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, (q) => {
-      const fog = q.z > MODE7.fogStart ? Math.min(0.88, (q.z - MODE7.fogStart) / fogRange) : 0;
+      const fog = fogAt(viewFog, q.z);
       const spot = spotlights && spotlights.length ? this._evalSpotlightAt(q.wx, q.wy, spotlights) : null;
       const lit = Math.min(1, Math.max(q.minLight, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0))) * (1 - fog);
       const r = q.rgb[0] * lit + fogCol[0] * fog;
@@ -707,8 +713,7 @@ export class Mode7Renderer {
     const rx = -fy;
     const ry = fx;
 
-    const fogStart = MODE7.fogStart;
-    const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const { start: fogStart, range: fogRange, max: fogMax } = fogOf(wm);
     const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
     const halfW = vpW * 0.5;
     const maxH = (this.assets.trackHeight && this.assets.trackHeight.maxHeight) || MAX_TERRAIN_HEIGHT;
@@ -871,7 +876,7 @@ export class Mode7Renderer {
 
           if (z > fogStart) {
             let fog = (z - fogStart) / fogRange;
-            if (fog > 0.88) fog = 0.88;
+            if (fog > fogMax) fog = fogMax;
             const invFog = 1 - fog;
             r = r * invFog + fogR * fog;
             g = g * invFog + fogG * fog;
@@ -934,8 +939,7 @@ export class Mode7Renderer {
     const ambient = wm.ambient;
     const spotCount = spotlights ? spotlights.length : 0;
     const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
-    const fogStart = MODE7.fogStart;
-    const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const { start: fogStart, range: fogRange, max: fogMax } = fogOf(wm);
     const out = this.terrainPixels;
     const depthBuf = this.depthBuffer;
     const stride = SCREEN_W * 4;
@@ -1072,7 +1076,7 @@ export class Mode7Renderer {
               }
             }
             if (z > fogStart) {
-              const f = Math.min(0.88, (z - fogStart) / fogRange);
+              const f = Math.min(fogMax, (z - fogStart) / fogRange);
               r += (fogR - r) * f;
               g += (fogG - g) * f;
               b += (fogB - b) * f;
@@ -1094,8 +1098,7 @@ export class Mode7Renderer {
     const ambient = wm.ambient;
     const spotList = spotlights || [];
     const spotCount = spotList.length;
-    const fogStart = MODE7.fogStart;
-    const fogRange = MODE7.fogEnd - MODE7.fogStart;
+    const viewFog = fogOf(wm);
     const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
 
     const camX = camera.x;
@@ -1369,7 +1372,7 @@ export class Mode7Renderer {
       if (item.kind === 'flagpole') {
         const pole = item.flagPole;
         const z = item.z;
-        const pFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
+        const pFog = fogAt(viewFog, z);
         const pSpot = spotCount > 0 ? this._evalSpotlightAt(pole.x, pole.y, spotList) : null;
         const pTotal = pSpot ? pSpot.total : 0;
         const pShade = Math.min(1.0, ambient + (1 - ambient) * (pTotal > 1.0 ? 1.0 : pTotal));
@@ -1447,7 +1450,7 @@ export class Mode7Renderer {
       } else if (item.kind === 'lightpost') {
         const post = item.lightPost;
         const z = item.z;
-        const lFog = z > fogStart ? Math.min(0.88, (z - fogStart) / fogRange) : 0;
+        const lFog = fogAt(viewFog, z);
         const lSpot = spotCount > 0 ? this._evalSpotlightAt(post.x, post.y, spotList) : null;
         const lTotal = lSpot ? lSpot.total : 0;
         const lShade = Math.min(1.0, ambient + (1 - ambient) * (lTotal > 1.0 ? 1.0 : lTotal));
@@ -1516,7 +1519,7 @@ export class Mode7Renderer {
         if (px >= 0 && px < vpW && py >= 0 && py < vpH) {
           if (depthBuf[px * SCREEN_H + py] < item.z - 2.0) continue;
         }
-        ctx.globalAlpha = item.alpha * 0.85;
+        ctx.globalAlpha = item.alpha * 0.85 * fogShadow(viewFog, item.z);
         ctx.fillStyle = item.color;
         const s = item.size;
         ctx.fillRect(item.sx - s * 0.5, item.sy - s * 0.5, s, s);
@@ -1595,7 +1598,7 @@ export class Mode7Renderer {
 
         // Ground shadow beneath boulder
         const shadowShrink = 1 / (1 + item.altitude * 0.05);
-        const shadowAlpha = clamp(0.45 * shadowShrink, 0.14, 0.45);
+        const shadowAlpha = clamp(0.45 * shadowShrink, 0.14, 0.45) * fogShadow(viewFog, item.z);
         ctx.fillStyle = `rgba(8, 10, 16, ${shadowAlpha.toFixed(2)})`;
         ctx.beginPath();
         ctx.ellipse(
@@ -1610,7 +1613,7 @@ export class Mode7Renderer {
         ctx.fill();
 
         const srcX = (b.variant % bSheet.frames) * bSheet.frameW;
-        const bFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+        const bFog = fogAt(viewFog, item.z);
         const bSpot = spotCount > 0 ? this._evalSpotlightAt(b.x, b.y, spotList) : null;
         const bWarm = bSpot ? bSpot.warm : 0;
         const bWhite = bSpot ? bSpot.white : 0;
@@ -1719,7 +1722,8 @@ export class Mode7Renderer {
 
         // Ground shadow beneath static boulders and trees
         if (!isGrass) {
-          ctx.fillStyle = isTree ? 'rgba(8, 12, 10, 0.36)' : 'rgba(8, 10, 16, 0.42)';
+          const shadowFog = fogShadow(viewFog, item.z);
+          ctx.fillStyle = isTree ? `rgba(8, 12, 10, ${0.36 * shadowFog})` : `rgba(8, 10, 16, ${0.42 * shadowFog})`;
           ctx.beginPath();
           ctx.ellipse(
             item.sx,
@@ -1734,7 +1738,7 @@ export class Mode7Renderer {
         }
 
         const srcX = (s.variant % sheet.frames) * sheet.frameW;
-        const sFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+        const sFog = fogAt(viewFog, item.z);
         // Sprites outside the track are shaded strictly with the map; sprites inside the track
         // are lit a uniform shade if they fall within a vehicle's headlight cone.
         const sSpot = (s.inTrackZone && spotCount > 0)
@@ -1849,7 +1853,7 @@ export class Mode7Renderer {
         if (r.exploded) {
           if (r.dnfReason !== DNF_REASONS.QUIT) {
             // Charred crater / scorch mark where the SUV exploded
-            ctx.fillStyle = 'rgba(18, 12, 10, 0.78)';
+            ctx.fillStyle = `rgba(18, 12, 10, ${0.78 * fogShadow(viewFog, item.z)})`;
             ctx.beginPath();
             ctx.ellipse(item.sx, shadowCenterY, dw * 0.42, dh * 0.16, 0, 0, Math.PI * 2);
             ctx.fill();
@@ -1857,7 +1861,7 @@ export class Mode7Renderer {
         } else {
           // Ground shadow stays planted on the terrain while the SUV rises above it!
           const shadowShrink = 1 / (1 + item.altitude * 0.045);
-          const shadowAlpha = clamp(0.48 * shadowShrink, 0.14, 0.48);
+          const shadowAlpha = clamp(0.48 * shadowShrink, 0.14, 0.48) * fogShadow(viewFog, item.z);
           ctx.fillStyle = `rgba(8, 10, 16, ${shadowAlpha.toFixed(2)})`;
           ctx.beginPath();
           ctx.ellipse(
@@ -1881,7 +1885,7 @@ export class Mode7Renderer {
 
           // Draw SUV frame from 16-angle sprite sheet at true 3D elevation
           const srcX = item.frame * SPRITE_SHEET.frameW;
-          const rFog = item.z > fogStart ? Math.min(0.88, (item.z - fogStart) / fogRange) : 0;
+          const rFog = fogAt(viewFog, item.z);
           const spotX = item.isTrailer && item.worldX != null ? item.worldX : r.x;
           const spotY = item.isTrailer && item.worldY != null ? item.worldY : r.y;
           const rSpot = spotCount > 0 ? this._evalSpotlightAt(spotX, spotY, spotList) : null;
