@@ -31,6 +31,7 @@ Full Send is an SNES Mode 7-inspired arcade rallycross racer with a parts-driven
 - Bot driving: [AI](/AI)
 - Code map: [Architecture](/ARCHITECTURE)
 - Race music: [Music playback](/audio)
+- Cutscene gates and cameras: [Trigger gates and doodads](/mechanics/doodads)
 - Build, host, and agent protocol: [Development](/DEVELOPMENT)
 
 ```mermaid

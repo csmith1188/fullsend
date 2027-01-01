@@ -9,6 +9,8 @@ import { normalizeDummyCarDef } from '../../public/src/dummy-cars.js';
 import { normalizeFlagPoleDef } from '../../public/src/flag-poles.js';
 import { normalizeLightPostDef } from '../../public/src/light-posts.js';
 import { normalizeSoundEmitterDef } from '../../public/src/sound-emitters.js';
+import { copyDoodadMeta, ensureMapDoodads, normalizeCameraDef, normalizeWeatherController } from '../../public/src/doodads.js';
+import { normalizeTriggerGates } from '../../public/src/trigger-gates.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TRACK_DATA_PATH = path.join(ROOT, 'public', 'src', 'track-data.js');
@@ -232,6 +234,26 @@ function parseTopLevelProps(objSrc) {
   return props;
 }
 
+function formatBindings(bindings) {
+  if (!Array.isArray(bindings) || bindings.length === 0) return '';
+  const items = bindings.map((b) => {
+    const conds = Array.isArray(b.conditions) && b.conditions.length
+      ? `, conditions: [${b.conditions.map((c) => `{ field: ${formatString(c.field)}, op: ${formatString(c.op)}, value: ${roundNum(c.value, 2)} }`).join(', ')}]`
+      : '';
+    const settings = b.settings && Object.keys(b.settings).length
+      ? `, settings: { ${Object.entries(b.settings).map(([k, v]) => `${k}: ${typeof v === 'string' ? formatString(v) : roundNum(v, 2)}`).join(', ')} }`
+      : '';
+    return `{ gateId: ${formatString(b.gateId)}, who: ${formatString(b.who)}, output: ${formatString(b.output)}, action: ${formatString(b.action)}${conds}${settings} }`;
+  });
+  return `, bindings: [${items.join(', ')}]`;
+}
+
+function formatDoodadMeta(src, kind) {
+  const n = copyDoodadMeta(src, {}, kind);
+  const id = n.id ? `, id: ${formatString(n.id)}` : '';
+  return `${id}${formatBindings(n.bindings)}`;
+}
+
 function formatString(str) {
   return `'${String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
@@ -402,7 +424,8 @@ function formatStructures(structures, indent = '    ') {
       fields.push(`foundationHeight: ${roundNum(n.foundationHeight, 1)}`);
       fields.push(`foundationTexture: ${formatString(n.foundationTexture)}`);
     }
-    return `${indent}  { ${fields.join(', ')} },`;
+    const meta = formatDoodadMeta(s, 'structure');
+    return `${indent}  { ${fields.join(', ')}${meta} },`;
   });
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
@@ -418,7 +441,7 @@ function formatDummyCars(cars, indent = '    ') {
       `vehicle: ${formatString(n.vehicle)}`,
     ];
     if (n.color) fields.push(`color: [${n.color.join(', ')}]`);
-    return `${indent}  { ${fields.join(', ')} },`;
+    return `${indent}  { ${fields.join(', ')}${formatDoodadMeta(c, 'dummyCar')} },`;
   });
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
@@ -434,7 +457,7 @@ function formatFlagPoles(poles, indent = '    ') {
       `height: ${roundNum(n.height, 1)}`,
       `image: ${formatString(n.image)}`,
     ];
-    return `${indent}  { ${fields.join(', ')} },`;
+    return `${indent}  { ${fields.join(', ')}${formatDoodadMeta(p, 'flagPole')} },`;
   });
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
@@ -456,7 +479,7 @@ function formatLightPosts(posts, indent = '    ') {
       `lightStrength: ${roundNum(n.lightStrength, 2)}`,
       `nightOnly: ${n.nightOnly ? 'true' : 'false'}`,
     ];
-    return `${indent}  { ${fields.join(', ')} },`;
+    return `${indent}  { ${fields.join(', ')}${formatDoodadMeta(p, 'lightPost')} },`;
   });
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
@@ -471,10 +494,44 @@ function formatSoundEmitters(emitters, indent = '    ') {
       `distance: ${roundNum(n.distance, 0)}`,
       `volume: ${roundNum(n.volume, 2)}`,
       `sound: ${formatString(n.sound)}`,
+      `startOn: ${n.startOn ? 'true' : 'false'}`,
+      `looping: ${n.looping ? 'true' : 'false'}`,
     ];
-    return `${indent}  { ${fields.join(', ')} },`;
+    return `${indent}  { ${fields.join(', ')}${formatDoodadMeta(e, 'soundEmitter')} },`;
   });
   return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+function formatCameras(cameras, indent = '    ') {
+  if (!Array.isArray(cameras) || cameras.length === 0) return '[]';
+  const lines = cameras.map((c, i) => {
+    const n = normalizeCameraDef(c, `camera-${i + 1}`);
+    const fields = [
+      `id: ${formatString(n.id)}`,
+      `x: ${roundNum(n.x, 1)}`,
+      `y: ${roundNum(n.y, 1)}`,
+      `z: ${roundNum(n.z, 1)}`,
+      `angle: ${roundNum(n.angle, 4)}`,
+      `pitchY: ${roundNum(n.pitchY, 1)}`,
+    ];
+    return `${indent}  { ${fields.join(', ')}${formatBindings(n.bindings)} },`;
+  });
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+function formatTriggerGates(gates, indent = '    ') {
+  const list = normalizeTriggerGates(gates);
+  if (!list.length) return '[]';
+  const lines = list.map((g) => {
+    const pts = g.points.map((p) => `{ x: ${roundNum(p.x, 1)}, y: ${roundNum(p.y, 1)} }`).join(', ');
+    return `${indent}  { id: ${formatString(g.id)}, name: ${formatString(g.name)}, points: [${pts}] },`;
+  });
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
+function formatWeatherController(ctrl) {
+  const n = normalizeWeatherController(ctrl);
+  return `{ id: ${formatString(n.id)}${formatBindings(n.bindings)} }`;
 }
 
 /**
@@ -539,6 +596,12 @@ export function patchGameMapInTrackData(mapId, updates) {
   if (Array.isArray(updates.flagPoles)) formattedEntries.push(['flagPoles', formatFlagPoles(updates.flagPoles)]);
   if (Array.isArray(updates.lightPosts)) formattedEntries.push(['lightPosts', formatLightPosts(updates.lightPosts)]);
   if (Array.isArray(updates.soundEmitters)) formattedEntries.push(['soundEmitters', formatSoundEmitters(updates.soundEmitters)]);
+  if (Array.isArray(updates.cameras) || Array.isArray(updates.triggerGates) || updates.weatherController) {
+    ensureMapDoodads(updates);
+  }
+  if (Array.isArray(updates.cameras)) formattedEntries.push(['cameras', formatCameras(updates.cameras)]);
+  if (Array.isArray(updates.triggerGates)) formattedEntries.push(['triggerGates', formatTriggerGates(updates.triggerGates)]);
+  if (updates.weatherController) formattedEntries.push(['weatherController', formatWeatherController(updates.weatherController)]);
 
   // Apply replacements one at a time (re-parsing offsets each step keeps positions exact)
   for (const [key, formattedVal] of formattedEntries) {

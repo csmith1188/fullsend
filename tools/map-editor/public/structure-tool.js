@@ -22,6 +22,7 @@ import {
   getStructureTextureVersion,
   invalidateStructureTexture,
 } from '/shared/structure-textures.js';
+import { copyDoodadMeta } from '/shared/doodads.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -817,7 +818,7 @@ export function createStructureTool(deps) {
     // Convert any legacy ridgeAxis:'depth' entries to the canonical (rotated) form in place
     const arr = list();
     for (let i = 0; i < arr.length; i++) {
-      if (arr[i] && arr[i].ridgeAxis === 'depth') arr[i] = normalizeStructureDef(arr[i]);
+      if (arr[i] && arr[i].ridgeAxis === 'depth') arr[i] = copyDoodadMeta(arr[i], normalizeStructureDef(arr[i]), 'structure');
     }
     if (tool.selected >= arr.length) tool.selected = -1;
     tool.drag = null;

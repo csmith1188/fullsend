@@ -19,6 +19,7 @@ import {
   wrapLightAngle,
   buildLightPosts,
 } from '/shared/light-posts.js';
+import { copyDoodadMeta } from '/shared/doodads.js';
 import {
   getLightImage,
   getLightImageVersion,
@@ -775,7 +776,7 @@ export function createLightPostTool(deps) {
   /** Called after load / undo / redo replaced state.mapDef. */
   function onMapDefReplaced() {
     if (state.mapDef && Array.isArray(state.mapDef.lightPosts)) {
-      state.mapDef.lightPosts = state.mapDef.lightPosts.map((d) => normalizeLightPostDef(d));
+      state.mapDef.lightPosts = state.mapDef.lightPosts.map((d) => copyDoodadMeta(d, normalizeLightPostDef(d), 'lightPost'));
     }
     if (tool.selected >= list().length) tool.selected = -1;
     tool.drag = null;

@@ -15,6 +15,7 @@ import {
   dummyColorToHex,
   buildDummyCars,
 } from '/shared/dummy-cars.js';
+import { copyDoodadMeta } from '/shared/doodads.js';
 import { getDummyCarSpriteSheet } from '/shared/assets.js';
 
 const $ = (id) => document.getElementById(id);
@@ -509,7 +510,7 @@ export function createDummyCarTool(deps) {
   /** Called after load / undo / redo replaced state.mapDef. */
   function onMapDefReplaced() {
     if (state.mapDef && Array.isArray(state.mapDef.dummyCars)) {
-      state.mapDef.dummyCars = state.mapDef.dummyCars.map((d) => normalizeDummyCarDef(d));
+      state.mapDef.dummyCars = state.mapDef.dummyCars.map((d) => copyDoodadMeta(d, normalizeDummyCarDef(d), 'dummyCar'));
     }
     if (tool.selected >= list().length) tool.selected = -1;
     tool.drag = null;
