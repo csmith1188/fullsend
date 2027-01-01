@@ -62,6 +62,7 @@ export default defineConfig({
           { text: 'Parts', link: '/PARTS' },
           { text: 'AI', link: '/AI' },
           { text: 'Architecture', link: '/ARCHITECTURE' },
+          { text: 'Music playback', link: '/audio' },
           { text: 'Development', link: '/DEVELOPMENT' },
         ],
       },

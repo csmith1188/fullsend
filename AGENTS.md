@@ -24,6 +24,11 @@ npm run generate-tire-icons            # The 16 tire icons in public/assets/part
 npm run generate-ui43-assets           # Reduced menu images for 4:3 mode in public/assets/ui43/ (office picture, trophies, Gazette pages, dialogue portraits, part-icon sheets); re-run after changing those sources (node tools/generate-ui43-assets.mjs --check verifies)
 npm run generate-sounds                # Create the starter sound emitter loops in public/assets/sounds/ (crowd-cheer.wav, pre-race.wav; keeps existing files; --force overwrites)
 node tools/generate-engine-samples.mjs # Engine sound preview WAVs (every engine, the classic exhaust, part mixes) through the game's own synth, into tools/engine-samples/ (gitignored); --raw keeps in-game levels, --calibrate prints each profile's `level`
+node tools/vendor-spessasynth.mjs # Bundle spessasynth_lib into public/vendor/spessasynth/ (also runs on npm install)
+node tools/generate-snes-soundfont.mjs # Original SNES-inspired GM soundfont at public/assets/soundfonts/fullsend-snes.sf2
+node tools/generate-bgm-midi.mjs # Original looping race MIDI files in public/assets/bgm/midi/
+node tools/test-midi-music.mjs # MIDI music config, generated assets, soundfont load, MP3 fallback mapping
+node tools/test-midi-music-browser.mjs # Headless Chrome: MIDI synth init, playback, pause/resume/tempo/stop
 node tools/test-engine-sound.mjs       # Engine sound: every engine part has a profile, part layers mix, opt_exhaust overrides, broken parts drop out, synth finite/bounded/deterministic
 npm run map-editor                     # Standalone Map Editor (default http://127.0.0.1:3002), incl. Structures mode and Props mode (flag poles, light posts, dummy cars, sound emitters)
 npm run garage-studio                  # Launch standalone Advanced Garage Studio (default http://127.0.0.1:3004)
@@ -143,6 +148,7 @@ Zero-framework vanilla ES modules with a **dual-canvas** layout:
   - None of these are rule modules. `tools/test-support/menu-scenarios.mjs` lists the menu screens `tools/test-43-mode.mjs` opens.
 - `dialogue.js` — NPC message windows. Each conversation is one text file in `public/data/dialogue/` (`speaker:` plus pages split by blank lines or `---`; `[Name]` on its own line switches speaker). `DialogueSession` types each letter, then waits for click / Enter / Space / A. A filled speaker shows that character's full-size picture on the left behind the box (`public/assets/gfx/dialogue/`, 4:3 copies in `ui43/`). Teacher console: `DIALOGUE "Pit Girl","line 1","line 2"` (also `dailogue`), `DIALOGUE FILE pit-girl-hello`, `DIALOGUE LIST`. `tools/test-dialogue.mjs` guards parse and playback.
 - `player-store.js`, `garage.js`, `marketplace.js`, `quiz.js`, `leaderboards.js`, `online-client.js`, `gamepad.js`, `audio.js` — Domain controllers and Web Audio 16-bit synth.
+- `public/src/music-config.js`, `public/src/midi-music.js` — Race music backends. MIDI uses one SpessaSynth `WorkletSynthesizer` and a shared SF2/SF3 bank; `MUSIC_CONFIG.backend` selects MIDI or the preserved MP3 player, and MIDI falls back to MP3 if initialization fails. Audio only, not in the compat hash. See `docs/audio.md`.
 
 ---
 
