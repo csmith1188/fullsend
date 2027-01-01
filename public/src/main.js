@@ -42,7 +42,10 @@ import {
   buildRaceExtrasStash,
   simCompatHash,
 } from './race-sim.js';
-import { renderHUD, rankedRacers, renderSplitScreenHUD, renderProvingOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
+import { renderHUD, rankedRacers, renderSplitScreenHUD, renderProvingOverlay, renderEndlessOverlay, formatTime, ordinal, getMobileHudHitTargets } from './hud.js';
+import { ChunkStreamer, listEndlessChunkIds } from './chunk-streamer.js';
+import { ENDLESS_MAP } from './dev/endless-chunks.js';
+import { ENDLESS_MAP_ID, getStarterChunkDef } from './map-chunks.js';
 import {
   mobileInput,
   loadMobileSettingsFromStorage,
@@ -123,7 +126,6 @@ import {
   GAME_MINUTES_PER_REAL_SECOND,
   SPONSOR_MODAL_TEXT,
   MONTH_NAMES,
-  clockMinutes,
   weekdayIndex,
   daysInMonth,
   compareDates,
@@ -133,7 +135,7 @@ import {
   calendarHasDelivery,
   CAREER_AWAY_HEARTBEAT_MS,
 } from './career-calendar.js';
-import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR } from './world-drive.js';
+import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR, findInnSpawn, INN_LEAVE_HEADING } from './world-drive.js';
 import { makeTicketVisitContext, takeTicketLivePending } from './track-tickets.js';
 import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH, WORLD_POIS } from './world-pois.js';
 import { markPartRepaired } from './part-condition.js';
@@ -415,6 +417,7 @@ const devConsole = new DevConsole({
   },
   onLocal: (cmd, args) => {
     if (cmd === 'proving' || cmd === 'pgreset' || cmd === 'pgoverlay') return runProvingCommand(cmd, args);
+    if (cmd === 'endless' || cmd === 'endlessoverlay') return runEndlessCommand(cmd, args);
     if (cmd === 'bot' || cmd === 'addbot') return runBotCommand(args);
     if (cmd === 'dialogue' || cmd === 'dailogue' || cmd === 'dialog') return runDialogueCommand(args);
     if (cmd === 'cvar') {
@@ -762,6 +765,7 @@ function getActiveMenuSurface() {
   const m = gameState.mode;
   if (isDrivingMode(m)) return null;
   if (m === 'GARAGE_HUB') return `hub:${gameState.hubRoom || 'main'}`;
+  if (m === 'INN_HUB') return 'inn';
   if (m === 'WORLD_STOP') {
     const poiId = gameState.worldStopPoi && gameState.worldStopPoi.id;
     return `world-stop:${poiId || 'unknown'}:${gameState.worldStopEvent || 'main'}`;
@@ -1619,11 +1623,15 @@ function maybeShowSponsorModal() {
   }
 }
 
-// Morning Report: one modal per event when a new day starts at Cedar Valley Garage.
+// Morning Report: one modal per event when a new day starts at the career home (Inn after the first day).
 let morningIdx = 0;
 
+function isCareerHomeMode(mode = gameState.mode) {
+  return mode === 'GARAGE_HUB' || mode === 'INN_HUB';
+}
+
 function getPendingMorningReport() {
-  if (!isLoggedIn || gameState.mode !== 'GARAGE_HUB') return null;
+  if (!isLoggedIn || !isCareerHomeMode()) return null;
   if (sponsorModal || activeConfirm || settingsModal) return null;
   const report = playerStore.getCareer().morningReport;
   if (!report || !Array.isArray(report.events) || report.events.length === 0) return null;
@@ -1639,11 +1647,14 @@ function getPendingGazette() {
   return paper;
 }
 
+let gazetteReturnMode = 'GARAGE_HUB';
+
 function maybeOpenGazette() {
   if (dialogueOpen()) return;
   if (!getPendingGazette()) return;
-  if (gameState.mode !== 'GARAGE_HUB' && gameState.mode !== 'GAZETTE') return;
+  if (!isCareerHomeMode() && gameState.mode !== 'GAZETTE') return;
   if (gameState.mode === 'GAZETTE') return;
+  gazetteReturnMode = isCareerHomeMode() ? gameState.mode : gazetteReturnMode;
   gameState.mode = 'GAZETTE';
   gameState.gazetteView = { page: 0, slide: null, pageCount: 1, flow: null };
   syncUICanvasVisibility();
@@ -1653,7 +1664,7 @@ const GAZETTE_SLIDE_MS = 300;
 
 function closeGazette() {
   gameState.gazetteView = null;
-  gameState.mode = 'GARAGE_HUB';
+  gameState.mode = gazetteReturnMode === 'INN_HUB' ? 'INN_HUB' : 'GARAGE_HUB';
   playerStore.ackGazette().then(() => {
     maybeOpenGazette();
   }).catch((err) => {
@@ -1759,7 +1770,15 @@ async function advanceCareerDayFromUi() {
       ? 'Your sponsor sold the garage. Career locked — reset in Settings.'
       : 'A new day begins.';
     morningIdx = 0;
-    openMainMenu();
+    if (gameState.sessionMode === 'WORLD') {
+      const live = getWorldDriveLiveBuild();
+      const allBroken = collectBrokenPartUidsFromBuild(live);
+      for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
+      await persistWorldBrokenParts(allBroken);
+      await persistWorldP2BrokenParts({ keepFence: true });
+      teardownWorldToHub();
+    }
+    openCareerHome();
   } catch (err) {
     notices.garage = err.message || 'Could not advance day.';
   }
@@ -3151,6 +3170,72 @@ function openMainMenu({ reopenOnlineModal = false } = {}) {
   }
 }
 
+function careerHasInnHome() {
+  if (!isLoggedIn) return false;
+  const career = playerStore.getCareer();
+  return Boolean(career && career.innHome);
+}
+
+/**
+ * Career home after login / a new morning. A brand-new or reset career still opens the
+ * garage office; later days open the Inn. A reconnect that was still out in Cedar Valley
+ * on the same day still lands at the garage, as today.
+ */
+function openCareerHome({ reopenOnlineModal = false } = {}) {
+  if (playerStore.returnedFromOuting) {
+    const penalty = playerStore.pendingReconnectPenalty;
+    playerStore.returnedFromOuting = false;
+    if (!penalty || !penalty.advancedDay) {
+      openMainMenu({ reopenOnlineModal });
+      return;
+    }
+  }
+  if (careerHasInnHome()) openInnHome({ reopenOnlineModal });
+  else openMainMenu({ reopenOnlineModal });
+}
+
+function openInnHome({ reopenOnlineModal = false } = {}) {
+  gateAuthOpen = false;
+  gateAuthError = '';
+  maybeTriggerImmediateWreckBreakage();
+  menuUI.commitBuildNameEdit();
+  stopOnlineLobbiesPolling();
+  onlineClient.disconnect();
+  gameState.onlinePingMs = null;
+  gameState.onlineTournament = null;
+  vehicleSelectModal = null;
+  closeSettingsModal();
+  if (!reopenOnlineModal) onlineModeModal = null;
+  practiceWeatherModal = null;
+  practiceWeatherLtPendingBack = false;
+  practiceCustomMapModal = null;
+  finishData = null;
+  finishScreenSeq += 1;
+  restoreRaceExtrasAfterSession();
+  worldPoiIntegrity = null;
+  worldTimeTrialReturn = null;
+  gameState.worldStopPoi = null;
+  gameState.worldStopEvent = null;
+  gameState.mode = 'INN_HUB';
+  gameState.hubRoom = 'main';
+  menuNav.innSpot = 'leave';
+  gameState.tournament = null;
+  gameState.contest = null;
+  menuNav.titleZone = 'MODES';
+  menuNav.titleIdx = reopenOnlineModal ? 2 : 0;
+  if (reopenOnlineModal) {
+    openOnlineModeModal({ preserveIdx: true });
+  }
+  syncUICanvasVisibility();
+  maybeShowSponsorModal();
+}
+
+function openInnVisit() {
+  menuNav.innSpot = 'leave';
+  gameState.mode = 'INN_HUB';
+  syncUICanvasVisibility();
+}
+
 function setHubRoom(room, focusSpot = null) {
   gameState.mode = 'GARAGE_HUB';
   gameState.hubRoom = room;
@@ -3461,18 +3546,75 @@ function buildCalendarView() {
   };
 }
 
-/**
- * Cedar Valley Garage hub: from 6 PM on, LEAVE becomes a red END DAY / LEAVE that opens a
- * choice modal (END DAY / LEAVE / BACK).
- */
-const HUB_END_DAY_FROM_MINUTES = 18 * 60;
 let hubEndDayInFlight = false;
 
 function hubLeaveAction() {
-  if (clockMinutes(playerStore.getCareer()) >= HUB_END_DAY_FROM_MINUTES) {
-    return { label: 'END DAY / LEAVE', variant: 'danger', onClick: () => openHubEndDayModal() };
-  }
   return { label: 'LEAVE', onClick: () => openLeaveVehicleSelect() };
+}
+
+const INN_SPOT_NAV = {
+  exit: { right: ['leave'], up: ['teacher', 'settings'] },
+  leave: { left: ['exit'], up: ['settings'] },
+  teacher: { right: ['settings'], down: ['exit'] },
+  settings: { left: ['teacher'], down: ['leave'] },
+};
+
+function innSpotAvailable(key) {
+  if (key === 'teacher') return Boolean(isLoggedIn && currentUser.isTeacher);
+  return Object.prototype.hasOwnProperty.call(INN_SPOT_NAV, key);
+}
+
+function currentInnSpot() {
+  const key = menuNav.innSpot;
+  return innSpotAvailable(key) ? key : 'leave';
+}
+
+function moveInnSpot(nav) {
+  const dir = nav.up ? 'up' : nav.down ? 'down' : nav.left ? 'left' : nav.right ? 'right' : null;
+  if (!dir) return false;
+  const from = currentInnSpot();
+  const options = (INN_SPOT_NAV[from] && INN_SPOT_NAV[from][dir]) || [];
+  const next = options.find(innSpotAvailable);
+  if (!next || next === from) return false;
+  menuNav.innSpot = next;
+  return true;
+}
+
+function innFocusIdForSpot(key) {
+  if (key === 'teacher') return 'inn-teacher';
+  if (key === 'settings') return 'inn-settings';
+  return `inn-spot-${key}`;
+}
+
+function innIsVisit() {
+  return gameState.sessionMode === 'WORLD' && gameState.worldStopPoi && gameState.worldStopPoi.kind === 'inn';
+}
+
+function innLeaveAction() {
+  if (innIsVisit() && worldStopNeedsTow()) {
+    const tow = worldStopLeaveButton();
+    return { key: 'leave', label: tow.label, variant: tow.variant, onClick: () => leaveInn() };
+  }
+  return { key: 'leave', label: 'LEAVE', onClick: () => leaveInn() };
+}
+
+function innMainSpots() {
+  const leave = innLeaveAction();
+  return [
+    { key: 'exit', label: 'END DAY', variant: 'danger', onClick: () => openInnEndDayModal() },
+    leave,
+  ];
+}
+
+function openInnEndDayModal() {
+  openConfirmModal({
+    badge: 'END DAY',
+    title: 'END THE DAY?',
+    desc: 'End the day and start the next morning at the Inn.',
+    confirmLabel: 'END DAY',
+    confirmVariant: 'danger',
+    onConfirm: () => endDayFromHub(),
+  });
 }
 
 /**
@@ -3531,20 +3673,6 @@ function openUnloadBeforeLeaveModal(loaded) {
   });
 }
 
-function openHubEndDayModal() {
-  openConfirmModal({
-    badge: 'EVENING',
-    title: 'END DAY OR LEAVE?',
-    desc: 'End the day and head home, or leave the garage and keep driving Cedar Valley tonight.',
-    confirmLabel: 'END DAY',
-    confirmVariant: 'danger',
-    onConfirm: () => endDayFromHub(),
-    altLabel: 'LEAVE',
-    altVariant: 'gold',
-    onAlt: () => openLeaveVehicleSelect(),
-  });
-}
-
 async function endDayFromHub() {
   if (hubEndDayInFlight) return;
   hubEndDayInFlight = true;
@@ -3596,11 +3724,67 @@ function leaveGarageWithPlayers(build, buildIdx) {
   });
 }
 
+function morningInnPlayer1Build() {
+  const idx = playerStore.getActiveIndex();
+  const build = playerStore.getBuilds()[idx];
+  const ready = Boolean(
+    build
+    && !build.listedForSale
+    && !build.stowedIn
+    && !build.isMinivan
+    && statsForPlayerBuild(build).isRaceReady
+  );
+  if (ready) return { build, idx };
+  return { build: makeMinivanBuild(), idx: null };
+}
+
+function morningInnPlayer2Build(p1Build) {
+  const p1Id = p1Build && !p1Build.isMinivan ? p1Build.id : null;
+  const others = listDriveableLeaveBuilds(
+    playerStore.getBuilds(),
+    (b) => statsForPlayerBuild(b).isRaceReady
+  ).filter(({ build: b }) => b && b.id !== p1Id);
+  if (others.length === 0) return makeMinivanBuild();
+  return others[0].build;
+}
+
+function leaveInnMorning() {
+  const { build, idx } = morningInnPlayer1Build();
+  const p2Pick = gameState.player2Active ? morningInnPlayer2Build(build) : undefined;
+  startWorldDrive(build, idx, p2Pick, { spawn: findInnSpawn() });
+}
+
+function faceInnLeaveHeading() {
+  const heading = INN_LEAVE_HEADING;
+  const cars = [gameState.player, gameState.player2Active ? gameState.player2 : null];
+  for (const car of cars) {
+    if (!car) continue;
+    car.heading = heading;
+    car.vx = 0;
+    car.vy = 0;
+  }
+  if (gameState.player) initCameraBehindRacer(gameState.camera, gameState.player);
+  if (gameState.player2) initCameraBehindRacer(gameState.camera2, gameState.player2);
+}
+
+function leaveInn() {
+  if (innIsVisit()) {
+    if (worldStopNeedsTow()) {
+      leaveWorldStopOrTow();
+      return;
+    }
+    leaveWorldStop();
+    faceInnLeaveHeading();
+    return;
+  }
+  leaveInnMorning();
+}
+
 /**
  * Enter Cedar Valley. `resume` (from captureWorldReturn) puts the cars back where they were
  * parked before a Time Trial instead of at the garage. Resolves true once the world is live.
  */
-async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { resume = null } = {}) {
+async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { resume = null, spawn = null } = {}) {
   if (!build) return false;
   // P2's car: an explicit pick from the garage, else the car P2 already had (null = none yet).
   if (p2Pick !== undefined) worldDriveP2Build = p2Pick && p2Pick.isMinivan ? makeMinivanBuild() : (p2Pick || null);
@@ -3657,7 +3841,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
       player2Active: Boolean(gameState.player2Active && p2Build),
       seed: Math.floor(Math.random() * 0x7fffffff),
       cargoState,
-      spawn: resume ? resume.p1 : null,
+      spawn: resume ? resume.p1 : spawn,
       p2Spawn: resume ? resume.p2 : null,
       career: playerStore.getCareer(),
     });
@@ -3690,8 +3874,8 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
       if (!gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids = new Set();
     } else {
       worldClockAcc = 0;
-      // Spawn sits on the garage POI — latch so we don't immediately re-enter.
-      worldPoiLatch = 'garage';
+      // Spawn sits on the garage or Inn POI — latch so we don't immediately re-enter.
+      worldPoiLatch = spawn ? 'inn' : 'garage';
       if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.clear();
       else gameState.worldFenceBrokenUids = new Set();
     }
@@ -3709,7 +3893,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
   }
 }
 
-function returnToGarageHub() {
+function teardownWorldToHub() {
   worldClockAcc = 0;
   worldPoiLatch = null;
   worldPoiIntegrity = null;
@@ -3721,7 +3905,18 @@ function returnToGarageHub() {
   gameState.player = null;
   gameState.player2 = null;
   gameState.simState = null;
+}
+
+function returnToGarageHub() {
+  teardownWorldToHub();
   setHubRoom('main');
+}
+
+/** Midnight and quiz overnight: later days wake at the Inn. */
+function returnToCareerHome() {
+  teardownWorldToHub();
+  if (careerHasInnHome()) openInnHome();
+  else setHubRoom('main');
 }
 
 /** Out of bounds or wrecked players' cars on the master map. */
@@ -4130,10 +4325,10 @@ function flushCareerAwayFlag() {
 
 /** Per frame: clear the away flag once back at the hub, and report a reconnect penalty there. */
 function syncCareerAwayFlag() {
-  if (gameState.mode === 'GARAGE_HUB' && careerAwayWanted) careerAwayWanted = false;
+  if (isCareerHomeMode() && careerAwayWanted) careerAwayWanted = false;
   flushCareerAwayFlag();
   const penalty = playerStore.pendingReconnectPenalty;
-  if (!penalty || gameState.mode !== 'GARAGE_HUB') return;
+  if (!penalty || !isCareerHomeMode()) return;
   if (sponsorModal || activeConfirm || settingsModal) return;
   playerStore.pendingReconnectPenalty = null;
   // A penalty that ran past midnight is reported by the Morning Report instead.
@@ -4159,7 +4354,7 @@ function syncCareerAwayFlag() {
   });
 }
 
-/** Force the player out of Cedar Valley into the garage hub when the calendar rolls at midnight. */
+/** Force the player out of Cedar Valley into career home when the calendar rolls at midnight. */
 async function sendHomeAtMidnight({ fromQuiz = false } = {}) {
   if (midnightReturnInFlight) return;
   const inWorld = gameState.sessionMode === 'WORLD'
@@ -4186,7 +4381,7 @@ async function sendHomeAtMidnight({ fromQuiz = false } = {}) {
       await persistWorldBrokenParts(allBroken);
       await persistWorldP2BrokenParts({ keepFence: true });
     }
-    returnToGarageHub();
+    returnToCareerHome();
     garage.syncUI();
   } finally {
     midnightReturnInFlight = false;
@@ -4218,7 +4413,7 @@ async function executeWorldTowHome({ inTown = worldPlayerInTownFence() } = {}) {
     worldTowInFlight = false;
     return;
   }
-  // Red tow: end the day and return to Cedar Valley garage with all damage kept.
+  // Red tow: end the day and return to Cedar Valley Garage with all damage kept.
   const allBroken = collectBrokenPartUidsFromBuild(live);
   for (const uid of allBroken) syncWorldBrokenUidToStore(uid, true);
   await persistWorldBrokenParts(allBroken);
@@ -4231,10 +4426,7 @@ async function executeWorldTowHome({ inTown = worldPlayerInTownFence() } = {}) {
   } catch (err) {
     console.error('World tow failed', err);
   }
-  if (tick && tick.advancedDay) {
-    worldTowInFlight = false;
-    return;
-  }
+  // Midnight during the tow clock already left the outing; still land at the garage.
   returnToGarageHub();
   worldTowInFlight = false;
 }
@@ -4403,6 +4595,10 @@ async function openWorldStop(poi) {
     restoreGarageIntegrity(gameState.player);
     if (gameState.player2Active) restoreGarageIntegrity(gameState.player2);
     setHubRoom('main');
+    return;
+  }
+  if (poi.kind === 'inn') {
+    openInnVisit();
     return;
   }
   if (poi.kind === 'job') {
@@ -6692,6 +6888,15 @@ async function applyLiveWeather(weatherId) {
   const id = weatherMode.id;
   const rainFlag = id === 'rain' || id === 'storm';
   const mudFlag = weatherUsesMudLayer(id);
+  if (isEndlessSession() && endlessDrive.streamer) {
+    endlessDrive.streamer.setWeather(id);
+    gameState.isRain = rainFlag;
+    gameState.weather = id;
+    if (gameState.renderer && typeof gameState.renderer.setChunkedTrack === 'function') {
+      gameState.renderer.setChunkedTrack(gameState.track);
+    }
+    return;
+  }
   if (
     (gameState.weather || 'clear') === id
     && Boolean(gameState.isRain) === rainFlag
@@ -6718,10 +6923,139 @@ async function syncLiveCareerWeather({ overridePractice = false } = {}) {
   await applyLiveWeather(careerDriveWeatherId());
 }
 
+const endlessDrive = {
+  overlay: true,
+  streamer: null,
+  startId: 'straight',
+  syncing: false,
+};
+
+function isEndlessSession() {
+  return Boolean(gameState.currentMap && gameState.currentMap.id === ENDLESS_MAP_ID);
+}
+
+function dummyChunkAssets() {
+  const data = new Uint8ClampedArray(4);
+  data[3] = 255;
+  const minimapCanvas = document.createElement('canvas');
+  minimapCanvas.width = 76;
+  minimapCanvas.height = 76;
+  return {
+    trackMap: { width: 1, height: 1, data, canvas: null },
+    trackSurface: { width: 1, height: 1, data },
+    trackHeight: { width: 1, height: 1, values: new Float32Array([16]), maxHeight: 88 },
+    trackMud: null,
+    trackScenery: null,
+    minimapCanvas,
+    previewCanvas: minimapCanvas,
+    chunkTrack: null,
+  };
+}
+
+function paintEndlessMinimap() {
+  const track = gameState.track;
+  const canvas = gameState.assets && gameState.assets.minimapCanvas;
+  const player = gameState.player;
+  if (!track || !track.chunked || !canvas || !player || typeof track.paintMinimap !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(canvas.width, canvas.height);
+  track.paintMinimap(img.data, canvas.width, player.x, player.y);
+  ctx.putImageData(img, 0, 0);
+}
+
+async function loadEndlessWorld(startId, weatherId) {
+  const id = getStarterChunkDef(startId) ? startId : 'straight';
+  endlessDrive.startId = id;
+  endlessDrive.streamer = new ChunkStreamer({
+    seed: 1337,
+    startId: id,
+    tryLoad: true,
+    weatherId: weatherId || 'clear',
+  });
+  await endlessDrive.streamer.start(256, 96);
+  const track = endlessDrive.streamer.track;
+  endlessDrive.streamer.setWeather(weatherId || 'clear');
+  gameState.currentMap = { ...ENDLESS_MAP };
+  gameState.track = track;
+  gameState.isRain = weatherId === 'rain' || weatherId === 'storm';
+  gameState.weather = weatherId || 'clear';
+  const assets = dummyChunkAssets();
+  assets.chunkTrack = track;
+  gameState.assets.trackMap = assets.trackMap;
+  gameState.assets.trackSurface = assets.trackSurface;
+  gameState.assets.trackHeight = assets.trackHeight;
+  gameState.assets.trackMud = null;
+  gameState.assets.trackScenery = null;
+  gameState.assets.chunkTrack = track;
+  if (!gameState.renderer) {
+    gameState.renderer = createMode7Renderer(canvas, hudCanvas, gameState.assets);
+  }
+  if (gameState.renderer.setMapAssets) gameState.renderer.setMapAssets(gameState.assets, null);
+  if (typeof gameState.renderer.setChunkedTrack === 'function') {
+    gameState.renderer.setChunkedTrack(track);
+  }
+  paintEndlessMinimap();
+}
+
+function tickEndlessStreaming() {
+  if (!isEndlessSession() || !endlessDrive.streamer || !gameState.player || endlessDrive.syncing) return;
+  endlessDrive.syncing = true;
+  endlessDrive.streamer.syncAround(gameState.player.x, gameState.player.y, { camera: gameState.camera })
+    .then(() => paintEndlessMinimap())
+    .catch((err) => console.error('Endless stream failed', err))
+    .finally(() => { endlessDrive.syncing = false; });
+}
+
+function placeOnEndlessStart() {
+  const r = gameState.player;
+  const track = gameState.track;
+  if (!r || !track) return false;
+  r.x = 256;
+  r.y = 96;
+  r.heading = Math.PI / 2;
+  r.visualYaw = 0;
+  r.vx = 0;
+  r.vy = 0;
+  r.vz = 0;
+  r.speed = 0;
+  r.groundZ = restingHeightAt(track, r.x, r.y, r.heading);
+  r.z = r.groundZ;
+  r.airborne = false;
+  r.airTime = 0;
+  r.splineIdx = track.findClosestSpline(r.x, r.y).index;
+  initCameraBehindRacer(gameState.camera, r);
+  return true;
+}
+
+function runEndlessCommand(cmd, args) {
+  if (!canUseDevConsole()) return 'Teacher only.';
+  if (cmd === 'endlessoverlay') {
+    endlessDrive.overlay = !endlessDrive.overlay;
+    return `Endless overlay ${endlessDrive.overlay ? 'ON' : 'OFF'}`;
+  }
+  const query = String(args[0] || '').trim();
+  if (!query || query.toUpperCase() === 'LIST' || query === '?') {
+    return `Endless chunks: ${listEndlessChunkIds().join(' ')}`;
+  }
+  if (provingGroundBusy()) return 'Leave the current race first (endless driving runs as Practice only).';
+  const startId = query.toLowerCase();
+  if (!getStarterChunkDef(startId)) return `Unknown chunk ${startId}. ENDLESS LIST shows them.`;
+  endlessDrive.startId = startId;
+  startPractice(gameState.weather || 'clear', { ...ENDLESS_MAP, startChunkId: startId }).then(() => {
+    placeOnEndlessStart();
+    devConsole.log(`Endless driving in ${startId}`, 'ok');
+  }).catch((err) => devConsole.log(err && err.message ? err.message : String(err), 'err'));
+  return `Loading endless ${startId}...`;
+}
+
 async function ensureMapLoaded(mapDef, isRain = false, weather = null) {
   const weatherId = weather || (isRain ? 'rain' : 'clear');
   const rainFlag = weatherId === 'rain' || weatherId === 'storm' || (!weather && Boolean(isRain));
   const mudFlag = weatherUsesMudLayer(weatherId) || (!weather && Boolean(isRain));
+  if (mapDef && (mapDef.endless || mapDef.id === ENDLESS_MAP_ID)) {
+    await loadEndlessWorld(mapDef.startChunkId || endlessDrive.startId || 'straight', weatherId);
+    return;
+  }
   if (
     gameState.currentMap &&
     gameState.currentMap.id === mapDef.id &&
@@ -7204,6 +7538,7 @@ async function launchSession({ sessionMode, mapDef, includeAI, totalLaps, seed =
   } else {
     finishRaceLoading();
   }
+  if (mapDef && (mapDef.endless || mapDef.id === ENDLESS_MAP_ID)) placeOnEndlessStart();
 }
 
 async function startOnlineMatch(msg) {
@@ -9956,9 +10291,12 @@ const uiActions = {
   gazettePrev: () => gazetteShiftPage(-1),
   gazetteNext: () => gazetteShiftPage(1),
   gazetteSwipe: (dir) => gazetteSwipe(dir),
+  innBack: () => {
+    leaveInn();
+  },
   hubBack: () => {
     const room = gameState.hubRoom;
-    // Back on the main hub menu always picks LEAVE (or END DAY / LEAVE after 6 PM).
+    // Back on the main hub menu always picks LEAVE.
     if (!room || room === 'main') hubLeaveAction().onClick();
     // Sub-rooms return to the hub with the cursor on the outline that opened them.
     else setHubRoom('main', hubSpotAvailable(room) ? room : null);
@@ -10251,6 +10589,7 @@ const RF_QUALITY_ORDER = ['LOW', 'STANDARD', 'HIGH'];
 
 const menuNav = {
   hubSpot: 'garage', // Office Hub picture focus (see HUB_SPOT_NAV)
+  innSpot: 'leave', // Inn bar picture focus (see INN_SPOT_NAV)
   titleZone: 'MODES', // 'MODES' | 'TOPBAR'
   titleIdx: 0,
   titleTopIdx: 0, // 0: SETTINGS, 1: EXIT
@@ -10485,6 +10824,9 @@ function handleMenuBack() {
   } else if (m === 'GARAGE_HUB') {
     audio.playMenuBack();
     uiActions.hubBack();
+  } else if (m === 'INN_HUB') {
+    audio.playMenuBack();
+    uiActions.innBack();
   } else if (m === 'DOCK') {
     audio.playMenuBack();
     // B / ESC in the part grid steps back to the list; from the list it closes.
@@ -10578,6 +10920,7 @@ function computeCurrentFocusId(showFocus) {
     menuNav.hubIdx = Math.max(0, Math.min(count - 1, menuNav.hubIdx || 0));
     return `hub-btn-${menuNav.hubIdx}`;
   }
+  if (m === 'INN_HUB') return innFocusIdForSpot(currentInnSpot());
   if (m === 'WORLD_STOP') {
     const view = buildWorldStopView();
     const count = Math.max(1, view && view.buttons ? view.buttons.length : 1);
@@ -11089,8 +11432,10 @@ function runMenuPadActions(pads) {
   }
 
   const m = gameState.mode;
-  if (m === 'GARAGE_HUB' || m === 'WORLD_STOP' || m === 'DOCK') {
-    if (m === 'GARAGE_HUB' && (gameState.hubRoom || 'main') === 'main') {
+  if (m === 'GARAGE_HUB' || m === 'INN_HUB' || m === 'WORLD_STOP' || m === 'DOCK') {
+    if (m === 'INN_HUB') {
+      if (moveInnSpot(nav)) audio.playMenuMove();
+    } else if (m === 'GARAGE_HUB' && (gameState.hubRoom || 'main') === 'main') {
       if (moveHubSpot(nav)) audio.playMenuMove();
     } else if (m === 'GARAGE_HUB') {
       const count = Math.max(1, hubActionsForRoom(gameState.hubRoom || 'main').length);
@@ -11121,6 +11466,7 @@ function runMenuPadActions(pads) {
           audio.playMenuBack();
         } else uiActions.closeDock();
       }
+      else if (m === 'INN_HUB') uiActions.innBack();
       else uiActions.hubBack();
     }
     return;
@@ -11984,7 +12330,7 @@ window.addEventListener('keydown', (e) => {
   } else if (m === 'PAUSED') {
     if (e.code === 'Escape' || e.code === 'KeyP') resumeRace();
     else if (e.code === 'KeyG' && gameState.sessionMode !== 'ONLINE') { audio.playMenuSelect(); openGarage('PAUSED'); }
-  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'TROPHY_ROOM' || m === 'CALENDAR' || m === 'GAZETTE' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'WORLD_STOP') {
+  } else if (m === 'GARAGE' || m === 'FACEPLACE' || m === 'RAINFOREST' || m === 'LEDGER' || m === 'TROPHY_ROOM' || m === 'CALENDAR' || m === 'GAZETTE' || m === 'BUILD_MENU' || m === 'ONLINE_SINGLE_MENU' || m === 'ONLINE_TOURNAMENT_MENU' || m === 'ONLINE_LOBBY' || m === 'TIMETRIAL_MENU' || m === 'TOURNAMENT_MENU' || m === 'CONTEST_MENU' || m === 'DOCK' || m === 'GARAGE_HUB' || m === 'INN_HUB' || m === 'WORLD_STOP') {
     if (e.code === 'Escape') handleMenuBack();
   } else if (m === 'FINISHED') {
     const backups = (finishData && Array.isArray(finishData.backupBuildIndices))
@@ -12465,6 +12811,7 @@ function stepSimulation(dt) {
     gameState.mode === 'GATE' ||
     gameState.mode === 'TITLE' ||
     gameState.mode === 'GARAGE_HUB' ||
+    gameState.mode === 'INN_HUB' ||
     gameState.mode === 'DOCK' ||
     gameState.mode === 'WORLD_STOP' ||
     gameState.mode === 'BUILD_MENU' ||
@@ -12683,6 +13030,7 @@ function stepSimulation(dt) {
     updateDnfAnnouncements(dt);
     updatePartBreakAlerts(dt);
     updateCamera(dt);
+    tickEndlessStreaming();
 
     if (isRacing && gameState.sessionMode === 'WORLD') {
       const p = worldLeadRacer();
@@ -12938,6 +13286,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     hubRoom: gameState.hubRoom || 'main',
     hubSpot: currentHubSpot(),
     hubActions: gameState.mode === 'GARAGE_HUB' ? hubActionsForRoom(gameState.hubRoom || 'main') : [],
+    innActions: gameState.mode === 'INN_HUB' ? innMainSpots() : [],
     shopProfile: getShopProfile(shopProfileId),
     worldStop: buildWorldStopView(),
     dock: buildDockView(),
@@ -13109,6 +13458,7 @@ function drawRaceView(now, frameDt) {
     flagPoles: gameState.track ? gameState.track.flagPoles : null,
     lightPosts: gameState.track ? gameState.track.lightPosts : null,
     waterLevelMap: gameState.track ? gameState.track.waterLevelMap : null,
+    chunkTrack: gameState.track && gameState.track.chunked ? gameState.track : null,
     isRain: gameState.isRain,
     weather: gameState.weather,
     daylight: careerUsesClockLighting()
@@ -13150,6 +13500,13 @@ function drawRaceView(now, frameDt) {
     (is43 ? renderHUD43 : renderHUD)(gameState.renderer.hudCtx, gameState, gameState.assets);
     if (provingGround.overlay && isProvingGroundSession()) {
       renderProvingOverlay(gameState.renderer.hudCtx, gameState.player, gameState.track, provingGround);
+    }
+    if (endlessDrive.overlay && isEndlessSession() && endlessDrive.streamer && gameState.player) {
+      const info = endlessDrive.streamer.overlayInfo(gameState.player.x, gameState.player.y);
+      if (gameState.renderer && gameState.renderer._lastChunkUploads != null) {
+        info.stats.atlasUploads = gameState.renderer._lastChunkUploads;
+      }
+      renderEndlessOverlay(gameState.renderer.hudCtx, info);
     }
   }
 }
@@ -13596,7 +13953,7 @@ async function applyAuthenticatedSession(user) {
   if (!prevLoggedIn && gameState.mode === 'GATE') {
     audio.playMenuSelect();
     gateAuthOpen = false;
-    openMainMenu();
+    openCareerHome();
   } else if (!prevLoggedIn && gameState.mode !== 'LOADING') {
     audio.playMenuSelect();
   }
@@ -13676,7 +14033,7 @@ async function chooseGateAuth(idx) {
   if (idx === 0 && isLoggedIn) {
     audio.playMenuSelect();
     gateAuthOpen = false;
-    openMainMenu();
+    openCareerHome();
     return;
   }
   if (idx === 0) {

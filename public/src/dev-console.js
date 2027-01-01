@@ -17,6 +17,8 @@ export const DEV_CONSOLE_HELP = [
   'PROVING [SECTOR]     physics test map as Practice; PROVING LIST for sectors',
   'PGRESET              back to the start of the current Proving Ground sector',
   'PGOVERLAY            toggle the physics readout (Proving Ground only)',
+  'ENDLESS [CHUNK]      stream 512 chunks as Practice; ENDLESS LIST for ids',
+  'ENDLESSOVERLAY       toggle the endless chunk debug overlay',
   'BOT [TEMPLATE]       add a bot; omit TEMPLATE for a random STANDARD racer',
   'BOT LIST             list vehicle template ids',
   'DIALOGUE "Pit Girl","line 1","line 2"   show the NPC message window',

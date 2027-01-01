@@ -2085,9 +2085,23 @@ export function getSplineGeometry(mapDef, target = 'main') {
     return { isBranch: true, idx, host: br, controlPoints: br.points, pts, closed: false, defHalfW, defWallOff, defMix };
   }
   const cps = mapDef.controlPoints || [];
-  if (cps.length < 3) return null;
   const defHalfW = mapDef.trackHalfWidth || 46;
   const defWallOff = mapDef.wallOffset || 76;
+  if (mapDef.chunked) {
+    if (cps.length < 2) return null;
+    return {
+      isBranch: false,
+      idx: -1,
+      host: mapDef,
+      controlPoints: cps,
+      pts: buildBranchSpline(cps, GRADE_SPS, { halfWidth: defHalfW, wallOffset: defWallOff, terrainMix: 0 }),
+      closed: false,
+      defHalfW,
+      defWallOff,
+      defMix: 0,
+    };
+  }
+  if (cps.length < 3) return null;
   return { isBranch: false, idx: -1, host: mapDef, controlPoints: cps, pts: buildTrackSpline(GRADE_SPS, mapDef), closed: true, defHalfW, defWallOff, defMix: 0 };
 }
 

@@ -71,6 +71,7 @@ export const SCENARIOS = [
   { name: 'gate-auth', run: `T.over = () => ({ mode: 'GATE', gateAuthOpen: true, gateAuthError: 'COULD NOT END SESSION' })`, focus: ['gate-auth-0', 'gate-auth-1', 'gate-auth-back-btn'] },
   { name: 'race-loading', run: `T.over = () => ({ mode: 'RACE_LOADING', raceLoading: { progress: 0.62, label: 'LOADING CANYON RALLYCROSS' } })` },
   { name: 'office', run: mode('GARAGE_HUB'), focus: ['hub-spot-garage', 'hub-spot-trophy', 'hub-spot-calendar', 'hub-spot-laptop', 'hub-spot-ledger', 'hub-spot-leave', 'hub-settings'] },
+  { name: 'inn', run: mode('INN_HUB'), focus: ['inn-spot-exit', 'inn-spot-leave', 'inn-settings'] },
   { name: 'laptop', run: `F.state.hubRoom = 'laptop'`, focus: ['hub-btn-0', 'hub-btn-1', 'hub-btn-2', 'hub-back'] },
   {
     name: 'town-stop',

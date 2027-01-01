@@ -156,6 +156,11 @@ export class Mode7Renderer {
     this.assets = assets;
   }
 
+  setChunkedTrack(track) {
+    if (!this.assets) this.assets = {};
+    this.assets.chunkTrack = track;
+  }
+
   clearHud() {
     if (this.hudCtx && this.hudCtx !== this.ctx) {
       this.hudCtx.clearRect(0, 0, SCREEN_W, SCREEN_H);
@@ -679,14 +684,15 @@ export class Mode7Renderer {
     const ambient = wm.ambient;
     const invAmbientRem = 1 - ambient;
 
+    const chunkTrack = this.assets && this.assets.chunkTrack;
     const map = this.assets.trackMap;
-    const mapData = map.data;
-    const mapW = map.width;
-    const mapH = map.height;
+    const mapData = map && map.data;
+    const mapW = chunkTrack ? 1 : map.width;
+    const mapH = chunkTrack ? 1 : map.height;
     const mapMaxX = mapW - 1;
     const mapMaxY = mapH - 1;
-    const heightVals = this.assets.trackHeight.values;
-    const waterVals = waterLevelMap && waterLevelMap.length === heightVals.length ? waterLevelMap : null;
+    const heightVals = chunkTrack ? null : this.assets.trackHeight.values;
+    const waterVals = !chunkTrack && waterLevelMap && heightVals && waterLevelMap.length === heightVals.length ? waterLevelMap : null;
     const out = this.terrainPixels;
     const depthBuf = this.depthBuffer;
 
@@ -704,7 +710,7 @@ export class Mode7Renderer {
     const fogRange = MODE7.fogEnd - MODE7.fogStart;
     const [fogR, fogG, fogB] = wm.fogColor || MODE7.fogColor;
     const halfW = vpW * 0.5;
-    const maxH = this.assets.trackHeight.maxHeight || MAX_TERRAIN_HEIGHT;
+    const maxH = (this.assets.trackHeight && this.assets.trackHeight.maxHeight) || MAX_TERRAIN_HEIGHT;
     const invMaxH = 0.22 / maxH;
     const stride = SCREEN_W * 4;
     const wavePhase = timeSec * 2.6;
@@ -726,17 +732,26 @@ export class Mode7Renderer {
         const wy = camY + dirY * z;
         let ix = wx | 0;
         let iy = wy | 0;
-        if (ix < 0) ix = 0;
-        else if (ix > mapMaxX) ix = mapMaxX;
-        if (iy < 0) iy = 0;
-        else if (iy > mapMaxY) iy = mapMaxY;
+        if (!chunkTrack) {
+          if (ix < 0) ix = 0;
+          else if (ix > mapMaxX) ix = mapMaxX;
+          if (iy < 0) iy = 0;
+          else if (iy > mapMaxY) iy = mapMaxY;
+        }
 
         const cellIdx = iy * mapW + ix;
-        const terrainH = heightVals[cellIdx];
+        const terrainH = chunkTrack ? chunkTrack.heightPixel(ix, iy) : heightVals[cellIdx];
         let h = terrainH;
         let isWater = false;
         let waterDepth = 0;
-        if (waterVals) {
+        if (chunkTrack) {
+          const wl = chunkTrack.getWaterLevelAt(ix + 0.5, iy + 0.5);
+          if (wl > terrainH) {
+            waterDepth = wl - terrainH;
+            h = wl;
+            isWater = true;
+          }
+        } else if (waterVals) {
           const wl = waterVals[cellIdx];
           if (wl > terrainH) {
             waterDepth = wl - terrainH;
@@ -787,9 +802,16 @@ export class Mode7Renderer {
           } else {
             // Subtle elevation shading so hills & jump ramps have clear 3D relief
             const elevShade = 0.90 + h * invMaxH;
-            baseR = mapData[srcIdx] * elevShade;
-            baseG = mapData[srcIdx + 1] * elevShade;
-            baseB = mapData[srcIdx + 2] * elevShade;
+            if (chunkTrack) {
+              const rgb = chunkTrack.sampleVisual(ix, iy);
+              baseR = rgb[0] * elevShade;
+              baseG = rgb[1] * elevShade;
+              baseB = rgb[2] * elevShade;
+            } else {
+              baseR = mapData[srcIdx] * elevShade;
+              baseG = mapData[srcIdx + 1] * elevShade;
+              baseB = mapData[srcIdx + 2] * elevShade;
+            }
           }
 
           let r = baseR * ambient;

@@ -124,6 +124,20 @@ export function getGaragePoi() {
   return WORLD_POIS.find((p) => p.id === 'garage') || null;
 }
 
+export function getInnPoi() {
+  return WORLD_POIS.find((p) => p.id === 'inn') || null;
+}
+
+/** Heading 0 is +X (east); west faces −X. */
+export const INN_LEAVE_HEADING = Math.PI;
+
+/** Spawn at the Inn POI, facing west, when leaving the Inn menu. */
+export function findInnSpawn() {
+  const inn = getInnPoi();
+  if (!inn) return { x: 1861, y: 1516, heading: INN_LEAVE_HEADING };
+  return { x: inn.x, y: inn.y, heading: INN_LEAVE_HEADING };
+}
+
 /** Spawn at the Cedar Valley Garage POI when leaving the hub. */
 export function findWorldSpawn(track) {
   const garage = getGaragePoi();
@@ -260,7 +274,11 @@ export function createWorldSimulation({
   // A saved pose (returning from a Time Trial) puts the car back where it was parked.
   const validPose = (pose) => Boolean(pose && Number.isFinite(pose.x) && Number.isFinite(pose.y));
   const spawn = validPose(spawnOverride)
-    ? { x: spawnOverride.x, y: spawnOverride.y, heading: Number(spawnOverride.heading) || 0 }
+    ? {
+        x: spawnOverride.x,
+        y: spawnOverride.y,
+        heading: Number.isFinite(Number(spawnOverride.heading)) ? Number(spawnOverride.heading) : 0,
+      }
     : findWorldSpawn(track);
   const racers = [];
 

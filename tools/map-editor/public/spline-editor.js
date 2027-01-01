@@ -7,6 +7,23 @@ import {
   sampleSplineAtT,
   getBranchTerrainMix,
 } from '/shared/track-data.js';
+import { socketLocalPoint } from '/shared/map-chunks.js';
+
+function mainSplineSamples(mapDef, samples) {
+  if (mapDef && mapDef.chunked && Array.isArray(mapDef.controlPoints) && mapDef.controlPoints.length >= 2) {
+    return buildBranchSpline(mapDef.controlPoints, samples, {
+      halfWidth: mapDef.trackHalfWidth || 46,
+      wallOffset: mapDef.wallOffset || 76,
+      terrainMix: 0,
+    });
+  }
+  return buildTrackSpline(samples, mapDef);
+}
+
+function mainSplineReady(mapDef) {
+  const n = mapDef && Array.isArray(mapDef.controlPoints) ? mapDef.controlPoints.length : 0;
+  return mapDef && mapDef.chunked ? n >= 2 : n >= 3;
+}
 import { computeControlBanks, normalizeGrade } from './road-grade.js';
 
 function terrainMixColor(mix) {
@@ -219,11 +236,30 @@ export class SplineEditor {
   onPointerMove(mapDef, wx, wy, zoom) {
     if (this.dragging && this.selected) {
       const size = mapDef.size || 1024;
-      const cx = Math.max(8, Math.min(size - 8, Math.round(wx * 10) / 10));
-      const cy = Math.max(8, Math.min(size - 8, Math.round(wy * 10) / 10));
+      const lo = mapDef.chunked ? 0 : 8;
+      const hi = mapDef.chunked ? size - 1 : size - 8;
+      let cx = Math.max(lo, Math.min(hi, Math.round(wx * 10) / 10));
+      let cy = Math.max(lo, Math.min(hi, Math.round(wy * 10) / 10));
       if (this.selected.kind === 'main') {
         const pt = mapDef.controlPoints[this.selected.index];
         if (pt) {
+          const last = mapDef.controlPoints.length - 1;
+          if (mapDef.chunked && !mapDef.workspace && (this.selected.index === 0 || this.selected.index === last)) {
+            let best = null;
+            let bestD = 28;
+            for (const sock of mapDef.sockets || []) {
+              const p = socketLocalPoint(sock.edge);
+              const d = Math.hypot(cx - p.x, cy - p.y);
+              if (d < bestD) {
+                bestD = d;
+                best = p;
+              }
+            }
+            if (best) {
+              cx = best.x;
+              cy = best.y;
+            }
+          }
           pt.x = cx;
           pt.y = cy;
           return { changed: true };
@@ -253,9 +289,53 @@ export class SplineEditor {
    * and draggable control point handles in world coordinates.
    */
   drawOverlay(ctx, mapDef, zoom, interactive = false, activeTarget = 'main') {
-    if (!mapDef || !Array.isArray(mapDef.controlPoints) || mapDef.controlPoints.length < 3) return;
     const invZ = 1 / Math.max(0.25, zoom);
-    const spline = buildTrackSpline(20, mapDef);
+    if (mapDef && mapDef.chunked) {
+      ctx.save();
+      const socks = mapDef.chunkSockets || (mapDef.sockets || []).map((s) => ({ ...s, ...socketLocalPoint(s.edge) }));
+      for (const sock of socks) {
+        const p = Number.isFinite(sock.x) ? sock : { ...sock, ...socketLocalPoint(sock.edge) };
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 10 * invZ, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255, 210, 70, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = '#1a1204';
+        ctx.lineWidth = 1.6 * invZ;
+        ctx.stroke();
+        const hx = Math.cos(sock.heading || 0);
+        const hy = Math.sin(sock.heading || 0);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x + hx * 22, p.y + hy * 22);
+        ctx.strokeStyle = '#ffe047';
+        ctx.lineWidth = 2 * invZ;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (mapDef && mapDef.workspace && Array.isArray(mapDef.chunkSplines)) {
+      ctx.save();
+      for (const road of mapDef.chunkSplines) {
+        if (!road.controlPoints || road.controlPoints.length < 2) continue;
+        const pts = buildBranchSpline(road.controlPoints, 16, {
+          halfWidth: road.trackHalfWidth || 46,
+          wallOffset: road.wallOffset || 76,
+          terrainMix: 0,
+        });
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i++) {
+          if (i === 0) ctx.moveTo(pts[i].x, pts[i].y);
+          else ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.strokeStyle = '#ffe047';
+        ctx.lineWidth = 2 * invZ;
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+    if (!mainSplineReady(mapDef)) return;
+    const spline = mainSplineSamples(mapDef, 20);
     const halfW = mapDef.trackHalfWidth || 46;
     const wallOff = mapDef.wallOffset || 76;
 
@@ -282,10 +362,11 @@ export class SplineEditor {
     };
 
     const mainActive = activeTarget === 'main';
-    traceOffsetCurve(spline, (p) => p.halfWidth ?? halfW, mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, true);
-    traceOffsetCurve(spline, (p) => -(p.halfWidth ?? halfW), mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, true);
-    traceOffsetCurve(spline, (p) => p.wallOffset ?? wallOff, mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, true);
-    traceOffsetCurve(spline, (p) => -(p.wallOffset ?? wallOff), mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, true);
+    const loopClosed = !mapDef.chunked;
+    traceOffsetCurve(spline, (p) => p.halfWidth ?? halfW, mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, loopClosed);
+    traceOffsetCurve(spline, (p) => -(p.halfWidth ?? halfW), mainActive ? 'rgba(90, 210, 255, 0.72)' : 'rgba(90, 210, 255, 0.45)', [6, 4], mainActive ? 1.4 : 1.1, loopClosed);
+    traceOffsetCurve(spline, (p) => p.wallOffset ?? wallOff, mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, loopClosed);
+    traceOffsetCurve(spline, (p) => -(p.wallOffset ?? wallOff), mainActive ? 'rgba(255, 85, 85, 0.55)' : 'rgba(255, 85, 85, 0.35)', [4, 6], mainActive ? 1.2 : 1.0, loopClosed);
 
     // 2. Main centerline
     ctx.setLineDash([]);
@@ -295,7 +376,7 @@ export class SplineEditor {
       if (i === 0) ctx.moveTo(p.x, p.y);
       else ctx.lineTo(p.x, p.y);
     }
-    ctx.closePath();
+    if (!mapDef.chunked) ctx.closePath();
     ctx.strokeStyle = interactive ? '#ffe047' : 'rgba(255, 224, 71, 0.8)';
     ctx.lineWidth = (interactive ? 2.4 : 1.6) * invZ;
     ctx.stroke();
@@ -541,9 +622,9 @@ export class SplineEditor {
     } else {
       host = mapDef;
       cps = mapDef.controlPoints || [];
-      if (cps.length < 3) return;
-      pts = buildTrackSpline(48, mapDef);
-      closed = true;
+      if (mapDef.chunked ? cps.length < 2 : cps.length < 3) return;
+      pts = mainSplineSamples(mapDef, 48);
+      closed = !mapDef.chunked;
     }
     if (!normalizeGrade(host.grade).bank || pts.length < 2) return;
     const { sigma, ctrlIndex } = computeControlBanks({ pts, closed, samplesPerSegment: 48, controlPoints: cps, bankOn: true });

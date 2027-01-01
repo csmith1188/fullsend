@@ -62,6 +62,7 @@ export default defineConfig({
           { text: 'Parts', link: '/PARTS' },
           { text: 'AI', link: '/AI' },
           { text: 'Architecture', link: '/ARCHITECTURE' },
+          { text: 'Music playback', link: '/audio' },
           { text: 'Development', link: '/DEVELOPMENT' },
         ],
       },
@@ -79,6 +80,7 @@ export default defineConfig({
           { text: 'Grooves and faces', link: '/mechanics/grooves' },
           { text: 'Boost', link: '/mechanics/boost' },
           { text: 'AI decision-making', link: '/mechanics/ai' },
+          { text: 'Map chunks', link: '/mechanics/map-chunks' },
         ],
       },
       {

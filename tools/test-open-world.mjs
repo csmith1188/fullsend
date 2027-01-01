@@ -7,6 +7,7 @@ import {
   assertCareerAction,
   makeDefaultCareer,
   recordLedger,
+  sanitizeCareer,
 } from '../public/src/career-calendar.js';
 import {
   canLoad,
@@ -23,12 +24,12 @@ import {
   isPitGirlTowLocked,
   PIT_GIRL_TOW_KEY,
 } from '../public/src/cargo.js';
-import { listDriveableLeaveBuilds, listUnloadableLeaveBuilds, makeMinivanBuild, createWorldSimulation } from '../public/src/world-drive.js';
+import { listDriveableLeaveBuilds, listUnloadableLeaveBuilds, makeMinivanBuild, createWorldSimulation, findInnSpawn, INN_LEAVE_HEADING } from '../public/src/world-drive.js';
 import { readFileSync } from 'node:fs';
 import { loadServerTrack } from '../server/track-loader.mjs';
 import { stepRaceSimulation, hashSimulationState } from '../public/src/race-sim.js';
 import { setAIDecisionObserver, setAITraceTick } from '../public/src/ai/trace.js';
-import { WORLD_SPEED_CAP_MPH, isInTimeStop } from '../public/src/world-pois.js';
+import { WORLD_SPEED_CAP_MPH, isInTimeStop, findPoiAt } from '../public/src/world-pois.js';
 import { SPEED_SCALE } from '../public/src/config.js';
 import { computeBuildStats, PARTS_CATALOG } from '../public/src/parts-data.js';
 import {
@@ -67,6 +68,16 @@ satNoon.day = 7;
 assert.equal(canStartTournament(satNoon), true);
 satNoon.minute = 1;
 assert.equal(canStartTournament(satNoon), false);
+
+assert.equal(makeDefaultCareer().innHome, false, 'a new career has not moved home to the Inn yet');
+assert.equal(sanitizeCareer({ month: 6, day: 3 }).innHome, true, 'older saves already past the first day wake at the Inn');
+assert.equal(sanitizeCareer(makeDefaultCareer()).innHome, false, 'a fresh save keeps the opening garage stay');
+const innPoi = findPoiAt(1861, 1516);
+assert.ok(innPoi && innPoi.id === 'inn' && innPoi.kind === 'inn', 'the Inn POI sits at 1861, 1516');
+const innSpawn = findInnSpawn();
+assert.equal(innSpawn.x, 1861);
+assert.equal(innSpawn.y, 1516);
+assert.equal(innSpawn.heading, INN_LEAVE_HEADING, 'leaving the Inn faces west');
 
 assert.equal(chassisCargoSpace('cars'), 1);
 assert.equal(chassisCargoSpace('truck'), 4);
@@ -273,6 +284,18 @@ assert.ok(Math.abs(towRacer.trailerAngle) < 0.35, 'forward travel unfolds traile
   const data = JSON.parse(readFileSync(new URL('../custom-maps/master/track-data.json', import.meta.url), 'utf8'));
   const assets = Object.fromEntries(Object.entries(data.assets).map(([k, f]) => [k, `../custom-maps/master/${f}`]));
   const track = loadServerTrack({ ...data, id: 'master', isCustom: true, assets }, false);
+  {
+    const sim = createWorldSimulation({
+      track,
+      p1Build: makeMinivanBuild(),
+      seed: 7,
+      spawn: findInnSpawn(),
+    });
+    assert.ok(sim.ok, sim.error);
+    assert.equal(sim.p1.x, 1861);
+    assert.equal(sim.p1.y, 1516);
+    assert.ok(Math.abs(sim.p1.heading - Math.PI) < 1e-9, 'Inn spawn heading is west');
+  }
   const TICKS = 60 * 30;
   const drive = (observer) => {
     const sim = createWorldSimulation({ track, p1Build: makeMinivanBuild(), seed: 4242 });
