@@ -77,7 +77,7 @@ export const SCENARIOS = [
   {
     name: 'inn-evening',
     run: `${mode('INN_HUB')}; T.over = (vm) => ({ career: { ...vm.career, hour: 19, minute: 40 }, innTvWeather: null, innGuests: ['mark', 'dusty', 'ace', 'gravel', 'viper', 'wrecker'].map((id, seat) => ({ id, seat })) })`,
-    focus: ['inn-spot-exit', 'inn-spot-leave', 'inn-settings'],
+    focus: ['inn-spot-exit', ...['mark', 'dusty', 'ace', 'gravel', 'viper', 'wrecker'].map((id) => `inn-spot-guest-${id}`), 'inn-spot-leave', 'inn-settings'],
   },
   { name: 'laptop', run: `F.state.hubRoom = 'laptop'`, focus: ['hub-btn-0', 'hub-btn-1', 'hub-btn-2', 'hub-back'] },
   {
@@ -233,14 +233,14 @@ export const SCENARIOS = [
   { name: 'calendar', run: `${CALENDAR}; await new Promise((r) => setTimeout(r, 2700))`, focus: ['calendar-back', 'calendar-next'], skipBaseline: true },
   {
     name: 'gazette',
-    run: `T.over = () => ({ mode: 'GAZETTE', gazetteView: { paper: { headline: 'BLITZ TAKES CANYON OPENER; TITAN STILL HUNTING CONTACT', dateLabel: 'SATURDAY, JUNE 7, YEAR 1', body: 'Canyon Rallycross opened the Green Circle week. Tarmac Blitz owned the pavement. The new driver from Cedar Valley Garage left while the Jeep was still clean and still running.\\n\\nApex Shortcuts on Monday went to Apex Nomad. The garage Jeep finished fourth, panels dented.\\n\\nBaja Bypass belonged to Ridge Crawler. The Cedar Valley driver finished third, car whole.' }, page: 0, slide: null, pageCount: 2, canPrev: false, canNext: true, flow: null } });
+    run: `T.over = () => ({ mode: 'GAZETTE', gazetteView: { paper: { headline: 'SHOCK TAKES CANYON OPENER; YELL STILL HUNTING CONTACT', dateLabel: 'SATURDAY, JUNE 7, YEAR 1', body: 'Canyon Rallycross opened the Green Circle week. System Shock owned the pavement. The new driver from Cedar Valley Garage left while the Jeep was still clean and still running.\\n\\nApex Shortcuts on Monday went to Walkabout. The garage Jeep finished fourth, panels dented.\\n\\nBaja Bypass belonged to Seabiscuit. The Cedar Valley driver finished third, car whole.' }, page: 0, slide: null, pageCount: 2, canPrev: false, canNext: true, flow: null } });
       await new Promise((r) => setTimeout(r, 400))`,
     focus: ['gazette-back', 'gazette-next'],
     skipBaseline: true,
   },
   {
     name: 'gazette-back',
-    run: `T.over = () => ({ mode: 'GAZETTE', gazetteView: { paper: { headline: 'BLITZ HOLDS GREEN CIRCLE; GARAGE JEEP QUITS ONE ROUND HURT', dateLabel: 'SUNDAY, JUNE 8, YEAR 1', body: Array.from({ length: 18 }, (_, i) => 'Round ' + (i + 1) + ': the remaining field ran the cup map. Tarmac Blitz took the pavement. Iron Titan looked for contact. The Gazette prints the sheet as race news.').join('\\n\\n') }, page: 1, slide: null, pageCount: 2, canPrev: true, canNext: false, flow: null } });
+    run: `T.over = () => ({ mode: 'GAZETTE', gazetteView: { paper: { headline: 'SHOCK HOLDS GREEN CIRCLE; GARAGE JEEP QUITS ONE ROUND HURT', dateLabel: 'SUNDAY, JUNE 8, YEAR 1', body: Array.from({ length: 18 }, (_, i) => 'Round ' + (i + 1) + ': the remaining field ran the cup map. System Shock took the pavement. Rebel Yell looked for contact. The Gazette prints the sheet as race news.').join('\\n\\n') }, page: 1, slide: null, pageCount: 2, canPrev: true, canNext: false, flow: null } });
       await new Promise((r) => setTimeout(r, 400))`,
     focus: ['gazette-back', 'gazette-prev'],
     skipBaseline: true,

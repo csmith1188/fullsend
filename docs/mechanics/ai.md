@@ -26,6 +26,8 @@ Template build, quality, cup, fixture surface.
 
 `CLASS_PROFILES` scales wear, risk, groove bias, and ram appetite. The car itself is unchanged.
 
+Each AI car has one named driver (`VEHICLES[].driver` in `config.js`). The driver only picks the radio voice and portrait (`resolveRivalVoice` in `audio.js`); driving style still comes from the chassis. `buildAiRacerSpec(vehicle, classId)` sets part quality from the event class, so a named car is not tied to one quality.
+
 ## Interactions
 
 Blue and Black cups add techniques and `CUP_ASSIST`. Green drives grip only.

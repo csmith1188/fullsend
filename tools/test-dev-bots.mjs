@@ -35,7 +35,7 @@ check('STANDARD templates are the 8 shipped builds', () => {
 check('resolve by id, prefix, and display name', () => {
   assert.equal(resolveDebugBotTemplate('ai_gold').id, 'ai_gold');
   assert.equal(resolveDebugBotTemplate('crimson').id, 'ai_crimson');
-  assert.equal(resolveDebugBotTemplate('CANYON RUNNER').id, 'ai_crimson');
+  assert.equal(resolveDebugBotTemplate('THE HAMMER').id, 'ai_crimson');
   assert.equal(resolveDebugBotTemplate('no_such_template'), null);
 });
 

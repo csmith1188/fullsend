@@ -3,7 +3,7 @@
 // race SFX (gear shifts, countdown, impact bangs/crashes, explosion), and 16-bit menu chimes.
 
 import { SURFACE_TYPES } from './track-data.js';
-import { RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC, WEATHER_MODES, blendDaylight } from './config.js';
+import { VEHICLES, RACE_COUNTDOWN_SEC, PRE_RACE_BANTER_SEC, WEATHER_MODES, blendDaylight } from './config.js';
 import { GridRevs, GRID_IDLE_RPM } from './grid-revs.js';
 import { MANUAL_BOOST_WEAR_RATE, computeDriftWearRate } from './physics.js';
 import { normalizeSoundEmitterDef, soundEmitterGain } from './sound-emitters.js';
@@ -64,7 +64,7 @@ export function nightCricketLevel({ sessionMode, mode, weather, daylight } = {})
   return Math.max(0, Math.min(1, intoNight));
 }
 
-const RADIO_CLIP_IDS = [
+export const RADIO_CLIP_IDS = [
   'racer-is-out',
   'final-lap',
   'full-send',
@@ -98,7 +98,7 @@ const RADIO_CLIP_IDS = [
   'not-gonna-go',
   'send-a-tow',
   'pack-it-up',
-  // Rival radio lines (4 male voices x 5 triggers)
+  // Rival radio lines (8 drivers x 5 triggers)
   'rival-gravel-passes-you',
   'rival-david-passes-you',
   'rival-mark-passes-you',
@@ -119,12 +119,36 @@ const RADIO_CLIP_IDS = [
   'rival-david-forfeit',
   'rival-mark-forfeit',
   'rival-ace-forfeit',
+  'rival-viper-passes-you',
+  'rival-viper-pass-them',
+  'rival-viper-you-hit-them',
+  'rival-viper-they-hit-you',
+  'rival-viper-forfeit',
+  'rival-shortcut-passes-you',
+  'rival-shortcut-pass-them',
+  'rival-shortcut-you-hit-them',
+  'rival-shortcut-they-hit-you',
+  'rival-shortcut-forfeit',
+  'rival-wrecker-passes-you',
+  'rival-wrecker-pass-them',
+  'rival-wrecker-you-hit-them',
+  'rival-wrecker-they-hit-you',
+  'rival-wrecker-forfeit',
+  'rival-ironclad-passes-you',
+  'rival-ironclad-pass-them',
+  'rival-ironclad-you-hit-them',
+  'rival-ironclad-they-hit-you',
+  'rival-ironclad-forfeit',
   // Pre-race banter (Contest & Tournament)
   'banter-pit-girl',
   'banter-gravel',
   'banter-david',
   'banter-mark',
   'banter-ace',
+  'banter-viper',
+  'banter-shortcut',
+  'banter-wrecker',
+  'banter-ironclad',
   // Lead-time callout: "You are about" + number + "second(s) ahead", then a follow-up
   'lead-you-are-about',
   'num-1',
@@ -144,7 +168,7 @@ const RADIO_CLIP_IDS = [
   'bring-it-home',
 ];
 
-const RADIO_CLIP_TEXT = Object.freeze({
+export const RADIO_CLIP_TEXT = Object.freeze({
   'racer-is-out': 'Racer is out!',
   'final-lap': 'Final lap...',
   'full-send': 'Full send!',
@@ -199,12 +223,36 @@ const RADIO_CLIP_TEXT = Object.freeze({
   'rival-david-forfeit': 'DUSTY: Not another one!',
   'rival-mark-forfeit': 'MARK: I did my best.',
   'rival-ace-forfeit': 'ACE: My beautiful car!',
+  'rival-viper-passes-you': "VIPER: That's what a racing line looks like.",
+  'rival-viper-pass-them': 'VIPER: Enjoy your little moment.',
+  'rival-viper-you-hit-them': "VIPER: Don't scratch what you can't afford!",
+  'rival-viper-they-hit-you': 'VIPER: Oops. Was that your line?',
+  'rival-viper-forfeit': "VIPER: Somebody's going to pay for this.",
+  'rival-shortcut-passes-you': 'SHORTCUT: Took the long way, huh?',
+  'rival-shortcut-pass-them': 'SHORTCUT: Who showed you that line?!',
+  'rival-shortcut-you-hit-them': 'SHORTCUT: Hey! Cheap shot!',
+  'rival-shortcut-they-hit-you': 'SHORTCUT: No rule against that, right?',
+  'rival-shortcut-forfeit': 'SHORTCUT: No fair!',
+  'rival-wrecker-passes-you': "WRECKER: Enjoy the loser's bracket!",
+  'rival-wrecker-pass-them': 'WRECKER: Get back here you little rat!',
+  'rival-wrecker-you-hit-them': 'WRECKER: Hey! I needed that part!',
+  'rival-wrecker-they-hit-you': "WRECKER: That's one for the scrap pile!",
+  'rival-wrecker-forfeit': "WRECKER: Aw, she was just gettin' warmed up!",
+  'rival-ironclad-passes-you': 'IRONCLAD: Move or get moved.',
+  'rival-ironclad-pass-them': 'IRONCLAD: Temporary setback.',
+  'rival-ironclad-you-hit-them': 'IRONCLAD: That was a mistake.',
+  'rival-ironclad-they-hit-you': 'IRONCLAD: The big dogs are playing.',
+  'rival-ironclad-forfeit': "IRONCLAD: This ain't surrender.",
   // Pre-race banter subtitles (Dusty uses the 'david' voice & portrait)
   'banter-pit-girl': "Let's show them what Team CVG can do.",
   'banter-gravel': 'GRAVEL: Just stay out of my way.',
   'banter-david': "DUSTY: I'll be happy just to make it in one piece.",
   'banter-mark': "MARK: Let's have fun out there.",
   'banter-ace': "ACE: You're gonna get smoked.",
+  'banter-viper': 'VIPER: Try to look competitive, darling.',
+  'banter-shortcut': 'SHORTCUT: You read the rules. I read the map.',
+  'banter-wrecker': "WRECKER: Hope y'all brought spare parts!",
+  'banter-ironclad': "IRONCLAD: I don't yield. Understand?",
   // Lead-time follow-ups (the spoken time itself is subtitled as one phrase)
   'hold-them-off': 'Hold them off!',
   'you-have-some-time': 'You have some time.',
@@ -213,7 +261,10 @@ const RADIO_CLIP_TEXT = Object.freeze({
 
 const MAX_SPOKEN_LEAD_SEC = 10;
 
-const RIVAL_VOICES = ['gravel', 'david', 'mark', 'ace'];
+const RIVAL_VOICES = ['gravel', 'david', 'mark', 'ace', 'viper', 'shortcut', 'wrecker', 'ironclad'];
+/** VEHICLES driver ids whose clips and portrait use another name. */
+const DRIVER_VOICE_ALIAS = Object.freeze({ dusty: 'david' });
+/** Cars without a named driver (console and custom builds) speak by chassis. */
 const RIVAL_VOICE_BY_CHASSIS_ID = Object.freeze({
   truck: 'gravel',       // FULL-SIZE TRUCK
   suv_4dr: 'david',      // 4-DOOR SUV
@@ -259,8 +310,19 @@ function isHumanRacer(racer) {
   );
 }
 
-function resolveRivalVoice(racer) {
+/** Voice of the driver named for this car in VEHICLES, or null. */
+function resolveDriverVoice(racer) {
+  for (const id of [racer.vehicleId, racer.templateId]) {
+    const vehicle = id ? VEHICLES.find((v) => v.id === id) : null;
+    if (vehicle && vehicle.driver) return DRIVER_VOICE_ALIAS[vehicle.driver] || vehicle.driver;
+  }
+  return null;
+}
+
+export function resolveRivalVoice(racer) {
   if (!racer) return RIVAL_VOICES[0];
+  const driverVoice = resolveDriverVoice(racer);
+  if (driverVoice) return driverVoice;
   const chassisId = racer.build?.chassisId || racer.spec?._build?.chassisId;
   if (chassisId && RIVAL_VOICE_BY_CHASSIS_ID[chassisId]) {
     return RIVAL_VOICE_BY_CHASSIS_ID[chassisId];
@@ -272,10 +334,21 @@ function resolveRivalVoice(racer) {
   return RIVAL_VOICES[0];
 }
 
-function resolveRadioCharacter(clipId) {
+/** Pre-race banter that fits this grid: Pit Girl, plus each named driver who is racing. */
+export function preRaceBanterPool(racers) {
+  const pool = ['banter-pit-girl'];
+  for (const racer of racers || []) {
+    if (!racer || isHumanRacer(racer)) continue;
+    const voice = resolveDriverVoice(racer);
+    if (voice && !pool.includes(`banter-${voice}`)) pool.push(`banter-${voice}`);
+  }
+  return pool;
+}
+
+export function resolveRadioCharacter(clipId) {
   if (typeof clipId === 'string') {
-    const match = /^(?:rival|banter)-(gravel|david|mark|ace)\b/.exec(clipId);
-    if (match) return match[1];
+    const match = /^(?:rival|banter)-([a-z]+)/.exec(clipId);
+    if (match && RIVAL_VOICES.includes(match[1])) return match[1];
   }
   return 'pit_girl';
 }
@@ -289,7 +362,6 @@ const RADIO_POOLS = {
   wrongWay: ['got-turned-around', 'turn-it-around-champ', 'goin-the-wrong-way'],
   partBroken: ['something-fell-off', 'fix-that-later', 'doesnt-sound-good'],
   partDead: ['done-today', 'not-gonna-go', 'send-a-tow', 'pack-it-up'],
-  preRaceBanter: ['banter-pit-girl', 'banter-gravel', 'banter-david', 'banter-mark', 'banter-ace'],
 };
 
 function createPlayerRadioState() {
@@ -3128,7 +3200,7 @@ export class RetroAudioEngine {
     if (gameState.mode === 'COUNTDOWN' && gameState.countdownTimer > RACE_COUNTDOWN_SEC) {
       if (!this.preRaceBanterPlayed && gameState.countdownTimer <= RACE_COUNTDOWN_SEC + PRE_RACE_BANTER_SEC) {
         this.preRaceBanterPlayed = true;
-        this.queueRadioClips([this._pickRandom('preRaceBanter', RADIO_POOLS.preRaceBanter)]);
+        this.queueRadioClips([this._pickRandom('preRaceBanter', preRaceBanterPool(gameState.racers))]);
       }
     } else if (gameState.mode === 'COUNTDOWN') {
       const step = gameState.countdownTimer > 0 ? Math.ceil(gameState.countdownTimer) : 0;

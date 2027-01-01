@@ -20,6 +20,10 @@ const SOURCES = {
   mark: 'assets/Pixel-Art Engineer in Workwear.png',
   ace: 'assets/Pixel-Art Street Racer with Sakura Accents.png',
   county_fair: 'assets/Pixel Derby Girl Office Ready.png',
+  viper: 'assets/fullsend-villain-car.png',
+  shortcut: 'assets/Corrected Villain Sprite With Map.png',
+  wrecker: 'assets/fullsend-villain-suv.png',
+  ironclad: 'assets/fullsend-villain-truck.png',
 };
 
 function cropOpaque(src) {

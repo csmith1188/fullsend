@@ -4,7 +4,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { INN_GUESTS, INN_GUEST_ZOOM, INN_SEATS, innGuestsTonight } from '../public/src/inn-guests.js';
+import { PNG } from 'pngjs';
+import {
+  INN_GUESTS, INN_GUEST_LINES, INN_GUEST_SRC, INN_GUEST_ZOOM, INN_SEATS,
+  innGuestBox, innGuestsLeftToRight, innGuestsTonight, pickInnGuestLine,
+} from '../public/src/inn-guests.js';
+import { SPEAKERS } from '../public/src/dialogue.js';
 import { makeDefaultCareer, nextCalendarDate } from '../public/src/career-calendar.js';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -45,6 +50,33 @@ assert.notDeepEqual(
   'players get different crowds',
 );
 assert.deepEqual(innGuestsTonight(null), []);
+
+// Selection order, lines and click areas.
+const full = INN_SEATS.map((_, seat) => ({ id: INN_GUESTS[seat], seat }));
+assert.deepEqual(innGuestsLeftToRight(full).map((g) => g.seat), [5, 4, 0, 1, 2, 3], 'selected left to right');
+assert.deepEqual(Object.keys(INN_GUEST_LINES), [...INN_GUESTS]);
+for (const id of INN_GUESTS) {
+  const lines = INN_GUEST_LINES[id];
+  assert.ok(SPEAKERS[id], `${id} can speak`);
+  assert.equal(new Set(lines).size, 5, `${id} has five lines`);
+  for (const last of lines) {
+    const said = new Set([0, 0.25, 0.5, 0.75, 0.999].map((r) => pickInnGuestLine(id, last, () => r)));
+    assert.equal(said.size, 4, `${id} can say every other line`);
+    assert.ok(!said.has(last), `${id} does not repeat a line`);
+  }
+  const pic = PNG.sync.read(fs.readFileSync(path.join(root, 'public', 'assets', 'ui', `inn-guest-${id}.png`)));
+  let left = pic.width;
+  let right = 0;
+  for (let i = 0; i < pic.width * pic.height; i++) {
+    if (pic.data[i * 4 + 3] <= 60) continue;
+    left = Math.min(left, i % pic.width);
+    right = Math.max(right, i % pic.width);
+  }
+  const box = innGuestBox({ id, seat: 0 });
+  const k = INN_SEATS[0].h / INN_GUEST_SRC.h * (INN_GUEST_SRC.w / pic.width);
+  assert.ok(Math.abs(box.x - (INN_SEATS[0].x + (left - pic.width / 2) * k)) < 4, `${id}: click area starts at the picture`);
+  assert.ok(Math.abs(box.w - (right - left) * k) < 6, `${id}: click area is as wide as the picture`);
+}
 
 execFileSync(process.execPath, [path.join(root, 'tools', 'generate-inn-guests.mjs'), '--check'], { stdio: 'inherit' });
 console.log('Inn guest checks passed');

@@ -76,7 +76,7 @@ async function menus(url, part, parts) {
         const zones = new Set(ui.scrollZones.map((z) => z.key));
         const out = ui.hitItems.filter((it) => !(it.scrollKey && zones.has(it.scrollKey)) && (it.x < 0 || it.y < 0 || it.x + it.w > w + 0.5 || it.y + it.h > h + 0.5)).map((it) => it.id);
         const overlap = [];
-        const fixed = ui.hitItems.filter((it) => !it.scrollKey && !/^(boot-press-start|calendar-page|gazette-page|mobile-drive-surface|quiz-text|hub-spot.*)$/.test(it.id));
+        const fixed = ui.hitItems.filter((it) => !it.scrollKey && !/^(boot-press-start|calendar-page|gazette-page|mobile-drive-surface|quiz-text|hub-spot.*|inn-spot.*)$/.test(it.id));
         for (let a = 0; a < fixed.length; a++) for (let c = a + 1; c < fixed.length; c++) {
           const p = fixed[a], q = fixed[c];
           if (p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h) overlap.push(p.id + '/' + q.id);

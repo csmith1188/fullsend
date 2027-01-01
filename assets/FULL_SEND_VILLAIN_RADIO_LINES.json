@@ -1,0 +1,146 @@
+{
+  "source_commit": "bdf8513a2242b5c47e732d09f54a9b4ec201711d",
+  "note": "Proposed new preset IDs match existing villain guest IDs. Define these presets and wire the character-specific selection before adding these entries to tools/generate-radio-lines.mjs. This is a dialogue manifest, not rendered WAV files.",
+  "voice_directions": {
+    "viper": {
+      "name": "Veronica \"Viper\" Lane",
+      "direction": "Smooth, icy female voice; polished and contemptuous."
+    },
+    "shortcut": {
+      "name": "Miles \"Shortcut\" Cutter",
+      "direction": "Quick, sly, slightly nasal male voice; smug until outsmarted."
+    },
+    "wrecker": {
+      "name": "Rusty \"Wrecker\" Rutt",
+      "direction": "Raspy, rowdy rural male voice; gleefully destructive."
+    },
+    "ironclad": {
+      "name": "Mack \"Ironclad\" Steele",
+      "direction": "Low, measured, imposing male voice; curt and unflappable."
+    }
+  },
+  "RIVAL_RADIO_LINES": [
+    {
+      "preset": "viper",
+      "name": "rival-viper-passes-you",
+      "text": "That's what a racing line looks like."
+    },
+    {
+      "preset": "viper",
+      "name": "rival-viper-pass-them",
+      "text": "Enjoy your little moment."
+    },
+    {
+      "preset": "viper",
+      "name": "rival-viper-you-hit-them",
+      "text": "Don't scratch what you can't afford!"
+    },
+    {
+      "preset": "viper",
+      "name": "rival-viper-they-hit-you",
+      "text": "Oops. Was that your line?"
+    },
+    {
+      "preset": "viper",
+      "name": "rival-viper-forfeit",
+      "text": "Somebody's going to pay for this."
+    },
+    {
+      "preset": "shortcut",
+      "name": "rival-shortcut-passes-you",
+      "text": "Took the long way, huh?"
+    },
+    {
+      "preset": "shortcut",
+      "name": "rival-shortcut-pass-them",
+      "text": "Who showed you that line?!"
+    },
+    {
+      "preset": "shortcut",
+      "name": "rival-shortcut-you-hit-them",
+      "text": "Hey! Cheap shot!"
+    },
+    {
+      "preset": "shortcut",
+      "name": "rival-shortcut-they-hit-you",
+      "text": "No rule against that, right?"
+    },
+    {
+      "preset": "shortcut",
+      "name": "rival-shortcut-forfeit",
+      "text": "No fair!"
+    },
+    {
+      "preset": "wrecker",
+      "name": "rival-wrecker-passes-you",
+      "text": "Enjoy the loser's bracket!"
+    },
+    {
+      "preset": "wrecker",
+      "name": "rival-wrecker-pass-them",
+      "text": "Get back here you little rat!"
+    },
+    {
+      "preset": "wrecker",
+      "name": "rival-wrecker-you-hit-them",
+      "text": "Hey! I needed that part!"
+    },
+    {
+      "preset": "wrecker",
+      "name": "rival-wrecker-they-hit-you",
+      "text": "That's one for the scrap pile!"
+    },
+    {
+      "preset": "wrecker",
+      "name": "rival-wrecker-forfeit",
+      "text": "Aw, she was just gettin' warmed up!"
+    },
+    {
+      "preset": "ironclad",
+      "name": "rival-ironclad-passes-you",
+      "text": "Move or get moved."
+    },
+    {
+      "preset": "ironclad",
+      "name": "rival-ironclad-pass-them",
+      "text": "Temporary setback."
+    },
+    {
+      "preset": "ironclad",
+      "name": "rival-ironclad-you-hit-them",
+      "text": "That was a mistake."
+    },
+    {
+      "preset": "ironclad",
+      "name": "rival-ironclad-they-hit-you",
+      "text": "The big dogs are playing."
+    },
+    {
+      "preset": "ironclad",
+      "name": "rival-ironclad-forfeit",
+      "text": "This ain't surrender."
+    }
+  ],
+  "BANTER_RADIO_LINES": [
+    {
+      "preset": "viper",
+      "name": "banter-viper",
+      "text": "Try to look competitive, darling."
+    },
+    {
+      "preset": "shortcut",
+      "name": "banter-shortcut",
+      "text": "You read the rules. I read the map."
+    },
+    {
+      "preset": "wrecker",
+      "name": "banter-wrecker",
+      "text": "Hope y'all brought spare parts!"
+    },
+    {
+      "preset": "ironclad",
+      "name": "banter-ironclad",
+      "text": "I don't yield. Understand?"
+    }
+  ]
+}

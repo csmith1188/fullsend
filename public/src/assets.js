@@ -1486,6 +1486,8 @@ function countMapAssetFiles(mapDef) {
 
 /** Widths the HUDs draw the radio portraits at: 16:9 race, 4:3 race, split screen. */
 const RADIO_PORTRAIT_WIDTHS = [161, 150, 95];
+/** Rivals whose portraits tools/prepare-radio-portraits.mjs cuts. */
+const VILLAIN_IDS = ['viper', 'shortcut', 'wrecker', 'ironclad'];
 const radioPortraitSprites = new WeakMap(); // source image -> Map(width -> canvas)
 
 /**
@@ -1512,7 +1514,7 @@ export function getRadioPortraitSprite(img, width) {
 
 export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
   const mapDef = initialMap || MAPS[0];
-  bootProgressTotal = PARTS_LIST.length + countMapAssetFiles(mapDef) + 7 + SKY_IMAGE_PATHS.length;
+  bootProgressTotal = PARTS_LIST.length + countMapAssetFiles(mapDef) + 15 + VILLAIN_IDS.length + SKY_IMAGE_PATHS.length;
   bootProgressDone = 0;
   bootProgressCb = onProgress || null;
   if (bootProgressCb) {
@@ -1542,6 +1544,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     davidRadioImg,
     gravelRadioImg,
     markRadioImg,
+    villainRadioImgs,
     mapBundle,
     iconEntries,
     skyImages,
@@ -1561,6 +1564,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     loadImage('assets/gfx/david_cropped.png').catch(() => null),
     loadImage('assets/gfx/gravel_cropped.png').catch(() => null),
     loadImage('assets/gfx/mark_cropped.png').catch(() => null),
+    Promise.all(VILLAIN_IDS.map((id) => loadImage(`assets/gfx/${id}_cropped.png`).catch(() => null))),
     loadMapBundle(initialMap),
     Promise.all(partIconPromises),
     Promise.all(SKY_IMAGE_PATHS.map((src) => loadImage(src).catch(() => null))),
@@ -1573,6 +1577,7 @@ export async function loadAllAssets(initialMap = MAPS[0], onProgress) {
     david: davidRadioImg,
     gravel: gravelRadioImg,
     mark: markRadioImg,
+    ...Object.fromEntries(VILLAIN_IDS.map((id, i) => [id, villainRadioImgs[i]])),
   };
   for (const img of Object.values(radioPortraits)) {
     if (img) for (const width of RADIO_PORTRAIT_WIDTHS) getRadioPortraitSprite(img, width);

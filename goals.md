@@ -21,7 +21,7 @@
 
 - Custom master map preview with labels. or add label layer. label doodad?
 
-- POIs split into radius gates and teleporters triggered by gates (speed < 0 condition, pass disance from center)
+- POIs split into radius gates and teleporters triggered by gates (speed < 0 condition, pass disance from center and position)
 
 - All dialogue or jsut key lines?
 
@@ -37,7 +37,6 @@
 - stewball before 9am?
 - start in the song at a position that would predictably end at the next song change time. mix them.
 - long way home, don't wanna be, billy og, oi ag, closing time, stewball, don't mess with me, crush?, divine attack?, hero?, kallisto?, Quit your lowdown?, wolf like me?, hand in my pocket?, ghost town?, young turks?, knights of?, shadowtask?
-
 
 - Balance parts prices. Economy analysis
 
@@ -63,6 +62,8 @@
 - Finish Master Map
 - Finish all Black Diamonds
 - Hell
+
+- dev console scroll up pgup/pgdn
 
 - Master map with street name labels
 
@@ -148,7 +149,6 @@ flood water should be moved to a third color channel so it can be placed near mu
 
 Maps should have a wind MPH and direction property (set to gentle east by default) which moves the dust clouds. dust clouds fade over time.
 
-
 ---
 
 Jonny Speed was either a town nuisance or a passionate racer.
@@ -187,14 +187,17 @@ Just don't do it. Keep going. We're counting on you.
 
 [This is not thematic exposition. I'm telling you -- the player -- that this game lets you make a lot of mistakes and punishes you for them. Your successes will turn into resouces to make the game easier, so keep playing.]
 
-
-
 First garage entry
 - No car in Cedar Valley has all of its original parts.
 - If you don't know how to drive manual, you'll have to get an automatic transmission online or at the store.
 - Or you can practice on our track out back and save some money.
 
 Gravel "Rocky" Rhodes
+I'm the local machinist.
+It doesn't matter if your parts are a little broke, or a lot. It's all the same to me.
+Make sure you bring cash. And none of those new bills with the tracking strips in them.
+Why are you asking so many questions? Are you a fed?
+
 Dustin "Dusty" Rhodes
 Mark "No Relation" Rhodes
 	Ace's dad partnered with mark who is from out of town to open a franchise of precision parts.
@@ -207,6 +210,7 @@ Noboru "Ace" Sakamichi
 Veronica “Viper” Lane
 Miles “Shortcut” Cutter
 Rusty “Wrecker” Rutt
+- Dusty "restores" cars. Rusty wastes them.
 Mack “Ironclad” Steele
 Officer
 Judge

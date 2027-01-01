@@ -61346,7 +61346,12 @@
       "x": 2657.9,
       "y": 1233.3,
       "angle": 15,
-      "vehicle": "ai_silver"
+      "vehicle": "ai_silver",
+      "color": [
+        212,
+        226,
+        244
+      ]
     },
     {
       "x": 2649.4,
@@ -61363,19 +61368,34 @@
       "x": 2643,
       "y": 1268.1,
       "angle": 15,
-      "vehicle": "ai_gold"
+      "vehicle": "ai_gold",
+      "color": [
+        248,
+        192,
+        34
+      ]
     },
     {
       "x": 2461.8,
       "y": 1224.8,
       "angle": 30,
-      "vehicle": "ai_orange"
+      "vehicle": "ai_orange",
+      "color": [
+        255,
+        118,
+        32
+      ]
     },
     {
       "x": 2451.7,
       "y": 1237.3,
       "angle": 45,
-      "vehicle": "ai_magenta"
+      "vehicle": "ai_magenta",
+      "color": [
+        245,
+        76,
+        172
+      ]
     },
     {
       "x": 2433,
@@ -61387,7 +61407,12 @@
       "x": 2435.4,
       "y": 1252.1,
       "angle": 30,
-      "vehicle": "ai_teal"
+      "vehicle": "ai_teal",
+      "color": [
+        48,
+        214,
+        206
+      ]
     }
   ],
   "flagPoles": [

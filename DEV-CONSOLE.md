@@ -28,7 +28,7 @@ Commands change **your own save only**. The server checks teacher permission for
 | `ENDLESS [chunkId] [seed]` | Starts endless chunk driving as Practice, on a new road each time. A seed (shown in the overlay) repeats a road. `ENDLESS LIST` prints starter ids (`straight`, `technical`, `corner`). A chunk id forces the start tile. Refused during a scored race |
 | `ENDLESSOVERLAY` | Shows or hides the endless chunk overlay: seed, ids, rotations, sockets, resident count, chunks placed and unloaded, generate/load times, atlas uploads |
 | `BOT` | Adds one AI racer while driving. With no template it picks a random STANDARD vehicle template. `BOT LIST` prints every template id |
-| `BOT ai_crimson` / `BOT iron titan` | Adds that template. Ids, unique prefixes, and display names all work (`BOT canyon runner`) |
+| `BOT ai_crimson` / `BOT rebel yell` | Adds that template. Ids, unique prefixes, and display names all work (`BOT the hammer`) |
 | `HELP` | Lists the commands |
 | `CVAR HELP` | Lists every editable physics tuning name, its current value, and the shipped default |
 | `CVAR <name>` | Prints the current value. Nested names use a group plus a key, for example `CVAR abrasion smoothDirt` |

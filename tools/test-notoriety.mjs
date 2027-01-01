@@ -115,7 +115,7 @@ function contestEntry(over) {
     recordTime: over.recordTime,
     others: over.others,
     rank: over.rank ?? 4,
-    winnerName: over.winnerName || 'TARMAC BLITZ',
+    winnerName: over.winnerName || 'SYSTEM SHOCK',
     delta: over.delta ?? 0,
   };
 }
@@ -133,7 +133,7 @@ function contestEntry(over) {
     month: 6, day: 7, yearOffset: 0,
     contestLog: [contestEntry({
       weekday: 4, day: 5, mapId: 'velocity-flats', mapName: 'VELOCITY FLATS',
-      rank: 2, damaged: true, winnerName: 'TARMAC BLITZ',
+      rank: 2, damaged: true, winnerName: 'SYSTEM SHOCK',
     })],
   });
   const paper = issueGazetteOnCareer(career);
@@ -174,22 +174,22 @@ function contestEntry(over) {
   pushTournamentRound(career, {
     id: 'tourn:t1:0', kind: 'tournament', cupId: 'green-circle', mapId: 'canyon-rally',
     mapName: 'CANYON RALLYCROSS', month: 6, day: 7, yearOffset: 0, weekday: 6, round: 0,
-    finished: true, rank: 3, winnerName: 'TARMAC BLITZ', delta: 2,
+    finished: true, rank: 3, winnerName: 'SYSTEM SHOCK', delta: 2,
   }, { id: 't1', cupId: 'green-circle' });
   pushTournamentRound(career, {
     id: 'tourn:t1:1', kind: 'tournament', cupId: 'green-circle', mapId: 'shortcut-circuit',
     mapName: 'APEX SHORTCUTS', month: 6, day: 7, yearOffset: 0, weekday: 6, round: 1,
-    quit: true, winnerName: 'APEX NOMAD', delta: -2, damaged: true,
+    quit: true, winnerName: 'WALKABOUT', delta: -2, damaged: true,
   }, { id: 't1', cupId: 'green-circle' });
   pushTournamentRound(career, {
     id: 'tourn:t1:2', kind: 'tournament', cupId: 'green-circle', mapId: 'baja-bypass',
     mapName: 'BAJA BYPASS', month: 6, day: 7, yearOffset: 0, weekday: 6, round: 2,
-    paper: true, winnerName: 'RIDGE CRAWLER', delta: 0,
+    paper: true, winnerName: 'SEABISCUIT', delta: 0,
   }, { id: 't1', cupId: 'green-circle' });
-  finishTournamentLog(career, { championName: 'TARMAC BLITZ', playerWon: false });
+  finishTournamentLog(career, { championName: 'SYSTEM SHOCK', playerWon: false });
   const paper = buildTournamentGazette(career, career.tournamentLog);
   assert.equal(paper.kind, 'tournament');
-  assert.match(paper.body, /RIDGE CRAWLER/);
+  assert.match(paper.body, /SEABISCUIT/);
   for (const story of paper.body.split(/\n\n+/).slice(0, 4)) assert.match(story, BILLING_RE);
 }
 
@@ -261,11 +261,11 @@ function contestEntry(over) {
     },
     tournamentLog: {
       id: 't1', cupId: 'green-circle', classId: 'STANDARD',
-      month: 6, day: 7, yearOffset: 0, championName: 'TARMAC BLITZ', playerWon: false,
+      month: 6, day: 7, yearOffset: 0, championName: 'SYSTEM SHOCK', playerWon: false,
       rounds: [{
         id: 'tourn:t1:0', kind: 'tournament', cupId: 'green-circle', mapId: 'canyon-rally',
         mapName: 'CANYON RALLYCROSS', month: 6, day: 7, yearOffset: 0, weekday: 6, round: 0,
-        finished: true, rank: 2, winnerName: 'TARMAC BLITZ',
+        finished: true, rank: 2, winnerName: 'SYSTEM SHOCK',
       }],
     },
   });

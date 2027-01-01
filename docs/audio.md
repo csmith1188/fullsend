@@ -87,8 +87,28 @@ Channel gain and mute use SpessaSynth channel system parameters, so a MIDI file 
 
 Playback still waits for the existing `audio.unlock()` gesture path. The worklet needs a secure context (`localhost` or HTTPS). If `AudioWorklet` is missing, MIDI init fails and MP3 fallback plays when enabled.
 
+## Driver radio voices
+
+Radio lines are WAV files in `public/assets/radio/`, made by `tools/generate-radio-lines.mjs` (Windows speech voices and a radio filter). Each driver has a profile in `VOICE_PRESETS`:
+
+| Driver | Preset | Character |
+| --- | --- | --- |
+| Veronica "Viper" Lane | `viper` | Smooth, icy, unhurried; the cleanest radio |
+| Miles "Shortcut" Cutter | `shortcut` | Quick and nasal; higher and faster when outsmarted |
+| Rusty "Wrecker" Rutt | `wrecker` | Raspy and rowdy, heavy distortion |
+| Mack "Ironclad" Steele | `ironclad` | Low, slow and steady |
+
+Gravel, Mark and Ace use presets of their own names; Dusty uses `david`. `rasp` and `nasal` in a preset's `dsp` shape the tone. `delivery` on a line changes speed and pitch for that line only. After editing a profile, regenerate one driver:
+
+```bash
+node tools/generate-radio-lines.mjs --rival --banter --preset viper
+```
+
+`resolveRivalVoice` in `audio.js` maps a car to its driver through `VEHICLES[].driver`. Before a contest or tournament round, `preRaceBanterPool` offers Pit Girl and the drivers on that grid.
+
 ## Checks
 
 ```bash
+node tools/test-npc-drivers.mjs
 node tools/test-midi-music.mjs
 ```

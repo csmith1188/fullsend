@@ -9,6 +9,8 @@ import {
   drawCompactRankings,
   drawLapBanner,
   drawPanel,
+  DARK_PAINT_RIM,
+  isDarkPaint,
   drawRadioPortrait,
   drawRadioSubtitle,
   drawRearviewMirror,
@@ -165,8 +167,8 @@ function drawMinimap(ctx, state, assets, mx, my, size, weather, dotFor, compact)
     const y = Math.round(mini
       ? my + ((r.y - mini.originY) / mini.size) * size
       : my + (r.y / trackSize) * size);
-    if (color.own) {
-      ctx.fillStyle = '#ffffff';
+    if (color.own || color.rim) {
+      ctx.fillStyle = color.rim || '#ffffff';
       ctx.fillRect(x - 2, y - 2, 5, 5);
     }
     ctx.fillStyle = color.fill;
@@ -174,7 +176,10 @@ function drawMinimap(ctx, state, assets, mx, my, size, weather, dotFor, compact)
   }
 }
 
-const racerDot = (r) => ({ fill: `rgb(${r.color[0]},${r.color[1]},${r.color[2]})` });
+const racerDot = (r) => ({
+  fill: `rgb(${r.color[0]},${r.color[1]},${r.color[2]})`,
+  rim: isDarkPaint(r.color) ? DARK_PAINT_RIM : null,
+});
 
 function portrait(ctx, state, assets, key, bottomY, w) {
   const progress = state.radioPortrait ? state.radioPortrait[key] : 0;

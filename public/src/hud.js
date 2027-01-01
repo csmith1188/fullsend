@@ -333,6 +333,10 @@ export function drawCompactRankings(ctx, state, x, y, { w, rowH, font, textY = 1
     const out = gone || r.exploded;
     ctx.fillStyle = gone ? '#7a8ba3' : r.exploded ? '#ff6b6b' : i === 0 ? '#ffe047' : '#ffffff';
     ctx.fillText(gone ? '-' : r.exploded ? 'X' : String(i + 1), x + 3, ry + textY);
+    if (!own && isDarkPaint(r.color)) {
+      ctx.fillStyle = DARK_PAINT_RIM;
+      ctx.fillRect(x + 10, ry + Math.floor((rowH - 5) / 2) - 1, 6, 7);
+    }
     ctx.fillStyle = own ? '#35e8ff' : racerHudColor(r);
     ctx.fillRect(x + 11, ry + Math.floor((rowH - 5) / 2), 4, 5);
     const name = own ? 'YOU' : String(r.displayName || r.name || r.buildName || 'RACER').toUpperCase();
@@ -663,6 +667,10 @@ export function renderHUD(ctx, state, assets) {
       ctx.fillStyle = '#35e8ff';
       ctx.fillRect(rx - 1.5, ry - 1.5, 3, 3);
     } else {
+      if (isDarkPaint(r.color)) {
+        ctx.fillStyle = DARK_PAINT_RIM;
+        ctx.fillRect(rx - 2.5, ry - 2.5, 5, 5);
+      }
       ctx.fillStyle = `rgb(${r.color[0]},${r.color[1]},${r.color[2]})`;
       ctx.fillRect(rx - 1.5, ry - 1.5, 3, 3);
     }
@@ -946,6 +954,13 @@ function drawRearviewGround(ctx, viewer, track, assets, innerX, horizonY, innerW
 
 function normalizeAngle(a) {
   return ((a % REARVIEW_TAU) + REARVIEW_TAU) % REARVIEW_TAU;
+}
+
+/** Outline for map dots of near-black cars, which vanish on dark ground without one. */
+export const DARK_PAINT_RIM = '#c8d2e0';
+
+export function isDarkPaint(color) {
+  return Array.isArray(color) && Math.max(color[0], color[1], color[2]) < 70;
 }
 
 function racerHudColor(racer) {
@@ -1795,6 +1810,10 @@ export function renderSplitScreenHUD(ctx, state, assets) {
       ctx.fillStyle = '#ff7b24';
       ctx.fillRect(rx - 1.5, ry - 1.5, 3, 3);
     } else {
+      if (isDarkPaint(r.color)) {
+        ctx.fillStyle = DARK_PAINT_RIM;
+        ctx.fillRect(rx - 2.5, ry - 2.5, 5, 5);
+      }
       ctx.fillStyle = `rgb(${r.color[0]},${r.color[1]},${r.color[2]})`;
       ctx.fillRect(rx - 1.5, ry - 1.5, 3, 3);
     }

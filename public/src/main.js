@@ -11,7 +11,7 @@ import { Track } from './track.js';
 import { tintTrackMapForWeather } from './weather-look.js';
 import { morningFogStrength, withFog } from './fog-look.js';
 import { innTvWeatherId, isInnEvening } from './inn-tv.js';
-import { innGuestsTonight } from './inn-guests.js';
+import { innGuestsLeftToRight, innGuestsTonight, pickInnGuestLine } from './inn-guests.js';
 import { createMode7Renderer } from './mode7-webgl.js';
 import {
   createRacer,
@@ -97,6 +97,7 @@ import { DEV_EVENT_KINDS, parseDevEvent } from './dev-events.js';
 import { resetCvars, runCvarCommand } from './sim/cvars.js';
 import {
   DialogueSession,
+  SPEAKERS,
   dialogueFileUrl,
   dialogueFromParts,
   parseDialogueText,
@@ -3645,16 +3646,32 @@ function hubLeaveAction() {
   return { label: 'LEAVE', onClick: () => openLeaveVehicleSelect() };
 }
 
-const INN_SPOT_NAV = {
-  exit: { right: ['leave'], up: ['teacher', 'settings'] },
-  leave: { left: ['exit'], up: ['settings'] },
+/** Title bar buttons of the Inn. The spots in the picture are a list instead (innSpotList). */
+const INN_BAR_NAV = {
   teacher: { right: ['settings'], down: ['exit'] },
   settings: { left: ['teacher'], down: ['leave'] },
 };
 
+function innGuestsNow() {
+  return innGuestsTonight(playerStore.getCareer(), currentUser.userId ?? currentUser.username);
+}
+
+/** Left / right order in the picture, wrapping around: END DAY, tonight's guests by seat, LEAVE. */
+function innSpotList() {
+  return ['exit', ...innGuestsLeftToRight(innGuestsNow()).map((g) => `guest-${g.id}`), 'leave'];
+}
+
 function innSpotAvailable(key) {
   if (key === 'teacher') return Boolean(isLoggedIn && currentUser.isTeacher);
-  return Object.prototype.hasOwnProperty.call(INN_SPOT_NAV, key);
+  return key === 'settings' || innSpotList().includes(key);
+}
+
+const innLastLines = {}; // guest id -> the line they said last
+
+function talkToInnGuest(id) {
+  menuNav.innSpot = `guest-${id}`;
+  innLastLines[id] = pickInnGuestLine(id, innLastLines[id]);
+  playDialogueScript(dialogueFromParts(SPEAKERS[id].name, [innLastLines[id]]));
 }
 
 function currentInnSpot() {
@@ -3666,8 +3683,12 @@ function moveInnSpot(nav) {
   const dir = nav.up ? 'up' : nav.down ? 'down' : nav.left ? 'left' : nav.right ? 'right' : null;
   if (!dir) return false;
   const from = currentInnSpot();
-  const options = (INN_SPOT_NAV[from] && INN_SPOT_NAV[from][dir]) || [];
-  const next = options.find(innSpotAvailable);
+  const list = innSpotList();
+  const at = list.indexOf(from);
+  let next;
+  if (at < 0) next = (INN_BAR_NAV[from][dir] || []).find(innSpotAvailable);
+  else if (dir === 'left' || dir === 'right') next = list[(at + (dir === 'right' ? 1 : -1) + list.length) % list.length];
+  else if (dir === 'up') next = from !== 'leave' && innSpotAvailable('teacher') ? 'teacher' : 'settings';
   if (!next || next === from) return false;
   menuNav.innSpot = next;
   return true;
@@ -10865,7 +10886,7 @@ const RF_QUALITY_ORDER = ['LOW', 'STANDARD', 'HIGH'];
 
 const menuNav = {
   hubSpot: 'garage', // Office Hub picture focus (see HUB_SPOT_NAV)
-  innSpot: 'leave', // Inn bar picture focus (see INN_SPOT_NAV)
+  innSpot: 'leave', // Inn bar picture focus (see innSpotList)
   titleZone: 'MODES', // 'MODES' | 'TOPBAR'
   titleIdx: 0,
   titleTopIdx: 0, // 0: SETTINGS, 1: EXIT
@@ -13614,7 +13635,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     hubActions: gameState.mode === 'GARAGE_HUB' ? hubActionsForRoom(gameState.hubRoom || 'main') : [],
     innActions: gameState.mode === 'INN_HUB' ? innMainSpots() : [],
     innTvWeather: gameState.mode === 'INN_HUB' ? innTvWeatherId(playerStore.getCareer()) : null,
-    innGuests: gameState.mode === 'INN_HUB' ? innGuestsTonight(playerStore.getCareer(), currentUser.userId ?? currentUser.username) : [],
+    innGuests: gameState.mode === 'INN_HUB' ? innGuestsNow().map((g) => ({ ...g, onClick: () => talkToInnGuest(g.id) })) : [],
     shopProfile: getShopProfile(shopProfileId),
     worldStop: buildWorldStopView(),
     dock: buildDockView(),

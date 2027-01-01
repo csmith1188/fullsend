@@ -367,6 +367,9 @@ export function getVehicleHeight(spec) {
 
 // Vehicle roster (currently sharing the generic test SUV sprite sheet with
 // distinct paint liveries; ready for dedicated brand-name SUV sheets later).
+// AI ids are permanent (maps, templates, standings and tools use them); the color word in an id
+// no longer describes the paint. `driver` is who races the car (ids as in INN_GUESTS): it picks the
+// radio voice and portrait. Parts come from the template at the event's class quality.
 export const VEHICLES = [
   {
     id: 'player_suv',
@@ -380,10 +383,11 @@ export const VEHICLES = [
   },
   {
     id: 'ai_crimson',
-    name: 'CANYON RUNNER',
+    name: 'THE HAMMER',
+    driver: 'ironclad',
     brand: 'GENERIC 4X4',
     body: 'truck',
-    color: [235, 58, 52],    // Rally Red (Lighter pavement harasser)
+    color: [36, 38, 44],     // Black (Lighter pavement harasser)
     tune: { lift: 0.48, speed: 0.58 },
     topSpeed: 196.5,
     accel: 165.0,
@@ -395,10 +399,11 @@ export const VEHICLES = [
   },
   {
     id: 'ai_gold',
-    name: 'DUNE HAWK',
+    name: 'THE GRITBOX',
+    driver: 'wrecker',
     brand: 'GENERIC 4X4',
     body: 'cherokee',
-    color: [248, 192, 34],   // Baja Gold (Durable pavement sprinter)
+    color: [44, 204, 96],    // Trail Green (Durable pavement sprinter)
     tune: { lift: 0.78, speed: 0.72 },
     topSpeed: 195.0,
     accel: 166.5,
@@ -410,10 +415,11 @@ export const VEHICLES = [
   },
   {
     id: 'ai_emerald',
-    name: 'RIDGE CRAWLER',
+    name: 'SEABISCUIT',
+    driver: 'dusty',
     brand: 'GENERIC 4X4',
     body: 'cherokee',
-    color: [44, 204, 96],    // Trail Green (Dirt, mud and rock specialist)
+    color: [248, 192, 34],   // Baja Gold (Dirt, mud and rock specialist)
     tune: { lift: 0.85, speed: 0.24 },
     topSpeed: 195.5,
     accel: 165.0,
@@ -426,9 +432,10 @@ export const VEHICLES = [
   {
     id: 'ai_orange',
     name: 'MOAB VIPER',
+    driver: 'viper',
     brand: 'GENERIC 4X4',
     body: 'car',
-    color: [255, 118, 32],   // Sunset Orange (Durable dirt-groove runner)
+    color: [176, 72, 245],   // Cyber Violet (Durable dirt-groove runner)
     tune: { lift: 0.20, speed: 0.84 },
     topSpeed: 194.5,
     accel: 162.5,
@@ -440,10 +447,11 @@ export const VEHICLES = [
   },
   {
     id: 'ai_violet',
-    name: 'APEX NOMAD',
+    name: 'WALKABOUT',
+    driver: 'mark',
     brand: 'GENERIC 4X4',
     body: 'suv',
-    color: [176, 72, 245],   // Cyber Violet (AWD all-rounder)
+    color: [212, 226, 244],  // Arctic Silver (AWD all-rounder)
     tune: { lift: 0.24, speed: 0.52 },
     topSpeed: 194.0,
     accel: 162.5,
@@ -455,10 +463,11 @@ export const VEHICLES = [
   },
   {
     id: 'ai_teal',
-    name: 'IRON TITAN',
+    name: 'REBEL YELL',
+    driver: 'gravel',
     brand: 'GENERIC 4X4',
     body: 'truck',
-    color: [48, 214, 206],   // Baja Teal (Heavy armored attacker)
+    color: [235, 58, 52],    // Rally Red (Heavy armored attacker)
     tune: { lift: 0.72, speed: 0.36 },
     topSpeed: 195.0,
     accel: 164.0,
@@ -470,10 +479,11 @@ export const VEHICLES = [
   },
   {
     id: 'ai_magenta',
-    name: 'TARMAC BLITZ',
+    name: 'SYSTEM SHOCK',
+    driver: 'ace',
     brand: 'GENERIC 4X4',
     body: 'car',
-    color: [245, 76, 172],   // Rally Magenta (Pavement leader)
+    color: [176, 255, 32],   // Neon Lime (Pavement leader)
     tune: { lift: 0.26, speed: 0.78 },
     topSpeed: 194.5,
     accel: 163.0,
@@ -486,9 +496,10 @@ export const VEHICLES = [
   {
     id: 'ai_silver',
     name: 'MESA SCOUT',
+    driver: 'shortcut',
     brand: 'GENERIC 4X4',
     body: 'suv',
-    color: [212, 226, 244],  // Arctic Silver (Lightweight rock and hill climber)
+    color: [255, 118, 32],   // Sunset Orange (Lightweight rock and hill climber)
     tune: { lift: 0.62, speed: 0.56 },
     topSpeed: 194.5,
     accel: 163.5,

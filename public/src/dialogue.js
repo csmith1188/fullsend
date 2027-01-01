@@ -36,6 +36,26 @@ export const SPEAKERS = Object.freeze({
     name: 'Ms. County Fair',
     aliases: Object.freeze(['county fair', 'ms county fair', 'mrs county fair', 'ms. county fair', 'mrs. county fair', 'derby girl']),
   }),
+  viper: Object.freeze({
+    id: 'viper',
+    name: 'Viper',
+    aliases: Object.freeze(['veronica', 'veronica lane', 'veronica viper lane']),
+  }),
+  shortcut: Object.freeze({
+    id: 'shortcut',
+    name: 'Shortcut',
+    aliases: Object.freeze(['miles', 'miles cutter', 'miles shortcut cutter']),
+  }),
+  wrecker: Object.freeze({
+    id: 'wrecker',
+    name: 'Wrecker',
+    aliases: Object.freeze(['rusty', 'rusty rutt', 'rusty wrecker rutt']),
+  }),
+  ironclad: Object.freeze({
+    id: 'ironclad',
+    name: 'Ironclad',
+    aliases: Object.freeze(['mack', 'mack steele', 'mack ironclad steele']),
+  }),
 });
 
 export function speakerKey(raw) {

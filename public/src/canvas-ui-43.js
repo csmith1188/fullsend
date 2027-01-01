@@ -645,18 +645,21 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     ctx.fillStyle = COL.frameBg;
     ctx.fillRect(0, 0, W, H);
     const bgReady = imageReady(this._barBgImg);
-    const spots = (vm.innActions || []).map((spot) => {
-      const [x0, y0, x1, y1] = INN_SPOTS[spot.key];
+    const toRect = (x0, y0, x1, y1) => {
       const x = Math.round(x0 * scale);
       const y = Math.round(picY + y0 * scale);
-      const r = { x, y, w: Math.round(x1 * scale) - x, h: Math.round(picY + y1 * scale) - y };
+      return { x, y, w: Math.round(x1 * scale) - x, h: Math.round(picY + y1 * scale) - y };
+    };
+    const spots = (vm.innActions || []).map((spot) => {
+      const r = toRect(...INN_SPOTS[spot.key]);
       const id = `inn-spot-${spot.key}`;
       this._registerHit({ id, ...r, onClick: spot.onClick });
-      return { spot, r, lit: this._isFocused(id, focusId) || this._isHovered(id) };
+      return { id, spot, r };
     });
-    const lit = spots.find((s) => s.lit);
+    spots.push(...this._innGuestSpots(vm, toRect));
+    const lit = this._litInnSpot(spots, focusId);
     const drawLitBox = () => {
-      if (!lit) return;
+      if (!lit || (lit.guest && bgReady)) return; // guests get an outline around their shape
       ctx.lineWidth = 2;
       ctx.strokeStyle = '#ff2020';
       ctx.strokeRect(lit.r.x + 1, lit.r.y + 1, lit.r.w - 2, lit.r.h - 2);
@@ -671,7 +674,9 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
         const { w: cw, h: ch } = INN_GUEST_CELL_43;
         for (const { id, seat } of vm.innGuests || []) {
           const { x, y, w, h } = INN_SEATS_43[seat];
-          ctx.drawImage(this._innGuestSheet, INN_GUESTS.indexOf(id) * cw, seat * ch, w, h, x, picY + y, w, h);
+          const args = [this._innGuestSheet, INN_GUESTS.indexOf(id) * cw, seat * ch, w, h, x, picY + y, w, h];
+          if (lit && lit.guest && lit.guest.id === id) this._drawShapeOutline(ctx, 1, ...args);
+          ctx.drawImage(...args);
         }
       }
       if (imageReady(this._barFgImg)) ctx.drawImage(this._barFgImg, 0, picY);
@@ -684,13 +689,13 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     ctx.fillRect(0, picY + 222, W, 1);
 
     if (lit) {
-      // Label above the door, as in the 16:9 menus.
+      // Label above the door or guest, as in the 16:9 menus.
       const { spot, r } = lit;
       const w = this._measurePillWidth(ctx, spot.label, F1, { padX: 10 });
       const px = Math.max(2, Math.min(W - w - 2, Math.round(r.x + (r.w - w) / 2)));
       this._tag(ctx, px, r.y - TAB_H - 1, TAB_H, spot.label, spot.variant === 'danger' ? { bg: '#781d22', border: '#ff8080', color: '#ffffff' } : GOLD);
     }
-    this._text(ctx, 'PICK A DOOR IN THE INN', W / 2, 273, TEXT_DIM, { align: 'center', base: 'middle' });
+    this._text(ctx, (vm.innGuests || []).length ? 'PICK A DOOR OR TALK TO A GUEST' : 'PICK A DOOR IN THE INN', W / 2, 273, TEXT_DIM, { align: 'center', base: 'middle' });
 
     let x = 4;
     if (vm.user && vm.user.isTeacher) {

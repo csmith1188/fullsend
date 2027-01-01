@@ -66,7 +66,8 @@ import {
 import { DISPLAY_REQUIRED_SLOTS, DISPLAY_SLOTS, SHOP_CATEGORIES, listShopItems } from './part-order.js';
 import { LIVERY_COLORS } from './garage.js';
 import { isTrailerDef } from './cargo.js';
-import { INN_GUESTS, INN_GUEST_SRC, INN_SEATS } from './inn-guests.js';
+import { INN_GUESTS, INN_GUEST_SRC, INN_SEATS, innGuestBox } from './inn-guests.js';
+import { SPEAKERS } from './dialogue.js';
 import { INN_TV_RECT, INN_TV_WEATHERS } from './inn-tv.js';
 import { LAPTOP_BANNERS, LAPTOP_IMG, drawLaptopClock } from './laptop-screen.js';
 import { RACE_INFO_WIDE, formatTime, hasRankings, ordinal } from './hud.js';
@@ -5786,7 +5787,42 @@ export class CanvasMenuUI {
   }
 
   /**
-   * Inn bar scene: title bar over the bar picture. Rear EXIT ends the day; the front door leaves.
+   * Clickable Inn guests, far to near so the nearest one on top gets the click. `toRect` turns a
+   * box in bar picture pixels into screen pixels. Call after registering the doors behind them.
+   */
+  _innGuestSpots(vm, toRect) {
+    return (vm.innGuests || []).map((guest) => {
+      const { x, y, w, h } = innGuestBox(guest);
+      const r = toRect(x, y, x + w, y + h);
+      const id = `inn-spot-guest-${guest.id}`;
+      this._registerHit({ id, ...r, onClick: guest.onClick });
+      return { id, guest, r, spot: { label: SPEAKERS[guest.id].name.toUpperCase() } };
+    });
+  }
+
+  /** The Inn spot to outline: the one under the mouse, else the selected one. */
+  _litInnSpot(spots, focusId) {
+    return spots.find((s) => this._isHovered(s.id)) || spots.find((s) => this._isFocused(s.id, focusId));
+  }
+
+  /** Red outline `t` wide around the shape of a picture (drawImage arguments); draw the picture over it. */
+  _drawShapeOutline(ctx, t, img, sx, sy, sw, sh, dx, dy, dw, dh) {
+    const shape = this._outlineCanvas || (this._outlineCanvas = document.createElement('canvas'));
+    shape.width = Math.ceil(dw); // also clears it
+    shape.height = Math.ceil(dh);
+    const sctx = shape.getContext('2d');
+    sctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+    sctx.globalCompositeOperation = 'source-in';
+    sctx.fillStyle = '#ff2020';
+    sctx.fillRect(0, 0, shape.width, shape.height);
+    for (let ox = -t; ox <= t; ox += t) {
+      for (let oy = -t; oy <= t; oy += t) if (ox || oy) ctx.drawImage(shape, dx + ox, dy + oy);
+    }
+  }
+
+  /**
+   * Inn bar scene: title bar over the bar picture. Rear EXIT ends the day; the front door leaves;
+   * tonight's guests can be talked to.
    * Hotspots are image pixels on the 1683×935 bar art.
    */
   _renderInnHub(ctx, vm, focusId) {
@@ -5806,18 +5842,21 @@ export class CanvasMenuUI {
     const bgReady = bg && bg.complete && bg.naturalWidth > 0;
 
     const SPOT_RECTS = { exit: [68, 222, 238, 524], leave: [1470, 128, 1680, 580] };
-    const spots = (vm.innActions || []).map((spot) => {
-      const [x0, y0, x1, y1] = SPOT_RECTS[spot.key];
+    const toRect = (x0, y0, x1, y1) => {
       const x = Math.round(ox + x0 * scale);
       const y = Math.round(oy + y0 * scale);
-      const r = { x, y, w: Math.round(ox + x1 * scale) - x, h: Math.round(oy + y1 * scale) - y };
+      return { x, y, w: Math.round(ox + x1 * scale) - x, h: Math.round(oy + y1 * scale) - y };
+    };
+    const spots = (vm.innActions || []).map((spot) => {
+      const r = toRect(...SPOT_RECTS[spot.key]);
       const id = `inn-spot-${spot.key}`;
       this._registerHit({ id, ...r, onClick: spot.onClick });
-      return { spot, r, lit: this._isFocused(id, focusId) || this._isHovered(id) };
+      return { id, spot, r };
     });
-    const lit = spots.find((s) => s.lit);
+    spots.push(...this._innGuestSpots(vm, toRect));
+    const lit = this._litInnSpot(spots, focusId);
     const drawLitBox = () => {
-      if (!lit) return;
+      if (!lit || (lit.guest && bgReady)) return; // guests get an outline around their shape
       const { r } = lit;
       ctx.lineWidth = 4;
       ctx.strokeStyle = COL.black;
@@ -5848,7 +5887,9 @@ export class CanvasMenuUI {
         const { x, y, h } = INN_SEATS[seat];
         const k = (h / INN_GUEST_SRC.h) * scale;
         const w = INN_GUEST_SRC.w * k;
-        ctx.drawImage(img, ox + x * scale - w / 2, oy + y * scale, w, INN_GUEST_SRC.keep * k);
+        const args = [img, 0, 0, img.naturalWidth, img.naturalHeight, ox + x * scale - w / 2, oy + y * scale, w, INN_GUEST_SRC.keep * k];
+        if (lit && lit.guest && lit.guest.id === id) this._drawShapeOutline(ctx, 3, ...args);
+        ctx.drawImage(...args);
       }
       if (fg && fg.complete && fg.naturalWidth > 0) ctx.drawImage(fg, ox, oy, dw, dh);
       ctx.restore();
@@ -5867,7 +5908,7 @@ export class CanvasMenuUI {
     }
 
     if (lit) {
-      // Label above the door, over everything else in the picture.
+      // Label above the door or guest, over everything else in the picture.
       const { spot, r } = lit;
       const danger = spot.variant === 'danger';
       const pillH = 30;

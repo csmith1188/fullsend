@@ -81,6 +81,47 @@ export const VOICE_PRESETS = {
     formant: 1.06,
     dsp: { hpFreq: 410, lpFreq: 3150, peakFreq: 1950, peakQ: 1.35, peakGainDb: 6.0, drive: 2.3 },
   },
+  // Villains. Each follows the character's voice direction, quoted in its comment.
+  // "Smooth, icy female voice; polished and contemptuous."
+  viper: {
+    label: 'Veronica "Viper" Lane (Female — Smooth, Icy)',
+    engine: 'onecore',
+    voice: 'Microsoft Zira',
+    speakingRate: 1.0,
+    pitch: 0.90,
+    formant: 0.97,
+    dsp: { hpFreq: 300, lpFreq: 3300, peakFreq: 1800, peakQ: 1.0, peakGainDb: 3.0, drive: 1.6 },
+  },
+  // "Quick, sly, slightly nasal male voice; smug until outsmarted."
+  shortcut: {
+    label: 'Miles "Shortcut" Cutter (Male — Quick, Nasal)',
+    engine: 'onecore',
+    voice: 'Microsoft Mark',
+    speakingRate: 1.32,
+    pitch: 0.97,
+    formant: 1.05,
+    dsp: { hpFreq: 430, lpFreq: 2600, peakFreq: 1500, peakQ: 1.3, peakGainDb: 3.5, drive: 2.2, nasal: 0.8 },
+  },
+  // "Raspy, rowdy rural male voice; gleefully destructive."
+  wrecker: {
+    label: 'Rusty "Wrecker" Rutt (Male — Raspy, Rowdy)',
+    engine: 'onecore',
+    voice: 'Microsoft David',
+    speakingRate: 1.25,
+    pitch: 1.12,
+    formant: 0.98,
+    dsp: { hpFreq: 300, lpFreq: 3000, peakFreq: 1450, peakQ: 1.1, peakGainDb: 5.0, drive: 3.6, rasp: 0.55 },
+  },
+  // "Low, measured, imposing male voice; curt and unflappable."
+  ironclad: {
+    label: 'Mack "Ironclad" Steele (Male — Low, Measured)',
+    engine: 'onecore',
+    voice: 'Microsoft Mark',
+    speakingRate: 0.98,
+    pitch: 0.60,
+    formant: 0.87,
+    dsp: { hpFreq: 220, lpFreq: 2600, warmFreq: 300, warmGainDb: 4.0, peakFreq: 1300, peakQ: 1.1, peakGainDb: 3.5, drive: 1.9 },
+  },
 };
 
 export const RADIO_LINES = [
@@ -142,6 +183,7 @@ export const RADIO_LINES = [
   { name: 'pack-it-up', text: "Pack it up. It's over." },
 ];
 
+// Optional per-line `delivery` scales the preset's speaking rate and pitch for that one line.
 export const RIVAL_RADIO_LINES = [
   // Passes you
   { preset: 'gravel', name: 'rival-gravel-passes-you', text: 'Get outta my way!' },
@@ -172,6 +214,28 @@ export const RIVAL_RADIO_LINES = [
   { preset: 'david', name: 'rival-david-forfeit', text: 'Not another one!' },
   { preset: 'mark', name: 'rival-mark-forfeit', text: 'I did my best.' },
   { preset: 'ace', name: 'rival-ace-forfeit', text: 'My beautiful car!' },
+
+  // The four villains
+  { preset: 'viper', name: 'rival-viper-passes-you', text: "That's what a racing line looks like." },
+  { preset: 'viper', name: 'rival-viper-pass-them', text: 'Enjoy your little moment.' },
+  { preset: 'viper', name: 'rival-viper-you-hit-them', text: "Don't scratch what you can't afford!" },
+  { preset: 'viper', name: 'rival-viper-they-hit-you', text: 'Oops. Was that your line?' },
+  { preset: 'viper', name: 'rival-viper-forfeit', text: "Somebody's going to pay for this.", delivery: { speed: 0.88, pitch: 0.95 } },
+  { preset: 'shortcut', name: 'rival-shortcut-passes-you', text: 'Took the long way, huh?' },
+  { preset: 'shortcut', name: 'rival-shortcut-pass-them', text: 'Who showed you that line?!', delivery: { speed: 1.05, pitch: 1.1 } },
+  { preset: 'shortcut', name: 'rival-shortcut-you-hit-them', text: 'Hey! Cheap shot!', delivery: { speed: 1.05, pitch: 1.1 } },
+  { preset: 'shortcut', name: 'rival-shortcut-they-hit-you', text: 'No rule against that, right?' },
+  { preset: 'shortcut', name: 'rival-shortcut-forfeit', text: 'No fair!', delivery: { speed: 0.95, pitch: 1.12 } },
+  { preset: 'wrecker', name: 'rival-wrecker-passes-you', text: "Enjoy the loser's bracket!" },
+  { preset: 'wrecker', name: 'rival-wrecker-pass-them', text: 'Get back here you little rat!', delivery: { speed: 1.1, pitch: 1.08 } },
+  { preset: 'wrecker', name: 'rival-wrecker-you-hit-them', text: 'Hey! I needed that part!', delivery: { speed: 1.08, pitch: 1.08 } },
+  { preset: 'wrecker', name: 'rival-wrecker-they-hit-you', text: "That's one for the scrap pile!", delivery: { speed: 1.08, pitch: 1.06 } },
+  { preset: 'wrecker', name: 'rival-wrecker-forfeit', text: "Aw, she was just gettin' warmed up!" },
+  { preset: 'ironclad', name: 'rival-ironclad-passes-you', text: 'Move or get moved.' },
+  { preset: 'ironclad', name: 'rival-ironclad-pass-them', text: 'Temporary setback.', delivery: { speed: 0.92 } },
+  { preset: 'ironclad', name: 'rival-ironclad-you-hit-them', text: 'That was a mistake.' },
+  { preset: 'ironclad', name: 'rival-ironclad-they-hit-you', text: 'The big dogs are playing.' },
+  { preset: 'ironclad', name: 'rival-ironclad-forfeit', text: "This ain't surrender.", delivery: { speed: 0.9 } },
 ];
 
 // Played during the pre-race hold in Contest & Tournament races
@@ -181,6 +245,10 @@ export const BANTER_RADIO_LINES = [
   { preset: 'david', name: 'banter-david', text: "I'll be happy just to make it in one piece." }, // Dusty
   { preset: 'mark', name: 'banter-mark', text: "Let's have fun out there." },
   { preset: 'ace', name: 'banter-ace', text: "You're gonna get smoked." },
+  { preset: 'viper', name: 'banter-viper', text: 'Try to look competitive, darling.' },
+  { preset: 'shortcut', name: 'banter-shortcut', text: 'You read the rules. I read the map.' },
+  { preset: 'wrecker', name: 'banter-wrecker', text: "Hope y'all brought spare parts!" },
+  { preset: 'ironclad', name: 'banter-ironclad', text: "I don't yield. Understand?" },
 ];
 
 // "You are about X seconds ahead" pieces plus follow-ups. `segment` clips are joined into one
@@ -500,6 +568,33 @@ function resampleForRadio(samples, inSampleRate, targetSampleRate, formantShift 
   return out;
 }
 
+/**
+ * Roughens a voice: its level flutters at a fast, uneven rate (about 35 to 75 Hz), like a hoarse
+ * throat. `amount` is 0..1. Seeded by the clip name, so a clip always comes out the same.
+ */
+function applyRasp(samples, sampleRate, amount, seedKey) {
+  let seed = hashSeed(`rasp:${seedKey}`);
+  const rand = () => {
+    const bit = ((seed >> 0) ^ (seed >> 2) ^ (seed >> 3) ^ (seed >> 5)) & 1;
+    seed = (seed >> 1) | (bit << 15);
+    return (seed & 0xFFFF) / 65536;
+  };
+  const out = new Float32Array(samples.length);
+  let phase = 0;
+  let step = 0;
+  let depth = 0;
+  for (let i = 0; i < samples.length; i++) {
+    if (i === 0 || phase >= 1) {
+      phase = phase >= 1 ? phase - 1 : 0;
+      step = (35 + rand() * 40) / sampleRate;
+      depth = amount * (0.6 + rand() * 0.4);
+    }
+    out[i] = samples[i] * (1 - depth * (0.5 - 0.5 * Math.cos(2 * Math.PI * phase)));
+    phase += step;
+  }
+  return out;
+}
+
 function processRadio16Bit(rawPath, outPath, seedKey, voiceProfile = {}, segment = null) {
   const { sampleRate: inSampleRate, samples: rawInput } = readMonoWav(rawPath);
   const formantShift = Number.isFinite(voiceProfile.formant) ? voiceProfile.formant : 1.0;
@@ -512,6 +607,8 @@ function processRadio16Bit(rawPath, outPath, seedKey, voiceProfile = {}, segment
     peakQ: 1.35,
     peakGainDb: 5.5,
     drive: 2.55,
+    rasp: 0, // 0..1 hoarse flutter
+    nasal: 0, // 0..1 pinched, through-the-nose tone
     ...(voiceProfile.dsp || {}),
   };
 
@@ -538,12 +635,17 @@ function processRadio16Bit(rawPath, outPath, seedKey, voiceProfile = {}, segment
   for (let i = 0; i < speech.length; i++) normSpeech[i] = speech[i] * normScale;
 
   // Narrowband cockpit radio EQ + soft-clipping overdrive
-  let v = applyFilter(normSpeech, makeBiquad('highpass', sampleRate, dsp.hpFreq, 0.85));
+  const dry = dsp.rasp ? applyRasp(normSpeech, sampleRate, dsp.rasp, seedKey) : normSpeech;
+  let v = applyFilter(dry, makeBiquad('highpass', sampleRate, dsp.hpFreq, 0.85));
   v = applyFilter(v, makeBiquad('lowpass', sampleRate, dsp.lpFreq, 0.9));
   if (dsp.warmFreq && dsp.warmGainDb) {
     v = applyFilter(v, makeBiquad('peaking', sampleRate, dsp.warmFreq, 1.0, dsp.warmGainDb));
   }
   v = applyFilter(v, makeBiquad('peaking', sampleRate, dsp.peakFreq, dsp.peakQ, dsp.peakGainDb));
+  if (dsp.nasal) {
+    v = applyFilter(v, makeBiquad('peaking', sampleRate, 700, 2.0, -8 * dsp.nasal));
+    v = applyFilter(v, makeBiquad('peaking', sampleRate, 1050, 3.0, 10 * dsp.nasal));
+  }
   const driveNorm = Math.tanh(dsp.drive);
   for (let i = 0; i < v.length; i++) {
     v[i] = Math.tanh(v[i] * dsp.drive) / driveNorm;
@@ -699,7 +801,7 @@ function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'offroadzero-radio-'));
   try {
     if (opts.rival || opts.banter || opts.lead) {
-      const byPreset = new Map();
+      const batches = new Map(); // one synthesizer run per preset and delivery
       const characterLines = [
         ...(opts.rival ? RIVAL_RADIO_LINES : []),
         ...(opts.banter ? BANTER_RADIO_LINES : []),
@@ -707,11 +809,15 @@ function main() {
       ];
       for (const line of characterLines) {
         if (opts.preset && line.preset !== opts.preset) continue;
-        if (!byPreset.has(line.preset)) byPreset.set(line.preset, []);
-        byPreset.get(line.preset).push(line);
+        const { speed = 1, pitch = 1 } = line.delivery || {};
+        const key = `${line.preset}|${speed}|${pitch}`;
+        if (!batches.has(key)) batches.set(key, { preset: line.preset, speed, pitch, group: [] });
+        batches.get(key).group.push(line);
       }
-      for (const [presetName, group] of byPreset.entries()) {
-        const cfg = resolveVoiceConfig({ ...opts, preset: presetName });
+      for (const { preset, speed, pitch, group } of batches.values()) {
+        const cfg = resolveVoiceConfig({ ...opts, preset });
+        cfg.speakingRate *= speed;
+        cfg.pitch *= pitch;
         runBatch(group, cfg, opts.outDir, tmpDir);
       }
     } else {
@@ -726,4 +832,4 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) main();
