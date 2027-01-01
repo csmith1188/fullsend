@@ -1,6 +1,6 @@
 // Split-screen races on the live race server: both cars follow the server (contacts, finish),
-// each player keeps driving until their own car is done, and both cars keep their damage however
-// the race ends. The tournament backup pick works for either player.
+// each player keeps driving after their own finish until the result arrives, and both cars keep
+// their damage however the race ends. The tournament backup pick works for either player.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -105,21 +105,21 @@ try {
     sync();
     inputs.length = 0;
     client._pumpInput();
-    assert.deepEqual(inputs, ['P2'], 'P2 still drives after P1 finished');
+    assert.deepEqual(inputs, ['P1', 'P2'], 'P1 can still drive after finishing while P2 races');
     assert.equal(local.p2.finished, false);
     sim.p2.finished = true;
     sync();
     assert.equal(local.p2.finished, true, 'P2 finish reaches the client');
     inputs.length = 0;
     client._pumpInput();
-    assert.deepEqual(inputs, []);
-    ok('Player 2 keeps driving after Player 1 is done, and finishes');
+    assert.deepEqual(inputs, ['P1', 'P2'], 'Both cars keep driving after finishing until the result arrives');
+    ok('Player 2 keeps driving after Player 1 is done, and both keep driving after finishing');
 
     sim.p1.finished = false;
     sync();
     inputs.length = 0;
     client._pumpInput();
-    assert.deepEqual(inputs, ['P1'], 'P1 still drives after P2 finished');
+    assert.deepEqual(inputs, ['P1', 'P2'], 'P1 still drives after P2 finished');
     ok('Player 1 keeps driving after Player 2 is done');
     live.room.close();
     mirror.room.close();

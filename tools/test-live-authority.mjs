@@ -118,6 +118,82 @@ async function main() {
       last = racer.totalProgress;
     }
     assert.ok(last > totalLaps, 'The car crossed the finish line');
+
+    racer.finished = true;
+    racer.finishTime = 60;
+    client.authFinished = true;
+    client.latestPhase = 'FINISHING';
+    const xBefore = racer.x;
+    const yBefore = racer.y;
+    for (let i = 0; i < 30; i++) {
+      client.stepLocalPrediction(racer, { throttle: 1 }, track, 1 / 60, 61 + i / 60, [], totalLaps);
+    }
+    assert.equal(racer.finished, true, 'A confirmed finish stays finished during the judges review');
+    assert.ok(
+      Math.hypot(racer.x - xBefore, racer.y - yBefore) > 1,
+      'The car keeps moving after the finish while the result is saved'
+    );
+  }
+
+  {
+    const roomMessages = [];
+    const roomSocket = {
+      readyState: 1,
+      send(message) {
+        roomMessages.push(JSON.parse(message));
+      },
+    };
+    const finishBuild = makeStarterBuild();
+    const finishDescriptor = buildRaceDescriptor({
+      mode: 'TIME_TRIAL',
+      raceId: 'live-finish-visual-test',
+      round: 0,
+      mapId: 'canyon-rally',
+      weather: 'clear',
+      isRain: false,
+      totalLaps: 3,
+      includeAI: false,
+      seed: 4242,
+      player2Active: false,
+      p1Build: finishBuild,
+    });
+    const finishRoom = new PrivateRaceRoom({
+      id: 'live-finish-visual-test',
+      descriptor: finishDescriptor,
+      userId: 1,
+      ws: roomSocket,
+      username: 'LiveTest',
+      dbGet: async () => null,
+      dbRun: async () => ({ changes: 0 }),
+    });
+    finishRoom.phase = 'FINISHING';
+    finishRoom.finishLatched = true;
+    finishRoom.sim.p1.finished = true;
+    finishRoom.sim.p1.finishTime = 12;
+    finishRoom.sim.p1.speed = 90;
+    finishRoom.sim.p1.vx = Math.cos(finishRoom.sim.p1.heading) * 90;
+    finishRoom.sim.p1.vy = Math.sin(finishRoom.sim.p1.heading) * 90;
+    const tickBefore = finishRoom.tickCount;
+    const xBefore = finishRoom.sim.p1.x;
+    const yBefore = finishRoom.sim.p1.y;
+    finishRoom.handleInput('P1', {
+      raceId: 'live-finish-visual-test',
+      round: 0,
+      seq: 3,
+      input: { throttle: 1, brake: 0, steer: 0 },
+    });
+    assert.equal(finishRoom.clients.get('P1').latestSeq, 3, 'Finished cars still accept drive input during settlement');
+    for (let i = 0; i < 20; i++) finishRoom._stepFixed(1 / 60);
+    assert.ok(finishRoom.tickCount > tickBefore, 'Settlement keeps the live room ticking');
+    assert.ok(
+      Math.hypot(finishRoom.sim.p1.x - xBefore, finishRoom.sim.p1.y - yBefore) > 0.5,
+      'The finished car keeps moving while the room is saving the result'
+    );
+    assert.ok(
+      roomMessages.some((message) => message.type === 'state_snapshot' && message.phase === 'FINISHING'),
+      'Settlement keeps broadcasting live snapshots'
+    );
+    finishRoom.close();
   }
 
   const db = createTempDb();

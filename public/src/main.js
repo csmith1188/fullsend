@@ -99,7 +99,7 @@ import {
   spawnDebugBot,
 } from './dev-bots.js';
 import { ViewportManager } from './viewport.js';
-import { OnlineClient } from './online-client.js';
+import { OnlineClient, isLiveVisualPhase } from './online-client.js';
 import { authClient, openFormbarLogin } from './auth-client.js';
 import {
   formatCareerClock,
@@ -355,6 +355,7 @@ const gameState = {
   onlinePingMs: null,
   onlineFinishGraceTimer: null,
   onlineAuthFinished: false,
+  raceJudgesReview: false,
   camera: {
     x: 0,
     y: 0,
@@ -1981,9 +1982,10 @@ const onlineClient = new OnlineClient({
             onClick: () => {
               if (activeRaceSession) activeRaceSession.autoOpenStandings = true;
               if (finishData) {
-                finishData.subtitle = 'Calculating official standings...';
+                finishData.subtitle = 'Footage being reviewed by the judges...';
                 finishData.buttons = [{ label: 'FINISHING...', variant: 'secondary', disabled: true, onClick: null }];
               }
+              resumeLiveJudgesReview();
               onlineClient.sendFastForwardRound();
             },
           },
@@ -2022,9 +2024,10 @@ const onlineClient = new OnlineClient({
             variant: 'active',
             onClick: () => {
               if (finishData) {
-                finishData.subtitle = 'Calculating official standings...';
+                finishData.subtitle = 'Footage being reviewed by the judges...';
                 finishData.buttons = [{ label: 'FINISHING...', variant: 'secondary', disabled: true, onClick: null }];
               }
+              resumeLiveJudgesReview();
               onlineClient.sendFastForwardRound();
             },
           },
@@ -2184,8 +2187,33 @@ function isOnlinePostFinishLocked() {
   return (
     gameState.sessionMode === 'ONLINE' &&
     gameState.mode === 'RACING' &&
-    isRacerDone(gameState.player)
+    isRacerDone(gameState.player) &&
+    !liveCareerJudgesReviewPending()
   );
+}
+
+/** Tournament NEXT starts the official sim; show the live field again while it runs. */
+function resumeLiveJudgesReview() {
+  gameState.mode = 'RACING';
+  syncUICanvasVisibility();
+  onlineClient.startInputPump(
+    readOnlineInput,
+    gameState.player2Active ? readOnlinePlayer2Input : null
+  );
+}
+
+/** Career live races wait on settlement after every local human is done. */
+function liveCareerJudgesReviewPending() {
+  if (gameState.mode !== 'RACING' || !isRacerDone(gameState.player)) return false;
+  if (gameState.sessionMode === 'ONLINE') {
+    return onlineClient.latestPhase === 'FINISHING' || onlineClient.latestPhase === 'POST_FINISH_AI';
+  }
+  if (!activeRaceSession || !activeRaceSession.liveAuthority || activeRaceSession.settled) return false;
+  if (gameState.sessionMode !== 'TIME_TRIAL' && gameState.sessionMode !== 'CONTEST' && gameState.sessionMode !== 'TOURNAMENT') {
+    return false;
+  }
+  if (gameState.player2Active && gameState.player2 && !isRacerDone(gameState.player2)) return false;
+  return true;
 }
 
 function isRaceStatusOverlayActive() {
@@ -8610,9 +8638,11 @@ async function showFinishScreen(sortedRacers) {
         rankTitle = isVerifying
           ? 'PROVISIONAL FINISH'
           : (rank ? `NEW #${rank} RECORD!` : 'RUN COMPLETE!');
-        subtitle = isLoggedIn
-          ? `Total: ${formatTime(authP1.finishTime)}  |  Best Lap: ${formatTime(authP1.bestLapTime)}${isVerifying ? '  •  UNVERIFIED' : ''}`
-          : `Total: ${formatTime(authP1.finishTime)}  |  Best Lap: ${formatTime(authP1.bestLapTime)}  •  GUEST (NOT SAVED)`;
+        subtitle = isVerifying
+          ? 'Footage being reviewed by the judges...'
+          : (isLoggedIn
+            ? `Total: ${formatTime(authP1.finishTime)}  |  Best Lap: ${formatTime(authP1.bestLapTime)}`
+            : `Total: ${formatTime(authP1.finishTime)}  |  Best Lap: ${formatTime(authP1.bestLapTime)}  •  GUEST (NOT SAVED)`);
       }
 
       const board = ((verifiedTT && Array.isArray(serverTTRes.board))
@@ -8778,7 +8808,7 @@ async function showFinishScreen(sortedRacers) {
         } else {
           // Provisional only — NEVER display predicted cash as awarded!
           rankTitle = `${ordinal(bestChampRank)} OVERALL (UNVERIFIED)`;
-          subtitle = 'Verifying final round with server before awarding payout...';
+          subtitle = 'Footage being reviewed by the judges...';
         }
       } else {
         badge = `${cup.shortName} • RD ${t.round + 1}/${t.totalRounds} • ${gameState.currentMap.name}`;
@@ -8794,7 +8824,7 @@ async function showFinishScreen(sortedRacers) {
         if (isVerifying) {
           subtitle = skipExtrapolation
             ? 'Simulating the rest of the field and saving your DNF...'
-            : 'Verifying round results with server...';
+            : 'Footage being reviewed by the judges...';
         } else if (pitGirlSummary && brokenSummary) {
           subtitle = `${pitGirlSummary}  •  ${brokenSummary}`;
         } else if (pitGirlSummary) {
@@ -8963,7 +8993,7 @@ async function showFinishScreen(sortedRacers) {
         rankTitle = p1Won || p2Won ? '1ST PLACE (VERIFYING...)' : `${p1Res.exploded ? 'DNF' : ordinal(p1Res.rank)} (VERIFYING...)`;
         subtitle = skipExtrapolation
           ? 'Simulating the rest of the field and saving your DNF...'
-          : 'Judges are reviewing the footage and determining result...';
+          : 'Footage being reviewed by the judges...';
       } else if (won && contestPayout > 0) {
         const winnerPrefix = p2 ? (p1Won ? 'P1 WINS CONTEST!' : 'P2 WINS CONTEST!') : '1ST PLACE!';
         rankTitle = `${winnerPrefix} (+$${contestPayout.toLocaleString()})`;
@@ -12059,7 +12089,7 @@ function mergeMobileContinuous(base) {
 }
 
 function readOnlineInput() {
-  if (gameState.mode !== 'RACING' || onlineClient.latestPhase !== 'RACING') {
+  if (gameState.mode !== 'RACING' || !isLiveVisualPhase(onlineClient.latestPhase)) {
     pendingOnlineShiftUp = false;
     pendingOnlineShiftDown = false;
     pendingOnlineToggle4wd = false;
@@ -12467,8 +12497,9 @@ function stepSimulation(dt) {
     gameState.onlinePingMs = onlineClient.rttMs;
     gameState.onlineFinishGraceTimer = onlineClient.latestFinishGraceTimer;
     gameState.onlineAuthFinished = onlineClient.authFinished;
+    gameState.raceJudgesReview = liveCareerJudgesReviewPending();
     gameState.countdownTimer = onlineClient.latestCountdownTimer;
-    if (onlineClient.latestPhase === 'RACING') {
+    if (isLiveVisualPhase(onlineClient.latestPhase)) {
       gameState.raceTime = Math.max(onlineClient.latestRaceTime, gameState.raceTime + dt);
       if (Math.abs(gameState.raceTime - onlineClient.latestRaceTime) > 0.25) {
         gameState.raceTime = onlineClient.latestRaceTime;
@@ -12477,7 +12508,7 @@ function stepSimulation(dt) {
       gameState.raceTime = onlineClient.latestRaceTime;
     }
 
-    if (onlineClient.latestPhase === 'RACING') {
+    if (onlineClient.latestPhase === 'RACING' || onlineClient.latestPhase === 'FINISHING') {
       if (gameState.mode === 'COUNTDOWN') {
         gameState.mode = 'RACING';
       } else if (gameState.mode === 'PAUSED') {
@@ -12490,7 +12521,7 @@ function stepSimulation(dt) {
       const latestSnapshot = onlineClient.snapshots[onlineClient.snapshots.length - 1];
       const p1Auth = latestSnapshot && latestSnapshot.byId.get('P1');
       const p1AuthDone = Boolean(p1Auth && (p1Auth.finished || p1Auth.exploded));
-      const p1Input = gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING'
+      const p1Input = gameState.mode === 'RACING' && isLiveVisualPhase(onlineClient.latestPhase)
         ? readPlayerInput()
         : neutralInput;
       onlineClient.stepLocalPrediction(
@@ -12507,7 +12538,7 @@ function stepSimulation(dt) {
         'P1'
       );
       if (gameState.player2Active && gameState.player2) {
-        const p2Input = gameState.mode === 'RACING' && onlineClient.latestPhase === 'RACING'
+        const p2Input = gameState.mode === 'RACING' && isLiveVisualPhase(onlineClient.latestPhase)
           ? readPlayer2Input()
           : neutralInput;
         let p2AuthDone = false;
@@ -13349,6 +13380,7 @@ function loop(now) {
     onlineClient.applyRemoteInterpolation(gameState.racers);
     gameState.onlineFinishGraceTimer = onlineClient.latestFinishGraceTimer;
     gameState.onlineAuthFinished = onlineClient.authFinished;
+    gameState.raceJudgesReview = liveCareerJudgesReviewPending();
     if (gameState.mode === 'FINISHED' && finishData && finishData._liveRaceWait) {
       refreshLiveWaitFinishRows();
     }

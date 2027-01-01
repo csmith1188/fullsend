@@ -664,6 +664,8 @@ export function renderHUD(ctx, state, assets) {
   ctx.restore();
 }
 
+export const JUDGES_REVIEW_MSG = 'Footage being reviewed by the judges...';
+
 /** Countdown, DNF, finished, wrong way and finish-countdown messages in the middle of the view. */
 export function drawCenterAlerts(ctx, state, hudWeather) {
   const { player, raceTime, mode, countdownTimer } = state;
@@ -702,7 +704,22 @@ export function drawCenterAlerts(ctx, state, hudWeather) {
       ctx.font = 'bold 10px "Courier New", monospace';
       ctx.fillStyle = '#dce8ff';
       ctx.fillText(`RACE ENDING IN ${graceSec}S`, SCREEN_W * 0.5, 120);
+    } else if (state.raceJudgesReview) {
+      ctx.font = 'bold 10px "Courier New", monospace';
+      ctx.fillStyle = '#dce8ff';
+      ctx.fillText(JUDGES_REVIEW_MSG, SCREEN_W * 0.5, 120);
     }
+    ctx.textAlign = 'left';
+  } else if (mode === 'RACING' && state.raceJudgesReview && !player.exploded) {
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 22px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5 + 1, 71);
+    ctx.fillStyle = '#ffe047';
+    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5, 70);
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = '#dce8ff';
+    ctx.fillText(JUDGES_REVIEW_MSG, SCREEN_W * 0.5, 96);
     ctx.textAlign = 'left';
   } else if (mode === 'RACING' && sessionMode === 'ONLINE' && state.onlineAuthFinished) {
     ctx.textAlign = 'center';
@@ -1269,13 +1286,18 @@ export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(panelX + 0.5, panelY + 0.5, panelW - 1, panelH - 1);
 
+    const reviewing = Boolean(state.raceJudgesReview);
     const bannerTxt = isDnf
-      ? `${getDnfBannerText(racer.dnfReason)} (DNF) • WAITING FOR ${otherTag}`
-      : `FINISHED ${ordinal(racer.rank)} (${formatTime(racer.finishTime)}) • WAITING FOR ${otherTag}`;
+      ? `${getDnfBannerText(racer.dnfReason)} (DNF)${reviewing ? '' : ` • WAITING FOR ${otherTag}`}`
+      : `FINISHED ${ordinal(racer.rank)} (${formatTime(racer.finishTime)})${reviewing ? '' : ` • WAITING FOR ${otherTag}`}`;
     ctx.textAlign = 'center';
     ctx.font = 'bold 9px "Courier New", monospace';
     ctx.fillStyle = isDnf ? '#ff6b6b' : '#ffe047';
     ctx.fillText(bannerTxt, panelX + panelW * 0.5, panelY + 5);
+    if (reviewing) {
+      ctx.fillStyle = '#dce8ff';
+      ctx.fillText(JUDGES_REVIEW_MSG, panelX + panelW * 0.5, panelY + 16);
+    }
 
     const sortedLive = [...racers].sort((a, b) => {
       if (a.exploded && !b.exploded) return 1;
@@ -1286,8 +1308,9 @@ export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
       return (b.totalProgress || 0) - (a.totalProgress || 0);
     });
 
-    const listY = panelY + 18;
-    const rowH = Math.min(16, Math.floor((panelH - 22) / Math.max(1, Math.min(RACE_GRID_SIZE, sortedLive.length))));
+    const headerH = reviewing ? 30 : 18;
+    const listY = panelY + headerH;
+    const rowH = Math.min(16, Math.floor((panelH - headerH - 4) / Math.max(1, Math.min(RACE_GRID_SIZE, sortedLive.length))));
     const totalLaps = state.totalLaps || TOTAL_LAPS;
     sortedLive.slice(0, RACE_GRID_SIZE).forEach((rc, idx) => {
       const ry = listY + idx * rowH;

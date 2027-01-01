@@ -8,6 +8,8 @@ import {
   isRacerDone,
   FIXED_DT,
 } from '../public/src/race-sim.js';
+import { stepWorld } from '../public/src/sim/world-step.js';
+import { computeAIInput } from '../public/src/ai.js';
 import { DNF_REASONS, TOURNAMENT_POINTS, getRaceStartTimer } from '../public/src/config.js';
 import { MAPS } from '../public/src/track-data.js';
 import { loadServerTrack } from './track-loader.mjs';
@@ -197,7 +199,7 @@ export class PrivateRaceRoom {
   }
 
   handleInput(racerId, msg) {
-    if (this.closed || this.phase !== 'RACING') return;
+    if (this.closed || (this.phase !== 'RACING' && this.phase !== 'FINISHING' && this.phase !== 'POST_FINISH_AI')) return;
     if (!['P1', 'P2'].includes(racerId)) return;
     if (racerId === 'P2' && !this.descriptor.player2Active) return;
     const client = this.clients.get(racerId);
@@ -367,8 +369,51 @@ export class PrivateRaceRoom {
     }
   }
 
+  _humanDriveInput(racerId) {
+    const client = this.clients.get(racerId);
+    if (!client || !client.connected) return makeNeutralInput();
+    const input = {
+      ...client.latestInput,
+      shiftUp: client.pendingShiftUp,
+      shiftDown: client.pendingShiftDown,
+      toggle4wd: client.pendingToggle4wd,
+    };
+    client.pendingShiftUp = false;
+    client.pendingShiftDown = false;
+    client.pendingToggle4wd = false;
+    client.appliedSeq = client.latestSeq;
+    return input;
+  }
+
+  /** Visual cooldown after the official result is captured: humans keep driving, AI keep racing. */
+  _stepVisualRace(dt) {
+    const p1Input = this._humanDriveInput('P1');
+    const p2Input = this.descriptor.player2Active ? this._humanDriveInput('P2') : null;
+    let leadHuman = this.sim.p1;
+    if (
+      this.descriptor.player2Active &&
+      this.sim.p2 &&
+      !this.sim.p2.finished &&
+      (this.sim.p1.finished || this.sim.p2.totalProgress > this.sim.p1.totalProgress)
+    ) {
+      leadHuman = this.sim.p2;
+    }
+    stepWorld(this.sim, (r) => {
+      if (r.playerNum === 1 && !r.exploded) return p1Input;
+      if (r.playerNum === 2 && !r.exploded) return p2Input || makeNeutralInput();
+      if (!r.isHuman && !r.exploded && !r.finished) {
+        return computeAIInput(r, this.track, this.sim.racers, leadHuman, dt, this.sim.totalLaps, this.sim.boulders);
+      }
+      return makeNeutralInput();
+    }, {
+      dt,
+      particles: [],
+      countLaps: this.sim.countLaps !== false,
+    });
+  }
+
   _stepFixed(dt) {
-    if (this.phase === 'PAUSED' || this.phase === 'FINISHED' || this.phase === 'FINISHING') return;
+    if (this.phase === 'PAUSED' || this.phase === 'FINISHED') return;
 
     if (this.phase === 'COUNTDOWN') {
       this.tickCount++;
@@ -430,7 +475,7 @@ export class PrivateRaceRoom {
       });
       this.finishGraceTimer = winCheck.finishGraceTimer;
 
-      if (winCheck.allHumansDone || this.raceTime >= MAX_RACE_TIME_SEC) {
+      if (!this.finishLatched && (winCheck.allHumansDone || this.raceTime >= MAX_RACE_TIME_SEC)) {
         const anyAiRunning = this.sim.racers.some((r) => !r.isHuman && !isRacerDone(r));
         if (this.descriptor.mode === 'TOURNAMENT' && anyAiRunning && this.raceTime < MAX_RACE_TIME_SEC) {
           this.phase = 'ROUND_WAIT_NEXT';
@@ -438,7 +483,6 @@ export class PrivateRaceRoom {
           this._broadcastRoundHumansDone();
         } else {
           this._freezeTerminal(winCheck.allHumansDone ? 'COMPLETE' : 'TIME_LIMIT');
-          return;
         }
       }
     } else if (this.phase === 'ROUND_WAIT_NEXT') {
@@ -456,19 +500,19 @@ export class PrivateRaceRoom {
       const anyAiRunning = this.sim.racers.some((r) => !r.isHuman && !isRacerDone(r));
       if (!anyAiRunning || this.raceTime >= MAX_RACE_TIME_SEC) {
         this._freezeTerminal('AI_NATURAL_COMPLETE');
-        return;
       }
+    } else if (this.phase === 'FINISHING') {
+      // Official result is being saved; keep the live field moving for the client.
+      this.tickCount++;
+      this.raceTime += dt;
+      this._stepVisualRace(dt);
+      this._emitBrokenPartEvents();
     } else if (this.phase === 'POST_FINISH_AI') {
       // Official result is already frozen & settled; keep ticking AI visually for the client!
       this.tickCount++;
       this.raceTime += dt;
       this.postFinishAiTimer += dt;
-      stepRaceSimulation(this.sim, {
-        p1Input: makeNeutralInput(),
-        p2Input: this.descriptor.player2Active ? makeNeutralInput() : null,
-        isRacing: true,
-        particles: [],
-      });
+      this._stepVisualRace(dt);
       this._emitBrokenPartEvents();
       const anyAiRunning = this.sim.racers.some((r) => !r.isHuman && !isRacerDone(r));
       if (!anyAiRunning || this.postFinishAiTimer >= POST_FINISH_AI_MAX_SEC) {
@@ -522,12 +566,16 @@ export class PrivateRaceRoom {
   }
 
   async _buildOfficialTerminalResult() {
+    // Visual ticks keep moving the live field while this awaits. Stamp the official
+    // clock from the moment settlement started, not from later cooldown motion.
+    const officialRaceTime = this.raceTime;
+    const officialTick = this.sim.tick || this.tickCount;
     const officialSorted = this.descriptor.includeAI
       ? await computeOfficialStandingsSnapshot({
           racers: this.sim.racers,
           track: this.track,
           boulders: this.sim.boulders,
-          raceTime: this.raceTime,
+          raceTime: officialRaceTime,
           totalLaps: this.sim.totalLaps,
           seed: this.sim.seed,
         })
@@ -561,8 +609,8 @@ export class PrivateRaceRoom {
     return {
       raceId: this.id,
       round: this.round,
-      terminalTick: this.sim.tick || this.tickCount,
-      raceTime: this.raceTime,
+      terminalTick: officialTick,
+      raceTime: officialRaceTime,
       mode: this.descriptor.mode,
       standings: officialSorted.map((r, idx) => ({
         id: r.id,
@@ -609,8 +657,10 @@ export class PrivateRaceRoom {
     this.finishLatched = true;
     this.phase = 'FINISHING';
     this.settlementStatus = 'PERSISTING';
-    this._clearInputs();
     this._broadcastSnapshot();
+
+    // Clone the official field before later visual ticks move the live cars.
+    const terminalPromise = this._buildOfficialTerminalResult();
 
     // Ensure any in-flight immediate part breakage commits finish before settlement
     this._commitBrokenPartsNow();
@@ -618,7 +668,7 @@ export class PrivateRaceRoom {
 
     let terminal = null;
     try {
-      terminal = await this._buildOfficialTerminalResult();
+      terminal = await terminalPromise;
       terminal.reason = reason;
       const serverInputLog = this.inputRecorder.toJSON();
       const raceSettlement = await import('./race-settlement.mjs');

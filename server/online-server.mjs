@@ -519,7 +519,7 @@ class OnlineRaceRoom {
   }
 
   handleInput(racerId, msg) {
-    if (this.closed || this.phase === 'FINISHED') return;
+    if (this.closed || this.phase === 'FINISHED' || this.phase === 'INTERMISSION') return;
     const client = this.clients.get(racerId);
     if (!client || !client.connected) return;
     const seq = Number(msg.seq) | 0;
@@ -628,7 +628,7 @@ class OnlineRaceRoom {
       }
     }
 
-    if (this.phase === 'COUNTDOWN' || this.phase === 'RACING') {
+    if (this.phase === 'COUNTDOWN' || this.phase === 'RACING' || this.phase === 'FINISHING') {
       this._broadcastSnapshot();
     }
   }
@@ -730,14 +730,13 @@ class OnlineRaceRoom {
 
       const maxTimeExpired = this.raceTime >= MAX_RACE_TIME_SEC;
 
-      if (winCheck.allHumansDone || maxTimeExpired) {
+      if (!this.finishLatched && (winCheck.allHumansDone || maxTimeExpired)) {
         const anyAiRunning = this.racers.some((r) => !r.isHuman && !isRacerDone(r));
         if (this.mode === 'tournament' && anyAiRunning && !maxTimeExpired) {
           this.phase = 'ROUND_WAIT_NEXT';
           this._broadcastRoundHumansDone();
         } else {
           this._finishMatch(sorted);
-          return;
         }
       }
     } else if (this.phase === 'ROUND_WAIT_NEXT') {
@@ -748,8 +747,10 @@ class OnlineRaceRoom {
       const anyAiRunning = this.racers.some((r) => !r.isHuman && !isRacerDone(r));
       if (!anyAiRunning || this.raceTime >= MAX_RACE_TIME_SEC) {
         this._finishMatch([...this.racers].sort((a, b) => b.totalProgress - a.totalProgress));
-        return;
       }
+    } else if (this.phase === 'FINISHING') {
+      this.raceTime += dt;
+      this._stepVisualFinish(dt);
     } else if (this.phase === 'POST_FINISH_AI' || this.phase === 'INTERMISSION') {
       // Keep AI visually racing in clients after official result is locked
       const anyAiRunning = this.racers.some((r) => !r.isHuman && !isRacerDone(r));
@@ -772,6 +773,31 @@ class OnlineRaceRoom {
         ? computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps, this.boulders)
         : null
     ), { dt, particles: this.dummyParticles });
+  }
+
+  /** Settlement cooldown: finished humans keep driving, unfinished AI keep racing. */
+  _stepVisualFinish(dt) {
+    this.dummyParticles.length = 0;
+    stepWorld(this, (r) => {
+      const client = r.isHuman ? this.clients.get(r.id) : null;
+      if (client && client.connected && !r.exploded) {
+        client.lastProcessedSeq = client.latestReceivedSeq;
+        const input = {
+          ...client.latestInput,
+          shiftUp: client.pendingShiftUp,
+          shiftDown: client.pendingShiftDown,
+          toggle4wd: client.pendingToggle4wd,
+        };
+        client.pendingShiftUp = false;
+        client.pendingShiftDown = false;
+        client.pendingToggle4wd = false;
+        return input;
+      }
+      if (!r.isHuman && !r.exploded && !r.finished) {
+        return computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps, this.boulders);
+      }
+      return null;
+    }, { dt, particles: this.dummyParticles });
   }
 
   handleFastForward() {
@@ -1006,18 +1032,20 @@ class OnlineRaceRoom {
   async _finishMatch(sortedRacers) {
     if (this.finishLatched || this.phase === 'FINISHED' || this.phase === 'INTERMISSION') return;
     this.finishLatched = true;
+    this.phase = 'FINISHING';
     this._broadcastSnapshot();
+    const extrapolatedPromise = extrapolateUnfinishedRacersSliced({
+      racers: this.racers,
+      track: this.track,
+      boulders: this.boulders,
+      raceTime: this.raceTime,
+      totalLaps: this.totalLaps,
+      seed: this.seed,
+    });
     await this._recordPublicLeaderboardFinishes();
 
     if (this.mode === 'tournament') {
-      const extrapolatedRacers = await extrapolateUnfinishedRacersSliced({
-        racers: this.racers,
-        track: this.track,
-        boulders: this.boulders,
-        raceTime: this.raceTime,
-        totalLaps: this.totalLaps,
-        seed: this.seed,
-      });
+      const extrapolatedRacers = await extrapolatedPromise;
 
       const roundPoints = new Map();
       extrapolatedRacers.forEach((r, idx) => {
@@ -1167,7 +1195,6 @@ class OnlineRaceRoom {
       }
 
       // Final round of online tournament -> no cash payouts; still record 1st place cup trophy & post-race consequences
-      this.phase = 'FINISHED';
       const postByRacerId = new Map();
 
       for (let idx = 0; idx < champTable.length; idx++) {
@@ -1246,20 +1273,13 @@ class OnlineRaceRoom {
         }
       }
 
+      this.phase = 'FINISHED';
       setTimeout(() => this.close(), 2000);
       return;
     }
 
     // Single Race mode (no entry fee, no cash payout, still resolves explosion breakage & FaceSpace sales)
-    this.phase = 'FINISHED';
-    const extrapolatedSingle = await extrapolateUnfinishedRacersSliced({
-      racers: this.racers,
-      track: this.track,
-      boulders: this.boulders,
-      raceTime: this.raceTime,
-      totalLaps: this.totalLaps,
-      seed: this.seed,
-    });
+    const extrapolatedSingle = await extrapolatedPromise;
     const standings = extrapolatedSingle.map((r, idx) => {
       const c = this.clients.get(r.id);
       const isDisconnected = Boolean((c && !c.connected) || r.disconnected || r.dnfReason === DNF_REASONS.QUIT);
@@ -1300,6 +1320,7 @@ class OnlineRaceRoom {
       }
     }
 
+    this.phase = 'FINISHED';
     setTimeout(() => this.close(), 2000);
   }
 
