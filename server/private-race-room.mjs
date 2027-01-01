@@ -604,6 +604,7 @@ export class PrivateRaceRoom {
       axleBrokenEnd: Number(r.axleBrokenEnd) || 0,
       brokenPartUids: Array.isArray(r.brokenPartUids) ? [...r.brokenPartUids] : [],
       pitRepairedUids: Array.isArray(r.pitRepairedUids) ? [...r.pitRepairedUids] : [],
+      pitRepairs: Number(r.pitRepairs) || 0,
     } : null;
 
     return {

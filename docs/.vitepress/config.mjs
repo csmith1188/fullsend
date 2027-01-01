@@ -83,6 +83,7 @@ export default defineConfig({
           { text: 'Map chunks', link: '/mechanics/map-chunks' },
           { text: 'Trigger gates and doodads', link: '/mechanics/doodads' },
           { text: 'Tournament pit stop', link: '/mechanics/pit-stop' },
+          { text: 'Notoriety and the Gazette', link: '/mechanics/notoriety' },
         ],
       },
       {

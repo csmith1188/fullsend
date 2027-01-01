@@ -164,6 +164,13 @@ function racePoolBody(body) {
   };
 }
 
+/** Teacher console start of a Contest or Tournament. The route checks teacher permission. */
+function devStartBody(body) {
+  const dev = body?.devStart;
+  if (!dev) return null;
+  return { mapId: typeof dev.mapId === 'string' ? dev.mapId.slice(0, 64) : null };
+}
+
 function randomSeed32() {
   return crypto.randomBytes(4).readUInt32BE(0) || 1;
 }
@@ -2639,9 +2646,13 @@ router.post('/races/tournament/start', async (req, res) => {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
+    if (req.body?.devStart && !res.locals.isTeacher) {
+      return res.status(403).json({ code: 'TEACHER_ONLY', error: 'Teacher permissions required' });
+    }
     const { raceSettlement } = await loadEsmModules();
     const result = await raceSettlement.startTournamentSession(db, {
       userId,
+      devStart: devStartBody(req.body),
       cupId: req.body?.cupId || 'blue-square',
       classId: req.body?.classId || 'STANDARD',
       player2Active: Boolean(req.body?.player2Active),
@@ -2809,9 +2820,13 @@ router.post('/races/contest/start', async (req, res) => {
     const userId = req.session.userId;
     if (!userId) return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Authentication required' });
 
+    if (req.body?.devStart && !res.locals.isTeacher) {
+      return res.status(403).json({ code: 'TEACHER_ONLY', error: 'Teacher permissions required' });
+    }
     const { raceSettlement } = await loadEsmModules();
     const result = await raceSettlement.startContestSession(db, {
       userId,
+      devStart: devStartBody(req.body),
       cupId: req.body?.cupId || 'green-circle',
       classId: req.body?.classId || 'STANDARD',
       player2Active: Boolean(req.body?.player2Active),

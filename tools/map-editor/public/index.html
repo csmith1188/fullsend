@@ -481,7 +481,7 @@
         </div>
       </section>
 
-      <!-- Props: flag poles, light posts, dummy cars and sound emitters -->
+      <!-- Props: flag poles, light posts, dummy cars, sound emitters and POI zones -->
       <section class="panel tool-section hidden" data-for-mode="props">
         <div class="panel-title">Props</div>
         <div class="submode-grid prop-kind-grid" id="prop-kind-buttons">
@@ -489,6 +489,7 @@
           <button class="sub-btn" data-prop-kind="lightpost">Light Posts</button>
           <button class="sub-btn" data-prop-kind="dummycar">Dummy Cars</button>
           <button class="sub-btn" data-prop-kind="soundemitter">Sound Emitters</button>
+          <button class="sub-btn" data-prop-kind="poizone" data-ui-modes="edit studio">POI Zones</button>
         </div>
         <div class="submode-grid" id="prop-tool-buttons" style="margin-top:5px">
           <button class="sub-btn active" data-ptool="select">Select / Move</button>
@@ -632,6 +633,36 @@
       </div>
 
       <!-- Sound Emitters (looping ambient sounds, audio only) -->
+      <div data-prop-panel="poizone" class="hidden">
+        <div class="field-row"><label id="poi-props-label">New POI Zone Settings</label></div>
+        <div class="field-row">
+          <label for="poi-place">Opens</label>
+          <select id="poi-place"></select>
+        </div>
+        <div class="field-row">
+          <label>Radius <span id="poi-radius-val">24</span> (world units)</label>
+          <input type="range" min="8" max="200" step="1" id="poi-radius" />
+        </div>
+        <div class="field-row">
+          <label><input type="checkbox" id="poi-marker" checked /> Show ground marker</label>
+        </div>
+        <div class="field-row">
+          <label><input type="checkbox" id="poi-place-color" checked /> Use the place's colour</label>
+        </div>
+        <div class="field-row">
+          <label for="poi-color">Marker colour</label>
+          <input type="color" id="poi-color" />
+        </div>
+        <p id="poi-warning" class="hint hidden" style="color:#ffb02e"></p>
+        <div id="poi-info" class="hint"></div>
+        <div id="poi-selected-actions" class="btn-row hidden" style="margin-top:6px">
+          <button id="btn-poi-duplicate" class="btn btn-sm">Duplicate</button>
+          <button id="btn-poi-deselect" class="btn btn-sm">Deselect</button>
+          <button id="btn-poi-delete" class="btn btn-sm btn-danger">Delete</button>
+        </div>
+        <p class="hint">Drag to move (Shift snaps to 8). Drag the square handle or use the mouse wheel to change the radius.</p>
+      </div>
+
       <div data-prop-panel="soundemitter" class="hidden">
         <p class="hint">
           Drag speaker: move (Shift = 8px grid) &bull; Square handle on the circle / Ctrl+Wheel: distance &bull;
@@ -779,6 +810,10 @@
           <div class="layer-row">
             <label><input type="checkbox" data-layer-vis="soundEmitters" checked /> Sound Emitters</label>
             <input type="range" min="0" max="100" value="100" data-layer-op="soundEmitters" />
+          </div>
+          <div class="layer-row" data-ui-modes="edit studio">
+            <label><input type="checkbox" data-layer-vis="poiZones" checked /> POI Zones</label>
+            <input type="range" min="0" max="100" value="100" data-layer-op="poiZones" />
           </div>
           <div class="layer-row" data-ui-modes="edit studio">
             <label><input type="checkbox" data-layer-vis="triggerGates" checked /> Trigger Gates</label>

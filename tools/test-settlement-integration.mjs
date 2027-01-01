@@ -1086,6 +1086,7 @@ async function testSplitScreenPlayer2Rules(db) {
     userId, cupId: 'green-circle', classId: 'LOW', player2Active: true, player2BuildIdx: 1, clientRequestId: '2p-contest',
   });
   assert.equal(cStart.ok, true, cStart.error);
+  const notorietyBefore = (await loadPlayerSave(db, userId)).career.notoriety;
   const contest = await settleLiveContestFinish(db, {
     userId,
     playerName: 'SPLIT',
@@ -1097,15 +1098,37 @@ async function testSplitScreenPlayer2Rules(db) {
       raceTime: 60,
       mode: 'CONTEST',
       p1: { id: 'P1', playerNum: 1, finished: true, exploded: false, finishTime: 61, bestLapTime: 20, rank: 2, brokenPartUids: [] },
-      p2: { id: 'P2', playerNum: 2, finished: true, exploded: false, finishTime: 58, bestLapTime: 19, rank: 1, brokenPartUids: [] },
+      p2: { id: 'P2', playerNum: 2, finished: true, exploded: false, finishTime: 5, bestLapTime: 2, rank: 1, brokenPartUids: [], pitRepairs: 1 },
       standings: [
-        { id: 'P2', playerNum: 2, isHuman: true, rank: 1, finished: true, exploded: false, finishTime: 58, bestLapTime: 19 },
+        { id: 'P2', playerNum: 2, isHuman: true, rank: 1, finished: true, exploded: false, finishTime: 5, bestLapTime: 19 },
         { id: 'P1', playerNum: 1, isHuman: true, rank: 2, finished: true, exploded: false, finishTime: 61, bestLapTime: 20 },
       ],
     },
   });
   assert.equal(contest.ok, true, contest.error);
   assert.equal(contest.data.won, true, 'Contest is won when only Player 2 wins');
+  const contestCareer = contest.data.player.career;
+  const logged = contestCareer.contestLog.at(-1);
+  assert.equal(logged.revived, true, 'a pit strip revival reaches the contest log');
+  assert.equal(logged.newRecord, true, 'a new map record reaches the contest log');
+  assert.equal(logged.recordTime, 5);
+  assert.equal(logged.delta, 7, 'finish 1 + win 2 + revival 2 + record 2');
+  assert.equal(contestCareer.notoriety, notorietyBefore + 7);
+
+  // Time Trial: both cars beat the board, which is one record.
+  await setCareerDay(db, userId, 'contest');
+  const ttStart = await startTimeTrialSession(db, { userId, mapId: 'baja-bypass', clientRequestId: '2p-tt-record', player2Active: true, player2BuildIdx: 1 });
+  assert.equal(ttStart.ok, true, ttStart.error);
+  const ttCar = (n, finishTime) => ({ id: `P${n}`, playerNum: n, finished: true, exploded: false, finishTime, bestLapTime: 2, rank: n, brokenPartUids: [] });
+  const tt = await settleLiveTimeTrialFinish(db, {
+    userId,
+    playerName: 'SPLIT',
+    raceId: ttStart.data.raceId,
+    terminalResult: { raceId: ttStart.data.raceId, round: 0, terminalTick: 600, raceTime: 10, mode: 'TIME_TRIAL', p1: ttCar(1, 7), p2: ttCar(2, 6), standings: [] },
+  });
+  assert.equal(tt.ok, true, tt.error);
+  assert.equal(tt.data.player.career.notoriety, contestCareer.notoriety + 2, 'one race gives one record bonus');
+  assert.equal(tt.data.player.career.recordLog.at(-1).recordTime, 6);
 
   console.log('[PASS] Split screen: different cars, P2 pool check, either player wins, P2 records saved as P1');
 }

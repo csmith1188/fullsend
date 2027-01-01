@@ -1,7 +1,7 @@
 // Isomorphic career calendar helpers (Browser + Node).
 // No window/document/localStorage — used by server and client.
 
-import { NOTORIETY_CAP_LOG, sanitizeRaceLogEntry, sanitizeTournamentLog, sanitizeGazette } from './notoriety.js';
+import { NOTORIETY_CAP_LOG, sanitizeRaceLogEntry, sanitizeRecordLogEntry, sanitizeTournamentLog, sanitizeGazette } from './notoriety.js';
 import { makeDefaultTicketCareer, sanitizeTicketCareer } from './track-tickets.js';
 
 /** Career opens June 1 (yearOffset 0) treated as Sunday. */
@@ -142,6 +142,7 @@ export function makeDefaultCareer() {
     tournamentWins: [],
     notoriety: 0,
     contestLog: [],
+    recordLog: [],
     tournamentLog: null,
     gazette: null,
     ...makeDefaultTicketCareer(),
@@ -700,6 +701,9 @@ export function sanitizeCareer(raw) {
     notoriety: Math.round(Number(raw.notoriety) || 0),
     contestLog: Array.isArray(raw.contestLog)
       ? raw.contestLog.map(sanitizeRaceLogEntry).filter(Boolean).slice(-NOTORIETY_CAP_LOG)
+      : [],
+    recordLog: Array.isArray(raw.recordLog)
+      ? raw.recordLog.map(sanitizeRecordLogEntry).filter(Boolean).slice(-NOTORIETY_CAP_LOG)
       : [],
     tournamentLog: sanitizeTournamentLog(raw.tournamentLog),
     gazette: sanitizeGazette(raw.gazette),

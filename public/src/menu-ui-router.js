@@ -69,6 +69,11 @@ export class MenuUIRouter {
     this.small.resize();
   }
 
+  /** Load both menu sets' pictures; settles when every one has loaded or failed. */
+  loadArt() {
+    return Promise.all([this.standard.loadArt(), this.small.loadArt()]);
+  }
+
   resetScroll(key) {
     this.standard.resetScroll(key);
     this.small.resetScroll(key);

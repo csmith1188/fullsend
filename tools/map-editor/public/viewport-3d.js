@@ -17,6 +17,8 @@ import { setLightImageBaseUrl } from '/shared/light-post-render.js';
 import { SKY_IMAGE_PATHS, setSkyImages } from '/shared/sky-layers.js';
 import { createStormFx, stepStormFx } from '/shared/storm-fx.js';
 import { tintTrackMapForWeather } from '/shared/weather-look.js';
+import { PoiMarkers } from '/shared/poi-markers.js';
+import { poiFromZone } from '/shared/world-pois.js';
 import { drawMudWithoutFlood } from './brushes.js';
 
 // The editor serves public/assets/ at /game-assets/
@@ -41,6 +43,7 @@ export class Viewport3D {
       treeSheet: createTreeSpriteSheet(),
       grassTuftSheet: createGrassTuftSpriteSheet(),
     };
+    this._poiMarkers = new PoiMarkers();
     this.weather = 'clear';
     this.active = true;
     this.isLooking = false;
@@ -433,7 +436,10 @@ export class Viewport3D {
         const lightningFlash = this.weather === 'storm'
           ? stepStormFx(this._stormFx || (this._stormFx = createStormFx()), now * 0.001, true)
           : stepStormFx(this._stormFx || (this._stormFx = createStormFx()), now * 0.001, false);
+        const zones = this.editorState && this.editorState.mapDef && this.editorState.mapDef.poiZones;
         this.renderer.render(this.camera, [], [], null, {
+          // Only the zones really on the map: no stand-in default stops here
+          poiMarkers: this._poiMarkers.update(zones && zones.length ? zones.map(poiFromZone) : [], this.track, now * 0.001),
           weather: this.weather,
           isRain,
           lightningFlash,

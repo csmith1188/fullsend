@@ -50,7 +50,7 @@ import {
   repairProgressOf,
   repairQuestionsForPart,
 } from '../public/src/part-condition.js';
-import { addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
+import { MAPS, addCupClear, sanitizeCupClears } from '../public/src/track-data.js';
 import { TEMPLATE_ROLES, getTemplatesByRole, instantiateTemplateBuild } from '../public/src/vehicle-templates.js';
 import {
   makeDefaultCareer,
@@ -87,8 +87,10 @@ import {
   RECONNECT_PENALTY_WINDOW_SEC,
   RACE_END_HOUR,
   dayIndex,
+  weekdayIndex,
 } from '../public/src/career-calendar.js';
 import { issueGazetteOnCareer } from '../public/src/gazette.js';
+import { pushMapRecord } from '../public/src/notoriety.js';
 import {
   settleTicketCatchUpUnlessLive,
   payoutTrackTicketsOnCareer,
@@ -1199,6 +1201,29 @@ export async function ackMorningReport(db, userId) {
     ensureCareer(state).morningReport = null;
     const saved = await savePlayerStateRaw(db, userId, state);
     return { ok: true, player: saved };
+  });
+}
+
+/** A new #1 map time outside contests and tournaments: Notoriety now, a Gazette story later. */
+export function recordMapRecordToState(state, { id, mapId, recordTime }) {
+  const career = ensureCareer(state);
+  const map = MAPS.find((m) => m.id === mapId);
+  return pushMapRecord(career, {
+    id,
+    mapId,
+    mapName: (map && map.name) || '',
+    month: career.month,
+    day: career.day,
+    yearOffset: career.yearOffset,
+    weekday: weekdayIndex(career),
+    recordTime,
+  });
+}
+
+export async function commitMapRecord(db, userId, record) {
+  return withUserLock(userId, async () => {
+    const state = await loadPlayerStateRaw(db, userId);
+    if (recordMapRecordToState(state, record)) await savePlayerStateRaw(db, userId, state);
   });
 }
 

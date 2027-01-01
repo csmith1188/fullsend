@@ -275,6 +275,52 @@ async function pageChecks() {
       await shot('studio');
     });
 
+    await test('a POI zone can be placed, moved, resized, retargeted and undone', async () => {
+      const zones = () => evalJs(`${ED}.state.mapDef.poiZones`);
+      const change = (id, value, prop = 'value') => evalJs(`(() => { const e = document.getElementById('${id}'); e.${prop} = ${JSON.stringify(value)}; e.dispatchEvent(new Event('change')); })()`);
+      const drag = async (from, to) => {
+        const at = await evalJs(`(() => { const r = document.getElementById('canvas-2d').getBoundingClientRect(); const v = ${ED}.state.view;
+          return ${JSON.stringify([from, to])}.map(([x, y]) => [r.x + v.panX + x * v.zoom, r.y + v.panY + y * v.zoom]); })()`);
+        const send = (type, [x, y], buttons) => page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1 });
+        await send('mousePressed', at[0], 1);
+        await send('mouseMoved', at[1], 1);
+        await send('mouseReleased', at[1], 0);
+      };
+      await press('#mode-buttons [data-mode="props"]');
+      await press('#prop-kind-buttons [data-prop-kind="poizone"]');
+      await press('#prop-tool-buttons [data-ptool="place"]');
+      await worldClick(500, 600);
+      let [z] = await zones();
+      assert.ok(Math.hypot(z.x - 500, z.y - 600) < 3 && z.place === 'garage' && z.radius === 24 && z.marker);
+      assert.ok(await visible('#poi-warning'), 'a race map says its zones do nothing');
+
+      await drag([500, 600], [560, 640]);
+      [z] = await zones();
+      assert.ok(Math.hypot(z.x - 560, z.y - 640) < 4, `moved to ${z.x}, ${z.y}`);
+      await drag([z.x + z.radius, z.y], [z.x + 60, z.y]);
+      [z] = await zones();
+      assert.ok(Math.abs(z.radius - 60) <= 5, `radius ${z.radius}`);
+
+      assert.equal(await evalJs(`document.getElementById('poi-place').options.length`), 10);
+      await change('poi-place', 'ace');
+      await change('poi-marker', false, 'checked');
+      [z] = await zones();
+      assert.deepEqual([z.place, z.marker], ['ace', false]);
+      assert.match(await evalJs(`document.querySelector('#studio-doodad-list [data-kind="poizone"]').textContent`), /ACE/);
+      await press('#btn-undo');
+      await press('#btn-undo');
+      [z] = await zones();
+      assert.deepEqual([z.place, z.marker], ['garage', true]);
+      await shot('poi-zones');
+    });
+    await test('a prop can be placed inside a POI zone', async () => {
+      await press('#prop-kind-buttons [data-prop-kind="flagpole"]');
+      const before = await evalJs(`${ED}.state.mapDef.flagPoles.length`);
+      await worldClick(575, 655);
+      assert.equal(await evalJs(`${ED}.state.mapDef.flagPoles.length`), before + 1);
+      await press('#prop-kind-buttons [data-prop-kind="poizone"]');
+    });
+
     await test('Chunks opens the grid with its own sidebar and sets the map aside', async () => {
       await mouse('[data-ui-mode="chunk"]');
       await gridReady();
@@ -312,6 +358,7 @@ async function pageChecks() {
     });
     await test('a prop placed on one copy appears on the other', async () => {
       await press('#mode-buttons [data-mode="props"]');
+      assert.ok(!(await visible('[data-prop-kind="poizone"]')) && !(await visible('[data-prop-panel="poizone"]')), 'no POI zones on chunks');
       await press('#prop-kind-buttons [data-prop-kind="flagpole"]');
       await press('#prop-tool-buttons [data-ptool="place"]');
       await worldClick(250, 2048 + 300);
@@ -340,7 +387,7 @@ async function pageChecks() {
       assert.deepEqual(saves.map((s) => s.u), ['/api/chunks/straight']);
       assert.deepEqual(saves[0].layers, ['height', 'map', 'mud', 'preview', 'scenery', 'surface']);
       assert.equal(saves[0].def.flagPoles.length, 1);
-      for (const k of ['chunked', 'workspace', 'triggerGates', 'weatherController', 'cup']) assert.ok(!(k in saves[0].def), k);
+      for (const k of ['chunked', 'workspace', 'triggerGates', 'poiZones', 'weatherController', 'cup']) assert.ok(!(k in saves[0].def), k);
       await evalJs('window.fetch = window.__fetch; 0');
     });
     await test('the map returns from Chunks as it was left, undo included', async () => {

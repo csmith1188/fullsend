@@ -22,6 +22,20 @@ A camera pose is the editor 3D fly-through (`x`, `y`, `z`, `angle`, `pitchY`). *
 
 [`lightPostGain`](../../public/src/light-post-render.js) returns 0 when `lampOff` is set. Sound emitters keep `startOn` and `looping` in [`normalizeSoundEmitterDef`](../../public/src/sound-emitters.js). The weather controller calls the existing live-weather path in local sessions.
 
+## POI zones
+
+The stops of Cedar Valley are zones on `mapDef.poiZones`: `{ id, place, x, y, radius, marker, color }`. Parking inside the radius opens the zone's `place`, one entry of `POI_PLACES` in [`public/src/world-pois.js`](../../public/src/world-pois.js). Two zones may open the same place.
+
+[`resolveWorldPois`](../../public/src/world-pois.js) joins zones with their places once per drive (`gameState.worldPois`), and `findPoiAt` looks up the zone under a car. A map with no zones uses the original ten stops. A missing garage or Inn is put back at its original spot, because the player spawns there.
+
+`marker` draws a ring just inside the radius, in the zone's `color` or the place's own. [`PoiMarkers`](../../public/src/poi-markers.js) builds it from short quads that follow the ground, and both renderers draw it through the tyre-mark path. It is render-only. Zones have no trigger actions.
+
+To edit them, load the custom map `master`, open **Props** and pick **POI Zones**. Drag a zone to move it, and drag its square handle or use the mouse wheel to change the radius. The **Opens** list picks the place. Other maps can hold zones, but the game ignores them there. Reload the game page after saving: it loads Cedar Valley once per page load. Dark circles painted into the map picture do not move with a zone.
+
+```bash
+node tools/test-poi-zones.mjs
+```
+
 ## Authoring
 
 Run `npm run map-editor` and pick **Studio** at the left of the top bar. The left sidebar has the Gates, Cameras, Props and Structures tools. The right sidebar lists every gate (with the number of triggers that use it), every doodad, and the weather controller. Click a row to select that item and edit it on the left. **+ New Gate** starts a polygon: click its corners, then press Enter.

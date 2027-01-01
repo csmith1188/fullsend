@@ -142,10 +142,19 @@ export async function launchBrowser({ width = 1280, height = 720, webgl = true }
     }
     throw new Error(`Timed out waiting for ${label}${errors.length ? `; page errors: ${errors.slice(0, 3)}` : ''}`);
   };
-  /** Load the game and wait for the title gate. */
-  const openGame = async (baseUrl) => {
+  /** Load the page and wait for the title gate. No assets are loaded yet. */
+  const openGate = async (baseUrl) => {
     await send('Page.navigate', { url: `${baseUrl}/` });
-    await waitFor(`window.__FULL_SEND__ && window.__FULL_SEND__.state.boot.phase === 'ready'`, 'game boot');
+    await waitFor(`window.__FULL_SEND__ && window.__FULL_SEND__.state.mode === 'GATE' && !window.__FULL_SEND__.state.assets`, 'title gate');
+  };
+  /** Load the game, continue as the page's player (or guest) and wait for the assets and first menu. */
+  const openGame = async (baseUrl) => {
+    await openGate(baseUrl);
+    await waitFor(`window.__FULL_SEND__.menuUI.activateItemById('boot-press-start')`, 'PRESS START');
+    const choice = (await evalJs('window.__FULL_SEND__.user.isLoggedIn')) ? 'gate-auth-0' : 'gate-auth-1';
+    await waitFor(`window.__FULL_SEND__.menuUI.activateItemById('${choice}')`, 'the sign-in choice');
+    await waitFor(`window.__FULL_SEND__.menuUI.activateItemById('boot-start-btn')`, 'the START button', 120000);
+    await waitFor(`window.__FULL_SEND__.state.assets && !['LOADING', 'GATE'].includes(window.__FULL_SEND__.state.mode)`, 'game boot', 120000);
   };
   const screenshot = async (file) => {
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
@@ -171,5 +180,5 @@ export async function launchBrowser({ width = 1280, height = 720, webgl = true }
     // Chrome's helpers let go of the profile a moment after the main process ends.
     try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* ignore */ }
   };
-  return { send, evalJs, setSize, waitFor, openGame, screenshot, click, key, close, errors };
+  return { send, evalJs, setSize, waitFor, openGate, openGame, screenshot, click, key, close, errors };
 }

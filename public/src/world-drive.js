@@ -21,6 +21,8 @@ import {
   WORLD_SPEED_CAP_MPH,
   WORLD_POIS,
   findPoiAt,
+  findPoiForPlace,
+  resolveWorldPois,
   isInTimeStop,
 } from './world-pois.js';
 import { makeTicketVisitContext } from './track-tickets.js';
@@ -120,27 +122,19 @@ function applyTrailer(racer, build, track) {
   syncTrailerPose(racer, track);
 }
 
-export function getGaragePoi() {
-  return WORLD_POIS.find((p) => p.id === 'garage') || null;
-}
-
-export function getInnPoi() {
-  return WORLD_POIS.find((p) => p.id === 'inn') || null;
-}
-
 /** Heading 0 is +X (east); west faces −X. */
 export const INN_LEAVE_HEADING = Math.PI;
 
 /** Spawn at the Inn POI, facing west, when leaving the Inn menu. */
-export function findInnSpawn() {
-  const inn = getInnPoi();
-  if (!inn) return { x: 1861, y: 1516, heading: INN_LEAVE_HEADING };
+export function findInnSpawn(pois = WORLD_POIS) {
+  const inn = findPoiForPlace('inn', pois);
   return { x: inn.x, y: inn.y, heading: INN_LEAVE_HEADING };
 }
 
 /** Spawn at the Cedar Valley Garage POI when leaving the hub. */
 export function findWorldSpawn(track) {
-  const garage = getGaragePoi();
+  const pois = resolveWorldPois(track && track.mapDef);
+  const garage = findPoiForPlace('garage', pois);
   if (garage) {
     let heading = 0;
     if (track && typeof track.sampleAtT === 'function') {
@@ -172,7 +166,7 @@ export function findWorldSpawn(track) {
     if (surface === SURFACE_TYPES.OUT_OF_BOUNDS || surface === SURFACE_TYPES.WALL) continue;
     const inTown = pt.x >= 0 && pt.y >= 0 && pt.x < TIME_STOP_SIZE && pt.y < TIME_STOP_SIZE;
     if (!inTown) continue;
-    const poi = findPoiAt(pt.x, pt.y);
+    const poi = findPoiAt(pt.x, pt.y, pois);
     if (poi) continue;
     const score = pt.x + pt.y;
     if (score < bestScore) {

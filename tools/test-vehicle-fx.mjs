@@ -463,6 +463,18 @@ test('forwardTractionLoss is high on a spinning mud launch and zero when hooked 
   assert.equal(forwardTractionLoss(spinning, mud, { fwdAccel: 40 }).drive, 'RWD');
 });
 
+test('a stationary car throws no traction dust on any surface or slope', () => {
+  for (const surface of [S.PAVEMENT, S.DIRT, S.OFFROAD, S.ROCKS, S.GRASS, S.DIRT_TRACK, S.MUD, S.WATER]) {
+    for (const grade of [-0.3, 0, 0.3]) {
+      const track = { ...flat(surface), getDriveHeightAt: (x) => x * grade };
+      for (const over of [{ rpm: 0.12 }, { rpm: 0.72 }, { rpm: 0.12, inReverse: true }]) {
+        const parked = spinUp({ track, hold: true, over: { vx: 0, ...over } });
+        assert.equal(parked.peak, 0, `${surface} grade ${grade} ${JSON.stringify(over)}`);
+      }
+    }
+  }
+});
+
 test('damage cues never write to the racer', () => {
   const r = car(1, {
     vx: 40, integrity: 12, tireDragSide: -1,

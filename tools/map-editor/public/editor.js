@@ -48,6 +48,7 @@ import { createDummyCarTool } from './dummy-car-tool.js';
 import { createFlagPoleTool } from './flag-pole-tool.js';
 import { createLightPostTool } from './light-post-tool.js';
 import { createSoundEmitterTool } from './sound-emitter-tool.js';
+import { createPoiZoneTool } from './poi-zone-tool.js';
 import { createPropsTool } from './props-tool.js';
 import { bootChunkEditor } from './chunk-editor.js';
 import { createGateTool } from './gate-tool.js';
@@ -194,6 +195,7 @@ const state = {
     flagPoles: { visible: true, opacity: 1 },
     lightPosts: { visible: true, opacity: 1 },
     soundEmitters: { visible: true, opacity: 1 },
+    poiZones: { visible: true, opacity: 1 },
     triggerGates: { visible: true, opacity: 1 },
     cameras: { visible: true, opacity: 1 },
     grid: { visible: false, opacity: 0.35 },
@@ -312,10 +314,25 @@ const soundEmitterTool = createSoundEmitterTool({
   onSoundEmittersChanged: () => updateStatusSource(),
 });
 
+const poiZoneTool = createPoiZoneTool({
+  state,
+  captureSnapshot,
+  pushUndo,
+  render2D,
+  showToast,
+  onPoiZonesChanged: () => updateStatusSource(),
+});
+
 const propsTool = createPropsTool({
   state,
   render2D,
-  tools: { flagpole: flagPoleTool, lightpost: lightPostTool, dummycar: dummyCarTool, soundemitter: soundEmitterTool },
+  tools: {
+    flagpole: flagPoleTool,
+    lightpost: lightPostTool,
+    dummycar: dummyCarTool,
+    soundemitter: soundEmitterTool,
+    poizone: poiZoneTool,
+  },
   showLayer: (key) => setLayerVis(key, true),
 });
 
@@ -344,13 +361,14 @@ const doodadPanel = createDoodadPanel({
   getTargets: currentDoodadTargets,
 });
 
-// The five prop lists on a map def, and the tool that owns each one's selection
+// The prop lists on a map def, and the tool that owns each one's selection
 const PROP_TOOLS = {
   structures: { kind: 'structure', tool: structureTool, selected: () => structureTool.tool.selected },
   flagPoles: { kind: 'flagpole', tool: flagPoleTool, selected: () => flagPoleTool.selected },
   lightPosts: { kind: 'lightpost', tool: lightPostTool, selected: () => lightPostTool.selected },
   dummyCars: { kind: 'dummycar', tool: dummyCarTool, selected: () => dummyCarTool.selected },
   soundEmitters: { kind: 'soundemitter', tool: soundEmitterTool, selected: () => soundEmitterTool.selected },
+  poiZones: { kind: 'poizone', tool: poiZoneTool, selected: () => poiZoneTool.selected },
 };
 
 const studioPanel = createStudioPanel({
@@ -423,6 +441,8 @@ function currentDoodadTargets() {
       out.push({ kind: 'flagPole', item: state.mapDef.flagPoles[flagPoleTool.selected] });
     } else if (dummyCarTool.selected >= 0) {
       out.push({ kind: 'dummyCar', item: state.mapDef.dummyCars[dummyCarTool.selected] });
+    } else if (poiZoneTool.selected >= 0) {
+      out.push({ kind: 'poiZone', item: state.mapDef.poiZones[poiZoneTool.selected] });
     }
   }
   if (state.mode === 'structure' && structureTool.tool && structureTool.tool.selected >= 0) {
@@ -1617,6 +1637,7 @@ function createNewCustomMap({ id, name, size, maxHeight, starterSurface }) {
     flagPoles: [],
     lightPosts: [],
     soundEmitters: [],
+    poiZones: [],
     cameras: [],
     triggerGates: [],
     weatherController: { id: 'weather-1', bindings: [] },
@@ -3049,7 +3070,10 @@ async function setUiMode(next) {
   cancelGradeSession();
   const previous = state.uiMode;
   state.toolByUiMode[previous] = state.mode;
-  if (next === 'chunk') parkMap();
+  if (next === 'chunk') {
+    propsTool.leaveMapOnlyKind();
+    parkMap();
+  }
   state.uiMode = next;
   if (previous === 'chunk') unparkMap();
   storeUiMode(next);
@@ -3858,6 +3882,7 @@ async function boot() {
   flagPoleTool.bindPanel();
   lightPostTool.bindPanel();
   soundEmitterTool.bindPanel();
+  poiZoneTool.bindPanel();
   propsTool.bindPanel();
   gateTool.bindPanel();
   cameraTool.bindPanel();

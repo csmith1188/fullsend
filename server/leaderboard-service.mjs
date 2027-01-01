@@ -144,10 +144,25 @@ export async function getBoardForMap(db, mapId, currentUserId = null, weather = 
 }
 
 /**
+ * Would this time be the new #1 on the map's board? Call it before inserting the run.
+ * The board's seeded rivals count, as they do on screen.
+ */
+export async function isNewMapRecord(db, mapId, finishTime, weather = 'clear') {
+  if (!db || typeof db.get !== 'function' || !(finishTime > 0) || !MAPS.some((m) => m.id === mapId)) return false;
+  const w = normalizeLeaderboardWeather(weather);
+  await ensureMapRivalsSeeded(db, mapId, w);
+  const row = await db.get(
+    'SELECT MIN(total_time) AS best FROM leaderboard_entries WHERE map_id = ? AND weather = ? AND physics_version = ?',
+    [mapId, w, LEADERBOARD_PHYSICS_VERSION]
+  );
+  return !row || row.best == null || Number(finishTime) < Number(row.best);
+}
+
+/**
  * Record a clean server-authorized finish into leaderboard_entries.
  * If the run ranks inside the top 5 real (non-rival) runs for the map
  * and replayPayload is provided, saves the replay JSON to disk and prunes any
- * replay files that fell out of the top 5.
+ * replay files that fell out of the top 5. `newRecord`: the run took #1 on the board.
  */
 export async function recordServerRaceLeaderboardEntry(db, {
   mapId,
@@ -162,11 +177,11 @@ export async function recordServerRaceLeaderboardEntry(db, {
   replayPayload = null,
 }) {
   if (!db || !mapId || !Number.isFinite(finishTime) || finishTime <= 0) {
-    return { insertedId: null, replaySaved: false, replayPath: null };
+    return { insertedId: null, replaySaved: false, replayPath: null, newRecord: false };
   }
   // Only race maps have boards; dev maps (Proving Ground) and custom maps never do.
   if (!MAPS.some((m) => m.id === mapId)) {
-    return { insertedId: null, replaySaved: false, replayPath: null };
+    return { insertedId: null, replaySaved: false, replayPath: null, newRecord: false };
   }
 
   const w = normalizeLeaderboardWeather(weather, Boolean(isWet));
@@ -176,6 +191,7 @@ export async function recordServerRaceLeaderboardEntry(db, {
   const bestLap = Number.isFinite(bestLapTime) && bestLapTime > 0
     ? Number(bestLapTime)
     : Number(finishTime) / Math.max(1, Number(totalLaps) || 3);
+  const newRecord = await isNewMapRecord(db, mapId, Number(finishTime), w);
 
   const ins = await db.run(
     `INSERT INTO leaderboard_entries (map_id, user_id, player_name, build_name, total_time, best_lap, is_rival, is_wet, weather, replay_path, physics_version)
@@ -184,7 +200,7 @@ export async function recordServerRaceLeaderboardEntry(db, {
   );
   const insertedId = ins?.lastID ?? null;
   if (!insertedId || typeof db.all !== 'function') {
-    return { insertedId, replaySaved: false, replayPath: null };
+    return { insertedId, replaySaved: false, replayPath: null, newRecord };
   }
 
   let replaySaved = false;
@@ -243,5 +259,5 @@ export async function recordServerRaceLeaderboardEntry(db, {
     }
   }
 
-  return { insertedId, replaySaved, replayPath };
+  return { insertedId, replaySaved, replayPath, newRecord };
 }

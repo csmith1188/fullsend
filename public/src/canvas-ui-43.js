@@ -68,6 +68,7 @@ import { LIVERY_COLORS } from './garage.js';
 import { isTrailerDef } from './cargo.js';
 import { INN_GUESTS, INN_GUEST_CELL_43, INN_SEATS_43 } from './inn-guests.js';
 import { INN_TV_RECT_43, INN_TV_WEATHERS } from './inn-tv.js';
+import { LAPTOP_BANNERS, LAPTOP_IMG, LAPTOP_IMG_43, drawLaptopClock43 } from './laptop-screen.js';
 import { formatTime, hasRankings, ordinal } from './hud.js';
 import { RACE_INFO_43 } from './hud-43.js';
 import { parseQuizMarkdown } from './markdown.js';
@@ -184,30 +185,40 @@ function shrinkImage(src, w, h) {
 export class CanvasMenuUI43 extends CanvasMenuUI {
   constructor(canvas, callbacks = {}) {
     super(canvas, callbacks);
-    this._officeHubImg = loadImage('assets/ui43/office-hub.png');
-    this._barBgImg = loadImage('assets/ui43/bar-background.png');
-    this._barFgImg = loadImage('assets/ui43/bar-foreground.png');
-    this._innTvImgs = Object.fromEntries(INN_TV_WEATHERS.map((id) => [id, loadImage(`assets/ui43/inn-tv-${id}.png`)]));
-    this._innGuestSheet = loadImage('assets/ui43/inn-guests.png');
-    for (const metal of ['bronze', 'silver', 'gold']) {
-      this._classTrophyImgs[metal] = loadImage(`assets/ui43/trophy-${metal}.png`);
-    }
-    this._bigTrophyImgs = Object.fromEntries(['bronze', 'silver', 'gold'].map((m) => [m, loadImage(`assets/cups/trophy-${m}.png`)]));
+    this._innGuestSheet = null;
+    this._bigTrophyImgs = {};
     this.swipeMinPx = 16;
     this._partIndex = null;
     this._partSheets = {};
     this._shrunk = new Map();
-    fetch('assets/ui43/parts.json')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((idx) => {
-        if (!idx) return;
-        for (const size of idx.sizes) this._partSheets[size] = loadImage(`assets/ui43/parts-${size}.png`);
-        this._partIndex = { cols: idx.cols, at: new Map(idx.ids.map((id, i) => [id, i])) };
-      })
-      .catch(() => { /* icons are reduced at runtime instead */ });
     this._garagePane = 'STATS';
     this._garageFocus = null;
     this._garageSlot = null;
+  }
+
+  loadArt() {
+    const base = super.loadArt();
+    const waits = [base];
+    const load = (src) => this._startImage(src, waits);
+    this._bigTrophyImgs = this._classTrophyImgs;
+    this._classTrophyImgs = Object.fromEntries(['bronze', 'silver', 'gold'].map((m) => [m, load(`assets/ui43/trophy-${m}.png`)]));
+    this._officeHubImg = load('assets/ui43/office-hub.png');
+    this._laptopImg = load('assets/ui43/laptop.png');
+    this._barBgImg = load('assets/ui43/bar-background.png');
+    this._barFgImg = load('assets/ui43/bar-foreground.png');
+    this._innTvImgs = Object.fromEntries(INN_TV_WEATHERS.map((id) => [id, load(`assets/ui43/inn-tv-${id}.png`)]));
+    this._innGuestSheet = load('assets/ui43/inn-guests.png');
+    waits.push(fetch('assets/ui43/parts.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((idx) => {
+        if (!idx) return null;
+        const sheets = [];
+        for (const size of idx.sizes) this._partSheets[size] = this._startImage(`assets/ui43/parts-${size}.png`, sheets);
+        this._partIndex = { cols: idx.cols, at: new Map(idx.ids.map((id, i) => [id, i])) };
+        return Promise.all(sheets);
+      })
+      .catch(() => { /* icons are reduced at runtime instead */ }));
+    return Promise.all(waits);
   }
 
   /** False for a menu mode without a layout here (a new screen): the default menus draw it. */
@@ -518,11 +529,12 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     const boot = vm.boot || { phase: 'manifest', loaded: 0, total: 1, label: 'CHECKING CACHE', error: '' };
     const ready = boot.phase === 'ready';
     const failed = boot.phase === 'error';
-    const share = ready ? 1 : (Number(boot.loaded) || 0) / Math.max(1, Number(boot.total) || 1);
+    const share = (Number(boot.loaded) || 0) / Math.max(1, Number(boot.total) || 1);
     this._centerFrame(ctx, 360, 220);
     this._title(ctx, 66);
     this._text(ctx, 'MODE 7 RALLYCROSS', W / 2, 130, COL.cyan, { align: 'center' });
-    this._progress(ctx, 154, share);
+    // No bar at the gate: loading only starts once the player is confirmed.
+    if (!ready) this._progress(ctx, 154, share);
     if (failed) {
       ctx.font = F1;
       const lines = this._wrapLines(ctx, String(boot.error || boot.label || 'LOAD FAILED').toUpperCase(), 320).slice(0, 3);
@@ -535,7 +547,11 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
       }
     } else {
       this._text(ctx, String(boot.label || '').toUpperCase(), W / 2, 180, '#ffffff', { align: 'center', maxW: 330 });
-      this._text(ctx, `${Math.round(share * 100)}%`, W / 2, 194, TEXT_DIM, { align: 'center' });
+      if (boot.phase === 'loaded') {
+        this._buttonRow(ctx, 224, [{ id: 'boot-start-btn', label: 'START', variant: 'gold', onClick: vm.actions.startLoadedGame }], focusId);
+      } else {
+        this._text(ctx, `${Math.round(share * 100)}%`, W / 2, 194, TEXT_DIM, { align: 'center' });
+      }
     }
   }
 
@@ -554,7 +570,7 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     this._shade(ctx);
     const loggedIn = Boolean(vm.user && vm.user.isLoggedIn);
     const name = String((vm.user && vm.user.username) || 'PLAYER').toUpperCase();
-    const { x, y } = this._centerFrame(ctx, 300, 186);
+    const { x, y } = this._centerFrame(ctx, 300, loggedIn ? 212 : 186);
     this._tag(ctx, x + 8, y + 8, 14, 'SIGN IN', GOLD);
     this._text(ctx, 'CHOOSE HOW TO PLAY', W / 2, y + 30, '#ffffff', { font: F2, align: 'center' });
     this._drawSubPanel(ctx, x + 8, y + 52, 284, 32, '#0c1633', '#2d4c94');
@@ -566,7 +582,8 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     const btn = { x: x + 8, w: 284, h: 22, focusId };
     this._drawButton(ctx, { ...btn, id: 'gate-auth-0', y: y + 102, label: loggedIn ? `CONTINUE AS ${name}` : 'LOG IN WITH FORMBAR', variant: 'gold', onClick: () => vm.actions.chooseGateAuth(0) });
     this._drawButton(ctx, { ...btn, id: 'gate-auth-1', y: y + 128, label: 'PLAY AS GUEST', onClick: () => vm.actions.chooseGateAuth(1) });
-    this._buttonRow(ctx, y + 158, [{ id: 'gate-auth-back-btn', label: 'BACK', variant: 'danger', onClick: vm.actions.closeGateAuth }], focusId);
+    if (loggedIn) this._drawButton(ctx, { ...btn, id: 'gate-auth-2', y: y + 154, label: 'LOG OUT OF FORMBAR', onClick: () => vm.actions.chooseGateAuth(2) });
+    this._buttonRow(ctx, y + (loggedIn ? 184 : 158), [{ id: 'gate-auth-back-btn', label: 'BACK', variant: 'danger', onClick: vm.actions.closeGateAuth }], focusId);
   }
 
   // --- Office, hub rooms, town stops ---------------------------------------
@@ -685,20 +702,45 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     if (vm.careerClock) this._tag(ctx, W - 63, 3, TAB_H, vm.careerClock, this._clockStyle(vm), { right: true });
   }
 
-  _renderGarageHub(ctx, vm, focusId) {
-    if ((vm.hubRoom || 'main') === 'main') {
-      this._renderOfficeHub(ctx, vm, focusId);
-      return;
+  _renderLaptop(ctx, vm, focusId) {
+    const picY = 23;
+    const { w: picW, h: picH } = LAPTOP_IMG_43;
+    const scale = picW / LAPTOP_IMG.w;
+    ctx.fillStyle = COL.frameBg;
+    ctx.fillRect(0, 0, W, H);
+    const ready = imageReady(this._laptopImg);
+    if (ready) {
+      ctx.drawImage(this._laptopImg, 0, picY);
+      drawLaptopClock43(ctx, vm.careerTime || '', 0, picY);
     }
-    const span = this._screen(ctx, vm, focusId, { backId: 'hub-back', onBack: vm.actions.hubBack, title: 'CEDAR VALLEY GARAGE' });
-    this._drawButton(ctx, { id: 'hub-settings', x: span.right - 56, y: 6, w: 56, h: TAB_H, label: 'SETTINGS', focusId, onClick: vm.actions.openSettings });
-    if (vm.careerClock) this._tag(ctx, span.right - 60, 6, TAB_H, vm.careerClock, this._clockStyle(vm), { right: true });
-    (vm.hubActions || []).forEach((btn, i) => {
-      this._drawButton(ctx, {
-        id: `hub-btn-${i}`, x: 10 + (i % 2) * 192, y: 40 + Math.floor(i / 2) * 40, w: 188, h: 34,
-        label: btn.label, font: F2, variant: btn.variant, focusId, onClick: btn.onClick,
-      });
-    });
+    ctx.fillStyle = COL.frameBorder;
+    ctx.fillRect(0, picY - 1, W, 1);
+    ctx.fillRect(0, picY + picH, W, 1);
+
+    const items = (vm.hubActions || []).map((btn, i) => ({ id: `hub-btn-${i}`, label: btn.label, rect: LAPTOP_BANNERS[i], onClick: btn.onClick }));
+    let lit = null;
+    for (const { id, label, rect: [x0, y0, x1, y1], onClick } of items) {
+      const x = Math.round(x0 * scale);
+      const y = Math.round(picY + y0 * scale);
+      const w = Math.round(x1 * scale) - x;
+      const h = Math.round(picY + y1 * scale) - y;
+      if (!ready) this._drawSubPanel(ctx, x, y, w, h, '#0c1633', '#2d4c94');
+      if (this._isFocused(id, focusId) || this._isHovered(id)) {
+        lit = label;
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ff2020';
+        ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+      }
+      this._registerHit({ id, x, y, w, h, onClick });
+    }
+    const midY = Math.round((picY + picH + H) / 2);
+    if (lit) this._text(ctx, lit, W / 2, midY, COL.gold, { font: F2B, align: 'center', base: 'middle', maxW: W - 20 });
+    else this._text(ctx, 'PICK A SITE', W / 2, midY, TEXT_DIM, { align: 'center', base: 'middle' });
+
+    this._drawButton(ctx, { id: 'hub-back', x: 4, y: 3, w: 40, h: TAB_H, label: 'BACK', variant: 'danger', focusId, onClick: vm.actions.hubBack });
+    this._tag(ctx, 47, 3, TAB_H, 'LAPTOP', GOLD);
+    this._drawButton(ctx, { id: 'hub-settings', x: W - 60, y: 3, w: 56, h: TAB_H, label: 'SETTINGS', focusId, onClick: vm.actions.openSettings });
+    if (vm.careerClock) this._tag(ctx, W - 63, 3, TAB_H, vm.careerClock, this._clockStyle(vm), { right: true });
   }
 
   _renderWorldStop(ctx, vm, focusId) {

@@ -283,6 +283,7 @@ function serializeEditableMapDef(mapDef) {
     flagPoles: serializeFlagPoles(mapDef.flagPoles),
     lightPosts: serializeLightPosts(mapDef.lightPosts),
     soundEmitters: serializeSoundEmitters(mapDef.soundEmitters),
+    poiZones: mapDef.poiZones, // normalized by ensureMapDoodads above
     cameras: (mapDef.cameras || []).map((c, i) => normalizeCameraDef(c, `camera-${i + 1}`)),
     triggerGates: normalizeTriggerGates(mapDef.triggerGates),
     weatherController: normalizeWeatherController(mapDef.weatherController),
@@ -317,7 +318,7 @@ function listCustomMaps() {
 }
 
 const app = express();
-app.use(express.json({ limit: '60mb' }));
+app.use(express.json({ limit: '160mb' }));
 
 // Static mounts
 app.use('/shared', express.static(PUBLIC_SRC_DIR));

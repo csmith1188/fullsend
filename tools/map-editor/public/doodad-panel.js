@@ -117,7 +117,8 @@ export function createDoodadPanel(deps) {
       host.appendChild(add);
     };
 
-    const propsTarget = byKind.get('lightPost') || byKind.get('soundEmitter') || byKind.get('flagPole') || byKind.get('dummyCar');
+    const propsTarget = byKind.get('lightPost') || byKind.get('soundEmitter') || byKind.get('flagPole') || byKind.get('dummyCar')
+      || byKind.get('poiZone');
     fillHost($('doodad-bindings'), propsTarget, 'Select a doodad to edit its trigger bindings.');
     fillHost(
       $('doodad-bindings-camera'),

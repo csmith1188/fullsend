@@ -2,6 +2,8 @@
 // selects the item, opens its tool on the left (where its trigger bindings are) and brings
 // it into view.
 
+import { getPoiPlace } from '/shared/world-pois.js';
+
 const $ = (id) => document.getElementById(id);
 
 const GROUPS = [
@@ -11,6 +13,7 @@ const GROUPS = [
   { kind: 'flagpole', key: 'flagPoles', label: 'Flag Poles' },
   { kind: 'dummycar', key: 'dummyCars', label: 'Dummy Cars' },
   { kind: 'structure', key: 'structures', label: 'Structures' },
+  { kind: 'poizone', key: 'poiZones', label: 'POI Zones', name: (z) => getPoiPlace(z.place).name },
 ];
 
 /** @param {{ state, selectedIndex(kind), onPick(kind, idx), onNewGate() }} deps */
@@ -51,7 +54,7 @@ export function createStudioPanel({ state, selectedIndex, onPick, onNewGate }) {
     const gates = (state.mapDef.triggerGates || []).map((g, i) => row('gate', i, g.name || g.id, usesOfGate(g.id)));
     const groups = GROUPS.map((g) => ({
       label: g.label,
-      rows: (state.mapDef[g.key] || []).map((it, i) => row(g.kind, i, it.id || `${g.label.slice(0, -1)} ${i + 1}`, (it.bindings || []).length)),
+      rows: (state.mapDef[g.key] || []).map((it, i) => row(g.kind, i, (g.name ? g.name(it) : it.id) || `${g.label.slice(0, -1)} ${i + 1}`, (it.bindings || []).length)),
     })).filter((g) => g.rows.length);
     const signature = JSON.stringify([gates, groups]);
     if (signature === shown) return;

@@ -9,7 +9,7 @@ import { MAPS, CUPS, CUP_CLASS_LIST, getCupById, getCupClassById, getCupEntryFee
 import { loadAllAssets, loadMapBundle, applyPlayerLivery, applyPlayer2Livery, applyCustomLivery, getPlayer2Color, PLAYER2_VEHICLE_ID, MOM_MINIVAN_VEHICLE_ID, setAssetManifest, markManifestFailed, countUpdatedAssets, persistAssetManifest } from './assets.js';
 import { Track } from './track.js';
 import { tintTrackMapForWeather } from './weather-look.js';
-import { innTvWeatherId } from './inn-tv.js';
+import { innTvWeatherId, isInnEvening } from './inn-tv.js';
 import { innGuestsTonight } from './inn-guests.js';
 import { createMode7Renderer } from './mode7-webgl.js';
 import {
@@ -87,8 +87,10 @@ import { GamepadManager, GamepadControlsMapper, makeEmptyPadState } from './game
 import { RetroAudioEngine } from './audio.js';
 import { createStormFx, stepStormFx } from './storm-fx.js';
 import { VehicleFx } from './vehicle-fx.js';
+import { PoiMarkers } from './poi-markers.js';
 import { CanvasMenuUI, GARAGE_RADIAL_SLOTS } from './canvas-ui.js';
 import { DevConsole } from './dev-console.js';
+import { DEV_EVENT_KINDS, parseDevEvent } from './dev-events.js';
 import { resetCvars, runCvarCommand } from './sim/cvars.js';
 import {
   DialogueSession,
@@ -140,7 +142,7 @@ import {
 } from './career-calendar.js';
 import { createWorldSimulation, makeMinivanBuild, listDriveableLeaveBuilds, listUnloadableLeaveBuilds, MINIVAN_COLOR, findInnSpawn, INN_LEAVE_HEADING } from './world-drive.js';
 import { makeTicketVisitContext, takeTicketLivePending } from './track-tickets.js';
-import { getShopProfile, findPoiAt, isBusinessPoi, isInTimeStop, WORLD_POI_ENTER_MPH, WORLD_POIS } from './world-pois.js';
+import { getShopProfile, findPoiAt, isBusinessPoi, findPoiForPlace, isInTimeStop, resolveWorldPois, WORLD_POI_ENTER_MPH, WORLD_POIS } from './world-pois.js';
 import { markPartRepaired } from './part-condition.js';
 import {
   tradeUpPreview,
@@ -308,16 +310,17 @@ let latestPad = latestPads.p1;
 let latestPad2 = latestPads.p2;
 
 const gameState = {
-  mode: 'LOADING',
+  // The player is confirmed at the gate first; boot() loads assets after that.
+  mode: 'GATE',
   raceLoading: {
     progress: 0,
     label: 'PREPARING RACE',
   },
   boot: {
-    phase: 'manifest',
+    phase: 'ready',
     loaded: 0,
     total: 1,
-    label: 'CHECKING CACHE',
+    label: 'PRESS START / ENTER',
     updatedCount: 0,
     error: '',
   },
@@ -365,6 +368,8 @@ const gameState = {
   worldClock: '',
   worldTime: '',
   worldStopPoi: null,
+  // Cedar Valley's stops, fixed for one drive (openWorldStop compares them by identity).
+  worldPois: WORLD_POIS,
   // Track stop class picker: 'tournament' | 'contest', or null for the event list.
   worldStopEvent: null,
   raceTime: 0,
@@ -434,6 +439,7 @@ const devConsole = new DevConsole({
   onLocal: (cmd, args) => {
     if (cmd === 'proving' || cmd === 'pgreset' || cmd === 'pgoverlay') return runProvingCommand(cmd, args);
     if (cmd === 'endless' || cmd === 'endlessoverlay') return runEndlessCommand(cmd, args);
+    if (Object.hasOwn(DEV_EVENT_KINDS, cmd)) return runEventCommand(cmd, args);
     if (cmd === 'bot' || cmd === 'addbot') return runBotCommand(args);
     if (cmd === 'dialogue' || cmd === 'dailogue' || cmd === 'dialog') return runDialogueCommand(args);
     if (cmd === 'cvar') {
@@ -624,6 +630,63 @@ function runProvingCommand(cmd, args) {
     }
   }).catch((err) => devConsole.log(`Proving Ground failed: ${err && err.message ? err.message : err}`, 'err'));
   return query ? `Loading Proving Ground: ${query}...` : 'Loading Proving Ground...';
+}
+
+/** Why a console event cannot start right now, or '' when it can. */
+function devEventBlocker() {
+  if (isStartingRace || gameState.mode === 'RACE_LOADING') return 'A race is already loading.';
+  if (['LOADING', 'GATE', 'GAZETTE', 'ONLINE_LOBBY'].includes(gameState.mode) || activeQuiz) return 'Finish the current screen first.';
+  if (provingGroundBusy() || (gameState.tournament && !gameState.tournament.completed)) return 'Leave the current race first.';
+  // The cars out in Cedar Valley would be left behind.
+  if (gameState.sessionMode === 'WORLD' || worldTimeTrialReturn) return 'Return to Cedar Valley Garage first.';
+  return '';
+}
+
+/** Console commands PRACTICE, TIMETRIAL, CONTEST, TOURNAMENT. Returns the line to log. */
+function runEventCommand(cmd, args) {
+  if (!canUseDevConsole()) return 'Teacher only.';
+  const event = parseDevEvent(cmd, args);
+  if (event.message) return event.message;
+  const blocker = devEventBlocker();
+  if (blocker) return blocker;
+  const { kind, mapDef, cup, classId } = event;
+  const weatherId = event.weatherId || gameState.weather || 'clear';
+  const cupClass = getCupClassById(classId);
+  const build = playerStore.getActiveBuild();
+  if (!build || build.listedForSale) return 'Pick an active vehicle in the garage first.';
+
+  // Leave Practice and close open menus the normal way, so the event starts from the garage.
+  openMainMenu();
+  if (kind !== 'PRACTICE') {
+    if (!checkActiveBuildReady()) return `${build.name} is not race-ready.`;
+    if (gameState.player2Active && !getPlayer2BuildInfo()) return 'Player 2 needs a race-ready vehicle.';
+    const fee = kind === 'CONTEST' ? getContestEntryFee(cup, classId) : (kind === 'TOURNAMENT' ? getCupEntryFee(cup, classId) : 0);
+    if (playerStore.getMoney() < fee) return `Not enough cash: the entry fee is $${fee}. MONEY +${fee} adds it.`;
+  }
+
+  const onFail = (reason) => {
+    devConsole.log(reason, 'err');
+    devConsole.open();
+  };
+  let start;
+  let label;
+  if (kind === 'PRACTICE') {
+    label = `Practice: ${mapDef.name} (${getWeatherMode(weatherId).label})`;
+    start = startPractice(weatherId, mapDef);
+  } else if (kind === 'TIME_TRIAL') {
+    label = `Time Trial: ${mapDef.name}`;
+    gameState.selectedTTCupId = cup.id;
+    start = startTimeTrial(getMapsByCup(cup.id).indexOf(mapDef), 'clear', { onFail });
+  } else if (kind === 'CONTEST') {
+    label = `Contest: ${mapDef ? mapDef.name : `${cup.shortName}, map of the day`}, ${cupClass.fullLabel}`;
+    start = startContest(cup.id, classId, { devStart: { mapId: mapDef ? mapDef.id : null }, onFail });
+  } else {
+    label = `Tournament: ${cup.name}, ${cupClass.fullLabel}`;
+    start = startTournament(cup.id, classId, { devStart: {}, onFail });
+  }
+  devConsole.close();
+  start.catch((err) => onFail(String((err && err.message) || err)));
+  return label;
 }
 
 function formatBotTemplateList() {
@@ -1180,6 +1243,7 @@ const ASPECT_43_STORAGE_KEY = 'fullsend.aspect43';
 let aspect43Enabled = loadAspect43FromStorage();
 // Render-only body roll, suspension squash and tyre marks for every car.
 const vehicleFx = new VehicleFx();
+const poiMarkers = new PoiMarkers();
 let mobileControlSettings = loadMobileSettingsFromStorage();
 mobileInput.setSettings(mobileControlSettings);
 mobileInput.applyTiltEnabledPreference(mobileControlSettings.tiltEnabled);
@@ -2752,6 +2816,7 @@ function openConfirmModal({
   altLabel,
   altVariant,
   onAlt,
+  focusBack = false, // Start on BACK instead of the confirm button.
 }) {
   const isPurchase = price !== undefined && price !== null;
   let computedBalance = balanceText || '';
@@ -2775,7 +2840,7 @@ function openConfirmModal({
     altVariant: altVariant || 'secondary',
     onAlt: onAlt || null,
   };
-  confirmBtnIdx = 0;
+  confirmBtnIdx = focusBack ? confirmModalFocusIds().indexOf('confirm-cancel-btn') : 0;
   audio.playMenuSelect();
 }
 
@@ -3638,13 +3703,18 @@ function innMainSpots() {
 }
 
 function openInnEndDayModal() {
+  const career = playerStore.getCareer();
+  const early = !isInnEvening(career);
   openConfirmModal({
     badge: 'END DAY',
     title: 'END THE DAY?',
-    desc: 'End the day and start the next morning at the Inn.',
+    desc: early
+      ? `It is only ${formatCareerTime(career)}. There is a lot of time left in the day. End it anyway and start the next morning at the Inn?`
+      : 'End the day and start the next morning at the Inn.',
     confirmLabel: 'END DAY',
     confirmVariant: 'danger',
     onConfirm: () => endDayFromHub(),
+    focusBack: early,
   });
 }
 
@@ -3782,7 +3852,7 @@ function morningInnPlayer2Build(p1Build) {
 function leaveInnMorning() {
   const { build, idx } = morningInnPlayer1Build();
   const p2Pick = gameState.player2Active ? morningInnPlayer2Build(build) : undefined;
-  startWorldDrive(build, idx, p2Pick, { spawn: findInnSpawn() });
+  startWorldDrive(build, idx, p2Pick, { spawn: 'inn' });
 }
 
 function faceInnLeaveHeading() {
@@ -3813,7 +3883,8 @@ function leaveInn() {
 
 /**
  * Enter Cedar Valley. `resume` (from captureWorldReturn) puts the cars back where they were
- * parked before a Time Trial instead of at the garage. Resolves true once the world is live.
+ * parked before a Time Trial instead of at the garage; `spawn: 'inn'` starts at the Inn.
+ * Resolves true once the world is live.
  */
 async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { resume = null, spawn = null } = {}) {
   if (!build) return false;
@@ -3839,6 +3910,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
   beginRaceLoading('ENTERING CEDAR VALLEY', 0.2);
   try {
     const mapDef = await ensureMasterMap();
+    gameState.worldPois = resolveWorldPois(mapDef);
     const worldWeather = getWeatherMode(forecastWeatherId(playerStore.getCareer() || {}));
     await ensureMapLoaded(mapDef, worldWeather.isRain, worldWeather.id);
     const cargoState = playerCargoState();
@@ -3872,7 +3944,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
       player2Active: Boolean(gameState.player2Active && p2Build),
       seed: Math.floor(Math.random() * 0x7fffffff),
       cargoState,
-      spawn: resume ? resume.p1 : spawn,
+      spawn: resume ? resume.p1 : (spawn === 'inn' ? findInnSpawn(gameState.worldPois) : null),
       p2Spawn: resume ? resume.p2 : null,
       career: playerStore.getCareer(),
     });
@@ -3906,7 +3978,7 @@ async function startWorldDrive(build, buildIdx = null, p2Pick = undefined, { res
     } else {
       worldClockAcc = 0;
       // Spawn sits on the garage or Inn POI — latch so we don't immediately re-enter.
-      worldPoiLatch = spawn ? 'inn' : 'garage';
+      worldPoiLatch = findPoiForPlace(spawn === 'inn' ? 'inn' : 'garage', gameState.worldPois).id;
       if (gameState.worldFenceBrokenUids) gameState.worldFenceBrokenUids.clear();
       else gameState.worldFenceBrokenUids = new Set();
     }
@@ -4066,13 +4138,25 @@ function confirmWorldPauseTowHome() {
     confirmRedTow(() => executeWorldTowHome());
     return;
   }
+  confirmTownTow(() => executeWorldTowHome());
+}
+
+/** TOW HOME out of a Time Trial: the kind of tow depends on where the car was parked. */
+function confirmTimeTrialTow(onConfirm, lead = '') {
+  const { p1 } = worldTimeTrialReturn;
+  if (isInTimeStop(p1.x, p1.y)) confirmTownTow(onConfirm, lead);
+  else confirmRedTow(onConfirm, lead);
+}
+
+/** Blue tow (inside the town fence): free and instant. */
+function confirmTownTow(onConfirm, lead = '') {
   openConfirmModal({
     badge: 'TOW HOME?',
     title: 'TOW TO CEDAR VALLEY GARAGE?',
-    desc: 'This tow is free and no time passes. Parts broken in town are repaired. Parts broken outside town stay broken.',
+    desc: `${lead}This tow is free and no time passes. Parts broken in town are repaired. Parts broken outside town stay broken.`,
     confirmLabel: 'TOW HOME',
     confirmVariant: 'primary',
-    onConfirm: () => executeWorldTowHome(),
+    onConfirm,
   });
 }
 
@@ -4610,7 +4694,7 @@ async function openWorldStop(poi) {
   // P2 can't open a stop, but their car (and its cargo/trailer) counts if it is parked here too.
   const p2Car = gameState.player2Active ? gameState.player2 : null;
   gameState.worldStopP2HomeId = (p2Car && worldDriveP2Build && !worldDriveP2Build.isMinivan
-    && findPoiAt(p2Car.x, p2Car.y) === poi)
+    && findPoiAt(p2Car.x, p2Car.y, gameState.worldPois) === poi)
     ? worldDriveP2Build.id
     : null;
   menuNav.hubIdx = 0;
@@ -6615,8 +6699,7 @@ async function leaveTimeTrialToMenu({ tow = false } = {}) {
     gameState.racers = [];
     gameState.player = null;
     gameState.player2 = null;
-    // Every track stop is outside the town fence, so this is always the red tow.
-    await executeWorldTowHome({ inTown: false });
+    await executeWorldTowHome({ inTown: isInTimeStop(ret.p1.x, ret.p1.y) });
     raceLoadingReturnMode = null;
     if (gameState.mode === 'RACE_LOADING') returnToGarageHub();
     return;
@@ -6626,7 +6709,7 @@ async function leaveTimeTrialToMenu({ tow = false } = {}) {
     openMainMenu();
     return;
   }
-  const poi = WORLD_POIS.find((w) => w.id === ret.poiId);
+  const poi = gameState.worldPois.find((w) => w.id === ret.poiId);
   if (!poi) return;
   // Parked at the track stop again: same state as driving in, with the Time Trial menu open.
   await openWorldStop(poi);
@@ -6635,7 +6718,7 @@ async function leaveTimeTrialToMenu({ tow = false } = {}) {
 
 /** LEAVE / TOW HOME / BACK on the Time Trial results screen. */
 function leaveFinishedTimeTrial() {
-  if (timeTrialReturnNeedsTow()) confirmRedTow(() => leaveTimeTrialToMenu({ tow: true }));
+  if (timeTrialReturnNeedsTow()) confirmTimeTrialTow(() => leaveTimeTrialToMenu({ tow: true }));
   else leaveTimeTrialToMenu();
 }
 
@@ -6696,7 +6779,7 @@ function requestLeaveRace() {
   const mapName = (gameState.currentMap && gameState.currentMap.name) || 'THE TRACK';
   if (sm === 'TIME_TRIAL') {
     if (timeTrialReturnNeedsTow()) {
-      confirmRedTow(() => leaveTimeTrialRun({ tow: true }), 'This run ends as a DNF. ');
+      confirmTimeTrialTow(() => leaveTimeTrialRun({ tow: true }), 'This run ends as a DNF. ');
       return;
     }
     openConfirmModal({
@@ -8277,7 +8360,7 @@ async function startPractice(weatherId = gameState.weather || 'clear', mapDef = 
   }
 }
 
-async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 'clear') {
+async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 'clear', { onFail = () => {} } = {}) {
   if (isStartingRace || !checkActiveBuildReady()) {
     cancelRaceLoading();
     return;
@@ -8339,6 +8422,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 
     if (reloadOnCompatMismatch(data)) return;
     if (!resp.ok || !data || !data.raceId) {
       audio.playMenuError();
+      onFail((data && data.error) || `The server refused (${resp.status}).`);
       return;
     }
     updateRaceLoading('RACE DATA RECEIVED', 0.52);
@@ -8370,6 +8454,7 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 
     console.error('Failed to start Time Trial session:', err);
     cancelRaceLoading(true);
     audio.playMenuError();
+    onFail(String((err && err.message) || err));
   } finally {
     isStartingRace = false;
     cancelRaceLoading();
@@ -8378,7 +8463,8 @@ async function startTimeTrial(mapIdx = gameState.selectedTTMapIdx, _weatherId = 
 
 async function startTournament(
   cupId = gameState.selectedTournCupId,
-  classId = gameState.selectedTournClassId
+  classId = gameState.selectedTournClassId,
+  { devStart = null, onFail = () => {} } = {} // devStart: teacher console start, checked by the server
 ) {
   if (isStartingRace || !checkActiveBuildReady()) {
     cancelRaceLoading();
@@ -8414,6 +8500,7 @@ async function startTournament(
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
         clientRequestId: makeClientRequestId(),
         compatHash: clientCompatHash(),
+        devStart,
         fromWorld: Boolean(racePool),
         homeBuildIds: racePool ? racePool.homeBuildIds : null,
         startIntegrityByBuild: fromWorld ? trackPoiStartIntegrity() : null,
@@ -8428,6 +8515,7 @@ async function startTournament(
     if (reloadOnCompatMismatch(startData)) return;
     if (!resp.ok || !startData || !startData.tournamentId) {
       audio.playMenuError();
+      onFail((startData && startData.error) || `The server refused (${resp.status}).`);
       return;
     }
     updateRaceLoading('RACE DATA RECEIVED', 0.52);
@@ -8510,6 +8598,7 @@ async function startTournament(
     }
     cancelRaceLoading(true);
     audio.playMenuError();
+    onFail(String((err && err.message) || err));
   } finally {
     isStartingRace = false;
     cancelRaceLoading();
@@ -8518,7 +8607,8 @@ async function startTournament(
 
 async function startContest(
   cupId = gameState.selectedContestCupId,
-  classId = gameState.selectedContestClassId
+  classId = gameState.selectedContestClassId,
+  { devStart = null, onFail = () => {} } = {} // devStart: teacher console start, checked by the server
 ) {
   if (isStartingRace || !checkActiveBuildReady()) {
     cancelRaceLoading();
@@ -8552,6 +8642,7 @@ async function startContest(
         player2BuildIdx: p2Active && p2Info ? p2Info.buildIdx : null,
         clientRequestId: makeClientRequestId(),
         compatHash: clientCompatHash(),
+        devStart,
         ...racePoolStartFields(),
         startIntegrityByBuild: gameState.sessionMode === 'WORLD' ? trackPoiStartIntegrity() : null,
       }),
@@ -8565,6 +8656,7 @@ async function startContest(
     if (reloadOnCompatMismatch(startData)) return;
     if (!resp.ok || !startData || !startData.contestId) {
       audio.playMenuError();
+      onFail((startData && startData.error) || `The server refused (${resp.status}).`);
       return;
     }
     updateRaceLoading('RACE DATA RECEIVED', 0.52);
@@ -8630,6 +8722,7 @@ async function startContest(
     }
     cancelRaceLoading(true);
     audio.playMenuError();
+    onFail(String((err && err.message) || err));
   } finally {
     isStartingRace = false;
     cancelRaceLoading();
@@ -10013,6 +10106,9 @@ const uiActions = {
     gateAuthError = '';
     gateAuthStatus = '';
   },
+  startLoadedGame: () => {
+    startLoadedGame();
+  },
   retryBoot: () => {
     retryBoot();
   },
@@ -11036,10 +11132,11 @@ function computeCurrentFocusId(showFocus) {
 
   const m = gameState.mode;
   if (m === 'LOADING') {
+    if (bootLoaded()) return 'boot-start-btn';
     return gameState.boot && gameState.boot.phase === 'error' ? 'boot-retry-btn' : null;
   }
   if (m === 'GATE') {
-    if (gateAuthOpen) return GATE_AUTH_FOCUS_IDS[gateAuthIdx] || GATE_AUTH_FOCUS_IDS[0];
+    if (gateAuthOpen) return gateAuthFocusIds()[gateAuthIdx] || 'gate-auth-0';
     return null;
   }
   if (m === 'GARAGE_HUB') {
@@ -11366,9 +11463,7 @@ function runMenuPadActions(pads) {
     const nav = pad.nav;
     if (jp.a || jp.b || jp.start) audio.unlock();
     if (gameState.mode === 'LOADING') {
-      if (gameState.boot && gameState.boot.phase === 'error' && (jp.a || jp.start)) {
-        retryBoot();
-      }
+      if (jp.a || jp.start) activateBootButton();
       return;
     }
     if (gateAuthOpen) {
@@ -11381,12 +11476,7 @@ function runMenuPadActions(pads) {
       }
       return;
     }
-    if (jp.start || jp.a) {
-      audio.playMenuSelect();
-      gateAuthError = '';
-      gateAuthIdx = 0;
-      gateAuthOpen = true;
-    }
+    if (jp.start || jp.a) openGateAuthModal();
     return;
   }
 
@@ -11567,7 +11657,7 @@ function runMenuPadActions(pads) {
       if (moveHubSpot(nav)) audio.playMenuMove();
     } else if (m === 'GARAGE_HUB') {
       const count = Math.max(1, hubActionsForRoom(gameState.hubRoom || 'main').length);
-      const nextHub = moveGrid(menuNav.hubIdx || 0, count, 2, nav);
+      const nextHub = moveGrid(menuNav.hubIdx || 0, count, 1, nav); // the laptop's banners are one column
       if (nextHub !== menuNav.hubIdx) {
         menuNav.hubIdx = nextHub;
         audio.playMenuMove();
@@ -12095,9 +12185,9 @@ window.addEventListener('keydown', (e) => {
   if (gameState.mode === 'LOADING' || gameState.mode === 'GATE') {
     if ((e.code === 'Enter' || e.code === 'Space') && e.repeat) return;
     if (gameState.mode === 'LOADING') {
-      if (gameState.boot && gameState.boot.phase === 'error' && (e.code === 'Enter' || e.code === 'Space')) {
+      if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
-        retryBoot();
+        activateBootButton();
       }
       return;
     }
@@ -12117,6 +12207,7 @@ window.addEventListener('keydown', (e) => {
       const gateNav = arrowNav(e);
       if (gateNav) {
         e.preventDefault();
+        menuCursorLatched = true;
         moveGateAuthFocus(gateNav.left || gateNav.up ? -1 : 1);
         return;
       }
@@ -12128,10 +12219,8 @@ window.addEventListener('keydown', (e) => {
     }
     if (e.code === 'Enter' || e.code === 'Space') {
       e.preventDefault();
-      audio.playMenuSelect();
-      gateAuthError = '';
-      gateAuthIdx = 0;
-      gateAuthOpen = true;
+      menuCursorLatched = true;
+      openGateAuthModal();
     }
     return;
   }
@@ -13224,12 +13313,12 @@ function stepSimulation(dt) {
         if (worldLeadNum !== p.playerNum) {
           // The other player took over: a stop they are already parked in must be left first.
           worldLeadNum = p.playerNum;
-          const here = findPoiAt(p.x, p.y);
+          const here = findPoiAt(p.x, p.y, gameState.worldPois);
           worldPoiLatch = here ? here.id : null;
         }
         const inTown = isInTimeStop(p.x, p.y);
         // Fence breaks stay on the list for the whole drive; leaving the fence does not forget them.
-        const poi = findPoiAt(p.x, p.y);
+        const poi = findPoiAt(p.x, p.y, gameState.worldPois);
         const frozen = inTown || Boolean(poi);
         if (!poi) {
           // Re-entry allowed only after leaving the POI circle entirely.
@@ -13464,6 +13553,7 @@ function buildMenuViewModel(focusId, includeRaceStatus = false) {
     money: playerStore.getMoney(),
     career: playerStore.getCareer(),
     careerClock: formatCareerClock(playerStore.getCareer()),
+    careerTime: formatCareerTime(playerStore.getCareer()),
     hubRoom: gameState.hubRoom || 'main',
     hubSpot: currentHubSpot(),
     hubActions: gameState.mode === 'GARAGE_HUB' ? hubActionsForRoom(gameState.hubRoom || 'main') : [],
@@ -13643,6 +13733,9 @@ function drawRaceView(now, frameDt) {
   const cam2 = displayCameraFor(gameState.doodadRuntime, 2, gameState.camera2);
   const renderOpts = {
     vehicleFx,
+    poiMarkers: gameState.sessionMode === 'WORLD'
+      ? poiMarkers.update(gameState.worldPois, gameState.track, now * 0.001)
+      : null,
     boulders: gameState.boulders,
     scenery: gameState.track ? gameState.track.scenery : null,
     structures: gameState.track ? gameState.track.structures : null,
@@ -14117,7 +14210,8 @@ async function applyAuthenticatedSession(user) {
     // Keep local mobile prefs until server settings arrive so we can migrate them into DB.
     resetControlSettings({ resetMobile: false });
   }
-  if (needsHydrate && gameState.mode !== 'LOADING') {
+  // Before the first load there is nothing to refresh: boot() fetches the career and settings.
+  if (needsHydrate && gameState.assets && (gameState.mode !== 'LOADING' || bootLoaded())) {
     const localMobile = sanitizeMobileSettings(mobileControlSettings);
     let settingsResult = { appliedMobile: false };
     await Promise.all([
@@ -14142,12 +14236,11 @@ async function applyAuthenticatedSession(user) {
     }
   }
 
-  // Fresh login from the gate/title flow should land on the main menu without
-  // reloading the game tab (assets already in memory).
+  // Fresh login from the gate/title flow goes straight into the game without
+  // reloading the game tab.
   if (!prevLoggedIn && gameState.mode === 'GATE') {
     audio.playMenuSelect();
-    gateAuthOpen = false;
-    openCareerHome();
+    enterGame();
   } else if (!prevLoggedIn && gameState.mode !== 'LOADING') {
     audio.playMenuSelect();
   }
@@ -14164,7 +14257,7 @@ function handleRemoteAuthUpdate(user, { source = 'push' } = {}) {
   }
   if (!isLoggedIn) return;
   applyGuestSession();
-  if (gameState.mode !== 'GATE' && gameState.mode !== 'LOADING') {
+  if (gameState.mode !== 'GATE' && (gameState.mode !== 'LOADING' || bootLoaded())) {
     exitToGate();
   }
 }
@@ -14205,29 +14298,36 @@ function exitToGate() {
   syncUICanvasVisibility();
 }
 
-/** Gate login modal focus order: the two sign-in choices, then BACK. */
-const GATE_AUTH_FOCUS_IDS = ['gate-auth-0', 'gate-auth-1', 'gate-auth-back-btn'];
+/** Gate login modal focus order: continue/log in, guest, log out (signed in only), then BACK. */
+function gateAuthFocusIds() {
+  return isLoggedIn
+    ? ['gate-auth-0', 'gate-auth-1', 'gate-auth-2', 'gate-auth-back-btn']
+    : ['gate-auth-0', 'gate-auth-1', 'gate-auth-back-btn'];
+}
 
 function moveGateAuthFocus(dir) {
-  const n = GATE_AUTH_FOCUS_IDS.length;
+  const n = gateAuthFocusIds().length;
   gateAuthIdx = (((gateAuthIdx || 0) + dir) % n + n) % n;
   audio.playMenuMove();
 }
 
 function activateGateAuthFocus() {
-  if (GATE_AUTH_FOCUS_IDS[gateAuthIdx] === 'gate-auth-back-btn') {
+  const ids = gateAuthFocusIds();
+  // The list shrinks if the session ends while the modal is open.
+  const idx = ids[gateAuthIdx] ? gateAuthIdx : 0;
+  if (ids[idx] === 'gate-auth-back-btn') {
     uiActions.closeGateAuth();
     return;
   }
-  chooseGateAuth(gateAuthIdx);
+  chooseGateAuth(idx);
 }
 
+/** Gate modal choice: 0 = continue / log in, 1 = play as guest, 2 = log out and stay on the modal. */
 async function chooseGateAuth(idx) {
   if (gateAuthBusy) return;
   if (idx === 0 && isLoggedIn) {
     audio.playMenuSelect();
-    gateAuthOpen = false;
-    openCareerHome();
+    enterGame();
     return;
   }
   if (idx === 0) {
@@ -14250,11 +14350,11 @@ async function chooseGateAuth(idx) {
     }
     return;
   }
+  const logOutOnly = idx === 2;
+  if (logOutOnly && !isLoggedIn) return;
   audio.playMenuSelect();
   if (!isLoggedIn) {
-    gateAuthOpen = false;
-    gateAuthStatus = '';
-    openMainMenu();
+    enterGame();
     return;
   }
   gateAuthBusy = true;
@@ -14264,8 +14364,12 @@ async function chooseGateAuth(idx) {
     const resp = await fetch('/session/end', { method: 'POST', credentials: 'same-origin' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     if (isLoggedIn) applyGuestSession();
-    gateAuthOpen = false;
-    openMainMenu();
+    if (logOutOnly) {
+      gateAuthIdx = 0;
+      gateAuthStatus = 'LOGGED OUT';
+      return;
+    }
+    enterGame();
   } catch (err) {
     console.error('Failed to end session:', err);
     gateAuthError = 'COULD NOT END SESSION';
@@ -14274,16 +14378,45 @@ async function chooseGateAuth(idx) {
   }
 }
 
+/** Leave the gate once the player is confirmed. The first time, this loads the assets. */
+function enterGame() {
+  gateAuthOpen = false;
+  gateAuthError = '';
+  gateAuthStatus = '';
+  if (!gameState.assets) {
+    boot();
+    return;
+  }
+  if (isLoggedIn) openCareerHome();
+  else openMainMenu();
+}
+
+/** Loading is done and the loading screen waits on its START button. */
+function bootLoaded() {
+  return gameState.mode === 'LOADING' && gameState.boot.phase === 'loaded';
+}
+
+function startLoadedGame() {
+  if (!bootLoaded()) return;
+  audio.playMenuSelect();
+  gameState.boot.phase = 'ready';
+  enterGame();
+}
+
+/** Enter / gamepad A on the loading screen: START once loaded, RETRY after a failure. */
+function activateBootButton() {
+  if (bootLoaded()) startLoadedGame();
+  else retryBoot();
+}
+
 function retryBoot() {
-  if (booting || !gameState.boot || gameState.boot.phase !== 'error') return;
-  gameState.mode = 'LOADING';
-  gameState.boot.phase = 'manifest';
-  gameState.boot.loaded = 0;
-  gameState.boot.total = 1;
-  gameState.boot.label = 'CHECKING CACHE';
-  gameState.boot.error = '';
-  gameState.boot.updatedCount = 0;
+  if (!gameState.boot || gameState.boot.phase !== 'error') return;
   boot();
+}
+
+/** Who the loaded career and settings belong to. */
+function sessionKey() {
+  return isLoggedIn ? `user:${currentUser.userId}` : 'guest';
 }
 
 let booting = false;
@@ -14296,7 +14429,11 @@ async function boot() {
   try {
     gameState.mode = 'LOADING';
     gameState.boot.phase = 'manifest';
+    gameState.boot.loaded = 0;
+    gameState.boot.total = 1;
     gameState.boot.label = 'CHECKING CACHE';
+    gameState.boot.error = '';
+    gameState.boot.updatedCount = 0;
     let manifestOk = false;
     try {
       const resp = await fetch('/asset-manifest.json', { cache: 'no-store' });
@@ -14338,15 +14475,7 @@ async function boot() {
       }
     );
 
-    let loadedAssets = null;
-    await Promise.all([
-      loadAllAssets(MAPS[0], (progress) => {
-        imageLoaded = progress.loaded;
-        imageTotal = progress.total;
-        publishBoot(progress.label);
-      }).then((assets) => {
-        loadedAssets = assets;
-      }),
+    const loadServerData = () => Promise.all([
       trackServer('CAREER', playerStore.loadFromServer()),
       trackServer('SETTINGS', loadUserSettings().then((result) => {
         if (isLoggedIn && result && !result.appliedMobile) {
@@ -14357,6 +14486,27 @@ async function boot() {
       trackServer('LEADERBOARDS', leaderboards.loadFromServer()),
       trackServer('FACEPLACE', marketplace.loadFaceSpaceFromServer()),
     ]);
+
+    const startedLoggedIn = isLoggedIn;
+    let loadedFor = sessionKey();
+    let loadedAssets = null;
+    await Promise.all([
+      loadAllAssets(MAPS[0], (progress) => {
+        imageLoaded = progress.loaded;
+        imageTotal = progress.total;
+        publishBoot(progress.label);
+      }).then((assets) => {
+        loadedAssets = assets;
+      }),
+      menuUI.loadArt(),
+      loadServerData(),
+    ]);
+    // A login or logout can arrive from another tab while loading.
+    while (sessionKey() !== loadedFor) {
+      loadedFor = sessionKey();
+      serverDone = 0;
+      await loadServerData();
+    }
 
     if (manifestOk) persistAssetManifest();
     gameState.assets = loadedAssets;
@@ -14375,11 +14525,9 @@ async function boot() {
     garage.syncUI();
     setupRacers(true);
     gameState.boot.loaded = gameState.boot.total;
-    gameState.boot.phase = 'ready';
-    gameState.boot.label = 'PRESS START / ENTER';
+    gameState.boot.phase = 'loaded';
+    gameState.boot.label = 'READY TO RACE';
     gameState.boot.error = '';
-    gateAuthOpen = false;
-    gameState.mode = 'GATE';
 
     if (!bootFocusBound) {
       bootFocusBound = true;
@@ -14389,21 +14537,9 @@ async function boot() {
         }
       });
     }
-    window.__FULL_SEND__ = {
-      state: gameState,
-      store: playerStore,
-      marketplace,
-      garage,
-      leaderboards,
-      audio,
-      menuUI,
-      playDialogue: (speaker, ...pages) => playDialogueScript(dialogueFromParts(speaker, pages)),
-      playDialogueFile,
-      maps: MAPS,
-      cups: CUPS,
-      user: currentUser,
-      getActiveQuiz: () => activeQuiz,
-    };
+    // Logged out while loading: confirm the player again.
+    // Otherwise the loading screen now shows START (startLoadedGame).
+    if (startedLoggedIn && !isLoggedIn) exitToGate();
   } catch (err) {
     bootFailed = true;
     console.error('Failed to boot Full Send:', err);
@@ -14425,5 +14561,21 @@ authClient.connect({
   },
 });
 
+window.__FULL_SEND__ = {
+  state: gameState,
+  store: playerStore,
+  marketplace,
+  garage,
+  leaderboards,
+  audio,
+  menuUI,
+  playDialogue: (speaker, ...pages) => playDialogueScript(dialogueFromParts(speaker, pages)),
+  playDialogueFile,
+  maps: MAPS,
+  cups: CUPS,
+  user: currentUser,
+  getActiveQuiz: () => activeQuiz,
+};
+
+syncUICanvasVisibility();
 scheduleLoop();
-boot();

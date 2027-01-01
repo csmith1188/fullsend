@@ -1,20 +1,26 @@
-// Props mode for the Full Send map editor: flag poles, light posts, dummy cars and sound
-// emitters in one mode. Clicking any visible prop selects it and switches the panel to its
+// Props mode for the Full Send map editor: flag poles, light posts, dummy cars, sound
+// emitters and POI zones in one mode. Clicking any visible prop selects it and switches the panel to its
 // kind; Place New adds the kind picked in the panel. Each kind keeps its own tool
-// (flag-pole-tool.js, light-post-tool.js, dummy-car-tool.js, sound-emitter-tool.js); this
-// only routes input between them.
+// (flag-pole-tool.js, light-post-tool.js, dummy-car-tool.js, sound-emitter-tool.js,
+// poi-zone-tool.js); this only routes input between them.
 
 const $ = (id) => document.getElementById(id);
 
 // Topmost first: the order the 2D overlay draws them, reversed
-const PICK_ORDER = ['soundemitter', 'lightpost', 'flagpole', 'dummycar'];
-const DRAW_ORDER = ['dummycar', 'flagpole', 'lightpost', 'soundemitter'];
-const LAYER_OF = { flagpole: 'flagPoles', lightpost: 'lightPosts', dummycar: 'dummyCars', soundemitter: 'soundEmitters' };
+const PICK_ORDER = ['soundemitter', 'lightpost', 'flagpole', 'dummycar', 'poizone'];
+const DRAW_ORDER = ['poizone', 'dummycar', 'flagpole', 'lightpost', 'soundemitter'];
+const LAYER_OF = {
+  flagpole: 'flagPoles',
+  lightpost: 'lightPosts',
+  dummycar: 'dummyCars',
+  soundemitter: 'soundEmitters',
+  poizone: 'poiZones',
+};
 
 /**
  * @param {object} deps
  *  state, render2D,
- *  tools: { flagpole, lightpost, dummycar, soundemitter },
+ *  tools: { flagpole, lightpost, dummycar, soundemitter, poizone },
  *  showLayer(layerKey) -> make a hidden layer visible
  */
 export function createPropsTool(deps) {
@@ -47,9 +53,12 @@ export function createPropsTool(deps) {
     syncPanel();
   }
 
+  // A POI zone is a whole area: it must not catch the clicks that place a prop inside it.
+  const pickable = (k) => k !== 'poizone' || props.mode === 'select';
+
   function onPointerDown(wx, wy, e) {
     if ((e.button === 0 || e.button === 2) && !active().hitTest(wx, wy)) {
-      const other = PICK_ORDER.find((k) => k !== props.kind && layerVisible(k) && tools[k].hitTest(wx, wy));
+      const other = PICK_ORDER.find((k) => k !== props.kind && pickable(k) && layerVisible(k) && tools[k].hitTest(wx, wy));
       if (other) setKind(other);
     }
     active().onPointerDown(wx, wy, e);
@@ -107,6 +116,10 @@ export function createPropsTool(deps) {
       setKind(kind);
       setToolMode('select');
       tools[kind].select(idx);
+    },
+    /** Chunks have no POI zones: leave that kind before the grid opens. */
+    leaveMapOnlyKind() {
+      if (props.kind === 'poizone') setKind('flagpole');
     },
     onEnter() {
       ensureLayer();

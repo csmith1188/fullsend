@@ -43,7 +43,7 @@ Low-Lift cars keep pavement pace and pay more on rough dirt. High Lift raises of
 
 Weather rewrites the driven surface. Boost raises power, not grip. Abrasion is separate from geometry damage.
 
-When driven tyres start to lose forward traction, `vehicle-fx.js` throws dust or spray from those wheels. Colour follows the ground under the tyre: white on pavement, tan on dirt, gray-tan off-road, black on rocks, brown in mud, blue under water, green on grass, lighter brown / dark tan on Dirt Track. The cue is render-only (`forwardTractionLoss`); it does not change grip.
+When driven tyres start to lose forward traction, `vehicle-fx.js` throws dust or spray from those wheels. Colour follows the ground under the tyre: white on pavement, tan on dirt, gray-tan off-road, black on rocks, brown in mud, blue under water, green on grass, lighter brown / dark tan on Dirt Track. A car at rest throws nothing. The cue is render-only (`forwardTractionLoss`); it does not change grip.
 
 ## Sources
 

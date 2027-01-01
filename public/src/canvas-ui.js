@@ -68,6 +68,7 @@ import { LIVERY_COLORS } from './garage.js';
 import { isTrailerDef } from './cargo.js';
 import { INN_GUESTS, INN_GUEST_SRC, INN_SEATS } from './inn-guests.js';
 import { INN_TV_RECT, INN_TV_WEATHERS } from './inn-tv.js';
+import { LAPTOP_BANNERS, LAPTOP_IMG, drawLaptopClock } from './laptop-screen.js';
 import { RACE_INFO_WIDE, formatTime, hasRankings, ordinal } from './hud.js';
 import { parseQuizMarkdown } from './markdown.js';
 
@@ -220,40 +221,44 @@ export class CanvasMenuUI {
     // Pre-rendered 16-bit scanline/stripe backdrop canvas
     this._backdropCanvas = this._buildBackdropCanvas();
     this._classTrophyImgs = {};
-    for (const metal of ['bronze', 'silver', 'gold']) {
-      const img = new Image();
-      img.src = `assets/cups/trophy-${metal}.png`;
-      this._classTrophyImgs[metal] = img;
-    }
-    this._officeHubImg = new Image();
-    this._officeHubImg.src = 'assets/ui/office-hub.png';
-    this._barBgImg = new Image();
-    this._barBgImg.src = 'assets/ui/bar-background.png';
-    this._barFgImg = new Image();
-    this._barFgImg.src = 'assets/ui/bar-foreground.png';
-    this._innTvImgs = Object.fromEntries(INN_TV_WEATHERS.map((id) => {
-      const img = new Image();
-      img.src = `assets/ui/inn-tv-${id}.png`;
-      return [id, img];
-    }));
-    this._innGuestImgs = Object.fromEntries(INN_GUESTS.map((id) => {
-      const img = new Image();
-      img.src = `assets/ui/inn-guest-${id}.png`;
-      return [id, img];
-    }));
-    this._calendarImg = new Image();
-    this._calendarImg.src = 'assets/ui/calendar.png';
+    this._innTvImgs = {};
+    this._innGuestImgs = {};
     this._calendarPhotos = {};
-    this._gazetteFrontImg = new Image();
-    this._gazetteFrontImg.src = 'assets/ui/gazette-front.png';
-    this._gazetteBackImg = new Image();
-    this._gazetteBackImg.src = 'assets/ui/gazette-back.png';
     this._dialoguePortraits = {};
     this._swipe = null; // press on an onSwipe hit item, until it becomes a swipe or a tap
     this._wheelSwipeAt = 0;
 
     this.resize();
     this._bindEvents();
+  }
+
+  /** Start one menu picture; `waits` collects a promise that settles when it loads or fails. */
+  _startImage(src, waits) {
+    const img = new Image();
+    waits.push(new Promise((resolve) => {
+      img.onload = resolve;
+      img.onerror = resolve;
+    }));
+    img.src = src;
+    return img;
+  }
+
+  /** Load the menu pictures. Called by boot() once the player is confirmed at the gate. */
+  loadArt() {
+    const waits = [];
+    const load = (src) => this._startImage(src, waits);
+    const loadEach = (ids, url) => Object.fromEntries(ids.map((id) => [id, load(url(id))]));
+    this._classTrophyImgs = loadEach(['bronze', 'silver', 'gold'], (m) => `assets/cups/trophy-${m}.png`);
+    this._officeHubImg = load('assets/ui/office-hub.png');
+    this._laptopImg = load('assets/ui/laptop.png');
+    this._barBgImg = load('assets/ui/bar-background.png');
+    this._barFgImg = load('assets/ui/bar-foreground.png');
+    this._innTvImgs = loadEach(INN_TV_WEATHERS, (id) => `assets/ui/inn-tv-${id}.png`);
+    this._innGuestImgs = loadEach(INN_GUESTS, (id) => `assets/ui/inn-guest-${id}.png`);
+    this._calendarImg = load('assets/ui/calendar.png');
+    this._gazetteFrontImg = load('assets/ui/gazette-front.png');
+    this._gazetteBackImg = load('assets/ui/gazette-back.png');
+    return Promise.all(waits);
   }
 
   _buildBackdropCanvas() {
@@ -2110,17 +2115,20 @@ export class CanvasMenuUI {
     const barY = fy + 268;
     const total = Math.max(1, Number(boot.total) || 1);
     const loaded = Math.max(0, Math.min(total, Number(boot.loaded) || 0));
-    const pct = boot.phase === 'ready' ? 1 : loaded / total;
+    const pct = loaded / total;
 
-    ctx.fillStyle = COL.black;
-    ctx.fillRect(barX + 4, barY + 4, barW, barH);
-    ctx.fillStyle = '#091129';
-    ctx.fillRect(barX, barY, barW, barH);
-    ctx.fillStyle = COL.gold;
-    ctx.fillRect(barX + 3, barY + 3, Math.max(0, Math.round((barW - 6) * pct)), barH - 6);
-    ctx.strokeStyle = '#fff2a6';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(barX + 1, barY + 1, barW - 2, barH - 2);
+    // No bar at the gate: loading only starts once the player is confirmed.
+    if (boot.phase !== 'ready') {
+      ctx.fillStyle = COL.black;
+      ctx.fillRect(barX + 4, barY + 4, barW, barH);
+      ctx.fillStyle = '#091129';
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.fillStyle = COL.gold;
+      ctx.fillRect(barX + 3, barY + 3, Math.max(0, Math.round((barW - 6) * pct)), barH - 6);
+      ctx.strokeStyle = '#fff2a6';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(barX + 1, barY + 1, barW - 2, barH - 2);
+    }
 
     let status = String(boot.label || '').toUpperCase();
     if (boot.phase === 'ready') {
@@ -2134,7 +2142,20 @@ export class CanvasMenuUI {
     ctx.fillStyle = boot.phase === 'error' ? COL.red : (readyDim ? COL.gold : '#ffffff');
     ctx.fillText(this._fitText(ctx, status, barW), UI_W * 0.5, barY + 64);
 
-    if (boot.phase !== 'ready' && boot.phase !== 'error') {
+    if (boot.phase === 'loaded') {
+      this._drawButton(ctx, {
+        id: 'boot-start-btn',
+        x: Math.round(UI_W * 0.5 - 110),
+        y: fy + fh - 78,
+        w: 220,
+        h: DIM.BTN_H,
+        label: 'START',
+        variant: 'gold',
+        font: FONT.BODY,
+        focusId,
+        onClick: vm.actions.startLoadedGame,
+      });
+    } else if (boot.phase !== 'ready' && boot.phase !== 'error') {
       const pctLabel = `${Math.round(pct * 100)}%`;
       ctx.font = FONT.SMALL;
       ctx.fillStyle = COL.textDim;
@@ -2217,7 +2238,7 @@ export class CanvasMenuUI {
     const loggedIn = Boolean(vm.user && vm.user.isLoggedIn);
     const name = String((vm.user && vm.user.username) || 'PLAYER').toUpperCase();
     const fw = 720;
-    const fh = 480;
+    const fh = loggedIn ? 548 : 480;
     const fx = Math.round((UI_W - fw) * 0.5);
     const fy = Math.round((UI_H - fh) * 0.5);
     this._drawFrame(ctx, fx, fy, fw, fh);
@@ -2283,6 +2304,20 @@ export class CanvasMenuUI {
       focusId,
       onClick: () => vm.actions.chooseGateAuth(1),
     });
+    if (loggedIn) {
+      this._drawButton(ctx, {
+        id: 'gate-auth-2',
+        x: btnX,
+        y: fy + 384,
+        w: btnW,
+        h: 52,
+        label: 'LOG OUT OF FORMBAR',
+        variant: 'secondary',
+        font: FONT.BODY,
+        focusId,
+        onClick: () => vm.actions.chooseGateAuth(2),
+      });
+    }
     this._drawButton(ctx, {
       id: 'gate-auth-back-btn',
       x: Math.round(UI_W * 0.5 - 110),
@@ -4677,69 +4712,93 @@ export class CanvasMenuUI {
   }
 
   _renderGarageHub(ctx, vm, focusId) {
-    if ((vm.hubRoom || 'main') === 'main') {
-      this._renderOfficeHub(ctx, vm, focusId);
-      return;
+    if (vm.hubRoom === 'laptop') this._renderLaptop(ctx, vm, focusId);
+    else this._renderOfficeHub(ctx, vm, focusId);
+  }
+
+  /**
+   * Office laptop: title bar over the CedarNet Browser picture. The three site banners are the
+   * menu items; the taskbar clock shows the career time.
+   */
+  _renderLaptop(ctx, vm, focusId) {
+    const BAR_H = 56;
+    const scale = (UI_H - BAR_H) / LAPTOP_IMG.h;
+    const dw = Math.round(LAPTOP_IMG.w * scale);
+    const ox = Math.round((UI_W - dw) * 0.5);
+    const oy = BAR_H;
+
+    ctx.fillStyle = COL.black;
+    ctx.fillRect(0, 0, UI_W, UI_H);
+    const img = this._laptopImg;
+    const ready = img && img.complete && img.naturalWidth > 0;
+    if (ready) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, ox, oy, dw, UI_H - BAR_H);
+      drawLaptopClock(ctx, vm.careerTime || '', ox, oy, scale);
+      ctx.restore();
     }
-    const fw = 980;
-    const fh = 620;
-    const fx = Math.round((UI_W - fw) * 0.5);
-    const fy = Math.round((UI_H - fh) * 0.5);
-    this._drawFrame(ctx, fx, fy, fw, fh);
-    const room = vm.hubRoom || 'main';
-    const topY = fy + 16;
-    let titleX = fx + 16;
-    if (room !== 'main') {
-      this._drawButton(ctx, {
-        id: 'hub-back',
-        x: titleX,
-        y: topY,
-        w: 100,
-        h: DIM.TAB_H,
-        label: 'BACK',
-        variant: 'danger',
-        font: FONT.SMALL,
-        focusId,
-        onClick: vm.actions.hubBack,
-      });
-      titleX += 112;
+
+    const items = (vm.hubActions || []).map((btn, i) => ({ id: `hub-btn-${i}`, label: btn.label, rect: LAPTOP_BANNERS[i], onClick: btn.onClick }));
+    for (const { id, label, rect: [x0, y0, x1, y1], onClick } of items) {
+      const x = Math.round(ox + x0 * scale);
+      const y = Math.round(oy + y0 * scale);
+      const w = Math.round(ox + x1 * scale) - x;
+      const h = Math.round(oy + y1 * scale) - y;
+      if (!ready) {
+        this._drawSubPanel(ctx, x, y, w, h, '#0c1633', '#2d4c94');
+        ctx.font = FONT.BODY;
+        ctx.fillStyle = COL.text;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + w * 0.5, y + h * 0.5);
+      }
+      if (this._isFocused(id, focusId) || this._isHovered(id)) {
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = COL.black;
+        ctx.strokeRect(x + 3, y + 3, w - 2, h - 2);
+        ctx.strokeStyle = '#ff2020';
+        ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+      }
+      this._registerHit({ id, x, y, w, h, onClick });
     }
-    this._drawPill(ctx, titleX, topY, 280, DIM.TAB_H, 'CEDAR VALLEY GARAGE', {
+
+    ctx.fillStyle = COL.frameBorder;
+    ctx.fillRect(0, 0, UI_W, BAR_H);
+    ctx.fillStyle = COL.frameBg;
+    ctx.fillRect(0, 0, UI_W, BAR_H - 3);
+    const topY = Math.round((BAR_H - 3 - DIM.TAB_H) * 0.5);
+    this._drawButton(ctx, {
+      id: 'hub-back',
+      x: 16,
+      y: topY,
+      w: 100,
+      h: DIM.TAB_H,
+      label: 'BACK',
+      variant: 'danger',
+      font: FONT.SMALL,
+      focusId,
+      onClick: vm.actions.hubBack,
+    });
+    this._drawPill(ctx, 128, topY, 220, DIM.TAB_H, 'LAPTOP', {
       bg: '#1c1808', border: COL.gold, color: COL.gold, font: FONT.BODY,
     });
     if (vm.careerClock) {
-      this._drawPill(ctx, fx + fw - 360, topY, 230, DIM.TAB_H, vm.careerClock, {
+      this._drawPill(ctx, UI_W - 136 - 280, topY, 270, DIM.TAB_H, vm.careerClock, {
         bg: '#0c1633', border: '#2d4c94', color: COL.cyan, font: FONT.SMALL,
       });
     }
     this._drawButton(ctx, {
       id: 'hub-settings',
-      x: fx + fw - 120,
+      x: UI_W - 120,
       y: topY,
-      w: 100,
+      w: 104,
       h: DIM.TAB_H,
       label: 'SETTINGS',
       variant: 'secondary',
       font: FONT.SMALL,
       focusId,
       onClick: vm.actions.openSettings,
-    });
-    const actions = vm.hubActions || [];
-    actions.forEach((btn, i) => {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
-      this._drawButton(ctx, {
-        id: `hub-btn-${i}`,
-        x: fx + 36 + col * 460,
-        y: fy + 90 + row * 88,
-        w: 430,
-        h: 72,
-        label: btn.label,
-        variant: btn.variant || 'secondary',
-        font: FONT.BODY,
-        focusId,
-        onClick: btn.onClick,
-      });
     });
   }
 

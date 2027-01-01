@@ -66,9 +66,11 @@ const STATUS = `{
 /** name, run (page JS; F = game, T = helpers), focus ids that must exist, core = has a 4:3 layout. */
 export const SCENARIOS = [
   { name: 'boot-loading', run: `T.over = () => ({ mode: 'LOADING', boot: { phase: 'assets', loaded: 40, total: 100, label: 'CANYON RALLYCROSS' } })` },
+  { name: 'boot-loaded', run: `T.over = () => ({ mode: 'LOADING', boot: { phase: 'loaded', loaded: 100, total: 100, label: 'READY TO RACE' } })`, focus: ['boot-start-btn'] },
   { name: 'boot-error', run: `T.over = () => ({ mode: 'LOADING', boot: { phase: 'error', loaded: 0, total: 1, error: 'Asset manifest HTTP 500' } })`, focus: ['boot-retry-btn'] },
   { name: 'gate', run: `T.over = () => ({ mode: 'GATE', boot: { phase: 'ready' } })` },
   { name: 'gate-auth', run: `T.over = () => ({ mode: 'GATE', gateAuthOpen: true, gateAuthError: 'COULD NOT END SESSION' })`, focus: ['gate-auth-0', 'gate-auth-1', 'gate-auth-back-btn'] },
+  { name: 'gate-auth-logged-in', run: `T.over = (vm) => ({ mode: 'GATE', gateAuthOpen: true, gateAuthError: 'COULD NOT END SESSION', user: { ...vm.user, isLoggedIn: true, username: 'TEST DRIVER' } })`, focus: ['gate-auth-0', 'gate-auth-1', 'gate-auth-2', 'gate-auth-back-btn'] },
   { name: 'race-loading', run: `T.over = () => ({ mode: 'RACE_LOADING', raceLoading: { progress: 0.62, label: 'LOADING CANYON RALLYCROSS' } })` },
   { name: 'office', run: mode('GARAGE_HUB'), focus: ['hub-spot-garage', 'hub-spot-trophy', 'hub-spot-calendar', 'hub-spot-laptop', 'hub-spot-ledger', 'hub-spot-leave', 'hub-settings'] },
   { name: 'inn', run: mode('INN_HUB'), focus: ['inn-spot-exit', 'inn-spot-leave', 'inn-settings'] },

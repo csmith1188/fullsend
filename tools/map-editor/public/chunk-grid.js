@@ -22,7 +22,7 @@ export const PROP_KEYS = Object.freeze(['structures', 'dummyCars', 'flagPoles', 
 /** Fields the editor adds to the def on the canvas that do not belong in chunk.json. */
 const CANVAS_ONLY = [
   'chunked', 'workspace', 'cup', 'laps', 'chunkSockets', 'chunkSplines',
-  'pitStrips', 'triggerGates', 'cameras', 'weatherController',
+  'pitStrips', 'triggerGates', 'cameras', 'poiZones', 'weatherController',
 ];
 
 export function asWords(arr) {

@@ -2,11 +2,13 @@
 - wall height by game units not factor
 - why are trucks avoiding bypasses?
 - AI needs to be even smarter, considering paths outside of walls and offroad areas
-- water DNF not working in balance sim?
 
 # Bugs
 - Login tab behavior
 - Lagging when finishing a race. Checking entire race even when forfeited.
+- traction particles even when not moving
+- crickets only when loading in or when becoming dark? check
+- water DNF not working in balance sim?
 
 # Parts
 - Armor effects, directional
@@ -15,57 +17,56 @@
 - https://chatgpt.com/c/6b2d1738-9010-83e9-9171-18a16162efd4
 
 # Features
-- modal confirms before 6pm to say there's a lot of day left when ending
+- SWITCH CARS, TOOLS BETWEEN RACES, PIT GIRL REDUCE QUESTIONS.
 
-- cricekts only when loading in or when becoming dark
+- Custom master map preview with labels. or add label layer. label doodad?
 
-- ++ noteriety for being dead and repairing and finishing race
-- ++ notoriety for getting a time trial record. goes in newspaper
-- (global and local leaderboards seperate. no other seperate boards. times note weather and trial/race on entries)
+- POIs split into radius gates and teleporters triggered by gates (speed < 0 condition, pass disance from center)
 
-- camera props take snapshots at key moments. puts them in the paper. (map editor "drop camera at 3d position")
-- cutscenes use midi to control cameras, transitions, effects/props in race, and sync recorded samples
+- Can voicelines be generated live by dialgoue?
+
+- Better SF2, or commit to mp3s
+- Blend samples/loops/segments queued by midi
+- DJ station tool
+
+- Oi AG Title, master, garage.
+- billy og, long way home.
+- stewball for shops
 
 - "closing time" after 6pm
-- stewball before 9?
+- stewball before 9am?
 - start in the song at a position that would predictably end at the next song change time. mix them.
 - long way home, don't wanna be, billy og, oi ag, closing time, stewball, don't mess with me, crush?, divine attack?, hero?, kallisto?, Quit your lowdown?, wolf like me?, hand in my pocket?, ghost town?, young turks?, knights of?, shadowtask?
 
-- chunks should connect on z axis at center points, regardless of height (what about edges?)
 
-- light dirt clouds
-- make POI points editable in map editor
-
-- traction particles even when not moving
-
-- Formbar access passes (key for rig-lab, map-maker/tester, etc)
-
-- is weight handling penalty proportional to the chassis/engine power?
-
-- Debug. enter "practice"
 - Balance parts prices. Economy analysis
-
-- Set amount of questions before the next race to repair. Tools and pit girl reduce number required.
-- Select car per race (last map opposite of hell race so it requires an all rounder)
 
 - Always pass time? Pause to stop. Shopping takes more time? But jobs and repairs take less? Can make multiplayer easier
 - Interrupted by cutscenes
-- Cutscenes at key moments heading to/from parks
-- Free drive and chat at fairs/events
-- Tavern after hours (must have more incentive than just lore)
-- Unique parts? quest parts? relationship parts?
 
-- Title screen, switch player, log out
-- Dialogoue graphics/windows and exposition cutscenes
+- Tavern after hours dialogues
+
+- + notoriety for big air
+- noteriety gates
+- (global and local leaderboards seperate. no other seperate boards. times note weather and trial/race on entries)
+- camera props take snapshots at key moments. puts them in the paper. (map editor "drop camera at 3d position")
+- cutscenes use midi to control cameras, transitions, effects/props in race, and sync recorded samples
+
+- Title screen. Time played, percent complete, new game, play online?
+- exposition cutscenes
 - Racers should also guide you into building
 	- If you show up to their shop in their favorite chassis, they will tell you what's good and what can be improved (in their opinion)
+
+- All Start Cup Championship
 
 # Maps
 - Finish Master Map
 - Finish all Black Diamonds
 - Hell
 
-- Logner descriptions for maps
+- Master map with street name labels
+
+- Longer descriptions for maps
 - Obsidian Basin: Entirely dirt. gap surfing. offroad bypasses. Star shape?
 - Mach Canyon: outer flat pavement, thin roads pavement and turns. inner gap surfing straights
 - Abyssal Pits: Moguls? Endurance. bridges?
@@ -78,25 +79,30 @@
 - Higher cups, more mistakes and OOB to disqualify cars
 - Tunnels? (Use non-clipping buildings as tunnel face. autodrive to the other end)
 
+# Endless
+- chunks should connect on z axis at center points, regardless of height (what about edges?)
+
 # Ideas
+- FUll send live uses IRL clock and calendar
+- Unique parts? quest parts? relationship parts?
+- Formbar access passes (key for rig-lab, map-maker/tester, etc)
 - red light gate triggers camera if ran
 - Traffic and NPC schedules
 - Cops (Can't drive over 50 or offroad/offspline, illegal parts). Judges. Fines. Jail for repeat offense.
 - Mark Dyno (import some tools from rig-lab into game, compare to config on last visit)
 - Less REQUIRED parts
 - SYSTEM slot: radiator, exhaust
-- Radiator Steam, oil smoke, pissing oil, oil slicks?, fire?
-- Hairpin turn upcoming voicelines? Or maybe less voicelines?
-- Event gates / 3d Cutscene / camera maker suite
+- Radiator Steam, rapid integrity drain
+- Free drive and chat at fairs/events
 - Other types of events:
     - Endless mode deliveries
+    - "I need an emergency sub driver for my stock car race" after notoreiety
+    - Favors (I need a tow, you have a truck, meet me here at Xpm. notoriety if fail/succeed)
     - Tow Challenge
-    - Rock climbing mode/map
+    - Rock climbing mode/map. Land Rover Recovery Vehicle award.
     - Cedar Valley road race
     - County fair demolition derbies
     - local police testing new cars (race while they try to pit you)
-    - One tournament a month. Qualifiers one week before tournament
-    - Previous tournament wins bypass qualifiers
     - Sales
 - Have to pick up builds from neighborhood (need to finish master map first)
 - engine mileage and maintenance wear
@@ -110,27 +116,20 @@
     - surprise leaks in the morning
 - Formbear
 - Need more reasons to rush around town. Uber deliveries (like facespace pick up)? NPC schedules?
+- Job listing board?
 - Mark will lend you high end car so you know what you're getting into
-- Netscape dialup browser
 - Email for announcements, sales, and meme chains
 - "Always give 110%". loading bars go to 110% and 10% taxes
 - Different jobs have different interview streaks, less mistakes, more pay.
 - tools stack on repair in place
 - Grandma sends you cards with money at christmas
-- Park job minigame
 - Job is fixing specific broken parts on customer cars and being paid by the hour.
 - Jobs ask questions about that part slot.
-- Cup Qualifiers: X points in the league to qualify for the contest? Qualifier races give double points.
-- remove pit strips in time trials (analogous to only three mushrooms in mario kart. enhances important of getting there in one piece)
-- Custom master map preview with labels. or add label layer
-- rigs use gas (regular integrity drain on accelerating)
 - Show connected class to user. button to change classes
 - Parking minigame (closest stop to center multiplied by speed)
 - Scanlines, vignette, pixel denisity consistency, screen buzz
-- Aspect Ratio settings for playing on SNES
 - fishing minigame: Go underwater with snorkel and finish first to collect fish for that map. Shown in trophy room
 - quality (low, med, high) affect the pool/chance they will break if broken, (options quality also determines how much is regained on break)
-- NPC behavior (truck ramming you, cars speeding away)
 - Nitro?
 - 6 and 10 speed transmissions for supercars and truck acceleration
 - Faceplace player to player sales?
@@ -142,6 +141,12 @@
     Local newspaper articles dated with achievements, records, wins, and story beats
     Contest Ribbons fill wall
     Tournament cups
+
+Mud layers should use a different color channel for "light dirt" layers. This layer puts light tan (sand colored) dirt over the track. This has no effect other than creating vision obscurring dust clouds when driven over, whcih are bigger when drifting of losing traction over them. Light dirt only appears when the weather is normal.
+
+flood water should be moved to a third color channel so it can be placed near mud.
+
+Maps should have a wind MPH and direction property (set to gentle east by default) which moves the dust clouds. dust clouds fade over time.
 
 
 ---

@@ -53,6 +53,7 @@ import {
   commitBrokenPartUids,
   pitGirlRepairSingleBrokenRequiredPart,
   assertCareerAction,
+  commitMapRecord,
 } from './player-service.mjs';
 
 const MAX_PLAYERS = RACE_GRID_SIZE;
@@ -853,11 +854,13 @@ class OnlineRaceRoom {
     const db = { get: this.dbGet, run: this.dbRun, all: this.dbAll };
     const weather = 'clear';
     const serverInputLog = this.inputRecorder.toJSON();
-    for (const c of this.clients.values()) {
+    // Fastest first, so only the best run of this race can be the new #1.
+    const byTime = [...this.clients.values()].sort((a, b) => (a.racer?.finishTime || Infinity) - (b.racer?.finishTime || Infinity));
+    for (const c of byTime) {
       const r = c.racer;
       if (!r || !r.finished || r.exploded || !(r.finishTime > 0)) continue;
       try {
-        await recordServerRaceLeaderboardEntry(db, {
+        const rec = await recordServerRaceLeaderboardEntry(db, {
           mapId: this.mapDef.id,
           weather,
           isWet: false,
@@ -881,6 +884,13 @@ class OnlineRaceRoom {
             raceTime: this.raceTime,
           },
         });
+        if (rec.newRecord && c.userId != null) {
+          await commitMapRecord(db, c.userId, {
+            id: `online:${rec.insertedId}`,
+            mapId: this.mapDef.id,
+            recordTime: Number(r.finishTime),
+          });
+        }
       } catch (err) {
         console.warn('[Online] Leaderboard record warning:', err?.message || err);
       }

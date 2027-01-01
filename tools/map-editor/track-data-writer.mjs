@@ -10,6 +10,7 @@ import { normalizeFlagPoleDef } from '../../public/src/flag-poles.js';
 import { normalizeLightPostDef } from '../../public/src/light-posts.js';
 import { normalizeSoundEmitterDef } from '../../public/src/sound-emitters.js';
 import { copyDoodadMeta, ensureMapDoodads, normalizeCameraDef, normalizeWeatherController } from '../../public/src/doodads.js';
+import { normalizePoiZone } from '../../public/src/world-pois.js';
 import { normalizeTriggerGates } from '../../public/src/trigger-gates.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -502,6 +503,15 @@ function formatSoundEmitters(emitters, indent = '    ') {
   return `[\n${lines.join('\n')}\n${indent}]`;
 }
 
+export function formatPoiZones(zones, indent = '    ') {
+  if (!Array.isArray(zones) || zones.length === 0) return '[]';
+  const lines = zones.map((z) => {
+    const n = normalizePoiZone(z);
+    return `${indent}  { id: ${formatString(n.id)}, place: ${formatString(n.place)}, x: ${n.x}, y: ${n.y}, radius: ${n.radius}, marker: ${n.marker}, color: ${formatString(n.color)} },`;
+  });
+  return `[\n${lines.join('\n')}\n${indent}]`;
+}
+
 function formatCameras(cameras, indent = '    ') {
   if (!Array.isArray(cameras) || cameras.length === 0) return '[]';
   const lines = cameras.map((c, i) => {
@@ -596,6 +606,10 @@ export function patchGameMapInTrackData(mapId, updates) {
   if (Array.isArray(updates.flagPoles)) formattedEntries.push(['flagPoles', formatFlagPoles(updates.flagPoles)]);
   if (Array.isArray(updates.lightPosts)) formattedEntries.push(['lightPosts', formatLightPosts(updates.lightPosts)]);
   if (Array.isArray(updates.soundEmitters)) formattedEntries.push(['soundEmitters', formatSoundEmitters(updates.soundEmitters)]);
+  // Only Cedar Valley uses POI zones, so a race map gets the key only when it has some.
+  if (Array.isArray(updates.poiZones) && (updates.poiZones.length || parseTopLevelProps(objSrc).has('poiZones'))) {
+    formattedEntries.push(['poiZones', formatPoiZones(updates.poiZones)]);
+  }
   if (Array.isArray(updates.cameras) || Array.isArray(updates.triggerGates) || updates.weatherController) {
     ensureMapDoodads(updates);
   }

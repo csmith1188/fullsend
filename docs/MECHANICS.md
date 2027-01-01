@@ -25,6 +25,10 @@ Each chapter follows the same outline: overview, gameplay purpose, inputs, calcu
 - [AI decision-making](/mechanics/ai)
 - [Map chunks](/mechanics/map-chunks)
 
+## Career
+
+- [Notoriety and the Gazette](/mechanics/notoriety)
+
 ## Audio
 
 - [Music playback](/audio)

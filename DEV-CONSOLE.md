@@ -17,6 +17,11 @@ Commands change **your own save only**. The server checks teacher permission for
 | `WEATHER STORM` / `WEATHER RAIN` / `WEATHER SNOW` / `WEATHER SNOWSTORM` / `WEATHER HELL` / `WEATHER CLEAR` | Sets today's weather and applies it immediately to the current drive, including Cedar Valley, Practice, and a local Contest, Tournament, or Time Trial already under way |
 | `UNLOCK` | Clears the career soft-lock |
 | `TIMESCALE N` | Sets how fast the open-world clock runs, in in-game minutes per real second (default 2; `0` pauses it). Lasts until the page reloads |
+| `PRACTICE <map> [weather]` | Starts Practice on that map with your active build. Weather is `clear`, `rain`, `storm`, `snow`, `snowstorm`, `night` or `hell`; without it, the weather on screen is kept. `PRACTICE LIST` prints every map |
+| `TIMETRIAL <map>` / `TT <map>` | Starts a Time Trial on that map |
+| `CONTEST <map> [LOW\|STD\|HIGH]` | Starts a Contest on that map, on any day and at any time. The class is STD if you leave it out |
+| `CONTEST <cup> [LOW\|STD\|HIGH]` | The same, on that cup's map for today (the cup's first map on a Saturday) |
+| `TOURNAMENT <cup> [LOW\|STD\|HIGH]` | Starts a cup Tournament, on any day and at any time. `TOURNAMENT LIST` prints the cups |
 | `PROVING [sector]` | Opens the Proving Ground physics test map as a Practice session with your active build. With a sector (`P05.climb5-30`) or fixture (`J03`) it puts the car at that test's start. `PROVING LIST` lists them. Refused during any other race |
 | `PGRESET` | Puts the car back at the start of the current Proving Ground sector |
 | `PGOVERLAY` | Shows or hides the physics readout on the Proving Ground: speed, gear, contact, grade, cross slope, slip, integrity and the last damage event |
@@ -41,6 +46,9 @@ Commands change **your own save only**. The server checks teacher permission for
 ## Notes
 
 - Commands are not case-sensitive.
+- Map and cup names can be ids or display names, and part of a name is enough when only one matches: `PRACTICE DAGGER`, `TT LONG SHOT`, `CONTEST MACH CANYON HIGH`, `TOURNAMENT BLUE LOW`.
+- `TIMETRIAL`, `CONTEST` and `TOURNAMENT` start the real event with your active build (and Player 2's, in split screen). Entry fees, prizes, damage, trophies and records all count, and the clock moves as it does after a normal start. Only the day and time limits are skipped; a soft-locked career still needs `UNLOCK` for Contests and Tournaments.
+- The four event commands work from menus and from Practice. They are refused during any other race, between Tournament rounds, and while you are out in Cedar Valley.
 - The Proving Ground is a Practice session: nothing is saved, paid or ranked, and every Time Trial, tournament, contest, online and leaderboard route rejects the map. It is not listed in the Practice menu.
 - `WEATHER` updates the Calendar, Cedar Valley, and the drive already on screen. A local Contest, Tournament, Time Trial, or Practice already under way switches with it. Online races stay Clear. `DATE` and `DAY` also refresh Cedar Valley and career drives to the new day's forecast.
 - `BOT` works while driving locally (Practice, Cedar Valley, Time Trial, Contest, Tournament). It is refused online. Extra bots are session-only and are not part of a scored field.

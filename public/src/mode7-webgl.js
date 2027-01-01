@@ -1832,6 +1832,7 @@ export class WebGLMode7Renderer {
     this._frameLightPosts = lightPosts;
     this._frameTime = timeSec;
     this._frameVehicleFx = (options && options.vehicleFx) || null;
+    this._framePoiMarkers = (options && options.poiMarkers) || null;
     this._renderBillboards(
       camera,
       horizonY,
@@ -2141,7 +2142,9 @@ export class WebGLMode7Renderer {
     }
 
     const vehicleFx = this._frameVehicleFx;
-    if (drawList.length === 0 && !(vehicleFx && (vehicleFx.markCount || vehicleFx.stainCount))) return;
+    const poiMarkers = this._framePoiMarkers;
+    if (drawList.length === 0 && !(poiMarkers && poiMarkers.markCount)
+      && !(vehicleFx && (vehicleFx.markCount || vehicleFx.stainCount))) return;
 
     // Painter's algorithm: farthest first for proper alpha blending
     drawList.sort((a, b) => b.z - a.z);
@@ -2163,12 +2166,13 @@ export class WebGLMode7Renderer {
     const toNdcX = (x) => x * invW - 1.0;
     const toNdcY = (y) => 1.0 - y * invH;
 
-    // Tyre marks lie on the ground, under every billboard and shadow
-    if (vehicleFx) {
-      vehicleFx.forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, (q) => {
+    // POI rings, then tyre marks, lie on the ground under every billboard and shadow
+    for (const marks of [poiMarkers, vehicleFx]) {
+      if (!marks) continue;
+      marks.forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, (q) => {
         const fog = q.z > fogStart ? Math.min(0.88, (q.z - fogStart) / fogRange) : 0;
         const spot = spotCount > 0 ? this._evalSpotlightAt(q.wx, q.wy, spotlights) : null;
-        const shade = Math.min(1, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0));
+        const shade = Math.min(1, Math.max(q.minLight, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0)));
         this._pushQuadPts(
           q.round ? this.shadowTex : this.whiteTex,
           toNdcX(q.ax), toNdcY(q.ay),

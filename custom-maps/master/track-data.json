@@ -61401,6 +61401,98 @@
   ],
   "lightPosts": [],
   "soundEmitters": [],
+  "poiZones": [
+    {
+      "id": "garage",
+      "place": "garage",
+      "x": 800,
+      "y": 1052,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "inn",
+      "place": "inn",
+      "x": 1861,
+      "y": 1516,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "job",
+      "place": "job",
+      "x": 760,
+      "y": 960,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "gravel",
+      "place": "gravel",
+      "x": 1375,
+      "y": 1568,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "dusty",
+      "place": "dusty",
+      "x": 2590,
+      "y": 1184,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "mark",
+      "place": "mark",
+      "x": 1950,
+      "y": 862,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "ace",
+      "place": "ace",
+      "x": 2272,
+      "y": 1632,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "trails",
+      "place": "trails",
+      "x": 2854,
+      "y": 360,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "valley",
+      "place": "valley",
+      "x": 2756,
+      "y": 2928,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    },
+    {
+      "id": "teeth",
+      "place": "teeth",
+      "x": 287,
+      "y": 2848,
+      "radius": 24,
+      "marker": true,
+      "color": ""
+    }
+  ],
   "assets": {
     "map": "master-map.png",
     "preview": "master-preview.png",

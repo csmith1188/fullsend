@@ -11,6 +11,7 @@ import {
   normalizeConditions,
   normalizeTriggerGates,
 } from './trigger-gates.js';
+import { normalizePoiZone } from './world-pois.js';
 
 export const DOODAD_KINDS = Object.freeze([
   'structure',
@@ -19,6 +20,7 @@ export const DOODAD_KINDS = Object.freeze([
   'lightPost',
   'soundEmitter',
   'camera',
+  'poiZone',
   'weather',
 ]);
 
@@ -44,6 +46,7 @@ const KIND_PREFIX = {
   lightPost: 'lightpost',
   soundEmitter: 'sound',
   camera: 'camera',
+  poiZone: 'poi',
   weather: 'weather',
   gate: 'gate',
 };
@@ -199,6 +202,13 @@ export function ensureMapDoodads(mapDef) {
     cameras.push(cam);
   }
   mapDef.cameras = cameras;
+
+  // Cedar Valley stops (world-pois.js). They have no trigger actions, so no bindings.
+  mapDef.poiZones = (Array.isArray(mapDef.poiZones) ? mapDef.poiZones : []).map((z) => {
+    const zone = normalizePoiZone(z);
+    zone.id = cleanId(zone.id, 'poiZone', used);
+    return zone;
+  });
 
   mapDef.weatherController = normalizeWeatherController(mapDef.weatherController);
   mapDef.weatherController.id = cleanId(mapDef.weatherController.id, 'weather', used);

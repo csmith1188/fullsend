@@ -259,8 +259,9 @@ export class Mode7Renderer {
       this._renderStructuresSoftware(options.structures, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights);
     }
     this._frameVehicleFx = (options && options.vehicleFx) || null;
-    if (this._frameVehicleFx) {
-      this._renderTireMarks(this._frameVehicleFx, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights);
+    for (const marks of [options && options.poiMarkers, this._frameVehicleFx]) {
+      if (!marks) continue;
+      this._renderGroundMarks(marks, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights);
     }
     this.terrainCtx.putImageData(this.terrainImage, 0, 0, 0, 0, vpW, vpH);
     ctx.drawImage(this.terrainCanvas, 0, 0, vpW, vpH, 0, 0, vpW, vpH);
@@ -507,8 +508,8 @@ export class Mode7Renderer {
     else ctx.drawImage(this._spriteCanvas, 0, 0, srcW, srcH, drawX, drawY, drawW, drawH);
   }
 
-  /** Blend tyre marks into the terrain pixels, hidden where nearer ground or walls cover them. */
-  _renderTireMarks(vehicleFx, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights) {
+  /** Blend POI rings, tyre marks and oil into the terrain pixels, hidden where nearer ground or walls cover them. */
+  _renderGroundMarks(marks, camera, horizonY, vpW, vpH, focalX, focalY, weatherMode, spotlights) {
     const out = this.terrainPixels;
     const depthBuf = this.depthBuffer;
     const ambient = weatherMode.ambient;
@@ -516,10 +517,10 @@ export class Mode7Renderer {
     const fogRange = MODE7.fogEnd - MODE7.fogStart;
     const px = [0, 0, 0, 0];
     const py = [0, 0, 0, 0];
-    vehicleFx.forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, (q) => {
+    marks.forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, (q) => {
       const fog = q.z > MODE7.fogStart ? Math.min(0.88, (q.z - MODE7.fogStart) / fogRange) : 0;
       const spot = spotlights && spotlights.length ? this._evalSpotlightAt(q.wx, q.wy, spotlights) : null;
-      const lit = Math.min(1, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0)) * (1 - fog);
+      const lit = Math.min(1, Math.max(q.minLight, ambient + (1 - ambient) * (spot ? Math.min(1, spot.total) : 0))) * (1 - fog);
       const r = q.rgb[0] * lit + fogCol[0] * fog;
       const g = q.rgb[1] * lit + fogCol[1] * fog;
       const b = q.rgb[2] * lit + fogCol[2] * fog;

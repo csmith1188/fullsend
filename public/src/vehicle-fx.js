@@ -101,6 +101,7 @@ const SLIP_RATE = [8, 40];            // particles per second at the start of lo
 const SLIP_LIFE = [0.28, 0.55];
 const SLIP_SIZE = [2.3, 4.6];
 const SLIP_DRIVE_ACCEL = 6;           // wu/s² of extra forward accel that counts as on the throttle
+const SLIP_MIN_SPEED = 3;             // wu/s; a car at rest throws nothing
 const SLIP_LAUNCH_SPEED = 16;         // wu/s
 const SLIP_LAUNCH_RPM = 0.30;
 const SLIP_GRADE_SPAN = 6;            // wu; height sample for the climb grade
@@ -247,12 +248,14 @@ function driveGradeAt(track, r) {
 
 /**
  * How far a car's driven tyres are past their forward traction, from the same engine and grip
- * limits the racer step uses. 0 while the tyres still hook up.
+ * limits the racer step uses. 0 while the tyres still hook up, and 0 at rest.
  * @returns {{ severity: number, over: number, engine: number, traction: number, drive: string, driving: boolean }}
  */
 export function forwardTractionLoss(r, track, motion = {}) {
   const empty = { severity: 0, over: 0, engine: 0, traction: 0, drive: 'AWD', driving: false };
   if (!r || !track || r.airborne || r.exploded) return empty;
+  // Rolling resistance and grade only slow a car that rolls. At rest they would read as throttle below.
+  if (Math.hypot(r.vx || 0, r.vy || 0) < SLIP_MIN_SPEED) return empty;
   const spec = r.spec || {};
   if (spec.engineBroken || spec.noPowerOutput) return empty;
   const surface = driveSurfaceFor(track, track.getSurfaceAt(r.x, r.y));
@@ -844,66 +847,18 @@ export class VehicleFx {
     return { roll, scaleX: 1 - stretch * WIDTH_SHARE, scaleY: 1 + stretch };
   }
 
-  /**
-   * Project every visible mark and hand it to emit(q), one reused quad:
-   * ax,ay / bx,by = the older end (left, right), cx,cy / dx,dy = the newer end, screen px;
-   * z = view depth; wx,wy = world position; rgb, alpha.
-   */
+  /** Every visible tyre mark and oil stain, projected (see projectGroundQuads). */
   forEachVisibleMark(camera, vpW, vpH, focalX, focalY, horizonY, emit) {
-    const fx = Math.cos(camera.angle);
-    const fy = Math.sin(camera.angle);
-    const kx = focalX / MODE7.fovScale;
-    const cx = vpW * 0.5;
-    const q = this._quad || (this._quad = {});
     const walk = (list, life, fade, round) => {
-      for (const m of list) {
-        const left = life - (this.time - m.born);
-        if (left <= 0) continue;
-        const dx = m.x0 - camera.x;
-        const dy = m.y0 - camera.y;
-        const near = dx * fx + dy * fy;
-        if (near < 6 || near > MARK_MAX_DIST) continue;
-        const depth = (x, y) => (x - camera.x) * fx + (y - camera.y) * fy;
-        const zb = depth(m.x1, m.y1);
-        const zc = depth(m.x2, m.y2);
-        const zd = depth(m.x3, m.y3);
-        if (zb < 6 || zc < 6 || zd < 6) continue;
-        const sx = (x, y, z) => cx + ((-(x - camera.x) * fy + (y - camera.y) * fx) * kx) / z;
-        const sy = (h, z) => horizonY + ((camera.z - h) * focalY) / z;
-        q.ax = sx(m.x0, m.y0, near); q.ay = sy(m.za, near);
-        q.bx = sx(m.x1, m.y1, zb); q.by = sy(m.za, zb);
-        q.cx = sx(m.x2, m.y2, zc); q.cy = sy(m.zb, zc);
-        q.dx = sx(m.x3, m.y3, zd); q.dy = sy(m.zb, zd);
-        if (Math.max(q.ax, q.bx, q.cx, q.dx) < 0 || Math.min(q.ax, q.bx, q.cx, q.dx) > vpW) continue;
-        if (Math.max(q.ay, q.by, q.cy, q.dy) < 0 || Math.min(q.ay, q.by, q.cy, q.dy) > vpH) continue;
-
-        // Far marks are thinner than a pixel: draw them one pixel wide and fainter, not dotted.
-        let alpha = m.alpha * Math.min(1, left / fade);
-        alpha *= Math.min(1, (MARK_MAX_DIST - near) / 60);
-        const lx = (q.cx + q.dx - q.ax - q.bx) * 0.5;
-        const ly = (q.cy + q.dy - q.ay - q.by) * 0.5;
-        const len = Math.hypot(lx, ly);
-        if (len > 0.01) {
-          const px = -ly / len;
-          const py = lx / len;
-          const across = ((q.bx + q.dx - q.ax - q.cx) * px + (q.by + q.dy - q.ay - q.cy) * py) * 0.5;
-          const thick = Math.abs(across);
-          if (thick < 1) {
-            const grow = (1 - thick) * 0.5 * (across < 0 ? -1 : 1);
-            q.ax -= px * grow; q.ay -= py * grow; q.cx -= px * grow; q.cy -= py * grow;
-            q.bx += px * grow; q.by += py * grow; q.dx += px * grow; q.dy += py * grow;
-            alpha *= Math.max(0.35, thick);
-          }
-        }
-        if (alpha < 0.02) continue;
-        q.z = (near + zb + zc + zd) * 0.25;
-        q.wx = m.x0;
-        q.wy = m.y0;
-        q.rgb = m.rgb;
-        q.alpha = alpha;
-        q.round = round;
-        emit(q);
-      }
+      projectGroundQuads(list, camera, vpW, vpH, focalX, focalY, horizonY, {
+        maxDist: MARK_MAX_DIST,
+        alphaOf: (m) => {
+          const left = life - (this.time - m.born);
+          return left <= 0 ? 0 : m.alpha * Math.min(1, left / fade);
+        },
+        round,
+        minLight: 0,
+      }, emit);
     };
     walk(this._marks, MARK_LIFE, MARK_FADE, false);
     walk(this._stains, STAIN_LIFE, STAIN_FADE, true);
@@ -922,6 +877,70 @@ export class VehicleFx {
       p.alpha = (src.alpha0 ?? 1) * t;
       emit(p);
     }
+  }
+}
+
+const groundQuad = {}; // reused: emit() must not keep it
+
+/**
+ * Project quads lying on the ground (tyre marks, oil stains, POI rings) and hand each visible one
+ * to emit(q), one reused quad: ax,ay / bx,by = the older end (left, right), cx,cy / dx,dy = the
+ * newer end, screen px; z = view depth; wx,wy = world position; rgb, alpha; minLight = the least
+ * share of daylight it is drawn with.
+ * @param {{ x0, y0, x1, y1, x2, y2, x3, y3, za, zb, rgb }[]} list
+ * @param {{ maxDist: number, alphaOf: (m) => number, round: boolean, minLight: number }} look
+ */
+export function projectGroundQuads(list, camera, vpW, vpH, focalX, focalY, horizonY, look, emit) {
+  const fx = Math.cos(camera.angle);
+  const fy = Math.sin(camera.angle);
+  const kx = focalX / MODE7.fovScale;
+  const cx = vpW * 0.5;
+  const q = groundQuad;
+  const depth = (x, y) => (x - camera.x) * fx + (y - camera.y) * fy;
+  const sx = (x, y, z) => cx + ((-(x - camera.x) * fy + (y - camera.y) * fx) * kx) / z;
+  const sy = (h, z) => horizonY + ((camera.z - h) * focalY) / z;
+  for (const m of list) {
+    const near = depth(m.x0, m.y0);
+    if (near < 6 || near > look.maxDist) continue;
+    let alpha = look.alphaOf(m);
+    if (alpha <= 0) continue;
+    const zb = depth(m.x1, m.y1);
+    const zc = depth(m.x2, m.y2);
+    const zd = depth(m.x3, m.y3);
+    if (zb < 6 || zc < 6 || zd < 6) continue;
+    q.ax = sx(m.x0, m.y0, near); q.ay = sy(m.za, near);
+    q.bx = sx(m.x1, m.y1, zb); q.by = sy(m.za, zb);
+    q.cx = sx(m.x2, m.y2, zc); q.cy = sy(m.zb, zc);
+    q.dx = sx(m.x3, m.y3, zd); q.dy = sy(m.zb, zd);
+    if (Math.max(q.ax, q.bx, q.cx, q.dx) < 0 || Math.min(q.ax, q.bx, q.cx, q.dx) > vpW) continue;
+    if (Math.max(q.ay, q.by, q.cy, q.dy) < 0 || Math.min(q.ay, q.by, q.cy, q.dy) > vpH) continue;
+
+    // Far marks are thinner than a pixel: draw them one pixel wide and fainter, not dotted.
+    alpha *= Math.min(1, (look.maxDist - near) / 60);
+    const lx = (q.cx + q.dx - q.ax - q.bx) * 0.5;
+    const ly = (q.cy + q.dy - q.ay - q.by) * 0.5;
+    const len = Math.hypot(lx, ly);
+    if (len > 0.01) {
+      const px = -ly / len;
+      const py = lx / len;
+      const across = ((q.bx + q.dx - q.ax - q.cx) * px + (q.by + q.dy - q.ay - q.cy) * py) * 0.5;
+      const thick = Math.abs(across);
+      if (thick < 1) {
+        const grow = (1 - thick) * 0.5 * (across < 0 ? -1 : 1);
+        q.ax -= px * grow; q.ay -= py * grow; q.cx -= px * grow; q.cy -= py * grow;
+        q.bx += px * grow; q.by += py * grow; q.dx += px * grow; q.dy += py * grow;
+        alpha *= Math.max(0.35, thick);
+      }
+    }
+    if (alpha < 0.02) continue;
+    q.z = (near + zb + zc + zd) * 0.25;
+    q.wx = m.x0;
+    q.wy = m.y0;
+    q.rgb = m.rgb;
+    q.alpha = alpha;
+    q.round = look.round;
+    q.minLight = look.minLight;
+    emit(q);
   }
 }
 

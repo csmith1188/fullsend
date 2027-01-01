@@ -5,6 +5,10 @@ import { isVehicleDead, DNF_REASONS } from './config.js';
 import { computeBuildStats } from './parts-data.js';
 
 export const NOTORIETY_CAP_LOG = 24;
+/** Finishing after a DEAD car was repaired on a pit strip. Stacks with every other finish line. */
+export const NOTORIETY_PIT_REVIVAL = 2;
+/** Setting a new #1 time for a map. Once per race. */
+export const NOTORIETY_MAP_RECORD = 2;
 
 function isQuitRacer(r) {
   return Boolean(r && (r.dnfReason === DNF_REASONS.FORFEIT || r.dnfReason === DNF_REASONS.QUIT));
@@ -51,6 +55,8 @@ export function snapshotRacerOutcome(racer, { build = null, axleBrokenEnd = 0 } 
     exploded,
     dead,
     damaged,
+    // Pit strips only repair a DEAD car (physics.js repairImmobilizingPart).
+    revived: finished && Number(r.pitRepairs) > 0,
     rank: Number.isFinite(rank) && rank > 0 ? Math.round(rank) : null,
     integrity: Number.isFinite(integrity) ? integrity : null,
   };
@@ -75,6 +81,7 @@ export function combineHumanOutcomes(outcomes) {
       exploded: false,
       dead: Boolean(best.dead),
       damaged: Boolean(best.damaged || best.dead),
+      revived: Boolean(best.revived),
       rank: best.rank,
     };
   }
@@ -102,6 +109,8 @@ export function notorietyDelta(outcome) {
     delta += 2;
     if (o.rank === 1) delta += 2;
   }
+  if (o.revived) delta += NOTORIETY_PIT_REVIVAL;
+  if (o.newRecord) delta += NOTORIETY_MAP_RECORD;
   return delta;
 }
 
@@ -122,6 +131,43 @@ export function winnerNameFromStandings(standings) {
   rows.sort((a, b) => (Number(a.rank) || 99) - (Number(b.rank) || 99));
   const win = rows.find((r) => r && !r.exploded && (r.finished !== false)) || rows[0];
   return clipName(win && (win.name || win.displayName), 'THE FIELD');
+}
+
+function isHumanRow(r) {
+  return Boolean(r && (r.isHuman || r.isPlayer || r.playerNum));
+}
+
+/** The AI rows of a result sheet. */
+export function rivalStandings(standings) {
+  return (Array.isArray(standings) ? standings : []).filter((r) => r && !isHumanRow(r));
+}
+
+/** The other drivers' real results, for the Gazette. Rows without a rank are a points table, not a result. */
+export function rivalResults(standings) {
+  return rivalStandings(standings)
+    .filter((r) => Number(r.rank) > 0)
+    .map((r) => ({ name: r.name || r.displayName, rank: r.rank, out: Boolean(r.exploded || r.finished === false) }));
+}
+
+function sanitizeRivalResults(raw) {
+  return (Array.isArray(raw) ? raw : [])
+    .filter((r) => r && r.name && Number(r.rank) > 0)
+    .map((r) => ({ name: clipName(r.name, ''), rank: Math.min(8, Math.round(Number(r.rank))), out: Boolean(r.out) }))
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, 7);
+}
+
+function sanitizeRecordTime(raw) {
+  const t = Number(raw);
+  return Number.isFinite(t) && t > 0 ? t : null;
+}
+
+/** A map record set outside contests and tournaments (time trial, public online race). */
+export function sanitizeRecordLogEntry(raw) {
+  const recordTime = sanitizeRecordTime(raw && raw.recordTime);
+  if (!recordTime || !raw.mapId) return null;
+  const { id, mapId, mapName, month, day, yearOffset, weekday } = sanitizeRaceLogEntry(raw);
+  return { id, mapId, mapName, month, day, yearOffset, weekday, recordTime };
 }
 
 export function sanitizeRaceLogEntry(raw) {
@@ -147,7 +193,11 @@ export function sanitizeRaceLogEntry(raw) {
     exploded: Boolean(raw.exploded),
     dead: Boolean(raw.dead),
     damaged: Boolean(raw.damaged),
+    revived: Boolean(raw.revived),
+    newRecord: Boolean(raw.newRecord),
+    recordTime: sanitizeRecordTime(raw.recordTime),
     rank,
+    others: sanitizeRivalResults(raw.others),
     winnerName: clipName(raw.winnerName, 'THE FIELD'),
     paper: Boolean(raw.paper),
     delta: Math.round(Number(raw.delta) || 0),
@@ -179,6 +229,17 @@ export function pushContestLog(career, entry) {
   career.contestLog.push(clean);
   if (career.contestLog.length > NOTORIETY_CAP_LOG) career.contestLog.splice(0, career.contestLog.length - NOTORIETY_CAP_LOG);
   applyNotoriety(career, clean.delta);
+  return true;
+}
+
+/** Log a map record set outside contests and tournaments, and add its Notoriety. */
+export function pushMapRecord(career, entry) {
+  const clean = sanitizeRecordLogEntry(entry);
+  if (!career || !clean) return false;
+  if (!Array.isArray(career.recordLog)) career.recordLog = [];
+  if (clean.id && career.recordLog.some((e) => e && e.id === clean.id)) return false;
+  career.recordLog = [...career.recordLog, clean].slice(-NOTORIETY_CAP_LOG);
+  applyNotoriety(career, NOTORIETY_MAP_RECORD);
   return true;
 }
 
