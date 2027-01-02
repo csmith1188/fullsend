@@ -18,6 +18,7 @@ Build spec: `P`, `T`, mass, CdA, `mechFinalDrive`, low range, top gear, drivetra
 - `gearTable`, `gearedTopSpeed`
 - `longitudinalBudget` on flat pavement
 - Chassis `axleRatio` multiplies wheel torque without changing rated speed
+- Automatic reverse (`stepRacerPhysics` in `physics.js`): Brake held, Throttle held, and no forward speed. Losing any one returns the box to a forward gear; Brake alone never reverses. A Manual shifts from 1 into R instead
 
 ## Interactive demonstration
 

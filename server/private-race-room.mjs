@@ -10,6 +10,7 @@ import {
 } from '../public/src/race-sim.js';
 import { stepWorld } from '../public/src/sim/world-step.js';
 import { computeAIInput } from '../public/src/ai.js';
+import { prepareRouteBakes } from '../public/src/route-bake.js';
 import { DNF_REASONS, TOURNAMENT_POINTS, getRaceStartTimer } from '../public/src/config.js';
 import { MAPS } from '../public/src/track-data.js';
 import { loadServerTrack } from './track-loader.mjs';
@@ -21,6 +22,7 @@ import {
   ServerInputRecorder,
   stepHumanFinishWindow,
   computeOfficialStandingsSnapshot,
+  computeReviewDriverInput,
 } from './race-room-core.mjs';
 import { commitRaceWreckDamage } from './race-settlement.mjs';
 
@@ -76,6 +78,8 @@ export class PrivateRaceRoom {
     this.track = loadServerTrack(mapDef, Boolean(descriptor.isRain), descriptor.weather);
     this.sim = createRaceSimulation(descriptor, this.track);
     if (!this.sim.ok) throw new Error(this.sim.error);
+    // The AI drives the players' cars during the judges review; search their routes now, not mid-race.
+    prepareRouteBakes(this.track, this.sim.racers.filter((r) => r.isHuman).map((r) => r.spec));
 
     this.clients = new Map();
     this.clients.set('P1', this._makeClient('P1', ws));
@@ -199,7 +203,7 @@ export class PrivateRaceRoom {
   }
 
   handleInput(racerId, msg) {
-    if (this.closed || (this.phase !== 'RACING' && this.phase !== 'FINISHING' && this.phase !== 'POST_FINISH_AI')) return;
+    if (this.closed || this.phase !== 'RACING') return;
     if (!['P1', 'P2'].includes(racerId)) return;
     if (racerId === 'P2' && !this.descriptor.player2Active) return;
     const client = this.clients.get(racerId);
@@ -369,26 +373,8 @@ export class PrivateRaceRoom {
     }
   }
 
-  _humanDriveInput(racerId) {
-    const client = this.clients.get(racerId);
-    if (!client || !client.connected) return makeNeutralInput();
-    const input = {
-      ...client.latestInput,
-      shiftUp: client.pendingShiftUp,
-      shiftDown: client.pendingShiftDown,
-      toggle4wd: client.pendingToggle4wd,
-    };
-    client.pendingShiftUp = false;
-    client.pendingShiftDown = false;
-    client.pendingToggle4wd = false;
-    client.appliedSeq = client.latestSeq;
-    return input;
-  }
-
-  /** Visual cooldown after the official result is captured: humans keep driving, AI keep racing. */
+  /** Visual cooldown after the official result is captured: the AI drives the players' cars too. */
   _stepVisualRace(dt) {
-    const p1Input = this._humanDriveInput('P1');
-    const p2Input = this.descriptor.player2Active ? this._humanDriveInput('P2') : null;
     let leadHuman = this.sim.p1;
     if (
       this.descriptor.player2Active &&
@@ -399,8 +385,16 @@ export class PrivateRaceRoom {
       leadHuman = this.sim.p2;
     }
     stepWorld(this.sim, (r) => {
-      if (r.playerNum === 1 && !r.exploded) return p1Input;
-      if (r.playerNum === 2 && !r.exploded) return p2Input || makeNeutralInput();
+      if (r.isHuman && !r.exploded) {
+        return computeReviewDriverInput(r, {
+          track: this.track,
+          racers: this.sim.racers,
+          leadHuman,
+          dt,
+          totalLaps: this.sim.totalLaps,
+          boulders: this.sim.boulders,
+        });
+      }
       if (!r.isHuman && !r.exploded && !r.finished) {
         return computeAIInput(r, this.track, this.sim.racers, leadHuman, dt, this.sim.totalLaps, this.sim.boulders);
       }

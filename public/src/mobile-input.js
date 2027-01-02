@@ -796,7 +796,9 @@ export class MobileInputController {
     // Ignore unknown left-side taps for mouse (menus elsewhere)
     if (!hit) return;
 
-    if (hit === 'drive' && this._findDrivePointer()) return;
+    // A second finger on the drive surface holds the gas while the first one (or tilt) brakes:
+    // gas + brake is how an automatic reverses.
+    const secondFinger = hit === 'drive' && Boolean(this._findDrivePointer());
 
     e.preventDefault();
     try {
@@ -818,7 +820,7 @@ export class MobileInputController {
     this._pointers.set(e.pointerId, {
       id: e.pointerId,
       type: e.pointerType,
-      role: roleMap[hit] || hit,
+      role: secondFinger ? 'gas' : (roleMap[hit] || hit),
       ox: gx,
       oy: gy,
       x: gx,
@@ -984,6 +986,7 @@ export class MobileInputController {
 
       for (const p of this._pointers.values()) {
         if (p.role === 'handbrake') drift = true;
+        if (p.role === 'gas') throttle = 1;
       }
     } else if (this.isTiltEnabled()) {
       this._computeTiltAxes(dt);

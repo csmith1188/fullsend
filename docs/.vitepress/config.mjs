@@ -84,6 +84,7 @@ export default defineConfig({
           { text: 'Fog', link: '/mechanics/fog' },
           { text: 'Trigger gates and doodads', link: '/mechanics/doodads' },
           { text: 'Tournament pit stop', link: '/mechanics/pit-stop' },
+          { text: 'Judges review', link: '/mechanics/judges-review' },
           { text: 'Notoriety and the Gazette', link: '/mechanics/notoriety' },
           { text: 'Server connection', link: '/mechanics/connection' },
         ],

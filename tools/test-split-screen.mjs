@@ -1,5 +1,5 @@
 // Split-screen races on the live race server: both cars follow the server (contacts, finish),
-// each player keeps driving after their own finish until the result arrives, and both cars keep
+// each player keeps driving after their own finish until the judges review, when the AI takes both cars, and both cars keep
 // their damage however the race ends. The tournament backup pick works for either player.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -112,7 +112,18 @@ try {
     assert.equal(local.p2.finished, true, 'P2 finish reaches the client');
     inputs.length = 0;
     client._pumpInput();
-    assert.deepEqual(inputs, ['P1', 'P2'], 'Both cars keep driving after finishing until the result arrives');
+    assert.deepEqual(inputs, ['P1', 'P2'], 'Both cars keep driving after finishing until the judges review');
+    live.room.phase = 'FINISHING';
+    sync();
+    inputs.length = 0;
+    client._pumpInput();
+    assert.deepEqual(inputs, [], 'Neither player drives during the judges review');
+    sim.p2.x -= 30; // back on the road after the shove above
+    const from = [sim.p1, sim.p2].map((r) => ({ x: r.x, y: r.y }));
+    for (let i = 0; i < 240; i++) live.room._stepFixed(1 / 60);
+    [sim.p1, sim.p2].forEach((r, i) => assert.ok(Math.hypot(r.x - from[i].x, r.y - from[i].y) > 20, `the AI drives P${i + 1}`));
+    ok('The AI drives both cars during the judges review');
+    live.room.phase = 'RACING';
     ok('Player 2 keeps driving after Player 1 is done, and both keep driving after finishing');
 
     sim.p1.finished = false;

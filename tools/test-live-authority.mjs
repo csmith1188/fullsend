@@ -130,9 +130,18 @@ async function main() {
     }
     assert.equal(racer.finished, true, 'A confirmed finish stays finished during the judges review');
     assert.ok(
-      Math.hypot(racer.x - xBefore, racer.y - yBefore) > 1,
-      'The car keeps moving after the finish while the result is saved'
+      Math.hypot(racer.x - xBefore, racer.y - yBefore) < 1e-6,
+      'The client does not drive the car during the judges review; it follows the server'
     );
+    const sent = [];
+    client.connected = true;
+    client._send = (m) => sent.push(m);
+    client.inputReader = () => ({ throttle: 1 });
+    for (const phase of ['FINISHING', 'POST_FINISH_AI']) {
+      client.latestPhase = phase;
+      client._pumpInput();
+    }
+    assert.equal(sent.length, 0, 'No player input is sent during the judges review');
   }
 
   {
@@ -173,6 +182,8 @@ async function main() {
     finishRoom.sim.p1.speed = 90;
     finishRoom.sim.p1.vx = Math.cos(finishRoom.sim.p1.heading) * 90;
     finishRoom.sim.p1.vy = Math.sin(finishRoom.sim.p1.heading) * 90;
+    finishRoom.sim.p1.transmission = 'MANUAL';
+    finishRoom.sim.p1.gear = 0; // crossed the line in Reverse
     const tickBefore = finishRoom.tickCount;
     const xBefore = finishRoom.sim.p1.x;
     const yBefore = finishRoom.sim.p1.y;
@@ -180,10 +191,20 @@ async function main() {
       raceId: 'live-finish-visual-test',
       round: 0,
       seq: 3,
-      input: { throttle: 1, brake: 0, steer: 0 },
+      input: { throttle: 0, brake: 1, steer: 1 },
     });
-    assert.equal(finishRoom.clients.get('P1').latestSeq, 3, 'Finished cars still accept drive input during settlement');
-    for (let i = 0; i < 20; i++) finishRoom._stepFixed(1 / 60);
+    assert.equal(finishRoom.clients.get('P1').latestSeq, 0, 'Player input is refused during settlement');
+    // A held input from before the finish must not reach the car either.
+    finishRoom.clients.get('P1').latestInput = { ...finishRoom.clients.get('P1').latestInput, brake: 1, steer: 1 };
+    for (let i = 0; i < 600; i++) finishRoom._stepFixed(1 / 60);
+    assert.equal(finishRoom.sim.p1.transmission, 'AUTO', 'The AI takes a Manual car over in automatic');
+    assert.ok(finishRoom.sim.p1.speed > 20, `The AI keeps the car rolling (${finishRoom.sim.p1.speed})`);
+    const line = finishRoom.track.spline[finishRoom.sim.p1.splineIdx];
+    assert.ok(
+      Math.hypot(finishRoom.sim.p1.x - line.x, finishRoom.sim.p1.y - line.y) < 150,
+      'The AI keeps the car on the track'
+    );
+    assert.equal(finishRoom.sim.p1.finishTime, 12, 'The cooldown drive does not change the result');
     assert.ok(finishRoom.tickCount > tickBefore, 'Settlement keeps the live room ticking');
     assert.ok(
       Math.hypot(finishRoom.sim.p1.x - xBefore, finishRoom.sim.p1.y - yBefore) > 0.5,

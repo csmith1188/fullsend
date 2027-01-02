@@ -78,6 +78,7 @@ export async function startGameServer({ root = ROOT, guest = false, api = null }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     baseUrl: `http://127.0.0.1:${server.address().port}`,
+    server, // for the race socket (attachOnlineServer)
     close: () => { server.closeAllConnections(); server.close(); },
   };
 }

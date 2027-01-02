@@ -87,6 +87,26 @@ Channel gain and mute use SpessaSynth channel system parameters, so a MIDI file 
 
 Playback still waits for the existing `audio.unlock()` gesture path. The worklet needs a secure context (`localhost` or HTTPS). If `AudioWorklet` is missing, MIDI init fails and MP3 fallback plays when enabled.
 
+## Dialogue typing sound
+
+NPC dialogue plays one short pulse-wave blip for each letter or digit as it is typed. Spaces and punctuation are silent, and finishing a page early skips its remaining blips. The sound uses the SFX bus, so the SFX slider and mute apply.
+
+- `DialogueSession.update` in [`public/src/dialogue.js`](https://github.com/csmith1188/fullsend/blob/main/public/src/dialogue.js) returns the characters typed this frame.
+- `typedLetterOffsets` picks the letters and spaces them out, so two letters in one slow frame still sound separately.
+- `RetroAudioEngine.playDialogueLetter` in [`public/src/audio.js`](https://github.com/csmith1188/fullsend/blob/main/public/src/audio.js) sets the pitch, length and volume. The pitch varies slightly so fast text does not buzz.
+
+## Pausing
+
+`pauseRace` in `main.js` calls `RetroAudioEngine.pauseRaceSounds` in `audio.js`. Race sounds hold their position instead of stopping:
+
+| Sound | While paused | On resume |
+| --- | --- | --- |
+| Map emitters, night crickets | Fade out, then freeze (`holdSource`, `playbackRate` 0) | Continue from the same point |
+| Voicelines and subtitles | `pauseRadio` keeps the line, its offset and the queue | `resumeRadio` carries on mid-line |
+| Engines and tires | Silent | Follow the car again |
+
+`updateRaceAudio` releases everything on the first driving frame. An online race keeps running behind its menu, so its voiceline is dropped rather than resumed late. The reconnect overlay and hiding the browser tab hold the sounds the same way.
+
 ## Driver radio voices
 
 Radio lines are WAV files in `public/assets/radio/`, made by `tools/generate-radio-lines.mjs` (Windows speech voices and a radio filter). Each driver has a profile in `VOICE_PRESETS`:
@@ -109,6 +129,7 @@ node tools/generate-radio-lines.mjs --rival --banter --preset viper
 ## Checks
 
 ```bash
+node tools/test-audio-pause.mjs
 node tools/test-npc-drivers.mjs
 node tools/test-midi-music.mjs
 ```

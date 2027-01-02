@@ -3,11 +3,12 @@
 - why are trucks avoiding bypasses?
 - AI needs to be even smarter, considering paths outside of walls and offroad areas
 
+
+
 # Bugs
+- confirm what is calculated and what is earned live for tickets
 - Login tab behavior
-- Lagging when finishing a race. Checking entire race even when forfeited.
-- traction particles even when not moving
-- crickets only when loading in or when becoming dark? check
+- Checking entire race even when forfeited?
 - water DNF not working in balance sim?
 
 # Parts
@@ -18,6 +19,14 @@
 
 # Features
 - SWITCH CARS, TOOLS BETWEEN RACES, PIT GIRL REDUCE QUESTIONS.
+
+- spline highlighting 
+
+- ghost trial highlight autospline
+
+- sounds when scrapping bottom
+
+- npc names in paper. interviews. "the garage" should be "team cvg" or "cvg" or "cedar valley garage"
 
 - Custom master map preview with labels. or add label layer. label doodad?
 
@@ -68,6 +77,9 @@
 - Master map with street name labels
 
 - Longer descriptions for maps
+
+- Ripples you have to drift over to clear gaps.
+
 - Obsidian Basin: Entirely dirt. gap surfing. offroad bypasses. Star shape?
 - Mach Canyon: outer flat pavement, thin roads pavement and turns. inner gap surfing straights
 - Abyssal Pits: Moguls? Endurance. bridges?

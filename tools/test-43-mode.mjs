@@ -312,16 +312,36 @@ async function race(url, webgl) {
       g.renderer.render(cam, g.racers, [], { x: 0, y: 150, w: 400, h: 150 }, opts);
       renderSplitScreenHUD43(g.renderer.hudCtx, { ...g, mode: 'RACING', raceTime: 72.3, sessionMode: 'CONTEST', player2: g.racers[1] }, g.assets);
       shots.split = join();
+      // The judges review modal is solid: its panel hides the race completely.
+      const review = { ...g, mode: 'RACING', raceTime: 72.3, sessionMode: 'CONTEST', raceJudgesReview: true };
+      const panelAlpha = () => g.renderer.hudCtx.getImageData(110, 150, 1, 1).data[3];
+      g.renderer.clearHud();
+      renderHUD43(g.renderer.hudCtx, review, g.assets);
+      shots.review = join();
+      const solid = [panelAlpha()];
+      g.renderer.clearHud();
+      renderSplitScreenHUD43(g.renderer.hudCtx, { ...review, player2Active: true, player2: g.racers[1] }, g.assets);
+      shots['review-split'] = join();
+      solid.push(panelAlpha());
+      // Held Tab: a strip that ends above the standings and map the menus draw.
+      g.renderer.clearHud();
+      renderHUD43(g.renderer.hudCtx, { ...review, raceInfoExpanded: true }, g.assets);
+      shots['review-tab'] = join();
+      solid.push(g.renderer.hudCtx.getImageData(20, 10, 1, 1).data[3]);
+      const listTop = (await import('/src/hud-43.js')).RACE_INFO_43.list.y;
+      const stripClear = g.renderer.hudCtx.getImageData(200, listTop, 1, 1).data[3] < 255;
       // Blank view check: many colours, not one flat fill.
       const c = document.createElement('canvas'); c.width = 400; c.height = 300;
       const x = c.getContext('2d'); const im = new Image(); im.src = shots['race-roll0']; await im.decode(); x.drawImage(im, 0, 0);
       const d = x.getImageData(0, 0, 400, 300).data; const seen = new Set();
       for (let i = 0; i < d.length; i += 4) seen.add(d[i] << 16 | d[i + 1] << 8 | d[i + 2]);
       const edge = [0, 299].map((row) => { const s = new Set(); for (let i = 0; i < 400; i++) { const k = (row * 400 + i) * 4; s.add(d[k] << 16 | d[k + 1] << 8 | d[k + 2]); } return s.has(0) && s.size === 1 ? 0 : s.size; });
-      return { gl: g.renderer.isWebGL, shots, colors: seen.size, edge, missing: [...T.missing] };
+      return { gl: g.renderer.isWebGL, shots, colors: seen.size, edge, solid, stripClear, missing: [...T.missing] };
     })()`);
     check(Boolean(r.gl) === webgl, `${tag}: expected renderer in use`);
     check(r.colors > 200 && r.edge.every((n) => n > 0), `${tag}: the race view fills 400x300 (${r.colors} colours, edges ${r.edge})`);
+    check(r.solid.every((a) => a === 255), `${tag}: the judges review modal is solid (alpha ${r.solid})`);
+    check(r.stripClear, `${tag}: the review strip leaves room for the held standings`);
     check(!r.missing.length, `${tag}: HUD characters without a glyph: ${r.missing.join(' ')}`);
     for (const [k, v] of Object.entries(r.shots)) save(`${tag}-${k}`, v);
     check(!b.errors.length, `${tag} page errors: ${b.errors.slice(0, 3)}`);

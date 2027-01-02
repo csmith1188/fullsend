@@ -163,6 +163,13 @@ export const SCENARIOS = [
     focus: ['finish-0', 'finish-1'],
   },
   {
+    name: 'finish-long-dnf',
+    run: `T.over = () => ({ mode: 'FINISHED', finishData: { badge: 'ONLINE BLACK DIAMOND TOURNAMENT  •  RD 2/5  •  RACE RESULTS', rankTitle: 'P1 DNF (ATTEMPTED FISHING MINIGAME) | P2 DNF (ATTEMPTED FISHING MINIGAME)',
+      subtitle: 'Broken parts (remove in Garage to repair): HEAVY DUTY TRANSMISSION, 40 INCH MUD TIRES, LONG TRAVEL SUSPENSION  •  Next: Canyon Rallycross in 10s', digipogReward: { amount: 250, status: 'PENDING' },
+      rows: ${ROWS}.map((r, i) => ({ ...r, left: i % 3 ? r.left : r.left + ' EXPRESS DELIVERY [BOT]', right: 'DNF (ATTEMPTED FISHING MINIGAME) | 0 PTS', weather: i % 2 ? 'storm' : null })), buttons: [{ label: 'NEXT', onClick() {} }] } })`,
+    focus: ['finish-0'],
+  },
+  {
     name: 'finish-backup',
     run: `T.over = (vm) => ({ mode: 'FINISHED', builds: [vm.builds[0], vm.builds[0], vm.builds[0]], finishData: { badge: 'TOURNAMENT STANDINGS', rankTitle: 'WRECKED (0 PTS)', subtitle: 'BAJA BYPASS', verificationStatus: 'VERIFIED_DNF', nextRoundNum: 3, backupBuildIndices: [0, 1, 2], selectedBackupIdx: 1,
       rows: ${ROWS}, showSecondary: true, onPrimary() {}, onSecondary() {}, primaryLabel: 'NEXT RACE' } })`,

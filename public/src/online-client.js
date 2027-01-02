@@ -87,7 +87,6 @@ export function applySnapshotToRacer(r, s) {
   if (s.inReverse !== undefined) r.inReverse = Boolean(s.inReverse);
   r.rpm = s.rpm;
   r.shiftCooldown = s.shiftCooldown;
-  if (s.autoReverseTimer !== undefined) r.autoReverseTimer = s.autoReverseTimer;
   if (s.fourWdEngaged !== undefined) r.fourWdEngaged = Boolean(s.fourWdEngaged);
   if (s.drivetrainCooldown !== undefined) r.drivetrainCooldown = s.drivetrainCooldown;
   if (s.drivetrainMode !== undefined) r.drivetrainMode = s.drivetrainMode;
@@ -274,9 +273,10 @@ export class OnlineClient {
 
   _pumpInput() {
     if (!this.connected || !this.inputReader) return;
-    if (!isLiveVisualPhase(this.latestPhase)) return;
+    // Once the judges review the result the server's AI drives the car; player input is not sent.
+    if (this.latestPhase !== 'RACING') return;
 
-    // Keep driving after the flag until the official result arrives, unless the car is wrecked.
+    // After the flag the car stays drivable while other players race, unless it is wrecked.
     const raw = this.authExploded ? null : this.inputReader();
     if (raw) {
       this.inputSeq++;
@@ -780,10 +780,9 @@ export class OnlineClient {
     }
 
     // Replay each unacknowledged 60Hz input as exactly 1 fixed tick (avoids setInterval timestamp jitter).
-    // After a confirmed finish, keep predicting only while settlement is showing the cooldown lap.
+    // After a confirmed finish the car follows the server alone: its AI drives during the judges review.
     const finishConfirmed = racerDone;
-    const predictAfterFinish = snap.phase === 'FINISHING' || snap.phase === 'POST_FINISH_AI';
-    if ((((snap.phase === 'RACING' && !finishConfirmed) || predictAfterFinish) && !auth.exploded && maxReplayTicks > 0)) {
+    if (snap.phase === 'RACING' && !finishConfirmed && maxReplayTicks > 0) {
       this.dummyParticles.length = 0;
       const replayCount = Math.min(pendingForRacer.length, maxReplayTicks);
       for (let i = 0; i < replayCount; i++) {
@@ -800,9 +799,9 @@ export class OnlineClient {
         // Same tick-boundary snap as the server's stepWorld.
         quantizeRacerState(localRacer);
         // Never allow client prediction to mark the player finished before server confirms
-        if (!finishConfirmed) holdPredictedFinish(localRacer, totalLaps);
+        holdPredictedFinish(localRacer, totalLaps);
       }
-    } else if (auth.exploded || (!predictAfterFinish && (finishConfirmed || snap.phase !== 'RACING'))) {
+    } else if (finishConfirmed || snap.phase !== 'RACING') {
       pendingForRacer.length = 0;
     }
 
@@ -874,15 +873,14 @@ export class OnlineClient {
     const exploded = Boolean(localRacer.exploded)
       || (racerId === 'P2' ? this.authExplodedP2 : this.authExploded);
     const finishConfirmed = racerId === 'P2' ? this.authDoneP2 : (this.authFinished || this.authExploded);
-    const predictAfterFinish = this.latestPhase === 'FINISHING' || this.latestPhase === 'POST_FINISH_AI';
-    if (!exploded && ((this.latestPhase === 'RACING' && !finishConfirmed) || predictAfterFinish)) {
+    if (!exploded && this.latestPhase === 'RACING' && !finishConfirmed) {
       const cleanInput = normalizeRaceInput(input);
 
       stepRacerPhysics(localRacer, cleanInput, track, dt, raceTime, particles, totalLaps);
       quantizeRacerState(localRacer);
       // Gate finish strictly on authoritative server state so local prediction
       // never falsely finishes the car or drops progress before the server confirms.
-      if (!finishConfirmed) holdPredictedFinish(localRacer, totalLaps);
+      holdPredictedFinish(localRacer, totalLaps);
     } else {
       localRacer.controllerRumble = 0;
       if (localRacer.rumble > 0) {

@@ -101,6 +101,7 @@ import {
   dialogueFileUrl,
   dialogueFromParts,
   parseDialogueText,
+  typedLetterOffsets,
 } from './dialogue.js';
 import {
   debugBotLivery,
@@ -2298,14 +2299,10 @@ function isOnlinePostFinishLocked() {
   );
 }
 
-/** Tournament NEXT starts the official sim; show the live field again while it runs. */
+/** Tournament NEXT starts the official sim; show the live field behind the judges modal while it runs. */
 function resumeLiveJudgesReview() {
   gameState.mode = 'RACING';
   syncUICanvasVisibility();
-  onlineClient.startInputPump(
-    readOnlineInput,
-    gameState.player2Active ? readOnlinePlayer2Input : null
-  );
 }
 
 /** Career live races wait on settlement after every local human is done. */
@@ -2330,7 +2327,7 @@ function isRaceStatusOverlayActive() {
   return padSelectHeld || keys.has('Tab');
 }
 
-/** Held Select / Tab while still racing: the info grows from the HUD's corners, the track stays clear. */
+/** Held Select / Tab while racing or during the judges review: the info grows from the HUD's corners, the track stays clear. */
 function isRaceInfoExpanded() {
   return isRaceStatusOverlayActive() && !isOnlinePostFinishLocked() && gameState.sessionMode !== 'WORLD';
 }
@@ -4390,7 +4387,7 @@ const serverLink = new ServerLink({
     keys.clear();
     mobileInput.neutralize();
     if (waiting) {
-      audio.silenceEngines(0.03);
+      audio.pauseRaceSounds(0.03);
       reconnectOverlay.show(serverLink.secondsLeft());
     } else {
       reconnectOverlay.hide();
@@ -6526,7 +6523,7 @@ function pauseRace(by = 1) {
     onlineClient.sendPrivatePause();
   }
   menuNav.pauseIdx = 0;
-  audio.silenceEngines(0.03);
+  audio.pauseRaceSounds(0.03);
   audio.playPause(true);
   syncUICanvasVisibility();
   syncMenuInputGate();
@@ -14096,7 +14093,10 @@ function loop(now) {
   sceneFade.observe(gameState.mode);
   const holdSim = (sceneFade.holding || dialogueOpen() || worldStopOpening) && !isOnlineActive;
   if (!holdSim) accumulator += stepDt;
-  if (dialogueOpen()) dialogueSession.update(frameDt);
+  if (dialogueOpen()) {
+    const typed = dialogueSession.update(frameDt);
+    for (const offset of typedLetterOffsets(typed, dialogueSession.charsPerSec)) audio.playDialogueLetter(offset);
+  }
   while (accumulator >= FIXED_DT) {
     stepSimulation(FIXED_DT);
     accumulator -= FIXED_DT;
@@ -14110,11 +14110,12 @@ function loop(now) {
     onlineClient.applyRemoteInterpolation(gameState.racers);
     gameState.onlineFinishGraceTimer = onlineClient.latestFinishGraceTimer;
     gameState.onlineAuthFinished = onlineClient.authFinished;
-    gameState.raceJudgesReview = liveCareerJudgesReviewPending();
     if (gameState.mode === 'FINISHED' && finishData && finishData._liveRaceWait) {
       refreshLiveWaitFinishRows();
     }
   }
+  // Every frame, in every mode, so a dropped race cannot leave the modal up in the next one.
+  gameState.raceJudgesReview = liveCareerJudgesReviewPending();
 
   const mobileCont = mobileInput.getContinuous();
   const p1LiveThrottle = Math.max(
@@ -14135,7 +14136,8 @@ function loop(now) {
   const wantMobileHud = mobileInput.shouldEnableForSession({
     player2Active: Boolean(gameState.player2Active),
   }) && (gameState.mode === 'COUNTDOWN' || gameState.mode === 'RACING')
-    && lastInputDevice === 'touch';
+    && lastInputDevice === 'touch'
+    && !gameState.raceJudgesReview;
   gameState.mobileControls = wantMobileHud
     ? {
       tiltMode: mobileInput.isTiltEnabled(),

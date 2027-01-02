@@ -226,13 +226,45 @@ check('a stalled car rolls back, boost cannot beat the traction cap, brakes and 
   assert.ok(!stalled.r.inReverse && stalled.r.gear >= 1, 'still in a forward gear');
   const boosted = driveSlope('benchmark_street_car', 'DIRT', 0.55, { throttle: 1, boost: true });
   assert.ok(boosted.x < -10, 'boost does not add traction');
-  // (Brake alone at rest is reverse on an automatic, so the service brake is held with the throttle down.)
-  for (const input of [{ brake: 1, throttle: 1 }, { drift: true }]) {
+  for (const input of [{ brake: 1 }, { drift: true }]) {
     const held = driveSlope('benchmark_lifted_truck', 'DIRT', 0.25, input);
     assert.ok(Math.abs(held.x) < 0.5, `${JSON.stringify(input)} let the truck slide ${held.x.toFixed(2)}`);
   }
   assert.ok(driveSlope('benchmark_lifted_truck', 'DIRT', 0.40, { throttle: 1 }).x > 30, 'the lifted truck climbs 40% dirt');
   assert.ok(driveSlope('benchmark_lifted_truck', 'DIRT', 0.50, { throttle: 1 }).x < 3, 'the lifted truck stalls on 50% dirt');
+});
+
+check('automatic reverse: gas + brake with no forward speed, and nothing less', () => {
+  const { r } = driveSlope('benchmark_lifted_truck', 'PAVEMENT', 0, {}, { seconds: 0.1 });
+  const track = slopeTrack('PAVEMENT', 0);
+  let k = 0;
+  const step = (input) => stepRacerPhysics(r, { ...NO_INPUT, ...input }, track, 1 / 60, k++ / 60, [], 3, false);
+  const both = { throttle: 1, brake: 1 };
+  r.vx = 30;
+  let stopTicks = 0;
+  while (r.vx > 0.001 && stopTicks < 600) {
+    step(both);
+    if (r.vx > 0.001) assert.ok(!r.inReverse, `reverse while rolling forward at ${r.vx.toFixed(2)}`);
+    stopTicks += 1;
+  }
+  assert.ok(stopTicks < 600, 'gas + brake still brakes to a stop');
+  for (let i = 0; i < 60; i++) step(both);
+  assert.ok(r.inReverse && r.vx < -2, `gas + brake at rest backs up (${r.vx.toFixed(2)})`);
+  step({ brake: 1 });
+  assert.ok(!r.inReverse, 'releasing the gas leaves reverse');
+  for (let i = 0; i < 300; i++) step({ brake: 1 });
+  assert.ok(!r.inReverse && Math.abs(r.vx) < 0.01, 'brake alone stops and holds, however long it is held');
+  for (let i = 0; i < 60; i++) step(both);
+  assert.ok(r.inReverse, 'reverse engages again');
+  step({ throttle: 1 });
+  assert.ok(!r.inReverse, 'releasing the brake leaves reverse');
+  for (let i = 0; i < 120; i++) step({ throttle: 1 });
+  assert.ok(r.vx > 2, 'and the gas drives forward');
+  for (let i = 0; i < 600 && r.vx > 0.001; i++) step(both);
+  for (let i = 0; i < 30; i++) step(both);
+  r.vx = 5;
+  step(both);
+  assert.ok(!r.inReverse, 'a shove forward leaves reverse');
 });
 
 check('the route model and the racer step agree on the steepest loose climb', () => {

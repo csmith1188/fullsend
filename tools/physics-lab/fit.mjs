@@ -320,26 +320,25 @@ function reverseArcSigns(build) {
   return [turn(30, { steer: 1 }), turn(-30, { steer: 1 })];
 }
 
-/** Automatic reverse: does braking at rest reverse immediately on a fresh press, and not while still rolling? */
+/** Automatic reverse: gas + brake reverses once stopped; brake alone never does; dropping the brake or gas ends it. */
 function autoReverseBehaviour(build) {
-  // Rolling at 10 wu/s, hold brake: must stop first (no reverse within the first 0.25 s after stopping).
   const { racer } = spawnOnStrip(sim, build, flat, { speed: 10, transmission: 'AUTO' });
-  let stoppedAt = null;
-  let reversedAt = null;
+  let reversedWhileRolling = false;
   for (let k = 0; k < 240; k++) {
-    stepOnStrip(sim, racer, flat, { brake: 1 }, k);
-    if (stoppedAt == null && Math.abs(racer.vx) < 3) stoppedAt = (k + 1) * DT;
-    if (reversedAt == null && racer.vx < -0.5) reversedAt = (k + 1) * DT;
+    const before = racer.vx;
+    stepOnStrip(sim, racer, flat, { throttle: 1, brake: 1 }, k);
+    if (racer.inReverse && before > 0.01) reversedWhileRolling = true;
   }
-  // At rest, released, then a fresh press: reverses at once.
+  const reverseSpeed = round(racer.vx, 2);
+  stepOnStrip(sim, racer, flat, { brake: 1 }, 240);
+  const endsWithoutGas = !racer.inReverse;
+  stepOnStrip(sim, racer, flat, { throttle: 1, brake: 1 }, 241);
+  const engagesAgain = racer.inReverse;
+  stepOnStrip(sim, racer, flat, { throttle: 1 }, 242);
+  const endsWithoutBrake = !racer.inReverse;
   const rest = spawnOnStrip(sim, build, flat, { speed: 0, transmission: 'AUTO' }).racer;
-  for (let k = 0; k < 10; k++) stepOnStrip(sim, rest, flat, {}, k);
-  let freshAt = null;
-  for (let k = 0; k < 60; k++) {
-    stepOnStrip(sim, rest, flat, { brake: 1 }, k + 10);
-    if (freshAt == null && rest.vx < -0.5) freshAt = (k + 1) * DT;
-  }
-  return { stoppedAt, reversedAt, holdBeforeReverse: reversedAt != null && stoppedAt != null ? reversedAt - stoppedAt : null, freshPressReverseAfter: freshAt };
+  for (let k = 0; k < 60; k++) stepOnStrip(sim, rest, flat, { brake: 1 }, k);
+  return { reversedWhileRolling, reverseSpeed, endsWithoutGas, engagesAgain, endsWithoutBrake, brakeOnlySpeed: round(rest.vx, 3) };
 }
 
 async function reportPhase3() {
@@ -387,7 +386,7 @@ async function reportPhase3() {
     checks.push({ target: 'headingChangeAtRest10s_rad', build: id, value: r.headingAtRest, pass: inRange(r.headingAtRest, TARGETS.headingChangeAtRest10s_rad) });
     checks.push({ target: 'reverseArcOppositeSign', build: id, value: r.reverseArcs, pass: r.reverseArcs[0] === -r.reverseArcs[1] && r.reverseArcs[0] !== 0 });
     const ar = r.autoReverse;
-    checks.push({ target: 'autoReverse_stopThenHold', build: id, value: ar, pass: ar.holdBeforeReverse != null && ar.holdBeforeReverse >= 0.25 - 1e-9 && ar.freshPressReverseAfter != null && ar.freshPressReverseAfter <= 0.1 });
+    checks.push({ target: 'autoReverse_gasAndBrakeAtRest', build: id, value: ar, pass: !ar.reversedWhileRolling && ar.reverseSpeed < -0.5 && ar.endsWithoutGas && ar.engagesAgain && ar.endsWithoutBrake && ar.brakeOnlySpeed === 0 });
   }
   checks.push({ target: 'physicsGuardTrips', value: sim.physics.physicsGuard.trips, pass: sim.physics.physicsGuard.trips === 0 });
   return { rows, checks };

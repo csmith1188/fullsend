@@ -138,7 +138,7 @@ const RUNUP_MAX_ATTEMPTS = 4;
 // rolls far past any run-up it needs (65 wu/s backwards, 120 wu off the road onto the grass).
 const RUNUP_REVERSE_MAX = 30;
 const RUNUP_REVERSE_OVER = 1.4;    // x RUNUP_REVERSE_MAX: past this the bot drives against the roll
-const RUNUP_ROLL_MIN = 2;          // wu/s of backward roll that counts as rolling (under AUTO_REVERSE_MAX_SPEED)
+const RUNUP_ROLL_MIN = 2;          // wu/s of backward roll that counts as rolling
 const FACE_CAUTION_MIN_SPEED = 40;
 // wu/s: lift this far before coasting would only just reach a crest's safe speed (one 0.1 s check of slack).
 const CREST_LIFT_MARGIN = 4;
@@ -3582,21 +3582,20 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
   let finalSteer = steer;
   if (!racer.finished && !racer.airborne) {
     if (ai.reverseRunupTimer > 0) {
-      // Held Brake is reverse drive once reverse is engaged (the racer step's auto reverse): backing
-      // faster than a run-up needs, ease it so the engine holds the car back, and drive forward
-      // against the roll only when that is not enough. Pressed while the car rolls back in a forward
-      // gear it only brakes, so let the slope take the car down until reverse can engage.
+      // Brake and Throttle together are reverse drive once the car has no forward speed (the racer
+      // step's auto reverse): backing faster than a run-up needs, ease them so the engine holds the
+      // car back, and drive forward against the roll only when that is not enough.
       const overRev = -fwdSpeed > RUNUP_REVERSE_MAX * RUNUP_REVERSE_OVER;
-      const rolling = fwdSpeed < -RUNUP_ROLL_MIN && !racer.inReverse;
-      throttle = overRev ? 0.6 : 0;
-      brake = overRev || rolling ? 0 : (-fwdSpeed > RUNUP_REVERSE_MAX ? 0.05 : 1.0);
+      const reverseDrive = -fwdSpeed > RUNUP_REVERSE_MAX ? 0.05 : 1.0;
+      throttle = overRev ? 0.6 : reverseDrive;
+      brake = overRev ? 0 : reverseDrive;
       reverse = !overRev;
       // At rest against the slope behind with reverse engaged: that is all the run-up there is.
       if (racer.inReverse && fwdSpeed > -RUNUP_ROLL_MIN && ai.fwdAccelAvg > 5) ai.reverseRunupTimer = 0;
       boost = false;
       finalSteer = -clamp(headingErr * 1.5, -0.6, 0.6);
     } else if (ai.recoveryTimer > 0) {
-      throttle = 0;
+      throttle = 1.0;
       brake = 1.0;
       reverse = true;
       boost = false;
@@ -3608,7 +3607,7 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
       boost = false;
       finalSteer = ai.recoverySteer;
     } else if (ai.goAroundSplineIdx >= 0 && ((Math.abs(headingErr) > 0.65 && wallAhead) || (Math.abs(headingErr) > 1.35 && fwdSpeed < 20))) {
-      throttle = 0;
+      throttle = 1.0;
       brake = 1.0;
       reverse = true;
       boost = false;
@@ -3626,8 +3625,9 @@ export function computeAIInput(racer, track, allRacers, player, dt, totalLapsOve
     brake = 0;
     boost = false;
   }
-  // Backing off a rival it just hit that is still close ahead: no throttle, no boost.
-  if (trafficInfo && trafficInfo.backoffLift && !racer.finished) {
+  // Backing off a rival it just hit that is still close ahead: no throttle, no boost. (Reversing
+  // away needs the throttle.)
+  if (trafficInfo && trafficInfo.backoffLift && !racer.finished && !reverse) {
     throttle = 0;
     boost = false;
   }

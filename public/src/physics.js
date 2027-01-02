@@ -42,7 +42,7 @@ const LANDING_VEL = { vx: 0, vy: 0, vz: 0 };
 import {
   REVERSE_GEAR_RATIO, GRAVITY, RATED_REF_SPEED, MASS_MIN, MASS_MAX, REVERSE_SPEED_RANGE, LIFT_FACTOR_MAX,
   LEDGE_BASE_SLOPE, LEDGE_LIFT_GAIN, DIRT_NEUTRAL_PUSH, MANUAL_SHIFT_COOLDOWN, AUTO_SHIFT_COOLDOWN,
-  AUTO_SHIFT_CUT, AUTO_REVERSE_MAX_SPEED, AUTO_REVERSE_HOLD, PARKING_HOLD_SPEED, LOCKED_CENTER_BIND, BIND_SCRUB,
+  AUTO_SHIFT_CUT, AUTO_REVERSE_SPEED_EPS, PARKING_HOLD_SPEED, LOCKED_CENTER_BIND, BIND_SCRUB,
   DRIVEN_AXLE_SHARE,
 } from './sim/constants.js';
 import { mechGripFor, mechOf, tireLateralScale, MECH_GRIP_GROUP } from './sim/mech-profile.js';
@@ -564,7 +564,6 @@ export function createRacer(vehicleSpec, slot, isPlayer, index, initialZ = 0, tr
     manualBoosting: false,
     wasDrifting: false,
     driftExitTimer: 0,
-    autoReverseTimer: -1, // -1 = brake released; counts time held at rest (automatic reverse)
     rumble: 0,
     controllerRumble: 0,
 
@@ -1689,21 +1688,10 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     // A driven gear only drives (and engine-brakes) with the clutch closed.
     if (clutchOpen) engineForce = 0;
 
-    // Automatic reverse is deliberate: come to rest, then hold Brake AUTO_REVERSE_HOLD seconds, or
-    // press Brake fresh while already at rest. Already reversing keeps reversing while Brake is held.
-    const brakeHeld = input.brake > 0;
-    const atRest = Math.abs(fwdSpeed) < AUTO_REVERSE_MAX_SPEED;
-    if (!brakeHeld) {
-      racer.autoReverseTimer = -1;
-    } else if (racer.autoReverseTimer < 0) {
-      racer.autoReverseTimer = atRest ? AUTO_REVERSE_HOLD : 0;
-    } else if (atRest) {
-      racer.autoReverseTimer += dt;
-    } else if (fwdSpeed > 0) {
-      racer.autoReverseTimer = 0;
-    }
-    // The timer keeps its value while reversing (brake held, rolling backwards), so reverse continues.
-    const autoReverseReady = racer.autoReverseTimer >= AUTO_REVERSE_HOLD;
+    // Automatic reverse: Brake and Throttle both held with no forward speed. Nothing is latched, so
+    // losing any one of the three puts the box straight back into its forward gear.
+    const autoReverse = !isManualTrans && !noPowerOutput && input.brake > 0 && input.throttle > 0 &&
+      fwdSpeed <= AUTO_REVERSE_SPEED_EPS;
 
     // Drive force for a pedal input and wheel force, driving forward (dir 1) or back (-1). On a loose climb
     // the tyres hold less. Tyres spinning at that limit while gravity still wins have no grip left to
@@ -1741,9 +1729,8 @@ export function stepRacerPhysics(racer, input, track, dt, raceTime, particles, t
     if (input.brake > 0) {
       // Regular braking always takes priority over throttle (supports pressing B while thumb is still on A).
       // Disabled when Front Brakes are broken (frontBrakesBroken -> effBrakeInput === 0).
-      if (!isManualTrans && !noPowerOutput && effectiveThrottle <= 0 && autoReverseReady) {
-        // Automatic transmission: a deliberate stop-and-hold engages reverse gear
-        applyReverseDrive(input.brake);
+      if (autoReverse) {
+        applyReverseDrive(input.throttle);
       } else {
         // Brake to a stop (forward or backward) and hold, without engaging reverse
         brakeForce = serviceBrakeForce;

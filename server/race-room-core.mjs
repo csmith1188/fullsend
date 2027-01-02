@@ -4,6 +4,7 @@
 // one 60-second human finish window, and one headless AI fast-forward contract.
 
 import { DNF_REASONS } from '../public/src/config.js';
+import { computeAIInput } from '../public/src/ai.js';
 import { FIXED_DT, isRacerDone, encodeRaceInputFrame, normalizeRaceInput } from '../public/src/race-sim.js';
 import { extrapolationSteps } from '../public/src/race-extrapolator.js';
 import { specScalars } from '../public/src/sim/state-fields.js';
@@ -59,7 +60,6 @@ export function serializeRacerSnapshot(r, { idOverride = null, disconnected = fa
     inReverse: Boolean(r.inReverse),
     rpm: r.rpm,
     shiftCooldown: r.shiftCooldown,
-    autoReverseTimer: r.autoReverseTimer ?? -1,
     fourWdEngaged: Boolean(r.fourWdEngaged),
     drivetrainCooldown: r.drivetrainCooldown || 0,
     drivetrainMode: r.drivetrainMode || (r.spec && r.spec.drivetrainMode) || 'AWD',
@@ -160,6 +160,20 @@ export class ServerInputRecorder {
   toJSON() {
     return Object.fromEntries(this.streams);
   }
+}
+
+/**
+ * Input for a player's car while the judges review the result: the AI drives it, never the player.
+ * The official result is already captured, so this only moves the car on screen.
+ */
+export function computeReviewDriverInput(r, { track, racers, leadHuman = null, dt, totalLaps, boulders }) {
+  // The AI does not shift by hand; a Manual car would stay in the gear (or Reverse) it finished in.
+  if (r.transmission === 'MANUAL') {
+    r.transmission = 'AUTO';
+    r.inReverse = false;
+    r.gear = Math.max(1, r.gear || 1);
+  }
+  return computeAIInput(r, track, racers, leadHuman, dt, totalLaps, boulders);
 }
 
 /**

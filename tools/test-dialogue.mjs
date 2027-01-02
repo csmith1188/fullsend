@@ -9,6 +9,7 @@ import {
   portraitPath,
   dialogueFileUrl,
   DialogueSession,
+  typedLetterOffsets,
   SPEAKERS,
 } from '../public/src/dialogue.js';
 import { tokenizeConsole } from '../public/src/dev-console.js';
@@ -88,6 +89,26 @@ This is message part 2
   const session = new DialogueSession(dialogueFromParts('', ['No portrait.']));
   assert.equal(session.view().speakerId, '');
   assert.equal(session.view().speakerName, '');
+}
+
+{
+  // Every letter typed is reported once, for the typing sound; skipping ahead reports none.
+  const text = 'Hi, 2 you!';
+  const session = new DialogueSession(dialogueFromParts('', [text, 'Next']), { charsPerSec: 42 });
+  let typed = '';
+  let blips = 0;
+  for (let i = 0; i < 60; i++) {
+    const added = session.update(1 / 60);
+    typed += added;
+    blips += typedLetterOffsets(added).length;
+  }
+  assert.equal(typed, text);
+  assert.equal(blips, 6);
+  session.advance();
+  session.revealAll();
+  assert.equal(session.update(1), '');
+  assert.deepEqual(typedLetterOffsets('a b', 10), [0, 0.2]);
+  assert.deepEqual(typedLetterOffsets(' .!'), []);
 }
 
 for (const id of Object.keys(SPEAKERS)) {

@@ -19,6 +19,7 @@ import { SCREEN_43_W as W, SCREEN_43_H as H } from './screen-mode.js';
 import { GAZETTE_BACK } from './gazette-layout.js';
 import { installPixelText } from './pixel-text.js';
 import { VEHICLES, RACE_GRID_SIZE, SPEED_TO_MPH, applyBuildToSpec, getDnfShortLabel, getDnfBannerText } from './config.js';
+import { fitRow, fitText, fittingVariant } from './text-fit.js';
 import {
   MAPS,
   CUPS,
@@ -117,7 +118,7 @@ const PAD_ROWS = [
   ['SELECT', 'MAP / STANDINGS', (p) => p.select], ['START', 'PAUSE / RESUME', (p) => p.start],
 ];
 const KEY_ROWS = [
-  ['W', 'GAS', ['KeyW']], ['S', 'BRAKE / REV', ['KeyS']],
+  ['W', 'GAS', ['KeyW']], ['S', 'BRAKE (+W REV)', ['KeyS']],
   ['A / D', 'STEER', ['KeyA', 'KeyD']], ['ARROWS', 'DRIVE / STEER', ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']],
   ['SPACE', 'TURBO BOOST', ['Space']], ['SHIFT', 'DRIFT', ['ShiftLeft', 'ShiftRight']],
   ['E', 'SHIFT UP', ['KeyE', 'BracketRight']], ['Q', 'SHIFT DOWN', ['KeyQ', 'BracketLeft']],
@@ -1313,9 +1314,19 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     const stW = st ? this._tag(ctx, W - 10, 9, 14, st.label, st, { right: true }) + 6 : 0;
     this._tag(ctx, 10, 9, 14, f.badge || 'FINISH', GOLD, { maxW: W - 20 - stW });
     const titleColor = f.verificationStatus === 'REJECTED' ? '#ff6b78' : f.verificationStatus === 'RETRYABLE_ERROR' ? '#ffb357' : COL.gold;
-    this._text(ctx, f.rankTitle || 'FINISH', W / 2, 28, titleColor, { font: F2B, align: 'center', maxW: W - 24 });
-    this._text(ctx, f.subtitle || '', W / 2, 47, TEXT_SOFT, { align: 'center', maxW: W - 24 });
-    let y = 59;
+    const title = this._fitHeadline(ctx, f.rankTitle || 'FINISH', W - 24, [F2B, F1B]);
+    const titleFont = ctx.font;
+    this._text(ctx, title, W / 2, titleFont.includes('16px') ? 28 : 32, titleColor, { font: titleFont, align: 'center', maxW: W - 24 });
+    ctx.font = F1;
+    const subtitle = f.subtitle || '';
+    const subLines = fittingVariant(ctx, subtitle, W - 24) !== null ? 1 : 2;
+    if (subLines === 1) this._text(ctx, subtitle, W / 2, 47, TEXT_SOFT, { align: 'center', maxW: W - 24 });
+    else {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = TEXT_SOFT;
+      this._drawWrappedText(ctx, subtitle, W / 2, 46, W - 24, 10, 2);
+    }
+    let y = subLines === 1 ? 59 : 67;
     const dp = f.digipogReward && Number(f.digipogReward.amount) > 0 ? f.digipogReward : null;
     if (dp) {
       const paid = dp.status === 'AWARDED';
@@ -1378,12 +1389,15 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     }
     const cy = y + (step - 1) / 2;
     const color = gone ? '#8fa0b8' : row.rowClass === 'player2-row' ? '#ffb866' : row.rowClass === 'player-row' ? COL.cyan : COL.text;
-    const rightText = String(row.right || '');
-    this._text(ctx, rightText, x + w - 4, cy, color, { align: 'right', base: 'middle' });
-    let right = x + w - 4 - ctx.measureText(rightText).width - 6;
     const badge = this._getWeatherBadgeConfig(row.weather, row.isWet);
+    ctx.font = F1;
+    const badgeW = badge ? this._measurePillWidth(ctx, badge.label, F1, { padX: 10 }) + 4 : 0;
+    ctx.font = F1;
+    const fitted = fitRow(ctx, row.left, row.right, x + w - 4 - left, 6 + badgeW);
+    this._text(ctx, fitted.right, x + w - 4, cy, color, { align: 'right', base: 'middle' });
+    let right = x + w - 4 - fitted.rightW - 6;
     if (badge) right -= this._tag(ctx, right, Math.round(cy - 6), 12, badge.label, badge, { right: true }) + 4;
-    this._text(ctx, row.left, left, cy, color, { base: 'middle', maxW: right - left });
+    this._text(ctx, fitted.left, left, cy, color, { base: 'middle', maxW: right - left });
   }
 
   // --- Settings ------------------------------------------------------------
@@ -2743,8 +2757,10 @@ export class CanvasMenuUI43 extends CanvasMenuUI {
     };
     const right = 7 + listW - 5;
     const rightText = (text, mid, color, maxW = 96) => {
-      this._text(ctx, text, right, mid, color, { align: 'right', base: 'middle', maxW });
-      return Math.min(maxW, ctx.measureText(text).width);
+      ctx.font = F1;
+      const shown = fitText(ctx, text, maxW);
+      this._text(ctx, shown, right, mid, color, { align: 'right', base: 'middle' });
+      return ctx.measureText(shown).width;
     };
     panel(y, 'RACE STANDINGS', 'STATUS / HP', racers, 26, (r, mid, gone, dim) => {
       if (gone) return rightText(!r.exploded && r.finished && r.finishTime > 0 ? 'FIN (LEFT)' : 'LEFT', mid, dim);

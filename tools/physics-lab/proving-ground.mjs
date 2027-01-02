@@ -291,7 +291,7 @@ export async function runSector(sim, pg, sector, build, { seed = 1, specMutate =
     if (drivenProgram) {
       if (backing > 0) {
         backing -= DT;
-        raw = { throttle: 0, brake: 1, reverse: true, steer: backSteer };
+        raw = { throttle: 1, brake: 1, reverse: true, steer: backSteer };
       } else {
         stuckSec = throttle > 0.5 && Math.abs(r.speed) < 4 && !r.airborne && m.time > 1.5 ? stuckSec + DT : 0;
         if (stuckSec > 1) { stuckSec = 0; backing = 1.2; backSteer = -steer || 1; m.recoveries += 1; }
@@ -613,7 +613,7 @@ export async function runScriptedLap(sim, pg, build, { seed = 1, maxSec = 420, d
     let input;
     if (backing > 0) {
       backing -= DT;
-      input = withManualShifts(r, { throttle: 0, brake: 1, reverse: true, steer: backSteer });
+      input = withManualShifts(r, { throttle: 1, brake: 1, reverse: true, steer: backSteer });
     } else {
       const throttle = r.speed < allowed - 4 ? 1 : Math.max(0, (allowed - r.speed) * 0.1);
       const brake = r.speed > allowed + 6 ? Math.min(1, (r.speed - allowed) * 0.05) : 0;

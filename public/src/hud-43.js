@@ -7,6 +7,7 @@ import { TOTAL_LAPS, SPEED_TO_MPH, isVehicleDead } from './config.js';
 import {
   drawCenterAlerts,
   drawCompactRankings,
+  drawJudgesReviewModal,
   drawLapBanner,
   drawPanel,
   DARK_PAINT_RIM,
@@ -272,6 +273,7 @@ export function renderHUD43(ctx, state, assets) {
 
   drawCenterAlerts(ctx, state, weather);
   if (state.mobileControls) renderMobileRaceControls(ctx, player, state.mobileControls);
+  drawJudgesReviewModal(ctx, state);
   ctx.restore();
 }
 
@@ -356,4 +358,5 @@ export function renderSplitScreenHUD43(ctx, state, assets) {
   }
   drawSplitCountdown(ctx, state, weather, halfH);
   ctx.restore();
+  drawJudgesReviewModal(ctx, state);
 }

@@ -50,12 +50,13 @@ const AUDIO_CLOCK_STALL_MS = 1200;
 
 /**
  * 0..1 cricket level for Cedar Valley. Plays only on a dry clear night, while
- * driving or paused on the master map, once the clock lighting would turn headlights on.
+ * driving on the master map, once the clock lighting would turn headlights on.
+ * A paused drive holds the loop instead (RetroAudioEngine.pauseRaceSounds).
  * `daylight` is daylightFactor (1 day, 0 night).
  */
 export function nightCricketLevel({ sessionMode, mode, weather, daylight } = {}) {
   if (sessionMode !== 'WORLD') return 0;
-  if (mode !== 'RACING' && mode !== 'PAUSED') return 0;
+  if (mode !== 'RACING') return 0;
   if ((weather || 'clear') !== 'clear') return 0;
   if (!Number.isFinite(daylight)) return 0;
   const lighting = blendDaylight(WEATHER_MODES.clear, daylight, 1);
@@ -950,6 +951,22 @@ class SurfaceVoice {
   }
 }
 
+/** Freeze a looping or one-shot source at its current position, after a short fade. */
+function holdSource(voice, now, timeConst) {
+  if (voice.held) return;
+  voice.held = true;
+  voice.gain.gain.setTargetAtTime(0, now, timeConst);
+  voice.src.playbackRate.setValueAtTime(0, now + timeConst * 5);
+}
+
+/** Continue a held source from where it stopped. The caller sets its gain again. */
+function releaseSource(voice, now) {
+  if (!voice.held) return;
+  voice.held = false;
+  voice.src.playbackRate.cancelScheduledValues(now);
+  voice.src.playbackRate.setValueAtTime(1, now);
+}
+
 export class RetroAudioEngine {
   constructor() {
     this.ctx = null;
@@ -1021,6 +1038,7 @@ export class RetroAudioEngine {
     this.radioQueue = [];
     this.radioSource = null;
     this.radioGapTimeout = null;
+    this.radioPaused = false;
     this.radioActiveTarget = null;
     this.radioPortrait = {
       p1: 0,
@@ -1069,10 +1087,8 @@ export class RetroAudioEngine {
     const recoverWhenVisible = (reason) => {
       this.pageHidden = document.hidden;
       if (this.pageHidden) {
-        if (this.ctx) this.silenceEngines(0.02);
-        this.stopNightCrickets(0.02);
+        this.pauseRaceSounds(0.02);
         this._pauseBgm(false);
-        this._suspendRadioPlayback();
         return;
       }
       this._requestAudioRecovery(reason);
@@ -1921,6 +1937,12 @@ export class RetroAudioEngine {
     this._playTone({ freq: 587.33, endFreq: 783.99, duration: 0.032, volume: 0.11, wave: 'pulse25' });
   }
 
+  /** One short blip per typed dialogue letter. The pitch varies a little so fast text does not buzz. */
+  playDialogueLetter(startOffset = 0) {
+    const freq = 620 * (0.94 + Math.random() * 0.12);
+    this._playTone({ freq, endFreq: freq * 0.85, startOffset, duration: 0.018, volume: 0.07, wave: 'pulse25' });
+  }
+
   playMenuSelect() {
     this._playTone({ freq: 523.25, duration: 0.048, volume: 0.15, wave: 'pulse25' });
     this._playTone({ freq: 783.99, startOffset: 0.044, duration: 0.085, volume: 0.15, wave: 'pulse25' });
@@ -2391,6 +2413,23 @@ export class RetroAudioEngine {
     this.radioCurrentItem = null;
   }
 
+  /** Hold the current voiceline and the queue. resumeRadio() carries on mid-line. */
+  pauseRadio() {
+    if (this.radioPaused) return;
+    this.radioPaused = true;
+    if (this.radioGapTimeout !== null) {
+      clearTimeout(this.radioGapTimeout);
+      this.radioGapTimeout = null;
+    }
+    this._suspendRadioPlayback();
+  }
+
+  resumeRadio() {
+    if (!this.radioPaused) return;
+    this.radioPaused = false;
+    this._playNextRadioClip();
+  }
+
   _setRadioPortraitCharacter(key, nextChar) {
     const resolved = nextChar || 'pit_girl';
     const cur = this.radioPortrait[key] || 0;
@@ -2674,7 +2713,7 @@ export class RetroAudioEngine {
   }
 
   _playNextRadioClip() {
-    if (this.pageHidden) return;
+    if (this.pageHidden || this.radioPaused) return;
     if (this.radioSource) return;
     if (!this._canPlay() || this.radioQueue.length === 0) {
       this.radioQueue.length = 0;
@@ -2703,7 +2742,7 @@ export class RetroAudioEngine {
       this._setRadioSubtitle(
         item.target,
         subtitleText,
-        Math.max((item.subtitleSec ?? buffer.duration) + 0.75, 1.8),
+        Math.max((item.subtitleSec ?? buffer.duration) - (item.offset || 0) + 0.75, 1.8),
         { isRival: Boolean(item.isRival), priority: Boolean(item.priority) }
       );
     }
@@ -2936,6 +2975,24 @@ export class RetroAudioEngine {
 
   silenceEngines(timeConst = 0.05) {
     if (!this.ctx) return;
+    this._silenceCarVoices(timeConst);
+    this.stopSoundEmitters(timeConst);
+  }
+
+  /**
+   * Game paused: silence the cars and hold emitters, night crickets and voicelines where
+   * they are. updateRaceAudio() releases them on the first driving frame.
+   */
+  pauseRaceSounds(timeConst = 0.03) {
+    this.pauseRadio();
+    if (!this.ctx) return;
+    this._silenceCarVoices(timeConst);
+    const now = this.ctx.currentTime;
+    for (const voice of this.emitterVoices.values()) holdSource(voice, now, timeConst);
+    if (this.cricketVoice) holdSource(this.cricketVoice, now, timeConst);
+  }
+
+  _silenceCarVoices(timeConst) {
     const now = this.ctx.currentTime;
     if (this.p1Voice) this.p1Voice.silence(now, timeConst);
     if (this.p2Voice) this.p2Voice.silence(now, timeConst);
@@ -2944,7 +3001,6 @@ export class RetroAudioEngine {
     for (const v of this.nearbyVoices) {
       v.silence(now, timeConst);
     }
-    this.stopSoundEmitters(timeConst);
   }
 
   // -------------------------------------------------------------------------
@@ -3061,6 +3117,7 @@ export class RetroAudioEngine {
         }
         this.emitterVoices.set(h.key, voice);
       }
+      releaseSource(voice, now);
       playing.add(h.key);
 
       // Same stereo convention as nearby car engines
@@ -3110,6 +3167,7 @@ export class RetroAudioEngine {
   }
 
   _updateNightCrickets(gameState) {
+    if (gameState && gameState.mode === 'PAUSED') return; // held by pauseRaceSounds
     const level = nightCricketLevel({
       sessionMode: gameState && gameState.sessionMode,
       mode: gameState && gameState.mode,
@@ -3141,6 +3199,7 @@ export class RetroAudioEngine {
       src.start(now);
       this.cricketVoice = { src, gain, buffer: this.cricketBuffer };
     }
+    releaseSource(this.cricketVoice, now);
     this.cricketVoice.gain.gain.setTargetAtTime(level * NIGHT_CRICKET_GAIN, now, 0.35);
   }
 
@@ -3167,9 +3226,13 @@ export class RetroAudioEngine {
       (gameState.mode === 'RACING' || gameState.mode === 'COUNTDOWN');
 
     if (!isRaceActive) {
-      this.silenceEngines(0.06);
-      this.stopRadio({ clearSubtitles: gameState.mode !== 'PAUSED' });
-      if (gameState.mode !== 'PAUSED') {
+      if (gameState.mode === 'PAUSED') {
+        this.pauseRaceSounds(0.06);
+        // An online race runs on behind its menu, so a held line would come back stale.
+        if (gameState.sessionMode === 'ONLINE') this.stopRadio();
+      } else {
+        this.silenceEngines(0.06);
+        this.stopRadio({ clearSubtitles: true });
         this.lastCountdownStep = null;
         this.preRaceBanterPlayed = false;
         this.p1PrevIntegrity = null;
@@ -3187,6 +3250,7 @@ export class RetroAudioEngine {
       return;
     }
 
+    this.resumeRadio();
     this._tickRadioSubtitles(dt);
     if (gameState.mode === 'RACING') {
       for (const k of Object.keys(this.rivalTriggerCooldowns)) {

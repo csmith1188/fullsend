@@ -72,6 +72,7 @@ import { INN_TV_RECT, INN_TV_WEATHERS } from './inn-tv.js';
 import { LAPTOP_BANNERS, LAPTOP_IMG, drawLaptopClock } from './laptop-screen.js';
 import { RACE_INFO_WIDE, formatTime, hasRankings, ordinal } from './hud.js';
 import { parseQuizMarkdown } from './markdown.js';
+import { fitRow, fitText, fittingVariant } from './text-fit.js';
 
 /** Lists and headings of the held Select / Tab race info. */
 export function expandedRaceLists(rs) {
@@ -1079,16 +1080,17 @@ export class CanvasMenuUI {
   }
 
   _fitText(ctx, text, maxW) {
-    const str = String(text ?? '');
-    if (ctx.measureText(str).width <= maxW) return str;
-    let lo = 0;
-    let hi = str.length;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (ctx.measureText(`${str.slice(0, mid)}…`).width <= maxW) lo = mid;
-      else hi = mid - 1;
+    return fitText(ctx, text, maxW);
+  }
+
+  /** Largest of `fonts` that holds a wording of `text` uncut; leaves ctx.font set and returns the text. */
+  _fitHeadline(ctx, text, maxW, fonts) {
+    for (const font of fonts) {
+      ctx.font = font;
+      const fits = fittingVariant(ctx, text, maxW);
+      if (fits !== null) return fits;
     }
-    return lo > 0 ? `${str.slice(0, lo)}…` : '';
+    return this._fitText(ctx, text, maxW);
   }
 
   _wrapLines(ctx, text, maxW) {
@@ -3461,7 +3463,13 @@ export class CanvasMenuUI {
     ctx.fillStyle = isError ? '#ff9c9c' : (isLookingForMore ? COL.green : COL.cyan);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(statusText, UI_W * 0.5, bannerY + 14);
+    if (isError) {
+      ctx.font = FONT.SMALL;
+      const lines = Math.min(3, this._wrapLines(ctx, statusText, innerW - 32).length);
+      this._drawWrappedText(ctx, statusText, UI_W * 0.5, bannerY + Math.round((bannerH - lines * 20) / 2) + 2, innerW - 32, 20, 3);
+    } else {
+      ctx.fillText(this._fitText(ctx, statusText, innerW - 32), UI_W * 0.5, bannerY + 14);
+    }
 
     if (!isError) {
       const scopeTag = (lobby.onlineClassOnly || lobby.scope === 'local') ? 'LOCAL CLASS' : 'GLOBAL';
@@ -9093,11 +9101,6 @@ export class CanvasMenuUI {
 
     // Badge
     const finishBadge = f.badge || 'FINISH';
-    const finishBadgeW = this._measurePillWidth(ctx, finishBadge, FONT.SMALL, {
-      minW: 440,
-      padX: 32,
-      maxW: fw - 36,
-    });
     const statusStyles = {
       VERIFIED_FINISH: { label: 'VERIFIED', bg: '#0c2a1a', border: '#38d67a', color: '#7dffb2' },
       VERIFIED_DNF: { label: 'VERIFIED DNF', bg: '#261b12', border: '#e08b36', color: '#ffbe7a' },
@@ -9105,14 +9108,17 @@ export class CanvasMenuUI {
       RETRYABLE_ERROR: { label: 'NETWORK ERROR', bg: '#301d0a', border: '#ff9638', color: '#ffc27a' },
     };
     const st = f.verificationStatus ? statusStyles[f.verificationStatus] : null;
-    this._drawPill(ctx, Math.round(UI_W * 0.5 - finishBadgeW * 0.5), fy + 16, finishBadgeW, 34, finishBadge, {
+    // The badge is centred, and moves left when the status tag needs the room.
+    const stW = st ? this._measurePillWidth(ctx, st.label, FONT.SMALL, { minW: 110, padX: 16, maxW: 210 }) : 0;
+    const badgeRight = fx + fw - 18 - (st ? stW + 8 : 0);
+    const finishBadgeW = this._measurePillWidth(ctx, finishBadge, FONT.SMALL, { minW: 440, padX: 32, maxW: badgeRight - fx - 18 });
+    this._drawPill(ctx, Math.min(Math.round(UI_W * 0.5 - finishBadgeW * 0.5), badgeRight - finishBadgeW), fy + 16, finishBadgeW, 34, finishBadge, {
       bg: '#1c1808',
       border: COL.gold,
       color: COL.gold,
       font: FONT.SMALL,
     });
     if (st) {
-      const stW = this._measurePillWidth(ctx, st.label, FONT.SMALL, { minW: 110, padX: 16, maxW: 210 });
       this._drawPill(ctx, fx + fw - stW - 14, fy + 18, stW, 30, st.label, {
         bg: st.bg,
         border: st.border,
@@ -9122,7 +9128,6 @@ export class CanvasMenuUI {
     }
 
     // Rank Title
-    ctx.font = FONT.TITLE;
     ctx.fillStyle = f.verificationStatus === 'REJECTED'
       ? '#ff6b78'
       : f.verificationStatus === 'RETRYABLE_ERROR'
@@ -9130,12 +9135,18 @@ export class CanvasMenuUI {
         : COL.gold;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(this._fitText(ctx, f.rankTitle || 'FINISH', fw - 32), UI_W * 0.5, fy + 60);
+    const rankTitle = this._fitHeadline(ctx, f.rankTitle || 'FINISH', fw - 32, [FONT.TITLE, FONT.HEAD]);
+    ctx.fillText(rankTitle, UI_W * 0.5, fy + (ctx.font.includes('26px') ? 67 : 60));
 
     // Subtitle / time / breakdown
     ctx.font = FONT.BODY;
     ctx.fillStyle = '#dce8ff';
-    ctx.fillText(this._fitText(ctx, f.subtitle || '', fw - 32), UI_W * 0.5, fy + 108);
+    if (fittingVariant(ctx, f.subtitle || '', fw - 32) !== null) {
+      ctx.fillText(this._fitText(ctx, f.subtitle || '', fw - 32), UI_W * 0.5, fy + 108);
+    } else {
+      ctx.font = FONT.SMALL;
+      this._drawWrappedText(ctx, f.subtitle, UI_W * 0.5, fy + 103, fw - 32, 17, 2);
+    }
 
     // Optional Formbar Digipog Reward Banner (distinguishing confirmed vs pending)
     const dp = f.digipogReward && Number(f.digipogReward.amount) > 0 ? f.digipogReward : null;
@@ -9194,20 +9205,18 @@ export class CanvasMenuUI {
       const leftTextX = hasVehicleGraphic ? listX + 16 + previewW : listX + 12;
       const rightEdgeX = listX + listW - 12;
       ctx.font = hasBackupPicker ? FONT.SMALL : FONT.BODY;
-      const rightTextW = Math.ceil(ctx.measureText(String(row.right || '')).width);
-      let leftMaxW = hasVehicleGraphic ? listW - 260 : listW - 210;
       const weatherBadge = this._getWeatherBadgeConfig(row.weather, row.isWet);
+      const rowText = fitRow(ctx, row.left, row.right, rightEdgeX - leftTextX, 16 + (weatherBadge ? weatherBadge.w + 10 : 0));
       if (weatherBadge) {
         const pillW = weatherBadge.w;
         const pillH = hasBackupPicker ? 18 : 22;
-        const pillX = rightEdgeX - rightTextW - 10 - pillW;
+        const pillX = rightEdgeX - Math.ceil(rowText.rightW) - 10 - pillW;
         this._drawPill(ctx, pillX, ry + Math.round((rowH - pillH) * 0.5), pillW, pillH, weatherBadge.label, {
           bg: weatherBadge.bg,
           border: weatherBadge.border,
           color: weatherBadge.color,
           font: FONT.SMALL,
         });
-        leftMaxW = Math.min(leftMaxW, Math.max(80, pillX - leftTextX - 10));
       }
       ctx.font = hasBackupPicker ? FONT.SMALL : FONT.BODY;
       ctx.fillStyle = isDisconnected
@@ -9215,9 +9224,9 @@ export class CanvasMenuUI {
         : (row.rowClass === 'player2-row' ? '#ffb866' : (row.rowClass === 'player-row' ? COL.cyan : COL.text));
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(this._fitText(ctx, row.left, leftMaxW), leftTextX, ry + rowH * 0.5);
+      ctx.fillText(rowText.left, leftTextX, ry + rowH * 0.5);
       ctx.textAlign = 'right';
-      ctx.fillText(row.right, rightEdgeX, ry + rowH * 0.5);
+      ctx.fillText(rowText.right, rightEdgeX, ry + rowH * 0.5);
     });
 
     // Backup car selector when active car broke in a tournament but another valid car is in the garage
@@ -11439,7 +11448,7 @@ export class CanvasMenuUI {
           active: Boolean(heldPad.y),
         },
         {
-          // A (right face button, Gamepad btn 1) -> Brake / Reverse / Back
+          // A (right face button, Gamepad btn 1) -> Brake / Back
           points: [pt(0.888, 0.515), [imgX + imgW + 28, Math.round(imgY + imgH * 0.40)]],
           keyLabel: 'A',
           actionLabel: 'BRAKE / BACK',
@@ -11541,16 +11550,16 @@ export class CanvasMenuUI {
           active: heldKeys.has('KeyA') || heldKeys.has('KeyD'),
         },
         {
-          // S -> Brake / Reverse
+          // S -> Brake (with W while stopped: reverse)
           points: [pt(0.249, 0.495), [Math.round(imgX + imgW * 0.17), panelY + panelH - 34]],
           keyLabel: 'S',
-          actionLabel: 'BRAKE / REV',
+          actionLabel: 'BRAKE (+W REV)',
           align: 'right',
           active: heldKeys.has('KeyS'),
         },
         {
           // F -> 4WD Toggle
-          points: [pt(0.375, 0.495), [Math.round(imgX + imgW * 0.44), imgY - 18], [Math.round(imgX + imgW * 0.44), panelY + 34]],
+          points: [pt(0.375, 0.495), [Math.round(imgX + imgW * 0.545), imgY - 18], [Math.round(imgX + imgW * 0.545), panelY + 34]],
           keyLabel: 'F',
           actionLabel: '4WD TOGGLE',
           align: 'center',
@@ -11558,10 +11567,10 @@ export class CanvasMenuUI {
         },
         {
           // H -> Headlights / Horn
-          points: [pt(0.501, 0.495), [Math.round(imgX + imgW * 0.56), imgY - 18], [Math.round(imgX + imgW * 0.56), panelY + 34]],
+          points: [pt(0.501, 0.495), [Math.round(imgX + imgW * 0.72), imgY - 18], [Math.round(imgX + imgW * 0.72), panelY + 34]],
           keyLabel: 'H',
           actionLabel: 'LIGHTS / HORN',
-          align: 'center',
+          align: 'left',
           active: heldKeys.has('KeyH'),
         },
         {

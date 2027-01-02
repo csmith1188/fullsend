@@ -6,6 +6,7 @@ import { getRacerSpriteSheet, getRadioPortraitSprite, getHeadLightSheet, racerTa
 import { fogAt, fogOf } from './fog-look.js';
 import { resolveMobileLayout } from './mobile-input.js';
 import { sortSlotLabels } from './part-order.js';
+import { fitText } from './text-fit.js';
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} HudRect */
 
@@ -682,14 +683,92 @@ export function renderHUD(ctx, state, assets) {
   if (state.mobileControls) {
     renderMobileRaceControls(ctx, player, state.mobileControls);
   }
+  drawJudgesReviewModal(ctx, state);
 
   ctx.restore();
 }
 
 export const JUDGES_REVIEW_MSG = 'Footage being reviewed by the judges...';
 
+function reviewResultText(racer) {
+  return racer.exploded ? getDnfBannerText(racer.dnfReason) : `FINISHED! ${ordinal(racer.rank)}`;
+}
+
+/** The modal out of the way of the held standings, which start at y 47 (4:3) or 51. */
+function drawJudgesReviewStrip(ctx, racer) {
+  const x = 6;
+  const y = 4;
+  const w = SCREEN_W - 12;
+  const h = 41;
+  ctx.save();
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
+  ctx.fillStyle = '#0a1224';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#ffe047';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  ctx.font = 'bold 16px "Courier New", monospace';
+  ctx.fillStyle = racer.exploded ? '#ff6b6b' : '#ffffff';
+  ctx.fillText(reviewResultText(racer), SCREEN_W * 0.5, y + 6);
+  ctx.font = 'bold 10px "Courier New", monospace';
+  ctx.fillStyle = '#dce8ff';
+  ctx.fillText(JUDGES_REVIEW_MSG, SCREEN_W * 0.5, y + 26);
+  ctx.restore();
+}
+
+/**
+ * Solid modal over the whole screen (one for both split views) while the server saves the result.
+ * The AI drives the player's car behind it. Draw it last, above every other HUD element.
+ * While Select / Tab is held it shrinks to a strip above the standings and map (RACE_INFO_WIDE).
+ */
+export function drawJudgesReviewModal(ctx, state) {
+  if (state.mode !== 'RACING' || !state.raceJudgesReview || !state.player) return;
+  const players = state.player2Active && state.player2 ? [state.player, state.player2] : [state.player];
+  if (state.raceInfoExpanded) {
+    drawJudgesReviewStrip(ctx, state.player);
+    return;
+  }
+  const lineH = 24;
+  const w = Math.min(340, SCREEN_W - 32);
+  const h = 62 + players.length * lineH;
+  const x = Math.round((SCREEN_W - w) * 0.5);
+  const y = Math.round((SCREEN_H - h) * 0.5);
+  const cx = SCREEN_W * 0.5;
+
+  ctx.save();
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
+  ctx.fillStyle = '#0a1224';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#ffe047';
+  ctx.fillRect(x, y, w, 20);
+  ctx.strokeStyle = '#ffe047';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+
+  ctx.font = 'bold 10px "Courier New", monospace';
+  ctx.fillStyle = '#0a1224';
+  ctx.fillText('JUDGES REVIEW', cx, y + 6);
+  players.forEach((racer, i) => {
+    ctx.font = `bold ${players.length > 1 ? 16 : 22}px "Courier New", monospace`;
+    ctx.fillStyle = racer.exploded ? '#ff6b6b' : '#ffffff';
+    const tag = players.length > 1 ? `P${i + 1} ` : '';
+    ctx.fillText(fitHudText(ctx, tag + reviewResultText(racer), w - 16), cx, y + 30 + i * lineH);
+  });
+  ctx.font = 'bold 10px "Courier New", monospace';
+  ctx.fillStyle = '#dce8ff';
+  ctx.fillText(JUDGES_REVIEW_MSG, cx, y + h - 22);
+  ctx.restore();
+}
+
 /** Countdown, DNF, finished, wrong way and finish-countdown messages in the middle of the view. */
 export function drawCenterAlerts(ctx, state, hudWeather) {
+  if (state.raceJudgesReview && state.mode === 'RACING') return; // drawJudgesReviewModal covers it
   const { player, raceTime, mode, countdownTimer } = state;
   const sessionMode = state.sessionMode || 'TOURNAMENT';
   if (mode === 'COUNTDOWN') {
@@ -711,9 +790,9 @@ export function drawCenterAlerts(ctx, state, hudWeather) {
     }
     ctx.textAlign = 'left';
   } else if (mode === 'RACING' && player.exploded) {
-    const dnfBanner = getDnfBannerText(player.dnfReason);
     ctx.textAlign = 'center';
     ctx.font = 'bold 22px "Courier New", monospace';
+    const dnfBanner = fitHudText(ctx, getDnfBannerText(player.dnfReason), SCREEN_W - 16);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
     ctx.fillText(dnfBanner, SCREEN_W * 0.5 + 1, 78);
     ctx.fillStyle = '#ff3b3b';
@@ -726,22 +805,7 @@ export function drawCenterAlerts(ctx, state, hudWeather) {
       ctx.font = 'bold 10px "Courier New", monospace';
       ctx.fillStyle = '#dce8ff';
       ctx.fillText(`RACE ENDING IN ${graceSec}S`, SCREEN_W * 0.5, 120);
-    } else if (state.raceJudgesReview) {
-      ctx.font = 'bold 10px "Courier New", monospace';
-      ctx.fillStyle = '#dce8ff';
-      ctx.fillText(JUDGES_REVIEW_MSG, SCREEN_W * 0.5, 120);
     }
-    ctx.textAlign = 'left';
-  } else if (mode === 'RACING' && state.raceJudgesReview && !player.exploded) {
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 22px "Courier New", monospace';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5 + 1, 71);
-    ctx.fillStyle = '#ffe047';
-    ctx.fillText(`FINISHED! ${ordinal(player.rank)}`, SCREEN_W * 0.5, 70);
-    ctx.font = 'bold 10px "Courier New", monospace';
-    ctx.fillStyle = '#dce8ff';
-    ctx.fillText(JUDGES_REVIEW_MSG, SCREEN_W * 0.5, 96);
     ctx.textAlign = 'left';
   } else if (mode === 'RACING' && sessionMode === 'ONLINE' && state.onlineAuthFinished) {
     ctx.textAlign = 'center';
@@ -1128,12 +1192,7 @@ export function drawRearviewMirror(ctx, viewer, racers, assets, rect, compact = 
 }
 
 function fitHudText(ctx, text, maxWidth) {
-  if (ctx.measureText(text).width <= maxWidth) return text;
-  let out = text;
-  while (out.length > 1 && ctx.measureText(`${out}...`).width > maxWidth) {
-    out = out.slice(0, -1);
-  }
-  return `${out}...`;
+  return fitText(ctx, text, maxWidth, '...');
 }
 
 export function renderDnfAnnouncements(ctx, announcements, opts) {
@@ -1297,6 +1356,7 @@ export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
     ctx.textAlign = 'left';
     return;
   }
+  if (mode === 'RACING' && state.raceJudgesReview) return; // drawJudgesReviewModal covers both views
   if (mode === 'RACING' && (racer.exploded || racer.finished)) {
     const otherTag = playerNum === 1 ? 'P2' : 'P1';
     const isDnf = Boolean(racer.exploded);
@@ -1311,18 +1371,13 @@ export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(panelX + 0.5, panelY + 0.5, panelW - 1, panelH - 1);
 
-    const reviewing = Boolean(state.raceJudgesReview);
     const bannerTxt = isDnf
-      ? `${getDnfBannerText(racer.dnfReason)} (DNF)${reviewing ? '' : ` • WAITING FOR ${otherTag}`}`
-      : `FINISHED ${ordinal(racer.rank)} (${formatTime(racer.finishTime)})${reviewing ? '' : ` • WAITING FOR ${otherTag}`}`;
+      ? `${getDnfBannerText(racer.dnfReason)} (DNF) • WAITING FOR ${otherTag}`
+      : `FINISHED ${ordinal(racer.rank)} (${formatTime(racer.finishTime)}) • WAITING FOR ${otherTag}`;
     ctx.textAlign = 'center';
     ctx.font = 'bold 9px "Courier New", monospace';
     ctx.fillStyle = isDnf ? '#ff6b6b' : '#ffe047';
-    ctx.fillText(bannerTxt, panelX + panelW * 0.5, panelY + 5);
-    if (reviewing) {
-      ctx.fillStyle = '#dce8ff';
-      ctx.fillText(JUDGES_REVIEW_MSG, panelX + panelW * 0.5, panelY + 16);
-    }
+    ctx.fillText(fitHudText(ctx, bannerTxt, panelW - 12), panelX + panelW * 0.5, panelY + 5);
 
     const sortedLive = [...racers].sort((a, b) => {
       if (a.exploded && !b.exploded) return 1;
@@ -1333,7 +1388,7 @@ export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
       return (b.totalProgress || 0) - (a.totalProgress || 0);
     });
 
-    const headerH = reviewing ? 30 : 18;
+    const headerH = 18;
     const listY = panelY + headerH;
     const rowH = Math.min(16, Math.floor((panelH - headerH - 4) / Math.max(1, Math.min(RACE_GRID_SIZE, sortedLive.length))));
     const totalLaps = state.totalLaps || TOTAL_LAPS;
@@ -1357,11 +1412,12 @@ export function drawSplitViewAlerts(ctx, racer, playerNum, state, vpH) {
       const label = String(rc.name || 'RACER').slice(0, 18);
       ctx.fillStyle = isP1Row ? '#7de3ff' : (isP2Row ? '#ffb866' : (rc.exploded ? '#7a8ba3' : '#ffffff'));
       ctx.fillText(label, panelX + 36, ry + 3);
+      const statusMaxW = panelW - 7 - 36 - ctx.measureText(label).width - 8;
 
       ctx.textAlign = 'right';
       if (rc.exploded) {
         ctx.fillStyle = '#ff6b6b';
-        ctx.fillText(getDnfShortLabel(rc.dnfReason), panelX + panelW - 7, ry + 3);
+        ctx.fillText(fitHudText(ctx, getDnfShortLabel(rc.dnfReason), statusMaxW), panelX + panelW - 7, ry + 3);
       } else if (rc.finished) {
         ctx.fillStyle = '#52ff9b';
         ctx.fillText(`FIN ${formatTime(rc.finishTime || 0)}`, panelX + panelW - 7, ry + 3);
@@ -1822,4 +1878,5 @@ export function renderSplitScreenHUD(ctx, state, assets) {
   drawSplitCountdown(ctx, state, splitWeather, halfH);
 
   ctx.restore();
+  drawJudgesReviewModal(ctx, state);
 }

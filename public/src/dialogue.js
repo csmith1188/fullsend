@@ -5,6 +5,16 @@
 export const DIALOGUE_DIR = 'data/dialogue';
 export const TYPE_CHARS_PER_SEC = 42;
 
+/** Seconds after this frame at which each newly typed letter or digit sounds; spaces and punctuation are silent. */
+export function typedLetterOffsets(typed, charsPerSec = TYPE_CHARS_PER_SEC) {
+  const offsets = [];
+  const text = String(typed || '');
+  for (let i = 0; i < text.length; i++) {
+    if (/[\p{L}\p{N}]/u.test(text[i])) offsets.push(i / charsPerSec);
+  }
+  return offsets;
+}
+
 export const SPEAKERS = Object.freeze({
   pit_girl: Object.freeze({
     id: 'pit_girl',
@@ -188,13 +198,16 @@ export class DialogueSession {
     return (page && page.speaker) || this.defaultSpeaker || '';
   }
 
+  /** Types on by dt seconds and returns the characters that appeared. */
   update(dt) {
-    if (!this.active || this.pageComplete()) return;
+    if (!this.active || this.pageComplete()) return '';
     this.carry += Math.max(0, Number(dt) || 0) * this.charsPerSec;
     const add = Math.floor(this.carry);
-    if (add <= 0) return;
+    if (add <= 0) return '';
     this.carry -= add;
-    this.shown = Math.min(this.pageText().length, this.shown + add);
+    const from = this.shown;
+    this.shown = Math.min(this.pageText().length, from + add);
+    return this.pageText().slice(from, this.shown);
   }
 
   revealAll() {

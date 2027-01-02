@@ -117,9 +117,8 @@ export const BRAKE_WEIGHT_MIN = 0.65;
 export const BRAKE_WEIGHT_MAX = 1.60;
 /** Share of the car's weight the front brakes can use (caps the service brake by grip). */
 export const FRONT_BRAKE_AXLE_SHARE = 0.65;
-/** Automatic reverse: below this speed, brake held this long (or a fresh press at rest) selects R. */
-export const AUTO_REVERSE_MAX_SPEED = 3;
-export const AUTO_REVERSE_HOLD = 0.25;
+/** Automatic reverse needs no forward speed. This only absorbs rounding noise around a full stop. */
+export const AUTO_REVERSE_SPEED_EPS = 1e-3;
 /** Steering: yaw scales with speed up to this speed (no turning on the spot). */
 export const YAW_RAMP_SPEED = 48;
 /** Friction ellipse: lateral grip left at full longitudinal use is sqrt(1 - K). */

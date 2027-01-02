@@ -42,6 +42,7 @@ import {
   ServerInputRecorder,
   stepHumanFinishWindow,
   extrapolateUnfinishedRacersSliced,
+  computeReviewDriverInput,
 } from './race-room-core.mjs';
 import { recordServerRaceLeaderboardEntry } from './leaderboard-service.mjs';
 import { loadServerTrack } from './track-loader.mjs';
@@ -128,7 +129,6 @@ function serializeRacerSnapshot(r) {
     inReverse: Boolean(r.inReverse),
     rpm: r.rpm,
     shiftCooldown: r.shiftCooldown,
-    autoReverseTimer: r.autoReverseTimer ?? -1,
     fourWdEngaged: Boolean(r.fourWdEngaged),
     drivetrainCooldown: r.drivetrainCooldown || 0,
     drivetrainMode: r.drivetrainMode || (r.spec && r.spec.drivetrainMode) || 'AWD',
@@ -360,9 +360,10 @@ class OnlineRaceRoom {
     }
   }
 
-  /** Each bot build's own route costs, searched before the start rather than at the first fork. */
+  /** Each build's own route costs, searched before the start rather than at the first fork. */
   _warmRouteCosts() {
-    prepareRouteBakes(this.track, this.racers.filter((r) => !r.isHuman).map((r) => r.spec));
+    // Players' cars too: the AI drives them during the judges review.
+    prepareRouteBakes(this.track, this.racers.map((r) => r.spec));
   }
 
   _resetRacersForNextRound() {
@@ -776,23 +777,18 @@ class OnlineRaceRoom {
     ), { dt, particles: this.dummyParticles });
   }
 
-  /** Settlement cooldown: finished humans keep driving, unfinished AI keep racing. */
+  /** Settlement cooldown: the AI drives the players' cars, unfinished AI keep racing. */
   _stepVisualFinish(dt) {
     this.dummyParticles.length = 0;
     stepWorld(this, (r) => {
-      const client = r.isHuman ? this.clients.get(r.id) : null;
-      if (client && client.connected && !r.exploded) {
-        client.lastProcessedSeq = client.latestReceivedSeq;
-        const input = {
-          ...client.latestInput,
-          shiftUp: client.pendingShiftUp,
-          shiftDown: client.pendingShiftDown,
-          toggle4wd: client.pendingToggle4wd,
-        };
-        client.pendingShiftUp = false;
-        client.pendingShiftDown = false;
-        client.pendingToggle4wd = false;
-        return input;
+      if (r.isHuman && !r.exploded && !r.disconnected) {
+        return computeReviewDriverInput(r, {
+          track: this.track,
+          racers: this.racers,
+          dt,
+          totalLaps: this.totalLaps,
+          boulders: this.boulders,
+        });
       }
       if (!r.isHuman && !r.exploded && !r.finished) {
         return computeAIInput(r, this.track, this.racers, null, dt, this.totalLaps, this.boulders);

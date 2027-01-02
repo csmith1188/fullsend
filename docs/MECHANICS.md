@@ -29,6 +29,7 @@ Each chapter follows the same outline: overview, gameplay purpose, inputs, calcu
 
 - [Notoriety and the Gazette](/mechanics/notoriety)
 - [Server connection](/mechanics/connection)
+- [Judges review](/mechanics/judges-review)
 - [Fog](/mechanics/fog)
 
 ## Audio
